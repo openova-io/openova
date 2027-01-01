@@ -92,3 +92,13 @@ export function resultPalette(result: string): { bg: string; fg: string; border:
   }
   return { bg: 'rgba(34, 197, 94, 0.10)', fg: '#86efac', border: 'rgba(34, 197, 94, 0.40)' }
 }
+
+/**
+ * matchesAuditFilters — whether a streamed event passes the page's filters,
+ * by the rules of the REST list: the actor contains the text in any case,
+ * and the event is not older than `since`.
+ */
+export function matchesAuditFilters(ev: AuditEvent, actor: string, since?: string): boolean {
+  if (actor && !(ev.actor ?? '').toLowerCase().includes(actor.toLowerCase())) return false
+  return !since || !(Date.parse(ev.ts) < Date.parse(since))
+}

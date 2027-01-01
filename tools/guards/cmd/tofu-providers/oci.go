@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -66,6 +67,26 @@ func (l layout) add(b []byte) string {
 
 var zipNameRE = regexp.MustCompile(`^terraform-provider-([a-z0-9-]+)_([0-9]+\.[0-9]+\.[0-9]+)_([a-z0-9]+)_([a-z0-9]+)\.zip$`)
 
+// target is the image manifest of one zip and its descriptor in the index.
+func target(on string, zip descriptor) ([]byte, descriptor, error) {
+	goos, arch, _ := strings.Cut(on, "/")
+	b, err := json.Marshal(manifest{
+		SchemaVersion: 2, MediaType: mtManifest, ArtifactType: atProviderTarget,
+		Config: &descriptor{MediaType: mtEmpty, Digest: digestOf([]byte("{}")), Size: 2},
+		Layers: []descriptor{zip},
+	})
+	return b, descriptor{MediaType: mtManifest, ArtifactType: atProviderTarget,
+		Digest: digestOf(b), Size: int64(len(b)), Platform: &platform{Architecture: arch, OS: goos}}, err
+}
+
+// providerIndex is the index of the manifests descs, sorted by platform.
+func providerIndex(descs []descriptor) ([]byte, error) {
+	sort.Slice(descs, func(i, j int) bool {
+		return descs[i].Platform.OS+"/"+descs[i].Platform.Architecture < descs[j].Platform.OS+"/"+descs[j].Platform.Architecture
+	})
+	return json.Marshal(manifest{SchemaVersion: 2, MediaType: mtIndex, ArtifactType: atProvider, Manifests: descs})
+}
+
 // packLayout writes, into the empty or absent folder out, an OCI image layout
 // that holds one OpenTofu provider version: an index of artifact type
 // application/vnd.opentofu.provider with one image manifest per zip (artifact type
@@ -82,7 +103,7 @@ func packLayout(out, ver string, zips []string) (string, error) {
 		return "", fmt.Errorf("pack needs at least one zip")
 	}
 	blobs := layout{}
-	emptyDigest := blobs.add([]byte("{}"))
+	blobs.add([]byte("{}"))
 	var descs []descriptor
 	seen := map[string]bool{}
 	for _, z := range zips {
@@ -102,22 +123,14 @@ func packLayout(out, ver string, zips []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		layer := descriptor{MediaType: mtZip, Digest: blobs.add(b), Size: int64(len(b))}
-		mb, err := json.Marshal(manifest{
-			SchemaVersion: 2, MediaType: mtManifest, ArtifactType: atProviderTarget,
-			Config: &descriptor{MediaType: mtEmpty, Digest: emptyDigest, Size: 2},
-			Layers: []descriptor{layer},
-		})
+		mb, d, err := target(key, descriptor{MediaType: mtZip, Digest: blobs.add(b), Size: int64(len(b))})
 		if err != nil {
 			return "", err
 		}
-		descs = append(descs, descriptor{MediaType: mtManifest, ArtifactType: atProviderTarget,
-			Digest: blobs.add(mb), Size: int64(len(mb)), Platform: &platform{Architecture: m[4], OS: m[3]}})
+		blobs.add(mb)
+		descs = append(descs, d)
 	}
-	sort.Slice(descs, func(i, j int) bool {
-		return descs[i].Platform.OS+"/"+descs[i].Platform.Architecture < descs[j].Platform.OS+"/"+descs[j].Platform.Architecture
-	})
-	ib, err := json.Marshal(manifest{SchemaVersion: 2, MediaType: mtIndex, ArtifactType: atProvider, Manifests: descs})
+	ib, err := providerIndex(descs)
 	if err != nil {
 		return "", err
 	}
@@ -169,13 +182,16 @@ func readLayout(dir string) (tags map[string]descriptor, err error) {
 var stubSourceRE = regexp.MustCompile(`^registry\.opentofu\.org/([a-z0-9-]+)/([a-z0-9-]+)$`)
 
 // writeStub writes into dir a provider package for offline tests:
-// terraform-provider-<type>_<version>_linux_amd64.zip holding one executable,
-// terraform-provider-<type>_v<version>, a shell script that refuses to run. Its
-// bytes are the same on every run. It returns the zip's path.
-func writeStub(dir, source, ver string) (string, error) {
+// terraform-provider-<type>_<version>_<os>_<arch>.zip holding one executable,
+// terraform-provider-<type>_v<version>, a shell script that refuses to run and
+// names its platform. Its bytes are the same on every run. It returns the zip's path.
+func writeStub(dir, source, ver, on string) (string, error) {
 	m := stubSourceRE.FindStringSubmatch(source)
 	if m == nil {
 		return "", fmt.Errorf("source %q is not registry.opentofu.org/<namespace>/<type>", source)
+	}
+	if !slices.Contains(platforms, on) {
+		return "", fmt.Errorf("platform %q is not one of %q", on, platforms)
 	}
 	if _, _, err := parseVersion(ver); err != nil {
 		return "", err
@@ -189,7 +205,7 @@ func writeStub(dir, source, ver string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := f.Write([]byte("#!/bin/sh\necho 'a stub of " + source + " " + ver + " for offline tests; it does not run' >&2\nexit 1\n")); err != nil {
+	if _, err := f.Write([]byte("#!/bin/sh\necho 'a stub of " + source + " " + ver + " for " + on + ", for offline tests; it does not run' >&2\nexit 1\n")); err != nil {
 		return "", err
 	}
 	if err := w.Close(); err != nil {
@@ -198,6 +214,6 @@ func writeStub(dir, source, ver string) (string, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return "", err
 	}
-	p := filepath.Join(dir, "terraform-provider-"+m[2]+"_"+ver+"_linux_amd64.zip")
+	p := filepath.Join(dir, "terraform-provider-"+m[2]+"_"+ver+"_"+strings.ReplaceAll(on, "/", "_")+".zip")
 	return p, os.WriteFile(p, buf.Bytes(), 0o600)
 }

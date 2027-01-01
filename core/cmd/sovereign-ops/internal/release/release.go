@@ -18,7 +18,9 @@
 //	                   regions run on it (propagate, package bringup); only
 //	                   then is the bootstrap key revoked with the own key as
 //	                   signer and a probe with it rejected; revoke runs only
-//	                   after verify-new;
+//	                   after verify-new. On a Sovereign on more than one cloud
+//	                   the state of every cloud must be in its own hands and
+//	                   each further cloud accept its key before any of this;
 //	access-revoke      every further region gets an account of the
 //	                   installation's own, region-peer; the console API carries
 //	                   its login in every kubeconfig the installation keeps,
@@ -34,7 +36,9 @@
 //	                   list of each bootstrap unit ownership-pivot moved
 //	                   (first: provisioner-access) is committed empty in the
 //	                   repository of the regions, so the unit's managed
-//	                   Workspace removes the parent's rule;
+//	                   Workspace removes the parent's rule. On more than one
+//	                   cloud the rule is then removed on each by a call and read
+//	                   back as gone (clouds.go);
 //	session-key-renew  the console API makes a new key for the sessions it
 //	                   signs and stores it over the present one; one API
 //	                   serves every region. A session signed before must be
@@ -46,21 +50,24 @@
 //	                   what it holds, once the custody bundle is seen to hold
 //	                   the state of every cloud of the Sovereign and the
 //	                   pivot's record says each is in the Sovereign's own
-//	                   bucket and planned there; its custody
+//	                   bucket and planned there, and, on more than one cloud,
+//	                   each accepts the Sovereign's key; its custody
 //	                   report is stored, and a key the parent uses itself, or
 //	                   knows from another installation, is marked shared;
 //	custody-proof      the Sovereign proves on its own that the parent holds
 //	                   nothing: in mode minted the bootstrap key is rejected,
 //	                   no parent-bootstrap object is left, every further
 //	                   region refuses the login the parent held, every bootstrap
-//	                   unit's address list is empty, the sessions are signed
+//	                   unit's address list is empty, each of several clouds is
+//	                   read as closed for the parent, the sessions are signed
 //	                   with the renewed key, the stored report is
 //	                   empty and no Secret carries a parent credential. Only
 //	                   then is the custody holder written as self. The
 //	                   custody bundle is kept, as the cutover's retry and
 //	                   its internal trigger read it until the chain is
 //	                   complete; its deletion is recorded as owed
-//	                   (custodyBundleDeletionOwed).
+//	                   (custodyBundleDeletionOwed), and the runs of
+//	                   cloud-key-replacement remove it after that.
 //
 // A failure before release-call never reaches the parent, so the parent's
 // record stays as it was and the hand-over stays retryable. The parent's report
@@ -119,7 +126,7 @@ type config struct {
 // deps is what the step reaches outside itself; tests replace each.
 type deps struct {
 	cluster cluster
-	saToken string // the ServiceAccount token of the step, for the console API
+	saToken string // the token of the step for the console API (apiToken)
 	peers   func(k kit) ([]region, error)
 	// parsePeers reads the documents of the Secret the installation's services
 	// and Jobs reach the peer regions with.
@@ -172,10 +179,14 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		return nil, err
 	}
 	cfg.statusNS = ns
+	forAPI, err := apiToken(c.token)
+	if err != nil {
+		return nil, err
+	}
 	hc := storetls.New(30*time.Second, *caFile)
 	d := deps{
 		cluster:    c,
-		saToken:    c.token,
+		saToken:    forAPI,
 		peers:      func(k kit) ([]region, error) { return loadPeers(cfg.kubeconfigDir, k) },
 		parsePeers: parsePeers,
 		login: func(ctx context.Context) (store, string, error) {

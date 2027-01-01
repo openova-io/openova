@@ -131,6 +131,8 @@ spec:
             # The region whose Git server Continuum commits to. No write waits
             # for a standby there: with that region gone nobody could take the
             # wait back. Empty = not known, and then no write waits either.
+            # Without the writer lease only: with it writes wait wherever the
+            # writer is, and the witness says which region may go on alone.
             - name: GIT_WRITER_REGION_ID
               value: {{ $writer | quote }}
             {{- if $lease }}

@@ -206,6 +206,18 @@ func TestCreateDeploymentSetsTheDNSEdgeOnlySwitch(t *testing.T) {
 	}
 }
 
+// endDelegations ends the delegations of the test's Sovereigns with the test.
+// They are the process's, not the handler's, and one that waits for a PowerDNS
+// client starts with the client of whichever test wires the next one.
+func endDelegations(t *testing.T, fqdns ...string) {
+	t.Helper()
+	t.Cleanup(func() {
+		for _, fqdn := range fqdns {
+			provisioner.StopDelegation(fqdn)
+		}
+	})
+}
+
 // At its start the parent takes up every delegation decided and not
 // completed, with the same write, once its PowerDNS client is wired (main.go
 // builds the handler, whose restoreFromStore takes them up, and wires the
@@ -220,6 +232,7 @@ func TestRestoreTakesUpADelegationDecidedAndNotCompleted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	endDelegations(t, "towed.omani.works", "tdone.omani.works", "tbfor.omani.works", "twipd.omani.works")
 	owed := provisioner.ZoneDelegation{Decision: provisioner.ZoneDelegated}
 	for id, c := range map[string]struct {
 		fqdn, status string
@@ -236,6 +249,8 @@ func TestRestoreTakesUpADelegationDecidedAndNotCompleted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Ended before the store's folder is removed, whatever the test saw of it.
+	t.Cleanup(func() { provisioner.StopDelegation("towed.omani.works") })
 	h := NewWithStore(silentLogger(), &fakePDM{}, st)
 	h.suppressPostHandoverHooks = true
 	client := &delegationZoneClient{hosted: map[string]bool{"omani.works.": true}}

@@ -39,7 +39,12 @@ func readFile(p string) []byte {
 }
 
 // randomPackage is the one OpenTofu provider package the fixture lists, at its origin.
-const randomPackage = "ghcr.io/openova-io/tofu-providers/hashicorp/random:3.9.1@sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e"
+// randomByDigest is where the workflow publishes the same package by its digest.
+const (
+	randomDigest   = "20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e"
+	randomPackage  = "ghcr.io/openova-io/tofu-providers-2/hashicorp/random:3.9.1@sha256:" + randomDigest
+	randomByDigest = "ghcr.io/openova-io/tofu-providers/hashicorp/random:digest-" + randomDigest + "@sha256:" + randomDigest
+)
 
 // registry is the stand-in registry: every reference the fixture names, and
 // its digest.
@@ -53,7 +58,7 @@ func registry() map[string]string {
 		// The fixture names it below the parent's project of docker.io.
 		"docker.io/library/busybox:1.36":                   dg("6"),
 		"xpkg.upbound.io/upbound/provider-opentofu:v1.0.0": dg("7"),
-		randomPackage: strings.SplitN(randomPackage, "@", 2)[1],
+		randomPackage: "sha256:" + randomDigest, randomByDigest: "sha256:" + randomDigest,
 	}
 }
 
@@ -75,6 +80,7 @@ func testDeps(reg map[string]string, charts string) deps {
 		download: func(_ context.Context, url string) ([]byte, error) {
 			return []byte("the file at " + url + "\n"), nil
 		},
+		platforms: func(context.Context, ref, string) ([]string, error) { return nodePlatforms, nil },
 	}
 }
 
@@ -239,7 +245,7 @@ func TestBuildListsEveryKitChart(t *testing.T) {
 		"node-artifact openova-io/node-artifacts/k3s-install " + node("k3s-install:v1.32.9-k3s1") + " v1.32.9-k3s1",
 		"image openova-io/openova/beta-worker " + dg("3") + " 0.4.0",
 		"image openova-io/openova/sovereign-ops " + dg("5") + " abc1234", "provider-pack openova-io/provider-packs/example " + packDigest + " 1.4.0",
-		"tofu-provider openova-io/tofu-providers/hashicorp/random sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e 3.9.1",
+		"tofu-provider openova-io/tofu-providers-2/hashicorp/random sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e 3.9.1",
 		"image proxy-dockerhub/fixture/alpha " + dg("1") + " 1.2.3", "image proxy-dockerhub/library/busybox " + dg("6") + " 1.36",
 		"image proxy-ghcr/fixture/gamma " + dg("4") + " 0.3.0", "image proxy-k8s/fixture/beta " + dg("b") + " 2.0.0",
 		"image proxy-quay/fixture/standby " + dg("2") + " 4.5", "xpkg proxy-xpkg/upbound/provider-opentofu " + dg("7") + " v1.0.0",
@@ -268,7 +274,7 @@ func TestBuildListsEveryKitChart(t *testing.T) {
 	}
 	cm := readFile(filepath.Join(out, "kit", "clusters", "_template", "bootstrap-kit", "sovereign-release.yaml"))
 	k := readFile(filepath.Join(out, "kit", "clusters", "_template", "bootstrap-kit", "kustomization.yaml"))
-	if !strings.Contains(string(cm), "  RELEASE_RUNNING_VERSION: \"1.4.0\"\n  GITOPS_REVISION: \"v1.4.0\"\n  REGISTRY_PATH_TOFU_PROVIDERS: \"openova-io/tofu-providers\"\n") || !strings.Contains(string(cm), "commit "+sha) ||
+	if !strings.Contains(string(cm), "  RELEASE_RUNNING_VERSION: \"1.4.0\"\n  GITOPS_REVISION: \"v1.4.0\"\n  REGISTRY_PATH_TOFU_PROVIDERS: \"openova-io/tofu-providers-2\"\n") || !strings.Contains(string(cm), "commit "+sha) ||
 		!strings.Contains(string(k), "- 03-sovereign-object.yaml\n- sovereign-release.yaml\n") {
 		t.Errorf("sovereign-release.yaml:\n%s\nkustomization.yaml:\n%s", cm, k)
 	}

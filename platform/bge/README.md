@@ -4,7 +4,7 @@ Embeddings and reranking on CPU: one Infinity server (github.com/michaelfeil/inf
 
 ## Role in Catalyst
 
-An AI-service Blueprint (`class: ai-service`) of the platform's model plane, not an Application a User installs. The platform's model gateway is its one caller: the Service is `ClusterIP`, and the chart renders no `HTTPRoute`, `Ingress`, `Gateway` or `GRPCRoute`. The kit's target namespace is `model-serving`. See [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) for where model services sit.
+An AI-service Blueprint (`class: ai-service`, `visibility: unlisted`) of the platform's model plane, not an Application a User installs: the kit installs it, and the cutover copies its images to a region only while its kit key is on. The platform's model gateway is its one caller: the Service is `ClusterIP`, and the chart renders no `HTTPRoute`, `Ingress`, `Gateway` or `GRPCRoute`. The kit's target namespace is `model-serving`. See [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) for where model services sit.
 
 Routes: `POST /v1/embeddings` (`{model, input}`), `POST /v1/rerank` (`{model, query, documents, top_n}` to `{results: [{index, relevance_score}]}`), and `GET /health` for the probes. `usage.prompt_tokens` counts tokens (`--lengths-via-tokenize`), which the gateway's meter reads.
 
@@ -14,7 +14,7 @@ The Blueprint's `configSchema` (`blueprint.yaml`) is the chart's parameters; the
 
 | Value | Meaning |
 |---|---|
-| `home`, `enabled` | Set by the kit slot. Both true: the chart renders its workloads. Otherwise it renders the Namespace only. |
+| `home`, `enabled` | Set by the kit slot. Both true: the chart renders its workloads. Otherwise it renders the Namespace only. The release of an Application renders no Namespace: it installs into the Organization's own (ADR-0070). |
 | `embedding` | `source`, `revision`, `servedName`, `dimensions`. Default: `hf://ibm-granite/granite-embedding-107m-multilingual` at `d6cffd33…`, 384 dimensions. |
 | `reranker` | Optional. `source`, `revision`, `servedName`. Default: `hf://cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` at `1427fd65…`. |
 | `cache` | Optional weights claim: `sizeGi` (at least 10), `storageClass`. Without it, an emptyDir of 10Gi. |
@@ -23,7 +23,7 @@ A `source` is never a floating reference: `oci://<host>/<path>@sha256:<64 hex>` 
 
 Outside the schema: `image`, `port` (7997), `resources` (2 to 4 CPUs, 5 to 8Gi of memory), `imagePullSecrets` (`ghcr-pull`), `hubToken.secretProviderClass`, `networkPolicy`, `functionTest`.
 
-**Model image.** An `oci://` model is an image of the Sovereign's registry with one layer over `scratch`: the model's files, readable by every user, in `/model`, and a statically linked `/bin/cp` (for example busybox's). An init container runs `/bin/cp -R /model/. /models/<embedding|reranker>`; the kubelet pulls the image, so the Pod needs no egress for it, and the server reads the weights read-only with the hub switched off. The bootstrap kit uses this form: `tools/guards/cmd/model-images` lists its model images with the revision and the checksum of every file, and builds them; the workflow `mirror-model-images.yaml` publishes and signs them. They are images of the release, so the cutover copies them into the Sovereign's own registry.
+**Model image.** An `oci://` model is an image of the Sovereign's registry with one layer over `scratch`: the model's files, readable by every user, in `/model`, and a statically linked `/bin/cp` (for example busybox's). An init container runs `/bin/cp -R /model/. /models/<embedding|reranker>`; the kubelet pulls the image, so the Pod needs no egress for it, and the server reads the weights read-only with the hub switched off. The bootstrap kit uses this form: `tools/guards/cmd/model-images` lists its model images with the revision and the checksum of every file, and builds them; the workflow `mirror-model-images.yaml` publishes and signs them. They are images of the release, so the cutover copies them into the Sovereign's own registry while the capability is on; switched on later, slot 06d fetches them first.
 
 **hf:// models.** The server fetches the pinned revision itself into the weights volume. That needs `networkPolicy.hubEgress: true` (default false; with the policy on and it false, an `hf://` source is refused at render). A gated model's token is one file: `hubToken.secretProviderClass` names a SecretProviderClass of the release namespace whose object `hf-token` the Secrets Store CSI driver mounts as `/var/run/secrets/openova/hf-token` (`HF_TOKEN_PATH`). No credential is a value, and the chart reads no Secret.
 

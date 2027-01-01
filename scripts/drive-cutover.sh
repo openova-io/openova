@@ -36,7 +36,7 @@ API_NS=catalyst-system; RUNNER_NS=catalyst; CM_NS=catalyst
 FQDN="$(kubectl -n "$CM_NS" get cm self-sovereign-cutover-status -o jsonpath='{.data.sovereignFQDN}' 2>/dev/null || true)"
 [ -n "$FQDN" ] || FQDN="$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}' 2>/dev/null | sed -E 's/^catalyst-([a-z0-9]+)-.*/\1/')"
 
-rtok(){ kubectl -n "$RUNNER_NS" create token bp-self-sovereign-cutover-runner --duration=1800s 2>/dev/null; }
+rtok(){ kubectl -n "$RUNNER_NS" create token bp-self-sovereign-cutover-runner --audience=catalyst-cutover-trigger --duration=1800s 2>/dev/null; }
 capod(){ kubectl -n "$API_NS" get pods -o name --request-timeout=15s 2>/dev/null | grep -m1 catalyst-api | cut -d/ -f2; }
 trigger(){ local p; p="$(capod)"; [ -n "$p" ] || return 1
   kubectl -n "$API_NS" exec "$p" --request-timeout=40s -- sh -c \

@@ -168,6 +168,9 @@ var n164Edges = []n164Edge{
 	{from: "cnpg", to: "cnpg", port: 5432, peer: true},
 	{from: "cnpg-system", to: "cnpg", port: 8000},
 	{from: "opentelemetry", to: "cnpg/cnpg.io/podRole=instance", port: 9187},
+	// Continuum reads there whether the pair's other member streams (CTL-828).
+	{from: "catalyst-system/app.kubernetes.io/name=continuum-controller", to: "cnpg/cnpg.io/podRole=instance", port: 9187},
+	{from: "catalyst-system/app.kubernetes.io/name=continuum-controller", to: "org/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "cnpg", port: 8000},
 	{from: "cnpg", to: "entity:kube-apiserver", port: 443},
 	{from: "cnpg", to: "entity:kube-apiserver", port: 6443},
@@ -193,6 +196,8 @@ var n164Edges = []n164Edge{
 	{from: "cnpg/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "org-services/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "chargeback/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "ate-system/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "ops-records/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "shared-data", to: "openbao", port: 8200},
 	{from: "shared-data", to: "openbao", port: 8202},
 	{from: "shared-data", to: "entity:kube-apiserver", port: 443},
@@ -229,7 +234,7 @@ var n164Edges = []n164Edge{
 	{from: "entity:host", to: "external-dns", port: 7979},
 	{from: "external-dns", to: "entity:kube-apiserver", port: 443},
 	{from: "external-dns", to: "entity:kube-apiserver", port: 6443},
-	{from: "entity:host", to: "reflector", port: 25080},
+	{from: "entity:host", to: "reflector", port: 8080},
 	{from: "reflector", to: "entity:kube-apiserver", port: 443},
 	{from: "reflector", to: "entity:kube-apiserver", port: 6443},
 	// catalyst: what every pod of the cutover reaches (step 6 adds the
@@ -270,6 +275,7 @@ var n164Edges = []n164Edge{
 	{from: "entity:remote-node", to: "catalyst-system", port: 8080},
 	{from: "chargeback", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
 	{from: "opentelemetry", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	{from: "opentelemetry", to: "catalyst-system/app.kubernetes.io/name=continuum-controller", port: 9090},
 	{from: "model-gateway", to: "catalyst-system", port: 8080},
 	{from: "org", to: "catalyst-system", port: 8080, peer: true},
 	{from: "catalyst-system", to: "catalyst-system", port: 8082, peer: true},
@@ -374,10 +380,13 @@ var n164Edges = []n164Edge{
 // billing engine admits the billing service of org-services by the L7 rule of
 // its chart; catalyst-api admits the billing service's pods, for the committed
 // offer (BSS-104), by baseline-allow-billing-offer of its own chart
-// (products/catalyst/chart/templates/org-services/billing-offer-ingress.yaml).
+// (products/catalyst/chart/templates/org-services/billing-offer-ingress.yaml),
+// and auth's, for the storefront's sign-in code (SVC-621), by
+// baseline-allow-gateway-org-stream.
 var n164EgressOnly = []n164Edge{
 	{from: "org-services", to: "chargeback", port: 8080, peer: true},
 	{from: "org-services/app=org-billing", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	{from: "org-services/app=org-auth", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
 }
 
 // n164Unconfigured are flows no allow object of the ring may admit, judged on
@@ -385,7 +394,8 @@ var n164EgressOnly = []n164Edge{
 // Service, and Grafana, which signs on at auth.<fqdn> through the gateway; the
 // pods of kube-system but the Hubble UI's sign-on proxy; the collector, to
 // which no workload of catalyst-system sends; the continuum controller, which
-// opens no connection to the pair; the databases of shared-data whose slots
+// opens no database connection to the pair (it reads the instances' metrics);
+// the databases of shared-data whose slots
 // reflect a Secret that no consumer reads; the operator's metrics port, which
 // nothing scrapes; the namespace catalyst, which dials nothing of
 // catalyst-system; the namespace default, on the main port of each namespace
@@ -405,7 +415,9 @@ var n164EgressOnly = []n164Edge{
 // cluster port of a server (SOV-420: the step alone, on the API port alone);
 // and another node, to a PowerDNS pod that is not a name server, and any peer
 // but cert-manager's controller of this cluster, to the server's port 5353;
-// and a pod of platform but the mail server's setup Job, to catalyst-api.
+// and a pod of platform but the mail server's setup Job, to catalyst-api;
+// and the collector, to the metrics port of a pod of catalyst-system that is
+// not the continuum controller.
 var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
@@ -420,6 +432,7 @@ var n164Unconfigured = []n164Edge{
 	{from: "kube-system", to: "keycloak", port: 8080},
 	{from: "catalyst-system", to: "opentelemetry", port: 4317},
 	{from: "catalyst-system", to: "opentelemetry", port: 4318},
+	{from: "opentelemetry", to: "catalyst-system", port: 9090},
 	{from: "catalyst-system", to: "cnpg", port: 5432},
 	{from: "org-services", to: "shared-data", port: 5432},
 	// Of openbao the server pods alone, and of the databases org-pg alone.
@@ -454,7 +467,7 @@ var n164Unconfigured = []n164Edge{
 	{from: "default", to: "external-dns", port: 7979},
 	{from: "default", to: "catalyst-system", port: 8080},
 	{from: "default", to: "org-services", port: 8080},
-	{from: "default", to: "reflector", port: 25080},
+	{from: "default", to: "reflector", port: 8080},
 	{from: "catalyst", to: "dns:github.com", port: 443},
 	{from: "catalyst", to: "dns:ghcr.io", port: 443},
 	{from: "catalyst", to: "dns:harbor.openova.io", port: 443},
@@ -1714,9 +1727,10 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	// The collector's rule on 4317 admits the traces of the agent runtimes of the
 	// Organizations (AIP-280). Keycloak's egress rule on 8081 reaches the
 	// authorization listener of the open-banking product (NET-171), its pods
-	// alone.
-	if want := []string{"catalyst-system ingress 8080/TCP org,corporate both", "keycloak egress 8081/TCP org,corporate both pods fingate.openova.io/listener=authz", "keycloak ingress 8080/TCP org,corporate both", "opentelemetry ingress 4317/TCP org,corporate local", "seaweedfs ingress 8333/TCP org,corporate local"}; !slices.Equal(orgRules, want) {
-		t.Errorf("the rules of the whole render that name the Organizations are %q; want %q (an ingress rule each and Keycloak's egress rule to the authorization listener, of the tiers org and corporate; those of the ring of either region)", orgRules, want)
+	// alone. The continuum controller reads the metrics of the database instances
+	// of the Organizations on 9187 (ADR-0054).
+	if want := []string{"catalyst-system egress 9187/TCP org,corporate local pods cnpg.io/podRole=instance", "catalyst-system ingress 8080/TCP org,corporate both", "keycloak egress 8081/TCP org,corporate both pods fingate.openova.io/listener=authz", "keycloak ingress 8080/TCP org,corporate both", "opentelemetry ingress 4317/TCP org,corporate local", "seaweedfs ingress 8333/TCP org,corporate local"}; !slices.Equal(orgRules, want) {
+		t.Errorf("the rules of the whole render that name the Organizations are %q; want %q (an ingress rule each, Keycloak's egress rule to the authorization listener and Continuum's to the database instances' metrics, of the tiers org and corporate; those of the ring of either region)", orgRules, want)
 	}
 
 	// 5. The cloud's API ranges: one rule, catalyst-system's, on 443 alone.

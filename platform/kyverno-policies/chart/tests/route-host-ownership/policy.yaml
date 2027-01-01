@@ -18,7 +18,7 @@ metadata:
       host of an Organization and the platform's own hosts admit routes of the
       platform's namespaces only, and a route that names no host is refused.
       Gateways and ListenerSets are written in the platform's namespaces only.
-    catalyst.openova.io/reports-read-checksum: "0a6e9e930b715f2f"
+    catalyst.openova.io/reports-read-checksum: "6bcfde74b9be2bd3"
 spec:
   # HARDCODED Deny — NOT the bootstrap-window helper. See the header comment.
   validationActions: [Deny]

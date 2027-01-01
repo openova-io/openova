@@ -1,0 +1,2 @@
+# An installation on a given machine (INF-635) needs control groups version 2.
+systemd.unified_cgroup_hierarchy=1

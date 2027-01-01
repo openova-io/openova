@@ -1,0 +1,11 @@
+{
+  "holds": "Every internal route of the control plane names the audience its callers' tokens must carry, and every caller asks for it",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "internal-route-audience"
+      ]
+    }
+  ]
+}

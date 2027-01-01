@@ -1,0 +1,83 @@
+# Build machine-image: the image of a bare-metal server for a cloud that has none
+# (infra/machine-images; its README.md says what is in it and how an owner makes and uses it).
+#
+# The job program tests the Go program that the image carries. The job image makes the image from
+# the pinned packages as an owner would and starts it in emulated arm64 servers without a cloud:
+# the login by the given key, a refused password, a second start, the network from the cloud's own
+# description, the report when no disk is there, the storage drivers in the start-up image.
+#
+# It publishes nothing and is given no secret: an owner makes the image, checks it with the same
+# trials and gives it to the own cloud. It needs no hardware virtualisation, and it is slow for
+# that reason; the path filter keeps it off every other pull request.
+#
+# Run by hand with the input `without`, it makes an image without one step of the recipe and is
+# green when the trial of that step is red (prove.sh).
+name: Build machine-image
+
+on:
+  pull_request:
+    paths:
+      - 'infra/machine-images/**'
+      - '.github/workflows/build-machine-image.yaml'
+  workflow_dispatch:
+    inputs:
+      without:
+        description: 'Prove one trial: a step of the recipe to leave out (empty: build and try the image)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  program:
+    name: vet and test machine-start
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: infra/machine-images/machine-start/go.mod
+          cache: false
+      # The test of the refused drivers asks the real depmod and modprobe; without them it is red.
+      - name: Install kmod
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends kmod
+      - name: Vet and test
+        run: |
+          set -euo pipefail
+          cd infra/machine-images/machine-start
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -count=1 ./...
+
+  image:
+    name: Make the image and start it
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: infra/machine-images/machine-start/go.mod
+          cache: false
+      - name: Install the emulator
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils \
+            mtools e2fsprogs cpio xz-utils openssh-client curl
+      - name: Make the image
+        if: inputs.without == ''
+        run: infra/machine-images/build.sh "$RUNNER_TEMP/machine-image"
+      - name: Start it without a cloud
+        if: inputs.without == ''
+        run: infra/machine-images/trial.sh "$RUNNER_TEMP/machine-image/image.qcow2"
+      - name: Prove that the trial of one step can fail
+        if: inputs.without != ''
+        env:
+          WITHOUT: ${{ inputs.without }}
+        run: infra/machine-images/prove.sh "$RUNNER_TEMP/machine-image" "$WITHOUT"

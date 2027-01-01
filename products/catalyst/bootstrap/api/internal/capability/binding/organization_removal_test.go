@@ -288,11 +288,23 @@ func TestRemoveOrganization_AnotherTenantsOrganizationStays(t *testing.T) {
 	s.Put(intent.OfferRepo, intent.OrganizationPath(sharedFQDN, "acme"), record)
 	n := len(s.Commits())
 	out, err := s.remove("t-1")
-	if err != nil || !out.Outcome.Noop || !out.RecordGone || len(out.Standing) != 0 {
+	if err != nil || !out.Outcome.Noop || !out.RecordGone || !out.Another || len(out.Standing) != 0 {
 		t.Fatalf("%+v, %v; want nothing to do", out, err)
 	}
 	if len(s.Commits()) != n || !s.record(t) || len(s.files(t)) != 1 || !inPlace(t, s, selfHosted.Module, site) {
 		t.Fatal("the removal of tenant t-1 changed the Organization of tenant t-2")
+	}
+}
+
+// TestOfAnotherRecord — only two ids that differ are two records.
+func TestOfAnotherRecord(t *testing.T) {
+	for _, c := range []struct {
+		label, tenant string
+		want          bool
+	}{{"t-2", "t-1", true}, {"t-1", "t-1", false}, {"", "t-1", false}, {"t-1", "", false}, {"", "", false}} {
+		if got := OfAnotherRecord(c.label, c.tenant); got != c.want {
+			t.Errorf("label %q, caller %q: %v, want %v", c.label, c.tenant, got, c.want)
+		}
 	}
 }
 

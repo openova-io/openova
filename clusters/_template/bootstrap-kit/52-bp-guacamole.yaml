@@ -215,7 +215,7 @@ spec:
     # skips crds/ on an upgrade unless this says CreateReplace.
     crds: CreateReplace
     # The upgrade first waits, 5 minutes at most, until slot 63 has written
-    # the recordings binding below; till then the running controller keeps its
+    # the recordings bindings (controller and frame renderer); till then the running controller keeps its
     # Pod and its binding. A failed upgrade is tried again without an end, at
     # first within seconds, later at most 15 minutes apart. Flux rolls back
     # before each try; after a failed wait that restarts nothing, as the

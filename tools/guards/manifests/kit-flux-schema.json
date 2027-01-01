@@ -1,0 +1,11 @@
+{
+  "holds": "Every HelmRelease and Flux Kustomization of the kit holds only fields that the oldest Flux which applies it declares, so an older installation takes the release",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "kit-flux-schema"
+      ]
+    }
+  ]
+}

@@ -93,7 +93,8 @@ func credentials(cp providers.CloudProvider, name string, body map[string]string
 // CallCredentials is Credentials stamped with the settings of the cloud calls
 // of the deployment's installation, or the error that says why it has none
 // (provisioner.StampRecordCloudCall, CLD-162); a body that names a setting is
-// refused and nothing is resolved. It is a Resolve.
+// refused and nothing is resolved, and so is one that names another machine
+// than the record. It is a Resolve.
 func CallCredentials(cp providers.CloudProvider, name string, body map[string]string, depReq provisioner.Request, workdir string) (map[string]string, *providers.FieldError) {
 	return callCredentials(cp, name, body, depReq, workdir, true)
 }
@@ -109,8 +110,45 @@ func callCredentials(cp providers.CloudProvider, name string, body map[string]st
 	if fe := provisioner.RefuseCloudCallKeys(body); fe != nil {
 		return nil, fe
 	}
+	if fe := anotherMachine(cp, body, depReq); fe != nil {
+		return nil, fe
+	}
 	creds := credentials(cp, name, body, depReq, workdir, useOperator)
 	return creds, provisioner.StampRecordCloudCall(context.Background(), name, depReq.Installation, creds)
+}
+
+// anotherMachine refuses a body that names another machine than the record
+// (providers.MachineNamer). The text holds neither value.
+func anotherMachine(cp providers.CloudProvider, body map[string]string, depReq provisioner.Request) *providers.FieldError {
+	m, ok := cp.(providers.MachineNamer)
+	if !ok {
+		return nil
+	}
+	for _, k := range m.MachineFields() {
+		given, recorded := strings.TrimSpace(body[k]), strings.TrimSpace(depReq.Credential(k))
+		if given != "" && recorded != "" && given != recorded {
+			return &providers.FieldError{Field: k, Message: "is not the one this deployment was installed with, so it can be another machine: nothing was done. Leave the field out, the record has it"}
+		}
+	}
+	return nil
+}
+
+// WithCallCredentials returns a copy of req that carries the credentials the
+// calls resolved, in the form of a create: what a wipe keeps sealed, so that it
+// goes on with them after a restart of the process.
+func WithCallCredentials(req provisioner.Request, calls []Call) provisioner.Request {
+	req.CredentialsByProvider = nil
+	for k, c := range calls {
+		if k == 0 {
+			req.Credentials = maps.Clone(c.Creds)
+			continue
+		}
+		if req.CredentialsByProvider == nil {
+			req.CredentialsByProvider = map[string]map[string]string{}
+		}
+		req.CredentialsByProvider[c.Provider()] = maps.Clone(c.Creds)
+	}
+	return req
 }
 
 // WipeBody is the body of a wipe: the credentials of the deployment's clouds
@@ -122,12 +160,15 @@ type WipeBody struct {
 	CredentialsByProvider map[string]map[string]string `json:"credentialsByProvider,omitempty"`
 }
 
+// nothingRemoved is in every refusal of a wipe.
+const nothingRemoved = "Nothing was removed"
+
 // Refused returns why a wipe may not start: the first cloud, in the order of
 // the calls, whose credentials did not resolve or lack a required one, or nil.
 func Refused(calls []Call, ownOnly bool) *providers.FieldError {
 	for k, c := range calls {
 		if c.Err != nil {
-			return c.Err
+			return &providers.FieldError{Field: c.Err.Field, Message: "the access to the cloud " + strconv.Quote(c.Provider()) + " cannot be used: " + c.Err.Message + ". " + nothingRemoved}
 		}
 		if fe := NoAccess(k, c, ownOnly); fe != nil {
 			return fe
@@ -178,7 +219,7 @@ func NoAccess(k int, c Call, ownOnly bool) *providers.FieldError {
 	}
 	return &providers.FieldError{Field: field, Message: "the wipe has no access to the cloud " + strconv.Quote(p) + ": " + missing.Message +
 		". Looked for in the request (" + field + "), the installation's record, the variables file of its work folder and " + mounted +
-		". Nothing was removed; send the field, or have the parent's own access mounted, and ask for the wipe again"}
+		". " + nothingRemoved + "; send the field, or have the parent's own access mounted, and ask for the wipe again"}
 }
 
 // MissingCredential returns the first credential field that the cloud

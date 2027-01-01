@@ -1031,7 +1031,7 @@ def check(n, name, replica, sync_to, applied):
     if sync_to is None:
         assert syn is None, (n, syn)
     else:
-        assert syn['standbyNamesPre'] == [sync_to] and syn['dataDurability'] == 'required', (n, syn)
+        assert syn['dataDurability'] == 'required' and s['replica']['source'] == sync_to, (n, syn)
     kinds = {(d['kind'], d['metadata']['name']) for d in docs(n)}
     for k, nm in kinds:
         assert k != 'Continuum', (n, 'the region file carries the Continuum; the chart renders none')
@@ -1053,6 +1053,71 @@ if helm template cnpg-pair . --namespace cnpg $D26 --set openova.topology.mode=a
 fi
 grep -q 'neither cnpgPair.primary.region' "$TMP/c27-typo.err" || { cat "$TMP/c27-typo.err" >&2; echo "FAIL: Case 27 error message." >&2; exit 1; }
 echo "  PASS (self picks the pinned half · primary→member, token only on the promoted member · sync fence follows the primary · applied-primary annotation · no actors, no DR seams, no chart Continuum · outside region fails)"
+
+# ── Case 27b: CTL-828 ADR-0054 — where a write is confirmed ─────────────
+# Under the contract Continuum's mark database.topology.peerStandby decides
+# whether a write also waits for the other region. Assert, from both sides:
+#   - no mark (the first start, and after a recorded loss): one more instance of
+#     the own region confirms, level remote_apply, the other region is not named;
+#   - mark: the other region AND one more own instance, level on; the name is the
+#     one Continuum checks (spec.replica.source);
+#   - one instance: nothing without the mark, the other region alone with it;
+#   - two instances: the fence from before, whatever the mark, and no rule;
+#   - async: no fence and no rule; a standby never renders a fence;
+#   - both halves let the continuum-controller read 9187 (the first half keeps
+#     its rule for 5432, the older streaming probe).
+echo "[render] Case 27b: ADR-0054 — the other region and one more own instance confirm a write"
+MK="--set database.topology.peerStandby=true"
+one="--set cnpgPair.primary.instances=1 --set cnpgPair.replica.instances=1"
+two="--set cnpgPair.primary.instances=2 --set cnpgPair.replica.instances=2"
+D27="$D26"
+D26="$D27 $MK";                 render27 c27b-a-marked "$A27" "$A27"; render27 c27b-b-marked "$B27" "$B27" TOK-A
+                                render27 c27b-b-standby "$B27" "$A27"
+D26="$D27 $one";                render27 c27b-one "$A27" "$A27"
+D26="$D27 $one $MK";            render27 c27b-one-marked "$A27" "$A27"
+D26="$D27 $two";                render27 c27b-two "$A27" "$A27"
+D26="$D27 $two $MK";            render27 c27b-two-marked "$A27" "$A27"
+D26="$D27 $MK --set cnpgPair.replication.mode=async"; render27 c27b-async "$A27" "$A27"
+D26="$D27"
+# The fence of the one Cluster in a render, its commit level, the rule annotation,
+# and whether the name it waits for is the one Continuum checks.
+fence27() { # $1=render $2=want synchronous $3=want synchronous_commit $4=want annotation
+  local got want
+  got="$(yq -o=json -I=0 'select(.kind == "Cluster")' "$TMP/$1.yaml" | jq -cS '.spec.replica.source as $s | .spec.postgresql as $p
+    | [$p.synchronous, $p.parameters.synchronous_commit, .metadata.annotations["openova.io/peer-standby-rule"], ($p.synchronous.standbyNamesPre // [$s]) == [$s]]')"
+  want="$(jq -ncS "[$2, $3, $4, true]")"
+  [ "$got" = "$want" ] || { echo "FAIL: Case 27b $1: got $got, want $want" >&2; exit 1; }
+}
+# The rule that lets the continuum-controller in, with the ports it opens.
+reads27() { # $1=render $2=want ports
+  local cluster got want
+  cluster="$(yq -N 'select(.kind == "Cluster") | .metadata.name' "$TMP/$1.yaml")"
+  got="$(yq -o=json -I=0 'select(.kind == "NetworkPolicy")' "$TMP/$1.yaml" | jq -ncS --arg c "$cluster" '[inputs
+    | select(.spec.podSelector == {matchLabels: {"cnpg.io/cluster": $c}}) | .spec.ingress[]? | select(tostring | contains("continuum-controller"))]')"
+  want="$(jq -ncS --argjson p "$2" '[{from: [{namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": "catalyst-system"}},
+    podSelector: {matchLabels: {"app.kubernetes.io/name": "continuum-controller"}}}], ports: [$p[] | {port: ., protocol: "TCP"}]}]')"
+  [ "$got" = "$want" ] || { echo "FAIL: Case 27b $1: Continuum's rule: got $got, want $want" >&2; exit 1; }
+}
+own='{method: "first", number: 1, dataDurability: "required"}'
+both() { echo "{method: \"first\", number: 2, dataDurability: \"required\", failoverQuorum: true, maxStandbyNamesFromCluster: 1, standbyNamesPre: [\"$1\"]}"; }
+peer="{method: \"first\", number: 1, dataDurability: \"required\", maxStandbyNamesFromCluster: 0, standbyNamesPre: [\"$R26\"]}"
+fence27 c27-a-primary   "$own"            '"remote_apply"' '"true"'
+fence27 c27-b-promote   "$own"            '"remote_apply"' '"true"'
+fence27 c27b-a-marked   "$(both "$R26")"  '"on"'           '"true"'
+fence27 c27b-b-marked   "$(both "$P26")"  '"on"'           '"true"'
+fence27 c27b-one        null              null             '"true"'
+fence27 c27b-one-marked "$peer"           '"on"'           '"true"'
+fence27 c27b-two        "$peer"           '"remote_apply"' null
+fence27 c27b-two-marked "$peer"           '"remote_apply"' null
+fence27 c27b-async      null              null             null
+for n in c27-b-standby c27b-b-standby; do
+  [ "$(yq -o=json -I=0 'select(.kind == "Cluster")' "$TMP/$n.yaml" | jq -c '.spec.postgresql | [.synchronous, .parameters.synchronous_commit]')" = '[null,null]' ] \
+    || { echo "FAIL: Case 27b $n: a standby renders a fence" >&2; exit 1; }
+done
+reads27 c27b-a-marked  '[5432, 9187]'
+reads27 c27b-b-marked  '[9187]'
+reads27 c27b-b-standby '[9187]'
+echo "  PASS (first start and recorded loss: own region · marked: other region + one own instance, level on · one instance · two instances and async keep the shape from before · Continuum reads 9187)"
 
 # ── Case 28: CTL-810 — no DR actor under the openova.topology contract ───
 # The contract is the production shape: slots 16a-16d merge the region file's

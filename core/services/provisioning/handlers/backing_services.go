@@ -36,7 +36,8 @@ type BackingServiceStatus struct {
 //
 // Response:
 //
-//	200 { services: [ { slug, pod_status, ready_replicas, total_replicas, image } ] }
+//	200 { services: [ { slug, pod_status, ready_replicas, total_replicas, image } ],
+//	      sign_in: "ready" | "pending" | "failed" | "off" | "unknown" }
 //	400 missing slug/services, or a slug that is not an Organization's
 //	401 no verified caller
 //	403 the caller is not a member of tenant_id, or the slug is another
@@ -83,19 +84,34 @@ func (h *Handler) GetTenantBackingServices(w http.ResponseWriter, r *http.Reques
 	// #4290: org-controller-owned `<slug>` host namespace (single boundary);
 	// the vCluster syncs backing-service pods up into it.
 	hostNS := slug
+	signIn := h.organizationSignIn(slug)
 	body, err := h.k8sGet(fmt.Sprintf("/api/v1/namespaces/%s/pods", hostNS))
 	if err != nil {
 		// Namespace-gone / tenant never provisioned / kube unreachable — be
 		// explicit but don't 500: the UI can render "unknown" rows.
 		out := buildUnknownStatuses(wanted)
-		respond.OK(w, map[string]any{"services": out})
+		respond.OK(w, map[string]any{"services": out, "sign_in": signIn})
 		return
 	}
 
+	services, err := podStatuses(body, wanted)
+	if err != nil {
+		services = buildUnknownStatuses(wanted)
+	}
+	respond.OK(w, map[string]any{"services": services, "sign_in": signIn})
+}
+
+// podStatuses reads the runtime state of each wanted slug out of the pod list
+// of the Organization's namespace. A pod belongs to a slug in one of two ways:
+// it is the workload of the product's Application, which runs natively in that
+// namespace, or the vCluster syncer wrote it and its inner name starts with
+// the slug.
+func podStatuses(body []byte, wanted map[string]bool) ([]BackingServiceStatus, error) {
 	var podList struct {
 		Items []struct {
 			Metadata struct {
-				Name string `json:"name"`
+				Name   string            `json:"name"`
+				Labels map[string]string `json:"labels"`
 			} `json:"metadata"`
 			Status struct {
 				Phase      string `json:"phase"`
@@ -115,9 +131,7 @@ func (h *Handler) GetTenantBackingServices(w http.ResponseWriter, r *http.Reques
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &podList); err != nil {
-		out := buildUnknownStatuses(wanted)
-		respond.OK(w, map[string]any{"services": out})
-		return
+		return nil, err
 	}
 
 	// Aggregate pods per service slug. vCluster syncs inner pods up to the host
@@ -142,14 +156,13 @@ func (h *Handler) GetTenantBackingServices(w http.ResponseWriter, r *http.Reques
 	}
 
 	for _, pod := range podList.Items {
-		podName, ok := vclusterInnerPodName(pod.Metadata.Name)
-		if !ok {
-			continue
+		prefix := nativeWorkloadSlug(pod.Metadata.Name, pod.Metadata.Labels, wanted)
+		if podName, ok := vclusterInnerPodName(pod.Metadata.Name); ok {
+			// Match against the requested slugs directly rather than splitting on
+			// the first `-`. Slugs contain dashes: splitting "uptime-kuma-8c8...-x-"
+			// on the first dash yields "uptime", which matches no requested slug.
+			prefix = matchWantedSlug(podName, wanted)
 		}
-		// Match against the requested slugs directly rather than splitting on
-		// the first `-`. Slugs contain dashes: splitting "uptime-kuma-8c8...-x-"
-		// on the first dash yields "uptime", which matches no requested slug.
-		prefix := matchWantedSlug(podName, wanted)
 		if prefix == "" {
 			continue
 		}
@@ -203,7 +216,18 @@ func (h *Handler) GetTenantBackingServices(w http.ResponseWriter, r *http.Reques
 			Image:         a.image,
 		})
 	}
-	respond.OK(w, map[string]any{"services": services})
+	return services, nil
+}
+
+// nativeWorkloadSlug returns the wanted product whose Application this native
+// pod is the workload of, or "" if there is none.
+func nativeWorkloadSlug(podName string, labels map[string]string, wanted map[string]bool) string {
+	for slug := range wanted {
+		if orgAppPodMatches(podName, labels, slug) {
+			return slug
+		}
+	}
+	return ""
 }
 
 // vclusterInnerPodName recovers the inner pod name from a vCluster-synced host

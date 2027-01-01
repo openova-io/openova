@@ -330,6 +330,11 @@ func TestRebootAgent_HoldIsNotReleasedWhileALeaseWriteFailsMidMove(t *testing.T)
 	if failed == 0 {
 		t.Fatal("no lease write was attempted while the writer failed: the test proves nothing")
 	}
+	for _, r := range []string{regionA, regionB} {
+		if held := conditionIn(t, w.ctl[r], "RebootAgentHeld"); held == nil || held["status"] != "True" {
+			t.Fatalf("%s holds the reboot agent and its status says %v", r, held)
+		}
+	}
 	// The writer recovers: the move converges and the hold is released.
 	fail = false
 	for i := 0; i < 40; i++ {

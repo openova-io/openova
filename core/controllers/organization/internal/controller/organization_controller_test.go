@@ -21,8 +21,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,6 +70,7 @@ type fakeKeycloak struct {
 	realms           map[string]bool // realm name -> exists
 	realmEnsureCalls int
 	realmDeleteCalls int
+	realmWant        OrganizationRealm
 	realmEnsureErr   error // when set, EnsureRealm returns it
 	realmDeleteErr   error // when set, DeleteRealm returns it
 
@@ -117,18 +120,19 @@ func (f *fakeKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p Re
 	return nil
 }
 
-func (f *fakeKeycloak) EnsureRealm(ctx context.Context, slug string) (string, error) {
+func (f *fakeKeycloak) EnsureRealm(ctx context.Context, want OrganizationRealm) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.realmEnsureCalls++
+	f.realmWant = want
 	if f.realmEnsureErr != nil {
 		return "", f.realmEnsureErr
 	}
 	if f.realms == nil {
 		f.realms = map[string]bool{}
 	}
-	f.realms[slug] = true
-	return slug, nil
+	f.realms[want.Slug] = true
+	return want.Slug, nil
 }
 
 func (f *fakeKeycloak) DeleteRealm(ctx context.Context, slug string) error {
@@ -580,13 +584,14 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 	scheme.AddKnownTypeWithName(environmentGVK, &unstructured.Unstructured{})
 	scheme.AddKnownTypeWithName(environmentGVK.GroupVersion().WithKind(environmentGVK.Kind+"List"), &unstructured.UnstructuredList{})
 	// Register the kinds Reconcile lists as unstructured: the Certificates of
-	// the console (the TLS step) and the HTTPRoutes of a teardown. On each List
+	// the console (the TLS step), the HTTPRoutes of a teardown and the
+	// databases of the websites (platform_standbys.go). On each List
 	// of an unstructured kind its scheme does not know, the fake client of
 	// controller-runtime v0.19 adds the list kind to that scheme, under a lock
 	// its Get does not take; a test that reads the fake while a manager
 	// reconciles then races on the scheme's map. Known here, before Build, the
 	// scheme is never written again.
-	for _, gvk := range []schema.GroupVersionKind{certificateGVK, httpRouteGVK} {
+	for _, gvk := range []schema.GroupVersionKind{certificateGVK, httpRouteGVK, cnpgClusterGVK} {
 		scheme.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
 		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
 	}
@@ -608,6 +613,7 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 		Client:                    cl,
 		Log:                       logr.Discard(),
 		Keycloak:                  kc,
+		Realms:                    kc,
 		GiteaClient:               gitea.New(gs.URL(), "test-token"),
 		GitWriter:                 gw,
 		HostCluster:               "ct-eu-mgt-prod",
@@ -690,8 +696,8 @@ func TestReconcile_HappyPath(t *testing.T) {
 	if gs.createRepos != 1 {
 		t.Errorf("expected 1 gitea repo create, got %d", gs.createRepos)
 	}
-	if gs.createFiles != 36 {
-		t.Errorf("expected 36 gitea file creates (namespace, intent-rbac [CTL-122], vcluster, resourcequota, limitrange, kustomization, platformquota + priorityclass + platform-scope-policy + platform-scope-rbac [#7067 platform admission scope], kubeconfig-mirror [ADR-0015], apps/networkpolicy, apps/kustomization, apps/namespace [#4991 vcluster-tier target ns], apps/storagequota [#6971 app-storage cap], host-apps/ciliumnetworkpolicy, host-apps/provisioning-rbac [#4991], host-apps/org-fence + host-apps/org-fence-api [NET-170], host-apps/agent-pod-fence + host-apps/agent-pod-workspace [SEC-627], host-apps/eso-stores [SEC-205], host-apps/kustomization, intent/.keep [CTL-122], + the 12 region-baseline copies of the apps + host-apps trees [ADR-0015]), got %d", gs.createFiles)
+	if gs.createFiles != 37 {
+		t.Errorf("expected 37 gitea file creates (namespace, intent-rbac [CTL-122], vcluster, resourcequota, planstorage [SVC-672 plan storage cap], limitrange, kustomization, platformquota + priorityclass + platform-scope-policy + platform-scope-rbac [#7067 platform admission scope], kubeconfig-mirror [ADR-0015], apps/networkpolicy, apps/kustomization, apps/namespace [#4991 vcluster-tier target ns], apps/storagequota [#6971 app-storage cap], host-apps/ciliumnetworkpolicy, host-apps/provisioning-rbac [#4991], host-apps/org-fence + host-apps/org-fence-api [NET-170], host-apps/agent-pod-fence + host-apps/agent-pod-workspace [SEC-627], host-apps/eso-stores [SEC-205], host-apps/kustomization, intent/.keep [CTL-122], + the 12 region-baseline copies of the apps + host-apps trees [ADR-0015]), got %d", gs.createFiles)
 	}
 	if gs.updateFiles != 0 {
 		t.Errorf("expected 0 file updates on first reconcile, got %d", gs.updateFiles)
@@ -1051,8 +1057,8 @@ func TestReconcile_GiteaOrgAlreadyExists(t *testing.T) {
 	if gs.createRepos != 1 {
 		t.Errorf("expected 1 repo create even with pre-existing org, got %d", gs.createRepos)
 	}
-	if gs.createFiles != 36 {
-		t.Errorf("expected 36 file creates even with pre-existing org, got %d", gs.createFiles)
+	if gs.createFiles != 37 {
+		t.Errorf("expected 37 file creates even with pre-existing org, got %d", gs.createFiles)
 	}
 }
 
@@ -1284,16 +1290,16 @@ func TestReconcile_TenantPublic_RendersHTTPRoute(t *testing.T) {
 	if pr["name"] != "cilium-gateway-console" || pr["namespace"] != "kube-system" {
 		t.Errorf("parentRef: got %+v, want cilium-gateway-console/kube-system", pr)
 	}
-	// #4186 console-route shape: 6 rules. The catch-all `/` → catalyst-ui
+	// #4186 console-route shape: 7 rules, one of them the closed internal prefix. The catch-all `/` → catalyst-ui
 	// is LAST; the auth/api/catalyst rules → catalyst-api. Crucially the
 	// /auth/org-handover endpoint (the secure marketplace→console session
 	// handoff, #4182) is routed to catalyst-api.
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	if len(rules) != 6 {
-		t.Fatalf("rules: got %d, want 6 (health/handover/internal/api/catalyst/catch-all)", len(rules))
+	if len(rules) != 7 {
+		t.Fatalf("rules: got %d, want 7 (health/handover/closed internal prefix/agent tokens/api/catalyst/catch-all)", len(rules))
 	}
 	// Last rule is the catch-all `/` → catalyst-ui.
-	lastBrs, _, _ := unstructured.NestedSlice(rules[5].(map[string]any), "backendRefs")
+	lastBrs, _, _ := unstructured.NestedSlice(rules[6].(map[string]any), "backendRefs")
 	if len(lastBrs) != 1 || lastBrs[0].(map[string]any)["name"] != "catalyst-ui" {
 		t.Errorf("catch-all rule backend: got %v, want catalyst-ui", lastBrs)
 	}
@@ -1338,10 +1344,10 @@ func TestReconcile_TenantPublic_RendersHTTPRoute(t *testing.T) {
 }
 
 // TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath
-// — CTL-205: the console route of an Organization holds exactly one rule for
-// the prefix /api/v1/internal/organizations, and it has no backendRefs, so the
-// gateway forwards nothing under it (the longest prefix wins over /api/);
-// every other rule keeps its backend.
+// — CTL-205, SVC-621, SVC-629: the console route of an Organization closes the
+// whole prefix /api/v1/internal with one rule that has no backendRefs, and
+// opens by an exact match only the paths that the API's list of internal routes
+// opens on a console host; every other rule keeps its backend.
 func TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath(t *testing.T) {
 	t.Parallel()
 	org := sampleOrg()
@@ -1357,24 +1363,56 @@ func TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath
 		t.Fatalf("get the console route: %v", err)
 	}
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	internal := 0
+	want := map[string]bool{"PathPrefix /api/v1/internal": false}
+	for _, path := range internalPathsOpenedOnConsoleHosts(t) {
+		want["Exact "+path] = true
+	}
+	seen := map[string]int{}
 	for i, rule := range rules {
 		m := rule.(map[string]any)
 		matches, _, _ := unstructured.NestedSlice(m, "matches")
 		_, hasBackends := m["backendRefs"]
-		value, _, _ := unstructured.NestedString(matches[0].(map[string]any), "path", "value")
-		switch {
-		case value == "/api/v1/internal/organizations" && (hasBackends || len(matches) != 1):
-			t.Errorf("rule %d = %v: the internal prefix must have one match and no backendRefs", i, m)
-		case value == "/api/v1/internal/organizations":
-			internal++
-		case !hasBackends:
-			t.Errorf("rule %d = %v lost its backend", i, m)
+		for _, match := range matches {
+			kind, _, _ := unstructured.NestedString(match.(map[string]any), "path", "type")
+			value, _, _ := unstructured.NestedString(match.(map[string]any), "path", "value")
+			wantBackends, listed := want[kind+" "+value]
+			switch {
+			case listed && (hasBackends != wantBackends || len(matches) != 1):
+				t.Errorf("rule %d = %v: want one match and backendRefs = %v", i, m, wantBackends)
+			case listed:
+				seen[kind+" "+value]++
+			case strings.HasPrefix(value, "/api/v1/internal"):
+				t.Errorf("rule %d = %v names an internal path that the list does not open on a console host", i, m)
+			case !hasBackends:
+				t.Errorf("rule %d = %v lost its backend", i, m)
+			}
 		}
 	}
-	if internal != 1 {
-		t.Fatalf("rules for /api/v1/internal/organizations = %d, want 1: %v", internal, rules)
+	for match := range want {
+		if seen[match] != 1 {
+			t.Errorf("rules for %s = %d, want 1: %v", match, seen[match], rules)
+		}
 	}
+}
+
+// internalPathsOpenedOnConsoleHosts are the `outside` lines of the API's list
+// of internal routes that name the console host.
+func internalPathsOpenedOnConsoleHosts(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile("../../../../../products/catalyst/bootstrap/api/cmd/api/testdata/internal-routes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opened []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if f := strings.Fields(line); len(f) > 3 && f[0] == "outside" && f[2] == "console" {
+			opened = append(opened, f[1])
+		}
+	}
+	if len(opened) == 0 {
+		t.Fatal("the list opens nothing on a console host: the test would check too little")
+	}
+	return opened
 }
 
 // TestReconcile_ConsoleServing_LandsEvenWhenAppProvisioningStepFails is the
@@ -1442,8 +1480,8 @@ func TestReconcile_ConsoleServing_LandsEvenWhenAppProvisioningStepFails(t *testi
 	}
 	// The route wires /auth/org-handover → catalyst-api (the sign-in path).
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	if len(rules) != 6 {
-		t.Fatalf("console route rules: got %d, want 6 (health/handover/internal/api/catalyst/catch-all)", len(rules))
+	if len(rules) != 7 {
+		t.Fatalf("console route rules: got %d, want 7 (health/handover/closed internal prefix/agent tokens/api/catalyst/catch-all)", len(rules))
 	}
 	handoverMatches, _, _ := unstructured.NestedSlice(rules[1].(map[string]any), "matches")
 	var sawOrgHandover bool
@@ -1558,8 +1596,8 @@ func TestReconcile_TenantPublic_ParentDomainSet_BackendPending(t *testing.T) {
 		t.Fatalf("console route MUST render while backendService is pending (#4186); get catalyst-system/%s: %v", wantName, err)
 	}
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	if len(rules) != 6 {
-		t.Fatalf("rules: got %d, want 6 console-route rules", len(rules))
+	if len(rules) != 7 {
+		t.Fatalf("rules: got %d, want 7 console-route rules", len(rules))
 	}
 }
 
@@ -1687,13 +1725,21 @@ func TestReconcile_PerOrgRealm_ErrorFailsReconcile(t *testing.T) {
 	}
 	// The Ready condition is downgraded to False/PerOrgRealmFailed (realm
 	// is auth-critical — unlike iac-bootstrap which is non-fatal).
-	if len(got.Status.Conditions) != 4 ||
+	if len(got.Status.Conditions) != 5 ||
 		got.Status.Conditions[0].Type != "Ready" ||
 		got.Status.Conditions[0].Status != "False" ||
 		got.Status.Conditions[0].Reason != "PerOrgRealmFailed" ||
 		got.Status.Conditions[2].Type != "IdentityReady" ||
-		got.Status.Conditions[3].Type != "TLSReady" {
+		got.Status.Conditions[3].Type != "TLSReady" ||
+		got.Status.Conditions[4].Type != "PerOrgRealmProvisioned" ||
+		got.Status.Conditions[4].Status != "False" ||
+		got.Status.Conditions[4].Message != "keycloak unreachable" {
 		t.Errorf("expected Ready=False/PerOrgRealmFailed, got %+v", got.Status.Conditions)
+	}
+	// The consoles read the realm's own state: a failed one is not "not
+	// reported yet".
+	if got.Status.PerOrgRealm.State != "Failed" || got.Status.PerOrgRealm.LastError == "" {
+		t.Errorf("status.perOrgRealm = %+v, want Failed with its reason", got.Status.PerOrgRealm)
 	}
 }
 
@@ -1763,6 +1809,61 @@ func TestReconcile_PerOrgRealm_FinalizerTeardown(t *testing.T) {
 	}
 }
 
+// TestReconcile_PerOrgRealm_RemovedWithTheSwitchOff: the realm holds people's
+// accounts, so an Organization that is deleted takes it along whatever
+// PerOrgRealmEnabled says that day, and stays, with the reason in its status,
+// for as long as Keycloak does not remove it.
+func TestReconcile_PerOrgRealm_RemovedWithTheSwitchOff(t *testing.T) {
+	t.Parallel()
+	ctx, key := context.Background(), client.ObjectKey{Name: "acme"}
+	r, _, kc := makeReconciler(t, sampleOrg())
+	r.PerOrgRealmEnabled = true
+	reconcileTwice(t, r, "acme")
+	if !kc.realms["acme"] {
+		t.Fatalf("precondition: realm should exist before delete, got %v", kc.realms)
+	}
+
+	r.PerOrgRealmEnabled = false
+	kc.realmDeleteErr = errors.New("keycloak does not answer")
+	var got orgapi.Organization
+	if err := r.Get(ctx, key, &got); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if err := r.Delete(ctx, &got); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	reconcile := func() {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}); err != nil {
+			t.Fatalf("delete reconcile: %v", err)
+		}
+	}
+
+	reconcile()
+	got = orgapi.Organization{}
+	if err := r.Get(ctx, key, &got); err != nil {
+		t.Fatalf("the Organization went before its realm: %v", err)
+	}
+	var said string
+	for _, c := range got.Status.Conditions {
+		if c.Type == TeardownConditionType && c.Reason == "WaitingForRealm" {
+			said = c.Message
+		}
+	}
+	if !strings.Contains(said, "keycloak does not answer") {
+		t.Errorf("the status does not say what the removal waits for: %+v", got.Status.Conditions)
+	}
+
+	kc.realmDeleteErr = nil
+	reconcile()
+	if kc.realms["acme"] {
+		t.Error("the realm stayed after its Organization was deleted")
+	}
+	if err := r.Get(ctx, key, &orgapi.Organization{}); err == nil {
+		t.Error("the Organization stayed after its realm was removed")
+	}
+}
+
 // TestReconcileTenantConsoleTLS_IssuesCertAndAppendsListener covers
 // issues #4075/#4241: when an Org picks a free-subdomain hostname under a
 // pool parent zone, reconcileTenantConsoleTLS MUST (1) issue a cert-manager
@@ -1805,7 +1906,7 @@ func TestReconcileTenantConsoleTLS_IssuesCertAndAppendsListener(t *testing.T) {
 			map[string]any{
 				"name":     "console-https",
 				"hostname": "*.omantel.biz",
-				"port":     int64(31443),
+				"port":     int64(8443),
 				"protocol": "HTTPS",
 			},
 		},
@@ -1839,6 +1940,16 @@ func TestReconcileTenantConsoleTLS_IssuesCertAndAppendsListener(t *testing.T) {
 	}
 	if secret, _, _ := unstructured.NestedString(cert.Object, "spec", "secretName"); secret != "org-wildcard-tls-acme-omani-homes" {
 		t.Errorf("cert secretName: got %q, want org-wildcard-tls-acme-omani-homes", secret)
+	}
+	// The Secret is copied into the Organization's own namespace and no other.
+	copied, _, _ := unstructured.NestedStringMap(cert.Object, "spec", "secretTemplate", "annotations")
+	if want := map[string]string{
+		"reflector.v1.k8s.emberstack.com/reflection-allowed":            "true",
+		"reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces": "acme",
+		"reflector.v1.k8s.emberstack.com/reflection-auto-enabled":       "true",
+		"reflector.v1.k8s.emberstack.com/reflection-auto-namespaces":    "acme",
+	}; !maps.Equal(copied, want) {
+		t.Errorf("cert secretTemplate annotations: got %v, want %v", copied, want)
 	}
 	if issuer, _, _ := unstructured.NestedString(cert.Object, "spec", "issuerRef", "name"); issuer != "letsencrypt-dns01-prod-own-zone" {
 		t.Errorf("cert issuerRef.name: got %q, want the configured letsencrypt-dns01-prod-own-zone", issuer)
@@ -1969,11 +2080,11 @@ func TestTeardownTenantNetworking_CascadesAndIsSelective(t *testing.T) {
 	gw.Object["spec"] = map[string]any{
 		"gatewayClassName": "cilium",
 		"listeners": []any{
-			map[string]any{"name": "console-https", "hostname": "*.omantel.biz", "port": int64(31443), "protocol": "HTTPS"},
-			map[string]any{"name": "console-https-acme", "hostname": "*.acme.omani.homes", "port": int64(31443), "protocol": "HTTPS"},
-			map[string]any{"name": "console-http-acme", "hostname": "*.acme.omani.homes", "port": int64(31080), "protocol": "HTTP"},
-			map[string]any{"name": "console-https-globex", "hostname": "*.globex.omani.homes", "port": int64(31443), "protocol": "HTTPS"},
-			map[string]any{"name": "console-http-globex", "hostname": "*.globex.omani.homes", "port": int64(31080), "protocol": "HTTP"},
+			map[string]any{"name": "console-https", "hostname": "*.omantel.biz", "port": int64(8443), "protocol": "HTTPS"},
+			map[string]any{"name": "console-https-acme", "hostname": "*.acme.omani.homes", "port": int64(8443), "protocol": "HTTPS"},
+			map[string]any{"name": "console-http-acme", "hostname": "*.acme.omani.homes", "port": int64(8080), "protocol": "HTTP"},
+			map[string]any{"name": "console-https-globex", "hostname": "*.globex.omani.homes", "port": int64(8443), "protocol": "HTTPS"},
+			map[string]any{"name": "console-http-globex", "hostname": "*.globex.omani.homes", "port": int64(8080), "protocol": "HTTP"},
 		},
 	}
 	if err := r.Create(ctx, gw); err != nil {

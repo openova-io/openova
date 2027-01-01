@@ -2,7 +2,8 @@
 // row; the title is the row id and its clause.
 import { test, expect } from '../fixtures.ts'
 import type { Page } from '@playwright/test'
-import { CANONICAL_MODES, RUN_TOKEN, applications, catalogItems, catalogNameOf, editorYaml, kube, list, openCatalog, str } from './lib.ts'
+import { chartRegistry, registryLogin, tokenAddress } from './judge.ts'
+import { CANONICAL_MODES, RUN_TOKEN, applications, catalogItems, catalogNameOf, editorYaml, getObj, kube, list, openCatalog, str } from './lib.ts'
 
 const grid = '[data-testid="sov-catalog-grid"]'
 const cards = `${grid} [data-testid^="sov-app-card-"]`
@@ -201,10 +202,40 @@ test('218 chepherd is installable from the catalog as an Application (bp-agenity
   await page.getByTestId('btn-cancel-instance').click()
 })
 
-test('R21 catalog-seed pins match the published ghcr chart versions: no inert lagging Blueprint CR', async ({ request }) => {
+/**
+ * The status a registry answers for a chart version, asked as Flux asks: the registry names its token address, the login
+ * buys a token there. Node's own fetch on purpose: the request fixture writes the headers it sends into the report.
+ */
+async function manifestStatus(host: string, repo: string, version: string, login: string): Promise<number> {
+  const ask = (authorization?: string) => fetch(`https://${host}/v2/${repo}/manifests/${version}`, {
+    method: 'HEAD',
+    headers: { Accept: 'application/vnd.oci.image.manifest.v1+json', ...(authorization ? { Authorization: authorization } : {}) },
+  })
+  const open = await ask()
+  if (open.status !== 401) return open.status
+  const basic = `Basic ${login}`
+  const address = tokenAddress(open.headers.get('www-authenticate') ?? '')
+  if (address === '') return (await ask(basic)).status
+  const answer = await fetch(address, { headers: { Authorization: basic } })
+  if (!answer.ok) return answer.status
+  const body = (await answer.json()) as { token?: string; access_token?: string }
+  return (await ask(`Bearer ${body.token ?? body.access_token ?? ''}`)).status
+}
+
+test('R21 catalog-seed pins match the chart versions published in the registry the Sovereign installs from: no inert lagging Blueprint CR', async () => {
   test.setTimeout(600_000)
   const bps = await list('a', 'blueprints.catalyst.openova.io')
   expect(bps.length, 'the Sovereign has Blueprint CRs').toBeGreaterThan(0)
+  // The chart packages are private: registry and pull login are the ones of the platform's own chart source
+  // (clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml).
+  const source = await getObj('a', 'helmrepositories.source.toolkit.fluxcd.io', 'flux-system', 'bp-catalyst-platform')
+  const registry = chartRegistry(str(source, 'spec.url'))
+  expect(registry, `the chart registry of the Sovereign (${str(source, 'spec.url')})`).not.toBeNull()
+  const { host, path } = registry as { host: string; path: string }
+  const pull = await getObj('a', 'secret', 'flux-system', str(source, 'spec.secretRef.name'))
+  const held = (pull as { data?: Record<string, string> } | null)?.data?.['.dockerconfigjson'] ?? ''
+  const login = held === '' ? '' : registryLogin(Buffer.from(held, 'base64').toString('utf8'), host)
+  expect(login !== '', `the pull Secret of the chart source holds a login for ${host}`).toBe(true)
   const missing: string[] = []
   for (const bp of bps) {
     const version = str(bp, 'spec.version')
@@ -213,13 +244,8 @@ test('R21 catalog-seed pins match the published ghcr chart versions: no inert la
       missing.push(`${bp.metadata.name}: no spec.version`)
       continue
     }
-    const repo = `openova-io/${chart}`
-    const tok = await request.get(`https://ghcr.io/token?scope=repository:${repo}:pull`)
-    const token = tok.ok() ? ((await tok.json()) as { token?: string }).token ?? '' : ''
-    const m = await request.head(`https://ghcr.io/v2/${repo}/manifests/${version}`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.oci.image.manifest.v1+json' },
-    })
-    if (m.status() !== 200) missing.push(`${bp.metadata.name}: ghcr.io/${repo}:${version} answers ${m.status()}`)
+    const status = await manifestStatus(host, `${path}/${chart}`, version, login)
+    if (status !== 200) missing.push(`${bp.metadata.name}: ${host}/${path}/${chart}:${version} answers ${status}`)
   }
   expect(missing, 'Blueprint CRs whose version is not a published chart').toEqual([])
 })

@@ -148,7 +148,9 @@ func (s *sources) placesOf(a release.Artifact, from *registry, releasePath strin
 		if !upstream {
 			return here, false, nil
 		}
-		// The platform publishes the providers beside its other artifacts (mirror-tofu-providers.yaml).
+		// Whatever path a release lists a provider under, the origin holds it here by its
+		// digest (mirror-tofu-providers.yaml, DIGESTS). This path never changes: the copy
+		// of an installation of an earlier release reads the next one's packages at it.
 		dir, name := path.Split(a.Path)
 		return places{{from, path.Join(own, "tofu-providers", path.Base(dir), name)}}, false, nil
 	}

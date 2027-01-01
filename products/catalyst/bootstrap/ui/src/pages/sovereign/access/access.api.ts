@@ -80,7 +80,8 @@ export interface AccessSessionObject {
     startedAt?: string
     endedAt?: string
     endReason?: string
-    recording?: { state?: string; retainUntil?: string; lockedUntil?: string }
+    /** end is missing where the recorder did not state its last piece: the recording is sealed as far as it is stored. */
+    recording?: { state?: string; retainUntil?: string; lockedUntil?: string; end?: string }
     review?: SessionReview
   }
 }

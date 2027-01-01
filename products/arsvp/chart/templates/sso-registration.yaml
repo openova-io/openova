@@ -1,0 +1,52 @@
+{{- /*
+Asks the platform for a sign-in client in the realm of the readers; bp-sso-bridge finds the label and
+sends client.json to Keycloak. The one who signs in is the browser extension, not a web page, so:
+- the redirect address is the one the browser keeps for that extension alone, and the client is public
+  with PKCE;
+- the list of web origins is empty, and stated: the reader lets the extension read the answers of the
+  sign-in host, and the bridge refuses a client without a secret that leaves the list out;
+- no scope brings groups or roles, and the token's audience is this backend alone;
+- "basic" brings the claim sub, by which the backend counts pages; "offline_access" keeps a reader
+  signed in until the reader signs out.
+*/}}
+{{- with include "arsvp.issuer" . }}
+{{- $realm := last (splitList "/" .) }}
+{{- $client := include "arsvp.clientID" $ }}
+{{- $redirects := list }}
+{{- range $.Values.extensionIDs }}
+{{- $redirects = append $redirects (printf "https://%s.chromiumapp.org/" .) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $.Release.Name }}-sso-registration
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "arsvp.labels" (dict "root" $ "component" "backend") | nindent 4 }}
+    sso.openova.io/app-registration: {{ $client | quote }}
+    catalyst.openova.io/org-slug: {{ $realm | quote }}
+data:
+  realm: {{ $realm | quote }}
+  client.json: |
+    {{- dict
+      "clientId" $client
+      "name" "ARSVP"
+      "enabled" true
+      "publicClient" true
+      "standardFlowEnabled" true
+      "directAccessGrantsEnabled" false
+      "implicitFlowEnabled" false
+      "serviceAccountsEnabled" false
+      "fullScopeAllowed" false
+      "redirectUris" $redirects
+      "webOrigins" list
+      "attributes" (dict "pkce.code.challenge.method" "S256")
+      "defaultClientScopes" (list "basic" "email")
+      "optionalClientScopes" (list "offline_access")
+      "protocolMappers" (list (dict
+        "name" (printf "%s-audience" $client)
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-audience-mapper"
+        "config" (dict "included.client.audience" $client "id.token.claim" "false" "access.token.claim" "true")))
+    | toPrettyJson | nindent 4 }}
+{{- end }}

@@ -6,7 +6,7 @@
 // created.
 import { test, expect } from '../fixtures.ts'
 import { request as http } from '@playwright/test'
-import { field, host, kube, list, mintSession, ownerEmail, str, type Obj } from './lib.ts'
+import { arr, field, host, kube, list, mintSession, ownerEmail, str, type Obj } from './lib.ts'
 
 interface RpcAnswer {
   error?: { code?: number; message?: string }
@@ -49,10 +49,14 @@ async function applications(): Promise<Obj[]> {
   return (await list('a', 'applications.apps.openova.io')).filter((a) => field(a, 'metadata.deletionTimestamp') === undefined)
 }
 
-/** A Running per-Organization Agenity workspace Pod, its namespace and its Organization. */
+/**
+ * A Running per-Organization Agenity workspace Pod, its namespace and its Organization. The chart names itself bp-agenity
+ * in app.kubernetes.io/name (products/agenity/chart/templates/_helpers.tpl); the workspace is the Pod with the container
+ * chepherd (statefulset.yaml).
+ */
 async function workspace(): Promise<{ pod: string; ns: string; org: string }> {
-  const out = JSON.parse(await kube('a', ['get', 'pods', '-A', '-l', 'app.kubernetes.io/name=agenity', '-o', 'json'])) as { items?: Obj[] }
-  const pods = (out.items ?? []).filter((p) => str(p, 'status.phase') === 'Running')
+  const out = JSON.parse(await kube('a', ['get', 'pods', '-A', '-l', 'app.kubernetes.io/name=bp-agenity', '-o', 'json'])) as { items?: Obj[] }
+  const pods = (out.items ?? []).filter((p) => str(p, 'status.phase') === 'Running' && arr(p, 'spec.containers').some((c) => str(c, 'name') === 'chepherd'))
   expect(pods.length, 'a Running Agenity workspace Pod (the Organization-scoped caller)').toBeGreaterThan(0)
   const ns = pods[0].metadata.namespace ?? ''
   const app = (await applications()).find((a) => a.metadata.namespace === ns && /agenity/.test(str(a, 'spec.blueprintRef.name') + str(a, 'spec.blueprint') + a.metadata.name))

@@ -1,0 +1,86 @@
+# The proof that a firewall's front holds the public ports of an edge node beside
+# the Gateway (NET-629). Applied by the Flux Kustomizations sovereign-firewall-front
+# and sovereign-console-firewall-front, which the chart bp-sovereign-tls-vars
+# renders; each is ready once the Pod of EVERY edge node is ready, and only then
+# does its Gateway give the public ports up.
+#
+# What it looks at. The front binds the wildcard address of the other family
+# ([::], which takes IPv4 too), the Gateway binds 0.0.0.0. So a socket that
+# listens on [::] on the port is the front's: /proc/net/tcp6, address of 32 zeros,
+# state 0A (LISTEN). Envoy listens there only after it has loaded the whole
+# listener, the filter file and the certificates included. A connection would
+# prove less: the Gateway answers it as long as both stand there.
+#
+# An edge node whose front does not come keeps the Gateway where it is, on every
+# node: the firewall is not on, and nobody notices.
+#
+# The Pod is in the node's network only to read that table: it opens no port, has
+# no token and no right.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ${FIREWALL}-front
+  namespace: kube-system
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+spec:
+  selector:
+    matchLabels:
+      k8s-app: ${FIREWALL}-front
+  updateStrategy:
+    rollingUpdate: {maxUnavailable: 100%}
+  template:
+    metadata:
+      labels:
+        k8s-app: ${FIREWALL}-front
+        catalyst.openova.io/component: sovereign-firewall
+    spec:
+      hostNetwork: true
+      nodeSelector:
+        catalyst.openova.io/node-role: edge
+      tolerations:
+        - key: catalyst.openova.io/edge
+          operator: Exists
+          effect: NoSchedule
+      priorityClassName: system-node-critical
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: https
+          image: ${KUBECTL_IMAGE}
+          imagePullPolicy: IfNotPresent
+          command: ["sleep", "infinity"]
+          readinessProbe:
+            exec:
+              command: ["grep", "-qE", "^ *[0-9]+: 0{32}:${FRONT_HTTPS_HEX} 0{32}:0000 0A ", "/proc/net/tcp6"]
+            periodSeconds: 5
+            successThreshold: 2
+          resources:
+            requests: {cpu: 1m, memory: 4Mi}
+            limits: {memory: 16Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+        - name: http
+          image: ${KUBECTL_IMAGE}
+          imagePullPolicy: IfNotPresent
+          command: ["sleep", "infinity"]
+          readinessProbe:
+            exec:
+              command: ["grep", "-qE", "^ *[0-9]+: 0{32}:${FRONT_HTTP_HEX} 0{32}:0000 0A ", "/proc/net/tcp6"]
+            periodSeconds: 5
+            successThreshold: 2
+          resources:
+            requests: {cpu: 1m, memory: 4Mi}
+            limits: {memory: 16Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}

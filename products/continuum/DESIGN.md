@@ -17,7 +17,7 @@ deleted; see `docs/adr/0015-region-symmetric-gitops-and-native-topology-transiti
 | Desired primary | `Application.spec.placement` → the application-controller renders the Continuum (`spec.desiredPrimaryRegion`) into every region file of the Application |
 | The move | ordered commits to `regions/<region-id>/apps/<app>.yaml` of the Org repo |
 | Waiting | native status: CNPG `status.demotionToken` / `status.lastPromotionToken` / Ready, HelmRelease Ready + applied values, Application `Serving` |
-| One actor | a Git lease file `continuum/transitions/<group>.yaml`, on the branch `continuum-leases` of the repository of the region files, compare-and-swapped through the writer Gitea. The Flux sources follow `main`, so a renewal (every 20 seconds while a transition runs) is no revision that a Kustomization has to apply. The file of the same path on `main` is the mark that handed the group's lease over, once; without it the lease is still on `main` (upgrade and rollback: ADR-0015, `docs/RUNBOOKS.md` 6.2) |
+| One actor | a Git lease file `continuum/transitions/<group>.yaml`, on the branch `continuum-leases` of the repository of the region files, compare-and-swapped through the writer Gitea. The Flux sources follow `main`, so a renewal (see How many commits a lease writes) is no revision that a Kustomization has to apply. The file of the same path on `main` is the mark that handed the group's lease over, once; without it the lease is still on `main` (upgrade and rollback: ADR-0015, `docs/RUNBOOKS.md` 6.2) |
 | Region loss | a peer whose `continuum-<region-id>` observations stop answering; acted on only with `spec.transition.autoPromoteOnRegionLoss: true` |
 | Observability | each member's Continuum `status` (Ready condition, `transition`, `activity[]`) and its Application's `status.activity[]` → Jobs type `topology-transition`; the central dashboard (Cloud → Continuums) |
 | Loss drill | the owner declares `clusters/<fqdn>/continuum/drill.yaml` in the region repository; each surviving region's Continuum measures the declared loss and commits a record (see Loss drill) |
@@ -58,7 +58,7 @@ them with these before it demotes them again, so their last writes go along.
 
 **The writer's synchronous standbys.** While a stateful member's region file
 carries `database.topology.peerStandby: true`, its writer confirms a commit only
-when the peer region has it on disk (ADR-0004) and, where a region runs several
+when the peer region has it on disk (ADR-0004, ADR-0054) and, where a region runs several
 instances, one instance of its own region too, so that a failover inside the
 region loses nothing either. It then waits while the peer region is away.
 Continuum alone sets and removes the value, in the writer's file: in steady state
@@ -72,20 +72,93 @@ be released first. So each half alone behaves as before: a chart that knows the
 field but no controller that writes it renders the standby inside the region; a
 controller that knows the rule applies it only to a Cluster whose chart declares
 it (annotation `openova.io/peer-standby-rule: "true"`). A Cluster without the
-annotation, which includes every pair of another chart, is planned without any
-reading of its standbys and gets none of the conditions below.
+annotation is planned without any
+reading of its standbys and gets none of the conditions below. The charts that
+declare it are `bp-postgres`, `bp-cnpg-pair` and `bp-wordpress-tenant`.
 
 *No requirement that nobody could release.* The release is a commit to the writer
-Git server. If that server lies in the peer region (the writer was moved away from
-it) and does not move by itself, the loss of that region would take the
-release with it and writes would stop for good. So the value is set only while
-the Git server lies outside the peer region (`git.writerRegionID`) or moves by
-itself. It does so only with a witness (`writer.witnessURL`) AND automatic
-promotion: a witness alone waits for a person. No region, or one that is not in the
-Sovereign's region registry, counts as "not possible", and a value that
-stands is removed as soon as this no longer holds. Until then the condition
+Git server. Without a writer lease that server stays where it is: if it lies in
+the peer region, the loss of that region takes the release with it. So the value is
+then set only while the Git server lies outside the peer region, and a value that
+stands is removed as soon as this no longer holds. With a writer lease the value is
+set wherever the lease is (below). No region, or one that is not in the Sovereign's
+region registry, counts as "not possible". Until then the condition
 `RegionLossUnprotected` says that the loss of the region could lose the newest
 writes, and why.
+
+*Which region that is, is asked now.* With the writer lease (`writer.witnessURL`)
+it is the region that holds the lease at the moment of the decision, as this
+region's own holder of the lease knows it, and not the region of the start
+(`git.writerRegionID`, which counts only without the lease). After the Git writer
+was moved, the rule therefore looks at the region it was moved to.
+
+*Who may confirm alone.* When only the link between the regions is cut, both live.
+The holder of the lease can then promote its own copy while the database in the
+other region still runs, so a writer that did not wait would confirm writes the new
+one never sees. This is a choice of consistency before availability under a
+partition: a writer waits for its standby also while the holder lies beside that
+standby, and one record per database at the witness (slot
+`<sovereign>/alone/<namespace>/<app>`) says who has every confirmed write:
+
+| Record | Meaning | Who may take it |
+|---|---|---|
+| `<writer>+<standby>` | the writer waits, both have every write | either region, the first one wins |
+| `<region>` | that region may confirm alone | no other one, except with a demotion token |
+| none | never recorded | the writer, to go on alone; nobody is promoted without a token |
+
+It is a register changed by compare-and-swap on its generation, and only by the
+holder of the writer lease. It is taken before the commit that needs it is written:
+the end of a writer's wait, its demotion, a promotion. A loss move takes it for
+every database of the group before anything moves. It goes back to both regions when
+nothing moves and the writer was seen to wait for a caught-up standby for a minute,
+not earlier than `regionLossSeconds` after it was taken.
+
+The right does not run out with the lease, because the database would not notice: the
+Continuum could no longer write its file. It needs no such clock either. A writer
+that waits stops by itself, in the moment the link is cut and with no word from
+anybody; a writer that may go on alone keeps every other region from being promoted
+for as long as it holds the right. What follows:
+
+- *Lease and database apart, the standby's region lost or cut off:* writes wait
+  until the database's region holds the lease (by itself with automatic promotion,
+  else by a person who promotes the Git writer), and go on then.
+- *A region that went on alone and is then lost:* nothing is promoted by itself; the
+  other region may lack confirmed writes. The condition says so. It ends when the
+  region is back. If it is gone for good, a sovereign-admin names the other region
+  as `primary` in every region file in Git and gives those writes up.
+- *The Primary is changed while the writer's region is lost:* the new region takes
+  the right and is promoted without a token. If it cannot have the right, the move
+  waits and says why.
+- *A region lost in the middle of a planned move, before its demotion token was
+  read:* the move waits for that region.
+- *The witness does not answer:* no wait is ended and nothing is promoted.
+
+*The files follow the record.* Each region commits to its own Git server, so a
+region promoted while the link was cut is the writer by its own files only. When the
+lease then goes to the other region, the files there still name the old writer, and
+the mirror would carry them back over the promotion. So the holder first brings its
+files in line with the record: where the record names another region alone and that
+region runs as the primary, or cannot be asked, it is written as the primary. A file
+in which a region names itself and asks for no wait stands: a person wrote it.
+
+The register has the consistency of the lease itself: the Worker compares and writes
+in two steps of its store. A database whose chart does not know the value, or in a
+Sovereign without a writer lease, is planned without a record.
+
+*Not known is no region.* A holder is named only for as long as it may still act:
+this region by its own last successful write to the witness, another one from the
+moment its last new generation was read here, both by this region's own clock and
+less the safety margin. An answer that says nothing new does not extend it. When
+the witness does not answer for that long, no region is named, this one least of
+all: nothing is asked for, a value that stands is not taken back, nothing is
+committed, and the condition says that the holder is not known.
+
+*A decision is committed in the hold it was made in.* Every hold has a term of its
+own; one that ended and began again is another term. The holder and its term are
+read once, before the evaluation, and compared again at every commit. If they
+differ the commit is dropped and the next evaluation decides anew. This is the
+fencing of a decision in flight; between two regions no compare-and-swap in Git
+can do it, since each commits to its own Git server.
 
 *Released in every evaluation.* The release does not depend on the health of the
 group. It is judged for every member's own writer also while the members or the
@@ -140,7 +213,7 @@ stays open until the Cluster names it.
 *The record of a gap.* From the moment a writer does not wait for its peer the
 group's lease file keeps, per member, `gaps`: the writer, since when, and the last
 known distance of the peer in bytes (the exporter gives distances, not absolute
-positions; written at most once an hour while only the distance changes). Everything
+positions; written at most every six hours while only the distance changes). Everything
 confirmed before that moment is in the peer. The entry goes when the peer
 confirms again. If the peer becomes the writer through the loss of the region
 while the entry stands, it moves to `promotions`, which Continuum never removes: the
@@ -148,9 +221,32 @@ condition `PromotedWhileBehind` is written from it, and one event at the
 promotion. A planned move begins only at a peer that follows, so it makes no such
 entry.
 
+*A gap goes along with its member.* The lease file belongs to a group, and a group
+is named by its members: when an Application joins or leaves, another file begins.
+The records of a member (a gap that is open, a promotion out of one) are carried
+into it from the file of the group the Continuum's status names last, in the same
+commit as the first one of the new group. So the time a copy was behind is counted
+from its true beginning. `moves` in the file counts how often the records of a
+member were carried; the file with the higher count is the later one, so an older
+file that is met again brings back no gap that was closed in between. A former file
+that cannot be read is named in the status until it was. The status is the only
+pointer to the former file: with a Continuum that was deleted and made again, or
+with an Application whose repository changed, the count begins anew. When such a
+Continuum later comes back to an older group whose file has the higher `moves`,
+the gap that is open now and the promotions out of one are lost as well. The
+record at the witness of who may confirm a write alone is not touched by this.
+
 *What a person sees.* `RegionLossUnprotected`, `StandbyWaiting` and
 `PromotedWhileBehind` are conditions of the Continuum resource, and one event is
-written when one of them appears.
+written when one of them appears. `RegionLossCovered` is always there for a member
+with a database and two regions: `True` while a write waits for the peer, `False`
+with the reason in its message (also while the writer still names a peer that is
+ahead of it), `Unknown` where that cannot be read, which is
+never shown as covered. The time of its last change says since when. The Continuum
+page of the console shows it per database and for the installation. In the region
+of the writer the controller also reports `continuum_region_loss_uncovered`; the
+alert `RegionLossNotCovered` is sent when it stands at 1 for 15 minutes, and ends
+with it.
 
 *The local instance* is chosen by the database operator, not by Continuum: it
 names a Ready one and another when that one is no longer Ready. A drained or
@@ -239,10 +335,59 @@ The drill runs only where the writer lease does (`writer.witnessURL`). To the
 survivor a broken link between the regions looks like a loss; the lease, not the
 drill, keeps a second writer out.
 
+## How many commits a lease writes
+
+Every write of the lease file is a commit in the Git history of the
+installation, also on the branch `continuum-leases`. The file counts its own
+commits of the day (`commits`, UTC), together with the region-file commits they
+fence; the hand-over takes the count along and is one of them. Four rules keep
+the number small, also while the writer of a database runs outside the region
+that holds Git. For one fault that lasts all day they come to less than 200 commits:
+
+| Write | Rule |
+|---|---|
+| A step of a transition, a release, a gap that opens or closes | written at once, because it fences or records a loss |
+| The lease of a move that stands still | always renewed. The first 40 renewals of a day are of a lease of 60 seconds; after them the lease is 10 minutes longer and is renewed 40 seconds before its end |
+| The last position of an open gap | at most every six hours |
+| A writer is made to wait for its standby again | the first three times in 24 hours at once, then two hours apart |
+
+A changed text alone is no reason to write: the Continuum status carries the
+running text.
+
+A move never loses its lease because of a number of commits. Every write
+compares and swaps the file, which stops a write on an old state, but not a
+region that has read the newest file and sees the installation differently: it
+would undo the steps of the other. Only the lease that is held keeps it out.
+The longer lease has a price: when the region that holds it is lost while a move
+has already stood still for about 20 minutes of that day, the other region goes
+on after at most 11 minutes instead of one. A controller that restarts in the
+region of the holder goes on at once.
+
+The number is therefore an aim, not a stop. A day of several faults or of many
+moves may pass it.
+
+A writer that is made to wait for its standby and is released again, over and
+over, is a fault to be seen, not only to be slowed down. A request counts once
+the region file in Git shows it: the lease is written first and only announces
+it (`setting`), so a region-file commit that is refused or loses its swap counts
+for nothing and is tried again at the next tick. An outage that the
+writer itself reports does not count towards the three, so a standby that drops
+out a few times a day is waited for again as soon as it follows; that ends for
+the day when the group has made 100 commits. `RegionLossUnprotected` says how
+often it happened, when the writer is asked to wait again, and the two causes to
+look for: a standby or a connection that comes and goes, or regions that are not
+named alike to the Continuum of each region. Until then the loss of the region
+is not protected, and the condition says that too.
+
+Three metrics on the metrics port of the controller carry the state, for each
+group and each of its databases: `continuum_lease_commits_today`,
+`continuum_lease_renewals_today` and the aim, `continuum_lease_commits_bound`.
+Databases that move together share one lease file and so one number.
+
 ## Code
 
 - `core/controllers/continuum/internal/transition` — the pure phase machine,
-  dependency groups, the lease file format.
+  dependency groups, the lease file format and the bound on its commits.
 - `core/controllers/continuum/internal/observe` — read-only native observer +
   the `/v1/observations` HTTP transport.
 - `core/controllers/continuum/internal/controller` — the tick loop: read Git,

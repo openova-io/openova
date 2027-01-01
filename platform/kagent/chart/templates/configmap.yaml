@@ -11,6 +11,10 @@ an agent acts only through the tools of the platform's tool server; the
 controller (telemetry) and the agent runtimes (runtimeDefaults.telemetry) export
 their traces over OTLP gRPC to telemetry.tracesURL, the cluster's collector, and
 no other signal (an absent signal is off).
+
+The key kubeconfig is how the controller reaches the Kubernetes API: the
+container api-without-secrets of its Pod, which holds the ServiceAccount's token.
+It names no user and no credential.
 */ -}}
 {{- if not .Values.cluster }}
 {{- $gw := include "kagent.gatewayURL" . }}
@@ -23,6 +27,19 @@ metadata:
   labels:
     {{- include "kagent.labels" (dict "name" "kagent-controller" "ctx" .) | nindent 4 }}
 data:
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    current-context: pod
+    clusters:
+      - name: pod
+        cluster:
+          server: http://{{ include "kagent.apiAddress" . }}
+    contexts:
+      - name: pod
+        context:
+          cluster: pod
+          namespace: {{ .Release.Namespace }}
   controller.yaml: |
     database:
       owner:

@@ -9,7 +9,9 @@
 //   - Caller. Every request carries "Authorization: Bearer <agent token>", accepted by
 //     Verifier: signed by a key of catalyst-api's key set, aud containing platform-tools.
 //     Without one the answer is HTTP 401. There is no fallback bearer and no credential of
-//     the service's own.
+//     the service's own. An agent acting for a person is refused at the first call after that
+//     person lost his role: catalyst-api is asked at every call (URLStanding), and no answer
+//     is a refusal. Every refusal is one line in the log with the token's identifier.
 //   - Organization. The Organization is the token's claim org_id. Every tool reads and writes
 //     that Organization only: a record of another Organization is "not found", exactly as one
 //     that does not exist.
@@ -28,6 +30,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -61,6 +64,8 @@ type Server struct {
 	Version string
 	Now     func() time.Time // nil means time.Now
 	Hub     *api.Hub         // receives a change after every note; nil sends none
+	// Logf writes one line; nil writes none.
+	Logf func(format string, args ...any)
 }
 
 type rpcRequest struct {
@@ -104,14 +109,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		bearer = ""
 	}
 	if bearer == "" {
+		s.refused("", "no bearer token")
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		reply(w, http.StatusUnauthorized, nil, nil, &rpcError{codeUnauthorized, "an agent token is required"})
 		return
 	}
 	who, err := s.Verify(r.Context(), bearer)
 	if err != nil {
+		s.refused(TokenID(bearer), err.Error())
+		reason := err.Error()
+		if errors.Is(err, errStanding) {
+			reason = errStanding.Error() // the answer or the address of catalyst-api is for the log
+		}
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-		reply(w, http.StatusUnauthorized, nil, nil, &rpcError{codeUnauthorized, "agent token refused: " + err.Error()})
+		reply(w, http.StatusUnauthorized, nil, nil, &rpcError{codeUnauthorized, "agent token refused: " + reason})
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
@@ -138,6 +149,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	result, e := s.dispatch(r.Context(), who, req)
 	reply(w, http.StatusOK, req.ID, result, e)
+}
+
+// refused logs one refusal; the token itself is never in the line.
+func (s *Server) refused(tokenID, reason string) {
+	if s.Logf != nil {
+		s.Logf("mcp: call refused: tokenId=%q reason=%q", tokenID, reason)
+	}
 }
 
 func (s *Server) dispatch(ctx context.Context, who Identity, req rpcRequest) (any, *rpcError) {

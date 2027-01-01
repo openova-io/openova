@@ -1,0 +1,16 @@
+{
+  "id": "01JGFJJZ00ABCDEFGHJKMNPQR4",
+  "type": "tenant.app_uninstall_requested",
+  "source": "tenant-service",
+  "timestamp": "2027-01-02T03:04:05.678901Z",
+  "tenant_id": "org-0001",
+  "data": {
+    "tenant_id": "org-0001",
+    "tenant_slug": "acme",
+    "plan_id": "plan-m",
+    "app_slug": "wordpress",
+    "app_id": "app-0001",
+    "idempotency_key": "uninstall-0001",
+    "apps": []
+  }
+}

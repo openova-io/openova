@@ -128,7 +128,7 @@ func (c *chainedCatalogClient) Get(ctx context.Context, name, sessionToken strin
 	// G117 #2879 (2026-06-03): try the cluster fallback on ANY upstream
 	// error, not just ErrBlueprintNotFound. Pre-fix the fallback only fired
 	// on a definitive 404 — but on hw86 the gitea catalog-sovereign Org
-	// doesn't exist (bp-self-sovereign-cutover gitea-mirror Job never
+	// doesn't exist (the cutover's mirror Job of that time never
 	// ran), so every catalog Get returned upstream HTTP 401/502 and the
 	// fallback was bypassed. Result: chart-seeded Blueprint CRs (which
 	// EXIST in-cluster via templates/catalog-seed/blueprints.yaml) were
@@ -336,7 +336,7 @@ func parseBlueprintCRToCatalog(u *unstructured.Unstructured) (*CatalogBlueprint,
 		}
 		bp.Card = card
 	}
-	// `Raw` carries the entire object so blueprintConfigSchema has spec
+	// `Raw` carries the entire object so typedparams.Of has spec
 	// available downstream.
 	rawBytes, err := json.Marshal(u.Object)
 	if err == nil {

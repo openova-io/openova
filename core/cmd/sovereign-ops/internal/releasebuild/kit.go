@@ -101,11 +101,12 @@ func tofuProviders(file, base string) (map[string]release.Artifact, error) {
 }
 
 // tofuProviderLines reads the lines "<source> <version> <digest>" of a list of
-// OpenTofu provider packages, keyed by source.
+// OpenTofu provider packages, keyed by source. The lines of their platforms are
+// read by noZipLines alone.
 func tofuProviderLines(text, base string) (map[string]release.Artifact, error) {
 	out := map[string]release.Artifact{}
 	for _, line := range strings.Split(text, "\n") {
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "  linux/") {
 			continue
 		}
 		f := strings.Fields(line)

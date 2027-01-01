@@ -10,14 +10,14 @@
 //
 // Decision tree per request:
 //
-//   1. Validate the subdomain as an RFC 1035 label (cheap, local).
-//   2. If poolDomain is in the runtime DYNADOT_MANAGED_DOMAINS list →
-//      delegate to PDM via Client.Check. PDM owns the reserved-name list
-//      and the allocation table; we just surface its response verbatim.
-//   3. Otherwise the caller is asking about a BYO domain (a customer's own
-//      DNS zone) — fall back to a DNS-based check via net.LookupHost. PDM
-//      doesn't manage BYO zones; the customer's nameserver IS the source
-//      of truth there.
+//  1. Validate the subdomain as an RFC 1035 label (cheap, local).
+//  2. If poolDomain is in the runtime DYNADOT_MANAGED_DOMAINS list →
+//     delegate to PDM via Client.Check. PDM owns the reserved-name list
+//     and the allocation table; we just surface its response verbatim.
+//  3. Otherwise the caller is asking about a BYO domain (a customer's own
+//     DNS zone) — fall back to a DNS-based check via net.LookupHost. PDM
+//     doesn't manage BYO zones; the customer's nameserver IS the source
+//     of truth there.
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md #4: PDM's URL is read from the
 // POOL_DOMAIN_MANAGER_URL env var (default = in-cluster service FQDN). The
@@ -57,17 +57,18 @@ type subdomainCheckRequest struct {
 // available=false       → subdomain is taken; reason explains why.
 //
 // reason values (managed pools mirror PDM verbatim, BYO uses local strings):
-//   "invalid-format"     subdomain is not a valid RFC 1035 label
-//   "unsupported-pool"   poolDomain is not an OpenOva-managed pool (PDM)
-//                        — only surfaced for the BYO path's sanity check;
-//                        managed-pool requests delegate to PDM which owns
-//                        this verdict.
-//   "reserved"           subdomain is in PDM's reserved list (managed)
-//   "reserved-state"     PDM holds a non-expired reservation (managed)
-//   "active-state"       PDM has an active allocation (managed)
-//   "exists"             BYO DNS resolver returned at least one record
-//   "lookup-error"       BYO DNS lookup itself failed (transient)
-//   "pdm-unavailable"    PDM call failed — wizard treats as transient
+//
+//	"invalid-format"     subdomain is not a valid RFC 1035 label
+//	"unsupported-pool"   poolDomain is not an OpenOva-managed pool (PDM)
+//	                     — only surfaced for the BYO path's sanity check;
+//	                     managed-pool requests delegate to PDM which owns
+//	                     this verdict.
+//	"reserved"           subdomain is in PDM's reserved list (managed)
+//	"reserved-state"     PDM holds a non-expired reservation (managed)
+//	"active-state"       PDM has an active allocation (managed)
+//	"exists"             BYO DNS resolver returned at least one record
+//	"lookup-error"       BYO DNS lookup itself failed (transient)
+//	"pdm-unavailable"    PDM call failed — wizard treats as transient
 type SubdomainCheckResponse struct {
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
@@ -83,9 +84,10 @@ type SubdomainCheckResponse struct {
 //
 // Request body: subdomainCheckRequest (subdomain + poolDomain).
 // Response   : SubdomainCheckResponse, always JSON, always HTTP 200
-//              for well-formed requests — clients use the body's
-//              `available` field, not the HTTP status, to decide.
-//              Malformed JSON → 400.
+//
+//	for well-formed requests — clients use the body's
+//	`available` field, not the HTTP status, to decide.
+//	Malformed JSON → 400.
 func (h *Handler) CheckSubdomain(w http.ResponseWriter, r *http.Request) {
 	var req subdomainCheckRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

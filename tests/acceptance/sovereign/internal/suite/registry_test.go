@@ -170,6 +170,70 @@ func TestSelectPart(t *testing.T) {
 	}
 }
 
+// agedFake is a fakeCheck that needs an installation of an age.
+type agedFake struct {
+	fakeCheck
+	age time.Duration
+}
+
+func (a agedFake) NeedsAge() time.Duration { return a.age }
+
+// A check that needs an age is judged by part two alone, and by a run that is not
+// in parts. The manifest cannot give it to part one, and it makes no part two that
+// the manifest gives nothing.
+func TestSelectPartOfAnAge(t *testing.T) {
+	emptyRegistry(t)
+	RegisterCheck(fakeCheck{id: "FND-G01"})
+	RegisterCheck(fakeCheck{id: "FND-G03"})
+	RegisterCheck(agedFake{fakeCheck{id: "FND-G05"}, 30 * time.Hour})
+	RegisterCheck(agedFake{fakeCheck{id: "FND-G06"}, 20 * time.Hour})
+	m := &Manifest{Schema: ManifestSchema, Checks: []ManifestCheck{}}
+	for _, id := range []string{"FND-G01", "FND-G03", "FND-G05", "FND-G06"} {
+		m.Checks = append(m.Checks, entry(id, StateRequired, "cloud"))
+	}
+	m.Checks[1].Part = PartTwo
+	selected := func(part string) (string, time.Duration, error) {
+		got, err := SelectPart(m, RunInCloud, part)
+		ids := []string{}
+		for _, c := range got {
+			ids = append(ids, c.ID())
+		}
+		return strings.Join(ids, " "), greatestAge(got), err
+	}
+	for _, named := range []string{"", PartTwo} {
+		m.Checks[2].Part = named
+		for part, want := range map[string]string{"": "FND-G01 FND-G03 FND-G05 FND-G06", PartOne: "FND-G01", PartTwo: "FND-G03 FND-G05 FND-G06"} {
+			got, age, err := selected(part)
+			if err != nil || got != want || (age == 30*time.Hour) != (part != PartOne) {
+				t.Errorf("part %q: selected %q of the age %s (error %v), want %q", part, got, age, err, want)
+			}
+		}
+	}
+	for _, named := range []string{PartOne, partBoth} {
+		m.Checks[2].Part = named
+		if _, _, err := selected(PartOne); !errors.Is(err, ErrManifest) || !strings.Contains(err.Error(), "FND-G05 needs an installation of 30h0m0s") {
+			t.Errorf("the part %q of a check that needs an age must be refused, got %v", named, err)
+		}
+	}
+	m.Checks[1].Part, m.Checks[2].Part = "", ""
+	if _, _, err := selected(PartTwo); !errors.Is(err, ErrManifest) || !strings.HasSuffix(err.Error(), "no check is judged by part two") {
+		t.Errorf("checks that need an age alone make no part two, got %v", err)
+	}
+}
+
+// The two checks of the gate that a fresh installation cannot answer say so.
+func TestTheChecksThatNeedAnAge(t *testing.T) {
+	aged := []string{}
+	for _, c := range RegisteredChecks() {
+		if age := needsAge(c); age > 0 {
+			aged = append(aged, c.ID()+" "+age.String())
+		}
+	}
+	if got := strings.Join(aged, ", "); got != "CMP-G27 30h0m0s, INF-G11 30h0m0s" {
+		t.Errorf("the checks that need an age: %s", got)
+	}
+}
+
 // TestSelectChecksByImplementation: only an entry whose implementation is a Go
 // file of the suite is selected. An entry implemented by a script or by a
 // folder of browser specs is proven by its own job and is left out, even when

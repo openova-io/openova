@@ -2,7 +2,7 @@ package main
 
 // ownci installs: the install checks of host-jobs.txt, the lines whose third word is "install".
 // The install-after-merge rule (README.md) judges them on main after merges: on a pull request
-// they are skipped and ci-gate leaves them out. A pull request that changes one's own inputs is
+// they are skipped (ownci skip) and ci-gate leaves them out. A pull request that changes one's own inputs is
 // the exception: the check runs on its head and ci-gate judges it there, since nothing else
 // proves that change before it merges. The own inputs of an install check are its workflow file
 // (.github/workflows/<file>) and the GitHub path filters after the word "install" on its line:
@@ -10,8 +10,8 @@ package main
 //	<workflow file> <job id> install [<path filter>...]
 //
 // With -changed it prints the install checks whose own inputs a changed path matches
-// (run-pr.sh writes them to the run's install-own.txt, which run-pr.sh, poll.sh and
-// stop-installs.sh read); without it, every install check (run-main.sh -install).
+// (run-pr.sh writes them to the run's install-own.txt, which it and stop-installs.sh read);
+// without it, every install check (run-main.sh -install).
 
 import (
 	"flag"

@@ -32,12 +32,14 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller/sacallertest"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -120,7 +122,7 @@ func newIntakeFixture(t *testing.T) *intakeFixture {
 		t.Fatal(err)
 	}
 	f.app = d.Git.(*fluxSim)
-	installTokenReviewReactor(t, f.core, orgintake.ProvisioningServiceAccount)
+	installTokenReviewReactor(t, f.core, orgintake.ProvisioningServiceAccount, orgintake.Audience)
 	orgs := func(ctx context.Context) (intent.Deps, error) {
 		d, err := f.org.deps(ctx)
 		d.Git = intakeGit{sectionsSim: sectionsSim{orgFluxSim: f.org}, app: f.app}
@@ -199,6 +201,36 @@ func intakeJSON(t *testing.T, v any) []byte {
 
 const provisioningBearer = "Bearer provisioning-token"
 
+// TestInternalOrganizationRoutes_TakeTheirOwnToken: each storefront route
+// takes a token made for these routes and refuses one made for another
+// service. An accepted caller with an empty order or name gets the route's
+// next refusal.
+func TestInternalOrganizationRoutes_TakeTheirOwnToken(t *testing.T) {
+	for _, route := range []struct {
+		name, method string
+		handle       func(*orgintake.Route) http.HandlerFunc
+	}{
+		{"create", http.MethodPost, func(r *orgintake.Route) http.HandlerFunc { return r.HandleCreate }},
+		{"applications", http.MethodPost, func(r *orgintake.Route) http.HandlerFunc { return r.HandleApplications }},
+		{"uninstall", http.MethodDelete, func(r *orgintake.Route) http.HandlerFunc { return r.HandleApplications }},
+		{"delete", http.MethodDelete, func(r *orgintake.Route) http.HandlerFunc { return r.HandleDelete }},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			sacallertest.RouteTakesItsOwnToken(t, orgintake.ProvisioningServiceAccount, orgintake.Audience,
+				http.StatusUnprocessableEntity, http.StatusBadGateway, func(t *testing.T, review clienttesting.ReactionFunc) int {
+					f := newIntakeFixture(t)
+					f.core = fakek8s.NewSimpleClientset()
+					f.core.PrependReactor("create", "tokenreviews", review)
+					req := httptest.NewRequest(route.method, "/api/v1/internal/organizations", strings.NewReader("{}"))
+					req.Header.Set("Authorization", provisioningBearer)
+					rec := httptest.NewRecorder()
+					route.handle(f.rt)(rec, req)
+					return rec.Code
+				})
+		})
+	}
+}
+
 // TestInternalOrgCreate_AnOrderIsAcceptedOnce — the one table of the order
 // cases, each a sequence of calls through the real handler: the status of
 // each call, the Organization commits and Application commits after it.
@@ -213,6 +245,8 @@ func TestInternalOrgCreate_AnOrderIsAcceptedOnce(t *testing.T) {
 		committed  int    // Applications this call committed
 		waiting    int
 	}
+	foreign := order("zeta", "order-1", "m")
+	foreign["tenantID"] = "tenant-of-somebody-else"
 	cases := []struct {
 		name  string
 		steps []step
@@ -227,6 +261,10 @@ func TestInternalOrgCreate_AnOrderIsAcceptedOnce(t *testing.T) {
 		{"two orders for one name: the first wins, the second is told", []step{
 			{order("zeta", "order-1", "m"), true, http.StatusCreated, "accepted", 1, 3, 3, 0},
 			{order("zeta", "order-2", "m"), false, http.StatusConflict, "organization-taken", 1, 3, 0, 0},
+		}},
+		{"the same order with another tenant id is not a repeat", []step{
+			{order("zeta", "order-1", "m"), true, http.StatusCreated, "accepted", 1, 3, 3, 0},
+			{foreign, false, http.StatusConflict, "not-the-organization", 1, 3, 0, 0},
 		}},
 		{"the second order first in its own name, after the first was half done", []step{
 			{order("zeta", "order-1", "m"), false, http.StatusAccepted, "accepted", 1, 0, 0, 3},
@@ -380,6 +418,7 @@ func TestInternalOrgCreate_RefusedBodiesCommitNothing(t *testing.T) {
 		{"a slug that is the Sovereign's name", `{"slug":"otech","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "schema-invalid", http.StatusUnprocessableEntity},
 		{"a slug that names a host of the platform", `{"slug":"registry","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "schema-invalid", http.StatusUnprocessableEntity},
 		{"no owner", `{"slug":"zeta","planSlug":"m","tenantID":"t"}`, "invalid-owner-email", http.StatusUnprocessableEntity},
+		{"an owner the identity server refuses", `{"slug":"zeta","ownerEmail":"o@\u0634a.example","planSlug":"m","tenantID":"t"}`, "invalid-owner-email", http.StatusUnprocessableEntity},
 		{"no tenant", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m"}`, "invalid-tenant-id", http.StatusUnprocessableEntity},
 		{"an event id that is not a label value", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t","eventID":"evt 1","commerce":{"packageSKU":"plan.m"}}`, "invalid-event-id", http.StatusUnprocessableEntity},
 		{"a parent domain that is not a name", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t","parentDomain":"Omani Homes"}`, "invalid-parent-domain", http.StatusUnprocessableEntity},
@@ -427,7 +466,7 @@ func TestInternalOrgCreate_OnlyTheProvisioningServiceMayCall(t *testing.T) {
 			f := newIntakeFixture(t)
 			f.controllerRan(t, "zeta")
 			f.core = fakek8s.NewSimpleClientset()
-			installTokenReviewReactor(t, f.core, tc.reviewed)
+			installTokenReviewReactor(t, f.core, tc.reviewed, orgintake.Audience)
 			code, ans := f.call(t, tc.auth, intakeJSON(t, body), tc.cookie)
 			if code != tc.want || (tc.code != "" && ans["error"] != tc.code) {
 				t.Fatalf("%d %v, want %d %s", code, ans, tc.want, tc.code)
@@ -441,7 +480,7 @@ func TestInternalOrgCreate_OnlyTheProvisioningServiceMayCall(t *testing.T) {
 	f := newIntakeFixture(t)
 	f.controllerRan(t, "zeta")
 	f.core = fakek8s.NewSimpleClientset()
-	installTokenReviewReactor(t, f.core, "system:serviceaccount:org-services:provisioning-next")
+	installTokenReviewReactor(t, f.core, "system:serviceaccount:org-services:provisioning-next", orgintake.Audience)
 	f.env[orgintake.CallersEnv] = " system:serviceaccount:org-services:provisioning-next ,"
 	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, body), false); code != http.StatusCreated {
 		t.Fatalf("a caller CallersEnv names: %d %v", code, ans)
@@ -541,9 +580,15 @@ func TestInternalOrgCreate_EveryProductOfTheCatalogueIsInTheTable(t *testing.T) 
 	}
 }
 
-// day2 serves a day-2 change of product in Organization slug through the
-// routes as cmd/api registers them.
+// day2 serves a day-2 change of product in Organization slug, with the id
+// order gives it, through the routes as cmd/api registers them.
 func (f *intakeFixture) day2(t *testing.T, method, slug, product, auth string, body []byte) (int, map[string]any) {
+	t.Helper()
+	return f.day2As(t, method, slug, "tenant-"+slug, product, auth, body)
+}
+
+// day2As is day2 with the given id; an empty id is not sent.
+func (f *intakeFixture) day2As(t *testing.T, method, slug, id, product, auth string, body []byte) (int, map[string]any) {
 	t.Helper()
 	r := chi.NewRouter()
 	r.Post("/api/v1/internal/organizations/{id}/applications", f.rt.HandleApplications)
@@ -555,7 +600,7 @@ func (f *intakeFixture) day2(t *testing.T, method, slug, product, auth string, b
 	} else if body == nil {
 		body = intakeJSON(t, map[string]any{"product": product})
 	}
-	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req := httptest.NewRequest(method, path+tenantQuery(id), bytes.NewReader(body))
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}
@@ -611,6 +656,37 @@ func TestInternalOrgApplications_OneApplicationPerProduct(t *testing.T) {
 				n += got
 			}
 		})
+	}
+}
+
+// TestInternalOrgApplications_AnotherRecordsOrganizationStays — an install and
+// an uninstall that name the id of another record than the one that made the
+// Organization are 409 and commit nothing; with the id of its own record both
+// do their work.
+func TestInternalOrgApplications_AnotherRecordsOrganizationStays(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.controllerRan(t, "zeta")
+	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-1", "m")), false); code != http.StatusCreated {
+		t.Fatalf("the order: %d %v", code, ans)
+	}
+	n := f.appCommits("zeta")
+	for _, s := range []struct {
+		method, tenant string
+		code           int
+		refusal        string
+		commits        int
+	}{
+		{http.MethodDelete, "tenant-before", http.StatusConflict, "organization-of-another-record", 0},
+		{http.MethodDelete, "tenant-zeta", http.StatusAccepted, "", 1},
+		{http.MethodPost, "tenant-before", http.StatusConflict, "organization-of-another-record", 0},
+		{http.MethodPost, "tenant-zeta", http.StatusCreated, "", 1},
+	} {
+		code, ans := f.day2As(t, s.method, "zeta", s.tenant, "wordpress", provisioningBearer, nil)
+		got, _ := ans["error"].(string)
+		if commits := f.appCommits("zeta") - n; code != s.code || got != s.refusal || commits != s.commits {
+			t.Fatalf("%s with the id %s: %d %v, %d commits; want %d %q and %d", s.method, s.tenant, code, ans, commits, s.code, s.refusal, s.commits)
+		}
+		n += s.commits
 	}
 }
 
@@ -776,6 +852,68 @@ func literalKeys(t *testing.T, path, name string) []string {
 	return keys
 }
 
+// TestInternalOrgCreate_ACorrectedAddressFinishesAStoredOrder — the file of an
+// order accepted before the rule holds an owner address the identity server
+// refuses. The same order with the corrected address puts it into the file; an
+// address the identity server takes is never replaced, and another order never
+// touches the file.
+func TestInternalOrgCreate_ACorrectedAddressFinishesAStoredOrder(t *testing.T) {
+	const refused, corrected = "owner@\u0634a.example", "owner@correct.example"
+	for _, tc := range []struct {
+		name          string
+		first, second map[string]any
+		tenant        string
+		stored        string
+		want          int
+		owner         string
+	}{
+		{"the same order", order("zeta", "order-1", "m"), order("zeta", "order-1", "m"), "", refused, http.StatusCreated, corrected},
+		{"the same tenant in a new event", eventOrder("zeta", "evt-1"), eventOrder("zeta", "evt-2"), "", refused, http.StatusCreated, corrected},
+		{"another order", order("zeta", "order-1", "m"), order("zeta", "order-2", "m"), "", refused, http.StatusConflict, refused},
+		{"the same order of another tenant", order("zeta", "order-1", "m"), order("zeta", "order-1", "m"), "tenant-other", refused, http.StatusConflict, refused},
+		{"another tenant in another event", eventOrder("zeta", "evt-1"), eventOrder("zeta", "evt-2"), "tenant-other", refused, http.StatusConflict, refused},
+		{"an address that is in order", order("zeta", "order-1", "m"), order("zeta", "order-1", "m"), "", "first@zeta.example", http.StatusOK, "first@zeta.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIntakeFixture(t)
+			f.controllerRan(t, "zeta")
+			if code, ans := f.call(t, provisioningBearer, intakeJSON(t, tc.first), false); code != http.StatusCreated {
+				t.Fatalf("the first call: %d %v", code, ans)
+			}
+			d, err := f.org.deps(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := intent.UpdateOrganization(context.Background(), d, "zeta", "", func(org *unstructured.Unstructured) error {
+				return unstructured.SetNestedSlice(org.Object, []any{map[string]any{"email": tc.stored, "role": "owner"}}, "spec", "owners")
+			}, gitwrite.Identity{}, gitwrite.ViaEvent); err != nil {
+				t.Fatal(err)
+			}
+			tc.second["ownerEmail"] = corrected
+			if tc.tenant != "" {
+				tc.second["tenantID"] = tc.tenant
+			}
+			code, ans := f.call(t, provisioningBearer, intakeJSON(t, tc.second), false)
+			if code != tc.want {
+				t.Fatalf("the corrected call: %d %v, want %d", code, ans, tc.want)
+			}
+			owner := func() any {
+				return f.org.orgFile(t, "zeta").Object["spec"].(map[string]any)["owners"].([]any)[0].(map[string]any)["email"]
+			}
+			if owner() != tc.owner {
+				t.Fatalf("the file names %q, want %q", owner(), tc.owner)
+			}
+			if tc.want != http.StatusCreated {
+				return
+			}
+			commits := f.orgCommits()
+			if code, ans := f.call(t, provisioningBearer, intakeJSON(t, tc.second), false); code != http.StatusOK || f.orgCommits() != commits {
+				t.Fatalf("the repeat: %d %v with %d new commits, want 200 and none", code, ans, f.orgCommits()-commits)
+			}
+		})
+	}
+}
+
 // eventOrder is a body whose commerce block has no orderID, sent for the
 // tenant.created event eventID.
 func eventOrder(slug, eventID string) map[string]any {
@@ -786,7 +924,7 @@ func eventOrder(slug, eventID string) map[string]any {
 }
 
 // TestInternalOrgCreate_ACommerceBlockWithoutAnOrder — such a block is
-// accepted as before CTL-205, written unchanged, once per event: the file
+// accepted as before CTL-205, written unchanged, once per Organization: the file
 // keeps the event's id in the label openova.io/event-id.
 func TestInternalOrgCreate_ACommerceBlockWithoutAnOrder(t *testing.T) {
 	t.Run("no order: created, the block unchanged, the event in the file", func(t *testing.T) {
@@ -810,12 +948,27 @@ func TestInternalOrgCreate_ACommerceBlockWithoutAnOrder(t *testing.T) {
 			t.Fatalf("%d then %d %v; %d Organization commits, want 201, 200 already-accepted, 1", c1, c2, a2, f.orgCommits())
 		}
 	})
-	t.Run("another event, the same name: told it exists, never overwritten", func(t *testing.T) {
+	t.Run("a new launch of the same Organization, an event of its own: accepted, the file unchanged", func(t *testing.T) {
+		for name, held := range map[string]map[string]any{"without an order": eventOrder("zeta", "evt-1"), "with one": order("zeta", "order-1", "m")} {
+			f := newIntakeFixture(t)
+			f.controllerRan(t, "zeta")
+			_, first := f.call(t, provisioningBearer, intakeJSON(t, held), false)
+			before := f.org.orgFile(t, "zeta")
+			code, ans := f.call(t, provisioningBearer, intakeJSON(t, eventOrder("zeta", "evt-2")), false)
+			if code != http.StatusOK || ans["status"] != "already-accepted" || ans["order"] != first["order"] ||
+				f.orgCommits() != 1 || !reflect.DeepEqual(f.org.orgFile(t, "zeta").Object, before.Object) {
+				t.Errorf("first launched %s: %d %v; %d Organization commits, want 200 already-accepted for %v, the file unchanged", name, code, ans, f.orgCommits(), first["order"])
+			}
+		}
+	})
+	t.Run("another Organization, the same name: told it exists, never overwritten", func(t *testing.T) {
 		f := newIntakeFixture(t)
 		f.controllerRan(t, "zeta")
 		_, _ = f.call(t, provisioningBearer, intakeJSON(t, eventOrder("zeta", "evt-1")), false)
 		before := f.org.orgFile(t, "zeta")
-		code, ans := f.call(t, provisioningBearer, intakeJSON(t, eventOrder("zeta", "evt-2")), false)
+		other := eventOrder("zeta", "evt-2")
+		other["tenantID"] = "tenant-other"
+		code, ans := f.call(t, provisioningBearer, intakeJSON(t, other), false)
 		if detail, _ := ans["detail"].(string); code != http.StatusConflict || ans["error"] != "organization-taken" || !strings.Contains(detail, "exists") ||
 			f.orgCommits() != 1 || before == nil || !reflect.DeepEqual(f.org.orgFile(t, "zeta").Object, before.Object) {
 			t.Fatalf("%d %v; %d Organization commits, want 409 organization-taken that says it exists, the file unchanged", code, ans, f.orgCommits())

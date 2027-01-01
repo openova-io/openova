@@ -15,7 +15,7 @@
 # and its Go is not older than the go line of go.mod (scripts/check-go-base-image.py).
 
 # ---- build stage ----
-FROM golang:1.25.14-bookworm@sha256:3b4a11519ad929d1e1d261a12cff056f0c85b735253d7d861346b9c6f8b36437 AS build
+FROM --platform=$BUILDPLATFORM golang:1.25.14-bookworm@sha256:3b4a11519ad929d1e1d261a12cff056f0c85b735253d7d861346b9c6f8b36437 AS build
 
 WORKDIR /src
 
@@ -27,7 +27,8 @@ COPY . .
 
 # Static build — the same flags the upstream Makefile uses
 # (CGO_ENABLED=0 GOOS=linux), stripped.
-ARG TARGETARCH=amd64
+# TARGETARCH has no default: a default wins over the platform being built.
+ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags='-s -w' \
     -o /out/evs-csi-plugin ./cmd/evs-csi-plugin

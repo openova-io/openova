@@ -8,11 +8,13 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
 
 const usage = "usage: closure-copy (--version <v> | --channel <c>) --to <host> --release-path <path> " +
 	"(--from <host> [--candidate <id> --candidate-kit <address>] [--proxy-projects <json> [--public-origins <json>] [--xpkg-path <path>]] [--platforms <os/arch>,... [--whole <file>] [--whole-out <file>]] [--node-platforms <os/arch>,...] [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only [--node-platforms <os/arch>,...]) " +
-	"[--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"
+	"[--capabilities <NAME>=<value>,...] [--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"
 
 // Workers is how many artifacts a run copies at once.
 const Workers = 8
@@ -22,7 +24,7 @@ type config struct {
 	version, channel, from, to, fromScheme, toScheme, fromCA, toCA, releasePath string
 	setChannel, packRepo, packPath, gitCreds, toLoginDir, listCharts            string
 	candidate, candidateKit, proxyProjects, publicOrigins, xpkgPath             string
-	platforms, whole, wholeOut, nodePlatforms                                   string
+	platforms, whole, wholeOut, nodePlatforms, capabilities                     string
 	verifyOnly                                                                  bool
 	authFiles                                                                   []string
 }
@@ -71,6 +73,7 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.whole, "whole", "", "a file with the digests of images that --platforms leaves whole")
 	fs.StringVar(&c.wholeOut, "whole-out", "", "write the digests of the images that lie whole on --to to this file, for --whole of the next region")
 	fs.StringVar(&c.nodePlatforms, "node-platforms", "", "the platforms of the nodes that pull from --to, as --platforms: an image held without one of them that the release has is copied again, and fails the check")
+	fs.StringVar(&c.capabilities, "capabilities", "", "the Sovereign's switches, <NAME>=<value> comma separated: an image of switches that are all false is left out; empty: nothing is")
 	fs.StringVar(&c.xpkgPath, "xpkg-path", "", "REGISTRY_PATH_XPKG: the path of the Crossplane packages")
 	err := fs.Parse(args)
 	bad := err != nil || fs.NArg() != 0 || (c.version == "" && c.channel == "") || c.to == "" || c.releasePath == "" ||
@@ -161,6 +164,9 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	o := Options{Version: c.version, Channel: c.channel, To: to, ReleasePath: c.releasePath, Key: key, VerifyOnly: c.verifyOnly,
 		SetChannel: c.setChannel, ListCharts: c.listCharts, Workers: Workers, TempDir: tmp, Log: stderr}
 	to.dials.keep = true
+	if o.Capabilities, err = release.ParseCapabilities(c.capabilities); err != nil {
+		return nil, fmt.Errorf("--capabilities: %w", err)
+	}
 	if o.Nodes, err = platformsOf("--node-platforms", c.nodePlatforms); err != nil {
 		return nil, err
 	}
