@@ -108,6 +108,7 @@ spec:
             description: "Admin email (must match Keycloak realm email claim)."
       databaseCredentials:
         type: object
+        x-catalyst-ui-hint: hidden
         description: "Short-lived logins to the Application's own database, beside the one WordPress uses."
         properties:
           dynamic:
