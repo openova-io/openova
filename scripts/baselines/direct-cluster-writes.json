@@ -181,6 +181,13 @@
       "owner": "INF",
       "path": "products/catalyst/bootstrap/api/internal/machines/routes/enrol.go",
       "reason": "machine-run is an operation of contract C9: it makes the enrol run of one discovered machine a sovereign-admin requests, and clusterwrite audits it before and after; the run is an operation record the machine operations controller carries, its credential lives in OpenBao only, and no Git file owns it"
+    },
+    {
+      "count": 1,
+      "metric": "K",
+      "owner": "CTL",
+      "path": "products/catalyst/bootstrap/api/internal/intent/platform_ownership.go",
+      "reason": "gives the ownership of an old writer's values to Flux: a patch of metadata.managedFields alone, which no file in Git can hold; it changes no value"
     }
   ],
   "counts": {
