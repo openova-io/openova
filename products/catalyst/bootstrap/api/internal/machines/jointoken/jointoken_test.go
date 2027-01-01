@@ -456,6 +456,7 @@ func TestTwoMakersLeaveOneToken(t *testing.T) {
 	}
 	wg.Wait()
 	w.pass(false)
+	w.pass(false)
 	id, now, _ := w.given()
 	if id == first || !w.joins(now) || !w.joins(text) || len(w.living()) != 2 || len(w.record().Tokens) != 2 {
 		t.Errorf("%d tokens are there, the record is %+v", len(w.living()), w.record())
@@ -480,6 +481,61 @@ func TestTwoMakersLeaveOneToken(t *testing.T) {
 	w.pass(false)
 	if _, now, _ := w.given(); !w.joins(now) || len(w.living()) != 2 {
 		t.Errorf("%d tokens are there, and the one the pools have joins: %v", len(w.living()), w.joins(now))
+	}
+
+	// The second one looks when the first has written its id down and has not made
+	// the token yet: no record names that token any more.
+	w = newWorld(t, workspace("scaled", PoolSecret))
+	w.pass(false)
+	w.now = w.now.Add(PoolLife - PoolRenew)
+	looked = false
+	w.hook = func(verb string, o client.Object) {
+		if verb == "create" && strings.HasPrefix(o.GetName(), secretPrefix) && !looked {
+			looked = true
+			if err := w.pools().Pass(context.Background()); err != nil {
+				t.Errorf("the second maker: %v", err)
+			}
+		}
+	}
+	_ = w.pools().Pass(context.Background())
+	w.hook = nil
+	w.pass(false)
+	if _, now, _ := w.given(); !looked || !w.joins(now) || len(w.living()) != 2 {
+		t.Errorf("looked %v: %d tokens are there, and the one the pools have joins: %v", looked, len(w.living()), w.joins(now))
+	}
+
+	// Both wrote their ids down and one was given to the pools: the other goes,
+	// wherever it stands in the record. The earlier token stays.
+	for _, last := range []bool{false, true} {
+		w = newWorld(t, workspace("scaled", PoolSecret))
+		w.pass(false)
+		_, text, _ = w.given()
+		w.now = w.now.Add(PoolLife - PoolRenew)
+		w.pass(false)
+		_, now, end := w.given()
+		other := newToken(end)
+		if err := w.cluster().store(context.Background(), other, ""); err != nil {
+			t.Fatal(err)
+		}
+		cm := &corev1.ConfigMap{}
+		if err := w.c.Get(context.Background(), client.ObjectKey{Namespace: Namespace, Name: RecordConfigMap}, cm); err != nil {
+			t.Fatal(err)
+		}
+		r := w.record()
+		at := 1
+		if last {
+			at = 2
+		}
+		r.Tokens = slices.Insert(r.Tokens, at, RecordToken{ID: other.id, ExpiresAt: metav1.NewTime(other.end)})
+		b, _ := json.Marshal(r)
+		cm.Data[RecordKey] = string(b)
+		if err := w.c.Update(context.Background(), cm); err != nil {
+			t.Fatal(err)
+		}
+		w.pass(false)
+		if !w.joins(now) || !w.joins(text) || len(w.living()) != 2 || len(w.record().Tokens) != 2 {
+			t.Errorf("last %v: %d tokens are there, the record is %+v", last, len(w.living()), w.record())
+		}
 	}
 
 	// The second one writes the record first: the other makes nothing, and that

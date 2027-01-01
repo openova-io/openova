@@ -295,12 +295,17 @@ func (s *poolPass) sweep(ctx context.Context, secret *corev1.Secret) (*RecordTok
 		}
 	}
 	// Without the Secret nothing is in use: a person took it away to end every
-	// token of the pools at once, or the first one was never published.
+	// token of the pools at once, or the first one was never published. Beside the
+	// one in use only an earlier one may be held by a machine, and it ends earlier.
 	var id string
+	var end time.Time
 	if used >= 0 {
-		id = s.rec.Tokens[used].ID
+		id, end = s.rec.Tokens[used].ID, s.rec.Tokens[used].ExpiresAt.Time
 	}
-	err := s.drop(ctx, func(i int) bool { return i > used || !s.now().Before(s.rec.Tokens[i].ExpiresAt.Time) })
+	err := s.drop(ctx, func(i int) bool {
+		t := s.rec.Tokens[i]
+		return !s.now().Before(t.ExpiresAt.Time) || t.ID != id && !t.ExpiresAt.Time.Before(end)
+	})
 	if i := slices.IndexFunc(s.rec.Tokens, sameID(id)); id != "" && i >= 0 {
 		return &s.rec.Tokens[i], err
 	}
@@ -350,6 +355,11 @@ func (s *poolPass) renew(ctx context.Context, secret *corev1.Secret) error {
 	} else {
 		secret.Data = data
 		err = s.Client.Update(ctx, secret)
+	}
+	if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
+		// Another maker gave the pools its token meanwhile, and its record may not
+		// name this one.
+		return errors.Join(fmt.Errorf("give the join token %s to the pools: %w", t.id, plain(err)), s.remove(ctx, t.id))
 	}
 	if err != nil {
 		return fmt.Errorf("give the join token %s to the pools: %w", t.id, plain(err))
