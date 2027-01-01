@@ -86,7 +86,9 @@ data:
   PROVIDER_OVERLAY_PATH: kit-value
   QA_FIXTURES_ENABLED: kit-value
   QA_PRIMARY_REGION: kit-value
+  REGION_CLOUD_CONTROLLERS: kit-value
   REGION_CLOUD_ROUTES: kit-value
+  REGION_NODE_AUTOSCALER: kit-value
   REGION_POD_CIDR: kit-value
   SECONDARY_EDGE_SUSPEND: kit-value
   SECONDARY_HR_SUSPEND: kit-value

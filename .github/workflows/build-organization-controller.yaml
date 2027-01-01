@@ -41,6 +41,9 @@ on:
       - 'core/controllers/go.mod'
       - 'core/controllers/go.sum'
       - '.github/workflows/build-organization-controller.yaml'
+      # The rights of the key that removes snapshots; agent_snapshots_test.go
+      # runs the removal with exactly these on a real store.
+      - 'core/cmd/sovereign-ops/internal/capools/agent-snapshot-policy.json'
       # The files outside this module that the quota pin tests of
       # core/controllers/organization/internal/gitops read (their table
       # pinnedSources, plan_quota_plus_platform_stack_test.go): a change to

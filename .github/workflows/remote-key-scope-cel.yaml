@@ -63,7 +63,13 @@
 # The job evaluate also runs agentadmission (AIP-622): the two rules of the
 # agent platform that bp-kyverno-policies (platform/kyverno-policies/chart)
 # renders, agent-destinations-own-organization and
-# agent-worker-deployments-bounded, with a mutant per rule.
+# agent-worker-deployments-bounded, and (SEC-636) agent-worker-namespace-only of
+# platform/kagent/chart, held to the workloads that chart renders, with a mutant
+# per rule.
+#
+# agent_snapshot_location_test.go evaluates the admission rule
+# agent-snapshot-location of bp-kagent (platform/kagent/chart) in the same
+# package: the snapshots of an Organization's agent workers lie under its path.
 name: remote-key-scope-cel
 
 on:
@@ -120,7 +126,7 @@ jobs:
         working-directory: core/cmd/cert-manager-dynadot-webhook
         run: go test -count=1 -v ./workspacemodule/
 
-      - name: Render bp-kyverno-policies and evaluate the rules of the agent platform
+      - name: Render the charts and evaluate the rules of the agent platform
         working-directory: core/cmd/cert-manager-dynadot-webhook
         run: go test -count=1 -v ./agentadmission/
 

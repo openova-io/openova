@@ -186,11 +186,15 @@ func sealedRig(t *testing.T, streams map[string][]string, seal func(m *recording
 			t.Fatalf("a sealed recording without a chunk: %v", err)
 		}
 	} else {
-		b, _, err := recording.Seal(ctx, st, signer, recPrefix, "", nil, manifest(), retain)
+		stored, err := recordingtest.Stored(ctx, st, recPrefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _, err := recording.Seal(ctx, st, signer, recPrefix, "", stored, true, manifest(), retain)
 		if !errors.Is(err, recording.ErrUnrecorded) {
 			t.Fatalf("Seal: %v", err)
 		}
-		if _, _, err := recording.Seal(ctx, st, signer, recPrefix, recording.Digest(b), nil, manifest(), retain); err != nil {
+		if _, _, err := recording.Seal(ctx, st, signer, recPrefix, recording.Digest(b), stored, true, manifest(), retain); err != nil {
 			t.Fatalf("Seal: %v", err)
 		}
 	}

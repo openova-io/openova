@@ -4,9 +4,12 @@
 # pool's labels and taints; nothing here touches the bootstrap workers. The
 # known behaviours of this cloud (contract C6) hold by construction: no public
 # address, the security group of the facts and no rule, exactly the image of
-# the facts, the cloud's own provider and one resource type, the instance; the
-# subnet, the region's routed table and the pool's own machines are read,
-# never written.
+# the facts, the cloud's own provider and one resource type for a pool of a
+# fixed number, the instance; the subnet, the region's routed table and the
+# pool's own machines are read, never written.
+#
+# A pool with bounds (min_replicas, max_replicas) has no instance here: its
+# machines belong to a scaling group of the cloud, in scaling.tf (ADR-0068).
 
 locals {
   # The per-region facts; one that is not a JSON object decodes to no entry.
@@ -31,7 +34,15 @@ locals {
   subnet_zone = length(data.aws_subnet.node) > 0 ? data.aws_subnet.node[0].availability_zone : ""
   zone        = var.zone != "" ? var.zone : local.subnet_zone
 
-  names = [for i in range(var.replicas) : "${var.name_prefix}-${var.pool_name}-${i}"]
+  # A pool has bounds or a fixed number of nodes. Without bounds this module
+  # writes the number, one instance each; with bounds the scaling group holds it
+  # between them (scaling.tf). size_max is the most nodes the pool can have.
+  bounded   = var.max_replicas >= 0
+  fixed     = local.bounded ? 0 : var.replicas
+  size_max  = local.bounded ? var.max_replicas : var.replicas
+  pool_id   = "${var.name_prefix}-${var.pool_name}"
+  names     = [for i in range(local.fixed) : "${local.pool_id}-${i}"]
+  cloud_tag = "kubernetes.io/cluster/${var.name_prefix}-${var.region_code}"
 
   # The installation's words for what the cloud stores (profile.yaml
   # spec.naming, unless a variable gives them), as the bootstrap module reads
@@ -85,7 +96,7 @@ locals {
     node_taints          = local.taint_args
     region               = var.regions[0].cloud_region # one for every region (variables.tf)
     zone                 = local.zone
-    k3s_token            = var.k3s_token
+    k3s_token            = local.bounded ? var.join_token : var.k3s_token
     k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
     k3s_version          = var.k3s_version
     registry_mirror_yaml = local.registry_mirror_yaml
@@ -106,6 +117,26 @@ locals {
   # which a plan of the same pool replaces rather than adds.
   route_table_present = length(data.aws_route_table.cloud) == 1 ? 2 + length(data.aws_route_table.cloud[0].routes) : 0
   route_table_own     = length([for rt in try(data.aws_route_table.cloud[0].routes, []) : rt if contains(try(data.aws_instances.pool[0].ids, []), rt.instance_id)])
+  route_table_after   = local.route_table_present - local.route_table_own + local.size_max
+
+  # What refuses a pool, whichever resource holds its machines: true is kept.
+  # Each node takes one route in the region's routed table; the account's quota
+  # Routes per route table bounds the table, the pack's own nodes and the other
+  # pools' included. Without a routed table (a region without a control plane)
+  # no route is written and nothing bounds the pool here. A pool with bounds is
+  # judged by its largest size, which the cloud may reach with no plan between.
+  keeps_user_data = length(local.user_data) <= local.user_data_limit_bytes
+  keeps_registry  = !local.consume_local || local.own_registry != ""
+  keeps_labels    = length(setintersection(keys(var.node_labels), local.reserved_label_keys)) == 0
+  keeps_routes    = length(data.aws_route_table.cloud) == 0 || local.route_table_after <= var.route_table_route_quota
+  refusal = {
+    user_data = "The node user data is larger than the ${local.user_data_limit_bytes} bytes this cloud takes."
+    registry  = "The region consumes its own registry, and variables.LOCAL_REGISTRY_HOST does not name it: the node would have no registry to pull from."
+    # The keys this module sets itself; the prefix of most is the
+    # installation's, so a variable validation cannot name them.
+    labels = "node_labels must not set ${join(", ", local.reserved_label_keys)}: this module sets them."
+    routes = "The region's routed table holds ${local.route_table_present} routes, ${local.route_table_own} of them this pool's; ${local.size_max} nodes would take it to ${local.route_table_after}, above the ${var.route_table_route_quota} it may hold (the cloud account's quota Routes per route table, route_table_route_quota): this pool may have at most ${max(0, var.route_table_route_quota - (local.route_table_present - local.route_table_own))} nodes unless the account's quota is raised and route_table_route_quota with it."
+  }
 }
 
 # The region's subnet of the facts, read for its zone.
@@ -122,7 +153,7 @@ data "aws_route_tables" "cloud" {
   count = try(local.entries[var.region_code].control_plane_size, null) != "" ? 1 : 0
   filter {
     name   = "tag-key"
-    values = ["kubernetes.io/cluster/${var.name_prefix}-${var.region_code}"]
+    values = [local.cloud_tag]
   }
 }
 
@@ -131,18 +162,19 @@ data "aws_route_table" "cloud" {
   route_table_id = data.aws_route_tables.cloud[0].ids[0]
 }
 
-# This pool's machines that exist now, found by their names.
+# This pool's machines that exist now, found by their names: one name for each
+# machine of a fixed pool, one for all the machines of a scaling group.
 data "aws_instances" "pool" {
-  count                = var.replicas > 0 && length(data.aws_route_table.cloud) == 1 ? 1 : 0
+  count                = local.size_max > 0 && length(data.aws_route_table.cloud) == 1 ? 1 : 0
   instance_state_names = ["pending", "running", "stopping", "stopped"]
   filter {
     name   = "tag:Name"
-    values = local.names
+    values = local.bounded ? [local.pool_id] : local.names
   }
 }
 
 resource "aws_instance" "node" {
-  count = var.replicas
+  count = local.fixed
 
   ami           = var.image_ref
   instance_type = var.flavor
@@ -180,8 +212,8 @@ resource "aws_instance" "node" {
   # controller finds only machines that carry it, and writes the node's pod
   # route into the region's public table.
   tags = {
-    Name                                                          = local.names[count.index]
-    "kubernetes.io/cluster/${var.name_prefix}-${var.region_code}" = "owned"
+    Name              = local.names[count.index]
+    (local.cloud_tag) = "owned"
   }
 
   lifecycle {
@@ -189,26 +221,20 @@ resource "aws_instance" "node" {
     ignore_changes = [ami, user_data]
 
     precondition {
-      condition     = length(local.user_data) <= local.user_data_limit_bytes
-      error_message = "The node user data is larger than the ${local.user_data_limit_bytes} bytes this cloud takes."
+      condition     = local.keeps_user_data
+      error_message = local.refusal.user_data
     }
     precondition {
-      condition     = !local.consume_local || local.own_registry != ""
-      error_message = "The region consumes its own registry, and variables.LOCAL_REGISTRY_HOST does not name it: the node would have no registry to pull from."
+      condition     = local.keeps_registry
+      error_message = local.refusal.registry
     }
-    # The keys this module sets itself; the prefix of most is the
-    # installation's, so a variable validation cannot name them.
     precondition {
-      condition     = length(setintersection(keys(var.node_labels), local.reserved_label_keys)) == 0
-      error_message = "node_labels must not set ${join(", ", local.reserved_label_keys)}: this module sets them."
+      condition     = local.keeps_labels
+      error_message = local.refusal.labels
     }
-    # Each node takes one route in the region's routed table; the account's
-    # quota Routes per route table bounds the table, the pack's own nodes and
-    # the other pools' included. Without a routed table (a region without a
-    # control plane) no route is written and nothing bounds the pool here.
     precondition {
-      condition     = length(data.aws_route_table.cloud) == 0 || local.route_table_present - local.route_table_own + var.replicas <= var.route_table_route_quota
-      error_message = "The region's routed table holds ${local.route_table_present} routes, ${local.route_table_own} of them this pool's; ${var.replicas} nodes would take it to ${local.route_table_present - local.route_table_own + var.replicas}, above the ${var.route_table_route_quota} it may hold (the cloud account's quota Routes per route table, route_table_route_quota): this pool may have at most ${max(0, var.route_table_route_quota - (local.route_table_present - local.route_table_own))} nodes unless the account's quota is raised and route_table_route_quota with it."
+      condition     = local.keeps_routes
+      error_message = local.refusal.routes
     }
   }
 }
@@ -218,7 +244,7 @@ resource "aws_instance" "node" {
 # by the label openova.io/region. A region the facts do not name is refused.
 check "region_label_file" {
   assert {
-    condition     = var.replicas == 0 || !local.region_known || local.label_file != null
+    condition     = local.size_max == 0 || !local.region_known || local.label_file != null
     error_message = "The facts hold no region label file (node_label_files_json) for ${var.region_code}: the nodes of this pool join without the label openova.io/region, and no pod that requires it is placed on them. Apply the pack of this release to the region, which writes the file and the fact."
   }
 }

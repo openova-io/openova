@@ -115,6 +115,8 @@ The kit does not apply these files. Flux applies none of them but the release pa
 | 55d-bp-aws-ebs-csi.yaml | bp-aws-ebs-csi |
 | 55e-bp-aws-cloud-controller-source.yaml | (none) |
 | 55e-bp-aws-cloud-controller.yaml | bp-aws-cloud-controller |
+| 55f-bp-cluster-autoscaler-aws-source.yaml | (none) |
+| 55f-bp-cluster-autoscaler-aws.yaml | bp-cluster-autoscaler-aws |
 
 ## Declared without a slot file
 
