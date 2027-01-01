@@ -32,6 +32,20 @@ func documents(t *testing.T, name string, more ...*options.ClientOptions) *Store
 	return New(client, name)
 }
 
+// The document store keeps a row and gives it back. The check round asks this
+// again and again until it is true, and begins the tests then.
+func TestDocuments_Answer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	s := documents(t, fmt.Sprintf("test_%d", time.Now().UnixNano()))
+	if err := s.AddOutgoing(ctx, &Outgoing{ID: "e", Organization: "org-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if there, err := s.HasOutgoing(ctx, "e"); err != nil || !there {
+		t.Fatalf("the row is there: %v (%v)", there, err)
+	}
+}
+
 // newDocuments is documents on a database of its own, with its indexes.
 func newDocuments(t *testing.T) (*Store, string) {
 	t.Helper()
