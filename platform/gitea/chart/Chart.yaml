@@ -223,6 +223,14 @@ name: bp-gitea
 #   seeded once and carried forward from the live object (lookup) on
 #   every later render, so an upgrade never reverts the operator's
 #   Topology edit (hw307 2026-11-07, the #7061 cnpg-pair fix).
+# After 1.2.76: where objectStorage is on, Gitea's bucket opens with a key of its
+#   own, seaweedfs/object-storage-gitea-blobs, under the names s3-access-key and
+#   s3-secret-key. An upgrade writes the live pair under these names until the
+#   reflector has laid the bucket's key; an overlay that binds the env entries
+#   names the two keys; the render refuses admin_access_key_id and
+#   admin_secret_access_key. No object moves. The Git bundle reads its bucket and
+#   its Secret from gitBundle.objectStore; where the platform's store is the
+#   kit's own, they are kit-repository-bundles and object-storage-repository-bundles.
 version: 1.2.76
 description: |
   Catalyst-curated Blueprint umbrella chart for Gitea. Depends on the

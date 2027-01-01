@@ -72,8 +72,8 @@ locals {
   # The object store: the one outside the machine that its owner names. The
   # adapter refuses an installation without one (checkBackup in its server.go).
   # The module still plans without one, as the shared contract asks of every
-  # pack: the document then names the kit's store with a login of its own that
-  # this store does not take, because SEAWEEDFS_LOGIN_SECRET is never written.
+  # pack: the document then names the kit's store, whose readers use the bucket
+  # and the key of their purpose (pack_substitutes), and a login no store takes.
   object_storage_in_kit   = var.object_storage_endpoint == ""
   object_storage_endpoint = local.object_storage_in_kit ? "http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333" : var.object_storage_endpoint
   object_storage_region   = coalesce(var.object_storage_region, "us-east-1")
@@ -93,16 +93,21 @@ locals {
   # the class SOVEREIGN_CNPG_STORAGE_CLASS: a logical volume on the machine's own
   # disks, by the driver the overlay installs. The backup is switched on only by
   # a store outside the machine; without one the overlay's constant leaves it out.
-  # SEAWEEDFS_LOGIN_SECRET is written in no case: the key of the backups, the
-  # database archives and the images is never the administrator's key of the
-  # kit's store. It may be written once that store has a limited key per purpose.
+  # Without one the store is the kit's own, and every reader uses the bucket and
+  # the key of its purpose: the names are those of
+  # clusters/_template/bootstrap-secrets/object-storage-purposes.yaml and, for the
+  # state of the infrastructure, of the chart of kit slot 18.
   pack_substitutes = merge({
     CLOUD_STORAGE_DRIVER            = var.storage_driver
     CLOUD_OBJECT_CHECKSUM_ALGORITHM = ""
     SOVEREIGN_CNPG_STORAGE_CLASS    = var.default_storage_class
     CILIUM_CLUSTERMESH_PROXY_PORT   = tostring(var.clustermesh_proxy_port)
     CILIUM_AGENT_MEMORY_LIMIT       = var.cilium_agent_memory_limit
-  }, local.object_storage_in_kit ? {} : { BACKUP_HR_SUSPEND = "false" })
+    }, local.object_storage_in_kit ? {
+    OBJECT_STORAGE_PURPOSES_MAP = "object-storage-purposes"
+    STATE_BACKEND_BUCKET        = "kit-infrastructure-state"
+    STATE_BACKEND_SECRET        = "object-storage-infrastructure-state"
+  } : { BACKUP_HR_SUSPEND = "false" })
 
   # The kubeconfig post-back of every region, by its position in the whole
   # Sovereign.

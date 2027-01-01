@@ -2569,7 +2569,7 @@ qaFixtures:
   # ── CNPG backup config (Fix #41, qa-loop iter-8 Cluster-A) ───────
   # cluster-primary writes WAL + base backups to in-cluster SeaweedFS
   # via the S3-compatible endpoint. The cnpg-backup-s3-seeder Job in
-  # cnpg-clusters-qa.yaml copies the seaweedfs admin keys into the
+  # cnpg-clusters-qa.yaml copies the key of the bucket below into the
   # qa-omantel namespace so cluster-primary's spec.backup resolves.
   # Override these for off-cluster S3 (R2 / B2 / native AWS).
   cnpgBackupBucket: qa-fixtures
@@ -2581,13 +2581,13 @@ qaFixtures:
   cnpgBackupEndpointURL: http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333
   cnpgBackupS3SecretName: qa-cnpg-backup-s3
   cnpgBackupSourceSecretNamespace: seaweedfs
-  cnpgBackupSourceSecretName: seaweedfs-s3-secret
+  cnpgBackupSourceSecretName: object-storage-qa-fixtures
   # qa-loop iter-1 Fix #138 (chart 1.4.138): qa-cnpg-backup-s3-seed Job
   # is no longer a post-install hook (was wedging bp-catalyst-platform
   # install at 15m on fresh Sovereign — circular dep, see Chart.yaml
   # changelog top entry). Job runs concurrently with bp-seaweedfs install
   # in bootstrap-kit slot 18 and waits up to 30 min (900×2s) for the
-  # source seaweedfs-s3-secret to materialise. Override on bandwidth-
+  # source Secret to materialise. Override on bandwidth-
   # constrained Sovereigns where bp-seaweedfs install takes longer.
   s3SeedWaitIterations: 900
   # ── Kyverno baseline policies (Fix #37) ──────────────────────────

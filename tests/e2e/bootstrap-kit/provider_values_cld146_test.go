@@ -318,7 +318,9 @@ func sdSlotValues(t *testing.T, vars map[string]string) map[string]any {
 // returns the StorageClasses, or the error of helm.
 func sdRender(t *testing.T, helmBin string, values map[string]any) ([]map[string]any, error) {
 	t.Helper()
-	args := []string{"template", "seaweedfs", filepath.Join(repoRoot(t), filepath.FromSlash(sdChart)), "--namespace", "seaweedfs"}
+	chart := filepath.Join(repoRoot(t), filepath.FromSlash(sdChart))
+	ftbChartDeps(t, helmBin, chart)
+	args := []string{"template", "seaweedfs", chart, "--namespace", "seaweedfs"}
 	if values != nil {
 		b, err := yaml.Marshal(values)
 		if err != nil {

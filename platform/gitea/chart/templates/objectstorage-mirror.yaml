@@ -119,13 +119,13 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.objectStorage.mirror.remoteSecretName | default "gitea-objectstorage-remote-s3-secret" }}
-                  key: {{ .Values.objectStorage.mirror.remoteAccessKeyIdKey | default "admin_access_key_id" }}
+                  key: {{ .Values.objectStorage.mirror.remoteAccessKeyIdKey | default "s3-access-key" }}
                   optional: true
             - name: REMOTE_SECRET_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.objectStorage.mirror.remoteSecretName | default "gitea-objectstorage-remote-s3-secret" }}
-                  key: {{ .Values.objectStorage.mirror.remoteSecretAccessKeyKey | default "admin_secret_access_key" }}
+                  key: {{ .Values.objectStorage.mirror.remoteSecretAccessKeyKey | default "s3-secret-key" }}
                   optional: true
           resources:
             {{- toYaml .Values.objectStorage.mirror.resources | nindent 12 }}

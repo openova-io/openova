@@ -66,6 +66,16 @@ spec:
     # Its masters, volume servers and filers bind volumes (slot 15b).
     - name: storage-ready
       namespace: flux-system
+    # For each bucket with a key of its own the chart renders a Password, a
+    # PushSecret and an ExternalSecret, and one SecretStore: their kinds and their
+    # webhook must be served.
+    - name: bp-external-secrets
+      namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
+    # The SecretStore trusts the listener CA, which slot 08 writes: the copy of it
+    # is filled only when its source exists first. No Pod of the store waits for a
+    # key, and slot 08 does not wait for this store: its snapshots start later.
+    - name: bp-openbao
+      namespace: flux-system
   chart:
     spec:
       chart: bp-seaweedfs
@@ -82,8 +92,8 @@ spec:
       #   naming rancher.io/local-path. Rendered output identical to 1.2.4.
       # 1.3.0 — ADR-0015 D6a / #7067: native cross-region filer sync for the
       #   replicated buckets (see `values.crossRegion` below).
-      # 1.3.1 — ADR-0015 D6b / #7067: seaweedfs-s3-secret marked
-      #   reflection-allowed (bp-wordpress-tenant 0.6.0 media store).
+      # 1.3.1 — ADR-0015 D6b / #7067: a copy of the store's key for the media of
+      #   WordPress; since INF-646 the key of their own bucket.
       version: 1.3.12
       sourceRef:
         kind: HelmRepository
@@ -101,32 +111,18 @@ spec:
     disableWait: true
     remediation:
       retries: 3
-  # ── The login and the bucket the platform's own readers use ──
-  # A pack without an object store of its cloud points the Secret
-  # object-storage at this store. The store then takes its administrator's key
-  # from that Secret and makes the bucket it names; with a key of its own it
-  # refuses every reader. The module of such a pack writes
-  # SEAWEEDFS_LOGIN_SECRET; no pack does today. The default names no Secret:
-  # beside a store outside this one makes its own key, and never holds the other's.
-  # Before a pack sets it, this store must give a key per purpose: the backups,
-  # the database archives and the registry each one of their own, limited to its
-  # own buckets. Until then the pack given-server requires a store outside its
-  # machine.
+  # ── Which store the platform uses ──
+  # The address alone, from the Secret object-storage; it holds no secret. Where
+  # it is this store's S3 Service, the chart makes one bucket and one key for each
+  # purpose of the platform, and the pack sets OBJECT_STORAGE_PURPOSES_MAP, so that
+  # every slot reads the bucket and the Secret of its purpose
+  # (../bootstrap-secrets/object-storage-purposes.yaml). The store's administrator
+  # has a key of its own, which no reader has and no slot names.
   valuesFrom:
     - kind: Secret
-      name: ${SEAWEEDFS_LOGIN_SECRET:=seaweedfs-login}
-      valuesKey: s3-access-key
-      targetPath: seaweedfs.s3.credentials.admin.accessKey
-      optional: true
-    - kind: Secret
-      name: ${SEAWEEDFS_LOGIN_SECRET:=seaweedfs-login}
-      valuesKey: s3-secret-key
-      targetPath: seaweedfs.s3.credentials.admin.secretKey
-      optional: true
-    - kind: Secret
-      name: ${SEAWEEDFS_LOGIN_SECRET:=seaweedfs-login}
-      valuesKey: s3-bucket
-      targetPath: seaweedfs.s3.createBuckets[0].name
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: purposeKeys.platformEndpoint
       optional: true
   values:
     # ── Cross-region filer sync — ADR-0015 D6(a), #7067 (chart 1.3.0) ──
@@ -187,5 +183,10 @@ spec:
         - name: seaweedfs-storage
           enabled: true
           provisioner: "${CLOUD_STORAGE_DRIVER}"
+    # The bucket of the test fixtures' database, with them (bp-catalyst-platform).
+    purposeKeys:
+      applicationBuckets:
+        qa-fixtures:
+          enabled: ${QA_FIXTURES_ENABLED:-false}
     functionTest:
       timeoutSeconds: 900  # spec.test.timeout

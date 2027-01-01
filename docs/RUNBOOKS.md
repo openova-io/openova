@@ -4710,8 +4710,9 @@ look until the node content is built for arm64.
 - **An object store outside the machine is required.** The backups, the archives
   of every database, the snapshots of the cluster's state and the images of the
   registry lie there. The console and the API refuse an installation without one.
-  The kit's own store lies on the same disks and has no key per purpose yet, so
-  it serves none of them. Make a bucket and a key that reaches only this bucket.
+  The kit's own store has a key for each of these purposes, but it lies on the same
+  disks, so they do not accept it in its place. Make a bucket and a key that
+  reaches only this bucket.
 - Two named disks are not a mirror: the first holds the control plane's store
   and the images, the second the Pods' files and the volumes. Losing either one
   is a loss. For a mirror let the disk controller make one and name its disk.

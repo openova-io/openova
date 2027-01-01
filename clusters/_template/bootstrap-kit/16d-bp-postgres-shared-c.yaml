@@ -271,6 +271,18 @@ spec:
       name: object-storage
       valuesKey: s3-endpoint
       targetPath: backup.objectStore.endpoint
+    # Where the platform's object store is the kit's own (slot 18), the bucket and the key of
+    # this purpose: ../bootstrap-secrets/object-storage-purposes.yaml.
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: DATABASE_ARCHIVES_BUCKET
+      targetPath: backup.objectStore.bucket
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: DATABASE_ARCHIVES_SECRET
+      targetPath: backup.objectStore.secretName
+      optional: true
   values:
     global:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"

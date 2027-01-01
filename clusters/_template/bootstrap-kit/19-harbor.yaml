@@ -470,6 +470,38 @@ spec:
       name: object-storage
       valuesKey: s3-secret-key
       targetPath: objectStorage.s3.secretKey
+    # Where the platform's object store is the kit's own (slot 18), the bucket and the key of
+    # this purpose: ../bootstrap-secrets/object-storage-purposes.yaml.
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: DATABASE_ARCHIVES_BUCKET
+      targetPath: postgres.backup.objectStore.bucket
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: DATABASE_ARCHIVES_SECRET
+      targetPath: postgres.backup.objectStore.secretName
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: REGISTRY_BUCKET
+      targetPath: harbor.persistence.imageChartStorage.s3.bucket
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: REGISTRY_SECRET
+      targetPath: harbor.persistence.imageChartStorage.s3.existingSecret
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: REGISTRY_SECRET
+      targetPath: objectStorage.credentialsSecretName
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: SECRETS_ARE_MADE
+      targetPath: objectStorage.useExistingSecret
+      optional: true
     # CTL-174: the placement of the Application this chart seeds, from Git
     # (platform-placement; optional: a follower region has no such ConfigMap).
     - kind: ConfigMap

@@ -12,6 +12,9 @@
 #       helm.sh/resource-policy, so Helm deletes it on uninstall.
 #   U2  with fake live data in place of the lookup, the render re-emits both
 #       reflected keys, so an upgrade keeps what bp-reflector wrote.
+#   U3  live data under the names admin_access_key_id and
+#       admin_secret_access_key is re-emitted under the names of the values, as
+#       a whole pair; a pair under those names wins over it.
 #
 # Vacuity: U1's body against a render with the policy added must FAIL; U2's
 # body against a copy whose data lines render "" (the #7067 regression) must
@@ -82,10 +85,12 @@ SK="$(yq '.media.s3.credentials.secretAccessKeyKey' values.yaml)"
 AKV="QUtJRC1saXZl"      # base64 "AKID-live"
 SKV="U0VDUkVULWxpdmU="  # base64 "SECRET-live"
 
-# fake_live SRC DST: copy the chart with the lookup replaced by live data.
+# fake_live SRC DST [pairs]: copy the chart with the lookup replaced by live data,
+# the two keys of today or the given pairs of a template dict.
 fake_live() {
+  local pairs="${3:-\"$AK\" \"$AKV\" \"$SK\" \"$SKV\"}"
   cp -R "$1" "$2"
-  sed -e "s/lookup[[:space:]]\{1,\}\"v1\"[[:space:]]\{1,\}\"Secret\"[^}]*/(dict \"data\" (dict \"$AK\" \"$AKV\" \"$SK\" \"$SKV\")) /" \
+  sed -e "s/lookup[[:space:]]\{1,\}\"v1\"[[:space:]]\{1,\}\"Secret\"[^}]*/(dict \"data\" (dict $pairs)) /" \
     "$1/templates/media-s3-secret.yaml" > "$2/templates/media-s3-secret.yaml"
 }
 
@@ -120,6 +125,19 @@ sed -e 's/^\(  {{ [^}]* }}:\).*/\1 ""/' "$TMP/live/templates/media-s3-secret.yam
   > "$TMP/wiped/templates/media-s3-secret.yaml"
 f="$(reemit_fault "$TMP/wiped")"
 if [ -n "$f" ]; then pass "U2 vacuity: the body fails when the data lines render \"\""; else fail "U2 vacuity: the body passes with the data lines set to \"\""; fi
+
+# U3: an upgrade of an Application whose Secret has the names admin_*.
+ADMIN="\"admin_access_key_id\" \"$AKV\" \"admin_secret_access_key\" \"$SKV\""
+fake_live "$CHART_DIR" "$TMP/admin" "$ADMIN"
+f="$(reemit_fault "$TMP/admin")"
+if [ -z "$f" ]; then pass "U3 the pair stands under the names of the values"; else fail "U3 $f"; fi
+# Half a pair under the names of the values beside a whole one: never one value of each.
+fake_live "$CHART_DIR" "$TMP/half" "$ADMIN \"$AK\" \"SEFMRg==\""
+f="$(reemit_fault "$TMP/half")"
+if [ -z "$f" ]; then pass "U3 a half written pair is not mixed with a whole one"; else fail "U3 half: $f"; fi
+fake_live "$CHART_DIR" "$TMP/both" "\"admin_access_key_id\" \"T0xE\" \"admin_secret_access_key\" \"T0xE\" \"$AK\" \"$AKV\" \"$SK\" \"$SKV\""
+f="$(reemit_fault "$TMP/both")"
+if [ -z "$f" ]; then pass "U3 the pair under the names of the values wins"; else fail "U3 both: $f"; fi
 
 if [ "$fails" -gt 0 ]; then
   echo "uninstall-owned-secrets: $fails failure(s)"

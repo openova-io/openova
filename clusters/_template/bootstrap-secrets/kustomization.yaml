@@ -26,6 +26,7 @@ resources:
   - catalyst-handover-jwt-public.yaml
   - ghcr-pull.yaml
   - object-storage.yaml
+  - object-storage-purposes.yaml
   - model-upstream-key.yaml
   - flux-first-rbac.yaml
   - flux-first.yaml

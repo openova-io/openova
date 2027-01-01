@@ -685,7 +685,7 @@ sso:
 objectStorage:
   # Master switch. false (default) → Git blobs stay on the local RWO PVC,
   # no reflected Secret, no mirror Job — byte-identical single-region render.
-  # true → the chart reflects seaweedfs-s3-secret into this namespace and (if
+  # true → the chart reflects the key of its bucket into this namespace and (if
   # mirror.enabled) ships the cross-region replication Job; the slot-10
   # overlay injects the GITEA__storage__* env block sourced from the
   # reflected Secret.
@@ -705,8 +705,8 @@ objectStorage:
   # an operator flips objectStorage.enabled=true. Override `endpoint` for an
   # off-cluster seaweedfs.
   endpoint: seaweedfs-s3.seaweedfs.svc.cluster.local:8333
-  # Bucket that holds gitea's blob-class data. Created on first write by the
-  # MinIO driver (Gitea auto-creates the bucket if MINIO_BUCKET is absent).
+  # Bucket that holds gitea's blob-class data. bp-seaweedfs makes it
+  # with its key; a bucket that exists keeps its objects.
   bucket: gitea-blobs
   # Object-key prefix inside the bucket (lets one SeaweedFS instance host
   # multiple consumers' buckets without key collisions).
@@ -728,21 +728,21 @@ objectStorage:
     repoArchive: true
   # ─── Source Secret reflection ──────────────────────────────────────────
   # K8s forbids cross-namespace secretKeyRef, so the gitea Pod can't read
-  # seaweedfs-s3-secret directly from the seaweedfs namespace. bp-reflector
-  # copies it into this
-  # namespace. objectstorage-secret.yaml creates the reflected placeholder.
+  # the key of its bucket from the seaweedfs namespace. bp-reflector copies it
+  # into this namespace. objectstorage-secret.yaml creates the reflected placeholder.
   sourceSecret:
-    # Namespace + name of the SeaweedFS-generated S3 admin Secret (keys
-    # admin_access_key_id / admin_secret_access_key — see
-    # platform/seaweedfs/chart/charts/seaweedfs/templates/s3/s3-secret.yaml).
+    # Namespace + name of the Secret that bp-seaweedfs makes for the bucket
+    # gitea-blobs (its values.yaml, purposeKeys.applicationBuckets). Its key
+    # opens that bucket and no other, so another `bucket` above needs an entry
+    # there and its Secret object-storage-<bucket> here.
     namespace: seaweedfs
-    name: seaweedfs-s3-secret
+    name: object-storage-gitea-blobs
     # Name of the reflected copy in THIS namespace, consumed by the slot-10
     # overlay's GITEA__storage__MINIO_ACCESS_KEY_ID / _SECRET_ACCESS_KEY
     # secretKeyRef env entries.
     reflectedName: gitea-objectstorage-s3-secret
-    accessKeyIdKey: admin_access_key_id
-    secretAccessKeyKey: admin_secret_access_key
+    accessKeyIdKey: s3-access-key
+    secretAccessKeyKey: s3-secret-key
   # ─── Cross-region async mirror (the row's "~seconds lag" replication) ──
   # SeaweedFS replicates a bucket to a remote SeaweedFS cluster via the
   # Filer Remote Storage mechanism: `weed filer.remote.configure` registers
@@ -772,12 +772,11 @@ objectStorage:
     # default leaves the mirror unconfigured (Job logs a clear "remote
     # endpoint unset" and exits non-fatally rather than mirroring nowhere).
     remoteEndpoint: ""
-    # Remote S3 credentials Secret (reflected from the secondary region's
-    # seaweedfs-s3-secret via ClusterMesh-aware bp-reflector, or supplied by
-    # the overlay). Same key names as sourceSecret.
+    # Remote S3 credentials Secret (a copy of the secondary region's
+    # object-storage-gitea-blobs, supplied by the overlay). Same key names as sourceSecret.
     remoteSecretName: gitea-objectstorage-remote-s3-secret
-    remoteAccessKeyIdKey: admin_access_key_id
-    remoteSecretAccessKeyKey: admin_secret_access_key
+    remoteAccessKeyIdKey: s3-access-key
+    remoteSecretAccessKeyKey: s3-secret-key
     # SeaweedFS filer the mirror sidecar talks to for the remote.configure /
     # remote.sync gRPC calls. Defaults to the in-cluster filer Service.
     # #4325 de-vcluster: seaweedfs is host-native in ns `seaweedfs` → the filer
@@ -916,6 +915,8 @@ gitBundle:
     # The bucket's S3 endpoint, a URL; addressed path-style.
     endpoint: ""
     # A Secret in this namespace with the keys s3-access-key, s3-secret-key
-    # and s3-region: a copy of the Sovereign's object-storage Secret. The
+    # and s3-region: a copy of the Sovereign's object-storage Secret, or
+    # object-storage-repository-bundles with the bucket kit-repository-bundles,
+    # where the platform's store is the kit's own (bp-seaweedfs). The
     # chart renders no Secret; this one is register entry git-bundle-bucket.
     secretName: object-storage
