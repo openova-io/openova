@@ -833,15 +833,18 @@ bootstrapOwned:
 #                      only the owning region (the gitea-<region-id> pattern).
 #   issuer             this OpenBao is the OIDC issuer for its own ESO:
 #                      identity/oidc issuer https://openbao-<self>…:8202, key +
-#                      role `openbao-peer-push` (aud = `audience`, claim
-#                      openova_region=<self>). The ESO SA reads the token via
-#                      the k8s-auth role `openbao-peer-token`.
+#                      role `openbao-peer-push` (aud = `audience`, claims
+#                      openova_region=<self> and openova_namespace=<the
+#                      caller's namespace>). A namespace's ServiceAccount
+#                      eso-reader reads its token via the k8s-auth role `eso-ns`.
 #   jwt-peer-<peer>    one jwt auth mount per peer: oidc_discovery_url = the
 #                      peer OpenBao's issuer over the mesh (its public signing
 #                      keys, fetched and rotated by OpenBao itself — nothing is
 #                      copied by hand). Role `openbao-peer-push` → policy
-#                      create/update/read on <kv>/{data,metadata}/<kvPathPrefix>/*
-#                      only (no delete, nothing outside the apps subtree).
+#                      `openbao-peer-push-<peer>`: create/update/read on
+#                      <kv>/{data,metadata}/<kvPathPrefix>/<the token's
+#                      openova_namespace>/* only (no delete, no other
+#                      namespace, nothing outside the apps subtree).
 #
 # Why not the peer cluster's ServiceAccount issuer: every region's apiserver
 # advertises the SAME issuer (https://kubernetes.default.svc.cluster.local),

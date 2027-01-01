@@ -391,9 +391,15 @@ func (r *Reconciler) organizationsForConsoleGateway(ctx context.Context, obj cli
 	if obj.GetNamespace() != r.consoleGatewayNamespace() || obj.GetName() != r.consoleGatewayName() {
 		return nil
 	}
+	return r.organizationsBehindConsoleGateway(ctx)
+}
+
+// organizationsBehindConsoleGateway is every Organization that engages tenant
+// networking, sorted by name.
+func (r *Reconciler) organizationsBehindConsoleGateway(ctx context.Context) []reconcile.Request {
 	var orgs orgapi.OrganizationList
 	if err := r.List(ctx, &orgs); err != nil {
-		r.Log.Error(err, "list organizations for a console Gateway change")
+		r.Log.Error(err, "list organizations for a change of the console Gateway or its firewall")
 		return nil
 	}
 	out := make([]reconcile.Request, 0, len(orgs.Items))

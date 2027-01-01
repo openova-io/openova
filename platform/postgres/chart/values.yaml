@@ -421,9 +421,11 @@ capabilityBinding:
 #
 # retired (SEC-292): the consumers log in as static roles of the engine
 # (databaseCredentials.static), so the owners need no login. True renders no
-# object of templates/role-secrets.yaml, the owners of managed.roles with
-# login false and no passwordSecret, and the initdb bootstrap without a
-# secret. Kit slots 16a, 16c and 16d never set it by hand: they read it from
+# role Secret and no hub copy of templates/role-secrets.yaml, the owners of
+# managed.roles with login false and no passwordSecret, and the initdb
+# bootstrap without a secret. The reader (namespaceStores) stays while
+# secretRegions names a peer: the namespace's login at that region's store is
+# minted as eso-reader (SEC-640). Kit slots 16a, 16c and 16d never set it by hand: they read it from
 # the ConfigMap the retire gate writes (retireGate below) once the consumers
 # run on their static roles.
 rolePasswords:

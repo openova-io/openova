@@ -76,6 +76,8 @@ func TestGatewayProbePort(t *testing.T) {
 		{"8080 alone is plain", []map[string]interface{}{{"port": int64(8080)}}, 8080, false, true},
 		{"the inner ports behind the firewall, TLS wins", []map[string]interface{}{{"name": "port-8081", "port": int64(8081)}, {"name": "port-8444", "port": int64(8444)}}, 8444, true, true},
 		{"the inner 8081 alone is plain", []map[string]interface{}{{"name": "port-8081", "port": int64(8081)}}, 8081, false, true},
+		{"the inner ports of the console's own Gateway, TLS wins", []map[string]interface{}{{"name": "port-8082", "port": int64(8082)}, {"name": "port-8445", "port": int64(8445)}}, 8445, true, true},
+		{"the inner 8082 alone is plain", []map[string]interface{}{{"name": "port-8082", "port": int64(8082)}}, 8082, false, true},
 		{"no usable port", []map[string]interface{}{{"port": int64(53)}}, 0, false, false},
 	}
 	for _, c := range cases {

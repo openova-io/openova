@@ -45,6 +45,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/flux | bp-flux | bp-flux | unlisted | 03 |
 | platform/gateway-api | bp-gateway-api | bp-gateway-api | unlisted | 01a |
 | platform/gitea | bp-gitea | bp-gitea | unlisted | 10 |
+| platform/gitea-runner | bp-gitea-runner | bp-gitea-runner | unlisted | - |
 | platform/grafana | bp-grafana | bp-grafana | unlisted | 25 |
 | platform/guacamole | bp-guacamole | bp-guacamole | unlisted | 52 |
 | platform/harbor | bp-harbor | bp-harbor | unlisted | 19 |

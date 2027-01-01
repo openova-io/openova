@@ -234,7 +234,7 @@ The **same upstream technology** can serve in multiple categories. For example: 
 | Runtime security | **Falco** (eBPF) | DROP-class detection at kernel level |
 | Supply chain | **Sigstore** + **cosign** + **Syft+Grype** + **Trivy** | Signature verification, SBOM, image+IaC vuln scan. SLSA-3 build provenance |
 | Edge / DNS | **PowerDNS** (authoritative + DNSSEC + lua-records) + **external-dns** | Geo-failover via lua, no proprietary DNS lock-in. PDM owns zone lifecycle + registrar adapters |
-| WAF | Target, not built: one firewall contract with two implementations, the cloud's own firewall and **Coraza** (OWASP CRS) (epic NET-250) | Nothing filters traffic today: no route of the gateway sends traffic to a firewall. A firewall is in the path only where a `WebApplicationFirewall` is Ready ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7) |
+| WAF | Built and off by default: one firewall contract with two implementations, the cloud's own firewall and **Coraza** (OWASP CRS) (epic NET-250, [ADR-0050](adr/0050-a-new-installation-has-a-firewall-in-front-of-its-gateway.md)) | Nothing filters traffic today: no installation has moved the public ports to the firewall, and none has proven it. It covers the hosts of the shared Gateway only: the console, its API, the marketplace and every host of an Organization sit behind the console Gateway and are not covered. A firewall is in the path only where a `WebApplicationFirewall` is Ready ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7) |
 | Mail | **Stalwart** | Modern, programmable; per-Org vCluster, not host-cluster |
 | AI runtime | **Knative** → **KServe** → **vLLM**; **bge** for embeddings, **llm-gateway** + **anthropic-adapter**, **nemo-guardrails** | KServe model serving on Knative serverless; vLLM inference; bge embeddings; LLM gateway for subscription proxy and adapter; guardrails for safety |
 | AI observability | **Langfuse** | CNPG-backed; OIDC via Keycloak |
@@ -915,8 +915,8 @@ Every host cluster a Sovereign owns gets the same substrate, installed by the bo
 - **Cilium** — CNI (eBPF). WireGuard encryption between nodes, with the control-plane exclusion of [ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 8; no workload mutual TLS. L7 policies. Gateway API. Default deny is target, not built: the cluster-wide default deny of `platform/network-policies` is installed switched off, and `platform/plane-isolation` puts an ingress allow-list on each platform namespace it lists while egress stays open. Epic NET-160 brings default deny in both directions to every platform namespace (gate check NET-G06).
 - **Hubble** — relay + UI enabled; UI exposed behind Cilium Gateway with OIDC (Keycloak `hubble-ui` client). RBAC: `hubble.read` on viewer+ tier.
 - **PowerDNS** + **dnsdist** — per-Sovereign authoritative DNS, DNSSEC, lua-records for geo + health-checked failover. `pdns-pg` CNPG-backed. PDM owns zone lifecycle.
-- **external-dns** — `pdns` provider; reconciles Service / Ingress hostnames.
-- **Coraza** — WAF (OWASP CRS). Target, not built: nothing sends traffic to it. A firewall is in the path only where a `WebApplicationFirewall` is Ready ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7, epic NET-250).
+- **external-dns** — `pdns` provider; publishes the names of Services and HTTPRoutes, each held to its owner at admission (`docs/SECURITY.md`).
+- **Coraza** — WAF (OWASP CRS). Built and off by default ([ADR-0050](adr/0050-a-new-installation-has-a-firewall-in-front-of-its-gateway.md)): with an inner port in `SOVEREIGN_GATEWAY_HTTPS_PORT` the kit creates the firewall in front of the shared Gateway of each region; at 443 nothing sends traffic to it. It covers the hosts of the shared Gateway. The console, its API, the marketplace and every host of an Organization sit behind the console Gateway, which has a firewall of its own with a switch of its own, an inner port in `CONSOLE_GATEWAY_HTTPS_PORT`, off by default too. Neither is proven on an installation yet, and Hetzner has none. A firewall is in the path only where a `WebApplicationFirewall` is Ready ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7, epic NET-250).
 
 ### §6.2 GitOps and IaC
 
@@ -1658,7 +1658,7 @@ POST   /api/v1/servers/localhost/zones/<zone>/rectify
 
 1. **pool-domain-manager (PDM)** — `core/pool-domain-manager/internal/pdns/` writes the canonical 6-record set on `/v1/commit`, creates per-Sovereign zones, and bootstraps DNSSEC keys. PDM also wraps the parent-zone NS-flip via its registrar adapters (Cloudflare, Namecheap, GoDaddy, OVH, Dynadot).
 2. **cert-manager-webhook-pdns** — DNS-01 ACME challenges for wildcard certs (replaces the planned cert-manager-dynadot-webhook for any zone hosted on PowerDNS).
-3. **external-dns-pdns** — automatic A/AAAA/CNAME records for K8s Ingress + LB services.
+3. **external-dns-pdns** — automatic A/AAAA/CNAME records for HTTPRoutes and Services.
 
 The API key (`x-api-key` header) is read from K8s Secret `powerdns-api-credentials` (key `api-key`); the same secret is mounted by all three consumers.
 

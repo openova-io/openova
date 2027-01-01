@@ -164,6 +164,12 @@ jobs:
 - **With follower regions**, switch it on in the writer region only: a push mirror's push into a follower counts as a push there, so the follower would queue the same jobs again.
 - By default logs and artifacts lie on the `/data` volume, beside the repositories. Size `gitea.persistence.size` for them.
 
+### Actions Runner
+
+The runner is a Blueprint of its own, [`platform/gitea-runner`](../gitea-runner/README.md)
+([ADR-0064](../../docs/adr/0064-the-delivery-pipeline-runs-as-gitea-actions-jobs-each-a-pod-on-kubernetes.md)):
+each job gets a Pod of its own, and the registration token is a mounted file.
+
 ---
 
 ## Integration Points
