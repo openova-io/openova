@@ -333,27 +333,18 @@ type createOrgRequest struct {
 	OrgType  string `json:"org_type"`
 	Industry string `json:"industry"`
 	// PlanID is the slug of the chosen plan package of the committed offer
-	// (the package sku without "plan.", e.g. "m"). It is stored trimmed and
-	// lower-cased; empty means no plan (no cap).
+	// (the package sku without "plan.", e.g. "m"). checkOrderWish judges it
+	// with the add-ons; they stay a wish until the order is settled.
 	PlanID string   `json:"plan_id"`
 	Apps   []string `json:"apps"`
 	// AddOns is the cart's ONE add-on list: BSS add-on SKUs
 	// ("addon.backup") when the Add-ons step offered the package's optional
-	// features (#6971). Kept verbatim on the store.Tenant record.
+	// features (#6971).
 	AddOns []string `json:"addons"`
 	// PackageSKU — #6971 item 8. The BSS package sku ("plan.m") the
-	// storefront sends beside `plan_id` (the same plan's slug). Persisted
-	// so the Organization CR minted on launch
-	// carries spec.commerce.packageSKU. Tolerated empty (legacy deck, older
-	// clients) — then no commerce block is minted.
+	// storefront sends beside `plan_id` (the same plan's slug). Tolerated
+	// empty (older clients): the plan names it.
 	PackageSKU string `json:"package_sku"`
-	// PriceSource + OrderID — order provenance. Normally EMPTY on this
-	// request (the storefront creates the Org shell BEFORE checkout) and
-	// supplied by billing's settlement launch body, which wins; accepted
-	// here so a caller that already holds an order (a replay, a BSS-side
-	// create) can stamp them at create time. Tolerated empty.
-	PriceSource string `json:"price_source"`
-	OrderID     string `json:"order_id"`
 	// Overage (founder model 2026-10-10) — the mode the customer chose
 	// ("capped" | "grow"), the grow ceiling and the monthly spend limit, like
 	// package_sku: kept on the record, and replaced by the settled order's
@@ -361,10 +352,6 @@ type createOrgRequest struct {
 	OverageMode     string              `json:"overage_mode"`
 	GrowCeiling     *events.GrowCeiling `json:"grow_ceiling"`
 	SpendLimitMonth string              `json:"spend_limit_month"`
-	// PrepaidAmount — what the checkout collected for the package and its
-	// BSS add-ons ("5.990"); like overage_mode, replaced by the settled
-	// order's value at launch. Tolerated empty.
-	PrepaidAmount string `json:"prepaid_amount"`
 	// ParentDomain — the org-pool parent apex the customer chose at
 	// the /addons step (e.g. "omani.works"). #4176/#4179: the per-Org
 	// console lives at `console.<slug>.<parent_domain>`. On a Sovereign
@@ -441,6 +428,9 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, refused.status, refused.message)
 		return
 	}
+	if !h.checkOrderWish(r.Context(), w, &body) {
+		return
+	}
 
 	// Check slug uniqueness. The name may be taken by the caller himself: his
 	// order that was never paid holds it, and is taken up again.
@@ -479,23 +469,20 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		Industry:     body.Industry,
 		OwnerID:      userID,
 		OwnerEmail:   ownerEmail,
-		PlanID:       planSlug(body.PlanID),
+		PlanID:       body.PlanID,
 		Apps:         body.Apps,
 		AddOns:       body.AddOns,
 		AppConfigs:   body.AppConfigs,
 		Subdomain:    body.Slug,
 		ParentDomain: parentDomain,
 		Status:       statusPendingPayment,
-		// #6971 item 8 — persisted now so the launch emits them on
-		// tenant.created and the Organization CR carries spec.commerce. Empty on legacy callers → no block minted.
-		PackageSKU:  strings.ToLower(strings.TrimSpace(body.PackageSKU)),
-		PriceSource: strings.TrimSpace(body.PriceSource),
-		OrderID:     strings.TrimSpace(body.OrderID),
+		// The order, its price and what it collected are written by the
+		// settlement alone (launchCommerce).
+		PackageSKU: body.PackageSKU,
 		// Overage — normalised the same way the order's values are at launch.
 		OverageMode:     events.NormaliseOverageMode(body.OverageMode),
 		GrowCeiling:     nonZeroCeiling(body.GrowCeiling),
 		SpendLimitMonth: strings.TrimSpace(body.SpendLimitMonth),
-		PrepaidAmount:   strings.TrimSpace(body.PrepaidAmount),
 	}
 
 	if parked != nil {
@@ -793,18 +780,22 @@ func (h *Handler) GetOrg(w http.ResponseWriter, r *http.Request) {
 	respond.OK(w, newOrgView(tenant))
 }
 
-// UpdateOrg updates an organization (owner/admin only).
+// UpdateOrg updates an organization (owner/admin only). The plan is set by a
+// sovereign-admin, who need not be a member; anyone else changes it by an order.
 func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	role, ok := h.requireOwnerOrAdmin(w, r, id)
-	if !ok {
-		return
-	}
-
 	var body orgUpdate
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
 		return
+	}
+	setsPlan := body.PlanID != nil && body.OwnerEmail == nil && requireSuperadmin(r)
+	var role string
+	if !setsPlan {
+		var ok bool
+		if role, ok = h.requireOwnerOrAdmin(w, r, id); !ok {
+			return
+		}
 	}
 
 	r, done := oneWait(r)
@@ -823,30 +814,21 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		h.over(orgs.Events()).correctOwner(w, r, orgs, role, order, body)
 		return
 	}
-	var planID *string
-	if body.PlanID != nil {
-		t, err := h.organizations().GetTenant(r.Context(), id)
-		if err != nil {
-			slog.Error("update organization: read the record", "tenant_id", id, "error", err)
-			storeFailed(w, err, "failed to update organization")
+	var plan *catalog.Package
+	if setsPlan {
+		// A refused plan answers here and the store is never written.
+		var ok bool
+		if plan, ok = h.planOfOffer(r.Context(), w, *body.PlanID); !ok {
 			return
-		}
-		// A bought plan is not looked up: updateOrganization lets it pass when it
-		// is the stored one and refuses any other.
-		if t == nil || !boughtPlan(t) {
-			// A refused plan answers here and the store is never written.
-			var ok bool
-			if planID, ok = h.checkOrgPlan(r.Context(), w, body); !ok {
-				return
-			}
 		}
 	}
 	body.catalog = h.readCatalogNames(r.Context(), body.Apps)
-	updateOrganization(w, r, h.changing(nil), id, body, planID)
+	updateOrganization(w, r, h.changing(nil), id, body, plan)
 }
 
-// updateOrganization is UpdateOrg after its checks of the request.
-func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger, id string, body orgUpdate, planID *string) {
+// updateOrganization is UpdateOrg after its checks of the request. plan is the
+// plan of the offer a sovereign-admin sets; nil for everyone else.
+func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger, id string, body orgUpdate, plan *catalog.Package) {
 	updated, refused := changeOrganization(w, r, s, id, "organization not found", "failed to update organization",
 		func(t *store.Tenant) error {
 			// Only a new name is judged: an Organization that has carried its name
@@ -862,13 +844,16 @@ func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 			if refused := body.catalog.refuse(body.Apps, t.Apps); refused != nil {
 				return refused
 			}
-			if paidContentsChanged(t, body, planID) {
+			if plan != nil && t.Status == statusDeleted {
+				return errDeletedKeepsPlan
+			}
+			if paidContentsChanged(t, body) {
 				return errPaidContents
 			}
-			if msg := fixedOrgField(t, body); msg != "" {
+			if msg := fixedOrgField(t, body, plan != nil); msg != "" {
 				return fixedField(msg)
 			}
-			body.applyTo(t, planID)
+			body.applyTo(t, plan)
 			return nil
 		})
 	var name nameRefused
@@ -902,28 +887,31 @@ func (e fixedField) Error() string { return string(e) }
 // change.
 var errAddressIsSet = errors.New("the address of an Organization is set when it is created and cannot be changed. Nothing was changed")
 
+// errDeletedKeepsPlan refuses a plan for an Organization whose deletion is ordered.
+var errDeletedKeepsPlan = errors.New("this Organization was deleted; nothing was changed")
+
 // errPaidContents refuses a change of what was paid for and does not run yet.
 var errPaidContents = errors.New("this Organization is paid for and does not run yet; its plan and its add-ons can be changed by an order once it runs. Nothing was changed")
 
 // paidContentsChanged: the body changes the plan or the add-ons of an Organization whose
 // paid order is launched and does not run yet. Such an order can be launched
 // again, and it is launched with what was paid; a change accepted here would be
-// lost without a word. planID is the checked plan of the body, nil when it was
-// not looked up because the plan was a bought one when the request came.
-func paidContentsChanged(t *store.Tenant, body orgUpdate, planID *string) bool {
-	if planID == nil && body.PlanID != nil {
-		slug := planSlug(*body.PlanID)
-		planID = &slug
-	}
+// lost without a word.
+func paidContentsChanged(t *store.Tenant, body orgUpdate) bool {
 	return namesAnOrder(t) && relaunchable(t) &&
-		(planID != nil && *planID != t.PlanID || body.AddOns != nil && !slices.Equal(body.AddOns, t.AddOns))
+		(body.otherPlan(t) || body.AddOns != nil && !slices.Equal(body.AddOns, t.AddOns))
+}
+
+// otherPlan: the body names a plan that is not the record's.
+func (body orgUpdate) otherPlan(t *store.Tenant) bool {
+	return body.PlanID != nil && planSlug(*body.PlanID) != planSlug(t.PlanID)
 }
 
 // orgUpdate is the partial body of PUT /organizations/{id}: a nil or absent
 // field is left as stored. The caller may set name, org_type, industry and
-// custom_domains, and the plan of an Organization that did not buy one.
-// Subdomain, apps, addons and the plan of a bought package are decoded only so
-// that a changed value is refused aloud (errAddressIsSet, fixedOrgField).
+// custom_domains, a sovereign-admin also the plan. Subdomain, apps, addons and
+// everyone else's plan are decoded only so that a changed value is refused aloud
+// (errAddressIsSet, fixedOrgField).
 type orgUpdate struct {
 	Name          *string  `json:"name"`
 	OrgType       *string  `json:"org_type"`
@@ -946,67 +934,21 @@ type orgUpdate struct {
 // fixedOrgField returns the sentence that refuses body when it changes a field
 // an update may not change, and "" when it changes none. A value equal to the
 // stored one passes, so a client may send the whole object back. The address has
-// its own refusal (errAddressIsSet).
-func fixedOrgField(t *store.Tenant, body orgUpdate) string {
+// its own refusal (errAddressIsSet). setsPlan: a sovereign-admin sets the plan.
+func fixedOrgField(t *store.Tenant, body orgUpdate, setsPlan bool) string {
 	switch {
 	case body.Apps != nil && !slices.Equal(body.Apps, t.Apps):
 		return "The apps of an organization are changed by installing or uninstalling an app, not by this request."
 	case body.AddOns != nil && !slices.Equal(body.AddOns, t.AddOns):
 		return "The add-ons of an organization are changed by an order, not by this request."
-	case body.PlanID != nil && boughtPlan(t) && planSlug(*body.PlanID) != planSlug(t.PlanID):
-		return "The plan of this organization was bought with an order and is changed by an order, not by this request."
+	case !setsPlan && body.otherPlan(t):
+		return "The plan of an organization is changed by an order or by a sovereign-admin, not by this request."
 	}
 	return ""
 }
 
-// boughtPlan: the plan of the record came with a package that was launched. An
-// order that still waits for its launch is launched with what billing holds as
-// paid, whatever plan the record names meanwhile.
-func boughtPlan(t *store.Tenant) bool {
-	return t.PackageSKU != "" && t.Status != statusPendingPayment && !relaunchable(t)
-}
-
-// checkOrgPlan checks a non-empty plan_id against the committed offer BEFORE any
-// field is applied, and returns the slug to store; nil when the body names no
-// plan. false: the update must not be written and the request is answered:
-//
-//   - a value that is not a plan of the offer answers 422 plan-unknown;
-//   - an offer that cannot be read answers 502;
-//   - a plan of the offer is stored as its slug ("plan.m" and "m" store "m").
-//
-// This is the way to give a plan to a row that holds an old catalog id and no
-// package_sku (the 409 plan-unknown of an install names it).
-func (h *Handler) checkOrgPlan(ctx context.Context, w http.ResponseWriter, body orgUpdate) (*string, bool) {
-	if body.PlanID == nil {
-		return nil, true
-	}
-	planID := planSlug(*body.PlanID)
-	if planID == "" {
-		return &planID, true
-	}
-	if h.Offer == nil {
-		slog.Error("update organization: no offer reader configured", "plan_id", *body.PlanID)
-		respond.Error(w, http.StatusBadGateway, "failed to look up plan")
-		return nil, false
-	}
-	pkg, err := h.Offer.PlanBySlug(ctx, planID)
-	if err != nil {
-		slog.Error("update organization: read offer", "error", err, "plan_id", *body.PlanID)
-		respond.Error(w, http.StatusBadGateway, "failed to look up plan")
-		return nil, false
-	}
-	if pkg == nil {
-		respond.JSON(w, http.StatusUnprocessableEntity, map[string]any{
-			"error":   "plan-unknown",
-			"message": fmt.Sprintf("The plan %q is not a plan of the offer.", *body.PlanID),
-		})
-		return nil, false
-	}
-	return &planID, true
-}
-
-// applyTo applies the body to t, with the plan checkOrgPlan returned.
-func (body orgUpdate) applyTo(t *store.Tenant, planID *string) {
+// applyTo applies the body to t, with the plan a sovereign-admin sets.
+func (body orgUpdate) applyTo(t *store.Tenant, plan *catalog.Package) {
 	if body.Name != nil {
 		t.Name = *body.Name
 	}
@@ -1016,8 +958,8 @@ func (body orgUpdate) applyTo(t *store.Tenant, planID *string) {
 	if body.Industry != nil {
 		t.Industry = *body.Industry
 	}
-	if planID != nil {
-		t.PlanID = *planID
+	if plan != nil {
+		t.PlanID, t.PackageSKU = plan.Slug(), strings.ToLower(strings.TrimSpace(plan.SKU))
 	}
 	if body.CustomDomains != nil {
 		t.CustomDomains = body.CustomDomains

@@ -104,3 +104,17 @@ export function planFor(
   const key = (planID ?? '').trim().toLowerCase();
   return plans.find(p => p.id === key);
 }
+
+/** What the pages read of an Organization's record to name its plan. */
+export interface PlanRecord { status: string; plan_id?: string; package_sku?: string; }
+
+/** True when the Organization's order is settled. Until then its record holds a wish, and no page shows that as its plan. */
+export function orderSettled(org: PlanRecord): boolean {
+  return org.status !== 'pending_payment';
+}
+
+/** The name of the plan an Organization has, its code when the offer does not name it, and '' when it has none (yet). */
+export function planLabel(plans: readonly Plan[], org: PlanRecord): string {
+  if (!orderSettled(org)) return '';
+  return planFor(plans, org.plan_id, org.package_sku)?.name ?? (org.package_sku || org.plan_id || '').toUpperCase();
+}

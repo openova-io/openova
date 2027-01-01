@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -32,11 +33,58 @@ type Shape struct {
 	DiskGB   json.Number `json:"disk_gb"`
 }
 
-// Package is the subset of an offer package the capacity check reads.
+// Package is the subset of an offer package this service reads.
 type Package struct {
 	SKU   string `json:"sku"`
 	Name  string `json:"name"`
 	Shape Shape  `json:"shape"`
+	// Addons are the skus a customer can order on top of this package. They
+	// come from the feature rows of the offer, not from the package itself.
+	Addons []string `json:"-"`
+}
+
+// feature is a row of the offer's feature table: per package it says whether
+// the feature is part of it and which add-on sells it.
+type feature struct {
+	AddonSKU string          `json:"addon_sku"`
+	Cells    map[string]cell `json:"cells"`
+}
+
+type cell struct {
+	State          string `json:"state"`
+	AddonSKU       string `json:"addon_sku"`
+	NextLevelAddon *struct {
+		AddonSKU string `json:"addon_sku"`
+	} `json:"next_level_addon"`
+}
+
+// addonsFor lists the add-on skus that can be ordered with the package sku:
+// the add-on of an optional feature, the next level of an included one, and the
+// add-on of an included feature, which the billing service takes at no price.
+func addonsFor(sku string, features []feature) []string {
+	var out []string
+	for _, f := range features {
+		c, ok := f.Cells[sku]
+		if !ok {
+			continue
+		}
+		var skus []string
+		switch c.State {
+		case "optional":
+			skus = []string{cmp.Or(c.AddonSKU, f.AddonSKU)}
+		case "included":
+			skus = []string{f.AddonSKU}
+			if c.NextLevelAddon != nil {
+				skus = append(skus, c.NextLevelAddon.AddonSKU)
+			}
+		}
+		for _, addon := range skus {
+			if addon != "" {
+				out = append(out, addon)
+			}
+		}
+	}
+	return out
 }
 
 // Slug is the package's sku without the plan prefix, lower-cased.
@@ -98,6 +146,7 @@ func (o *Offer) PlanBySlug(ctx context.Context, slug string) (*Package, error) {
 	}
 	var doc struct {
 		Packages []Package `json:"packages"`
+		Features []feature `json:"features"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&doc); err != nil {
 		return nil, fmt.Errorf("billing: read offer: %w", err)
@@ -108,6 +157,7 @@ func (o *Offer) PlanBySlug(ctx context.Context, slug string) (*Package, error) {
 			continue
 		}
 		if p.Slug() == want {
+			p.Addons = addonsFor(p.SKU, doc.Features)
 			return &p, nil
 		}
 	}

@@ -37,7 +37,7 @@ type routeWalk struct {
 }
 
 var (
-	create = routeWalk{body: `{"slug":"acme","name":"Acme"}`, says: []string{"none", statusPendingPayment}}
+	create = routeWalk{body: `{"slug":"acme","name":"Acme","plan_id":"s"}`, says: []string{"none", statusPendingPayment}}
 	update = routeWalk{body: `{"name":"Acme Two","status":"provisioning"}`}
 	invite = routeWalk{body: `{"email":"new@one.example","role":"member","user_id":"u-3"}`}
 	add    = routeWalk{body: `{"slug":"wordpress"}`}
@@ -146,9 +146,9 @@ func TestEveryRouteStartsAnOrganizationOnlyForASettledOrder(t *testing.T) {
 // settlement starts it once.
 func TestAnOrderedOrganizationStartsAtItsSettlement(t *testing.T) {
 	for _, body := range []string{
-		`{"slug":"acme","name":"Acme"}`,
-		`{"slug":"acme","name":"Acme","defer_launch":false}`,
-		`{"slug":"acme","name":"Acme","defer_launch":true}`,
+		`{"slug":"acme","name":"Acme","plan_id":"s"}`,
+		`{"slug":"acme","name":"Acme","plan_id":"s","defer_launch":false}`,
+		`{"slug":"acme","name":"Acme","plan_id":"s","defer_launch":true}`,
 	} {
 		db := &fakeDatabase{}
 		service, starts := serviceOver(t, db, false)

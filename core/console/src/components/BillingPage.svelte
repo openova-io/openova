@@ -1,7 +1,8 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
-  import { getPlans, planFor, getCreditBalance, type User, type Org, type Plan, type CreditBalance } from '../lib/api';
+  import { getPlans, getCreditBalance, type User, type Org, type Plan, type CreditBalance } from '../lib/api';
   import { formatOMR } from '../lib/currency';
+  import { orderSettled, planLabel } from '../lib/offer';
 
   let plans = $state<Plan[]>([]);
   let plansError = $state(false);
@@ -73,8 +74,10 @@
     <!-- Plan: the Organization's own record of what was bought -->
     <div class="mt-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6">
       <h2 class="mb-4 text-base font-semibold text-[var(--color-text-strong)]">Current Plan</h2>
-      {#if org?.package_sku || org?.plan_id}
-        <p class="text-lg font-bold text-[var(--color-accent)]">{planFor(plans, org.plan_id, org.package_sku)?.name ?? (org.package_sku || org.plan_id).toUpperCase()}</p>
+      {#if org && !orderSettled(org)}
+        <p class="text-sm text-[var(--color-text-dim)]">Your order is not paid yet. Your plan appears here as soon as it is.</p>
+      {:else if org && planLabel(plans, org)}
+        <p class="text-lg font-bold text-[var(--color-accent)]">{planLabel(plans, org)}</p>
         {#if plansError}
           <p class="mt-1 text-sm text-[var(--color-warn)]">The plan catalog could not be read, so the plan is shown by its code.</p>
         {/if}
