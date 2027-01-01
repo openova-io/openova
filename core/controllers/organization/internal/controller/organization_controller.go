@@ -979,7 +979,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("agent runtime version unknown, nothing written: %w", err)
 	}
+	console, _ := orgConsoleTLSNamesForOrg(&org)
 	manifests, err := gitops.Render(gitops.Inputs{
+		ConsoleCertificate:          console.CertName,
+		ConsoleCertificateNamespace: r.consoleTLSCertNamespace(),
+
 		Offer:                     committed,
 		OrgTenant:                 tenantInputs,
 		AgentRuntime:              runtime.inputs,
