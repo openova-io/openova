@@ -86,7 +86,10 @@ func main() {
 	defer pg.Close()
 	slog.Info("connected to PostgreSQL")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Copies that start together bring the database up to date one after
+	// another (store.runMigrations). The last one must get its turn before the
+	// liveness probe ends the container, about 35 s after its start.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	billingStore := store.New(pg)

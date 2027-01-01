@@ -418,12 +418,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	queries = append(queries, erasureEndedMigrations...)
 	queries = append(queries, awaitingLaunchMigrations...)
 
-	for _, q := range queries {
-		if _, err := s.db.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("store: migrate: %w", err)
-		}
-	}
-	return nil
+	return runMigrations(ctx, s.db, queries)
 }
 
 // ---------------------------------------------------------------------------
