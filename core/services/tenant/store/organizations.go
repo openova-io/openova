@@ -77,10 +77,20 @@ type Organizations interface {
 
 	// AddMember writes a member row.
 	AddMember(ctx context.Context, m *Member) error
-	// RemoveMember removes a member. allowed decides on the member's role as it
-	// is at that moment, "" for nobody, and refuses with an error, which comes
-	// back as it is.
-	RemoveMember(ctx context.Context, tenantID, userID string, allowed func(role string) error) error
+	// LockTeam holds the team of an Organization for a change that spans the
+	// member rows and the Organization's record in Git: nobody else changes the
+	// team until release, which is called exactly once. It waits for a running
+	// change of the Organization first, but holds none up afterwards.
+	LockTeam(ctx context.Context, tenantID string) (release func(), err error)
+	// SetMemberRole gives a member row its role and its address.
+	SetMemberRole(ctx context.Context, tenantID, memberID, email, role string) error
+	// RemoveMemberByID removes a member row; one that is gone is no error. Who
+	// may be removed is decided by the caller, who holds the team.
+	RemoveMemberByID(ctx context.Context, tenantID, memberID string) error
+	// BindInvitation gives an invitation to the person who signed in with its
+	// address. One that is bound stays with its person, and one that was
+	// withdrawn is not written again.
+	BindInvitation(ctx context.Context, tenantID, memberID, userID string) error
 	// DeleteMembersByTenant removes every member row of an Organization that is
 	// deleted or gone and says how many there were. applied is false when the
 	// Organization stands; its members stay then.
@@ -99,6 +109,9 @@ type Organizations interface {
 	SearchTenants(ctx context.Context, query string) ([]Tenant, error)
 	ListMembers(ctx context.Context, tenantID string) ([]Member, error)
 	GetMemberRole(ctx context.Context, tenantID, userID string) (string, error)
+	// InvitationsOf returns the member rows written for an address whose person
+	// has not signed in yet, in every Organization.
+	InvitationsOf(ctx context.Context, email string) ([]Member, error)
 }
 
 // documents is Organizations on the document store.
@@ -256,20 +269,30 @@ func (o *documents) AddMember(ctx context.Context, m *Member) error {
 	return o.store.AddMember(ctx, m)
 }
 
-func (o *documents) RemoveMember(ctx context.Context, tenantID, userID string, allowed func(role string) error) error {
+func (o *documents) LockTeam(ctx context.Context, tenantID string) (func(), error) {
+	release, err := o.store.LockTeam(ctx, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrStillChanging, err)
+	}
 	org, err := o.hold(ctx, tenantID)
 	if err != nil {
-		return err
+		release()
+		return nil, err
 	}
-	defer org.Release()
-	role, err := org.GetMemberRole(ctx, tenantID, userID)
-	if err != nil {
-		return err
-	}
-	if err := allowed(role); err != nil {
-		return err
-	}
-	return org.RemoveMember(ctx, tenantID, userID)
+	org.Release()
+	return release, nil
+}
+
+func (o *documents) SetMemberRole(ctx context.Context, tenantID, memberID, email, role string) error {
+	return o.store.SetMemberRole(ctx, tenantID, memberID, email, role)
+}
+
+func (o *documents) RemoveMemberByID(ctx context.Context, tenantID, memberID string) error {
+	return o.store.RemoveMemberByID(ctx, tenantID, memberID)
+}
+
+func (o *documents) BindInvitation(ctx context.Context, tenantID, memberID, userID string) error {
+	return o.store.BindInvitation(ctx, tenantID, memberID, userID)
 }
 
 func (o *documents) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, bool, error) {
@@ -318,4 +341,8 @@ func (o *documents) ListMembers(ctx context.Context, tenantID string) ([]Member,
 
 func (o *documents) GetMemberRole(ctx context.Context, tenantID, userID string) (string, error) {
 	return o.store.GetMemberRole(ctx, tenantID, userID)
+}
+
+func (o *documents) InvitationsOf(ctx context.Context, email string) ([]Member, error) {
+	return o.store.InvitationsOf(ctx, email)
 }

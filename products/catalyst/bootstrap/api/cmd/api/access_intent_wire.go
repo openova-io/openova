@@ -45,8 +45,9 @@ func newAccessIntent(log *slog.Logger, f *k8scache.Factory, deps func() (intent.
 	}
 }
 
-// endingSessions is deps for the access routes: a changed or revoked grant
-// ends the person's sessions and the support sessions the person opened.
+// endingSessions is deps for the access routes and the Organization routes: a
+// changed or revoked grant, and a changed role or a removal on a team, ends the
+// person's sessions and the support sessions the person opened.
 func endingSessions(deps func() (intent.Deps, error), ended *endedsessions.Record, standing *auth.Standing) func() (intent.Deps, error) {
 	return func() (intent.Deps, error) {
 		d, err := deps()

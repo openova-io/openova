@@ -379,24 +379,31 @@ func TestMainAsksForThePersonsStanding(t *testing.T) {
 	}
 }
 
-// TestSetK8sCacheGivesTheAccessRoutesTheRecord: the access routes take their
-// dependencies through endingSessions, with the record that main made, and what
+// TestSetK8sCacheGivesTheAccessRoutesTheRecord: the access routes and the
+// Organization routes, which take people off a team, take their dependencies
+// through endingSessions, with the record that main made, and what
 // an earlier run left open is taken up.
 func TestSetK8sCacheGivesTheAccessRoutesTheRecord(t *testing.T) {
-	found, resumed := false, false
+	resumed := false
+	found := map[string]bool{"newAccessIntent": false, "newOrganizationIntent": false}
 	ast.Inspect(parsedFunc(t, "network_registry_wire.go", "setK8sCache"), func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok && types.ExprString(call) == "standing.Resume(ended)" {
 			resumed = true
 		}
-		if call, ok := n.(*ast.CallExpr); ok && isIdent(call.Fun, "newAccessIntent") {
-			for _, arg := range call.Args {
-				found = found || passes(arg, "endingSessions", "ended") && passes(arg, "endingSessions", "standing")
+		if call, ok := n.(*ast.CallExpr); ok {
+			name := types.ExprString(call.Fun)
+			if _, asked := found[name]; asked {
+				for _, arg := range call.Args {
+					found[name] = found[name] || passes(arg, "endingSessions", "ended") && passes(arg, "endingSessions", "standing")
+				}
 			}
 		}
 		return true
 	})
-	if !found {
-		t.Error("newAccessIntent does not get endingSessions(..., ended, standing): a revoked grant ends no session")
+	for name, given := range found {
+		if !given {
+			t.Errorf("%s does not get endingSessions(..., ended, standing): a right that is taken away ends no session", name)
+		}
 	}
 	if !resumed {
 		t.Error("nothing resumes the endings that an earlier run left open")

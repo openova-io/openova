@@ -106,7 +106,7 @@ func setK8sCache(srv *http.Server, log *slog.Logger, h *handler.Handler, ended *
 	h.SetScheduleIntent(sched.get)
 	go sched.start(context.Background())
 	go apps.start(context.Background())
-	orgs := newOrganizationIntent(log, f, apps.deps)
+	orgs := newOrganizationIntent(log, f, endingSessions(apps.deps, ended, standing))
 	h.SetOrganizationIntent(orgs.get)
 	orgIntakeIntent.set(orgs.get)
 	go orgs.start(context.Background())
