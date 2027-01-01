@@ -42,11 +42,12 @@ func helmPull(bin string) func(ctx context.Context, r ref, dst string) (string, 
 		if err != nil {
 			return "", err
 		}
-		args := []string{"pull", "oci://" + host + "/" + repo, "--version", r.Tag, "--untar", "--untardir", dst}
+		at, version := "", []string{"--version", r.Tag}
 		if r.Digest != "" {
-			args = []string{"pull", "oci://" + host + "/" + repo + "@" + r.Digest, "--untar", "--untardir", dst}
+			at, version = "@"+r.Digest, nil
 		}
-		if _, err := run(ctx, bin, args...); err != nil {
+		args := append([]string{"pull", "oci://" + host + "/" + repo + at}, version...)
+		if _, err := run(ctx, bin, append(args, "--untar", "--untardir", dst)...); err != nil {
 			return "", err
 		}
 		entries, err := os.ReadDir(dst)

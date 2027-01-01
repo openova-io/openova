@@ -287,8 +287,9 @@ if [ "$RC" = 1 ] && has "GHCR MISS bp-beta: bp-beta:2.0.0" && ! has "GHCR NEW"; 
 else bad "8g edited chart, same version: exit $RC; $(grep -E 'GHCR (NEW|MISS)|not published|ERROR' "$TMP/out" | head -n 4)"; fi
 
 register() { # <entries>: the register of the charts that another repository builds
-  mkdir -p "$S/platform/_catalog"
-  printf 'schema: openova.io/catalog-external/v1\nentries:%s\n' "$1" > "$S/platform/_catalog/external.yaml"
+  local file="$S/platform/_catalog/external.yaml"
+  mkdir -p "$(dirname "$file")"
+  printf 'schema: openova.io/catalog-external/v1\nentries:%s\n' "$1" > "$file"
 }
 ENTRY="$(printf '\n  - repository: ghcr.io/openova-io/example-app/charts/bp-newchart\n    version: 0.1.0')"
 pr_tree; register "$ENTRY"; seed_pin bp-newchart 0.1.0

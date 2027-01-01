@@ -277,7 +277,11 @@ func TestExternalChartOfAnotherDigestIsRefused(t *testing.T) {
 func TestHelmPullsByDigest(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	helm := filepath.Join(t.TempDir(), "helm")
-	if err := os.WriteFile(helm, []byte("#!/bin/sh\necho \"$*\" >>"+log+"\nmkdir \"$5/bp-example\"\n"), 0o700); err != nil { // #nosec G306 -- a stand-in program of the test
+	if err := os.WriteFile(helm, []byte("#!/bin/sh\necho \"$*\" >>"+log+"\nmkdir \"$5/bp-example\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := os.Chmod(helm, 0o700) // #nosec G302 -- the stand-in program must be executable
+	if err != nil {
 		t.Fatal(err)
 	}
 	r, err := parseRef(exampleChart + "@" + dg("e"))
