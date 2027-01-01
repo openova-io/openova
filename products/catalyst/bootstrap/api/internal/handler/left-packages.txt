@@ -1,0 +1,16 @@
+# The packages under internal/ that hold code which left this folder, one a line.
+#
+# A check that judges the API's request handling code reads this folder and every
+# package named here, sub-folders included. This is the only list of them. Readers:
+#   scripts/check-no-fabricated-identity.sh
+#   status_of_guard_test.go (TestStatusOfIsTheOnlyStatusDerivation)
+#
+# A package that takes code out of this folder is added in the same change.
+# left_packages_test.go holds the list against the tree.
+clusterread
+clusterscope
+httpanswer
+keycloakadmin
+networkview
+preflight
+treemap

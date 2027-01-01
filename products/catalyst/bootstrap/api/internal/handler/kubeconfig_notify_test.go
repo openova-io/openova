@@ -25,6 +25,7 @@ import (
 // notification service, not a caller of its parent's.
 func withNotifySeams(t *testing.T, read func(path string) ([]byte, error)) {
 	t.Helper()
+	waitForRegistrations(t) // a removal of an earlier test reads what is set here
 	prevKeys, prevDelay, prevOwn := notifyJWKS, notifycallers.RetryDelay, notifycallers.OwnService
 	notifycallers.OwnService = func() *notifycallers.Client { return notifycallers.FromEnv(os.Getenv) }
 	notifycallers.RetryDelay = func(int) time.Duration { return time.Millisecond }
@@ -376,7 +377,8 @@ func TestRegistrationNeedsEveryRegion(t *testing.T) {
 }
 
 // TestRegistrationSurvivesARestart: an API that starts again finds the
-// kubeconfigs on its disk and puts the whole set.
+// kubeconfigs on its disk and puts the whole set. The right of a child whose
+// record is wiped is taken away again: the wipe may have stopped before it did.
 func TestRegistrationSurvivesARestart(t *testing.T) {
 	stub := startNoticeStub(t, noticeAnswer(http.StatusNoContent, ""))
 	withNotifySeams(t, nil)
@@ -392,10 +394,14 @@ func TestRegistrationSurvivesARestart(t *testing.T) {
 	}
 	StartNotificationCallers(h)
 	waitForRegistrations(t)
-	seen := stub.requests()
-	if len(seen) != 1 || seen[0].path != "/v1/callers/d1" || registered(t, seen[0]) != "primary=d1.yaml region-b-1=d1-region-b-1.yaml" {
-		t.Errorf("registrations after the start: %d", len(seen))
+	var calls []string
+	for _, r := range stub.requests() {
+		calls = append(calls, r.method+" "+r.path)
+		if r.method == http.MethodPut && registered(t, r) != "primary=d1.yaml region-b-1=d1-region-b-1.yaml" {
+			t.Errorf("registered: %s", registered(t, r))
+		}
 	}
+	sameSet(t, "calls after the start", calls, []string{"PUT /v1/callers/d1", "DELETE /v1/callers/d3"})
 }
 
 func TestKubeconfigPutWithoutAService(t *testing.T) {

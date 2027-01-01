@@ -180,7 +180,12 @@ is "the policy names the operations Organization" "$(yq -p json -o yaml -N '.ope
 out rolled --set policy.batchSeconds=30
 is "a policy change rolls the pod" "$( [ "$(get "$F" Deployment ops-records '.spec.template.metadata.annotations["checksum/policy"]')" != "$(get "$TMP/rolled.yaml" Deployment ops-records '.spec.template.metadata.annotations["checksum/policy"]')" ] && echo yes || echo no)" "yes"
 is "one replica, replaced by Recreate" "$(get "$F" Deployment ops-records '(.spec.replicas | tostring) + " " + .spec.strategy.type')" "1 Recreate"
-is "the pod mounts its service account's token (the agent tokens)" "$(get "$F" Deployment ops-records '.spec.template.spec.serviceAccountName + " " + (.spec.template.spec.automountServiceAccountToken | tostring)')" "ops-records true"
+is "the pod mounts no ordinary token of its service account" "$(get "$F" Deployment ops-records '.spec.template.spec.serviceAccountName + " " + (.spec.template.spec.automountServiceAccountToken | tostring)')" "ops-records false"
+is "the judge's caller token is made for the agent-token route alone" \
+  "$(get "$F" Deployment ops-records '.spec.template.spec.volumes[] | select(.name == "caller-token") | .projected.sources[0].serviceAccountToken | .audience + " " + .path')" "catalyst-agent-tokens token"
+is "it stands where the judge reads it, read only" \
+  "$(get "$F" Deployment ops-records '.spec.template.spec.containers[0].volumeMounts[] | select(.name == "caller-token") | .mountPath + "/token " + (.readOnly | tostring)')" \
+  "$(sed -n 's/^const DefaultServiceAccountFile = "\(.*\)"$/\1/p' "$CHART_DIR/../internal/judge/token.go") true"
 is "the pod carries the label of Cilium's enforcement" "$(get "$F" Deployment ops-records '.spec.template.metadata.labels["policy.cilium.io/enforced"]')" "true"
 is "the binder holds the program's role for its service account" \
   "$(get "$F" ConfigMap ops-records-pg-openbao-db-roles '.data["ops-records.ops-records.ops_records"]' | yq -p json -o yaml -N '.serviceAccount + " " + .database + " " + .role + " " + .setRole')" "ops-records ops_records ops_records_app ops_records"

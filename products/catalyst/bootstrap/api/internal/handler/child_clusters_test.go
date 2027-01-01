@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
@@ -294,7 +296,7 @@ func TestARemovedChildLeavesNothingToTheParent(t *testing.T) {
 			}
 		},
 		"the janitor": func(t *testing.T, h *Handler) {
-			if err := h.reapDeployment("child1", "test", t.TempDir()); err != nil {
+			if err := reapNow(h, "child1", "test", t.TempDir()); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -355,14 +357,24 @@ func TestADeleteTakesTheRecordLast(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
+	t.Setenv("SOVEREIGN_FQDN", parentFQDN)
 	if err := os.MkdirAll(filepath.Join(dir, "child1.yaml", "full"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	looked := false
-	h := NewWithStoreAndKubeconfigsDir(slog.New(onLog{slog.NewTextHandler(io.Discard, nil), "delete-deployment: kubeconfig delete failed", func() {
-		looked = true
+	// The line comes a second time when the parent goes on by itself. A third try may follow at once, else it is far off.
+	withNotifySeams(t, nil)
+	notifycallers.RetryDelay = func(int) time.Duration { return time.Minute }
+	var looked atomic.Int32
+	var h *Handler
+	h = NewWithStoreAndKubeconfigsDir(slog.New(onLog{slog.NewTextHandler(io.Discard, nil), "delete-deployment: kubeconfig delete failed", func() {
+		if looked.Add(1) > 1 {
+			return
+		}
 		if _, err := st.Load("child1"); err != nil {
 			t.Errorf("the record went before the files: %v", err)
+		}
+		if !slices.Contains(childDeployments(h), "child1") {
+			t.Error("the child's clusters count as the parent's own")
 		}
 	}}), &fakePDM{}, st, dir)
 	// Saved only now: New resumes the watch of a record it finds, which writes it.
@@ -374,9 +386,22 @@ func TestADeleteTakesTheRecordLast(t *testing.T) {
 	h.deployments.Store("child1", child)
 	w := httptest.NewRecorder()
 	routerForDelete(h).ServeHTTP(w, adminRequest(http.MethodDelete, "/api/v1/deployments/child1", nil))
-	if w.Code != http.StatusOK || !looked {
-		t.Fatalf("%d %s, looked %t", w.Code, w.Body, looked)
+	if w.Code != http.StatusInternalServerError || looked.Load() == 0 {
+		t.Fatalf("%d %s, looked %d times", w.Code, w.Body, looked.Load())
 	}
+	if _, err := st.Load("child1"); err != nil {
+		t.Errorf("the record went although a file is left: %v", err)
+	}
+	waitForNotify(t, "the parent's own second try", func() bool { return looked.Load() > 1 })
+	if err := os.RemoveAll(filepath.Join(dir, "child1.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	routerForDelete(h).ServeHTTP(w, adminRequest(http.MethodDelete, "/api/v1/deployments/child1", nil))
+	if w.Code != http.StatusOK && w.Code != http.StatusNotFound { // 404: the parent's third try was first
+		t.Fatalf("the second request: %d %s", w.Code, w.Body)
+	}
+	waitForRegistrations(t)
 	if _, err := st.Load("child1"); err == nil {
 		t.Error("the record is still there")
 	}

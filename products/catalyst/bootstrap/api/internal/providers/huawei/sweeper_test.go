@@ -23,14 +23,15 @@ type sweepCall struct {
 // records its call and returns count; the kind named in fail also errors.
 func standInSweepKinds(t *testing.T, count int, fail string) *[]sweepCall {
 	t.Helper()
-	orig := sweepKinds
-	t.Cleanup(func() { sweepKinds = orig })
+	orig, origRest := sweepKinds, readRest
+	t.Cleanup(func() { sweepKinds, readRest = orig, origRest })
+	readRest = func(context.Context, hwCreds, reclaim) (rest, error) { return rest{}, nil }
 	var calls []sweepCall
 	var fake []sweepKind
 	for _, k := range orig {
 		name := k.name
-		fake = append(fake, sweepKind{name: name, budget: k.budget, sweep: func(_ *Provider, _ context.Context, _ hwCreds, region string, protected map[string]struct{}, destructive bool, _ func(string)) (int, error) {
-			calls = append(calls, sweepCall{kind: name, region: region, protected: protected, destructive: destructive})
+		fake = append(fake, sweepKind{name: name, budget: k.budget, sweep: func(_ *Provider, _ context.Context, _ hwCreds, region string, sel reclaim, destructive bool, _ func(string)) (int, error) {
+			calls = append(calls, sweepCall{kind: name, region: region, protected: sel.protected, destructive: destructive})
 			if name == fail {
 				return count, errors.New("list failed")
 			}
@@ -84,6 +85,41 @@ func TestSweepOrphans_EveryKindGetsTheInput(t *testing.T) {
 	}
 }
 
+// What no installation marked is named and never deleted: the stand-in fails
+// the test on every call that is not a read.
+func TestSweepOrphans_NamesWhatCarriesNoMark(t *testing.T) {
+	read := readRest
+	standInSweepKinds(t, 0, "")
+	readRest = read
+	answers := cleanAnswers()
+	answers["/cloudvolumes/detail"] = `{"volumes":[
+		{"name":"disk-of-nobody","status":"available"},
+		{"name":"pvc-marked","status":"available","metadata":{"cluster":"catalyst-x-example-test-0123abce"}}]}`
+	answers["/os-keypairs"] = `{"keypairs":[{"keypair":{"name":"key-of-nobody"}}]}`
+	answers["/"] = buckets("node-images", "registry-store")
+	answers["/elb/loadbalancers"] = "!500 {}"
+	fakeCloud(t, answers)
+	var lines []string
+	if _, err := New().SweepOrphans(context.Background(), providers.SweepInput{
+		Creds: sweepCreds, CloudRegion: "region-x", ProtectedIDs: map[string]struct{}{}, Destructive: true,
+		Progress: func(m string) { lines = append(lines, m) },
+	}); err == nil || !strings.Contains(err.Error(), "the load_balancers are not known") {
+		t.Fatal(err)
+	}
+	all := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"huawei region-x: 1 volumes without the mark of an installation, not touched: disk-of-nobody",
+		"huawei region-x: 1 networks without the mark of an installation, not touched: bastion-vpc",
+		"huawei region-x: 1 keypairs without the mark of an installation, not touched: key-of-nobody",
+		"huawei region-x: 2 buckets without the mark of an installation, not touched: node-images, registry-store",
+		"huawei region-x: 1 volumes of an installation that has not ended or is not known here, not touched: pvc-marked",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the sweep does not say %q:\n%s", want, all)
+		}
+	}
+}
+
 // TestSweepOrphans_RegionFromTheCredentials — the handler passes no region
 // literal: the adapter reads the region of the call's settings, and holds no
 // default of its own (CLD-162: a call without one is refused).
@@ -131,25 +167,27 @@ const evsAttachedFixture = `{"volumes":[
 ]}`
 
 // TestSweepOrphans_NeverDeletesAnAttachedVolume — the orphan sweep, armed
-// destructive with nothing protected, deletes only the detached volumes; a
-// volume attached to a server is never deleted.
+// destructive with nothing protected, deletes only the detached volume whose
+// metadata names an ended installation; a volume attached to a server is never
+// deleted.
 func TestSweepOrphans_NeverDeletesAnAttachedVolume(t *testing.T) {
 	neutralizeEVSThrottle(t)
 	var deleted []string
 	defer fakeHCSEVS(t, evsAttachedFixture, &deleted)()
-	orig := sweepKinds
-	t.Cleanup(func() { sweepKinds = orig })
+	orig, origRest := sweepKinds, readRest
+	t.Cleanup(func() { sweepKinds, readRest = orig, origRest })
+	readRest = func(context.Context, hwCreds, reclaim) (rest, error) { return rest{}, nil }
 	for _, k := range orig {
 		if k.name == "EVS" {
 			sweepKinds = []sweepKind{k}
 		}
 	}
-	res, err := New().SweepOrphans(context.Background(), providers.SweepInput{Creds: sweepCreds, ProtectedIDs: map[string]struct{}{}, Destructive: true})
+	res, err := New().SweepOrphans(context.Background(), providers.SweepInput{Creds: sweepCreds, ProtectedIDs: map[string]struct{}{}, Destructive: true,
+		Ended: []providers.EndedInstallation{{ID: "wiped001cafe0000", FQDN: "x"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	slices.Sort(deleted)
-	if want := []string{"vol-neighbour", "vol-own-detached"}; !slices.Equal(deleted, want) || res.Deleted["EVS"] != 2 {
+	if want := []string{"vol-own-detached"}; !slices.Equal(deleted, want) || res.Deleted["EVS"] != 1 {
 		t.Fatalf("deleted = %v (count %d), want %v: an attached volume was deleted or a detached one kept", deleted, res.Deleted["EVS"], want)
 	}
 }

@@ -9,7 +9,7 @@
 # dependsOn bp-cert-manager (02) — cert-manager CRDs must exist first.
 #
 # Wrapper chart: platform/reflector/chart/
-# Upstream: emberstack/reflector ~7.x
+# Upstream: emberstack/reflector 10.x
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
 
 ---

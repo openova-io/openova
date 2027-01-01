@@ -155,7 +155,7 @@ spec:
 The internal routes of the index pod: in the cluster only, never a node port. The result route
 admits only a fetch Job's token for this namespace, and the fetch Jobs' fence admits no other place
 of the namespace; the schedule route admits only the token of a pod of the source's own CronJob.
-*/ -}}
+*/}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -210,6 +210,9 @@ spec:
             - --health-listen=:9090
             {{- include "cortex.modelArgs" . | nindent 12 }}
             - --issuer={{ include "cortex.issuer" . }}
+            {{- if include "cortex.sharedRealm" . }}
+            - --member-groups={{ include "cortex.memberGroup" . }}
+            {{- end }}
             - --agent-issuer={{ include "cortex.agentIssuer" . }}
             {{- with include "cortex.organization" . }}
             - --organization={{ . }}

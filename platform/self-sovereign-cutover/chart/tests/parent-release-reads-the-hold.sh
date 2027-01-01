@@ -63,6 +63,19 @@ expect red "a render without the right to the variables" may_get "${TMP}/cut.yam
 yq 'del(select(.kind == "Role") | .rules[] | select(.resourceNames[] == "'"${STATUS}"'"))' "${TMP}/render.yaml" >"${TMP}/cut2.yaml"
 expect red "a render without the right to the status" may_get "${TMP}/cut2.yaml" "${NS}" "${STATUS}"
 
+# own_token <render>: the step shows the console API the token made for its two routes (SEC-639).
+own_token() {
+  podspec "$1" >"${TMP}/pod.yaml"
+  [ "$(yq '.containers[0].env[] | select(.name == "CATALYST_API_TOKEN_FILE") | .value' "${TMP}/pod.yaml")" = /var/run/secrets/catalyst-api/token ] &&
+    [ "$(yq '.containers[0].volumeMounts[] | select(.name == "catalyst-api-token") | .mountPath' "${TMP}/pod.yaml")" = /var/run/secrets/catalyst-api ] &&
+    [ "$(yq '.volumes[] | select(.name == "catalyst-api-token") | .projected.sources[0].serviceAccountToken.audience' "${TMP}/pod.yaml")" = "${AUDIENCE}" ]
+}
+AUDIENCE="$(sed -n -E 's/^const CallerAudience = "([^"]+)"$/\1/p' "${ROOT}/products/catalyst/bootstrap/api/internal/released/released.go")"
+[ -n "${AUDIENCE}" ] || { echo "released.go names no CallerAudience"; exit 1; }
+expect green "the token of the audience ${AUDIENCE}" own_token "${TMP}/render.yaml"
+sed "s/audience: ${AUDIENCE}/audience: another/" "${TMP}/render.yaml" >"${TMP}/cut3.yaml"
+expect red "a render with a token of another audience" own_token "${TMP}/cut3.yaml"
+
 SLOT="${ROOT}/clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml"
 expect green "kit slot 13 with ${HOURS}" kit_reads "${SLOT}"
 sed "s/${HOURS}/ANOTHER/" "${SLOT}" >"${TMP}/slot.yaml"

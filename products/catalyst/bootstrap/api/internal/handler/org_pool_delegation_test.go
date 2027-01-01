@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -112,6 +114,7 @@ func TestWipeGivesTheOrganizationPoolDomainBackToTheParent(t *testing.T) {
 	p := &nsPDM{}
 	h, client := poolHandler(t, p)
 	dep := stored(h, "failed", poolDeployment("wipe0330pool0000", "t330.omani.works", local("omani.homes", true)))
+	s5Seed(t, filepath.Join(os.Getenv("CATALYST_TOFU_WORKDIR"), dep.ID), ownState) // it was installed, so its state is there
 	wipeOnce(t, h, dep)
 	if got, want := p.got(), []string{"dynadot omani.homes key:secret ns1.parent.test,ns2.parent.test"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("registrar requests %q, want %q", got, want)
@@ -173,6 +176,7 @@ func TestAWipeWhoseGiveBackFailedHoldsThePoolDomainUntilItRunsAgain(t *testing.T
 	h.SetPowerDNSZoneClient(parentZones{client, map[string][]string{}})
 	l := stored(h, "failed", poolDeployment("wipe0330fail0000", "t330l.omani.works", local("omani.trade", true)))
 	l.reapAfter = time.Millisecond
+	s5Seed(t, filepath.Join(os.Getenv("CATALYST_TOFU_WORKDIR"), l.ID), ownState) // it was installed, so its state is there
 	wipeOnce(t, h, l)
 	time.Sleep(100 * time.Millisecond) // a reap of the wiped record, had it started, is done
 	if _, held := h.deployments.Load(l.ID); !held || !reflect.DeepEqual(keptOrgNames(l).Delegated, []string{"omani.trade"}) {
@@ -237,6 +241,7 @@ func TestRestoreTakesUpAnOrganizationPoolDomainNotDelegated(t *testing.T) {
 	}
 	p := &nsPDM{}
 	poolHandler(t, p)
+	endDelegations(t, "towed.omani.works", "tdone.omani.works", "tcntr.omani.works", "twipd.omani.works", "tadpt.omani.works")
 	for id, c := range map[string]struct {
 		status string
 		names  provisioner.OrgNames
@@ -256,6 +261,13 @@ func TestRestoreTakesUpAnOrganizationPoolDomainNotDelegated(t *testing.T) {
 	if err := st.Save(slim.toRecord()); err != nil {
 		t.Fatal(err)
 	}
+	// The restore also starts the delegations of the Sovereigns' own zones, which wait for a PowerDNS client this handler never gets: left behind,
+	// they start in the next test that wires one, and its client gets their requests.
+	t.Cleanup(func() {
+		for _, zone := range []string{"omani.homes", "towed.omani.works", "tdone.omani.works", "tcntr.omani.works", "tadpt.omani.works"} {
+			provisioner.StopDelegation(zone)
+		}
+	})
 	h := NewWithStore(silentLogger(), p, st)
 	h.suppressPostHandoverHooks = true
 	for _, id := range []string{"pool0330owed0000", "pool0330adpt0000"} {

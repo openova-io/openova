@@ -46,8 +46,16 @@ type share struct {
 	State, Desc       string
 }
 
+// waited is the State of an entry that an exchange with the ledger returns beside the parts: a try
+// that waited, and counted, until the exchange. Its line has no description, and a program that does
+// not know it reads no line of fewer than five fields.
+const waited = "waited"
+
 func (e share) line() string {
 	clean := strings.NewReplacer("\t", " ", "\n", " ", "\r", " ").Replace
+	if e.State == waited {
+		return fmt.Sprintf("%s\t%s\t%d\t%s\n", clean(e.Context), clean(e.Workflow), e.Start, waited)
+	}
 	return fmt.Sprintf("%s\t%s\t%d\t%s\t%s\n", clean(e.Context), clean(e.Workflow), e.Start, clean(e.State), clean(e.Desc))
 }
 
@@ -55,6 +63,9 @@ func readParts(text string) []share {
 	var out []share
 	for _, l := range strings.Split(text, "\n") {
 		f := strings.SplitN(l, "\t", 5)
+		if len(f) == 4 && f[3] == waited {
+			f = append(f, "")
+		}
 		if len(f) < 5 {
 			continue
 		}
@@ -188,25 +199,33 @@ func shownParts(all []share) []share {
 const ledgerKeep = 30 * 24 * time.Hour
 
 // recordParts merges next into the ledger file of the commit and returns what then counts of the
-// contexts next names (shownParts).
+// contexts next names (shownParts), after it the tries of next's parts that waited until then. Both
+// are of one moment, under the ledger's lock.
 func recordParts(dir, sha string, next []share) ([]share, error) {
 	// Entries go through their line form, so that a context reads the same here and over ssh.
 	next = readParts(lines(next))
-	all, err := changeLedger(dir, sha, func(have []share) []share { return mergeParts(have, next) })
+	asked, part := map[string]bool{}, map[string]bool{}
+	for _, e := range next {
+		asked[e.Context], part[e.Context+"\t"+e.Workflow] = true, true
+	}
+	var out, before []share
+	all, err := changeLedger(dir, sha, func(have []share) []share {
+		for _, e := range shownParts(have) {
+			if waits(e) && part[e.Context+"\t"+e.Workflow] {
+				before = append(before, share{e.Context, e.Workflow, e.Start, waited, ""})
+			}
+		}
+		return mergeParts(have, next)
+	})
 	if err != nil {
 		return nil, err
 	}
-	asked := map[string]bool{}
-	for _, e := range next {
-		asked[e.Context] = true
-	}
-	var out []share
 	for _, e := range shownParts(all) {
 		if asked[e.Context] {
 			out = append(out, e)
 		}
 	}
-	return out, nil
+	return append(out, before...), nil
 }
 
 func lines(parts []share) string {
@@ -257,7 +276,8 @@ func sweepLedgers(dir string, before time.Time) {
 
 // ledger reaches the ledger of one commit.
 type ledger struct {
-	// exchange records parts and returns what the ledger then has of their contexts.
+	// exchange records parts and returns what the ledger then has of their contexts, and which of the
+	// parts waited until then (waited).
 	exchange func([]share) ([]share, error)
 	mu       sync.Mutex
 	down     bool // it did not answer: this program asks it no more
@@ -385,20 +405,27 @@ const convergeTries = 5
 // it whether the ledger has them or not; only filters what is posted (nil: everything). False:
 // the ledger did not answer before anything was posted, the caller posts what it knows itself.
 func (p *poster) postNewest(mine []share, others func(context string) map[string]string, only func(context string, parts []share) bool) bool {
-	return p.postNewestBy(p.post, mine, others, only)
+	return p.postNewestBy(p.post, mine, others, only, nil)
 }
 
-// postNewestBy is postNewest with the way each status is posted: post, or postNote.
-func (p *poster) postNewestBy(post postFunc, mine []share, others func(context string) map[string]string, only func(context string, parts []share) bool) bool {
+// postNewestBy is postNewest with the way each status is posted, post or postNote, and with stands:
+// it says of the start of a try that this run posted it pending. Where such a try waited in the
+// ledger until a pending of mine took its place, that pending is recorded and not posted: a try that
+// waits took the place of a try that waits, so the state of the context is what it was, and the run's
+// first post of it stands. A post of another run after that is that run's to repair: it looks again
+// and finds this try. Where the ledger does not say what waited (an older program on its machine),
+// the pending is posted.
+func (p *poster) postNewestBy(post postFunc, mine []share, others func(context string) map[string]string, only func(context string, parts []share) bool, stands func(start int64) bool) bool {
 	if p.led == nil || len(mine) == 0 {
 		return false
 	}
 	if p.cancelled.Load() {
 		return true // the run was told to stop: it records and posts nothing more
 	}
-	own := map[string]string{}
+	own, asked := map[string]string{}, map[string]string{}
 	var order []string
 	for _, e := range mine {
+		asked[e.Context+"\t"+e.Workflow] = e.State
 		if _, ok := own[e.Context]; !ok {
 			order = append(order, e.Context)
 		}
@@ -410,9 +437,13 @@ func (p *poster) postNewestBy(post postFunc, mine []share, others func(context s
 		if !ok {
 			return i > 0
 		}
-		by := map[string][]share{}
+		by, said := map[string][]share{}, map[string]bool{}
 		for _, e := range all {
-			by[e.Context] = append(by[e.Context], e)
+			if e.State != waited {
+				by[e.Context] = append(by[e.Context], e)
+			} else if i == 0 && stands != nil && asked[e.Context+"\t"+e.Workflow] == "pending" && stands(e.Start) {
+				said[e.Context] = true
+			}
 		}
 		moved := false
 		for _, c := range order {
@@ -420,6 +451,10 @@ func (p *poster) postNewestBy(post postFunc, mine []share, others func(context s
 				continue
 			}
 			state, desc := contextState(by[c], others(c), own[c])
+			if said[c] {
+				fmt.Printf("(recorded, stands pending) status %s: %s\n", c, desc)
+				continue
+			}
 			if posted[c] == state+"\t"+desc {
 				continue
 			}

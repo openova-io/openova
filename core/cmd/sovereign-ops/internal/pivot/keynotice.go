@@ -48,6 +48,7 @@ const (
 	whyReader      = "reader-held"
 	whyUsed        = "still-used"
 	whyUnread      = "use-unreadable"
+	whyUnmeasured  = "cloud-not-measured"
 	whyEndRefused  = "end-refused"
 	whyStillValid  = "first-key-still-valid"
 )

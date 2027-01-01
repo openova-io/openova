@@ -20,9 +20,10 @@ import (
 // salt the seed was the release name, the namespace and a constant, so it was
 // the same on every Sovereign and anyone who read the chart computed it. The
 // chart derives none any more: SEC-221 and SEC-224 generate the secrets of the
-// realm sovereign, and since ACC-641 bp-sso-bridge generates the broker secret
-// of each Organization, which no realm import holds. The check finds a realm
-// import that still carries a computable one.
+// realm sovereign, and since ADR-0069 the realm of an Organization is no import
+// but the work of the organization-controller, with secrets Keycloak draws. The
+// check stays, so that no derived secret comes back and a Sovereign that still
+// holds a computable one is found.
 //
 // In every region the check lists the ConfigMaps of namespace keycloak and
 // reads each realm import of bp-keycloak in them (a data value that is a JSON
@@ -205,6 +206,7 @@ func unsaltedSeeds(release string, ids, orgs []string) map[string]string {
 
 // judgeRealmSecrets passes when the imports hold a secret, none is a seed
 // without the salt, and at least one was judged or all are generated files.
+// Generated files only is the state the chart is meant to be in (ADR-0069).
 func judgeRealmSecrets(imp realmImports, ev Evidence) error {
 	ev["realm_imports"] = imp.maps
 	if imp.release == "" {

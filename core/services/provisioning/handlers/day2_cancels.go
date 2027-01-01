@@ -15,28 +15,38 @@ import (
 // an in-flight wait for a doomed tenant to stop immediately rather than
 // poll a terminating namespace for the full timeout.
 //
+// Each wait keeps the id of the record it runs for: a slug names an
+// Organization, the id says whose work it is.
+//
 // Zero value is usable (sync.Map-ish). Registration creates the tenant map
 // lazily; CancelAllFor and Unregister are safe on missing entries.
 type day2CancelRegistry struct {
 	mu       sync.Mutex
-	byTenant map[string]map[string]context.CancelFunc
+	byTenant map[string]map[string]day2Wait
+}
+
+// day2Wait is one registered wait: the id of its tenant record and its cancel.
+type day2Wait struct {
+	tenantID string
+	cancel   context.CancelFunc
 }
 
 // Register returns a cancellable context derived from parent and stores
-// its cancel function under (tenantSlug, jobID). Callers MUST pair this
-// with Unregister(tenantSlug, jobID) in a defer to avoid leaks.
-func (r *day2CancelRegistry) Register(parent context.Context, tenantSlug, jobID string) (context.Context, context.CancelFunc) {
+// its cancel function under (tenantSlug, jobID), with the id of the tenant
+// record the wait runs for. Callers MUST pair this with
+// Unregister(tenantSlug, jobID) in a defer to avoid leaks.
+func (r *day2CancelRegistry) Register(parent context.Context, tenantSlug, tenantID, jobID string) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(parent)
 	r.mu.Lock()
 	if r.byTenant == nil {
-		r.byTenant = make(map[string]map[string]context.CancelFunc)
+		r.byTenant = make(map[string]map[string]day2Wait)
 	}
 	jobs, ok := r.byTenant[tenantSlug]
 	if !ok {
-		jobs = make(map[string]context.CancelFunc)
+		jobs = make(map[string]day2Wait)
 		r.byTenant[tenantSlug] = jobs
 	}
-	jobs[jobID] = cancel
+	jobs[jobID] = day2Wait{tenantID: tenantID, cancel: cancel}
 	r.mu.Unlock()
 	return ctx, cancel
 }
@@ -56,17 +66,25 @@ func (r *day2CancelRegistry) Unregister(tenantSlug, jobID string) {
 	}
 }
 
-// CancelAllFor cancels every registered day-2 context for tenantSlug and
-// drops the entries. Returns the count canceled so handleTenantDeleted can
-// log it. Safe to call when nothing is registered.
-func (r *day2CancelRegistry) CancelAllFor(tenantSlug string) int {
+// CancelAllFor cancels the registered day-2 contexts of tenantSlug that run
+// for the record tenantID, and drops their entries; the waits of another
+// record stay, and an empty tenantID (the Organization carried no id) cancels
+// none of them. Returns the count canceled so handleTenantDeleted can log it.
+// Safe to call when nothing is registered.
+func (r *day2CancelRegistry) CancelAllFor(tenantSlug, tenantID string) int {
 	r.mu.Lock()
 	jobs := r.byTenant[tenantSlug]
 	cancels := make([]context.CancelFunc, 0, len(jobs))
-	for _, c := range jobs {
-		cancels = append(cancels, c)
+	for jobID, wait := range jobs {
+		if wait.tenantID != tenantID {
+			continue
+		}
+		cancels = append(cancels, wait.cancel)
+		delete(jobs, jobID)
 	}
-	delete(r.byTenant, tenantSlug)
+	if len(jobs) == 0 {
+		delete(r.byTenant, tenantSlug)
+	}
 	r.mu.Unlock()
 	// Fire cancels outside the lock so a cancel handler can't re-enter us.
 	for _, c := range cancels {

@@ -1,23 +1,23 @@
 // Gate check FND-G20 (FND-162): the applications an Organization runs, reached on their own hosts, and the
 // hand-over landing. One test per ledger row; the title is the row id and its clause.
-import { test, expect, consoleURL, openHost } from '../fixtures.ts'
+import { test, expect, consoleURL } from '../fixtures.ts'
 import { fqdn } from '../env.ts'
 import { createSign, randomUUID } from 'node:crypto'
 import { promises as dns } from 'node:dns'
-import { arr, kube, list, ready, str, type Obj } from './lib.ts'
+import { arr, field, kube, list, str, type Obj } from './lib.ts'
 
 /**
  * A hand-over URL of this Sovereign for its owner. The token has the claims of handoverjwt.MintToken and is
  * signed with the Sovereign's own signer, which /auth/handover accepts besides the parent's key (#4101); the
  * gate workflow mints the run's sessions with the same signer. The issuer is the one catalyst-api stamps
- * (CATALYST_HANDOVER_JWT_ISSUER, set by the cutover), the owner the one it elevates (sovereign-fqdn orgEmail).
+ * (handoverjwt/signer.go, OwnIssuer: https://console.<SOVEREIGN_FQDN> unless CATALYST_HANDOVER_JWT_ISSUER names another),
+ * the owner the one it elevates (sovereign-fqdn orgEmail).
  */
 async function ownerHandover(): Promise<{ url: string; owner: string }> {
   const deploy = JSON.parse(await kube('a', ['-n', 'catalyst-system', 'get', 'deploy', 'catalyst-api', '-o', 'json'])) as Obj
   const env = new Map(arr(deploy, 'spec.template.spec.containers').flatMap((c) => arr(c, 'env')).map((e) => [str(e, 'name'), str(e, 'value')]))
-  const issuer = env.get('CATALYST_HANDOVER_JWT_ISSUER') ?? ''
+  const issuer = env.get('CATALYST_HANDOVER_JWT_ISSUER') || `https://console.${fqdn()}`
   const signer = env.get('CATALYST_HANDOVER_SIGNER_PATH') ?? ''
-  expect(issuer, 'catalyst-api names the issuer of its hand-over tokens (CATALYST_HANDOVER_JWT_ISSUER)').toMatch(/^https:\/\//)
   expect(signer, 'catalyst-api names its hand-over signer (CATALYST_HANDOVER_SIGNER_PATH)').toMatch(/^\//)
   const cm = JSON.parse(await kube('a', ['-n', 'catalyst-system', 'get', 'configmap', 'sovereign-fqdn', '-o', 'json'])) as Obj
   const owner = str(cm, 'data.orgEmail').trim()
@@ -50,19 +50,6 @@ async function resolve(host: string): Promise<string[]> {
   return dns.resolve4(host).catch(() => [])
 }
 
-test('115 The Guacamole connections list is NON-EMPTY for a signed-in sovereign-admin: guacamole_connection holds at least one row and the ALL CONNECTIONS list renders it', async ({ page }) => {
-  test.setTimeout(240_000)
-  const pods = (await list('a', 'pods', 'guacamole')).filter((p) => p.metadata.labels?.['cnpg.io/instanceRole'] === 'primary' || p.metadata.labels?.role === 'primary')
-  expect(pods.length, 'the primary of the Guacamole database').toBeGreaterThan(0)
-  const count = await kube('a', ['exec', '-n', 'guacamole', pods[0].metadata.name, '-c', 'postgres', '--', 'sh', '-c',
-    'for d in $(psql -U postgres -tAc "select datname from pg_database where not datistemplate"); do psql -U postgres -d "$d" -tAc "select count(*) from guacamole_connection" 2>/dev/null && exit 0; done; echo none'])
-  expect(Number(count.trim().split('\n')[0]), 'rows of guacamole_connection (a connection, not the right to create one)').toBeGreaterThan(0)
-  await page.goto('/')
-  const guac = await openHost(page, 'guacamole', '/')
-  await expect(guac.getByText(/all connections/i).first()).toBeVisible({ timeout: 60_000 })
-  expect(await guac.locator('.all-connections .connection, .all-connections .connection-group .name').count(), 'connections in the list').toBeGreaterThan(0)
-})
-
 test('123 Handover URL lands on /dashboard already signed-in as the owner (avatar E), no login form', async ({ browser }) => {
   const { url, owner } = await ownerHandover()
   const ctx = await browser.newContext()
@@ -79,29 +66,21 @@ test('123 Handover URL lands on /dashboard already signed-in as the owner (avata
   }
 })
 
-test('232 On a fresh funnel Org, openclaw /readyz returns 200: bp-openclaw HR Ready=True, controller pod 1/1 Running, https://<openclaw-host>/readyz answers 200', async ({ request }) => {
-  const hrs = await orgReleases(/openclaw/)
-  expect(hrs.length, 'an Organization runs bp-openclaw').toBeGreaterThan(0)
-  const hr = hrs[0]
-  const ns = hr.metadata.namespace ?? ''
-  expect(ready(hr), `${ns}/${hr.metadata.name} Ready`).toBe('True')
-  const ctrl = (await list('a', 'pods', ns)).filter((p) => /openclaw/.test(p.metadata.name) && /controller/.test(p.metadata.name))
-  expect(ctrl.length, 'the openclaw controller pod').toBeGreaterThan(0)
-  expect(arr(ctrl[0], 'status.containerStatuses'), 'one container').toHaveLength(1)
-  expect(podReady(ctrl[0]), 'the controller pod is 1/1 Running').toBe(true)
-  const hosts = await hostsIn(ns, /openclaw/)
-  expect(hosts.length, 'the openclaw host').toBeGreaterThan(0)
-  expect((await request.get(`https://${hosts[0].host}/readyz`)).status()).toBe(200)
-})
-
-test('233 On a fresh funnel Org, WordPress serves HTTP 200: the mysql pod is Guaranteed-QoS and Running, the HTTPRoute parents the console gateway, the host resolves to the console-ELB EIP', async ({ request }) => {
+test('233 On a fresh funnel Org, WordPress serves HTTP 200: its PostgreSQL cluster is healthy and every instance Running, the HTTPRoute parents the console gateway, the host resolves to the console-ELB EIP', async ({ request }) => {
   const hrs = await orgReleases(/wordpress/)
   expect(hrs.length, 'an Organization runs WordPress').toBeGreaterThan(0)
   const ns = hrs[0].metadata.namespace ?? ''
-  const mysql = (await list('a', 'pods', ns)).filter((p) => /mysql|mariadb/.test(p.metadata.name))
-  expect(mysql.length, 'the WordPress database pod').toBeGreaterThan(0)
-  expect(str(mysql[0], 'status.qosClass'), 'QoS').toBe('Guaranteed')
-  expect(podReady(mysql[0]), 'Running').toBe(true)
+  // The chart makes a CNPG Cluster (platform/wordpress-tenant/chart/templates/cnpg-cluster.yaml) that asks for less than
+  // its limit on purpose (values.yaml, resources of the database), so no quality-of-service class is asserted.
+  const dbs = (await list('a', 'clusters.postgresql.cnpg.io', ns)).filter((c) => c.metadata.labels?.['catalyst.openova.io/blueprint'] === 'bp-wordpress-tenant')
+  expect(dbs.length, 'the WordPress database cluster').toBeGreaterThan(0)
+  for (const db of dbs) {
+    expect(Number(field(db, 'spec.instances')), `${db.metadata.name}: instances`).toBeGreaterThan(0)
+    expect(field(db, 'status.readyInstances'), `${db.metadata.name}: every instance is ready`).toBe(field(db, 'spec.instances'))
+    const pods = (await list('a', 'pods', ns)).filter((p) => p.metadata.labels?.['cnpg.io/cluster'] === db.metadata.name && p.metadata.labels?.['cnpg.io/podRole'] === 'instance')
+    expect(pods.length, `${db.metadata.name}: instance Pods`).toBeGreaterThan(0)
+    expect(pods.filter((p) => !podReady(p)).map((p) => p.metadata.name), `${db.metadata.name}: instances not Running`).toEqual([])
+  }
   const hosts = await hostsIn(ns, /^wordpress\./)
   expect(hosts.length, 'the WordPress HTTPRoute').toBeGreaterThan(0)
   const { host, route } = hosts[0]

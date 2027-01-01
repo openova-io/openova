@@ -7,9 +7,16 @@ kagent-database, with no password, and the credential is a Pod Certificate per
 database user (signer postgres.podcert.ate.dev/identity), checked by postgres
 against the users' names, or, with database.create, a client certificate of the
 Organization's own authority, mounted as files; the Substrate sees the controller by its Pod
-Certificate (signer podidentity.podcert.ate.dev/identity). No password is mounted
-and no image pull Secret is named: the images come through the platform's
-registry proxy.
+Certificate (signer podidentity.podcert.ate.dev/identity). No password is mounted.
+
+The controller starts an informer on the Secrets of its namespace and does not
+start without its answer. It has no Secret to read here and no right to one
+(templates/rbac.yaml), so it reaches the Kubernetes API through the container
+api-without-secrets, on the Pod's loopback: that one answers a list or a watch of
+Secrets with an empty list and passes every other request on, under the Pod's
+own ServiceAccount (core/cmd/sovereign-ops/internal/secretlessapi). Its image is
+the platform's own, which the registry proxy serves with the reflected login
+ghcr-pull, as it does for the Jobs of the release substrate.
 */ -}}
 {{- if not .Values.cluster }}
 {{- $img := .Values.controller.image }}
@@ -39,6 +46,10 @@ spec:
     spec:
       serviceAccountName: kagent-controller
       enableServiceLinks: false
+      {{- with .Values.podcertCAPools.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -111,12 +122,44 @@ spec:
                   signerName: podidentity.podcert.ate.dev/identity
                   keyType: ECDSAP256
                   credentialBundlePath: credential-bundle.pem
+      initContainers:
+        # A sidecar: it starts before the controller and ends after it.
+        - name: api-without-secrets
+          image: {{ include "kagent.image" (dict "image" (dict "repository" (printf "%s/%s" (index .Values "substrate-podcert").image.registry .Values.podcertCAPools.image.repository) "tag" .Values.podcertCAPools.image.tag) "ctx" .) | quote }}
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          args: ["api-without-secrets", "--listen={{ include "kagent.apiAddress" . }}", "--health=:8002"]
+          ports:
+            - name: api-health
+              containerPort: 8002
+              protocol: TCP
+          resources:
+            {{- toYaml .Values.apiWithoutSecrets.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: api-health
+            periodSeconds: 1
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: api-health
+            periodSeconds: 30
       containers:
         - name: controller
           image: {{ include "kagent.image" (dict "image" $img "ctx" .) | quote }}
           imagePullPolicy: IfNotPresent
           args: ["--config=/etc/kagent/controller.yaml"]
           env:
+            - name: KUBECONFIG
+              value: /etc/kagent/kubeconfig
             - name: K8S_POD_NAME
               valueFrom:
                 fieldRef:

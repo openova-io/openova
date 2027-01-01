@@ -13,7 +13,7 @@
 #   I2  allow-gitea lets no pod dial an inner port, also not one with the label
 #       of the object storage mirror (off by default); its pods dial the S3
 #       gateway.
-#   I3  The S3 gateway admits every caller it admitted before: the full list
+#   I3  The S3 gateway admits every caller that is named for it: the full list
 #       of the peers on 8333, and on that port alone.
 #   I4  The label named in I1 is the one the chart of SeaweedFS puts on these
 #       pods.
@@ -117,9 +117,14 @@ jq -r -L "$TMP" 'include "lib"; rules("allow-seaweedfs"; "in") | .rule | select(
 {
   ns seaweedfs; echo
   for n in machine-ops gitea harbor velero 'qa-*'; do ns "$n"; echo; done
-  for n in shared-data powerdns powerdns-admin cnpg org-services chargeback ate-system; do
+  for n in shared-data powerdns powerdns-admin cnpg org-services chargeback ate-system ops-records; do
     echo "cnpg.io/podRole=instance $(ns "$n")"
   done
+  # The readers of the Secret object-storage that dial this gateway where the
+  # provider pack has no store of its cloud.
+  echo "app.kubernetes.io/name=openbao-backup $(ns openbao)"
+  echo "app.kubernetes.io/name=openbao-restore-drill $(ns openbao)"
+  echo "$(ns crossplane-system) pkg.crossplane.io/provider=provider-opentofu"
   echo "app.kubernetes.io/name=access-controller $(ns guacamole)"
   echo "app.kubernetes.io/name=access-frame-renderer $(ns guacamole)"
   echo "io.cilium.k8s.namespace.labels.openova.io/tier In corporate,org"

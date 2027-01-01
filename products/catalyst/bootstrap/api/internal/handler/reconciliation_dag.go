@@ -23,14 +23,14 @@
 //
 // # Vocabulary — never Success/Failed (those imply a finite end)
 //
-//   Reconciled  ← helmwatch `installed`            (in-sync, not a finite win)
-//   Reconciling ← `pending` / `installing`, OR a transient `failed`/`degraded`
-//                 that is NOT Stalled (Flux is still retrying)
-//   Drifted     ← `degraded` that is NOT Stalled    (out of sync, self-healing)
-//   Degraded    ← `failed` AND Stalled              (Flux exhausted retries)
-//   Suspended   ← spec.suspend=true (ComponentSnapshot.Suspended) — wins
-//                 over every other state, matching the drill panel's
-//                 manageStateForReady precedence (#5485 defect 4)
+//	Reconciled  ← helmwatch `installed`            (in-sync, not a finite win)
+//	Reconciling ← `pending` / `installing`, OR a transient `failed`/`degraded`
+//	              that is NOT Stalled (Flux is still retrying)
+//	Drifted     ← `degraded` that is NOT Stalled    (out of sync, self-healing)
+//	Degraded    ← `failed` AND Stalled              (Flux exhausted retries)
+//	Suspended   ← spec.suspend=true (ComponentSnapshot.Suspended) — wins
+//	              over every other state, matching the drill panel's
+//	              manageStateForReady precedence (#5485 defect 4)
 //
 // The STICKY rule (kills the flapping #3916 / ticket symptom 2): only a
 // Flux `Stalled` HelmRelease maps to a terminal `Degraded`; every other

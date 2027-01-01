@@ -23,13 +23,22 @@ const (
 // variables of every other cloud name no API address, and its call gets nothing
 // but the key. creds is left as it is: a setting is no part of a stored key.
 func ProbeInput(vars []byte, creds map[string]string) ([]byte, error) {
+	in, err := callCredentials(vars, creds)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]interface{}{"credentials": in})
+}
+
+// callCredentials are creds with the settings of a call to their cloud.
+func callCredentials(vars []byte, creds map[string]string) (map[string]string, error) {
 	var run map[string]json.RawMessage
 	if json.Unmarshal(vars, &run) != nil {
 		return nil, errors.New("the variables of the bootstrap run are not a JSON object")
 	}
 	var domain string
 	if json.Unmarshal(run[settingAPIDomain], &domain) != nil || domain == "" {
-		return json.Marshal(map[string]interface{}{"credentials": creds})
+		return creds, nil
 	}
 	in := maps.Clone(creds)
 	in[settingAPIDomain] = domain
@@ -43,5 +52,5 @@ func ProbeInput(vars []byte, creds map[string]string) ([]byte, error) {
 	if json.Unmarshal(run["regions"], &regions) == nil && len(regions) > 0 {
 		in[settingRegion] = regions[0].CloudRegion
 	}
-	return json.Marshal(map[string]interface{}{"credentials": in})
+	return in, nil
 }

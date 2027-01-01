@@ -29,23 +29,28 @@ yq -r '.data.podSpec' "${TMP}/render.yaml" >"${TMP}/pod.yaml" || exit 1
 yq -r '.containers[] | select(.name == "egress-block-test") | .args[0]' "${TMP}/pod.yaml" >"${TMP}/step.sh" || exit 1
 S="${TMP}/step.sh"
 {
-  awk '/^hold_release\(\) \{$/ {f=1} f {print} f && /^\}$/ {exit}' "${S}"
+  awk '/^(hold_release|not_ready)\(\) \{$/ {f=1} f {print} f && /^\}$/ {f=0}' "${S}"
   awk '/# hold-guard BEGIN/ {f=1} f {print} /# hold-guard END/ {exit}' "${S}"
   awk '/# egress-ways BEGIN/ {f=1} f {print} /# egress-ways END/ {exit}' "${S}"
   awk '/# cloud-opening-primary BEGIN/ || /^  if \[ -f \/work\/egress-deny\.yaml \]; then$/ {f=1} f && /^else$/ {exit} f {print}' "${S}"
   awk '/# secondary-hold BEGIN/ {f=1} f && /# region-verdict BEGIN/ {exit} f {print}' "${S}"
 } >"${TMP}/blocks.raw"
-for want in "trap 'hold_release || exit 1' EXIT" 'apply -f /work/egress-deny.yaml' 'extending the deny-egress hold' 'window complete' 'the hold is removed in every region'; do
+for want in "trap 'hold_release || exit 1; wait' EXIT" 'apply -f /work/egress-deny.yaml' 'extending the deny-egress hold' 'window complete' 'the hold is removed in every region'; do
   grep -qF -- "${want}" "${TMP}/blocks.raw" || { echo "the blocks of the step do not hold '${want}'"; exit 1; }
 done
 
 # kubectl keeps each region's hold in live/<region>. FAIL_APPLY=<region>: the
 # answer of that apply is lost, the object is there. TERM_APPLY=<region>: the
 # Pod is ended in that apply. FAIL_DELETE=<region>: its API refuses every delete.
+# SLOW_APPLY=<region>: the object is there and the call takes 40 s.
+# With one of the next two, the Flux objects of a region are one that is Ready
+# and one that never was.
+# FLUX_BAD=<region>.<hr|ks>: a third is not Ready from the second read on.
+# FLUX_UNREAD=<region>.<hr|ks>.<n>: the list is not answered from read n on.
 # An object over 262144 bytes does not fit the annotation of a client-side apply.
 cat >"${TMP}/kubectl" <<'EOF'
 #!/usr/bin/env bash
-region=primary; verb=""; file=""; hold=""; side=client
+region=primary; verb=""; file=""; hold=""; side=client; flux=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --kubeconfig) region=$(basename "$2" .yaml); shift ;;
@@ -54,6 +59,8 @@ while [ $# -gt 0 ]; do
     -f) file=$2; shift ;;
     --server-side) side=server ;;
     cutover-egress-block) hold=yes ;;
+    helmreleases.*) flux=hr ;;
+    kustomizations.*) flux=ks ;;
   esac
   shift
 done
@@ -61,11 +68,21 @@ case "${verb}" in
   delete)
     [ "${FAIL_DELETE:-}" != "${region}" ] || { echo "Forbidden" >&2; exit 1; }
     rm -f "${D}/live/${region}"; echo "delete ${region}" >>"${D}/order" ;;
-  get) [ -z "${hold}" ] || [ ! -f "${D}/live/${region}" ] || echo "the hold" ;;
+  get)
+    if [ -n "${flux}" ] && [ -n "${FLUX_BAD:-}${FLUX_UNREAD:-}" ]; then
+      echo read >>"${D}/flux.${region}.${flux}"; n=$(wc -l <"${D}/flux.${region}.${flux}")
+      case "${FLUX_UNREAD:-}" in "${region}.${flux}."*) [ "${n}" -lt "${FLUX_UNREAD##*.}" ] || { echo "the server is not reachable" >&2; exit 1; } ;; esac
+      echo a/fine=True; echo a/old=False
+      [ "${FLUX_BAD:-}" != "${region}.${flux}" ] || [ "${n}" -lt 2 ] || echo a/new=False
+      exit 0
+    fi
+    [ "${flux}" != hr ] || [ ! -f "${D}/notready/${region}" ] || cat "${D}/notready/${region}"
+    [ -z "${hold}" ] || [ ! -f "${D}/live/${region}" ] || echo "the hold" ;;
   apply)
     echo "apply ${region}" >>"${D}/order"
     [ "${side}" = server ] || [ "$(wc -c <"${file}")" -le 262144 ] || { echo "metadata.annotations: Too long: may not be more than 262144 bytes" >&2; exit 1; }
     cp "${file}" "${D}/live/${region}"; echo "${region}" >>"${D}/applied"
+    [ "${SLOW_APPLY:-}" != "${region}" ] || exec sleep 40
     [ "${TERM_APPLY:-}" != "${region}" ] || kill -TERM "$(cat "${D}/pid")"
     [ "${FAIL_APPLY:-}" != "${region}" ] || { echo "connection lost" >&2; exit 1; } ;;
 esac
@@ -76,9 +93,17 @@ EOF
 # (late/<region>.window). UNSAID=<region>: Cilium has not said that its hold is
 # valid, which only --last asks for. UNSERVED=<region>: its API server does not
 # know the hold's kind, which is a release only for a region without --applied.
+# The probes of the proof (PROOF_ARGS) take 40 s; asked to stop they clean up for
+# 3 s and end with the file cleaned.
 cat >"${TMP}/sovereign-ops" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"${D}/ops"
+case "$*" in
+  *'--phase hold '*) echo '{"evidence":["2"],"error":""}'; exit 0 ;;
+  *'--phase probes '*)
+    trap 'kill $!; sleep 3; : >"${D}/cleaned"; exit 1' TERM
+    echo probes >>"${D}/order"; sleep 40 & wait $! ;;
+esac
 [ "$1" = egress-ways ] || { echo '{"evidence":["600"],"error":""}'; exit 0; }
 case "$3" in
   release)
@@ -106,6 +131,13 @@ case "$3" in
       if [ "${UNSAID:-}" = "${r}" ] && [ "${6:-}" = --last ]; then echo '{"result":"failed","evidence":[],"error":"region '"${r}"': Cilium has not said that the hold is valid"}'; exit 1; fi
       [ ! -f "${D}/late/${r}.window" ] || mv "${D}/late/${r}.window" "${D}/late/${r}"
     done
+    echo '{"result":"success","evidence":["region '"$5"': no way out"],"error":""}' ;;
+  report)
+    for r in $7; do
+      s=""; [ "${r}" = primary ] || s="_${r}"
+      echo "${r}: $(cat "$9/not_proven_${r}.txt"); $(cat "$9/baseline_hr${s}.txt"); $(grep "^${r} (" "$9/ws_not_measured.txt"); door=${11}" >>"${D}/report"
+    done
+    [ -z "${UNREPORTED:-}" ] || { echo '{"result":"failed","evidence":[],"error":"no list"}'; exit 1; }
     echo '{"result":"success","evidence":[],"error":""}' ;;
 esac
 EOF
@@ -120,13 +152,14 @@ ws_regressed() { :; }
 getent() { :; }
 ENFORCE_CIDR_BLOCK=true; DEFAULT_DENY_EGRESS=true; POLICY_APPLIED=""; RUN_ID=7
 SECONDARY_EXTRA_ALLOW_CIDRS=""; SOVEREIGN_FQDN=alpha.example.org; LOCAL_REGISTRY_HOST=registry.alpha.example.org
-PROOF_ARGS=""; FRONT_DOOR_JUDGED=""; FRONT_DOOR_HOSTS=""; STATUS_CONFIGMAP=status
+PROOF_ARGS="${PROOF:-}"; FRONT_DOOR_JUDGED=""; FRONT_DOOR_HOSTS=""; STATUS_CONFIGMAP=status
 EOF
 
 # start <case>: a fresh folder for the case.
 start() {
   D="${TMP}/$1"; export D
   mkdir -p "${D}/work/cloud-opening" "${D}/live" "${D}/late" "${D}/skc"
+  mkdir -p "${D}/notready"
   : >"${D}/skc/second.yaml"; : >"${D}/ops"; : >"${D}/applied"; : >"${D}/order"
   echo base >"${D}/work/egress-deny.yaml"
   : >"${D}/work/cloud-opening/primary.yaml"; : >"${D}/work/cloud-opening/second.yaml"
@@ -143,6 +176,13 @@ go() {
     local i=0
     until grep -q 'entering .* survival window' "${D}/out" || [ "${i}" -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
     sleep 1; began=${SECONDS}; kill -TERM "${step}"
+  fi
+  if [ -n "${TERM_AFTER:-}" ]; then
+    local i=0
+    until grep -qxF "${TERM_AFTER}" "${D}/order" || [ "${i}" -ge 200 ]; do sleep 0.1; i=$((i + 1)); done
+    sleep 1; began=${SECONDS}; kill -TERM "${step}"
+    until [ -z "$(ls "${D}/live")" ] || [ $((SECONDS - began)) -ge 60 ]; do sleep 0.1; done
+    opened=$((SECONDS - began)); [ ! -f "${D}/cleaned" ] || opened="${opened}, after the program's own clean-up"
   fi
   wait "${step}"; rc=$?
 }
@@ -206,6 +246,20 @@ if [ "${rc}" = 143 ] && [ $((SECONDS - began)) -lt 10 ]; then pass "in the windo
 released "in the window"
 
 POLL=1; DURATION=2
+# The grace period of the Pod is 120 s, a program of the step may take longer
+# than that: here it takes 40 s, and the network is open within 10.
+soon() {
+  if [ "${rc}" = 143 ] && [ "${opened%%,*}" -lt 10 ]; then pass "$1: every region is open after ${opened} s"
+  else fail "$1: rc=${rc}, every region is open only after ${opened} s"; fi
+}
+for r in primary second; do
+  start "long-apply-${r}"; export SLOW_APPLY=${r}; TERM_AFTER="apply ${r}"; go; unset SLOW_APPLY TERM_AFTER
+  soon "in a long apply of region ${r}"; released "in a long apply of region ${r}"
+done
+start long-probes; export PROOF=--on; TERM_AFTER=probes; go; unset PROOF TERM_AFTER
+soon "in the probes"; released "in the probes"
+if [ -f "${D}/cleaned" ] && [ "${opened}" = "${opened%%,*}" ]; then pass "in the probes: they clean up after the network is open, and the step waits for them"
+else fail "in the probes: cleaned: $(ls "${D}/cleaned" 2>&1), open after ${opened}"; fi
 
 echo "7. a region that refuses the delete"
 # still <words>: the refused region is closed, and the step ends red with its name.
@@ -263,6 +317,52 @@ for r in primary second; do
   start "unserved-lost-${r}"; export FAIL_APPLY=${r}; go; unset FAIL_APPLY
   says "RECORD step.egress-block-test.holdLeft=7:region ${r}: the hold cannot be read back" "region ${r}, after an apply whose answer is lost: no release"
   unset UNSERVED
+done
+
+# What the last check and the report write to the status is tested in Go
+# (internal/egressways/report_test.go); here, that the step asks for it, once, at
+# the end of the window, and gives it every record of the run.
+echo "12. the end of the window records its source and all that was not judged"
+start ending; echo 'apps/broken=False' >"${D}/notready/second"; echo 'apps/old=False' >"${D}/notready/primary"
+echo 'second (3 exist, 0 in the baseline)' >"${D}/work/ws_not_measured.txt"; go
+if [ "${rc}" = 0 ] && grep -qx 'new_failures=0' "${D}/out"; then pass "the window ends clean"; else fail "rc=${rc}: $(tail -4 "${D}/out")"; fi
+want="egress-ways --phase check --regions primary --last --run 7
+egress-ways --phase check --regions second --last --run 7
+egress-ways --phase report --run 7 --regions primary  second --work ${D}/work/ --front-door "
+if [ "$(grep -n -e --last -e report "${D}/ops" | cut -d: -f2-)" = "${want}" ]; then pass "each region's last check gets the run, and one report follows"; else fail "the calls: $(cat "${D}/ops")"; fi
+want="primary: Pods on the host network; port 53 of primary; apps/old=False; ; door=
+second: Pods on the host network; port 53 of second; apps/broken=False; second (3 exist, 0 in the baseline); door="
+if [ "$(cat "${D}/report")" = "${want}" ]; then pass "the report finds every record of the run"; else fail "the report: $(cat "${D}/report")"; fi
+start judged; : >"${D}/work/ws_not_measured.txt"; sed -i 's/FRONT_DOOR_JUDGED=""/FRONT_DOOR_JUDGED=yes; front_door_bad() { :; }/' "${D}/run.sh"; go
+if grep -q '^primary: .*door=yes$' "${D}/report"; then pass "the report is told that the front door was judged"; else fail "the report: $(cat "${D}/report")"; fi
+start unreported; export UNREPORTED=yes; go; unset UNREPORTED
+if [ "${rc}" = 1 ]; then pass "a report that is not known fails the step"; else fail "rc=${rc}"; fi
+says 'STEP_FAIL: SOV-695: what the run did not judge is not known: {"result":"failed","evidence":[],"error":"no list"}' "the step says why"
+released "a report that is not known"
+
+echo "13. the Flux objects of each region, in the window (SOV-733)"
+# verdict <region> <kind> <words>: the window counted this region and no other.
+verdict() {
+  if [ "$1" = primary ]; then own=helmreleases-kustomizations; other=""; else own=""; other=$1; fi
+  if [ "${rc}" = 0 ] && ! grep -qx 'new_failures=0' "${D}/out" &&
+    [ "$(sort -u "${D}/work/own_region_failed.txt")" = "${own}" ] && [ "$(sort -u "${D}/work/secondary_failed_regions.txt")" = "${other}" ]; then
+    pass "region $1, $2, $3: its verdict is failed, and no other region's"
+  else
+    fail "region $1, $2, $3: rc=${rc}, own: $(sort -u "${D}/work/own_region_failed.txt" | tr '\n' ' '), other: $(sort -u "${D}/work/secondary_failed_regions.txt" | tr '\n' ' ')"
+  fi
+}
+for r in primary second; do
+  for k in hr ks; do
+    start "flux-${r}-${k}"; export FLUX_BAD=${r}.${k}; go; unset FLUX_BAD
+    verdict "${r}" "${k}" "an object that is not Ready any more"
+    if grep -q 'NEW.*a/new=False' "${D}/out" && ! grep -q 'NEW.*a/old' "${D}/out"; then pass "region ${r}, ${k}: the log names it, and not the one from before"; else fail "region ${r}, ${k}: $(grep NEW "${D}/out")"; fi
+    start "unread-${r}-${k}"; export FLUX_UNREAD=${r}.${k}.2; go
+    verdict "${r}" "${k}" "a list that is not answered in the window"
+    says "the server is not reachable" "region ${r}, ${k}: the log says why"
+    start "unread-before-${r}-${k}"; export FLUX_UNREAD=${r}.${k}.1; go; unset FLUX_UNREAD
+    if [ "${rc}" = 1 ] && grep -q "STEP_FAIL: SOV-733: .*NOT MEASURED" "${D}/out"; then pass "region ${r}, ${k}: no window without a list from before it"; else fail "region ${r}, ${k}, before the window: rc=${rc}: $(tail -2 "${D}/out")"; fi
+    released "region ${r}, ${k}"
+  done
 done
 
 if [ "${FAILURES}" -gt 0 ]; then echo "RESULT: FAIL (${FAILURES})"; exit 1; fi

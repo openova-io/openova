@@ -164,7 +164,7 @@
               "additionalProperties": false,
               "required": ["mode"],
               "properties": {
-                "mode": {"enum": ["external-hostport", "controller"], "description": "external-hostport is the only value the network contract admits. controller is a legacy value for the unproven second pack until epic CLD-180 converts or retires it. Reader: topology loader (CLD-113), template input gateway_host_network (CLD-132)."}
+                "mode": {"enum": ["external-hostport"], "description": "The only value the network contract admits (ADR-0026): the module declares the load balancer, whose members are the edge nodes at the host ports of the host-network gateway. The legacy value controller (a cloud controller making the load balancer) is retired by CLD-184. Reader: topology loader (CLD-113), template input gateway_host_network (CLD-132)."}
               }
             },
             "apiCIDRs": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "The cloud API address ranges; default empty. Installation field. Reader: adapter TfVars (CLD-162)."}
@@ -195,7 +195,44 @@
                 "api": {"enum": ["caller", "none"], "description": "caller: the pack's adapter has every own-key verb of provider-identity, the time of last use included; none: it has none, and the console asks the owner for a new key. caller exactly when the adapter is a providers.OwnKeyManager."},
                 "keysPerIdentity": {"type": "integer", "minimum": 0, "description": "How many keys the cloud lets one identity hold; 0 when it is not known or has no limit."},
                 "keyIdField": {"type": "string", "description": "The field of spec.credentials that holds the key's id; empty where the cloud's key has none."},
-                "keySecretField": {"type": "string", "description": "The field of spec.credentials that holds the key's secret part; empty exactly where the pack has no cloud key."}
+                "keySecretField": {"type": "string", "description": "The field of spec.credentials that holds the key's secret part; empty exactly where the pack has no cloud key."},
+                "measured": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["day", "caller"],
+                  "description": "What was measured of a key at this cloud, the last line that sovereign-ops measure-cloud-key prints, taken as it is and never written by hand. Without it, without all of it where caller is true, or where pack or address is not that of the cloud it runs on, a Sovereign never switches off or deletes the key it was created with (docs/RUNBOOKS.md 2.37). A record without version is of the older form, which names no cloud: it stays readable and no key is ended by it. Readers: sovereign-ops rotate-credential, TestProviderPacks (SOV-683, SOV-736).",
+                  "allOf": [
+                    {"if": {"properties": {"caller": {"const": true}}}, "then": {"required": ["offAnswer", "deletedAnswer", "lastUseDelaySeconds", "lastUseRoundingSeconds"]}},
+                    {"if": {"required": ["version"]}, "then": {"required": ["pack", "address"]}},
+                    {"if": {"required": ["version"], "properties": {"caller": {"const": true}}}, "then": {"required": ["calls"]}}
+                  ],
+                  "properties": {
+                    "version": {"const": 2, "description": "The form of the record. Absent: the older form."},
+                    "pack": {"type": "string", "minLength": 1, "description": "The name of the pack the cloud was measured with; the name of the pack that holds the record."},
+                    "address": {"type": "string", "pattern": "^https://[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._/-]*[A-Za-z0-9])?$", "description": "The address of the identity service the cloud was measured at, as provider-identity own-key-address tells it: without a slash at the end and without a version."},
+                    "calls": {"type": "array", "minItems": 3, "uniqueItems": true, "items": {"enum": ["identity", "machines", "storage"]}, "description": "The kinds of call with which the last use was measured: all three."},
+                    "day": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "The day of the measurement, in UTC."},
+                    "caller": {"type": "boolean", "description": "Whether the cloud's identity service lets a caller make and end keys of its own."},
+                    "offAnswer": {"type": "string", "pattern": "^(401|403) [A-Za-z0-9._-]{1,64}$", "description": "The answer to a call signed with a key that is switched off: status and error code."},
+                    "deletedAnswer": {"type": "string", "pattern": "^(401|403) [A-Za-z0-9._-]{1,64}$", "description": "The answer to a call signed with a key that is deleted."},
+                    "lastUseDelaySeconds": {"type": "integer", "minimum": 1, "description": "How late the cloud reports a use of a key at most; it is added to the time in which the old key must not have been used."},
+                    "lastUseRoundingSeconds": {"type": "integer", "minimum": 1, "description": "How much earlier than the use the reported time may be."}
+                  }
+                }
+              }
+            },
+            "objectStorageKey": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["source"],
+              "description": "Set by every pack. Which key opens the object store. Readers: provider-identity storage-key-inspect, -disable and -delete, TestProviderPacks (SOV-731).",
+              "if": {"properties": {"source": {"const": "owner"}}},
+              "then": {"required": ["keyIdField", "keySecretField"]},
+              "else": {"properties": {"keyIdField": false, "keySecretField": false}},
+              "properties": {
+                "source": {"enum": ["installation", "owner", "cloud-key", "none"], "description": "installation: the module makes an identity and a key for the store alone, and the adapter reads, switches off and ends that key; owner: the owner made the key and gave it in the two fields, and the adapter can read it and has no verb that ends it; cloud-key: the cloud key itself opens the store; none: the store is the installation's own and no key of a cloud opens it."},
+                "keyIdField": {"type": "string", "minLength": 1, "description": "The field of spec.credentials that holds the id of the owner's key."},
+                "keySecretField": {"type": "string", "minLength": 1, "description": "The field of spec.credentials that holds the secret part of the owner's key."}
               }
             },
             "console": {

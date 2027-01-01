@@ -21,8 +21,8 @@ import (
 // The routes of a customer's erasure (BSS-623). The saga is described in
 // store/erasure.go.
 
-// maxErasureBody bounds the body of the two writes: one short field each.
-const maxErasureBody = 4 << 10
+// maxErasureBody bounds the body of the two writes: a few short fields each.
+const maxErasureBody = 16 << 10
 
 // erasureForbidden is the refusal of every erasure route.
 const erasureForbidden = "only a sovereign-admin or a superadmin may erase a customer, read the report or set the keeping time"
@@ -97,7 +97,9 @@ func (h *Handler) RequestErasure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		UserID string `json:"user_id"`
+		UserID string   `json:"user_id"`
+		Phones []string `json:"phones"` // E.164; what the person is reached at beside the mail address
+		Names  []string `json:"names"`  // as they may stand inside a notice to somebody else
 	}
 	if err := decodeErasureBody(w, r, &in); err != nil {
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
@@ -106,6 +108,11 @@ func (h *Handler) RequestErasure(w http.ResponseWriter, r *http.Request) {
 	userID := strings.TrimSpace(in.UserID)
 	if userID == "" {
 		respond.Error(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+	details := store.ErasureDetails{Phones: in.Phones, Names: in.Names}
+	if err := details.Check(); err != nil {
+		respond.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	owned, err := h.ownedOrganizations(r.Context(), userID)
@@ -122,7 +129,8 @@ func (h *Handler) RequestErasure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	report, err := h.Store.RequestErasure(r.Context(), userID, middleware.UserIDFromContext(r.Context()))
+	details.NotInstalled = h.ErasureOptional.NotInstalled(r.Context())
+	report, err := h.Store.RequestErasure(r.Context(), userID, middleware.UserIDFromContext(r.Context()), details)
 	switch {
 	case errors.Is(err, store.ErrErasureNoCustomer):
 		respond.Error(w, http.StatusNotFound, "no customer has this user id")
@@ -132,6 +140,12 @@ func (h *Handler) RequestErasure(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrErasureKeepingTimeUnset):
 		respond.Error(w, http.StatusConflict,
 			"nothing was erased: record first how long this Sovereign keeps the records of a purchase (purchase_records_keep_months)")
+	case errors.Is(err, store.ErrErasureFinished):
+		respond.Error(w, http.StatusConflict,
+			"nothing was changed: every service has answered this erasure, so a telephone number or a name can no longer be added to it")
+	case errors.Is(err, store.ErrErasureTooMany):
+		respond.Error(w, http.StatusConflict,
+			"nothing was changed: one erasure looks for at most 100 telephone numbers and 100 names")
 	case err != nil:
 		slog.Error("erasure: request", "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to record the erasure")

@@ -28,7 +28,10 @@ of slot 19), .Values.objectStorageEndpoint; the upstream of the one
 pull-through project (the registry projects Job of the chart,
 templates/registry-projects-job.yaml), the
 origin registry of the vulnerability database, .Values.originRegistry
-(registryProjects.origin of slot 19); in a follower region, the prewarm Job
+(registryProjects.origin of slot 19), and where that URL holds an address in
+place of a name, the entities host and remote-node on the same port too: such a
+registry may run on a node of this cluster, and Cilium never matches a node by
+its address; in a follower region, the prewarm Job
 that step harbor-prewarm of the cutover stamps into this namespace
 (secondaryRegions.secondaryHarborNamespace of bp-self-sovereign-cutover,
 templates/secondary-harbor-prewarm-script-configmap.yaml) runs
@@ -75,7 +78,12 @@ ingress:
     toPorts: [{ports: [{port: "8080", protocol: TCP}, {port: "5000", protocol: TCP}, {port: "6379", protocol: TCP}, {port: "9090", protocol: TCP}, {port: "8000", protocol: TCP}]}]
 egress:
   {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 2 }}
-  {{- include "network-policies.urlEgress" .Values.originRegistry | nindent 2 }}
+  {{- with include "network-policies.urlEgress" .Values.originRegistry }}
+  {{- . | nindent 2 }}
+  {{- if contains "toCIDR" . }}
+  {{- regexReplaceAll "toCIDR: \\[[^]]*\\]" . "toEntities: [host, remote-node]" | nindent 2 }}
+  {{- end }}
+  {{- end }}
   - toFQDNs: [{matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}, {matchName: "xpkg.upbound.io"}]
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]

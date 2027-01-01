@@ -56,7 +56,7 @@ const ciliumDS = (clusterName: string, other = 'x') => ({
 })
 
 const mesh = (keys: boolean): ClusterMeshResponse => ({
-  clusters: [{ name: 't1-hel', connected: true }],
+  clusters: [{ name: 't1-hel' }],
   sources: ['cilium-clustermesh-configmap', 'cilium-daemonset'],
   total: 1,
   mesh_keys_present: keys,

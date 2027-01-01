@@ -147,11 +147,17 @@ type Installation struct {
 	ReadyAt   time.Time         `json:"ready_at"`
 	Regions   []ProvisionRegion `json:"regions"`
 	Fresh     bool              `json:"fresh"`
+
+	// youngest is the creation of the region that was made last, zero when one was
+	// not read. CreatedAt is that of the first.
+	youngest time.Time
 }
 
-// ProvisionRegion is one region of the installation.
+// ProvisionRegion is one region of the installation. Provider is the one that
+// the region itself reports; it is left out when it was not read.
 type ProvisionRegion struct {
 	ID             string `json:"id"`
+	Provider       string `json:"provider,omitempty"`
 	NodesRequested int    `json:"nodes_requested"`
 	NodesReady     int    `json:"nodes_ready"`
 }
@@ -173,8 +179,11 @@ type Preflight struct {
 // PreflightKind is one kind of resource: how many the account held (used), how
 // many it may hold (allowed) and how many the wiped deployment left
 // (leftovers). A number that was not measured is nil and left out of the record.
+// Provider is the cloud whose account the numbers are of; it is left out for a
+// Sovereign on one cloud alone and for the kind dns_records.
 type PreflightKind struct {
 	Kind      string `json:"kind"`
+	Provider  string `json:"provider,omitempty"`
 	Used      *int   `json:"used,omitempty"`
 	Allowed   *int   `json:"allowed,omitempty"`
 	Leftovers *int   `json:"leftovers,omitempty"`

@@ -3,6 +3,8 @@ package handler
 import (
 	"fmt"
 	"strings"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
 )
 
 // placementRegionCountError enforces the one rule that separates a DR promise
@@ -12,7 +14,7 @@ import (
 // THE DEFECT IT CLOSES. Both write doors — POST /applications
 // (validateApplicationInstallRequest) and PUT /applications/{name}
 // (validateApplicationUpdateRequest) — checked only `len(regions) >= 1`, for
-// EVERY mode. So `{"mode":"active-hot-standby","regions":["me-east-215-a"]}`
+// EVERY mode. So `{"mode":"active-hot-standby","regions":["region-a"]}`
 // was accepted, persisted, and reported back as a hot-standby Application.
 // Nothing downstream can make that true:
 //
@@ -29,7 +31,7 @@ import (
 // The result was a DR promise that reported success at every layer: HTTP 201,
 // `phase: Ready`, `spec.placement.mode: active-hot-standby` — over one region,
 // with `status.perCluster[0].role: singleton` sitting next to it and no
-// standby anywhere (#6033, measured on hw293). Refs #6033.
+// standby anywhere (#6033). Refs #6033.
 //
 // So the rule fails CLOSED here, where it can still be named, rather than
 // resolving into a silent single-region install. This is NOT a new rule — it
@@ -56,7 +58,7 @@ import (
 // `if msg := placementRegionCountError(...); msg != "" { reject }`.
 func placementRegionCountError(mode string, regions []string) string {
 	canon := canonicalizeTopology(mode)
-	if !placementModeRequiresMultipleRegions(canon) {
+	if !placementmode.SeveralRegions(canon) {
 		return ""
 	}
 	seen := make(map[string]bool, len(regions))
@@ -90,21 +92,4 @@ func placementRegionCountError(mode string, regions []string) string {
 		"placement.mode %q needs at least 2 DISTINCT regions and got %d (%s) — %s. "+
 			"Name a second region, or use placement.mode singleton for a one-region install",
 		canon, len(distinct), named, consequence)
-}
-
-// placementModeRequiresMultipleRegions reports whether a canonical topology
-// mode is a MULTI-REGION posture. Mirrors the frontend's MULTI_REGION_MODES
-// (products/catalyst/bootstrap/ui/src/widgets/topology/modes.ts) — the same
-// three classes, on the canonical vocabulary (#3375 DoD-1).
-//
-// `singleton` is deliberately absent: it is the one-region posture, and
-// placement.Resolve hard-errors on a singleton carrying more than one region
-// entry, so nothing here needs to second-guess it.
-func placementModeRequiresMultipleRegions(canonicalMode string) bool {
-	switch canonicalMode {
-	case "active-active", "active-hot-standby", "active-passive":
-		return true
-	default:
-		return false
-	}
 }

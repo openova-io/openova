@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -328,5 +329,172 @@ func TestFirewallRuleSetVersionIsOneTheFilterCarries(t *testing.T) {
 	}
 	if !slices.Contains(values.WAF.RuleSetVersions, FirewallRuleSetVersion) {
 		t.Fatalf("FirewallRuleSetVersion %s is not in waf.ruleSetVersions %v", FirewallRuleSetVersion, values.WAF.RuleSetVersions)
+	}
+}
+
+// kitFirewall is the object the kit creates in front of the public Gateway
+// (clusters/_template/sovereign-firewall/), as the cluster holds it.
+func kitFirewall() *unstructured.Unstructured {
+	obj := liveFirewall("kube-system", "cilium-gateway", "cilium-gateway")
+	obj.SetLabels(map[string]string{FirewallFrontLabel: "true", "catalyst.openova.io/component": "sovereign-firewall"})
+	obj.SetAnnotations(map[string]string{"kustomize.toolkit.fluxcd.io/ssa": "IfNotPresent"})
+	obj.Object["spec"] = map[string]interface{}{
+		"gatewayRef":  map[string]interface{}{"name": "cilium-gateway"},
+		"mode":        "detect",
+		"level":       int64(1),
+		"ruleSet":     map[string]interface{}{"version": "4.14.0"},
+		"failureMode": "closed",
+		"hostOverrides": []interface{}{
+			map[string]interface{}{"host": "auth.example.invalid", "mode": "block"},
+			map[string]interface{}{"host": "registry.example.invalid", "requestBody": "pass"},
+			map[string]interface{}{"host": "gitea.example.invalid", "requestBody": "pass"},
+			map[string]interface{}{"host": "bao.example.invalid", "requestBody": "pass"},
+			map[string]interface{}{"host": "grafana.example.invalid", "requestBody": "pass"},
+			map[string]interface{}{"host": "models.example.invalid", "requestBody": "pass"},
+			map[string]interface{}{"host": "mcp.example.invalid", "requestBody": "pass"},
+		},
+		"crossplane": map[string]interface{}{
+			"compositionRef": map[string]interface{}{"name": "waf-coraza"},
+			"resourceRefs":   []interface{}{map[string]interface{}{"kind": "Object", "name": "x"}},
+		},
+	}
+	return obj
+}
+
+// TestKitFirewallIsTheFileOfTheKit holds the copy above to the file, and the
+// file to the definition of the kind.
+func TestKitFirewallIsTheFileOfTheKit(t *testing.T) {
+	b, err := os.ReadFile(repoRoot + "/clusters/_template/sovereign-firewall/firewall.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file unstructured.Unstructured
+	if err := yaml.Unmarshal([]byte(strings.ReplaceAll(string(b), "${SOVEREIGN_FQDN}", "example.invalid")), &file.Object); err != nil {
+		t.Fatal(err)
+	}
+	if errs := Validate(&file); len(errs) != 0 {
+		t.Fatalf("the kit's firewall does not match its definition: %v", errs)
+	}
+	version, _, _ := unstructured.NestedString(file.Object, "spec", "ruleSet", "version")
+	if version != FirewallRuleSetVersion {
+		t.Fatalf("the kit asks for rule set %q, the console writes %q", version, FirewallRuleSetVersion)
+	}
+	want := kitFirewall()
+	unstructured.RemoveNestedField(want.Object, "spec", "crossplane", "resourceRefs")
+	got, _ := yaml.Marshal([]any{file.GetName(), file.GetNamespace(), file.GetLabels(), file.GetAnnotations(), file.Object["spec"]})
+	exp, _ := yaml.Marshal([]any{want.GetName(), want.GetNamespace(), want.GetLabels(), want.GetAnnotations(), want.Object["spec"]})
+	if string(got) != string(exp) {
+		t.Fatalf("kitFirewall is not the file of the kit:\n%s\nwant\n%s", exp, got)
+	}
+}
+
+// TestSetFirewallTakesTheKitsFirewallOver: the first change of the kit's object
+// writes the file from what runs, so the sign-in host stays in block mode and
+// uploads to the registry and Git still pass, and leaves behind what would keep Flux from applying the file.
+func TestSetFirewallTakesTheKitsFirewallOver(t *testing.T) {
+	f, c, d := newTest(t)
+	c.set(kitFirewall())
+	ctx := context.Background()
+	native := FirewallChoice{Implementation: "native", Mode: "detect", Level: 1}
+	if _, err := SetFirewall(ctx, d, "kube-system", "cilium-gateway", native, "", testUser, gitwrite.ViaConsole); !errors.Is(err, ErrFirewallInFront) {
+		t.Fatalf("an implementation without a listener = %v, want ErrFirewallInFront", err)
+	}
+	if n := len(f.Commits()); n != 0 {
+		t.Fatalf("%d commits after the refusal, want none", n)
+	}
+	block := FirewallChoice{Implementation: "coraza", Mode: "block", Level: 2}
+	if _, err := SetFirewall(ctx, d, "kube-system", "cilium-gateway", block, "", testUser, gitwrite.ViaConsole); err != nil {
+		t.Fatalf("the first change: %v", err)
+	}
+	obj, sha, err := CommittedFirewall(ctx, d, "kube-system", "cilium-gateway")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obj.GetName() != "cilium-gateway" || obj.GetLabels()[FirewallFrontLabel] != "true" {
+		t.Errorf("the file names %q with labels %v, want the kit's name and the front label", obj.GetName(), obj.GetLabels())
+	}
+	if v, ok := obj.GetAnnotations()["kustomize.toolkit.fluxcd.io/ssa"]; ok {
+		t.Errorf("the file carries ssa=%s: Flux would never apply it over the kit's object", v)
+	}
+	spec, _, _ := unstructured.NestedMap(obj.Object, "spec")
+	hosts, _, _ := unstructured.NestedSlice(obj.Object, "spec", "hostOverrides")
+	if want, _, _ := unstructured.NestedSlice(kitFirewall().Object, "spec", "hostOverrides"); !reflect.DeepEqual(hosts, want) {
+		t.Errorf("hostOverrides = %v, want the kit's own: %v", hosts, want)
+	}
+	if spec["mode"] != "block" || spec["failureMode"] != "closed" {
+		t.Errorf("spec = %v, want mode block and failureMode closed", spec)
+	}
+	if _, ok, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "crossplane", "resourceRefs"); ok {
+		t.Error("the file carries Crossplane's own resourceRefs")
+	}
+	// The file keeps the mark, so a later change and a removal are refused too.
+	if _, err := SetFirewall(ctx, d, "kube-system", "cilium-gateway", native, sha, testUser, gitwrite.ViaConsole); !errors.Is(err, ErrFirewallInFront) {
+		t.Errorf("a change of the file to an implementation without a listener = %v, want ErrFirewallInFront", err)
+	}
+	if _, err := DeleteFirewall(ctx, d, "kube-system", "cilium-gateway", sha, testUser, gitwrite.ViaConsole); !errors.Is(err, ErrFirewallInFront) {
+		t.Errorf("a removal of the file = %v, want ErrFirewallInFront", err)
+	}
+	if n := len(f.Commits()); n != 1 {
+		t.Errorf("%d commits, want the one change", n)
+	}
+}
+
+// frontedGateway is the Gateway of the kit's firewall with its listeners on
+// ports.
+func frontedGateway(ports ...int64) *unstructured.Unstructured {
+	gw := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway"}}
+	gw.SetNamespace("kube-system")
+	gw.SetName("cilium-gateway")
+	var ls []interface{}
+	for _, p := range ports {
+		ls = append(ls, map[string]interface{}{"port": p})
+	}
+	gw.Object["spec"] = map[string]interface{}{"listeners": ls}
+	return gw
+}
+
+// TestDeleteFirewallAfterTheGatewayTookThePortsBack: the file of the firewall
+// in front can be removed once the switch is off, and not a moment earlier.
+func TestDeleteFirewallAfterTheGatewayTookThePortsBack(t *testing.T) {
+	f, c, d := newTest(t)
+	ctx := context.Background()
+	c.set(kitFirewall())
+	c.set(frontedGateway(8444, 8081))
+	if _, err := SetFirewall(ctx, d, "kube-system", "cilium-gateway", FirewallChoice{Implementation: "coraza", Mode: "block", Level: 1}, "", testUser, gitwrite.ViaConsole); err != nil {
+		t.Fatal(err)
+	}
+	_, sha, err := CommittedFirewall(ctx, d, "kube-system", "cilium-gateway")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.Commits())
+	for name, ports := range map[string][]int64{"both inner": {8444, 8081}, "one inner": {443, 8081}, "no listener": nil} {
+		c.set(frontedGateway(ports...))
+		if _, err := DeleteFirewall(ctx, d, "kube-system", "cilium-gateway", sha, testUser, gitwrite.ViaConsole); !errors.Is(err, ErrFirewallInFront) {
+			t.Errorf("%s: %v, want ErrFirewallInFront", name, err)
+		}
+	}
+	if n := len(f.Commits()); n != before {
+		t.Fatalf("%d commits after the refusals, want %d", n, before)
+	}
+	c.set(frontedGateway(443, 443, 80))
+	if _, err := DeleteFirewall(ctx, d, "kube-system", "cilium-gateway", sha, testUser, gitwrite.ViaConsole); err != nil {
+		t.Fatalf("the Gateway holds 443 and 80 again: %v", err)
+	}
+	if _, _, err := CommittedFirewall(ctx, d, "kube-system", "cilium-gateway"); !errors.Is(err, gitwrite.ErrNotFound) {
+		t.Fatalf("the file after its removal: %v, want ErrNotFound", err)
+	}
+}
+
+func TestDeleteFirewallRefusesTheKitsFirewallWithoutAFile(t *testing.T) {
+	f, c, d := newTest(t)
+	c.set(kitFirewall())
+	for _, ifMatch := range []string{"", gitwrite.AbsentSHA} {
+		if _, err := DeleteFirewall(context.Background(), d, "kube-system", "cilium-gateway", ifMatch, testUser, gitwrite.ViaConsole); !errors.Is(err, ErrFirewallInFront) {
+			t.Errorf("a removal with If-Match %q = %v, want ErrFirewallInFront", ifMatch, err)
+		}
+	}
+	if n := len(f.Commits()); n != 0 {
+		t.Errorf("%d commits, want none", n)
 	}
 }

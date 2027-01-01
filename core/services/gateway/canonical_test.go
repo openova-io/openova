@@ -444,7 +444,8 @@ func TestTheLogReadsTheCanonicalPath(t *testing.T) {
 }
 
 // countingValkey is a server that knows only what the rate limiter needs: it
-// counts INCR per key and says OK to the rest. It returns its address.
+// counts per key what countScript counts and says OK to the rest. It returns
+// its address.
 func countingValkey(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -460,13 +461,15 @@ func countingValkey(t *testing.T) string {
 			return "%3\r\n+server\r\n+valkey\r\n+version\r\n+7.2.0\r\n+proto\r\n:3\r\n"
 		case "CLUSTER":
 			return "-ERR This instance has cluster support disabled\r\n"
-		case "INCR":
+		case "EVAL":
+			// EVAL script 1 key life
+			if len(args) != 5 || args[1] != countScript || args[2] != "1" {
+				return "-ERR unknown script\r\n"
+			}
 			mu.Lock()
 			defer mu.Unlock()
-			counts[args[1]]++
-			return fmt.Sprintf(":%d\r\n", counts[args[1]])
-		case "EXPIRE":
-			return ":1\r\n"
+			counts[args[3]]++
+			return fmt.Sprintf(":%d\r\n", counts[args[3]])
 		}
 		return "+OK\r\n"
 	}

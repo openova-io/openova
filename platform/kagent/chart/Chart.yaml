@@ -41,7 +41,8 @@ annotations:
 # upstream installer names its releases (templates/_helpers.tpl requires each
 # name):
 #   substrate-crds    cluster true, clusterSubstrate false: the kagent and
-#                     Substrate CRDs.
+#                     Substrate CRDs, and the admission policy of
+#                     ate-system (templates/namespace-admission.yaml).
 #   substrate-atelet  cluster true, clusterCRDs false, clusterSubstrate false,
 #                     clusterAtelet true: the node agent of the Substrate, before
 #                     the Substrate.

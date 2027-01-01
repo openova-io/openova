@@ -28,9 +28,8 @@
 //   - The catalog endpoint embeds the same blueprints.json the wizard's
 //     StepComponents reads (internal/catalog), so the Sovereign side
 //     always has a Phase-1 catalog identical to the mothership — no
-//     gitea-mirror dependency for first paint. The local Gitea mirror
-//     established by cutover step `gitea-mirror` keeps the same
-//     catalog reconciled going forward.
+//     Gitea dependency for first paint. The local Gitea, seeded by the
+//     bootstrap kit, keeps the same catalog reconciled going forward.
 //
 // On Catalyst-Zero (mothership) the in-cluster client still resolves
 // (the catalyst-api on contabo also runs in-cluster) — the responses
@@ -467,10 +466,10 @@ type sovereignAppItem struct {
 	// CR's spec.environmentRef when present (apps.openova.io/v1alpha1);
 	// falls back to "dev" otherwise so single-environment Sovereigns
 	// (the common case) always display a usable chip on the AppsPage
-	// card. The FE renders this verbatim as the environment chip
-	// alongside FREE/BOOTSTRAP. Closes qa-loop iter-7 TC-090 (Apps
-	// page lost the environment chip during the Organization-publish redesign).
+	// card. The FE renders this verbatim as the environment chip.
 	Environment string `json:"environment,omitempty"`
+	// Project — the project the Application belongs to (agentproject.Label); absent when none.
+	Project string `json:"project,omitempty"`
 
 	// MarketplacePublished — null when the slug isn't in the Organization
 	// catalog (bootstrap components, or marketplace not deployed on

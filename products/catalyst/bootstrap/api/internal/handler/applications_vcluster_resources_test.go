@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/clusterread"
 )
 
 // mgmtSyncedGiteaPod mirrors the real hw171 host object: a gitea Pod synced
@@ -90,7 +92,7 @@ func TestObjectInAppNamespace(t *testing.T) {
 // `vclusterNamespace`, even for an object that carries the loft annotations
 // of a tier vCluster sync namespace.
 func TestFlattenK8sListItems_NoTierSyncFields_NET224(t *testing.T) {
-	out := flattenK8sListItems("pod", []*unstructured.Unstructured{mgmtSyncedGiteaPod()})
+	out := clusterread.FlattenItems("pod", []*unstructured.Unstructured{mgmtSyncedGiteaPod()})
 	if len(out) != 1 {
 		t.Fatalf("expected 1 row, got %d", len(out))
 	}

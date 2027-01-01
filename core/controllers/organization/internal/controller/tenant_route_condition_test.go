@@ -77,19 +77,29 @@ func TestConsoleRouteReady_SaysWhatIsServed(t *testing.T) {
 // The condition is in the status of a pass that succeeds and of one that fails
 // at a later step, so a failing application step does not close the console.
 func TestConsoleRouteReady_IsInEveryStatusOfAPass(t *testing.T) {
-	for name, membersErr := range map[string]error{"a pass that succeeds": nil, "a pass that fails later": errors.New("HTTP 500")} {
+	for name, tc := range map[string]struct {
+		membersErr, realmErr error
+		reason               string // of Ready; "" = the pass did not fail
+	}{
+		"a pass that succeeds":           {},
+		"a pass that fails later":        {membersErr: errors.New("HTTP 500"), reason: "KeycloakGroupMembersFailed"},
+		"a pass that fails at the realm": {realmErr: errors.New("HTTP 503"), reason: "PerOrgRealmFailed"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			org := sampleOrg()
 			org.Spec.TenantPublic = orgapi.OrganizationTenantPublic{ParentDomain: "pool.test"}
 			r, _, kc := makeReconciler(t, org)
 			r.Scheme().AddKnownTypeWithName(httpRouteGVK, &unstructured.Unstructured{})
 			r.Scheme().AddKnownTypeWithName(httpRouteListGVK, &unstructured.UnstructuredList{})
-			kc.membersErr = membersErr
-			reconcileTwice(t, r, "acme")
+			kc.membersErr, kc.realmEnsureErr = tc.membersErr, tc.realmErr
+			r.PerOrgRealmEnabled = true
+			for range 3 { // two of them only add a finalizer
+				reconcileOnce(t, r)
+			}
 			got := getAcme(t, r)
 			ready := conditionOf(&got, "Ready")
-			if failed := ready != nil && ready.Reason == "KeycloakGroupMembersFailed"; failed != (membersErr != nil) {
-				t.Fatalf("Ready = %+v", ready)
+			if ready == nil || tc.reason != "" && ready.Reason != tc.reason || tc.reason == "" && strings.HasSuffix(ready.Reason, "Failed") {
+				t.Fatalf("Ready = %+v, want the reason %q", ready, tc.reason)
 			}
 			if c := conditionOf(&got, consoleRouteReadyType); c == nil || c.Status != "True" {
 				t.Errorf("ConsoleRouteReady = %+v in %v, want True", c, conditionTypes(got.Status.Conditions))

@@ -148,6 +148,8 @@ func nodeContentPR(t *testing.T, profile, digest, version string) map[string]str
 	pr := e2ePR(t)
 	pr[cloudProfile] = profile
 	pr[nodeContentManifest] = "contentVersion: v1.35.10-k3s1-1\n"
+	pr["infra/node-content/Containerfile"] = contentContainerfile
+	pr[programFile] = "package main\n"
 	pr[nodeContentValues] = "app: 1.0.0\n" + nodeContentPinValues(digest, version)
 	return pr
 }
@@ -171,6 +173,7 @@ func TestCutRefusesAReleaseWithoutTheNodeContentAProviderNeeds(t *testing.T) {
 		for _, flags := range [][]string{{"-dry-run"}, nil} {
 			t.Run(c.name+strings.Join(flags, ""), func(t *testing.T) {
 				f, ft := cutFixture(t, nodeContentPR(t, c.profile, c.digest, c.version), "1.0.0"), newFakeTools()
+				f.builtFrom(t, f.p, fixtureDigest)
 				code, _, log := batchE2E(t, f, ft, flags...)
 				if code != c.want || (c.want == 1) != strings.Contains(log, nodeContentBuild) {
 					t.Errorf("exit %d, want %d, with %s named when refused", code, c.want, nodeContentBuild)

@@ -1,0 +1,21 @@
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Values
+namespaces:
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: ci-plain
+      labels:
+        openova.io/ci-class: plain
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: ci-nested
+      labels:
+        openova.io/ci-class: nested
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: unlabelled
+      labels:
+        kubernetes.io/metadata.name: unlabelled

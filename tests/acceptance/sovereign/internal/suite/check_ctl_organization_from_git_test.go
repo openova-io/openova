@@ -2,6 +2,7 @@ package suite
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ type orgAPI struct {
 	slug      string // the Organization the create named
 	orgDelete string // the Catalyst-Change-Id of the delete of the Organization
 	noEnv     bool   // the Organization has no Environment
+	unjudged  bool   // the create takes a value the Blueprint does not name
 }
 
 func (f *orgAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +47,11 @@ func (f *orgAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = w.Write([]byte(`{"environments":[{"name":"` + f.slug + `-prod"}]}`))
 	case r.Method == http.MethodPost && r.URL.Path == "/catalyst/v1/apps/instances":
+		if b, _ := io.ReadAll(r.Body); strings.Contains(string(b), `"acceptanceUnnamed"`) && !f.unjudged {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"invalid-parameters","message":"the Blueprint bp-wordpress has no parameter named \"acceptanceUnnamed\"; remove it or use a name the Blueprint's schema gives"}`))
+			return
+		}
 		w.Header().Set("Catalyst-Change-Id", "APP")
 		w.WriteHeader(http.StatusCreated)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/sovereigns/"):
@@ -69,6 +76,7 @@ type orgKubectl struct {
 	live, file string
 	deleted    func() bool
 	left       map[string]bool // "<region> namespace", "file", "organization" that stay after the deletes
+	mayAll     bool            // the release account may create everything everywhere
 }
 
 func (k *orgKubectl) run(r kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
@@ -78,6 +86,11 @@ func (k *orgKubectl) run(r kube.Region, _ context.Context, stdin io.Reader, args
 	k.calls = append(k.calls, line)
 	gone := k.deleted()
 	switch {
+	case args[0] == "auth":
+		if ns := args[len(args)-1]; k.mayAll || strings.HasPrefix(ns, "ctl-org-") {
+			return []byte("yes\n"), nil
+		}
+		return []byte("no\n"), errors.New("exit status 1")
 	case strings.Contains(line, " -o jsonpath={.metadata.annotations.catalyst\\.openova\\.io/change-id}") && strings.HasPrefix(strings.Join(args, " "), "get organization "):
 		return []byte(k.live), nil
 	case strings.Contains(line, "exec deploy/catalyst-api") && strings.Contains(line, "-w '%{http_code}'"):
@@ -149,6 +162,27 @@ func TestOrganizationFromGitPassesWhenEveryStepIsACommitAndNothingRemains(t *tes
 	}
 	if ev := evidenceOf(r, "CTL-G09.5"); ev["leftover"] != 0 {
 		t.Fatalf("evidence of step 5: %v; want the leftover count 0", ev)
+	}
+}
+
+// A create that takes a value the Blueprint does not name fails step 3, and the
+// Application it made is deleted.
+func TestOrganizationFromGitFailsWhenAnUnnamedValueIsTaken(t *testing.T) {
+	f, k := &orgAPI{orgDelete: "ORGDEL", unjudged: true}, &orgKubectl{live: "ORG", file: "ORG"}
+	r := runOrgFromGit(t, f, k, j1Create())
+	if failed := failedSteps(r); len(failed) != 1 || !strings.Contains(failed[0], "acceptanceUnnamed") {
+		t.Fatalf("failures %v; want the one of step 3 naming the value", failed)
+	}
+	if !strings.Contains(joined(f.calls), "DELETE /api/v1/sovereigns/") {
+		t.Fatalf("the check left its Application: %v", f.calls)
+	}
+}
+
+func TestOrganizationFromGitFailsWhenTheReleaseAccountWritesOutside(t *testing.T) {
+	f, k := &orgAPI{orgDelete: "ORGDEL"}, &orgKubectl{live: "ORG", file: "ORG", mayAll: true}
+	r := runOrgFromGit(t, f, k, j1Create())
+	if failed := failedSteps(r); len(failed) != 1 || !strings.Contains(failed[0], "may create deployments.apps in catalyst-system: yes, want no") {
+		t.Fatalf("failures %v; want the one of step 3 naming the namespace", failed)
 	}
 }
 
