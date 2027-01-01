@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -93,8 +94,11 @@ func parseOrder(w http.ResponseWriter, r *http.Request, slug string) (intent.Ord
 		refuse(w, http.StatusUnprocessableEntity, "order-without-time", "orderedAt is required: a later order wins over an earlier one; nothing was committed")
 		return intent.Order{}, false
 	}
-	if _, err := InitialApplicationsOf(body.PlanSlug); err != nil {
-		refuse(w, http.StatusUnprocessableEntity, "unknown-plan", err.Error()+"; nothing was committed")
+	// Which plans there are is the offer's to say, and billing priced this one
+	// from it. A list here would refuse a plan the sovereign-admin added after
+	// the customer paid for it.
+	if strings.TrimSpace(body.PlanSlug) == "" {
+		refuse(w, http.StatusUnprocessableEntity, "order-without-plan", "planSlug is required: the plan after the order; nothing was committed")
 		return intent.Order{}, false
 	}
 	return intent.Order{Organization: slug, PlanSlug: body.PlanSlug, Commerce: commerce, OrderedAt: body.OrderedAt}, true

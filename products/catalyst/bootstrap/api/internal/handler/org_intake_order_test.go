@@ -120,7 +120,7 @@ func TestInternalOrgOrder_Refusals(t *testing.T) {
 		"another id":         {"zeta", "tenant-other", provisioningBearer, good(), http.StatusConflict},
 		"no such name":       {"nobody", "tenant-nobody", provisioningBearer, good(), http.StatusNotFound},
 		"not a name":         {"Zeta!", "tenant-zeta", provisioningBearer, good(), http.StatusUnprocessableEntity},
-		"an unknown plan":    {"zeta", "tenant-zeta", provisioningBearer, laterOrderBody("order-2", "gigantic", "2026-02-01T10:00:00Z"), http.StatusUnprocessableEntity},
+		"an empty plan":      {"zeta", "tenant-zeta", provisioningBearer, laterOrderBody("order-2", " ", "2026-02-01T10:00:00Z"), http.StatusUnprocessableEntity},
 		"no plan":            {"zeta", "tenant-zeta", provisioningBearer, without("planSlug"), http.StatusUnprocessableEntity},
 		"no commerce":        {"zeta", "tenant-zeta", provisioningBearer, without("commerce"), http.StatusUnprocessableEntity},
 		"no time":            {"zeta", "tenant-zeta", provisioningBearer, without("orderedAt"), http.StatusUnprocessableEntity},
@@ -132,5 +132,21 @@ func TestInternalOrgOrder_Refusals(t *testing.T) {
 	}
 	if got := f.orgCommits(); got != before {
 		t.Errorf("a refusal committed: %d commits, want %d", got, before)
+	}
+}
+
+// TestInternalOrgOrder_APlanTheSovereignAdminAdded: a plan of the offer beyond
+// the four built-in ones was paid, so it is delivered.
+func TestInternalOrgOrder_APlanTheSovereignAdminAdded(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.controllerRan(t, "zeta")
+	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-1", "m")), false); code != http.StatusCreated {
+		t.Fatalf("the first order: %d %v", code, ans)
+	}
+	if code, ans := f.putOrder(t, "zeta", "tenant-zeta", provisioningBearer, laterOrderBody("order-2", "xxl-memory", "2026-02-01T10:00:00Z")); code != http.StatusAccepted && code != http.StatusOK {
+		t.Fatalf("the order: %d %v", code, ans)
+	}
+	if plan, _, _ := unstructured.NestedString(f.org.orgFile(t, "zeta").Object, "spec", "planSlug"); plan != "xxl-memory" {
+		t.Errorf("the file has plan %q", plan)
 	}
 }
