@@ -23,10 +23,15 @@ func TestOrgSyncOrderID(t *testing.T) {
 	renamed.SetName("org-7f3a")
 	shadow := orgUnstructured("other", withOrder("ord-other"))
 	shadow.SetName("gamma")
+	// Changed by a later order, which another owner may have placed.
+	changed := orgUnstructured("grown", withOrder("ord-later"))
+	changed.SetAnnotations(map[string]string{orderedAtAnnotation: "2026-12-16T00:00:00Z", acceptedOrderAnnotation: "order ord-first"})
+	unordered := orgUnstructured("gifted", withOrder("ord-later"))
+	unordered.SetAnnotations(map[string]string{orderedAtAnnotation: "2026-12-16T00:00:00Z", acceptedOrderAnnotation: "tenant t-1"})
 	dyn := func() *dynamicfake.FakeDynamicClient {
 		return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 			map[schema.GroupVersionResource]string{OrganizationGVR: "OrganizationList"},
-			orgUnstructured("acme", withOrder(" ord-acme ")), renamed, shadow, orgUnstructured("bespoke", nil))
+			orgUnstructured("acme", withOrder(" ord-acme ")), renamed, shadow, changed, unordered, orgUnstructured("bespoke", nil))
 	}
 	cases := []struct {
 		name, slug, verb, want, wantErr string
@@ -35,6 +40,8 @@ func TestOrgSyncOrderID(t *testing.T) {
 		{"by spec.slug when the name differs", "beta", "", "ord-beta", ""},
 		{"a name whose spec.slug is another Organization's", "gamma", "", "", ""},
 		{"not created by an order", "bespoke", "", "", ""},
+		{"changed by a later order: the first one pays on", "grown", "", "ord-first", ""},
+		{"created without an order, changed by one", "gifted", "", "", ""},
 		{"no Organization carries the slug", "nobody", "", "", ""},
 		{"no slug", "  ", "", "", ""},
 		{"the get fails: refuse", "acme", "get", "", "get organization acme: apiserver unavailable"},

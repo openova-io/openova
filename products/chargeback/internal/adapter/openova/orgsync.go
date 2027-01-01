@@ -617,10 +617,24 @@ type costSourceSpec struct {
 	ProjectID string
 }
 
+// firstOrderID is the order the Organization was created from: that of its
+// commerce block until a later order replaces the block, and what was noted
+// then afterwards. A later order may be another owner's, who agreed to pay that
+// order and not the invoices of the Organization.
+func firstOrderID(u *unstructured.Unstructured) string {
+	if first := u.GetAnnotations()[acceptedOrderAnnotation]; first != "" {
+		if id, ok := strings.CutPrefix(first, "order "); ok {
+			return strings.TrimSpace(id)
+		}
+		return ""
+	}
+	return readCommerce(u).OrderID
+}
+
 // OrderID names the billing order the Organization with this slug came
-// from: its spec.commerce.orderID, read live so an order recorded after the
-// last sync is seen. "" with no error means no Organization carries the
-// slug or it was not created by an order. The wallet debit uses it, so the
+// from (firstOrderID), read live so an order recorded after the last sync is
+// seen. "" with no error means no Organization carries the slug or it was not
+// created by an order. The wallet debit uses it, so the
 // billing service is always asked by order, never by slug.
 func (s *OrgSync) OrderID(ctx context.Context, slug string) (string, error) {
 	slug = strings.TrimSpace(slug)
@@ -631,7 +645,7 @@ func (s *OrgSync) OrderID(ctx context.Context, slug string) (string, error) {
 	u, err := res.Get(ctx, slug, metav1.GetOptions{})
 	switch {
 	case err == nil && objectSlug(u) == slug:
-		return readCommerce(u).OrderID, nil
+		return firstOrderID(u), nil
 	case err != nil && !apierrors.IsNotFound(err):
 		return "", fmt.Errorf("get organization %s: %w", slug, err)
 	}
@@ -642,7 +656,7 @@ func (s *OrgSync) OrderID(ctx context.Context, slug string) (string, error) {
 	}
 	for i := range list.Items {
 		if objectSlug(&list.Items[i]) == slug {
-			return readCommerce(&list.Items[i]).OrderID, nil
+			return firstOrderID(&list.Items[i]), nil
 		}
 	}
 	return "", nil
@@ -1049,6 +1063,10 @@ func (s *OrgSync) assignPlatformBook(ctx context.Context, f orgFields, src store
 // when none of the listed SKUs names a feature: there is nothing to apply, so
 // nothing is written.
 //
+// An order that changed the purchase of an Organization that exists says the
+// whole purchase, so its empty list does mean something: the customer gave up
+// the last add-on, and it is billed no longer.
+//
 // Failures are WARNs, never a sync failure — the customer and its Source have
 // already synced and billing must not hinge on an add-on. A SKU no feature
 // carries is skipped and the rest applied. A key the store refuses — the
@@ -1059,14 +1077,18 @@ func (s *OrgSync) assignPlatformBook(ctx context.Context, f orgFields, src store
 func (s *OrgSync) attachCommerce(ctx context.Context, f orgFields, c store.Customer, src store.CostSource) {
 	cm := f.Commerce
 	if len(cm.Addons) == 0 {
+		if !cm.LaterOrder || len(src.Addons) == 0 {
+			return
+		}
+		if _, err := s.Repo.SetSourceAddons(ctx, src.ID, nil); err != nil {
+			slog.Warn("openova adapter: add-ons given up by a later order not taken off; the customer and its Source still sync", "org", f.Slug, "customer", c.ID, "source", src.ID, "addons", src.Addons, "order", cm.OrderID, "error", err)
+			return
+		}
+		slog.Info("openova adapter: a later order gave up every add-on", "org", f.Slug, "customer", c.ID, "source", src.ID, "addons", src.Addons, "order", cm.OrderID)
 		return
 	}
 	features, err := s.Repo.ListFeatures(ctx)
 	if err != nil {
-// An order that changed the purchase of an Organization that exists says the
-// whole purchase, so its empty list does mean something: the customer gave up
-// the last add-on, and it is billed no longer.
-//
 		slog.Warn("openova adapter: features unavailable; the order's add-ons are not attached this sync", "org", f.Slug, "customer", c.ID, "addon_skus", cm.Addons, "error", err)
 		return
 	}
@@ -1077,14 +1099,6 @@ func (s *OrgSync) attachCommerce(ctx context.Context, f orgFields, c store.Custo
 		}
 		// Matrix order (sort order, then key) is the store's order, so a SKU
 		// two features share resolves to the same one every sync.
-		if !cm.LaterOrder || len(src.Addons) == 0 {
-			return
-		}
-		if _, err := s.Repo.SetSourceAddons(ctx, src.ID, nil); err != nil {
-			slog.Warn("openova adapter: add-ons given up by a later order not taken off; the customer and its Source still sync", "org", f.Slug, "customer", c.ID, "source", src.ID, "addons", src.Addons, "order", cm.OrderID, "error", err)
-			return
-		}
-		slog.Info("openova adapter: a later order gave up every add-on", "org", f.Slug, "customer", c.ID, "source", src.ID, "addons", src.Addons, "order", cm.OrderID)
 		if _, dup := bySKU[ft.AddonSKU]; !dup {
 			bySKU[ft.AddonSKU] = ft
 		}
@@ -1166,8 +1180,12 @@ func (s *OrgSync) attachPrepaid(ctx context.Context, f orgFields, c store.Custom
 		case recorded:
 			slog.Info("openova adapter: platform source records the payment of a later order", "org", f.Slug, "customer", c.ID, "source", src.ID, "prepaid_amount", p.Amount, "order", p.Order)
 		}
-		return
 	}
+}
+
+// attachFirstPayment writes the amount of the order the Organization was
+// created from onto the Source, unless the Source carries the same figure.
+func (s *OrgSync) attachFirstPayment(ctx context.Context, f orgFields, c store.Customer, src store.CostSource, p orderPayment) {
 	if src.PrepaidAmount != nil {
 		have, ok1 := new(big.Rat).SetString(string(*src.PrepaidAmount))
 		want, ok2 := new(big.Rat).SetString(string(p.Amount))
@@ -1177,6 +1195,7 @@ func (s *OrgSync) attachPrepaid(ctx context.Context, f orgFields, c store.Custom
 	}
 	if err := s.Repo.SetSourcePrepaid(ctx, src.ID, p.Amount); err != nil {
 		slog.Warn("openova adapter: prepaid amount not recorded; the customer and its Source still sync", "org", f.Slug, "customer", c.ID, "source", src.ID, "prepaid_amount", p.Amount, "order", p.Order, "error", err)
+		return
 	}
 	slog.Info("openova adapter: platform source records the checkout's prepaid amount", "org", f.Slug, "customer", c.ID, "source", src.ID, "prepaid_amount", p.Amount, "order", p.Order)
 }
@@ -1193,11 +1212,6 @@ func sameKeySet(a, b []string) bool {
 	}
 	for _, k := range b {
 		if !set[k] {
-}
-
-// attachFirstPayment writes the amount of the order the Organization was
-// created from onto the Source, unless the Source carries the same figure.
-func (s *OrgSync) attachFirstPayment(ctx context.Context, f orgFields, c store.Customer, src store.CostSource, p orderPayment) {
 			return false
 		}
 	}
