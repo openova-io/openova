@@ -141,10 +141,12 @@ describe('any other refusal is a sentence too', () => {
   });
 
   it('the page shows the sentence of the error, in both steps', () => {
-    for (const step of ['handleSendCode', 'handleVerify']) {
+    // sendCodeProblem gives the message of every refusal as it is (addressRefused.test.ts).
+    const says = { handleSendCode: 'authError = sendCodeProblem(e);', handleVerify: 'authError = e.message;' };
+    for (const [step, line] of Object.entries(says)) {
       const start = COMPONENT.indexOf(`async function ${step}()`);
       const body = COMPONENT.slice(start, COMPONENT.indexOf('\n  }\n', start));
-      expect(body, step).toContain('authError = e.message;');
+      expect(body, step).toContain(line);
     }
     expect(COMPONENT).toContain('>{authError}</p>');
   });
