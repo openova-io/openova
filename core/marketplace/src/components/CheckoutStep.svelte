@@ -1,7 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, sendCodeProblem, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
-  import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
+  import { getApps, sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, sendCodeProblem, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
+  import { keepOfferedApps, readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
+  import LeftOutNotice from './LeftOutNotice.svelte';
   import { ADDRESS_STRINGS as AS, checkAddress, isAlreadyPaid, loadPool, normalizeSlug, orderRefusal, otherAddress, poolProblem, type AddressCheck, type Pool } from '../lib/address';
   import { CREDIT_CURRENCY, formatMoney, formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
@@ -59,6 +60,12 @@
   const priced = (amount: number) => formatMoney(amount, quote?.currency ?? 'OMR');
   // #6971 — the grow choice as the quote echoed it (the cart's until it answers).
   const overage = $derived(overageSummary(quote, cart, null, priced));
+
+  // The applications as the catalog offers them now. Without an answer the
+  // order goes on as it is: the services judge its applications.
+  $effect(() => {
+    getApps().then((apps) => { cart = keepOfferedApps(apps); }).catch(() => {});
+  });
 
   let offerReads = $state(0); // raised to read the offer again
   $effect(() => {
@@ -529,7 +536,7 @@
     } catch (e: any) {
       // A customer orders an Organization once: this one is paid for by them.
       const paid = saysAlreadyPaid(e) || (repeated && alreadyOrdered(e)?.tenantId === attempt.tenant.id);
-      if (!paid && !(repeated ? saysNotPlaced(e) : provesNoOrder(e?.status ?? 0))) {
+      if (!paid && !(repeated ? saysNotPlaced(e) : provesNoOrder(e))) {
         // As it is stored: a session that ended meanwhile took the code out.
         unanswered = unansweredCheckout(userId) ?? attempt;
         throw e;
@@ -1085,6 +1092,7 @@
         <!-- Order summary -->
         <div class="mb-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4">
           <div class="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-dim)]">Order summary</div>
+          <LeftOutNotice {cart} />
           {#if planNotice}
             <p class="mb-2 text-xs text-[var(--color-danger)]" data-testid="checkout-plan-notice" role="status">{planNotice}</p>
           {/if}

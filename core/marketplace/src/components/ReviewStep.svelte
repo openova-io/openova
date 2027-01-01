@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getApps, getQuote, NO_PACKAGE_MESSAGE, type App, type AddOn, type QuoteResponse } from '../lib/api';
-  import { readCart, setPackage, setOverage, settleCart } from '../lib/cart';
+  import { keepOfferedApps, readCart, setPackage, setOverage, settleCart } from '../lib/cart';
+  import LeftOutNotice from './LeftOutNotice.svelte';
   import { loadPool, normalizeSlug, poolProblem, type Pool } from '../lib/address';
   import { formatMoney, formatOMR } from '../lib/currency';
   import { documentQuote, overageSummary, quoteRequestFor, quoteable, lineAmountLabel, QUOTE_STRINGS } from '../lib/quote';
@@ -248,6 +249,7 @@
     Promise.all([getApps().catch(() => [] as App[]), loadPublicPackages().then(documentOf)])
       .then(([a, d]) => {
         apps = a.filter(x => !x.system);
+        cart = keepOfferedApps(a);
         doc = d;
         if (!d) { planNotice = PACKAGE_STRINGS.pricesUnavailable; loading = false; return; }
         const settled = settleCart(d);
@@ -336,6 +338,7 @@
             <h2>Your stack</h2>
             <a href="/apps" class="rv-link">Edit</a>
           </div>
+          <LeftOutNotice {cart} />
           {#if selectedApps.length > 0}
             <div class="stack-grid">
               {#each selectedApps as app}

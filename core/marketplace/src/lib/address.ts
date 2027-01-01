@@ -148,7 +148,8 @@ export function isAlreadyPaid(e: unknown): boolean {
 
 /**
  * The sentence a service refused the order with, or the error's own message.
- * A one-word error code is not a sentence.
+ * A one-word error code is not a sentence. A 502 is also what a gateway answers,
+ * and some services put a raw fault into it: only a whole sentence counts there.
  */
 export function orderRefusal(e: unknown, address: string): string {
   if (e instanceof RequestError) {
@@ -156,7 +157,10 @@ export function orderRefusal(e: unknown, address: string): string {
     if (answerOf(e).code === 'organization-busy') return ADDRESS_STRINGS.busy;
     const reason = reasonOf(e);
     if (reason === 'slug is already taken') return ADDRESS_STRINGS.taken(address);
-    if ([409, 422, 503].includes(e.status) && typeof reason === 'string' && reason.includes(' ')) return reason;
+    if (typeof reason === 'string' && reason.includes(' ')) {
+      if ([409, 422, 503].includes(e.status)) return reason;
+      if (e.status === 502 && /^[A-Z].*\.$/.test(reason)) return reason;
+    }
   }
   return e instanceof Error && e.message ? e.message : 'Failed to create Organization';
 }

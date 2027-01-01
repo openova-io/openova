@@ -1734,6 +1734,8 @@ func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, order *store
 type noPayment struct {
 	status int
 	reason string
+	// code tells a client what it can rely on, "" when there is only the reason.
+	code string
 	// deleted: the Organization was deleted, so the customer may have the same
 	// purchase in another order.
 	deleted bool
@@ -1748,8 +1750,17 @@ func (h *Handler) refusePayment(w http.ResponseWriter, r *http.Request, order *s
 			return
 		}
 	}
-	respond.Error(w, refusal.status, refusal.reason)
+	if refusal.code == "" {
+		respond.Error(w, refusal.status, refusal.reason)
+		return
+	}
+	respond.JSON(w, refusal.status, map[string]string{"error": refusal.reason, "code": refusal.code})
 }
+
+// orderUnchecked is the code of a 503 to an order that was looked up under its
+// key and not placed, because what it asks for could not be checked. A 503
+// without it may come from something in front of this service.
+const orderUnchecked = "order-unchecked"
 
 // paymentRefusal is why nothing may be paid for this Organization, nil when its
 // order may be. "Try again" (503) is only for a tenant service that did not
@@ -1768,11 +1779,11 @@ func (h *Handler) paymentRefusal(ctx context.Context, tenantID string, apps []st
 		return address, &noPayment{status: http.StatusConflict, reason: organizationGone}
 	case errors.Is(err, errAppsUnchecked):
 		slog.Error("checkout: applications not checked — nothing charged", "tenant_id", tenantID, "error", err)
-		return address, &noPayment{status: http.StatusServiceUnavailable,
+		return address, &noPayment{status: http.StatusServiceUnavailable, code: orderUnchecked,
 			reason: "The list of applications cannot be read just now, so your order was not placed. Nothing was charged. Please try again in a moment."}
 	case err != nil:
 		slog.Error("checkout: order not confirmed — nothing charged", "tenant_id", tenantID, "error", err)
-		return address, &noPayment{status: http.StatusServiceUnavailable,
+		return address, &noPayment{status: http.StatusServiceUnavailable, code: orderUnchecked,
 			reason: "Your order could not be checked just now. Nothing was charged. Please try again in a moment."}
 	case address.PaymentRefusal != "":
 		slog.Warn("checkout: refused, nothing to pay for this Organization — nothing charged",

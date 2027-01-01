@@ -128,11 +128,13 @@ function codeOf(e: Refusal): unknown {
  * Does this refusal of the FIRST sending prove that no order was paid under the
  * key? Only the statuses that billing gives after its look at the key do. Every
  * other one (401, 403, 429, ...) comes from billing or from something in front of
- * it before that look, so a second copy of a paid request can get it. None proves
- * anything on a repeat, see refusesRepeat.
+ * it before that look, so a second copy of a paid request can get it. A 503 is
+ * billing's own only with its code. None proves anything on a repeat, see
+ * refusesRepeat.
  */
-export function provesNoOrder(status: number): boolean {
-  return [400, 402, 409, 422].includes(status);
+export function provesNoOrder(e: Refusal): boolean {
+  const status = e?.status ?? 0;
+  return [400, 402, 409, 422].includes(status) || (status === 503 && codeOf(e) === 'order-unchecked');
 }
 
 /**

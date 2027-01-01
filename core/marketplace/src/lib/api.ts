@@ -667,6 +667,19 @@ function goneProblem(body: string): VoucherProblem {
 export const getProvisionStatus = (id: string) =>
   request<Provision>(`/provisioning/status/${id}`);
 
+/** An order that was paid back (billing's PaidBackOrder). paid_at is null while the money is on its way. */
+export interface PaidBack {
+  order_id: string;
+  reason: string;
+  paid_at: string | null;
+  amount_micro_omr: number;
+  currency: string;
+  voucher_code?: string;
+}
+
+export const getPaidBack = (tenantId: string) =>
+  request<PaidBack>(`/billing/tenants/${tenantId}/paid-back`);
+
 export const getProvisionByTenant = (tenantId: string) =>
   request<Provision>(`/provisioning/tenant/${tenantId}`);
 
@@ -1009,6 +1022,9 @@ export interface ProvisionStep {
   // Human-readable detail the workflow attaches on completion/failure
   // (store.ProvisionStep.Message) — e.g. the reason a stage failed.
   message?: string;
+  // The application of this step was left out (the message says why) and the
+  // launch goes on without it, whatever the status says.
+  left_out?: boolean;
   started_at?: string;
   // Wire field is `done_at` (store.ProvisionStep.DoneAt) — NOT completed_at.
   // The operator console (core/console) already decodes done_at; the

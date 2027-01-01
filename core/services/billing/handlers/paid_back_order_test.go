@@ -93,7 +93,7 @@ func TestCheckout_TheReasonIsTheRealOne(t *testing.T) {
 			s.status["org-a"] = c.answer
 			rec := s.post("k1", xlFor("org-a"))
 			if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), c.says) ||
-				!strings.Contains(rec.Body.String(), "Nothing was charged.") || strings.Contains(strings.ToLower(rec.Body.String()), "address") {
+				!strings.Contains(rec.Body.String(), "Nothing was charged.") || !strings.Contains(rec.Body.String(), `"code":"order-unchecked"`) || strings.Contains(strings.ToLower(rec.Body.String()), "address") {
 				t.Errorf("%d %s, want 503 %q", rec.Code, rec.Body, c.says)
 			}
 			s.debited(0)
