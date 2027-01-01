@@ -1,0 +1,20 @@
+{
+  "schema": "openova.io/agent-model-trial/v1",
+  "id": "001-write-a-function",
+  "title": "write a Python function from a description",
+  "prompt": "Create the file intervals.py in the current folder with one function free_slots(day_start, day_end, busy, minutes). All times are integers, minutes since midnight. busy is a list of (start, end) pairs in any order; pairs may overlap, touch, be empty (start == end) or reach outside the day. Return the list of (start, end) tuples of the free time between day_start and day_end that is at least minutes long, in ascending order, with touching free time never split. Do not change the list that is passed in. Use only the standard library.",
+  "files": {},
+  "checks": [
+    {
+      "files": {
+        "zz_check_intervals.py": "from intervals import free_slots\n\nbusy = [(700, 720), (540, 600), (590, 630), (630, 640)]\nkept = list(busy)\nassert free_slots(540, 1020, busy, 30) == [(640, 700), (720, 1020)]\nassert busy == kept\nassert free_slots(540, 600, [], 60) == [(540, 600)]\nassert free_slots(540, 600, [], 61) == []\nassert free_slots(540, 600, [(0, 2000)], 1) == []\nassert free_slots(540, 600, [(500, 550), (590, 700)], 1) == [(550, 590)]\nassert free_slots(540, 600, [(570, 570)], 30) == [(540, 600)]\nassert free_slots(540, 600, [(100, 200), (700, 800)], 10) == [(540, 600)]\nassert free_slots(0, 100, [(10, 90), (20, 30)], 10) == [(0, 10), (90, 100)]\nprint('ok')\n"
+      },
+      "run": ["python3", "zz_check_intervals.py"],
+      "stdin": "",
+      "stdout": "ok\n"
+    }
+  ],
+  "reference": {
+    "intervals.py": "def free_slots(day_start, day_end, busy, minutes):\n    free, at = [], day_start\n    for start, end in sorted(p for p in busy if p[0] < p[1]):\n        start, end = max(start, day_start), min(end, day_end)\n        if start >= end:\n            continue\n        if start > at:\n            free.append((at, start))\n        at = max(at, end)\n    if at < day_end:\n        free.append((at, day_end))\n    return [(a, b) for a, b in free if b - a >= minutes]\n"
+  }
+}
