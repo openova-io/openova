@@ -58,22 +58,23 @@ func judge(root string, args ...string) (int, string) {
 }
 
 func TestCheck(t *testing.T) {
-	old := map[string]string{"old.go": bad, "clean.go": good, "other/x.go": bad}
+	base := map[string]string{"clean.go": good, "other/x.go": bad}
 	for _, c := range []struct {
 		name   string
+		base   map[string]string
 		change map[string]string
-		move   [2]string
 		want   int
 		says   string
 	}{
-		{name: "an untouched file is counted, not refused", change: map[string]string{"clean.go": good + "\nvar y = 2\n"}, want: 0, says: "0 refused; 1 of the module's 2 files"},
-		{name: "a new file must be in the form", change: map[string]string{"new.go": bad}, want: 1, says: "FAIL " + module + "/new.go is changed here"},
-		{name: "an edited file must be in the form", change: map[string]string{"old.go": bad + "\nvar y = 2\n"}, want: 1, says: "FAIL " + module + "/old.go is changed here"},
-		{name: "a change that formats the file it touches lowers the count", change: map[string]string{"old.go": good}, want: 0, says: "1 Go file(s) of " + module + " changed, 0 refused; 0 of the module's 2 files"},
-		{name: "a renamed file must be in the form", move: [2]string{"old.go", "moved.go"}, want: 1, says: "FAIL " + module + "/moved.go is changed here"},
-		{name: "a changed file that does not parse is refused", change: map[string]string{"new.go": broken}, want: 1, says: "new.go does not parse"},
-		{name: "a file outside the module is not judged", change: map[string]string{"other/y.go": bad}, want: 0, says: "0 Go file(s)"},
-		{name: "a file gofmt skips is not judged", change: map[string]string{".hidden.go": bad, "text.golden": bad}, want: 0, says: "0 Go file(s)"},
+		{name: "a module in the form is green", base: base, want: 0, says: "1 Go files of " + module + ", 0 refused"},
+		{name: "a file the change does not touch is refused", base: map[string]string{"old.go": bad, "clean.go": good}, change: map[string]string{"clean.go": good + "\nvar y = 2\n"}, want: 1, says: "FAIL " + module + "/old.go is not in the form"},
+		{name: "a new file must be in the form", base: base, change: map[string]string{"new.go": bad}, want: 1, says: "FAIL " + module + "/new.go is not in the form"},
+		{name: "a file in a folder below must be in the form", base: base, change: map[string]string{module + "/internal/a/new.go": bad}, want: 1, says: "internal/a/new.go is not in the form"},
+		{name: "a test file must be in the form", base: base, change: map[string]string{"new_test.go": bad}, want: 1, says: "new_test.go is not in the form"},
+		{name: "a file that does not parse is refused", base: base, change: map[string]string{"new.go": broken}, want: 1, says: "new.go does not parse"},
+		{name: "every file is named, not only the first", base: map[string]string{"a.go": bad, "b.go": bad}, want: 1, says: "2 refused"},
+		{name: "a file outside the module is not judged", base: base, change: map[string]string{"other/y.go": bad}, want: 0, says: "0 refused"},
+		{name: "a file gofmt skips is not judged", base: base, change: map[string]string{".hidden.go": bad, "text.golden": bad}, want: 0, says: "1 Go files"},
 	} {
 		for _, commit := range []bool{true, false} {
 			state := " (working tree)"
@@ -81,18 +82,13 @@ func TestCheck(t *testing.T) {
 				state = " (committed)"
 			}
 			t.Run(c.name+state, func(t *testing.T) {
-				root := repo(t, old)
-				base := "HEAD"
+				root := repo(t, c.base)
 				put(t, root, c.change)
-				if c.move[0] != "" {
-					gitIn(t, root, "mv", module+"/"+c.move[0], module+"/"+c.move[1])
-				}
 				if commit {
 					gitIn(t, root, "add", "-A")
-					gitIn(t, root, "commit", "-q", "-m", "change")
-					base = "HEAD^1"
+					gitIn(t, root, "commit", "-q", "--allow-empty", "-m", "change")
 				}
-				code, out := judge(root, "--base", base)
+				code, out := judge(root)
 				if code != c.want || !strings.Contains(out, c.says) {
 					t.Fatalf("exit %d, want %d with %q:\n%s", code, c.want, c.says, out)
 				}
@@ -101,32 +97,14 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// A base branch that moved on puts none of its own changes on the change's account.
-func TestTheChangeStartsAtTheMergeBase(t *testing.T) {
-	root := repo(t, map[string]string{"clean.go": good, "old.go": good})
-	gitIn(t, root, "checkout", "-q", "-b", "change")
-	put(t, root, map[string]string{"clean.go": good + "\nvar y = 2\n"})
-	gitIn(t, root, "commit", "-q", "-am", "change")
-	gitIn(t, root, "checkout", "-q", "main")
-	put(t, root, map[string]string{"old.go": good + "\nvar z = 3\n"})
-	gitIn(t, root, "commit", "-q", "-am", "main moves on")
-	gitIn(t, root, "checkout", "-q", "change")
-	if code, out := judge(root, "--base", "main"); code != 0 || !strings.Contains(out, "1 Go file(s)") {
-		t.Fatalf("exit %d:\n%s", code, out)
-	}
-}
-
 func TestItRefusesToJudge(t *testing.T) {
-	full := map[string]string{"clean.go": good}
 	for _, c := range []struct {
 		name  string
 		files map[string]string
 		args  []string
 		says  string
 	}{
-		{"without a base", full, nil, "a base commit is required"},
-		{"with a base that is not a commit", full, []string{"--base", "nothing"}, "git merge-base"},
-		{"a module without a Go file", map[string]string{"README.md": "x"}, []string{"--base", "HEAD"}, "no Go file"},
+		{"a module without a Go file", map[string]string{"README.md": "x"}, nil, "no Go file"},
 		{"--write on a file that does not parse", map[string]string{"a.go": bad, "b.go": broken}, []string{"--write"}, "b.go"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -154,7 +132,7 @@ func TestWriteFormatsTheModuleAndNothingElse(t *testing.T) {
 	if names, err := git(root, "diff", "--name-only"); err != nil || strings.TrimSpace(names) != module+"/old.go" {
 		t.Fatalf("changed: %v\n%s", err, names)
 	}
-	if code, out := judge(root, "--base", "HEAD"); code != 0 || !strings.Contains(out, "0 of the module's 2 files") {
+	if code, out := judge(root); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 }
