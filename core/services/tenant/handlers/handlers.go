@@ -135,6 +135,10 @@ type Handler struct {
 	// BillingURL is the internal base URL of billing, which alone knows whether
 	// an order is paid (paidOrder). Empty: billing inside the cluster.
 	BillingURL string
+	// BillingTokenFile holds the service-account token this service shows
+	// billing when it asks with its own identity (name_payment.go). Empty:
+	// DefaultBillingTokenFile.
+	BillingTokenFile string
 
 	// Pool is the installation's domain pool: the domains a customer's address
 	// can be made in. The storefront offers exactly these (the
@@ -438,37 +442,33 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check slug uniqueness.
-	available, err := h.organizations().CheckSlugAvailable(r.Context(), body.Slug)
+	// Check slug uniqueness. The name may be taken by the caller himself: his
+	// order that was never paid holds it, and is taken up again.
+	named, err := h.organizations().TenantsBySlug(r.Context(), body.Slug)
 	if err != nil {
 		storeFailed(w, err, "failed to check slug availability")
 		return
 	}
-	// The name may be taken by the caller himself: his order that was never
-	// paid holds it. That order is taken up again instead of refusing him.
-	var parked *store.Tenant
-	if !available {
-		holder, err := h.organizations().GetTenantBySlug(r.Context(), body.Slug)
-		if err != nil {
-			storeFailed(w, err, "failed to check slug availability")
-			return
-		}
-		if refusal := takenSlugRefusal(holder, userID, parentDomain, h.domainOffered); refusal != "" {
-			respond.Error(w, http.StatusConflict, refusal)
-			return
-		}
-		parked = holder
+	parked, ended, refusal := nameOrder{
+		userID: userID, parentDomain: parentDomain, offered: h.domainOffered,
+	}.judge(named, time.Now())
+	if refusal != "" {
+		respond.Error(w, http.StatusConflict, refusal)
+		return
 	}
 	// The name may be held by an Organization that has no row here. The caller's
 	// own unpaid order launched nothing, so it is asked for too.
 	taken, err := h.organizationNameTaken(r.Context(), body.Slug, r.Header.Get("Authorization"))
 	if err != nil {
 		slog.Error("organization name check failed", "slug", body.Slug, "error", err)
-		respond.Error(w, http.StatusServiceUnavailable, "the name cannot be checked right now, please try again")
+		respond.Error(w, http.StatusServiceUnavailable, nameNotChecked)
 		return
 	}
 	if taken {
 		respond.Error(w, http.StatusConflict, slugTaken)
+		return
+	}
+	if !h.endOrders(w, r, ended) {
 		return
 	}
 
@@ -525,6 +525,16 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.organizations().CreateOwned(r.Context(), tenant); err != nil {
 		slog.Error("CreateOrg: the Organization was not created", "slug", tenant.Slug, "error", err)
+		respond.Error(w, http.StatusServiceUnavailable, orderNotSaved)
+		return
+	}
+	if err := h.keepsName(r.Context(), tenant); err != nil {
+		if errors.Is(err, errNameShared) {
+			slog.Info("CreateOrg: refused", "error", err)
+			respond.Error(w, http.StatusConflict, slugTaken)
+			return
+		}
+		slog.Error("CreateOrg: whether the name is the order's alone is not known", "error", err)
 		respond.Error(w, http.StatusServiceUnavailable, orderNotSaved)
 		return
 	}
@@ -1152,25 +1162,29 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 // Slug check (public)
 // ---------------------------------------------------------------------------
 
-// CheckSlug returns whether a slug is available: not taken, not one the platform
-// keeps for itself, and not refused by orgslug on the pool's default domain. So
-// the storefront says so while the customer types it.
+// CheckSlug tells the storefront while the customer types whether he can order
+// the name, by the same records that decide his order (unavailable):
+//
+//	GET /tenant/check-slug/{slug} -> 200 {"available"} and, when false, "reason"
+//
+// Without a clear answer of the platform it is 503, never "available".
 func (h *Handler) CheckSlug(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	if slug == "" {
 		respond.Error(w, http.StatusBadRequest, "slug is required")
 		return
 	}
-	if h.reservedSlug(slug) || orgslug.Refusal(slug, h.Pool.Default(), h.SovereignFQDN, h.Pool...) != "" {
-		respond.OK(w, map[string]bool{"available": false})
-		return
-	}
-	available, err := h.organizations().CheckSlugAvailable(r.Context(), slug)
+	reason, err := h.unavailable(r.Context(), slug, r.Header.Get("Authorization"))
 	if err != nil {
-		storeFailed(w, err, "failed to check slug")
+		slog.Error("name check failed", "slug", slug, "error", err)
+		respond.Error(w, http.StatusServiceUnavailable, nameNotChecked)
 		return
 	}
-	respond.OK(w, map[string]bool{"available": available})
+	if reason != "" {
+		respond.OK(w, map[string]any{"available": false, "reason": reason})
+		return
+	}
+	respond.OK(w, map[string]any{"available": true})
 }
 
 // ---------------------------------------------------------------------------
@@ -1336,7 +1350,7 @@ func ownedOrganizationsBody(owned []store.Tenant) map[string][]map[string]string
 // by billing: it enriches order.placed events with the subdomain that
 // store.Order doesn't carry (#105), and it asks before a checkout whether the
 // address can be made as sold (address_refusal, see addressRefusal) and whether
-// anything is to be paid at all (payment_refusal, see paymentRefusal), and
+// anything is to be paid at all (payment_refusal, see orderPaymentRefusal), and
 // whether the applications of the order (?app=, once for each) can be sold
 // (apps_refusal). Its
 // status tells billing whether an Organization it heard was deleted still is,
@@ -1376,7 +1390,7 @@ func (h *Handler) answerAddress(w http.ResponseWriter, r *http.Request, t *store
 		"subdomain":       t.Slug,
 		"status":          t.Status,
 		"address_refusal": h.addressRefusal(t),
-		"payment_refusal": paymentRefusal(t),
+		"payment_refusal": orderPaymentRefusal(t, time.Now()),
 		"apps_refusal":    appsRefusal,
 	})
 }

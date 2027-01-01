@@ -49,14 +49,17 @@ continuum:
     writerRegionID: ""
     # Explicit override of the Gitea API base URL.
     apiURL: ""
-    # Token with write access to every Org's catalyst-tenant repo, mounted as a
-    # file and read per request. It is a token of the WRITER's Git server. In
-    # the writer region the platform chart mints it there: tokenSecret.
+    # Token of Continuum's own robot, catalyst-continuum-bot, mounted as a file
+    # and read per request. The robot can write the fleet repository and every
+    # Org's catalyst-tenant repo, and nothing else. It is a token of the
+    # WRITER's Git server. In the writer region the platform chart mints it
+    # there: tokenSecret. The key `token` of the same Secret is the control
+    # plane's token and is not for Continuum.
     tokenSecret:
       name: catalyst-gitea-token
-      key: token
+      key: continuum-token
     # In every other region (writerRegionID names another one) the Secret below
-    # is mounted instead, with the same key: the copy of the writer's token
+    # is mounted instead, with the same key: the copy of Continuum's token
     # that the Sovereign's API writes
     # (products/catalyst/bootstrap/api/internal/crossregion/inputs.go).
     writerTokenSecretName: continuum-writer-gitea-token

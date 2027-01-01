@@ -2062,6 +2062,38 @@ Alert `EventOutboxStandsStill`. An event that a service wrote with its own chang
 4. Never delete the row and never set `published_at` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign.
 5. The proof: the query of step 1 returns no row, and the alert ends by itself.
 
+### 2.42 Upgrading two regions to the login per namespace
+
+From the release that brings it on, the store of a region takes a shared value from another region only with a token that names the namespace it comes from (`docs/SECURITY.md` section 5.5). A region of an earlier release sends a token without that name. So the order decides whether the shared values keep flowing during the upgrade:
+
+| Which region has the release | What happens to a push of the region that writes |
+|---|---|
+| The writing region alone | It goes on: a store of the earlier release takes the new token |
+| The other region alone | It is refused and External Secrets repeats it. The values that are there stay readable, but a value that changes meanwhile does not arrive |
+| Both | It goes on, each namespace to its own values |
+
+The region that writes first is the primary region: the one whose `SOVEREIGN_REGION_ROLE` is `primary` and whose shared databases take the writes. While a failover stands, those are two regions: end it first (§6).
+
+1. **Upgrade the region that writes first.** Name it in the request: `"region": "primary"` in the candidate form of `PUT /api/v1/sovereign/release`. Without `region` that form moves the other regions first, which is the wrong order here. The version form moves every region in one commit and has no order: the pushes then wait until both regions have the release and go on by themselves.
+2. **Wait until its namespaces have their login.** In that region:
+   ```
+   kubectl -n flux-system get helmreleases bp-openbao bp-external-secrets-stores
+   kubectl get clusterexternalsecrets openbao-peer-push-token -o jsonpath='{.status.conditions}{"\n"}{.status.failedNamespaces}{"\n"}'
+   kubectl get externalsecrets -A --field-selector metadata.name=openbao-peer-push-token
+   ```
+   Both releases are Ready, no namespace is listed as failed, and each line of the last read is Ready.
+3. **Upgrade the other region**, with its name as `region`. Its store applies the new rule within some minutes of its release `bp-openbao` being Ready. Until it has the release, the few entries that this region itself writes into the first one (its `db-region-view`) are refused there; they follow by themselves.
+4. **Read every shared entry.** In both regions:
+   ```
+   kubectl get pushsecrets -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,STORES:.spec.secretStoreRefs[*].name,READY:.status.conditions[?(@.type=="Ready")].status,REFRESHED:.status.refreshTime'
+   kubectl get externalsecrets -A
+   ```
+   An entry is shared when `STORES` names a `vault-<other region>`. Each one is `True` **and** its `REFRESHED` is later than the end of step 3: an entry refreshes once an hour, and until then `True` still speaks of the push before the upgrade. Every ExternalSecret of both regions is Ready.
+
+**No failover until both regions have the release and every shared entry is ready.** Do not start a planned move of a primary between step 1 and the end of step 4: the region that takes over would begin to write with the earlier token into a store that refuses it, and a value that has not arrived yet would be missing there. When the writing region is lost in that time, the other one takes over with the values it holds; bring it to the release before the lost region returns.
+
+**An entry that stays not Ready.** `kubectl -n <namespace> describe pushsecret <name>` gives the store's words. `permission denied` in the hour after the upgrade: the region that writes does not have the release yet, or the login there is from before it; it is renewed every 15 minutes. When the Secret `openbao-peer-push-token` is missing in the namespace, the namespace is neither one of an Organization (label `openova.io/organization`) nor listed in `peerStores.pushNamespaces` of `bp-external-secrets-stores`. An empty list there serves the namespaces of the Organizations alone.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
@@ -2236,18 +2268,51 @@ data:
 | `name` | What the consent page shows, 1 to 60 letters, digits, spaces, dots and hyphens. The page adds the owner in brackets |
 | `redirectUri` | One exact `https` address, without a wildcard, a fragment or user information. The Git server returns to no other address |
 | `scopes` | One or more of `openid`, `profile`, `email`, `read:user`, `read:organization`, `read:repository`, `write:repository`, `read:issue`, `write:issue`. A declaration of what the product needs, not a limit: see Consent below |
-| `serviceAccount` | The product's own ServiceAccount, never `default`. It alone reads the id and the secret |
+| `serviceAccount` | The product's own ServiceAccount, never `default`. It alone reads the ids, the secrets and what people allowed the product |
 
 The label alone marks the declaration, whatever its value: `"false"` registers too. To withdraw, remove the label or the ConfigMap.
 
 The organization-controller registers the product at the Git server of every region and keeps the registration equal to the declaration:
 
-- **Id and secret.** Each region has its own client. Its values `client_id` and `client_secret` lie in the secret store of the same region at `mounted/data/<namespace>/sa/<serviceAccount>/git-client-<ConfigMap name>/e1`. The product mounts them with a `SecretProviderClass` and `roleName: workload`, as any other Tier B value ([`SECURITY.md`](SECURITY.md) §3). The values appear after the first pass, so the pod waits for them.
-- **Consent.** The product runs the authorization code flow and sends a PKCE challenge (`S256`) with every request; it asks for the scopes it declared and no others.
+- **One client for each person, in each region.** The controller registers the product once for every person of the Organization, because the Git server can end the grants of a registration but not the grant of one person. `<person>` below is the person's id at the sign-in service (the claim `sub`).
+- **Id and secret.** The values `client_id`, `client_secret` and `region` lie in the secret store of the same region at `mounted/data/<namespace>/sa/<serviceAccount>/git-client-<ConfigMap name>/<person>`. The product reads them when that person presses "Connect": it signs in to the store as its ServiceAccount (role `workload`, token audience `openbao`). The place is absent until the first pass after the person became a member, and for a person who is none.
+- **The grant.** Beside it lies `git-grant-<ConfigMap name>/<person>`, empty until the person connects. It is the one place in the store the product may write, and only by replacing its value: it cannot make such a place, remove one or list them. The product keeps there what the Git server gave it for this person, with the `client_id` it was given to.
+- **Consent.** The product runs the authorization code flow with the client of the signed-in person and sends a PKCE challenge (`S256`) and a `state` bound to that person's session with every request; it asks for the scopes it declared and no others. Before it keeps a grant it asks the Git server whose it is, and drops it when that account's sign-in id is not the person's.
+- **Renewal.** The product renews a grant by itself with the refresh token, before the access token ends, and writes the new value to the same place. A refusal of the store or of the Git server means that the grant has ended: the product drops what it holds and shows the person "Connect".
+- **Disconnect.** The product writes the annotation `end-grant.git.openova.io/<person>` on its own ConfigMap, with the `client_id` of that person as value (several with a space between them). The product names the client of the region it runs in, the only one it can read; the controller ends that person's registrations for this declaration in every region, so that no older consent works again after a change of the region. In each region it removes both places of the person from the store and deletes the registration at the Git server, and with it the grant and every token of it; then it registers a new client for a later "Connect". An id is carried out once; the annotation may stay. The product's release gives its ServiceAccount a Role with `get` and `patch` on this one ConfigMap by name and no other right, and its chart leaves these annotations as they are. A Role cannot be limited to a field: with `patch` the product can also change its own `client.json`, and the controller judges that change like any other. A region whose Git server or store does not answer is ended when it answers again; the others do not wait for it. Until then the Git server of the named client lists an application `Disconnected: <namespace>/<ConfigMap name>/<person>`. It has no usable redirect and only keeps the request; the controller removes it when every region has carried the request out, so leave it there. The controller registers nothing new beside a client it could not end.
+- **The end of the membership** does the same for that person, without the product. An Organization whose object is gone has no members: everybody's registrations for its products end. A member list that cannot be read ends nobody.
+- **Another region.** Each region's Git server knows only its own clients and grants. After a change of the region the product finds another `region` and `client_id` than it kept, asks the person to connect again and says why: the product now runs in another region, whose Git server does not know the earlier consent.
 - **What a consent gives.** The person's whole right at the Git server, writing included, whatever scopes the product declared; for an administrator that is the administrator's right. The Git server the platform ships (Gitea 1.22.3) keeps no scopes with a registration and does not enforce those of a request, so the scopes are only a declaration until a Git server version that enforces them is in use. A product tells the person so before it sends them to the consent, never presents a `read:` scope as a limit, and keeps the token as it would keep that person's password.
-- **A changed declaration** changes the registration and gives it a new secret. The product reads the mounted file at each use, or restarts when it changes.
-- **A removed ConfigMap** takes the secret and the registration away in every region, and with the registration the grants people gave. The controller removes nothing while it cannot read the declarations of every region.
-- **A wrong declaration** is refused with an Event `GitClientRefused` on the ConfigMap that names the reason (`kubectl describe configmap <name>`). An earlier correct registration stays. The regions must declare the same client; while they differ, during an upgrade, the reason says so, and a change in either region starts the next pass. A region that cannot be read is not compared: the declaration of the regions that were read then applies in every region, and a difference is refused once that region answers. The cluster drops an Event after its usual time; the controller's log line `git client refused` keeps the reason.
+- **A changed declaration** changes the registrations and gives each a new secret; the grants stay. The product reads the client from the store before each renewal. Another `serviceAccount` is another owner: the registrations end and people connect again.
+- **A removed ConfigMap** takes the secrets, the registrations and the grants people gave away in every region. The controller removes nothing while it cannot read the declarations of every region.
+- **A wrong declaration** is refused with an Event `GitClientRefused` on the ConfigMap that names the reason (`kubectl describe configmap <name>`). The earlier correct registration of a member stays; "Disconnect" and the end of a membership are carried out all the same. The regions must declare the same client; while they differ, during an upgrade, the reason says so, and a change in either region starts the next pass. A region that cannot be read is not compared: the declaration of the regions that were read then applies in every region, and a difference is refused once that region answers. The cluster drops an Event after its usual time; the controller's log line `git client refused` keeps the reason.
+
+### 3.4c The people of an Organization at its Git server
+
+Every person of an Organization (`spec.owners`) is a member at the Git server and finds the repository `work` there. The organization-controller keeps both; there is no step by hand. A person needs no account first: the controller makes it, bound to the person's sign-in, so the first sign-in opens it as a member.
+
+| Role | Team | Code, issues, pull requests of `work` | Releases, wiki, projects of `work` |
+|---|---|---|---|
+| `owner`, `admin` | `administrators` | write | write |
+| `developer` | `developers` | write | read |
+| `viewer` | `viewers` | read | read |
+
+- **What stays closed.** `catalyst-tenant`, the repository of the desired state: people change it through the platform. Nobody gets the administrator's right on a repository, so the settings of `work` (members, protected branches, webhooks) are the platform's.
+- **A changed role** moves the person to the other team. **A person who leaves** the list is out of the Organization at the Git server, and so out of `work`, at the next pass that reaches this step; the change of the list starts one. An owner whose address is not verified, or a fault of the Organization's own realm, does not hold this up. The step otherwise comes after the identity, the desired state and the Flux steps: while the Organization reports another fault in one of them, a person who left still has access. Repair that fault first, or take the person out at the Git server. A person added by hand at the Git server is taken out too. The accounts of the platform itself are never touched. A fork or a clone a person made of `work` stays with that person.
+- **A deleted Organization.** Its people leave the Git server and `work` is deleted, in every region, before the name can be used again. **There is no way back: copy what must be kept before the deletion.** When a region does not answer, the Organization stays in deletion and its condition `Deleting` says `GitAccessNotClosed` with the region and the fault; the controller tries again by itself, at growing intervals.
+- **An empty list** removes nobody, and so does a list that cannot be read: name at least one owner.
+- **Two regions.** People work at the Git server of the region that writes. The repositories are copied to the other region; **issues and pull requests are not** ([ADR-0027](adr/0027-region-loss-contract.md)). When the first region is lost, they are lost with it. The first page of `work` says so.
+
+The condition `GitMembersReady` of the Organization says how it stands (`kubectl describe organization <name>`):
+
+| Reason | Meaning | What to do |
+|---|---|---|
+| `GitMembersSynced` | The members are the member list, and nobody else | Nothing |
+| `GitMembersIncomplete` | The message names each person who is not a member yet, or a region that does not answer | The person verifies the address, or the account that holds it at the Git server is renamed or removed by the administrator (also when the person's identity was made anew and the account is still bound to the old one). The controller looks again within ten minutes |
+| `GitMembersFailed` | A call to the Git server or to the identity service failed; the message is its answer | Repair what the message names; the controller tries again by itself |
+| `NoMembersNamed` | The member list is empty | Name at least one owner |
+
+A message that says the sign-in source is not there yet, long after the installation: compare the id of the source (Site Administration, Authentication Sources) with the chart value `controllers.organization.giteaSignInSourceId`, 1 by default.
 
 ### 3.5 Dependencies
 
@@ -4369,8 +4434,7 @@ A cluster provisioned before the trust-root changes (the mothership, or any kept
 4. new server and agent join values;
 5. the static seal key on the control-plane nodes, OpenBao 2.7 with a seal migration, a new recovery key encrypted to the sovereign-admin's OpenPGP key and proved by OpenBao's verification, the old root token revoked (and the revocation proved) before its Secret goes, and the Secrets of the old trust root deleted;
 6. the new values written into the tofu state (`tofu import` with a placeholder id, then `tofu state pull`, the value set in the pulled state, `tofu state push -` from stdin: no value is an argument; `bcrypt_hash` is set to null), then the local copies shredded;
-7. the Keycloak client-secret salt (with `-final-region`); the salt in force before it stays in `<work dir>/<region>-keycloak-salt-old` until sign-on is verified;
-8. the check of `check-live-trust-root`, and every ExternalSecret synced.
+7. the check of `check-live-trust-root`, and every ExternalSecret synced.
 
 **Before the first run**: k3s v1.33.10 or later on every node (SOV-721); the tofu working directory initialised with the new module; a work directory of mode 0700 on the sovereign-admin's machine; the rendered seal-config ConfigMap of the OpenBao chart as `-policy-file`; the sovereign-admin's OpenPGP public key, binary in base64, as `-recovery-pgp-key`.
 
@@ -4384,7 +4448,7 @@ go run ./cmd/sec-migrate-existing-sovereign -kubeconfig <file> -context <region 
   -policy-file <file> -recovery-pgp-key <file> -dry-run
 ```
 
-Then the same command without `-dry-run`. Exit status 0 is done, 1 a failure (run again after the cause is repaired; finished steps are skipped), 2 a refused command line, 3 a pause that names what the sovereign-admin does next: deliver the new OpenBao chart; decrypt the new recovery key (`jq -r '.keys_base64[0]' <region>-recovery-keys.json | base64 -d | gpg -d > <region>-recovery-key`, mode 0600) and run again, which presents it to OpenBao's verification; or sign on through every Keycloak client and run again with `-sign-on-verified`, or with `-sign-on-failed` to put the salt before the step back without an etcd restore. Run each region in turn without `-final-region`; while one region waits for its recovery key, the other regions may be migrated. `-final-region` goes only to the region that finishes last, after every other region of the cluster has finished: that region writes the salt into the tofu state and then shreds `<work dir>/keycloak-salt`, the salt file the regions share, so a run that carries `-final-region` is refused before it changes anything while another region has not finished (a region that waits for its recovery key has not finished), and the refusal names those regions. A region that never ran has no state in the work directory, so the run cannot refuse on its account: run every other region to its end first. A second run of a finished region changes nothing. A run lost at any point of the recovery-key rotation is run again: OpenBao keeps the recovery key in force until the verification, so the run either verifies the key in custody, starts the rotation again, or proves that the key in custody is the one in force. SIGINT or SIGTERM releases the lock of the work directory and ends the run with exit status 130. No secret value is printed: every value the run reads or makes is redacted from its output and errors.
+Then the same command without `-dry-run`. Exit status 0 is done, 1 a failure (run again after the cause is repaired; finished steps are skipped), 2 a refused command line, 3 a pause that names what the sovereign-admin does next: deliver the new OpenBao chart; or decrypt the new recovery key (`jq -r '.keys_base64[0]' <region>-recovery-keys.json | base64 -d | gpg -d > <region>-recovery-key`, mode 0600) and run again, which presents it to OpenBao's verification. Run each region in turn; while one region waits for its recovery key, the other regions may be migrated. A second run of a finished region changes nothing. A run lost at any point of the recovery-key rotation is run again: OpenBao keeps the recovery key in force until the verification, so the run either verifies the key in custody, starts the rotation again, or proves that the key in custody is the one in force. SIGINT or SIGTERM releases the lock of the work directory and ends the run with exit status 130. No secret value is printed: every value the run reads or makes is redacted from its output and errors.
 
 **Points of no return**, in step order (each one is final once its step is done):
 
@@ -4393,9 +4457,7 @@ Then the same command without `-dry-run`. Exit status 0 is done, 1 a failure (ru
 3. step 5, the seal migration: the old unseal keys no longer unseal; the way back is the raft snapshot of step 1;
 4. step 5, the recovery-key verification: the old recovery key stops at that moment, and `<region>-recovery-keys.json` holds the only copy of the new one;
 5. step 5, the revocation of the old root token: final; a new root token is made from the recovery key through OpenBao's `sys/generate-root`;
-6. step 5, the deletion of the Secrets of the old trust root, and step 6, the shred of the local copies: the values exist only in the snapshots of step 1 and in the tofu state;
-7. step 7, `-sign-on-verified`: the salt before the step is shredded; until then `-sign-on-failed` puts it back;
-8. step 7 of the region that carries `-final-region`, with `-sign-on-verified`: the shared salt file `<work dir>/keycloak-salt` is shredded, and no region can take its salt step after it; that is why the run refuses `-final-region` while another region of the cluster has not finished, one that waits for its recovery key included.
+6. step 5, the deletion of the Secrets of the old trust root, and step 6, the shred of the local copies: the values exist only in the snapshots of step 1 and in the tofu state.
 
 **Check**, at any time, read only: `go run ./cmd/check-live-trust-root [-node-exec "ssh -l root" -node-exec-quote] <kubeconfig> [context ...]` checks the current context, or each context named, and exits 1 while one is not migrated.
 

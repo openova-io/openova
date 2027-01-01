@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -86,7 +87,11 @@ func (m *memJobs) ClaimJob(_ context.Context, id string, seen time.Time) (bool, 
 func (m *memJobs) UpdateJob(_ context.Context, id string, j *store.Job) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if old := m.find(id); old != nil && !hasEnded(old) {
+	old := m.find(id)
+	if old == nil {
+		return store.ErrNoJob
+	}
+	if !hasEnded(old) {
 		c := copyJob(j)
 		c.CreatedAt, c.UpdatedAt = old.CreatedAt, time.Now().UTC()
 		m.byKey[old.IdempotencyKey] = c
@@ -138,6 +143,18 @@ func (m *memJobs) JobsBesideAppRequest(_ context.Context, tenantID string, reque
 		}
 	}
 	return out, nil
+}
+
+func (m *memJobs) ForgetJobs(_ context.Context, before time.Time, keep []string) (n int64, _ error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, j := range m.byKey {
+		if hasEnded(j) && j.UpdatedAt.Before(before) && !slices.Contains(keep, j.ID) && !strings.HasPrefix(key, store.RefusedJobPrefix) {
+			delete(m.byKey, key)
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (m *memJobs) get(key string) *store.Job {

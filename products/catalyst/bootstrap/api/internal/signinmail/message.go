@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/openova-io/openova/core/controllers/pkg/mailsettings"
+	servicemail "github.com/openova-io/openova/core/services/shared/mailsettings"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
 )
@@ -135,7 +136,7 @@ func send(to, pin, loginURL, allowance string) error {
 		authMethod = smtp.PlainAuth("", mail.User, mail.Pass, mail.Host)
 	}
 
-	return smtp.SendMail(mail.Addr(), authMethod, from, []string{to}, []byte(msg))
+	return servicemail.SendMail(mail.Addr(), authMethod, from, []string{to}, []byte(msg))
 }
 
 // wayOf says whether the notification service carries a code to this address,

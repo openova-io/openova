@@ -30,12 +30,13 @@ import (
 //
 // KEYCLOAK_IT_URL names the Keycloak and KEYCLOAK_IT_CLIENT_ID and
 // KEYCLOAK_IT_CLIENT_SECRET an administrator client of its master realm. The
-// test fails when CI is set and no Keycloak is named; elsewhere it skips.
+// test fails when KEYCLOAK_IT_REQUIRED is set and no Keycloak is named: the job
+// of test-bootstrap-api.yaml, which starts one, sets it. Elsewhere it skips.
 func TestIntegrationARemovedAdministratorLeavesNoSupportSession(t *testing.T) {
 	addr := os.Getenv("KEYCLOAK_IT_URL")
 	if addr == "" {
-		if os.Getenv("CI") != "" {
-			t.Fatal("CI is set and KEYCLOAK_IT_URL is not: the test against the pinned Keycloak must run")
+		if os.Getenv("KEYCLOAK_IT_REQUIRED") != "" {
+			t.Fatal("KEYCLOAK_IT_REQUIRED is set and KEYCLOAK_IT_URL is not: the test against the pinned Keycloak must run")
 		}
 		t.Skip("KEYCLOAK_IT_URL is unset: no Keycloak to run the test against")
 	}

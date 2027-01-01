@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net"
 	"net/smtp"
 	"net/textproto"
@@ -67,7 +68,7 @@ const (
 var ErrCircuitOpen = errors.New("smtp circuit breaker open: too many consecutive 503 5.5.1 responses; not sending until cooldown elapses")
 
 // sendMailFunc is the indirection that lets unit tests substitute the
-// real net/smtp.SendMail without touching production wiring.
+// real mailsettings.SendMail without touching production wiring.
 type sendMailFunc func(addr string, a smtp.Auth, from string, to []string, msg []byte) error
 
 // sleepFunc lets unit tests collapse the exponential-backoff sleeps to
@@ -93,8 +94,8 @@ type Mailer struct {
 	Port string
 	From string
 
-	// Auth holds the SMTP-PLAIN credentials passed to net/smtp on
-	// every send. When nil, net/smtp.SendMail dials without
+	// Auth holds the SMTP-PLAIN credentials passed to the mail server
+	// on every send. When nil, mailsettings.SendMail submits without
 	// authentication — which is exactly the pre-#1793 bug: Stalwart
 	// then rejects the submission with 503 5.5.1 "You must
 	// authenticate first" and the retry storm trips Stalwart's
@@ -128,7 +129,7 @@ type Mailer struct {
 	breaker breakerState
 
 	// sendMail, sleep, now are unexported test seams. Production
-	// code uses smtp.SendMail / time.Sleep / time.Now.
+	// code uses mailsettings.SendMail / time.Sleep / time.Now.
 	sendMail sendMailFunc
 	sleep    sleepFunc
 	now      nowFunc
@@ -170,7 +171,7 @@ func NewMailer(host, port, from string) *Mailer {
 		BreakerTrip:     defaultBreakerTrip,
 		BreakerWindow:   defaultBreakerWindow,
 		BreakerCooldown: defaultBreakerCooldown,
-		sendMail:        smtp.SendMail,
+		sendMail:        mailsettings.SendMail,
 		sleep:           time.Sleep,
 		now:             time.Now,
 	}
@@ -275,14 +276,16 @@ func (m *Mailer) Send(to, subject, htmlBody string) error {
 		"Auto-Submitted: auto-generated",
 		fmt.Sprintf("From: OpenOva <%s>", from),
 		fmt.Sprintf("To: %s", to),
-		fmt.Sprintf("Subject: %s", subject),
+		// RFC 5322 allows ASCII alone in a header; RFC 2047 carries the rest,
+		// such as an Organization's name with an accent.
+		"Subject: " + mime.QEncoding.Encode("utf-8", subject),
 	}
 
 	msg := []byte(strings.Join(headers, "\r\n") + "\r\n\r\n" + htmlBody)
 
 	sendMail := m.sendMail
 	if sendMail == nil {
-		sendMail = smtp.SendMail
+		sendMail = mailsettings.SendMail
 	}
 	sleep := m.sleep
 	if sleep == nil {

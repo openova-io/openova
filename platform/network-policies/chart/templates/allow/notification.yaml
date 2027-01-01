@@ -5,7 +5,8 @@ In: the console API of either region on 8080 (a global Service carries the call
 of the other region); the Pods of the Organizations on 8080, for the notices of
 a product (SVC-612); the shared Gateway, for the public route of a parent
 Sovereign; the kubelet's probes; the CNPG operator on the instance manager's
-port 8000.
+port 8000; the mail server's pods of namespace platform on 2525, with their
+delivery reports (a Sovereign that sends for others).
 
 Out: OpenBao for the birth and binder Jobs; NATS (its events); Valkey (its quota
 counters); the mail server of namespace platform on the submission port; the
@@ -28,6 +29,8 @@ ingress:
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: platform, app.kubernetes.io/name: bp-stalwart-sovereign}}]
+    toPorts: [{ports: [{port: "2525", protocol: TCP}]}]
 egress:
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
     toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
