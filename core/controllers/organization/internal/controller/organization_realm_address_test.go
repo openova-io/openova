@@ -141,6 +141,9 @@ func TestAnAccountGoesWithItsPerson(t *testing.T) {
 						t.Errorf("state %d: the second pass wrote %v", i, s.wrote)
 					}
 				}
+				if a := s.accounts["a"]; a != nil && a.aside != "" && (a.name != "a" || a.email != "") {
+					t.Errorf("state %d: the account set aside keeps %q and %q", i, a.name, a.email)
+				}
 				for _, m := range st.roster {
 					var holders []string
 					for id, a := range s.accounts {
@@ -197,6 +200,20 @@ func TestAnEarlierUserNameIsFreed(t *testing.T) {
 		if a := s.accounts["a"]; len(s.accounts) != 2 || a == nil || a.name != now || a.email != now || a.off || len(s.wrote) > 0 {
 			t.Errorf("second account %q: %+v of %d, the second pass wrote %v", second, a, len(s.accounts), s.wrote)
 		}
+	}
+}
+
+// An account nobody signed in to has another roster address as its user name:
+// it gives that up, and both are served.
+func TestAnotherRosterAddressAsUserNameIsFreed(t *testing.T) {
+	const first, second = "first@bank.example", "second@bank.example"
+	s := &simRealm{people: map[string]string{first: "p1", second: "p2"}}
+	s.account("a", first, second, "admins", "")
+	if err := s.pass(t, true, RealmMember{Email: first, Group: realmGroupAdmins}, RealmMember{Email: second, Group: realmGroupAdmins}); err != nil {
+		t.Errorf("refused %v", err)
+	}
+	if a := s.accounts["a"]; len(s.accounts) != 2 || a == nil || a.name != "a" || a.email != second {
+		t.Errorf("%+v of %d accounts", a, len(s.accounts))
 	}
 }
 
