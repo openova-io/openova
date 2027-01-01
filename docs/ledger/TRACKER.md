@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T10:45:15Z` |
+| Last refreshed | `2027-01-01T11:00:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -325,6 +325,7 @@ flowchart LR
 | 2027-01-01T00:25 | [#12015](https://github.com/openova-io/openova/pull/12015) | #7087 | fix(release-cut): a commit that is cut by name is judged by  |
 | 2026-12-31T23:39 | [#12013](https://github.com/openova-io/openova/pull/12013) | #7087 | test(aws): the object-storage key keeps its place on the way |
 | 2026-12-31T21:16 | [#12012](https://github.com/openova-io/openova/pull/12012) | #7087 | fix(ci-runner): ci-gate waits for every selected job, and a  |
+| 2027-01-01T10:52 | [#12006](https://github.com/openova-io/openova/pull/12006) | #7087 | fix(supply-chain): every platform of an image is signed, lis |
 | 2026-12-31T21:56 | [#12005](https://github.com/openova-io/openova/pull/12005) | #7087 | fix(acceptance): part two of the gate judges its aged checks |
 | 2026-12-31T20:56 | [#12002](https://github.com/openova-io/openova/pull/12002) | #7087 | fix(catalyst-api): a wipe refuses the installation it runs o |
 | 2026-12-31T23:04 | [#12001](https://github.com/openova-io/openova/pull/12001) | #7087 | feat(notification): a product's notices leave from its own s |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T20:26 | [#11989](https://github.com/openova-io/openova/pull/11989) | #7087 | fix(guards): one command before a push runs every guard step |
 | 2026-12-31T18:30 | [#11985](https://github.com/openova-io/openova/pull/11985) | #7087 | fix(cortex): the chart of the AI hub passes helm lint |
 | 2026-12-31T18:46 | [#11980](https://github.com/openova-io/openova/pull/11980) | #7087 | fix(notification): remove what a deleted Organization or an  |
-| 2026-12-31T17:07 | [#11978](https://github.com/openova-io/openova/pull/11978) | #7087 | docs(plan): 32 new tasks from the evening's second readers,  |
 
 ---
 
