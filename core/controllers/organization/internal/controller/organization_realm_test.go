@@ -3,11 +3,13 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -282,6 +284,79 @@ type peerless struct{ OrganizationRealms }
 
 func (peerless) EnsureRealm(_ context.Context, w OrganizationRealm) (string, error) {
 	return w.Slug, &RealmOpenError{errors.New("region region-b: no answer")}
+}
+
+// A pass that ends at an earlier piece still says which accounts wait for a
+// person, and which piece ended it. One that could not count them says what the
+// pass before it said, and no more than that.
+func TestTheAccountsThatWaitAreNamedByAFailedPassToo(t *testing.T) {
+	account := func(mark string) string {
+		return `{"id":"` + mark + `","username":"x","enabled":false,"attributes":{"` + mark + `":["acme"]}}`
+	}
+	realm := kcAnswer{http.StatusOK, `{"realm":"acme","attributes":{"` + organizationAttribute + `":"acme"}}`}
+	users := kcAnswer{http.StatusOK, `[` + account(setAsideAttribute) + `,` + account(switchedOffAttribute) + `]`}
+	down := kcAnswer{http.StatusServiceUnavailable, `{}`}
+	earlier := "realm acme: user profile: HTTP 500\n2 wait by " + setAsideAttribute + "\nsomebody: refused\n3 wait by " + switchedOffAttribute
+	for name, tc := range map[string]struct {
+		answers map[string]kcAnswer
+		want    []string // the beginning of each line
+	}{
+		"a later piece fails": {
+			map[string]kcAnswer{"GET /acme": realm, "PUT /acme": {http.StatusNoContent, ``}, "GET /acme/users": users, "GET /acme/users/profile": down},
+			[]string{"realm acme: user profile: ", "1 of the members' accounts", "1 of the accounts that applications"}},
+		"none waits any more": {
+			map[string]kcAnswer{"GET /acme": realm, "PUT /acme": {http.StatusNoContent, ``}, "GET /acme/users": {http.StatusOK, `[]`}, "GET /acme/users/profile": down},
+			[]string{"realm acme: user profile: "}},
+		"the accounts cannot be read": {
+			map[string]kcAnswer{"GET /acme": realm, "PUT /acme": {http.StatusNoContent, ``}, "GET /acme/users": down, "GET /acme/users/profile": down},
+			[]string{"realm acme: user profile: ", "2 wait by", "3 wait by"}},
+		"the realm cannot be read": {
+			map[string]kcAnswer{"GET /acme": down, "GET /acme/users": users}, []string{"realm acme: settings: ", "2 wait by", "3 wait by"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, realms := refusingRealms(t, tc.answers, &registrarBook{})
+			org := sampleOrg()
+			org.Spec.Slug = "acme"
+			org.Status.PerOrgRealm = orgapi.PerOrgRealmStatus{RealmName: "acme", State: "Ready", LastError: earlier}
+			got, ok := (&Reconciler{PerOrgRealmEnabled: true, Realms: realms}).reconcilePerOrgRealm(context.Background(), org, nil)
+			lines := strings.Split(got.LastError, "\n")
+			same := slices.EqualFunc(lines, tc.want, strings.HasPrefix)
+			if ok || !same {
+				t.Errorf("ok %v, the status says\n%s\nwant the lines %q", ok, got.LastError, tc.want)
+			}
+		})
+	}
+}
+
+// A message too long for the status loses whole sentences, those of the accounts
+// that wait last of all, and says how many.
+func TestAMessageTooLongSaysHowManyMore(t *testing.T) {
+	var all []error
+	for i := range 40 {
+		all = append(all, fmt.Errorf("person-%d@bank.example: %s", i, strings.Repeat("ö", 200)))
+	}
+	all = append(all, errors.New("2 wait by "+setAsideAttribute), errors.New("3 wait by "+switchedOffAttribute))
+	got := realmMessage(errors.Join(all...), "")
+	lines := strings.Split(got, "\n")
+	n := len(lines)
+	if size := len([]rune(got)); size > realmMessageMax || n < 15 {
+		t.Fatalf("%d characters in %d lines", size, n)
+	}
+	for i, line := range lines[:n-3] {
+		if line != all[i].Error() {
+			t.Errorf("line %d is %q", i, line)
+		}
+	}
+	if want := []string{all[40].Error(), all[41].Error(), fmt.Sprintf("and %d more, which show when those above are settled", 42-(n-1))}; !slices.Equal(lines[n-3:], want) {
+		t.Errorf("it ends with %q, want %q", lines[n-3:], want)
+	}
+	if got := realmMessage(errors.New(strings.Repeat("x", 5000)), ""); len(got) != 1024 {
+		t.Errorf("one endless sentence became %d characters", len(got))
+	}
+	short := errors.Join(all[:3]...)
+	if got := realmMessage(short, "4 wait by "+setAsideAttribute); got != short.Error() {
+		t.Errorf("a short one of a pass that counted became %q", got)
+	}
 }
 
 // People sign in although a peer region has not got the registrar: the realm

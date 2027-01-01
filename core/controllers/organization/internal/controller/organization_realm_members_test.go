@@ -132,7 +132,7 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if q.Has("idpUserId") {
 				return slices.Contains(a.links, q.Get("idpAlias")) && a.person == q.Get("idpUserId")
 			}
-			return q.Get("q") == organizationAttribute+":"+a.mark || q.Get("q") == switchedOffAttribute+":"+a.waits
+			return q.Get("q") == organizationAttribute+":"+a.mark || q.Get("q") == switchedOffAttribute+":"+a.waits || q.Get("q") == setAsideAttribute+":"+a.aside
 		})
 	case path == "/clients":
 		out := []map[string]any{}

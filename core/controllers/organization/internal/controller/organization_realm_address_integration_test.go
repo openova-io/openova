@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -937,6 +938,20 @@ func TestIntegrationAWronglyEnteredOwner(t *testing.T) {
 // new address and the role of the roster, whatever came between the two changes.
 func TestIntegrationAPersonsAddressChanges(t *testing.T) {
 	const moved = "moved@marks.example"
+	// atSovereign changes the person there; waits is a pass that leaves the
+	// account set aside, which the Organization says.
+	atSovereign := func(e *orgRealmIT, t *testing.T, from string, change map[string]any) {
+		e.in(e.sovereign).edit("users/"+mustUser(t, e, from).ID, func(u map[string]any) { maps.Copy(u, change) })
+	}
+	waits := func(e *orgRealmIT, t *testing.T, want OrganizationRealm) {
+		t.Helper()
+		for range 2 {
+			var open *RealmOpenError
+			if _, err := e.realms.EnsureRealm(e.ctx, want); !errors.As(err, &open) || !strings.Contains(err.Error(), setAsideAttribute) {
+				t.Errorf("the pass says %v, want the account set aside", err)
+			}
+		}
+	}
 	for name, between := range map[string]func(e *orgRealmIT, t *testing.T, slug string, was OrganizationRealm){
 		"nothing": nil,
 		"a pass": func(e *orgRealmIT, _ *testing.T, _ string, was OrganizationRealm) {
@@ -953,6 +968,29 @@ func TestIntegrationAPersonsAddressChanges(t *testing.T) {
 				t.Errorf("the roster does not name the person, who signed in as %v", claims["email"])
 			}
 			_, _ = e.realms.EnsureRealm(e.ctx, was)
+		},
+		"the roster first": func(e *orgRealmIT, t *testing.T, slug string, was OrganizationRealm) {
+			atSovereign(e, t, moved, map[string]any{"email": itOwner})
+			waits(e, t, OrganizationRealm{Slug: slug, Members: []RealmMember{was.Members[0], {Email: moved, Group: realmGroupAdmins}}})
+			if claims, _ := e.signIn(t, slug, "blog", "blog-test", "first", itPassword); claims != nil {
+				t.Errorf("the roster does not name the person, who signed in as %v", claims["email"])
+			}
+			atSovereign(e, t, itOwner, map[string]any{"email": moved})
+		},
+		"a pass while nobody has proven the address": func(e *orgRealmIT, t *testing.T, _ string, was OrganizationRealm) {
+			atSovereign(e, t, moved, map[string]any{"emailVerified": false})
+			waits(e, t, was)
+			atSovereign(e, t, moved, map[string]any{"emailVerified": true})
+		},
+		"an account switched off by hand": func(e *orgRealmIT, t *testing.T, slug string, was OrganizationRealm) {
+			id := e.account(t, slug, itOwner).ID
+			e.in(slug).edit("users/"+id, func(u map[string]any) { u["enabled"] = false })
+			waits(e, t, was)
+			e.ensure(OrganizationRealm{Slug: slug, Members: []RealmMember{was.Members[0], {Email: moved, Group: realmGroupAdmins}}})
+			if back := e.account(t, slug, moved); back.ID != id || back.Enabled || len(back.Attributes[setAsideAttribute])+len(back.Attributes[offBeforeAttribute]) > 0 {
+				t.Errorf("the account came back as %+v, want it off still", back)
+			}
+			e.in(slug).edit("users/"+id, func(u map[string]any) { u["enabled"] = true })
 		},
 		"an account for the new address": func(e *orgRealmIT, _ *testing.T, slug string, _ OrganizationRealm) {
 			account := e.personOf(moved, moved, true)

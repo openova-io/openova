@@ -194,7 +194,7 @@ func TestAnAccountGoesWithItsPerson(t *testing.T) {
 					if tc.customer != "" != errors.Is(err, errAddressTaken) || tc.customer == "" && err != nil {
 						t.Errorf("state %d: refused %v", i, err)
 					}
-					if (waiting != nil) != st.waits || waiting != nil && (strings.Contains(waiting.Error(), "@") || !strings.Contains(waiting.Error(), map[bool]string{true: "spec.owners", false: "not verified"}[st.doubts == ""])) {
+					if (waiting != nil) != st.waits || waiting != nil && (strings.Contains(waiting.Error(), "@") || !strings.Contains(waiting.Error(), setAsideAttribute)) {
 						t.Errorf("state %d: waits %v, want %v", i, waiting, st.waits)
 					}
 					if got := s.whose(); !reflect.DeepEqual(got, st.want) {

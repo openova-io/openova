@@ -132,7 +132,6 @@ func (p *realmPass) members(ctx context.Context) error {
 	leave := func(u kcUser) { p.remove(ctx, u, in) }
 	if p.marked {
 		f := p.follow(ctx, want, accounts, in)
-		defer f.waits()
 		keep, leave = f.keep, func(u kcUser) { f.leaves(ctx, u, in) }
 		p.links(ctx, want, accounts, keep)
 	}
@@ -434,7 +433,8 @@ func (p *realmPass) switchOff(ctx context.Context, u kcUser) error {
 const switchedOffAttribute = "openova.switched-off"
 
 // switchedOff reads the accounts this controller switched off and says how many
-// wait for a person. An address that an owner still has was refused by name in
+// wait for a person: the members' that are set aside (setAsideAttribute), and the
+// customers'. An address that an owner still has was refused by name in
 // this pass (addMember); the others would be forgotten: their owner was taken off
 // the roster. None is switched on here, since nothing in the realm shows whose
 // its password is. One that is on again loses the mark.
@@ -442,9 +442,20 @@ func (p *realmPass) switchedOff(ctx context.Context) error {
 	if !p.marked {
 		return nil // nobody is switched off in such a realm
 	}
-	accounts, err := p.master.accounts(ctx, p.masterTok, p.base+"/users?q="+url.QueryEscape(switchedOffAttribute+":"+p.want.Slug))
+	marked := func(mark string) ([]kcUser, error) {
+		return p.master.accounts(ctx, p.masterTok, p.base+"/users?q="+url.QueryEscape(mark+":"+p.want.Slug))
+	}
+	members, err := marked(setAsideAttribute)
 	if err != nil {
 		return err
+	}
+	accounts, err := marked(switchedOffAttribute)
+	if err != nil {
+		return err
+	}
+	if aside := len(members) - len(slices.DeleteFunc(slices.Clone(members), p.setAside)); aside > 0 {
+		p.waiting = append(p.waiting, fmt.Errorf("%d of the members' accounts are set aside and switched off, because the address in spec.owners is not the one the person has at the Sovereign, or that one is not verified there: "+
+			"with the same verified address on both sides each goes on with its data; if the person left, a sovereign-admin removes the account, found in the Organization's realm by the attribute %s (runbook 2.13)", aside, setAsideAttribute))
 	}
 	named := map[string]bool{}
 	for _, m := range p.want.Members {

@@ -44,15 +44,13 @@ type follower struct {
 	keep     map[string]bool   // no later step parts or removes these
 	nobodys  map[string]bool   // nobody signed in to these, or the person is gone
 	moving   map[string]string // the new address, by the account's id
-	listed   map[string]bool   // the roster names the person's address
-	doubted  map[string]bool   // the person's address is not verified
 }
 
 // follow changes accounts to what it wrote. What it returns keeps the accounts
 // that no later step of the pass may part from their person or remove: those set
 // aside, and those that could not be read or moved.
 func (p *realmPass) follow(ctx context.Context, want map[string]RealmMember, accounts map[string]kcUser, in map[string]map[string]bool) *follower {
-	f := &follower{p, want, accounts, map[string]bool{}, map[string]bool{}, map[string]string{}, map[string]bool{}, map[string]bool{}}
+	f := &follower{p, want, accounts, map[string]bool{}, map[string]bool{}, map[string]string{}}
 	ids := slices.Sorted(maps.Keys(accounts))
 	for _, id := range ids {
 		if p.made(accounts[id]) {
@@ -100,32 +98,6 @@ func (f *follower) leaves(ctx context.Context, u kcUser, in map[string]map[strin
 	f.leaveGroups(ctx, u, "", in)
 }
 
-// waits says how many accounts are set aside at the end of the pass, and why.
-func (f *follower) waits() {
-	unnamed, doubted := 0, 0
-	for id, u := range f.accounts {
-		switch {
-		case !f.keep[id] || !f.setAside(u):
-		case f.doubted[id]:
-			doubted++
-		case !f.listed[id]:
-			unnamed++
-		}
-	}
-	for _, kind := range []struct {
-		count      int
-		why, first string
-	}{
-		{doubted, "the address the person has at the Sovereign is not verified", "a sovereign-admin settles the address there and spec.owners names it"},
-		{unnamed, "spec.owners does not name the address the person has at the Sovereign", "bring the two together"},
-	} {
-		if kind.count > 0 {
-			f.waiting = append(f.waiting, fmt.Errorf("%d of the members' accounts are set aside and switched off, because %s: %s, and the account goes on with its data; "+
-				"or, if the person left, a sovereign-admin removes it from the Organization's realm, where it carries the attribute %s (runbook 2.13)", kind.count, kind.why, kind.first, setAsideAttribute))
-		}
-	}
-}
-
 // judge says what becomes of one account.
 func (f *follower) judge(ctx context.Context, u kcUser) {
 	person, err := f.personOf(ctx, u)
@@ -144,8 +116,6 @@ func (f *follower) judge(ctx context.Context, u kcUser) {
 		old, behind = f.roster[strings.ToLower(u.Username)]
 	}
 	proven := now != "" && person.EmailVerified
-	f.listed[u.ID] = listed && !m.Unproven
-	f.doubted[u.ID] = person.ID != "" && (!proven || m.Unproven)
 	switch {
 	case person.ID == "":
 		f.nobodys[u.ID] = true

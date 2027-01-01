@@ -148,6 +148,12 @@ func (e *RealmOpenError) Error() string { return e.err.Error() }
 
 func (e *RealmOpenError) Unwrap() error { return e.err }
 
+// uncountedError is the failure of a pass that could not count the accounts that
+// wait for a person: what an earlier pass said of them holds still.
+type uncountedError struct{ error }
+
+func (e uncountedError) Unwrap() error { return e.error }
+
 // LiveOrganizationRealms keeps the realms on the Sovereign's Keycloak.
 type LiveOrganizationRealms struct {
 	// master signs in to realm master as the client that may create realms.
@@ -258,7 +264,7 @@ func (l *LiveOrganizationRealms) EnsureRealm(ctx context.Context, want Organizat
 		return "", fmt.Errorf("realm %s: %w", want.Slug, err)
 	}
 	if len(wrote) > 0 {
-		return "", fmt.Errorf("realm %s: still differs after it was written: %s", want.Slug, strings.Join(wrote, ", "))
+		return "", errors.Join(fmt.Errorf("realm %s: still differs after it was written: %s", want.Slug, strings.Join(wrote, ", ")), err)
 	}
 	return want.Slug, err
 }
@@ -326,19 +332,19 @@ func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationReal
 	}
 	var err error
 	if p.sovereignTok, err = l.sovereign.serviceAccountToken(ctx); err != nil {
-		return nil, fmt.Errorf("sign-in to the Sovereign's realm: %w", err)
+		return nil, uncountedError{fmt.Errorf("sign-in to the Sovereign's realm: %w", err)}
 	}
 	if p.masterTok, err = l.master.serviceAccountToken(ctx); err != nil {
-		return nil, fmt.Errorf("sign-in to realm master: %w", err)
+		return nil, uncountedError{fmt.Errorf("sign-in to realm master: %w", err)}
 	}
 	for _, s := range steps {
 		p.piece = s.piece
 		if err := s.run(ctx); err != nil {
-			return nil, fmt.Errorf("%s: %w", s.piece, err)
+			return nil, p.failed(ctx, err)
 		}
 	}
 	if len(p.refused) > 0 {
-		return nil, fmt.Errorf("members: %w", errors.Join(append(p.refused, p.waiting...)...))
+		return nil, p.refusals(p.waiting)
 	}
 	open := p.waiting
 	if err := errors.Join(p.peers...); err != nil {
@@ -348,6 +354,31 @@ func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationReal
 		return p.wrote, &RealmOpenError{errors.Join(open...)}
 	}
 	return p.wrote, nil
+}
+
+// failed is what a pass says that a piece ended: the failure first, then who was
+// refused, then the accounts that wait for a person. They wait for that person
+// whatever else fails, so they are counted here too.
+func (p *realmPass) failed(ctx context.Context, err error) error {
+	err = fmt.Errorf("%s: %w", p.piece, err)
+	// Without its settings nothing is known of the realm.
+	counted := p.piece != "settings" && p.switchedOff(ctx) == nil
+	if !counted {
+		p.waiting = nil
+	}
+	if len(p.refused) > 0 {
+		err = errors.Join(err, p.refusals(p.waiting))
+	} else {
+		err = errors.Join(append([]error{err}, p.waiting...)...)
+	}
+	if !counted {
+		return uncountedError{err}
+	}
+	return err
+}
+
+func (p *realmPass) refusals(waiting []error) error {
+	return fmt.Errorf("members: %w", errors.Join(slices.Concat(p.refused, waiting)...))
 }
 
 // changed notes that the present piece was written.
