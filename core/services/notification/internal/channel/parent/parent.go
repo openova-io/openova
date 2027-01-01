@@ -145,6 +145,31 @@ func (c *Channel) call(ctx context.Context, method, path string, body []byte, he
 	return resp.StatusCode, resp.Header, answer, nil
 }
 
+// Status asks what became of a notice that the parent took. It follows the
+// notice beyond the attempt, so a failure is an answer here and no error.
+func (c *Channel) Status(ctx context.Context, parentNoticeID string) (notice.Status, error) {
+	status, header, answer, err := c.call(ctx, http.MethodGet, "/v1/notices/"+url.PathEscape(parentNoticeID), nil, nil)
+	if err != nil {
+		return notice.Status{}, err
+	}
+	if status != http.StatusOK {
+		return notice.Status{}, c.refused(status, header, errorName(answer))
+	}
+	result, err := accepted(answer)
+	var refusal *channel.Refusal
+	if errors.As(err, &refusal) {
+		return notice.Status{ID: parentNoticeID, State: notice.Failed, Reason: refusal.Reason}, nil
+	}
+	if err != nil {
+		return notice.Status{}, err
+	}
+	var got notice.Status
+	if err := json.Unmarshal(answer, &got); err != nil {
+		return notice.Status{}, errors.New("parent: the answer of the parent is not a notice")
+	}
+	return notice.Status{ID: parentNoticeID, State: result.State, Delivery: got.Delivery}, nil
+}
+
 // accepted reads the state of a notice that the parent has.
 func accepted(answer []byte) (channel.Result, error) {
 	var got notice.Status
