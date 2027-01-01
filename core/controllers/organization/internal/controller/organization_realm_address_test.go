@@ -208,6 +208,33 @@ func TestANewAddressSwitchesNothingOn(t *testing.T) {
 	}
 }
 
+// An account that somebody else switched off is set aside and comes back with its
+// person: off still. One that was on comes back on. Who switches an account on
+// that is set aside has decided too: it is on when it comes back.
+func TestAnAccountSetAsideComesBackAsItWas(t *testing.T) {
+	const old, now = "old@bank.example", "now@bank.example"
+	for name, tc := range map[string]struct{ before, touched, off bool }{
+		"on before": {}, "switched off before": {before: true, off: true}, "switched on meanwhile": {before: true, touched: true},
+	} {
+		s := &simRealm{people: map[string]string{now: "p1", old: "p2"}}
+		s.account("a", old, old, "admins", "p1")
+		a := s.accounts["a"]
+		a.off = tc.before
+		for pass := range 2 {
+			if _, waiting := s.passAll(t, true, RealmMember{Email: old, Group: realmGroupAdmins}); waiting == nil || !a.off || a.aside != "bank" || (a.before != "") != (tc.before && (pass == 0 || !tc.touched)) {
+				t.Errorf("%s: waiting %v, set aside %+v", name, waiting, a)
+			}
+			a.off = !tc.touched
+		}
+		for range 2 {
+			refused, waiting := s.passAll(t, true, RealmMember{Email: now, Group: realmGroupAdmins})
+			if refused != nil || waiting != nil || s.accounts["a"] != a || a.off != tc.off || a.email != now || a.aside != "" || a.before != "" {
+				t.Errorf("%s: refused %v, waiting %v, come back %+v", name, refused, waiting, a)
+			}
+		}
+	}
+}
+
 // A sign-in wrote a person's new address into the account, and the user name is
 // the old one still. Another person gets the old address as theirs.
 func TestAnEarlierUserNameIsFreed(t *testing.T) {

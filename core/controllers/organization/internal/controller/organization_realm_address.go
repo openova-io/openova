@@ -28,6 +28,10 @@ import (
 // does not name yet, or that is not verified, with the slug of the Organization.
 const setAsideAttribute = "openova.set-aside"
 
+// offBeforeAttribute says of an account set aside that somebody had switched it
+// off before. It stays off when it goes on with its person.
+const offBeforeAttribute = "openova.off-before"
+
 // errOthersAnswer is a read of one account that answered with another one.
 var errOthersAnswer = errors.New("the Sovereign's sign-in answered with another account than the one asked for")
 
@@ -122,8 +126,9 @@ func (f *follower) putAside(ctx context.Context, u kcUser) {
 		f.fails(u, err)
 		return
 	}
+	u = f.note(u, true, !u.Enabled)
 	u.Username, u.Email, u.EmailVerified, u.Enabled = u.ID, "", false, false
-	f.edit(ctx, u, true)
+	f.edit(ctx, u)
 }
 
 // move gives the account the address its person has by now. Two persons can have
@@ -139,7 +144,7 @@ func (f *follower) move(ctx context.Context, id, to string, in map[string]map[st
 		switch {
 		case h.address() != to:
 			h.Username = h.ID
-			f.edit(ctx, h, f.setAside(h))
+			f.edit(ctx, h)
 		case f.nobodys[other]:
 			// Made for the new address before this account could follow.
 			if f.remove(ctx, h, in) {
@@ -147,7 +152,7 @@ func (f *follower) move(ctx context.Context, id, to string, in map[string]map[st
 			}
 		case f.moving[other] != "":
 			h.Username, h.Email, h.EmailVerified = h.ID, "", false
-			f.edit(ctx, h, f.setAside(h))
+			f.edit(ctx, h)
 		case !f.keep[other]:
 			f.putAside(ctx, h)
 		}
@@ -166,7 +171,7 @@ func (f *follower) move(ctx context.Context, id, to string, in map[string]map[st
 		// old address is free for whoever the roster names with it.
 		if _, listed := f.roster[u.address()]; listed && u.address() != to {
 			u.Username, u.Email, u.EmailVerified = u.ID, "", false
-			if !f.edit(ctx, u, f.setAside(u)) {
+			if !f.edit(ctx, u) {
 				return
 			}
 		}
@@ -180,15 +185,27 @@ func (f *follower) move(ctx context.Context, id, to string, in map[string]map[st
 		u.Username = to
 	}
 	// Only what was switched off here is switched on here.
-	u.Email, u.EmailVerified, u.Enabled = to, true, u.Enabled || f.setAside(u)
-	if f.edit(ctx, u, false) {
+	u.Email, u.EmailVerified, u.Enabled = to, true, u.Enabled || f.setAside(u) && len(u.Attributes[offBeforeAttribute]) == 0
+	if f.edit(ctx, f.note(u, false, false)) {
 		delete(f.keep, id)
 	}
 }
 
-// edit writes the names of an account, whether it is on, and the mark, in one
+// note is the account with the marks of one set aside, or without them.
+func (f *follower) note(u kcUser, aside, off bool) kcUser {
+	u.Attributes = maps.Clone(u.Attributes)
+	for name, on := range map[string]bool{setAsideAttribute: aside, offBeforeAttribute: off} {
+		delete(u.Attributes, name)
+		if on {
+			u.Attributes[name] = []string{f.want.Slug}
+		}
+	}
+	return u
+}
+
+// edit writes the names of an account, whether it is on, and its marks, in one
 // request. It reports whether that was done.
-func (f *follower) edit(ctx context.Context, u kcUser, aside bool) bool {
+func (f *follower) edit(ctx context.Context, u kcUser) bool {
 	path := "/users/" + url.PathEscape(u.ID)
 	var account map[string]any
 	if err := f.get(ctx, path, &account); err != nil {
@@ -196,13 +213,12 @@ func (f *follower) edit(ctx context.Context, u kcUser, aside bool) bool {
 		return false
 	}
 	attributes, _ := account["attributes"].(map[string]any)
-	attributes = overlay(attributes, map[string]any{setAsideAttribute: []string{f.want.Slug}})
-	u.Attributes = maps.Clone(u.Attributes)
-	if aside {
-		u.Attributes[setAsideAttribute] = []string{f.want.Slug}
-	} else {
-		delete(attributes, setAsideAttribute)
-		delete(u.Attributes, setAsideAttribute)
+	attributes = overlay(attributes, nil)
+	for _, name := range []string{setAsideAttribute, offBeforeAttribute} {
+		delete(attributes, name)
+		if mark := u.Attributes[name]; len(mark) > 0 {
+			attributes[name] = mark
+		}
 	}
 	account["attributes"] = attributes
 	account["username"], account["email"], account["emailVerified"], account["enabled"] = u.Username, u.Email, u.EmailVerified, u.Enabled

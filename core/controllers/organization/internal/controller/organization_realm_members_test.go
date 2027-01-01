@@ -28,6 +28,7 @@ type simAccount struct {
 	mark     string
 	waits    string // the mark of an account that was switched off
 	aside    string // the mark of one that waits for its person's new address
+	before   string // and was switched off before that
 	groups   []string
 	links    []string // identity providers
 	person   string   // whom the link to the Sovereign's realm names
@@ -169,7 +170,7 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Keycloak takes the representation for the whole account, but one
 		// that does not say whether it is on leaves that as it is.
 		a := s.accounts[part[1]]
-		a.name, a.email, a.mark, a.waits, a.aside = in.Username, in.Email, mark, one(switchedOffAttribute), one(setAsideAttribute)
+		a.name, a.email, a.mark, a.waits, a.aside, a.before = in.Username, in.Email, mark, one(switchedOffAttribute), one(setAsideAttribute), one(offBeforeAttribute)
 		if in.Enabled != nil {
 			a.off = !*in.Enabled
 		}
@@ -211,7 +212,7 @@ func (s *simRealm) signIns(w http.ResponseWriter, method string, a *simAccount, 
 func (s *simRealm) user(id string) kcUser {
 	a := s.accounts[id]
 	u := kcUser{ID: id, Username: a.name, Email: a.email, EmailVerified: !a.unproven, Enabled: !a.off}
-	for name, value := range map[string]string{organizationAttribute: a.mark, switchedOffAttribute: a.waits, setAsideAttribute: a.aside} {
+	for name, value := range map[string]string{organizationAttribute: a.mark, switchedOffAttribute: a.waits, setAsideAttribute: a.aside, offBeforeAttribute: a.before} {
 		if value != "" {
 			if u.Attributes == nil {
 				u.Attributes = map[string][]string{}

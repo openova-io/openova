@@ -453,12 +453,13 @@ func (p *realmPass) userProfile(ctx context.Context) error {
 		organizationAttribute: "Member of the Organization",
 		switchedOffAttribute:  "Switched off: it held an owner's address",
 		setAsideAttribute:     "Switched off: its person has a new address",
+		offBeforeAttribute:    "Was switched off already, and stays so",
 	}
 	differ := false
 	for _, a := range attributes {
 		attribute, _ := a.(map[string]any)
 		switch attribute["name"] {
-		case organizationAttribute, switchedOffAttribute, setAsideAttribute:
+		case organizationAttribute, switchedOffAttribute, setAsideAttribute, offBeforeAttribute:
 			delete(marks, text(attribute["name"]))
 			only := map[string]any{"view": admin, "edit": admin}
 			if !reflect.DeepEqual(attribute["permissions"], only) {
