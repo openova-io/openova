@@ -1,7 +1,7 @@
 /**
  * machineOps.api.ts — the client of the Machine operations pages (INF-490):
- * the maintenance windows, patch and scan policies, hardening baselines, runs
- * and sources of bp-machine-operations. The lists are the generic list of each
+ * the maintenance windows, patch and scan policies, hardening baselines, runs,
+ * sources and workers of bp-machine-operations. The lists are the generic list of each
  * kind, live queries an event of the kind invalidates; a change is a commit of
  * the object's file into the folder of every region, through the intent routes
  * of catalyst-api:
@@ -33,7 +33,7 @@ const MANAGED_BY = 'app.kubernetes.io/managed-by'
 /** The annotation the intent routes write on every object they commit: the change that wrote it. */
 export const CHANGE_ID = 'catalyst.openova.io/change-id'
 
-export type TabId = 'windows' | 'patch-policies' | 'scan-policies' | 'baselines' | 'runs' | 'sources'
+export type TabId = 'windows' | 'patch-policies' | 'scan-policies' | 'baselines' | 'runs' | 'sources' | 'workers'
 
 /** One object of a list, with the cluster that holds the copy when more than one cluster answered. */
 export interface OpsObject {
@@ -94,6 +94,13 @@ function ready(o: OpsObject): string {
   if (c.status === 'True') return 'ready'
   const state = c.status === 'False' ? 'not ready' : 'unknown'
   return c.reason ? `${state}: ${c.reason}` : state
+}
+
+/** The sentence of the Ready condition: what is missing, or that nothing is. */
+function readyMessage(o: OpsObject): string {
+  const list = at(o, 'status', 'conditions')
+  const c = Array.isArray(list) ? (list as Array<{ type?: string; message?: string }>).find((x) => x?.type === 'Ready') : undefined
+  return text(c?.message)
 }
 
 const SELECT_MACHINES = { matchExpressions: [{ key: 'machines.openova.io/class', operator: 'Exists' }] }
@@ -228,6 +235,26 @@ export const TABS: readonly Tab[] = [
       spec: { type: 'declared' },
       hint:
         'A declared source holds the machines you list in it. A hypervisor source lists the virtual machines of a migration source provider of its namespace, named in its provider field: {"type": "hypervisor", "hypervisor": {"provider": "<name>"}}; the provider never changes.',
+    },
+  },
+  {
+    id: 'workers',
+    label: 'Workers',
+    path: '/machine-operations/workers',
+    kind: 'machineworker',
+    plural: 'machineworkers',
+    noun: 'worker',
+    empty: 'No machine joins this Sovereign as a worker.',
+    columns: [
+      { head: 'Machine', value: (o) => text(at(o, 'spec', 'machineRef', 'name')) },
+      { head: 'Architecture', value: (o) => text(at(o, 'status', 'facts', 'architecture')) },
+      { head: 'Phase', value: (o) => text(at(o, 'status', 'phase')) },
+      { head: 'State', value: readyMessage },
+    ],
+    template: {
+      spec: { machineRef: { namespace: NAMESPACE, name: '' } },
+      hint:
+        'Set machineRef.name to an enrolled machine; it never changes. The machine is read first and nothing is changed on one that does not fit. Only a workload that tolerates machines.openova.io/joined runs on it. Removing the worker moves its workloads away and takes the machine out of the cluster.',
     },
   },
 ]

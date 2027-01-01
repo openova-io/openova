@@ -283,6 +283,7 @@ func TestIntentPutEachKind(t *testing.T) {
 		{"hardeningbaselines", "HardeningBaseline", miBaseline, http.StatusAccepted, ""},
 		{"machinesources", "MachineSource", miSource, http.StatusAccepted, ""},
 		{"testscopes", "TestScope", `{"machineSelector":{"matchLabels":{"a":"b"}},"profiles":["web-passive"],"windowRef":{"name":"nightly"},"expiresAt":"2027-01-01T00:00:00Z","approvers":["approver@example.com"]}`, http.StatusAccepted, ""},
+		{"machineworkers", "MachineWorker", `{"machineRef":{"namespace":"catalyst-infra","name":"rack-7"}}`, http.StatusAccepted, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.plural, func(t *testing.T) {
@@ -754,6 +755,9 @@ func TestIntentReferencesAreFieldsOfTheSchema(t *testing.T) {
 		for key, v := range props {
 			child, _ := v.(map[string]any)
 			at := append(append([]string{}, path...), key)
+			if key == "machineRef" {
+				continue // a Machine is no intent kind: the controller of its source writes it, Git holds none
+			}
 			if inner, _ := child["properties"].(map[string]any); strings.HasSuffix(key, "Ref") && inner["name"] != nil {
 				found++
 				if f := plural + " " + strings.Join(at, ".") + ".name"; !listed[f] {
@@ -957,6 +961,8 @@ func TestIntentCRDRules(t *testing.T) {
 		{"a test without a time limit", "testscopes", `{"machineSelector":{"matchLabels":{"a":"b"}},"profiles":["web-passive"],"windowRef":{"name":"nightly"},"expiresAt":"2027-01-01T00:00:00Z","approvers":["approver@example.com"],"maxRunDuration":"0s"}`, "maxRunDuration is more than zero and at most 4h"},
 		{"a test longer than 4h", "testscopes", `{"machineSelector":{"matchLabels":{"a":"b"}},"profiles":["web-passive"],"windowRef":{"name":"nightly"},"expiresAt":"2027-01-01T00:00:00Z","approvers":["approver@example.com"],"maxRunDuration":"5h"}`, "maxRunDuration is more than zero and at most 4h"},
 		{"a test profile twice", "testscopes", `{"machineSelector":{"matchLabels":{"a":"b"}},"profiles":["web-passive","web-passive"],"windowRef":{"name":"nightly"},"expiresAt":"2027-01-01T00:00:00Z","approvers":["approver@example.com"]}`, "Duplicate value"},
+		{"a worker of another machine", "machineworkers", `{"machineRef":{"namespace":"catalyst-infra","name":"rack-8"}}`, "spec.machineRef.name is immutable"},
+		{"a worker of a machine elsewhere", "machineworkers", `{"machineRef":{"namespace":"other","name":"rack-7"}}`, "spec.machineRef.namespace is immutable"},
 	}
 	// The spec of the source lab that the region folder holds before the PUT.
 	held := map[string]string{
@@ -973,11 +979,12 @@ func TestIntentCRDRules(t *testing.T) {
 				spec = "  type: declared\n"
 			}
 			w.Put(FleetRepo, mopsFile("alpha", "machinesources", "lab"), []byte("apiVersion: machines.openova.io/v1alpha1\nkind: MachineSource\nmetadata:\n  name: lab\n  namespace: catalyst-infra\nspec:\n"+spec))
+			w.Put(FleetRepo, mopsFile("alpha", "machineworkers", "lab"), []byte("apiVersion: machines.openova.io/v1alpha1\nkind: MachineWorker\nmetadata:\n  name: lab\n  namespace: catalyst-infra\nspec:\n  machineRef:\n    namespace: catalyst-infra\n    name: rack-7\n"))
 			for _, region := range []string{"alpha", "beta"} {
 				w.Put(FleetRepo, mopsFile(region, "maintenancewindows", "nightly"), miWindowFile("nightly"))
 			}
 			name := "x"
-			if c.plural == "machinesources" {
+			if c.plural == "machinesources" || c.plural == "machineworkers" {
 				name = "lab"
 			}
 			rec := miServe(t, &Intent{Deps: depsOf(w), Live: emptyLive}, http.MethodPut, miBase+c.plural+"/catalyst-infra/"+name, c.body, owner, nil)

@@ -2877,7 +2877,7 @@ intentLock:
     # MachineRun are written by the machine controller and are not locked.
     machine-ops:
       - apiGroup: machines.openova.io
-        resources: [machinesources, maintenancewindows, patchpolicies, scanpolicies, hardeningbaselines, testscopes]
+        resources: [machinesources, maintenancewindows, patchpolicies, scanpolicies, hardeningbaselines, testscopes, machineworkers]
     # The composite resources of bp-crossplane-claims that are born in Git.
     # Crossplane writes spec.crossplane of each (the Composition it chose,
     # the resources it composed); policy.yaml admits that writer for that
