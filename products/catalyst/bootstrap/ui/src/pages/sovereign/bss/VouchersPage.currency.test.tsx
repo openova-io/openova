@@ -43,14 +43,14 @@ it('each voucher, and the form, name the currency of the credit', () => {
         disableFetch
         initialItemsOverride={[
           voucher('DOLLARS2027', 25, 'USD'),
-          voucher('RIALS2027', 5, 'OMR'),
+          voucher('RIALS2027', 5000, 'OMR'),
           voucher('OLDER2027', 7),
         ]}
       />
     </QueryClientProvider>,
   )
   expect(read('bss-voucher-row-DOLLARS2027')).toContain('USD 25.00')
-  expect(read('bss-voucher-row-RIALS2027')).toContain('OMR 5.000')
+  expect(read('bss-voucher-row-RIALS2027')).toContain('OMR 5,000.000')
   expect(read('bss-voucher-row-OLDER2027')).toContain('OMR 7.000')
   fireEvent.click(screen.getByTestId('bss-voucher-toggle-DOLLARS2027'))
   expect(read('bss-voucher-drawer-DOLLARS2027')).toContain('USD 25.00')
