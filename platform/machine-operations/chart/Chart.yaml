@@ -12,6 +12,11 @@ maintainers:
   - name: OpenOva Catalyst
     email: catalyst@openova.io
 
+dependencies:
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"
+
 annotations:
   catalyst.openova.io/no-upstream: "true"
   catalyst.openova.io/smoke-render-mode: default-off

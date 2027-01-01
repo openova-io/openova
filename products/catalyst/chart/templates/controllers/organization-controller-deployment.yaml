@@ -347,6 +347,9 @@ spec:
             # that Organization stay for the next one of its name. The address
             # is catalyst-api's (catalystApi.natsURL). Without a Sovereign no
             # bus is installed and the controller runs without one.
+            {{- if .Values.global.sovereignFQDN }}
+            {{- include "openova.bus.env" (dict "account" "organization-controller") | nindent 12 }}
+            {{- end }}
             {{- if and .Values.global.sovereignFQDN (not (hasKey (.Values.controllers.organization.env | default dict) "NATS_URL")) }}
             - name: NATS_URL
               value: {{ .Values.catalystApi.natsURL | default "nats://nats-jetstream.nats-system.svc.cluster.local:4222" | quote }}
@@ -390,6 +393,9 @@ spec:
           # /var/run/secrets/openova-token/token (TokenFile in
           # core/controllers/organization/internal/iacbootstrap/openbao_store.go).
           volumeMounts:
+            {{- if .Values.global.sovereignFQDN }}
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
+            {{- end }}
             - name: openbao-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
@@ -408,6 +414,9 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if .Values.global.sovereignFQDN }}
+        {{- include "openova.bus.volume" (dict "account" "organization-controller") | nindent 8 }}
+        {{- end }}
         - name: openbao-token
           projected:
             sources:

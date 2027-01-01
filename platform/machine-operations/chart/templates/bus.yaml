@@ -1,0 +1,5 @@
+{{- /* The account machine-controller of the message bus (SEC-664): its password, read from the secret store by this workload alone. */ -}}
+{{- if and .Values.enabled .Values.events.natsURL }}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "machine-controller") }}
+{{- end }}

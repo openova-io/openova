@@ -91,7 +91,7 @@ is "the mode" "$(envof offer NOTIFICATION_MODE)" own
 is "the command is the new program" "$(get offer Deployment notification '.spec.template.spec.containers[0].command[0]')" /notices
 is "the credentials are mounted files" \
   "$(get offer Deployment notification '.spec.template.spec.volumes[] | select(.csi) | .csi.volumeAttributes.secretProviderClass' | flat)" \
-  "notification notification-keys notification-mail"
+  "notification-bus-e1 notification notification-keys notification-mail"
 is "no product sends from the Sovereign's name or a parent domain" "$(envof offer NOTIFICATION_RESERVED_DOMAINS)" t01.example.org,example.org,homes.example.net
 is "senderDomains.reserved adds to them, each name once" "$(envof reserved NOTIFICATION_RESERVED_DOMAINS)" t01.example.org,example.org,homes.example.net,rest.example.com
 out pools "${OFFER[@]}" --set-string "poolDomains=homes.example.net\, rest.example.com\,"

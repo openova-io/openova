@@ -490,7 +490,16 @@ lacks "$bus" 'name: nats-creds' "bus: the credentials volume rendered with nats.
 grep -A4 -x -F -- '            k8s:io.kubernetes.pod.namespace: nats-system' <<<"$(egress_of "$bus")" | grep -x -F '            - port: "4222"' >/dev/null \
   || fail "bus: the egress policy does not open namespace nats-system on 4222"
 [ "$(grep -c -F 'k8s:io.kubernetes.pod.namespace: nats-system' <<<"$bus")" = 1 ] || fail "bus: the rule to nats-system is not in the egress policy alone"
+# On the platform's bus the service signs in with its own account; on another
+# bus, or with a credentials file, it has none.
+[ "$(env_of "$dep" NATS_USER)" = '              value: chargeback' ] || fail "bus: NATS_USER is $(env_of "$dep" NATS_USER), not chargeback"
+grep -x -F -- '              secretProviderClass: chargeback-bus-e1' <<<"$dep" >/dev/null || fail "bus: the password of the account is not mounted"
+[ "$(grep -c -x -F '  name: chargeback-bus-e1' <<<"$bus")" = 1 ] || fail "bus: the class of the password is not rendered once"
 creds="$(render --set "sovereignFqdn=$FQDN" --set "nats.url=$NATS" --set nats.credsSecret=chargeback-nats)"
+other="$(render --set "sovereignFqdn=$FQDN" --set nats.url=nats://bus.example.org:4222)"
+for r in "$creds" "$other"; do
+  for absent in 'name: NATS_USER' 'name: NATS_SIGNIN_FILE' 'chargeback-bus-e1'; do lacks "$r" "$absent" "bus: '$absent' rendered beside another sign-in"; done
+done
 dep="$(deployment "$creds")"
 [ "$(env_of "$dep" NATS_CREDS_FILE)" = '              value: /var/run/secrets/nats/nats.creds' ] || fail "bus: NATS_CREDS_FILE is $(env_of "$dep" NATS_CREDS_FILE)"
 grep -A2 -x -F -- '            - name: nats-creds' <<<"$dep" | grep -x -F '              mountPath: /var/run/secrets/nats' >/dev/null || fail "bus: the credentials are not mounted at /var/run/secrets/nats"

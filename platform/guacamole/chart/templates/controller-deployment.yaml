@@ -129,8 +129,9 @@ spec:
           {{- range $k := list "guacd" "agent" "dbProxy" "toolPsql" "browser" "toolDbDesktop" }}
           {{- if (get $img $k).digest }}{{ $set = append $set $k }}{{ end }}
           {{- end }}
-          {{- if $set }}
           env:
+            {{- include "openova.bus.env" (dict "account" "access-controller") | nindent 12 }}
+          {{- if $set }}
             {{- range $k := $set }}
             {{- $i := get $img $k }}
             - name: {{ get $vars $k }}
@@ -175,6 +176,7 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
             - name: proxy-ca
               mountPath: /etc/access/proxy-ca
               readOnly: true
@@ -196,6 +198,7 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- include "openova.bus.volume" (dict "account" "access-controller") | nindent 8 }}
         # The exec proxy's own authority (ACC-104), which session pods verify
         # its server certificate with: the key ca.crt alone, a public
         # certificate, of the Secret bp-k8s-ws-proxy mirrors into this

@@ -67,12 +67,17 @@ spec:
             {{- with .Values.vulnerabilityDb.repository }}
             - {{ printf "--vulnerability-db-repository=%s" . | quote }}
             {{- end }}
-          {{- if include "mops.openbao.storeAddress" $ }}
+          {{- if or .Values.events.natsURL (include "mops.openbao.storeAddress" $) }}
           env:
+            {{- if .Values.events.natsURL }}
+            {{- include "openova.bus.env" (dict "account" "machine-controller") | nindent 12 }}
+            {{- end }}
+            {{- if include "mops.openbao.storeAddress" $ }}
             # The CA of the OpenBao listener: the controller dials the store
             # over HTTPS trusting it and nothing else.
             - name: CATALYST_OPENBAO_CA_FILE
               value: /etc/openbao-listener-ca/ca.crt
+            {{- end }}
           {{- end }}
           ports:
             - name: health
@@ -117,6 +122,9 @@ spec:
               mountPath: /etc/openbao-listener-ca
               readOnly: true
             {{- end }}
+            {{- if .Values.events.natsURL }}
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: evidence-store
           csi:
@@ -136,5 +144,8 @@ spec:
           configMap:
             name: openbao-listener-ca
             optional: true
+        {{- end }}
+        {{- if .Values.events.natsURL }}
+        {{- include "openova.bus.volume" (dict "account" "machine-controller") | nindent 8 }}
         {{- end }}
 {{- end }}

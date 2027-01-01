@@ -1,0 +1,5 @@
+{{- /* The account model-meter of the message bus (SEC-664): its password, read from the secret store by this workload alone. */ -}}
+{{- if and (not .Values.crdsAndController) (not .Values.secondary) }}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "model-meter") }}
+{{- end }}

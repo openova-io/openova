@@ -59,8 +59,8 @@ helm template smoke "$chart_dir" --show-only templates/org-services/provisioning
 echo "[provisioning-org-create] Case 5: the token it shows is made for this route alone"
 prov() { yq ea -o json -I0 "select(.kind == \"Deployment\" and .metadata.name == \"provisioning\") | .spec.template.spec | $1" "$tmp/prov.yaml"; }
 same() { [ "$2" = "$3" ] || fail "$1: got '$2', want '$3'"; }
-same "volumes" "$(prov .volumes)" '[{"name":"catalyst-api-token","projected":{"sources":[{"serviceAccountToken":{"audience":"catalyst-organizations","path":"token","expirationSeconds":3600}}]}}]'
-same "mounts" "$(prov '.containers[0].volumeMounts')" '[{"name":"catalyst-api-token","mountPath":"/var/run/secrets/catalyst-api","readOnly":true}]'
+same "volumes" "$(prov .volumes)" '[{"name":"bus-password","csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"provisioning-bus-e1"}}},{"name":"catalyst-api-token","projected":{"sources":[{"serviceAccountToken":{"audience":"catalyst-organizations","path":"token","expirationSeconds":3600}}]}}]'
+same "mounts" "$(prov '.containers[0].volumeMounts')" '[{"name":"bus-password","mountPath":"/var/run/secrets/openova-bus","readOnly":true},{"name":"catalyst-api-token","mountPath":"/var/run/secrets/catalyst-api","readOnly":true}]'
 same "token file" "$(prov '.containers[0].env[] | select(.name == "CATALYST_API_TOKEN_FILE") | .value')" '"/var/run/secrets/catalyst-api/token"'
 
 echo "PASS: only the provisioning pods of org-services reach catalyst-api, on TCP 8080 only, with a token made for the route"

@@ -38,6 +38,7 @@ spec:
           ports:
             - containerPort: 8086
           env:
+            {{- include "openova.bus.env" (dict "account" "domain") | nindent 12 }}
             - name: MONGODB_URI
               valueFrom:
                 configMapKeyRef:
@@ -104,10 +105,14 @@ spec:
               port: 8086
             initialDelaySeconds: 3
             periodSeconds: 5
+          volumeMounts:
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true
             runAsUser: 65534
+      volumes:
+        {{- include "openova.bus.volume" (dict "account" "domain") | nindent 8 }}
 ---
 apiVersion: v1
 kind: Service

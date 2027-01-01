@@ -110,7 +110,8 @@ check() {
   if ! helm template mo "$c" --namespace "$NS" "${base[@]}" "${cloud[@]}" "${inv[@]}" --set sources.cloudAccount.credentialFile="$FILE" > "$w/on.yaml" 2> "$w/on.err"; then
     echo "C1: the render with the cloud account fails: $(tr '\n' ' ' < "$w/on.err")"; return 1
   fi
-  yq ea 'select(.kind == "SecretProviderClass")' "$w/on.yaml" > "$w/spc.yaml"
+  # The class of the bus password is render.sh's (R3).
+  yq ea 'select(.kind == "SecretProviderClass" and (.metadata.name | test("-bus-e") | not))' "$w/on.yaml" > "$w/spc.yaml"
   got="$(yq ea '[.metadata.namespace + "/" + .metadata.name] | join(",")' "$w/spc.yaml")"
   if [ "$got" != "$NS/cloud-credential" ]; then
     echo "C1: the SecretProviderClass objects are '$got', want $NS/cloud-credential"; bad=1

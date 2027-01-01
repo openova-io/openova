@@ -92,7 +92,7 @@ pod_spec "$TMP/default.yaml" "$TMP/default-spec.yaml"
 no_env_credentials "$TMP/default-spec.yaml" "$TMP/default.yaml" "default"
 expect "default: volumes named cloud-credentials" "$(yq '.volumes[] | select(.name == "cloud-credentials") | .name' "$TMP/default-spec.yaml" | grep -c . || true)" "0"
 expect "default: mounts at $DIR" "$(yq '.containers[] | select(.name == "catalyst-api") | .volumeMounts[] | .mountPath' "$TMP/default-spec.yaml" | grep -cx "$DIR" || true)" "0"
-expect "default: CSI volumes" "$(yq '.volumes[] | select(has("csi")) | .name' "$TMP/default-spec.yaml" | grep -c . || true)" "0"
+expect "default: CSI volumes, the bus password alone" "$(yq '.volumes[] | select(has("csi")) | .name' "$TMP/default-spec.yaml")" "bus-password"
 
 echo "[cloud-credentials] Case 3: Helm render, catalystApi.cloudCredentials.secretProviderClass=$SPC-x"
 helm template smoke . --show-only templates/api-deployment.yaml \

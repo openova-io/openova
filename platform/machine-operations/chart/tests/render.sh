@@ -324,7 +324,7 @@ NAME = "machine-controller-inventory"
 ROLE = NAME + "-leader-election"
 
 EXPECTED = {
-    ("Deployment", NS, NAME),
+    ("Deployment", NS, NAME), ("SecretProviderClass", NS, "machine-controller-bus-e1"),
     ("ServiceAccount", NS, NAME),
     ("ClusterRole", None, NAME),
     ("ClusterRoleBinding", None, NAME),
@@ -368,8 +368,8 @@ SCAN_POLICY = {"machineSelector": {"matchLabels": {"machines.openova.io/class": 
                "profiles": ["inventory", "hardening", "vulnerability"], "hardeningBaselineRef": {"name": "nodes"},
                "schedule": "0 2 * * *", "jitter": "2h"}
 VOLUMES = [("evidence-store", {"driver": "secrets-store.csi.k8s.io", "readOnly": True, "volumeAttributes": {"secretProviderClass": "evidence-store"}}, None),
-           ("openbao-token", None, {"sources": [{"serviceAccountToken": {"audience": "openbao", "expirationSeconds": 600, "path": "token"}}]}), ("openbao-listener-ca", None, None)]
-MOUNTS = [("evidence-store", "/var/run/secrets/evidence-store", True), ("openbao-token", "/var/run/secrets/openova-token", True), ("openbao-listener-ca", "/etc/openbao-listener-ca", True)]
+           ("openbao-token", None, {"sources": [{"serviceAccountToken": {"audience": "openbao", "expirationSeconds": 600, "path": "token"}}]}), ("openbao-listener-ca", None, None), ("bus-password", {"driver": "secrets-store.csi.k8s.io", "readOnly": True, "volumeAttributes": {"secretProviderClass": "machine-controller-bus-e1"}}, None)]
+MOUNTS = [("evidence-store", "/var/run/secrets/evidence-store", True), ("openbao-token", "/var/run/secrets/openova-token", True), ("openbao-listener-ca", "/etc/openbao-listener-ca", True), ("bus-password", "/var/run/secrets/openova-bus", True)]
 PROFILE = "xccdf_org.ssgproject.content_profile_cis_level1_server"
 BASELINE = {"content": {"source": "complianceascode", "release": "0.1.82"},
             "profiles": [{"osFamily": "ubuntu", "osVersion": v, "profileId": PROFILE} for v in ("22.04", "24.04")]}

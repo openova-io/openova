@@ -3,6 +3,12 @@
 {{- default "chargeback" .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{/* "true" where nats.url is the bus of the platform (namespace nats-system) and no
+     other credential is named: the engine signs in with its own account there. */}}
+{{- define "chargeback.platformBus" -}}
+{{- if and (regexMatch "[.]nats-system([.:/]|$)" .Values.nats.url) (not .Values.nats.credsSecret) -}}true{{- end -}}
+{{- end -}}
+
 {{/* fully-qualified name */}}
 {{- define "chargeback.fullname" -}}
 {{- $name := include "chargeback.name" . -}}

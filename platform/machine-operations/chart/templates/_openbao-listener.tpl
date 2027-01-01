@@ -1,7 +1,7 @@
 {{- /*
 The OpenBao listener of the stage (SEC-330): the copy of the one helper of
-platform/secrets-lib (templates/_openbao-listener.tpl), which this chart does
-not depend on. tools/guards/cmd/openbao-plain-address holds the body of
+platform/secrets-lib (templates/_openbao-listener.tpl), under this chart's
+own name. tools/guards/cmd/openbao-plain-address holds the body of
 mops.openbao.listenerAddress identical to it.
 
 The stage is .Values.global.openbaoListenerStage (the bootstrap kit sets it

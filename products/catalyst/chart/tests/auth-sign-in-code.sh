@@ -38,7 +38,7 @@ wired() {
   is "mount" auth.yaml "$mount" '[{"name":"catalyst-api-token","mountPath":"/var/run/secrets/catalyst-api","readOnly":true}]'
   is "token" auth.yaml "$volume" '[{"name":"catalyst-api-token","projected":{"sources":[{"serviceAccountToken":{"path":"token","audience":"sign-in-codes","expirationSeconds":3600}}]}}]'
   is "no mail account in the environment" auth.yaml "[$ctr.env[] | select(.name == \"SMTP_*\") | .name] | join(\" \")" ""
-  is "no other volume" auth.yaml "[$pod.volumes[].name] | join(\" \")" "openova-secrets catalyst-api-token"
+  is "no other volume" auth.yaml "[$pod.volumes[].name] | join(\" \")" "bus-password openova-secrets catalyst-api-token"
   is "account" auth.yaml "$pod.serviceAccountName" auth
   is "pod label" auth.yaml '.spec.template.metadata.labels.app' org-auth
   is "policy rules" cnp.yaml '.spec.ingress | length' 2

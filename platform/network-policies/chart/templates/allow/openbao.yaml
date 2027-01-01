@@ -14,7 +14,8 @@ org-services, seaweedfs, axon, powerdns-admin, shared-data, crossplane-system,
 platform (the setup Job of the mail server stores the login of the notice
 service's sender), ate-system (the birth Jobs of the agent platform, kit
 slot 86, write its CA and signing pools), model-gateway (the Job
-model-meter-upstream-key of slot 81), ops-records (the binder Job of slot 83),
+model-meter-upstream-key of slot 81), nats-system (the birth Job of slot 07
+writes the passwords of the accounts of the message bus, SEC-664), ops-records (the binder Job of slot 83),
 machine-ops (the two controllers' erase and the runner Jobs' read of an
 enrolment credential, INF-460; the controllers' egress rule is in
 allow/machine-ops.yaml) and guacamole (the access controller's login, its
@@ -71,7 +72,7 @@ rule above covers their write of the two ConfigMaps.
 {{- define "allow.openbao.rules" }}
 {{- $both := dict "key" "io.cilium.k8s.policy.cluster" "operator" "Exists" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: notification}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}, {matchLabels: {io.kubernetes.pod.namespace: platform}}, {matchLabels: {io.kubernetes.pod.namespace: ate-system}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}, {matchLabels: {io.kubernetes.pod.namespace: ops-records}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: notification}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}, {matchLabels: {io.kubernetes.pod.namespace: platform}}, {matchLabels: {io.kubernetes.pod.namespace: ate-system}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}, {matchLabels: {io.kubernetes.pod.namespace: nats-system}}, {matchLabels: {io.kubernetes.pod.namespace: ops-records}}]
     toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - fromEndpoints:
       {{- range list "external-secrets-system" "openbao" "chargeback" "gitea" "harbor" "keycloak" "powerdns" }}

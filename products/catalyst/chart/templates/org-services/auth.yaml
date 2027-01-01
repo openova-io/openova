@@ -50,6 +50,7 @@ spec:
           ports:
             - containerPort: 8081
           env:
+            {{- include "openova.bus.env" (dict "account" "auth") | nindent 12 }}
             - name: PG_USER
               valueFrom:
                 secretKeyRef:
@@ -152,6 +153,7 @@ spec:
             runAsNonRoot: true
             runAsUser: 65534
           volumeMounts:
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
             - name: openova-secrets
               mountPath: /var/run/secrets/openova
               readOnly: true
@@ -159,6 +161,7 @@ spec:
               mountPath: /var/run/secrets/catalyst-api
               readOnly: true
       volumes:
+        {{- include "openova.bus.volume" (dict "account" "auth") | nindent 8 }}
         - name: openova-secrets
           csi:
             driver: secrets-store.csi.k8s.io

@@ -1,0 +1,5 @@
+{{- /* The account organization-controller of the message bus (SEC-664): its password, read from the secret store by this workload alone. */ -}}
+{{- if .Values.global.sovereignFQDN }}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "organization-controller") }}
+{{- end }}

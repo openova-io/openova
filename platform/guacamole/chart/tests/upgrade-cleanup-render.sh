@@ -74,7 +74,7 @@ STUB="$(printf '%s\n' "Service guacamole/access-controller" "ValidatingAdmission
 ACCESS="$(printf '%s\n' "$STUB" "ClusterRole /bp-guacamole-access-controller" "ClusterRoleBinding /bp-guacamole-access-controller" \
   "Deployment guacamole/access-controller" "Role guacamole/access-controller-leader-election" \
   "RoleBinding guacamole/access-controller-leader-election" "ServiceAccount guacamole/access-controller" \
-  "SecretProviderClass guacamole/access-recordings" "ConfigMap guacamole/access-review-rules" "ConfigMap guacamole/access-rdp-accounts")"
+  "SecretProviderClass guacamole/access-controller-bus-e1" "SecretProviderClass guacamole/access-recordings" "ConfigMap guacamole/access-review-rules" "ConfigMap guacamole/access-rdp-accounts")"
 
 fail() { echo "FAIL: $*"; exit 1; }
 

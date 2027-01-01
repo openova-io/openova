@@ -1,0 +1,16 @@
+{{- if and .Values.ingress .Values.ingress.marketplace .Values.ingress.marketplace.enabled -}}
+# The password of each service's account on the message bus (SEC-664), read from the secret store
+# by the service account of the service alone (platform/secrets-lib, openova.bus.*).
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "auth") }}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "billing") }}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "domain") }}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "org-notification") }}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "organizations") }}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "provisioning") }}
+{{- end }}

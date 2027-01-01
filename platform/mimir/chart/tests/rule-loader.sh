@@ -58,7 +58,8 @@ while IFS='=' read -r k v; do
   case "$k" in ''|'#'*) continue ;; esac
   sed -i "s|\${$k}|$v|g" "$TMP/hr-filled.yaml"
 done < "$vars"
-yq '.spec.values' "$TMP/hr-filled.yaml" > "$TMP/slot-values.yaml"
+yq '.spec.values' "$TMP/hr-filled.yaml" \
+  | sed -e 's|\${OPENBAO_LISTENER_STAGE:=\([^{}]*\)}|\1|g' > "$TMP/slot-values.yaml"
 if grep -q '\${' "$TMP/slot-values.yaml"; then
   fail "slot 23 passes a placeholder the fixture does not fill: $(grep '\${' "$TMP/slot-values.yaml")"
 fi

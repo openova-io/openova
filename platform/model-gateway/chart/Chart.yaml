@@ -18,6 +18,9 @@ appVersion: "v1.7.0"
 # their kinds: the CRDs and the controller come in the release of slot 81a, and
 # the objects of their kinds in the release of slot 81, which depends on it.
 dependencies:
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"
   - name: agentgateway-crds
     version: v1.7.0
     repository: "oci://cr.agentgateway.dev/charts"

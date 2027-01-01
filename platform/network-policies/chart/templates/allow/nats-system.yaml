@@ -18,13 +18,14 @@ chargeback (nats.Connect at products/chargeback/internal/bus/bus.go:105),
 admitted by the label app.kubernetes.io/name chargeback of the engine's pods
 alone, so the document renderer of that namespace stays off the bus,
 and the side-car falcosidekick of namespace falco, which publishes every event
-of the runtime sensor (falcosidekick.config.nats.hostport,
-platform/falco/chart/values.yaml line 125; CMP-101), and the operations
+of the runtime sensor (falcosidekick.nats.address,
+platform/falco/chart/values.yaml; CMP-101), and the operations
 controller of namespace machine-ops (--nats-url, which reads the phases of the
 migrated machines; INF-495), admitted by its own labels alone.
 The kubelet probes 8222 and 8081.
 Out: the API server (the JetStream controller reconciles the Stream and
-KeyValue objects).
+KeyValue objects); OpenBao (the birth Job of the release writes the passwords
+of the accounts of the bus; SEC-664).
 */ -}}
 {{- define "allow.nats-system.rules" }}
 ingress:
@@ -33,6 +34,8 @@ ingress:
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8222", protocol: TCP}, {port: "8081", protocol: TCP}]}]
 egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
 {{- end }}

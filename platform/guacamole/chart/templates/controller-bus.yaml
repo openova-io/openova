@@ -1,0 +1,5 @@
+{{- /* The account access-controller of the message bus (SEC-664): its password, read from the secret store by this workload alone. */ -}}
+{{- if include "bp-guacamole.controllerRendered" . }}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "access-controller") }}
+{{- end }}

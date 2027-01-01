@@ -137,6 +137,8 @@ components:
                                    # the dial and neither issuer becomes Ready. Same class as
                                    # sso-bridge and catalyst-system above
                                    # (tests/openbao-ingress.sh).
+      - nats-system                # SEC-664: the birth Job of bp-nats-jetstream (slot 07)
+                                   # writes the passwords of the accounts of the bus.
       - org-services               # SEC-212: the birth Job of platform/secrets-lib that
                                    # bp-catalyst-platform runs in org-services
                                    # (templates/org-services/org-services-secrets.yaml) writes
