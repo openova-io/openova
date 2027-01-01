@@ -1402,6 +1402,26 @@ func TestARemovalOfTheParentsOwnHoldsNothingUp(t *testing.T) {
 	}
 }
 
+// The time the parent freed the cloud key is no hold: the report is stored as
+// the parent gave it, and the release is done.
+func TestAFreedCloudKeyHoldsNothingUp(t *testing.T) {
+	const at = "2026-12-31T00:00:00Z"
+	reply := strings.TrimSuffix(released, "}") + `,"credentialFreedAt":"` + at + `"}`
+	var rep report
+	if err := json.Unmarshal([]byte(reply), &rep); err != nil || rep.CredentialFreedAt != at || len(rep.left()) != 0 {
+		t.Fatalf("%+v, %v, left %v", rep, err, rep.left())
+	}
+	f := newFixture(t, "supplied")
+	f.identity.revoked = true
+	f.reply = reply
+	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
+		t.Fatal(err)
+	}
+	if f.calls != 1 || f.store.data[reportPath]["report"] != reply || f.status()[subKey("release-call")] != "done" {
+		t.Fatalf("parent calls %d, report %v, status %v", f.calls, f.store.data[reportPath], f.status())
+	}
+}
+
 func TestReleaseCallRefusesAReportThatHolds(t *testing.T) {
 	// The parent used the token with 200 or 500 held-after-release: the report
 	// is stored, the step fails for good, and a rerun judges the stored report

@@ -1,0 +1,121 @@
+{{- /*
+The API on 8080, and the settings of it and of each job. It ends itself while a store does not answer, so
+it restarts until the stores of a fresh install are up. The settings that name the file of a secret are a
+ConfigMap and not entries of env: the policy secret-not-in-env reads their names as secrets.
+*/ -}}
+{{- if include "cinova.ready" . }}
+{{- $clients := include "cinova.clients" . | fromJson }}
+{{- range $client, $needs := $clients }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $.Release.Name }}-{{ $client }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "cinova.labels" (dict "root" $ "component" $client) | nindent 4 }}
+data:
+  {{- range $name, $value := include "cinova.settings" (dict "root" $ "keys" $needs.keys) | fromJson }}
+  {{ $name }}: {{ $value | quote }}
+  {{- end }}
+---
+{{- end }}
+{{- $api := dict "root" . "keys" $clients.api.keys }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cinova.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "cinova.selector" (dict "root" . "component" "api") | nindent 4 }}
+  ports:
+    - {name: http, port: 8080, targetPort: http, protocol: TCP}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cinova.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  # Not a value: the limit on model calls (models.maxConcurrent) counts in one process.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "cinova.selector" (dict "root" . "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cinova.labels" (dict "root" . "component" "api") | nindent 8 }}
+        {{- include "cinova.cacheLabel" $api | trim | nindent 8 }}
+      annotations:
+        # The API reads its settings only when it starts. Its secrets need no such line: another path is
+        # another class, and so another volume.
+        checksum/config: {{ include "cinova.settings" $api | sha256sum | trunc 16 | quote }}
+    spec:
+      {{- include "cinova.pod" . | nindent 6 }}
+      securityContext:
+        {{- include "cinova.podSecurity" (dict "uid" 65534 "gid" 65534) | nindent 8 }}
+      containers:
+        - name: api
+          image: {{ include "cinova.image" (dict "root" . "program" "api") }}
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: {{ .Release.Name }}-api
+          ports:
+            - {name: http, containerPort: 8080, protocol: TCP}
+          # It listens only after its migrations: five minutes before the liveness probe counts.
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+          securityContext:
+            {{- include "cinova.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            {{- include "cinova.mounts" $api | nindent 12 }}
+      volumes:
+        {{- include "cinova.volumes" $api | trim | nindent 8 }}
+{{- with include "cinova.publicHost" . }}
+---
+{{- /* Only these two paths are public: the API serves /internal/v1 on the same port. */}}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $.Release.Name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "cinova.labels" (dict "root" $ "component" "api") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $.Values.route.parentRef.name | quote }}
+      namespace: {{ $.Values.route.parentRef.namespace | quote }}
+      {{- with $.Values.route.parentRef.sectionName }}
+      sectionName: {{ . | quote }}
+      {{- end }}
+  hostnames:
+    - {{ . | quote }}
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /api/v1}
+        - path: {type: Exact, value: /healthz}
+      backendRefs:
+        - name: {{ $.Release.Name }}
+          port: 8080
+{{- end }}
+{{- end }}

@@ -58,7 +58,7 @@ func productOfApplication(application string) string {
 // refusedJobKey names the one Job of a refused product of an order: a second
 // delivery of the order finds it and records nothing twice.
 func refusedJobKey(tenantID, product string) string {
-	return "order-refused-" + tenantID + "-" + product
+	return store.RefusedJobPrefix + tenantID + "-" + product
 }
 
 // refusedSentence tells the customer what happened, in plain words.

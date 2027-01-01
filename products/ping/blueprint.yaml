@@ -1,0 +1,262 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-ping
+  annotations:
+    # No build publishes the images of Ping yet, so no release can install it. The change that
+    # publishes them removes this annotation and makes the visibility below `listed`.
+    catalyst.openova.io/image-state: not-built
+spec:
+  # In step with products/ping/chart/Chart.yaml (chart/tests/render.sh checks it).
+  version: 0.1.0
+  class: application
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: Ping
+    summary: Peer-to-peer money transfer settled in USDC on Solana, claimed by a link. Installs on the test network.
+    description: The back-end services of Ping, the claim pages, the public site, the back office behind the sign-in gate and the scheduled jobs. Needs four PostgreSQL databases, ordered beside it, two Valkey instances, ordered before it, and a provider of text messages, which carry the sign-in code.
+    tags: [payments, money-transfer, usdc, solana]
+  # Ordered as part of an installation, never bought on the storefront.
+  storefront:
+    sold: false
+  owner:
+    team: ping
+    contact: platform@openova.io
+  # Four databases, each owned by its login role: the services run their migrations with it. The
+  # chart reads only the files of each binding, so they may lie on one server or on four
+  # (products/ping/README.md, "The order"). The two caches are Applications of bp-valkey-instance,
+  # ordered before and named in `cache`: that Blueprint offers no capability to require here.
+  requires:
+    - capability: postgres
+      contract: v1
+      alias: ledger
+    - capability: postgres
+      contract: v1
+      alias: offramp
+    - capability: postgres
+      contract: v1
+      alias: transfer
+    - capability: postgres
+      contract: v1
+      alias: usersvc
+  manifests:
+    chart: bp-ping
+  topology:
+    # One region: a cache instance runs once, on one volume.
+    supported: [singleton]
+    defaults: {single-region: singleton, multi-region: singleton}
+    perTopology:
+      singleton:
+        placement:
+          # In the Organization's own namespace on the host, as bp-agenity.
+          tier: ''
+          clusters: [A]
+          roles: {A: singleton}
+  # The chart takes the host of each entry point from the endpoint of the same name.
+  endpoints:
+    - name: app
+      hostnameTemplate: '{{.AppName}}.{{.OrgDomain}}'
+      port: 443
+      protocol: https
+      tls: true
+      visibility: public
+      launchDefault: true
+    - name: api
+      hostnameTemplate: '{{.AppName}}-api.{{.OrgDomain}}'
+      port: 443
+      protocol: https
+      tls: true
+      visibility: public
+    - name: site
+      hostnameTemplate: '{{.AppName}}-site.{{.OrgDomain}}'
+      port: 443
+      protocol: https
+      tls: true
+      visibility: public
+    # Behind the sign-in gate; answers once services.back-office.enabled is true.
+    - name: back-office
+      hostnameTemplate: '{{.AppName}}-office.{{.OrgDomain}}'
+      port: 443
+      protocol: https
+      tls: true
+      visibility: public
+      ssoEnabled: true
+  # No spec.sso: it could only name the realm of the platform or one built from the name of the
+  # Organization, and neither is sure to exist or to hold the staff. The chart reads gate.realm, which
+  # the platform supplies.
+  multiInstance:
+    enabled: false
+  # The parameters of an Application of bp-ping: each is a value of the chart of the same name
+  # (products/ping/chart/values.yaml). The application controller refuses any other. Two are
+  # left out on purpose. `global`: whoever orders could point the images at a registry of his own.
+  # `gate.realm` and `gate.issuerURL`: where the staff of an installation is, the platform knows, and
+  # bp-sso-bridge refuses the client of the gate in the realm of another Organization.
+  configSchema:
+    type: object
+    additionalProperties: false
+    properties:
+      bindings:
+        type: object
+        description: "Written by the application controller from the bound capabilities."
+        x-catalyst-ui-hint: hidden
+      cache:
+        type: object
+        additionalProperties: false
+        properties:
+          instance:
+            type: string
+            maxLength: 45
+            pattern: '^([a-z]([a-z0-9-]*[a-z0-9])?)?$'
+            default: ""
+            description: "The release name of a bp-valkey-instance of the profile durable, for all services but auth. Ping does not run without it; its Application names the instance in spec.dependsOn."
+          authInstance:
+            type: string
+            maxLength: 45
+            pattern: '^([a-z]([a-z0-9-]*[a-z0-9])?)?$'
+            default: ""
+            description: "A second one, for auth alone: who is signed in."
+      secretsBirth:
+        type: object
+        additionalProperties: false
+        properties:
+          enabled: {type: boolean, default: false, description: "The Job that makes the random values of Ping in OpenBao. Without them no service starts."}
+      functionTest:
+        type: object
+        additionalProperties: false
+        properties:
+          enabled: {type: boolean, default: false, description: "The Pod of helm test."}
+      hosts:
+        type: object
+        additionalProperties: false
+        description: "Host names of your own per entry point, each directly under the domain of the Organization; without one, the endpoint's host."
+        properties:
+          app: {type: array, uniqueItems: true, items: {type: string, maxLength: 253, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?$'}, description: "The app, the claim pages and the API."}
+          api: {type: array, uniqueItems: true, items: {type: string, maxLength: 253, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?$'}, description: "The API alone."}
+          site: {type: array, uniqueItems: true, items: {type: string, maxLength: 253, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?$'}, description: "The public site."}
+          backOffice: {type: array, maxItems: 1, items: {type: string, maxLength: 253, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?$'}, description: "Staff only, behind the sign-in gate."}
+      # A closed list, the same in values.schema.json and in the helper ping.names of the chart: a name
+      # that is not here could change what runs, or who gets a secret.
+      settings:
+        type: object
+        additionalProperties: false
+        description: "What an installation may choose for the services. products/ping/README.md says why each is here and what is refused."
+        properties:
+          LOG_LEVEL: {type: string, pattern: '^(debug|info|warn|error)$', default: info}
+          TRUSTED_PROXY_HOPS: {type: string, pattern: '^0$', default: "0", description: "No address of a caller is believed. No other value until the gateway passes the real one on."}
+          VENDORS_LIVE: {type: string, pattern: '^(true|false)$', default: "false", description: "true: the money is real. Only with SOLANA_CLUSTER mainnet-beta."}
+          SOLANA_CLUSTER: {type: string, pattern: '^(devnet|mainnet-beta)$', default: devnet, description: "devnet is the test network."}
+          SOLANA_RPC_URL: {type: string, pattern: '^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$', not: {pattern: '(^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$'}, default: "", description: "The node of the server's own work. Empty: that of SOLANA_CLUSTER."}
+          DEVNET_SOLANA_RPC_URL: {type: string, pattern: '^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$', not: {pattern: '(^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$'}, default: "", description: "A node of your own, https and a host alone. One with a key in its address is a credential: name it under vendors."}
+          MAINNET_SOLANA_RPC_URL: {type: string, pattern: '^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$', not: {pattern: '(^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$'}, default: "", description: "The same for the main network."}
+          OFFRAMP_TREASURY_USDC_ADDRESS: {type: string, pattern: '^([1-9A-HJ-NP-Za-km-z]{32,44})?$', default: "", description: "Where the money of a payout is collected. Payouts need it."}
+          MIN_APP_BUILD_IOS: {type: string, pattern: '^([1-9][0-9]{0,8})?$', default: "", description: "The lowest build of the iPhone app that may move money, a whole number. The main network needs it."}
+          MIN_APP_BUILD_ANDROID: {type: string, pattern: '^([1-9][0-9]{0,8})?$', default: "", description: "The same for the Android app."}
+        patternProperties:
+          '^[A-Z]{2,20}_API_BASE_URL$': {type: string, pattern: '^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$', not: {pattern: '(^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$'}, description: "The address of a provider named in vendors, https and a host alone."}
+      vendors:
+        type: object
+        description: "The outside providers of this installation and every host outside the cluster, each under a name of your choice. products/ping/README.md explains an entry."
+        propertyNames: {pattern: '^[a-z][a-z0-9-]{0,29}$'}
+        additionalProperties:
+          type: object
+          additionalProperties: false
+          required: [services]
+          anyOf:
+            - required: [credentials]
+            - {required: [hosts], properties: {hosts: {minItems: 1}}}
+          properties:
+            enabled: {type: boolean, default: false}
+            services:
+              type: array
+              minItems: 1
+              uniqueItems: true
+              items: {enum: [auth, claim, compliance, config, earn-vault, fx, gamification, notify, offramp, wallet, web-claim]}
+              description: "The services that get the credentials and may call the hosts."
+            hosts:
+              type: array
+              uniqueItems: true
+              items: {type: string, maxLength: 253, pattern: '^((DEVNET_|MAINNET_)?SOLANA_RPC_URL|[A-Z]{2,20}_API_BASE_URL|([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})$', not: {pattern: '(^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$'}}
+              description: "What those services call on port 443: a host outside the cluster, or the setting that holds its address. A name inside the cluster is refused."
+            credentials:
+              type: object
+              minProperties: 1
+              propertyNames: {pattern: '^((DEVNET_|MAINNET_)?SOLANA_RPC_URL|BACK_OFFICE_ADMIN_TOKEN|GITHUB_RELEASE_TOKEN|[A-Z]{2,20}_(ACCESS_TOKEN|ACCOUNT_SID|API_KEY|API_PASSWORD|APP_ID|APP_SECRET|AUTH_TOKEN|FROM_NUMBER|MID|PHONE_NUMBER_ID|PROFILE_ID|SECRET_KEY|SIGNING_SECRET|USERNAME|VERIFY_SID|WEBHOOK_SECRET|WEBHOOK_SECRET_HASH))$'}
+              additionalProperties: {type: string, pattern: '^[a-z][a-z0-9-]{0,39}$'}
+              description: "Variable of the service to the name of an entry of the Organization's credential store, never its value. A closed list: for a provider the first word is free, the rest is not."
+      gate:
+        type: object
+        additionalProperties: false
+        properties:
+          allowedGroups:
+            type: array
+            items: {type: string, pattern: '^/?[A-Za-z0-9][A-Za-z0-9._/-]*$'}
+            description: "Groups of the realm whose members may open the back office. Give each a name no other Organization of the realm has: the sign-in carries the short name alone."
+      services:
+        type: object
+        additionalProperties: false
+        properties:
+          back-office:
+            type: object
+            additionalProperties: false
+            properties:
+              enabled: {type: boolean, default: false, description: "The back office behind the sign-in gate. Its image must hold Ping's change 409: an older one sends the staff's token to another installation of Ping. products/ping/README.md, Back office."}
+          offramp:
+            type: object
+            additionalProperties: false
+            properties:
+              enabled: {type: boolean, default: false, description: "Payouts to banks and wallets. Only with a provider among the vendors and settings.OFFRAMP_TREASURY_USDC_ADDRESS, and not on the main network."}
+      jobs:
+        type: object
+        additionalProperties: false
+        properties:
+          items:
+            type: object
+            additionalProperties: false
+            description: "Which scheduled jobs run."
+            properties:
+              grid-scan:
+                type: object
+                additionalProperties: false
+                properties:
+                  enabled: {type: boolean, default: false}
+              receive-scan:
+                type: object
+                additionalProperties: false
+                properties:
+                  enabled: {type: boolean, default: false}
+      testPhones:
+        type: object
+        additionalProperties: false
+        description: "A fixed sign-in code for named test phones, so a back door: only on a test installation."
+        properties:
+          enabled: {type: boolean, default: false}
+          numbers:
+            type: array
+            maxItems: 10
+            items: {type: string, pattern: '^\+447700900[0-9]{3}$'}
+            default: []
+            description: "Complete numbers from +447700900000 to +447700900999, the range reserved for fiction."
+    # What the render would refuse later, refused with the order.
+    allOf:
+      - description: "The back office needs a group: without one the gate would admit the whole realm."
+        if: {required: [services], properties: {services: {required: [back-office], properties: {back-office: {required: [enabled], properties: {enabled: {const: true}}}}}}}
+        then: {required: [gate], properties: {gate: {required: [allowedGroups], properties: {allowedGroups: {minItems: 1}}}}}
+      - description: "Payouts need the address that collects the money."
+        if: {required: [services], properties: {services: {required: [offramp], properties: {offramp: {required: [enabled], properties: {enabled: {const: true}}}}}}}
+        then: {required: [settings], properties: {settings: {required: [OFFRAMP_TREASURY_USDC_ADDRESS], properties: {OFFRAMP_TREASURY_USDC_ADDRESS: {minLength: 1}}}}}
+      - description: "No payouts on the main network: the chart makes no backup of their record."
+        if: {required: [services], properties: {services: {required: [offramp], properties: {offramp: {required: [enabled], properties: {enabled: {const: true}}}}}}}
+        then: {properties: {settings: {properties: {SOLANA_CLUSTER: {const: devnet}}}}}
+      - description: "Real money is not paid for test money."
+        if: {required: [settings], properties: {settings: {required: [VENDORS_LIVE], properties: {VENDORS_LIVE: {const: "true"}}}}}
+        then: {properties: {settings: {required: [SOLANA_CLUSTER], properties: {SOLANA_CLUSTER: {const: mainnet-beta}}}}}
+      - description: "On the main network an app that is too old is told to update: the lowest build of each is needed."
+        if: {required: [settings], properties: {settings: {required: [SOLANA_CLUSTER], properties: {SOLANA_CLUSTER: {const: mainnet-beta}}}}}
+        then: {properties: {settings: {required: [MIN_APP_BUILD_IOS, MIN_APP_BUILD_ANDROID], properties: {MIN_APP_BUILD_IOS: {minLength: 1}, MIN_APP_BUILD_ANDROID: {minLength: 1}}}}}
+      - description: "Test phones need a number, and only the test network has them."
+        if: {required: [testPhones], properties: {testPhones: {required: [enabled], properties: {enabled: {const: true}}}}}
+        then:
+          properties:
+            testPhones: {required: [numbers], properties: {numbers: {minItems: 1}}}
+            settings: {properties: {SOLANA_CLUSTER: {const: devnet}}}

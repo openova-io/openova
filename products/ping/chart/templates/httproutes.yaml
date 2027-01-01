@@ -1,0 +1,47 @@
+{{- /*
+One HTTPRoute per public entry point that has a host, with exactly the paths of `routes`.
+ping.routed refuses a route to a service that must stay inside. A path matches whole segments:
+/users is /users and /users/..., not /usersabc.
+A request for the claim pages loses its header Upgrade: they use no such connection, and before 15.5.16
+Next.js passes one on to an address the caller chooses, inside the cluster too (GHSA-c4j6-fc7j-m34r).
+*/ -}}
+{{- if include "ping.bindings" . | fromJson }}
+{{- $routed := include "ping.routed" . | fromJsonArray }}
+{{- range $entry, $rules := .Values.routes }}
+{{- $hosts := include "ping.hosts" (dict "root" $ "entry" $entry) | fromJsonArray }}
+{{- if $hosts }}
+{{- $args := dict "root" $ "component" (kebabcase $entry | printf "route-%s") }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+spec:
+  parentRefs:
+    {{- include "ping.parentRefs" (dict "root" $ "hosts" $hosts) | nindent 4 }}
+  hostnames:
+    {{- toYaml $hosts | nindent 4 }}
+  rules:
+    {{- range $rules }}
+    {{- if has .service $routed }}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ .path | quote }}
+      {{- if eq .service "web-claim" }}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove: [Upgrade]
+      {{- end }}
+      backendRefs:
+        - name: {{ include "ping.name" (dict "root" $ "component" .service) }}
+          port: 80
+    {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

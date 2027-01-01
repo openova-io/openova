@@ -896,6 +896,9 @@ type report struct {
 	// What the parent removes by itself after the release. It gives it to an
 	// owner session, not in the answer to the release, and it holds nothing up.
 	ToRemove []string `json:"toRemove"`
+	// When the parent was told that the released Sovereign is decommissioned.
+	// It is set only after the release, and it holds nothing up.
+	CredentialFreedAt string `json:"credentialFreedAt"`
 }
 
 // usedElsewhere tells whether something beside the Sovereign may use the key
