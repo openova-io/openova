@@ -12,7 +12,9 @@
 #      In the second region of the shared mode they name the follower there.
 #   4. A completed Backup for this version is used again for 24 hours; an older
 #      one, one that failed, one of another version and one of another Cluster are
-#      not. The record of the way back is written last, and once.
+#      not. Neither is one whose label was taken off, which is how the guide ends a
+#      way back; the Backup and the record both carry the label it selects them by.
+#      The record of the way back is written last, and once.
 #   5. The new image of the session store is run beside the running store, and
 #      only when the image changes.
 #   6. The Jobs hold what the admission policies of a Sovereign ask of a Pod: no
@@ -52,16 +54,17 @@ swap() { # <lookup expression> <value>
   sed -i "s|$1|$2|" "$guard"
 }
 # The running installation: <core tag> <store image> <namespace/name of its
-# Cluster, or none> <archive: yes or no> <Backup: label cluster phase hours since
-# its end, or none> [name of the ConfigMap that is there]
+# Cluster, or none> <archive: yes or no> <Backup: label (- for a Backup without it)
+# cluster phase hours since its end, or none> [name of the ConfigMap that is there]
 running() {
-  local archive='(dict)' backups='(dict)' spec ended
+  local archive='(dict)' backups='(dict)' spec ended labels='(dict)'
   [ "$4" = no ] || archive='(dict "barmanObjectStore" (dict "serverName" "x"))'
   if [ "$5" != none ]; then
     read -r label cluster phase hours <<< "$5"
     ended="$(jq -nr --argjson h "$hours" 'now - $h * 3600 | floor | todate')"
+    [ "$label" = - ] || labels="(dict \"catalyst.openova.io/before-harbor\" \"$label\")"
     spec="(dict \"cluster\" (dict \"name\" \"$cluster\"))"
-    backups="(dict \"items\" (list (dict \"metadata\" (dict \"name\" \"earlier\" \"labels\" (dict \"catalyst.openova.io/before-harbor\" \"$label\")) \"spec\" $spec \"status\" (dict \"phase\" \"$phase\" \"stoppedAt\" \"$ended\"))))"
+    backups="(dict \"items\" (list (dict \"metadata\" (dict \"name\" \"earlier\" \"labels\" $labels) \"spec\" $spec \"status\" (dict \"phase\" \"$phase\" \"stoppedAt\" \"$ended\"))))"
   fi
   rm -rf "$tmp/chart"; cp -r "$chart_dir" "$tmp/chart"
   swap 'lookup "apps/v1" "Deployment" $ns (printf "%s-core" $full)' \
@@ -159,7 +162,7 @@ expect "a version that cannot be read counts as another one" "$all" "$(kinds)"
 echo "Case 4: a second attempt keeps the backup of the first"
 only="ConfigMap/earlier Job/harbor-session-store-image"
 for case in "$slug harbor-pg completed 1|$only" "$slug harbor-pg completed 23|$only" "$slug harbor-pg completed 25|$all" "$slug harbor-pg completed 900|$all" \
-  "$slug harbor-pg failed 1|$all" "v2-15-0 harbor-pg completed 1|$all" "$slug other-pg completed 1|$all"; do
+  "$slug harbor-pg failed 1|$all" "v2-15-0 harbor-pg completed 1|$all" "$slug other-pg completed 1|$all" "- harbor-pg completed 1|$all"; do
   running "$old" "$old_store" harbor/harbor-pg yes "${case%|*}"
   render "$tmp/chart" || fail "does not render: $(cat "$tmp/err")"
   expect "a Backup '${case%|*}' hours ago" "${case#*|}" "$(kinds)"
@@ -168,9 +171,12 @@ running "$old" "$old_store" harbor/harbor-pg yes "$slug harbor-pg completed 1" e
 render "$tmp/chart" || fail "does not render: $(cat "$tmp/err")"
 expect "the record of the first attempt keeps its time" "Job/harbor-session-store-image" "$(kinds)"
 
-echo "Case 5: the image of the session store"
 running "$old" "$old_store" harbor/harbor-pg yes none
 render "$tmp/chart"
+expect "the label that the guide takes off finds the Backup and the record" "Backup/$backup ConfigMap/$backup" \
+  "$(q 'select(.metadata.labels | has("catalyst.openova.io/before-harbor")) | .kind + "/" + .metadata.name' | sort | paste -sd ' ')"
+
+echo "Case 5: the image of the session store"
 job='select(.metadata.name == "harbor-session-store-image")'
 expect "the new image, started once" "$store valkey-server --version" "$(q "$job | .spec.template.spec.containers[0] | .image + \" \" + (.command | join(\" \"))")"
 want="$(helm template harbor "$chart_dir" -n harbor --show-only charts/harbor/templates/redis/statefulset.yaml | yq -o=json -I=0 '.spec.selector.matchLabels | to_entries | sort_by(.key)')"
