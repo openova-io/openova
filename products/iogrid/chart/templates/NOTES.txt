@@ -1,0 +1,2 @@
+{{ if not .Values.bindings }}bp-iogrid installed nothing: no database is bound. An order of the catalog binds them; whoever installs by hand names them in `bindings` (README.md, "Order it").
+{{ end }}
