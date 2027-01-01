@@ -6,13 +6,17 @@ of the other region); the Pods of the Organizations on 8080, for the notices of
 a product (SVC-612); the shared Gateway, for the public route of a parent
 Sovereign; the kubelet's probes; the CNPG operator on the instance manager's
 port 8000; the mail server's pods of namespace platform on 2525, with their
-delivery reports (a Sovereign that sends for others).
+delivery reports (a Sovereign that sends for others); the collector of namespace
+opentelemetry on 9187, the metrics of the database instance, on which the alert
+of a database that does not archive stands.
 
 Out: OpenBao for the birth and binder Jobs; NATS (its events); Valkey (its quota
 counters); the mail server of namespace platform on the submission port; the
 API server (TokenReview, the CNPG instance manager, the Jobs). A Sovereign that
 hands its mail to a parent calls one HTTPS address outside the cluster: the
-chart's own policy opens that, by name, and only in that mode.
+chart's own policy opens that, by name, and only in that mode. The pods of the
+database alone: the object store, for the archive and the daily backup (the
+cloud's, or the S3 gateway of namespace seaweedfs).
 
 Written from the charts, not yet from a measured flow report: the 24-hour audit
 run is its proof (platform/network-policies/audit/README.md).
@@ -29,6 +33,8 @@ ingress:
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: platform, app.kubernetes.io/name: bp-stalwart-sovereign}}]
     toPorts: [{ports: [{port: "2525", protocol: TCP}]}]
 egress:
@@ -42,5 +48,11 @@ egress:
     toPorts: [{ports: [{port: "587", protocol: TCP}]}]
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+pods:
+  - matchLabels: {cnpg.io/podRole: instance}
+    egress:
+      {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 6 }}
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

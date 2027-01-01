@@ -37,6 +37,12 @@ catalyst.openova.io/blueprint: bp-notification
 {{- if eq .Values.mailMode "parent" -}}parent{{- else -}}own{{- end -}}
 {{- end -}}
 
+{{/* "true" when the release installs the service: always, or with onlyWhenUsed (the
+     kit) on a Sovereign that has a use for it. */}}
+{{- define "notification.installed" -}}
+{{- if or (not .Values.onlyWhenUsed) .Values.offer.domain (eq .Values.mailMode "parent") -}}true{{- end -}}
+{{- end -}}
+
 {{/* "true" when this Sovereign serves children (and so has a mail way). */}}
 {{- define "notification.offer" -}}
 {{- if and (eq (include "notification.mode" .) "own") .Values.offer.domain -}}true{{- end -}}
@@ -116,15 +122,25 @@ carries its notice in the envelope, and the mail server is one of the cluster. *
 {{- printf "%s@%s" (include "notification.pivotImage" (dict "repo" .Values.image.repository "tag" "" "root" .)) .Values.image.digest -}}
 {{- end -}}
 
+{{/* poolDomains as a JSON list: the kit hands it by commas. */}}
+{{- define "notification.poolDomains" -}}
+{{- $names := list -}}
+{{- range splitList "," (.Values.poolDomains | default "") -}}
+{{- with trim . }}{{- $names = append $names . }}{{- end -}}
+{{- end -}}
+{{- $names | toJson -}}
+{{- end -}}
+
 {{/* The names no product may send from, by commas. The service adds the domains
      it sends from itself (offer.domain). */}}
 {{- define "notification.reservedDomains" -}}
 {{- $names := list .Values.global.sovereignFQDN -}}
 {{- range .Values.parentDomains -}}{{- $names = append $names .name -}}{{- end -}}
-{{- concat $names .Values.senderDomains.reserved | uniq | join "," -}}
+{{- concat $names (include "notification.poolDomains" . | fromJsonArray) .Values.senderDomains.reserved | uniq | join "," -}}
 {{- end -}}
 
-{{/* What the chart refuses. Called by the Deployment, which always renders. */}}
+{{/* What the chart refuses. Called in the file of the Deployment, before the
+     question whether the service is installed. */}}
 {{- define "notification.validate" -}}
 {{- $v := .Values -}}
 {{- if not (has $v.mailMode (list "local" "relay" "none" "parent")) }}{{ fail (printf "mailMode must be local, relay, none or parent, not %q" $v.mailMode) }}{{ end -}}
@@ -147,6 +163,9 @@ carries its notice in the envelope, and the mail server is one of the cluster. *
 {{- $name := "" -}}
 {{- if kindIs "map" $domain }}{{ $name = $domain.name | default "" | toString }}{{ end -}}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" $name) }}{{ fail (printf "parentDomains: each entry needs a name that is a domain name, not %q" $name) }}{{ end -}}
+{{- end -}}
+{{- range $domain := include "notification.poolDomains" . | fromJsonArray -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" $domain) }}{{ fail (printf "poolDomains: %q is no domain name" $domain) }}{{ end -}}
 {{- end -}}
 {{- range $domain := $v.senderDomains.reserved -}}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" ($domain | toString)) }}{{ fail (printf "senderDomains.reserved: %q is no domain name" ($domain | toString)) }}{{ end -}}

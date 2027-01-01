@@ -321,7 +321,8 @@ paths:
         once. Then `oldKey` says how long the former record stays published, for
         the mails that are still on their way. A key whose record never comes
         never takes over. While a next key waits, another one is refused; `GET
-        /v1/sender-domain` shows the one that waits.
+        /v1/sender-domain` shows the one that waits. A domain that has become one
+        of the Sovereign's own gets no further key.
       x-exposure: cluster
       servers:
         - url: http://notification.notification.svc
@@ -341,6 +342,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/InvalidRegistration'
         '429':
           description: "`quota-exceeded`: this Organization asked for a key less than 10 seconds ago"
           headers:
@@ -926,6 +929,14 @@ components:
             or the Sovereign itself uses the domain. `unusable`: the service
             cannot open the key.
           enum: [pending, verified, taken, unusable]
+        reserved:
+          type: boolean
+          description: |
+            Only with `taken`, and then `true`: the domain is one of the
+            Sovereign's own, or lies above or below one. That also happens to a
+            domain that was in use before the Sovereign got it. No record and no
+            key changes it: name another domain. Absent when another product
+            uses the domain.
         checkedAt:
           type: string
           format: date-time
