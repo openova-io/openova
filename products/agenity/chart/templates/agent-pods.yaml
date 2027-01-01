@@ -6,8 +6,12 @@ The workspace gets no right in the cluster. It asks this program with a token
 that is good for nothing else (statefulset.yaml, volume pods-token), and the
 program alone has the right to Pods, in this namespace. That right is exactly
 the five verbs below: the platform's admission rule knows the program by its
-account and holds each Pod it creates to one form. That rule, and the rule for
-what an agent's Pod may call, are the platform's and not of this chart.
+account and holds each Pod it creates to one form, without a claim and without
+a Secret, a pull secret included (ADR-0051). That rule, and the rule for
+what an agent's Pod may call, are the platform's and not of this chart. An
+install on a cluster without them stops: the right to create Pods alone reaches
+every Secret, volume and account of the namespace. A render without a cluster
+(helm template, helm lint) cannot ask and goes on.
 
 An agent's Pod carries the label app.kubernetes.io/component: agent-pod. This
 program and the workspace never do.
@@ -17,6 +21,15 @@ program and the workspace never do.
 {{- fail "agentPods.enabled needs networkPolicy.enabled and a cluster with Cilium: without the rules below every Pod of the namespace reaches the program that creates Pods" }}
 {{- end }}
 {{- $name := include "agenity.podsName" . }}
+{{- if lookup "v1" "Namespace" "" .Release.Namespace }}
+{{- $rules := "admissionregistration.k8s.io/v1" }}
+{{- with include "agenity.agentPodsUnheld" (dict "account" (include "agenity.podsAccount" .)
+      "policy" (lookup $rules "ValidatingAdmissionPolicy" "" "agent-pods")
+      "binding" (lookup $rules "ValidatingAdmissionPolicyBinding" "" "agent-pods")
+      "fence" (lookup "cilium.io/v2" "CiliumNetworkPolicy" $.Release.Namespace "agent-pod-fence")) }}
+{{- fail (printf "agentPods.enabled: %s" .) }}
+{{- end }}
+{{- end }}
 {{- $most := .Values.agentPods.most }}
 {{- $tag := toString (.Values.agentPods.image.tag | default "") }}
 {{- if or (not $tag) (eq $tag "latest") }}
@@ -29,6 +42,13 @@ program and the workspace never do.
 {{- end }}
 {{- if gt (int $most.cpus) 2 }}
 {{- fail (printf "agentPods.most.cpus is %v: 2 at most, a Pod asks for a quarter of its processors and no Pod asks for more than 500m" $most.cpus) }}
+{{- end }}
+{{- $ask := .Values.agentPods.ask }}
+{{- if gt (int (trimSuffix "m" $ask.cpu)) 500 }}
+{{- fail (printf "agentPods.ask.cpu is %s: no Pod asks for more than 500m" $ask.cpu) }}
+{{- end }}
+{{- if gt (int $ask.memoryMiB) (int $most.memoryMiB) }}
+{{- fail (printf "agentPods.ask.memoryMiB is %v: more than agentPods.most.memoryMiB, %v" $ask.memoryMiB $most.memoryMiB) }}
 {{- end }}
 apiVersion: v1
 kind: ServiceAccount
@@ -132,6 +152,12 @@ spec:
             - --most-memory={{ int $most.memoryMiB }}
             - --most-disk={{ required "agentPods.most.disk: write a size, for example 10Gi" $most.disk }}
             - --most-pods={{ int $most.pods }}
+            {{- with $ask.cpu }}
+            - --ask-cpu={{ . }}
+            {{- end }}
+            {{- with int $ask.memoryMiB }}
+            - --ask-memory={{ . }}
+            {{- end }}
           ports:
             - name: orders
               containerPort: 9091
@@ -154,6 +180,10 @@ spec:
 # each call shows a credential, and on no other: the page stays closed to it.
 # The Organization's own policy admits every Pod of the namespace to every
 # port, so the closed ones are denied, and a deny wins.
+# Not closed: a Pod that was made in this namespace with the two labels of an
+# agent of this installation, and one in the namespace of the same name of
+# another region where a rule of somebody else admits that region. This chart
+# does not know its cluster's name, and to the port they need a credential too.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -174,6 +204,8 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
             app.kubernetes.io/component: agent-pod
+            # Its own agents: a second installation in the namespace has agents too.
+            agenity.org/pods-of: {{ include "agenity.fullname" . | quote }}
           matchExpressions:
             - key: vcluster.loft.sh/managed-by
               operator: DoesNotExist
@@ -201,7 +233,8 @@ spec:
             - port: "1"
               endPort: 65535
               protocol: UDP
-    # The port itself, for every Pod that is no agent's Pod of this namespace.
+    # The port itself, for every Pod that is no agent's Pod of this
+    # installation in this namespace.
     # A Pod of the vCluster has the labels it was given there: they prove
     # nothing.
     - fromEndpoints:
@@ -221,6 +254,12 @@ spec:
               operator: NotIn
               values:
                 - agent-pod
+        - matchExpressions:
+            {{- include "agenity.anyPod" . | nindent 12 }}
+            - key: agenity.org/pods-of
+              operator: NotIn
+              values:
+                - {{ include "agenity.fullname" . | quote }}
       toPorts:
         - ports:
             - port: {{ $port | quote }}
