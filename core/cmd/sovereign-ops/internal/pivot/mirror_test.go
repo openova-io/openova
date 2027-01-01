@@ -27,7 +27,7 @@ func kitCLIConfig(t *testing.T, host string) string {
 func substituteHost(t *testing.T, text, host string) string {
 	t.Helper()
 	out := strings.NewReplacer("${REGISTRY_HOST:=ghcr.io}", host,
-		"${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers}", "openova-io/tofu-providers", "$$", "$").Replace(text)
+		"${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers-2}", "openova-io/tofu-providers-2", "$$", "$").Replace(text)
 	if !strings.Contains(out, `"`+host+"/") {
 		t.Fatalf("the CLI configuration does not follow REGISTRY_HOST: %s", text)
 	}

@@ -1,0 +1,63 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-capability-images
+spec:
+  version: 0.1.0
+  card:
+    title: Capability Images
+    summary: Fetches and verifies the images of a capability that is switched on after the cutover, before its workload starts.
+    documentation: ./README.md
+  visibility: unlisted              # mandatory infra, installed by bootstrap-kit slot 06d
+  class: platform-component
+  lifecycle: experimental
+  owner:
+    team: platform
+    contact: platform@openova.io
+  configSchema:
+    type: object
+    required: [consume, capabilities, image]
+    properties:
+      consume:
+        type: string
+        description: |
+          Where the Sovereign takes its images from. `origin` renders nothing.
+      runningVersion:
+        type: string
+        description: |
+          The release that runs; a new one makes a new Job.
+      capabilities:
+        type: string
+        description: |
+          The switches of the capabilities, <NAME>=<value> joined by commas. Off is
+          the value "false" alone; every other value counts as on.
+      image:
+        type: object
+        required: [tag]
+        properties:
+          repository:
+            type: string
+          tag:
+            type: string
+  placementSchema:
+    modes: [single-region, active-active]
+    default: active-active           # every region keeps its own registry
+  manifests:
+    chart: ./chart
+  depends: []
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ''
+          clusters: [A, B]
+          roles:
+            A: singleton
+            B: singleton
+  endpoints: []
+  multiInstance:
+    enabled: false
