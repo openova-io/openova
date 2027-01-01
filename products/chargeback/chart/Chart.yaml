@@ -249,7 +249,10 @@ version: 0.1.105
 # instead of reading the machine's. No migration and no chart template changed.
 # 0.1.97: the database copies that the platform adds to a website are not charged
 # to the customer.
-appVersion: 0.1.97
+# 0.1.98: a mail greets the receiving server with the domain of its sender, its
+# subject is encoded (RFC 2047), and a mail server that offers no STARTTLS gets
+# nothing. No migration and no chart template changed.
+appVersion: 0.1.98
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`
