@@ -1,0 +1,71 @@
+{{- /*
+helm test: does each model that the installation brings, with a key of its own, answer through an
+agent? The Pod runs `agenity try-models` with the entries and keys of the workspace: an Agenity of
+its own, which is gone at the end. An image from before that command says so, and the test fails.
+Its name label keeps it out of the workspace's Service and of the policies for who may come in.
+What it reaches is what the workspace reaches (cilium-egress-networkpolicy.yaml names it), so the
+test says as well whether the way of the workspace to these sources is open.
+*/ -}}
+{{- with include "agenity.triedModels" . }}
+{{- $name := printf "%s-sources-answer" (include "agenity.fullname" $) }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: agenity-sources-answer
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/version: {{ $.Chart.AppVersion | quote }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+    catalyst.openova.io/blueprint: bp-agenity
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    runAsNonRoot: true
+    fsGroup: 1000
+  {{- with $.Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: try
+      image: {{ include "agenity.image" $ }}
+      imagePullPolicy: {{ $.Values.image.pullPolicy }}
+      command: [/usr/local/bin/agenity, try-models]
+      args:
+        {{- range splitList " " . }}
+        - {{ . | quote }}
+        {{- end }}
+      securityContext:
+        {{- include "agenity.helperSecurityContext" $ | nindent 8 }}
+      {{- with $.Values.resources }}
+      resources:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumeMounts:
+        - name: room
+          mountPath: /tmp
+        - name: register
+          mountPath: /etc/agenity/register
+          readOnly: true
+        - name: keys
+          mountPath: /etc/agenity/keys
+          readOnly: true
+  volumes:
+    - name: room
+      emptyDir: {}
+    - name: register
+      configMap:
+        name: {{ include "agenity.fullname" $ }}-register
+    - name: keys
+      csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: {{ include "agenity.fullname" $ }}-keys
+{{- end }}

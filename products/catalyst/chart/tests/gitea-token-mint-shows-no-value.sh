@@ -19,6 +19,8 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
+# Continuum's own token is there already, so the Job makes the platform's alone;
+# continuum-robot-token.sh, case 5, reads the calls of the other one.
 # A password with the two characters that curl's configuration escapes.
 export MARK_PASSWORD='marker"pass\word' MARK_TOKEN=markertoken0123456789 MARK_ANSWER=marker-in-the-answer
 export TMP_DIR="$tmp"
@@ -45,6 +47,7 @@ printf 'kubectl %s\n' "$*" >> "$TMP_DIR/arguments"
 case "$*" in
   *" patch "*--patch-file=/dev/stdin*) cat > "$TMP_DIR/patch" ;;
   *" patch "*) ;;
+  *.data.continuum-token*) printf kept-robot | base64 -w0 ;;
   *gitea-admin-secret*username*) printf admin | base64 -w0 ;;
   *gitea-admin-secret*password*) printf %s "$MARK_PASSWORD" | base64 -w0 ;;
 esac

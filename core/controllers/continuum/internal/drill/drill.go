@@ -366,7 +366,7 @@ func (d *Drill) fail(ctx context.Context, own gitwrite.Writer, rec Record, sha, 
 // seconds rounds up: a number is never smaller than what was measured.
 func seconds(t time.Duration) int64 { return int64(math.Ceil(t.Seconds())) }
 
-func (d *Drill) scope() gitwrite.Scope { return gitwrite.FleetRendered(d.FQDN) }
+func (d *Drill) scope() gitwrite.Scope { return gitwrite.ContinuumFleet(d.FQDN) }
 
 // writerOn is the writer region a Git server names.
 func (d *Drill) writerOn(ctx context.Context, git gitwrite.Writer) (string, error) {

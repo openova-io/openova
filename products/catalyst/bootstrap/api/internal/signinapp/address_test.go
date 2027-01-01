@@ -35,9 +35,11 @@ func TestTheWayBackIsTheNamedPublicPage(t *testing.T) {
 		}
 	}
 	for named, want := range map[string]string{
-		"https://app.example.com/welcome":          "https://app.example.com/welcome",
-		"https://app.example.com/about/the_app-1/": "https://app.example.com/about/the_app-1/",
-		"https://app.example.com:443/welcome":      "https://app.example.com/welcome",
+		"https://app.example.com/welcome":           "https://app.example.com/welcome",
+		"https://app.example.com/about/the_app-1/":  "https://app.example.com/about/the_app-1/",
+		"https://app.example.com:443/welcome":       "https://app.example.com/welcome",
+		"https://app.example.com/devcenter-api-2.0": "https://app.example.com/devcenter-api-2.0",
+		"https://app.example.com/v1.2.3/the-app":    "https://app.example.com/v1.2.3/the-app",
 	} {
 		if got := wayBack(t, named, "https://app.example.com/*"); got["address"] != want {
 			t.Errorf("named %s: address %q, want %s", named, got["address"], want)
@@ -80,6 +82,11 @@ func TestNoWayBackToANamedPageThatIsNone(t *testing.T) {
 		"a mark":                      "https://app.example.com/#x",
 		"a step upwards":              "https://app.example.com/welcome/../login",
 		"an encoded step upwards":     "https://app.example.com/%2e%2e/login",
+		"a step upwards at the end":   "https://app.example.com/welcome/..",
+		"a step on the spot":          "https://app.example.com/./login",
+		"two dots in a word":          "https://app.example.com/a..b",
+		"a hidden file":               "https://app.example.com/.well-known/x",
+		"a dot at the end":            "https://app.example.com/welcome.",
 		"a doubled slash":             "https://app.example.com//foreign.example.net/",
 		"a backslash":                 `https://app.example.com/\foreign.example.net/`,
 		"a wildcard":                  "https://app.example.com/*",

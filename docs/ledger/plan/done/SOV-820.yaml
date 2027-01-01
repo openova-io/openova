@@ -1,3 +1,4 @@
 schema: openova.io/plan-done/v1
 id: SOV-820
-ticket_rev: 2
+ticket_rev: 3
+merged_commit: 4bca66f00c54e2bc711a170c5fce15a12e319219

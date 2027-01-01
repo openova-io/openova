@@ -245,7 +245,7 @@ func TestRunLoop_States(t *testing.T) {
 				})
 				return runStatePass(t, r, dyn, "acme", "site")
 			},
-			want:          stateOutcome{result: ctrl.Result{Requeue: true}, writes: 3},
+			want:          stateOutcome{result: ctrl.Result{Requeue: true}, writes: 2},
 			wantReadyPart: "fetch Environment: Internal error occurred: etcdserver: request timed out",
 		},
 		{
@@ -281,7 +281,7 @@ func TestRunLoop_States(t *testing.T) {
 				return runStatePass(t, r, dyn, "acme", "site")
 			},
 			// The finalizer was added before the delete; no status write.
-			want: stateOutcome{writes: 2},
+			want: stateOutcome{writes: 1},
 		},
 		{
 			name: "a pass that waits on what no object announces",
@@ -289,7 +289,7 @@ func TestRunLoop_States(t *testing.T) {
 				r, dyn := singleRegionWorld(t)
 				return runStatePass(t, r, dyn, "acme", "site")
 			},
-			want:          stateOutcome{result: ctrl.Result{RequeueAfter: UnsettledRecheck}, writes: 3},
+			want:          stateOutcome{result: ctrl.Result{RequeueAfter: UnsettledRecheck}, writes: 2},
 			wantReadyPart: "waiting for the downstream HelmRelease(s) to report Ready",
 		},
 		// The two states the library owns, through the library. A replica
@@ -334,9 +334,8 @@ func TestRunLoop_States(t *testing.T) {
 				}
 				return out
 			},
-			// The placement rewrite and the finalizer were written before the
-			// panic.
-			want: stateOutcome{err: "panic: a defect in a pass [recovered]", writes: 2},
+			// The finalizer was written before the panic.
+			want: stateOutcome{err: "panic: a defect in a pass [recovered]", writes: 1},
 		},
 	}
 	for _, row := range rows {

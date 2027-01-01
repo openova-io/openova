@@ -162,6 +162,7 @@ on:
       - 'keys/**'
       - 'platform/_capabilities/**'
       - 'platform/postgres/blueprint.yaml'
+      - 'platform/valkey/blueprint.yaml'
       - 'platform/vcluster/blueprint.yaml'
       - 'platform/virtual-machine/blueprint.yaml'
       - 'platform/wordpress-tenant/image/Dockerfile'

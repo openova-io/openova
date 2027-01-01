@@ -114,8 +114,7 @@ func TestCheckout_OwnerAndAdminAreDebitedOnce(t *testing.T) {
 			defer func() { _ = db.Close() }()
 			user := "co-pass-" + role
 			srv, launches := tenantStandIn(t, map[string]map[string]string{"org-own": {"someone": "viewer", user: role}})
-			prod := &capturingProducer{}
-			h := &Handler{Store: store.New(db), Packages: offerClient(t, readOfferTree(t)), Producer: prod, TenantURL: srv.URL}
+			h := &Handler{Store: store.New(db), Packages: offerClient(t, readOfferTree(t)), TenantURL: srv.URL}
 
 			expectCustomer(mock, user, "cust-own", "org-own")
 			expectLockedBalance(mock, "cust-own", 200000000)
@@ -124,6 +123,7 @@ func TestCheckout_OwnerAndAdminAreDebitedOnce(t *testing.T) {
 			mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger")).
 				WithArgs("cust-own", int64(-13990000), "order-payment", "order-own").
 				WillReturnResult(sqlmock.NewResult(0, 1))
+			expectOrderPlaced(mock, "org-own", sqlmock.AnyArg())
 			expectKeyKeptAndCommit(mock)
 
 			rec := postCheckout(t, h, checkoutRequest{PlanID: "xl", TenantID: "org-own"}, user)
@@ -131,10 +131,7 @@ func TestCheckout_OwnerAndAdminAreDebitedOnce(t *testing.T) {
 				t.Fatalf("want 200, got %d (body=%s)", rec.Code, rec.Body.String())
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
-				t.Errorf("one order, one debit: %v", err)
-			}
-			if got := prod.types(); len(got) != 1 || got[0] != "order.placed" {
-				t.Errorf("published = %v, want one order.placed", got)
+				t.Errorf("one order, one debit, one order.placed: %v", err)
 			}
 			if n := launches.Load(); n != 1 {
 				t.Errorf("launches = %d, want 1", n)
@@ -192,8 +189,7 @@ func TestCheckout_RefusedCallerWritesAndStartsNothing(t *testing.T) {
 			if tc.down {
 				url = deadBSS(t)
 			}
-			prod := &capturingProducer{}
-			h := &Handler{Store: store.New(db), Packages: offerClient(t, readOfferTree(t)), Producer: prod, TenantURL: url}
+			h := &Handler{Store: store.New(db), Packages: offerClient(t, readOfferTree(t)), TenantURL: url}
 			path := tc.path
 			if path == "" {
 				path = "/billing/checkout"
@@ -210,9 +206,6 @@ func TestCheckout_RefusedCallerWritesAndStartsNothing(t *testing.T) {
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
 				t.Errorf("store: %v", err)
-			}
-			if got := prod.types(); len(got) != 0 {
-				t.Errorf("published %v for a refused checkout", got)
 			}
 			if n := launches.Load(); n != 0 {
 				t.Errorf("launched %d times for a refused checkout", n)

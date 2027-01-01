@@ -15,3 +15,8 @@ spec:
     - name: mcp
       port: {{ include "agenity.mcpPort" . }}
       targetPort: mcp
+    {{- if include "agenity.directHost" . }}
+    - name: direct
+      port: {{ .Values.direct.port }}
+      targetPort: direct
+    {{- end }}
