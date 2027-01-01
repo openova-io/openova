@@ -93,6 +93,10 @@ spec:
               value: /etc/catalyst/session-check/session-check.json
             - name: CATALYST_SESSION_STORE_ADDR
               value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.sessionStoreAddr | default (printf "%s:%v" .Values.orgServices.valkey.host .Values.orgServices.valkey.port) }}{{ end }}'
+            # Asked at each request of an agent that acts for a person: does that
+            # person still have the role (AIP-636)? No answer refuses the request.
+            - name: CATALYST_API_URL
+              value: {{ printf "http://catalyst-api.%s.svc.cluster.local:8080" .Release.Namespace | quote }}
             # #4525 — the Sovereign's configured regions (comma-separated)
             # so GET /catalog/regions returns the REAL region set the
             # marketplace BCP picker must offer. Same `sovereign-fqdn`

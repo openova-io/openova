@@ -76,6 +76,14 @@ func expectBalance(mock sqlmock.Sqlmock, custID string, micro int64) {
 		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(micro))
 }
 
+// expectRedeemBegins opens a RedeemPromoCode transaction: the customer's row is
+// locked before the voucher's.
+func expectRedeemBegins(mock sqlmock.Sqlmock, custID string) {
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`SELECT 1 FROM customers WHERE id = $1 FOR UPDATE`)).
+		WithArgs(custID).WillReturnResult(sqlmock.NewResult(0, 1))
+}
+
 func newMock(t *testing.T) (*Store, sqlmock.Sqlmock) {
 	t.Helper()
 	db, mock, err := sqlmock.New()
@@ -98,7 +106,7 @@ func metOrFail(t *testing.T, mock sqlmock.Sqlmock) {
 // orders newest first.
 func TestRedeemPromoCode_WritesWalletCreditedInTheSameTransaction(t *testing.T) {
 	s, mock := newMock(t)
-	mock.ExpectBegin()
+	expectRedeemBegins(mock, "cust")
 	expectRedeemInTx(mock, "cust", "TENOFF", 10)
 	expectBalance(mock, "cust", 12000000)
 	expectWalletCredited(mock, "cust", []string{"o2", "o1"}, WalletCredited{
@@ -117,7 +125,7 @@ func TestRedeemPromoCode_WritesWalletCreditedInTheSameTransaction(t *testing.T) 
 // event.
 func TestRedeemPromoCode_OutboxInsertFails_RollsBackRedemption(t *testing.T) {
 	s, mock := newMock(t)
-	mock.ExpectBegin()
+	expectRedeemBegins(mock, "cust")
 	expectRedeemInTx(mock, "cust", "TENOFF", 10)
 	expectBalance(mock, "cust", 10000000)
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM orders WHERE customer_id = $1`)).
@@ -135,7 +143,7 @@ func TestRedeemPromoCode_OutboxInsertFails_RollsBackRedemption(t *testing.T) {
 // A voucher worth nothing credits nothing and writes no event.
 func TestRedeemPromoCode_ZeroCreditWritesNoEvent(t *testing.T) {
 	s, mock := newMock(t)
-	mock.ExpectBegin()
+	expectRedeemBegins(mock, "cust")
 	expectRedeemInTx(mock, "cust", "FREE", 0)
 	mock.ExpectCommit()
 
@@ -150,7 +158,7 @@ func TestRedeemPromoCode_ZeroCreditWritesNoEvent(t *testing.T) {
 // transaction rolls back and no event is written.
 func TestWalletCredited_OrdersReadFails_RollsBack(t *testing.T) {
 	s, mock := newMock(t)
-	mock.ExpectBegin()
+	expectRedeemBegins(mock, "cust")
 	expectRedeemInTx(mock, "cust", "TENOFF", 10)
 	expectBalance(mock, "cust", 10000000)
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM orders WHERE customer_id = $1`)).

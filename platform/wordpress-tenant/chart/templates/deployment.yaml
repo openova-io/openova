@@ -379,6 +379,202 @@ spec:
                   );
                 }
                 {{- end }}
+                {{- if include "bp-wordpress-tenant.rolesFromIdentity" . }}
+                /* openova-role-from-groups: the role follows the
+                   Organization's record, at every sign-in through the
+                   Organization's realm, before the session exists, and at
+                   every request of an open session (openova-session-from-realm).
+                   Its realm puts owners and admins into org-admins. Anyone
+                   else, also a token without the claim, is no
+                   administrator. Other roles are the site's own to give. */
+                $openova_role = function ($user, $claim) {
+                  $groups = is_array($claim) ? ($claim['groups'] ?? null) : null;
+                  $admin = is_array($groups) && in_array('org-admins', $groups, true);
+                  if ($admin === in_array('administrator', (array) $user->roles, true)) {
+                    return;
+                  }
+                  $default = (string) get_option('default_role');
+                  $user->set_role($admin ? 'administrator' : ($default === 'administrator' ? 'subscriber' : $default));
+                };
+                $GLOBALS['wp_filter']['openid-connect-generic-update-user-using-current-claim'][10]['openova_role_from_groups'] = array(
+                  'accepted_args' => 2,
+                  'function' => $openova_role,
+                );
+                /* openova-session-from-realm: each browser's session is bound to
+                   the realm session it came from: it is renewed with its own
+                   refresh token, at its first page and then every 15 minutes at
+                   the latest, and its groups and its end are kept in the session
+                   itself, not with the site user, whom several browsers share. It
+                   ends when the realm refuses the renewal, when the realm does not
+                   answer, and when the answer is not for this site user's account.
+                   Whoever still has a session at the realm comes back to the same
+                   page without a question; when the first renewal after a sign-in
+                   fails, the sign-in page says so instead, or the two would call
+                   each other without end. */
+                $GLOBALS['wp_filter']['init'][11]['openova_session_from_realm'] = array(
+                  'accepted_args' => 0,
+                  'function' => function () use ($openova_role) {
+                    /* a token is issued and read within the same second: two
+                       clocks a few seconds apart are no reason to refuse it,
+                       at the sign-in either (it is answered after `init`) */
+                    if (class_exists('Firebase\\JWT\\JWT')) {
+                      Firebase\JWT\JWT::$leeway = 30;
+                    }
+                    if (defined('WP_CLI') || !is_user_logged_in()) {
+                      return;
+                    }
+                    $user = wp_get_current_user();
+                    $manager = WP_Session_Tokens::get_instance($user->ID);
+                    $token = wp_get_session_token();
+                    $session = $manager->get($token);
+                    $mine = $session['openova-realm'] ?? null;
+                    if (!$mine || time() >= $mine['until']) {
+                      $claim = null;
+                      $refresh = (string) ($session['openid-connect-generic-refresh']['refresh_token'] ?? '');
+                      if ($refresh !== '' && class_exists('OpenID_Connect_Generic')) {
+                        /* the plugin's own client and its own checks: signature,
+                           issuer, audience, as at the sign-in */
+                        $client = (function () { return $this->client; })->call(OpenID_Connect_Generic::instance());
+                        $answer = $client->request_new_tokens($refresh);
+                        $answer = is_wp_error($answer) ? $answer : $client->get_token_response($answer);
+                        $claim = is_wp_error($answer) ? $answer : $client->get_id_token_claim($answer);
+                        $claim = is_wp_error($claim) || $client->validate_id_token_claim($claim) !== true ? null : $claim;
+                      }
+                      /* WordPress keeps all sessions of a user in one row: read it
+                         again, another browser may have changed it meanwhile. */
+                      wp_cache_delete($user->ID, 'user_meta');
+                      $session = $manager->get($token);
+                      if (!$session || !$claim || $claim['sub'] !== get_user_option('openid-connect-generic-subject-identity', $user->ID)) {
+                        wp_logout();
+                        $page = ($GLOBALS['pagenow'] ?? '') === 'wp-login.php' ? '/' : ($_SERVER['REQUEST_URI'] ?? '/');
+                        wp_redirect($mine && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && !wp_doing_ajax()
+                          ? WP_HOME . $page
+                          : wp_login_url() . '?login-error=session-ended&message=Please+sign+in+again.');
+                        exit;
+                      }
+                      $mine = array(
+                        'until' => time() + min(900, (int) ($answer['expires_in'] ?? 0)),
+                        'groups' => $claim['groups'] ?? null,
+                        'id_token' => $answer['id_token'],
+                      );
+                      $session['openova-realm'] = $mine;
+                      $session['openid-connect-generic-refresh'] = array('refresh_token' => $answer['refresh_token'] ?? $refresh);
+                      $manager->update($token, $session);
+                    }
+                    $openova_role($user, $mine);
+                    /* the plugin's sign-out ends the realm session this names */
+                    add_filter('get_user_option_openid-connect-generic-last-token-response', function () use ($mine) {
+                      return $mine;
+                    });
+                  },
+                );
+                /* openova-own-site-user: a site user belongs to one account of the
+                   realm, found by the account's id and never by its mail address
+                   (OIDC_LINK_EXISTING_USERS below). An account that is new here
+                   gets a new site user, and its proven address goes with it: the
+                   earlier site user of that address keeps name, content and role,
+                   without an address and without the new person's sign-in. */
+                $GLOBALS['wp_filter']['openid-connect-generic-alter-user-data'][10]['openova_own_site_user'] = array(
+                  'accepted_args' => 2,
+                  'function' => function ($new, $claim) {
+                    $earlier = email_exists($new['user_email']);
+                    if ($earlier && ($claim['email_verified'] ?? null) === true) {
+                      add_filter('send_email_change_email', '__return_false');
+                      wp_update_user(array('ID' => $earlier, 'user_email' => ''));
+                    } elseif ($earlier) {
+                      $new['user_email'] = '';
+                    }
+                    return $new;
+                  },
+                );
+                /* openova-sign-in-settings: every setting plugin 3.11.3 reads is
+                   given here. A constant of the plugin wins over its option; the
+                   settings without one are given whenever the option is read, and
+                   no other key of it is. The client secret alone comes from the
+                   option, which only the oidc-config hook (wp-cli) writes. */
+                {{- $issuer := include "bp-wordpress-tenant.oidcIssuerURL" . | trimSuffix "/" }}
+                define('OIDC_LOGIN_TYPE', 'auto');
+                define('OIDC_CLIENT_ID', '{{ include "bp-wordpress-tenant.oidcClientId" . }}');
+                define('OIDC_CLIENT_SCOPE', 'openid email profile');
+                define('OIDC_ISSUER', '{{ $issuer }}');
+                define('OIDC_ENDPOINT_LOGIN_URL', '{{ $issuer }}/protocol/openid-connect/auth');
+                define('OIDC_ENDPOINT_USERINFO_URL', '{{ $issuer }}/protocol/openid-connect/userinfo');
+                define('OIDC_ENDPOINT_TOKEN_URL', '{{ $issuer }}/protocol/openid-connect/token');
+                define('OIDC_ENDPOINT_LOGOUT_URL', '{{ $issuer }}/protocol/openid-connect/logout');
+                define('OIDC_ENDPOINT_JWKS_URL', '{{ $issuer }}/protocol/openid-connect/certs');
+                define('OIDC_ACR_VALUES', '');
+                define('OIDC_LINK_EXISTING_USERS', 0);
+                define('OIDC_CREATE_IF_DOES_NOT_EXIST', 1);
+                define('OIDC_ENFORCE_PRIVACY', 0);
+                define('OIDC_REDIRECT_USER_BACK', 1);
+                define('OIDC_REDIRECT_ON_LOGOUT', 1);
+                define('OIDC_ENABLE_LOGGING', 0);
+                define('OIDC_LOG_LIMIT', 1000);
+                $GLOBALS['wp_filter']['option_openid_connect_generic_settings'][PHP_INT_MAX]['openova_sign_in_settings'] = array(
+                  'accepted_args' => 1,
+                  'function' => function ($stored) {
+                    return array(
+                      'client_id' => OIDC_CLIENT_ID,
+                      'client_secret' => $stored['client_secret'] ?? '',
+                      'login_button_text' => '',
+                      'jwks_cache_ttl' => 3600,
+                      'no_sslverify' => 0,
+                      'http_request_timeout' => 5,
+                      'allow_internal_idp' => 0,
+                      'identity_key' => '{{ .Values.oidc.identityKey }}',
+                      'nickname_key' => 'preferred_username',
+                      'email_format' => '{email}',
+                      'displayname_format' => '',
+                      'identify_with_username' => 0,
+                      'state_time_limit' => 180,
+                      'alternate_redirect_uri' => 0,
+                      'token_refresh_enable' => 1,
+                    );
+                  },
+                );
+                $GLOBALS['wp_filter']['pre_update_option_openid_connect_generic_settings'][PHP_INT_MAX]['openova_sign_in_settings'] = array(
+                  'accepted_args' => 2,
+                  'function' => function ($new, $old) {
+                    return defined('WP_CLI') ? $new : $old;
+                  },
+                );
+                /* Its settings page would show them, the secret too: the plugin has
+                   just registered page and form (`init` 10), both are taken back. */
+                $GLOBALS['wp_filter']['init'][11]['openova_no_settings_page'] = array(
+                  'accepted_args' => 0,
+                  'function' => function () {
+                    foreach (array('admin_menu', 'admin_init') as $tag) {
+                      foreach ($GLOBALS['wp_filter'][$tag]->callbacks ?? array() as $priority => $callbacks) {
+                        foreach ($callbacks as $callback) {
+                          if (is_array($callback['function']) && $callback['function'][0] instanceof OpenID_Connect_Generic_Settings_Page) {
+                            remove_action($tag, $callback['function'], $priority);
+                          }
+                        }
+                      }
+                    }
+                  },
+                );
+                /* openova-realm-only: a password of the site signs nobody in
+                   (login page, XML-RPC), and application passwords are off.
+                   The answer is the same for a right and a wrong password.
+                   The realm's sign-in does not pass this filter; without a
+                   name and a password WordPress reads the open session. */
+                $GLOBALS['wp_filter']['authenticate'][PHP_INT_MAX]['openova_realm_only'] = array(
+                  'accepted_args' => 3,
+                  'function' => function ($user, $name, $password) {
+                    if ((string) $name === '' && (string) $password === '') {
+                      return $user;
+                    }
+                    return new WP_Error('openova_realm_only', 'Please sign in with your organization account.');
+                  },
+                );
+                $GLOBALS['wp_filter']['wp_is_application_passwords_available'][PHP_INT_MAX]['openova_realm_only'] = array(
+                  'accepted_args' => 0,
+                  'function' => function () {
+                    return false;
+                  },
+                );
+                {{- end }}
                 {{- if eq $mediaStore "s3" }}
                 /* ADR-0015 D6: wp-content is rebuilt from the image on every
                    Pod start — plugin/theme installs from wp-admin would be

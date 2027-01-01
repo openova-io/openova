@@ -52,6 +52,20 @@ controller:
       cpu: "2"
       memory: 512Mi
 
+# The container api-without-secrets of the controller's Pod: the Kubernetes API
+# without the Secrets of the namespace (templates/controller.yaml). Its image is
+# podcertCAPools.image. The organization controller books these resources in
+# platform-quota with the controller's
+# (core/controllers/organization/internal/gitops/org_agent_runtime.go).
+apiWithoutSecrets:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+
 # The images the controller runs an agent's harness from, by digest: the
 # controller refuses a harness image without one.
 harnessImages:
@@ -284,7 +298,8 @@ substrate-podcert:
 # (templates/podcert-ca-pools-job.yaml), the one that makes the pools of the
 # actors (templates/actor-pools-job.yaml) and the one that makes the database's
 # client authority (templates/postgres-client-ca.yaml); all three render with the
-# Substrate.
+# Substrate. The Organization release runs the same image beside its controller
+# (apiWithoutSecrets).
 podcertCAPools:
   image:
     # In the registry of the signer it serves, substrate-podcert.image.registry.

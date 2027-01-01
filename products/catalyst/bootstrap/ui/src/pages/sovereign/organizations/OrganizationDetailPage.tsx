@@ -138,6 +138,15 @@ export function OrganizationDetailPage({ org, initialOrgsOverride }: Organizatio
                   </div>
                 ) : null}
               </dl>
+              {target.lastError ? (
+                <p
+                  role="status"
+                  data-testid="org-detail-last-error"
+                  className="mt-3 break-words text-xs text-[var(--color-danger)]"
+                >
+                  Not ready: {target.lastError}
+                </p>
+              ) : null}
             </section>
 
             {/* Usage and cost live in the billing engine; this is the

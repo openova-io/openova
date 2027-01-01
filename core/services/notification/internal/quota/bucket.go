@@ -55,6 +55,9 @@ func (b *Buckets) Take(ctx context.Context, a Ask) (Decision, error) {
 	if a.Credential {
 		class, rate = ClassCredential, b.limits.Credentials
 	}
+	if a.Allowance != "" {
+		class += "-" + a.Allowance
+	}
 	keys := []string{keyPrefix + class + ":" + a.Channel + ":" + a.CallerID}
 	rates := []Rate{rate}
 	if len(a.RecipientHash) > 0 {

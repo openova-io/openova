@@ -190,8 +190,8 @@ func (p program) serve(ctx context.Context, db database, cfg serveConfig) int {
 	h.Add("database", db.Ping)
 	mux := http.NewServeMux()
 	h.Register(mux)
-	verifier := &mcp.Verifier{Keys: &mcp.KeySet{URL: cfg.catalystAPI + mcp.KeySetPath}, Issuer: cfg.issuer}
-	mux.Handle("/mcp", &mcp.Server{Store: db, Verify: verifier.Verify, Version: version, Hub: hub})
+	verifier := &mcp.Verifier{Keys: &mcp.KeySet{URL: cfg.catalystAPI + mcp.KeySetPath}, Issuer: cfg.issuer, Standing: mcp.URLStanding(cfg.catalystAPI)}
+	mux.Handle("/mcp", &mcp.Server{Store: db, Verify: verifier.Verify, Version: version, Hub: hub, Logf: p.logf})
 	console := http.NewServeMux()
 	(&api.Server{Store: db, Hub: hub, Wake: dec.wake}).Register(console)
 

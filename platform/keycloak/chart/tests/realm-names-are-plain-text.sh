@@ -42,9 +42,6 @@ smtp:
   host: 'mail.$(x).example'
   from: 'noreply@$(x).example'
   user: 'u$(x)'
-tenantRealms:
-  - slug: acme
-    displayName: 'Acme $(x) $$(y) ${z} "Söhne" <Bau> & \Co$'
 EOF
 
 # The chart's own references to its mounted secrets are the only $( a realm file may hold.
@@ -107,9 +104,6 @@ check() {
         echo "FAIL: rare-signs: the realm's name is $(jq -c '.displayName | explode' "$file"), want the signs [65,128,65279,65534,65535,66]" >&2
         return 1
       fi ;;
-    per-organization)
-      want "$mode" "$file" "the realm's name" .displayName "$(typed Acme)" &&
-        holds "$mode" "$file" "the domain is not in the broker's addresses" 'https://auth.sky.example/realms/sovereign' ;;
   esac || return 1
   echo "  PASS ($mode)"
 }
@@ -130,9 +124,8 @@ realm "$TMP/tenant.yaml" smoke-kc-sovereign-realm-config sovereign-realm.json >"
 realm "$TMP/plain.yaml" smoke-kc-sovereign-realm-config sovereign-realm.json >"$TMP/ordinary.json"
 realm "$TMP/rare.yaml" smoke-kc-sovereign-realm-config sovereign-realm.json >"$TMP/rare-signs.json"
 realm "$TMP/platform.yaml" smoke-kc-sovereign-realm-config sovereign-realm.json >"$TMP/platform.json"
-realm "$TMP/platform.yaml" smoke-kc-org-realm-acme-config org-realm.json >"$TMP/per-organization.json"
 rc=0
-for mode in organization ordinary rare-signs platform per-organization; do
+for mode in organization ordinary rare-signs platform; do
   check "$mode" "$TMP/$mode.json" || rc=1
 done
 

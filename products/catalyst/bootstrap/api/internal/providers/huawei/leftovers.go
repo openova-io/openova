@@ -15,8 +15,8 @@
 // its list or that does not decode, a "count" above the number of items read,
 // users without the links that name the next page, or a page that repeats an
 // item or itself ends the call with an error and no report.
-// The one exception is a cloud that publishes no identity API
-// (noIdentityAPI): it has no IAM user to list, which is a note.
+// The one exception is a cloud that publishes no identity API or no scaling API
+// (noSuchAPI): it has no such object to list, which is a note.
 // Credentials: huawei_access_key, huawei_secret_key, huawei_project_id and
 // huawei_region (the variables document), or access_key, secret_key,
 // project_id and region; and the settings the engine stamps from the
@@ -74,7 +74,10 @@ const (
 // leftoverPageSize is the page size asked of every call that takes one.
 const leftoverPageSize = 200
 
-const noIdentityNote = "this cloud has no identity API: nothing to list"
+const (
+	noIdentityNote = "this cloud has no identity API: nothing to list"
+	noScalingNote  = "this cloud has no scaling API: nothing to list"
+)
 
 // sweepScope is the wiped deployment as the sweep knows it: by the scope of
 // its names, and by the first 8 characters of its id, which the metadata of a
@@ -176,11 +179,15 @@ var leftoverListings = []leftoverListing{
 	{"iam_users", "iam", "/v3/users", "users", byLink, leftoverByName},
 }
 
-// noIdentityAPI reports whether an answer of the identity service is the
-// gateway's "this API is not published" (404, error code APIGW.0101): the
-// cloud has no identity API, so there is no user to list
-// (docs/ledger/plan/spikes/SOV-070.md). Any other failure is a failure.
-func noIdentityAPI(status int, body []byte) bool {
+// noIdentityAPI reports whether an answer of the identity service says that
+// the cloud has no identity API, so there is no user to list
+// (docs/ledger/plan/spikes/SOV-070.md).
+func noIdentityAPI(status int, body []byte) bool { return noSuchAPI(status, body) }
+
+// noSuchAPI reports whether an answer is the gateway's "this API is not
+// published" (404, error code APIGW.0101): the cloud does not offer the
+// service. Any other failure is a failure.
+func noSuchAPI(status int, body []byte) bool {
 	var answer struct {
 		ErrorCode string `json:"error_code"`
 	}
@@ -366,6 +373,22 @@ func (p *Provider) ListLeftovers(ctx context.Context, spec providers.LeftoverSpe
 			return nil, fmt.Errorf("huawei leftovers: list %s: %w", l.kind, err)
 		}
 		collect(l, items, note)
+	}
+	// The scaling groups of the node pools with bounds, and their configurations.
+	for _, kind := range []scalingKind{scalingGroups, scalingConfigurations} {
+		all, offered, err := allScalingObjects(client, hw, hw.Region, kind)
+		if err != nil {
+			return nil, fmt.Errorf("huawei leftovers: list %s: %w", kind.list, err)
+		}
+		note := ""
+		if !offered {
+			note = noScalingNote
+		}
+		items := make([]map[string]any, 0, len(all))
+		for _, o := range all {
+			items = append(items, map[string]any{"name": o.Name})
+		}
+		collect(leftoverListing{kind: kind.list, pick: leftoverByName}, items, note)
 	}
 	items, err := listBuckets(ctx, client.Transport, hw, hw.Region)
 	if err != nil {

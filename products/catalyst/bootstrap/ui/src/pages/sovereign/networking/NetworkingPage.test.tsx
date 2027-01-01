@@ -203,8 +203,8 @@ describe('NetworkingPage', () => {
   it('ClusterMesh tab renders fsn + hel peers', async () => {
     setFetchHandler(() => ({
       clusters: [
-        { name: 'omantel-fsn', connected: true },
-        { name: 'omantel-hel', connected: true },
+        { name: 'omantel-fsn' },
+        { name: 'omantel-hel' },
       ],
       sources: ['cilium-clustermesh-configmap'],
       total: 2,
@@ -215,7 +215,7 @@ describe('NetworkingPage', () => {
     renderAtSlug('clustermesh')
     await waitFor(() => screen.getByTestId('clustermesh-tab'))
     expect(screen.getByTestId('clustermesh-peer-omantel-fsn')).toBeTruthy()
-    expect(screen.getByTestId('clustermesh-peer-omantel-hel')).toBeTruthy()
+    expect(screen.getByTestId('clustermesh-peer-omantel-hel').textContent).toMatch(/connection not known/)
     expect(screen.queryByText(/pending live data/)).toBeNull()
   })
 
@@ -248,18 +248,29 @@ describe('NetworkingPage', () => {
     expect(screen.queryByText(/pending live data/)).toBeNull()
   })
 
-  // qa-loop iter-16 Fix #68 — error path renders empty-state with
-  // matrix tokens, NOT a bare "Failed to load …" ErrorBox.
-  it('NetBird tab on API 500 renders not-installed empty-state with peers token', async () => {
-    setFetchHandler(() => ({ ok: false, status: 500, body: { error: 'boom' } }))
-    renderAtSlug('netbird')
-    await waitFor(() => screen.getByTestId('netbird-not-installed'))
-    expect(screen.queryByText(/Failed to load/)).toBeNull()
-    // `peers` appears in the page glossary AND in the empty-state body.
-    expect(screen.getAllByText(/peers/).length).toBeGreaterThan(0)
-    const empty = screen.getByTestId('netbird-not-installed')
-    expect(empty.textContent).toMatch(/peers/)
-    expect(empty.textContent).toMatch(/WireGuard/)
+  // A call that failed says nothing about what is installed.
+  it.each([
+    ['policies', 'policies-empty'],
+    ['clustermesh', 'clustermesh-single-region'],
+    ['netbird', 'netbird-not-installed'],
+    ['hubble', 'hubble-not-provisioned'],
+  ] as const)('%s tab on a failed call says that it is not known, not that nothing is there', async (slug, emptyId) => {
+    setFetchHandler(() => ({ ok: false, status: 503, body: { error: 'networking-read-failed' } }))
+    renderAtSlug(slug)
+    const failed = await waitFor(() => screen.getByTestId(`${slug}-failed`))
+    expect(failed.textContent).toMatch(/could not be read/)
+    expect(failed.textContent).toMatch(/Not known/)
+    expect(failed.textContent).toMatch(/503/)
+    expect(failed.textContent).not.toMatch(/not installed|not provisioned/i)
+    expect(screen.queryByTestId(emptyId)).toBeNull()
+  })
+
+  it('ClusterMesh tab without a peer count says not known, not single-region', async () => {
+    setFetchHandler(() => ({ clusters: [], sources: ['cilium-daemonset'], mesh_keys_present: false }))
+    renderAtSlug('clustermesh')
+    await waitFor(() => screen.getByTestId('clustermesh-peers-unknown'))
+    expect(screen.getByTestId('clustermesh-tab').textContent).toMatch(/Peersnot known/)
+    expect(screen.queryByTestId('clustermesh-single-region')).toBeNull()
   })
 
   it('the retired dmz slug renders the Policies tab and names no DMZ', async () => {
@@ -307,15 +318,6 @@ describe('NetworkingPage', () => {
     expect(screen.getByTestId('networking-glossary').textContent).not.toMatch(providerRegion)
   })
 
-  it('Hubble tab on API 500 renders not-provisioned empty-state with relay + UI tokens', async () => {
-    setFetchHandler(() => ({ ok: false, status: 500, body: { error: 'boom' } }))
-    renderAtSlug('hubble')
-    await waitFor(() => screen.getByTestId('hubble-not-provisioned'))
-    expect(screen.queryByText(/Failed to load/)).toBeNull()
-    expect(screen.getByText(/relay/)).toBeTruthy()
-    expect(screen.getAllByText(/UI/).length).toBeGreaterThan(0)
-  })
-
   it('Hubble tab when neither relay nor UI deployed renders not-provisioned empty-state', async () => {
     setFetchHandler(() => ({
       hubble_enabled: false,
@@ -327,15 +329,6 @@ describe('NetworkingPage', () => {
     await waitFor(() => screen.getByTestId('hubble-not-provisioned'))
     expect(screen.queryByText(/Failed to load/)).toBeNull()
     expect(screen.getByText(/HTTPRoute/)).toBeTruthy()
-  })
-
-  it('Policies tab on API 500 renders empty-state with NetworkPolicy tokens', async () => {
-    setFetchHandler(() => ({ ok: false, status: 500, body: { error: 'boom' } }))
-    renderAtSlug('policies')
-    await waitFor(() => screen.getByTestId('policies-empty'))
-    expect(screen.queryByText(/Failed to load/)).toBeNull()
-    expect(screen.getAllByText(/NetworkPolicy/).length).toBeGreaterThan(0)
-    expect(screen.getByText(/CiliumNetworkPolicy/)).toBeTruthy()
   })
 
   it('Hubble tab renders relay + ui rows', async () => {

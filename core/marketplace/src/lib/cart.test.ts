@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createCheckout, createTenant, getQuote, NO_PACKAGE_MESSAGE } from './api';
-import { CART_STRINGS, cartForOrder, readCart, settleCart, tenantCacheKey } from './cart';
+import { CART_STRINGS, cartForOrder, keepOfferedApps, readCart, settleCart, tenantCacheKey } from './cart';
 import { PACKAGE_STRINGS, parsePublicPackages, type PublicPackages } from './packages';
 
 const FIXTURE = join(__dirname, '..', '..', 'fixtures', 'public-packages.json');
@@ -33,6 +33,16 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe('keepOfferedApps: a stored cart names applications of the catalog', () => {
+  it('drops what the catalog does not offer, and nothing when the catalog is empty', () => {
+    store({ apps: ['gone', 'a', 'b'], addons: ['addon.backup'] });
+    expect(keepOfferedApps([]).apps).toEqual(['gone', 'a', 'b']);
+    expect(keepOfferedApps(['b', 'a', 'c']).apps).toEqual(['a', 'b']);
+    expect(readCart().apps).toEqual(['a', 'b']);
+    expect(readCart().addons).toEqual(['addon.backup']);
+  });
 });
 
 describe('settleCart: a stored cart names a package of the offer, or is emptied', () => {

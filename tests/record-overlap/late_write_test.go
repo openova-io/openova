@@ -141,8 +141,22 @@ func TestALateWriteLaunchesNothing(t *testing.T) {
 	if all, total, err := one.ListAllTenants(ctx, 0, 10); err != nil || total != 1 || len(all) != 1 {
 		t.Errorf("listed %d of %d Organizations, %v, want the one", len(all), total, err)
 	}
-	must(t, one.DeleteTenant(ctx, o.ID))
-	left, err := client.Database(db).Collection("tenants").CountDocuments(ctx, bson.D{})
+	// While it runs it keeps them: the late write may still come.
+	rows := client.Database(db).Collection("tenants")
+	if removed, err := one.DeleteTenant(ctx, o.ID); err != nil || removed {
+		t.Errorf("a running Organization was removed: %v, %v", removed, err)
+	}
+	kept, err := rows.CountDocuments(ctx, bson.D{{Key: "closed_for", Value: o.ID}})
+	must(t, err)
+	if kept != 1 {
+		t.Errorf("a running Organization has %d closed versions, want 1", kept)
+	}
+	_, err = one.UpdateTenant(ctx, o.ID, func(o *store.Tenant) error { o.Status = "deleted"; return nil })
+	must(t, err)
+	if removed, err := one.DeleteTenant(ctx, o.ID); err != nil || !removed {
+		t.Errorf("a deleted Organization was not removed: %v, %v", removed, err)
+	}
+	left, err := rows.CountDocuments(ctx, bson.D{})
 	must(t, err)
 	if left != 0 {
 		t.Errorf("%d rows are left of a deleted Organization", left)

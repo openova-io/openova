@@ -5,6 +5,8 @@ Date: 2026-05-20
 Superseded in part by: [ADR-0062](0062-a-shared-database-confirms-a-write-in-both-regions.md): the standby list, the commit level and the break-glass, for the shared databases of `bp-postgres` under the topology contract.
 
 > **Status (2026-08-26) — errata (ADR body is immutable; note only):** the §Consequences RTT example "~10 ms FSN↔HEL" cites the legacy Hetzner regions (Falkenstein↔Helsinki). The current substrate is **Huawei kom4dc** (regions `me-east-215-a` / `me-east-215-b`); FSN↔HEL stands only as a dated, provider-agnostic inter-region example.
+>
+> **Status (2026-12-31) — replaced in one point (ADR body is immutable; note only):** which instances confirm a write, and at what level, is decided by [ADR-0054](0054-paired-database-write-confirmation.md): the other region and one more instance of the writer's own region, on disk (`on`). The fence described below stays for a pair that does not meet the conditions of ADR-0054.
 
 ## Context
 

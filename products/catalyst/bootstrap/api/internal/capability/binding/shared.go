@@ -468,35 +468,57 @@ func entryKey(m map[string]interface{}) string {
 // LeftOut answers the Contexts of bs (trusted bindings of Organization org) that the shared instance of p has no
 // room for, as the first region by name holds its document: what the catalogue's read route shows as refused.
 func LeftOut(ctx context.Context, w gitwrite.Writer, fqdn, org string, p capability.Placement, bs []SharedBinding) ([]Refused, error) {
-	if p.Contexts == nil || p.Contexts.MaxContexts <= 0 {
+	if !p.InstanceInModule && (p.Contexts == nil || p.Contexts.MaxContexts <= 0) {
 		return nil, nil
 	}
 	doc, err := firstDocument(ctx, w, fqdn, p.Module)
 	if err != nil {
 		return nil, err
 	}
+	var old []Refused
+	if p.InstanceInModule {
+		raw, err := firstFile(ctx, w, fqdn, p.Module, InstanceFile)
+		if err != nil {
+			return nil, err
+		}
+		if raw != nil && !keepsBackups(raw) {
+			bs, old = withoutBackups(p, bs)
+		}
+	}
 	_, left := admit(p, doc, org, bs)
-	return left, nil
+	return append(old, left...), nil
 }
 
 // firstDocument reads the Contexts document of module in the first region by name; none is an empty one.
 func firstDocument(ctx context.Context, w gitwrite.Writer, fqdn, module string) (contextsDoc, error) {
-	regions, err := compliance.Regions(ctx, w, fqdn)
-	if errors.Is(err, compliance.ErrNoRegion) || errors.Is(err, gitwrite.ErrNotFound) || (err == nil && len(regions) == 0) {
-		return contextsDoc{sections: map[string]interface{}{}}, nil
-	}
+	raw, err := firstFile(ctx, w, fqdn, module, ContextsFile)
 	if err != nil {
 		return contextsDoc{}, err
 	}
-	sort.Strings(regions)
-	raw, _, err := w.Read(ctx, gitwrite.RegionPlatform(fqdn, []string{module}, regions), compliance.FleetRepo, regionFile(fqdn, regions[0], module, ContextsFile))
-	if errors.Is(err, gitwrite.ErrNotFound) {
+	if raw == nil {
 		return contextsDoc{sections: map[string]interface{}{}}, nil
-	}
-	if err != nil {
-		return contextsDoc{}, err
 	}
 	return readContexts(raw)
+}
+
+// firstFile reads the file name of module in the first region by name; nil where there is none.
+func firstFile(ctx context.Context, w gitwrite.Writer, fqdn, module, name string) ([]byte, error) {
+	regions, err := compliance.Regions(ctx, w, fqdn)
+	if errors.Is(err, compliance.ErrNoRegion) || errors.Is(err, gitwrite.ErrNotFound) || (err == nil && len(regions) == 0) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(regions)
+	raw, _, err := w.Read(ctx, gitwrite.RegionPlatform(fqdn, []string{module}, regions), compliance.FleetRepo, regionFile(fqdn, regions[0], module, name))
+	if errors.Is(err, gitwrite.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 // ProjectAttempts is how many times Project reads, rebuilds and commits when its commit meets a conflict or its
@@ -520,6 +542,7 @@ type builtDoc struct {
 	doc        contextsDoc
 	shas       []string // the blob of the document of each region, in the order of regions; AbsentSHA for none
 	noInstance bool
+	tooOld     bool // the instance's chart writes no binding of a backup (keepsBackups)
 }
 
 // readDocs is the first read of the projection, of the write (projectOnce) and of its dry run (DryProject): of
@@ -565,12 +588,14 @@ func readDocs(ctx context.Context, w gitwrite.Writer, fqdn string, placements []
 			}
 		}
 		if p.InstanceInModule {
-			_, _, err := w.Read(ctx, scope, compliance.FleetRepo, regionFile(fqdn, regions[0], p.Module, InstanceFile))
+			raw, _, err := w.Read(ctx, scope, compliance.FleetRepo, regionFile(fqdn, regions[0], p.Module, InstanceFile))
 			switch {
 			case errors.Is(err, gitwrite.ErrNotFound):
 				bd.noInstance = true
 			case err != nil:
 				return built{}, err
+			default:
+				bd.tooOld = !keepsBackups(raw)
 			}
 		}
 		b.docs = append(b.docs, bd)
@@ -585,7 +610,13 @@ func readDocs(ctx context.Context, w gitwrite.Writer, fqdn string, placements []
 func (b *built) place(org string, st OrgState, bs []SharedBinding) error {
 	for i := range b.docs {
 		bd := &b.docs[i]
-		in, left := admit(bd.p, bd.doc, org, bs)
+		in := bs
+		if bd.tooOld {
+			var old []Refused
+			in, old = withoutBackups(bd.p, bs)
+			b.left = append(b.left, old...)
+		}
+		in, left := admit(bd.p, bd.doc, org, in)
 		b.left = append(b.left, left...)
 		held, _ := bd.doc.sections[org].(map[string]interface{})
 		switch sec := Section(in, bd.p.Blueprint); {

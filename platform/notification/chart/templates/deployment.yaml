@@ -84,7 +84,7 @@ spec:
             - name: NOTIFICATION_OFFER_OUTSIDE
               value: {{ ternary "true" "false" (eq $offer "true") | quote }}
             - name: NOTIFICATION_ADMIN_SUBJECTS
-              value: {{ join "," .Values.adminSubjects | quote }}
+              value: {{ tpl (join "," .Values.adminSubjects) . | quote }}
             - name: NOTIFICATION_RESERVED_DOMAINS
               value: {{ include "notification.reservedDomains" . | quote }}
             {{- if $offer }}

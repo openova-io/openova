@@ -24,6 +24,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
 )
 
 // exactChartVersionRE is an exact semantic version (no range, no "*"): the
@@ -48,7 +50,7 @@ const (
 const (
 	PruneAnnotation          = "kustomize.toolkit.fluxcd.io/prune"
 	PruneDisabled            = "disabled"
-	OrgTenantKeycloakRelease = "bp-keycloak"
+	OrgTenantKeycloakRelease = orgsignin.Release
 )
 
 // OrgTenantCertificateName is the own-domain Certificate's name in the
@@ -64,11 +66,11 @@ const (
 )
 
 // OrgTenantInputs is what the per-Organization Keycloak and Certificate need
-// beyond the Organization's slug. The controller sets it only for an
-// Organization the signup funnel made (label openova.io/source
-// org-tenant-funnel with a tenant id); nil renders neither document.
+// beyond the Organization's slug. The controller sets it for every
+// Organization with a sign-in of its own (pkg/orgsignin.Own: it has a tenant
+// id, whoever made it); nil renders neither document.
 type OrgTenantInputs struct {
-	// TenantID is the funnel's Organization id (label openova.io/tenant-id);
+	// TenantID is the Organization's id (label openova.io/tenant-id);
 	// it is the value of the catalyst.openova.io/org-tenant label.
 	TenantID string
 	// ParentDomain is the zone the Organization's free hosts live under: the
@@ -288,7 +290,7 @@ spec:
 
 // orgTenantCertificateTemplate is the overlay's certificate.yaml: the
 // Certificate of an own-domain Organization's hosts, or for a free subdomain
-// (covered by the parent zone's wildcard) the cert-strategy ConfigMap that
+// (covered by the certificate of its own zone) the cert-strategy ConfigMap that
 // records it. The file always renders an object: it is listed in the index.
 const orgTenantCertificateTemplate = `{{- if .Tenant.IsBYO }}
 # The own-domain Certificate, moved from the org-tenants overlay by CTL-208.
@@ -315,7 +317,7 @@ spec:
     - {{ .Tenant.OpenClawHost }}
     - {{ .Tenant.MailHost }}
 {{- else }}
-# A free subdomain: the parent zone's wildcard certificate covers every host.
+# A free subdomain: the certificate of the Organization's own zone covers every host.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -325,12 +327,12 @@ metadata:
     catalyst.openova.io/org-tenant: {{ quote .Tenant.TenantID }}
     catalyst.openova.io/org-subdomain: {{ .Tenant.Subdomain }}
 data:
-  strategy: wildcard-parent-zone
+  strategy: wildcard-organization-zone
   parentDomain: {{ .Tenant.ParentDomain }}
   notes: |
-    Free-subdomain Organizations use the per-parent-zone wildcard certificate
-    issued by cert-manager + powerdns-webhook. The parent zone is
-    one of the Sovereign's role:org-pool entries (epic #825).
-    No per-tenant Certificate resource is required.
+    The certificate of the Organization's own zone below this parent zone
+    (*.<slug>.<parentDomain>, kube-system/org-wildcard-tls-<slug>-<parent, dashed>)
+    covers every host. The organization-controller writes it; its copy in
+    this namespace serves the Organization's mail server.
 {{- end }}
 `

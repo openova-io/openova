@@ -26,10 +26,11 @@ import (
 
 // fbStorage is the storage driver's release of each provider pack.
 var fbStorage = map[string]string{
-	"aws":     "bp-aws-ebs-csi",
-	"hetzner": "bp-hcloud-csi",
-	"huawei":  "bp-huawei-evs-csi",
-	"local":   "local-path",
+	"aws":          "bp-aws-ebs-csi",
+	"given-server": "lvm-localpv",
+	"hetzner":      "bp-hcloud-csi",
+	"huawei":       "bp-huawei-evs-csi",
+	"local":        "local-path",
 }
 
 // fbBuiltIn are the API groups that Kubernetes itself serves.

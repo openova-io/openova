@@ -379,7 +379,7 @@ type WipeInput struct {
 	// adapter is registered for its provider.
 	Fallback func(ctx context.Context, req provisioner.Request) error
 	// Drain releases the primary cluster's cloud resources before group 0's
-	// destroy; nil drains nothing.
+	// destroy; nil drains nothing. Not called for providers.KeptVolumes.
 	Drain func(ctx context.Context)
 	// Summary receives the report of each group the wipe ran; nil is none.
 	Summary func(Report)
@@ -414,8 +414,9 @@ func WipeAll(ctx context.Context, in WipeInput, calls []Call, emit Emit) []Repor
 // Wipe wipes the provider group of c with its own provider's adapter and its
 // own credentials, and says whether the wipe converged: no error and the tofu
 // destroy done. home marks group 0: it alone drains the primary cluster
-// before the destroy and falls back to the in-process tofu destroy when no
-// adapter is registered, each once per Sovereign.
+// before the destroy (never one whose volumes stay with the owner of its
+// machine, providers.KeptVolumes) and falls back to the in-process tofu
+// destroy when no adapter is registered, each once per Sovereign.
 func Wipe(ctx context.Context, in WipeInput, c Call, home bool, emit Emit) (Report, bool) {
 	name := c.Provider()
 	g := Report{Provider: name, Workdir: filepath.Base(c.Dir), Wiped: true, ProviderPurge: map[string][]string{}}
@@ -442,7 +443,11 @@ func Wipe(ctx context.Context, in WipeInput, c Call, home bool, emit Emit) (Repo
 		return g, false
 	}
 	if home && in.Drain != nil {
-		in.Drain(ctx)
+		if _, kept := cp.(providers.KeptVolumes); kept {
+			emit("wipe", "info", "no drain: the volumes are those of the machine's owner and stay, nothing inside the cluster is deleted before "+name+" takes it off")
+		} else {
+			in.Drain(ctx)
+		}
 	}
 	spec := providers.WipeSpec{
 		DeploymentID:  in.DeploymentID,
@@ -488,15 +493,15 @@ func NotWiped(c, failed Call) Report {
 
 // Fold folds the groups' reports into one: one group's report as it is; for
 // several, the tofu destroy and the zero-orphan verification hold only when
-// they hold for every group, what one group left or did not read is left by the
-// wipe, the purged and residual resources are merged per kind, and the buckets
-// and errors follow the order of the wipe. The kinds read stay with each group:
-// they are said per cloud (AccountRead).
+// they hold for every group and there is one, what one group left or did not
+// read is left by the wipe, the purged and residual resources are merged per
+// kind, and the buckets and errors follow the order of the wipe. The kinds read
+// stay with each group: they are said per cloud (AccountRead).
 func Fold(groups []Report) Report {
 	if len(groups) == 1 {
 		return groups[0]
 	}
-	f := Report{TofuDestroyed: true, VerifiedZeroOrphans: true, ProviderPurge: map[string][]string{}}
+	f := Report{TofuDestroyed: len(groups) > 0, VerifiedZeroOrphans: len(groups) > 0, ProviderPurge: map[string][]string{}}
 	for k := len(groups) - 1; k >= 0; k-- {
 		g := groups[k]
 		f.TofuDestroyed = f.TofuDestroyed && g.TofuDestroyed

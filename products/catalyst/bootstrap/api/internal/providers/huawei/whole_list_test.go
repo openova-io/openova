@@ -104,7 +104,7 @@ func TestWipeLists_ReadEveryPage(t *testing.T) {
 			return len(got), err
 		}},
 		{"/cloudvolumes/detail", "volumes", "offset", 0, func() (int, error) { // none of them is a disk of the storage driver
-			got, _, err := sweepEVS(ctx, hw, testRegion, nil, false, nil)
+			got, _, err := sweepEVS(ctx, hw, testRegion, reclaim{}, false, nil)
 			return got, err
 		}},
 	} {

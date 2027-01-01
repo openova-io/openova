@@ -98,17 +98,17 @@ func expectLockedBalance(mock sqlmock.Sqlmock, custID string, micro int64) {
 // expectTenantPaid is the question under the locks, after the key: does the
 // order's tenant have a paid order already?
 func expectTenantPaid(mock sqlmock.Sqlmock, paid bool) {
-	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_xact_lock(")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS (SELECT 1 FROM orders WHERE tenant_id = $1 AND status = 'completed')")).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(paid))
 }
 
 // expectNewCheckoutKey is the look-up of the checkout's key under the lock: no
-// earlier order was paid under it. The customer's paid orders are read next, and
-// there are none, so the purchase is a first one.
+// earlier order was paid under it. The Organization is locked and the paid orders
+// are read next, and there are none, so the purchase is a first one.
 func expectNewCheckoutKey(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT fingerprint, answer, order_id IS NULL FROM checkout_keys")).
 		WillReturnRows(sqlmock.NewRows([]string{"fingerprint", "answer", "closed"}))
+	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_xact_lock(")).WillReturnResult(sqlmock.NewResult(0, 1))
 	expectNoOrders(mock)
 }
 

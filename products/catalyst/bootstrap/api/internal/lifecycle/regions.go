@@ -187,7 +187,7 @@ var variableClasses = map[string]varClass{
 	// :573-826, each cloud's provider-substitutes and the one var.dns_edge_only).
 	"CATALOG_URL": classCopied, "CILIUM_CLUSTERMESH_PROXY_ENABLED": classCopied,
 	"CILIUM_CLUSTERMESH_PROXY_PORT": classCopied, "CILIUM_GATEWAY_HOSTNETWORK_ENABLED": classCopied,
-	"CILIUM_LB_IPAM_ENABLED": classCopied, "CILIUM_MTU": classCopied,
+	"CILIUM_AGENT_MEMORY_LIMIT": classCopied, "CILIUM_LB_IPAM_ENABLED": classCopied, "CILIUM_MTU": classCopied,
 	"CLOUD_API_DOMAIN": classCopied, "CLOUD_API_INSECURE_TLS": classCopied, "CLOUD_AUTH_URL": classCopied,
 	"CLOUD_INSTALLATION": classCopied, "CLOUD_OBJECT_CHECKSUM_ALGORITHM": classCopied,
 	"CLOUD_STORAGE_DRIVER":       classCopied,
@@ -233,6 +233,21 @@ var variableClasses = map[string]varClass{
 	// The API's processor request (SVC-620): no module line writes it; the
 	// sovereign-admin sets one for the Sovereign, whose API may move to a new region.
 	"CATALYST_API_CPU_REQUEST": classCopied,
+	// Whether the API stays off the control-plane node: the pack's own constant,
+	// the same in every region; no module line writes it.
+	"CATALYST_API_AVOID_CONTROL_PLANE": classCopied,
+	// The number of volume servers of the object store and the places on each:
+	// the pack's own constants, the same in every region; no module line writes them.
+	"SEAWEEDFS_VOLUME_SERVERS": classCopied, "SEAWEEDFS_VOLUMES_PER_SERVER": classCopied,
+	// The Secret that store takes its login from: one word for the Sovereign,
+	// whose object store is this one or is not.
+	"SEAWEEDFS_LOGIN_SECRET": classCopied,
+	// Whether the backup is left out: one word for the Sovereign, which has a
+	// store outside its machines or has none.
+	"BACKUP_HR_SUSPEND": classCopied,
+	// Whether nothing fills the repository of the provider packs: the pack's own
+	// constant, the same in every region; no module line writes it.
+	"PACK_PUSH_SUSPEND": classCopied,
 	// Another region's name, the same in every region and in no module line
 	// that counts or indexes the regions (crossRegionKeys).
 	"SOVEREIGN_WRITER_REGION_ID": classCopied, "QA_PRIMARY_REGION": classCopied,
@@ -244,6 +259,7 @@ var variableClasses = map[string]varClass{
 	"CILIUM_NATIVE_ROUTING_CIDR": classComputed, // pod_supernet :209 / :102
 	"SOVEREIGN_CNPG_INSTANCES":   classComputed, // :1379 / :916
 	"CONTINUUM_ENABLED":          classComputed, // :1380 / :917
+	"CNPG_OPERATORS":             classComputed, // provider_substitutes_yaml, from the region's workers
 	"SOVEREIGN_PRIMARY_REGION":   classComputed, // :1350 / :888
 	"SOVEREIGN_REPLICA_REGION":   classComputed, // :1351 / :889-891
 	"SOVEREIGN_GITEA_PG_HOST":    classComputed, // tftpl:750, on the replica
@@ -747,7 +763,7 @@ func (rr *RegionsRoute) newFolder(ctx context.Context, w http.ResponseWriter, sc
 			return "", nil, refuseWith(http.StatusConflict, "bad-document", "", d.path+": "+err.Error())
 		}
 	}
-	vars, f := newVariables(primary, template, docs, newRegion{id: newID, role: req.Role, cloudRegion: cloudRegion, meshName: meshName, meshID: meshID, count: len(entries) + 1}, changeID)
+	vars, f := newVariables(primary, template, docs, newRegion{id: newID, role: req.Role, cloudRegion: cloudRegion, meshName: meshName, meshID: meshID, count: len(entries) + 1, workers: *req.WorkerCount}, changeID)
 	if f != nil {
 		return "", nil, f
 	}
@@ -858,10 +874,10 @@ func appendRegionLists(d *varsDoc, newID string, workers int) error {
 }
 
 // newRegion is what the route computes for the new region; count is the
-// number of regions with it.
+// number of regions with it, workers its number of worker machines.
 type newRegion struct {
 	id, role, cloudRegion, meshName, meshID string
-	count                                   int
+	count, workers                          int
 }
 
 // registryPerRegionKey is "true" on a Sovereign installed with a registry of
@@ -898,6 +914,10 @@ func countKeys(primary, template *varsDoc, docs []*varsDoc, nr newRegion, lbKey 
 	// sovereign_cnpg_instances and continuum_enabled: :1379-1380 and :916-917.
 	put("SOVEREIGN_CNPG_INSTANCES", map[bool]string{true: "2", false: "1"}[n > 1])
 	put("CONTINUUM_ENABLED", strconv.FormatBool(n > 1))
+	// The second replica of the database operator needs a second machine that
+	// takes workloads. Two workers are that on every cloud; one worker is not
+	// where the control plane takes none.
+	put("CNPG_OPERATORS", map[bool]string{true: "2", false: "1"}[nr.workers >= 2])
 	// The lists, every region in order with the new one appended by
 	// appendRegionLists: :1363-1372 and :922-925.
 	out[regionsJSONKey], out[configuredRegionsKey] = template.str(regionsJSONKey), template.str(configuredRegionsKey)

@@ -26,6 +26,8 @@ import (
 	"testing"
 
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
 )
 
 func row60InstallRequest(mode string, regions []string) applicationInstallRequest {
@@ -203,15 +205,15 @@ func TestPlacementRegionCountError_IsAFunctionOfTheMode(t *testing.T) {
 		if msg := placementRegionCountError(mode, one); msg == "" {
 			t.Errorf("mode %q over one region returned no error — it is a multi-region class", mode)
 		}
-		if !placementModeRequiresMultipleRegions(mode) {
-			t.Errorf("placementModeRequiresMultipleRegions(%q) = false, want true", mode)
+		if !placementmode.SeveralRegions(mode) {
+			t.Errorf("placementmode.SeveralRegions(%q) = false, want true", mode)
 		}
 	}
 	if msg := placementRegionCountError("singleton", one); msg != "" {
 		t.Errorf("singleton over one region was refused: %q", msg)
 	}
-	if placementModeRequiresMultipleRegions("singleton") {
-		t.Errorf("placementModeRequiresMultipleRegions(singleton) = true, want false")
+	if placementmode.SeveralRegions("singleton") {
+		t.Errorf("placementmode.SeveralRegions(singleton) = true, want false")
 	}
 	// An unknown mode is NOT this rule's business — the vocabulary check owns
 	// that verdict, and returning an error here would report the wrong cause.
@@ -227,8 +229,8 @@ func TestPlacementRegionCountError_IsAFunctionOfTheMode(t *testing.T) {
 	// (widgets/topology/placement-vocabulary.drift.test.tsx).
 	for _, mode := range canonicalPlacementVocabulary {
 		want := mode != "singleton"
-		if got := placementModeRequiresMultipleRegions(mode); got != want {
-			t.Errorf("placementModeRequiresMultipleRegions(%q) = %v, want %v — every "+
+		if got := placementmode.SeveralRegions(mode); got != want {
+			t.Errorf("placementmode.SeveralRegions(%q) = %v, want %v — every "+
 				"canonical mode is either the one-region posture or a multi-region one",
 				mode, got, want)
 		}

@@ -27,21 +27,32 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-
 # the builder and the Go version of products/catalyst/bootstrap/api/Containerfile.
 # The module requires core/controllers and core/services/shared through its
 # replace directives (../../../../core/...): the binary builds from
-# core/controllers/pkg alone, and the module graph reads the module file of
-# core/services/shared. Only the packages the binary builds from are copied;
-# the paths of .github/workflows/build-sovereign-ops.yaml name the same ones.
+# core/controllers/pkg and from two packages of core/services/shared, and the
+# module graph reads the module file of both. The packs of a given server and
+# of a local pack check an address before they connect (internal/providers/
+# outbound); that check reads the cluster with the engine's one in-cluster
+# client (internal/jobauth), which brings the engine's sign-in packages and
+# the two shared packages they read. Only the packages the binary builds from
+# are copied (`go list -deps ./cmd/provider-identity` names them); the paths
+# of .github/workflows/build-sovereign-ops.yaml name the same ones.
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26-alpine AS identity
 COPY core/controllers/go.mod core/controllers/go.sum /src/core/controllers/
 COPY core/controllers/pkg/ /src/core/controllers/pkg/
 COPY core/services/shared/go.mod core/services/shared/go.sum /src/core/services/shared/
+COPY core/services/shared/endedsessions/ /src/core/services/shared/endedsessions/
+COPY core/services/shared/sessions/ /src/core/services/shared/sessions/
 WORKDIR /src/products/catalyst/bootstrap/api
 COPY products/catalyst/bootstrap/api/go.mod products/catalyst/bootstrap/api/go.sum ./
 COPY products/catalyst/bootstrap/api/cmd/provider-identity/ ./cmd/provider-identity/
+COPY products/catalyst/bootstrap/api/internal/auth/ ./internal/auth/
 COPY products/catalyst/bootstrap/api/internal/cloudprofile/ ./internal/cloudprofile/
 COPY products/catalyst/bootstrap/api/internal/hetzner/ ./internal/hetzner/
+COPY products/catalyst/bootstrap/api/internal/jobauth/ ./internal/jobauth/
 COPY products/catalyst/bootstrap/api/internal/powerdns/ ./internal/powerdns/
 COPY products/catalyst/bootstrap/api/internal/providers/ ./internal/providers/
 COPY products/catalyst/bootstrap/api/internal/provisioner/ ./internal/provisioner/
+COPY products/catalyst/bootstrap/api/internal/sacaller/ ./internal/sacaller/
+COPY products/catalyst/bootstrap/api/internal/sessionend/ ./internal/sessionend/
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/provider-identity ./cmd/provider-identity
 

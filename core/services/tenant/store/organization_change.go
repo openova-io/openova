@@ -138,10 +138,10 @@ func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 // change runs write for the record that fulfils filter, as the only change of
 // that record. false: no record fulfils the filter and nothing was written.
 //
-// ctx is the caller's and bounds only the reading and the waiting. A wait that
-// ends without its turn is an ErrAnotherChange, also when the end of the time
-// reaches the database first and comes back as an error of its own, and also
-// when the time was spent waiting for the lock. From the
+// ctx is the caller's and bounds only the reading and the waiting. A read that
+// ends before the database has answered is an ErrReadEnded, never a false. A
+// wait that ends without its turn is an ErrAnotherChange, also when it ends
+// during a read, and also when the time was spent waiting for the lock. From the
 // claim on the change has its own time limit: a caller who hangs up would
 // otherwise leave a write behind that nobody waits for and nobody announces.
 //
@@ -229,19 +229,25 @@ func (o *LockedOrganization) claimAndWrite(ctx context.Context, c fencedChange,
 	return done, nil
 }
 
+// asRead says under the claim whether the record still is the one the change
+// read. A write of the record itself names c.filter and needs no question; one
+// that also changes rows of another collection asks before the first of them,
+// because those rows carry no version. While the claim stands nobody else
+// changes the record, so the answer holds until the write ends.
+func (o *LockedOrganization) asRead(ctx context.Context, c fencedChange) (bool, error) {
+	t, err := o.read(ctx, c.filter)
+	return t != nil, err
+}
+
 // read returns the record that fulfils filter, nil when none does.
 func (o *LockedOrganization) read(ctx context.Context, filter bson.D) (*Tenant, error) {
 	ctx, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()
-	var t Tenant
-	err := o.store.tenants().FindOne(ctx, filter).Decode(&t)
-	if errors.Is(err, mongo.ErrNoDocuments) {
-		return nil, nil
-	}
+	t, err := findOne[Tenant](ctx, o.store.tenants(), filter)
 	if err != nil {
 		return nil, fmt.Errorf("store: read organization %s before a change: %w", o.id, err)
 	}
-	return &t, nil
+	return t, nil
 }
 
 // nextVersion is the number a change of the record at version has to claim.
@@ -250,15 +256,11 @@ func (o *LockedOrganization) read(ctx context.Context, filter bson.D) (*Tenant, 
 func (o *LockedOrganization) nextVersion(ctx context.Context, version int64) (next int64, busy bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()
-	cur, err := o.store.changes().Find(ctx, bson.D{
+	claims, err := findAll[claim](ctx, o.store.changes(), bson.D{
 		{Key: "tenant_id", Value: o.id},
 		{Key: "n", Value: bson.D{{Key: "$gt", Value: version}}},
 	})
 	if err != nil {
-		return 0, false, fmt.Errorf("store: read the changes of organization %s: %w", o.id, err)
-	}
-	var claims []claim
-	if err := cur.All(ctx, &claims); err != nil {
 		return 0, false, fmt.Errorf("store: read the changes of organization %s: %w", o.id, err)
 	}
 	now := o.store.now()

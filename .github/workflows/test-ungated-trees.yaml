@@ -66,6 +66,12 @@ on:
       - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'
+      # the console's Organization calls, which the gateway's and the tenant
+      # service's organization_calls_test.go hold their routes to
+      - 'core/console/src/lib/organization-calls.json'
+      - 'docs/contracts/C3-event-subjects.yaml'
+      - 'docs/contracts/C3-examples/**'
+      - 'platform/nats-jetstream/chart/values.yaml'
       - 'products/catalyst/bootstrap/ui/**'
       - 'products/catalyst/chart/**'
       - 'products/fingate/**'
@@ -104,6 +110,10 @@ on:
       - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'
+      # the console's Organization calls, which the gateway's and the tenant
+      # service's organization_calls_test.go hold their routes to
+      - 'core/console/src/lib/organization-calls.json'
+      - 'platform/nats-jetstream/chart/values.yaml'
       - 'products/catalyst/bootstrap/ui/**'
       - 'products/catalyst/chart/**'
       - 'products/fingate/**'
@@ -150,11 +160,12 @@ jobs:
           # core/pool-domain-manager is deliberately NOT in this list — it
           # has its own `pool-domain-manager` job below with a Postgres
           # service container (#5741 follow-up).
+          # core/services/auth and core/services/gateway are deliberately NOT
+          # in this list: they have their own `sign-in-store` job below with a
+          # Valkey service container (ACC-664).
           - core/services/alert-relay
-          - core/services/auth
           - core/services/catalog
           - core/services/domain
-          - core/services/gateway
           - core/services/model-meter
           - core/services/notification
           - core/services/rule-loader
@@ -448,6 +459,57 @@ jobs:
             echo "::error::core/pool-domain-manager go test exited ${rc} — see the FAIL output above."
             exit "${rc}"
           fi
+
+  sign-in-store:
+    name: go test — core/services/auth and core/services/gateway (+ Valkey)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      valkey:
+        # The version the platform installs. The digest fixes the content, so
+        # the image cannot change under the tag.
+        image: valkey/valkey:8.1.3-alpine@sha256:d827e7f7552cdee40cc7482dbae9da020f42bc47669af6f71182a4ef76a22773
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+        ports:
+          - 6379:6379
+    env:
+      # How long a sign-in code, the count of its wrong attempts and the count
+      # of a caller live, only a real store can say. Without the variable those
+      # tests skip.
+      REDIS_ADDR: localhost:6379
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/services/gateway/go.mod
+          cache: false
+
+      # No test may be skipped, as in the ops-records job below: a skip means
+      # that the store did not reach the tests.
+      - name: go test
+        run: |
+          for module in core/services/auth core/services/gateway; do
+            set +e
+            (cd "$module" && go test -race -count=1 -v ./...) 2>&1 | tee /tmp/out.txt
+            rc=${PIPESTATUS[0]}
+            set -e
+            n=$(grep -c '^--- PASS' /tmp/out.txt || true)
+            s=$(grep -c '^--- SKIP' /tmp/out.txt || true)
+            echo "::notice::${module} ran ${n} test functions, skipped ${s}"
+            if [ "${rc}" -ne 0 ]; then
+              echo "::error::${module} go test exited ${rc}; see the FAIL output above."
+              exit "${rc}"
+            fi
+            if [ "${n:-0}" -eq 0 ] || [ "${s:-0}" -gt 0 ]; then
+              echo "::error::${module} ran ${n} and skipped ${s} test functions: the Valkey service or REDIS_ADDR is broken."
+              exit 1
+            fi
+          done
 
   record-overlap:
     name: go test — tests/record-overlap (+ document database on PostgreSQL)

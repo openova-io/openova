@@ -44,6 +44,7 @@ on:
       # The rights of the key that removes snapshots; agent_snapshots_test.go
       # runs the removal with exactly these on a real store.
       - 'core/cmd/sovereign-ops/internal/capools/agent-snapshot-policy.json'
+      - 'docs/contracts/C3-examples/**'
       # The files outside this module that the quota pin tests of
       # core/controllers/organization/internal/gitops read (their table
       # pinnedSources, plan_quota_plus_platform_stack_test.go): a change to
@@ -74,6 +75,8 @@ on:
       - 'products/agenity/chart/templates/oidc-gate.yaml'
       - 'products/agenity/chart/templates/statefulset.yaml'
       - 'products/agenity/chart/values.yaml'
+      # The internal paths that the console route of an Organization must close.
+      - 'products/catalyst/bootstrap/api/cmd/api/testdata/internal-routes.txt'
       - 'products/catalyst/bootstrap/api/internal/handler/organization_funnel_apps.go'
       - 'products/catalyst/bootstrap/api/internal/handler/organization_gitops.go'
       - 'products/catalyst/bootstrap/api/internal/handler/organization_purchase_sizing.go'
@@ -84,11 +87,20 @@ on:
       # files of this slot must stay what the controller derives for no
       # Organization.
       - 'clusters/_template/bootstrap-kit/86-bp-kagent.yaml'
+      # Read by secret_reads_test.go of internal/controller: the rights to
+      # Secrets the controller's reads run against, and the Receiver whose
+      # token it reads.
+      - 'products/catalyst/chart/templates/controllers/organization-controller-clusterrole.yaml'
+      - 'products/catalyst/chart/templates/controllers/organization-controller-console-tls-secret-role.yaml'
+      - 'products/catalyst/chart/templates/controllers/organization-controller-secrets-role.yaml'
+      - 'clusters/_template/sovereign-region/base/receiver.yaml'
       # What the integration test TestIntegrationPartnerClient starts Keycloak
       # with: the pinned version, the realm profile and the consent provider.
       - 'platform/keycloak/chart/values.yaml'
       - 'platform/keycloak/chart/templates/fapi-realm-profile.yaml'
       - 'platform/keycloak/extensions/fapi-consent/**'
+      # The bundled PostgreSQL chart, whose volume size plan_storage_test.go pins.
+      - 'platform/keycloak/chart/charts/**'
       - 'platform/openbao/chart/values.yaml'
   workflow_dispatch:
 
@@ -265,7 +277,9 @@ jobs:
 
       - name: Test
         working-directory: core/controllers
-        run: go test -count=1 -race ./organization/... ./internal/...
+        # The integration tests make some 300 realms: eight and a half minutes on
+        # sixteen cores, which is close to the ten minutes Go gives a package.
+        run: go test -count=1 -race -timeout 25m ./organization/... ./internal/...
 
       - name: Remove the Keycloak
         if: always()

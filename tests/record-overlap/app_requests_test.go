@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,7 +30,8 @@ type appChanges struct {
 	org    string
 	slug   string // of paidApp in the catalog
 	h      *handlers.Handler
-	sent   []*events.Event // what the console's requests handed over
+	mu     sync.Mutex
+	sent   []*events.Event // what the services handed over
 	onSend func()          // runs in the middle of a hand-over
 }
 
@@ -37,6 +39,8 @@ func (a *appChanges) Publish(_ context.Context, _ string, e *events.Event) error
 	if a.onSend != nil {
 		a.onSend()
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.sent = append(a.sent, e)
 	return nil
 }
@@ -121,7 +125,7 @@ func (oneByOne) Close() {}
 
 func (a *appChanges) deliver(es ...*events.Event) {
 	a.t.Helper()
-	must(a.t, (&handlers.ConsumerHandler{Store: a.s}).Start(a.t.Context(), oneByOne(es)))
+	must(a.t, (&handlers.ConsumerHandler{Store: a.s, Producer: a}).Start(a.t.Context(), oneByOne(es)))
 }
 
 func (a *appChanges) want(when string, onRecord bool, state string) {
@@ -268,6 +272,44 @@ func TestARequestWhoseProcessEndedEndsByItself(t *testing.T) {
 				t.Fatalf("%d events handed over for the next request, want 1", len(a.sent))
 			}
 			a.want("after the next request", true, c.mark)
+		})
+	}
+}
+
+// The outcome of a request that nobody noted as taken counts, and stays when the
+// time of the request has passed: before the outcome or after it, and also when
+// provisioning does not name the request.
+func TestTheOutcomeOfALostRequestStays(t *testing.T) {
+	for name, c := range map[string]struct{ numbered, lateOutcome bool }{
+		"with its number, after its time":     {true, true},
+		"with its number, before its time":    {true, false},
+		"without its number, after its time":  {false, true},
+		"without its number, before its time": {false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAppChanges(t)
+			var request int64
+			_, err := a.s.UpdateTenant(t.Context(), a.org, func(o *store.Tenant) error {
+				// Beside it another app waits, so the record's lists do not get empty.
+				o.BeginAppRequest("installing", "another-app")
+				o.Version++
+				request = o.BeginAppRequest("installing", paidApp)
+				o.Version--
+				return nil
+			})
+			must(t, err)
+			said := map[string]any{"app_id": paidApp}
+			if c.numbered {
+				said["app_request"] = request
+			}
+			ready, err := events.NewEvent("provision.app_ready", "provisioning", a.org, said)
+			must(t, err)
+			if c.lateOutcome {
+				a.undoTimePasses()
+			}
+			a.deliver(ready)
+			a.undoTimePasses()
+			a.want("after the outcome", true, "")
 		})
 	}
 }

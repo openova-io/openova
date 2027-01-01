@@ -169,7 +169,7 @@ func TestProjectThroughTheSessionChain(t *testing.T) {
 	pub, _ := f.signer.PublicRSAKey()
 	cfg := &auth.Config{LocalPublicKey: pub, LocalKeyID: f.signer.KeyID(), LocalIssuer: "https://console." + testFQDN}
 	var seen *auth.Claims
-	chain := auth.RequireSession(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))((&handler.Handler{}).OrgScopeGuard(Restrict(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	chain := auth.RequireSession(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))((&handler.Handler{}).OrgScopeGuard(restrictBy(acmeRoster(), nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = auth.ClaimsFromContext(r.Context())
 		w.WriteHeader(http.StatusOK)
 	}))))

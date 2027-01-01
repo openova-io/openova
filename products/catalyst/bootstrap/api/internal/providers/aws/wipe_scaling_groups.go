@@ -42,7 +42,7 @@ type scalingObject struct {
 	status string // of a group that the cloud is deleting
 }
 
-type groupsAnswer struct {
+type scalingGroupsAnswer struct {
 	XMLName xml.Name `xml:"DescribeAutoScalingGroupsResponse"`
 	Result  *struct {
 		Groups []struct {
@@ -213,7 +213,7 @@ func (p *Provider) groupsOf(ctx context.Context, c credentials, region, deployme
 		if err != nil {
 			return nil, err
 		}
-		var answer groupsAnswer
+		var answer scalingGroupsAnswer
 		if err := xml.Unmarshal(body, &answer); err != nil {
 			return nil, fmt.Errorf("the answer cannot be read: %w", err)
 		}

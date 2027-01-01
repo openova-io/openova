@@ -138,7 +138,7 @@ func TestASuccessfulApplyStartsTheRegionLinksWhateverRanBefore(t *testing.T) {
 // loop.
 func TestTheMeshLoopStartedInTheWatchIsNotStartedAgainAtItsEnd(t *testing.T) {
 	fx, _ := newRegistryFixture(t)
-	fx.h.clusterMeshRetryInitialBackoff = time.Hour
+	fx.h.clusterMeshRetryInitialBackoff = time.Hour // the loop outlives the watch, waiting for its second attempt
 	fx.h.clusterMeshAttemptTimeout = 200 * time.Millisecond
 	result := engineResult(fx.dep)
 
@@ -152,12 +152,12 @@ func TestTheMeshLoopStartedInTheWatchIsNotStartedAgainAtItsEnd(t *testing.T) {
 		}
 		return n
 	}
-	runs := func() bool { return slices.Contains(fx.h.loops.Standing(fx.dep.ID), loopClusterMesh) }
+	runs := func() bool { return slices.Contains(fx.h.Loops.Standing(fx.dep.ID), loopClusterMesh) }
 	t.Cleanup(func() {
 		fx.dep.mu.Lock()
 		fx.dep.Status = "wiped"
 		fx.dep.mu.Unlock()
-		eventually(t, "the mesh loop ends", func() bool { fx.h.loops.Wake(fx.dep.ID); return !runs() })
+		eventually(t, "the mesh loop ends", func() bool { fx.h.Loops.Wake(fx.dep.ID); return !runs() })
 	})
 
 	watch := make(chan struct{})

@@ -16,8 +16,8 @@ import (
 // the question for the paid order (askSettled). A checkout with nothing left to
 // pay settles its order as a payment does, so the three are one here.
 //
-// The rule is a value: launchFrom and finishLaunch, the only two ways to a
-// start, take a settledOrder, and only settledBy makes one. A route that has
+// The rule is a value: launchFrom, finishLaunch and launchCorrected, the only
+// ways to a start, take a settledOrder, and only settledBy makes one. A route that has
 // not heard billing's word has nothing to pass them. Neither a field of the
 // request nor of the record stands in for that word.
 // TestOnlyASettledOrderStartsAnOrganization holds this.
@@ -56,7 +56,7 @@ func (o settledOrder) again() settledOrder {
 }
 
 // askSettled asks billing for the settled order of an Organization on behalf of
-// the administrator who wants it started. false: there is none or billing did
+// the administrator who wants it started, or of its owner, who paid it. false: there is none or billing did
 // not say, and he is told so.
 func (h *Handler) askSettled(w http.ResponseWriter, r *http.Request, id string) (settledOrder, bool) {
 	word, err := h.paidOrder(r.Context(), r.Header.Get("Authorization"), id)

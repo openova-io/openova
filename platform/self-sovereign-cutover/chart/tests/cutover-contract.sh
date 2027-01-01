@@ -14,7 +14,7 @@
 #   3. Each step ConfigMap MUST carry data keys:
 #        stepName  (always)
 #        podSpec   (mode=job only)
-#   4. EXACTLY 7 step ConfigMaps must render (orders 1..7; the step
+#   4. EXACTLY 6 step ConfigMaps must render (orders 1..6; the step
 #      upstream-flip replaced flux-gitrepository-patch,
 #      helmrepository-patches, catalyst-api-env-patch,
 #      vcluster-registry-pivot and crossplane-provider-pivot).

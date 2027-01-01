@@ -6,9 +6,10 @@
 //
 // Architectural role: adapter (Ports + Adapters). The engine and the handlers
 // speak the port of package providers; this package answers it for the AWS
-// pack. It holds the six required methods and three capabilities,
-// providers.InventoryLister (inventory.go), providers.KeyProber (identity.go)
-// and providers.OwnKeyManager (own_key.go). The identity mode of the pack is
+// pack. It holds the six required methods and five capabilities:
+// providers.InventoryLister (inventory.go), providers.KeyProber (identity.go),
+// providers.OwnKeyManager (own_key.go), providers.LeftoverLister (leftovers.go)
+// and providers.OrphanSweeper (sweeper.go). The identity mode of the pack is
 // "supplied": the sovereign-admin brings the access key, so the adapter mints
 // no identity and is no providers.IdentityManager.
 //
@@ -67,16 +68,17 @@ type Provider struct {
 	destroy func(ctx context.Context, req provisioner.Request, events chan<- provisioner.Event) error
 	// client sends the signed requests. A test replaces it.
 	client *http.Client
-	// sts, iam, ec2 and autoscaling return the base address of the service; a
-	// test points them at its own server.
+	// sts, iam, s3, ec2 and autoscaling return the base address of the service;
+	// a test points them at its own server.
 	sts         func() string
 	iam         func() string
+	s3          func() string
 	ec2         func(region string) string
 	autoscaling func(region string) string
 	// now is the clock the signatures are dated with.
 	now func() time.Time
-	// wait is the pause between two reads of the disk sweep (volumes.go) and of
-	// the scaling groups (wipe_scaling_groups.go).
+	// wait is the pause between two reads of a sweep (volumes.go, sweeper.go) and
+	// of the scaling groups (wipe_scaling_groups.go).
 	wait func(ctx context.Context, d time.Duration) error
 }
 
@@ -89,6 +91,7 @@ func New() *Provider {
 		client:      &http.Client{Timeout: 30 * time.Second},
 		sts:         func() string { return stsEndpoint },
 		iam:         func() string { return iamEndpoint },
+		s3:          func() string { return s3Endpoint },
 		ec2:         func(region string) string { return "https://ec2." + region + ".amazonaws.com" },
 		autoscaling: func(region string) string { return "https://autoscaling." + region + ".amazonaws.com" },
 		now:         time.Now,
@@ -218,25 +221,28 @@ func credentialsOf(creds providers.ProviderCreds) (credentials, error) {
 	return c, nil
 }
 
-// unreadKinds are the kinds the module makes and no wipe reads afterwards.
-var unreadKinds = []string{"servers", "images", "load_balancers", "networks", "nat_gateways", "firewalls", "floating_ips", "keypairs", "other volumes", "s3_buckets", "users and roles"}
-
 // Wipe removes the scaling groups and launch templates of the deployment's
-// node pools (wipe_scaling_groups.go), runs its `tofu destroy`, looks for the
-// groups and templates again and, when the destroy ended well, deletes the
-// disks its storage driver made. The state of the destroy holds none of the
-// three. A verification that nothing of any other kind is left is not written
-// yet for this pack, so the result says so in Errors and VerifiedZeroOrphans
-// stays false: the wipe handler keeps the workdir. A group, template or disk
-// left, or a region that could not be read, sets DisksLeft: the handler then
-// keeps the record too, and a retried wipe looks again. An empty FQDN or
-// deployment id is refused before anything runs.
+// node pools (wipe_scaling_groups.go), runs its `tofu destroy` and looks for the
+// groups and templates again, also after a destroy that failed. When the destroy
+// ended well it then deletes the disks its storage driver made (volumes.go) and
+// looks for every other kind that the deployment may have left (sweeper.go). The
+// state of the destroy holds no group, template or such disk.
+// VerifiedZeroOrphans is true only when all of these looks ended without an
+// error and found nothing. Otherwise Errors says what is left or was not read,
+// the wipe handler keeps the workdir, and a retried wipe destroys and sweeps
+// again. After a destroy that ended well, anything left or not read sets
+// NotEmpty; a group, template or disk left or not read sets DisksLeft too: the
+// handler then keeps the record. An empty FQDN or a deployment id that is not
+// whole (providers.CheckDeploymentID) is refused before anything runs.
 func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress func(msg string)) (*providers.WipeResult, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
 	if strings.TrimSpace(spec.SovereignFQDN) == "" || strings.TrimSpace(spec.DeploymentID) == "" {
 		return nil, errors.New("aws: the Sovereign FQDN and the deployment id are both required to wipe a deployment")
+	}
+	if err := providers.CheckDeploymentID(spec.DeploymentID); err != nil {
+		return nil, fmt.Errorf("aws: the wipe is refused before any call: %w", err)
 	}
 	out := &providers.WipeResult{
 		DeploymentID:  spec.DeploymentID,
@@ -265,17 +271,19 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	}, events)
 	close(events)
 	<-done
+	// Before the looks below: a group that stands starts machines and disks
+	// again, and what it leaves is in Errors, so they verify nothing.
+	poolsGone := p.removeScaling(ctx, spec, out, progress, true)
 	if derr != nil {
-		out.Errors = append(out.Errors, "tofu destroy: "+derr.Error(), "sweep of the storage driver's disks not run: the destroy did not end well")
+		out.Errors = append(out.Errors, "tofu destroy: "+derr.Error(), "sweep and verification not run: the destroy did not end well")
+		out.KindsNotRead = append(p.SweepKinds(), sweptKind)
 	} else {
 		out.TofuDestroyed = true
-		out.DisksLeft = !p.sweepVolumes(ctx, spec, out, progress)
+		disksGone := p.sweepVolumes(ctx, spec, out, progress)
+		out.DisksLeft = !p.verifyWipe(ctx, spec, out, progress) || !disksGone
+		out.NotEmpty = !out.VerifiedZeroOrphans
 	}
-	if !p.removeScaling(ctx, spec, out, progress, true) {
-		out.DisksLeft = true
-	}
-	out.KindsNotRead = append(out.KindsNotRead, unreadKinds...)
-	out.Errors = append(out.Errors, "verification not run: the aws adapter looks for scaling groups, launch templates and the storage driver's disks and reads no other kind, so the workdir is kept for a retried wipe")
+	out.DisksLeft = out.DisksLeft || !poolsGone
 	out.WipedAt = time.Now().UTC()
 	return out, nil
 }
@@ -290,7 +298,7 @@ func (p *Provider) ListServers(context.Context, string, string, providers.Provid
 // service. Status 200 accepts the key; 401 or 403 is the cloud refusing it;
 // any other answer, or none, is an error naming what happened.
 func (p *Provider) ValidateCreds(ctx context.Context, creds providers.ProviderCreds) error {
-	status, body, err := p.callerIdentity(ctx, creds)
+	status, body, _, err := p.callerIdentity(ctx, creds)
 	if err != nil {
 		return err
 	}
@@ -305,27 +313,31 @@ func (p *Provider) ValidateCreds(ctx context.Context, creds providers.ProviderCr
 }
 
 // callerIdentity sends one GetCallerIdentity signed with creds and returns
-// the status and the first 4096 bytes of the answer.
-func (p *Provider) callerIdentity(ctx context.Context, creds providers.ProviderCreds) (status int, body []byte, err error) {
+// the status, the first 4096 bytes and the Date of the answer. at is zero when
+// the answer carries no Date that can be read.
+func (p *Provider) callerIdentity(ctx context.Context, creds providers.ProviderCreds) (status int, body []byte, at time.Time, err error) {
 	c, err := credentialsOf(creds)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, at, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.sts()+"/", nil)
 	if err != nil {
-		return 0, nil, fmt.Errorf("aws: build the identity request: %w", err)
+		return 0, nil, at, fmt.Errorf("aws: build the identity request: %w", err)
 	}
 	req.URL.RawQuery = canonicalQuery(stsQuery)
 	if _, err := sign(req, nil, c, stsRegion, stsService, p.now()); err != nil {
-		return 0, nil, err
+		return 0, nil, at, err
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("aws: the security token service did not answer: %w", err)
+		return 0, nil, at, fmt.Errorf("aws: the security token service did not answer: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return resp.StatusCode, body, nil
+	if d, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+		at = d
+	}
+	return resp.StatusCode, body, at, nil
 }
 
 // snippet returns the first 200 bytes of body on one line, for an error.

@@ -96,6 +96,13 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+describe('the page', () => {
+  it('says that an invitation is not yet a sign-in to the applications', async () => {
+    await open();
+    expect(text()).toContain('An invitation here does not yet give a sign-in to the applications of the Organization');
+  });
+});
+
 describe('the members', () => {
   it('are read once for the Organization, also when the session came from the cache first', async () => {
     sessionStorage.setItem('org-session-cache-v1', JSON.stringify({ user: USER, orgs: [ORG] }));

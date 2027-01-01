@@ -1,0 +1,8 @@
+# The source part of the slot 55f (the storage driver), which only a Sovereign
+# of the pack given-server runs. The overlay one folder up lists this folder,
+# so the release part stays its only bootstrap-kit entry and the shared kit
+# lists nothing of the slot.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../bootstrap-kit/55f-bp-lvm-localpv-source.yaml

@@ -735,8 +735,8 @@ func TestCheckoutKey_VoucherIsRedeemedOnce(t *testing.T) {
 }
 
 // A key finds an answer only for the customer and the Organization it was
-// used for: the same key is a new order for another of either, here one more
-// besides the first.
+// used for: the same key is a new order for another Organization, here one more
+// besides the first, and another of its people gets no kept answer.
 func TestCheckoutKey_IsScopedToCallerAndOrganization(t *testing.T) {
 	s := newKeyShop(t)
 	first := s.post("shared", xlFor("org-a"))
@@ -748,12 +748,13 @@ func TestCheckoutKey_IsScopedToCallerAndOrganization(t *testing.T) {
 	}
 	s.paid(2)
 
-	// Another caller's request for the paid Organization gets the refusal of a
-	// paid Organization, never the first caller's kept answer.
+	// Another caller's request for the paid Organization is told that it is
+	// ordered, and never gets the first caller's kept answer.
 	rec := httptest.NewRecorder()
 	s.h.Checkout(rec, s.request("shared", s.stranger, xlFor("org-a")))
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already paid") || strings.Contains(rec.Body.String(), "order_id") {
-		t.Fatalf("another caller: %d %s, want his own 409 for the paid Organization", rec.Code, rec.Body)
+	s.saysOrdered(rec, "org-a")
+	if strings.Contains(rec.Body.String(), "paid_by_credit") {
+		t.Fatalf("another caller got the kept answer: %s", rec.Body)
 	}
 	s.paid(2)
 }

@@ -15,7 +15,7 @@ import (
 // carries the code in both bodies and never in its subject line.
 func TestCompose_TheSubjectNeverHoldsTheCode(t *testing.T) {
 	for _, pin := range []string{"123456", "000000", "372458"} {
-		msg := Compose("noreply@sender.example.test", "user@example.com", pin, "deadbeefboundary")
+		msg := Compose("noreply@sender.example.test", "user@example.com", pin, LoginURL(), "deadbeefboundary")
 		parsed, err := mail.ReadMessage(strings.NewReader(msg))
 		if err != nil {
 			t.Fatal(err)

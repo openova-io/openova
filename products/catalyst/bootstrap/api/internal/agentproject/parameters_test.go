@@ -79,7 +79,7 @@ func TestNoParameterNamesASiblingsObject(t *testing.T) {
 func TestWhatAnAgentSetsOnThePublishedBlueprints(t *testing.T) {
 	for dir, params := range map[string][2]string{
 		"postgres":         {`{"topology":{"instances":2}}`, `{"instance":{"name":"web"},"topology":{"instances":2}}`},
-		"wordpress-tenant": {`{"replicas":2}`, `{"instance":{"name":"web"},"replicas":2}`},
+		"wordpress-tenant": {`{"wordpress":{"replicas":2}}`, `{"instance":{"name":"web"},"wordpress":{"replicas":2}}`},
 		"langfuse":         {`{"replicas":2}`, `{"instance":{"name":"web"},"replicas":2}`},
 	} {
 		bp := published(t, platformFile(dir))

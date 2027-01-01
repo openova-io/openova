@@ -22,6 +22,10 @@ var ErrCheckUnavailable = errors.New("auth: the session check is not available")
 // the control-plane API's own: it publishes them (sessions.Document) and this
 // service reads them from a mounted file.
 type SessionCheck struct {
+	// Standing is asked at every request whose token acts for a person. Without
+	// it such a token is refused.
+	Standing Standing
+
 	file  string
 	ended *endedsessions.Record
 
@@ -38,7 +42,10 @@ func NewSessionCheck(file string, ended *endedsessions.Record) *SessionCheck {
 }
 
 // Session returns the claims of token when it is a session, ErrInvalidSession
-// when it is none, and ErrCheckUnavailable when that cannot be told.
+// when it is none, and ErrCheckUnavailable when that cannot be told. An agent
+// token that acts for a person is good only while that person has the role: with
+// ErrPersonRefused, and with ErrCheckUnavailable when the role cannot be read,
+// the claims are returned for the log line of the refusal.
 func (s *SessionCheck) Session(ctx context.Context, token string) (*Claims, error) {
 	verifier, err := s.current()
 	if err != nil {
@@ -50,7 +57,14 @@ func (s *SessionCheck) Session(ctx context.Context, token string) (*Claims, erro
 		}
 		return nil, fmt.Errorf("%w: %w", ErrInvalidSession, err)
 	}
-	return ParseClaims(token)
+	claims, err := ParseClaims(token)
+	if err != nil || claims.ActingPerson == nil {
+		return claims, err
+	}
+	if s.Standing == nil {
+		return claims, fmt.Errorf("%w: nothing says whether the person of an agent token has the role", ErrCheckUnavailable)
+	}
+	return claims, s.Standing(ctx, token)
 }
 
 // current is the check of the document as it is mounted now. It is built again

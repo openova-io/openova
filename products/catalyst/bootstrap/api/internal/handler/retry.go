@@ -81,6 +81,8 @@ var rewatchPhases = map[string]bool{
 //	400 — unknown phase id
 //	403 — a Phase-0 retry whose request lacks a credential that only a
 //	      sovereign-admin may have filled from the parent's own
+//	503 — a Phase-0 retry after a restart, while the secret store does not give
+//	      the kept keys; with the keys still in memory it goes on with a warning
 //	404 — unknown deployment id, or one the caller does not own
 //	409 — deployment is still in-flight; can't retry while running
 //	409 — a wipe was asked for it (only the wipe can be run again), or it was removed meanwhile
@@ -92,13 +94,23 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 	phase := chi.URLParam(r, "phase")
 
 	val, ok := h.deployments.Load(id)
-	if !ok {
+	if !ok || notifyRegistrar(h).RemovingRecord(id) {
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
 	dep := val.(*Deployment)
-	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) || refuseWipeAsked(w, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) || refuseWipeAsked(w, dep) || refuseNothingMade(w, dep) {
 		return
+	}
+
+	if phase0Phases[phase] { // the keys given with the create, also after a restart
+		if err := dep.keys.Open(keyOwner(h, dep)); err != nil && !errors.Is(err, provisioner.ErrNoKeptKeys) {
+			h.log.Error("retry refused: the kept keys could not be read", "id", id, "err", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error": "The secret store that keeps the keys of this installation does not answer, so nothing was started. Try again in a few minutes.",
+			})
+			return
+		}
 	}
 
 	dep.mu.Lock()
@@ -161,11 +173,8 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": "installation", "message": err.Error()})
 		return
 	}
-	// Re-open the events channel + done signal — the originals were closed
-	// when runProvisioning returned. The wizard's SSE client reconnects
-	// to /logs which reads from this fresh channel and replays the buffer
-	// (which still carries the previous attempt's events plus the retry
-	// banner); EventBufferCap bounds it.
+	// The channels of the last run are closed: a client that connects again reads
+	// the history and then these.
 	dep.mu.Lock()
 	dep.Request.Installation = installation
 	events, done := make(chan provisioner.Event, 256), make(chan struct{})
@@ -178,11 +187,8 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 	}
 	dep.mu.Unlock()
 
-	// Persist the retry-init state — a Pod restart between this point
-	// and the first goroutine emit otherwise leaves the on-disk record
-	// at "failed" from the previous run, so the wizard's Retry click
-	// would silently no-op from the user's view. A record that was removed
-	// meanwhile is not built up again: nobody could reach what it creates.
+	// On disk before the goroutine starts: a restart in between takes it up. A record that was
+	// removed meanwhile is not built up again: nobody could reach what it creates.
 	if err := saveDeployment(h, dep); errors.Is(err, store.ErrNotHeld) {
 		close(events)
 		close(done)
@@ -270,16 +276,17 @@ func (h *Handler) retryPhase1(w http.ResponseWriter, dep *Deployment, phase stri
 // (#3153: the stamp is `omitempty` and can be lost across a mothership
 // roll while the file survives on the PVC).
 //
-// The reset mirrors PutKubeconfig's relaunch-after-kubeconfig-missing
-// branch and resumePhase1Watch: clear the previous terminal markers,
-// clear phase1Started so the at-most-once guard admits the new launch,
-// allocate a fresh eventsCh/done pair (the originals were closed when
-// the first run finished), and close them ourselves when the watch
-// returns because runProvisioning is not on this path.
+// The reset mirrors PutKubeconfig's relaunch and resumePhase1Watch: clear
+// the terminal markers and phase1Started, allocate a fresh eventsCh/done
+// pair, and close it here, because runProvisioning is not on this path.
 func (h *Handler) retryPhase1Rewatch(w http.ResponseWriter, r *http.Request, dep *Deployment, phase string) {
 	// Resolve the kubeconfig BEFORE taking dep.mu — the helper takes the
 	// lock itself and stats the file on disk.
 	kubeconfigPath, haveKubeconfig := h.resolvePrimaryKubeconfigPath(dep)
+	if !standing(h, w, dep.ID) {
+		return
+	}
+	defer removing.Unlock()
 
 	dep.mu.Lock()
 	var refuse string
@@ -383,9 +390,14 @@ func (h *Handler) retryPhase1Rewatch(w http.ResponseWriter, r *http.Request, dep
 // already exists). The provisioner.Provision call itself is idempotent
 // against an existing workdir.
 func (h *Handler) runProvisioningRetry(run context.Context, dep *Deployment, retriedPhase string) {
-	// Tee — same pattern as runProvisioning so the durable event buffer
-	// captures the retry's events too. This is what makes a reconnect to
-	// /logs after a retry has finished still render the full retry history.
+	// Sealed again: the entry of the run before may be on its way out.
+	dep.mu.Lock()
+	request := dep.Request
+	dep.mu.Unlock()
+	if err := keepKeys(h, dep, request, true); err != nil {
+		h.log.Warn("retry: its keys could not be sealed; after a restart they have to be given again", "id", dep.ID, "err", err)
+	}
+	// Every event of the retry goes into the history, as in runProvisioning.
 	producer := make(chan provisioner.Event, 256)
 	teeDone := make(chan struct{})
 	go func() {

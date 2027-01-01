@@ -114,7 +114,7 @@ func TestErase(t *testing.T) {
 	f.answers(t) // the events of the notices themselves
 
 	for range 2 {
-		if err := f.Erase(ctx, erasure, digest(erasure, "owner@example.org")); err != nil {
+		if err := f.Erase(ctx, erasure, Person{Address: digest(erasure, "owner@example.org")}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -142,7 +142,7 @@ func TestErase(t *testing.T) {
 
 func TestEraseOfAnUnknownPersonIsAnswered(t *testing.T) {
 	f := newFixture(t)
-	if err := f.Erase(context.Background(), erasure, digest(erasure, "nobody@example.org")); err != nil {
+	if err := f.Erase(context.Background(), erasure, Person{Address: digest(erasure, "nobody@example.org")}); err != nil {
 		t.Fatal(err)
 	}
 	// The contract asks for two lists, also where nothing was held.
@@ -150,7 +150,7 @@ func TestEraseOfAnUnknownPersonIsAnswered(t *testing.T) {
 		t.Error("the answer has no empty lists")
 	}
 	for _, bad := range [][2]string{{"", digest("", "a")}, {erasure, "owner@example.org"}, {"not-an-id", digest("x", "a")}} {
-		if err := f.Erase(context.Background(), bad[0], bad[1]); !errors.Is(err, ErrMalformedErasure) {
+		if err := f.Erase(context.Background(), bad[0], Person{Address: bad[1]}); !errors.Is(err, ErrMalformedErasure) {
 			t.Errorf("%q: %v", bad, err)
 		}
 	}

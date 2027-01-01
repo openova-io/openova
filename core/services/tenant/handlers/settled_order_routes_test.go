@@ -77,6 +77,8 @@ var walkedRoutes = map[string]routeWalk{
 	"GET /organizations/{id}/backing-services":              {},
 	"GET /organizations/{id}/app-statuses":                  {},
 	"GET /tenant/internal/tenants/{id}/subdomain":           {},
+	"GET /tenant/internal/tenants/{id}/close-unlaunched":    {},
+	"POST /tenant/internal/tenants/{id}/close-unlaunched":   {},
 	"GET /tenant/internal/tenants/{id}/app-configs":         {},
 	"GET /internal/users/{id}/organizations":                {},
 	"GET /tenant/admin/tenants":                             {},
@@ -272,7 +274,7 @@ func handlerOver(t *testing.T, db *fakeDatabase, settled bool) (*Handler, *start
 	h := &Handler{
 		Pool: testPool, Store: storeOver(t, db), Producer: starts, InternalReviewer: billingCalls{},
 		Catalog: catalog.New(platform.URL), Offer: catalog.NewOffer(platform.URL),
-		ProvisioningURL: platform.URL, BillingURL: platform.URL,
+		ProvisioningURL: platform.URL, BillingURL: platform.URL, JWTSecret: testSecret,
 	}
 	return h, starts
 }

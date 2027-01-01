@@ -1,0 +1,71 @@
+# Cloud profile of the pack given-server (contract C2). The schema is
+# infra/providers/_contract/cloudprofile.schema.json.
+#
+# The credential fields are what the owner of the machine gives. server_key is
+# his own login key. It is used in the memory of the run that needs it and is
+# written nowhere: the record of a deployment keeps the fields that are not
+# secret, and a removal asks for the key again.
+#
+# The object store is asked for, not offered: the backups, the database archives
+# and the images of the installation need one outside the server. The store of
+# the kit serves none of them yet: it has one administrator's key and no key of
+# its own per purpose.
+apiVersion: catalyst.openova.io/v1alpha1
+kind: CloudProfile
+metadata:
+  name: given-server
+spec:
+  displayName: One server of your own
+  lifecycle: unproven
+  contractVersion: "1"
+  credentials:
+    source: user
+    fields:
+      - {key: server_address, label: "Address of the server, IPv4, with :port when SSH does not listen on 22", secret: false, required: true}
+      - {key: server_host_key, label: "Fingerprint of its SSH host key (SHA256:..., from ssh-keygen -lf on the server)", secret: false, required: true, pattern: "^SHA256:[A-Za-z0-9+/]{43}$"}
+      - {key: server_user, label: "Login user; empty is root, another one needs sudo without a password", secret: false, required: false, pattern: "^[a-z_][a-z0-9_-]{0,31}$"}
+      - {key: server_key, label: "Private SSH key of that user, without a passphrase", secret: true, required: true}
+      - {key: server_disks, label: "One or two empty disks for the data, by their names under /dev/disk/by-id, with a comma between them", secret: false, required: true}
+      - {key: server_node_ip, label: "The server's own address, when a router stands in front of it", secret: false, required: false}
+      - {key: server_name_servers, label: "Name servers it shall use, at most three, with commas; empty keeps its own", secret: false, required: false}
+      - {key: server_selinux_permissive, label: "true lets the installation set SELinux to permissive", secret: false, required: false, pattern: "^(true|false)$"}
+      - {key: server_pod_cidr, label: "Range for the Pods, when 10.42.0.0/16 is taken in your network", secret: false, required: false}
+      - {key: server_service_cidr, label: "Range for the Services, 10.96.0.0/16 to 10.111.0.0/16, when 10.96.0.0/16 is taken", secret: false, required: false}
+      - {key: object_storage_endpoint, label: "Object store outside the server for the backups, the database archives and the images, https address", secret: false, required: true}
+      - {key: object_storage_region, label: Region of that object store, secret: false, required: true}
+      - {key: object_storage_bucket, label: Bucket of that object store, secret: false, required: true}
+      - {key: object_storage_access_key, label: Access key of that object store, secret: true, required: true}
+      - {key: object_storage_secret_key, label: Secret key of that object store, secret: true, required: true}
+  regions:
+    - {code: site-1, label: "Where the server stands", location: "Where the server stands", zones: [site-1a], defaultZone: site-1a}
+  compute:
+    image: ""
+    # Not a size to order: the least the machine must have. The look at the
+    # machine refuses one with less.
+    flavors:
+      - {name: whole-server, vcpu: 16, memoryGiB: 64, roles: [control-plane, worker]}
+    defaults: {controlPlaneFlavor: whole-server, workerFlavor: whole-server}
+    minWorkerCount: 0
+  storage: {defaultClass: lvm-data, driver: local.csi.openebs.io}
+  objectStorage: {checksumAlgorithm: ""}
+  network:
+    loadBalancer: {mode: external-hostport}
+  seal: {kind: static-node-file}
+  # The document goes over a connection and not through a cloud's user data, so
+  # no limit holds; the machine boots from the node content alone.
+  bootstrap: {userDataLimitBytes: 0, controlPlaneNeedsNodeContent: true}
+  # There is no cloud and so no cloud key: nothing is made, switched off or
+  # replaced after the cutover. The owner's login key is no such key, the
+  # Sovereign never holds it.
+  identity:
+    mode: supplied
+    ownKey: {api: none, keysPerIdentity: 0, keyIdField: "", keySecretField: ""}
+    # The object store is the owner's: he makes its key, and no call ends it.
+    objectStorageKey: {source: owner, keyIdField: object_storage_access_key, keySecretField: object_storage_secret_key}
+    console:
+      accessKeysURL: ""
+      signIn: none
+      steps:
+        - There is no cloud key to replace. The Sovereign runs on your own server and keeps no key of a cloud and no login key of the server.
+  capabilities: {multiRegion: false, multiCloudRegion: false}
+  day2: {contracts: []}

@@ -49,6 +49,10 @@ func (r *recorder) WaitOrphanReleases() { r.record("join") }
 // land once the listener is closed) and BEFORE the orphan join.
 func (r *recorder) StopCutoverEngine(ctx context.Context) { r.record("stop-engine") }
 
+// End must run on every stop, after the provisioning runs that
+// can wait for such a loop.
+func (r *recorder) End() { r.record("stop-loops") }
+
 // Wait (the provisioning runs' join) runs AFTER the HTTP drain (a request
 // starts a provisioning run) and BEFORE the orphan join, which must run even
 // when a provisioning run outlives the budget.
