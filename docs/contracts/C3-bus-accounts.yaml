@@ -33,8 +33,9 @@ sharedPublishers:
   - subject: catalyst.tenant.deleted
     producers: [organization-controller, tenant]
     reason: >-
-      An Organization is removed from two places, its record in the Organizations service and its object in the
-      cluster; each announces the removal it made, and a reader drops the second copy.
+      The Organizations service publishes the order to delete an Organization, and repeats the controller's report
+      with the id of its record; the controller publishes the report. The envelope's source tells an order from a
+      report. The bus does not check it: each of the two accounts can write either.
   - subject: catalyst.erasure.answered.v1
     producers: [auth, billing, chargeback, notification]
     reason: >-

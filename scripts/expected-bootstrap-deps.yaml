@@ -955,21 +955,6 @@ slots:
       - bp-nats-jetstream
     wave: present
 
-  # ---- Slot 13g — bp-notification (ADR-0044, SVC-677), the notification
-  # service. Its own CNPG (bp-cnpg, and bp-reflector for the archive's key),
-  # its keys and database login from OpenBao through the CSI driver, and its
-  # CiliumNetworkPolicy. Not bp-catalyst-platform: in the mode `parent` the
-  # first sign-in code of the console goes through this service.
-  - slot: "13g"
-    name: bp-notification
-    depends_on:
-      - bp-reflector
-      - bp-cnpg
-      - bp-openbao
-      - bp-secrets-store-csi
-      - bp-cilium
-    wave: present
-
   # ---- Slot 62 — bp-continuum (ADR-0015 D8 topology transitions).
   # Runs in EVERY region and depends on nothing: the Continuum CRD ships in
   # its own chart (crds/, CreateReplace) because a follower region runs no
