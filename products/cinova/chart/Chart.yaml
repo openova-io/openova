@@ -1,0 +1,23 @@
+apiVersion: v2
+name: bp-cinova
+description: |
+  Cinova, the service behind a mobile app for discovering films and series: the API and
+  the ingestion jobs. PostgreSQL is a bound capability, the cache is an Application of
+  bp-valkey-instance, and models are reached only through the model gateway.
+type: application
+version: 0.1.0
+dependencies:
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../../platform/secrets-lib/chart"
+annotations:
+  # The workloads render only when the database is bound, so the default values render the
+  # ServiceAccount and the network policies alone.
+  catalyst.openova.io/smoke-render-mode: default-off
+  # So a release does not see this image in the render; it takes it from this list, by its public name.
+  # The two of Cinova itself join it once the platform has built them.
+  artifacthub.io/images: |
+    - image: docker.io/curlimages/curl:8.10.1
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io

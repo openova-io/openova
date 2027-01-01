@@ -1,0 +1,223 @@
+{{- /*
+Every enabled entry of `services`: one Deployment, one Service of type ClusterIP and, with two
+pods or more, one PodDisruptionBudget. There is no value for another type of Service. Unbound,
+nothing of it renders.
+*/ -}}
+{{- $bindings := include "ping.bindings" . | fromJson }}
+{{- if $bindings }}
+{{- if and .Values.testPhones.enabled (not .Values.testPhones.numbers) }}
+{{- fail "bp-ping: testPhones.enabled needs testPhones.numbers" }}
+{{- end }}
+{{- $settings := include "ping.settings" . | fromJson }}
+{{- if and .Values.testPhones.enabled (or (eq (toString $settings.VENDORS_LIVE) "true") (ne $settings.SOLANA_CLUSTER "devnet")) }}
+{{- fail "bp-ping: testPhones.enabled accepts a fixed sign-in code and cannot go with settings.VENDORS_LIVE or the main network" }}
+{{- end }}
+{{- range $name := keys .Values.services | sortAlpha }}
+{{- $service := include "ping.service" (dict "root" $ "name" $name) | fromYaml }}
+{{- if $service.enabled }}
+{{- $args := dict "root" $ "component" $name }}
+{{- $several := gt (int $service.replicas) 1 }}
+{{- $files := include "ping.files" (dict "root" $ "name" $name) | fromJsonArray }}
+{{- $tokens := include "ping.tokensOf" (dict "root" $ "name" $name) | fromJsonArray }}
+{{- $merchants := and (eq $name "wallet") $.Values.wallet.merchants }}
+{{- $folders := list }}
+{{- range $files }}{{ $folders = append $folders .folder }}{{ end }}
+{{- if and $service.database (not (hasKey $bindings $service.database)) }}
+{{- fail (printf "bp-ping: services.%s.database: the Blueprint requires no alias %s" $name $service.database) }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+spec:
+  replicas: {{ int $service.replicas }}
+  revisionHistoryLimit: 3
+  strategy:
+    type: {{ $service.strategy }}
+    {{- if eq $service.strategy "RollingUpdate" }}
+    {{- with $service.rollingUpdate }}
+    {{- if not (or (int .maxSurge) (int .maxUnavailable)) }}
+    {{- fail (printf "bp-ping: services.%s.rollingUpdate: with maxSurge and maxUnavailable at 0 no update could start" $name) }}
+    {{- end }}
+    rollingUpdate:
+      maxSurge: {{ int .maxSurge }}
+      maxUnavailable: {{ int .maxUnavailable }}
+    {{- end }}
+    {{- end }}
+  selector:
+    matchLabels:
+      {{- include "ping.selector" $args | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ping.podLabels" $args | nindent 8 }}
+        {{- if $service.cache }}
+        # The network rule of the instance admits the pods with this label.
+        {{ include "ping.cacheOf" (dict "root" $ "name" $name) }}-valkey-client: "true"
+        {{- end }}
+      annotations:
+        # New settings, or a credential at a new place, start new pods.
+        {{- if $service.sharedSettings }}
+        checksum/settings: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum | trunc 16 | quote }}
+        {{- end }}
+        checksum/credentials: {{ printf "%s %s" (toJson $files) (get $bindings $service.database) | sha256sum | trunc 16 | quote }}
+        {{- if $merchants }}
+        # The program reads its list of merchants once, at its start.
+        checksum/merchants: {{ include "ping.walletMerchants" $ | sha256sum | trunc 16 | quote }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "ping.accountOf" (dict "root" $ "name" $name) | quote }}
+      automountServiceAccountToken: false
+      # Without this Kubernetes adds variables such as PING_WALLET_PORT for every Service.
+      enableServiceLinks: false
+      {{- with $service.terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ int . }}
+      {{- end }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "ping.podSecurity" (dict "user" $service.runAsUser "group" $service.runAsGroup) | nindent 8 }}
+      {{- if $several }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "ping.selector" $args | nindent 14 }}
+      {{- end }}
+      containers:
+        - name: {{ $name | quote }}
+          image: {{ include "ping.image" (dict "root" $ "name" $name) | quote }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ int $service.port }}
+              protocol: TCP
+          {{- if $service.sharedSettings }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "ping.name" (dict "root" $ "component" "settings") }}
+          {{- end }}
+          {{- with include "ping.env" (dict "root" $ "name" $name) | trim }}
+          env:
+            {{- . | nindent 12 }}
+          {{- end }}
+          {{- if $service.startupSeconds }}
+          startupProbe:
+            httpGet:
+              path: {{ $service.liveness.path | quote }}
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: {{ int $service.liveness.timeoutSeconds }}
+            failureThreshold: {{ div (int $service.startupSeconds) 5 }}
+          {{- end }}
+          livenessProbe:
+            {{- include "ping.probe" $service.liveness | nindent 12 }}
+          readinessProbe:
+            {{- include "ping.probe" $service.readiness | nindent 12 }}
+          resources:
+            {{- toYaml $service.resources | nindent 12 }}
+          securityContext:
+            {{- include "ping.containerSecurity" (dict "readOnly" $service.readOnlyRootFilesystem) | nindent 12 }}
+          volumeMounts:
+            {{- range uniq $folders | sortAlpha }}
+            - name: {{ replace "/" "-" . }}
+              mountPath: /run/secrets/{{ . }}
+              readOnly: true
+            {{- end }}
+            {{- if $service.cache }}
+            - name: cache
+              mountPath: /run/secrets/cache
+              readOnly: true
+            {{- end }}
+            {{- with $service.database }}
+            - name: database
+              mountPath: /bindings/{{ . }}
+              readOnly: true
+            {{- end }}
+            {{- range $i, $path := keys $service.writable | sortAlpha }}
+            - name: writable-{{ $i }}
+              mountPath: {{ $path | quote }}
+            {{- end }}
+            {{- if $merchants }}
+            - name: merchants
+              mountPath: /etc/merchants
+              readOnly: true
+            {{- end }}
+            {{- range $tokens }}
+            - name: {{ .volume }}
+              mountPath: {{ .path }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        {{- range uniq $folders | sortAlpha }}
+        {{- $class := ternary $name (replace "/" "-" .) (eq . "ping") }}
+        {{- include "ping.secretVolume" (dict "root" $ "component" $class "volume" (replace "/" "-" .)) | nindent 8 }}
+        {{- end }}
+        {{- if $service.cache }}
+        # The class is that of the instance, and it alone knows where its password lies.
+        - name: cache
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "ping.cacheOf" (dict "root" $ "name" $name) }}-valkey-password
+        {{- end }}
+        {{- with $service.database }}
+        {{- include "ping.secretVolume" (dict "root" $ "component" (printf "binding-%s" .) "volume" "database") | nindent 8 }}
+        {{- end }}
+        {{- range $i, $path := keys $service.writable | sortAlpha }}
+        - name: writable-{{ $i }}
+          emptyDir:
+            sizeLimit: {{ get $service.writable $path | quote }}
+        {{- end }}
+        {{- if $merchants }}
+        - name: merchants
+          configMap:
+            name: {{ include "ping.name" (dict "root" $ "component" "wallet-merchants") }}
+        {{- end }}
+        {{- range $tokens }}
+        {{- include "ping.tokenVolume" . | nindent 8 }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ping.selector" $args | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+{{- if $several }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "ping.selector" $args | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -65,6 +65,12 @@ type Deps struct {
 	Store         store.Store
 	Signals       store.Signals
 	Clock         clock.Clock
+	Follow        Follower // nil: the reports come to this service itself
+}
+
+// Follower stores the newer state of a notice that another service sends.
+type Follower interface {
+	Follow(ctx context.Context, noticeID string)
 }
 
 // failure is an answer that is not 2xx.
@@ -95,6 +101,7 @@ func Routes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /v1/sender-domain", serve(h, http.StatusOK, h.domain))
 	mux.HandleFunc("PUT /v1/sender-domain", serve(h, http.StatusOK, h.putDomain))
 	mux.HandleFunc("DELETE /v1/sender-domain", serve(h, http.StatusNoContent, h.removeDomain))
+	mux.HandleFunc("PUT /v1/sender-domain/next-key", serve(h, http.StatusOK, h.nextKey))
 	mux.HandleFunc("GET /v1/quota", serve(h, http.StatusOK, h.quota))
 }
 
@@ -162,6 +169,10 @@ func (h handler) get(_ http.ResponseWriter, r *http.Request, who caller.Caller) 
 		return notice.Status{}, errNotFound
 	}
 	s, err := h.Store.Get(r.Context(), who.ID, id)
+	if err == nil && h.Follow != nil && (s.State == notice.Sent || s.State == notice.Delivered) {
+		h.Follow.Follow(r.Context(), id)
+		s, err = h.Store.Get(r.Context(), who.ID, id)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		return s, errNotFound
 	}

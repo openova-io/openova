@@ -81,7 +81,10 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("DELETE /tenant/orgs/{id}/members/{userId}", deprecatedAlias("/api/organizations/{id}/members/{userId}", h.RemoveMember))
 	mux.HandleFunc("POST /tenant/orgs/{id}/apps", deprecatedAlias("/api/organizations/{id}/apps", h.InstallApp))
 	mux.HandleFunc("DELETE /tenant/orgs/{id}/apps/{slug}", deprecatedAlias("/api/organizations/{id}/apps/{slug}", h.UninstallApp))
-	mux.HandleFunc("GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview", deprecatedAlias("/api/organizations/{id}/apps/{slug}/uninstall-preview", h.UninstallPreview))
+	// Asked by billing with the customer's own token before it debits a change of
+	// a running Organization; it writes nothing (order_change.go). The alias of the
+	// uninstall preview had no caller left and is retired in exchange (BSS-620).
+	mux.HandleFunc("POST /tenant/orgs/{id}/order-check", h.OrderCheck)
 	// The backing-services alias had no caller left; it is retired in exchange
 	// for the owned-organizations route below (BSS-623): the storefront back
 	// end keeps its number of routes.
@@ -111,6 +114,8 @@ func (h *Handler) Routes() http.Handler {
 	// confirmation shows, and the closure itself. Idempotent.
 	internal.HandleFunc("GET /tenant/internal/tenants/{id}/close-unlaunched", h.InternalUnlaunched)
 	internal.HandleFunc("POST /tenant/internal/tenants/{id}/close-unlaunched", h.InternalCloseUnlaunched)
+	internal.HandleFunc("GET /tenant/internal/tenants/{id}/orders/{order}/withdraw", h.InternalChangeOutcome)
+	internal.HandleFunc("POST /tenant/internal/tenants/{id}/orders/{order}/withdraw", h.InternalWithdrawChange)
 	// Billing asks this before it erases a customer (BSS-623). The path lies
 	// outside the prefixes the gateway forwards; the caller check is the same.
 	mux.Handle("GET /internal/users/{id}/organizations", h.internalOnly(http.HandlerFunc(h.InternalListOwnedOrganizations)))

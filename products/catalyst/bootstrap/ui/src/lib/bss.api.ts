@@ -447,6 +447,8 @@ export interface Order {
   currency: string
   /** The order is paid and its Organization is not launched yet. */
   launchWaits: boolean
+  /** Why a paid change of a running Organization is not in force; empty on every other order. */
+  changeFailure: string
   /** The order is paid and its Organization was deleted after its launch. */
   deletedAfterLaunch: boolean
   /** Its pay-back began and the money has not moved yet. */
@@ -512,6 +514,7 @@ export async function getOrders(): Promise<OrdersResponse> {
           currency:
             typeof r.currency === 'string' && r.currency !== '' ? r.currency : 'OMR',
           launchWaits: r.launchWaits === true,
+          changeFailure: typeof r.changeFailure === 'string' ? r.changeFailure : '',
           deletedAfterLaunch: r.deletedAfterLaunch === true,
           payingBack: r.payingBack === true,
         }
@@ -751,6 +754,10 @@ export interface PayBackPreview {
   refused: string
   /** The Organization and its data are deleted for good. */
   deletes: boolean
+  /** The order changes an Organization that runs: the change is withdrawn, the Organization stays. */
+  change: boolean
+  /** Why that change failed; empty when nothing is known. */
+  failedFor: string
   /** Null when billing refuses the order without asking for its Organization. */
   organization: { name: string; slug: string; status: string } | null
   /** When a launch was first taken; null when none ever was. */
@@ -781,6 +788,8 @@ export async function previewPayBack(id: string): Promise<PayBackPreview> {
   const body = (await res.json()) as {
     refused?: string
     deletes?: boolean
+    change?: boolean
+    failed_for?: string
     organization?: { name: string; slug: string; status: string } | null
     launch_started_at?: string | null
   }
@@ -791,6 +800,8 @@ export async function previewPayBack(id: string): Promise<PayBackPreview> {
   return {
     refused: body.refused,
     deletes: body.deletes,
+    change: body.change === true,
+    failedFor: body.failed_for ?? '',
     organization,
     launchStartedAt: body.launch_started_at ?? null,
   }

@@ -88,6 +88,48 @@ export function plansFromOffer(doc: unknown): Plan[] {
   return plans;
 }
 
+/** One add-on the offer sells with a plan. */
+export interface PlanAddon {
+  sku: string;
+  name: string;
+  price_minor: number;
+}
+
+/**
+ * The add-ons a package can be ordered with, read from its cell of each
+ * feature as the storefront reads them: an optional feature, or the next level
+ * of an included one. An add-on without a readable price is left out.
+ */
+export function addonsFromOffer(doc: unknown, sku: string): PlanAddon[] {
+  if (!isRecord(doc) || !Array.isArray(doc.features)) return [];
+  const decimals = typeof doc.currency_decimals === 'number' ? doc.currency_decimals : -1;
+  const out: PlanAddon[] = [];
+  const add = (addonSKU: unknown, name: string, amount: unknown) => {
+    const price = parseMinor(amount, decimals);
+    if (typeof addonSKU === 'string' && addonSKU && price !== null) out.push({ sku: addonSKU, name, price_minor: price });
+  };
+  for (const f of doc.features) {
+    if (!isRecord(f) || typeof f.name !== 'string' || !isRecord(f.cells)) continue;
+    const cell = f.cells[sku];
+    if (!isRecord(cell)) continue;
+    if (cell.state === 'optional') {
+      add(cell.addon_sku, f.name, cell.price_month);
+    } else if (cell.state === 'included' && f.kind === 'level' && isRecord(cell.next_level_addon)) {
+      const level = typeof cell.level === 'number' ? cell.level : 0;
+      const next = Array.isArray(f.levels) ? f.levels[level + 1] : undefined;
+      add(cell.next_level_addon.addon_sku, typeof next === 'string' ? `${f.name}: ${next}` : f.name, cell.next_level_addon.price_month);
+    }
+  }
+  return out;
+}
+
+/** Whether the offer lets a package grow above its allowance. */
+export function growAllowed(doc: unknown, sku: string): boolean {
+  if (!isRecord(doc) || !Array.isArray(doc.packages)) return false;
+  const p = doc.packages.find(x => isRecord(x) && x.sku === sku);
+  return isRecord(p) && isRecord(p.grow) && p.grow.allowed === true;
+}
+
 /**
  * The plan an Organization or subscription names, decided the way billing
  * prices its order: a package sku decides the package (exact match), and
@@ -103,4 +145,46 @@ export function planFor(
   if (packageSKU) return plans.find(p => p.sku === packageSKU);
   const key = (planID ?? '').trim().toLowerCase();
   return plans.find(p => p.id === key);
+}
+
+/**
+ * The plans an Organization can order: the one it has, for a change of its
+ * add-ons or applications, and every larger one. Larger is what the
+ * Organization's service calls larger: nothing of the shape gets less and
+ * something gets more; what the offer does not limit is above every limit. The
+ * service decides; this only leaves out what it would refuse.
+ */
+export function plansToOrder(plans: readonly Plan[], current: Plan | undefined): Plan[] {
+  if (!current) return [];
+  const axes = ['vcpu', 'memory_gb', 'disk_gb'] as const;
+  const size = (p: Plan, axis: (typeof axes)[number]) => p.shape[axis] || Infinity;
+  return plans.filter(p => p.sku === current.sku
+    || axes.every(a => size(p, a) >= size(current, a)) && axes.some(a => size(p, a) > size(current, a)));
+}
+
+/** What the pages read of an Organization's record to name its plan. */
+export interface PlanRecord { status: string; plan_id?: string; package_sku?: string; }
+
+/** True when the Organization's order is settled. Until then its record holds a wish, and no page shows that as its plan. */
+export function orderSettled(org: PlanRecord): boolean {
+  return org.status !== 'pending_payment';
+}
+
+/** The name of the plan an Organization has, its code when the offer does not name it, and '' when it has none (yet). */
+export function planLabel(plans: readonly Plan[], org: PlanRecord): string {
+  if (!orderSettled(org)) return '';
+  return planFor(plans, org.plan_id, org.package_sku)?.name ?? (org.package_sku || org.plan_id || '').toUpperCase();
+}
+
+/** What the owner reads while a change he paid is not in force: which one, since when, and what holds until then. */
+export function pendingChange(
+  plans: readonly Plan[],
+  org: PlanRecord & { pending_order?: { package_sku?: string; ordered_at?: string } },
+): string {
+  const { package_sku: sku, ordered_at: at } = org.pending_order ?? {};
+  const what = sku && sku !== org.package_sku
+    ? `to plan ${planFor(plans, '', sku)?.name ?? sku.toUpperCase()}`
+    : 'of your add-ons or applications';
+  const since = at ? `, ordered on ${new Date(at).toLocaleString()},` : '';
+  return `Your change ${what}${since} is paid and not in force yet. It is tried again by itself; until it is in force, your Organization stays on its present plan.`;
 }

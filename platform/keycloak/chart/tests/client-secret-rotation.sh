@@ -8,7 +8,9 @@
 #
 # Asserts:
 #   1. every secret of every client in both imports is a placeholder that names
-#      a mounted file, and a salt given in values changes nothing of the render;
+#      a mounted file, the chart has no value a client secret could be derived
+#      with (ACC-632: no key sso), and a salt still given in values changes
+#      nothing of the render;
 #   2. raising the epoch of keycloak-sso-grafana to 2 makes the birth Job
 #      write, and the realm import Job read, .../keycloak-sso-grafana/e2,
 #      and leaves every other value at e1.
@@ -31,6 +33,7 @@ render "$TMP/none.yaml" || fail "0: the render failed: $(cat "$TMP/none.yaml.err
 render "$TMP/salt.yaml" --set "sso.tier1ClientSecretSalt=rotation-example" || fail "0: the render with a salt failed: $(cat "$TMP/salt.yaml.err")"
 
 # 1. nothing derived
+[ "$(yq -r 'has("sso")' "$CHART_DIR/values.yaml")" = false ] || fail "1: values.yaml has the key sso"
 for k in sovereign-realm.json master-realm.json; do
   for r in none salt; do
     K="$k" yq -r 'select(.kind == "ConfigMap" and .metadata.name == "keycloak-sovereign-realm-config") | .data[strenv(K)]' "$TMP/$r.yaml" >"$TMP/$r-$k"

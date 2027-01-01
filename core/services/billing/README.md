@@ -3,7 +3,8 @@
 `org-billing` is the Organization service behind `POST /billing/checkout`
 (and its `/billing/purchase` alias): it prices the cart, redeems a voucher,
 settles the order from credit or opens a Stripe Checkout Session, records
-the order row and the subscription, and emits `order.placed`. It also owns
+the order row and the subscription, and emits `order.placed`, written to the
+event outbox in the order's own transaction. It also owns
 vouchers (`/billing/vouchers/*`), the credit balance, Stripe webhooks, the
 billing engine's debit port and the settlement-launch reconciler (#6242).
 
@@ -116,6 +117,15 @@ orders page of the sovereign-admin console).
   whether it and its data are deleted, when a launch was first taken, or why the
   order is not paid back. The request carries the name the sovereign-admin typed;
   billing compares it with the name of that moment (400 when it differs).
+- **An order that changes a running Organization deletes nothing.** The change is
+  withdrawn instead (`POST /tenant/internal/tenants/{id}/orders/{order}/withdraw`)
+  and the Organization goes on as it is, so no name is typed; the preview says
+  `change` and why the last try failed (`failed_for`). The organizations service
+  withdraws only a change that failed and that nothing may still bring into
+  force; while it is being tried the answer is 409, and the order stays paid and
+  is tried again. A withdrawn order is never applied, however late it is
+  offered, and the customer can order the next change. Applications that the
+  failed change already installed or removed stay that way.
 - **An Organization in use is kept.** A setup is marked failed when it does not
   end in its time, and an Application may come up later. So the organizations
   service asks the cluster, through the provisioning service, before the
@@ -153,8 +163,8 @@ orders page of the sovereign-admin console).
   that the organizations service refused leaves no row, only a line in the log.
 - **The customer** sees the returned payment in the credit account of the
   Organization console, and the order with the status `refunded`.
-- **Not paid back:** an order whose Organization was launched and ran, and one
-  whose ledger holds no full payment. What was charged for usage stays charged.
+- **Not paid back:** an order whose Organization was launched and ran, a change
+  that is in force, and an order whose ledger holds no full payment. What was charged for usage stays charged.
 
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
 surface, `store/` the PostgreSQL store and migrations, `packages/` the
@@ -321,6 +331,17 @@ Organization has paid: its id and what was bought. It answers the customer who
 paid and a superadmin, everybody else and an Organization without a paid order
 get 404. Provisioning asks here before it launches an order on a customer's
 request, the tenant service before an administrator launches one.
+
+`GET /billing/internal/organizations/{id}/paid` answers the organizations
+service alone: 200 `{"organization_id", "paid": true|false}`, and nothing else
+about the order. It asks before it gives the name of an order away that waited
+too long for its payment; without this answer it keeps the name. An order that is
+being paid back is `"paid": true` until the money is back, because its pay-back
+closes the record of the Organization first. The caller is
+judged as on the debit port below, by a TokenReview, with the audience
+`billing-internal` and the one account
+`system:serviceaccount:org-services:organizations`; no session token opens the
+route, and the gateway serves no path below `/billing/internal/` from outside.
 
 ### The debit port — `POST /billing/metering/record` (BSS-124)
 

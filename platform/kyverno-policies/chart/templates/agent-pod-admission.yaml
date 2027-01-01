@@ -195,15 +195,17 @@ spec:
         c.resources.limits.all(k, k in ['cpu', 'memory', 'ephemeral-storage'])))
       message: "every container of an agent Pod has a limit for cpu, memory and ephemeral-storage, and for nothing else"
       reason: Forbidden
-    # Any priority class: the quotas of an Organization select by it, and a Pod
-    # with a class of the platform would leave the customer's plan.
+    # The one priority class of agent Pods: the quotas of an Organization select
+    # by it. Without it an agent would stand outside the ceiling of its plan,
+    # and with a class of the platform outside the plan itself. The Organization
+    # controller writes the class and the ceiling (agent_ceiling.go).
     - expression: >-
         !variables.created ||
         (object.spec.?nodeName.orValue('') == '' &&
-        object.spec.?priorityClassName.orValue('') == '' &&
+        object.spec.?priorityClassName.orValue('') == 'catalyst-org-agent' &&
         object.spec.?tolerations.orValue([]).all(t, t.?effect.orValue('') == 'NoExecute' &&
         t.?key.orValue('') in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable']))
-      message: "an agent Pod sets no nodeName, tolerates no taint of a reserved node and takes no priority class"
+      message: "an agent Pod sets no nodeName, tolerates no taint of a reserved node and has the priority class catalyst-org-agent"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

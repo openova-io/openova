@@ -31,9 +31,8 @@ import (
 //     plan span at its monthly price prorated by the hour — or, when one
 //     package ran the whole period, the flat monthly price
 //
-//   - on the Source's FIRST period, a credit for what the checkout already
-//     collected (spec.commerce.prepaidAmount), at most the package lines of
-//     this statement, so the package is never charged twice;
+//   - a credit for what the checkouts already collected, so nothing is
+//     charged twice (CheckoutCredits, computed after the add-ons);
 //   - the usage above the package for period N, in arrears (GrowOverage and
 //     the allowance path, unchanged).
 //
@@ -201,31 +200,6 @@ func Commitment(in CommitmentInput) ([]store.RatedLine, []string, error) {
 		}
 	}
 
-	// The checkout's credit, on the first period only, never more than the
-	// package lines above.
-	if in.FirstPeriod && len(in.Timeline) > 0 && in.Source.PrepaidAmount != nil {
-		paid, err := parseRat(string(*in.Source.PrepaidAmount))
-		if err != nil {
-			return nil, nil, fmt.Errorf("prepaid amount: %w", err)
-		}
-		lineSum := new(big.Rat)
-		for _, l := range lines {
-			a, _ := parseRat(string(l.Amount))
-			lineSum.Add(lineSum, a)
-		}
-		credit := paid
-		if credit.Cmp(lineSum) > 0 {
-			credit = lineSum
-		}
-		if credit.Sign() > 0 {
-			neg := new(big.Rat).Neg(credit)
-			lines = append(lines, store.RatedLine{
-				SourceID: &sid, SKU: CheckoutCreditSKU, Quantity: "1", Unit: IncludedUnit,
-				UnitPrice: store.Decimal(roundRat(neg, 8)), Amount: store.Decimal(roundRat(neg, 6)),
-				Description: fmt.Sprintf("Paid at checkout — %s %s for the %s package, credited", roundRat(paid, 3), in.Currency, store.PlanName(in.Timeline[0].Slug)),
-			})
-		}
-	}
 	return lines, unpriced, nil
 }
 

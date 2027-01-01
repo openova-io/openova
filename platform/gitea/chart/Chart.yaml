@@ -53,7 +53,7 @@ name: bp-gitea
 #     from .Values.sso.sovereignFqdn at chart-template time. Idempotent
 #     on chart upgrade.
 #   - gitea.gitea.config.oauth2_client: app.ini global toggles —
-#     ENABLE_AUTO_REGISTRATION, ACCOUNT_LINKING=auto, USERNAME=nickname,
+#     ENABLE_AUTO_REGISTRATION, ACCOUNT_LINKING=login, USERNAME=nickname,
 #     UPDATE_AVATAR=true.
 # Sovereign operator (deployment.OrgEmail; auto-granted by
 # bp-sso-bridge to client's admin role + sovereign-admins group) lands

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,7 +19,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
-	"github.com/openova-io/openova/products/chargeback/internal/adapter/openova/platformscope"
 	"github.com/openova-io/openova/products/chargeback/internal/metrics"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 	"github.com/openova-io/openova/products/chargeback/internal/window"
@@ -57,154 +55,6 @@ const (
 	usageBatch   = 500
 )
 
-// ─── The vCluster control plane is not the customer's usage ─────────────────
-//
-// Every Organization's vCluster control plane runs in the Organization's own
-// host namespace (#6902): the `vcluster-0` StatefulSet pod — labelled
-// `app=vcluster` by the loft-sh chart, the same exact-value signal the
-// sovereign-admin dashboard (dashboard.go vclustersFromRuntime) and the
-// topology loader key on — its `data-vcluster-0` backing-store PVC (the
-// StatefulSet controller stamps the selector labels `app`/`release` onto it),
-// and the vCluster's own coredns, which the syncer mirrors down from the
-// virtual `kube-system` carrying `vcluster.loft.sh/managed-by` plus
-// `vcluster.loft.sh/namespace: kube-system`. The org-controller sizes the
-// namespace ResourceQuota as plan + this control plane precisely so it never
-// eats into what the customer bought (core/controllers/organization/internal/
-// gitops/manifests.go, vclusterControlPlaneOverhead); the same split applies
-// here. The control plane is overhead the Sovereign pays, not usage the
-// customer bought, so it must not become `k8s.*` meter rows on the customer's
-// source. Customer workloads synced from the vCluster carry the managed-by
-// label too, but sit in the customer's own virtual namespace — never
-// kube-system — and are metered as before.
-//
-// The Sovereign's own Organization (the platform-overhead line) is the one
-// place these pods ARE counted: that line exists to reconcile back to the
-// cloud total (#6850), and vCluster control planes are part of what the
-// Sovereign pays for.
-const (
-	vclusterAppLabel            = "app"
-	vclusterAppLabelValue       = "vcluster"
-	vclusterManagedByLabel      = "vcluster.loft.sh/managed-by"
-	vclusterNamespaceLabel      = "vcluster.loft.sh/namespace"
-	vclusterObjectNamespaceAnno = "vcluster.loft.sh/object-namespace"
-	vclusterSystemNamespace     = "kube-system"
-)
-
-// isVClusterControlPlane reports whether a pod or PVC in an Organization
-// namespace belongs to the Organization's vCluster control plane rather than
-// to a workload the customer runs.
-func isVClusterControlPlane(labels, annotations map[string]string) bool {
-	if _, synced := labels[vclusterManagedByLabel]; !synced {
-		// The control plane itself (and its PVC): exact value, never a prefix
-		// — `app=vcluster-operator` is a different workload (#5932).
-		return labels[vclusterAppLabel] == vclusterAppLabelValue
-	}
-	// Mirrored down by the syncer: the vCluster's own system workloads live
-	// in the virtual kube-system; everything else is the customer's.
-	return labels[vclusterNamespaceLabel] == vclusterSystemNamespace ||
-		annotations[vclusterObjectNamespaceAnno] == vclusterSystemNamespace
-}
-
-// ─── The per-Organization platform stack is not the customer's usage ────────
-//
-// Every Organization is delivered with the same platform HelmReleases in its
-// host namespace, none of them chosen from the catalog: bp-keycloak (the
-// Organization's own Keycloak plus its bundled PostgreSQL), bp-newapi (the LLM
-// gateway plus its CNPG PostgreSQL), bp-openclaw (the workspace controller) and
-// bp-agenity (the agentic dashboard plus the oidc-gate in front of it). The
-// org-controller sizes the namespace ResourceQuota as plan + control plane +
-// this stack (core/controllers/organization/internal/gitops/manifests.go
-// platformStack) so the stack never eats into what the customer bought; the
-// same split applies here. The stack is overhead the Sovereign delivers, not
-// usage the customer bought, so it must not become k8s.* meter rows on the
-// customer's source. Measured on an installed Sovereign (plan S, 2026-09-10):
-// keycloak 1 CPU / 2Gi, its postgresql 500m / 512Mi, agenity 1005m / 2064Mi
-// and the oidc-gate 50m / 64Mi were all rows on the customer's source.
-//
-// Identification is by the labels the charts stamp on their pods (and on the
-// PVCs whose claim templates carry them):
-//   - app.kubernetes.io/instance = the HelmRelease name — bp-keycloak (its
-//     bitnami keycloak AND postgresql pods share the release name), bp-newapi,
-//     bp-openclaw, bp-agenity — exact value, never a prefix;
-//   - app.kubernetes.io/name = the chart's fixed name — bp-newapi, bp-openclaw,
-//     bp-agenity — which also catches the funnel door's releases (releaseName
-//     newapi / openclaw / agenity, installed into the vCluster and synced to
-//     the host), and bp-oidc-gate, the label the bp-agenity chart's own
-//     oidc-gate Deployment stamps (its pod template carries no instance label);
-//   - cnpg.io/cluster ending in -newapi-pg — the CNPG operator labels the
-//     bp-newapi database pods and PVCs with the Cluster name the chart fixes
-//     as <fullname>-newapi-pg and propagates no Helm label to them;
-//   - the agent runtime, bp-kagent, whose release name carries the
-//     Organization's slug: catalyst.openova.io/blueprint = bp-kagent on its
-//     controller and on its database's pods, and cnpg.io/cluster =
-//     bp-kagent-postgres on the database's PVCs.
-//
-// bp-wordpress-tenant and bp-stalwart-tenant are the customer's purchase and
-// stay metered (but for the database standbys the platform adds, addedStandby),
-// as does anything else a customer installs from the catalog —
-// including a customer workload synced from the vCluster under a
-// -x-<org>-x-vcluster suffix. So does an agent Pod: the agent workspace starts
-// it under its own labels, but its component label (platformscope, the
-// definition the org-controller scopes the plan's quota by) says that it works
-// for the customer. As with the control plane, the platform-overhead
-// line is where these DO count: the Sovereign's own namespaces keep their
-// keycloak / newapi / agenity pods, so that line still reconciles to the cloud
-// total (#6850).
-const (
-	instanceLabel     = "app.kubernetes.io/instance"
-	nameLabel         = "app.kubernetes.io/name"
-	cnpgClusterLabel  = "cnpg.io/cluster"
-	newapiCNPGSuffix  = "-newapi-pg"
-	blueprintLabel    = "catalyst.openova.io/blueprint"
-	kagentBlueprint   = "bp-kagent"
-	kagentCNPGCluster = "bp-kagent-postgres"
-	oidcGateChartName = "bp-oidc-gate"
-)
-
-var (
-	// platformStackReleases are the HelmRelease names the BSS door renders for
-	// every Organization (organization_gitops.go orgTenantTemplates, minus the
-	// customer's purchase).
-	platformStackReleases = map[string]bool{"bp-keycloak": true, "bp-newapi": true, "bp-openclaw": true, "bp-agenity": true}
-	// platformStackCharts are the chart-fixed app.kubernetes.io/name values of
-	// the OpenOva-authored charts in that stack, independent of release name.
-	platformStackCharts = map[string]bool{"bp-newapi": true, "bp-openclaw": true, "bp-agenity": true, oidcGateChartName: true}
-)
-
-// isPlatformStack reports whether a pod or PVC in an Organization namespace
-// belongs to the per-Organization platform stack rather than to a workload the
-// customer runs.
-func isPlatformStack(labels map[string]string) bool {
-	if platformStackReleases[labels[instanceLabel]] || platformStackCharts[labels[nameLabel]] {
-		return true
-	}
-	if labels[blueprintLabel] == kagentBlueprint || labels[cnpgClusterLabel] == kagentCNPGCluster {
-		// The labels alone would let a customer's own workload claim them.
-		_, synced := labels[vclusterManagedByLabel]
-		return !synced
-	}
-	if c := labels[cnpgClusterLabel]; c != "" && strings.HasSuffix(c, newapiCNPGSuffix) {
-		return true
-	}
-	return false
-}
-
-// overheadExcluded decides, for a resource in a namespace attributed to org,
-// whether it is the Organization's vCluster control plane or its platform
-// stack — overhead that must stay off the customer's meters. A component that
-// is the customer's usage inside a platform release never is. Only customer
-// Organizations exclude it; the platform-overhead line counts it. Callers hold
-// c.mu.
-func (c *PlatformCollector) overheadExcluded(org string, labels, annotations map[string]string) bool {
-	if org == c.overheadOrg {
-		return false
-	}
-	if slices.Contains(platformscope.CustomerComponents(), labels[platformscope.ComponentLabel]) {
-		return false
-	}
-	return isVClusterControlPlane(labels, annotations) || isPlatformStack(labels)
-}
-
 // ─── The local standbys of a paired website database are not usage either ───
 //
 // A website over two regions gets local standbys next to the one database
@@ -220,6 +70,7 @@ func (c *PlatformCollector) overheadExcluded(org string, labels, annotations map
 // rather than left out: noteSize then ends the old primary's metering and starts
 // the new one's when the role moves.
 const (
+	cnpgClusterLabel      = "cnpg.io/cluster"
 	platformStandbysLabel = "openova.io/platform-standbys"
 	cnpgInstanceRoleLabel = "cnpg.io/instanceRole"
 	cnpgPrimaryRole       = "primary"
@@ -269,8 +120,9 @@ func (c *PlatformCollector) addedStandby(org, namespace string, labels map[strin
 // uses, so a re-run over the same hour updates the same rows.
 type PlatformCollector struct {
 	Client kubernetes.Interface
-	// Dyn reads the VirtualMachine composite resources of bp-virtual-machine
-	// Applications (collector_vm.go); nil meters pods and PVCs only.
+	// Dyn reads the platform's releases (platform_releases.go) and the
+	// VirtualMachine composite resources of bp-virtual-machine Applications
+	// (collector_vm.go); nil meters pods and PVCs only, all as the customer's.
 	Dyn       dynamic.Interface
 	Repo      Repository
 	Metrics   *metrics.Registry
@@ -294,6 +146,10 @@ type PlatformCollector struct {
 	// standbyClusters holds the <namespace>/<cluster> of each CNPG Cluster
 	// seen with platformStandbysLabel, for the pods of its Jobs (addedStandby).
 	standbyClusters map[string]bool
+	// releases holds, per namespace, what each HelmRelease recorded; dnsPods
+	// the pods counted as a vCluster's own DNS server (platform_releases.go).
+	releases map[string]map[string]*releaseRecord
+	dnsPods  map[string]map[string]bool
 
 	// overheadOrg is the slug of the Sovereign's OWN Organization
 	// (spec.kind = internal). Namespaces with no Organization label are the
@@ -467,6 +323,10 @@ func (c *PlatformCollector) init() {
 	if c.standbyClusters == nil {
 		c.standbyClusters = map[string]bool{}
 	}
+	if c.releases == nil {
+		c.releases = map[string]map[string]*releaseRecord{}
+		c.dnsPods = map[string]map[string]bool{}
+	}
 	if c.nsLabel == nil {
 		c.nsLabel = map[string]string{}
 	}
@@ -581,15 +441,18 @@ func resourceKey(kind, namespace, name, uid string) string {
 
 // ObservePod tracks a pod in an Organization namespace. A pod that ran to
 // completion (Succeeded/Failed) stops billing at the moment it is observed
-// finished — its requests are no longer scheduled entitlement. The
-// Organization's vCluster control plane and its platform stack are not tracked
-// at all (see isVClusterControlPlane, isPlatformStack): they are overhead, not
-// the customer's usage.
+// finished — its requests are no longer scheduled entitlement. What the
+// platform runs for the Organization is not tracked at all (overheadExcluded),
+// and a pod already tracked leaves when a release turns out to be its own.
 func (c *PlatformCollector) ObservePod(pod *corev1.Pod) {
 	c.init()
+	key := resourceKey("pod", pod.Namespace, pod.Name, string(pod.UID))
 	c.mu.Lock()
 	org, ok := c.nsOrg[pod.Namespace]
-	skip := ok && c.overheadExcluded(org, pod.Labels, pod.Annotations)
+	skip := ok && c.overheadExcluded(org, pod)
+	if skip {
+		delete(c.res, key)
+	}
 	c.mu.Unlock()
 	if !ok || skip {
 		return
@@ -619,7 +482,6 @@ func (c *PlatformCollector) ObservePod(pod *corev1.Pod) {
 			limGib += reqM
 		}
 	}
-	key := resourceKey("pod", pod.Namespace, pod.Name, string(pod.UID))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	standby, settled := c.addedStandby(org, pod.Namespace, pod.Labels)
@@ -655,19 +517,24 @@ func (c *PlatformCollector) ObservePod(pod *corev1.Pod) {
 
 // ObservePodDeleted closes a pod's billing window.
 func (c *PlatformCollector) ObservePodDeleted(pod *corev1.Pod) {
-	c.closeResource(resourceKey("pod", pod.Namespace, pod.Name, string(pod.UID)), pod.DeletionTimestamp)
+	key := resourceKey("pod", pod.Namespace, pod.Name, string(pod.UID))
+	c.closeResource(key, pod.DeletionTimestamp)
+	c.mu.Lock()
+	delete(c.dnsPods[pod.Namespace], key)
+	c.mu.Unlock()
 }
 
 // ObservePVC tracks a PersistentVolumeClaim in an Organization namespace. The
-// vCluster control plane's own backing-store claim (`data-vcluster-0`, which
-// carries the StatefulSet's `app=vcluster` selector label) and the platform
-// stack's labelled claims (keycloak's postgresql data, newapi's CNPG volume)
-// are not tracked.
+// volumes of the platform's own releases are not tracked (overheadExcluded).
 func (c *PlatformCollector) ObservePVC(pvc *corev1.PersistentVolumeClaim) {
 	c.init()
+	key := resourceKey("pvc", pvc.Namespace, pvc.Name, string(pvc.UID))
 	c.mu.Lock()
 	org, ok := c.nsOrg[pvc.Namespace]
-	skip := ok && c.overheadExcluded(org, pvc.Labels, pvc.Annotations)
+	skip := ok && c.overheadExcluded(org, pvc)
+	if skip {
+		delete(c.res, key)
+	}
 	c.mu.Unlock()
 	if !ok || skip {
 		return
@@ -678,7 +545,6 @@ func (c *PlatformCollector) ObservePVC(pvc *corev1.PersistentVolumeClaim) {
 	} else if q, ok := pvc.Spec.Resources.Requests[corev1.ResourceStorage]; ok {
 		gb = float64(q.Value()) / 1e9
 	}
-	key := resourceKey("pvc", pvc.Namespace, pvc.Name, string(pvc.UID))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	standby, settled := c.addedStandby(org, pvc.Namespace, pvc.Labels)
@@ -770,6 +636,14 @@ func (c *PlatformCollector) Run(ctx context.Context) {
 		},
 	})
 
+	// The releases first: a pod seen before them could not be told apart.
+	releases, releasesSynced := c.releaseInformer(func(ns string) { c.rescanNamespace(podInf, pvcInf, ns) })
+	if releases != nil {
+		releases.Start(ctx.Done())
+	}
+	if !c.waitReleases(ctx, releasesSynced) {
+		return
+	}
 	factory.Start(ctx.Done())
 	if vmFactory != nil {
 		vmFactory.Start(ctx.Done())
@@ -835,7 +709,8 @@ func (c *PlatformCollector) pvcEvent(obj any) {
 
 // rescanNamespace replays a namespace's pods and PVCs after its
 // Organization label is learned — informer ordering may deliver the pods
-// before the namespace, and those adds were skipped.
+// before the namespace, and those adds were skipped — or after a release of
+// the namespace recorded something else.
 func (c *PlatformCollector) rescanNamespace(podInf, pvcInf cache.SharedIndexInformer, namespace string) {
 	for _, obj := range podInf.GetStore().List() {
 		if pod, ok := obj.(*corev1.Pod); ok && pod.Namespace == namespace {

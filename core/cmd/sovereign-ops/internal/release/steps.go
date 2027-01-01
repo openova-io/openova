@@ -285,11 +285,7 @@ func (r *releaser) keysRevoke(ctx context.Context) (string, map[string]string, e
 	}
 	further := ""
 	if len(clouds) > 0 {
-		rec, err := r.bao.get(ctx, custodyPath)
-		if err != nil {
-			return "", nil, err
-		}
-		if _, err := r.everyStateHeld(ctx, rec); err != nil {
+		if _, err := r.handedOver(ctx); err != nil {
 			return "", nil, err
 		}
 		if further, err = r.keysAccepted(ctx, false); err != nil {
@@ -900,6 +896,9 @@ type report struct {
 	// What the parent removes by itself after the release. It gives it to an
 	// owner session, not in the answer to the release, and it holds nothing up.
 	ToRemove []string `json:"toRemove"`
+	// When the parent was told that the released Sovereign is decommissioned.
+	// It is set only after the release, and it holds nothing up.
+	CredentialFreedAt string `json:"credentialFreedAt"`
 }
 
 // usedElsewhere tells whether something beside the Sovereign may use the key
@@ -1041,36 +1040,43 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 		}
 		return r.judged(ctx, *rep, raw)
 	}
-	rec, err := r.bao.get(ctx, custodyPath)
-	if err != nil {
+	// The bundle is judged before the states are read, which takes minutes, and
+	// again after it: the parent may have sent a newer one in between, and the
+	// last look at both copies is the one right before the call.
+	if _, err := r.handedOver(ctx); err != nil {
 		return "", nil, err
 	}
-	if rec == nil {
-		return "", nil, fmt.Errorf("the custody bundle %s is not in OpenBao: release-call needs its release token", custodyPath)
-	}
-	if id, _ := rec["deploymentId"].(string); id != r.kit.deploymentID {
-		return "", nil, fmt.Errorf("the custody bundle belongs to deployment %q, not %s", id, r.kit.deploymentID)
-	}
-	tok, _ := rec["releaseToken"].(string)
-	if strings.TrimSpace(tok) == "" {
-		return "", nil, errors.New("the custody bundle holds no release token")
-	}
-	r.red.add(tok)
-	held, err := r.everyStateHeld(ctx, rec)
+	limited, stop := context.WithTimeout(ctx, r.cfg.readLimit)
+	defer stop()
+	stored, err := r.d.states(limited)
 	if err != nil {
+		if limited.Err() != nil && ctx.Err() == nil {
+			err = ops.Transient(fmt.Errorf("no end after %s: %w", r.cfg.readLimit, err))
+		}
+		return "", nil, fmt.Errorf("read the states in the Sovereign's own bucket: %w: the parent is not asked to erase its copy", err)
+	}
+	if err := r.login(ctx); err != nil { // a login lives 15 minutes
 		return "", nil, err
 	}
 	// The parent erases for good what it holds of every cloud, so each is asked
-	// right before it.
+	// right before it. That takes a call to each cloud, so it comes before the
+	// last look at the bundle.
 	accepted, err := r.keysAccepted(ctx, true)
 	if err != nil {
 		return "", nil, err
 	}
-	serial, err := strconv.Atoi(r.status["pivot.stateSerial"])
-	if err != nil || serial < 0 || r.status["pivot.stateLineage"] == "" {
-		return "", nil, errors.New("ownership-pivot recorded no state serial and lineage")
+	b, err := r.handedOver(ctx)
+	if err != nil {
+		return "", nil, err
 	}
-	body, err := json.Marshal(map[string]interface{}{"stateSerial": serial, "stateLineage": r.status["pivot.stateLineage"],
+	if err := storeHolds(stored, b.states); err != nil {
+		return "", nil, err
+	}
+	// The serial is the one of the bundle and not of the bucket, which the
+	// Sovereign may have written on: it is the parent's last one the Sovereign
+	// has, and a parent that holds a newer one must refuse the call.
+	first := b.states[stateName]
+	body, err := json.Marshal(map[string]interface{}{"stateSerial": first.Serial, "stateLineage": first.Lineage,
 		"bootstrapAccessRevoked": true, "cloudCredentialRevoked": true})
 	if err != nil {
 		return "", nil, err
@@ -1086,14 +1092,14 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 	// The body names the first cloud's state alone, and an older parent takes no
 	// other field. The query names every further one: the parent compares each
 	// with its own copy before it erases anything.
-	for _, h := range held {
+	for _, h := range b.further {
 		u += "&heldState=" + url.QueryEscape(h)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	if err != nil {
 		return "", nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(tok))
+	req.Header.Set("Authorization", "Bearer "+b.token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	resp, err := r.d.http.Do(req)
@@ -1299,58 +1305,84 @@ const stateName = "terraform.tfstate"
 // varsName is the file of the custody bundle with a bootstrap run's variables.
 const varsName = "tofu.auto.tfvars.json"
 
-// everyStateHeld makes sure the custody bundle rec holds a state for every
+// handover is what the custody bundle holds for the release call.
+type handover struct {
+	token   string                 // the release token
+	states  map[string]pivot.State // every state of this Sovereign, by its file
+	further []string               // those of the further clouds, sorted, as the parent compares them
+}
+
+// handedOver reads the custody bundle and makes sure it holds a state for every
 // cloud of the Sovereign. The parent erases the working directory of each cloud
 // at the release, and the state of a cloud that was not handed over would be
 // gone for good. The bundle has the files of the first cloud at its top and
 // those of each further one below "<deployment id>~r<n>/". Each state of a
 // further cloud must also be the one the ownership pivot moved into the
-// Sovereign's own bucket and planned there (takenOver). It returns every
-// state of a further cloud, sorted, in the form the parent compares:
-// "r<n>[/tofu-state/<unit>]:<serial>:<lineage>".
-func (r *releaser) everyStateHeld(ctx context.Context, rec map[string]interface{}) ([]string, error) {
+// Sovereign's own bucket and planned there (takenOver). A state of a further
+// cloud is named "r<n>[/tofu-state/<unit>]:<serial>:<lineage>" to the parent.
+func (r *releaser) handedOver(ctx context.Context) (handover, error) {
+	none := handover{}
+	rec, err := r.bao.get(ctx, custodyPath)
+	if err != nil {
+		return none, err
+	}
+	if rec == nil {
+		return none, fmt.Errorf("the custody bundle %s is not in OpenBao: release-call needs its release token", custodyPath)
+	}
+	if id, _ := rec["deploymentId"].(string); id != r.kit.deploymentID {
+		return none, fmt.Errorf("the custody bundle belongs to deployment %q, not %s", id, r.kit.deploymentID)
+	}
+	tok, _ := rec["releaseToken"].(string)
+	out := handover{token: strings.TrimSpace(tok), states: map[string]pivot.State{}}
+	if out.token == "" {
+		return none, errors.New("the custody bundle holds no release token")
+	}
+	r.red.add(out.token)
 	enc, err := custodybundle.Files(ctx, rec, r.bao.get)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	clouds := map[string]bool{r.kit.provider: true}
 	for _, p := range r.kit.providers {
 		clouds[p] = true
 	}
-	first, further := false, 0
-	var held []string
-	bundle := map[string]pivot.GroupState{}
+	further := 0
+	bundle := map[string]pivot.State{}
 	for name, v := range enc {
 		dir, below := strings.CutSuffix(name, "/"+stateName)
 		dir, ofFurther := strings.CutPrefix(dir, r.kit.deploymentID+"~")
 		group, unit, isUnit := strings.Cut(dir, "/tofu-state/")
-		if name != stateName && (!below || !ofFurther || !strings.HasPrefix(group, "r") || strings.Contains(group, "/") || strings.Contains(unit, "/")) {
+		firstUnit, ofFirst := strings.CutPrefix(dir, "tofu-state/")
+		switch {
+		case name == stateName, below && !ofFurther && ofFirst && !strings.Contains(firstUnit, "/"):
+			ofFurther = false
+		case !below, !ofFurther, !strings.HasPrefix(group, "r"), strings.Contains(group, "/"), strings.Contains(unit, "/"):
 			continue
 		}
+		var state pivot.State
 		raw, err := base64.StdEncoding.DecodeString(v)
-		var state struct {
-			Serial  *uint64 `json:"serial"`
-			Lineage string  `json:"lineage"`
+		if err == nil {
+			state, err = pivot.StateOf(raw)
 		}
-		if err != nil || json.Unmarshal(raw, &state) != nil || state.Lineage == "" || state.Serial == nil {
-			return nil, fmt.Errorf("the custody bundle's file %s is no state: the parent is not asked to erase its copy", name)
+		if err != nil {
+			return none, fmt.Errorf("the custody bundle's file %s is no state: the parent is not asked to erase its copy", name)
 		}
-		if !below {
-			first = true
+		out.states[name] = state
+		if !ofFurther {
 			continue
 		}
-		held = append(held, fmt.Sprintf("%s:%d:%s", dir, *state.Serial, state.Lineage))
-		bundle[dir] = pivot.GroupState{Serial: *state.Serial, Lineage: state.Lineage}
+		out.further = append(out.further, fmt.Sprintf("%s:%d:%s", dir, state.Serial, state.Lineage))
+		bundle[dir] = state
 		if !isUnit {
 			further++
 		}
 	}
-	if !first || further < len(clouds)-1 {
-		return nil, fmt.Errorf("the custody bundle does not hold a state for each of the Sovereign's %d clouds (first cloud: %t, further ones: %d): the parent is not asked to erase its copies, which would be the only ones", len(clouds), first, further)
+	if _, first := out.states[stateName]; !first || further < len(clouds)-1 {
+		return none, fmt.Errorf("the custody bundle does not hold a state for each of the Sovereign's %d clouds (first cloud: %t, further ones: %d): the parent is not asked to erase its copies, which would be the only ones", len(clouds), first, further)
 	}
 	states, err := r.takenOver()
 	if err != nil {
-		return nil, fmt.Errorf("%w: the parent is not asked to erase its copy", err)
+		return none, fmt.Errorf("%w: the parent is not asked to erase its copy", err)
 	}
 	for _, s := range states {
 		dir := s.Group.Name
@@ -1358,15 +1390,51 @@ func (r *releaser) everyStateHeld(ctx context.Context, rec map[string]interface{
 			dir += "/tofu-state/" + s.Unit
 		}
 		if b, ok := bundle[dir]; !ok || b.Lineage != s.Lineage || b.Serial > s.Serial {
-			return nil, &ownerwait.PivotOwed{Err: fmt.Errorf("the state %s of %s in the Sovereign's own bucket is not the one of the custody bundle, or an older one: the parent is not asked to erase its copy", dir, s.Group)}
+			return none, &ownerwait.PivotOwed{Err: fmt.Errorf("the state %s of %s in the Sovereign's own bucket is not the one of the custody bundle, or an older one: the parent is not asked to erase its copy", dir, s.Group)}
 		}
 		delete(bundle, dir)
 	}
 	for _, dir := range slices.Sorted(maps.Keys(bundle)) {
-		return nil, &ownerwait.PivotOwed{Err: fmt.Errorf("the custody bundle holds the state %s of a further cloud, and the ownership pivot has not taken it over: the parent is not asked to erase its copy", dir)}
+		return none, &ownerwait.PivotOwed{Err: fmt.Errorf("the custody bundle holds the state %s of a further cloud, and the ownership pivot has not taken it over: the parent is not asked to erase its copy", dir)}
 	}
-	sort.Strings(held)
-	return held, nil
+	sort.Strings(out.further)
+	return out, nil
+}
+
+// storeHolds makes sure stored, the states in the Sovereign's own bucket as
+// they are now, can stand alone once the parent has erased its copies: each
+// state the pivot moved is there, is the one it moved or a later one, and is
+// not older than the one in the custody bundle (handed, by file), and none of
+// the bundle is missing among them. Anything else is of the kind that has the
+// engine run the pivot again, which pushes a missing or a newer state.
+func storeHolds(stored []pivot.StoredState, handed map[string]pivot.State) error {
+	owed := func(format string, a ...interface{}) error {
+		return &ownerwait.PivotOwed{Err: fmt.Errorf(format+": the parent is not asked to erase its copy", a...)}
+	}
+	left := maps.Clone(handed)
+	for _, s := range stored {
+		delete(left, s.File)
+		if !s.Held {
+			return owed("the Sovereign's own bucket holds no state %s", s.Key)
+		}
+		if why := s.State.Behind(s.Recorded); why != "" {
+			return owed("the state %s in the Sovereign's own bucket %s, which the ownership pivot recorded", s.Key, why)
+		}
+		b, ok := handed[s.File]
+		if !ok {
+			continue // compared with the record alone
+		}
+		if why := s.State.Behind(b); why != "" {
+			return owed("the state %s in the Sovereign's own bucket %s, which the custody bundle holds", s.Key, why)
+		}
+		if b.Serial > s.Handed.Serial {
+			return owed("the custody bundle holds the state %s at serial %d, newer than the %d the ownership pivot took over", s.Key, b.Serial, s.Handed.Serial)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(left)) {
+		return owed("the custody bundle holds the state %s, and the ownership pivot has not taken it over", name)
+	}
+	return nil
 }
 
 func digest(b []byte) string {

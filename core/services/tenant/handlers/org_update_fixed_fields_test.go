@@ -224,7 +224,7 @@ func TestUpdateOrganization_AFixedFieldIsRefusedAndNothingIsWritten(t *testing.T
 			s := &oneTenantStore{t: *boughtOrg()}
 			body.Name = ptr("New")
 			rec := httptest.NewRecorder()
-			updateOrganization(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "org-1", body, body.PlanID)
+			updateOrganization(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "org-1", body, nil)
 			if rec.Code != http.StatusBadRequest {
 				t.Errorf("status = %d %s, want 400", rec.Code, rec.Body)
 			}

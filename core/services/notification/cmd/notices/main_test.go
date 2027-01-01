@@ -67,6 +67,10 @@ func TestConfigOwn(t *testing.T) {
 	if strings.Join(c.Reserved, " ") != "cloud.example.net homes.example.com notify.example.org example.org" {
 		t.Errorf("reserved domains: %v", c.Reserved)
 	}
+	// The address for returned mail has the sender's domain: it counts once.
+	if same, err := loadConfig(env(nil)); err != nil || strings.Join(same.Reserved, " ") != "example.org" {
+		t.Errorf("reserved domains: %v, %v", same.Reserved, err)
+	}
 	if !c.Caller.OfferOutside || c.Caller.PublicURL != "https://notification.example.org" || len(c.Caller.AdminSubjects) != 2 {
 		t.Errorf("caller settings: %+v", c.Caller)
 	}
@@ -139,10 +143,12 @@ func TestStartSaysWhatBouncesLose(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change map[string]string
 		lines  int
+		names  string
 	}{
-		"with a bounce domain":    {nil, 0},
-		"without a bounce domain": {map[string]string{"NOTIFICATION_MAIL_BOUNCE_DOMAIN": ""}, 1},
-		"without a mail server":   {map[string]string{"NOTIFICATION_MAIL_BOUNCE_DOMAIN": "", "NOTIFICATION_MAIL_HOST": ""}, 0},
+		"with a report address":    {map[string]string{"NOTIFICATION_REPORT_ADDR": ":2525"}, 0, ""},
+		"without a report address": {nil, 1, "NOTIFICATION_REPORT_ADDR"},
+		"without a bounce domain":  {map[string]string{"NOTIFICATION_MAIL_BOUNCE_DOMAIN": ""}, 1, "NOTIFICATION_MAIL_BOUNCE_DOMAIN"},
+		"without a mail server":    {map[string]string{"NOTIFICATION_MAIL_BOUNCE_DOMAIN": "", "NOTIFICATION_MAIL_HOST": ""}, 0, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, err := loadConfig(env(tc.change))
@@ -158,13 +164,24 @@ func TestStartSaysWhatBouncesLose(t *testing.T) {
 				return
 			}
 			var line map[string]any
-			if err := json.Unmarshal(out.Bytes(), &line); err != nil || line["setting"] != "NOTIFICATION_MAIL_BOUNCE_DOMAIN" {
+			if err := json.Unmarshal(out.Bytes(), &line); err != nil || line["setting"] != tc.names {
 				t.Errorf("the line is %s (%v)", out.String(), err)
 			}
 			if strings.Contains(out.String(), "@") {
 				t.Errorf("the line carries an address: %s", out.String())
 			}
 		})
+	}
+}
+
+func TestReportAddress(t *testing.T) {
+	c, err := loadConfig(env(map[string]string{"NOTIFICATION_REPORT_ADDR": ":2525"}))
+	if err != nil || c.ReportAddr != ":2525" {
+		t.Errorf("the address is %q (%v)", c.ReportAddr, err)
+	}
+	_, err = loadConfig(env(map[string]string{"NOTIFICATION_REPORT_ADDR": ":2525", "NOTIFICATION_MAIL_BOUNCE_DOMAIN": ""}))
+	if err == nil || !strings.Contains(err.Error(), "NOTIFICATION_REPORT_ADDR") {
+		t.Errorf("without a bounce domain: %v", err)
 	}
 }
 
@@ -247,7 +264,9 @@ func (testCallers) Authenticate(_ context.Context, bearer string) (caller.Caller
 	switch bearer {
 	case "console":
 	case "shop", "stall":
-		return caller.Caller{ID: "organization/acme/" + bearer, Kind: caller.Organization, DisplayName: bearer}, nil
+		return caller.Caller{ID: "organization/acme/" + bearer, Kind: caller.Organization, Account: "uid-" + bearer, DisplayName: bearer}, nil
+	case "later shop": // of a later Organization with the same name
+		return caller.Caller{ID: "organization/acme/shop", Kind: caller.Organization, Account: "uid-later", DisplayName: "shop"}, nil
 	default:
 		return caller.Caller{}, caller.ErrUnauthenticated
 	}

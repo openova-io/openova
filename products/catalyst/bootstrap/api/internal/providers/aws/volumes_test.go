@@ -219,15 +219,15 @@ func TestWipe_SaysThatADiskMayBeLeft(t *testing.T) {
 	}
 }
 
-// Without a destroy that ended well, or without a region, nothing is asked of
-// the cloud and the result says that the sweep did not run.
+// Without a destroy that ended well, or without a region, no disk is asked
+// of the cloud and the result says that the sweep did not run.
 func TestWipe_SweepsNothingItMayNot(t *testing.T) {
 	disk := func() []*fakeDisk {
 		return []*fakeDisk{{region: "eu-west-1", id: "vol-free", state: volumeFree, deployment: sweptDeployment}}
 	}
 	f := &diskCloud{disks: disk()}
-	if res := wipeWith(t, f, context.DeadlineExceeded, "eu-west-1"); f.calls != 0 || !namesError(res, "sweep", "the destroy did not end well") {
-		t.Errorf("after a failed destroy: %d calls, errors %v", f.calls, res.Errors)
+	if res := wipeWith(t, f, context.DeadlineExceeded, "eu-west-1"); len(f.filters)+len(f.deletes) != 0 || !namesError(res, "sweep", "the destroy did not end well") {
+		t.Errorf("after a failed destroy: disks asked %v, deleted %v, errors %v", f.filters, f.deletes, res.Errors)
 	}
 	f = &diskCloud{disks: disk()}
 	if res := wipeWith(t, f, nil); f.calls != 0 || !res.DisksLeft || !res.NotEmpty || len(res.KindsRead) != 0 || !namesError(res, "sweep", "names no cloud region") {

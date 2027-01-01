@@ -16,7 +16,7 @@ const fqdn = "sovereign.example"
 
 var (
 	repo  = gitwrite.Repo{Owner: "openova", Name: "sovereign-regions", Branch: "main"}
-	scope = gitwrite.FleetRendered(fqdn)
+	scope = gitwrite.ContinuumFleet(fqdn)
 	t0    = time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
 )
 
