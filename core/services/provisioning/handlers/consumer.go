@@ -642,7 +642,8 @@ type tenantDeletedData struct {
 	Slug string `json:"slug"`
 	// TenantID is set by the Organization controller alone, whose id is the
 	// slug: the label openova.io/tenant-id of the Organization that is gone.
-	// Empty: that Organization carried no such label.
+	// Empty: that Organization carried no such label; the tenant service sends
+	// the report again with the id of the record it finds for the slug.
 	TenantID string `json:"tenant_id,omitempty"`
 }
 

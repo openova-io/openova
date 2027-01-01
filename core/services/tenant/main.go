@@ -167,7 +167,7 @@ func main() {
 		"nats_enabled", natsConn != nil,
 		"group", "tenant-service")
 
-	membersCleanup := &handlers.MembersCleanupConsumer{Store: tenantStore}
+	membersCleanup := &handlers.MembersCleanupConsumer{Store: tenantStore, Producer: producer}
 	go func() {
 		if err := membersCleanup.Start(context.Background(), s.members); err != nil {
 			slog.Error("tenant members-cleanup consumer stopped", "error", err)

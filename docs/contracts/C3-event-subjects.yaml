@@ -4,6 +4,17 @@
 # subject. Components: catalyst-api, a service by its folder under core/services, a controller as
 # <folder under core/controllers>-controller. Empty producers: a reserved subject, or a legacy subject
 # that no component publishes on this stream. payload is the Go type or JSON Schema of the payload.
+#
+# catalyst.tenant.deleted has one type and two meanings; the envelope's source tells them apart.
+#   source tenant-service: the ORDER to delete, which can still be refused. data.id and the envelope's
+#     tenant_id are the id of the Organization's record in the tenant service, data.slug is its name.
+#   source organization-controller: the REPORT that the Organization is being deleted, and once more that
+#     it is gone. data.id, data.slug and the envelope's tenant_id are its name. data.tenant_id is the id of
+#     the record; it is left out when the Organization carries none. The tenant service then sends the same
+#     report once more, of the same source and time, with data.tenant_id of the record that has the name.
+# A consumer finds its records by the key it keeps them under: the record's id, or the name. A name can have
+# a new owner when a report arrives, so a consumer that goes by the name, or ends something for a report,
+# leaves what is newer than the envelope's timestamp. A report never orders anything.
 schema: openova.io/event-subjects/v1
 stream: CATALYST_ORG
 subjects:
