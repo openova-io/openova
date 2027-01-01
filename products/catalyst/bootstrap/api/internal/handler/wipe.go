@@ -155,7 +155,7 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	// SOV-430: a released child's cloud resources are its owner's; the
 	// parent holds no credential or state to destroy them with.
-	if refuseReleased(w, dep) {
+	if refuseReleased(w, dep) || refuseNothingMade(w, dep) {
 		return
 	}
 
@@ -178,6 +178,10 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": "provider", "message": "provider unknown: no provider in the deployment record"})
 		return
 	}
+	// The keys given with the installation, or with a wipe before: a second try needs none again.
+	if err := dep.keys.Open(keyOwner(h, dep)); err != nil {
+		h.log.Warn("wipe: the kept keys could not be read; it goes on with what the request brings", "id", id, "err", err)
+	}
 	// Per provider group: its own adapter, credentials and working directory (one group as before).
 	admin, resolve := callerIsSovereignAdmin(r), providergroup.OwnCallCredentials
 	if admin {
@@ -197,11 +201,10 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Issue #914 — minimum-life guard against externally-triggered
-	// wipes that destroy still-converging Sovereigns.
-	//
-	// Audit log emitted unconditionally so future incidents have a
-	// single grep target — see [WIPE-AUDIT] tag.
+	// Issue #914 — a Sovereign that still converges is not destroyed by a stray
+	// call: in `phase1-watching` and younger than wipeMinLifeProtection (30m by
+	// default) the wipe is refused with 409 and a time to come back, unless
+	// `?force=true`. The [WIPE-AUDIT] line below is written for every call.
 	force := r.URL.Query().Get("force") == "true"
 	dep.mu.Lock()
 	depStatus := dep.Status
@@ -269,13 +272,14 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Always a fresh events channel: the one of the provisioning may be closed, which
-	// a send cannot ask. Whoever still reads the old one sees its end.
+	// A fresh events channel: the one of the provisioning may be closed, which a
+	// sender cannot see. Whoever still reads the old one sees its end.
 	dep.mu.Lock()
 	dep.eventsCh = make(chan provisioner.Event, 256)
 	dep.mu.Unlock()
 
-	// #5193: answer at once; a client that goes away never ends a running destroy.
+	// #5193 — answer now; the purge runs apart from the request, so a client that
+	// goes away never stops it. GET /api/v1/deployments/{id} tells its state.
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"deploymentId":  id,
 		"sovereignFQDN": dep.Request.SovereignFQDN,
@@ -284,7 +288,14 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	})
 
 	notifyRegistrar(h).Remove(id)
-	go h.runWipePurge(dep, id, calls, prevStatus, end)
+	go func() {
+		// Sealed before anything is destroyed, so a restart in the middle goes on
+		// with them. A silent store never holds a wipe up.
+		if err := keepKeys(h, dep, providergroup.WithCallCredentials(dep.Request, calls), false); err != nil {
+			h.log.Warn("wipe: its keys could not be sealed; after a restart they have to be given again", "id", id, "err", err)
+		}
+		h.runWipePurge(dep, id, calls, prevStatus, end)
+	}()
 }
 
 // beginRemoval takes the removal of dep for by: no other one runs, here or in
@@ -412,21 +423,9 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	orgSets := orgrecords.Read(h.k8sCache, id)
 	orgSets.Release(h.powerdnsZoneClient, emit)
 
-	// Cancel the per-deployment helmwatch.Watcher BEFORE we destroy the
-	// underlying apiserver. Issue #156: previously this site relied on
-	// the watcher exiting "naturally" once `tofu destroy` removed the
-	// apiserver — but the dynamicinformer's Reflector keeps reconnecting
-	// against the cached CA bundle on the destroyed control-plane IP,
-	// spamming `x509: certificate signed by unknown authority` hundreds
-	// of times per second for hours. The leaked goroutines burn CPU,
-	// hide real errors in catalyst-api logs, and (worst of all) hold
-	// stale Indexer state that subsequent fresh provisions inherit
-	// through the SSE event stream — exactly the "event stream stale at
-	// T+18 min" symptom Fix #151 surfaced on prov #25.
-	//
-	// Watcher.Cancel is safe pre-Start, post-terminate, and twice in a
-	// row; we read the pointer under dep.mu to race against the
-	// phase1_watch goroutine clearing it on its terminal exit.
+	// Stop the watcher before its apiserver is destroyed (#156): its reflector
+	// would try that address for hours. Cancel is safe at any time and twice; the
+	// pointer is read under the lock because the watch clears it at its own end.
 	dep.mu.Lock()
 	live := dep.liveWatcher
 	// #5600 — drop the cached LIVE region census too. It is derived from a
@@ -439,43 +438,20 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		emit("wipe", "info", "phase-1 watcher cancelled to stop reflector spam against the about-to-be-destroyed apiserver")
 	}
 
-	// Tear down the per-Sovereign k8scache informer set so its
-	// reflectors don't keep retrying against the destroyed apiserver
-	// either. Issue #156. Same canonical seam as Watcher.Cancel above:
-	// stop the goroutines BEFORE Hetzner cleanup makes the IP a
-	// sinkhole. Idempotent + nil-tolerant — production wires k8sCache
-	// via main.go; tests building Handler{} directly leave it nil.
-	//
-	// #5285 — use RemoveDeployment (not RemoveCluster) so BOTH the bare
-	// `<id>` primary AND every `<id>-<region>` secondary reflector set is
-	// torn down. The bare-id RemoveCluster missed the secondary-region
-	// clusters, which then kept 404/x509-flooding against their destroyed
-	// apiservers. Then clear any terminal-failed quarantine for this id
-	// (the kubeconfig files are removed later in this wipe, so nothing will
-	// resurrect it) to keep the quarantine set bounded.
+	// The same for the cached clusters of every region (#156, #5285), then their
+	// quarantine marks: the kubeconfigs go later in this wipe.
 	if h.k8sCache != nil {
 		h.k8sCache.RemoveDeployment(id)
 		h.k8sCache.UnquarantineDeployment(id)
 		emit("wipe", "info", "k8scache informer set removed for "+id)
 	}
 
-	// Steps 1-2b — dispatch the full purge sequence (tofu destroy +
-	// orphan sweep + object-storage bucket purge) through the
-	// providers.CloudProvider seam. The adapter owns ordering +
-	// resource-kind enumeration; the handler stays cloud-agnostic.
-	//
-	// Wave 3 / Issue #2140: same shape Hetzner + Huawei both
-	// implement. Future AWS / GCP / Azure adapters get the same
-	// dispatch automatically — the handler does not change.
-	//
+	// Steps 1-2b — tofu destroy, orphan sweep and object storage, through the
+	// adapter of the cloud (providers.CloudProvider), which owns their order.
 	// Each provider group (calls) is wiped by its own adapter in the reverse order of the apply,
 	// group 0 last; a failed group stops the wipe so the groups before it keep their state.
 	prov := provisioner.New()
-	// #5193 — rooted in context.Background(), NOT the (now long-since-
-	// returned) HTTP request context. This is what lets `tofu destroy`
-	// run to completion even though nginx's 60s proxy-timeout closes
-	// the original client connection almost immediately (the handler
-	// already responded 202 before this goroutine was even launched).
+	// Not the context of a request (#5193).
 	tofuCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
@@ -628,7 +604,9 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	} else if report.ModelKeyStanding != "" {
 		emit("wipe", "warn", "deployment record retained: "+report.ModelKeyStanding)
 	} else if h.store != nil && !pdmReleaseFailed {
-		if err := h.store.Delete(id); err != nil {
+		if err := dep.keys.End(keyOwner(h, dep)); err != nil {
+			report.Errors = append(report.Errors, "the record stays: "+err.Error())
+		} else if err := h.store.Delete(id); err != nil {
 			report.Errors = append(report.Errors, "store delete: "+err.Error())
 		} else {
 			report.LocalCleaned = true
@@ -668,7 +646,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// SOV-330: a pool domain still delegated (its give-back failed) keeps the deployment, which holds it, until the wipe runs again.
 	if poolHeld := keptOrgNames(dep).Delegated; len(poolHeld) > 0 {
 		emit("wipe", "warn", "the Organization pool domains "+strings.Join(poolHeld, ", ")+" are still delegated to this Sovereign, which keeps holding them: run the wipe again")
-	} else if reap := cmp.Or(dep.reapAfter, 60*time.Second); !pdmReleaseFailed && !report.RecordRetained && report.ModelKeyStanding == "" {
+	} else if reap := cmp.Or(dep.reapAfter, 60*time.Second); !pdmReleaseFailed && !report.RecordRetained && report.ModelKeyStanding == "" && !dep.keys.Marked() {
 		go func() {
 			time.Sleep(reap)
 			h.deployments.Delete(id)
@@ -766,7 +744,7 @@ func (h *Handler) ReleaseSubdomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) || refuseNothingMade(w, dep) {
 		return
 	}
 

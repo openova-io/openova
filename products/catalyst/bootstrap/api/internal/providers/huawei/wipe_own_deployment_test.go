@@ -126,6 +126,8 @@ func (c *owCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		bdAnswer(w, 200, map[string]any{key: list})
 	}
 	switch {
+	case m == http.MethodGet && (last == "scaling_group" || last == "scaling_configuration"): // none: wipe_scaling_groups_test.go has them
+		bdAnswer(w, 200, map[string]any{last + "s": []any{}, "total_number": 0})
 	case m == http.MethodPost && last == "action": // the server listing by tag: tags are off on HCS
 		bdAnswer(w, 200, map[string]any{"resources": []any{}})
 	case m == http.MethodGet && strings.HasSuffix(p, "/cloudservers/detail"):

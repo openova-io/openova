@@ -107,6 +107,16 @@ func CheckWipe(ctx context.Context, id string, installed, asked bool, calls []Ca
 	return fe
 }
 
+// CheckResumed refuses a wipe that a restart interrupted and that must not go
+// on: one without the access of a cloud (Refused), and one whose access, kept or
+// the platform's, opens another account (CheckAccounts).
+func CheckResumed(ctx context.Context, calls []Call) *providers.FieldError {
+	if fe := Refused(calls, false); fe != nil {
+		return fe
+	}
+	return CheckAccounts(ctx, calls)
+}
+
 // Unrecorded reports whether no state of a group names a managed resource, so
 // that nothing tells in which account it was made. The empty state that a
 // destroy writes into an empty folder names none.

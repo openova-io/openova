@@ -8,12 +8,13 @@
 // as failed with the reason in plain words. No record stays in between.
 //
 // The record holds no credential. A wipe that goes on therefore finds the
-// access to each cloud again in the installation's own record or in the
-// variables file of its work folder. The parent's own access is used only for
-// a cloud whose wipe a sovereign-admin asked for and started with that access.
-// An access that came with a request ended with the process; another one never
-// takes its place, because it may open another account, where the destroy finds
-// nothing and would call the wipe complete.
+// access to each cloud again in the keys the secret store kept for it, which the
+// caller opened into Request, or in the variables file of its work folder. The
+// parent's own access is used only for a cloud whose wipe a sovereign-admin
+// asked for and started with that access. An access that came with a request
+// and was not kept ended with the process; another one never takes its place,
+// because it may open another account, where the destroy finds nothing and would
+// call the wipe complete.
 package wiperesume
 
 import (
@@ -166,7 +167,7 @@ func (w Wipe) TakeUp(log *slog.Logger, save func(*store.WipeOrder) error) ([]pro
 	p := Decide(w)
 	if p.Stopped == "" {
 		// The account behind an access may be another one than at the request (SOV-666).
-		if fe := providergroup.CheckAccounts(context.Background(), p.Calls); fe != nil {
+		if fe := providergroup.CheckResumed(context.Background(), p.Calls); fe != nil {
 			p.Stopped = fe.Message
 		}
 	}

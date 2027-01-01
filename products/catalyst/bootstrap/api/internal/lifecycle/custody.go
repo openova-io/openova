@@ -260,6 +260,7 @@ func Tombstone(rec store.Record, releasedAt time.Time, serial int64, lineage str
 		FinishedAt: rec.FinishedAt,
 		AdoptedAt:  adopted,
 		OwnerEmail: rec.OwnerEmail,
+		KeysSealed: rec.KeysSealed, // names an entry of the secret store until its removal is confirmed
 		Custody: store.Custody{CloudAccount: rec.Custody.CloudAccount, ReleasedAt: &at,
 			StateSerial: &serial, StateLineage: lineage, MailService: rec.Custody.MailService,
 			OperatorCredentialSame: rec.Custody.OperatorCredentialSame, CredentialKnownElsewhere: rec.Custody.CredentialKnownElsewhere,

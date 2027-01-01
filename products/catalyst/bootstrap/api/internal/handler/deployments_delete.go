@@ -161,6 +161,15 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := seen.endKeys(h, dep); err != nil {
+		code := http.StatusServiceUnavailable
+		if errors.Is(err, provisioner.ErrKeysInUse) {
+			code = http.StatusConflict
+		}
+		out.Note = "nothing was deleted: " + err.Error()
+		writeJSON(w, code, out)
+		return
+	}
 	// The Sovereign may still run with its cloud key: the key's fingerprint and mark outlive the record (package cloudkeyuse).
 	if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, provisioner.New().WorkDir)); ok && h.store != nil {
 		if err := h.store.KeepDeleted(kept); err != nil {
@@ -293,16 +302,17 @@ func resumeRemoval(h *Handler, id string) {
 
 // releasePool gives the pool subdomain of dep back ONLY when its infra is destroyed (wiped/failed, Refs #3728): kept,
 // it answers 409 to the same name for ever; released under a Sovereign that still runs, it takes that one's DNS zone.
-// So neither is the name of another deployment that runs under it now. Best effort, on its own context.
+// So neither is the name of another deployment that runs under it now, nor the one a create that made nothing never got.
+// Best effort, on its own context.
 func releasePool(h *Handler, dep *Deployment) (released bool, note string) {
 	dep.mu.Lock()
 	status, fqdn, mode := dep.Status, dep.Request.SovereignFQDN, dep.Request.SovereignDomainMode
-	poolDomain, subdomain := dep.pdmPoolDomain, dep.pdmSubdomain
+	poolDomain, subdomain, named := dep.pdmPoolDomain, dep.pdmSubdomain, dep.Error != lifecycle.NothingMade
 	dep.mu.Unlock()
 	if poolDomain == "" || subdomain == "" {
 		subdomain, poolDomain, _ = strings.Cut(fqdn, ".")
 	}
-	if mode != "pool" || !destroyedTerminalStatus(status) || poolDomain == "" || subdomain == "" {
+	if !named || mode != "pool" || !destroyedTerminalStatus(status) || poolDomain == "" || subdomain == "" {
 		return false, ""
 	}
 	if other := provisioner.NameHolder(holdersBeside(h, dep.ID), fqdn); other != "" {

@@ -169,6 +169,8 @@ func Summary(emit func(phase, level, msg string), g providergroup.Report) {
 		emit("wipe", "info", g.Provider+" G103 verification: zero orphans among the kinds read")
 	} else if residualTotal := PurgeTotal(g.ResidualOrphans); residualTotal > 0 {
 		emit("wipe", "error", g.Provider+" G103 verification: "+strconv.Itoa(residualTotal)+" catalyst-* resource(s) survived wipe (bastion-* excluded): "+kindCountSummary(g.ResidualOrphans))
+	} else {
+		emit("wipe", "warn", g.Provider+" G103 verification: not done, so it is not known whether something is left there; run the wipe again")
 	}
 }
 

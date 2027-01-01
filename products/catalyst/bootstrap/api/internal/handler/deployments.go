@@ -144,6 +144,8 @@ type Deployment struct {
 	wipeAskedAt *time.Time
 	wipeOrder   *store.WipeOrder // store.Record.WipeOrder
 	disksLeft   bool             // store.Record.DisksLeft
+	// keys follows the sealed entry of the keys given for it (SEC-654).
+	keys provisioner.KeptKeys
 
 	// kubeconfigBearerHash — hex-encoded SHA-256 of the 32-byte bearer
 	// token templated into the new Sovereign's cloud-init (issue #183).
@@ -438,6 +440,7 @@ func (d *Deployment) toRecord() store.Record {
 		Removal:              d.removal,
 		WipeOrder:            d.wipeOrder,
 		DisksLeft:            d.disksLeft,
+		KeysSealed:           d.keys.Marked(),
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
 		RetryCallsSent:       d.retries.Sent(),
@@ -457,21 +460,12 @@ func bearerHashOf(rec store.Record) string {
 // fromRecord rehydrates a Deployment from an on-disk record. Used by
 // Handler.restoreFromStore at startup.
 //
-// The eventsCh and done channels are created closed: the runProvisioning
-// goroutine no longer exists for a deployment loaded from disk (the
-// catalyst-api Pod that ran it died), so the SSE replay path must
-// behave as if the deployment is finished. StreamLogs.isDone() is the
-// branch that distinguishes "in-flight, tail the channel" from
-// "completed, replay then emit done"; loaded deployments take the
-// completed branch unconditionally.
+// The eventsCh and done channels are created closed: no goroutine works on a
+// deployment that was just loaded, so the SSE replay ends after its history.
 //
-// If the on-disk Status is in-flight ("provisioning" / "tofu-applying"
-// / "pending"), it is rewritten to "failed" with an explanatory error
-// per the architectural requirement: a Pod restart during `tofu apply`
-// orphans real Hetzner resources, and the wizard's FailureCard MUST
-// surface that to the operator instead of showing a stuck progress
-// bar forever. The orphaned resources are listed in the error message
-// so the operator knows where to clean up.
+// A Phase-0 status becomes "failed": without the keys given for it the
+// installation cannot go on. restoreFromStore takes that back for a record
+// whose keys the secret store kept (goOnWithKeptKeys).
 func fromRecord(rec store.Record) *Deployment {
 	closedCh := make(chan provisioner.Event)
 	closedDone := make(chan struct{})
@@ -500,6 +494,7 @@ func fromRecord(rec store.Record) *Deployment {
 		OwnerEmail:           rec.OwnerEmail,
 		custody:              rec.Custody,
 	}
+	dep.keys.SetMark(rec.KeysSealed)
 	dep.retries.Set(rec.RetryCalls, rec.RetryCallsSent)
 	dep.installation.Set(rec.Installation)
 	dep.archive.Set(rec.Archive)
@@ -509,50 +504,16 @@ func fromRecord(rec store.Record) *Deployment {
 		dep.wipeAskedAt = &at
 	}
 
-	// Kubeconfig file lost across restart → mark as failed. If the
-	// record claims a path but the file is missing, the helmwatch
-	// goroutine has nothing to watch with. Per the spec for #183 we
-	// surface this distinctly so the operator can investigate (PVC
-	// unmount, accidental delete, fs corruption) instead of seeing a
-	// stuck progress bar. The deployment record's Status was already
-	// "ready" or "failed" pre-restart; we leave that alone, only
-	// stamping a stricter Error message when KubeconfigPath has
-	// drifted from the file system.
+	// A kubeconfig the record names and the disk does not hold is said in the
+	// Error only: a healthy "ready" stays what it is.
 	if rec.Result != nil && rec.Result.KubeconfigPath != "" {
 		if _, err := os.Stat(rec.Result.KubeconfigPath); err != nil {
-			// Don't downgrade a healthy "ready" to "failed" silently;
-			// only flag this when the deployment is otherwise
-			// observable. The error message gives the operator
-			// enough to grep the PVC.
 			dep.Error = "kubeconfig file lost across catalyst-api restart: " + rec.Result.KubeconfigPath + " — " + err.Error()
 		}
 	}
 
-	// Phase-0 in-flight at restart time → failed. The wizard's
-	// FailureCard is the right surface for this state — operator must
-	// purge the orphaned cloud resources by hand because catalyst-api
-	// can't resume an OpenTofu run mid-apply (state-lock + the workdir
-	// on /tmp emptyDir died with the previous Pod).
-	//
-	// "phase1-watching" is deliberately EXCLUDED from this rewrite (issue
-	// #830 Bug 3). Phase 1 is purely observational — Phase 0 has already
-	// committed its tofu state, the Hetzner resources exist and are
-	// reachable, the kubeconfig is on the PVC, and the bootstrap-kit
-	// HelmReleases keep reconciling on the Sovereign cluster regardless
-	// of whether catalyst-api's in-memory watcher is alive. The new Pod
-	// can re-attach the helmwatch informer and continue streaming
-	// per-component state. The on-disk record retains Status=
-	// "phase1-watching" so /deployments/{id} keeps reporting the truth
-	// (the watch is in-flight, not failed) until the resumed watcher
-	// terminates and markPhase1Done flips Status to ready/failed.
-	//
-	// Without this carve-out, a transient catalyst-api roll mid-Phase-1
-	// (image bump, OOM, node maintenance) latches the deployment record
-	// to status=failed even though the Sovereign cluster reaches Ready=
-	// True for every HelmRelease seconds later — the auto-fire handover
-	// then never triggers and the operator is stranded on the wizard
-	// page. otech102 incident, 2026-05-04. The downstream resume happens
-	// in restoreFromStore via shouldResumePhase1 + resumePhase1Watch.
+	// "phase1-watching" is not rewritten (#830): the cluster stands and
+	// reconciles by itself, and restoreFromStore attaches the watch again.
 	if isPhase0InFlightStatus(rec.Status) {
 		dep.Status = "failed"
 		dep.Error = "catalyst-api restarted during provisioning — this deployment was abandoned mid-apply. Cloud resources tagged with `catalyst-deployment-id=" + rec.ID + "` are orphans and must be purged manually (servers, load balancers, networks, firewalls, ssh keys) before retrying. The wizard cannot resume — start a new deployment." + rec.Request.CloudIdentity.Leftover() // SOV-405: a minted key not revoked
@@ -572,11 +533,8 @@ func isInFlightStatus(s string) bool {
 	return false
 }
 
-// isPhase0InFlightStatus reports whether a deployment was abandoned
-// mid-Phase-0 (a state catalyst-api cannot resume — tofu workdir lives
-// on /tmp emptyDir which dies with the Pod). These statuses get
-// rewritten to "failed" on restart so the wizard renders FailureCard.
-// "phase1-watching" is not one: Phase 1 resumes (fromRecord, #830).
+// isPhase0InFlightStatus reports whether a deployment is in Phase 0, before its
+// cluster runs. "phase1-watching" is not one: that watch resumes by itself.
 func isPhase0InFlightStatus(s string) bool {
 	switch s {
 	case "pending", "provisioning", "tofu-applying", "flux-bootstrapping":
@@ -687,7 +645,8 @@ func takeUpDelegation(h *Handler, dep *Deployment) {
 
 // takeUpWipe goes on with the wipe a restart broke off. It takes the removal before it returns, so a request after the
 // start is refused as one during any wipe. While another process still holds the removal it waits for the end of that one,
-// and the deployment says so; what that one left counts then, not the copy of the record from before.
+// and the deployment says so; what that one left counts then, not the copy of the record from before. Where the secret
+// store keeps keys for dep, goOnWithKeptKeys has waited for them first: a request may bring them until then.
 func takeUpWipe(h *Handler, dep *Deployment) {
 	_, end, err := beginRemoval(h, dep, removal.ByWipe, nil, func() bool { return false })
 	if errors.Is(err, removal.ErrOver) || errors.Is(err, removal.ErrMoved) {
@@ -700,6 +659,12 @@ func takeUpWipe(h *Handler, dep *Deployment) {
 	if !errors.Is(err, removal.ErrRuns) {
 		go goOnWithWipe(h, dep, end, err)
 		return
+	}
+	dep.mu.Lock()
+	here := dep.wipeInFlight
+	dep.mu.Unlock()
+	if here {
+		return // a request of this process began it meanwhile
 	}
 	waits := "the wipe waits: " + err.Error()
 	claim := func(wiping bool, text string) {
@@ -731,6 +696,10 @@ func takeUpWipe(h *Handler, dep *Deployment) {
 // goOnWithWipe goes on with the wipe of dep, whose removal it holds until end, or ends it as failed with the reason
 // (wiperesume.Wipe.TakeUp). began is why the removal could not begin: then nothing is destroyed and nothing saved.
 func goOnWithWipe(h *Handler, dep *Deployment, end func(), began error) {
+	kept := dep.keys.Open(keyOwner(h, dep)) // the keys given with the installation or with the request
+	if kept != nil {
+		h.log.Error("a wipe that a restart broke off has no kept keys", "id", dep.ID, "err", kept)
+	}
 	dep.mu.Lock()
 	w := wiperesume.Wipe{ID: dep.ID, Request: dep.Request, Root: h.tofuWorkDir(), Order: dep.wipeOrder}
 	dep.mu.Unlock()
@@ -745,8 +714,12 @@ func goOnWithWipe(h *Handler, dep *Deployment, end func(), began error) {
 		return saveDeployment(h, dep)
 	})
 	if report == nil {
+		notifyRegistrar(h).Remove(w.ID) // the last process may have ended before it asked
 		h.runWipePurge(dep, w.ID, calls, "wiping", end)
 		return
+	}
+	if kept != nil {
+		report.Errors = append(report.Errors, "the keys kept for it could not be read again: "+kept.Error())
 	}
 	dep.mu.Lock()
 	dep.Status, dep.FinishedAt, dep.lastWipeReport = "failed", time.Now().UTC(), report
@@ -838,11 +811,13 @@ func holdersBeside(h *Handler, id string) (out []provisioner.Holder) {
 
 // persistDeployment serializes the current state under the lock and writes it.
 // Used at terminal state (runProvisioning end), at row creation (CreateDeployment)
-// and for retry calls. Same best-effort policy as recordEventAndPersist.
+// and for retry calls. Same best-effort policy as recordEventAndPersist. Where
+// the state it wrote ends the work of d, the keys kept for that work go.
 func (h *Handler) persistDeployment(d *Deployment) {
 	if err := saveDeployment(h, d); err != nil {
 		h.log.Warn("persist deployment failed", "id", d.ID, "err", err)
 	}
+	d.keys.Settle(keyOwner(h, d))
 }
 
 // saveDeployment is persistDeployment for a caller that must know the outcome.
@@ -863,6 +838,139 @@ func saveHeld(h *Handler, d *Deployment, rec store.Record) error {
 		return fmt.Errorf("%w in another process: this copy of the record is not saved", removal.ErrRuns)
 	}
 	return h.store.SaveHeld(rec, func() bool { cur, ok := h.deployments.Load(d.ID); return ok && cur == d })
+}
+
+// keyOwner is d as the keeper of its keys sees it.
+func keyOwner(h *Handler, d *Deployment) provisioner.KeyOwner {
+	return provisioner.KeyOwner{
+		ID:  d.ID,
+		Log: h.log,
+		State: func() (string, time.Time, bool) {
+			held, _ := h.deployments.Load(d.ID)
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.Status, d.FinishedAt, held == any(d)
+		},
+		Save: func() error { return saveDeployment(h, d) },
+		Fill: func(fill func(*provisioner.Request)) {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			fill(&d.Request)
+		},
+	}
+}
+
+// keepKeys seals the keys of req for the work of d that begins now; inMemory
+// says that d.Request holds them too. Without a store of records nothing is
+// taken up after a restart, so nothing is kept.
+func keepKeys(h *Handler, d *Deployment, req provisioner.Request, inMemory bool) error {
+	if h.store == nil {
+		return nil
+	}
+	return d.keys.Seal(keyOwner(h, d), req, inMemory)
+}
+
+// keepKeysAtCreate seals the keys of a new deployment before anything is
+// reserved or made for it. Its record names the entry first: until the create
+// goes on it says that nothing was made.
+func keepKeysAtCreate(h *Handler, dep *Deployment) error {
+	dep.Status, dep.FinishedAt = "failed", dep.StartedAt
+	dep.Error = lifecycle.NothingMade
+	h.deployments.Store(dep.ID, dep)
+	err := keepKeys(h, dep, dep.Request, true)
+	if err != nil {
+		h.log.Error("create refused: its keys could not be sealed", "id", dep.ID, "err", err)
+		dropCreate(h, dep)
+	}
+	return err
+}
+
+// refuseNothingMade answers 409 for the record of a create that made nothing:
+// a retry or a wipe would work on a name another deployment may hold.
+func refuseNothingMade(w http.ResponseWriter, dep *Deployment) bool {
+	dep.mu.Lock()
+	text := dep.Error
+	dep.mu.Unlock()
+	return lifecycle.RefuseNothingMade(w, text)
+}
+
+// waitingCreate is the state keepKeysAtCreate gives the row of dep. A delete
+// takes that row, and then the create goes on no more.
+func waitingCreate(dep *Deployment) reapTarget {
+	return reapTarget{ID: dep.ID, Status: "failed", FinishedAt: dep.StartedAt}
+}
+
+// startCreate moves dep to provisioning, or reports false when another request
+// took its row. The name goes back when the row is gone; else the one who took it has it.
+func startCreate(h *Handler, dep *Deployment) bool {
+	dep.mu.Lock()
+	held := holdsRecord(h, dep)
+	starts := held && waitingCreate(dep).stands(dep)
+	if starts {
+		dep.Status, dep.Error, dep.FinishedAt = "provisioning", "", time.Time{}
+	}
+	pool, sub := dep.pdmPoolDomain, dep.pdmSubdomain
+	dep.mu.Unlock()
+	if !held {
+		h.releaseOrphanedReservation(dep.ID, pool, sub)
+		_ = dep.keys.End(keyOwner(h, dep)) // logged there
+	}
+	return starts
+}
+
+// dropCreate forgets a deployment nothing was made for. The record stays while
+// its entry of the secret store may stand, and when another request took it.
+func dropCreate(h *Handler, dep *Deployment) {
+	t := waitingCreate(dep)
+	if t.endKeys(h, dep) != nil || t.endHold(h, dep) != nil {
+		return
+	}
+	var again func() error
+	if _, _, err := removeDeployment(h, dep.ID); err != nil {
+		h.log.Warn("the record of a refused create stays until its removal succeeds", "id", dep.ID, "err", err)
+		again = finishRemoval(h, dep.ID)
+	}
+	notifyRegistrar(h).End(dep.ID, again)
+}
+
+// goOnWithKeptKeys takes up what the end of the last process interrupted, an
+// installation in Phase 0 or a wipe, with the keys the secret store kept: both
+// run again over the state in their work folders. abandoned is the error of an
+// installation that cannot go on.
+func goOnWithKeptKeys(h *Handler, dep *Deployment, abandoned string) {
+	dep.mu.Lock()
+	was := dep.Status
+	dep.mu.Unlock()
+	err := dep.keys.OpenAtStart(keyOwner(h, dep))
+	dep.mu.Lock()
+	moved, wipe := dep.Status != was || dep.wipeInFlight || !holdsRecord(h, dep), was == "wiping"
+	switch {
+	case moved:
+	case wipe: // takeUpWipe takes the removal, and with it the status and the channel
+	case err != nil:
+		dep.Status, dep.FinishedAt = "failed", time.Now()
+		dep.Error = abandoned + " The keys given for it could not be read again: " + err.Error()
+	}
+	pool, sub := dep.pdmPoolDomain, dep.pdmSubdomain
+	dep.mu.Unlock()
+	switch {
+	case moved && !wipe: // a wipe took it over, with an events channel of its own
+		close(dep.done)
+	case moved:
+	case wipe: // also without them: takeUpWipe says what is missing
+		takeUpWipe(h, dep)
+	case err != nil:
+		h.log.Error("interrupted work does not go on: its keys could not be read again", "id", dep.ID, "status", was, "err", err)
+		h.persistDeployment(dep)
+		h.releaseOrphanedReservation(dep.ID, pool, sub)
+		close(dep.eventsCh)
+		close(dep.done)
+	default:
+		h.log.Info("an interrupted installation goes on with its kept keys", "id", dep.ID)
+		h.recordEventAndPersist(dep, provisioner.Event{Time: time.Now().UTC().Format(time.RFC3339), Phase: "tofu-init", Level: "info",
+			Message: "The installation goes on after a restart of the platform's API, over what was already made"})
+		h.Provisioning.Run(dep.ID, func(run context.Context) { h.runProvisioning(run, dep, nil) })
+	}
 }
 
 // wipeNotComplete begins the Error of a record whose wipe has to run again.
@@ -920,10 +1028,24 @@ func (h *Handler) restoreFromStore() {
 	for _, rec := range records {
 		dep := fromRecord(rec)
 		h.deployments.Store(dep.ID, dep)
+		interrupted := rec.KeysSealed && (rec.Status == "wiping" || isPhase0InFlightStatus(rec.Status))
+		if rec.KeysSealed && !interrupted {
+			h.restored.Go(func() { dep.keys.Settle(keyOwner(h, dep)) })
+		}
 		if dep.Status == lifecycle.StatusReleased || notifyRegistrar(h).RemovingRecord(dep.ID) {
 			continue // SOV-430: the parent runs nothing for a released child, whose tombstone stays as it is, or a removed one
 		}
 		h.restored.Go(func() { deliverRetryCalls(h, dep) }) // FND-G02: send the retry calls the Sovereign never confirmed
+		if interrupted {
+			// It goes on: neither its status nor its reserved name is given up.
+			abandoned := dep.Error
+			dep.Status, dep.Error, dep.FinishedAt = rec.Status, rec.Error, rec.FinishedAt
+			if rec.Status != "wiping" {
+				dep.eventsCh, dep.done = make(chan provisioner.Event, 256), make(chan struct{})
+			}
+			h.restored.Go(func() { goOnWithKeptKeys(h, dep, abandoned) })
+			continue
+		}
 		if dep.Status != "wiping" && dep.Status != "wiped" {
 			takeUpDelegation(h, dep)
 		}
@@ -931,11 +1053,7 @@ func (h *Handler) restoreFromStore() {
 			h.restored.Do(func() { takeUpWipe(h, dep) })
 			continue // nothing else starts for an installation that is being destroyed
 		}
-		// If the load step rewrote a stuck in-flight status to failed,
-		// re-persist so the on-disk state matches what we serve. This
-		// is the architectural promise: the wizard reading
-		// /deployments/<id> after a Pod restart sees a coherent
-		// terminal state, not a ghost still labelled "provisioning".
+		// A status that fromRecord rewrote goes to disk too.
 		if dep.Status != rec.Status && h.store != nil {
 			if err := saveHeld(h, dep, dep.toRecord()); err != nil {
 				h.log.Warn("re-persist rewritten in-flight record failed",
@@ -943,49 +1061,19 @@ func (h *Handler) restoreFromStore() {
 					"err", err,
 				)
 			}
-			// Pod-restart-orphan PDM release (issue #489). The previous
-			// catalyst-api Pod owned the runProvisioning goroutine that
-			// would have called pdm.Release on Phase-0 failure. The
-			// goroutine died with the Pod; the reservation is now
-			// orphaned in PDM, locking the subdomain forever. fromRecord
-			// rewrites the status to "failed" precisely BECAUSE the
-			// previous Pod was killed mid-apply — the same condition
-			// means we MUST release the PDM slot here, otherwise a
-			// retry under the same subdomain returns 409 conflict and
-			// the franchise customer is forced to pick `acmeN+1` for
-			// what should be a routine retry.
-			//
-			// Best-effort + asynchronous: a slow PDM at startup must
-			// NOT block the rest of the rehydration loop (other
-			// deployments need to land in sync.Map quickly so /events
-			// poll works).
+			// The process that would have released the reserved name is gone (#489):
+			// without this the name stays taken for the next try. Best effort, and
+			// not in this loop, which must not wait for the pool domain manager.
 			if dep.Status == "failed" && rec.PDMReservationToken != "" &&
 				rec.PDMPoolDomain != "" && rec.PDMSubdomain != "" &&
 				dep.AdoptedAt == nil && h.pdm != nil {
-				// Joined (GoJoined) so callers can wait for the goroutine's
-				// FULL body — including the trailing persistDeployment
-				// write (#5765). It counts from this call, before the `go`,
-				// or Wait could return before the goroutine is scheduled.
+				// Joined: WaitOrphanReleases waits for its last write too (#5765).
 				h.restored.GoJoined(func() { h.releaseOrphanedReservation(dep.ID, rec.PDMPoolDomain, rec.PDMSubdomain) })
 			}
 		}
 
-		// Resume the Phase-1 helmwatch goroutine after a Pod restart
-		// when the rehydrated deployment carries a KubeconfigPath
-		// pointing at an existing file (issue #183 spec gate #6).
-		// The previous Pod died mid-watch — the kubeconfig file
-		// survived on the PVC, so the new Pod can re-attach the
-		// informer and continue streaming per-component events to
-		// any wizard that polls /events or reopens the SSE stream.
-		//
-		// We skip resume for deployments whose Phase-1 already
-		// terminated (Result.Phase1FinishedAt != nil) — re-running
-		// the watcher on a finished deployment would just emit
-		// duplicate events. We also skip when the file is missing
-		// (fromRecord already stamped a clear Error on dep) and
-		// when Status is the rewritten-to-failed phase1-watching
-		// case — those are operator-actionable failures, not
-		// resumable runs.
+		// A Phase-1 watch the restart ended is attached again (#183), unless it
+		// had finished or its kubeconfig is gone.
 		if h.shouldResumePhase1(dep, rec) {
 			resumed++
 			h.resumePhase1Watch(dep)
@@ -997,13 +1085,8 @@ func (h *Handler) restoreFromStore() {
 				meshRetries++
 			}
 		}
-		// #3319 (founder, 2026-06-12) — converged-late handover. MUST be
-		// an INDEPENDENT hook, not the else-arm above: #3317 made the
-		// mesh branch accept failed+TIMEOUT records too, so as an
-		// else-if this never evaluated (witnessed live: mothership
-		// logged clusterMeshReconciles=1 for one Sovereign and no rescue). The
-		// two are complementary — mesh reconcile AND rescue both fire
-		// for a converged-late record, each idempotent; the rescue is a loop.
+		// The hand-over of a Sovereign that converged late (#3319): beside the link
+		// loops above, never instead of them; each may run again without harm.
 		if lateHandoverDue(h, dep) {
 			h.restored.Go(convergedLateLoop(h, dep).Run)
 		}
@@ -1827,19 +1910,22 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		custody:              store.Custody{CloudAccount: lifecycle.CloudAccount(operatorFilled)}, // SOV-430: written once
 	}
 	dep.retries.Start()
+	dep.Request.ZoneDelegation = decided.ZoneDelegation                             // SOV-310: decided once, kept by every retry
+	dep.Request.OrgNames, dep.Request.MailMode = decided.OrgNames, decided.MailMode // SOV-330, ADR-0044: decided once with the zone (a central one with its served set), kept by every retry
+	if keepKeysAtCreate(h, dep) != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error":  "secret-store-unavailable",
+			"detail": "The secret store that keeps the keys of an installation does not answer, so nothing was created. Try again in a few minutes.",
+		})
+		return
+	}
 
-	// Reserve the pool subdomain via PDM BEFORE we kick off `tofu apply`.
-	// PDM holds the name with a TTL — if `tofu apply` fails or this catalyst-
-	// api Pod crashes, the TTL expires and the name is freed automatically.
-	// On the success path the runProvisioning goroutine calls /commit with
-	// the LB IP, which flips the reservation to ACTIVE and writes the
-	// Dynadot DNS records.
-	//
-	// For BYO deployments (the customer owns the DNS zone) we skip PDM
-	// entirely — the customer points their own CNAME at the LB IP shown
-	// on the success screen.
+	// The pool domain manager reserves the name before `tofu apply`, for a time;
+	// runProvisioning commits it with the address. A name of the customer's own
+	// zone (BYO) is reserved nowhere: he points it at the address himself.
 	if req.SovereignDomainMode == "pool" && pdm.IsManagedDomain(req.SovereignPoolDomain) {
 		if h.pdm == nil {
+			dropCreate(h, dep)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{
 				"error": "pool-domain-manager client is not configured (POOL_DOMAIN_MANAGER_URL)",
 			})
@@ -1849,6 +1935,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		reservation, reserveErr := h.pdm.Reserve(reserveCtx, req.SovereignPoolDomain, req.SovereignSubdomain, "catalyst-api/deployment-"+id)
 		reserveCancel()
 		if reserveErr != nil {
+			dropCreate(h, dep)
 			if errors.Is(reserveErr, pdm.ErrConflict) {
 				writeJSON(w, http.StatusConflict, map[string]string{
 					"error":  "subdomain-conflict",
@@ -1863,28 +1950,22 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		dep.pdmReservationToken = reservation.ReservationToken
-		dep.pdmPoolDomain = reservation.PoolDomain
-		dep.pdmSubdomain = reservation.Subdomain
+		dep.mu.Lock()
+		dep.pdmReservationToken, dep.pdmPoolDomain, dep.pdmSubdomain = reservation.ReservationToken, reservation.PoolDomain, reservation.Subdomain
+		dep.mu.Unlock()
+	}
+	if !startCreate(h, dep) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error":  "deployment-taken",
+			"detail": "This deployment was deleted while its name was being reserved, so the create stopped. Read the list of deployments again.",
+		})
+		return
 	}
 
-	dep.Request.ZoneDelegation = decided.ZoneDelegation                             // SOV-310: decided once, kept by every retry
-	dep.Request.OrgNames, dep.Request.MailMode = decided.OrgNames, decided.MailMode // SOV-330, ADR-0044: decided once with the zone (a central one with its served set), kept by every retry
-	h.deployments.Store(id, dep)
-
-	// Persist the freshly-created deployment row before kicking off
-	// the goroutine. If the catalyst-api Pod is killed in the gap
-	// between Store and the first emit, the next Pod's restoreFromStore
-	// rehydrates it as "failed: catalyst-api restarted during
-	// provisioning" so the wizard's FailureCard renders. Without this
-	// initial Save, the row wouldn't exist on disk yet and the wizard
-	// would see a 404.
+	// On disk before the goroutine starts: a restart in between takes it up.
 	h.persistDeployment(dep)
 
-	// Capture status before launching the goroutine — runProvisioning races
-	// with this read otherwise (the goroutine takes dep.mu before mutating
-	// Status, but the response writer here reads it without the lock).
-	initialStatus := dep.Status
+	const initialStatus = "provisioning"
 	h.Provisioning.Run(id, func(run context.Context) { h.runProvisioning(run, dep, ownDoc) })
 
 	writeJSON(w, http.StatusCreated, map[string]string{
@@ -2373,20 +2454,8 @@ func (h *Handler) GetDeploymentEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) runProvisioning(run context.Context, dep *Deployment, ownDoc *provisioner.OwnDocResult) { // SOV-810: the first run uses the create's one read; the stored record keeps none
-	// Pre-seed the 5 Phase-0 lifecycle Job rows ("provisioner" group)
-	// BEFORE prov.Provision starts. This guarantees:
-	//
-	//   1. Deep-links to /jobs/tofu-init|tofu-plan|tofu-apply|
-	//      tofu-output|cluster-bootstrap resolve from the very first
-	//      wizard render, not just after the corresponding emit.
-	//   2. The JobsTable can never "drop" the Phase-0 rows when
-	//      bootstrap-kit children land later (they're durable in
-	//      jobs.Store, not derived from the live event stream).
-	//
-	// The bridge initialiser is the same path emitWatchEvent uses;
-	// pre-allocating it here means SeedProvisionerJobs fires once per
-	// deployment regardless of whether the first emit beats this
-	// goroutine.
+	// The Phase-0 job rows exist before the first event, so their pages resolve
+	// from the first render and stay when the rows of the kit follow.
 	if h.jobs != nil {
 		dep.mu.Lock()
 		if dep.jobsBridge == nil {
@@ -2421,19 +2490,8 @@ func (h *Handler) runProvisioning(run context.Context, dep *Deployment, ownDoc *
 	}()
 
 	prov := provisioner.New()
-	// Wave 5.137 (hw30 #13 fix-forward 2026-05-27): bump Provision
-	// timeout 30m→180m. Wave 5.132/5.133 added a 6-attempt × exponential-
-	// backoff retry loop for HCS Common.0021 transient failures
-	// (provisioner.go:1220). Worst-case backoff envelope alone is
-	// 90s+180s+360s+720s+1440s+2880s = ~95 min, plus ~5 min per attempt
-	// for plan+apply = ~125 min. The previous 30m ceiling truncated the
-	// loop at attempt 4 — hw30 #13 (76864b8cfcd5961a) failed at
-	// 2026-05-27T01:12:31Z with "tofu plan (retry): context deadline
-	// exceeded" while waiting between attempts 4 and 5, despite the
-	// retry mechanism working correctly. 180m gives the loop full room
-	// to exhaust (max ~125 min) plus 55 min Phase-1 Helm-watch + safety
-	// margin. CATALYST_PHASE1_WATCH_TIMEOUT is independent (120m,
-	// runProvisioning path) and has its own ceiling.
+	// 180 minutes: the retries after a passing cloud error take up to about 125
+	// (six tries, doubled pauses), and the rest is room for the tries themselves.
 	ctx, cancel := context.WithTimeout(run, 180*time.Minute)
 	defer cancel()
 

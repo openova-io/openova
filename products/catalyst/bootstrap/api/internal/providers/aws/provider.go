@@ -6,9 +6,10 @@
 //
 // Architectural role: adapter (Ports + Adapters). The engine and the handlers
 // speak the port of package providers; this package answers it for the AWS
-// pack. It holds the six required methods and three capabilities,
-// providers.InventoryLister (inventory.go), providers.KeyProber (identity.go)
-// and providers.OwnKeyManager (own_key.go). The identity mode of the pack is
+// pack. It holds the six required methods and five capabilities:
+// providers.InventoryLister (inventory.go), providers.KeyProber (identity.go),
+// providers.OwnKeyManager (own_key.go), providers.LeftoverLister (leftovers.go)
+// and providers.OrphanSweeper (sweeper.go). The identity mode of the pack is
 // "supplied": the sovereign-admin brings the access key, so the adapter mints
 // no identity and is no providers.IdentityManager.
 //
@@ -75,7 +76,7 @@ type Provider struct {
 	ec2 func(region string) string
 	// now is the clock the signatures are dated with.
 	now func() time.Time
-	// wait is the pause between two reads of the disk sweep (volumes.go).
+	// wait is the pause between two reads of a sweep (volumes.go, sweeper.go).
 	wait func(ctx context.Context, d time.Duration) error
 }
 
@@ -217,23 +218,24 @@ func credentialsOf(creds providers.ProviderCreds) (credentials, error) {
 	return c, nil
 }
 
-// unreadKinds are the kinds the module makes and no wipe reads afterwards.
-var unreadKinds = []string{"servers", "images", "load_balancers", "networks", "nat_gateways", "firewalls", "floating_ips", "keypairs", "other volumes", "s3_buckets", "users and roles"}
-
 // Wipe runs `tofu destroy` of the deployment and, when that ended well,
 // deletes the disks its storage driver made, which the state does not hold
-// (volumes.go). A verification that nothing of any other kind is left is not
-// written yet for this pack, so the result says so in Errors and
-// VerifiedZeroOrphans stays false: the wipe handler keeps the workdir. A disk
-// left, or a sweep that did not read every region, sets DisksLeft: the handler
-// then keeps the record too, and a retried wipe sweeps again. An empty FQDN or deployment id is refused
-// before anything runs.
+// (volumes.go), and then looks for every other kind that the deployment may
+// have left (sweeper.go). VerifiedZeroOrphans is true only when that look ended
+// without an error and found nothing. Otherwise Errors says what is left or was
+// not read, the wipe handler keeps the workdir, and a retried wipe destroys and
+// sweeps again. Anything left or not read sets NotEmpty, and a disk DisksLeft
+// too: the handler then keeps the record. An empty FQDN or a deployment id that
+// is not whole (providers.CheckDeploymentID) is refused before anything runs.
 func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress func(msg string)) (*providers.WipeResult, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
 	if strings.TrimSpace(spec.SovereignFQDN) == "" || strings.TrimSpace(spec.DeploymentID) == "" {
 		return nil, errors.New("aws: the Sovereign FQDN and the deployment id are both required to wipe a deployment")
+	}
+	if err := providers.CheckDeploymentID(spec.DeploymentID); err != nil {
+		return nil, fmt.Errorf("aws: the wipe is refused before any call: %w", err)
 	}
 	out := &providers.WipeResult{
 		DeploymentID:  spec.DeploymentID,
@@ -261,13 +263,14 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	close(events)
 	<-done
 	if derr != nil {
-		out.Errors = append(out.Errors, "tofu destroy: "+derr.Error(), "sweep of the storage driver's disks not run: the destroy did not end well")
+		out.Errors = append(out.Errors, "tofu destroy: "+derr.Error(), "sweep and verification not run: the destroy did not end well")
+		out.KindsNotRead = append(p.SweepKinds(), sweptKind)
 	} else {
 		out.TofuDestroyed = true
-		out.DisksLeft = !p.sweepVolumes(ctx, spec, out, progress)
+		disksGone := p.sweepVolumes(ctx, spec, out, progress)
+		out.DisksLeft = !p.verifyWipe(ctx, spec, out, progress) || !disksGone
+		out.NotEmpty = !out.VerifiedZeroOrphans
 	}
-	out.KindsNotRead = append(out.KindsNotRead, unreadKinds...)
-	out.Errors = append(out.Errors, "verification not run: the aws adapter sweeps the storage driver's disks and reads no other kind, so the workdir is kept for a retried wipe")
 	out.WipedAt = time.Now().UTC()
 	return out, nil
 }

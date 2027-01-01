@@ -21,15 +21,6 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
-func inAMinute(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for end := time.Now().Add(60 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatalf("not within a minute: %s", what)
-		}
-	}
-}
-
 // gate holds a wipe until open is called, at the latest when the test ends: a
 // test that fails never leaves one standing.
 func gate(t *testing.T) (opened <-chan struct{}, open func()) {

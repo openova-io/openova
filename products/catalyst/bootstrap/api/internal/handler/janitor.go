@@ -36,7 +36,9 @@
 //   3. For each with Status=wiped AND wipedAt > JanitorWipedMaxAge
 //      (default 1h): delete kubeconfig + tofu workdir + record, but not
 //      while its OpenTofu state still names a managed resource: a second
-//      wipe needs that state. See keepsState.
+//      wipe needs that state. See keepsState. So is one of which the cloud
+//      sweep of this pass still found something, or could not look: the
+//      record is the proof that the installation has ended.
 //   4. Delete the files/dirs in kubeconfigsDir + tofuDir without a record.
 //
 // By default we DO NOT call cloud-provider destroy here, and nothing else
@@ -81,6 +83,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudkeyuse"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudsweep"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
@@ -242,7 +245,7 @@ func (h *Handler) runJanitorPass(tofuWorkDir string, failedMaxAge, wipedMaxAge t
 		return true
 	})
 
-	for _, t := range toReap {
+	reap := func(t reapTarget) {
 		// #5327 — an ungated "failed-too-long" reap deletes the
 		// record, the tofu workdir INCLUDING STATE (the only destroy
 		// capability), and the kubeconfigs WITHOUT any cloud destroy, while
@@ -251,13 +254,13 @@ func (h *Handler) runJanitorPass(tofuWorkDir string, failedMaxAge, wipedMaxAge t
 		// GONE; anything ambiguous preserves (fail-closed).
 		if t.Reason == "failed-too-long" && !h.gateFailedReap(t.ID, tofuWorkDir) {
 			stats.FailedPreserved++
-			continue
+			return
 		}
 		if t.Reason == "wiped-bookkeeping" {
 			if state := keepsState(&h.deployments, t.ID, tofuWorkDir); state != "" {
 				h.log.Warn("[JANITOR] preserved a wiped record whose state still names resources; ask its wipe again", "id", t.ID, "state", state)
 				stats.FailedPreserved++
-				continue
+				return
 			}
 		}
 		if err := h.reapDeployment(t, tofuWorkDir); err != nil {
@@ -270,6 +273,13 @@ func (h *Handler) runJanitorPass(tofuWorkDir string, failedMaxAge, wipedMaxAge t
 				"ageSec", t.AgeSec,
 			)
 			stats.Reaped++
+		}
+	}
+	// The wiped records wait for the cloud sweep below, which removes only what
+	// belongs to one of them.
+	for _, t := range toReap {
+		if t.Reason != "wiped-bookkeeping" {
+			reap(t)
 		}
 	}
 
@@ -293,24 +303,25 @@ func (h *Handler) runJanitorPass(tofuWorkDir string, failedMaxAge, wipedMaxAge t
 	// failed or wiped prov left; they pile up against the project quotas. Every non-wiped record protects its prefix
 	// (buildActivePrefixes, #4454) and the deletes are log-only unless
 	// CATALYST_JANITOR_DESTRUCTIVE=true.
-	swept := h.cleanCloudOrphans(tofuWorkDir)
-
-	// #5545 — with the destructive gate closed a sweep's count is a
-	// WOULD-REAP count and nothing was removed (it counts inside its
-	// `if !destructive` branch). Emitting it under a `…Deleted` key made a
-	// dry run report deletions that never happened: observed live on the
-	// mothership 2026-08-01, `destructive=false` next to
-	// `orphanOBSBucketsDeleted=61`, with zero objects touched, and two UAT
-	// rows (G4/G5) recorded it. The count is honest; the key names it for
-	// what it is in this mode. The filesystem sweeps (kubeconfigs / tofu
-	// workdirs) delete when they run and keep their `…Deleted` keys.
-	cloudKey := func(base string) string {
-		if janitorDestructive() {
-			return "orphan" + base + "Deleted"
+	swept, standing := h.cleanCloudOrphans(tofuWorkDir)
+	for _, t := range toReap {
+		if t.Reason != "wiped-bookkeeping" {
+			continue
 		}
-		return "orphan" + base + "WouldReap"
+		why, keep := standing.Keeps(t.ID, time.Duration(t.AgeSec)*time.Second)
+		if keep {
+			h.log.Warn("[JANITOR] preserved a wiped record: its installation may still have something at a provider", "id", t.ID, "why", why)
+			stats.FailedPreserved++
+			continue
+		}
+		if why != "" {
+			h.log.Warn("[JANITOR] a wiped record goes although no search ended: look at the provider by hand", "id", t.ID, "why", why)
+		}
+		reap(t)
 	}
 
+	// The filesystem sweeps (kubeconfigs / tofu workdirs) delete when they run
+	// and keep their `…Deleted` keys; a cloud count is named for its mode.
 	args := []any{
 		"durationMs", int(time.Since(startedAt).Milliseconds()),
 		"destructive", janitorDestructive(),
@@ -321,15 +332,9 @@ func (h *Handler) runJanitorPass(tofuWorkDir string, failedMaxAge, wipedMaxAge t
 		"orphanTofuWorkdirsDeleted", stats.OrphanTofuWorkdirs,
 	}
 	for _, k := range swept {
-		args = append(args, cloudKey(k.kind), k.count)
+		args = append(args, k.LogKey(janitorDestructive()), k.Count)
 	}
 	h.log.Info("[JANITOR] pass complete", args...)
-}
-
-// sweptKind is the count of one kind of a cloud orphan sweep.
-type sweptKind struct {
-	kind  string
-	count int
 }
 
 // reapTarget is a record to remove, with the state that was judged.
@@ -367,6 +372,16 @@ func (t reapTarget) endHold(h *Handler, dep *Deployment) error {
 		h.deployments.CompareAndSwap(t.ID, dep, fromRecord(dep.toRecord()))
 	}
 	return nil
+}
+
+// endKeys ends the keys kept for dep while the record that names them stands, so before endHold;
+// the keys of a wipe or a retry that began since dep was judged stay (provisioner.ErrKeysInUse).
+func (t reapTarget) endKeys(h *Handler, dep *Deployment) error {
+	return dep.keys.EndIf(keyOwner(h, dep), func() bool {
+		dep.mu.Lock()
+		defer dep.mu.Unlock()
+		return t.stands(dep)
+	})
 }
 
 type janitorStats struct {
@@ -412,6 +427,9 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 			if note := endModelKey(h, dep); note != "" {
 				return errors.New("nothing was reaped, the record keeps the note: " + note)
 			}
+		}
+		if err := t.endKeys(h, dep); err != nil {
+			return fmt.Errorf("nothing was reaped: %w", err)
 		}
 		if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, t.Status, owner, req, tofuWorkDir)); ok && h.store != nil && reason != "failed-too-long" {
 			if err := h.store.KeepDeleted(kept); err != nil {
@@ -754,46 +772,26 @@ func (h *Handler) buildActivePrefixes() map[string]struct{} {
 	return activePrefixes
 }
 
-// cleanCloudOrphans runs the project-wide orphan sweep of every registered
-// provider whose adapter implements providers.OrphanSweeper, under the
-// credentials of sweepCredentials, and returns the count of each kind in the
-// order the sweepers name them. A provider without a sweeper, or without
-// credentials (no account of that provider on this mothership), is skipped.
-// The pass may take the sum of the adapter's per-kind budgets; errors are
-// logged, never returned.
-func (h *Handler) cleanCloudOrphans(tofuWorkDir string) []sweptKind {
-	var out []sweptKind
-	for _, name := range providers.Names() {
-		sweeper, ok, err := providers.As[providers.OrphanSweeper](name)
-		if err != nil || !ok {
-			continue
-		}
-		cp, _ := providers.Get(name)
-		creds, ok := h.sweepCredentials(cp, name, tofuWorkDir)
-		if !ok {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		res, err := sweeper.SweepOrphans(ctx, providers.SweepInput{
-			Creds:        providers.ProviderCreds{Raw: creds},
-			ProtectedIDs: h.buildActivePrefixes(), // #4454: protect by DEFAULT
-			Destructive:  janitorDestructive(),
-			Progress:     func(msg string) { h.log.Info("[JANITOR] " + msg) },
-		})
-		cancel()
-		if err != nil {
-			h.log.Warn("[JANITOR] orphan sweep error", "provider", name, "err", err.Error())
-		}
-		for _, kind := range sweeper.SweepKinds() {
-			i := slices.IndexFunc(out, func(k sweptKind) bool { return k.kind == kind })
-			if i < 0 {
-				out = append(out, sweptKind{kind: kind})
-				i = len(out) - 1
-			}
-			out[i].count += res.Deleted[kind]
-		}
-	}
-	return out
+// cleanCloudOrphans runs the orphan sweep of every provider (cloudsweep.Pass.Run)
+// over the records of this handler.
+func (h *Handler) cleanCloudOrphans(tofuWorkDir string) ([]cloudsweep.Swept, cloudsweep.Standing) {
+	return cloudsweep.Pass{
+		Log: h.log, Store: h.store, Destructive: janitorDestructive(), Protected: h.buildActivePrefixes,
+		Credentials: func(cp providers.CloudProvider, name string) (map[string]string, bool) {
+			return h.sweepCredentials(cp, name, tofuWorkDir)
+		},
+		InMemory: func(add func(cloudsweep.Record)) {
+			h.deployments.Range(func(_, v any) bool {
+				if dep, ok := v.(*Deployment); ok && dep != nil {
+					dep.mu.Lock()
+					r := cloudsweep.Record{ID: dep.ID, Status: dep.Status, FinishedAt: dep.FinishedAt, Request: dep.Request}
+					dep.mu.Unlock()
+					add(r)
+				}
+				return true
+			})
+		},
+	}.Run()
 }
 
 // sweepCredentials returns the credentials the project-wide sweep of provider

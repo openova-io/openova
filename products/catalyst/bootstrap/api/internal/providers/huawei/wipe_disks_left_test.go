@@ -110,7 +110,7 @@ func TestWipe_LeavesAForeignDiskThatIsFreeWhileThePurgeRepeats(t *testing.T) {
 func TestWipe_AnOwnServerLeftOrNotListedIsADiskLeft(t *testing.T) {
 	always := func(int) bool { return true }
 	first := func(pass int) bool { return pass == 1 }
-	allRead := []string{"servers", "addresses", "NAT gateways", "networks", "security groups", "load balancers", "key pairs", sweptKind}
+	allRead := []string{"scaling groups", "scaling configurations", "servers", "addresses", "NAT gateways", "networks", "security groups", "load balancers", "key pairs", sweptKind}
 	for name, tc := range map[string]struct {
 		path        string // the calls that fail; empty: all of them
 		fails       func(pass int) bool

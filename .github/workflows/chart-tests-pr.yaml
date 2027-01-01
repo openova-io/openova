@@ -177,6 +177,7 @@ on:
       - 'products/catalyst/bootstrap/api/internal/k8scache/kinds.go'
       - 'products/catalyst/bootstrap/api/internal/machines/source/cloudaccount.go'
       - 'products/catalyst/bootstrap/api/internal/migration/machines.go'
+      - 'products/catalyst/bootstrap/api/internal/modelkeys/installkeys.go'
       - 'products/catalyst/bootstrap/api/internal/modelkeys/modelkeys.go'
       - 'products/catalyst/bootstrap/api/internal/notifycallers/notifycallers.go'
       - 'products/catalyst/bootstrap/api/internal/providers/**'
