@@ -2157,6 +2157,84 @@ A wipe that names another region of the account than the recorded one is refused
 
 What was read stays with the parent after the record is closed, in the folder `deleted` beside the records. Images and disk snapshots that were made by hand are not the installation's and are left alone.
 
+### 2.48 A second account of the same cloud: its image and its installation document
+
+For the cloud pack `huawei`. Its regions, zones, machine types and machine images differ between installations of that cloud and between the projects of one of them, so each project an installation stands in has an **installation document**: a cloud profile that is merged over the pack's. The document, and every id in it, stays outside this repository. All names and ids below are made up.
+
+You need: a project of the cloud, a user in it with a key for programs, and a checkout of this repository on a machine that reaches the cloud's addresses.
+
+**1. Bring the machine image into the project.** Every node starts from one image, `spec.compute.image`. It is Ubuntu 22.04 or 24.04 with systemd and cloud-init, takes its first-boot file from the cloud's metadata service, fits on a system disk of 40 GB, and is made for the processor of the machine types of step 2. It holds no key, no password and no name of an installation. One of the two ways:
+
+- *Share it.* In the cloud's console of the project that has the image: Image Management Service, the private image, **Share**, with the project id of the new project. In the new project: the same service, **Images Shared with Me**, **Accept**. The id stays the same. The image must not be deleted where it came from while an installation uses it here.
+- *Make it.* In the new project: start a machine from a public Ubuntu image of the cloud, run `sudo cloud-init clean --logs --machine-id` on it, stop it, and choose **Create Image** on it. Or upload the `qcow2` file of the Ubuntu cloud image to a bucket of the project and choose **Create Image** from that file, with a system disk of 40 GB. The project gives it an id of its own.
+
+Wait until the state of the image is *Normal*.
+
+**2. Write the installation document.** Read the values in the console of the new project and write them into a file outside any Git checkout, here `site-b.yaml`:
+
+```yaml
+apiVersion: catalyst.openova.io/v1alpha1
+kind: CloudProfile
+metadata: {name: site-b}            # the name of this installation document
+spec:
+  extends: huawei
+  lifecycle: proven
+  api:
+    domain: example-cloud.test      # an endpoint is https://<service>.<region>.<domain>
+    authURL: ""                     # empty: https://iam.<region>.<domain>/v3
+    insecureTLS: false
+  network:
+    apiCIDRs: ["192.0.2.0/24"]      # the addresses at which the cloud's own API answers
+  regions:
+    - {code: region-1, label: Region 1, location: Example City, zones: [region-1a], defaultZone: region-1a}
+  compute:
+    image: 00000000-0000-0000-0000-000000000000
+    flavors:                        # every machine type an installation may take, with the cloud's own numbers
+      - {name: example.xlarge.8, vcpu: 4, memoryGiB: 32, roles: [control-plane]}
+      - {name: example.2xlarge.8, vcpu: 8, memoryGiB: 64, roles: [worker]}
+    defaults: {controlPlaneFlavor: example.xlarge.8, workerFlavor: example.2xlarge.8}
+  quota: {disks: 400, loadBalancers: 10}
+```
+
+- **Networks:** the document names none. An installation makes its own network and subnet in each region; the address ranges come from the request.
+- **Zones:** the machines of a region stand in its `defaultZone`; the machine types must be on sale there.
+- **Machine types:** the smallest ones a request may take are in `spec.compute.minimumFlavor` of `infra/providers/huawei/profile.yaml`.
+- **Registry:** leave `spec.registry` out: the nodes then ask the registry of the parent by its public name. It names a registry mirror of this installation, where there is one, by its `https` address.
+- **Quota:** `spec.quota` is for a cloud that does not tell the limit of the disks or of the load balancers. Write the number agreed with the cloud for this project, and leave the block out where the check of step 3 reads both. A limit that is not told and not stated refuses the creation.
+
+**3. Let the check read the project.** Put the key into a file that only you can read, `{"access_key": "", "secret_key": "", "project_id": ""}`, and run from the root of the repository:
+
+```bash
+(cd products/catalyst/bootstrap/api && go build -o "$OUT/cloud-tenant-check" ./cmd/cloud-tenant-check)
+"$OUT/cloud-tenant-check" -providers infra/providers "$DOCUMENT_FOLDER/site-b.yaml" < "$KEY_FILE"
+```
+
+With more than one region in the document add `-region <code>` and run it once for each. It reads only. Every line begins with `there`, `missing` or `not read`, and names the thing and its field of the document: the zone, the image, each machine type with its size, the disk type of the machines, and each quota of which nothing is free. Exit 0: all was read and is there. Exit 1: something is missing or was not read; put it right and run the check again. Exit 2: the document or the key was refused before the check began.
+
+Whether the free quota is enough depends on the size of the installation. The creation adds that up for all its regions before it orders anything, and refuses with each number that is short.
+
+**4. Start one test machine and remove it.** That the image is there does not say that it starts.
+
+1. In the console of the new project start one machine from the image, in the zone and with the smallest machine type of the document, with a system disk of 40 GB of the type `SSD`, in a network of its own, without a public address. Give it this user data:
+   ```yaml
+   #cloud-config
+   runcmd:
+     - echo "image-test ready $(. /etc/os-release; echo $VERSION_ID) $(uname -m)" > /dev/console
+   ```
+2. Within five minutes its console (**Remote Login**) shows `image-test ready`, the version and the processor. Without that line cloud-init did not read the user data, and no node starts from this image: make it again from an Ubuntu cloud image.
+3. Delete the machine together with its disk, then the network. Run step 3 once more: the free numbers are the ones from before.
+
+**5. Give both to the parent.**
+
+1. The document, as a ConfigMap of the parent's cluster:
+   ```bash
+   (cd products/catalyst/bootstrap/api && go build -o "$OUT/cloud-installation" ./cmd/cloud-installation)
+   "$OUT/cloud-installation" -providers infra/providers "$DOCUMENT_FOLDER/site-b.yaml" > "$DOCUMENT_FOLDER/site-b.configmap.yaml"
+   ```
+   Commit the result to the parent's own Git, which is not public.
+2. The key, as a named account: into the parent's secret store, with one more entry `installation` that holds the name of the document (`site-b`), and the account's name and entries under `catalystApi.cloudCredentials.clouds.huawei.accounts` (`products/catalyst/chart/values.yaml` says how). A creation then names the account in `cloudAccounts` and brings no key.
+3. Delete the file with the key.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

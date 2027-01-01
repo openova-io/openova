@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 )
 
 // Preflighter runs before `tofu plan`. Replaces VPCQuotaHook and VPCReclaimHook.
@@ -49,6 +51,29 @@ type StateImport struct {
 	Address string `json:"address"` // the module's resource instance address
 	ID      string `json:"id"`      // the cloud's id of the object
 	Label   string `json:"label"`   // what the object is (an IP address, a name), never a secret
+}
+
+// TenantChecker reads whether a cloud account holds what an installation
+// document names, before anything is created there. It changes nothing.
+// Reader: the command cloud-tenant-check.
+type TenantChecker interface {
+	// CheckTenant reads the region that creds name against profile, the pack's
+	// profile with the installation document merged. An error is a key or a
+	// document the check cannot begin with.
+	CheckTenant(ctx context.Context, profile *cloudprofile.Profile, creds ProviderCreds) (TenantReport, error)
+}
+
+// TenantReport is one line for each thing that was looked for.
+type TenantReport struct {
+	Found   []string
+	Missing []string
+	// Unread is what the cloud did not tell. It is never taken for there.
+	Unread []string
+}
+
+// Complete reports whether everything was read and is there.
+func (r TenantReport) Complete() bool {
+	return len(r.Found) > 0 && len(r.Missing) == 0 && len(r.Unread) == 0
 }
 
 // PostApplier runs after a successful `tofu apply`. Replaces NATEIPPreflightHook.

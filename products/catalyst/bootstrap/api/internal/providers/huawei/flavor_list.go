@@ -15,6 +15,10 @@ type cloudFlavor struct {
 	Name  string `json:"name"`
 	VCPUs string `json:"vcpus"`
 	RAM   int    `json:"ram"` // MiB
+	Specs struct {
+		Status string `json:"cond:operation:status"`
+		Zones  string `json:"cond:operation:az"` // "zone(state),zone(state)"
+	} `json:"os_extra_specs"`
 }
 
 // listFlavors reads the machine types the cloud offers the project.

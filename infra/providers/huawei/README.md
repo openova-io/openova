@@ -34,6 +34,10 @@ profile of the pack and the document), which catalyst-api writes into
 `tofu.auto.tfvars.json`; none has a default here, and an absent one is refused
 at plan time (`tests/multi_region.tftest.hcl`, runs `*_refused`).
 
+How the document of a further project of this cloud is written, how its machine
+image gets there, and the check that names what the project lacks
+(`cloud-tenant-check`): `docs/RUNBOOKS.md` 2.48.
+
 | Variable | Field of the installation document |
 |---|---|
 | `cloud_api_domain` | `spec.api.domain`: every endpoint is `https://<service>.<cloud region>.<domain>` (`versions.tf`) |
