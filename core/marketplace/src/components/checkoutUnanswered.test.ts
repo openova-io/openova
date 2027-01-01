@@ -23,6 +23,9 @@ let orgs: { id: string; slug: string; status: string }[];
 let orders: { id: string; key: string | null; tenant: string; promo?: string; body: string; at: number }[];
 let balance: number;
 let price = TOTAL; // what billing prices the order at now
+let currency = 'OMR'; // ... and in which currency
+let creditCurrency = 'OMR'; // the currency the balance is kept in
+let offer = { version: 7, vcpu: '1.796' }; // the published offer: its version and a usage rate
 let vouchers: Record<string, { omr: number; left: number }>;
 let redeemed: Set<string>;
 let loseCheckoutAnswer: boolean;
@@ -118,7 +121,8 @@ function server(path: string, method: string, body: any, key: string | null): { 
   if (path === '/api/auth/logout' && method === 'POST') return ok({ status: 'ok' });
   if (path === '/api/billing/offer') return ok(OFFER);
   if (path === '/api/billing/quote') {
-    return ok({ currency: 'OMR', price_source: 'offer', plan_id: body.plan_id, package_sku: body.package_sku,
+    return ok({ currency, price_source: 'offer', offer_version: offer.version, plan_id: body.plan_id, package_sku: body.package_sku,
+      overage_mode: body.overage_mode ?? 'capped', overage_rates: [{ key: 'vcpu', sku: 'k8s.vcpu', unit: 'vCPU', price_month: offer.vcpu }],
       plan_amount_baisa: price, topology: 'single-region', topology_amount_baisa: 0, lines: [],
       amount_baisa: price, amount_omr: price / 1000 });
   }
@@ -171,9 +175,15 @@ function server(path: string, method: string, body: any, key: string | null): { 
     }
     if (known) return ok({ paid_by_credit: true, order_id: known.id });
     if (body.asks_only) { closed.add(key); return notPlaced; }
-    if (body.expected_total_baisa !== price) {
+    const newOffer = body.overage_mode === 'grow' && body.expected_offer_version !== offer.version;
+    if (body.expected_total_baisa !== price || body.expected_currency !== currency || newOffer) {
       const quote = server('/api/billing/quote', 'POST', body, null).body;
-      return { status: 409, body: { error: 'the total changed', code: 'total-changed', quote } };
+      const code = body.expected_total_baisa !== price || body.expected_currency !== currency ? 'total-changed' : 'offer-changed';
+      return { status: 409, body: { error: 'the total changed', code, quote } };
+    }
+    if (currency !== creditCurrency && (price > 0 || body.overage_mode === 'grow')) {
+      const quote = server('/api/billing/quote', 'POST', body, null).body;
+      return { status: 409, body: { error: 'the credit cannot pay this offer', code: 'credit-currency', credit_currency: creditCurrency, quote } };
     }
     const same = earlier(body);
     if (same) return same;
@@ -239,7 +249,7 @@ async function lost() {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  orgs = []; created = 0; orders = []; balance = 0; price = TOTAL; vouchers = {}; redeemed = new Set();
+  orgs = []; created = 0; orders = []; balance = 0; price = TOTAL; currency = 'OMR'; creditCurrency = 'OMR'; offer = { version: 7, vcpu: '1.796' }; vouchers = {}; redeemed = new Set();
   loseCheckoutAnswer = false; networkDown = false; orgsFailOnce = false; refuseNext = null; sent = [];
   questions = []; refuseLookup = null; unseen = false;
   plansOffered = ['s', 'm', 'l', 'xl']; refuseRepeats = null; refuseQuestions = null;
@@ -586,6 +596,138 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     });
   });
 
+  describe('BSS-640: the price has a currency, a grow order an offer version, and a refusal one standing place', () => {
+    const total = () => document.querySelector('[data-testid="checkout-total"]')?.textContent?.trim();
+    const growCart = () => localStorage.setItem('org-cart', JSON.stringify({ ...CART, overageMode: 'grow' }));
+    const cannotPay = (offered: string, kept: string) =>
+      `This offer is priced in ${offered}, but your credit is kept in ${kept}. Credit can only pay for an offer in its own currency, so this order cannot be paid from your credit. No order was placed and nothing was taken from your credit.`;
+    // No button that orders and no field that would add credit for it.
+    const nothingPays = () => {
+      const labels = Array.from(document.querySelectorAll('button')).map((b) => b.textContent ?? '');
+      expect(labels.filter((l) => /Purchase|Launch my Organization|Order one more|Checking|Pricing/.test(l))).toEqual([]);
+      expect(field()).toBeNull();
+    };
+
+    it('the same number in another currency: nothing charged, the page names both currencies, and offers no second yes', async () => {
+      balance = 20_000;
+      await load();
+      const place = document.querySelector('[role="alert"]');
+      otherTab = () => { currency = 'USD'; };
+      await press();
+      expect(sent[0].body).toMatchObject({ expected_total_baisa: 4_490, expected_currency: 'OMR' });
+      expect(orders).toHaveLength(0);
+      expect(balance).toBe(20_000);
+      expect(place?.textContent).toBe(cannotPay('USD', 'OMR'));
+      expect(total()).toBe('USD 4.490');
+      expect(document.querySelector('[data-testid="checkout-plan-amount"]')?.textContent).toBe('USD 4.490');
+      nothingPays();
+      expect(sent).toHaveLength(1);
+    });
+
+    it.each([['the balance would cover the number', 20_000], ['it would not', 1_000]])('opened with an offer in another currency (%s): said in the standing place, nothing on the page pays', async (_name, credit) => {
+      balance = credit;
+      currency = 'USD';
+      await load();
+      expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+      expect(error()).toBe(cannotPay('USD', 'OMR'));
+      expect(total()).toBe('USD 4.490');
+      nothingPays();
+      expect(document.body.textContent).toContain('Credit available');
+      expect(document.body.textContent).not.toMatch(/Due now|Still missing|Credit covers|A voucher for/);
+      expect(orgs).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+    });
+
+    it('billing says that the credit is in another currency than the page takes it for: the page follows billing', async () => {
+      balance = 20_000;
+      await load();
+      creditCurrency = 'USD';
+      await press();
+      expect(error()).toBe(cannotPay('OMR', 'USD'));
+      expect(orders).toHaveLength(0);
+      nothingPays();
+    });
+
+    it('an order that costs nothing needs no credit: it is placed whatever its currency; in grow mode its usage would need it', async () => {
+      balance = 20_000;
+      currency = 'USD';
+      price = 0;
+      growCart();
+      await load();
+      expect(error()).toBe(cannotPay('USD', 'OMR'));
+      nothingPays();
+      localStorage.setItem('org-cart', JSON.stringify(CART));
+      await load();
+      expect(error()).toBe('');
+      await press();
+      expect(orders).toHaveLength(1);
+      expect(balance).toBe(20_000);
+    });
+
+    it('an earlier order of the same purchase, and the offer is in another currency by now: it opens, one more is not offered', async () => {
+      balance = 20_000;
+      await load();
+      await press();
+      localStorage.setItem('org-cart', JSON.stringify({ ...CART, subdomain: 'demo-two' }));
+      await load();
+      await press();
+      const labelled = (label: string) => Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes(label));
+      expect(labelled(ATTEMPT_STRINGS.openOrdered)).toBeDefined();
+      currency = 'USD';
+      labelled(ATTEMPT_STRINGS.orderOneMore)!.click();
+      await settle();
+      expect(error()).toBe(cannotPay('USD', 'OMR'));
+      expect(labelled(ATTEMPT_STRINGS.openOrdered)).toBeDefined();
+      nothingPays();
+      expect(orders).toHaveLength(1);
+    });
+
+    it('an order without an answer can still be asked for when the offer is in another currency by now', async () => {
+      await lost();
+      currency = 'USD';
+      await load();
+      expect(error()).toBe('');
+      await press();
+      expect(orders).toHaveLength(1);
+      expect(balance).toBe(20_000 - TOTAL);
+    });
+
+    it('a grow order sends the offer version; usage at another price is asked again with the prices it is billed at', async () => {
+      growCart();
+      balance = 20_000;
+      await load();
+      otherTab = () => { offer = { version: 8, vcpu: '2.500' }; };
+      await press();
+      expect(sent[0].body).toMatchObject({ overage_mode: 'grow', expected_offer_version: 7 });
+      expect(orders).toHaveLength(0);
+      expect(error()).toBe('The offer changed since you opened this page. The total of this order is still OMR 4.490. The order was not placed and nothing was paid. Press again if you want to order. Usage above your package now costs, per month: OMR 2.500 per vCPU.');
+      await press();
+      expect(sent[1].body.expected_offer_version).toBe(8);
+      expect(orders).toHaveLength(1);
+    });
+
+    it('the place of a refusal stands empty before the press; only its text changes, and it empties for the next order', async () => {
+      balance = 20_000;
+      await load();
+      const place = document.querySelector('[data-testid="checkout-error"]')!;
+      expect(place.getAttribute('role')).toBe('alert');
+      expect(place.textContent).toBe('');
+      otherTab = () => { price = 5_250; };
+      await press();
+      expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+      expect(document.querySelector('[role="alert"]')).toBe(place);
+      expect(place.textContent).toContain('OMR 5.250');
+      let release = () => {};
+      holdCheckout = new Promise((r) => { release = r; });
+      await press();
+      expect(place.isConnected).toBe(true);
+      expect(place.textContent).toBe('');
+      release();
+      await settle();
+      expect(orders).toHaveLength(1);
+    });
+  });
+
   describe('the offer changed while the order is on its way', () => {
     async function refusedForTheOffer() {
       balance = 50_000;
@@ -685,7 +827,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     // What the other tab or device does, by itself: its own Organization, its own key.
     const orderElsewhere = (slug: string) => {
       const org = server('/api/tenant/orgs', 'POST', { slug }, null).body as { id: string };
-      const purchase = { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: org.id, expected_total_baisa: price };
+      const purchase = { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: org.id, expected_total_baisa: price, expected_currency: currency };
       const kept = keepCheckoutAttempt('user-1', purchase, { id: org.id, slug });
       answers.set(kept.key, [server('/api/billing/checkout', 'POST', purchase, kept.key)]);
       endCheckoutAttempt('user-1', kept.key);
@@ -1073,7 +1215,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     balance = 20_000;
     await load();
     server('/api/tenant/orgs', 'POST', { slug: 'demo-co' }, null);
-    const kept = keepCheckoutAttempt('user-1', { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: 'tenant-1', expected_total_baisa: TOTAL },
+    const kept = keepCheckoutAttempt('user-1', { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: 'tenant-1', expected_total_baisa: TOTAL, expected_currency: 'OMR' },
       { id: 'tenant-1', slug: 'demo-co' });
     server('/api/billing/checkout', 'POST', kept.purchase, kept.key);
     await press();

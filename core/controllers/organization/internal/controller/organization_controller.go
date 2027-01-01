@@ -129,6 +129,11 @@ type Reconciler struct {
 	// nil has no watch to tell.
 	agentPlatform *platformSeen
 
+	// consoleFront tells the watch of the console Gateway's firewall object that
+	// the Gateway stands behind it, or is on its way (tenant_console_move.go).
+	// Nil without SetupWithManager.
+	consoleFront *platformSeen
+
 	// ControllerServiceAccount / ControllerNamespace are this controller's own
 	// ServiceAccount, bound per Org namespace for that read (empty = the
 	// chart defaults, gitops.DefaultControllerServiceAccount / Namespace).
@@ -489,7 +494,9 @@ type httpDoer interface {
 // (offer_source.go, BSS-103). So does a change of the image registry in
 // flux-system/sovereign-variables (image_registry.go) and one of the DNS items
 // (tenant_dns_items.go, CTL-824), and a change of an Organization's agent
-// workers enqueues that Organization (agent_workers_watch.go).
+// workers enqueues that Organization (agent_workers_watch.go). A change of the
+// firewall in front of the console Gateway enqueues the Organizations behind
+// it (tenant_console_move.go).
 //
 // The Organization's space on the agent platform of kit slot 86 (AIP-204) is
 // not written here but by AgentSpaceReconciler in a Pod of its own
@@ -507,8 +514,13 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if b, err = r.watchDNSItems(mgr, b); err != nil {
 		return err
 	}
+	if err := r.addConsoleFollower(mgr); err != nil {
+		return err
+	}
 	r.agentPlatform = newPlatformSeen()
-	return b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache())).Complete(r)
+	r.consoleFront = newPlatformSeen()
+	return b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache())).
+		WatchesRawSource(r.consoleFrontSource(mgr.GetCache())).Complete(r)
 }
 
 // Reconcile is the controller-runtime entry point. It is called for
@@ -556,13 +568,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.teardownPerOrgFlux(ctx, &org); err != nil {
 			// A wait for Flux sets one timer, at its deadline: the
 			// HelmRelease watch (organizationsForHelmRelease) wakes the
-			// Organization when its Keycloak release is deleted. Any other
-			// error is retried in 30 s.
+			// Organization when its Keycloak release or its agent runtime's
+			// is deleted, the WorkerPool watch (organizationsForWorkerPool)
+			// when its agent workers are. Any other error is retried in 30 s.
 			after := 30 * time.Second
 			var wait *fluxPruneWait
 			if errors.As(err, &wait) {
 				log.Info("per-org-flux teardown waits for Flux", "for", wait.msg)
-				r.noteTeardownWait(ctx, &org, wait.msg)
+				r.noteTeardown(ctx, &org, wait.reason, wait.msg)
 				after = max(time.Until(wait.deadline), time.Second)
 			} else {
 				log.Error(err, "per-org-flux teardown")
@@ -727,6 +740,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// until it is due bounds the requeue of this pass. It comes before the
 	// withdrawal below, which writes this TLSReady.
 	tlsCond, tlsRepeatIn := r.repeatFailedIssuance(ctx, &org, tlsCond)
+	// The console Gateway may be on its way behind its firewall or back
+	// (NET-629): the listeners follow it. A pending move is woken by the
+	// firewall object (tenant_console_move.go) and comes back once its time to
+	// load is over.
+	tlsRepeatIn = sooner(tlsRepeatIn, r.moveConsoleListeners(ctx, &org))
 	// The console route. An Organization with a pool host says whether the route
 	// is in place, ConsoleRouteReady, in the status of a pass that succeeds or
 	// fails. A hold and a pass that ends in an error keep the live status: a True
@@ -872,8 +890,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.holdStatus(ctx, &org, statusCondition("Ready", "OfferUnknown", msg))
 	}
 	// The same rule for the registry: written from a guess, the origin's host
-	// would go back into Git after the cutover.
+	// would go back into Git after the cutover. A document that has not been
+	// read yet, or that is missing after the switch, is no state of the
+	// Organization: the status stays and the queue retries.
 	imageRegistry, err := r.vclusterImageRegistry()
+	if upstreamwatch.Passes(err) {
+		return ctrl.Result{}, fmt.Errorf("the image registry is not known yet, nothing written: %w", err)
+	}
 	if err != nil {
 		msg := "the image registry is unknown, nothing written: " + err.Error()
 		return r.holdStatus(ctx, &org, statusCondition("Ready", registryHoldReason, msg))
@@ -1257,6 +1280,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	conds = append(conds, routeConds...)
 	runtimeCond, runtimeErr := r.agentRuntimeReadyCondition(ctx, org.Spec.Slug, runtime)
 	conds = append(conds, runtimeCond)
+	// SOV-737 - a Secret of another program stands where a copy belongs.
+	copiesConds, copiesOpen := r.secretCopiesNotInPlace(ctx, org.Spec.Slug)
+	conds = append(conds, copiesConds...)
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{
@@ -1305,7 +1331,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the Org converges to Ready=True once the artifacts are genuinely there.
 	// A pending owner grant sets no timer: the create of the grant Flux
 	// applies enqueues the Organization (organization_watches.go).
-	if !vcReady || consoleServingDegraded ||
+	if !vcReady || consoleServingDegraded || copiesOpen ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return requeueWithin(ctrl.Result{RequeueAfter: 10 * time.Minute}, tlsRepeatIn), nil
 	}
@@ -1314,9 +1340,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// requeue exactly at it (plus a second, so the clock is past it) and the
 	// next render returns the quota to the grow ceiling.
 	if stopLifts > 0 {
-		return ctrl.Result{RequeueAfter: stopLifts + time.Second}, nil
+		return requeueWithin(ctrl.Result{RequeueAfter: stopLifts + time.Second}, tlsRepeatIn), nil
 	}
-	return ctrl.Result{}, nil
+	return requeueWithin(ctrl.Result{}, tlsRepeatIn), nil
 }
 
 // publishTenantDeleted best-effort emits the canonical `tenant.deleted` domain

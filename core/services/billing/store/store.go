@@ -401,6 +401,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		refuseUnjudgedRepeat,
 	}
 	queries = append(queries, erasureMigrations...)
+	queries = append(queries, erasureEndedMigrations...)
 
 	for _, q := range queries {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
@@ -1009,6 +1010,10 @@ const (
 	MicroPerOMR   int64 = 1000000
 	MicroPerBaisa int64 = 1000
 )
+
+// CreditCurrency is the currency the credit ledger is kept in: every row, a
+// voucher's as well as a debit's. A row does not state it.
+const CreditCurrency = "OMR"
 
 // FloorDiv divides a by b (b > 0) and rounds DOWN, also for a negative a:
 // FloorDiv(-1, 1000) is -1, where Go's a/b gives 0. The whole and baisa

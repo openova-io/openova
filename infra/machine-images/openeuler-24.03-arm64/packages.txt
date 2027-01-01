@@ -1,0 +1,56 @@
+# What the image is asked to hold. lock.sh resolves it to packages.lock, with everything these
+# need; the build installs exactly the lock. One name a line.
+
+# A system that starts by itself on a server
+openEuler-release
+openEuler-repos
+openEuler-gpg-keys
+basesystem
+kernel
+linux-firmware
+dracut
+grub2-efi-aa64
+grub2-tools
+efibootmgr
+dosfstools
+e2fsprogs
+systemd
+systemd-udev
+util-linux
+passwd
+shadow
+sudo
+dnf
+tzdata
+ca-certificates
+
+# The way in and the cloud's description
+openssh-server
+openssh-clients
+cloud-init
+cloud-utils-growpart
+gdisk
+NetworkManager
+# cloud-init and systemd call these two and their packages do not ask for them
+hostname
+kbd
+
+# What an installation on a given machine asks for (INF-635): programs and a time service
+chrony
+curl
+gzip
+iproute
+iptables
+jq
+kmod
+procps-ng
+tar
+
+# To look at a machine that misbehaves
+ethtool
+iputils
+less
+lvm2
+nvme-cli
+pciutils
+vim-minimal

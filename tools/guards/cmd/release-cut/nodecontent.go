@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,7 +18,8 @@ import (
 // node_content_version. It refuses every request while the pair is half set or malformed, and a
 // control plane on a provider whose profile declares controlPlaneNeedsNodeContent while the pair
 // is empty (CheckNodeContentPin of products/catalyst/bootstrap/api/internal/provisioner). A release
-// with such a pair cannot be repaired by its installation, so the cut judges it by the same rules.
+// with such a pair cannot be repaired by its installation, so the cut judges it by the same rules,
+// and then holds the content to the files it is built from (builtfrom.go).
 const (
 	nodeContentValues   = umbrellaDir + "/values.yaml"
 	nodeContentManifest = "infra/node-content/manifest.yaml"
@@ -104,8 +106,8 @@ func profileNeedsNodeContent(text string) (bool, error) {
 
 // checkNodeContent judges the node content a tree (a commit or a tree of g) releases, and refuses
 // one its own rules do not allow. A tree that has neither the two values nor a profile that needs
-// them has nothing to judge.
-func checkNodeContent(g gitRepo, tree string) error {
+// them has nothing to judge. head is the commit the tree is or is made on.
+func checkNodeContent(g gitRepo, tree, head string) error {
 	files, err := g.run("ls-tree", "-r", "--full-tree", "--name-only", tree, "--", "infra/providers", nodeContentValues, nodeContentManifest)
 	if err != nil {
 		return err
@@ -133,10 +135,20 @@ func checkNodeContent(g gitRepo, tree string) error {
 	if len(neededBy) == 0 && !nodeContentKey.MatchString(text[nodeContentValues]) {
 		return nil
 	}
+	const repair = "%v; nothing is published. Run %s on main: it builds the node content and holds its pin on release/pending, and the next cut applies it"
 	if err := checkNodeContentPin(text[nodeContentValues], text[nodeContentManifest], neededBy); err != nil {
-		return refuse("%v; nothing is published. Run %s on main: it builds the node content and holds both values on release/pending, and the next cut applies them", err, nodeContentBuild)
+		return refuse(repair, err, nodeContentBuild)
 	}
-	return nil
+	digest, err := oneValue(text[nodeContentValues], nodeContentValues, nodeContentDigestLine)
+	if err != nil || digest == "" {
+		return err
+	}
+	err = checkBuiltFrom(g, tree, head, digest)
+	var r refusal
+	if errors.As(err, &r) {
+		return refuse(repair, err, nodeContentBuild)
+	}
+	return err
 }
 
 // runNodeContent judges the node content of one commit (release-candidate.sh cut --commit, which
@@ -151,7 +163,7 @@ func runNodeContent(args []string, stderr io.Writer) int {
 	}
 	abs, err := filepath.Abs(*repo)
 	if err == nil {
-		err = checkNodeContent(gitRepo{dir: abs}, *commit)
+		err = checkNodeContent(gitRepo{dir: abs}, *commit, *commit)
 	}
 	return exitCode(stderr, "node-content", err)
 }

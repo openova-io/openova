@@ -22,7 +22,7 @@ type diskLeaver struct {
 }
 
 func (p diskLeaver) Wipe(context.Context, providers.WipeSpec, func(string)) (*providers.WipeResult, error) {
-	res := &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: p.verifies.Load(), DisksLeft: p.left.Load(), ProviderPurge: map[string][]string{}}
+	res := &providers.WipeResult{TofuDestroyed: true, KindsRead: []string{"servers"}, VerifiedZeroOrphans: p.verifies.Load(), DisksLeft: p.left.Load(), ProviderPurge: map[string][]string{}}
 	if res.DisksLeft {
 		res.Errors = []string{"ra: the disk vol-left of the storage driver is left"}
 	}

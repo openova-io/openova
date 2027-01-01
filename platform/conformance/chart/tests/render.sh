@@ -117,20 +117,22 @@ check "W7 the account is in the release's namespace and the binding gives it the
   test "$(yq ea 'select(.kind == "ServiceAccount") | [.metadata.name, .metadata.namespace] | join(" ")' "$TMP/job.yaml") | $(yq ea 'select(.kind == "ClusterRoleBinding") | [.roleRef.kind, .roleRef.name, (.subjects | length), .subjects[0].kind, .subjects[0].namespace, .subjects[0].name] | join(" ")' "$TMP/job.yaml")" \
   = "catalyst-waf-proof catalyst-system | ClusterRole catalyst-waf-proof 1 ServiceAccount catalyst-system catalyst-waf-proof"
 check "W8 the ClusterRole admits a patch of a firewall's status subresource" admits compose.openova.io webapplicationfirewalls/status patch
-check "W9 it admits get and list of the firewalls, Gateways and HTTPRoutes" \
+check "W9 it admits get and list of the firewalls, Gateways and HTTPRoutes, and a list of the Nodes" \
   eval 'admits compose.openova.io webapplicationfirewalls get && admits compose.openova.io webapplicationfirewalls list &&
-    admits gateway.networking.k8s.io gateways list && admits gateway.networking.k8s.io httproutes list'
+    admits gateway.networking.k8s.io gateways list && admits gateway.networking.k8s.io httproutes list &&
+    admits "" nodes list'
 for verb in patch update create delete deletecollection; do
   check "W10 it refuses $verb of a firewall itself (its spec)" eval "! admits compose.openova.io webapplicationfirewalls $verb"
 done
 for verb in update get create; do
   check "W11 it refuses $verb of a firewall's status subresource" eval "! admits compose.openova.io webapplicationfirewalls/status $verb"
 done
-check "W12 it refuses a patch of a Gateway, an HTTPRoute, and any read of a Secret" \
-  eval '! admits gateway.networking.k8s.io gateways patch && ! admits gateway.networking.k8s.io httproutes patch && ! admits "" secrets get'
-check "W13 the ClusterRole names only the verbs get, list and patch, two groups, four resources, and no *" \
+check "W12 it refuses a patch of a Gateway, an HTTPRoute, a Node, and any read of a Secret or a Pod's log" \
+  eval '! admits gateway.networking.k8s.io gateways patch && ! admits gateway.networking.k8s.io httproutes patch && ! admits "" nodes patch && ! admits "" nodes/proxy get &&
+    ! admits "" secrets get && ! admits "" pods/log get'
+check "W13 the ClusterRole names only the verbs get, list and patch, three groups, five resources, and no *" \
   test "$(role '.verbs[]' | LC_ALL=C sort -u | tr '\n' ' ')| $(role '(.apiGroups[], .resources[])' | LC_ALL=C sort -u | tr '\n' ' ')" \
-  = "get list patch | compose.openova.io gateway.networking.k8s.io gateways httproutes webapplicationfirewalls webapplicationfirewalls/status "
+  = "get list patch |  compose.openova.io gateway.networking.k8s.io gateways httproutes nodes webapplicationfirewalls webapplicationfirewalls/status "
 check "W14 the Job each run creates is labelled managed-by flux, which the policy flux-managed requires of it" \
   test "$(cron '.spec.jobTemplate.metadata.labels["app.kubernetes.io/managed-by"]' "$TMP/job.yaml")" = "flux"
 check "W15 HOME is /tmp, an emptyDir, the one place it can write" \

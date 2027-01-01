@@ -12,6 +12,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudvalues"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 )
@@ -163,6 +164,13 @@ func TestAUnitSecretUnlikeTheBaseIsRefused(t *testing.T) {
 	w.addCustody(map[string][]byte{"tofu-state/" + unitFix + "/tofu.auto.tfvars.json": b})
 	_, err := w.run()
 	must(t, err)
+	// The unit's Workspace reads the secret from the base's Secret, so what the
+	// run keeps there and what the unit's own inputs say is the key it got.
+	var secrets map[string]interface{}
+	must(t, json.Unmarshal([]byte(w.kv[baseSecretPath][cloudvalues.Key].(string)), &secrets))
+	if secrets["huawei_access_key"] != ownKeyFix["access_key"] || secrets["huawei_secret_key"] != ownKeyFix["secret_key"] || w.unitVars()["huawei_project_id"] != ownKeyFix["project_id"] {
+		t.Error("the unit did not get the Sovereign's own key")
+	}
 	w = unitWorld(t)
 	vars["dynadot_key"] = "another-dns/Fixture+Value=0008"
 	b, _ = json.Marshal(vars)

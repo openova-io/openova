@@ -14,9 +14,15 @@
 # <namespace>-<name>, of the pack's module day2/nodepool. A NodePool never
 # touches the bootstrap workers, which the base Workspace writes.
 #
-# A pool has a fixed number of nodes: no autoscaling, no rollout strategy and
-# no replacement (ADR-0016). A node takes the pool's labels, taints and join
-# token once, when it joins, so only replicas may change. zone, flavor, labels
+# A pool has a fixed number of nodes, replicas, unless it gives bounds: with
+# minReplicas and maxReplicas the region's node autoscaler alone writes the
+# number between them, and replicas is the size the pool starts with (ADR-0068).
+# Only the AWS pack's Composition reads the bounds, so a pool takes them only
+# with a flavor of that cloud's form (family.size); on another pack they would be
+# ignored in silence. No pool has a rollout strategy or a replacement
+# (ADR-0016). A node takes the pool's labels, taints and join token once, when it
+# joins, so only replicas and the bounds may change, and whether a pool has
+# bounds may not: other machines hold it then. zone, flavor, labels
 # and taints are refused on update with a sentence: to change one, add a new
 # pool and remove the old one. The join token is Secret catalyst-infra/k3s-join
 # and not a field here: a new token reaches only the nodes that join after it.
@@ -55,6 +61,12 @@ spec:
         - name: REPLICAS
           type: integer
           jsonPath: .spec.replicas
+        - name: MIN
+          type: integer
+          jsonPath: .spec.minReplicas
+        - name: MAX
+          type: integer
+          jsonPath: .spec.maxReplicas
         - name: FLAVOR
           type: string
           jsonPath: .spec.flavor
@@ -72,6 +84,15 @@ spec:
             spec:
               type: object
               required: [flavor, replicas]
+              x-kubernetes-validations:
+                - rule: has(self.minReplicas) == has(self.maxReplicas)
+                  message: minReplicas and maxReplicas are given together or not at all.
+                - rule: "!has(self.minReplicas) || !has(self.maxReplicas) || (self.minReplicas <= self.replicas && self.replicas <= self.maxReplicas)"
+                  message: replicas must lie between minReplicas and maxReplicas.
+                - rule: "!has(self.maxReplicas) || self.flavor.matches('^[a-z][a-z0-9-]*[.][a-z0-9]+$')"
+                  message: minReplicas and maxReplicas are offered for the flavors of the AWS pack only (family.size, such as m7i.xlarge).
+                - rule: has(self.maxReplicas) == has(oldSelf.maxReplicas)
+                  message: a pool with a fixed number of nodes cannot take bounds, nor one with bounds lose them. Add a new pool and remove this one.
               properties:
                 zone:
                   type: string
@@ -101,7 +122,17 @@ spec:
                   type: integer
                   minimum: 0
                   maximum: 100
-                  description: Number of nodes of the pool. The one field that changes; a pool scaled down loses its highest-numbered nodes.
+                  description: Number of nodes of the pool; a pool scaled down loses its highest-numbered nodes. With minReplicas and maxReplicas the size the pool starts with, which writes nothing after that.
+                minReplicas:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                  description: Smallest number of nodes of a pool that scales by itself. Given with maxReplicas or not at all.
+                maxReplicas:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                  description: Largest number of nodes of a pool that scales by itself. 0, with minReplicas 0, empties the pool.
                 labels:
                   type: object
                   default: {}

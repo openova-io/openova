@@ -186,8 +186,10 @@ order is charged.
 | no `package_sku`, and a `plan_id` that is not a plan of the offer | 409 | `{"error": "this plan is not in the published offer; choose a package", "code": "offer_package_required"}` |
 | no `plan_id` and no `package_sku` | 400 | `{"error": "plan_id or package_sku is required"}` |
 | overage fields break a rule (see "Overage mode" below) | 400 | `{"error": "<sentence>"}` |
-| checkout: `expected_total_baisa` is not the total billing works out now | 409 | `{"error": "<sentence>", "code": "total-changed", "quote": <the quote of this order now>}` |
-| checkout: no `expected_total_baisa` | 409 | the same with the code `total-required` |
+| checkout: `expected_total_baisa` in `expected_currency` is not the total billing works out now | 409 | `{"error": "<sentence>", "code": "total-changed", "quote": <the quote of this order now>}` |
+| checkout in grow mode: the total is the same, `expected_offer_version` is not the version of the offer now | 409 | the same with the code `offer-changed` |
+| checkout: no `expected_total_baisa` or no `expected_currency`; in grow mode also no `expected_offer_version` | 409 | the same with the code `total-required` |
+| checkout: the quote is not in the currency credit is kept in, and the order needs credit | 409 | `{"error": "<sentence>", "code": "credit-currency", "credit_currency": "OMR", "quote": <the quote of this order now>}` |
 
 A copy past its 60 s is never used, so an offer that cannot be read is
 visible within a minute. Pricing runs BEFORE the voucher is redeemed and
@@ -205,18 +207,36 @@ table, the review, the checkout and the receipt therefore show one number.
 
 ### An order is taken only at the total the customer saw
 
-`POST /billing/checkout` carries `expected_total_baisa`: the `amount_baisa` of
-the quote the page showed when the customer pressed. Billing works the price
-out itself and only compares. When the two differ, because the offer changed
+`POST /billing/checkout` carries three values of the quote the page showed when
+the customer pressed: `expected_total_baisa` (its `amount_baisa`),
+`expected_currency` (its `currency`) and `expected_offer_version` (its
+`offer_version`). Billing works the price out itself and only compares. Amount
+and currency are one value: the same number in another currency is another
+total. The case of the code does not matter (`omr` is `OMR`). The offer version
+counts for an order in grow mode only: its usage is billed later at the rates of
+the offer, which are in no total, so another version is asked again also at the
+same total. When they differ, because the offer changed
 after the quote, the answer is the 409 above and nothing is written: no
 customer row, no order, no debit, and the voucher is not redeemed. The page
 shows the total of the `quote` in the answer and the customer orders again, or
 not (`core/marketplace/src/components/CheckoutStep.svelte`).
 
-A request without the field is refused as well: what its customer saw is not
-known. The field is not part of the content an `Idempotency-Key` stands for, and
+A request that names no total or no currency, or in grow mode no version, is
+refused as well: what its customer saw is not known. The three fields are not
+part of the content an `Idempotency-Key` stands for, and
 the key is looked up first, so a repeat of a paid order gets the first answer
 also after the price changed.
+
+### Credit pays only an offer in its own currency
+
+The credit ledger is kept in one currency, `store.CreditCurrency` (OMR), and the
+offer states its own. The platform holds no exchange rate, so when the two
+differ the number of the total is no amount of that credit: billing answers 409
+`credit-currency`, also when the customer agreed to exactly that total, and
+nothing is written. The question comes after the look at the key and after the
+comparison above. An order with the total 0 takes no credit and passes, but not
+in grow mode, whose usage is taken from the same credit later. The checkout page
+names both currencies and offers no button that orders.
 
 ### Amounts on the row
 
@@ -371,11 +391,32 @@ bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
   invoice links at the former card processor. A mention of the address in a
   voucher, the credit ledger, the outbox or as the one who requested an earlier
   erasure becomes `erased:<erasure id>`.
-- **Stays, and the report says so:** orders, ledger entries, redeemed
-  vouchers and the invoices of the former card checkout (amount, period, date),
-  each with the day on which the keeping time of this Sovereign ends; the user
-  id, also where it is itself a mail address; the address of another account
-  that has the same one. No job removes the records on the named day yet.
+- **Stays, and the report says so:** orders, paid or not, ledger entries,
+  redeemed vouchers and the invoices of the former card checkout (amount,
+  period, date), each kind with the day on which the keeping time of this
+  Sovereign ends for its last record; the user id, also where it is itself a mail address; the address of
+  another account that has the same one.
+- **Goes on its end day:** `store/erasure_ended.go` deletes the records whose
+  keeping time is over. The platform chart's CronJob `billing-erase-ended` runs
+  it once a day for the whole installation, as `billing erase-ended`
+  (`erase_ended.go`): the same image and database login, no server. An order counts from the last ledger entry that names it,
+  and the ledger goes as a whole with its newest entry, so a later debit moves
+  the day. "Today" is the UTC date of the database's clock, read in the
+  transaction that deletes, and a record goes at the start of its day. Each
+  customer is one transaction under the lock of its row: a second
+  run changes nothing. The report counts what went under `ended`, and the log
+  names the erasure, the kind and the count, never the person. A
+  failed run is a failed Job. The next run takes everything that ended before
+  it, so a missed or failed day is made up.
+- **Has no end day while the Organization runs:** a paid order, and an unpaid one
+  that a ledger entry names, until billing has the event that its Organization was
+  deleted (`deleted_organizations`). While such an order stands, the credit
+  account and the redeemed vouchers of its customer stay too, because the next
+  debit needs them. The report names these records in lines of their own. An
+  unpaid order whose report was given without an end day keeps that promise.
+- **Accounts:** the report lists under `accounts` every account that held the
+  person's address, and says for each whether it is erased. A request erases the
+  one account it names.
 - **Repeated or cut:** the rows, the answer and its event are one transaction. A
   repeated request sends the first answer again and changes nothing.
 - **How the address is found:** in upper and lower case, with a plus part of its

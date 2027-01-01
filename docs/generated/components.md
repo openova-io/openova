@@ -19,8 +19,9 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/_schemas | - | - | - | - |
 | platform/aws-cloud-controller | bp-aws-cloud-controller | bp-aws-cloud-controller | unlisted | 55e |
 | platform/aws-ebs-csi | bp-aws-ebs-csi | bp-aws-ebs-csi | unlisted | 55d |
-| platform/bge | bp-bge | bp-bge | listed | 42 |
+| platform/bge | bp-bge | bp-bge | unlisted | 42 |
 | platform/bp-vcluster-helmrepo | bp-vcluster-helmrepo | bp-vcluster-helmrepo | unlisted | 60 |
+| platform/capability-images | bp-capability-images | bp-capability-images | unlisted | 06d |
 | platform/capability-probe | bp-capability-probe | bp-capability-probe | unlisted | - |
 | platform/catalyst-edge-routes | bp-catalyst-edge-routes | bp-catalyst-edge-routes | unlisted | 13e |
 | platform/cert-manager | bp-cert-manager | bp-cert-manager | unlisted | 02 |
@@ -28,6 +29,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/cert-manager-powerdns-webhook | bp-cert-manager-powerdns-webhook | bp-cert-manager-powerdns-webhook | unlisted | 49 |
 | platform/cilium | bp-cilium | bp-cilium | unlisted | 01 |
 | platform/cilium-policies | bp-cilium-policies | bp-cilium-policies | unlisted | - |
+| platform/cluster-autoscaler-aws | bp-cluster-autoscaler-aws | bp-cluster-autoscaler-aws | unlisted | 55f |
 | platform/cluster-autoscaler-hcloud | bp-cluster-autoscaler-hcloud | bp-cluster-autoscaler-hcloud | unlisted | 50 |
 | platform/cluster-classes | - | - | - | - |
 | platform/cnpg | bp-cnpg | bp-cnpg | unlisted | 16 |
@@ -43,6 +45,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/flux | bp-flux | bp-flux | unlisted | 03 |
 | platform/gateway-api | bp-gateway-api | bp-gateway-api | unlisted | 01a |
 | platform/gitea | bp-gitea | bp-gitea | unlisted | 10 |
+| platform/gitea-runner | bp-gitea-runner | bp-gitea-runner | unlisted | - |
 | platform/grafana | bp-grafana | bp-grafana | unlisted | 25 |
 | platform/guacamole | bp-guacamole | bp-guacamole | unlisted | 52 |
 | platform/harbor | bp-harbor | bp-harbor | unlisted | 19 |
@@ -94,7 +97,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/self-sovereign-cutover | bp-self-sovereign-cutover | bp-self-sovereign-cutover | unlisted | 06a |
 | platform/site-tunnel | bp-site-tunnel | bp-site-tunnel | unlisted | 26c |
 | platform/sovereign-tls-vars | bp-sovereign-tls-vars | bp-sovereign-tls-vars | unlisted | 12a |
-| platform/speech | bp-speech | bp-speech | listed | 85 |
+| platform/speech | bp-speech | bp-speech | unlisted | 85 |
 | platform/sso-bridge | bp-sso-bridge | bp-sso-bridge | unlisted | 13b |
 | platform/stalwart-sovereign | bp-stalwart-sovereign | bp-stalwart-sovereign | unlisted | 95 |
 | platform/stalwart-tenant | bp-stalwart-tenant | bp-stalwart-tenant | listed | - |

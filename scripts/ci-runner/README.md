@@ -371,6 +371,12 @@ seconds; the image events of the pack's clusters every minute) into the run fold
 7. `ownci gate` posts `ci-gate` once the head's jobs have ended: `success` only when every
    job selected for the head has ended green; the description names the red ones.
 
+An image that a DaemonSet of the kit runs is built for linux/amd64 and linux/arm64 in one build, on
+the same machine: Go compiles for both on the machine's own processor. Only a stage that runs a command
+of the other platform's image needs its emulation; the workflow's step `docker/setup-qemu-action`
+registers it in the machine's kernel through a privileged container, where it stays until the next
+start of the machine (`build-sovereign-ops.yaml`, `build-bp-huawei-evs-csi.yaml`).
+
 Files: `/var/lib/ci/<pr>/<head sha>/<check name>.<time>-<pid>.<machine>.<n>.log` (one per job
 and try; the run (`run-<time>-<pid>`) and the machine that wrote it are in the name, so two runs
 or two machines never write one file; a check name over 40 characters keeps its first 32 and a
@@ -551,8 +557,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   Every other image a Sovereign runs is rebuilt by a push to its own paths the same way (the
   list after `build-sovereign-ops.yaml`: `build-bp-fingate.yaml` and twelve more); before this
   list had them, a merge changed their source and their pin stayed on the old image (bp-fingate's
-  tag stayed `""`). `build-projector.yaml` is not run: no Sovereign runs its image (the catalyst
-  chart ships it off).
+  tag stayed `""`). `build-projector.yaml` runs too, last of them: the catalyst chart ships its service
+  off but pins its image, and a cut refuses while a pinned image is older than its code.
   Nineteen more, from `access-controller-build.yaml` to `build-vm-migration.yaml`, had no line,
   so a push to their paths ended "not run here" and their images stayed old. Four that publish
   are not run and say why in a `#` line: `mirror-crossplane-packages.yaml` (third-party

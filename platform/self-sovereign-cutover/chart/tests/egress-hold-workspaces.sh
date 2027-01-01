@@ -138,7 +138,7 @@ JSON
 cat >"${TMP}/tofurc" <<EOF
 provider_installation {
   oci_mirror {
-    repository_template = "registry.${FQDN}/openova-io/tofu-providers/\${namespace}/\${type}"
+    repository_template = "registry.${FQDN}/openova-io/tofu-providers-2/\${namespace}/\${type}"
     include             = ["registry.opentofu.org/*/*"]
   }
 }

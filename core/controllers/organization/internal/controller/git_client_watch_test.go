@@ -160,7 +160,7 @@ func TestGitClientPeerWatch_OneBadPeerKeepsNoOtherWaiting(t *testing.T) {
 // TestGitClient_APassWatchesThePeers: the region discovery hands over what a
 // watch needs, and each pass brings the watches to the regions it found.
 func TestGitClient_APassWatchesThePeers(t *testing.T) {
-	f := newMultiRegionFixture(t, true, true, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, true, true, regionGatewayListeners(443, 80))
 	peers := 0
 	for _, target := range f.r.consoleRegionTargets(context.Background()).Targets {
 		if target.Host != (len(target.Kubeconfig) == 0) {

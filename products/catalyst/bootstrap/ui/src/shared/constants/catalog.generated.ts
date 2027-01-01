@@ -334,7 +334,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "rag",
       "ai"
     ],
-    "visibility": "listed",
+    "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
     "version": "1.0.4",
@@ -358,6 +358,47 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             ],
             "roles": {
               "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-capability-images",
+    "slug": "capability-images",
+    "title": "Capability Images",
+    "summary": "Fetches and verifies the images of a capability that is switched on after the cutover, before its workload starts.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -749,6 +790,47 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-cluster-autoscaler-aws",
+    "slug": "cluster-autoscaler-aws",
+    "title": "AWS node autoscaler",
+    "summary": "The node autoscaler of a Sovereign region on AWS: the upstream cluster\nautoscaler, which adds machines to a node pool with bounds when Pods\ncannot be placed and removes them when they stand empty. It calls the\ncloud with the control plane's own identity; no key is stored.\nBootstrap-kit slot 55f, listed only by the AWS provider overlay,\ninstalls it and turns it on in a region that has such a pool.\n",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "1.0.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-cluster-autoscaler-hcloud",
     "slug": "cluster-autoscaler-hcloud",
     "title": "Cluster Autoscaler (Hetzner)",
@@ -1066,7 +1148,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-external-dns",
     "slug": "external-dns",
     "title": "ExternalDNS",
-    "summary": "Synchronises Kubernetes Ingress/HTTPRoute/Service hostnames into the Sovereign's PowerDNS authoritative zones automatically.",
+    "summary": "Synchronises Kubernetes HTTPRoute/Service hostnames into the Sovereign's PowerDNS authoritative zones automatically.",
     "icon": "external-dns.svg",
     "tagline": null,
     "tags": [],
@@ -1418,6 +1500,51 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       }
     },
     "hasUserUIEndpoint": true
+  },
+  {
+    "id": "bp-gitea-runner",
+    "slug": "gitea-runner",
+    "title": "Gitea Runner",
+    "summary": "Runs each job of a pushed workflow in a Pod of its own and removes it when the job ends.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "pipeline",
+      "runner",
+      "gitea"
+    ],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-gitea"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
   },
   {
     "id": "bp-grafana",
@@ -3672,7 +3799,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "whisper",
       "ai"
     ],
-    "visibility": "listed",
+    "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
     "version": "1.0.3",
@@ -4517,6 +4644,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/aws-ebs-csi/blueprint.yaml",
   "platform/axon/blueprint.yaml",
   "platform/bge/blueprint.yaml",
+  "platform/capability-images/blueprint.yaml",
   "platform/capability-probe/blueprint.yaml",
   "platform/catalyst-edge-routes/blueprint.yaml",
   "platform/catalyst-platform/blueprint.yaml",
@@ -4526,6 +4654,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/chargeback/blueprint.yaml",
   "platform/cilium-policies/blueprint.yaml",
   "platform/cilium/blueprint.yaml",
+  "platform/cluster-autoscaler-aws/blueprint.yaml",
   "platform/cluster-autoscaler-hcloud/blueprint.yaml",
   "platform/cnpg-pair/blueprint.yaml",
   "platform/cnpg/blueprint.yaml",
@@ -4542,6 +4671,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/fingate/blueprint.yaml",
   "platform/flux/blueprint.yaml",
   "platform/gateway-api/blueprint.yaml",
+  "platform/gitea-runner/blueprint.yaml",
   "platform/gitea/blueprint.yaml",
   "platform/grafana/blueprint.yaml",
   "platform/guacamole/blueprint.yaml",

@@ -429,6 +429,13 @@ func TestWipe(t *testing.T) {
 			if res.VerifiedZeroOrphans != tc.verified {
 				t.Errorf("VerifiedZeroOrphans = %t", res.VerifiedZeroOrphans)
 			}
+			// What still stands and a listing that failed are both an account not found empty.
+			if res.NotEmpty == tc.verified {
+				t.Errorf("NotEmpty = %t", res.NotEmpty)
+			}
+			if read := tc.verified || tc.residual != nil; (len(res.KindsRead) == 3) != read || (len(res.KindsRead) == 0) == read || !contains(res.KindsNotRead, "images") {
+				t.Errorf("read %v, not read %v", res.KindsRead, res.KindsNotRead)
+			}
 			if tc.noDelete && len(f.deletes) != 0 {
 				t.Errorf("deletes after the failed listing: %q", f.deletes)
 			}

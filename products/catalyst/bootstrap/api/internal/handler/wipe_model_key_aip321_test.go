@@ -49,7 +49,7 @@ func TestWipeRevokesTheModelKey(t *testing.T) {
 				return answer
 			})
 			t.Cleanup(func() { provisioner.SetModelKeyRevoker(noModelKey) })
-			setStub5193Result(&providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true})
+			setStub5193Result(&providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, KindsRead: []string{"servers"}})
 			t.Cleanup(func() { setStub5193Result(nil) })
 
 			st, err := store.New(storeDirForBackgroundWriters(t))

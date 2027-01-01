@@ -29,6 +29,7 @@ import (
 	"io"
 	"maps"
 	"math/big"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -149,14 +150,19 @@ func certificate(t *testing.T, zone string) [2]string {
 		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: k}))}
 }
 
+// freePort is a port nobody listens on, below those the system gives to
+// outgoing connections: one of these could take it before Envoy does.
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		port := 20000 + mathrand.IntN(9000) //nolint:gosec // G404: a port number, no secret
+		if l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+			_ = l.Close()
+			return port
+		}
 	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatal("no free port")
+	return 0
 }
 
 // logs is Envoy's own output, safe to read while Envoy writes it.
@@ -187,22 +193,42 @@ func start(t *testing.T, waf object, missing map[string]bool, change func([]any)
 		if change == nil {
 			return
 		}
-		at := "filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value"
-		value, _ := get(l, at)
-		coraza := decode(t, value.(string)).(object)
-		directives, _ := get(coraza, "directives_map.default")
-		change(directives.([]any))
-		b, _ := json.Marshal(coraza)
-		set(t, l, at, string(b))
+		editRules(t, l, change)
 	})
+}
+
+// editRules changes the directive list of the listener l.
+func editRules(t *testing.T, l object, change func([]any)) {
+	t.Helper()
+	at := "filterChains[0].filters[0].typedConfig.httpFilters[1].typedConfig.config.configuration.value"
+	value, _ := get(l, at)
+	coraza := decode(t, value.(string)).(object)
+	directives, _ := get(coraza, "directives_map.default")
+	change(directives.([]any))
+	b, _ := json.Marshal(coraza)
+	set(t, l, at, string(b))
 }
 
 // startWith is start with an edit of each listener as the function made it.
 func startWith(t *testing.T, waf object, missing map[string]bool, edit func(object)) *front {
 	t.Helper()
+	f, cfg := prepare(t, waf, missing, edit)
+	if err := launch(t, f, cfg, 90*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// prepare makes the configuration of one Envoy with the two composed listeners,
+// their certificates and the server behind them.
+func prepare(t *testing.T, waf object, missing map[string]bool, edit func(object)) (*front, object) {
+	t.Helper()
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, service) {
 			echo(w, r)
+			return
+		}
+		if longLived(w, r) {
 			return
 		}
 		n, _ := io.Copy(io.Discard, r.Body)
@@ -216,25 +242,36 @@ func startWith(t *testing.T, waf object, missing map[string]bool, edit func(obje
 			sds.certs["cilium-secrets/kube-system-sovereign-wildcard-tls-"+secret] = certificate(t, zone)
 		}
 	}
+	if !missing[organization] {
+		sds.certs[organizationCert] = certificate(t, organization)
+	}
 	sdsServer := httptest.NewServer(sds)
 	t.Cleanup(sdsServer.Close)
 
 	f := &front{https: freePort(t), http: freePort(t), log: &logs{}}
-	listeners := compose(t, waf)
+	listeners := composeAll(t, waf)
+	clusters := []any{cluster("backend", backend.Listener.Addr().String()), cluster("certificates", sdsServer.Listener.Addr().String())}
 	var static []any
 	for name, port := range map[string]int{"front-https": f.https, "front-http": f.http} {
-		l := listeners[name]
+		l := listeners[name][0].(object)
+		for _, raw := range listeners[name][1:] {
+			extra := raw.(object)
+			delete(extra, "@type")
+			clusters = append(clusters, extra)
+		}
 		edit(l)
-		set(t, l, "address.socketAddress.address", "127.0.0.1")
-		set(t, l, "address.socketAddress.portValue", port)
+		set(t, l, "address.socketAddress", object{"address": "127.0.0.1", "portValue": port})
 		for _, raw := range list(l, "filterChains") {
 			chain := raw.(object)
 			cfg, _ := get(chain, "filters[0].typedConfig")
 			hcm := cfg.(object)
+			if _, routed := hcm["rds"]; !routed {
+				continue // the chain that hands the bytes on
+			}
 			delete(hcm, "rds")
 			hcm["routeConfig"] = object{"name": name, "virtualHosts": []any{object{"name": "all", "domains": []any{"*"},
 				"routes": []any{object{"match": object{"prefix": "/"}, "route": object{"cluster": "backend", "timeout": "60s"}}}}}}
-			set(t, hcm, "httpFilters[0].typedConfig.config.vmConfig.code.local.filename", input("filter.wasm"))
+			set(t, hcm, "httpFilters[1].typedConfig.config.vmConfig.code.local.filename", input("filter.wasm"))
 			certs, ok := get(chain, "transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs")
 			if !ok {
 				continue
@@ -247,11 +284,16 @@ func startWith(t *testing.T, waf object, missing map[string]bool, edit func(obje
 		delete(l, "@type")
 		static = append(static, l)
 	}
-	cfg := object{
-		"node": object{"id": "front-test", "cluster": "front-test"},
-		"static_resources": object{"listeners": static, "clusters": []any{
-			cluster("backend", backend.Listener.Addr().String()), cluster("certificates", sdsServer.Listener.Addr().String())}},
+	return f, object{
+		"node":             object{"id": "front-test", "cluster": "front-test"},
+		"static_resources": object{"listeners": static, "clusters": clusters},
 	}
+}
+
+// launch starts Envoy with cfg and waits until the front answers on its plain
+// port; it is an error when it does not.
+func launch(t *testing.T, f *front, cfg object, within time.Duration) error {
+	t.Helper()
 	b, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -270,19 +312,18 @@ func startWith(t *testing.T, waf object, missing map[string]bool, edit func(obje
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
 	t.Cleanup(func() { cancel(); <-exited })
-	for end := time.Now().Add(90 * time.Second); time.Now().Before(end); {
+	for end := time.Now().Add(within); time.Now().Before(end); {
 		select {
 		case <-exited:
-			t.Fatalf("Envoy ended at its start: %s", tail(f.log.String()))
+			return fmt.Errorf("Envoy ended at its start: %s", tail(f.log.String()))
 		case <-time.After(200 * time.Millisecond):
 		}
 		if c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", f.http)); err == nil {
 			_ = c.Close()
-			return f
+			return nil
 		}
 	}
-	t.Fatalf("Envoy did not start: %s", tail(f.log.String()))
-	return nil
+	return fmt.Errorf("Envoy did not start: %s", tail(f.log.String()))
 }
 
 func tail(s string) string {

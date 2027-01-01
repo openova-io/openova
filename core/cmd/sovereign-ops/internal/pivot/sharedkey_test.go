@@ -31,7 +31,7 @@ func TestAMintedKeyIsNeverTheFirstOne(t *testing.T) {
 	w.setOwnKey(map[string]string{"access_key": bootKey["access_key"], "secret_key": ownKeyFix["secret_key"], "project_id": "another"})
 	_, err := w.run()
 	wantErr(t, err, "is the bootstrap key, which the parent holds")
-	if len(w.tofuArgs) != 0 {
+	if len(w.beyondFetch()) != 0 {
 		t.Errorf("a plan ran with it: %v", w.tofuArgs)
 	}
 }

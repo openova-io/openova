@@ -83,6 +83,7 @@ spec:
         retentionLimit: the most the in-cluster implementation offers
         list: buckets
         namespaceValue: seaweedfs.namespace
+        secondKey: true
     - blueprint: bp-object-bucket-managed
       namespace: catalyst-infra
       sharedInstance: bp-object-bucket-managed

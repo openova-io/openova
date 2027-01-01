@@ -15,6 +15,8 @@
 #     versioning: false                         context field of object-storage v1
 #     objectLock: false                         own field of this chart, true needs versioning: true
 #     retentionDays: 0                          context field; 0 = objects never expire
+#     bucketOf: <alias>                         own field of this chart: a second key, no bucket
+#     writePrefix: <name>/                      own field of this chart, only with bucketOf
 #
 # objectLock: true makes the bucket with S3 Object Lock, so an object put with a retain-until instant
 # in compliance mode cannot have its version deleted or its retention shortened through S3 before
@@ -27,6 +29,12 @@
 # hold no lock. The key of such a Context may also set the retention of its objects (action
 # PutObjectRetention); a key made before gets that action at the next run and stays the same key.
 # No default retention is set; the writer sends it with each object.
+#
+# bucketOf and writePrefix give a second program of the same consumer a key of its own: the Context makes
+# no bucket, its key reads the whole bucket of the consumer's Context with the alias bucketOf and writes
+# only the keys that begin with writePrefix; where that bucket has the lock, the key may set the retention
+# of the objects under writePrefix and of no other. That Context must be in this release; versioning,
+# objectLock and retentionDays belong to it and are refused here.
 buckets: []
 
 # The Organizations' Contexts on this shared instance: <Organization> -> <consumer namespace> ->

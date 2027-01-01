@@ -36,7 +36,7 @@ import "strings"
 //                                           never prunes it)
 //
 //    The scheme is SOURCE-DRIVEN on purpose. The earlier tree had the two
-//    mirrors name `vc-vcluster` (`reflects`). Reflector 7.1.288 records that
+//    mirrors name `vc-vcluster` (`reflects`). The copier of then, 7.1.288, records that
 //    binding only if the source exists when it handles the MIRROR's event
 //    (ResourceMirror.cs HandleUpsert: a missing source logs "could not be
 //    found" and returns before `_directReflectionCache` is filled). Flux

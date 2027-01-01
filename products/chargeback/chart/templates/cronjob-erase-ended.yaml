@@ -1,0 +1,113 @@
+{{- /*
+The daily run over the records past their keeping time (BSS-639). One CronJob
+starts `chargeback erase-ended` (cmd/chargeback/eraseended.go) once a day for
+the whole installation: the engine's image, service account and database role
+(SEC-300), and nothing else of the engine: no master key, no bus, no cloud
+endpoint, no API token.
+
+A run deletes everything that ended before it, so a missed or failed day is
+made up by the next run and a second run changes nothing. A failed run is a
+failed Job.
+
+The Job's Pods carry their own app.kubernetes.io/name: they are no endpoint of
+the engine's Service, and the engine's egress policy, which opens the internet,
+does not select them. What they need, DNS, the database of this namespace and
+OpenBao, the platform's policy chart admits to every Pod of the namespace
+(platform/network-policies/chart/templates/allow/chargeback.yaml).
+*/ -}}
+{{- $job := printf "%s-erase-ended" (include "chargeback.fullname" . | trunc 40 | trimSuffix "-") }}
+{{- $e := .Values.eraseEnded }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $job }}
+  labels:
+    {{- include "chargeback.labels" . | nindent 4 }}
+    app.kubernetes.io/component: erase-ended
+spec:
+  schedule: {{ $e.schedule | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  # A run that could not start at its time starts up to this much later.
+  startingDeadlineSeconds: {{ $e.startingDeadlineSeconds | int }}
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        # Flux applies this chart; the CronJob controller creates the Job.
+        app.kubernetes.io/managed-by: flux
+        app.kubernetes.io/name: {{ $job }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: erase-ended
+        catalyst.openova.io/blueprint: bp-chargeback
+    spec:
+      backoffLimit: 2
+      # Above the 15 minutes the program waits for its database user.
+      activeDeadlineSeconds: {{ $e.activeDeadlineSeconds | int }}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/managed-by: flux
+            app.kubernetes.io/name: {{ $job }}
+            app.kubernetes.io/instance: {{ .Release.Name }}
+            app.kubernetes.io/component: erase-ended
+            catalyst.openova.io/blueprint: bp-chargeback
+            policy.cilium.io/enforced: "true"
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "chargeback.serviceAccountName" . }}
+          automountServiceAccountToken: false
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: erase-ended
+              image: {{ include "chargeback.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              args: ["erase-ended"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              env:
+                # The server and the database, no credential: the user is read
+                # from OpenBao, as in deployment.yaml.
+                - name: DATABASE_URL
+                  value: {{ include "chargeback.databaseURL" . | quote }}
+                - name: DATABASE_OPENBAO_ROLE
+                  value: {{ include "chargeback.dbRole" . | quote }}
+                - name: OPENBAO_ADDR
+                  value: {{ ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) | quote }}
+                - name: OPENBAO_CA_FILE
+                  value: /etc/openbao-listener-ca/ca.crt
+              resources:
+                {{- toYaml $e.resources | nindent 16 }}
+              volumeMounts:
+                - name: openova-token
+                  mountPath: /var/run/secrets/openova-token
+                  readOnly: true
+                - name: openbao-listener-ca
+                  mountPath: /etc/openbao-listener-ca
+                  readOnly: true
+          volumes:
+            - name: openova-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      audience: openbao
+                      expirationSeconds: 3600
+            - name: openbao-listener-ca
+              configMap:
+                name: openbao-listener-ca
+                optional: true

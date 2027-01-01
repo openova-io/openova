@@ -513,7 +513,9 @@ func (r *Reconciler) reconcilePerOrgFlux(ctx context.Context, org *orgapi.Organi
 // any other error returns, and the caller keeps the finalizer. The Keycloak
 // release is NOT deleted here: Flux is the one writer of the Flux kinds
 // (ADR-0021 C6) and the controller's role grants only get, list and watch on
-// helmreleases. The teardown waits for it to be gone (awaitKeycloakReleaseGone).
+// helmreleases. The teardown waits for it to be gone (awaitKeycloakReleaseGone),
+// and then for the agent workers, which run outside the Organization's
+// namespace (awaitAgentWorkersGone).
 func (r *Reconciler) teardownPerOrgFlux(ctx context.Context, org *orgapi.Organization) error {
 	slug := org.Spec.Slug
 	if slug == "" {
@@ -583,6 +585,9 @@ func (r *Reconciler) teardownPerOrgFlux(ctx context.Context, org *orgapi.Organiz
 	if err := r.awaitKeycloakReleaseGone(ctx, org); err != nil {
 		return err
 	}
+	if err := r.awaitAgentWorkersGone(ctx, org); err != nil {
+		return err
+	}
 	r.Log.Info("torn down per-Org Flux loop in every region", "organization", slug)
 	return nil
 }
@@ -611,15 +616,18 @@ func (r *Reconciler) deleteOrgCertificate(ctx context.Context, slug string) erro
 var keycloakReleaseFluxWait = 15 * time.Minute
 
 // TeardownConditionType is the Organization's condition while its deletion
-// waits: for Flux (reason WaitingForFlux) or for the agent-space Deployment
-// (reason AgentSpaceWaitReason).
+// waits: for Flux (reason WaitingForFlux), for the agent workers (reason
+// AgentWorkersWaitReason) or for the agent-space Deployment (reason
+// AgentSpaceWaitReason).
 const TeardownConditionType = "Deleting"
 
-// fluxPruneWait is the teardown's answer while the Keycloak release is still
-// there: the caller keeps every finalizer, writes the message into the
-// Organization's status and sets one timer, at deadline. The release's delete
-// wakes it before that through the HelmRelease watch.
+// fluxPruneWait is the teardown's answer while the Keycloak release or the
+// agent workers are still there: the caller keeps every finalizer, writes reason
+// and message into the Organization's status and sets one timer, at deadline.
+// The delete of the object it waits for wakes it before that through that
+// object's watch.
 type fluxPruneWait struct {
+	reason   string
 	msg      string
 	deadline time.Time
 }
@@ -656,20 +664,15 @@ func (r *Reconciler) awaitKeycloakReleaseGone(ctx context.Context, org *orgapi.O
 			"organization", slug, "helmrelease", slug+"/"+name, "deadline", deadline.Format(time.RFC3339))
 		return nil
 	}
-	return &fluxPruneWait{deadline: deadline, msg: fmt.Sprintf(
+	return &fluxPruneWait{reason: "WaitingForFlux", deadline: deadline, msg: fmt.Sprintf(
 		"waiting for Flux to remove HelmRelease %s/%s: the region files are gone, the vcluster Kustomization prunes namespace %s and the namespace controller deletes the release; the deletion goes on without it at %s",
 		slug, name, slug, deadline.Format(time.RFC3339))}
 }
 
-// noteTeardownWait writes the wait into the Organization's status as the
-// condition TeardownConditionType. Best effort: a failed write only logs.
-func (r *Reconciler) noteTeardownWait(ctx context.Context, org *orgapi.Organization, msg string) {
-	r.noteTeardown(ctx, org, "WaitingForFlux", msg)
-}
-
-// noteTeardown writes condition TeardownConditionType with reason and msg.
-// patchStatus skips the write when neither changed, so a message that is the
-// same on every pass is written once.
+// noteTeardown writes condition TeardownConditionType with reason and msg into
+// the Organization's status. Best effort: a failed write only logs. patchStatus
+// skips the write when neither changed, so a message that is the same on every
+// pass is written once.
 func (r *Reconciler) noteTeardown(ctx context.Context, org *orgapi.Organization, reason, msg string) {
 	desired := org.Status
 	conds := make([]orgapi.Condition, 0, len(org.Status.Conditions)+1)

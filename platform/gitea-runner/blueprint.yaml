@@ -1,0 +1,40 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-gitea-runner
+spec:
+  version: 0.1.0
+  card:
+    title: Gitea Runner
+    summary: Runs each job of a pushed workflow in a Pod of its own and removes it when the job ends.
+    documentation: ./README.md
+    license: MIT
+    tags: [pipeline, runner, gitea]
+  visibility: unlisted              # part of the delivery pipeline, installed by a kit slot
+  class: platform-component
+  lifecycle: experimental
+  owner:
+    team: platform
+    contact: platform@openova.io
+  placementSchema:
+    modes: [single-region]
+    default: single-region          # beside the Gitea it takes its jobs from
+  manifests:
+    chart: ./chart
+  depends:
+    - blueprint: bp-gitea
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ''
+          clusters: [A]
+          roles:
+            A: singleton
+  endpoints: []
+  multiInstance:
+    enabled: false

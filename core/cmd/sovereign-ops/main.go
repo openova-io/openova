@@ -55,12 +55,14 @@ import (
 // decommission-check, which destroys nothing, share the scratch OpenBao of
 // restore-drill and run on the owner's machine, never in a Pod.
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
+	"agent-snapshot-key": capools.AgentSnapshotKeyMain,
 	"api-admission-gate": admissiongate.Main,
 	"bundle-load":        bundle.LoadMain,
 	"bundle-make":        bundle.MakeMain,
 	"actor-pools":        capools.ActorPoolsMain,
 	"ca-pools":           capools.Main,
 	"postgres-client-ca": capools.PostgresClientCAMain,
+	"capability-images":  releasesync.CapabilityImagesMain,
 	"closure-copy":       closure.Main,
 	"cloud-opening":      cloudopening.Main,
 	"decommission":       restore.DecommissionMain,

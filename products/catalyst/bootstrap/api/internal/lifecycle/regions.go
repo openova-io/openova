@@ -289,6 +289,10 @@ var variableClasses = map[string]varClass{
 	// provider_substitutes_yaml). The switch is left out with the range, so no
 	// document turns the controller on without a range; the kit's default is off.
 	"REGION_POD_CIDR": classLeftOut, "REGION_CLOUD_ROUTES": classLeftOut,
+	// Written into the primary region's document by the commit that adds a node
+	// pool with bounds (pools.go): a new region has no pool, and only the
+	// primary region can have one.
+	"REGION_NODE_AUTOSCALER": classLeftOut, "REGION_CLOUD_CONTROLLERS": classLeftOut,
 }
 
 // localConsume are the values that make a region consume its own registry
