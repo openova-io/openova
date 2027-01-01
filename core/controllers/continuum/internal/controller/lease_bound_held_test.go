@@ -160,7 +160,7 @@ func (s *rivalStore) Write(ctx context.Context, r Repo, p string, d []byte, sha,
 				s.t.Fatal(err)
 			}
 			was := 0
-			if old, _, _, _ := s.fakeStore.Read(ctx, r, p); old != nil {
+			if old, _, _, _ := s.Read(ctx, r, p); old != nil {
 				o, err := transition.ParseLease(old)
 				if err != nil {
 					s.t.Fatal(err)
@@ -249,7 +249,10 @@ func TestLeaseBound_ALostRenewalIsNotCounted(t *testing.T) {
 	st := &rivalStore{fakeStore: s.store, t: t, nth: 1}
 	ca.Store = st
 	for i := 0; i < 6 && st.rival == nil; i++ {
-		tick(&clock, ca)
+		if err := ca.Reconcile(context.Background()); err != nil {
+			t.Errorf("a lost race is no error: %v", err)
+		}
+		clock = clock.Add(10 * time.Second)
 	}
 	if st.rival == nil || st.region {
 		t.Fatalf("no renewal within a minute (region-file commit: %v)", st.region)
