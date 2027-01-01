@@ -11,10 +11,11 @@
 # and providers/<pack>/root/<name> of the kit, and every path "./clusters/_template/<root>" that a
 # file in such a folder names outside a comment line, the paths of the root's children. A root is
 # rendered by walking its kustomization.yaml: each listed file,
-# each listed folder (through its own kustomization.yaml), each patch file, and the
-# kustomization.yaml itself, so the text of an inline patch is compared too. A kustomization.yaml
-# may hold only the fields apiVersion, kind, resources and patches; any other field, a missing
-# file and a path outside clusters/_template cannot be judged.
+# each listed folder (through its own kustomization.yaml), each patch file, each file of a
+# configMapGenerator, and the kustomization.yaml itself, so the text of an inline patch and of an
+# images entry is compared too. A kustomization.yaml may hold only the fields apiVersion, kind,
+# resources, patches, configMapGenerator and images; any other field, a generator that reads an
+# env file, a missing file and a path outside clusters/_template cannot be judged.
 #
 # The model of Flux's substitution, per YAML document:
 #   - a document whose annotation or label kustomize.toolkit.fluxcd.io/substitute is "disabled"
@@ -70,7 +71,7 @@ KIT = "clusters/_template"
 FIXTURE = "tests/fixtures/variables/today.env"
 KIT_KEYS = "docs/contracts/c5-kit-keys.txt"
 DISABLED = "kustomize.toolkit.fluxcd.io/substitute"
-KUSTOMIZATION_FIELDS = {"apiVersion", "kind", "resources", "patches"}
+KUSTOMIZATION_FIELDS = {"apiVersion", "kind", "resources", "patches", "configMapGenerator", "images"}
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 PATH = re.compile(r"path: \./clusters/_template/([^\s'\"}]+)")
 ROOT_NAME = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
@@ -300,7 +301,7 @@ def files_of(kit, root):
             raise CannotJudge("%s/%s cannot be read: %s" % (KIT, k_rel, str(e).split("\n")[0]))
         if not isinstance(k, dict):
             raise CannotJudge("%s/%s is not a mapping" % (KIT, k_rel))
-        extra = sorted(set(k) - KUSTOMIZATION_FIELDS)
+        extra = sorted(set(k) - KUSTOMIZATION_FIELDS | {f for m in k.get("configMapGenerator") or [] for f in m if f in ("env", "envs")})
         if extra:
             raise CannotJudge("%s/%s uses %s, which this model does not render" % (KIT, k_rel, ", ".join(extra)))
         files.append(k_rel)
@@ -314,12 +315,12 @@ def files_of(kit, root):
                 files.append(p)
             else:
                 raise CannotJudge("%s/%s lists %s, which does not exist" % (KIT, k_rel, r))
-        for patch in k.get("patches") or []:
-            if isinstance(patch, dict) and "path" in patch:
-                p = inside(os.path.join(d, patch["path"]))
-                if not os.path.isfile(os.path.join(kit, p)):
-                    raise CannotJudge("%s/%s names patch %s, which does not exist" % (KIT, k_rel, patch["path"]))
-                files.append(p)
+        named = [patch["path"] for patch in k.get("patches") or [] if isinstance(patch, dict) and "path" in patch]
+        named += [f.split("=", 1)[-1] for m in k.get("configMapGenerator") or [] for f in m.get("files") or []]
+        for name in named:
+            files.append(inside(os.path.join(d, name)))
+            if not os.path.isfile(os.path.join(kit, files[-1])):
+                raise CannotJudge("%s/%s names %s, which does not exist" % (KIT, k_rel, name))
 
     walk(os.path.normpath(root), set())
     return files
@@ -459,7 +460,7 @@ def self_fixture(t):
     put(KIT_KEYS, "FQDN\nZONES\nFLAG\nEMPTY\n")
     put(KIT + "/apps/kustomization.yaml", "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - app.yaml\n  - shared\n")
     put(KIT + "/apps/app.yaml", APP)
-    put(KIT + "/apps/shared/kustomization.yaml", "resources:\n  - shared.yaml\n")
+    put(KIT + "/apps/shared/kustomization.yaml", "resources: [shared.yaml]\nimages: [{name: a, newTag: v1}]\nconfigMapGenerator: [{name: b, files: [c=../../edge/edge.yaml]}]\n")
     put(KIT + "/apps/shared/shared.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shared\ndata:\n  fqdn: ${FQDN}\n")
     put(KIT + "/edge/kustomization.yaml", "resources:\n  - edge.yaml\n")
     put(KIT + "/edge/edge.yaml", "kind: Gateway\nmetadata:\n  name: edge\nspec:\n  host: edge.${FQDN}\n")
@@ -487,8 +488,7 @@ def edit(t, rel, old, new):
 
 CASES = [
     # (what it shows, exit code, text the output holds, change)
-    ("an unchanged kit renders the same", 0, "every root renders the same", lambda t: None),
-    ("the roots come from the root folders and the paths their files name, not from a comment", 0,
+    ("an unchanged kit renders the same; the roots come from the root folders and the paths their files name, not from a comment", 0,
      "kit  region/follower same", lambda t: None),
     ("a literal turned into a kit key with the same value renders the same", 0, "every root renders the same",
      lambda t: edit(t, "apps/shared/shared.yaml", "fqdn: ${FQDN}", "fqdn: alpha.example.test")),
@@ -496,9 +496,7 @@ CASES = [
      "kit  apps DIFFERENT", lambda t: edit(t, "apps/app.yaml", "name: pull-secret", "name: ${PULL_SECRET}")),
     ("a literal turned into a key with the same default renders the same", 0, "every root renders the same",
      lambda t: edit(t, "apps/app.yaml", "name: pull-secret", "name: ${PULL_SECRET:=pull-secret}")),
-    ("a literal turned into a key with another value differs", 1, "full apps DIFFERENT",
-     lambda t: edit(t, "apps/app.yaml", "oci://registry.example.test/charts", "oci://${OTHER_HOST}/charts")),
-    ("the difference names the file and the object", 1, "differs: apps/app.yaml HelmRepository flux-system/charts",
+    ("a literal turned into a key with another value differs, and the file and the object are named", 1, "differs: apps/app.yaml HelmRepository flux-system/charts",
      lambda t: edit(t, "apps/app.yaml", "oci://registry.example.test/charts", "oci://${OTHER_HOST}/charts")),
     ("a plain change of a value differs", 1, "full apps DIFFERENT",
      lambda t: edit(t, "apps/shared/shared.yaml", "name: shared", "name: shared-2")),
@@ -527,6 +525,9 @@ CASES = [
     ("a file added to a root differs", 1, "only in the working tree: apps/extra.yaml",
      lambda t: (edit(t, "apps/kustomization.yaml", "  - shared\n", "  - shared\n  - extra.yaml\n"),
                 open(os.path.join(t, KIT, "apps/extra.yaml"), "w").write("kind: ConfigMap\nmetadata:\n  name: extra\n"))),
+    ("a file that a configMapGenerator reads is compared", 1, "full apps DIFFERENT", lambda t: edit(t, "edge/edge.yaml", "name: edge", "name: edge-2")),
+    ("an images entry is compared", 1, "full apps DIFFERENT", lambda t: edit(t, "apps/shared/kustomization.yaml", "newTag: v1", "newTag: v2")),
+    ("a generator that reads an env file cannot be judged", 2, "uses envs", lambda t: edit(t, "apps/shared/kustomization.yaml", "files:", "envs:")),
     ("a field of kustomization.yaml that the model does not render cannot be judged", 2, "uses namePrefix",
      lambda t: edit(t, "apps/kustomization.yaml", "kind: Kustomization\n", "kind: Kustomization\nnamePrefix: x-\n")),
     ("a listed file that does not exist cannot be judged", 2, "lists gone.yaml, which does not exist",
@@ -593,7 +594,7 @@ def self_test():
             sys.stdout = stdout
         lines = buf.getvalue().rstrip().split("\n")
         name = "--print prints one line per value set and root"
-        if code == 0 and len(lines) == 20 and lines[0].startswith("full apps ") and lines[0].endswith(" 5"):
+        if code == 0 and len(lines) == 20 and lines[0].startswith("full apps ") and lines[0].endswith(" 6"):
             print("ok    %s" % name)
         else:
             failed += 1

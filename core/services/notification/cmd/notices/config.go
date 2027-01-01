@@ -36,6 +36,7 @@ type config struct {
 	Limits      quota.Limits
 	Mail        mail.Config
 	Parent      parent.Config
+	Reserved    []string // domains that no product may send from
 }
 
 // databaseConfig is the address of the database and, apart from it, the folder
@@ -83,6 +84,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 			Local:       r.rate("NOTIFICATION_QUOTA_LOCAL", quota.Rate{Burst: 20, Every: 5 * time.Second}),
 		},
 	}
+	c.Reserved = r.list("NOTIFICATION_RESERVED_DOMAINS")
 	switch c.Mode {
 	case modeOwn:
 		// Without a mail server the service starts all the same: it has no
@@ -96,6 +98,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 				UserFile:     r.need("NOTIFICATION_MAIL_USER_FILE"),
 				PasswordFile: r.need("NOTIFICATION_MAIL_PASSWORD_FILE"),
 			}
+			c.Reserved = append(c.Reserved, c.Mail.Domains()...)
 		}
 	case modeParent:
 		c.Parent = parent.Config{

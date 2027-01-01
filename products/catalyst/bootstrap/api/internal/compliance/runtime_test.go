@@ -66,7 +66,9 @@ func runtimeFixture(t *testing.T, src RuntimeSource) *ReadModel {
 	org := func(k SubjectKey, app string) Subject {
 		return Subject{Key: k, Organization: "acme", Environment: "acme-prod", EnvironmentType: "prod", Application: app, Exposure: "production"}
 	}
-	f := func(k SubjectKey) Finding { return Finding{Check: "replicas", Source: SourceKyverno, Subject: k, Result: Pass, ObservedAt: runtimeNow} }
+	f := func(k SubjectKey) Finding {
+		return Finding{Check: "replicas", Source: SourceKyverno, Subject: k, Result: Pass, ObservedAt: runtimeNow}
+	}
 	by := map[string][]Finding{"r": {f(web), f(db), f(wl("kube-system", "coredns")), f(wl("monitoring", "prom"))}}
 	rm := NewReadModel(nil, runtimeClock{factsResolver{web: org(web, "web"), db: org(db, "db")}}, fakeAdapter{by: by})
 	m := testModel()

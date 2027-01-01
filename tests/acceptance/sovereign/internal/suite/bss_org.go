@@ -76,8 +76,12 @@ type onboardWaits struct {
 	every                    time.Duration // between two looks
 }
 
+// gone: a removal with agent snapshots reads their store empty twice, five
+// minutes apart, each pass up to two minutes and tried again after at most
+// thirty seconds (agent_snapshots.go of the organization controller); ten
+// minutes are left for the rest. The wait ends as soon as nothing is left.
 var onboardDefaultWaits = onboardWaits{mail: 5 * time.Minute, ready: 30 * time.Minute,
-	price: 5 * time.Minute, gone: 10 * time.Minute, every: 15 * time.Second}
+	price: 5 * time.Minute, gone: 20 * time.Minute, every: 15 * time.Second}
 
 // codeReader reads the sign-in code mailed to an address. storefront.Mailbox
 // is one; it answers storefront.ErrNoMail while none has arrived.

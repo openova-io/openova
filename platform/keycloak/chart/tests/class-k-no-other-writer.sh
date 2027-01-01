@@ -37,7 +37,7 @@ pass() { echo "  PASS  $1"; }
 fail() { echo "  FAIL  $1"; FAIL=1; }
 die() { echo "FAIL: $*" >&2; exit 1; }
 
-NAMES=(keycloak-admin catalyst-pin-broker catalyst-api-server)
+NAMES=(keycloak-admin catalyst-pin-broker catalyst-api-server organization-realms)
 
 [ -f "$SLOT" ] || die "no slot file at $SLOT (set SLOT)"
 cd "$CHART_DIR"

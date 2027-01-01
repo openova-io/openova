@@ -303,6 +303,16 @@ on, except on a host with `requestBody: pass` and for gRPC, which mode `block`
 refuses unless the object allows it (`requestBody` in the definition
 `WebApplicationFirewall`).
 
+That listener needs the filter file which the DaemonSet `coraza-filter`
+(`catalystOverlay.corazaFilter`) writes on each edge node. Envoy refuses the
+whole listener when the file is missing or damaged, whatever `failureMode` says:
+`open` covers a filter that crashes while it runs and nothing else. So the
+listener goes only to an edge node that a second DaemonSet, `coraza-filter-node`,
+has labelled `catalyst.openova.io/coraza-filter=placed`. Never switch
+`corazaFilter.enabled` off while the firewall is on. Switching it on and off, and
+what a sovereign-admin sees: section 16 of
+[`docs/RUNBOOKS.md`](../../docs/RUNBOOKS.md).
+
 `cilium-operator` reads these settings at its start, so
 `cilium.operator.rollOutPods` restarts it when they change. Neither the proxy nor
 the agent restarts. The changed listener reaches the running proxy, which closes

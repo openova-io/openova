@@ -16,7 +16,7 @@
 //     to a newer session), and issuedAt for the per-email rate-limit
 //     window.
 //   - Mutations are mutex-guarded; the read-modify-write semantics on
-//     verify (increment attempts, drop on 3rd wrong) MUST be atomic.
+//     verify (increment attempts, take the code on 3rd wrong) MUST be atomic.
 //   - A background sweeper deletes expired entries every minute so a
 //     long-running Pod doesn't accumulate dead PINs forever.
 package handler
@@ -38,7 +38,7 @@ const pinTTL = signinmail.CodeTTL
 const pinIssueCooldown = 60 * time.Second
 
 // pinMaxAttempts — number of wrong PIN entries allowed before the entry
-// is destroyed and the operator must request a new code. 3 attempts is
+// loses its code and a new code must be requested. 3 attempts is
 // standard for bank/Google verification flows.
 const pinMaxAttempts = 3
 
@@ -181,7 +181,7 @@ type verifyResult int
 
 const (
 	verifyOK              verifyResult = iota // PIN matched; entry consumed
-	verifyNotFound                            // no entry for email
+	verifyNotFound                            // no code waits for email
 	verifyExpired                             // entry exists but TTL elapsed
 	verifyWrongPIN                            // mismatch, attempts left
 	verifyAttemptsLocked                      // mismatch, no attempts left
@@ -191,8 +191,10 @@ const (
 // verify atomically validates a PIN attempt for the given email +
 // requestId. On match the entry is deleted (single-use). On wrong PIN
 // the attempts counter is incremented; if the counter reaches
-// pinMaxAttempts the entry is deleted and verifyAttemptsLocked is
-// returned so the operator must request a new code.
+// pinMaxAttempts the code is taken and verifyAttemptsLocked is returned so
+// a new code must be requested. The entry stays without a code until its
+// expiry, so the wait of pinIssueCooldown holds after the last wrong try. An
+// entry without a code (this one, or tryReserve's) is not compared or counted.
 //
 // requestId is required so a tab that observed an old issue can't replay
 // the verify against a freshly-issued PIN.
@@ -201,7 +203,7 @@ func (s *pinStore) verify(email, pin, requestID string) (verifyResult, int) {
 	defer s.mu.Unlock()
 	key := normalizePinKey(email)
 	e, ok := s.entries[key]
-	if !ok {
+	if !ok || e.pin == "" {
 		return verifyNotFound, 0
 	}
 	if !s.now().Before(e.expiresAt) {
@@ -217,7 +219,7 @@ func (s *pinStore) verify(email, pin, requestID string) (verifyResult, int) {
 	}
 	e.attempts++
 	if e.attempts >= pinMaxAttempts {
-		delete(s.entries, key)
+		e.pin = ""
 		return verifyAttemptsLocked, 0
 	}
 	remaining := pinMaxAttempts - e.attempts

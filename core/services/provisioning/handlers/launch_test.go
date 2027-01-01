@@ -123,7 +123,7 @@ func (m *memProvisions) EndProvision(_ context.Context, id string, p *store.Prov
 	if r == nil {
 		return false, nil
 	}
-	r.Status, r.Refused, r.Progress = p.Status, p.Refused, p.Progress
+	r.Status, r.Refused, r.Progress, r.EndedBy = p.Status, p.Refused, p.Progress, p.EndedBy
 	r.Steps = append([]store.ProvisionStep(nil), p.Steps...)
 	return true, nil
 }

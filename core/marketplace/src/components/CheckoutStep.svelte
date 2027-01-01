@@ -1,15 +1,16 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
+  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, sendCodeProblem, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
   import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
   import { ADDRESS_STRINGS as AS, checkAddress, isAlreadyPaid, loadPool, normalizeSlug, orderRefusal, otherAddress, poolProblem, type AddressCheck, type Pool } from '../lib/address';
-  import { formatOMR } from '../lib/currency';
+  import { CREDIT_CURRENCY, formatMoney, formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
-  import { alreadyOrdered, ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
-  import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
+  import { alreadyOrdered, anotherCreditCurrency, ATTEMPT_STRINGS, changedTotal, ColleaguesOrganization, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
+  import { creditCoversOrder, creditCurrencyProblem, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
+  import CorrectAddress from './CorrectAddress.svelte';
   import PinInput6 from './PinInput6.svelte';
 
   let cart = $state(readCart());
@@ -54,8 +55,10 @@
     return () => { stale = true; };
   });
   const totalCost = $derived(quote?.amount_baisa ?? 0);
+  // A figure of the quote, in the quote's own currency.
+  const priced = (amount: number) => formatMoney(amount, quote?.currency ?? 'OMR');
   // #6971 — the grow choice as the quote echoed it (the cart's until it answers).
-  const overage = $derived(overageSummary(quote, cart, null, formatOMR));
+  const overage = $derived(overageSummary(quote, cart, null, priced));
 
   let offerReads = $state(0); // raised to read the offer again
   $effect(() => {
@@ -84,21 +87,41 @@
   let codeExpiresInSec = $state<number | null>(null);
   let checkoutLoading = $state(false);
   let provisionError = $state('');
+  // Billing refused an order for its total: from then on the button names the
+  // total, so the press that agrees to the new one is a press on a named price.
+  let namesTotal = $state(false);
+  // The stored order that waits for another address of its owner.
+  let refusedOrder = $state<{ id: string; problem: string } | null>(null);
   // This customer's order that was sent and has no answer yet. While there is
   // one, the page offers only to ask for its answer: any other order now could
   // be a second payment for the same purchase.
   let unanswered = $state.raw<CheckoutAttempt | null>(null);
-  // The order of this same purchase that billing found: the customer opens its
-  // Organization, or says that he wants one more. Without a tenant the
-  // Organization exists but is not in his list, so it cannot be opened here.
-  let ordered = $state.raw<{ orderId: string; tenant: CheckoutAttempt['tenant'] | null; sameOrganization: boolean } | null>(null);
+  // The Organization that already is what the customer orders: billing found his
+  // order of this same purchase, or the name he typed is a colleague's. He opens
+  // it, or says that he wants one more.
+  type Ordered = {
+    // The earlier order of his that the next one comes on top of, if any.
+    orderId?: string;
+    // Null: it exists but is not in his list, so it cannot be opened here.
+    tenant: CheckoutAttempt['tenant'] | null;
+    sameOrganization: boolean;
+    unpaid?: boolean; // a colleague started it and nobody paid yet
+  };
+  let ordered = $state.raw<Ordered | null>(null);
   $effect(() => {
     unanswered = user ? unansweredCheckout(user.id) : null;
     ordered = null;
+    refusedOrder = null;
+    startDelayed = null;
   });
+  // The Organization whose order is paid and whose direct start failed. While it
+  // is set, the page offers nothing but to open it: no button pays again.
+  let startDelayed = $state.raw<CheckoutAttempt['tenant'] | null>(null);
+  // The button that was pressed is gone, so the focus goes to what replaced it.
+  const takeFocus = (node: HTMLElement) => node.focus();
   let tenantId = $state('');
   // The Organization whose order turned out to be paid already.
-  type Prepared = { id: string; slug: string; parent_domain?: string; console_host?: string };
+  type Prepared = { id: string; slug: string; parent_domain?: string; console_host?: string; owner_email_problem?: string };
   let paidOrganization = $state<Prepared | null>(null);
   let orgName = $state(cart.orgName || '');
   // Subdomain is validated in AddonsStep and persisted to cart there. Trust
@@ -196,10 +219,14 @@
     slugChecked = s;
     if (s.length < 3) { slugCheck = { status: 'invalid' }; return; }
     slugCheck = { status: 'checking' };
+    // The answer to an older question says nothing once a newer one was asked,
+    // also when only the customer changed and the address did not.
+    let stale = false;
     slugTimer = setTimeout(async () => {
       const answer = await checkAddress(s, domain, domains);
-      if (slugChecked === s && tld === domain) slugCheck = answer;
+      if (!stale) slugCheck = answer;
     }, 400);
+    return () => { stale = true; };
   });
 
   // Why the address on the page cannot be ordered, or null. It holds
@@ -212,6 +239,9 @@
     if (derivedSlug().length < 3) return AS.tooShort;
     return slugCheck.status === 'taken' ? slugCheck.reason : null;
   });
+  // A colleague's Organization is shown when he presses Purchase, so that he can
+  // open it: nothing is ordered under its name.
+  const purchaseHeld = $derived(addressProblem !== null && !(slugCheck.status === 'taken' && slugCheck.colleagues));
 
   // Check if already authenticated
   $effect(() => {
@@ -275,6 +305,13 @@
   // rules), or null. It holds Purchase: the order could only be refused. When
   // the credit could not be read there is no answer here and billing decides.
   const problem = $derived(quote && !creditReading ? paymentProblem(totalCost, balanceBaisa, voucher) : null);
+  // Credit cannot pay this offer at all, because it is kept in another currency:
+  // then no balance and no voucher helps, and the page has no button that orders.
+  let creditCurrency = $state(CREDIT_CURRENCY); // or what billing says it is
+  const unpayable = $derived(creditCurrencyProblem(quote, creditCurrency));
+  // What the one alert says. The page may open with an offer that cannot be paid:
+  // it is said when the credit is read, so the alert has stood in the page before.
+  const refusal = $derived(unpayable && !unanswered ? (creditReading ? '' : unpayable) : provisionError);
 
   function redirectToConsole(slug?: string) {
     const tok = localStorage.getItem('org-token') || '';
@@ -312,7 +349,7 @@
       codeExpiresInSec = typeof res?.expires_in_sec === 'number' ? res.expires_in_sec : null;
       authMode = 'verify';
     } catch (e: any) {
-      authError = e instanceof RateLimitError ? e.message : 'We could not send the code. Please try again in a minute.';
+      authError = sendCodeProblem(e);
     }
     authLoading = false;
   }
@@ -350,7 +387,7 @@
       pinResetCounter += 1;
       user = res.user;
     } catch (e: any) {
-      authError = e.message || 'Invalid code';
+      authError = e.message;
       // Clear the boxes so the user can retype without backspace-chasing.
       code = '';
       pinResetCounter += 1;
@@ -358,20 +395,32 @@
     authLoading = false;
   }
 
+  // Billing is not asked about it: for a member who may pay there the question
+  // would be an order. His own list already says whose it is.
+  async function refuseColleaguesName(slug: string) {
+    const theirs = (await readMyOrgs()).find((o) =>
+      o.slug === slug && o.status !== 'deleted' && o.owner_id && o.owner_id !== user?.id);
+    if (theirs) throw new ColleaguesOrganization(theirs);
+  }
+
   // Creates the Organization under exactly the address on the page. A taken
   // name is refused, never replaced by a numbered one.
-  async function createOrganization(slug: string, parentDomain: string, name: string, order: { packageSku: string; planId: string }, content: PurchaseContent): Promise<{ id: string; slug: string; parent_domain?: string; console_host?: string }> {
+  async function createOrganization(slug: string, parentDomain: string, name: string, order: { packageSku: string; planId: string }, content: PurchaseContent): Promise<Prepared> {
     let t: Awaited<ReturnType<typeof createTenant>>;
     try {
       t = await createTenantFor(slug, parentDomain, name, order);
     } catch (e: any) {
       const msg = String(e?.message || '');
-      // The name may be taken by this very purchase, paid in another tab
-      // since it was asked for: then billing's answer names that order.
-      if (msg.startsWith('409') && msg.includes('slug is already taken')) await refuseWhenOrdered(content);
+      if (msg.startsWith('409') && msg.includes('slug is already taken')) {
+        // The name may be taken by this very purchase, paid in another tab
+        // since it was asked for: then billing's answer names that order.
+        await refuseWhenOrdered(content);
+        // Or by a colleague: then he is shown that Organization.
+        await refuseColleaguesName(slug);
+      }
       throw e;
     }
-    return { id: t.id, slug: t.slug || slug, parent_domain: t.parent_domain, console_host: t.console_host };
+    return { id: t.id, slug: t.slug || slug, parent_domain: t.parent_domain, console_host: t.console_host, owner_email_problem: t.owner_email_problem };
   }
 
   function createTenantFor(slug: string, parentDomain: string, name: string, order: { packageSku: string; planId: string }) {
@@ -454,7 +503,7 @@
   // an answer nothing is sent, and the order stays kept.
   async function sendAgain(attempt: CheckoutAttempt) {
     if (!attempt.asksOnly) {
-      const { tenant_id, promo_code, ...content } = attempt.purchase;
+      const { tenant_id, promo_code, expected_total_baisa, expected_currency, expected_offer_version, ...content } = attempt.purchase;
       try {
         await askWhetherOrdered(content);
       } catch (e: any) {
@@ -486,7 +535,8 @@
         throw e;
       }
       endCheckoutAttempt(userId, attempt.key);
-      if (paid && attempt.purchase.promo_code) localStorage.removeItem('org-pending-voucher');
+      // Only his own payment spent the code, not the order of a colleague.
+      if (saysAlreadyPaid(e) && attempt.purchase.promo_code) localStorage.removeItem('org-pending-voucher');
       // Billing also answers for an Organization that was deleted meanwhile.
       const gone = repeated && await organizationGone(attempt.tenant.id);
       if (paid && !gone) {
@@ -511,7 +561,8 @@
     // Credit-covered: trigger provisioning directly. The order is placed and
     // paid, and billing starts the Organization from it too (order.placed),
     // so a failure here is not the order's: shown as one, it would make the
-    // customer press Purchase again and pay a second order.
+    // customer press Purchase again and pay a second order. The page says that
+    // the payment is kept and what happens next (startDelayed).
     // Not after a repeat: the order may be old, its Organization running, and
     // an app of that order removed since. A new run would wait for it and fail.
     if (!repeated) {
@@ -525,6 +576,10 @@
         });
       } catch (e) {
         console.warn('checkout: the direct start failed; the placed order starts the Organization', e);
+        clearCart();
+        checkoutLoading = false;
+        startDelayed = attempt.tenant;
+        return;
       }
     }
     openOrganization(attempt.tenant);
@@ -544,8 +599,9 @@
   // new one, so then the order goes on by itself. An Organization that is not in
   // his list although billing knows that it exists is such a reason: a second
   // payment needs his press. "asked" is the Organization this order was for, if
-  // it had one.
-  async function showOrdered(earlier: EarlierOrder, asked?: string) {
+  // it had one; "agreed" is the quote he pressed at, which the order that goes on
+  // by itself keeps: a new price needs his press too.
+  async function showOrdered(earlier: EarlierOrder, agreed: QuoteResponse, asked?: string) {
     const ids = [earlier.tenantId, ...earlier.olderTenantIds];
     let tenant: Tenant | undefined;
     try {
@@ -567,12 +623,12 @@
     else if (ids.some((id) => earlier.livingTenantIds.includes(id))) {
       ordered = { orderId: earlier.orderId, tenant: null, sameOrganization: false };
     }
-    else await handleCheckout(earlier.orderId);
+    else await handleCheckout(earlier.orderId, agreed);
   }
 
   async function readMyOrgs() {
     try {
-      return await getMyOrgs();
+      return (await getMyOrgs()) ?? [];
     } catch {
       throw new Error(ATTEMPT_STRINGS.orgsUnread);
     }
@@ -613,8 +669,25 @@
     checkoutLoading = false;
   }
 
+  // Said before the payment: the order could not be finished after it.
+  function asksForAddress(org: Prepared): boolean {
+    if (!org.owner_email_problem) return false;
+    refusedOrder = { id: org.id, problem: org.owner_email_problem };
+    checkoutLoading = false;
+    return true;
+  }
+
+  // An order that was paid before goes on by itself: it is followed, never
+  // paid a second time. One that was not is paid with the Purchase button.
+  function addressCorrected(org: Tenant) {
+    refusedOrder = null;
+    if (org.status !== 'pending_payment') openOrganization(org);
+  }
+
   // "besides" is the earlier order of this purchase that this one comes on top of.
-  async function handleCheckout(besides?: string) {
+  // "agreed" is the quote the customer said yes to: the one on the page at his
+  // press. It is read here, before the cart below is priced again.
+  async function handleCheckout(besides?: string, agreed = quote) {
     if (!user) return;
     // The second press of a double click arrives before the button is redrawn
     // as disabled: the first one is already ordering.
@@ -622,7 +695,9 @@
     provisionError = '';
     paidOrganization = null;
     if (changedElsewhere(user.id)) return;
+    const offered = ordered; // the panel with "Order one more", if that was pressed
     ordered = null;
+    refusedOrder = null;
     const slug = derivedSlug();
     const domain = tld;
     const address = `${slug}.${domain}`;
@@ -639,7 +714,8 @@
     // The total on the page priced one request; an order for any other cart
     // (another tab changed it after the quote) is not sent. The cart assigned
     // above prices again; the customer reads the new total and presses again.
-    if (JSON.stringify(quoteRequestFor(order.cart)) !== quotedKey) {
+    const pricedKey = JSON.stringify(quoteRequestFor(order.cart));
+    if (!agreed || pricedKey !== quotedKey) {
       provisionError = CART_STRINGS.changed;
       return;
     }
@@ -648,8 +724,8 @@
       provisionError = AS.changed;
       return;
     }
-    if (addressProblem) {
-      provisionError = addressProblem;
+    if (purchaseHeld) {
+      provisionError = addressProblem ?? '';
       return;
     }
     checkoutLoading = true;
@@ -685,6 +761,7 @@
         // stop here. Creating another one would order it a second time.
         const match = (await readMyOrgs()).find(o => o.id === cachedTenantId && o.status !== 'deleted');
         if (match) {
+          if (asksForAddress(match)) return;
           tenant = { id: match.id, slug: match.slug || slug, parent_domain: match.parent_domain, console_host: match.console_host };
         } else {
           localStorage.removeItem(cartKey);
@@ -709,6 +786,7 @@
       }
       localStorage.setItem(cartKey, tenant.id);
       tenantId = askedFor = tenant.id;
+      if (asksForAddress(tenant)) return;
 
       // Step 2: Billing checkout — billing redeems the voucher into the credit
       // balance and settles the order from credit, or refuses the order and
@@ -716,7 +794,10 @@
       // the code if the user entered one, as billing stores it when the
       // preview told us.
       const trimmedPromo = voucher?.kind === 'usable' ? voucher.code : promoCode.trim();
-      const purchase: CheckoutRequest = { ...content, tenant_id: tenant.id, promo_code: trimmedPromo || undefined };
+      const purchase: CheckoutRequest = {
+        ...content, tenant_id: tenant.id, promo_code: trimmedPromo || undefined,
+        expected_total_baisa: agreed.amount_baisa, expected_currency: agreed.currency, expected_offer_version: agreed.offer_version,
+      };
       // Another tab may have ordered while this one read and created.
       if (changedElsewhere(user.id)) {
         checkoutLoading = false;
@@ -725,9 +806,20 @@
       sent = keepCheckoutAttempt(user.id, purchase, tenant);
       await sendAttempt(user.id, sent, false);
     } catch (e: any) {
+      if (e instanceof ColleaguesOrganization) {
+        const { id, slug, console_host, status } = e.tenant;
+        ordered = {
+          orderId: besides,
+          tenant: { id, slug, console_host },
+          sameOrganization: true,
+          unpaid: status === 'pending_payment',
+        };
+        checkoutLoading = false;
+        return;
+      }
       const earlier = alreadyOrdered(e);
       if (earlier && earlier.orderId !== besides) {
-        await showOrdered(earlier, askedFor);
+        await showOrdered(earlier, agreed, askedFor);
         return;
       }
       // The panel of the unanswered order says what happened and what to do.
@@ -745,6 +837,26 @@
         // code this customer already used: count it no longer.
         voucher = { kind: 'refused', problem: e.problem };
         voucherError = null;
+      }
+      const otherCurrency = anotherCreditCurrency(e);
+      if (otherCurrency) creditCurrency = otherCurrency.creditCurrency;
+      const now = changedTotal(e) ?? otherCurrency?.quote;
+      if (now) {
+        // Nothing is ordered until the customer presses at the new total, and
+        // nothing at all when his credit cannot pay it.
+        if (JSON.stringify(quoteRequestFor(cart)) === pricedKey) {
+          quote = now;
+          quotedKey = pricedKey;
+        }
+        namesTotal = true;
+        const [from, to] = [agreed, now].map((q) => formatMoney(q.amount_baisa, q.currency));
+        const unitWord: Record<string, string> = PACKAGE_STRINGS.grow.unitWord;
+        const rates = now.overage_mode === 'grow' ? now.overage_rates ?? [] : [];
+        provisionError = creditCurrencyProblem(now, creditCurrency) ?? [
+          from === to ? CART_STRINGS.offerChanged(to) : CART_STRINGS.totalChanged(from, to),
+          ...(rates.length ? [CART_STRINGS.usageRates(rates.map((r) => `${now.currency} ${r.price_month} per ${unitWord[r.key] ?? r.unit}`))] : []),
+        ].join(' ');
+        ordered = offered;
       }
       checkoutLoading = false;
     }
@@ -881,7 +993,13 @@
           </div>
         </div>
 
-        {#if unanswered}
+        {#if startDelayed}
+          <div class="mb-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4" role="status" data-testid="checkout-start-delayed">
+            <h2 tabindex="-1" use:takeFocus class="text-sm font-medium text-[var(--color-text-strong)]">{ATTEMPT_STRINGS.startDelayedTitle}</h2>
+            <p class="mt-2 text-sm text-[var(--color-text)]">Organization: <span class="font-medium">{startDelayed.slug}</span></p>
+            <p class="mt-2 text-sm text-[var(--color-text)]">{ATTEMPT_STRINGS.startDelayedDetail}</p>
+          </div>
+        {:else if unanswered}
           <div class="mb-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4" role="status" data-testid="checkout-unanswered">
             <p class="text-sm font-medium text-[var(--color-text-strong)]">{ATTEMPT_STRINGS.title}</p>
             <p class="mt-2 text-sm text-[var(--color-text)]">Organization: <span class="font-medium">{unanswered.tenant.slug}</span></p>
@@ -890,10 +1008,10 @@
         {:else}
         {#if ordered}
           <div class="mb-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4" role="status" data-testid="checkout-ordered">
-            <p class="text-sm font-medium text-[var(--color-text-strong)]">{ordered.sameOrganization ? ATTEMPT_STRINGS.organizationOrderedTitle : ATTEMPT_STRINGS.orderedTitle}</p>
+            <p class="text-sm font-medium text-[var(--color-text-strong)]">{ordered.unpaid ? ATTEMPT_STRINGS.organizationUnpaidTitle : ordered.sameOrganization ? ATTEMPT_STRINGS.organizationOrderedTitle : ATTEMPT_STRINGS.orderedTitle}</p>
             {#if ordered.tenant}
             <p class="mt-2 text-sm text-[var(--color-text)]">Organization: <span class="font-medium">{ordered.tenant.slug}</span></p>
-            <p class="mt-2 text-xs text-[var(--color-text-dim)]">{ordered.sameOrganization ? ATTEMPT_STRINGS.organizationOrderedDetail : ATTEMPT_STRINGS.orderedDetail}</p>
+            <p class="mt-2 text-xs text-[var(--color-text-dim)]">{ordered.unpaid ? ATTEMPT_STRINGS.organizationUnpaidDetail : ordered.sameOrganization ? ATTEMPT_STRINGS.organizationOrderedDetail : ATTEMPT_STRINGS.orderedDetail}</p>
             {:else}
             <p class="mt-2 text-xs text-[var(--color-text-dim)]">{ATTEMPT_STRINGS.orderedUnlistedDetail}</p>
             {/if}
@@ -973,7 +1091,7 @@
           <div class="flex flex-col gap-2 text-sm">
             <div class="flex justify-between">
               <span class="text-[var(--color-text-dim)]">Plan · {selectedPackage?.name || cart.planName || '—'}</span>
-              <span class="text-[var(--color-text)]" data-testid="checkout-plan-amount">{quote ? formatOMR(quote.plan_amount_baisa) : QUOTE_STRINGS.pending}</span>
+              <span class="text-[var(--color-text)]" data-testid="checkout-plan-amount">{quote ? priced(quote.plan_amount_baisa) : QUOTE_STRINGS.pending}</span>
             </div>
             <div class="flex justify-between">
               <span class="text-[var(--color-text-dim)]">Apps ({cart.apps.length})</span>
@@ -983,19 +1101,19 @@
               {#each quote.lines as line (line.sku)}
                 <div class="flex justify-between" data-testid="checkout-package-addon-{line.sku}">
                   <span class="text-[var(--color-text-dim)]">+ {line.name}</span>
-                  <span class="text-[var(--color-text)]">{line.redundant ? QUOTE_STRINGS.included : formatOMR(line.amount_baisa)}</span>
+                  <span class="text-[var(--color-text)]">{line.redundant ? QUOTE_STRINGS.included : priced(line.amount_baisa)}</span>
                 </div>
               {/each}
               {#if quote.topology_amount_baisa > 0}
                 <div class="flex justify-between">
                   <span class="text-[var(--color-text-dim)]">+ Active hot-standby (BCP)</span>
-                  <span class="text-[var(--color-text)]">{formatOMR(quote.topology_amount_baisa)}</span>
+                  <span class="text-[var(--color-text)]">{priced(quote.topology_amount_baisa)}</span>
                 </div>
               {/if}
             {/if}
             <div class="mt-1 flex justify-between border-t border-dashed border-[var(--color-border)] pt-2 font-semibold">
               <span class="text-[var(--color-text-strong)]">Total (monthly)</span>
-              <span class="text-[var(--color-text-strong)]" data-testid="checkout-total">{quote ? formatOMR(quote.amount_baisa) : QUOTE_STRINGS.pending}</span>
+              <span class="text-[var(--color-text-strong)]" data-testid="checkout-total">{quote ? priced(quote.amount_baisa) : QUOTE_STRINGS.pending}</span>
             </div>
             {#if quoteError}
               <p class="text-xs text-[var(--color-danger)]" data-testid="checkout-quote-error">{QUOTE_STRINGS.unavailable}</p>
@@ -1019,14 +1137,16 @@
                 <span>Credit available</span>
                 <span>{formatOMR(-creditBaisa)}</span>
               </div>
+              {#if !unpayable}
               <div class="flex justify-between border-t border-dashed border-[var(--color-border)] pt-2 text-sm font-semibold">
                 <span class="text-[var(--color-text-strong)]">{problem && !creditCovers ? 'Still missing' : 'Due now'}</span>
                 <span class="text-[var(--color-text-strong)]">
-                  {formatOMR(Math.max(0, totalCost - creditBaisa))}
+                  {priced(Math.max(0, totalCost - creditBaisa))}
                 </span>
               </div>
               {#if creditCovers}
                 <p class="text-xs text-[var(--color-success)]">✓ Credit covers this order — no card charge needed.</p>
+              {/if}
               {/if}
             {/if}
             {#if creditError}
@@ -1040,7 +1160,7 @@
         <!-- How the order is paid: from credit — the balance plus this voucher,
              the only payment billing takes. Stays visible on a fully-covered
              order so a mistyped code can still be corrected or cleared. -->
-        {#if totalCost > 0 || problem}
+        {#if !unpayable && (totalCost > 0 || problem)}
           <div class="mb-6">
             <div class="mt-4 rounded-xl border border-dashed border-[var(--color-border)] bg-[var(--color-bg)] p-3">
               <label class="flex items-center gap-2 text-xs font-medium text-[var(--color-text-dim)]">
@@ -1067,9 +1187,10 @@
 
         {/if}
 
-        {#if provisionError}
-          <p class="mb-4 text-center text-sm text-[var(--color-danger)]" data-testid="checkout-error">{provisionError}</p>
-        {/if}
+        <!-- The one place of a refusal. It stands here empty from the start and
+             only its text changes: a screen reader announces a change inside an
+             alert it knows, not surely an alert that arrives with its text. -->
+        <p class={[refusal && 'mb-4', 'text-center text-sm text-[var(--color-danger)]']} role="alert" data-testid="checkout-error">{refusal}</p>
         {#if paidOrganization}
           {@const paid = paidOrganization}
           <div class="mb-4 text-center text-sm text-[var(--color-text)]" role="status" data-testid="checkout-paid-next">
@@ -1082,7 +1203,19 @@
           </div>
         {/if}
 
-        {#if unanswered}
+        {#if startDelayed}
+        <button
+          type="button"
+          onclick={() => startDelayed && openOrganization(startDelayed)}
+          class="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
+        >
+          {ATTEMPT_STRINGS.openOrdered}
+        </button>
+        {:else if refusedOrder}
+          <div class="mb-4">
+            <CorrectAddress orgId={refusedOrder.id} problem={refusedOrder.problem} onCorrected={addressCorrected} />
+          </div>
+        {:else if unanswered}
         <button
           onclick={handleUnanswered}
           disabled={checkoutLoading}
@@ -1091,7 +1224,7 @@
           {checkoutLoading ? 'Processing…' : ATTEMPT_STRINGS.button}
         </button>
         {:else if ordered}
-        {#if ordered.tenant}
+        {#if ordered.tenant && !ordered.unpaid}
         <button
           onclick={() => ordered?.tenant && openOrganization(ordered.tenant)}
           class="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
@@ -1099,17 +1232,19 @@
           {ATTEMPT_STRINGS.openOrdered}
         </button>
         {/if}
+        {#if !unpayable}
         <button
           onclick={() => handleCheckout(ordered?.orderId)}
           disabled={!quote || creditReading || problem !== null || pool.state === 'loading' || addressProblem !== null}
           class="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--color-border)] px-6 py-3.5 text-sm font-semibold text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg)] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {ATTEMPT_STRINGS.orderOneMore} · {formatOMR(totalCost)}
+          {ATTEMPT_STRINGS.orderOneMore} · {priced(totalCost)}
         </button>
-        {:else}
+        {/if}
+        {:else if !unpayable}
         <button
           onclick={() => handleCheckout()}
-          disabled={checkoutLoading || !cart.packageSku || cart.apps.length === 0 || !quote || creditReading || problem !== null || pool.state === 'loading' || addressProblem !== null}
+          disabled={checkoutLoading || !cart.packageSku || cart.apps.length === 0 || !quote || creditReading || problem !== null || pool.state === 'loading' || purchaseHeld}
           class="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
         >
           {#if checkoutLoading}
@@ -1120,7 +1255,7 @@
           {:else if creditReading}
             Checking your credit…
           {:else if totalCost === 0 || creditCovers}
-            Launch my Organization
+            Launch my Organization{namesTotal ? ` · ${priced(totalCost)}` : ''}
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6"/>
             </svg>
@@ -1128,7 +1263,7 @@
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/>
             </svg>
-            Purchase · {formatOMR(totalCost)}
+            Purchase · {priced(totalCost)}
           {/if}
         </button>
         <p class="mt-3 text-center text-[11px] text-[var(--color-text-dimmer)]">

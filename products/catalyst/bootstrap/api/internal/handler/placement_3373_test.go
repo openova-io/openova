@@ -270,12 +270,12 @@ func TestNewApplicationUnstructured_DottedOrgSlugsNamespace(t *testing.T) {
 
 func TestNewApplicationCRFromSeed_DottedOrgSlugsNamespace(t *testing.T) {
 	seed := instances.ApplicationSeed{
-		Name:      "obs",
+		Name:        "obs",
 		Namespace:   "hw165.omani.works", // instances.Build sets Namespace = Org (the FQDN)
 		Environment: "hw165-prod",
 		Blueprint:   "bp-grafana",
-		Topology:  "singleton",
-		Labels:    map[string]string{"catalyst.openova.io/organization": "hw165.omani.works"},
+		Topology:    "singleton",
+		Labels:      map[string]string{"catalyst.openova.io/organization": "hw165.omani.works"},
 	}
 	obj := newApplicationCRFromSeed(seed)
 	if ns := obj.GetNamespace(); ns != "hw165-omani-works" {

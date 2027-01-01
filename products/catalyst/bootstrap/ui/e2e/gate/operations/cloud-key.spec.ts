@@ -136,6 +136,7 @@ const REASONS: [string, Record<string, unknown>, Record<string, unknown>, string
   ['reader-held', {}, {}, 'still holds the old key'],
   ['still-used', REPLACED, {}, 'with the old key whose ID ends in WXYZ'],
   ['use-unreadable', REPLACED, CONFIRM, 'could not prove that the old key whose ID ends in WXYZ is unused'],
+  ['cloud-not-measured', REPLACED, {}, 'does not end the old key whose ID ends in WXYZ yet'],
   ['end-refused', REPLACED, DELETE, 'did not let it end the old one'],
   ['first-key-still-valid', REPLACED, DELETE, 'still accepts the old one'],
 ]

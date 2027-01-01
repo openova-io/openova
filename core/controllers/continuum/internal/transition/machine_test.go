@@ -252,7 +252,7 @@ func (w *world) run(g Group, rec *Record, p Policy, maxTicks int) (Result, *Reco
 }
 
 // Here the commits reach a surviving region also when any one is lost.
-var policy = Policy{RegionLoss: 2 * time.Minute, PhaseTimeout: 5 * time.Minute, GitWriterMoves: true}
+var policy = Policy{RegionLoss: 2 * time.Minute, PhaseTimeout: 5 * time.Minute, GitRegion: "git"}
 
 func wp(regions ...string) Member {
 	return Member{Name: "dr-wp", Namespace: "acme", App: "wp", Stateful: true, Regions: regions, DependsOn: []string{"dr-db"}}

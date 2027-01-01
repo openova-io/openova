@@ -4,17 +4,17 @@
 // from the live CNPG cluster-pair / Continuum CRs — never a synthesized
 // healthy shape. This file locks the four honest states:
 //
-//   pair-healthy    — standbyAvailable:true, standby-available gate Pass.
-//   standby-absent  — standbyAvailable:false, standby-available gate Fail
-//                     (critical), replicaPromotable forced false, streaming
-//                     "interrupted" (the #4901 region-kill shape — the stored
-//                     CR status stays green through the outage, so the
-//                     endpoint cross-checks the replica half itself).
-//   unverifiable    — standbyAvailable OMITTED + an explicit Warn gate for
-//                     continuums with no resolvable cnpg pair (dr-spine /
-//                     openbao-raft) — honest-unknown, never fabricated Pass.
-//   no-pair         — source:"pending" honest-empty (locked by the #4551 /
-//                     #4930 suites).
+//	pair-healthy    — standbyAvailable:true, standby-available gate Pass.
+//	standby-absent  — standbyAvailable:false, standby-available gate Fail
+//	                  (critical), replicaPromotable forced false, streaming
+//	                  "interrupted" (the #4901 region-kill shape — the stored
+//	                  CR status stays green through the outage, so the
+//	                  endpoint cross-checks the replica half itself).
+//	unverifiable    — standbyAvailable OMITTED + an explicit Warn gate for
+//	                  continuums with no resolvable cnpg pair (dr-spine /
+//	                  openbao-raft) — honest-unknown, never fabricated Pass.
+//	no-pair         — source:"pending" honest-empty (locked by the #4551 /
+//	                  #4930 suites).
 //
 // It also locks that enrichReplicationStatus no longer fabricates
 // streamingState:"streaming" / syncState:"async" / an all-Pass health-gate
@@ -53,8 +53,6 @@ func gateByName(t *testing.T, resp continuumReplicationStatus, name string) cont
 	t.Fatalf("health gate %q missing; got %+v", name, resp.HealthGates)
 	return continuumHealthGate{}
 }
-
-
 
 // unverifiable — a spine Continuum with NO cnpg pair must report the verdict
 // as UNKNOWN (standbyAvailable omitted) with an explicit Warn gate, and the
@@ -111,8 +109,6 @@ func TestReplicationStatus_SpineWithoutPairReportsUnknownNotFabricatedGreen(t *t
 		}
 	}
 }
-
-
 
 // roll-up — the sovereign-wide aggregate must count a verified-absent standby
 // as degraded and an unverifiable spine as UNKNOWN, never healthy. The old

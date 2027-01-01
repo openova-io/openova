@@ -12,6 +12,11 @@
 // bundle-load verifies the whole bundle before it writes a byte to the
 // region's registry, and it moves no channel tag: release-sync, run with an
 // empty origin, finds the loaded release and moves the channel.
+//
+// A bundle holds the whole release. --capabilities, the flag of closure-copy,
+// leaves out the images of the capabilities that are off: bundle-make needs it to
+// read a region, whose registry lacks them, and bundle-load needs the same for a
+// bundle made that way. Without it a bundle that lacks an image is refused.
 package bundle
 
 import (
@@ -29,9 +34,9 @@ import (
 
 const (
 	loadUsage = "usage: bundle-load --input <file> --to <host> --release-path <path> [--auth-file <file>]... " +
-		"[--version <v>] [--to-scheme https|http] [--to-ca <file>]"
+		"[--version <v>] [--capabilities <NAME>=<value>,...] [--to-scheme https|http] [--to-ca <file>]"
 	makeUsage = "usage: bundle-make --version <v> --from <host> --release-path <path> --output <file> " +
-		"[--auth-file <file>]... [--from-scheme https|http] [--from-ca <file>]"
+		"[--capabilities <NAME>=<value>,...] [--auth-file <file>]... [--from-scheme https|http] [--from-ca <file>]"
 )
 
 type files []string
@@ -63,15 +68,31 @@ func (e *endpoint) bind(fs *flag.FlagSet, side string) {
 	fs.Var(&e.auth, "auth-file", "a registry auth file ({\"auths\":{host:{auth}}}); repeatable")
 }
 
+// capabilities is the flag of closure-copy, handed on when it is set.
+type capabilities string
+
+func (c *capabilities) bind(fs *flag.FlagSet) {
+	fs.StringVar((*string)(c), "capabilities", "", "the switches of the Sovereign as closure-copy takes them; empty: the whole release")
+}
+
+func (c capabilities) flags() []string {
+	if c == "" {
+		return nil
+	}
+	return []string{"--capabilities", string(c)}
+}
+
 // LoadMain is the subcommand bundle-load.
 func LoadMain(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	var to endpoint
+	var state capabilities
 	var input, path, version string
 	fs := flag.NewFlagSet("bundle-load", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&input, "input", "", "the bundle file bundle-make wrote")
 	fs.StringVar(&path, "release-path", "", "the path of the release repositories, as on the origin")
 	fs.StringVar(&version, "version", "", "the release to load, when the bundle holds more than one")
+	state.bind(fs)
 	to.bind(fs, "to")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 || input == "" || to.host == "" || path == "" {
 		return nil, errors.New(loadUsage)
@@ -109,7 +130,7 @@ func LoadMain(ctx context.Context, args []string, stderr io.Writer) ([]string, e
 	}
 	defer stop()
 	bundle := endpoint{host: addr, scheme: "http"}
-	common := []string{"--version", version, "--release-path", path}
+	common := append([]string{"--version", version, "--release-path", path}, state.flags()...)
 	ev, err := closure.Main(ctx, slices.Concat([]string{"--verify-only"}, common, bundle.flags("to")), stderr)
 	if err != nil {
 		return nil, fmt.Errorf("the bundle %s does not hold the release %s whole and signed by the release key, nothing was written to %s: %w",
@@ -127,12 +148,14 @@ func LoadMain(ctx context.Context, args []string, stderr io.Writer) ([]string, e
 // MakeMain is the subcommand bundle-make.
 func MakeMain(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	var from endpoint
+	var state capabilities
 	var output, path, version string
 	fs := flag.NewFlagSet("bundle-make", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&version, "version", "", "the release: the tag of catalyst-bom")
 	fs.StringVar(&path, "release-path", "", "the path of the release repositories on --from")
 	fs.StringVar(&output, "output", "", "the bundle file to write")
+	state.bind(fs)
 	from.bind(fs, "from")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 || version == "" || from.host == "" || path == "" || output == "" {
 		return nil, errors.New(makeUsage)
@@ -152,7 +175,7 @@ func MakeMain(ctx context.Context, args []string, stderr io.Writer) ([]string, e
 	}
 	defer stop()
 	bundle := endpoint{host: addr, scheme: "http"}
-	ev, err := closure.Main(ctx, slices.Concat([]string{"--version", version, "--release-path", path}, from.flags("from"), bundle.flags("to")), stderr)
+	ev, err := closure.Main(ctx, slices.Concat([]string{"--version", version, "--release-path", path}, state.flags(), from.flags("from"), bundle.flags("to")), stderr)
 	if err != nil {
 		return nil, named(err, addr, output)
 	}

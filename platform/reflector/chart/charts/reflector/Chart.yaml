@@ -1,8 +1,8 @@
 apiVersion: v2
-appVersion: 7.1.288
+appVersion: 10.0.81
 description: A Helm chart to deploy Reflector
 home: https://github.com/emberstack/kubernetes-reflector
-icon: https://raw.githubusercontent.com/emberstack/CDN/main/projects/helm-charts/generic/emberstack_icon.png
+icon: https://raw.githubusercontent.com/emberstack/kubernetes-reflector/main/assets/helm_icon.png
 keywords:
 - reflector
 - controller
@@ -18,4 +18,4 @@ name: reflector
 sources:
 - https://github.com/emberstack/kubernetes-reflector
 type: application
-version: 7.1.288
+version: 10.0.81

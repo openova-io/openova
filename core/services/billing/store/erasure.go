@@ -10,6 +10,10 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/lib/pq"
+
+	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
 // The erasure of a customer (BSS-623) is a saga by choreography. Billing
@@ -24,10 +28,11 @@ const (
 )
 
 // ErasureServices are the services that hold rows about a person and so owe
-// an answer. The list is written into each erasure when it is requested. A
-// service is on it because it holds the data, whether or not it answers yet:
-// left out, a service that keeps a person's data would not be seen.
-var ErasureServices = []string{"auth", "billing", "chargeback", "organization"}
+// an answer. The list is written into each erasure when it is requested, but
+// for those that are not installed (ErasureDetails.NotInstalled). A service is
+// on it because it holds the data, whether or not it answers yet: left out, a
+// service that keeps a person's data would not be seen.
+var ErasureServices = []string{"auth", "billing", "chargeback", "notification", "organization"}
 
 // The keeping time of the records of a purchase, in months.
 const (
@@ -44,6 +49,12 @@ var (
 	// ErrErasureKeepingTimeUnset: this Sovereign has not recorded how long
 	// the records of a purchase are kept.
 	ErrErasureKeepingTimeUnset = errors.New("store: erasure: the keeping time of purchase records is not set")
+	// ErrErasureFinished: a number or a name was added to an erasure that every
+	// service has answered. The digests are gone, so nothing can be looked for.
+	ErrErasureFinished = errors.New("store: erasure: it is finished")
+	// ErrErasureTooMany: the erasure would name more numbers or names than its
+	// request can carry.
+	ErrErasureTooMany = errors.New("store: erasure: too many numbers or names")
 	// ErrErasureUnknown: an answer names an erasure that is not recorded.
 	ErrErasureUnknown = errors.New("store: erasure: unknown erasure id")
 )
@@ -51,10 +62,12 @@ var (
 // ErasureRequested is the payload of ErasureRequestedSubject
 // (docs/contracts/C3-erasure-requested-v1.schema.json).
 type ErasureRequested struct {
-	ErasureID     string `json:"erasureId"`
-	UserID        string `json:"userId"`
-	AddressDigest string `json:"addressDigest"`
-	KeepMonths    int    `json:"keepMonths"`
+	ErasureID     string   `json:"erasureId"`
+	UserID        string   `json:"userId"`
+	AddressDigest string   `json:"addressDigest"`
+	KeepMonths    int      `json:"keepMonths"`
+	PhoneDigests  []string `json:"phoneDigests,omitempty"`
+	NameDigests   []string `json:"nameDigests,omitempty"`
 }
 
 // ErasureRemoved is one kind of record a service erased.
@@ -107,13 +120,18 @@ type ErasureReport struct {
 	Complete    bool                   `json:"complete"`
 	CompletedAt *time.Time             `json:"completed_at"`
 	Services    []ErasureServiceResult `json:"services"`
+	// Accounts are all accounts of the person, the one the request names first.
+	Accounts []ErasureAccount `json:"accounts"`
+	// Ended is what billing deleted since, because its keeping time was over.
+	Ended []ErasureEnded `json:"ended"`
 }
 
 // erasureMigrations is appended to the migrations of Migrate. The keeping
 // time has no default: the law differs by country, so each Sovereign records
-// its own. The address itself is never written here; its digest goes when
-// the last service has answered.
-var erasureMigrations = []string{
+// its own. The address itself is never written here; its digest goes
+// from customer_erasures when the last service has answered and stays in
+// erased_addresses, by which a later write is judged.
+var erasureMigrations = append([]string{
 	`ALTER TABLE settings ADD COLUMN IF NOT EXISTS purchase_records_keep_months INT
 		CHECK (purchase_records_keep_months BETWEEN 1 AND 600)`,
 	`CREATE TABLE IF NOT EXISTS customer_erasures (
@@ -136,7 +154,9 @@ var erasureMigrations = []string{
 		PRIMARY KEY (erasure_id, service)
 	)`,
 	erasureOwnAnswer,
-}
+	`ALTER TABLE customer_erasures ADD COLUMN IF NOT EXISTS phone_digests TEXT[] NOT NULL DEFAULT '{}'`,
+	`ALTER TABLE customer_erasures ADD COLUMN IF NOT EXISTS name_digests TEXT[] NOT NULL DEFAULT '{}'`,
+}, erasureGuards...)
 
 // ErasureAddressDigest is how a request names an address without carrying it:
 // the hex SHA-256 of "<erasure id>:<address in lower case>". The erasure id
@@ -184,10 +204,11 @@ func (s *Store) SetPurchaseRecordsKeepMonths(ctx context.Context, months int) er
 // RequestErasure records the erasure of a customer and writes the request
 // into the outbox, in one transaction. Repeated while the erasure is open it
 // records nothing new and sends the same request once more, so a service that
-// lost it can still answer. Repeated after the last answer it returns the
-// finished report, unless the customer has an address again: that is new data
-// and a new erasure.
-func (s *Store) RequestErasure(ctx context.Context, userID, requestedBy string) (*ErasureReport, error) {
+// lost it can still answer; what more details names goes into it, and the list
+// of the services that owe an answer follows what is installed now. Repeated
+// after the last answer it returns the finished report, unless the customer has
+// an address again: that is new data and a new erasure.
+func (s *Store) RequestErasure(ctx context.Context, userID, requestedBy string, details ErasureDetails) (*ErasureReport, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("store: erasure: begin: %w", err)
@@ -209,9 +230,9 @@ func (s *Store) RequestErasure(ctx context.Context, userID, requestedBy string) 
 	req := ErasureRequested{UserID: userID}
 	var completed sql.NullTime
 	err = tx.QueryRowContext(ctx,
-		`SELECT id, address_digest, keep_months, completed_at FROM customer_erasures
+		`SELECT id, address_digest, keep_months, completed_at, phone_digests, name_digests FROM customer_erasures
 		 WHERE user_id = $1 ORDER BY completed_at DESC NULLS FIRST LIMIT 1`, userID,
-	).Scan(&req.ErasureID, &req.AddressDigest, &req.KeepMonths, &completed)
+	).Scan(&req.ErasureID, &req.AddressDigest, &req.KeepMonths, &completed, pq.Array(&req.PhoneDigests), pq.Array(&req.NameDigests))
 	found := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("store: erasure: read erasure: %w", err)
@@ -221,6 +242,9 @@ func (s *Store) RequestErasure(ctx context.Context, userID, requestedBy string) 
 	case found && !completed.Valid:
 		// Open: the same request goes out again.
 	case found && address == "":
+		if len(details.Phones)+len(details.Names) > 0 {
+			return nil, ErrErasureFinished
+		}
 		return s.erasureReport(ctx, tx, req.ErasureID)
 	case !known:
 		return nil, ErrErasureNoCustomer
@@ -231,18 +255,26 @@ func (s *Store) RequestErasure(ctx context.Context, userID, requestedBy string) 
 			return nil, err
 		}
 	}
+	if err := addErasureDetailsTx(ctx, tx, &req, details); err != nil {
+		return nil, err
+	}
+	closed, err := closeErasureTx(ctx, tx, req.ErasureID)
+	if err != nil {
+		return nil, err
+	}
+	if closed { // the only services still missing are not installed
+		report, err := s.erasureReport(ctx, tx, req.ErasureID)
+		if err != nil {
+			return nil, err
+		}
+		return report, tx.Commit()
+	}
 
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("store: erasure: marshal request: %w", err)
 	}
-	eventID, err := newOutboxID(time.Now())
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO event_outbox (id, subject, payload) VALUES ($1, $2, $3)`,
-		eventID, ErasureRequestedSubject, payload); err != nil {
+	if _, err := outbox.InsertTx(ctx, tx, ErasureRequestedSubject, payload); err != nil {
 		return nil, fmt.Errorf("store: erasure: write outbox: %w", err)
 	}
 	report, err := s.erasureReport(ctx, tx, req.ErasureID)
@@ -255,8 +287,8 @@ func (s *Store) RequestErasure(ctx context.Context, userID, requestedBy string) 
 	return report, nil
 }
 
-// insertErasureTx records a new erasure with one missing result per service
-// and completes req.
+// insertErasureTx records a new erasure with the accounts of the person, and
+// completes req. addErasureDetailsTx adds the services that have to answer.
 func insertErasureTx(ctx context.Context, tx *sql.Tx, req *ErasureRequested, address, requestedBy string) error {
 	var months sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
@@ -275,20 +307,13 @@ func insertErasureTx(ctx context.Context, tx *sql.Tx, req *ErasureRequested, add
 		req.ErasureID, req.UserID, req.AddressDigest, req.KeepMonths, requestedBy); err != nil {
 		return fmt.Errorf("store: erasure: record: %w", err)
 	}
-	for _, service := range ErasureServices {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO customer_erasure_results (erasure_id, service) VALUES ($1, $2)`,
-			req.ErasureID, service); err != nil {
-			return fmt.Errorf("store: erasure: record %s: %w", service, err)
-		}
-	}
-	return nil
+	return recordErasureAccounts(ctx, tx, req.ErasureID, req.UserID, address)
 }
 
 // RecordErasureAnswer writes one service's answer into the report. The first
 // answer of a service stays: a repeated one finds nothing left to remove and
 // would hide what the first removed. The last answer closes the erasure and
-// clears the address digest.
+// clears the digests.
 func (s *Store) RecordErasureAnswer(ctx context.Context, a ErasureAnswer) error {
 	removed, err := marshalErasureItems(a.Removed)
 	if err != nil {
@@ -324,17 +349,27 @@ func (s *Store) RecordErasureAnswer(ctx context.Context, a ErasureAnswer) error 
 		a.ErasureID, a.Service, removed, kept); err != nil {
 		return fmt.Errorf("store: erasure answer: record: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE customer_erasures SET completed_at = now(), address_digest = ''
-		 WHERE id = $1 AND completed_at IS NULL AND NOT EXISTS (
-			SELECT 1 FROM customer_erasure_results WHERE erasure_id = $1 AND answered_at IS NULL)`,
-		a.ErasureID); err != nil {
-		return fmt.Errorf("store: erasure answer: close: %w", err)
+	if _, err := closeErasureTx(ctx, tx, a.ErasureID); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: erasure answer: commit: %w", err)
 	}
 	return nil
+}
+
+// closeErasureTx closes an erasure to which no service owes an answer any more,
+// and says whether it did.
+func closeErasureTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	res, err := tx.ExecContext(ctx,
+		`UPDATE customer_erasures SET completed_at = now(), address_digest = '', phone_digests = '{}', name_digests = '{}'
+		 WHERE id = $1 AND completed_at IS NULL AND NOT EXISTS (
+			SELECT 1 FROM customer_erasure_results WHERE erasure_id = $1 AND answered_at IS NULL)`, id)
+	if err != nil {
+		return false, fmt.Errorf("store: erasure: close: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func marshalErasureItems[T any](items []T) ([]byte, error) {
@@ -396,6 +431,9 @@ func (s *Store) erasureReport(ctx context.Context, q erasureQuerier, id string) 
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: erasure report: results: %w", err)
+	}
+	if err := rep.readEndedAndAccounts(ctx, q); err != nil {
+		return nil, err
 	}
 	return &rep, nil
 }

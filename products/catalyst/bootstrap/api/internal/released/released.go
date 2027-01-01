@@ -43,6 +43,11 @@ import (
 // ErrReleased says that this Sovereign is released from its parent.
 var ErrReleased = errors.New("this Sovereign is released from its parent, whose signature opens nothing here")
 
+// CallerAudience is the audience of the token the cutover step parent-release
+// shows the two routes it calls: internal/sessionkey and the login route of
+// internal/crossregion.
+const CallerAudience = "catalyst-parent-release"
+
 // marks are the entries of the status document that say it, each with its
 // value. The cutover step parent-release (core/cmd/sovereign-ops) writes them
 // in this order: the parent's access is revoked, the session key is renewed,

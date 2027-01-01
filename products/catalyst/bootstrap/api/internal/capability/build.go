@@ -315,6 +315,7 @@ func checkBlueprint(rel string, bp blueprintFile, contracts map[string]contractF
 		known("provides", p.Capability, p.Contract)
 	}
 	aliases := map[string]bool{}
+	backup := ""
 	for _, r := range bp.Spec.Requires {
 		if aliases[r.Alias] {
 			errs = append(errs, fmt.Sprintf("%s: spec.requires lists alias %q twice", rel, r.Alias))
@@ -323,6 +324,16 @@ func checkBlueprint(rel string, bp blueprintFile, contracts map[string]contractF
 		known("requires", r.Capability, r.Contract)
 		if err := r.CheckServiceAccount(""); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: spec.requires: %v", rel, err))
+		}
+		if err := r.CheckBackupOf(); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: spec.requires: %v", rel, err))
+		}
+		// The chart has one backup section (backup.objectStore), so a second entry would have nowhere to go.
+		if r.BackupOf != "" && backup != "" {
+			errs = append(errs, fmt.Sprintf("%s: spec.requires: %q and %q both hold a backup; a Blueprint names one", rel, backup, r.Alias))
+		}
+		if r.BackupOf != "" {
+			backup = r.Alias
 		}
 	}
 	return errs

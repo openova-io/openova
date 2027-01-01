@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -54,7 +55,7 @@ func TestErasure_KeepingTimeIsRecordedPerSovereignAndHasNoDefault(t *testing.T) 
 	if got, err := s.PurchaseRecordsKeepMonths(ctx); err != nil || got != nil {
 		t.Fatalf("keeping time before it is recorded = %v, %v; want none", got, err)
 	}
-	if _, err := s.RequestErasure(ctx, "user-c1", "admin"); !errors.Is(err, ErrErasureKeepingTimeUnset) {
+	if _, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{}); !errors.Is(err, ErrErasureKeepingTimeUnset) {
 		t.Fatalf("erasure without a keeping time: %v, want ErrErasureKeepingTimeUnset", err)
 	}
 	for _, months := range []int{MinPurchaseRecordsKeepMonths - 1, MaxPurchaseRecordsKeepMonths + 1} {
@@ -78,10 +79,10 @@ func TestErasure_RequestCarriesTheUserAndNeverTheAddress(t *testing.T) {
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 84); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RequestErasure(ctx, "user-nobody", "admin"); !errors.Is(err, ErrErasureNoCustomer) {
+	if _, err := s.RequestErasure(ctx, "user-nobody", "admin", ErasureDetails{}); !errors.Is(err, ErrErasureNoCustomer) {
 		t.Fatalf("unknown customer: %v, want ErrErasureNoCustomer", err)
 	}
-	rep, err := s.RequestErasure(ctx, "user-c1", "admin")
+	rep, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +108,7 @@ func TestErasure_RequestCarriesTheUserAndNeverTheAddress(t *testing.T) {
 	}
 	want := ErasureRequested{ErasureID: rep.ID, UserID: "user-c1", KeepMonths: 84,
 		AddressDigest: ErasureAddressDigest(rep.ID, " C1@Example.com ")}
-	if req != want {
+	if !reflect.DeepEqual(req, want) {
 		t.Fatalf("request = %+v, want %+v", req, want)
 	}
 }
@@ -120,14 +121,14 @@ func TestErasure_RepeatedWhileOpenSendsTheSameRequestAgain(t *testing.T) {
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 84); err != nil {
 		t.Fatal(err)
 	}
-	first, err := s.RequestErasure(ctx, "user-c1", "admin")
+	first, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 12); err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.RequestErasure(ctx, "user-c1", "other")
+	second, err := s.RequestErasure(ctx, "user-c1", "other", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ func TestErasure_LateAnswerCompletesTheReportAndTheFirstAnswerStays(t *testing.T
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 84); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.RequestErasure(ctx, "user-c1", "admin")
+	rep, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +198,7 @@ func TestErasure_LateAnswerCompletesTheReportAndTheFirstAnswerStays(t *testing.T
 	if _, err := db.Exec(`UPDATE customers SET email = '' WHERE user_id = 'user-c1'`); err != nil {
 		t.Fatal(err)
 	}
-	again, err := s.RequestErasure(ctx, "user-c1", "admin")
+	again, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	if err != nil || again.ID != rep.ID || !again.Complete || len(erasureRequests(t, db)) != 1 {
 		t.Fatalf("repeat after completion = %+v, %v", again, err)
 	}
@@ -205,7 +206,7 @@ func TestErasure_LateAnswerCompletesTheReportAndTheFirstAnswerStays(t *testing.T
 	if _, err := db.Exec(`UPDATE customers SET email = 'c1@example.com' WHERE user_id = 'user-c1'`); err != nil {
 		t.Fatal(err)
 	}
-	fresh, err := s.RequestErasure(ctx, "user-c1", "admin")
+	fresh, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	if err != nil || fresh.ID == rep.ID || fresh.Complete {
 		t.Fatalf("erasure of an address that came back = %+v, %v", fresh, err)
 	}

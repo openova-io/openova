@@ -132,20 +132,58 @@ to a literal domain anywhere in this file.
 {{- end -}}
 
 {{/*
-Tenant domain mode — `free-subdomain` (default) or `byo`. Mirrors the
-shape resolution of tenantDomain so legacy string-shape `domain` falls
-back to the values-yaml `domain.mode` default of "free-subdomain".
+The domain mode the door stated, `free-subdomain` or `byo`, or nothing. Mirrors
+the shape resolution of tenantDomain.
 */}}
-{{- define "bp-stalwart-tenant.tenantMode" -}}
+{{- define "bp-stalwart-tenant.statedMode" -}}
 {{- $tenant := .Values.tenant | default dict -}}
 {{- $d := .Values.domain -}}
 {{- if $tenant.mode -}}
 {{- $tenant.mode -}}
 {{- else if and (kindIs "map" $d) $d.mode -}}
 {{- $d.mode -}}
-{{- else -}}
-free-subdomain
 {{- end -}}
+{{- end -}}
+
+{{/*
+Tenant domain mode: the stated one, else `free-subdomain`.
+*/}}
+{{- define "bp-stalwart-tenant.tenantMode" -}}
+{{- include "bp-stalwart-tenant.statedMode" . | default "free-subdomain" -}}
+{{- end -}}
+
+{{/*
+The Secret with the certificate the Organization already has (SOV-665):
+kube-system/org-wildcard-tls-<slug>-<parent, dashed>, for *.<slug>.<parent> and
+<slug>.<parent>. The organization-controller names it (core/controllers/
+organization/internal/controller/tenant_console_tls.go, orgConsoleTLSNamesFor)
+and bp-reflector keeps the copy in this namespace, also after a renewal.
+
+Empty when that certificate is not the mail server's: the door did not say that
+the domain is <slug>.<parent> (`domain.mode: free-subdomain`; an own domain has
+another certificate, and an unset mode is an installation from before SOV-665),
+or the mail host is not one label below the domain. Then the chart asks for a
+certificate of its own.
+*/}}
+{{- define "bp-stalwart-tenant.organizationTLSSecretName" -}}
+{{- $domain := include "bp-stalwart-tenant.tenantDomain" . | lower -}}
+{{- $label := include "bp-stalwart-tenant.webmailHost" . | lower | trimSuffix (printf ".%s" $domain) -}}
+{{- if and $domain (eq (include "bp-stalwart-tenant.statedMode" .) "free-subdomain") (regexMatch "^[a-z0-9-]+$" $label) -}}
+{{- printf "org-wildcard-tls-%s" ($domain | replace "." "-") -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The Secret the mail server reads its certificate from: the one the values name,
+else the Organization's own, else `stalwart-tls`, which the chart's Certificate
+writes.
+*/}}
+{{- define "bp-stalwart-tenant.tlsSecretName" -}}
+{{- $own := "" -}}
+{{- if .Values.stalwart.tls.certificate.enabled -}}
+{{- $own = include "bp-stalwart-tenant.organizationTLSSecretName" . -}}
+{{- end -}}
+{{- .Values.stalwart.tls.secretName | default $own | default "stalwart-tls" -}}
 {{- end -}}
 
 {{/*

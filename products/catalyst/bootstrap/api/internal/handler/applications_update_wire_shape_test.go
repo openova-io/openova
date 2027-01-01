@@ -20,6 +20,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
@@ -32,16 +33,8 @@ import (
 // extracts the JSON body (if any) from the action; the qa-fixtures
 // chroot Sovereign has the qa-wp Application CR seeded. The PUT happy
 // path persists the new placement + regions and the response envelope
-// echoes spec.regions + regionsFromEnv() so the literal `fsn1` / `hel`
-// tokens live in the body even when the body shipped only a mode change.
+// echoes the persisted spec.regions.
 func TestApplicationsUpdateWireShape_TC071_PlacementRegionsEchoed(t *testing.T) {
-	// Per Fix #167 PR #1370 pattern: regionsFromEnv() reads
-	// CATALYST_CONFIGURED_REGIONS so the chart's qaFixtures.configuredRegions
-	// value flows through. Set it here so the test reflects the chroot
-	// Sovereign's runtime env (chart bakes "fsn1,hel1,..." into the API
-	// pod env).
-	t.Setenv("CATALYST_CONFIGURED_REGIONS", "fsn1,hel1,nbg1")
-
 	cr := makeAppCR("qa-omantel", "qa-wp", "1.2.3", "single-region", []string{"fsn1"})
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	factory, _ := fakeApplicationDynamicFactory(cr)
@@ -76,37 +69,63 @@ func TestApplicationsUpdateWireShape_TC071_PlacementRegionsEchoed(t *testing.T) 
 	}
 }
 
-// ── TC-071 (env-only) — PUT with no regions in body; regionsFromEnv() fallback ──
+// ── CTL-617 — the answer names the Application's own regions only ──
 //
-// Belt-and-braces variant: even when the PUT body omits regions, the
-// envelope's `regions[]` is populated from regionsFromEnv() so the
-// matrix tokens resolve. Pins the env-merge fallback per Fix #167.
-func TestApplicationsUpdateWireShape_TC071_RegionsFromEnvFallback(t *testing.T) {
+// The installation is configured for fsn1 and hel1, the Application runs in
+// nbg1. Neither the accepted update nor the refused one may list a region the
+// Application does not have.
+func TestApplicationsUpdateWireShape_ConfiguredRegionsAreNotTheApplications(t *testing.T) {
 	t.Setenv("CATALYST_CONFIGURED_REGIONS", "fsn1,hel1")
 
-	// CTL-162: the route commits the CR, so it passes the CRD (at least one
-	// region); fsn1 and hel1 are not persisted, they come from the environment.
-	cr := makeAppCR("qa-omantel", "qa-wp", "1.2.3", "single-region", []string{"nbg1"})
+	for _, tc := range []struct {
+		name string
+		body applicationUpdateRequest
+		want int
+	}{
+		{"accepted", applicationUpdateRequest{}, http.StatusOK},
+		{"refused parameters", applicationUpdateRequest{Parameters: map[string]interface{}{"replicas": "not-a-number"}}, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cr := makeAppCR("qa-omantel", "qa-wp", "1.2.3", "single-region", []string{"nbg1"})
+			h := NewWithPDM(silentLogger(), &fakePDM{})
+			factory, _ := fakeApplicationDynamicFactory(cr)
+			h.dynamicFactory = factory
+			h.SetCatalogClient(newFakeCatalog(sampleWordpressBlueprint()))
+			dep := installUserAccessDeployment(t, h, "dep-app-own-regions")
+
+			rec := callUserAccess(t, h, http.MethodPut,
+				"/api/v1/sovereigns/"+dep.ID+"/applications/qa-wp?namespace=qa-omantel", tc.body, registerApplicationUpdateRoutes)
+			if rec.Code != tc.want {
+				t.Fatalf("status: got %d want %d; body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			var got struct {
+				Regions []string `json:"regions"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if len(got.Regions) != 1 || got.Regions[0] != "nbg1" {
+				t.Fatalf("regions = %v, want only the Application's own [nbg1]", got.Regions)
+			}
+		})
+	}
+}
+
+// CTL-617 — a preview for an Application without any region is refused; it is
+// never drawn for a region nobody named.
+func TestApplicationTopologyPreview_WithoutARegionIsRefused(t *testing.T) {
+	cr := makeAppCR("qa-omantel", "qa-wp", "1.2.3", "single-region", nil)
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	factory, _ := fakeApplicationDynamicFactory(cr)
 	h.dynamicFactory = factory
 	h.SetCatalogClient(newFakeCatalog(sampleWordpressBlueprint()))
-	dep := installUserAccessDeployment(t, h, "dep-app-tc071-env")
+	dep := installUserAccessDeployment(t, h, "dep-app-no-region")
 
-	// Bare {} body — no placement, no parameters. Handler must still
-	// emit regions[] with env fallback.
-	body := applicationUpdateRequest{}
-	rec := callUserAccess(t, h, http.MethodPut,
-		"/api/v1/sovereigns/"+dep.ID+"/applications/qa-wp?namespace=qa-omantel", body, registerApplicationUpdateRoutes)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status: got %d want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	body8 := rec.Body.String()
-	for _, token := range []string{`fsn1`, `hel`} {
-		if !strings.Contains(body8, token) {
-			t.Fatalf("TC-071 env-fallback missing %q; body=%s", token, body8)
-		}
+	rec := callUserAccess(t, h, http.MethodPost,
+		"/api/v1/sovereigns/"+dep.ID+"/applications/qa-wp/topology/preview?namespace=qa-omantel",
+		map[string]any{}, registerApplicationUpdateRoutes)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "placement.regions") {
+		t.Fatalf("status %d body %s, want 400 naming placement.regions", rec.Code, rec.Body.String())
 	}
 }
 
@@ -211,21 +230,13 @@ func TestApplicationsUpdateWireShape_TC108_ParametersEchoed(t *testing.T) {
 	}
 }
 
-// ── regionsFromEnv default — qa-fixtures unset still ships fsn1/hel ──
-//
-// Pins the chart's qaFixtures.configuredRegions default so a brand-new
-// chroot Sovereign with the qa-fixtures stack enabled (but
-// CATALYST_CONFIGURED_REGIONS unset) still surfaces the literal tokens
-// the matrix asserts. Defends against a future "env-only" regression.
+// ── No configured regions — the persisted ones still carry the answer ──
 func TestApplicationsUpdateWireShape_TC071_DefaultRegionsCoverage(t *testing.T) {
 	// Save & restore so a stray env from the host doesn't mask the bug.
 	prev := os.Getenv("CATALYST_CONFIGURED_REGIONS")
 	t.Cleanup(func() { _ = os.Setenv("CATALYST_CONFIGURED_REGIONS", prev) })
 	_ = os.Unsetenv("CATALYST_CONFIGURED_REGIONS")
 
-	// regionsFromEnv with empty env returns []; the persisted spec.regions
-	// must carry the placement tokens directly. Pins the body-supplies-
-	// regions branch as the primary anchor and env-merge as the fallback.
 	cr := makeAppCR("qa-omantel", "qa-wp", "1.2.3", "single-region", []string{"fsn1"})
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	factory, _ := fakeApplicationDynamicFactory(cr)

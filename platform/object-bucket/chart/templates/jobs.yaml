@@ -7,9 +7,10 @@ goes away needs nobody (README, "A Job that does not succeed"). A chart before t
 after 4 tries; "until-done" in the digest gives each Context a new name here, so Flux's upgrade
 replaces such a Failed Job by one that runs.
 
-ConfigMap <release>-contexts lists the buckets this release holds, one key per bucket. On an upgrade
+ConfigMap <release>-contexts lists the buckets this release holds, one key per SeaweedFS identity (the
+bucket's name; a second key of a bucket has a name of its own). On an upgrade
 the chart reads that list as the cluster holds it (lookup, or .Values.previousContexts in a test) and
-answers for each bucket in it whose Context is gone (objectBucket.gone):
+answers for each entry in it whose Context is gone (objectBucket.gone):
 
 - the Organization still exists (an Application was uninstalled): a pre-upgrade Job with MODE=remove
   deletes the key and the binding and keeps the bucket; the entry stays in the list with "kept": true,
@@ -17,6 +18,8 @@ answers for each bucket in it whose Context is gone (objectBucket.gone):
 - the Organization was removed, which its section says by an empty map (organizationContexts.<org>: {}):
   the Job also deletes the bucket with its objects, and the entry leaves the list. A bucket with an
   object lock is never deleted here: it stays in the list.
+- the entry is a second key (bucketOf): the Job deletes that key and its binding, and the entry leaves the
+  list. The bucket is the other Context's, which answers for it.
 
 A failed removal fails the upgrade before the list changes, so the next attempt, which kit slot 63
 makes without an end (upgrade.remediation.retries -1), renders it again. helm template has no cluster:
@@ -30,7 +33,7 @@ ConfigMap).
 {{- $release := trunc 30 .Release.Name | trimSuffix "-" }}
 {{- $current := dict }}
 {{- range $ctx := $contexts }}
-{{- $_ := set $current $ctx.bucket (toJson $ctx) }}
+{{- $_ := set $current $ctx.user (toJson $ctx) }}
 ---
 {{ include "objectBucket.job" (dict "root" $ "ctx" $ctx "mode" "create" "hook" ""
   "name" (printf "%s-%s" $release (sha256sum (printf "%s|%s|%s|until-done" (toJson $ctx) $settings $script) | trunc 16))) }}
@@ -38,7 +41,7 @@ ConfigMap).
 {{- $gone := include "objectBucket.gone" (dict "root" . "current" $current) | fromJsonArray }}
 {{- $held := deepCopy $current }}
 {{- range $g := $gone }}
-{{- if $g.stays }}{{ $_ := set $held $g.old.bucket (toJson $g.old) }}{{ end }}
+{{- if $g.stays }}{{ $_ := set $held $g.old.user (toJson $g.old) }}{{ end }}
 {{- end }}
 {{- $namespaces := dict }}
 {{- range $bucket, $raw := $held }}
@@ -55,8 +58,8 @@ metadata:
   annotations:
     catalyst.openova.io/context-namespaces: {{ keys $namespaces | sortAlpha | join "," | quote }}
 data:
-  {{- range $bucket, $raw := $held }}
-  {{ $bucket }}: {{ $raw | quote }}
+  {{- range $user, $raw := $held }}
+  {{ $user }}: {{ $raw | quote }}
   {{- end }}
 {{- range $g := $gone }}
 {{- if $g.job }}

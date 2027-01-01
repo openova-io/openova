@@ -32,7 +32,9 @@ healthy; this was the only one in the error phase.
 WHAT IT OPENS — additive and narrow
 ───────────────────────────────────
 ONLY the cnpg-system operator's status (:8000) + metrics (:9187) ports,
-and only from the operator namespace. `default-deny-all` and
+and only from the operator namespace; under two regions the metrics port
+also to the continuum-controller Pod, which reads there whether the peer
+region follows (ADR-0054). `default-deny-all` and
 `allow-same-org` are NOT weakened — NetworkPolicies union, so this adds
 a peer and removes nothing.
 
@@ -88,6 +90,18 @@ spec:
           protocol: TCP
         - port: {{ .Values.networkPolicy.cnpgOperator.operatorMetricsPort }}
           protocol: TCP
+    {{- if (include "openova.topology.get" . | fromJson).multiRegion }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.cnpgOperator.continuumNamespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: continuum-controller
+      ports:
+        - port: {{ .Values.networkPolicy.cnpgOperator.operatorMetricsPort }}
+          protocol: TCP
+    {{- end }}
   egress:
     # CLUSTER DNS — the #5617 / #4437 class invariant, enforced by
     # scripts/check-netpol-egress-completeness.py.

@@ -99,7 +99,14 @@ func TestSend_WayOfTheCode(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var posts atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				posts.Add(1)
+				// Send asks first and then SendStorefront, each c.posts times.
+				allowance := ""
+				if posts.Add(1) > c.posts {
+					allowance = "storefront"
+				}
+				if got := r.Header.Get("Notice-Allowance"); got != allowance {
+					t.Errorf("Notice-Allowance = %q, want %q", got, allowance)
+				}
 				body, _ := io.ReadAll(r.Body)
 				if r.Method != http.MethodPost || r.URL.Path != "/v1/notices" {
 					t.Errorf("request %s %s, want POST /v1/notices", r.Method, r.URL.Path)
@@ -148,21 +155,26 @@ func TestSend_WayOfTheCode(t *testing.T) {
 			}
 			withClient(t, fake.NewSimpleClientset(objects...), nil)
 
-			err := Send(c.to, pin)
-			switch {
-			case c.err == "" && err != nil:
-				t.Errorf("Send = %v, want no error", err)
-			case c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)):
-				t.Errorf("Send = %v, want an error with %q", err, c.err)
-			}
-			if err != nil && (strings.Contains(err.Error(), pin) || strings.Contains(err.Error(), c.to)) {
-				t.Errorf("the error names the code or the address: %v", err)
-			}
-			if got := posts.Load(); got != c.posts {
-				t.Errorf("%d requests at the service, want %d", got, c.posts)
-			}
-			if got := dials.Load(); got != c.dials {
-				t.Errorf("%d connections at the mail server, want %d", got, c.dials)
+			var rounds int32
+			// The code of the storefront takes the way of the console's.
+			for i, send := range []func(to, pin string) error{Send, SendStorefront} {
+				err := send(c.to, pin)
+				switch {
+				case c.err == "" && err != nil:
+					t.Errorf("send %d = %v, want no error", i, err)
+				case c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)):
+					t.Errorf("send %d = %v, want an error with %q", i, err, c.err)
+				}
+				if err != nil && (strings.Contains(err.Error(), pin) || strings.Contains(err.Error(), c.to)) {
+					t.Errorf("the error names the code or the address: %v", err)
+				}
+				rounds++
+				if got := posts.Load(); got != rounds*c.posts {
+					t.Errorf("%d requests at the service after send %d, want %d", got, i, rounds*c.posts)
+				}
+				if got := dials.Load(); got != rounds*c.dials {
+					t.Errorf("%d connections at the mail server after send %d, want %d", got, i, rounds*c.dials)
+				}
 			}
 		})
 	}

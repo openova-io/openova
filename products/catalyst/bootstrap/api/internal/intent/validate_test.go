@@ -38,10 +38,11 @@ func definitionFiles(t *testing.T, root fs.FS) []string {
 		// write the WebApplicationFirewall of ADR-0038.
 		"platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml",
 		// INF-490: the machine operations policy routes
-		// (internal/machines/routes) write these kinds.
+		// (internal/machines/routes) write these kinds. INF-515: testscopes
+		// is written through Git alone; gate check CTL-G04 judges its sample.
 		"platform/machine-operations/chart/crds/hardeningbaselines.yaml", "platform/machine-operations/chart/crds/machinesources.yaml",
 		"platform/machine-operations/chart/crds/maintenancewindows.yaml", "platform/machine-operations/chart/crds/patchpolicies.yaml",
-		"platform/machine-operations/chart/crds/scanpolicies.yaml",
+		"platform/machine-operations/chart/crds/scanpolicies.yaml", "platform/machine-operations/chart/crds/testscopes.yaml",
 		// MIG-151: the migration routes (internal/migration) write these kinds.
 		"products/vm-migration/chart/crds/migration.openova.io_migrationplans.yaml", "products/vm-migration/chart/crds/migration.openova.io_migrations.yaml",
 		"products/vm-migration/chart/crds/migration.openova.io_networkmaps.yaml", "products/vm-migration/chart/crds/migration.openova.io_sourceproviders.yaml",

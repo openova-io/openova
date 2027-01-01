@@ -22,6 +22,7 @@ type cluster struct {
 	status    map[string]string
 	noRecord  bool // the status can be read but not written
 	noStatus  bool // the status cannot be read
+	noList    bool // the list of the regions cannot be read
 	said      []string
 	openCalls int
 }
@@ -42,7 +43,15 @@ func (c *cluster) set(change func()) {
 
 func (c *cluster) installation() Installation {
 	return Installation{
-		Regions: func() []string { return slices.Clone(c.regions) },
+		Regions: func(context.Context) (names []string, err error) {
+			c.set(func() {
+				names = slices.Clone(c.regions)
+				if c.noList {
+					names, err = []string{Primary}, errors.New("the Secret does not answer")
+				}
+			})
+			return names, err
+		},
 		Open: func(_ context.Context, region string) (err error) {
 			c.set(func() {
 				c.openCalls++
@@ -114,7 +123,11 @@ func TestBegin_NamesTheRegionsBeforeTheyCloseAndEndsAnOlderRelease(t *testing.T)
 	c.status[LeftKey] = "gone"
 	k := keeper()
 	k.StepEnded(t.Context(), t.Context(), c.installation())
-	if got := k.Begin(t.Context(), c.installation()); got != "b,gone,primary" && got != "b,primary" {
+	patch := map[string]string{}
+	if err := k.Begin(t.Context(), c.installation(), patch); err != nil {
+		t.Fatal(err)
+	}
+	if got := patch[LeftKey]; got != "b,gone,primary" && got != "b,primary" {
 		t.Errorf("Begin = %q, want every region of the step", got)
 	}
 	// The new Job closes b: the older release must not open it.
@@ -184,5 +197,58 @@ func TestWatch_WithoutARecordCallsNoRegion(t *testing.T) {
 	keeper().Watch(ctx, func() (Installation, bool) { return c.installation(), true })
 	if c.openCalls != 0 {
 		t.Errorf("%d calls to the region", c.openCalls)
+	}
+}
+
+// SOV-733: the record says why a region is left, and no longer than it is left.
+func TestRelease_TheStatusSaysWhyARegionIsLeft(t *testing.T) {
+	c := newCluster(Primary, "b")
+	c.refuse["b"] = true
+	keeper().StepEnded(t.Context(), t.Context(), c.installation())
+	c.until(t, "b left with its reason", func() bool {
+		return c.status[LeftKey] == "b" && c.status[WhyKey] == "b: refused"
+	})
+	c.set(func() { c.refuse["b"] = false })
+	c.until(t, "neither region nor reason", func() bool { return c.status[LeftKey] == "" && c.status[WhyKey] == "" })
+}
+
+func TestRelease_TheReasonIsWrittenWhileTheJobEnds(t *testing.T) {
+	c := newCluster(Primary, "b")
+	c.refuse["b"], c.phase = true, Ending
+	keeper().StepEnded(t.Context(), t.Context(), c.installation())
+	c.until(t, "the reason beside the whole record", func() bool {
+		return c.status[LeftKey] == "b,primary" && c.status[WhyKey] == "b: refused"
+	})
+}
+
+func TestUnreadList_IsNotAnEmptyOne(t *testing.T) {
+	c := newCluster(Primary, "b")
+	c.noList = true
+	c.status[LeftKey] = ""
+	k := keeper()
+	patch := map[string]string{}
+	if err := k.Begin(t.Context(), c.installation(), patch); err == nil {
+		t.Error("a proof begins although its regions are not measured")
+	}
+	if got, want := patch[LeftKey], Unread+","+Primary; got != want {
+		t.Errorf("the record of a proof that runs already = %q, want %q", got, want)
+	}
+	c.set(func() { maps.Copy(c.status, patch) })
+	k.StepEnded(t.Context(), t.Context(), c.installation())
+	c.until(t, "the primary open, the rest not measured", func() bool {
+		return !c.closed[Primary] && c.closed["b"] && c.status[LeftKey] == Unread && c.status[WhyKey] == Unread+": the Secret does not answer"
+	})
+	if !slices.Equal(c.said, []string{"warn"}) {
+		t.Errorf("said %v, want a warning and not that every region is open", c.said)
+	}
+	c.set(func() { c.noList = false })
+	c.until(t, "b opened once the list is read", func() bool { return !c.closed["b"] && c.status[LeftKey] == "" && c.status[WhyKey] == "" })
+}
+
+func TestBegin_AnUnreadRecordIsNotAnEmptyOne(t *testing.T) {
+	c := newCluster(Primary)
+	c.noStatus = true
+	if err := keeper().Begin(t.Context(), c.installation(), map[string]string{}); err == nil {
+		t.Error("a proof begins although what an earlier one left is not known")
 	}
 }

@@ -33,6 +33,9 @@ const ChainFile = "/var/run/release-sync/registry-chain/ca.crt"
 // source of a copy, which moves a channel tag of a release a bundle loaded.
 type flagSet struct {
 	origin, local, self []string
+	// state names the Sovereign's switches (--capabilities), so a copy leaves out
+	// the images of the capabilities that are off; empty: it leaves out nothing.
+	state []string
 }
 
 // registryClosure is the Closure of a run: the reader, the copier and the tag
@@ -123,9 +126,9 @@ func (r registryClosure) Local(ctx context.Context, channel string) (string, boo
 // is copied again, or fails the check.
 func (r registryClosure) Copy(ctx context.Context, version string, platforms []string) error {
 	if r.offline() {
-		return r.run(ctx, r.args([]string{"--verify-only", "--version", version}, r.flags.local, nodes(platforms)))
+		return r.run(ctx, r.args([]string{"--verify-only", "--version", version}, r.flags.local, r.flags.state, nodes(platforms)))
 	}
-	return r.run(ctx, r.args([]string{"--version", version}, r.flags.origin, r.flags.local, nodes(platforms)))
+	return r.run(ctx, r.args([]string{"--version", version}, r.flags.origin, r.flags.local, r.flags.state, nodes(platforms)))
 }
 
 // nodes is the flag that hands on platforms, none without one.
@@ -144,7 +147,7 @@ func (r registryClosure) MoveChannel(ctx context.Context, version, channel strin
 	if r.offline() {
 		from = r.flags.self
 	}
-	return r.run(ctx, r.args([]string{"--version", version, "--set-channel", channel}, from, r.flags.local, nodes(platforms)))
+	return r.run(ctx, r.args([]string{"--version", version, "--set-channel", channel}, from, r.flags.local, r.flags.state, nodes(platforms)))
 }
 
 func (r registryClosure) run(ctx context.Context, args []string) error {
@@ -158,7 +161,8 @@ func (r registryClosure) run(ctx context.Context, args []string) error {
 // registryFlags are the flags of closure-copy: the origin, unless
 // ORIGIN_REGISTRY_HOST is empty, the region's registry, the release path and
 // the logins. A non-empty ORIGIN_REGISTRY_CA_B64 is written to dir and trusted
-// for the origin, a non-empty chainFile for the region's registry.
+// for the origin, a non-empty chainFile for the region's registry. A non-empty
+// RELEASE_CAPABILITIES names the Sovereign's switches.
 func registryFlags(getenv func(string) string, authFile, chainFile, dir string) (flagSet, error) {
 	var f flagSet
 	for _, k := range []string{"LOCAL_REGISTRY_HOST", "REGISTRY_PATH_RELEASE"} {
@@ -169,6 +173,9 @@ func registryFlags(getenv func(string) string, authFile, chainFile, dir string) 
 	host := getenv("LOCAL_REGISTRY_HOST")
 	f.local = []string{"--to", host, "--release-path", getenv("REGISTRY_PATH_RELEASE"), "--auth-file", authFile}
 	f.self = []string{"--from", host, "--from-scheme", "https"}
+	if v := getenv("RELEASE_CAPABILITIES"); v != "" {
+		f.state = []string{"--capabilities", v}
+	}
 	switch st, err := os.Stat(chainFile); {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:

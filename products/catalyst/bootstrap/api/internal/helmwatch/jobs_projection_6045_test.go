@@ -362,7 +362,7 @@ func TestSnapshot_StalledRetriesExceededIsTerminalFailed(t *testing.T) {
 			"and will not reconcile again — Status = %q, want %q", exhausted.Status, StateFailed)
 	}
 	if !exhausted.Stalled {
-		t.Errorf("a RetriesExceeded HR must carry Stalled=true; the /jobs anti-flap rule (#3916) "+
+		t.Errorf("a RetriesExceeded HR must carry Stalled=true; the /jobs anti-flap rule (#3916) " +
 			"uses that flag to tell a terminal failure from a transient wobble")
 	}
 

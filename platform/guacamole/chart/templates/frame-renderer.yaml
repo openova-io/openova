@@ -17,9 +17,10 @@ controller sends its projected token of audience access-frame
 server review it, hence its one right, create a token review. The Service is
 of type ClusterIP and names no node port.
 
-It reads the recordings and writes their index under its own prefix with the
-recordings bucket's binding, mounted as files by the CSI driver
-(templates/recording-credential.yaml, OpenBao role workload): no Secret
+It reads the recordings and writes their index under its own prefix, frames/,
+with a key of its own that writes nowhere else in the recordings bucket: the
+binding access.frameRenderer.binding, mounted as files by the CSI driver
+(templates/recording-credential.yaml, OpenBao role workload), no Secret
 object. Its network rules are in bp-network-policies
 (templates/allow/guacamole.yaml, a pods entry, and templates/allow/seaweedfs.yaml).
 Chromium writes its profile under /tmp, an emptyDir, as the root file system is
@@ -101,7 +102,7 @@ spec:
         {{- include "bp-guacamole.frameRendererLabels" . | nindent 8 }}
       annotations:
         # The store path of the mounted recordings binding: raising its epoch rolls the Pod.
-        secrets.openova.io/recordings-binding: {{ include "bp-guacamole.recordingsBindingPath" . | quote }}
+        secrets.openova.io/recordings-binding: {{ include "bp-guacamole.framesBindingPath" . | quote }}
     spec:
       serviceAccountName: access-frame-renderer
       {{- with $f.imagePullSecrets }}
@@ -159,13 +160,13 @@ spec:
             - name: shm
               mountPath: /dev/shm
       volumes:
-        # The recordings bucket's binding: files, never a Secret.
+        # The renderer's own binding of the recordings bucket: files, never a Secret.
         - name: recordings
           csi:
             driver: secrets-store.csi.k8s.io
             readOnly: true
             volumeAttributes:
-              secretProviderClass: access-recordings
+              secretProviderClass: access-frames
         - name: tmp
           emptyDir:
             sizeLimit: 256Mi

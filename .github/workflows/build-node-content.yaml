@@ -13,7 +13,8 @@
 # parent's chart (products/catalyst/chart/values.yaml) on the pending-release branch, the way
 # catalyst-build.yaml records the API's image tag there; the release cut applies them, and the
 # API passes them to every deployment as the module inputs node_content_digest and
-# node_content_version.
+# node_content_version. Beside them it records the commit it built from, with the digest, in
+# infra/node-content/pin.yaml: the cut refuses content that is older than the files it is built from.
 name: Build node-content
 
 on:
@@ -21,6 +22,8 @@ on:
     branches: [main]
     paths:
       - 'infra/node-content/**'
+      # Written by this build and applied by the cut; it is not in the content.
+      - '!infra/node-content/pin.yaml'
       - '.github/workflows/build-node-content.yaml'
       # The first-boot program the artifact carries, and the module files and shared
       # packages it builds from (the Containerfile copies the same ones).
@@ -201,7 +204,8 @@ jobs:
 
       # The parent's chart holds exactly one nodeContentDigest and one nodeContentVersion line;
       # the digest of the signed artifact and the contentVersion of the manifest (the one source
-      # of the version) replace them, together.
+      # of the version) replace them, together. The commit the run built from goes with the digest on
+      # the one builtFrom line of infra/node-content/pin.yaml.
       - name: Record the artifact digest in the manifest
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
@@ -215,18 +219,25 @@ jobs:
           test -n "${VERSION}"
           test "$(grep -c '^  nodeContentDigest: ' "$f")" = 1
           test "$(grep -c '^  nodeContentVersion: ' "$f")" = 1
+          p=infra/node-content/pin.yaml
+          test "$(grep -c '^builtFrom: ' "$p")" = 1
+          BUILT="$(git rev-parse HEAD)@${DIGEST}"
           sed -i -E "s|^  nodeContentDigest: .*\$|  nodeContentDigest: \"${DIGEST}\"|" "$f"
           sed -i -E "s|^  nodeContentVersion: .*\$|  nodeContentVersion: \"${VERSION}\"|" "$f"
           grep -qx "  nodeContentDigest: \"${DIGEST}\"" "$f"
           grep -qx "  nodeContentVersion: \"${VERSION}\"" "$f"
-          git diff -- "$f"
+          sed -i -E "s|^builtFrom: .*\$|builtFrom: \"${BUILT}\"|" "$p"
+          grep -qx "builtFrom: \"${BUILT}\"" "$p"
+          git diff -- "$f" "$p"
 
       - name: Push the artifact pin
         id: deploy_commit
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/deploy-bump
         with:
-          paths: products/catalyst/chart/values.yaml
+          paths: |
+            products/catalyst/chart/values.yaml
+            infra/node-content/pin.yaml
           commit-message: "deploy: pin node-content artifact ${{ steps.build.outputs.digest }} (built from ${{ steps.vars.outputs.sha_short }})"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 

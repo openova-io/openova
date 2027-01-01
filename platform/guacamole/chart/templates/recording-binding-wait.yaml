@@ -1,28 +1,33 @@
 {{- /*
-An upgrade waits for the recordings binding before it touches a Pod.
+An upgrade waits for the recordings bindings before it touches a Pod.
 
-The access controller and the frame renderer mount the binding of
-access.recording.binding (templates/recording-credential.yaml) and are both
-Recreate: on a new epoch the old Pods stop first, and the new ones stay at
+The access controller mounts the binding of access.recording.binding, the frame
+renderer its own of access.frameRenderer.binding
+(templates/recording-credential.yaml), and both are Recreate: on a new epoch the old Pods stop first, and the new ones stay at
 their mount until the Job of kit slot 63 has written that epoch. Nobody could
 open, close or end an access session for that time.
 
-So the upgrade begins with this Job. It mounts the same six keys at the same
-path and ends at once. While the binding is not there its Pod does not start;
+So the upgrade begins with one such Job for each binding, the renderer's only
+where the renderer is rendered. It mounts the same six keys at the same path
+and ends at once. While the binding is not there its Pod does not start;
 after activeDeadlineSeconds the Job fails, the upgrade fails before it changed
 a Deployment, and the controller that runs goes on with the binding it has.
 The Released condition of the HelmRelease then names this Job, whose name says
-what is missing: binding-recordings-e<N>-not-yet-written. Slot 52 tries a
+what is missing: binding-recordings-e<N>-not-yet-written, or binding-frames-e<N>
+of the same ending. Slot 52 tries a
 failed upgrade again without an end (upgrade.remediation.retries -1), so the
 roll follows the binding by itself. Flux rolls the release back before each
 try; no workload was changed, so that restarts none.
 
 It renders on an upgrade only: on an install there is no controller that could
 go on. The class is a hook of its own, as access-recordings still holds the
-earlier epoch at this point. Both are deleted when the hook has succeeded.
+earlier epoch at this point. All are deleted when the hook has succeeded.
 */ -}}
 {{- if and .Release.IsUpgrade (include "bp-guacamole.controllerRendered" .) }}
-{{- $name := printf "%s-not-yet-written" (toString .Values.access.recording.binding | replace "/" "-") }}
+{{- $bindings := list (dict "version" .Values.access.recording.binding "path" (include "bp-guacamole.recordingsBindingPath" .)) }}
+{{- if include "bp-guacamole.frameRendererRendered" . }}
+{{- $bindings = append $bindings (dict "version" .Values.access.frameRenderer.binding "path" (include "bp-guacamole.framesBindingPath" .)) }}
+{{- end }}
 {{- /* managed-by flux on the Job and its Pod: the policy flux-managed denies a
 hook Job without it, as it is in no release manifest. */ -}}
 {{- $labels := dict
@@ -31,11 +36,14 @@ hook Job without it, as it is in no release manifest. */ -}}
   "app.kubernetes.io/component" "recording-binding-wait"
   "app.kubernetes.io/managed-by" "flux"
   "catalyst.openova.io/blueprint" "bp-guacamole" }}
+{{- range $binding := $bindings }}
+{{- $name := printf "%s-not-yet-written" (toString $binding.version | replace "/" "-") }}
+---
 apiVersion: secrets-store.csi.x-k8s.io/v1
 kind: SecretProviderClass
 metadata:
   name: {{ $name }}
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ $.Release.Namespace }}
   labels:
     {{- toYaml $labels | nindent 4 }}
   annotations:
@@ -43,13 +51,13 @@ metadata:
     "helm.sh/hook-weight": "-20"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
-  {{- include "bp-guacamole.recordingsProvider" . | nindent 2 }}
+  {{- include "bp-guacamole.bindingProvider" (dict "root" $ "path" $binding.path) | nindent 2 }}
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ $name }}
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ $.Release.Namespace }}
   labels:
     {{- toYaml $labels | nindent 4 }}
   annotations:
@@ -57,7 +65,7 @@ metadata:
     "helm.sh/hook-weight": "-10"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
     catalyst.openova.io/description: >-
-      The recordings binding {{ .Values.access.recording.binding }} is not written yet. Access goes on with the
+      The recordings binding {{ $binding.version }} is not written yet. Access goes on with the
       binding it has; the upgrade is tried again until bp-object-bucket has written the new one.
 spec:
   backoffLimit: 2
@@ -80,7 +88,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: wait
-          image: {{ include "bp-guacamole.kubectlImage" . | quote }}
+          image: {{ include "bp-guacamole.kubectlImage" $ | quote }}
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
@@ -103,4 +111,5 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ $name }}
+{{- end }}
 {{- end }}

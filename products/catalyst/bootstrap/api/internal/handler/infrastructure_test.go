@@ -12,11 +12,18 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/infrastructure"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -233,6 +240,44 @@ func TestInfrastructureCompute_OK(t *testing.T) {
 	}
 	if c.NodeCount != 3 {
 		t.Fatalf("cluster node count: got %d want 3", c.NodeCount)
+	}
+	if c.Version != "" { // no cluster answered: no version is made up
+		t.Fatalf("cluster version: got %q want empty", c.Version)
+	}
+}
+
+// TestInfrastructureCompute_ReportsTheCluster: once the cluster answers, the
+// version and the Nodes are the ones it reports, not the declared ones.
+func TestInfrastructureCompute_ReportsTheCluster(t *testing.T) {
+	h := NewWithPDM(silentLogger(), &fakePDM{})
+	dep, id := installInfraDeployment(t, h, "ready")
+	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(kubeconfig, []byte("stand-in"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dep.Result = &provisioner.Result{KubeconfigPath: kubeconfig}
+	h.dynamicFactory = func(string) (dynamic.Interface, error) {
+		objs := []runtime.Object{}
+		for _, name := range []string{"cp-0", "w-0", "w-1", "w-2"} {
+			objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "v1", "kind": "Node",
+				"metadata": map[string]any{"name": name},
+				"status":   map[string]any{"nodeInfo": map[string]any{"kubeletVersion": "v1.99.7+k3s1"}},
+			}})
+		}
+		return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+			map[schema.GroupVersionResource]string{{Version: "v1", Resource: "nodes"}: "NodeList"}, objs...), nil
+	}
+	rec := callInfra(t, h, http.MethodGet, "compute", id, h.GetInfrastructureCompute)
+	var out infraComputeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v; body=%s", err, rec.Body.String())
+	}
+	if len(out.Clusters) != 1 || out.Clusters[0].Version != "v1.99.7+k3s1" || out.Clusters[0].NodeCount != 4 {
+		t.Fatalf("clusters: got %+v want one with 4 nodes on v1.99.7+k3s1", out.Clusters)
+	}
+	if len(out.Nodes) != 4 || out.Nodes[0].Name != "cp-0" {
+		t.Fatalf("nodes: got %+v want the 4 reported ones", out.Nodes)
 	}
 }
 

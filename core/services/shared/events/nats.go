@@ -64,6 +64,15 @@ func ConnectNATS(url string) (*NATSConn, error) {
 	return &NATSConn{nc: nc, js: js}, nil
 }
 
+// OnReconnect calls notice each time the connection to the broker is back after
+// it was lost. The client gives the notice, so a service that holds an event the
+// broker could not take needs no clock to try again. The first connection is no
+// reconnect. notice runs in the client's own goroutine and must not wait. A later
+// call replaces the one before.
+func (c *NATSConn) OnReconnect(notice func()) {
+	c.nc.SetReconnectHandler(func(*nats.Conn) { notice() })
+}
+
 // EnsureCatalystOrgStream binds to the canonical CATALYST_ORG Stream
 // (subjects `catalyst.>`) and returns an error while it is absent. It
 // never creates the Stream: the chart bp-nats-jetstream declares it

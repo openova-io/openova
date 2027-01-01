@@ -63,10 +63,10 @@ Why 30s default:
 - Bank-tier RPO target per `docs/ARCHITECTURE.md` §9.6
   is "<5s write disruption" on operator-initiated switchover.
   Pre-checking lag <30s before switchover gives a 25s safety margin.
-- For zero-RPO (synchronous_commit=remote_apply) — chart 0.1.2 SHIPS
+- For zero-RPO (a synchronous standby in the other region) the chart SHIPS
   this as the default replication mode (`replication.mode: sync`,
   see §7 below). With sync mode the primary's COMMIT blocks until
-  the replica has REPLAYED the WAL, so the replica's lag is bounded
+  the replica holds the WAL on its disk, so the replica's lag is bounded
   by the round-trip time, not the streaming buffer — the 30s
   threshold then guards against the replica being partitioned (sync
   ACK never returns, primary blocks) or genuinely degraded.
@@ -145,7 +145,25 @@ kill failover with **zero transactions lost**. Asynchronous-streaming
 replication CANNOT meet this claim — any in-flight transaction at
 primary-kill time is lost.
 
-Chart 0.1.2 ships synchronous replication as the **default** mode:
+Synchronous replication is the **default** mode.
+
+**Which instances confirm a write (ADR-0054).** Under the topology contract
+(`openova.topology`), with `numSync: 1` and one or at least three instances:
+
+| State | Rendered into the writer's `postgresql.synchronous` | A write is confirmed by |
+|---|---|---|
+| First start, or the other region is recorded as lost (no `database.topology.peerStandby`) | `first`, `number: 1`, no name given | one other instance of the writer's region, at `replication.sync.commit` |
+| The other region follows (`peerStandby: true`, written by Continuum alone) | `first`, `number: 2`, `standbyNamesPre: [<other half>]`, `maxStandbyNamesFromCluster: 1`, `failoverQuorum: true` | the other region AND one local instance, on disk (`on`) |
+
+Continuum reads on port 9187 of the writer whether the other half follows, and
+takes the mark back once that region is lost for `regionLossSeconds` (default
+300 s); until then writes wait, afterwards they go on. The whole rule stands in
+`products/continuum/DESIGN.md`. The Cluster declares it with the annotation
+`openova.io/peer-standby-rule: "true"`.
+
+The rest of this section holds for a pair WITHOUT that rule (no topology
+contract, two instances, or another `numSync`), where the other region alone
+confirms:
 
 | Knob | Default | Rendered into primary's `postgresql.parameters` |
 |---|---|---|
@@ -203,8 +221,8 @@ the strongest mode.
 - Companion fix: bp-wordpress-tenant chart (which renders the same
   pair pattern inline for per-Organization Postgres) carries the identical
   synchronous block, guarded by the same `replication.mode` value
-  passed through from the Application spec.
-- Continuum K-Cont-2's switchover sequencer does NOT need to know
+  passed through from the Application spec, and the same rule (ADR-0054).
+- Without the rule, Continuum K-Cont-2's switchover sequencer does NOT need to know
   about the sync mode — it operates on the Cluster CR
   `replica.enabled` flip; the WAL durability bar is held by the
   primary's postgresql.conf alone.
@@ -300,7 +318,7 @@ the 120s `primaryDownHoldSeconds`. Every other gate is unchanged.
 
 **Why acting on a region-local signal is split-brain-safe** (and why
 the promoter renders only when `replication.mode=sync`): with
-`synchronous_commit=remote_apply` + `FIRST 1` pinned to the
+`FIRST 1` pinned to the
 cross-region replica + `dataDurability: required` (#3740), the old
 primary CANNOT COMMIT while its sync standby is unreachable — during
 the outage/partition nothing committed exists on A that B lacks
@@ -530,9 +548,8 @@ CNPG demotion-token handshake and is follow-up on #5245.
    replica.enabled flip.
 5. **Assert no data loss** (zero-tx-loss bar, chart 0.1.2+):
    query the new primary, assert count == 1_000_000 EXACTLY.
-   Synchronous replication (`replication.mode: sync`,
-   `synchronous_commit: remote_apply`) guarantees every committed
-   tx is replayed on the replica before COMMIT returns; the
+   Synchronous replication (`replication.mode: sync`) guarantees
+   every committed tx is on the replica's disk before COMMIT returns; the
    replica-promote path therefore loses zero transactions on
    region-kill. (Async-mode runs of the same fixture document a
    bounded tail loss; sync-mode runs do not.)

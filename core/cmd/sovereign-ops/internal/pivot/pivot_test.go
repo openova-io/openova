@@ -356,7 +356,7 @@ func TestRefusals(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.want) || errors.Is(err, ops.ErrTransient) {
 				t.Fatalf("want the refusal %q, not a wait; got %v", c.want, err)
 			}
-			if cur, has := w.kv[own]; has != had || !reflect.DeepEqual(cur, prev) || len(w.tofuArgs) != 0 || len(w.pushes) != 0 {
+			if cur, has := w.kv[own]; has != had || !reflect.DeepEqual(cur, prev) || len(w.beyondFetch()) != 0 || len(w.pushes) != 0 {
 				t.Errorf("the refused run left the own key %v, ran tofu %v or pushed %d times", cur, w.tofuArgs, len(w.pushes))
 			}
 			if strings.HasPrefix(c.name, "kit: ") && w.logins != 0 {

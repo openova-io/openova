@@ -291,6 +291,71 @@ openova.io/topology-primary: {{ (include "openova.topology.get" . | fromJson).pr
 {{- end }}
 {{- end }}
 
+{{- /* ── Where a write is confirmed (ADR-0054) ─────────────────────────────
+     The rule of bp-postgres (its helpers of the same names), for this pair.
+     Each helper takes the dict `ctx` (the chart's root), `instances` (of the
+     half that asks) and `peer` (the other half's Cluster name).
+
+     peerRule: "true" when the writer of this half may wait for the other
+     region AND for one instance of its own region. That needs the contract,
+     synchronous replication, one standby asked for, and one or at least three
+     instances: with two, one restart of the only local standby would stop
+     every write, so two instances keep the fence from before. The Cluster
+     carries the answer as openova.io/peer-standby-rule; Continuum applies its
+     rule only there. */ -}}
+{{- define "cnpg-pair.peerRule" -}}
+{{- $r := .ctx.Values.cnpgPair.replication -}}
+{{- if and (include "cnpg-pair.contractActive" .ctx) (eq (default "sync" $r.mode) "sync") (eq (int (default 1 $r.sync.numSync)) 1) (ne (int (default 1 .instances)) 2) -}}true{{- end -}}
+{{- end }}
+
+{{- /* "true" while a write waits for the other region. Continuum alone writes
+     database.topology.peerStandby: after the other region has caught up, and
+     never when it could not take the mark back. */ -}}
+{{- define "cnpg-pair.peerStandby" -}}
+{{- if and (dig "database" "topology" "peerStandby" false (.ctx.Values | toJson | fromJson)) (include "cnpg-pair.peerRule" .) -}}true{{- end -}}
+{{- end }}
+
+{{- /* "true" when the writer has a fence at all. One instance under the rule
+     has no standby but the other region; CNPG refuses a fence without one. */ -}}
+{{- define "cnpg-pair.syncOn" -}}
+{{- $alone := and (include "cnpg-pair.peerRule" .) (not (include "cnpg-pair.peerStandby" .)) (eq (int (default 1 .instances)) 1) -}}
+{{- if and (eq (default "sync" .ctx.Values.cnpgPair.replication.mode) "sync") (not $alone) -}}true{{- end -}}
+{{- end }}
+
+{{- /* synchronous_commit of a writer with a fence. Under the rule a write is
+     confirmed when it is on the DISK of each synchronous standby (`on`): a
+     promoted member replays what it holds before it opens, and a paused replay
+     in the other region then stops no write. */ -}}
+{{- define "cnpg-pair.syncCommit" -}}
+{{- if (include "cnpg-pair.peerStandby" .) -}}on{{- else -}}{{ default "remote_apply" .ctx.Values.cnpgPair.replication.sync.commit }}{{- end -}}
+{{- end }}
+
+{{- /* spec.postgresql.synchronous of a writer with a fence.
+     - No rule: the other region alone, as before.
+     - Rule, unmarked (first start, or the other region is recorded as lost):
+       one instance of the writer's own region.
+     - Rule, marked: the other region AND one local instance. Exactly two names:
+       with a third, two local instances could confirm without the other region.
+       CNPG picks the local one among those that are ready. failoverQuorum keeps
+       CNPG from promoting a local instance that may lack a confirmed write. */ -}}
+{{- define "cnpg-pair.synchronous" -}}
+{{- $marked := include "cnpg-pair.peerStandby" . -}}
+{{- $local := and (include "cnpg-pair.peerRule" .) (gt (int (default 1 .instances)) 1) -}}
+method: first
+number: {{ if and $marked $local }}2{{ else }}{{ int (default 1 .ctx.Values.cnpgPair.replication.sync.numSync) }}{{ end }}
+dataDurability: required
+{{- if and $marked $local }}
+failoverQuorum: true
+{{- end }}
+{{- /* Under the rule and unmarked no name is given: CNPG lists the instances of
+       this Cluster. */}}
+{{- if or $marked (not $local) }}
+maxStandbyNamesFromCluster: {{ if $local }}1{{ else }}0{{ end }}
+standbyNamesPre:
+  - {{ .peer | quote }}
+{{- end }}
+{{- end }}
+
 {{- /* SEC-291 — the static roles of cnpgPair.databaseCredentials as
 managed.roles of both Clusters (the promoted one keeps them): login, no
 passwordSecret (OpenBao sets the password; the operator leaves it alone,

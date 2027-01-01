@@ -72,13 +72,33 @@ export function needsFreshCode(message: string | null | undefined): boolean {
   return m.includes('expired') || m.includes('invalidated') || m.includes('too many wrong attempts');
 }
 
+/** The sentence for a sign-in step that got no usable answer. */
+export function signInUnansweredMessage(subject: 'code-request' | 'code-entry'): string {
+  return subject === 'code-request'
+    ? 'We could not send the code. Please try again in a minute.'
+    : 'We could not check the code. Please try again in a minute.';
+}
+
+/**
+ * The sentence for a refusal on one of the two sign-in code routes. `body` is
+ * the raw answer: a refused code and a refused address have their own words,
+ * everything else says what did not work and when to try again.
+ */
+export function signInRefusalMessage(status: number, body: string, subject: 'code-request' | 'code-entry'): string {
+  const refused = status === 401 ? refusedCodeMessage(body) : null;
+  if (refused) return refused;
+  if (status === 400 && /"error":\s*"invalid-email"/.test(body)) {
+    return 'This is not a mail address we can use. Please write it like name@example.com.';
+  }
+  return signInUnansweredMessage(subject);
+}
+
 /**
  * The sentence for a sign-in code the server refused with a 401, in the words
  * of the console's own sign-in page; null when the answer is about anything else.
  *
- * `body` is the raw answer. `attemptsRemaining` is absent when the server could
- * not count the attempt, and an older server says only "invalid code": both
- * read as "Code incorrect." without a number.
+ * `body` is the raw answer. An older server gives no `attemptsRemaining` or
+ * says only "invalid code": both read as "Code incorrect." without a number.
  */
 export function refusedCodeMessage(body: string): string | null {
   let answer: { error?: unknown; attemptsRemaining?: unknown } | null;

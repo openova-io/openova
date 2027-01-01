@@ -27,9 +27,10 @@ export function RemovalDataNotice({ parameters, testId }: RemovalDataNoticeProps
       ) : null}
       <p className="mb-3 text-xs text-[var(--color-text-dim)]" data-testid={`${testId}-data`}>
         A managed database bound to the Application is deleted at once with its data, and its server with the
-        last database on it. A managed bucket is deleted once it is empty. Volumes and databases that belong to
-        the Application&apos;s own release can be deleted with it. A database or bucket bound from the
-        in-cluster service is kept. Export the data you need before you uninstall.
+        last database on it. The key of a managed bucket ends with the Application; the bucket and what it holds stay until
+        it is emptied. Volumes and databases that belong to the Application&apos;s own release can be deleted
+        with it. A database or bucket bound from the in-cluster service is kept. Export the data you need
+        before you uninstall.
       </p>
     </>
   )

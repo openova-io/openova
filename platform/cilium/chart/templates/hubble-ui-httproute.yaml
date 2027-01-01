@@ -83,11 +83,22 @@ metadata:
     catalyst.openova.io/blueprint-version: {{ .Chart.Version | quote }}
 spec:
   parentRefs:
+    {{- if $ov.gatewayRef.port }}
+    {{- /* One reference per https port the Gateway can be on (NET-629). A port it
+           is not on at the moment is refused for that reference alone. */}}
+    {{- $ports := list (int $ov.gatewayRef.port) }}
+    {{- range $ov.gatewayRef.otherPorts }}
+    {{-   $ports = append $ports (int .) }}
+    {{- end }}
+    {{- range uniq $ports }}
     - name: {{ $ov.gatewayRef.name | quote }}
       namespace: {{ $ov.gatewayRef.namespace | quote }}
-      {{- with $ov.gatewayRef.port }}
       port: {{ . }}
-      {{- end }}
+    {{- end }}
+    {{- else }}
+    - name: {{ $ov.gatewayRef.name | quote }}
+      namespace: {{ $ov.gatewayRef.namespace | quote }}
+    {{- end }}
   hostnames:
     - {{ $hostname | quote }}
   rules:

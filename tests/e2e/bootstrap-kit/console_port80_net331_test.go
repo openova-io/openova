@@ -109,7 +109,7 @@ func n331Vars(t *testing.T, root string, zones []map[string]string, p n331Pack) 
 	src := filepath.Join(root, "platform", "sovereign-tls-vars", "chart")
 	dir := t.TempDir()
 	read := map[string][]byte{}
-	for _, name := range []string{"Chart.yaml", "values.yaml", "templates/configmap.yaml"} {
+	for _, name := range []string{"Chart.yaml", "values.yaml", "templates/configmap.yaml", "templates/_firewall.tpl"} {
 		b, err := os.ReadFile(filepath.Join(src, name)) //nolint:gosec // a file of the chart, named by the test
 		if err != nil {
 			t.Fatal(err)
@@ -130,11 +130,11 @@ func n331Vars(t *testing.T, root string, zones []map[string]string, p n331Pack) 
 		"consoleGateway": map[string]any{"httpPort": httpPort, "httpsPort": httpsPort},
 	}
 	if p.sharedHTTP != 0 {
-		values["sharedGateway"] = map[string]any{"httpPort": p.sharedHTTP, "httpsPort": p.sharedHTTPS}
+		values["sharedGateway"] = map[string]any{"httpPort": p.sharedHTTP, "httpsPort": p.sharedHTTPS, "frontReady": true}
 	}
 	over, _ := yaml.Marshal(values)
 	for name, b := range map[string][]byte{"Chart.yaml": outChart, "values.yaml": read["values.yaml"], "over.yaml": over,
-		"templates/configmap.yaml": read["templates/configmap.yaml"]} {
+		"templates/configmap.yaml": read["templates/configmap.yaml"], "templates/_firewall.tpl": read["templates/_firewall.tpl"]} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750); err != nil {
 			t.Fatal(err)
 		}

@@ -44,6 +44,8 @@
 # its label is admitted by a rule of baseline-default-deny of
 # bp-catalyst-platform; without it the gateway refuses every agent token.
   {"name": "model-gateway-controller-to-signer-key-set", "from": {"namespace": "model-gateway", "labels": {"app.kubernetes.io/name": "agentgateway"}}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
+# Its proxy asks the same API about the role of the person behind a token (AIP-636).
+  {"name": "model-gateway-proxy-to-catalyst-api", "from": {"namespace": "model-gateway", "labels": {"catalyst.openova.io/model-plane": "gateway"}}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
   {"name": "default-to-catalyst-api", "from": {"namespace": "default"}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "deny"},
 # NET-162: ring 1, observability and scanners, under default deny with the
 # allow files of platform/network-policies/chart/templates/allow/. Each

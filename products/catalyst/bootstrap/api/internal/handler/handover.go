@@ -76,7 +76,7 @@ func (c custodyChildren) Child(id string) (lifecycle.Child, bool) {
 		}
 	}
 	dep.mu.Unlock()
-	child.StandingLoops = append(child.StandingLoops, c.h.loops.Standing(id)...)
+	child.StandingLoops = append(child.StandingLoops, c.h.Loops.Standing(id)...)
 	if f := c.h.K8sCache(); f != nil {
 		for _, cl := range f.Clusters() {
 			if cl == id || strings.HasPrefix(cl, id+"-") {
@@ -163,7 +163,7 @@ func (c custodyChildren) Unwatch(id string) {
 				w.Cancel()
 			}
 		}
-		c.h.loops.Wake(id)
+		c.h.Loops.Wake(id)
 	}
 }
 
@@ -177,7 +177,7 @@ func (c custodyChildren) Forget(id string) {
 	if f := c.h.K8sCache(); f != nil {
 		f.RemoveDeployment(id)
 	}
-	c.h.loops.Wake(id) // the way in is gone: a loop that still waits ends now
+	c.h.Loops.Wake(id) // the way in is gone: a loop that still waits ends now
 	dep.mu.Lock()
 	defer dep.mu.Unlock()
 	red := store.Redact(dep.Request)
@@ -193,12 +193,42 @@ func (c custodyChildren) Release(id string, tomb store.Record) error {
 	if c.h == nil || c.h.store == nil {
 		return errors.New("the parent has no deployment store to save the tombstone in")
 	}
+	removing.Lock()
+	defer removing.Unlock()
+	if notifyRegistrar(c.h).RemovingRecord(id) {
+		return errors.New("the child is being removed: there is nothing to release")
+	}
 	if err := c.h.store.Save(tomb); err != nil {
 		return err
 	}
 	c.h.deployments.Store(id, fromRecord(tomb))
-	notifyRegistrar(c.h).Released(id, tomb.Custody.MailService)
+	c.EndCaller(id, tomb.Custody.MailService)
 	return nil
+}
+
+// EndCaller ends the notification caller of a child with an own mail service, then strikes it off the note.
+func (c custodyChildren) EndCaller(id, mailService string) {
+	notifyRegistrar(c.h).Released(id, mailService, func() {
+		defer lifecycle.LockRelease(id)() // a scan under way would count the file of this save as a hold
+		if err := c.Strike(id, store.RemoveCaller); err != nil {
+			c.h.log.Warn("the note of the removed notification caller was not struck; the next start removes it again", "id", id, "err", err)
+		}
+	})
+}
+
+// Strike takes done off the note of what is still to be removed of a released child.
+func (c custodyChildren) Strike(id, done string) error {
+	dep, ok := c.dep(id)
+	if !ok || c.h.store == nil {
+		return store.ErrNotHeld
+	}
+	dep.mu.Lock() // two strikes reach the disk and the memory in one order
+	defer dep.mu.Unlock()
+	rec, err := c.h.store.Strike(id, done)
+	if err == nil {
+		dep.custody = rec.Custody
+	}
+	return err
 }
 
 // refuseReleased answers 409 for a released child: a route that acts on its
@@ -387,7 +417,7 @@ func (h *Handler) ReceiveTofuArchive(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tofuArchiveResponse{
 		OK:         true,
 		StoredAt:   storedAt,
-		SecretPath: "secret/catalyst/tofu-phase0-archive",
+		SecretPath: "secret/" + custodybundle.Path,
 	})
 }
 

@@ -129,6 +129,7 @@ type watcher struct {
 	// limits is the time a job may run, by job id (its timeout-minutes, or defaultLimit).
 	limits   map[string]time.Duration
 	timedOut string // the context of the job that ran past its limit; "" while none did
+	endedBy  string // why the run was ended when it is no time limit (checkFolder); "" otherwise
 	stopAct  func()
 	// shared maps a context two or more selected workflows share to those workflow files.
 	shared map[string][]string
@@ -268,6 +269,8 @@ func runWatch(args []string) error {
 	attempt := fs.Int("attempt", 2, "1 for a first run that may be run again (run-workflow.sh); 2 (default) writes every failure")
 	try := fs.Int("try", 0, "the number of this run of the workflow in the run folder, higher for each later one (default: -attempt)")
 	minFree := fs.Float64("min-free-gb", 5, "a job that ends unsuccessfully with less free space on / is written error 'runner disk full' and the workflow is queued again (exit 76)")
+	folder := fs.String("folder", "", "the folder of this run on the machine (job-folder.sh)")
+	folderMax := fs.Float64("folder-gb", 60, "the run is ended when -folder holds more than this")
 	runID := fs.String("run", "", "the run, named in every log's name with this machine (default: the run folder of -results, run-<time>-<pid>)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -362,7 +365,11 @@ func runWatch(args []string) error {
 	_ = pw.Close()
 	w.stopAct = func() { _ = cmd.Process.Signal(syscall.SIGTERM) }
 	stopCheck := make(chan struct{})
-	go w.checkLimits(stopCheck)
+	measure := make(chan struct{})
+	go w.checkLimits(stopCheck, 30*time.Second, measure)
+	if *folder != "" {
+		go w.checkFolder(stopCheck, measure, func() float64 { return folderGB(*folder) }, *folderMax)
+	}
 	sc := bufio.NewScanner(pr)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 	for sc.Scan() {
@@ -421,14 +428,22 @@ func (w *watcher) limit(id string) time.Duration {
 // checkLimits ends the run when a job runs longer than its limit: the job gets the status
 // error "timed out on the runner", act is stopped (it ends the other jobs and removes their
 // containers), and the jobs that had not ended get error too (finish). The logs stay.
-func (w *watcher) checkLimits(stop chan struct{}) {
-	t := time.NewTicker(30 * time.Second)
+// At every fourth look it asks checkFolder to measure, and never waits for it: a slow measure
+// holds no time limit up.
+func (w *watcher) checkLimits(stop chan struct{}, every time.Duration, measure chan<- struct{}) {
+	t := time.NewTicker(every)
 	defer t.Stop()
-	for {
+	for n := 1; ; n++ {
 		select {
 		case <-stop:
 			return
 		case <-t.C:
+		}
+		if n%4 == 0 {
+			select {
+			case measure <- struct{}{}:
+			default: // the last measure still runs, or the run has no folder
+			}
 		}
 		w.em.Lock()
 		var late *entry
@@ -559,7 +574,7 @@ func (w *watcher) entryOf(j *selJob, matrix map[string]any, announce bool) *entr
 	if announce {
 		post := w.p.post
 		if w.try == 1 && j.queued() {
-			post = w.p.postNote // ownci queue has posted this check pending, and no try has changed it
+			post = w.p.postNote // ownci queue has posted this check pending; publish leaves it at that when the ledger says so
 		}
 		w.reportBy(post, e, "pending", fmt.Sprintf("running on %s since %s UTC (act, %s)", w.runner, time.Now().UTC().Format("15:04"), j.Mode))
 	}
@@ -667,7 +682,7 @@ func (w *watcher) complete(e *entry, res, note string) {
 		e.ended = time.Now()
 	}
 	e.seconds = int(e.ended.Sub(e.start).Seconds())
-	if res != "success" && res != "skipped" && w.free != nil {
+	if res != "success" && res != "skipped" && w.endedBy == "" && w.free != nil {
 		if gb := w.free(); gb >= 0 && gb < w.minFree {
 			if e.log != nil {
 				_, _ = fmt.Fprintf(e.log, "[ownci] %s after %ds with %.1f GB free on the runner's disk: no result of the story; the workflow is queued again\n", res, e.seconds, gb)
@@ -712,6 +727,9 @@ func (w *watcher) complete(e *entry, res, note string) {
 	case "timedout":
 		state = "error"
 		d = fmt.Sprintf("timed out on the runner after %s", (time.Duration(e.seconds) * time.Second).String())
+	case "overfull":
+		state = "error"
+		d = w.endedBy
 	case "ended":
 		state = "error"
 		d = fmt.Sprintf("ended after %s", (time.Duration(e.seconds) * time.Second).String())
@@ -808,7 +826,7 @@ func (w *watcher) finish(code int, rawPath string) error {
 		e := w.entries[k]
 		if e.result == "" {
 			if w.timedOut != "" {
-				w.complete(e, "ended", " (the run was ended: "+w.timedOut+" timed out on the runner)")
+				w.complete(e, "ended", " (the run was ended: "+w.why()+")")
 			} else if missing := e.uncalled(); len(missing) > 0 {
 				w.complete(e, "notrun", fmt.Sprintf(" (act exit code %d; act neither started nor skipped %s%s)", code, strings.Join(missing, ", "), w.errNote()))
 			} else {
@@ -837,7 +855,7 @@ func (w *watcher) finish(code int, rawPath string) error {
 		switch o := w.outcome(id, done, seen, map[string]bool{}, code); {
 		case w.timedOut != "":
 			failed = true
-			w.complete(e, "ended", " (not run: the run was ended, "+w.timedOut+" timed out on the runner)")
+			w.complete(e, "ended", " (not run: the run was ended, "+w.why()+")")
 		case len(bad) > 0:
 			failed = true
 			w.complete(e, "needsfailed", "")
@@ -928,7 +946,24 @@ func (w *watcher) waitPosted() {
 	}
 }
 
-// publish records this workflow's part of a context and posts what the context then is.
+// ofThisRun says whether a try that began at start is of this run: its queue entry (ownci queue), or a
+// try of this workflow, this one or an earlier one.
+func (w *watcher) ofThisRun(start int64) bool {
+	if start == w.began || start == runStart(filepath.Dir(w.results)) {
+		return true
+	}
+	ls, _ := readLines(w.results) // unreadable: not known, and the status is posted
+	for _, l := range ls {
+		f := strings.Split(l, "\t")
+		if len(f) > 7 && f[0] == w.workflow && f[2] == "start" && f[7] == strconv.FormatInt(start, 10) {
+			return true
+		}
+	}
+	return false
+}
+
+// publish records this workflow's part of a context and posts what the context then is; a pending
+// where one of this run stands is recorded only (postNewestBy).
 func (w *watcher) publish(post postFunc, context, state, desc string) {
 	dir := filepath.Join(w.logdir, "state")
 	lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: the lock of this head's own log folder
@@ -942,7 +977,7 @@ func (w *watcher) publish(post postFunc, context, state, desc string) {
 	}
 	w.keepState(context, state, desc)
 	mine := []share{{context, w.workflow, w.began, state, desc}}
-	if w.p.postNewestBy(post, mine, w.localParts, nil) {
+	if w.p.postNewestBy(post, mine, w.localParts, nil, w.ofThisRun) {
 		return
 	}
 	// Without the ledger the commit alone says which try works: that status is never left out.
