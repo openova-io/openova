@@ -48,7 +48,9 @@ var launchSteps = []string{"Launch", "FinishLaunch", "LaunchEnded", "LaunchGiven
 //
 // The second store (store.Tables) is opened by no program at all until a later
 // release moves the Organizations into it: a record written there is one that
-// nobody reads.
+// nobody reads. The rehearsal of that move (store.Rehearsal) writes into the
+// tables inside the store's package and takes back what it wrote; a program can
+// only start it and read its report.
 func TestNoWriteOfTheStoreOutsideItsPackage(t *testing.T) {
 	fset := token.NewFileSet()
 	pkgs, exports := goList(t)

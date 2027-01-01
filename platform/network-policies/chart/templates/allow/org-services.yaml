@@ -50,8 +50,12 @@ by baseline-allow-billing-offer of bp-catalyst-platform. From the
 Organization service (label app=org-organizations, the list pods), on 5432:
 the instances of the database org-pg, which hold the Organizations' own
 database (ORGANIZATIONS_DB_HOST of templates/org-services/organization.yaml,
-decision record 0049), and the same flow on the side of the instances. The
-instances admit the OpenBao server pods on 5432 as well: the database engine
+decision record 0049), and the same flow on the side of the instances. Where
+those services run on a shared instance instead (kit slot 16d), the same database
+lies there: the Organization service may dial the instances of namespace
+shared-data on 5432 too, in either region (the key
+io.cilium.k8s.policy.cluster: the writable side may run in the peer region). The
+instances of org-pg admit the OpenBao server pods on 5432 as well: the database engine
 sets and changes the password of the role that owns that database
 (templates/org-services/organizations-database.yaml, SEC-628). The
 traffic inside the namespace, which the helper adds, admits this flow too:
@@ -135,6 +139,8 @@ pods:
   - matchLabels: {app: org-organizations}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, cnpg.io/cluster: org-pg, cnpg.io/podRole: instance}}]
+        toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
         toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
   - matchLabels: {cnpg.io/cluster: org-pg, cnpg.io/podRole: instance}
     ingress:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/openova-io/openova/core/services/shared/outbox"
@@ -11,8 +12,9 @@ import (
 
 // Tables keeps the Organizations, their members and their waiting events in
 // PostgreSQL (docs/adr/0049, step 4). It is the second store behind
-// Organizations, and no program opens it yet: the service reads and writes the
-// documents of Store until the move of a later release.
+// Organizations. The service reads and writes the documents of Store until the
+// move of a later release; until then only the rehearsal of that move writes
+// into the tables, and it takes back what it wrote (rehearsal.go).
 //
 // Its one rule: a change locks the row of its Organization (SELECT ... FOR
 // UPDATE), reads the record under that lock, decides on it, and commits the
@@ -25,7 +27,8 @@ import (
 //
 // The files: postgres_transaction.go runs the transactions, postgres_record.go
 // puts a record into its row, postgres_changes.go holds the changes,
-// postgres_members.go the members and postgres_reads.go the reads.
+// postgres_members.go the members and postgres_reads.go the reads. move_copy.go
+// copies the documents into the tables and compares them.
 type Tables struct {
 	db          *sql.DB
 	unannounced seenAnnouncements
@@ -90,6 +93,25 @@ var schema = []string{
 	`CREATE INDEX IF NOT EXISTS organization_members_user_idx ON organization_members (user_id) WHERE user_id <> ''`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS organization_members_person_key
 	   ON organization_members (organization_id, user_id) WHERE user_id <> ''`,
+	// The marker of a finished move: with its one row the tables are the store,
+	// without it the documents are. Nothing in this release writes it.
+	`CREATE TABLE IF NOT EXISTS organizations_moved (
+		only_row BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (only_row),
+		moved_at TIMESTAMPTZ NOT NULL
+	)`,
+}
+
+// oneAtATime is the lock of whoever makes the tables or rehearses the move.
+const oneAtATime = `SELECT pg_advisory_xact_lock(hashtextextended('organizations schema ' || current_schema(), 0))`
+
+// makeTables creates what is missing of the tables.
+func makeTables(ctx context.Context, tx *sql.Tx) error {
+	for _, statement := range append(slices.Clone(schema), outbox.Statements()...) {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CreateSchema creates what is missing of the tables, in one transaction. Two
@@ -101,15 +123,13 @@ func (s *Tables) CreateSchema(ctx context.Context) error {
 		return fmt.Errorf("store: create the tables of the organizations: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // after the commit there is nothing to roll back
-	statements := append([]string{
-		`SELECT pg_advisory_xact_lock(hashtextextended('organizations schema ' || current_schema(), 0))`,
-	}, schema...)
-	for _, statement := range append(statements, outbox.Statements()...) {
-		if _, err := tx.ExecContext(ctx, statement); err != nil {
-			return fmt.Errorf("store: create the tables of the organizations: %w", err)
-		}
+	if _, err = tx.ExecContext(ctx, oneAtATime); err == nil {
+		err = makeTables(ctx, tx)
 	}
-	if err := tx.Commit(); err != nil {
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
 		return fmt.Errorf("store: create the tables of the organizations: %w", err)
 	}
 	return nil

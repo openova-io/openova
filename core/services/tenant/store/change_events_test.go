@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/core/services/shared/events"
+	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
 // taken is a broker that takes every event.
@@ -33,6 +34,10 @@ func TestEveryEventOfAChangeIsARegisteredSubject(t *testing.T) {
 	for name := range changeEvents {
 		if !strings.Contains(string(raw), "{subject: "+events.CanonicalSubject(name)+",") {
 			t.Errorf("%s is not registered in C3 as %s", name, events.CanonicalSubject(name))
+		}
+		// The relay of this release, which an upgrade can be rolled back to.
+		if _, err := outbox.NewForOrganization(events.CanonicalSubject(name), "one", []byte("{}")); err != nil {
+			t.Errorf("the relay does not know %s: %v", name, err)
 		}
 	}
 }

@@ -77,7 +77,7 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// UninstallApp handles DELETE /tenant/orgs/{id}/apps/{slug} — removes an app
+// UninstallApp handles DELETE /organizations/{id}/apps/{slug} — removes an app
 // from an existing workspace. If other installed apps depend on this one and
 // the caller hasn't set ?force=true, responds 409 listing the dependents. A
 // change the event bus does not take answers 503 and leaves the state as read.
