@@ -16,7 +16,7 @@ const (
 	// can deliver it again so long; then the finished rows still know it.
 	keepFinished = 90 * 24 * time.Hour
 	// forgetFirst is after the start of a process: one of an earlier version that
-	// still ran beside it has ended, and its last rows are marked (MarkWaiting).
+	// still ran beside it has ended, and its last rows are marked (markEarlier).
 	forgetFirst   = 2 * time.Minute
 	forgetEvery   = 24 * time.Hour
 	forgetTimeout = 5 * time.Minute
@@ -50,6 +50,7 @@ func (h *Handler) forgetFinished(ctx context.Context, before time.Time) (jobs, e
 	if err := h.outbox().MarkWaiting(ctx); err != nil {
 		return 0, 0, err
 	}
+	h.alone.Store(true)
 	organizations, err := h.outbox().OrganizationsWaiting(ctx, "")
 	if err != nil {
 		return 0, 0, err

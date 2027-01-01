@@ -168,6 +168,18 @@ func causeOf(ctx context.Context) string {
 	return id
 }
 
+// markEarlier makes the waiting rows of an earlier version visible to the list
+// that follows. While the service is replaced, that version still writes rows
+// without a mark, and a later event of the same Organization must not leave
+// before them. It reads the whole outbox, so it ends with the first
+// forgetFinished.
+func (h *Handler) markEarlier(ctx context.Context) error {
+	if h.alone.Load() {
+		return nil
+	}
+	return h.outbox().MarkWaiting(ctx)
+}
+
 // consume handles a received event. An error leaves it unacknowledged, so that
 // it comes again: the handler's own, or an answer the broker did not accept.
 func (h *Handler) consume(ctx context.Context, event *events.Event, handle func(context.Context, *events.Event) error) error {
@@ -177,6 +189,9 @@ func (h *Handler) consume(ctx context.Context, event *events.Event, handle func(
 	}
 	if event.ID == "" {
 		return nil
+	}
+	if err := h.markEarlier(ctx); err != nil {
+		return err
 	}
 	waiting, err := h.outbox().OrganizationsWaiting(ctx, event.ID)
 	if err != nil {
@@ -269,6 +284,9 @@ func (h *Handler) sendOrganization(ctx context.Context, organization string) (er
 
 	listCtx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
+	if err := h.markEarlier(listCtx); err != nil {
+		return err
+	}
 	rows, err := h.outbox().WaitingOutgoing(listCtx, organization)
 	if err != nil {
 		return err
@@ -398,7 +416,11 @@ func (h *Handler) RunOutbox(ctx context.Context) {
 func (h *Handler) sendWaiting(ctx context.Context) {
 	listCtx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
-	waiting, err := h.outbox().OrganizationsWaiting(listCtx, "")
+	err := h.markEarlier(listCtx)
+	var waiting []string
+	if err == nil {
+		waiting, err = h.outbox().OrganizationsWaiting(listCtx, "")
+	}
 	if err != nil {
 		h.held.Store(true)
 		h.tryAgainLater()

@@ -104,6 +104,9 @@ type Handler struct {
 	// forgetAfter is when RunOutbox removes finished records for the first time
 	// (forget.go). Zero: forgetFirst.
 	forgetAfter time.Duration
+	// alone says that no earlier version runs beside this process any more
+	// (markEarlier).
+	alone atomic.Bool
 	// unkept holds the ends the store has not taken yet (outbox.go).
 	unkept unkept
 }
