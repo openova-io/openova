@@ -6481,7 +6481,12 @@ when it differs) and the Source's first statement credits it. An order that
 changes the purchase of an Organization that exists replaces the block and
 carries the annotation `catalyst.openova.io/ordered-at`; its amount is one row
 of `source_payments` (one per order, written once) and leaves the first order's
-amount alone. The statement of the period the row was written in credits it: the
+amount alone. The block names the newest order only, so the annotation
+`catalyst.openova.io/order-payments` lists what every order paid, and the
+adapter records each of them: no payment is lost when two orders come while the
+application is away. The invoices stay with the order the Organization was
+created from (`catalyst.openova.io/accepted-order`): who places a change pays
+that change, not the later invoices. The statement of the period the row was written in credits it: the
 period the new package starts in, also when the order was placed in the last
 minutes of the period before.
 

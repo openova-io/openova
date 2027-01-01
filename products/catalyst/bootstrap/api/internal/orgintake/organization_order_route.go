@@ -28,9 +28,9 @@ type orderBody struct {
 // It acts only for the id the Organization's label carries, and never on the
 // platform's own Organization (owned, owner.go). The plan and the commerce
 // block are committed to the Organization's file in one commit
-// (intent.ApplyOrder); 202 with the change. An order the file already carries,
-// or one that a later order overtook, commits nothing; it answers 200 once the
-// cluster shows the file and 202 until then.
+// (intent.ApplyOrder); 202 with the change. An order the file already holds
+// commits nothing, and one that a later order overtook commits its payment
+// alone; both answer 200 once the cluster shows the file and 202 until then.
 func (rt *Route) HandleOrder(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPut {
 		w.Header().Set("Allow", http.MethodPut)

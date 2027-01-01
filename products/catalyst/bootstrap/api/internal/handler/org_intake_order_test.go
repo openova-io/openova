@@ -150,3 +150,71 @@ func TestInternalOrgOrder_APlanTheSovereignAdminAdded(t *testing.T) {
 		t.Errorf("the file has plan %q", plan)
 	}
 }
+
+// TestInternalOrgOrder_KeepsEveryPayment: the commerce block names the newest
+// order only; what every order paid stays in the file, once, in whatever
+// sequence the orders arrive.
+func TestInternalOrgOrder_KeepsEveryPayment(t *testing.T) {
+	paying := func(id, plan, at, amount string) map[string]any {
+		b := laterOrderBody(id, plan, at)
+		b["commerce"].(map[string]any)["prepaidAmount"] = amount
+		return b
+	}
+	second := paying("order-2", "l", "2026-02-01T10:00:00Z", "7.990")
+	third := paying("order-3", "xl", "2026-02-01T10:05:00Z", "13.990")
+	p1 := intent.OrderPayment{Order: "order-1", Amount: "4.490", First: true}
+	p2 := intent.OrderPayment{Order: "order-2", Amount: "7.990"}
+	p3 := intent.OrderPayment{Order: "order-3", Amount: "13.990"}
+	for name, c := range map[string]struct {
+		sent []map[string]any
+		want []intent.OrderPayment
+	}{
+		"in time":   {[]map[string]any{second, third, second, third}, []intent.OrderPayment{p1, p2, p3}},
+		"overtaken": {[]map[string]any{third, second, second, third}, []intent.OrderPayment{p1, p3, p2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newIntakeFixture(t)
+			f.controllerRan(t, "zeta")
+			first := order("zeta", "order-1", "m")
+			first["commerce"].(map[string]any)["prepaidAmount"] = "4.490"
+			if code, ans := f.call(t, provisioningBearer, intakeJSON(t, first), false); code != http.StatusCreated {
+				t.Fatalf("the first order: %d %v", code, ans)
+			}
+			before := f.orgCommits()
+			for _, body := range c.sent {
+				if code, ans := f.putOrder(t, "zeta", "tenant-zeta", provisioningBearer, body); code != http.StatusAccepted && code != http.StatusOK {
+					t.Fatalf("%d %v", code, ans)
+				}
+			}
+			if got := f.orgCommits() - before; got != 2 {
+				t.Errorf("%d commits for two orders delivered twice, want 2", got)
+			}
+			file := f.org.orgFile(t, "zeta")
+			if plan, _, _ := unstructured.NestedString(file.Object, "spec", "planSlug"); plan != "xl" {
+				t.Errorf("plan %q, want that of the newest order", plan)
+			}
+			var got []intent.OrderPayment
+			if err := json.Unmarshal([]byte(file.GetAnnotations()[intent.OrderPaymentsAnnotation]), &got); err != nil || !reflect.DeepEqual(got, c.want) {
+				t.Errorf("payments %v (%v), want %v", got, err, c.want)
+			}
+		})
+	}
+}
+
+// TestInternalOrgOrder_TheOrderItWasCreatedFrom: an Organization that started
+// with this order has it already; its payment is that of the first order and is
+// not noted a second time as a later one.
+func TestInternalOrgOrder_TheOrderItWasCreatedFrom(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.controllerRan(t, "zeta")
+	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-2", "l")), false); code != http.StatusCreated {
+		t.Fatalf("the first order: %d %v", code, ans)
+	}
+	before := f.orgCommits()
+	if code, ans := f.putOrder(t, "zeta", "tenant-zeta", provisioningBearer, laterOrderBody("order-2", "l", "2026-02-01T10:00:00Z")); code != http.StatusAccepted && code != http.StatusOK {
+		t.Fatalf("the order: %d %v", code, ans)
+	}
+	if got := f.orgCommits(); got != before {
+		t.Errorf("%d commits, want none", got-before)
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"github.com/openova-io/openova/products/chargeback/internal/metrics"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 )
@@ -80,6 +82,41 @@ func TestSyncOrganizationRecordsThePaymentOfALaterOrder(t *testing.T) {
 	}
 	if len(repo.payments) != 1 || string(repo.payments[src.ID+"/ord-2"]) != "7.990" {
 		t.Fatalf("payments = %v, want 7.990 for ord-2", repo.payments)
+	}
+}
+
+// The Organization lists what every order paid. Two orders that came while this
+// sync was away are both credited, and the first order's amount too when the
+// first sync comes after the change.
+func TestSyncOrganizationRecordsThePaymentsOfOvertakenOrders(t *testing.T) {
+	repo := growRepo(t)
+	s := &OrgSync{Repo: repo, Metrics: metrics.New()}
+	org := orgUnstructured("acme", func(spec map[string]any) {
+		spec["planSlug"] = "xl"
+		withCommerce("plan.xl", nil, map[string]any{"prepaidAmount": "13.990", "orderID": "ord-3"})(spec)
+	})
+	org.SetAnnotations(map[string]string{orderedAtAnnotation: "2026-12-16T00:00:00Z",
+		orderPaymentsAnnotation: `[{"order":"ord-1","amount":"4.490","first":true},{"order":"ord-2","amount":"7.990"},{"order":"ord-3","amount":"13.990"}]`})
+	for range 2 {
+		if err := s.SyncOrganization(context.Background(), org); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := orgSourceOf(t, repo, "acme")
+	if src.PrepaidAmount == nil || *src.PrepaidAmount != "4.490" || repo.prepaidWrites != 1 {
+		t.Errorf("the first order's amount = %v after %d writes, want 4.490 once", src.PrepaidAmount, repo.prepaidWrites)
+	}
+	if len(repo.payments) != 2 || repo.payments[src.ID+"/ord-2"] != "7.990" || repo.payments[src.ID+"/ord-3"] != "13.990" {
+		t.Errorf("payments = %v, want 7.990 for ord-2 and 13.990 for ord-3", repo.payments)
+	}
+
+	// A list that cannot be read does not hide the payment of the block.
+	org.SetAnnotations(map[string]string{orderedAtAnnotation: "2026-12-16T00:00:00Z", orderPaymentsAnnotation: "{"})
+	if err := unstructured.SetNestedField(org.Object, "ord-4", "spec", "commerce", "orderID"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SyncOrganization(context.Background(), org); err != nil || repo.payments[src.ID+"/ord-4"] != "13.990" {
+		t.Errorf("payments = %v, %v", repo.payments, err)
 	}
 }
 
