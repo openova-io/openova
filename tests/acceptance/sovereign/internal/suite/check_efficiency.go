@@ -5,22 +5,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
 
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/api"
-	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
 // Check CMP-G27, the efficiency value of a workload equals its recomputation
-// and no data is not measured (CMP-170). It writes nothing; it reads the
+// and no data is not measured (CMP-170). It reads what the installation's owner
+// can read, with the session of the run and no login to a cluster: the
 // compliance routes, the objects of the first region (the region the API runs
-// in) and the metrics store of that region:
+// in) from the console's API, and the metrics store of that region through
+// Grafana (check_efficiency_store.go). It changes nothing on the installation
+// but what the owner's sign-in to Grafana does.
+//
+// A workload has a value only with a day of usage, so a fresh installation has
+// none. The check needs an age (NeedsAge): in a run in two parts it is judged in
+// part two.
 //
 //  1. The Sovereign posture names the API's cluster and has the axis
 //     efficiency. While its reason says the window is being read, the check
@@ -28,11 +34,12 @@ import (
 //     product sends a change frame of kind usage when a read lands), for
 //     effWait at most; it makes no request on a timer.
 //  2. It reads the Pods, ReplicaSets, Jobs, Deployments, StatefulSets and
-//     DaemonSets of the region, and the product's query from the store
-//     (Service mimir/mimir-query-frontend, route /prometheus/api/v1/query_range,
-//     tenant anonymous) at every hour from E-24h to E, E the last whole hour
-//     at least five minutes ago: the window of E and the one before, which the
-//     product shows while it reads the newer one.
+//     DaemonSets of the region, and the product's query from Grafana's default
+//     data source, the metrics store, at every hour from E-24h to E, E the last
+//     whole hour at least five minutes ago: the window of E and the one before,
+//     which the product shows while it reads the newer one. When the region has
+//     running Pods and the store no series of any of them, it is another
+//     region's store or an empty one, and the check fails.
 //  3. Of the workloads whose running Pods were all created more than 25 hours
 //     before E, up to effSample in order of id that the posture of scope
 //     workload knows: the axis has the value floor(100 * sum min(u, r) /
@@ -56,24 +63,25 @@ const (
 	effReading      = "The memory usage of the last 24 hours is being read"
 	effNotDelivered = "Memory usage is not delivered from this region"
 	effQuery        = `max by (namespace, pod, container) (avg_over_time(container_memory_working_set_bytes{container!="",container!="POD"}[1h]))`
-	effQueryPath    = "/prometheus/api/v1/query_range"
-	effKinds        = "pods,replicasets,jobs,deployments,statefulsets,daemonsets"
 )
 
-var effStore = obsEndpoint{"mimir", "mimir-query-frontend", 8080}
+// effKinds are the kinds the check reads, by their name in the console's API.
+var effKinds = []struct{ name, kind string }{{"pod", "Pod"}, {"replicaset", "ReplicaSet"}, {"job", "Job"},
+	{"deployment", "Deployment"}, {"statefulset", "StatefulSet"}, {"daemonset", "DaemonSet"}}
 
 type efficiencyCheck struct {
-	kubectl kubectlFunc
-	forward forwardFunc
-	now     func() time.Time
-	wait    time.Duration
+	now  func() time.Time
+	wait time.Duration
 }
 
-func init() {
-	RegisterCheck(efficiencyCheck{kubectl: kube.Region.Run, forward: portForward, now: time.Now, wait: effWait})
-}
+func init() { RegisterCheck(efficiencyCheck{now: time.Now, wait: effWait}) }
 
 func (efficiencyCheck) ID() string { return effID }
+
+// NeedsAge: step 3 needs a Pod created 25 hours before E, and E is up to one hour
+// and five minutes ago. The rest is for the installation, whose workloads are
+// younger than its environment.
+func (efficiencyCheck) NeedsAge() time.Duration { return 30 * time.Hour }
 
 // effAxisRow is the axis efficiency of a posture.
 type effAxisRow struct {
@@ -110,7 +118,7 @@ func readEffAxis(ctx context.Context, c *api.Client, path string) (string, []str
 			State   string `json:"state"`
 		} `json:"regions"`
 	}
-	if r, err := c.Get(ctx, path, &p); err != nil {
+	if r, err := getOnce(ctx, c, path, &p); err != nil {
 		if r != nil && r.Status == http.StatusNotFound {
 			err = errNoSubject
 		}
@@ -130,6 +138,36 @@ func readEffAxis(ctx context.Context, c *api.Client, path string) (string, []str
 	return p.Cluster, delivered, effAxisRow{}, fmt.Errorf("GET %s: the posture has no axis %s", path, effAxis)
 }
 
+// effRead reads the objects of effKinds in cluster from the console's API.
+func effRead(ctx context.Context, cc *CheckContext, cluster string, ev Evidence) ([]effObject, error) {
+	var out []effObject
+	for _, k := range effKinds {
+		rows, clusters, err := readRows(ctx, cc.getOnce, cc.Deploy.ID, k.name, ev)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(clusters, cluster) {
+			return nil, fmt.Errorf("GET %s: the answer does not cover the cluster of the posture, but %d others", k.name, len(clusters))
+		}
+		for _, row := range rows {
+			if row.cluster != cluster {
+				continue
+			}
+			text, err := json.Marshal(row.Object)
+			if err != nil {
+				return nil, err
+			}
+			var o effObject
+			if err := json.Unmarshal(text, &o); err != nil {
+				return nil, fmt.Errorf("GET %s: %s/%s cannot be read: %v", k.name, row.Namespace(), row.Name(), err)
+			}
+			o.Kind = k.kind // a row need not name its kind
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
 // effObject is what the check reads of an object of effKinds.
 type effObject struct {
 	Kind     string `json:"kind"`
@@ -144,16 +182,18 @@ type effObject struct {
 		} `json:"ownerReferences"`
 	} `json:"metadata"`
 	Spec struct {
-		Containers []struct {
-			Name      string `json:"name"`
-			Resources struct {
-				Requests map[string]string `json:"requests"`
-			} `json:"resources"`
-		} `json:"containers"`
+		Containers []effContainer `json:"containers"`
 	} `json:"spec"`
 	Status struct {
 		Phase string `json:"phase"`
 	} `json:"status"`
+}
+
+type effContainer struct {
+	Name      string `json:"name"`
+	Resources struct {
+		Requests map[string]string `json:"requests"`
+	} `json:"resources"`
 }
 
 // effWorkload is one workload of the region: its running Pods.
@@ -258,46 +298,6 @@ func (w *effWorkload) outcome(series map[[3]string]map[int64]float64, end time.T
 	return &v
 }
 
-// effSeries reads the query from the store at every hour from start to end.
-func effSeries(ctx context.Context, addr string, start, end time.Time) (map[[3]string]map[int64]float64, error) {
-	q := url.Values{"query": {effQuery}, "start": {strconv.FormatInt(start.Unix(), 10)}, "end": {strconv.FormatInt(end.Unix(), 10)}, "step": {"3600"}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+effQueryPath+"?"+q.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("X-Scope-OrgID", obsTenant)
-	res, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = res.Body.Close() }()
-	var a struct {
-		Status string `json:"status"`
-		Data   struct {
-			Result []struct {
-				Metric map[string]string `json:"metric"`
-				Values [][2]any          `json:"values"`
-			} `json:"result"`
-		} `json:"data"`
-	}
-	if b, _ := io.ReadAll(io.LimitReader(res.Body, 64<<20)); res.StatusCode != http.StatusOK || json.Unmarshal(b, &a) != nil || a.Status != "success" {
-		return nil, fmt.Errorf("GET %s%s: HTTP %d %s", effStore.service, effQueryPath, res.StatusCode, api.Snippet(b))
-	}
-	out := map[[3]string]map[int64]float64{}
-	for _, r := range a.Data.Result {
-		points := map[int64]float64{}
-		for _, p := range r.Values {
-			at, _ := p[0].(float64)
-			text, _ := p[1].(string)
-			if v, err := strconv.ParseFloat(text, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
-				points[int64(at)] = v
-			}
-		}
-		out[[3]string{r.Metric["namespace"], r.Metric["pod"], r.Metric["container"]}] = points
-	}
-	return out, nil
-}
-
 // effMatches says whether the axis of a workload is one of the outcomes.
 func effMatches(a effAxisRow, outcomes ...effOutcome) bool {
 	for _, o := range outcomes {
@@ -356,25 +356,35 @@ func (c efficiencyCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 	var workloads []*effWorkload
 	var series map[[3]string]map[int64]float64
 	ok := checkStep(rec, effID, 2, "the objects of region "+region.ID+" and the memory usage of its store from E-24h to E are read", func(ev Evidence) error {
-		out, err := c.kubectl(region, ctx, nil, "get", effKinds, "--all-namespaces", "-o", "json")
+		objects, err := effRead(ctx, cc, cluster, ev)
 		if err != nil {
 			return err
 		}
-		var list struct {
-			Items []effObject `json:"items"`
-		}
-		if err := json.Unmarshal(out, &list); err != nil {
-			return fmt.Errorf("kubectl get %s: %v", effKinds, err)
-		}
-		workloads = effTopOwners(cluster, list.Items)
-		addr, stop, err := c.forward(ctx, region, effStore.ns, effStore.service, effStore.port)
+		workloads = effTopOwners(cluster, objects)
+		grafana, err := openGrafana(ctx, cc.API, ev)
 		if err != nil {
 			return err
 		}
-		defer stop()
-		series, err = effSeries(ctx, addr, end.Add(-effPoints*time.Hour), end)
+		if series, err = grafana.series(ctx, end.Add(-effPoints*time.Hour), end); err != nil {
+			return err
+		}
+		running, known := 0, 0
+		for _, w := range workloads {
+			for _, p := range w.pods {
+				running++
+				if slices.ContainsFunc(p.Spec.Containers, func(c effContainer) bool {
+					return len(series[[3]string{p.Metadata.Namespace, p.Metadata.Name, c.Name}]) > 0
+				}) {
+					known++
+				}
+			}
+		}
 		ev["end"], ev["workloads"], ev["series"] = end.UTC().Format(time.RFC3339), len(workloads), len(series)
-		return err
+		ev["running_pods"], ev["running_pods_with_usage"] = running, known
+		if running > 0 && known == 0 {
+			return fmt.Errorf("the metrics store has %d series and none of the %d running Pods of region %s", len(series), running, region.ID)
+		}
+		return nil
 	})
 	// compare is steps 3 and 4: the axis of each workload of the sample is one of its two outcomes.
 	compare := func(ev Evidence, sample []*effWorkload) (int, error) {
@@ -427,7 +437,7 @@ func (c efficiencyCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 	})
 	if ok && len(cc.Regions) > 1 {
 		checkStep(rec, effID, 5, "the posture of each other region has no value of the axis efficiency, its usage not delivered", func(ev Evidence) error {
-			others := []string{}
+			others, want := []string{}, len(cc.Regions)-1
 			for _, r := range delivered {
 				if r == cluster {
 					continue
@@ -439,10 +449,13 @@ func (c efficiencyCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 				case a.Value != nil || a.Subjects != 0 || a.NotMeasured > 0 && a.Reason != effNotDelivered:
 					return fmt.Errorf("the axis efficiency of region %s has %s, want no value with the reason %q", r, a, effNotDelivered)
 				}
+				if cc.Workload != nil && r == cc.Deploy.ID+"-"+cc.Workload.Region.ID {
+					want++ // it stands for no other region
+				}
 				others = append(others, r+": "+a.String())
 			}
 			ev["regions"] = others
-			if len(others) < len(cc.Regions)-1 {
+			if len(others) < want {
 				return fmt.Errorf("the posture lists %d other regions delivered on a run of %d regions", len(others), len(cc.Regions))
 			}
 			return nil

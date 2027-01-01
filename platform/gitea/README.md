@@ -12,7 +12,7 @@ Per-Sovereign Git server for Catalyst. Hosts the public Blueprint catalog mirror
 
 Gitea provides self-hosted Git with CI/CD capabilities:
 - Internal Git repository hosting (per-Sovereign).
-- Gitea Actions (GitHub Actions compatible).
+- Gitea Actions (runs GitHub Actions workflow files), off by default.
 - HA via intra-cluster replicas (not cross-region mirror — see Multi-Region section below).
 - CNPG PostgreSQL backend.
 
@@ -40,7 +40,8 @@ flowchart TB
 
     Web --> CNPG
     Git --> CNPG
-    Actions --> SeaweedFS
+    Actions --> CNPG
+    Git -->|"LFS"| SeaweedFS
     Flux -->|"Clone"| Git
     Console -->|"Discover"| Git
 ```
@@ -121,7 +122,7 @@ DISABLE_NEW_PUSH = false
 DEFAULT_INTERVAL = 1m
 ```
 
-A push mirror to a follower region forces: without a check it would replace whatever the follower holds. The Git server therefore asks the follower first (`chart/templates/mirror-hooks.yaml`). When the follower holds a commit this server lacks, nothing is pushed, and the mirror's last error and the log of the organization-controller name the ref and the commit. Bring the commit to the writer, or remove it on the follower; the follower reconcile asks for the push again at each pass (every ten minutes by default), so the mirror then resumes by itself.
+A push mirror to a follower region forces: without a check it would replace whatever the follower holds. The Git server therefore asks the follower first (`chart/templates/mirror-hooks.yaml`). When the follower holds a commit this server lacks, nothing is pushed, and the mirror's last error and the log of the organization-controller name the ref and the commit. Bring the commit to the writer, or remove it on the follower; the follower reconcile asks for the push again at each pass (every ten minutes by default), so the mirror then resumes by itself. Which of the two is right is the sovereign-admin's to decide ([ADR-0059](../../docs/adr/0059-a-git-mirror-asks-before-it-pushes.md)).
 
 ---
 
@@ -133,7 +134,17 @@ The platform alone: its account `gitea_admin` makes every organization on the Gi
 
 ## Gitea Actions
 
-GitHub Actions compatible CI/CD:
+Gitea Actions runs workflow files written for GitHub Actions. It is the engine of the delivery pipeline of [ADR-0064](../../docs/adr/0064-the-delivery-pipeline-runs-as-gitea-actions-jobs-each-a-pod-on-kubernetes.md). One setting switches it, and it is **off by default**:
+
+```yaml
+gitea:
+  gitea:
+    config:
+      actions:
+        ENABLED: true
+```
+
+With it on, a push of this file queues the job `build`:
 
 ```yaml
 # .gitea/workflows/ci.yaml
@@ -149,34 +160,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build
         run: make build
-      - name: Test
-        run: make test
 ```
+
+- **This chart installs no runner.** A job stays in the state "Waiting" until a Gitea Runner that serves its label is registered. The runner is a Blueprint of its own.
+- **The chart writes the `false` into `app.ini`.** Gitea's own default is on, so leaving the key out does not switch Actions off.
+- **Only `.gitea/workflows` is read** (`WORKFLOW_DIRS`). The files a mirrored GitHub repository keeps in `.github/workflows` start nothing.
+- **Set it when Gitea is installed.** A repository that was made while Actions was off does not get Actions when the setting changes. Switch it on for that repository: in its settings, or with `PATCH /api/v1/repos/<owner>/<repository>` and `{"has_actions": true}`.
+- **Switching it off** hides Actions and queues nothing new. The runs that exist stay in the database.
+- **With follower regions**, switch it on in the writer region only: a push mirror's push into a follower counts as a push there, so the follower would queue the same jobs again.
+- By default logs and artifacts lie on the `/data` volume, beside the repositories. Size `gitea.persistence.size` for them.
 
 ### Actions Runner
 
-```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: gitea-runner
-  namespace: gitea
-spec:
-  replicas: 2
-  template:
-    spec:
-      containers:
-        - name: runner
-          image: gitea/act_runner:latest
-          env:
-            - name: GITEA_INSTANCE_URL
-              value: https://gitea.<location-code>.<sovereign-domain>
-            - name: GITEA_RUNNER_REGISTRATION_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: gitea-runner-token
-                  key: token
-```
+The runner is a Blueprint of its own, [`platform/gitea-runner`](../gitea-runner/README.md)
+([ADR-0064](../../docs/adr/0064-the-delivery-pipeline-runs-as-gitea-actions-jobs-each-a-pod-on-kubernetes.md)):
+each job gets a Pod of its own, and the registration token is a mounted file.
 
 ---
 
@@ -188,7 +186,7 @@ spec:
 | Catalyst console | Repository discovery, templates |
 | External Secrets | Token management |
 | CNPG | PostgreSQL database |
-| SeaweedFS | LFS and Actions storage |
+| SeaweedFS | LFS storage |
 
 ### Products that connect to the Git server
 
@@ -206,7 +204,7 @@ right.
 
 Gitea data is backed up via:
 - CNPG for PostgreSQL (WAL streaming to async standby; backed up via Velero to SeaweedFS + cloud archival).
-- SeaweedFS replication for LFS/Actions storage.
+- SeaweedFS replication for LFS storage.
 - Velero scheduled backups of the gitea namespace.
 
 ---

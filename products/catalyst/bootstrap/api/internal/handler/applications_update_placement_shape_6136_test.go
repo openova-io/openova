@@ -380,7 +380,7 @@ func TestHandleApplicationUpdate_EditorTargetsReachTheCR_6136(t *testing.T) {
 	}
 	targets, found, _ := unstructured.NestedSlice(got.Object, "spec", "placement", "targets")
 	if !found {
-		t.Fatalf("spec.placement.targets absent after the editor's own Apply — the per-region model "+
+		t.Fatalf("spec.placement.targets absent after the editor's own Apply — the per-region model " +
 			"the User selected did not survive a Save that answered 200 (#6136)")
 	}
 	if len(targets) != 2 {
@@ -636,7 +636,7 @@ func TestRepointPostgresTopologyMode_6136(t *testing.T) {
 	t.Run("CONTROL: a non-postgres blueprint is untouched", func(t *testing.T) {
 		params := map[string]interface{}{"topology": map[string]interface{}{"mode": "singleton"}}
 		if _, changed := repointPostgresTopologyMode(params, "bp-wordpress", "active-hot-standby"); changed {
-			t.Error("a non-postgres blueprint had its topology repointed — the enum being folded to "+
+			t.Error("a non-postgres blueprint had its topology repointed — the enum being folded to " +
 				"is bp-postgres' own and means nothing elsewhere")
 		}
 	})

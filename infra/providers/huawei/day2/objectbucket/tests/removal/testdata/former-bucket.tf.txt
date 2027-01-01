@@ -1,0 +1,56 @@
+# The bucket as the module made it before its policy was a resource of its own:
+# the test makes the state of a standing order with it.
+resource "huaweicloud_obs_bucket" "this" {
+  bucket        = local.bucket
+  acl           = "private"
+  force_destroy = false
+  versioning    = var.versioning
+
+  # The policy is part of the bucket resource: the provider sets it right after
+  # it makes the bucket, in the same apply, and it goes with the bucket. The
+  # bucket is private (acl) until the policy is set.
+  policy_format = "obs"
+  policy = jsonencode({
+    Statement = [{
+      Sid       = "BindingKey"
+      Effect    = "Allow"
+      Principal = { ID = ["domain/${data.huaweicloud_account.this.id}:user/${huaweicloud_identity_user.this.id}"] }
+      Action = [
+        "GetObject", "PutObject", "DeleteObject", "GetObjectVersion", "DeleteObjectVersion",
+        "ListBucket", "ListBucketVersions", "ListBucketMultipartUploads", "ListMultipartUploadParts",
+        "AbortMultipartUpload", "GetBucketLocation",
+      ]
+      Resource = [local.bucket, "${local.bucket}/*"]
+    }]
+  })
+
+  dynamic "lifecycle_rule" {
+    for_each = var.retention_days > 0 ? [var.retention_days] : []
+    content {
+      name    = "retention"
+      enabled = true
+      expiration {
+        days = lifecycle_rule.value
+      }
+    }
+  }
+
+  # The key exists before the bucket, so the delete removes the bucket first:
+  # a bucket the cloud refuses to delete keeps its key.
+  depends_on = [huaweicloud_identity_access_key.this]
+
+  lifecycle {
+    precondition {
+      condition     = !(var.versioning && var.retention_days > 0)
+      error_message = "retention_days ${var.retention_days} with versioning true is not offered by the in-cluster implementation (platform/object-bucket/chart/files/context.sh), so a Context with both could not move between the two. Choose one."
+    }
+    # What the cloud refuses: a name of other than lowercase letters, digits,
+    # dots and dashes, or one that does not start and end with a letter or a
+    # digit. The length is never refused: the readable part is cut to 54
+    # characters, so the name is at most 63.
+    precondition {
+      condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", local.bucket))
+      error_message = "The bucket name ${local.bucket} is refused by the cloud: only lowercase letters, digits, dots and dashes, starting and ending with a letter or a digit."
+    }
+  }
+}

@@ -775,3 +775,26 @@ func TestCovers(t *testing.T) {
 		}
 	}
 }
+
+// TestIdentityProviderOnTheWire: Keycloak reads its own field names and refuses
+// a sign-in service whose names it does not know.
+func TestIdentityProviderOnTheWire(t *testing.T) {
+	provider, err := json.Marshal(KCIdentityProvider{Alias: "a", ProviderID: "oidc", Enabled: true, FirstBrokerLoginFlowAlias: "f", Config: map[string]string{"k": "v"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapper, err := json.Marshal(KCIdentityProviderMapper{Name: "m", IdentityProviderAlias: "a", IdentityProviderMapper: "p", Config: map[string]string{"k": "v"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for body, names := range map[string][]string{
+		string(provider): {"alias", "providerId", "enabled", "firstBrokerLoginFlowAlias", "config"},
+		string(mapper):   {"name", "identityProviderAlias", "identityProviderMapper", "config"},
+	} {
+		for _, name := range names {
+			if !strings.Contains(body, `"`+name+`":`) {
+				t.Errorf("%s lacks the field %s", body, name)
+			}
+		}
+	}
+}

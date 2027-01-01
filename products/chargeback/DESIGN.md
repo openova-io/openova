@@ -148,7 +148,16 @@ it the customer's usage in the plan's quota and on the bill alike. Both
 programs read that from one text, `core/controllers/pkg/platformscope`, of
 which `internal/adapter/openova/platformscope` is the byte-for-byte copy
 (`TestSharedDefinitionIsOneText`); this module imports nothing of the
-platform's. On the platform-overhead line the stack IS counted, exactly like the
+platform's.
+One part of the purchased website is the platform's: the local
+standbys it adds to a database over two regions (ADR-0054). The chart marks
+that CNPG cluster with `openova.io/platform-standbys: "true"`, and
+`addedStandby` meters its primary alone, one instance and one volume per
+region; when the role moves, the hour splits at the change
+(`TestAddedStandbysAreNotMetered`). The chart caps what it adds at three
+instances per region; a database ordered with three or more carries no such
+label and is metered whole.
+On the platform-overhead line the stack IS counted, exactly like the
 control plane, so that line still reconciles to the cloud total.
 
 ### 2.0b Allocation is a report, not billing

@@ -337,6 +337,22 @@ func orgConsoleTLSNamesFor(subdomain, parentDomain string) orgConsoleTLSNames {
 	}
 }
 
+// copyAnnotations lets bp-reflector keep a copy of the issued Secret in the
+// Organization's own namespace and in no other, so that a product which ends
+// TLS itself reads the certificate the Organization already has (SOV-665). The
+// copy has the name of the source, and a renewal rewrites it. The mail chart
+// computes that name from the mail domain (platform/stalwart-tenant/chart/
+// templates/_helpers.tpl, bp-stalwart-tenant.organizationTLSSecretName). The
+// namespace is Slug, as for the listener (NET-191).
+func (n orgConsoleTLSNames) copyAnnotations() map[string]any {
+	return map[string]any{
+		"reflector.v1.k8s.emberstack.com/reflection-allowed":            "true",
+		"reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces": n.Slug,
+		"reflector.v1.k8s.emberstack.com/reflection-auto-enabled":       "true",
+		"reflector.v1.k8s.emberstack.com/reflection-auto-namespaces":    n.Slug,
+	}
+}
+
 // reconcileTenantConsoleTLS issues the per-pool wildcard Certificate and
 // appends the matching `*.<parentDomain>` listener pair to the console
 // Gateway, so the console Gateway can terminate TLS for
@@ -433,6 +449,16 @@ func (r *Reconciler) consoleTLS(ctx context.Context, org *orgapi.Organization, n
 			continue
 		}
 		out.changed = out.changed || listenerChanged
+		// NET-634 — the firewall front before that Gateway, where there is one.
+		frontChanged, frontWaits, frontErr := r.ensureConsoleFront(ctx, tgt.Client)
+		switch {
+		case frontErr != nil:
+			out.errs = append(out.errs, fmt.Sprintf("region %q firewall front: %s", tgt.Region, frontErr))
+		case frontWaits:
+			out.waiting = true
+			out.waitErrs = append(out.waitErrs, fmt.Sprintf("region %q firewall front: the console Gateway gave up its public ports and the firewall in front of it does not exist yet", tgt.Region))
+		}
+		out.changed = out.changed || frontChanged
 	}
 	// A region we could not even resolve a client for was never written and
 	// must never be silently absent from the outcome — that is the exact shape
@@ -476,6 +502,9 @@ func (r *Reconciler) reconcileOrgWildcardCert(ctx context.Context, org *orgapi.O
 			"kind": "ClusterIssuer",
 			"name": r.consoleTLSClusterIssuer(),
 		},
+		// cert-manager writes these on the issued Secret, and on one that is
+		// already issued without asking for a new certificate.
+		"secretTemplate": map[string]any{"annotations": names.copyAnnotations()},
 	}
 
 	desired := unstructured.Unstructured{}
@@ -583,8 +612,9 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 	}
 
 	// #5511 — the per-Org ports come from the LIVE apex pair, never from a
-	// constant. See consoleApexListenerPorts.
-	httpsPort, httpPort := consoleApexListenerPorts(listeners)
+	// constant. While the Gateway moves behind its firewall they stay on the
+	// public pair (NET-629). See organizationListenerPorts.
+	httpsPort, httpPort, _ := organizationListenerPorts(listeners)
 
 	desired := map[string]map[string]any{
 		httpsName: {
@@ -641,7 +671,8 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 		n, _ := m["name"].(string)
 		want, mine := desired[n]
 		if !mine {
-			// Another Org's listener, or an apex listener — never touched.
+			// Another Org's listener, or an apex listener — never touched. The
+			// ports of all of them move together (tenant_console_move.go).
 			continue
 		}
 		seen[n] = true
@@ -730,6 +761,13 @@ func (r *Reconciler) teardownConsoleTLSNames(ctx context.Context, names orgConso
 				continue
 			}
 			listenerChanged = listenerChanged || removed
+			// NET-634 — a front that does not exist answers for no host.
+			frontChanged, _, err := r.ensureConsoleFront(ctx, tgt.Client)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("region %q firewall front: %s", tgt.Region, err))
+				continue
+			}
+			listenerChanged = listenerChanged || frontChanged
 			gone, err := deleteRouteNamed(ctx, tgt.Client, r.consoleGatewayNamespace(), httpRedirectRouteName(names))
 			if err != nil {
 				errs = append(errs, fmt.Sprintf("region %q redirect to https: %s", tgt.Region, err))

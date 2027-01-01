@@ -56,7 +56,8 @@ type sitesWriter interface {
 
 type cutOptions struct {
 	repo, remote, time string
-	attempts           int
+	base               string // the commit of main the cut is made from; "": main's head when it starts
+	attempts           int    // how often the reset of release/pending is tried
 	releaseSet         func(worktree, commit string) ([]string, error)
 	reg                registry    // nil: no chart is published, the release set is left to the cut's check
 	sites              sitesWriter // nil with reg
@@ -86,7 +87,8 @@ func runBatch(args []string, stdout, stderr io.Writer) int {
 	repo := fs.String("repo", ".", "the checkout (its git config holds the signing key; the commits are the release writer's, releaseWriter)")
 	remote := fs.String("remote", "origin", "the remote that holds main and release/pending")
 	at := fs.String("time", time.Now().UTC().Format(timeLayout), "the time of the cut, "+timeLayout)
-	attempts := fs.Int("attempts", 3, "how many attempts the cut makes when main moves in a file it reads or writes")
+	attempts := fs.Int("attempts", 3, "how often the reset of release/pending is tried when another writer moves it")
+	base := fs.String("base", "", "the commit of main the cut is made from (default main's head at the start); what main merged after it is left to the next cut")
 	check := fs.String("content-check", "", "the release-set check (default <repo>/scripts/check-chart-content-after-version.py)")
 	repository := fs.String("registry", "", "the chart registry, oci://ghcr.io/<org>; a cut that is pushed refuses to start without it (a dry run without it publishes nothing)")
 	signKey := fs.String("sign-key", "", "the cosign key the charts are signed with (env://RELEASE_KEY); keyless signing needs no key")
@@ -136,7 +138,7 @@ func runBatch(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	o := cutOptions{repo: abs, remote: *remote, time: *at, attempts: *attempts, guards: guards, stderr: stderr,
+	o := cutOptions{repo: abs, remote: *remote, time: *at, base: *base, attempts: *attempts, guards: guards, stderr: stderr,
 		releaseSet: contentCheck(*check), dry: *dry, sign: !*dry}
 	if *repository != "" {
 		tmp, err := os.MkdirTemp("", "release-cut-charts-")
@@ -241,14 +243,7 @@ func cut(o cutOptions) (string, error) {
 	} else {
 		say(o.stderr, "batch: dry run: the start check does not run (a pushed cut first signs a scratch commit with the release writer's key and pushes a probe version to the registry)\n")
 	}
-	for attempt := 1; attempt <= o.attempts; attempt++ {
-		sha, moved, err := cutOnce(o)
-		if err != nil || !moved {
-			return sha, err
-		}
-		say(o.stderr, "batch: main moved during attempt %d; the cut starts again on its new head\n", attempt)
-	}
-	return "", fmt.Errorf("main moved during each of %d attempt(s)", o.attempts)
+	return makeCut(o)
 }
 
 // startCheck proves, before the first write, what a cut that is pushed writes with: the checkout's
@@ -320,17 +315,21 @@ func trailer(msg, key string) string {
 	return ""
 }
 
-func cutOnce(o cutOptions) (sha string, moved bool, err error) {
+func makeCut(o cutOptions) (string, error) {
 	g := gitRepo{dir: o.repo}
 	refs, err := remoteRefs(g, o.remote, "refs/heads/main", "refs/heads/release/pending", "refs/heads/rc/*")
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	head, pending := refs["refs/heads/main"], refs["refs/heads/release/pending"]
-	if head == "" {
-		return "", false, fmt.Errorf("%s has no main", o.remote)
+	pending := refs["refs/heads/release/pending"]
+	if refs["refs/heads/main"] == "" {
+		return "", fmt.Errorf("%s has no main", o.remote)
 	}
-	fetch := []string{"fetch", "--quiet", "--no-tags", o.remote, "+refs/heads/main:refs/remotes/" + o.remote + "/main"}
+	now, err := fetchMain(g, o.remote)
+	if err != nil {
+		return "", err
+	}
+	var fetch []string
 	if pending != "" {
 		fetch = append(fetch, "+refs/heads/release/pending:refs/remotes/"+o.remote+"/release/pending")
 	}
@@ -338,33 +337,49 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	if id != "" {
 		fetch = append(fetch, "+refs/heads/rc/"+id+":refs/remotes/"+o.remote+"/rc/"+id)
 	}
-	if _, err := g.run(fetch...); err != nil {
-		return "", false, err
+	if len(fetch) > 0 {
+		if _, err := g.run(append([]string{"fetch", "--quiet", "--no-tags", o.remote}, fetch...)...); err != nil {
+			return "", err
+		}
+	}
+	// The one commit the whole cut is made from: main is not read again before the push.
+	head, err := baseOf(g, o.base, now, base)
+	if err != nil {
+		return "", err
+	}
+	behind, err := directSince(g, head, now)
+	if err != nil {
+		return "", err
 	}
 	var read, later []pin
 	if pending != "" {
 		f, err := readPending(g, pending)
 		if err != nil {
-			return "", false, err
+			return "", err
 		}
 		if len(f.bad) > 0 {
 			// A cut that left a line out would drop the pin it was meant to hold when it resets the
 			// branch: it refuses and names the one command that heals the file.
-			return "", false, refuse("%d line(s) of release/pending %s do not read as a pin; a cut never drops a pin silently, so it refuses\n%s", len(f.bad), short(pending), strings.TrimSuffix(f.report(), "\n"))
+			return "", refuse("%d line(s) of release/pending %s do not read as a pin; a cut never drops a pin silently, so it refuses\n%s", len(f.bad), short(pending), strings.TrimSuffix(f.report(), "\n"))
 		}
 		if read, later = due(f.pins, o.time); len(later) > 0 {
 			say(o.stderr, "batch: %d pin(s) held after %s wait for the next cut\n", len(later), o.time)
 		}
 	}
 
+	images := append(behind, read...)
+	if err := builtFromBase(g, head, images); err != nil {
+		return "", err
+	}
+
 	tmp, err := os.MkdirTemp("", "release-cut-")
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	wt := filepath.Join(tmp, "tree")
 	if _, err := g.run("worktree", "add", "--detach", "--quiet", wt, head); err != nil {
-		return "", false, err
+		return "", err
 	}
 	defer func() { _, _ = g.run("worktree", "remove", "--force", wt) }()
 	w := gitRepo{dir: wt}
@@ -375,63 +390,63 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	pins := newPinState()
 	completed, err := complete(o, g, w, head, base, p, pins)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	applied, skipped, err := applyPins(wt, read)
+	applied, skipped, err := applyPins(wt, images)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	for _, s := range skipped {
 		say(o.stderr, "batch: a held pin is skipped: %s\n", s)
 	}
 	if err := o.step("apply"); err != nil {
-		return "", false, err
+		return "", err
 	}
 	// Judged on the tree with the held pins in it, before anything else is asked: no later step
 	// changes the pair, and a release without it is of no use.
 	judged, _, err := snapshot(w, head)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	if err := checkNodeContent(w, judged); err != nil {
-		return "", false, err
+	if err := checkNodeContent(w, judged, head); err != nil {
+		return "", err
 	}
 	if err := pins.readPins(o, w); err != nil {
-		return "", false, err
+		return "", err
 	}
 	if err := release(o, w, head, pins, p); err != nil {
-		return "", false, err
+		return "", err
 	}
 	signed, err := pins.checkPins(o, w, p)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if o.reg != nil {
 		if err := dropRegistered(w.dir); err != nil {
-			return "", false, err
+			return "", err
 		}
 	}
 	tree, changed, err := snapshot(w, head)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if !changed {
-		say(o.stderr, "batch: nothing to apply and nothing to release; the cut is at main %s\n", short(head))
+		say(o.stderr, "batch: nothing to apply and nothing to release; the cut is at %s of main\n", short(head))
 		if err := o.step("guards"); err != nil {
-			return "", false, err
+			return "", err
 		}
-		if err := judge(w, o.stderr, o.guards, head, head); err != nil {
-			return "", false, err
+		if err := judge(w, o.stderr, o.guards, head, head, p.publishes(head)); err != nil {
+			return "", err
 		}
 		if err := p.publish(o, w, head); err != nil {
-			return "", false, err
+			return "", err
 		}
 		dropPins(o, g, read)
-		return head, false, nil
+		return head, nil
 	}
 
 	if err := o.step("commit"); err != nil {
-		return "", false, err
+		return "", err
 	}
 	applies := "none"
 	if pending != "" {
@@ -448,7 +463,7 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 			}
 		}
 	}
-	section(fmt.Sprintf("Version lines applied from release/pending %s (%d held pin(s)):", short(pending), len(read)), applied)
+	section(fmt.Sprintf("Version lines applied from release/pending %s (%d held pin(s)) and main (%d direct pin(s) behind the base):", short(pending), len(read), len(behind)), applied)
 	section("Held pins skipped (reported, the cut applies the rest):", skipped)
 	section("Completed (published now for the earlier cut that named each):", completed)
 	section("Signed (published by a cut that stopped before the signature):", signed)
@@ -457,64 +472,35 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	if !o.sign && o.dry {
 		say(o.stderr, "batch: dry run: the cut's commit is not signed (a pushed cut signs it with the release writer's key)\n")
 	}
-	commitOn := func(tree, parent string) (string, error) {
-		ct := []string{tree, "-p", parent, "-m", body.String()}
-		if o.sign {
-			ct = append(ct, "-S") // P4 knows a cut by the release writer's signature, not by its text
-		}
-		return w.commitTree(ct...)
+	ct := []string{tree, "-p", head, "-m", body.String()}
+	if o.sign {
+		ct = append(ct, "-S") // P4 knows a cut by the release writer's signature, not by its text
 	}
-	commit, err := commitOn(tree, head)
+	commit, err := w.commitTree(ct...)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 
 	// C2: the guards judge the one commit before anything reaches main.
 	if err := o.step("guards"); err != nil {
-		return "", false, err
+		return "", err
 	}
-	if err := judge(w, o.stderr, o.guards, commit, head); err != nil {
-		return "", false, err
-	}
-	if !o.dry && len(p.jobs) > 0 {
-		// A main that moved while the guards ran refuses the push below: the cut looks now, before
-		// it publishes anything for a commit that cannot land.
-		var ok bool
-		if head, commit, ok, err = carry(o, g, head, commit, commitOn); err != nil || !ok {
-			return "", err == nil, err
-		}
+	if err := judge(w, o.stderr, o.guards, commit, head, p.publishes(commit)); err != nil {
+		return "", err
 	}
 	if err := p.publish(o, w, commit); err != nil {
-		return "", false, err
+		return "", err
 	}
 
 	if o.dry {
-		say(o.stderr, "batch: dry run: %s would be pushed to main over %s; release/pending is not reset\n", short(commit), short(head))
-		return commit, false, nil
+		say(o.stderr, "batch: dry run: %s would be pushed to main, made from %s; release/pending is not reset\n", short(commit), short(head))
+		return commit, nil
 	}
-	for try := 1; ; try++ {
-		if err := o.step("push"); err != nil {
-			return "", false, err
-		}
-		_, perr := g.run("push", "--quiet", o.remote, commit+":refs/heads/main")
-		if perr == nil {
-			break
-		}
-		// Only a main that moved is a race (the commit is carried over, or the cut starts again);
-		// any other refusal is reported as it is, with the whole ref.
-		if err := pushError(g, o.remote, "refs/heads/main", head, perr); err != nil {
-			return "", false, err
-		}
-		if try == pushTries {
-			return "", true, nil
-		}
-		var ok bool
-		if head, commit, ok, err = carry(o, g, head, commit, commitOn); err != nil || !ok {
-			return "", err == nil, err
-		}
+	if err := land(o, g, head, commit); err != nil {
+		return "", err
 	}
 	dropPins(o, g, read)
-	return commit, false, nil
+	return commit, nil
 }
 
 // releasedLines are the `<chart dir> <version>` lines under "Released:" of a cut's message.

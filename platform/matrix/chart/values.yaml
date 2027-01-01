@@ -206,8 +206,8 @@ oidc:
   idpName: "Catalyst Sign-In"
   # Per-Org realm name — defaults to the Org slug. The audit (bp-matrix.md
   # §Per-Org realm) locks each Org to its own KC realm named after the
-  # slug; bp-keycloak's configmap-per-org-realms.yaml emits a realm with
-  # `realm: <slug>` for each tenantRealms entry.
+  # slug; the organization-controller makes that realm for every
+  # Organization (ADR-0069).
   realm: ""                             # operator-supplied or = .Values.org.slug
   clientId: "matrix-synapse"
   scopes: ["openid", "profile", "email", "groups"]

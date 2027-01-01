@@ -38,10 +38,12 @@ test('41 Keycloak sovereign realm → Users lists the single owner principal the
   expect(principals, 'the owner principals of the realm').toEqual([owner.toLowerCase()])
 })
 
-test('42 Owner user → Groups tab shows membership in /sovereign-admins (alongside /openova-users) — the source of admin authority.', async () => {
+test('42 Owner user → Groups tab shows membership in /sovereign-admins — the source of admin authority.', async () => {
   const u = await realmUser(await ownerEmail())
   const groups = (await kcadm<Array<{ path: string }>>(['get', `users/${u.id}/groups`, '-r', 'sovereign'])).map((g) => g.path)
-  expect(groups).toEqual(expect.arrayContaining(['/sovereign-admins', '/openova-users']))
+  // The hand-over puts the owner in this group (handler/auth_handover.go); /openova-users is joined only by a first
+  // sign-in with a mailed code (handler/auth.go), which an owner who came by the hand-over never made.
+  expect(groups).toContain('/sovereign-admins')
 })
 
 test('43 Owner user → Role mapping tab: effective realm roles include catalyst-admin (not only default-roles/uma/o…', async () => {

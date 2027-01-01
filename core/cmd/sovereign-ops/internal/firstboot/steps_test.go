@@ -150,6 +150,7 @@ func newTestBoot(t *testing.T, logURL string, change func(Values)) (*boot, *fake
 	put(t, root, contentVersion, "v1\n")
 	put(t, root, k3sKubeconfig, nodeKubeconfig)
 	put(t, root, nodeLog, "boot log line\n")
+	put(t, root, etcdBackup, etcdFile)
 	for _, f := range append([]string{"sovereign-seal-profile.yaml"}, seedSecrets...) {
 		put(t, root, catalystDir+"/"+f, "SECRET-SEED\n")
 	}
@@ -279,6 +280,27 @@ func TestRunWholeBootOnFakeRoot(t *testing.T) {
 	ev, err := runBoot(context.Background(), b, "v1")
 	if err != nil || len(ev) != 1 || len(f.cmds) != again {
 		t.Errorf("second run: %v %v, %d new commands", ev, err, len(f.cmds)-again)
+	}
+}
+
+// The server's own timer uploads and cleans up its etcd snapshots from the first
+// day; a systemd that refuses it does not end the boot.
+func TestTheSnapshotTimerIsStarted(t *testing.T) {
+	b, f, log := newTestBoot(t, "", nil)
+	b.hostname = func() (string, error) { return "CP-Test", nil }
+	if err := b.snapshotTimer(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	service, err := os.ReadFile(filepath.Join(b.root, "/etc/systemd/system/etcd-snapshot-key.service"))
+	if err != nil || !strings.Contains(string(service), "\nExecStart="+b.self+" etcd-snapshot-key --timer --host / --node cp-test\n") {
+		t.Errorf("service %q, %v", service, err)
+	}
+	if !exists(b.root, "/etc/systemd/system/etcd-snapshot-key.timer") || f.count("systemctl enable --now etcd-snapshot-key.timer") != 1 || log.Len() != 0 {
+		t.Errorf("not started: %s", log)
+	}
+	f.fail["etcd-snapshot-key.timer"] = 1
+	if err := b.snapshotTimer(context.Background()); err != nil || !strings.Contains(log.String(), "is not started") {
+		t.Errorf("a refused timer: %v, log %q", err, log)
 	}
 }
 
@@ -421,7 +443,7 @@ func TestSecretsNeverInArgumentsOrLog(t *testing.T) {
 	// it: to the k3s installer, the server token as K3S_TOKEN and the agent
 	// token inside INSTALL_K3S_EXEC. Any other secret in any entry fails.
 	allowed := map[string]bool{"KUBECONFIG": true, "NODE_IP": true, "NODE_EXTERNAL_IP": true,
-		"INSTALL_K3S_VERSION": true, "K3S_TOKEN": true, "INSTALL_K3S_EXEC": true}
+		"INSTALL_K3S_VERSION": true, "K3S_TOKEN": true, "INSTALL_K3S_EXEC": true, "INSTALL_K3S_SKIP_SELINUX_RPM": true}
 	carries := map[string]string{"K3S_TOKEN": "SECRET-K3S", "INSTALL_K3S_EXEC": "SECRET-AGENT"}
 	installer := 0
 	for _, c := range append(f.cmds, f.started...) {

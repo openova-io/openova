@@ -1,0 +1,21 @@
+apiVersion: v2
+name: bp-agenity-hub
+description: |
+  The hub of Agenity: the place where agent workspaces of different places meet
+  to work in one project. It answers over HTTPS through the platform's gateway
+  and carries what two workspaces say to each other over its own UDP relay when
+  they cannot reach one another. Installed by a sovereign-admin from the catalog.
+type: application
+version: 0.1.0
+# The product's own release publishes and signs the image.
+appVersion: "v0.18.1"
+annotations:
+  # One Deployment of the product's own image; no upstream chart.
+  catalyst.openova.io/no-upstream: "true"
+  # Without a hostname and the relay's address there is no hub: the plain
+  # defaults render the ServiceAccount alone (values.yaml, chart/tests).
+  catalyst.openova.io/smoke-render-mode: default-off
+dependencies:
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../../platform/secrets-lib/chart"

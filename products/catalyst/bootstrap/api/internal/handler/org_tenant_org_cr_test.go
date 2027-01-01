@@ -226,10 +226,10 @@ func TestCreateOrgTenant_OrganizationCR_InvalidSlugSkipped(t *testing.T) {
 
 	rec := store.OrganizationProvisionRecord{
 		OrganizationID: "tid-2",
-		State:       store.STSTenantRegistered,
-		Subdomain:   "9acme", // digit-leading: valid subdomain, invalid Org slug
-		AdminEmail:  "owner@acme.test",
-		OTECHFQDN:   "otech.example",
+		State:          store.STSTenantRegistered,
+		Subdomain:      "9acme", // digit-leading: valid subdomain, invalid Org slug
+		AdminEmail:     "owner@acme.test",
+		OTECHFQDN:      "otech.example",
 	}
 	h.createOrgOrganizationCR(context.Background(), rec)
 
@@ -254,10 +254,10 @@ func TestCreateOrgTenant_OrganizationCR_NoIntentSkipped(t *testing.T) {
 	// SetOrganizationIntent not called → intent-not-configured → skip.
 	rec := store.OrganizationProvisionRecord{
 		OrganizationID: "tid-3",
-		State:       store.STSTenantRegistered,
-		Subdomain:   "acme",
-		AdminEmail:  "owner@acme.test",
-		OTECHFQDN:   "otech.example",
+		State:          store.STSTenantRegistered,
+		Subdomain:      "acme",
+		AdminEmail:     "owner@acme.test",
+		OTECHFQDN:      "otech.example",
 	}
 	h.createOrgOrganizationCR(context.Background(), rec) // no-op, no panic
 }

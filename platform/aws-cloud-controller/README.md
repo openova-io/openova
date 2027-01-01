@@ -25,7 +25,8 @@
    |---|---|---|
    | `enabled` | `false` | Master gate; the release of slot 55e sets it true. |
 
-   The controller runs `--controllers=cloud-node,route` with
+   The controller runs `--controllers=cloud-node,route` (slot 55e:
+   `--controllers=${REGION_CLOUD_CONTROLLERS:=cloud-node,route}`) with
    `--allow-untagged-cloud=true` and, by default,
    `--configure-cloud-routes=false`. The release of slot 55e sets
    `--configure-cloud-routes=${REGION_CLOUD_ROUTES:=false}` and
@@ -73,9 +74,16 @@
    taint falls when the node is taken over, not when its route is written. The
    release is applied in front of the kit
    (`clusters/_template/providers/aws/variables`).
-   **Node lifecycle.** The node-lifecycle controller does not run: a node
-   without a provider ID would be looked up by its node name, and a miss would
-   remove a live node.
+   **Node lifecycle.** The node-lifecycle controller does not run by default: a
+   node without a provider ID would be looked up by its node name, and a miss
+   would remove a live node. It runs from the commit that adds the region's
+   first node pool with bounds
+   ([ADR-0068](../../docs/adr/0068-node-pool-bounds-autoscaler-writes-the-count.md)):
+   the node autoscaler ends machines all the time, and the Node of each must
+   go with it. Before that commit every node of the region must have a
+   provider ID (`kubectl get nodes -o custom-columns=NAME:.metadata.name,ID:.spec.providerID`);
+   the machines of this pack register with theirs. The commit that removes the
+   last such pool leaves the controller on.
    **Routes of gone machines.** OpenTofu never removes a route the
    controller wrote (the public table has no inline routes); a wipe destroys
    the table with them. When a machine is terminated, its route becomes a

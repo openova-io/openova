@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,12 +10,32 @@ import (
 	"testing"
 )
 
-// setGitEnv makes git in the tests independent of the host: no global or system config, one
-// author, one fixed time, so that two runs on equal trees write equal commits.
-func setGitEnv(t *testing.T) {
-	t.Helper()
+// TestMain makes git in the tests independent of the host: no config of the user or the system,
+// one author, one fixed time, so that two runs on equal trees write equal commits. It is set once
+// for the whole package and no test changes it for another, so the tests that each work in a
+// repository of their own run at the same time.
+func TestMain(m *testing.M) {
+	code, err := inGitEnv(m.Run)
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+func inGitEnv(tests func() int) (code int, err error) {
+	dir, err := os.MkdirTemp("", "release-cut-test-")
+	if err != nil {
+		return 1, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	// The checkout may belong to another user than the one that runs the tests.
+	config := filepath.Join(dir, "gitconfig")
+	if err := os.WriteFile(config, []byte("[safe]\n\tdirectory = *\n"), 0o600); err != nil {
+		return 1, err
+	}
 	for k, v := range map[string]string{
-		"GIT_CONFIG_GLOBAL":   os.DevNull,
+		"GIT_CONFIG_GLOBAL":   config,
 		"GIT_CONFIG_NOSYSTEM": "1",
 		"GIT_AUTHOR_NAME":     "release-cut test",
 		"GIT_AUTHOR_EMAIL":    "release-cut@example.invalid",
@@ -21,10 +43,14 @@ func setGitEnv(t *testing.T) {
 		"GIT_COMMITTER_EMAIL": "release-cut@example.invalid",
 		"GIT_AUTHOR_DATE":     "2026-12-01T00:00:00Z",
 		"GIT_COMMITTER_DATE":  "2026-12-01T00:00:00Z",
+		"TMPDIR":              dir,
+		runnerPushMode:        "", // these tests run on the repository's runner too
 	} {
-		t.Setenv(k, v)
+		if err := os.Setenv(k, v); err != nil {
+			return 1, err
+		}
 	}
-	t.Setenv("TMPDIR", t.TempDir())
+	return tests(), nil
 }
 
 // mustGit runs git in dir and returns its trimmed output; a failure ends the test. It starts no

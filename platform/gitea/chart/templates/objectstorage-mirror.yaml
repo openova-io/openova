@@ -73,7 +73,7 @@ spec:
         fsGroup: 1000
       containers:
         - name: mirror
-          image: {{ .Values.objectStorage.mirror.image | default "harbor.openova.io/proxy-dockerhub/chrislusf/seaweedfs:4.22" }}
+          image: {{ .Values.objectStorage.mirror.image | default "harbor.openova.io/proxy-dockerhub/chrislusf/seaweedfs:4.59" }}
           command:
             - /bin/sh
             - -ec

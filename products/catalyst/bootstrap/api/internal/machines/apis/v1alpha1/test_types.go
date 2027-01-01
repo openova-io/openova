@@ -20,6 +20,7 @@ const RunKilled = "Killed"
 // AnnotationKillRequestedAt on a TestScope asks the controller to stop every unfinished
 // run of the scope at once: its Jobs and their egress policies are deleted and the runs
 // end Killed. The scope starts nothing more until spec.rearmAfter is later than the kill.
+// The controller only reads it: the kill route writes status.killedAt instead.
 const AnnotationKillRequestedAt = "machines.openova.io/kill-requested-at"
 
 // The defaults and limits of a TestScope.
@@ -73,7 +74,8 @@ type RateLimit struct {
 	RequestsPerSecond int32 `json:"requestsPerSecond,omitempty"`
 }
 
-// TestScopeStatus is what the controller observed.
+// TestScopeStatus is what the controller observed. KilledAt is the time of the last kill,
+// written by the kill route, or by the controller for a kill asked by the annotation.
 type TestScopeStatus struct {
 	KilledAt        *metav1.Time       `json:"killedAt,omitempty"`
 	ResolvedTargets int32              `json:"resolvedTargets,omitempty"`

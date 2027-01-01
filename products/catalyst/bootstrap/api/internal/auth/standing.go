@@ -112,17 +112,20 @@ func adminTier(tier string) bool { return tier == "admin" || tier == "owner" }
 
 // Standing knows whether the person of a session may still hold it. It asks
 // the sign-in server when a request needs the answer and keeps the answer for
-// standingLife (cache-aside; no polling, no store). While the sign-in server
+// standingLife (cache-aside, no store); a support session is asked about at the
+// requests of others too (follow). While the sign-in server
 // cannot be asked, the last answer stands, and a session it never answered
 // about is admitted: its signature, its expiry and the record of ended
 // sessions still hold, and an outage of the sign-in server must not close the
 // console that repairs it. A nil Standing refuses nothing.
 type Standing struct {
-	ask func(context.Context, Person) (refusal string, err error)
-	now func() time.Time
+	ask        func(context.Context, Person) (refusal string, err error)
+	endSupport func(ctx context.Context, email string) error // nil: not wired
+	now        func() time.Time
 
 	mu      sync.Mutex
 	answers map[standingKey]*standingAnswer
+	support map[standingKey]*supportSession
 }
 
 // standingKey is one session and what it claims, never the person alone: a
@@ -142,9 +145,16 @@ type standingAnswer struct {
 
 // NewStanding returns a Standing that asks with ask: refusal says why the
 // person may not hold the session any more and is empty when nothing speaks
-// against it; err means that nobody can say.
-func NewStanding(ask func(ctx context.Context, p Person) (refusal string, err error)) *Standing {
-	return &Standing{ask: ask, now: time.Now, answers: map[standingKey]*standingAnswer{}}
+// against it; err means that nobody can say. endSupport ends every session of
+// a support user at the sign-in server; ending none is no error.
+func NewStanding(
+	ask func(ctx context.Context, p Person) (refusal string, err error),
+	endSupport func(ctx context.Context, email string) error,
+) *Standing {
+	return &Standing{
+		ask: ask, endSupport: endSupport, now: time.Now,
+		answers: map[standingKey]*standingAnswer{}, support: map[standingKey]*supportSession{},
+	}
 }
 
 // CheckStanding refuses the session of rawToken with ErrNoStanding when its
@@ -164,7 +174,9 @@ func CheckStanding(ctx context.Context, standing *Standing, record *endedsession
 		return nil
 	}
 	session := s.EndedSession(rawToken)
-	refusal := standing.refusal(ctx, standingKey{session: session.ID, person: p})
+	key := standingKey{session: session.ID, person: p}
+	refusal := standing.refusal(ctx, key)
+	standing.follow(ctx, key, refusal, session.Expires)
 	if refusal == "" {
 		return nil
 	}
@@ -199,6 +211,82 @@ func (st *Standing) refusal(ctx context.Context, key standingKey) string {
 	}
 	a.asked = asked
 	return a.refusal
+}
+
+// supportSession is one support session whose support user may hold sessions at
+// the sign-in server. Its fields are guarded by Standing.mu.
+type supportSession struct {
+	last    time.Time // no sign-in made with the session is left after it
+	looked  time.Time
+	looking bool
+	refused bool
+	ended   int
+}
+
+// follow remembers the support session of key, whose own request got refusal,
+// and looks at every remembered one that was not looked at for standingLife. A
+// support user is an administrator to each application that signs in at the
+// sign-in server, and a browser that uses only those sends no request here: so
+// the requests of everybody else carry the look. No timer asks.
+func (st *Standing) follow(ctx context.Context, key standingKey, refusal string, expires time.Time) {
+	if st.endSupport == nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	now := st.now()
+	if key.person.Initiator != "" && key.person.Email != "" {
+		s := st.support[key]
+		if s == nil {
+			// A sign-in made at the session's last moment lives for Lifetime more.
+			s = &supportSession{last: expires.Add(endedsessions.Lifetime), looked: now}
+			st.support[key] = s
+		}
+		if refusal != "" && !s.refused {
+			s.refused, s.looked = true, time.Time{}
+		}
+	}
+	for k, s := range st.support {
+		switch {
+		case s.looking || now.Sub(s.looked) < standingLife:
+		case !now.Before(s.last):
+			delete(st.support, k)
+		default:
+			s.looking, s.looked = true, now
+			// The request neither waits for the look nor cuts it.
+			go st.look(context.WithoutCancel(ctx), k, s)
+		}
+	}
+}
+
+// look ends the sessions of the support user once the session of key is
+// refused. The session is forgotten after the second ending, which meets a
+// sign-in that was under way at the first.
+func (st *Standing) look(ctx context.Context, key standingKey, s *supportSession) {
+	refused := st.refusal(ctx, key) != ""
+	ended := refused && st.endSupportSessions(ctx, key.person.Email)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s.looking, s.refused = false, refused
+	switch {
+	case ended:
+		s.ended++
+	case !refused:
+		s.ended = 0
+	}
+	if s.ended == 2 {
+		delete(st.support, key)
+	}
+}
+
+func (st *Standing) endSupportSessions(ctx context.Context, email string) bool {
+	ctx, cancel := context.WithTimeout(ctx, realmSessionsTimeout)
+	defer cancel()
+	if err := st.endSupport(ctx, email); err != nil {
+		slog.Warn("the sessions of a support user at the sign-in server are not ended yet; trying again", "err", err)
+		return false
+	}
+	return true
 }
 
 // answer returns the kept answer of key, a new one when there is none.

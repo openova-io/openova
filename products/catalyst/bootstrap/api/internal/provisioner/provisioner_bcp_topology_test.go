@@ -97,8 +97,8 @@ func TestBcpTopologyEnableHotStandby(t *testing.T) {
 		{BcpTopologySingleRegion, "false"},
 		{BcpTopologyActiveHotStandby, "true"},
 		{BcpTopologyActiveActive, "true"},
-		{"", "false"},          // unset → safe default
-		{"garbage", "false"},   // unknown → safe default
+		{"", "false"},        // unset → safe default
+		{"garbage", "false"}, // unknown → safe default
 	}
 	for _, c := range cases {
 		if got := bcpTopologyEnableHotStandby(c.topology); got != c.want {
@@ -284,7 +284,7 @@ func baseValidateRequest(t *testing.T) *Request {
 		SovereignPoolDomain:    "omani.works",
 		SovereignSubdomain:     "acme",
 		Provider:               "hetzner",
-		Credentials: map[string]string{"hcloud_token": "fake-token", "hcloud_project_id": "fake-project"},
+		Credentials:            map[string]string{"hcloud_token": "fake-token", "hcloud_project_id": "fake-project"},
 		Region:                 "fsn1",
 		ControlPlaneSize:       "cpx32",
 		WorkerCount:            0,

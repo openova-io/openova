@@ -38,7 +38,7 @@ func TestCreateOrgRequest_DecodesCommerceFields(t *testing.T) {
 	if !reflect.DeepEqual(withSKU.AddOns, []string{"waf", "addon.backup"}) {
 		t.Errorf("addons must stay the verbatim cart list, got %v", withSKU.AddOns)
 	}
-	if withSKU.PlanID != "m" || !withSKU.DeferLaunch {
+	if withSKU.PlanID != "m" {
 		t.Errorf("pre-existing fields disturbed: %+v", withSKU)
 	}
 
@@ -64,7 +64,7 @@ func TestDecodeLaunchRequest_EmptyMalformedAndValid(t *testing.T) {
 	if got := decodeLaunchRequest(strings.NewReader(""), "tid"); !isZero(got) {
 		t.Errorf("empty body → %+v, want zero", got)
 	}
-	// Malformed is a loud no-op — the launch must still happen.
+	// Malformed names no order, and is logged.
 	if got := decodeLaunchRequest(strings.NewReader(`{not-json`), "tid"); !isZero(got) {
 		t.Errorf("malformed body → %+v, want zero", got)
 	}

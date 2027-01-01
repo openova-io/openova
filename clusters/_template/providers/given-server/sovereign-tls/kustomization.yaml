@@ -1,0 +1,24 @@
+# The sovereign-tls folder of this provider pack: the shared folder
+# clusters/_template/sovereign-tls without one object, the mesh layer
+# ConfigMap cilium-mesh-values. One machine has no peer to mesh with, so the
+# layer has nothing to say here.
+#
+# On this pack the first-boot program is the one writer of an object of that
+# name, and only when the machine's kernel has no WireGuard module: it then
+# writes that the network plug-in does not encrypt between nodes, of which there
+# is one. On a kernel with the module nothing writes it and the encryption stays
+# as the chart has it, on (slot 01 reads the object as optional). Were it
+# listed here, Flux would take the object over and switch the encryption back on
+# for a machine that cannot do it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../sovereign-tls
+patches:
+  - patch: |
+      $patch: delete
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: cilium-mesh-values
+        namespace: flux-system

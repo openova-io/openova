@@ -24,12 +24,14 @@ import (
 // Secret watch session ended and it listed again, 51 minutes later.
 //
 // No reflector runs in a unit test, so kcReflector below is a port of the
-// decision logic of emberstack/kubernetes-reflector v7.1.288 (the image of
-// platform/reflector, chart 7.1.288), file
+// decision logic of emberstack/kubernetes-reflector v7.1.288, file
 // src/ES.Kubernetes.Reflector/Core/Mirroring/ResourceMirror.cs: Handle,
 // HandleUpsert, AutoReflectionForSource, ResourceReflect, TryResourceGet, and
 // the namespace matching of Extensions/ReflectionStatusExtensions.cs. Each
-// branch names the upstream lines it ports. The vCluster's write is ported
+// branch names the upstream lines it ports. v10.0.81, the image platform/
+// reflector ships, takes the same decisions for the events of a Secret; it
+// differs in the list of direct reflections, which is a set there and ends
+// with the session, and the port follows it in both. The vCluster's write is ported
 // from loft-sh/vcluster v0.33.4 pkg/setup WriteKubeConfigToSecret and
 // pkg/util/kubeconfig WriteKubeConfig (default `vc-<release>` first, then each
 // exportKubeConfig.additionalSecrets entry, CreateOrPatch of the data with the
@@ -105,6 +107,9 @@ func kcStubs(t *testing.T, raw string) []kcStub {
 		}
 		if s.Metadata.Name == "" {
 			continue
+		}
+		if s.Kind == "Role" || s.Kind == "RoleBinding" {
+			continue // the reader of the flux-system copy: secret_readers_test.go
 		}
 		if s.Kind != "Secret" {
 			t.Fatalf("%s is a %s, want Secret", s.key(), s.Kind)
@@ -254,7 +259,7 @@ func (c *kcCluster) vclusterWrite(exports []string, kubeconfig string) {
 	}
 }
 
-// ── the reflector (ResourceMirror.cs, v7.1.288) ─────────────────────────────
+// ── the reflector (ResourceMirror.cs) ───────────────────────────────────────
 
 type kcProps struct {
 	allowed, autoEnabled, isAuto bool
@@ -322,15 +327,16 @@ type kcReflector struct {
 }
 
 func newKCReflector(c *kcCluster) *kcReflector {
-	r := &kcReflector{c: c, direct: map[string][]string{}}
+	r := &kcReflector{c: c}
 	r.clearSessionCaches()
 	return r
 }
 
-// clearSessionCaches ports Handle(WatcherClosed) (lines 44-60): the direct
-// cache survives a session, the other four do not.
+// clearSessionCaches ports Handle(WatcherClosed) of v10.0.81 (lines 36-62): no
+// cache survives a session.
 func (r *kcReflector) clearSessionCaches() {
 	r.props = map[string]kcProps{}
+	r.direct = map[string][]string{}
 	r.auto = map[string][]string{}
 	r.autoSources = map[string]bool{}
 	r.notFound = map[string]bool{}
@@ -478,7 +484,7 @@ func (r *kcReflector) upsert(o *kcObj) {
 			sp = kcPropsOf(so)
 		}
 		r.props[src] = sp
-		r.direct[src] = append(r.direct[src], key)
+		r.direct[src] = append(kcWithout(r.direct[src], key), key)
 		if !sp.canReflect(o.ns) {
 			r.logf("Could not update %s - Source %s does not permit it.", key, src)
 			r.direct[src] = kcWithout(r.direct[src], key)

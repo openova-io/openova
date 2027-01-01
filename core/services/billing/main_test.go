@@ -1,6 +1,9 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -78,5 +81,42 @@ func TestNewOutboxRelay_RefusesMissingParts(t *testing.T) {
 	var nilStore *store.Store
 	if r, err := newOutboxRelay(nilStore, &events.NATSConn{}, "t1.omani.works"); err == nil || r != nil {
 		t.Errorf("no store: relay %v, err %v; want a refusal", r, err)
+	}
+}
+
+// Without a running consumer every erasure waits for billing's answer for ever,
+// so main must start each of the two consumers of an erasure.
+func TestMain_StartsTheErasureConsumers(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, started := map[string]string{}, map[string]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt: // name := &handlers.Type{...}
+			if u, ok := n.Rhs[0].(*ast.UnaryExpr); ok {
+				if lit, ok := u.X.(*ast.CompositeLit); ok {
+					if typ, ok := lit.Type.(*ast.SelectorExpr); ok {
+						consumer[n.Lhs[0].(*ast.Ident).Name] = typ.Sel.Name
+					}
+				}
+			}
+		case *ast.GoStmt: // go func() { ... name.Start(...) ... }()
+			ast.Inspect(n, func(n ast.Node) bool {
+				if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Start" {
+					if x, ok := sel.X.(*ast.Ident); ok {
+						started[consumer[x.Name]] = true
+					}
+				}
+				return true
+			})
+		}
+		return true
+	})
+	for _, want := range []string{"ErasureRequestConsumer", "ErasureConsumer"} {
+		if !started[want] {
+			t.Errorf("main.go does not start handlers.%s; it starts %v", want, started)
+		}
 	}
 }

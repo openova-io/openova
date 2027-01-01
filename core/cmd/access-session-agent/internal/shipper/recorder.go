@@ -2,12 +2,16 @@ package shipper
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -39,6 +43,36 @@ type Recorder struct {
 	GiveUp     time.Duration           // a chunk not delivered for this long fails the recording (30 s)
 	Settle     time.Duration           // at the end, the files are read until they did not grow for this long
 	Used       func() (float64, error) // the share of the recording volume in use; 0.9 or more fails it
+
+	mu       sync.Mutex
+	shipping int  // streams that may still ship a chunk
+	broken   bool // a part of the recording was given up, or its delivery is unknown
+	shipped  []Stream
+}
+
+// Recorded is what the controller took of every stream of the session. It is
+// nil while a stream still ships and when any part was given up: the end of
+// the recording is then not known, and nothing is said about it.
+func (r *Recorder) Recorded() []Stream {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.broken || r.shipping > 0 {
+		return nil
+	}
+	out := append([]Stream{}, r.shipped...)
+	slices.SortFunc(out, func(a, b Stream) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// ended takes the last state of a stream.
+func (r *Recorder) ended(s *stream) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.shipping--
+	r.broken = r.broken || !s.whole
+	if s.seq > 0 {
+		r.shipped = append(r.shipped, Stream{Name: s.name, Chunks: s.seq, Bytes: s.bytes, Chain: hex.EncodeToString(s.chain[:])})
+	}
 }
 
 // Connection ships the files of one connection until Stop.
@@ -53,7 +87,10 @@ type stream struct {
 	name   string
 	path   string
 	f      *os.File
-	seq    int
+	seq    int64    // the last chunk the controller took
+	bytes  int64    // the bytes of the chunks it took
+	chain  [32]byte // the chain value after that chunk
+	whole  bool     // the stream was shipped to its end
 	wake   chan struct{}
 	stop   chan struct{}
 	failed func(Failure)
@@ -69,7 +106,7 @@ func (r *Recorder) Follow(ctx context.Context, n int, failed func(Failure)) (*Co
 			[2]string{"typescript-timing-" + strconv.Itoa(n), "typescript-" + strconv.Itoa(n) + ".timing"})
 	}
 	for _, nm := range names {
-		c.streams = append(c.streams, &stream{r: r, name: nm[0], path: filepath.Join(r.Dir, nm[1]),
+		c.streams = append(c.streams, &stream{r: r, name: nm[0], path: filepath.Join(r.Dir, nm[1]), chain: seed(r.Client.UID, nm[0]),
 			wake: make(chan struct{}, 1), stop: make(chan struct{}), failed: failed})
 	}
 	var once sync.Once
@@ -91,13 +128,17 @@ func (r *Recorder) Follow(ctx context.Context, n int, failed func(Failure)) (*Co
 			})
 		}
 	})
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if err != nil {
+		r.broken = true
 		return nil, err
 	}
 	c.watch = w
+	r.shipping += len(c.streams)
 	for _, s := range c.streams {
 		c.wg.Add(1)
-		go func() { defer c.wg.Done(); s.run(ctx) }()
+		go func() { defer c.wg.Done(); s.run(ctx); r.ended(s) }()
 	}
 	return c, nil
 }
@@ -121,13 +162,14 @@ func (s *stream) run(ctx context.Context) {
 	var first time.Time
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
+	quiet := false
 	for stopping := false; ; {
 		select {
 		case <-s.wake:
 		case <-timer.C:
 		case <-s.stop:
 			stopping = true
-			s.settle()
+			quiet = s.settle()
 		}
 		b, err := s.read()
 		if err != nil {
@@ -141,24 +183,26 @@ func (s *stream) run(ctx context.Context) {
 		pending = append(pending, b...)
 		for len(pending) >= s.r.ChunkBytes || (len(pending) > 0 && (stopping || time.Since(first) >= s.r.ChunkTime)) {
 			k := min(len(pending), s.r.ChunkBytes)
-			s.seq++
-			if err := s.r.Client.Chunk(ctx, s.name, s.seq, pending[:k], s.r.GiveUp); err != nil {
-				s.failed(Failure{RecordingFailed, fmt.Errorf("chunk %d of stream %s: %w", s.seq, s.name, err)})
+			if err := s.r.Client.Chunk(ctx, s.name, s.seq+1, s.chain, pending[:k], s.r.GiveUp); err != nil {
+				s.failed(Failure{RecordingFailed, fmt.Errorf("chunk %d of stream %s: %w", s.seq+1, s.name, err)})
 				return
 			}
+			s.seq, s.bytes, s.chain = s.seq+1, s.bytes+int64(k), next(s.chain, sha256.Sum256(pending[:k]))
 			if pending = pending[k:]; len(pending) > 0 {
 				first = time.Now()
 				timer.Reset(s.r.ChunkTime)
 			}
 		}
 		if stopping {
+			s.whole = quiet
 			return
 		}
 	}
 }
 
-// settle waits until the file did not change for Settle, at most 8 times as long.
-func (s *stream) settle() {
+// settle waits until the file did not change for Settle, at most 8 times as
+// long, and says whether it stopped changing: only then is its end known.
+func (s *stream) settle() bool {
 	limit := time.NewTimer(8 * s.r.Settle)
 	defer limit.Stop()
 	for {
@@ -167,10 +211,10 @@ func (s *stream) settle() {
 		case <-s.wake:
 			quiet.Stop()
 		case <-quiet.C:
-			return
+			return true
 		case <-limit.C:
 			quiet.Stop()
-			return
+			return false
 		}
 	}
 }

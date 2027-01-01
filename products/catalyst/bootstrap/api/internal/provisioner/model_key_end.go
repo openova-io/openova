@@ -35,12 +35,25 @@ func SetModelKeyEndBounds(b ModelKeyEndBounds) *ModelKeyEndBounds { return model
 // mu, and told as an error event; save is called when it changed. The record
 // that holds it is not removed, and a later call tries again and clears it.
 func EndModelKey(mu sync.Locker, kept *Request, id string, emit func(phase, level, msg string), save func()) string {
+	return endKeptModelKey(*modelKeyEnd.Load(), mu, kept, id, emit, save)
+}
+
+// EndModelKeyOfRequest is EndModelKey for a person who waits for the answer: it
+// takes half of ModelKeyEndBounds.Total, because the proxy before the API ends a
+// request after 60 seconds.
+func EndModelKeyOfRequest(mu sync.Locker, kept *Request, id string, emit func(phase, level, msg string), save func()) string {
+	bounds := *modelKeyEnd.Load()
+	bounds.Total /= 2
+	return endKeptModelKey(bounds, mu, kept, id, emit, save)
+}
+
+func endKeptModelKey(bounds ModelKeyEndBounds, mu sync.Locker, kept *Request, id string, emit func(phase, level, msg string), save func()) string {
 	mu.Lock()
 	req := *kept
 	mu.Unlock()
 	req.DeploymentID = id
 	standing := ""
-	if err := endModelKey(req, *modelKeyEnd.Load()); err != nil {
+	if err := endModelKey(req, bounds); err != nil {
 		standing = fmt.Sprintf("the virtual key sovereign-%s of %s may still be valid: revoke it at the gateway, the model gateway of this Sovereign, which registers it (%v)",
 			strings.ToLower(strings.TrimSpace(id)), req.SovereignFQDN, err)
 		emit("wipe", "error", standing)

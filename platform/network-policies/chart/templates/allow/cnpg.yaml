@@ -16,7 +16,9 @@ Out: the same pods of the peer region on 5432; the API server (the
 dr-promoter and dr-failback, the CNPG instances).
 In as well: the collector of namespace opentelemetry reads the metrics of each
 database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
-of a database that does not archive stand.
+of a database that does not archive stand; the continuum controller of this
+region (namespace catalyst-system) reads there, of the instance pods alone,
+whether the peer region's member streams from the writer.
 */ -}}
 {{- define "allow.cnpg.rules" }}
 ingress:
@@ -35,6 +37,9 @@ egress:
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
 pods:
   - matchLabels: {cnpg.io/podRole: instance}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: continuum-controller}}]
+        toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
     egress:
       {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 6 }}
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]

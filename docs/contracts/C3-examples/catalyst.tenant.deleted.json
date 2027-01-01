@@ -1,0 +1,11 @@
+{
+  "id": "01JGFJJZ00ABCDEFGHJKMNPQR2",
+  "type": "tenant.deleted",
+  "source": "tenant-service",
+  "timestamp": "2027-01-02T03:04:05.678901Z",
+  "tenant_id": "org-0001",
+  "data": {
+    "id": "org-0001",
+    "slug": "acme"
+  }
+}

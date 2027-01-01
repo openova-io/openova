@@ -29,7 +29,7 @@ func TestGap_APrimaryNamedByHandStaysOnTheRecord(t *testing.T) {
 			w.asks(key, "b", false)
 			w.live[key]["a"].DB.RunningPrimary, w.live[key]["b"].DB.RunningPrimary = False, True
 			p := policy
-			p.GitWriterMoves, p.GitRegion = false, "a"
+			p.GitRegion = "a"
 			s := &gapRun{}
 			s.ticks(w, g, p, 8)
 			w.setDesired("a")
@@ -97,7 +97,7 @@ func TestStandbyRule_NoReleaseAtOnceBesideASecondPrimary(t *testing.T) {
 		w.live[key]["a"].DB.RunningPrimary, w.live[key]["b"].DB.RunningPrimary = second, True
 		w.standby["b"] = notStreaming
 		p := policy
-		p.GitWriterMoves, p.GitRegion = false, "a"
+		p.GitRegion = "a"
 		if res := Plan(g, nil, w.view(), p); (res.Commit == nil) != (second == True) {
 			t.Errorf("a second primary %v: %+v", second, res.Commit)
 		}

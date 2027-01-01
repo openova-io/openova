@@ -12,6 +12,8 @@
 #   7. OWNCI_POLL_DRY=1 stops, starts, marks and writes nothing.
 #   8. GitHub's budget of the login is spent at the first read: the poll ends 0 with one line that names the
 #      reset, and stops, starts and marks nothing; any other 403 is a fault.
+#   9. a batch of merges starts its release chain, which cuts the release.
+#  10. the next step of the night is asked for once a poll, never in a dry one, and its fault stops no run.
 # Prints each case; exits 1 on any failure. Takes a few seconds (it needs flock, jq and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -27,7 +29,7 @@ sed -e "s#/var/lib/ci#$LAB/ci#g" -e "s#/etc/ownci/#$LAB/etc/#g" -e "s#/root/.con
 # curl: the open pull requests; with $LAB/refused (the head of an answer) that refusal.
 cat > "$LAB/bin/curl" << 'EOF'
 #!/bin/sh
-fail="" head=/dev/null out="" write=""
+compare="" fail="" head=/dev/null out="" write=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -f*) fail=1 ;;
@@ -35,10 +37,12 @@ while [ $# -gt 0 ]; do
     -o) out="$2"; shift ;;
     -w) write="$2"; shift ;;
     -H | --retry | --retry-max-time) shift ;;
+    */compare/*) compare=1 ;;
   esac
   shift
 done
 code=200 body="$LAB/pulls.json"
+[ -z "$compare" ] || body="$LAB/compare.json"
 printf 'HTTP/2 200 \r\nx-ratelimit-remaining: 4000\r\n\r\n' > "$head"
 if [ -e "$LAB/refused" ]; then
   code="$(awk 'NR == 1 {print $2}' "$LAB/refused")" body="$LAB/refused"
@@ -48,7 +52,8 @@ fi
 if [ -n "$out" ]; then cat "$body" > "$out"; else cat "$body"; fi
 [ -z "$write" ] || printf '%s' "$code"
 EOF
-printf '#!/bin/sh\n' > "$LAB/bin/git"
+# git: the head of main is what $LAB/main holds; without it GitHub names none.
+printf '#!/bin/sh\n[ "$1" != ls-remote ] || cat "$LAB/main" 2> /dev/null || true\n' > "$LAB/bin/git"
 printf '#!/bin/sh\necho m1\n' > "$LAB/bin/hostname"
 printf '#!/bin/sh\necho 100\n' > "$LAB/bin/df"
 # systemctl: the active units are the lines of $LAB/units.
@@ -66,11 +71,13 @@ esac
 EOF
 cat > "$LAB/bin/systemd-run" << 'EOF'
 #!/bin/sh
+echo "$*" >> "$LAB/started"
 for a; do case "$a" in --unit=*) echo "start ${a#--unit=}" >> "$LAB/list"; echo "${a#--unit=}" >> "$LAB/units" ;; esac; done
 EOF
 # ownci supersede -repo <r> -sha <old> -by <new>; with $LAB/end the poll that asks is ended there.
 cat > "$LAB/bin/ownci" << 'EOF'
 #!/bin/sh
+if [ "$1" = night ]; then echo "$*" >> "$LAB/nights"; [ ! -e "$LAB/night-red" ]; exit; fi
 [ "$1" = supersede ] || exit 0
 if [ -e "$LAB/end" ]; then
   rm "$LAB/end"
@@ -220,6 +227,43 @@ poll
 verdict "8 the poll after the reset starts both" $?
 refused 22 1 "HTTP 403" "HTTP/2 403 " "x-ratelimit-remaining: 4100" "x-ratelimit-reset: $at"
 verdict "8 any other 403 stays a fault" $?
+
+# 9: a batch of merges starts its release chain by itself, and that chain cuts the release.
+rm "$LAB/refused"
+mkdir -p "$LAB/ci/push"
+printf '%040d\n' 1 > "$LAB/ci/push/last-main"
+printf '%040d\trefs/heads/main\n' 3 > "$LAB/main"
+jq -n '{commits: [{sha: ("0" * 39 + "2"), commit: {message: "Merge pull request"}},
+  {sha: ("0" * 39 + "3"), commit: {message: "docs(tracker): refresh [skip ci]"}}]}' > "$LAB/compare.json"
+: > "$LAB/started"
+poll
+grep -F -e "--unit=ownci-push-00000000-auto" "$LAB/started" | grep -F -e "--setenv=OWNCI_PUSH_CUT=1" |
+  grep -q -F "run-push.sh $(printf '%040d' 2)"
+verdict "9 the chain of a batch is started with the cut of its release" $?
+[ "$(cat "$LAB/ci/push/built-to")" = "$(printf '%040d' 1)" ] && [ "$(cat "$LAB/ci/push/last-main")" = "$(printf '%040d' 2)" ]
+verdict "9 ... and its batch stays on record as not built, whatever becomes of the chain" $?
+printf '%040d\n' 1 > "$LAB/ci/push/last-main"
+printf '%040d\n' 9 > "$LAB/ci/push/built-to"
+poll
+[ "$(cat "$LAB/ci/push/built-to")" = "$(printf '%040d' 9)" ] && [ "$(cat "$LAB/ci/push/last-main")" = "$(printf '%040d' 2)" ]
+verdict "9 ... and a gap that an earlier chain left is not forgotten" $?
+
+# 10: the poll starts the next step of the night, and a night that cannot go on stops no pull request.
+two
+: > "$LAB/nights"
+poll
+[ "$(cat "$LAB/nights")" = "night poll -ci $LAB/ci -dir $LAB/ci/night -runner $LAB/src" ]
+verdict "10 a poll asks for the next step of the night, once" $?
+two
+touch "$LAB/night-red"
+poll && [ "$(grep -c '^start' "$LAB/list")" -eq 2 ] && grep -q "the night could not go on" "$LAB/out"
+verdict "10 ... a night that cannot go on is said, and the runs still start" $?
+rm "$LAB/night-red"
+two
+: > "$LAB/nights"
+poll OWNCI_POLL_DRY=1
+[ ! -s "$LAB/nights" ]
+verdict "10 ... and a dry poll asks nothing" $?
 
 [ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
 exit "$rc"

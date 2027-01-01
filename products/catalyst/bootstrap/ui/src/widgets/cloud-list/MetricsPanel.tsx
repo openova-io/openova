@@ -90,10 +90,10 @@ export function MetricsPanel({ deploymentId, kind, ns, name, initial }: MetricsP
       </div>
     )
   }
-  if (!data || data.source !== 'metrics.k8s.io') {
+  if (!data || data.source === 'unavailable') {
     return (
       <div data-testid="metrics-panel-unavailable" className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-2)] p-6 text-sm text-[var(--color-text-dim)]">
-        Metrics unavailable for this cluster (metrics-server not installed).
+        CPU and memory are not known: no metrics source gave a figure for this resource.
       </div>
     )
   }
@@ -120,7 +120,11 @@ export function MetricsPanel({ deploymentId, kind, ns, name, initial }: MetricsP
       </div>
       {data.current.podCount != null && (
         <div data-testid="metrics-panel-podcount" className="mt-3 text-xs text-[var(--color-text-dim)]">
-          Aggregated across {data.current.podCount} pod{data.current.podCount === 1 ? '' : 's'}.
+          Aggregated across{' '}
+          {data.current.measuredPods != null && data.current.measuredPods !== data.current.podCount
+            ? `${data.current.measuredPods} of ${data.current.podCount}`
+            : data.current.podCount}{' '}
+          pod{data.current.podCount === 1 ? '' : 's'}.
         </div>
       )}
     </div>

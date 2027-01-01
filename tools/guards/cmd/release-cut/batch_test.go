@@ -127,8 +127,6 @@ func appValues(tag, digest string) string {
 func cutFixture(t *testing.T, pr map[string]string, appSeed string) *fixture {
 	t.Helper()
 	needTools(t, "python3")
-	setGitEnv(t)
-	t.Setenv(runnerPushMode, "") // these tests run on the repository's runner too
 	_, work := scratchRemote(t)
 	for name, text := range map[string]string{
 		appDir + "/Chart.yaml":                 "apiVersion: v2\nname: bp-app\nversion: 1.0.0\n",
@@ -275,6 +273,7 @@ func cleanCut(t *testing.T) string {
 }
 
 func TestCutCleanRunIsOneCommit(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	sha, err := cut(f.options(t))
 	if err != nil {
@@ -317,12 +316,14 @@ func TestCutCleanRunIsOneCommit(t *testing.T) {
 // C3: a failure at each step, then a run without it, ends in the same one commit, and nothing
 // is published twice.
 func TestCutRerunAfterFailureAtEachStep(t *testing.T) {
+	t.Parallel()
 	clean := cleanCut(t)
 	for _, c := range []struct {
 		step string
 		n    int
 	}{{"apply", 1}, {"publish", 1}, {"publish", 2}, {"sites", 1}, {"sites", 2}, {"commit", 1}, {"guards", 1}, {"push", 1}, {"reset", 1}} {
 		t.Run(fmt.Sprintf("%s-%d", c.step, c.n), func(t *testing.T) {
+			t.Parallel()
 			f := cutFixture(t, appPR, "1.0.0")
 			o := f.options(t)
 			o.fail = failAt(c.step, c.n)
@@ -360,6 +361,7 @@ func TestCutRerunAfterFailureAtEachStep(t *testing.T) {
 // the charts released before it included; a hash of the commit before them would reuse a
 // version whose content differs.
 func TestCutHashIsOfTheContentPackaged(t *testing.T) {
+	t.Parallel()
 	pr := map[string]string{
 		appDir + "/templates/app.yaml":         "kind: ConfigMap\nmetadata: {}\n",
 		umbrellaDir + "/templates/config.yaml": "kind: ConfigMap\nmetadata: {}\n",
@@ -380,35 +382,10 @@ func TestCutHashIsOfTheContentPackaged(t *testing.T) {
 	}
 }
 
-// C3: main moved during the cut: the push is not forced; the cut starts again on the new head.
-func TestCutRestartsWhenMainMoved(t *testing.T) {
-	f := cutFixture(t, appPR, "1.0.0")
-	o := f.options(t)
-	var q string
-	o.fail = func(step string) error {
-		if step == "push" && q == "" {
-			writeFile(t, f.work, "docs/note.md", "merged while the cut ran\n")
-			q = commitAll(t, f.work, "docs: a note")
-			mustGit(t, f.work, "push", "--quiet", "origin", "main")
-		}
-		return nil
-	}
-	sha, err := cut(o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if parent := mustGit(t, f.work, "rev-parse", sha+"^"); parent != q {
-		t.Errorf("the cut's parent is %s, want the commit %s merged during the cut", parent, q)
-	}
-	if main := f.ref(t, "main"); main != sha {
-		t.Errorf("main is %s, want the cut %s", main, sha)
-	}
-	f.wantPublishedOnce(t)
-}
-
 // C3: a cut that stopped after its push is found by its trailer: a second run keeps the one
 // commit and applies no later move of release/pending.
 func TestCutRerunAfterPushKeepsOneCommit(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	o.fail = failAt("reset", 1)
@@ -432,6 +409,7 @@ func TestCutRerunAfterPushKeepsOneCommit(t *testing.T) {
 // A cut a candidate names is done: the next cut writes its own commit on top of it and applies
 // the moves pushed since.
 func TestCutAfterACandidateWritesANewCommit(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	o.fail = failAt("reset", 1)
@@ -461,6 +439,7 @@ func TestCutAfterACandidateWritesANewCommit(t *testing.T) {
 // C3: the cut drops from release/pending only the entries it read; a move held during the cut
 // is kept.
 func TestCutLostLeaseKeepsNewBump(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	var d2 string
@@ -482,6 +461,7 @@ func TestCutLostLeaseKeepsNewBump(t *testing.T) {
 
 // C2: a failing guard stops the cut before its push.
 func TestCutGuardFailureStopsBeforePush(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	o.guards = []string{"true", "exit 3"}
@@ -504,6 +484,7 @@ func TestCutGuardFailureStopsBeforePush(t *testing.T) {
 // The charts are published after the guards from a clean checkout of the commit: what a guard
 // leaves behind (built dependencies, a changed file) is in no package.
 func TestCutPublishesACleanCheckoutAfterTheGuards(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	o.guards = []string{"mkdir -p " + appDir + "/charts && echo x > " + appDir + "/charts/left.tgz && echo x >> " + appDir + "/values.yaml"}
@@ -525,6 +506,7 @@ func TestCutPublishesACleanCheckoutAfterTheGuards(t *testing.T) {
 // A main that moved while the guards ran starts the cut again before anything is published: the
 // first attempt's commit could not have landed.
 func TestCutPublishesNothingForAMainThatMovedDuringTheGuards(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	moved := false
@@ -545,6 +527,7 @@ func TestCutPublishesNothingForAMainThatMovedDuringTheGuards(t *testing.T) {
 
 // A dry run makes and judges the one commit, reads the registry, and changes no ref and no chart.
 func TestCutDryRunPushesAndPublishesNothing(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	o.dry, o.reg = true, dryRegistry{registry: f.reg, w: logWriter{t}}
@@ -641,6 +624,7 @@ func TestCutCommitsAsTheReleaseWriterWithNoGitIdentity(t *testing.T) {
 
 // An absent release/pending is not made by the cut; the first image move makes it.
 func TestCutLeavesAnAbsentPendingAbsent(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	mustGit(t, f.work, "push", "--quiet", "origin", ":refs/heads/release/pending")
 	sha, err := cut(f.options(t))
@@ -687,6 +671,7 @@ func TestCutStartsNoGitMaintenance(t *testing.T) {
 
 // C2: the guards judge the cut's own commit, checked out, with CUT_COMMIT and CUT_BASE.
 func TestCutGuardJudgesTheCommit(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	o.guards = []string{`test "$CUT_COMMIT" = "$(git rev-parse HEAD)" && test "$CUT_BASE" = ` + f.p +
@@ -837,6 +822,7 @@ func TestRunBatchRefusesWithoutWhatACutNeeds(t *testing.T) {
 // Q2: a re-run that finds a cut's commit on main whose release is incomplete completes it: it
 // publishes what is missing for that commit, and never takes the commit as done.
 func TestCutRerunCompletesAnIncompleteRelease(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	f.writer(t)
 	sha, h := f.cutAndLose(t)
@@ -890,6 +876,7 @@ func (f *fixture) wantCompleted(t *testing.T, h string) {
 // makes no new cut. A run that completed only the newest cut leaves the app's 1.0.1 missing and
 // fails here; a run that completed the newest cut first fails on the order.
 func TestCutCompletesEveryIncompleteCutBelowLaterCommits(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	f.writer(t)
 	first, err := cut(f.signed(t))
@@ -954,6 +941,7 @@ func (f *fixture) lose(t *testing.T, dir, version string) string {
 // T4a: a commit that carries the trailer without the release writer's signature is no cut: its
 // Released lines publish nothing; and a cut older than the newest candidate is not looked at.
 func TestCutPassesOverAnUnsignedTrailerAndCutsBeforeTheCandidate(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	f.writer(t)
 	sha, _ := f.cutAndLose(t)
@@ -980,6 +968,7 @@ func TestCutPassesOverAnUnsignedTrailerAndCutsBeforeTheCandidate(t *testing.T) {
 // main's allowed signers accept and that the registry takes a write (a token that may only read
 // refuses).
 func TestCutStartCheckRefusesBeforeAnyWrite(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, says string
 		setup      func(f *fixture)

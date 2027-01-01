@@ -264,9 +264,9 @@ func TestGetDeploymentEvents_ReturnsBufferedSlice(t *testing.T) {
 	}
 
 	var body struct {
-		State  map[string]any       `json:"state"`
-		Events []provisioner.Event  `json:"events"`
-		Done   bool                 `json:"done"`
+		State  map[string]any      `json:"state"`
+		Events []provisioner.Event `json:"events"`
+		Done   bool                `json:"done"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatalf("decode: %v", err)

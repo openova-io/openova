@@ -139,7 +139,7 @@ func (h *Handler) IssueVoucher(w http.ResponseWriter, r *http.Request) {
 			defer h.emailDispatchWG.Done()
 			if err := h.sendVoucherIssuedEmail(context.Background(), recipient, p); err != nil {
 				slog.Error("voucher email dispatch failed",
-					"code", p.Code, "recipient", recipient, "err", err.Error())
+					"code", p.Code, "err", err.Error())
 			}
 		}(recipient, p)
 	}
@@ -188,7 +188,8 @@ type notificationSendRequest struct {
 // CATALYST_ORG_JWT_SECRET secretKeyRef — see chart api-deployment.yaml).
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md #10 the minted token is NEVER
-// logged — only the recipient email + template name are.
+// logged, and neither is the address of the recipient: a log outlives an
+// erasure. The code of the voucher says which mail failed.
 func (h *Handler) sendVoucherIssuedEmail(ctx context.Context, recipient string, p store.PromoCode) error {
 	if h.NotificationURL == "" {
 		// Notification not configured — log via caller, exit clean.

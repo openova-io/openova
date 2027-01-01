@@ -1,0 +1,11 @@
+# The Blueprints of this provider (folders its pack.yaml lists in spec.charts) that the seed
+# (products/catalyst/chart/templates/catalog-seed/blueprints.yaml) does not hold, each with the reason.
+# scripts/generate-catalog.py reads this file with platform/_catalog/seed-exclusions.yaml, which names no
+# provider's Blueprint.
+exclusions:
+  - blueprint: bp-lvm-localpv
+    reason: >-
+      Bootstrap-kit-owned — installs from slot 55f (55f-bp-lvm-localpv.yaml), which only the overlay
+      of the provider pack given-server lists, with its source part. The storage driver and the
+      default StorageClass of a Sovereign on a machine of its own; not a catalog Blueprint a User
+      installs.

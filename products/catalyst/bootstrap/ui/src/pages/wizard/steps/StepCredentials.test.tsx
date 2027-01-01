@@ -18,6 +18,13 @@ import { useWizardNav } from '@/shared/lib/wizardNav'
 import { INITIAL_WIZARD_STATE } from '@/entities/deployment/model'
 import { ENTRY, profileOf, answering, cloudRoutes, type Routes } from '@/test/fixtures/providers-routes.fixture'
 
+// The sign-in itself has its own tests; here it succeeds on a click.
+vi.mock('@/widgets/auth/PinSignInModal', () => ({
+  PinSignInModal: ({ onAuthenticated }: { onAuthenticated: (email: string) => void }) => (
+    <button type="button" onClick={() => onAuthenticated('owner@example.com')}>the code is right</button>
+  ),
+}))
+
 beforeEach(() => {
   useWizardStore.setState({
     ...INITIAL_WIZARD_STATE,
@@ -101,6 +108,21 @@ describe('the credential inputs of the cloud profile', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('api_token: API token does not match the pattern')
     expect(useWizardStore.getState().credentialValidated).toBe(false)
     expect(nextDisabled()).toBe(true)
+  })
+
+  it('without a session it offers the sign-in, and validates again after it', async () => {
+    const routes: Routes = { ...cloudRoutes(), 'POST /v1/credentials/validate': { status: 401, body: { error: 'unauthenticated' } } }
+    chooseCloud(routes)
+    render(<StepCredentials />)
+    fireEvent.change(await screen.findByTestId('credential-api_token'), { target: { value: 'tok-123' } })
+    fireEvent.click(screen.getByTestId('credentials-validate'))
+    expect((await screen.findByRole('alert')).textContent).toContain('Sign in to validate')
+    expect(nextDisabled()).toBe(true)
+    routes['POST /v1/credentials/validate'] = { status: 200, body: { valid: true } }
+    fireEvent.click(screen.getByTestId('credentials-sign-in'))
+    fireEvent.click(await screen.findByText('the code is right'))
+    await waitFor(() => expect(useWizardStore.getState().credentialValidated).toBe(true))
+    expect(screen.queryByText('the code is right')).toBeNull()
   })
 
   it('a profile that takes the operator credentials asks for none', async () => {

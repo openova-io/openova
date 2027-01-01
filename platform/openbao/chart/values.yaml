@@ -497,8 +497,8 @@ transitKeys: []
 # the producer organization-controller also writes +/sa/+/git-client-*, that is
 # git-client-<declaration>/e1 below the subtree of the declared service account,
 # in every region's OpenBao: with peers its policy mints the identity token of
-# the peers' role git-client, whose policy holds that one pattern, and the
-# ingress admits the peers' controller. false: none of it is rendered. Switch it
+# the peers' role git-client, whose policy holds that one pattern. false: none
+# of it is rendered. Switch it
 # together with controllers.organization.gitClients.enabled of
 # bp-catalyst-platform, never before what docs/SECURITY.md section 5.5 asks for.
 gitClients:
@@ -510,13 +510,16 @@ gitClients:
 # each pattern of `paths` below mounted/data/, read and delete on the matching
 # metadata, never a read of a value. The role binds serviceAccount in
 # namespace, audience openbao, 15 minutes, at most 1h. A pattern is
-# <ns>/sa/<sa>/<name>... or <ns>/shared/<name>..., "+" standing for one
-# segment, and ends in <name>*, <name>/* or <name>/e<epoch>; any other
+# <ns>/sa/<sa>/<name>..., <ns>/shared/<name>... or <ns>/backup/<name>...
+# (docs/adr/0053), "+" standing for one segment, and ends in <name>*, <name>/* or <name>/e<epoch>; any other
 # pattern, a name outside [a-z0-9-]+ or a name listed twice fails the render.
 # An area that needs a producer adds its entry in its own package.
 #   catalyst-api  the service account of the catalyst-api Deployment
 #                 (products/catalyst/chart): the robot tokens it reads back
-#                 under its own subtree (policy workload), the simulation back
+#                 under its own subtree (policy workload), there too the keys
+#                 given for an installation or a wipe until that work has ended
+#                 (SEC-654; a parent whose catalyst-api runs in another
+#                 namespace names that namespace here), the simulation back
 #                 end's model credential, the enrolment credential of a
 #                 machine in the subtree of the runner account of its
 #                 namespace, machine-ops/sa/mr-<namespace>/ (INF-460), migration
@@ -537,8 +540,14 @@ gitClients:
 #                 subtree of catalyst-api, which reads it there with policy
 #                 workload (CTL-126). The Organization's slug comes first in
 #                 the robot's name, so gitea-robot-* is the narrowest pattern
-#                 of the grammar that holds both. gitClients.enabled above
-#                 adds one more pattern.
+#                 of the grammar that holds both.
+#                 And the sign-in of the client that registers applications
+#                 in one Organization's realm, realm-registrar-<slug>/e1 below
+#                 the subtree of the sso-bridge reconciler, which reads it
+#                 there with policy workload (ADR-0069). With peers it writes
+#                 the same pattern into every region's OpenBao, as their role
+#                 realm-registrar: a bridge runs in each.
+#                 gitClients.enabled above adds one more pattern.
 #   model-upstream-key
 #                 the Job model-meter-upstream-key of bp-model-gateway
 #                 (platform/model-gateway), on a Sovereign that uses its
@@ -565,12 +574,18 @@ gitClients:
 #                 platform): the login of the send-only mail user of the
 #                 notice service (bp-notification, ADR-0044), at the one path
 #                 that service mounts.
+#   agent-snapshot-key
+#                 the Job agent-snapshot-key of bp-kagent (namespace
+#                 ate-system): the key that lists and deletes in the bucket of
+#                 the agent snapshots, at the one path the Organizations'
+#                 agent-space controller mounts (SEC-660).
 producers:
   - name: catalyst-api
     serviceAccount: catalyst-api-cutover-driver
     namespace: catalyst-system
     paths:
       - "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"
+      - "catalyst-system/sa/catalyst-api-cutover-driver/install-keys-*"
       - "axon/sa/axon/model-credential/*"
       - "machine-ops/sa/+/enrol-*"
       - "vm-migration-system/sa/vm-migration-worker/source-*"
@@ -586,11 +601,13 @@ producers:
     namespace: seaweedfs
     paths:
       - "+/shared/binding-*"
+      - "+/backup/binding-*"
   - name: organization-controller
     serviceAccount: catalyst-organization-controller
     namespace: catalyst-system
     paths:
       - "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"
+      - "sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*"
   - name: model-upstream-key
     serviceAccount: model-meter-upstream-key
     namespace: model-gateway
@@ -601,6 +618,7 @@ producers:
     namespace: crossplane-system
     paths:
       - "+/shared/binding-*"
+      - "+/backup/binding-*"
   - name: release-sync-login
     serviceAccount: harbor-release-sync-login
     namespace: harbor
@@ -611,6 +629,11 @@ producers:
     namespace: platform
     paths:
       - "notification/sa/notification/mail-login/e1"
+  - name: agent-snapshot-key
+    serviceAccount: substrate-secrets-birth
+    namespace: ate-system
+    paths:
+      - "catalyst-system/sa/catalyst-organization-controller/agent-snapshots/e1"
 
 # ── Snapshot backup to object storage (SEC-180) ──────────────────────────
 # CronJob openbao-backup (templates/backup-snapshot.yaml) puts one raft snapshot
@@ -823,15 +846,18 @@ bootstrapOwned:
 #                      only the owning region (the gitea-<region-id> pattern).
 #   issuer             this OpenBao is the OIDC issuer for its own ESO:
 #                      identity/oidc issuer https://openbao-<self>…:8202, key +
-#                      role `openbao-peer-push` (aud = `audience`, claim
-#                      openova_region=<self>). The ESO SA reads the token via
-#                      the k8s-auth role `openbao-peer-token`.
+#                      role `openbao-peer-push` (aud = `audience`, claims
+#                      openova_region=<self> and openova_namespace=<the
+#                      caller's namespace>). A namespace's ServiceAccount
+#                      eso-reader reads its token via the k8s-auth role `eso-ns`.
 #   jwt-peer-<peer>    one jwt auth mount per peer: oidc_discovery_url = the
 #                      peer OpenBao's issuer over the mesh (its public signing
 #                      keys, fetched and rotated by OpenBao itself — nothing is
 #                      copied by hand). Role `openbao-peer-push` → policy
-#                      create/update/read on <kv>/{data,metadata}/<kvPathPrefix>/*
-#                      only (no delete, nothing outside the apps subtree).
+#                      `openbao-peer-push-<peer>`: create/update/read on
+#                      <kv>/{data,metadata}/<kvPathPrefix>/<the token's
+#                      openova_namespace>/* only (no delete, no other
+#                      namespace, nothing outside the apps subtree).
 #
 # Why not the peer cluster's ServiceAccount issuer: every region's apiserver
 # advertises the SAME issuer (https://kubernetes.default.svc.cluster.local),

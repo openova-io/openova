@@ -12,19 +12,24 @@
 // checkout of CI); without it the fetch is whole.
 //
 //	cd tools/guards && go run ./cmd/release-cut batch -repo <dir> [-remote origin] [-time <yyyymmddThhmmssZ>]
-//	    [-attempts 3] [-content-check <file>] [-registry oci://ghcr.io/<org> [-sign-key <key>] [-syft <program>]]
+//	    [-base <commit>] [-attempts 3] [-content-check <file>] [-registry oci://ghcr.io/<org> [-sign-key <key>] [-syft <program>]]
 //	    [-dry-run] [-guard <cmd>]...
 //
-// is the steps (a) to (c) and (e) of the cut, on the head H of main of the remote; it prints the
-// commit the candidate is cut at, the only line on stdout:
+// is the steps (a) to (c) and (e) of the cut, on ONE commit H of main of the remote: -base, or
+// main's head when the cut starts. Main goes on merging while the cut runs; what it merged after H
+// is for the next cut. H holds the newest candidate and every cut that is on main, or it is refused.
+// It prints the commit the candidate is cut at, the only line on stdout:
 //
 //	(a) the held pins of release/pending (its one file pins.jsonl, pins.go) are applied onto H's
 //	    current tree: the newest entry of each line, found by its key (the line and its parents
 //	    with the values masked). A held pin whose file or line is no longer on main is reported
 //	    in the commit's summary and skipped; nothing on release/pending is a file of main.
+//	    The direct pins of the kit that the release writer moved on main after H are applied with
+//	    them: they name the images built from H, whose build ended behind a later merge.
 //	    The node content the result pins is then judged as the API judges it (nodecontent.go): a
 //	    provider's profile that needs it and a pair of values that is empty or incomplete refuse
-//	    the cut, named with the build that fills them.
+//	    the cut, named with the build that fills them. So does content that is older than the files
+//	    it is built from (builtfrom.go), named with the files and the commits that changed them.
 //	(b) the release set is what -content-check (scripts/check-chart-content-after-version.py)
 //	    lists on the result; leaves first, the umbrella products/catalyst/chart last. Each chart
 //	    gets the registry's highest version + 1 unless the registry holds a version whose content
@@ -50,19 +55,22 @@
 //	(c) one commit, signed with that key, with the trailers `Candidate-Cut: <time>` and
 //	    `Pending-Applied: <commit of release/pending, or none>` and `[skip ci]` in its subject.
 //	    Each -guard runs as `bash -c <cmd>` in a checkout of that commit (CUT_COMMIT and CUT_BASE
-//	    in its environment) BEFORE the first chart is published; one that fails refuses the cut:
-//	    nothing is published and nothing reaches main. Then the charts are published and signed
-//	    (publish.go) in their order, each packaged from that commit, and the commit is pushed. The
-//	    push is fast-forward. If main moved only in files the cut neither reads nor writes
-//	    (carry.go lists them), the one commit is made again on the new head and the cut goes on;
-//	    after any other move it starts again there, -attempts attempts at most (a main that moved
-//	    while the guards ran is seen before the first publish).
+//	    in its environment, and CUT_PUBLISHES: the charts this cut publishes after the guards,
+//	    `<name> <version> <chart dir> <commit>` a line) BEFORE the first chart is published; one
+//	    that fails refuses the cut: nothing is published and nothing reaches main. Then the charts
+//	    are published and signed
+//	    (publish.go) in their order, each packaged from that commit, and the commit is brought to
+//	    main (join.go): as a fast forward while main is at H, else as the second parent of a merge
+//	    commit on main's head, signed too, with the trailer `Candidate-Joined: <the cut's commit>`.
+//	    Nothing is judged or published again; the candidate is the cut's commit, not the join.
+//	A cut is refused when an image it would pin was built from a commit that H does not contain
+//	    (builtFromBase in join.go): each pin names its source.
 //	(e) the entries the cut applied are dropped from pins.jsonl by a compare-and-swap push; the
 //	    entries held since stay for the next cut, and one not dropped is applied again and moves
 //	    nothing.
 //
 // Nothing to apply and nothing to release: no commit; the guards judge H itself, before a
-// publish that completes an earlier cut, and H is printed. A head of main that carries
+// publish that completes an earlier cut, and H is printed. A commit of main that carries
 // `Candidate-Cut:` is a cut that may have stopped after its push: each version its `Released:`
 // lines name that the registry does not hold is published from that commit's tree first, so a
 // second run completes the release and never takes an incomplete one as done.
@@ -71,10 +79,20 @@
 //
 // judges the node content of one commit as batch does (release-candidate.sh cut --commit).
 //
-//	cd tools/guards && go run ./cmd/release-cut guards [-repo <dir>] [-commit <commit>] -guard <cmd>...
+//	cd tools/guards && go run ./cmd/release-cut guards [-repo <dir>] [-commit <commit>] [-main <ref>] -guard <cmd>...
 //
 // runs the guards in a checkout of one commit as batch does (guards.go), for the same caller, which
-// gives both the same list. Without a -guard it refuses. CUT_BASE is the commit itself.
+// gives both the same list. Without a -guard, and for a commit that main (-main, by default
+// origin/main as fetched) does not contain, it refuses. The last line names the commit judged. CUT_BASE is the commit itself and
+// CUT_PUBLISHES is empty: the cut publishes nothing for a commit that is given.
+//
+//	cd tools/guards && go run ./cmd/release-cut images [-repo <dir>] [-commit <commit>] [-pending <ref>] [-held]
+//
+// says for every image of ours that a workflow builds whether the commit names a build of its newest
+// code (images.go): fresh, older with the changes it lacks, not judged with the reason, or not in the
+// release. It reads Git alone and writes nothing. It is one of the guards of every cut (CUT_GUARDS
+// of scripts/release-candidate.sh), which refuses while one is older or not judged.
+// -held counts the pins held on release/pending: what the next cut of a commit of main would name.
 //
 //	cd tools/guards && go run ./cmd/release-cut hold -repo <dir> -message <subject> [-remote origin] [-source HEAD] [-time <RFC 3339>] [-attempts 5] <path>...
 //
@@ -82,13 +100,16 @@
 // only a value of a line may move) are appended to pins.jsonl of release/pending by a
 // compare-and-swap push (fetch, append, push; a refused push reads and appends again; no merge of
 // main, ever). A pin of a direct-pin manifest of the kit is not held: it is written to main at
-// once, signed, as P4 allows. Prints `<commit> <ref>` per branch written.
+// once, signed, as P4 allows, with the trailer `Built-From: <source>`. -source is the commit the
+// image was built from, which the checkout's HEAD need not be. When no line moved and the message
+// names the digest a line pins already, that line is held again with the new source (builtAgain).
+// Prints `<commit> <ref>` per branch written.
 //
 //	cd tools/guards && go run ./cmd/release-cut push-check -repo <dir> -actor <login> [-since <sha>] -before <sha> -after <sha>
 //
 // is rule P4 (push.go): a commit pushed to main outside the merge queue passes only when it writes
-// gate records, or is a cut (trailer AND the release writer's SSH signature), or moves only image
-// pins of direct-pin manifests of the kit and is signed by the release writer.
+// gate records, or is a cut (trailer AND the release writer's SSH signature) or its signed join, or
+// moves only image pins of direct-pin manifests of the kit and is signed by the release writer.
 //
 //	cd tools/guards && go run ./cmd/release-cut pending-pins -repo <dir> [-remote origin] [-depth N]
 //
@@ -114,7 +135,7 @@
 //
 // Exit 0: done. Exit 1: refused (a guard, a line of pending, a release set that does not settle,
 // a push that is not a cut). Exit 2: cannot run (an argument, git, a command, or main moved during
-// every attempt).
+// each push of the join).
 package main
 
 import (
@@ -132,7 +153,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		say(stderr, "usage: release-cut since-candidate|batch|node-content|guards|hold|push-check|pending-pins|pending drop-line|direct-pins|sites [flags] (see the comment of the command)\n")
+		say(stderr, "usage: release-cut since-candidate|batch|node-content|images|guards|hold|push-check|pending-pins|pending drop-line|direct-pins|sites [flags] (see the comment of the command)\n")
 		return 2
 	}
 	switch args[0] {
@@ -142,6 +163,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runBatch(args[1:], stdout, stderr)
 	case "node-content":
 		return runNodeContent(args[1:], stderr)
+	case "images":
+		return runImages(args[1:], stdout, stderr)
 	case "guards":
 		return runGuards(args[1:], stderr)
 	case "push-check":
@@ -157,7 +180,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "sites":
 		return runSites(stdout)
 	}
-	say(stderr, "release-cut: unknown subcommand %q (since-candidate, batch, node-content, guards, hold, push-check, pending-pins, pending drop-line, direct-pins, sites)\n", args[0])
+	say(stderr, "release-cut: unknown subcommand %q (since-candidate, batch, node-content, images, guards, hold, push-check, pending-pins, pending drop-line, direct-pins, sites)\n", args[0])
 	return 2
 }
 

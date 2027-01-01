@@ -347,18 +347,7 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     [ ! -f "$f" ] || sel="$f" # the newest run: the folders carry the time
   done
   [ -n "$sel" ] || continue
-  # The install checks run-pr.sh judged on this head (its install-own.txt) are judged here too. A
-  # list that is missing, empty or cut short (no "# end") leaves no check out: nobody can tell then
-  # which were judged, and a skipped one is a success anyway.
-  excl=""
-  if grep -q -x "# end" "${sel%/*}/install-own.txt" 2> /dev/null; then
-    excl="$(awk -v own="${sel%/*}/install-own.txt" 'BEGIN {while ((getline w < own) > 0) mine[w] = 1}
-      NR == FNR { if ($1 !~ /^#/ && $3 == "install" && !($1 in mine)) inst[$1 " " $2] = 1; next }
-      ($2 " " $3) in inst {print $5; only[$2] = 1; next}
-      $1 == "run" {judged[$2] = 1}
-      END {for (w in only) if (!(w in judged)) print "ownci ledger (" w ")"}' "$here/host-jobs.txt" FS='\t' "$sel" | sort -u | paste -s -d, -)"
-  fi
-  ownci settle -repo "$REPO" -sha "$sha" -select "$sel" -exclude "$excl" -limit "${OWNCI_WAIT_LIMIT:-12h}" < /dev/null \
+  ownci settle -repo "$REPO" -sha "$sha" -select "$sel" -limit "${OWNCI_WAIT_LIMIT:-12h}" < /dev/null \
     || log "pull request $pr: a wait of $sha that ended without a result could not be settled"
 done < "$tmp/prs.tsv"
 
@@ -455,6 +444,10 @@ done < "$tmp/queue.tsv"
 # whose message holds [skip ci] starts nothing, and a chain marks each push it ran
 # (/var/lib/ci/push/<commit>/.pushed: the release commits a chain makes and runs itself).
 # /var/lib/ci/push/last-main holds the main the last chain started from.
+# A chain that built its batch green cuts a release of it (OWNCI_PUSH_CUT=1; run-push.sh, item 5).
+# /var/lib/ci/push/built-to holds the main whose images are all built; only a chain that ended green
+# moves it. It is there before last-main moves, so a chain that is refused, fails or dies in any way
+# leaves the gap between the two on record, and no release is cut over it.
 LAST_MAIN="$CI/push/last-main"
 main_head="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main 2> /dev/null | cut -f 1)"
 last_main="$(cat "$LAST_MAIN" 2> /dev/null || true)"
@@ -489,11 +482,12 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
       log "main moved to $main_head: no push since the last chain starts a workflow"
     else
       u="ownci-push-$(printf '%.8s' "$target")-auto"
+      [ -s "$CI/push/built-to" ] || echo "$last_main" > "$CI/push/built-to"
       systemctl reset-failed "$u" > /dev/null 2>&1 || true
       if systemd-run --quiet --unit="$u" --collect --property=TimeoutStopSec=180 --property=KillMode=control-group \
         --property=StandardOutput="append:$CI/push/chain-auto.log" --property=StandardError="append:$CI/push/chain-auto.log" \
         --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
-        --setenv=OWNCI_PUSH_BEFORE="$last_main" /bin/sh "$here/run-push.sh" "$target"; then
+        --setenv=OWNCI_PUSH_BEFORE="$last_main" --setenv=OWNCI_PUSH_CUT=1 /bin/sh "$here/run-push.sh" "$target"; then
         # The chain judges the commits up to $target; the [skip ci] commits after it are
         # judged by the next chain (FND-143), so last-main stops at $target.
         echo "$target" > "$LAST_MAIN"
@@ -502,6 +496,10 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
     fi
   fi
 fi
+
+# The night (ownci night, docs/RUNBOOKS.md 0.10): one installation from zero, judged, counted and removed. A poll
+# starts its next step and waits for none; without /etc/ownci/night there are no nights.
+[ "$DRY" = 1 ] || ownci night poll -ci "$CI" -dir "$CI/night" -runner "$here" < /dev/null || log "the night could not go on (above); the next poll tries again"
 
 log "started $started run(s); per machine: $(awk '{printf "%s %d runs, %d installs; ", $1, $3, $2}' "$tmp/load")$waiting head(s) wait for a free run"
 

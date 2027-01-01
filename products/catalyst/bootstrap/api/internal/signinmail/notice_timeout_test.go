@@ -99,7 +99,7 @@ func TestSendPinNotice_Timeout(t *testing.T) {
 			signinNoticeTimeout = 300 * time.Millisecond
 			t.Cleanup(func() { signinNoticeTimeout = limit })
 
-			err := sendPinNotice("owner@example.org", "481516")
+			err := sendPinNotice("owner@example.org", "481516", "")
 			if (err == nil) != c.ok || errors.Is(err, ErrUnconfirmed) != c.unconfirmed {
 				t.Errorf("error %v, want none: %v, unconfirmed: %v", err, c.ok, c.unconfirmed)
 			}
@@ -136,7 +136,7 @@ func TestSendPinNotice_NothingSent(t *testing.T) {
 	for name, wait := range map[string]time.Duration{"refused": limit, "no time to dial": time.Nanosecond} {
 		t.Run(name, func(t *testing.T) {
 			signinNoticeTimeout = wait
-			if err := sendPinNotice("owner@example.org", "481516"); err == nil || errors.Is(err, ErrUnconfirmed) {
+			if err := sendPinNotice("owner@example.org", "481516", ""); err == nil || errors.Is(err, ErrUnconfirmed) {
 				t.Errorf("error %v, want a definite failure", err)
 			}
 		})

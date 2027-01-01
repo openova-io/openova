@@ -48,16 +48,25 @@ type Publisher struct {
 // exercise the package against a local nats-server without env wiring.
 // Connection options mirror Connect (the subscriber leg) exactly.
 //
-// Returns an error if the broker is unreachable; the caller (main.go) is
-// expected to log + continue (the emit-on-finalizer is best-effort — a
-// missing publisher degrades the Org-delete path to its pre-#5364 behavior,
-// it never wedges the controller).
+// Returns an error if the broker is unreachable.
 func NewPublisher(url string) (*Publisher, error) {
+	return newPublisher(url, false)
+}
+
+// NewWaitingPublisher is NewPublisher for a program that may start before the
+// broker: it returns while the broker is away and goes on dialing it. Until
+// then Publish answers the error of its ctx.
+func NewWaitingPublisher(url string) (*Publisher, error) {
+	return newPublisher(url, true)
+}
+
+func newPublisher(url string, wait bool) (*Publisher, error) {
 	if url == "" {
 		url = nats.DefaultURL
 	}
 	nc, err := nats.Connect(url,
 		nats.Name("catalyst-controllers-publisher"),
+		nats.RetryOnFailedConnect(wait),
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(2*time.Second),
 		nats.PingInterval(20*time.Second),
@@ -78,7 +87,8 @@ func NewPublisher(url string) (*Publisher, error) {
 // stream that captures it (CATALYST_ORG for catalyst.* subjects), waiting for
 // the broker PubAck. The wait is bounded by ctx: callers pass a short timeout
 // so a broker stall surfaces as a ctx-deadline error the caller can log +
-// swallow rather than blocking indefinitely.
+// swallow rather than blocking indefinitely. The event's id is the message id:
+// the broker drops a second copy that follows within its duplicate window.
 func (p *Publisher) Publish(ctx context.Context, subject string, ev *Event) error {
 	if p == nil || p.js == nil {
 		return errors.New("natsbus: publisher not initialised")
@@ -93,7 +103,7 @@ func (p *Publisher) Publish(ctx context.Context, subject string, ev *Event) erro
 	if err != nil {
 		return fmt.Errorf("natsbus: marshal event: %w", err)
 	}
-	if _, err := p.js.Publish(ctx, subject, data); err != nil {
+	if _, err := p.js.Publish(ctx, subject, data, jetstream.WithMsgID(ev.ID)); err != nil {
 		return fmt.Errorf("natsbus: publish %s: %w", subject, err)
 	}
 	return nil

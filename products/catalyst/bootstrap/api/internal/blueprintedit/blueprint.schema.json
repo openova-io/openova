@@ -82,7 +82,8 @@
               "contract": {"type": "string", "pattern": "^v[1-9][0-9]*$"},
               "alias": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,30}$"},
               "optional": {"type": "boolean"},
-              "serviceAccount": {"type": "string", "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"}
+              "serviceAccount": {"type": "string", "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+              "backupOf": {"type": "string", "maxLength": 50, "pattern": "^[a-z]([-a-z0-9]{0,48}[a-z0-9])?$"}
             }
           }
         },

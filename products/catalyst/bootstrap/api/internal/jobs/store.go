@@ -475,7 +475,7 @@ func (s *Store) persistAndPublish(idx *Index, c Change) error {
 // explicitly and its empty list is written through. Without that,
 // nothing could ever clear a stale edge off a root: the ten non-root
 // cutover steps self-corrected after #6099 because their recomputed
-// edge was non-empty, and gitea-mirror alone stayed wrong because its
+// edge was non-empty, and the first step alone stayed wrong because its
 // correct value was the one value this rule refuses to write.
 func mergeJob(prev, next Job) Job {
 	out := next

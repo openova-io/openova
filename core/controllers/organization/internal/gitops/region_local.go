@@ -36,7 +36,7 @@ import "strings"
 //                                           never prunes it)
 //
 //    The scheme is SOURCE-DRIVEN on purpose. The earlier tree had the two
-//    mirrors name `vc-vcluster` (`reflects`). Reflector 7.1.288 records that
+//    mirrors name `vc-vcluster` (`reflects`). The copier of then, 7.1.288, records that
 //    binding only if the source exists when it handles the MIRROR's event
 //    (ResourceMirror.cs HandleUpsert: a missing source logs "could not be
 //    found" and returns before `_directReflectionCache` is filled). Flux
@@ -63,6 +63,13 @@ import "strings"
 //    namespace to the reflector, so no other namespace can pull an
 //    Organization's kubeconfig. Auto-reflections keep the source's name, so
 //    the flux-system copy of each Organization is unique by name.
+//
+//    The funnel's right to read the flux-system copy is in the same file: a
+//    Role in flux-system for that one name, and its binding. Copy and right
+//    are applied together, and Flux prunes them together when the
+//    Organization goes. The right on the source in `<slug>` is in
+//    provisioningRBACTemplate (manifests.go). No chart gives that service a
+//    right to Secrets.
 //
 //    One writer per Secret: the provisioning funnel no longer copies
 //    `vc-vcluster` into the two names. Its full-object PUT would strip the
@@ -110,7 +117,8 @@ const (
 )
 
 // kubeconfigMirrorDoc is the boundary-tree file holding the three Secret
-// stubs of the region-local kubeconfig producer.
+// stubs of the region-local kubeconfig producer, and the Role by which the
+// provisioning service reads the flux-system copy.
 const kubeconfigMirrorDoc = "kubeconfig-mirror.yaml"
 
 // VClusterDefaultKubeconfigSecret is the Secret the loft-sh vCluster always
@@ -177,6 +185,39 @@ metadata:
     openova.io/organization: {{ .Slug }}
     catalyst.openova.io/component: per-org-kubeconfig-default
 type: Opaque
+---
+# The provisioning service waits until the copy in flux-system holds the
+# kubeconfig: it may get this one Secret there, and no other.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: provisioning-tenant-{{ .Slug }}-kubeconfig
+  namespace: flux-system
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["tenant-{{ .Slug }}-kubeconfig"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: provisioning-tenant-{{ .Slug }}-kubeconfig
+  namespace: flux-system
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: provisioning-tenant-{{ .Slug }}-kubeconfig
+subjects:
+  - kind: ServiceAccount
+    name: provisioning
+    namespace: org-services
 `
 
 // addRegionBaselineTrees copies every controller-owned file of the shared

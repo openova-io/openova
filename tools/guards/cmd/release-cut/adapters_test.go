@@ -79,7 +79,7 @@ const fakeHelmProg = "#!/bin/sh\n" +
 	`[ "$1 $2" = "dependency build" ] || { echo "fake helm: $*" >&2; exit 9; }` + "\n" +
 	`mkdir -p "$3/charts" && printf 'dep\n' > "$3/charts/bp-app-1.0.0.tgz" && printf 'generated: "rebuilt"\n' >> "$3/Chart.lock"` + "\n"
 
-// fakeHelmBin writes fakeHelmProg to a new file under TMPDIR (a test's own folder) and returns it.
+// fakeHelmBin writes fakeHelmProg to a new file under TMPDIR (a folder of the tests) and returns it.
 func fakeHelmBin() (string, error) {
 	dir, err := os.MkdirTemp("", "fake-helm")
 	if err != nil {
@@ -790,7 +790,7 @@ func TestOCIRegistryListForeignTag(t *testing.T) {
 }
 
 func TestOCIRegistryPublishLeavesTheCheckout(t *testing.T) {
-	setGitEnv(t)
+	t.Parallel()
 	dir := t.TempDir()
 	mustGit(t, dir, "init", "--quiet")
 	pr := e2ePR(t)

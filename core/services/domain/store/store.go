@@ -40,7 +40,10 @@ func New(client *mongo.Client, dbName string) *Store {
 
 func (s *Store) domains() *mongo.Collection { return s.db.Collection("domains") }
 
-// CreateDomain inserts a new domain. If ID is empty, a UUID is generated.
+// CreateDomain inserts a new domain together with the event that announces it,
+// in one document and so in one write: no domain is registered without its
+// event. The outbox relay sends the event (outbox.go). If ID is empty, a UUID is
+// generated.
 func (s *Store) CreateDomain(ctx context.Context, d *Domain) error {
 	if d.ID == "" {
 		d.ID = uuid.New().String()
@@ -48,8 +51,11 @@ func (s *Store) CreateDomain(ctx context.Context, d *Domain) error {
 	now := time.Now().UTC()
 	d.CreatedAt = now
 	d.UpdatedAt = now
-	_, err := s.domains().InsertOne(ctx, d)
+	record, err := newRegistration(d)
 	if err != nil {
+		return err
+	}
+	if _, err := s.domains().InsertOne(ctx, record); err != nil {
 		return fmt.Errorf("store: create domain: %w", err)
 	}
 	return nil

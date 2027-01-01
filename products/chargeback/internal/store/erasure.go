@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/lib/pq"
 )
@@ -192,27 +191,51 @@ var erasureLists = []erasureColumn{
 	{"report_schedules", "recipients", erasureList},
 }
 
+// erasureDocument is one kind of purchase record. at is the instant the
+// keeping time counts from, customer the one the record belongs to, only what
+// else makes it such a record. carries lists the columns searched for the
+// address, so a document of another customer that names the person is reported
+// too. end takes the records of customer $1 away on their end day; it is empty
+// where they go with another record. The books keep the amounts of a booking and
+// a reconciliation, without a name.
+type erasureDocument struct {
+	what, from, at, customer, only string
+	carries                        []string
+	end                            string
+}
+
 // erasureDocuments are the records of a purchase that stay as they were
-// issued, for the keeping time of the Sovereign. at is the date the keeping
-// time counts from. ofCustomer selects the documents of the person's
-// customers; carries lists the columns searched for the address, so a
-// document of another customer that names the person is reported too.
-var erasureDocuments = []struct {
-	what, from, at, ofCustomer string
-	carries                    []string
-}{
-	{"issued invoices", "statements d", "COALESCE(d.issued_at, d.created_at)", "d.status <> 'draft' AND d.customer_id",
-		[]string{"po_reference", "external_invoice_ref", "discount_detail", "tax_snapshot", "tax_lines", "tax_audit", "cost_centre_lines"}},
-	{"electronic invoices", "einvoice_documents d JOIN statements s ON s.id = d.statement_id", "COALESCE(s.issued_at, s.created_at)", "s.customer_id",
-		[]string{"document", "xml", "qr_payload", "submit_reason", "submit_reference"}},
-	{"name and tax data of the customer on its invoices", "customers d JOIN LATERAL (" + erasureIssued + ") i ON i.at IS NOT NULL", "i.at", "d.id", []string{"name"}},
-	{"credit notes", "credit_notes d", "d.issued_at", "d.customer_id", []string{"lines", "reason", "issued_by"}},
-	{"payments", "payments d", "d.paid_at", "d.customer_id", []string{"reference"}},
-	{"invoice records handed to the finance system", "commercial_outbox d", "d.created_at", "d.customer_id",
-		[]string{"document", "external_ref"}},
-	{"booking lines", "finance_journal_lines d LEFT JOIN customers c ON c.slug = d.customer_slug", "d.entry_date", "COALESCE(d.customer_id, c.id)",
-		[]string{"customer_name", "reference", "memo"}},
-	{"reconciliation lines", "finance_reconciliation_lines d JOIN finance_reconciliations r ON r.id = d.run_id", "COALESCE(d.settled_date, r.ran_at)", "d.customer_id", []string{"gateway_reference", "customer_name"}},
+// issued, for the keeping time of the Sovereign (erasure_ended.go ends it).
+var erasureDocuments = []erasureDocument{
+	{"issued invoices", "statements d", "COALESCE(d.issued_at, d.created_at)", "d.customer_id", " AND d.status <> 'draft'",
+		[]string{"po_reference", "external_invoice_ref", "discount_detail", "tax_snapshot", "tax_lines", "tax_audit", "cost_centre_lines"},
+		`DELETE FROM statements WHERE customer_id = $1`},
+	{"electronic invoices", "einvoice_documents d JOIN statements s ON s.id = d.statement_id", "COALESCE(s.issued_at, s.created_at)", "s.customer_id", "",
+		[]string{"document", "xml", "qr_payload", "submit_reason", "submit_reference"}, ""},
+	{"name and tax data of the customer on its invoices", "customers d JOIN LATERAL (" + erasureIssued + ") i ON i.at IS NOT NULL", "i.at", "d.id", "", []string{"name"}, ""},
+	{"credit notes", "credit_notes d", "d.issued_at", "d.customer_id", "", []string{"lines", "reason", "issued_by"},
+		`DELETE FROM credit_notes WHERE customer_id = $1`},
+	{"payments", "payments d", "d.paid_at", "d.customer_id", "", []string{"reference"}, `DELETE FROM payments WHERE customer_id = $1`},
+	{"payment requests", "payment_intents d", "d.created_at", "d.customer_id", "", nil, `DELETE FROM payment_intents WHERE customer_id = $1`},
+	{"entries of the customer's account", "account_entries d", "d.entered_at", "d.customer_id", "", nil,
+		`DELETE FROM account_entries WHERE customer_id = $1`},
+	{"invoice records handed to the finance system", "commercial_outbox d", "d.created_at", "d.customer_id", "",
+		[]string{"document", "external_ref"}, `DELETE FROM commercial_outbox WHERE customer_id = $1`},
+	{"booking lines", "finance_journal_lines d LEFT JOIN customers c ON c.slug = d.customer_slug", "(d.entry_date::timestamp AT TIME ZONE 'UTC')", "COALESCE(d.customer_id, c.id)",
+		" AND (d.customer_name, d.reference, d.memo) <> ('', '', '')",
+		[]string{"customer_name", "reference", "memo"},
+		`UPDATE finance_journal_lines SET customer_name = '', reference = '', memo = ''
+		WHERE customer_id = $1 OR customer_id IS NULL AND customer_slug = (SELECT slug FROM customers WHERE id = $1)`},
+	{"reconciliation lines", "finance_reconciliation_lines d JOIN finance_reconciliations r ON r.id = d.run_id", "COALESCE(d.settled_date::timestamp AT TIME ZONE 'UTC', r.ran_at)", "d.customer_id",
+		" AND (d.customer_name, d.gateway_reference, d.detail) <> ('', '', '')",
+		[]string{"gateway_reference", "customer_name"},
+		`UPDATE finance_reconciliation_lines SET customer_name = '', gateway_reference = '', detail = '' WHERE customer_id = $1`},
+}
+
+// erasureCast is the cast of the document columns that are not text.
+var erasureCast = map[string]string{
+	"discount_detail": "::jsonb", "tax_snapshot": "::jsonb", "tax_lines": "::jsonb", "tax_audit": "::jsonb",
+	"cost_centre_lines": "::jsonb", "document": "::jsonb", "lines": "::jsonb",
 }
 
 // erasureIssued is the date of the last purchase record of customer d; no
@@ -260,7 +283,12 @@ func (s *Store) EraseCustomer(ctx context.Context, req ErasureRequest) error {
 		if answer, err = json.Marshal(e.out); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO erasures (id, answer) VALUES ($1, $2)`, req.ID, answer); err != nil {
+		digest := ""
+		if e.keepDigest {
+			digest = req.AddressDigest
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO erasures (id, answer, keep_months, customers, address_digest, mentions_due)
+			VALUES ($1, $2, $3, COALESCE($4::uuid[], '{}'), $5, $6::date)`, req.ID, answer, req.KeepMonths, pq.Array(e.toEnd), digest, e.mentionsDue); err != nil {
 			return mapErr(err)
 		}
 	case err != nil:
@@ -280,6 +308,10 @@ type erasure struct {
 	pattern string
 	alias   string
 	out     ErasureAnswer
+	// What the daily run needs to end the keeping (erasure_ended.go).
+	toEnd       []string // customers whose records still stand
+	mentionsDue *string  // the next end day of a mention, YYYY-MM-DD
+	keepDigest  bool
 }
 
 func (e *erasure) run(ctx context.Context) error {
@@ -297,7 +329,7 @@ func (e *erasure) run(ctx context.Context) error {
 		return err
 	}
 	for _, step := range []func(context.Context) error{
-		func(ctx context.Context) error { return e.documents(ctx, ids) },
+		func(ctx context.Context) error { return e.documents(ctx, ids, closed) },
 		func(ctx context.Context) error { return e.closedCustomers(ctx, closed) },
 		e.contacts,
 		e.personRows,
@@ -379,21 +411,24 @@ func (e *erasure) customers(ctx context.Context) (ids, closed []string, err erro
 	return ids, closed, rows.Err()
 }
 
-// allInvoiced refuses while a closed customer still gets an invoice: a draft
-// statement, or use of a billed customer in no issued statement. An
-// informational customer pays nothing, so only its drafts count. The lock on
-// the customer rows keeps a new draft out until this transaction ends.
+// erasureNotInvoiced is true while the closed customer d still gets an
+// invoice: a draft statement, or use of a billed customer in no issued
+// statement. An informational customer pays nothing, so only its drafts count.
+const erasureNotInvoiced = `(EXISTS (SELECT 1 FROM statements WHERE customer_id = d.id AND status = 'draft')
+	OR d.charging = 'billed' AND EXISTS (
+		SELECT 1 FROM usage_records u JOIN cost_sources s ON s.id = u.source_id AND NOT s.internal
+		WHERE u.customer_id = d.id AND u.` + metricSKUFilter + `
+		AND NOT EXISTS (SELECT 1 FROM statements i WHERE i.customer_id = d.id AND i.status <> 'draft'
+			AND u.window_start >= i.period_start::timestamp AT TIME ZONE 'UTC'
+			AND u.window_start < (i.period_end + 1)::timestamp AT TIME ZONE 'UTC')))`
+
+// allInvoiced refuses while a closed customer still gets an invoice. The lock
+// on the customer rows keeps a new draft out until this transaction ends.
 func (e *erasure) allInvoiced(ctx context.Context, closed []string) error {
 	var id string
 	err := e.tx.QueryRowContext(ctx, `SELECT d.id::text FROM customers d WHERE d.closed_at IS NOT NULL
 		AND (d.id = ANY($1::uuid[]) OR d.name ~* $2)
-		AND (EXISTS (SELECT 1 FROM statements WHERE customer_id = d.id AND status = 'draft')
-			OR d.charging = 'billed' AND EXISTS (
-				SELECT 1 FROM usage_records u JOIN cost_sources s ON s.id = u.source_id AND NOT s.internal
-				WHERE u.customer_id = d.id AND u.`+metricSKUFilter+`
-				AND NOT EXISTS (SELECT 1 FROM statements i WHERE i.customer_id = d.id AND i.status <> 'draft'
-					AND u.window_start >= i.period_start::timestamp AT TIME ZONE 'UTC'
-					AND u.window_start < (i.period_end + 1)::timestamp AT TIME ZONE 'UTC')))
+		AND `+erasureNotInvoiced+`
 		ORDER BY d.id LIMIT 1`, pq.Array(closed), e.pattern).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -404,54 +439,41 @@ func (e *erasure) allInvoiced(ctx context.Context, closed []string) error {
 	return fmt.Errorf("%w: customer %s", ErrErasureNotInvoiced, id)
 }
 
-// documents reports the purchase records that stay.
-func (e *erasure) documents(ctx context.Context, ids []string) error {
-	for _, d := range erasureDocuments {
-		var carries []string
-		for _, c := range d.carries {
-			carries = append(carries, "d."+c+"::text ~* $2")
-		}
-		var n int64
-		var last sql.NullTime
-		if err := e.tx.QueryRowContext(ctx, `SELECT count(*), max(`+d.at+`) FROM `+d.from+`
-			WHERE (`+d.ofCustomer+` = ANY($1::uuid[])) OR `+strings.Join(carries, " OR "), pq.Array(ids), e.pattern).Scan(&n, &last); err != nil {
-			return fmt.Errorf("%s: %w", d.what, err)
-		}
-		if n == 0 {
-			continue
-		}
-		until := last.Time.UTC().AddDate(0, e.req.KeepMonths, 0).Format(time.DateOnly)
-		e.out.Kept = append(e.out.Kept, KeptItem{What: d.what, Count: n, Reason: erasureDocumentReason, Until: &until})
-	}
-	return nil
-}
-
-// closedCustomers forgets the stored payment methods of the person's closed
-// customers, and the name and tax data of those no purchase record names. The
-// customer row stays: the usage history hangs on it.
+// closedCustomers forgets the person's closed customers, and the name of the
+// person in that of another closed customer no purchase record names.
 func (e *erasure) closedCustomers(ctx context.Context, closed []string) error {
-	n, err := e.exec(ctx, `UPDATE customer_payment_methods SET status = 'removed', token = '', setup_id = '', setup_url = '',
-		brand = '', last4 = '', exp_month = NULL, exp_year = NULL, label = '', removed_at = COALESCE(removed_at, now())
-		WHERE customer_id = ANY($1::uuid[])`, pq.Array(closed))
+	methods, names, err := e.forget(ctx, closed)
 	if err != nil {
 		return err
 	}
-	e.removed("stored payment methods", n)
-	n, err = e.exec(ctx, `UPDATE customers d SET name = $2, tax_registration_number = '', tax_exempt_reason = '',
-		tax_exemption_number = '', tax_exemption_scan_ref = '', updated_at = now()
-		WHERE id = ANY($1::uuid[])
-		AND (`+erasureIssued+`) IS NULL`, pq.Array(closed), e.alias)
-	if err != nil {
-		return err
-	}
-	e.removed("name and tax data of closed customers without an invoice", n)
-	n, err = e.exec(ctx, `UPDATE customers d SET name = regexp_replace(name, $1, $2, 'gi'), updated_at = now()
+	e.removed("stored payment methods", methods)
+	e.removed("name and tax data of closed customers without an invoice", names)
+	n, err := e.exec(ctx, `UPDATE customers d SET name = regexp_replace(name, $1, $2, 'gi'), updated_at = now()
 		WHERE name ~* $1 AND closed_at IS NOT NULL AND (`+erasureIssued+`) IS NULL`, e.pattern, e.alias)
 	if err != nil {
 		return err
 	}
 	e.removed("names of closed customers without an invoice", n)
 	return nil
+}
+
+// forget removes the stored payment methods of the closed customers, and the
+// name and tax data of those no purchase record names, and counts both. The
+// customer row stays: the usage history hangs on it.
+func (e *erasure) forget(ctx context.Context, closed []string) (methods, names int64, err error) {
+	methods, err = e.exec(ctx, `UPDATE customer_payment_methods SET status = 'removed', token = '', setup_id = '', setup_url = '',
+		brand = '', last4 = '', exp_month = NULL, exp_year = NULL, label = '', removed_at = COALESCE(removed_at, now())
+		WHERE customer_id = ANY($1::uuid[]) AND NOT (status = 'removed' AND (token, setup_id, setup_url, brand, last4, label) = ('', '', '', '', '', '')
+			AND exp_month IS NULL AND exp_year IS NULL)`, pq.Array(closed))
+	if err != nil {
+		return 0, 0, err
+	}
+	names, err = e.exec(ctx, `UPDATE customers d SET name = $2, tax_registration_number = '', tax_exempt_reason = '',
+		tax_exemption_number = '', tax_exemption_scan_ref = '', updated_at = now()
+		WHERE id = ANY($1::uuid[])
+		AND (name, tax_registration_number, tax_exempt_reason, tax_exemption_number, tax_exemption_scan_ref) <> ($2, '', '', '', '')
+		AND (`+erasureIssued+`) IS NULL`, pq.Array(closed), e.alias)
+	return methods, names, err
 }
 
 // contacts blanks the address where the person is a contact. The contact of

@@ -191,3 +191,63 @@ func TestAFieldOfTheIndexCannotBeReplaced(t *testing.T) {
 		}
 	}
 }
+
+// List and Remove make raftStore a Remover; removals counts in puts as well, so
+// failAt ends a removal too.
+func (s *raftStore) List(_ context.Context, path string) ([]string, error) {
+	seen, names := map[string]bool{}, []string{}
+	for p := range s.kv {
+		rest, below := strings.CutPrefix(p, path+"/")
+		if !below {
+			continue
+		}
+		name, _, folder := strings.Cut(rest, "/")
+		if folder {
+			name += "/"
+		}
+		if !seen[name] {
+			seen[name], names = true, append(names, name)
+		}
+	}
+	return names, nil
+}
+
+func (s *raftStore) Remove(_ context.Context, path string) error {
+	s.puts = append(s.puts, path)
+	if len(s.puts) == s.failAt {
+		return errStore
+	}
+	delete(s.kv, path)
+	return nil
+}
+
+// TestARemovedBundleLeavesNothing: the parts of an earlier hand-over go too,
+// nothing outside the bundle does, a removal that ends anywhere leaves no index,
+// and the repeat finishes it.
+func TestARemovedBundleLeavesNothing(t *testing.T) {
+	ctx := context.Background()
+	s := &raftStore{}
+	for seed := 1; seed <= 2; seed++ {
+		if err := Write(ctx, s, who(), bundle(30, seed)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries := len(s.kv)
+	s.kv[Path+"-other"] = map[string]any{"a": "1"}
+	for at := 1; at <= entries+1; at++ {
+		c := &raftStore{kv: map[string]map[string]any{}, failAt: at}
+		for k, v := range s.kv {
+			c.kv[k] = v
+		}
+		if err := Remove(ctx, c); (err != nil) != (at <= entries) {
+			t.Fatalf("a removal of %d entries with number %d refused says %v", entries, at, err)
+		}
+		if at > 1 && c.kv[Path] != nil {
+			t.Fatalf("removal %d was refused and the index is still there", at)
+		}
+		c.failAt = 0
+		if err := Remove(ctx, c); err != nil || len(c.kv) != 1 {
+			t.Fatalf("the repeat after removal %d leaves %d entries: %v", at, len(c.kv)-1, err)
+		}
+	}
+}

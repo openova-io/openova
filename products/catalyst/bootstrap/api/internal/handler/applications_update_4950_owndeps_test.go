@@ -27,6 +27,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 )
 
 // realConsolePlacementPUT is the EXACT body shape the Sovereign console
@@ -123,7 +125,7 @@ func TestHandleApplicationUpdate_4950_ConsolePlacementApply_Returns200(t *testin
 			"the editor's per-region model must survive its own Apply (#6136)", targets, found)
 	}
 	regionsRaw, _, _ := unstructured.NestedSlice(got.Object, "spec", "regions")
-	regions := stringsFromAnySlice(regionsRaw)
+	regions := instances.Strings(regionsRaw)
 	if !reflect.DeepEqual(regions, []string{"me-east-215-a", "me-east-215-b"}) {
 		t.Fatalf("spec.regions = %v, want [me-east-215-a me-east-215-b] (Primary-first)", regions)
 	}

@@ -107,6 +107,9 @@ locals {
     # TestProviderPacks holds both to the profile.
     CLOUD_STORAGE_DRIVER            = var.storage_driver
     CLOUD_OBJECT_CHECKSUM_ALGORITHM = ""
+    # CTL-827: a second replica of the database operator (slot 16) needs a
+    # second machine; the control plane takes workloads too.
+    CNPG_OPERATORS = r.worker_count >= 1 ? "2" : "1"
   } }
 
   # The two texts of the Flux bootstrap document that this module changes,
