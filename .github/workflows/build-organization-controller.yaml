@@ -300,7 +300,7 @@ jobs:
           not_here=TestIntegrationChartRealmAddress
           packages=(./organization/... ./internal/...)
           out="$RUNNER_TEMP/keycloak-it.txt"
-          go test -race -list '^TestIntegration' "${packages[@]}" > "$out" || { cat "$out"; exit 1; }
+          go test -count=1 -race -list '^TestIntegration' "${packages[@]}" > "$out" || { cat "$out"; exit 1; }
           names="$(grep '^TestIntegration' "$out")" || { echo "::error::no integration test found"; exit 1; }
           rc=0
           go test -count=1 -race -timeout 25m -v -run '^TestIntegration' "${packages[@]}" > "$out" 2>&1 || rc=$?
