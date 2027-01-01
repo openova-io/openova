@@ -1002,10 +1002,14 @@ func rbacAssignSovereignRef(dep *Deployment) string {
 }
 
 // deploymentFQDN is the Sovereign FQDN of dep: its result's, else its request's.
+// It takes the record's lock: a repeated import writes the result while a
+// request reads it. The caller must not hold it.
 func deploymentFQDN(dep *Deployment) string {
 	if dep == nil {
 		return ""
 	}
+	dep.mu.Lock()
+	defer dep.mu.Unlock()
 	if dep.Result != nil && strings.TrimSpace(dep.Result.SovereignFQDN) != "" {
 		return strings.TrimSpace(dep.Result.SovereignFQDN)
 	}

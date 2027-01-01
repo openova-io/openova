@@ -58,6 +58,18 @@ peerStores:
   # peerTrust.audience).
   audience: openbao-peer-push
   tokenSecretName: openbao-peer-push-token
+  # The namespaces that hold the token (SEC-640). Each logs in to the peers as
+  # itself and reaches its own values there. Every namespace that carries
+  # organizationLabel is served, a new one by itself.
+  organizationLabel: openova.io/organization
+  # The platform namespaces whose charts write to the peers' stores. A chart in
+  # a namespace that is not listed gets no login to a peer;
+  # tests/peer-stores-render.sh reads the bootstrap-kit slots and finds one.
+  pushNamespaces:
+    - gitea
+    - harbor
+    - keycloak
+    - shared-data
   # The token lives 1h (bp-openbao peerTrust.tokenTTL); refresh well inside it.
   tokenRefreshInterval: 15m
 

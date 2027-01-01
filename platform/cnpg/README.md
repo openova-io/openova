@@ -163,6 +163,9 @@ backup in the Sovereign's object store, below
   of a running database, unless it does not archive and the name is a later one.
 - The alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting` report a
   database that does not archive: `docs/RUNBOOKS.md`, "A database does not archive".
+- A database that never archived takes the setting with an upgrade of its release:
+  while it does not archive, its primary restarts in place. A switchover would wait
+  for an upload that the old primary cannot do.
 - The databases that an Organization orders are not covered yet.
 
 ### Change the database image
@@ -213,6 +216,18 @@ spec:
 ### Automatic (Within Region)
 
 CNPG automatically promotes replicas when primary fails.
+
+The operator does this, and it also names the standby that confirms a
+synchronous write. It runs with two replicas on two machines, one acting (it
+holds the lease) and one ready to take over, so a lost machine does not leave
+the databases without an operator. Until a region's second machine has joined,
+one replica acts and the second waits for that machine; the release is Ready
+with the one. The number is
+`cloudnative-pg.replicaCount`: 1 in the chart, and in kit slot 16 the kit key
+`CNPG_OPERATORS`, which the provider modules write as 2 for a region
+with at least two machines that take workloads and as 1 for a single machine.
+An installation from before the key keeps one replica until a sovereign-admin
+sets it to 2 (`PUT /api/v1/sovereign/kit-keys/CNPG_OPERATORS`).
 
 ### Manual (Cross-Region)
 

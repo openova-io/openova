@@ -146,7 +146,7 @@ while [ $# -gt 0 ]; do
     -d) data="$2"; shift ;;
     -w) w=1; shift ;;
     -o) out="$2"; shift ;;
-    -K) cat > /dev/null; shift ;;
+    -K) cat > "$FAKE/login"; shift ;;
     -m|-u|-H|--cacert) shift ;;
     -fsS) f=1 ;;
     http*) url="$1" ;;
@@ -265,7 +265,8 @@ case "$method $path" in
     answer '{"kind":"ConfigMap","metadata":{"name":"dns-records","resourceVersion":"'"$(version)"'"},"data":'"$content"'}' ;;
   "GET /api/v1/internal/mail-domain/records-status")
     code=200
-    if [ -e "$FAKE/status" ]; then read -r code data < "$FAKE/status" || true; answer "$data"
+    if ! grep -q 'Bearer route-token"' "$FAKE/login"; then code=502; answer '{"error":"token-review-failed"}'
+    elif [ -e "$FAKE/status" ]; then read -r code data < "$FAKE/status" || true; answer "$data"
     else
       if [ -e "$FAKE/dkim-json" ] && [ "$(cat "$FAKE/observed" 2>/dev/null)" != "$(version)" ] && [ "$(cat "$FAKE/seen" 2>/dev/null)" = "$(version)" ]; then
         jq -r '.data["dkim.json"] | fromjson | .records[] | select(.retire == null or .retire > now) | "\(.selector) \(.value)"' "$FAKE/dkim-json" > "$FAKE/published"
@@ -354,9 +355,11 @@ behaviour() { # <rendered file>; prints one line per failed rule
   printf '#!/bin/sh\nexit 0\n' > "$w/bin/sleep"
   chmod +x "$w/bin/sleep"
   printf 'standin-token' > "$w/sa/token"
+  mkdir -p "$w/route"
+  printf 'route-token' > "$w/route/token"
   : > "$w/sa/ca.crt"
   awk '/^kind: Job$/{j=1} j&&/^            - \|$/{s=1;next} s&&/^---/{exit} s{sub(/^              /,""); print}' "$out" \
-    | sed "s#/tmp/#$w/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#g" > "$w/script.sh"
+    | sed "s#/tmp/#$w/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#g; s#/var/run/secrets/catalyst-api#$w/route#g" > "$w/script.sh"
   if ! grep -q '^set -eu$' "$w/script.sh"; then
     echo "FAIL R9: the Job's script cannot be read from the render"
     echo "FAIL R10: the Job's script cannot be read from the render"
@@ -803,9 +806,12 @@ check() { # <chart dir>; prints one line per failed rule
   fi
   rm -f "$cip"
 
-  # R23: without a notify domain the Job has no volume and no OpenBao.
-  if grep -q -e NOTIFY_ -e openbao -e ' secretName: ' -e ' mountPath: ' <<<"$spec"; then
-    echo "FAIL R23: the Job has a volume or a notify step without notifyDomain.domain"; fail=1
+  # R23: without a notify domain the Job has no OpenBao and one volume, the token of
+  # the control-plane API's status route.
+  if grep -q -e NOTIFY_ -e openbao -e ' secretName: ' <<<"$spec" \
+     || [ "$(grep -c -e ' mountPath: ' <<<"$spec")" != "1" ] \
+     || ! grep -q ' audience: catalyst-mail-records-status$' <<<"$spec"; then
+    echo "FAIL R23: the Job has another volume than the token of the status route, or a notify step, without notifyDomain.domain"; fail=1
   fi
 
   # R28: the name server is no business of this chart.
@@ -822,9 +828,9 @@ check() { # <chart dir>; prints one line per failed rule
     echo "FAIL R29: records.json does not follow dns.publish.enabled, or the domain is not signed without it"; fail=1
   fi
   # R31, the render: the step and its network path come and go together.
-  if ! grep -q "look 'http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/internal/mail-domain/records-status'" "$out" \
+  if ! grep -q "look 'http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/internal/mail-domain/records-status' route_login" "$out" \
      || [ "$(grep -c '^ *app.kubernetes.io/name: catalyst-api$' "$out")" != "1" ] \
-     || grep -q -e 'records-status' -e 'app.kubernetes.io/name: catalyst-api$' "$nopub"; then
+     || grep -q -e 'records-status' -e 'catalyst-api-token' -e 'app.kubernetes.io/name: catalyst-api$' "$nopub"; then
     echo "FAIL R31: the step that asks the control-plane API and its network path do not follow dns.publish.enabled"; fail=1
   fi
   rm -f "$nopub"

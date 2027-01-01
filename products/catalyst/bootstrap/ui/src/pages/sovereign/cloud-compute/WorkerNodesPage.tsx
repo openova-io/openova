@@ -182,7 +182,7 @@ export function WorkerNodesPage() {
                       <td className="cloud-list-cell cloud-list-cell-name cloud-list-cell-mono">{row.node.name}</td>
                       <td className="cloud-list-cell">{row.cluster.name}</td>
                       <td className="cloud-list-cell">{row.node.role}</td>
-                      <td className="cloud-list-cell cloud-list-cell-mono">{row.cluster.version}</td>
+                      <td className="cloud-list-cell cloud-list-cell-mono">{row.cluster.version || 'unknown'}</td>
                       <td className="cloud-list-cell cloud-list-cell-mono">{row.node.sku}</td>
                       <td className="cloud-list-cell"><StatusPill status={row.node.status} /></td>
                     </tr>
@@ -215,7 +215,7 @@ export function WorkerNodesPage() {
             <DetailRow label="SKU" value={openRow.node.sku} mono />
             <DetailRow label="IP" value={openRow.node.ip} mono />
             <DetailRow label="Status" value={<StatusPill status={openRow.node.status} />} />
-            <DetailRow label="Kubelet" value={openRow.cluster.version} mono />
+            <DetailRow label="Kubelet" value={openRow.cluster.version || 'unknown'} mono testId="cloud-worker-nodes-detail-version" />
             <DetailRow label="Parent cluster" value={openRow.cluster.name} />
             <DetailRow label="Region" value={openRow.region.providerRegion} />
             <DetailRow label="Provider" value={openRow.region.provider || 'unknown'} testId={`${TEST_ID}-detail-provider`} />

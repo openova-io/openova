@@ -114,6 +114,16 @@ func list(o object, key string) []any { l, _ := o[key].([]any); return l }
 // front-http, for one WebApplicationFirewall.
 func compose(t *testing.T, waf object) map[string]object {
 	t.Helper()
+	listeners := map[string]object{}
+	for name, resources := range composeAll(t, waf) {
+		listeners[name] = resources[0].(object)
+	}
+	return listeners
+}
+
+// composeAll gives the Envoy resources of the two, the listener first.
+func composeAll(t *testing.T, waf object) map[string][]any {
+	t.Helper()
 	in, err := json.Marshal(waf)
 	if err != nil {
 		t.Fatal(err)
@@ -124,16 +134,16 @@ func compose(t *testing.T, waf object) map[string]object {
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("the kit's function does not compose the front: %v: %s", err, said.String())
 	}
-	listeners := map[string]object{}
+	all := map[string][]any{}
 	for name, r := range decode(t, out.String()).(object) {
-		l, ok := get(r, "spec.resources[0]")
-		if !ok {
+		l, ok := get(r, "spec.resources")
+		if !ok || len(l.([]any)) == 0 {
 			t.Fatalf("the composed resource %s holds no listener", name)
 		}
-		listeners[name] = l.(object)
+		all[name] = l.([]any)
 	}
-	if len(listeners) != 2 {
-		t.Fatalf("the function composed %d resources, want front-https and front-http", len(listeners))
+	if len(all) != 2 {
+		t.Fatalf("the function composed %d resources, want front-https and front-http", len(all))
 	}
-	return listeners
+	return all
 }

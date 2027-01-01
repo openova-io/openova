@@ -115,7 +115,7 @@ func TestOrgIdentity_EveryCase(t *testing.T) {
 	}
 	noKind := orgWithRealm("acme", realmStatus("Ready", "acme"))
 	delete(noKind.Object["spec"].(map[string]interface{}), "kind")
-	sovereign := map[string]interface{}{"realm": "sovereign", "issuerURL": issuerOf("sovereign"), "idpHint": "catalyst-pin"}
+	sovereign := map[string]interface{}{"realm": "sovereign", "issuerURL": issuerOf("sovereign"), "idpHint": "catalyst-pin", "memberGroup": "acme"}
 	cases := []struct {
 		name string
 		org  *unstructured.Unstructured
@@ -363,6 +363,21 @@ func TestOrgIdentity_FollowsTheOrganization(t *testing.T) {
 		t.Fatalf("the realm turning Ready started passes %v, want %v", keys, wantKeys)
 	}
 	check("realm Ready", orgIdentityValues("acme"), ReasonIdentityOrganizationRealm)
+
+	// The organization-controller could not look at the realm: it stays Ready with
+	// the error beside it, no pass starts, and a pass for another reason keeps the
+	// values of the delivered Applications.
+	if keys := change("a look at the Ready realm fails", func(o *unstructured.Unstructured) {
+		realm := realmStatus("Ready", "acme")
+		realm["lastError"] = "HTTP 503"
+		_ = unstructured.SetNestedField(o.Object, realm, "status", "perOrgRealm")
+	}); keys != nil {
+		t.Fatalf("an error beside a Ready realm started passes %v", keys)
+	}
+	for _, a := range []string{"obs", "site"} {
+		reconcileFromCluster(t, r, "acme", a)
+	}
+	check("realm Ready with an error", orgIdentityValues("acme"), ReasonIdentityOrganizationRealm)
 
 	if keys := change("realm fails, keeping its name", func(o *unstructured.Unstructured) {
 		_ = unstructured.SetNestedField(o.Object, realmStatus("Failed", "acme"), "status", "perOrgRealm")

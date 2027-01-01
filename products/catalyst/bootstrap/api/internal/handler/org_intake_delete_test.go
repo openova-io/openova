@@ -25,11 +25,12 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
+// deleteOrg asks for the deletion of Organization slug of tenant; an empty tenant is not sent.
 func (f *intakeFixture) deleteOrg(t *testing.T, slug, tenant, auth string) (int, map[string]any) {
 	t.Helper()
 	r := chi.NewRouter()
 	r.Delete("/api/v1/internal/organizations/{id}", f.rt.HandleDelete)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/internal/organizations/"+slug+"?tenant="+url.QueryEscape(tenant), nil)
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/internal/organizations/"+slug+tenantQuery(tenant), nil)
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}
@@ -58,9 +59,18 @@ func applicationFiles(t *testing.T, sim *fluxSim, org string) []string {
 	return out
 }
 
+// tenantQuery is the query that names the Organization's tenant; empty for none.
+func tenantQuery(tenant string) string {
+	if tenant == "" {
+		return ""
+	}
+	return "?tenant=" + url.QueryEscape(tenant)
+}
+
 // TestInternalOrgDelete — without the provisioning service's token 401 and
 // nothing committed; an Organization that does not exist 200 "absent" and
-// nothing committed; an ordered Organization goes with its file, and while its
+// nothing committed; one another record made 409 and nothing committed; an
+// ordered Organization goes with its file, and while its
 // controller holds it the answer is 503 "organization-removing", which the
 // provisioning service repeats, then 200.
 func TestInternalOrgDelete(t *testing.T) {
@@ -80,8 +90,8 @@ func TestInternalOrgDelete(t *testing.T) {
 	if code, ans := f.deleteOrg(t, "nobody", "tenant-nobody", provisioningBearer); code != http.StatusOK || ans["status"] != "absent" || f.orgCommits() != n {
 		t.Fatalf("an Organization that does not exist: %d %v, %d commits; want 200 absent and none", code, ans, f.orgCommits()-n)
 	}
-	if code, ans := f.deleteOrg(t, "zeta", "tenant-before", provisioningBearer); code != http.StatusOK || ans["status"] != "absent" || f.orgCommits() != n {
-		t.Fatalf("the Organization of another tenant: %d %v, %d commits; want 200 absent and none", code, ans, f.orgCommits()-n)
+	if code, ans := f.deleteOrg(t, "zeta", "tenant-before", provisioningBearer); code != http.StatusConflict || ans["error"] != "organization-of-another-record" || f.orgCommits() != n {
+		t.Fatalf("the Organization of another record: %d %v, %d commits; want 409 organization-of-another-record and none", code, ans, f.orgCommits()-n)
 	}
 	f.org.hold = true
 	code, ans := f.deleteOrg(t, "zeta", "tenant-zeta", provisioningBearer)

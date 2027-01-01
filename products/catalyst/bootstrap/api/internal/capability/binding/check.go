@@ -20,6 +20,8 @@ import (
 var (
 	dnsLabel  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 	aliasRule = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+	// prefixRule is a first part of an object key: a second key writes only under it.
+	prefixRule = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}/$`)
 )
 
 // contextRule finds the placement of implementation whose chart has rules in the capability index
@@ -40,14 +42,22 @@ func contextRule(implementation string) (capability.Placement, string, bool, err
 // CheckContext answers the message of the chart of implementation for the first of its rules entry breaks, in
 // the chart's order, and nil when the chart renders entry. An implementation with no such chart has no rule.
 func CheckContext(implementation string, entry map[string]interface{}) error {
-	return checkContext(implementation, entry, "")
+	if err := checkContext(implementation, entry, ""); err != nil {
+		return err
+	}
+	p, _, ok, err := contextRule(implementation)
+	if err != nil || !ok {
+		return err
+	}
+	return checkSecondKey(*p.Contexts, entry)
 }
 
 // CheckDocument answers the message of the chart of implementation, without its prefix, for the first rule a
 // release in namespace release breaks with own (the chart's own list of Contexts) and sections (its
 // organizationContexts: <Organization> -> <consumer namespace> -> list of Contexts), in the chart's order: the
 // shape of the document, the most Contexts one release holds, every Context in its place (CheckContext, its
-// section's namespace, a Context listed twice, two Contexts of one binding path) and the release's namespace.
+// section's namespace, a Context listed twice, two Contexts of one binding path), a second key whose bucket no
+// Context of the release makes, and the release's namespace.
 // nil: the chart renders the document. The projection checks every document before it writes it, so one
 // Organization's section never fails the release that serves every Organization.
 func CheckDocument(implementation, release string, own []interface{}, sections interface{}) error {
@@ -88,6 +98,8 @@ func CheckDocument(implementation, release string, own []interface{}, sections i
 	}
 	seen := map[string]bool{}
 	bound := map[string]string{}
+	makes := map[string]bool{}
+	var second []struct{ key, of string }
 	for _, c := range all {
 		e, isMap := c.entry.(map[string]interface{})
 		if !isMap {
@@ -105,6 +117,19 @@ func CheckDocument(implementation, release string, own []interface{}, sections i
 			return fmt.Errorf("%s: the Context %s is bound to %s, the binding of the Context %s: two consumers of one binding path read each other's credentials", c.at, key, stem, holder)
 		}
 		bound[stem] = key
+		if err := checkSecondKey(rule, e); err != nil {
+			return fmt.Errorf("%s: %w", c.at, err)
+		}
+		if isSecondKey(rule, e) {
+			second = append(second, struct{ key, of string }{key, bucketKey(e)})
+		} else {
+			makes[key] = true
+		}
+	}
+	for _, s := range second {
+		if !makes[s.of] {
+			return fmt.Errorf("the Context %s: no Context %s makes a bucket in this release", s.key, s.of)
+		}
 	}
 	if len(all) > 0 && release != p.Namespace {
 		return fmt.Errorf("a release with Contexts runs in namespace %s (%s), not %s", p.Namespace, rule.NamespaceValue, release)
@@ -113,11 +138,47 @@ func CheckDocument(implementation, release string, own []interface{}, sections i
 }
 
 // contextKey answers the key of a Context in its chart (<consumer namespace>/<name>/<alias>) and the stem of its
-// binding path (mounted/data/<consumer namespace>/shared/binding-<alias>).
+// binding path (mounted/data/<consumer namespace>/<tier>/binding-<alias>).
 func contextKey(entry map[string]interface{}) (string, string) {
-	ns := text(orDict(entry["consumer"]).(map[string]interface{})["namespace"])
+	consumer := orDict(entry["consumer"]).(map[string]interface{})
+	ns := text(consumer["namespace"])
 	alias := text(entry["alias"])
-	return ns + "/" + text(entry["name"]) + "/" + alias, "mounted/data/" + ns + "/shared/binding-" + alias
+	return ns + "/" + text(entry["name"]) + "/" + alias, stem(ns, contextTier(text(entry["capability"]), consumer), alias)
+}
+
+// isSecondKey reports whether entry asks for a second key of the bucket of another Context, where the chart
+// offers one.
+func isSecondKey(rule capability.ContextRule, entry map[string]interface{}) bool {
+	_, of := entry["bucketOf"]
+	_, prefix := entry["writePrefix"]
+	return rule.SecondKey && (of || prefix)
+}
+
+// bucketKey answers the key of the Context whose bucket the second key entry names: the same consumer
+// namespace and name, so a second key never reaches the bucket of another consumer.
+func bucketKey(entry map[string]interface{}) string {
+	ns := text(orDict(entry["consumer"]).(map[string]interface{})["namespace"])
+	return ns + "/" + text(entry["name"]) + "/" + text(entry["bucketOf"])
+}
+
+// checkSecondKey answers the message of the chart for the first of its rules on a second key entry breaks; an
+// entry that makes a bucket has none of them.
+func checkSecondKey(rule capability.ContextRule, entry map[string]interface{}) error {
+	if !isSecondKey(rule, entry) {
+		return nil
+	}
+	for _, f := range []string{"versioning", "objectLock", "retentionDays"} {
+		if _, has := entry[f]; has {
+			return fmt.Errorf("%s belongs to the Context that makes the bucket, not to a second key with bucketOf", f)
+		}
+	}
+	if of := text(entry["bucketOf"]); !aliasRule.MatchString(of) {
+		return fmt.Errorf("bucketOf %q is not an alias", of)
+	}
+	if prefix := text(entry["writePrefix"]); !prefixRule.MatchString(prefix) {
+		return fmt.Errorf("writePrefix %q is not a name that ends with /", prefix)
+	}
+	return nil
 }
 
 func sortedKeys(m map[string]interface{}) []string {
@@ -162,14 +223,18 @@ func checkContext(implementation string, entry map[string]interface{}, section s
 	if section != "" && section != ns {
 		return fmt.Errorf("consumer.namespace %q is not the section's namespace %s", ns, section)
 	}
+	if d := text(consumer["database"]); served == "object-storage" && d != "" && !dnsLabel.MatchString(d) {
+		return fmt.Errorf("consumer.database %q is not the name of a database", d)
+	}
 	b, ok := orDict(entry["binding"]).(map[string]interface{})
 	if !ok {
 		return fmt.Errorf("binding is not a map")
 	}
 	// ns and alias passed the two rules above, so neither holds a character a pattern reads.
 	path := text(b["path"])
-	if !regexp.MustCompile(fmt.Sprintf("^mounted/data/%s/shared/binding-%s/%s$", ns, alias, rule.Epoch)).MatchString(path) {
-		return fmt.Errorf("binding.path %q is not mounted/data/%s/shared/binding-%s/e<N>", path, ns, alias)
+	want := stem(ns, contextTier(served, consumer), alias)
+	if !regexp.MustCompile("^" + want + "/" + rule.Epoch + "$").MatchString(path) {
+		return fmt.Errorf("binding.path %q is not %s/e<N>", path, want)
 	}
 	if rule.RetentionLimit == "" {
 		return nil
@@ -219,12 +284,12 @@ func CheckBeforeCommit(r *Resolved, implementation, consumerNS string, entry map
 	for k, v := range entry {
 		committed[k] = v
 	}
-	if b, ok := entry["binding"].(map[string]interface{}); ok && b["path"] == PendingPath(consumerNS, r.ServiceAccount, r.Alias, r.Capability) {
+	if b, ok := entry["binding"].(map[string]interface{}); ok && b["path"] == r.pendingPath(consumerNS) {
 		nb := make(map[string]interface{}, len(b))
 		for k, v := range b {
 			nb[k] = v
 		}
-		nb["path"] = Path(consumerNS, r.ServiceAccount, r.Alias, 1)
+		nb["path"] = r.path(consumerNS, "e1")
 		committed["binding"] = nb
 	}
 	return CheckContext(implementation, committed)

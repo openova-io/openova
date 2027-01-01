@@ -10,7 +10,6 @@ package store
 import (
 	"context"
 	"testing"
-	"time"
 )
 
 func TestOrderOfferVersion_ReadBackOnEveryPath(t *testing.T) {
@@ -58,7 +57,7 @@ func TestOrderOfferVersion_ReadBackOnEveryPath(t *testing.T) {
 	}
 	check("ListRecentOrders", orderWithID(recent, o.ID))
 
-	launch, err := s.ListOrdersAwaitingLaunch(ctx, time.Hour, 10)
+	launch, err := s.ListOrdersAwaitingLaunch(ctx, 10)
 	if err != nil {
 		t.Fatalf("list orders awaiting launch: %v", err)
 	}

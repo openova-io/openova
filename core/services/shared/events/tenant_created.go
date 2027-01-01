@@ -110,6 +110,10 @@ type TenantCreatedPayload struct {
 	// Apps are the applications of the order, only on a launch again: its
 	// workflow starts from this event, because order.placed is sent once.
 	Apps []string `json:"apps,omitempty"`
+	// AppRequest is the number of the installs this launch asks for, the same
+	// that its install events carry: a refusal of one of them is the outcome of
+	// that request. 0 from a tenant service that does not send it yet.
+	AppRequest int64 `json:"app_request,omitempty"`
 }
 
 // Overage modes an order may carry.

@@ -1,0 +1,93 @@
+{{- /*
+The runner's configuration. A workflow chooses its image, its commands and the
+environment; it cannot change what stands in pod_template: the resources, the
+user namespace, the missing API token, the node group. The options a workflow
+gives a container are ignored in this mode, except the health options.
+
+Left off on purpose, because each needs a port that job Pods can open on the
+runner: the built-in cache and the transfer over the Pod network (the runner
+copies through the API server instead). Node is not downloaded: the job image
+carries it.
+*/ -}}
+{{- $j := .Values.jobs }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitea-runner
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitea-runner.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    log:
+      level: info
+    runner:
+      file: /data/.runner
+      capacity: {{ int64 .Values.runner.capacity }}
+      timeout: {{ int64 $j.timeoutMinutes }}m
+      shutdown_timeout: {{ int64 .Values.runner.shutdownMinutes }}m
+      # The two bounds of ADR-0064 for the time a waiting job is not seen.
+      fetch_interval: 2s
+      fetch_interval_max: 5s
+      # While idle the runner removes the Pods and Secrets of jobs that an
+      # earlier process of it did not live to remove.
+      idle_cleanup_interval: 10m
+      workdir_cleanup_age: {{ add (int64 $j.timeoutMinutes) 60 }}m
+      node_download: false
+      labels:
+        - {{ include "gitea-runner.jobLabel" . | quote }}
+    cache:
+      enabled: false
+    container:
+      privileged: false
+    metrics:
+      enabled: true
+      addr: ":9101"
+    kubernetes:
+      namespace: {{ .Release.Namespace }}
+      transfer:
+        mode: api
+      pod_template:
+        metadata:
+          annotations:
+            # A job is not moved: the autoscaler leaves its node until it ends.
+            cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+        spec:
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          # Root in the job is an unprivileged user on the node.
+          hostUsers: false
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
+          {{- with $j.nodePool }}
+          nodeSelector:
+            openova.io/ci-pool: {{ . | quote }}
+          tolerations:
+            - key: openova.io/ci-pool
+              operator: Equal
+              value: {{ . | quote }}
+              effect: NoSchedule
+          {{- end }}
+          {{- with $j.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumes:
+            {{- range $name := list "workspace" "act" }}
+            - name: {{ $name }}
+              emptyDir:
+                sizeLimit: {{ printf "%dMi" (int64 $j.limits.ephemeralStorageMiB) }}
+            {{- end }}
+          containers:
+            - name: job
+              securityContext:
+                allowPrivilegeEscalation: false
+              resources:
+                {{- include "gitea-runner.resources" $j | trim | nindent 16 }}
+            # The runner lays this one under every service container.
+            - name: $services
+              securityContext:
+                allowPrivilegeEscalation: false
+              resources:
+                {{- include "gitea-runner.resources" $j.services | trim | nindent 16 }}

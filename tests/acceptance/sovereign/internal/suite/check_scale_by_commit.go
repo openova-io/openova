@@ -27,7 +27,8 @@ import (
 // Composition makes of the pool a unit Workspace, as for CLD-G04. The pools
 // run in the primary region, so the walk runs in the first region of the run.
 // The waits are those of CLD-G04. Step 6 runs whenever step 1 passed: a
-// failed walk leaves no pool.
+// failed walk leaves no pool. Where the pack's pools take bounds (the route says
+// so), steps 7 to 10 follow, on a pool of their own: check_scale_by_need.go.
 const scaleByCommitID = "SOV-G10"
 
 const (
@@ -39,12 +40,16 @@ const (
 
 // scaleByCommitSteps are the names of the steps, by number.
 var scaleByCommitSteps = [...]string{
-	1: "the inputs of a pool added through the console route in the primary region: the route's pack and primary region, the region folder the Kustomization sovereign-region applies, a flavor and a free pool name",
-	2: "the route adds a pool of one replica with one commit to the region folder's platform/infrastructure/nodepools: one Ready node, the NodePool applied by the Kustomization sovereign-region, labelled managed-by flux, with the change identifier of the commit",
-	3: "the route scales the pool to two replicas with a second commit: two Ready nodes, the node of step 2 one of them, the NodePool with a new change identifier",
-	4: "the route refuses to remove a pool that still counts replicas: 409 pool-not-empty, the pool's file unchanged",
-	5: "the route scales the pool to zero replicas: the NodePool and its Workspace stay Synced and Ready, with no node",
-	6: "the route removes the pool's file with a commit: the NodePool, its Workspace and every node of the pool are gone, and the route lists the pool no more",
+	1:  "the inputs of a pool added through the console route in the primary region: the route's pack and primary region, the region folder the Kustomization sovereign-region applies, a flavor and a free pool name",
+	2:  "the route adds a pool of one replica with one commit to the region folder's platform/infrastructure/nodepools: one Ready node, the NodePool applied by the Kustomization sovereign-region, labelled managed-by flux, with the change identifier of the commit",
+	3:  "the route scales the pool to two replicas with a second commit: two Ready nodes, the node of step 2 one of them, the NodePool with a new change identifier",
+	4:  "the route refuses to remove a pool that still counts replicas: 409 pool-not-empty, the pool's file unchanged",
+	5:  "the route scales the pool to zero replicas: the NodePool and its Workspace stay Synced and Ready, with no node",
+	6:  "the route removes the pool's file with a commit: the NodePool, its Workspace and every node of the pool are gone, and the route lists the pool no more",
+	7:  "where the pack's pools take bounds, the route adds a pool of one replica with the bounds 1 and 2 with one commit: one Ready node",
+	8:  "a load of two Pods that do not fit on one node of the pool takes the pool to two Ready nodes, with no commit",
+	9:  "the load deleted, the pool goes back to one Ready node, with no commit",
+	10: "the namespace of the load is deleted, the route sets the bounds to zero and removes the pool's file: the NodePool, its Workspace and every node of the pool are gone",
 }
 
 type scaleByCommitCheck struct {
@@ -68,6 +73,8 @@ type scaleByCommitPool struct {
 	Flavor   string `json:"flavor"`
 	Zone     string `json:"zone"`
 	Replicas int    `json:"replicas"`
+	Min      *int   `json:"minReplicas"`
+	Max      *int   `json:"maxReplicas"`
 	Error    string `json:"error"`
 }
 
@@ -78,6 +85,7 @@ type scaleByCommitList struct {
 	Primary    string              `json:"primary"`
 	FlavorRule string              `json:"flavorRule"`
 	Flavors    []string            `json:"flavors"`
+	Bounds     bool                `json:"bounds"` // the pack's pools take bounds
 	Pools      []scaleByCommitPool `json:"pools"`
 }
 
@@ -88,6 +96,7 @@ type scaleByCommitWalk struct {
 	api    *api.Client
 	region kube.Region
 	pool   cldG04Pool
+	bounds bool // the pack's pools take bounds
 }
 
 func (c scaleByCommitCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
@@ -150,6 +159,9 @@ func (c scaleByCommitCheck) Run(ctx context.Context, cc *CheckContext, rec StepR
 	}
 	// Step 6 runs whatever steps 2 to 5 did: step 2 may have committed.
 	checkStep(rec, scaleByCommitID, 6, scaleByCommitSteps[6], func(ev Evidence) error { return w.remove(ctx, ev) })
+	if w.bounds {
+		w.byNeed(ctx, rec, skip)
+	}
 	return nil
 }
 
@@ -159,7 +171,8 @@ func (w *scaleByCommitWalk) inputs(ctx context.Context, now time.Time, ev Eviden
 	if _, err := w.api.Get(ctx, scaleByCommitRoute, &l); err != nil {
 		return err
 	}
-	ev["pack"], ev["primary"], ev["regions"] = l.Pack, l.Primary, l.Regions
+	w.bounds = l.Bounds
+	ev["pack"], ev["primary"], ev["regions"], ev["bounds"] = l.Pack, l.Primary, l.Regions, l.Bounds
 	if l.FlavorRule == "" {
 		return fmt.Errorf("the route offers no node pool for the pack %q: it names no flavor rule", l.Pack)
 	}

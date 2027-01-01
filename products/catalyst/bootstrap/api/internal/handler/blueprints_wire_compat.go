@@ -73,11 +73,11 @@ type blueprintPublishSimplified struct {
 	ChartTarball  string `json:"chartTarball,omitempty"`
 
 	// Simplified-shape aliases.
-	Blueprint    string `json:"blueprint,omitempty"`
-	Chart        string `json:"chart,omitempty"`
-	ChartTar     string `json:"chartTar,omitempty"`
-	YAML         string `json:"yaml,omitempty"`
-	BodyYAML     string `json:"body,omitempty"`
+	Blueprint string `json:"blueprint,omitempty"`
+	Chart     string `json:"chart,omitempty"`
+	ChartTar  string `json:"chartTar,omitempty"`
+	YAML      string `json:"yaml,omitempty"`
+	BodyYAML  string `json:"body,omitempty"`
 }
 
 // promoteToPublish fills out a blueprintPublishRequest from the

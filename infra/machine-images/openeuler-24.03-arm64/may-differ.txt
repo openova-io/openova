@@ -1,0 +1,2 @@
+# Files that differ between two builds from one lock. One path a line, then # and the reason.
+# None today: rpm, dracut and our own steps all write the time of recipe.env.

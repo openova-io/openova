@@ -144,14 +144,21 @@ func (s *Store) Delete(_ context.Context, key, versionID string) error {
 	return s.Fail // a version that is not there is deleted, as S3 answers
 }
 
-// Get reads one version.
+// Get reads one version, the newest when versionID is empty.
 func (s *Store) Get(_ context.Context, key, versionID string) (io.ReadCloser, map[string]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.Fail != nil {
 		return nil, nil, s.Fail
 	}
-	for _, v := range s.versions[key] {
+	all := s.versions[key]
+	if versionID == "" {
+		if len(all) == 0 || all[len(all)-1].DeleteMarker {
+			return nil, nil, fmt.Errorf("%w %s", recording.ErrNoObject, key)
+		}
+		versionID = all[len(all)-1].ID
+	}
+	for _, v := range all {
 		if v.ID == versionID && !v.DeleteMarker {
 			return io.NopCloser(bytes.NewReader(v.Body)), maps.Clone(v.Meta), nil
 		}

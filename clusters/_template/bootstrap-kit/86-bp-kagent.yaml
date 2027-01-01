@@ -38,8 +38,9 @@
 # The chart writes three Secrets from OpenBao, all in the register of Secret
 # objects: egress-mitm-ca-pool, which upstream's controller reads through the
 # Kubernetes API, kagent-rustfs-credentials, which its readers take from the
-# environment, and substrate-postgres-client-ca, the client authority the
-# database operator takes only as a Secret. A fourth, object-storage, is the
+# environment, and
+# substrate-postgres-client-ca, the client authority the database operator
+# takes only as a Secret. A fourth, object-storage, is the
 # reflected copy the database's backup reads.
 # The rights:
 #   - the credential provider's cluster-wide read of every Secret is removed;
@@ -104,6 +105,10 @@ spec:
   values:
     cluster: true
     clusterSubstrate: false
+    # What may start in ate-system (templates/namespace-admission.yaml): the images
+    # of the release, also from this Sovereign's own registry.
+    namespaceAdmission:
+      ownRegistryHost: "${LOCAL_REGISTRY_HOST:=}"
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -420,6 +425,26 @@ spec:
                   ports:
                     - protocol: TCP
                       port: 443
+          # The object store of the snapshots: the agent-space controller
+          # clears the path of a removed Organization. Nobody else is added.
+          - target:
+              kind: NetworkPolicy
+              name: rustfs
+              namespace: ate-system
+            patch: |
+              - op: add
+                path: /spec/ingress/-
+                value:
+                  from:
+                    - namespaceSelector:
+                        matchLabels:
+                          kubernetes.io/metadata.name: catalyst-system
+                      podSelector:
+                        matchLabels:
+                          app.kubernetes.io/name: organization-agent-space-controller
+                  ports:
+                    - protocol: TCP
+                      port: api
           # The Pod Certificate CA pools from OpenBao by the CSI driver, in
           # place of upstream's three Secret volumes: the volume ca-state,
           # selected by its name.

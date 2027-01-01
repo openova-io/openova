@@ -33,6 +33,10 @@ type natCloud struct {
 	peak     int
 	failPost bool
 	n        int
+	asked    []string // the bandwidth name of every allocation request, in order
+	// refuse returns the status and body of a refused request number i (1 is
+	// the first), 0 to let it through.
+	refuse func(i int) (int, string)
 }
 
 func newNATCloud(t *testing.T, pool ...string) *natCloud {
@@ -77,6 +81,14 @@ func (c *natCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.PublicIP.Type != "5_bgp" || req.Bandwidth.Size != 100 || req.Bandwidth.ShareType != "PER" || req.Bandwidth.ChargeMode != "traffic" {
 			c.t.Errorf("allocation %s does not carry the module's NAT EIP settings (5_bgp, 100, PER, traffic)", raw)
+		}
+		c.asked = append(c.asked, req.Bandwidth.Name)
+		if c.refuse != nil {
+			if status, body := c.refuse(len(c.asked)); status != 0 {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
+				return
+			}
 		}
 		if c.failPost || len(c.eips) >= c.quota || len(c.pool) == 0 {
 			w.WriteHeader(http.StatusBadRequest)
@@ -148,10 +160,10 @@ func TestChooseNATAddresses_ARefusedDrawIsHeldAndTheImportNamesTheCleanAddress(t
 		t.Fatalf("chooseNATAddresses: %v (progress %q)", err, msgs)
 	}
 	want := []providers.StateImport{
-		{Address: `huaweicloud_vpc_eip.nat["me-east-215-a"]`, ID: "eip-2", Label: "212.72.24.24"},
-		{Address: `huaweicloud_vpc_eip.cp["me-east-215-a"]`, ID: "eip-3", Label: "212.72.24.25"},
-		{Address: `huaweicloud_vpc_eip.nat["me-east-215-b"]`, ID: "eip-4", Label: "212.72.24.26"},
-		{Address: `huaweicloud_vpc_eip.cp["me-east-215-b"]`, ID: "eip-5", Label: "212.72.24.27"},
+		{Address: `huaweicloud_vpc_eip.cp["me-east-215-a"]`, ID: "eip-2", Label: "212.72.24.24"},
+		{Address: `huaweicloud_vpc_eip.nat["me-east-215-a"]`, ID: "eip-3", Label: "212.72.24.25"},
+		{Address: `huaweicloud_vpc_eip.cp["me-east-215-b"]`, ID: "eip-4", Label: "212.72.24.26"},
+		{Address: `huaweicloud_vpc_eip.nat["me-east-215-b"]`, ID: "eip-5", Label: "212.72.24.27"},
 	}
 	if !reflect.DeepEqual(imports, want) {
 		t.Fatalf("imports = %+v; want %+v", imports, want)
@@ -267,8 +279,8 @@ func TestChooseNATAddresses_FiveRefusedFitTheQuota(t *testing.T) {
 
 // The hold budget ends at the quota that the quota API reports. The fake's
 // quota is 6: the bastion's EIP and the four to draw leave room for one held.
-// Region a's NAT holds the first refused address and gives up at the second,
-// which stays held in its own room; region a's control plane gives up at the
+// Region a's control plane holds the first refused address and gives up at the
+// second, which stays held in its own room; region a's NAT gives up at the
 // third; region b gets the clean ones. Never more than 6 EIPs exist; without
 // the bound, or with the default quota of 10 instead of the reported one, the
 // fourth allocation is refused by the cloud and the choice fails.
@@ -281,8 +293,8 @@ func TestChooseNATAddresses_TheHoldBudgetEndsAtTheQuota(t *testing.T) {
 	var msgs []string
 	imports, err := chooseNATAddresses(context.Background(), natSpec, nil, func(m string) { msgs = append(msgs, m) })
 	want := []providers.StateImport{
-		{Address: `huaweicloud_vpc_eip.nat["me-east-215-b"]`, ID: "eip-4", Label: "212.72.24.30"},
-		{Address: `huaweicloud_vpc_eip.cp["me-east-215-b"]`, ID: "eip-5", Label: "212.72.24.31"},
+		{Address: `huaweicloud_vpc_eip.cp["me-east-215-b"]`, ID: "eip-4", Label: "212.72.24.30"},
+		{Address: `huaweicloud_vpc_eip.nat["me-east-215-b"]`, ID: "eip-5", Label: "212.72.24.31"},
 	}
 	if err != nil || !reflect.DeepEqual(imports, want) {
 		t.Fatalf("imports %+v, %v; want %+v (progress %q)", imports, err, want, msgs)
@@ -324,8 +336,8 @@ func TestChooseNATAddresses_KeepsWhatExists(t *testing.T) {
 	inState := map[string]bool{`huaweicloud_vpc_eip.nat["me-east-215-a"]`: true, `huaweicloud_vpc_eip.cp["me-east-215-a"]`: true}
 	imports, err := chooseNATAddresses(context.Background(), natSpec, inState, nil)
 	want := []providers.StateImport{
-		{Address: `huaweicloud_vpc_eip.nat["me-east-215-b"]`, ID: "eip-old", Label: "212.72.24.24"},
 		{Address: `huaweicloud_vpc_eip.cp["me-east-215-b"]`, ID: "eip-mod", Label: "212.72.24.23"},
+		{Address: `huaweicloud_vpc_eip.nat["me-east-215-b"]`, ID: "eip-old", Label: "212.72.24.24"},
 	}
 	if err != nil || !reflect.DeepEqual(imports, want) {
 		t.Fatalf("imports %+v, %v; want %+v", imports, err, want)

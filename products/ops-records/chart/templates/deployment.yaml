@@ -41,9 +41,10 @@ spec:
         checksum/policy: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       serviceAccountName: {{ include "ops-records.serviceAccountName" . }}
-      # Load-bearing: the judge's caller identity at catalyst-api is this
-      # token (POST /api/v1/internal/agent-tokens).
-      automountServiceAccountToken: true
+      # The program asks nothing of the Kubernetes API, so the account's
+      # ordinary token is not mounted; the volume caller-token below stands in
+      # its folder.
+      automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -108,7 +109,20 @@ spec:
             - name: openova-secrets
               mountPath: {{ .Values.credentialsDir }}
               readOnly: true
+            - name: caller-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
       volumes:
+        # Load-bearing: the judge's caller identity at catalyst-api
+        # (POST /api/v1/internal/agent-tokens). The token is made for that
+        # route alone (the audience); the kubelet renews it.
+        - name: caller-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: catalyst-agent-tokens
+                  path: token
+                  expirationSeconds: 3600
         - name: policy
           configMap:
             name: {{ include "ops-records.fullname" . }}-policy

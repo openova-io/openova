@@ -6,6 +6,8 @@
 # matches a node by a DNS name: a pod whose policy names the registry only in
 # toFQDNs gets no answer once the pin is on. So each rule set that names the
 # registry also admits the entities host and remote-node on 443.
+# The same holds for an address: the origin registry of an installation without a
+# parent runs on one of its own nodes and is named by its address (Case 4).
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>`.
 set -euo pipefail
 
@@ -79,5 +81,26 @@ for ns in trivy-system machine-ops; do
       | select(. == "remote-node" or . == "host")] | length' "$TMP/one.json")"
   [ "$n" = 0 ] || fail "${ns} admits nodes on 443 although no registry host is set"
 done
+
+# The rules of allow-harbor of FILE that let a pod out to PORT, as one line each: what they name.
+harbor_out() { # FILE PORT
+  policies "$1" | jq -r --arg port "$2" '
+    select(.metadata.name == "allow-harbor") | (.spec, (.specs // [])[]) | (.egress // [])[]
+    | select(any((.toPorts // [])[].ports[]?; .port == $port))
+    | "cidr=" + ((.toCIDR // []) | join(",")) + " entities=" + ((.toEntities // []) | join(","))
+      + " names=" + ([(.toFQDNs // [])[] | .matchName // .matchPattern] | join(",")) + " protocols="
+      + ([.toPorts[].ports[] | .port + "/" + .protocol] | join(","))'
+}
+echo "[registry-by-name-and-node] Case 4: Harbor reaches an origin registry on a node, named by its address, on its port alone"
+render "$TMP/address.yaml" --set-string originRegistry=http://192.0.2.7:5005 --set "sovereignFQDN=${FQDN}"
+harbor_out "$TMP/address.yaml" 5005 > "$TMP/got.txt"
+printf 'cidr=192.0.2.7/32 entities= names= protocols=5005/TCP\ncidr= entities=host,remote-node names= protocols=5005/TCP\n' > "$TMP/want.txt"
+diff "$TMP/want.txt" "$TMP/got.txt" || fail "allow-harbor does not admit the address and the nodes on 5005, and nothing else there"
+render "$TMP/name.yaml" --set-string originRegistry=https://origin.example.test:5005 --set "sovereignFQDN=${FQDN}"
+harbor_out "$TMP/name.yaml" 5005 > "$TMP/got.txt"
+printf 'cidr= entities= names=origin.example.test,*.origin.example.test protocols=5005/TCP\n' > "$TMP/want.txt"
+diff "$TMP/want.txt" "$TMP/got.txt" || fail "an origin registry with a name must open no port of the nodes"
+render "$TMP/none.yaml" --set-string originRegistry=https:// --set "sovereignFQDN=${FQDN}"
+[ -z "$(harbor_out "$TMP/none.yaml" 5005)" ] || fail "allow-harbor names port 5005 without an origin registry"
 
 echo "[registry-by-name-and-node] PASS"

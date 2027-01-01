@@ -46,9 +46,6 @@ func getNamespace(t *testing.T, client *dynamicfake.FakeDynamicClient, name stri
 	return client.Resource(namespacesGVR()).Get(context.Background(), name, metav1.GetOptions{})
 }
 
-
-
-
 // ── #3830 — orgNamespace FQDN → RFC-1123 label slug ────────────────────
 
 // TestOrgNamespace_SlugsDottedFQDN is the headline #3830 contract: a
@@ -119,7 +116,6 @@ func TestOrgNamespace_Idempotent(t *testing.T) {
 	}
 }
 
-
 // ── #3922 — environmentRef must satisfy the Application CRD pattern ─────
 
 // applicationEnvironmentRefPattern is the EXACT pattern the Application CRD
@@ -130,7 +126,6 @@ func TestOrgNamespace_Idempotent(t *testing.T) {
 // asserted against the SAME rule the apiserver enforces.
 var applicationEnvironmentRefPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{2,63}$`)
 
-
 // TestSanitizeEnvironmentRef_AlwaysMatchesCRDPattern asserts every output
 // satisfies the Application CRD's spec.environmentRef pattern — so the create
 // can never again 500 with "should match '^[a-z][a-z0-9-]{2,63}$'". Inputs are
@@ -140,10 +135,10 @@ func TestSanitizeEnvironmentRef_AlwaysMatchesCRDPattern(t *testing.T) {
 	inputs := []string{
 		"hw171.omantel.biz-prod", // the exact value from the 500 on hw171
 		"hw165.omani.works-prod",
-		"acme-prod",                                 // already valid → round-trips
-		"HW171.Omantel.BIZ-prod",                    // uppercase folded
+		"acme-prod",                                   // already valid → round-trips
+		"HW171.Omantel.BIZ-prod",                      // uppercase folded
 		strings.Repeat("a", 70) + ".omani.works-prod", // > 63 chars pre-slug
-		"...___...-prod",                            // pathological
+		"...___...-prod",                              // pathological
 	}
 	for _, in := range inputs {
 		got := sanitizeEnvironmentRef(in)

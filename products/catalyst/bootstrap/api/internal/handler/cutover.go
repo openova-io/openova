@@ -52,7 +52,7 @@
 //     on every Node before declaring the step done.
 //   - Step ConfigMap data keys:
 //     data.stepName  — short slug used in the status ConfigMap and
-//     Job naming (e.g. "gitea-mirror"). Required.
+//     Job naming (e.g. "harbor-prewarm"). Required.
 //     data.podSpec   — corev1.PodSpec YAML. Required for mode=job.
 //
 // Status ConfigMap:
@@ -69,6 +69,7 @@
 //     progressPercent          "0".."100"
 //     failedStep               <stepName> | "" when no failure
 //     lastError                operator-actionable string | ""
+//     egressHoldRegionsLeft    regions the proof may still hold closed | ""
 //     step.<stepName>.startedAt
 //     step.<stepName>.finishedAt
 //     step.<stepName>.result   "success" | "failed" | "skipped"
@@ -122,6 +123,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -161,16 +163,15 @@ const (
 	// with `cutoverComplete: "false"`.
 	defaultCutoverStatusConfigMap = "self-sovereign-cutover-status"
 
-	// Per-step Job watch timeout. The cutover Jobs are short-running
-	// (gitea-mirror is the longest at a few minutes for a clone of the
-	// public openova repo). 15 minutes is a generous worst case.
+	// Per-step Job watch timeout of a step whose PodSpec states no deadline of
+	// its own (the heavy harbor-prewarm and egress-block-test state one).
 	defaultCutoverStepTimeout = 15 * time.Minute
 
 	// #5014: on a Job-watch channel close (or watch-establish failure) the
 	// engine re-checks the Job's ACTUAL state and re-establishes the watch
 	// rather than failing the step — a closed watch is NORMAL k8s behaviour
 	// (watch expiry, apiserver churn) and the catalyst-api Pod itself ROLLS
-	// mid-cutover at step-07, which closes the engine's watch on a Job that
+	// mid-cutover after upstream-flip, which closes the engine's watch on a Job that
 	// may already be Complete. These bound that re-watch loop so a Job that
 	// genuinely never terminates cannot spin forever.
 	defaultCutoverJobWatchRewatchMax     = 10
@@ -198,9 +199,8 @@ const (
 	cutoverModeDaemonSetWait = "daemonset-wait"
 
 	// Well-known step slugs (data.stepName on the step ConfigMaps). Keyed
-	// by NAME — never positional index — because the step count has drifted
-	// (8→11) as gitea-token-mint / vcluster-registry-pivot /
-	// crossplane-provider-pivot were appended, so an index hook would have
+	// by NAME — never positional index — because the step count changes
+	// between charts (8, then 11, now 6), so an index hook would have
 	// silently fired against the wrong step. #3671: the engine flips
 	// registriesYamlActive=v2 the moment harbor-prewarm succeeds and the
 	// registry-pivot DaemonSet-wait then asserts per-node v2 acks.
@@ -212,7 +212,8 @@ const (
 	// #5437: the SNAPSHOT step (its success is a point-in-time capture of a
 	// moving upstream — see cutover_snapshot_steps.go) and the PIVOT BOUNDARY
 	// step (from which the mirrored repo becomes the live GitOps source and
-	// later steps commit sovereign-local changes onto it).
+	// later steps commit sovereign-local changes onto it). Only earlier charts,
+	// which an installed Sovereign may hold, ship them: SOV-240 deleted both.
 	cutoverStepGiteaMirror      = "gitea-mirror"
 	cutoverStepFluxGitRepoPatch = "flux-gitrepository-patch"
 	// #5014: the step whose Job applies the 10-min deny-egress hold. The
@@ -449,8 +450,8 @@ func cutoverJobWatchRewatchBackoff() time.Duration {
 //
 // #3379 step-03 (2026-06-15): the chart ships a deliberately
 // generous per-step deadline for the heavy steps (harbor-prewarm 5400s,
-// gitea-mirror 1200s, egress-block-test 1200s) by stamping
-// `activeDeadlineSeconds` INSIDE each step's embedded PodSpec. But
+// egress-block-test 7200s) by stamping `activeDeadlineSeconds` INSIDE each
+// step's embedded PodSpec. But
 // createCutoverJob / watchJobToCompletion previously used ONLY the global
 // 15-minute cutoverStepTimeout for the Job-level deadline + the watch
 // timeout — and the Job-level activeDeadlineSeconds is authoritative over
@@ -458,7 +459,7 @@ func cutoverJobWatchRewatchBackoff() time.Duration {
 // Job was silently killed with reason=DeadlineExceeded at 15 minutes no
 // matter what the chart asked for. harbor-prewarm genuinely needs the
 // longer window (29 multi-layer private-image copies over throttled
-// egress); the latent gitea-mirror/egress-block-test mismatch survived
+// egress); the latent mismatch of the other steps survived
 // only because their real runtime happened to stay under 900s.
 //
 // Taking the MAX keeps the global default as a floor (a short step still
@@ -1112,12 +1113,12 @@ func jobCompletionTime(job *batchv1.Job) time.Time {
 // hook-style Helm Jobs the bootstrap-kit uses elsewhere.
 func createCutoverJob(ctx context.Context, deps *cutoverDeps, step cutoverStep, runEpoch int64) (*batchv1.Job, error) {
 	name := cutoverJobName(step.stepName, runEpoch)
-	// #968 — backoffLimit raised from 0 to 3 to absorb the gitea-mirror
-	// step's known race against gitea-http endpoint publication. The
+	// #968 — backoffLimit raised from 0 to 3 to absorb a step's known
+	// race against gitea-http endpoint publication. The
 	// step Pod can land in scheduling within seconds of the gitea Pod
 	// reaching Ready, before cluster-DNS endpoint propagation. One DNS
 	// miss used to be terminal because the Job had no retry budget;
-	// the cutover engine then aborted all 8 steps. With backoffLimit=3
+	// the cutover engine then aborted the whole chain. With backoffLimit=3
 	// + the per-step DNS readiness probe (chart-side), a single miss
 	// is recoverable and steps still surface real failures (4× attempts
 	// over the activeDeadlineSeconds window).
@@ -1189,7 +1190,7 @@ func createCutoverJob(ctx context.Context, deps *cutoverDeps, step cutoverStep, 
 // #5014 (step-03 harbor-prewarm, and egress-block-test on another Sovereign): a watch
 // channel CLOSE is normal k8s behaviour — server-side watches expire /
 // time out periodically, AND the catalyst-api Pod (which hosts this
-// engine) ROLLS mid-cutover at step-07 (catalyst-api-env-patch), which
+// engine) ROLLS mid-cutover after the step upstream-flip, which
 // restarts the engine and closes its Job watch. The Job itself may have
 // already SUCCEEDED or may still be Running. The pre-fix code failed the
 // STEP on any channel close whose immediate one-shot Get didn't yet show
@@ -1318,33 +1319,6 @@ func cutoverJobWatchRewatch(wctx context.Context, rewatches *int, budget int, ns
 
 // terminalJobCondition returns (Complete|Failed, true) if the Job has
 // a terminal condition with status=True; otherwise (_, false).
-// cutoverEgressBlockPolicyAbsPath is the REST path of the step-08 deny-egress
-// CiliumClusterwideNetworkPolicy (cluster-scoped CRD object; cutoverDeps only
-// carries a typed clientset, so the delete goes through the discovery
-// RESTClient rather than adding a dynamic-client dependency to every test).
-const cutoverEgressBlockPolicyAbsPath = "/apis/cilium.io/v2/ciliumclusterwidenetworkpolicies/cutover-egress-block"
-
-// reapCutoverEgressPolicy deletes the step-08 deny-egress hold policy.
-// #5014: called via defer on EVERY exit of the egress-block-test step —
-// success, Job-Failed, watch loss, deadline, engine error — so a leaked
-// cutover-egress-block CCNP can never outlive the step and freeze CSI
-// attaches cluster-wide (leaked 3x on one Sovereign, 2026-07-12: the Job's own
-// TERM/EXIT trap does not run when the pod is SIGKILLed after the
-// termination grace window, and a driver watch-loss abandons the Job
-// entirely). NotFound is success (the Job's trap usually got there first).
-// Overridable seam for unit tests (fake clientsets expose no REST client).
-var reapCutoverEgressPolicy = func(ctx context.Context, deps *cutoverDeps) error {
-	rc := deps.core.Discovery().RESTClient()
-	if rc == nil {
-		// Fake clientsets (unit tests) have no discovery REST client.
-		return nil
-	}
-	if err := rc.Delete().AbsPath(cutoverEgressBlockPolicyAbsPath).Do(ctx).Error(); err != nil && !apierrors.IsNotFound(err) {
-		return err
-	}
-	return nil
-}
-
 func terminalJobCondition(job *batchv1.Job) (batchv1.JobConditionType, bool) {
 	for _, c := range job.Status.Conditions {
 		if c.Status != corev1.ConditionTrue {
@@ -1485,10 +1459,10 @@ func waitForLocalOnlyNodeAcks(ctx context.Context, regions registrypivot.Regions
 	return registrypivot.AwaitAcks(ctx, cutoverDaemonSetTimeout(), regions, registrypivot.LocalOnly(), cutoverAckTolerance())
 }
 
-// registryPivotProven is the end gate of the cutover (SOV-250): the status of
-// EVERY region says registriesYamlActive=v2; a missing one is never "done".
+// registryPivotProven is the end gate of the cutover (SOV-685): EVERY node of
+// EVERY region is in the final state, local-only. No laggard is tolerated here.
 func registryPivotProven(ctx context.Context, regions registrypivot.RegionsFunc) error {
-	return registrypivot.AwaitStatus(ctx, cutoverDaemonSetTimeout(), regions)
+	return registrypivot.AwaitAcks(ctx, cutoverDaemonSetTimeout(), regions, registrypivot.LocalOnly(), 0)
 }
 
 // pivotRegions lists, on every poll, the regions whose nodes the registry
@@ -1787,7 +1761,7 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		seed["cutoverStartedAt"] = startedAt.Format(time.RFC3339)
 	}
 
-	// #5437: a step whose output is a snapshot of a moving upstream (gitea-mirror) is not skipped on an old success: it runs
+	// #5437: a step whose output is a snapshot of a moving upstream (gitea-mirror of an earlier chart) is not skipped on an old success: it runs
 	// again, and so does every later step, so that none stands on the old snapshot (cutover_snapshot_steps.go).
 	forceRerun := map[string]bool{}
 	var snapshotNotices []string
@@ -1951,7 +1925,13 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 			})
 			// The activity view has it from projectCutoverResumeSeed above.
 			askForLocalFiles(step.stepName, true)
-			continue
+			// SOV-685: an older engine may have recorded the step without its proof.
+			if proof := cutoverStepProof(h, deps, step.stepName, step.daemonsetRef); proof != nil {
+				stepErr = proof(ctx)
+			}
+			if stepErr == nil {
+				continue
+			}
 		}
 
 		// #5437: never point Flux at a mirror snapshot older than this attempt.
@@ -2017,19 +1997,11 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 
 	finishedAt := time.Now().UTC()
 
-	// Invariant gate (#3671): never cutoverComplete=true while a node's
-	// registry pivot is still on v1 (the parent's Harbor): a chain whose every
-	// step ran can have pivoted nothing. A partial or custom chain without a
-	// registry-pivot step has nothing to assert.
-	chainHasRegistryPivot := false
-	for _, s := range steps {
-		if s.stepName == cutoverStepRegistryPivot {
-			chainHasRegistryPivot = true
-			break
-		}
-	}
+	// Invariant gate (#3671): never cutoverComplete=true while a node lists more
+	// than the local registry, also one that joined after the steps. A partial or
+	// custom chain without a registry-pivot step has nothing to assert.
 	var pivotErr error
-	if chainHasRegistryPivot {
+	if slices.ContainsFunc(steps, func(s cutoverStep) bool { return s.stepName == cutoverStepRegistryPivot }) {
 		pivotErr = registryPivotProven(ctx, pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory))
 	}
 	if pivotErr != nil {
@@ -2104,55 +2076,12 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cutoverStep, runEpoch int64, operatorRetry, forceRerun bool) error {
 	bus := h.cutoverBusFor()
 
-	// ── #5014: deny-egress hold backstop ────────────────────────────────
-	// Whatever way the egress-block-test step exits — success, Job Failed,
-	// watch loss, step deadline, status-patch error — the cluster-wide
-	// cutover-egress-block CCNP MUST NOT outlive it: a leaked hold policy
-	// black-holes the IaaS provider API and freezes every CSI volume
-	// attach on the Sovereign (leaked 3x live on one Sovereign, 2026-07-12). The
-	// Job's own TERM/EXIT traps cover the clean paths; this defer covers
-	// the SIGKILL/watch-loss/error paths the traps cannot. A fresh context
-	// is used deliberately: on watch-loss the step ctx is already dead —
-	// exactly the leak path this closes.
+	// #5014, SOV-694: whatever way the egress-block-test step exits, the hold
+	// of no region outlives it. The Job's own traps open the network on every
+	// path but a SIGKILL; package egresshold opens it after that one too, and
+	// goes on after a restart of the engine (StartCutoverReconciler).
 	if step.stepName == cutoverStepEgressBlockTest {
-		defer func() {
-			rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			// #6289 — an engine that YIELDED (drain / lease lost) while the
-			// hold Job is still running must not pull the policy out from
-			// under it: the successor re-attaches to that Job and its own
-			// backstop reaps on exit. Reap only when no Job is in flight.
-			if ctx.Err() != nil && findExistingRunningJobForStep(rctx, deps, step.stepName) != nil {
-				h.publishCutoverEvent(bus, cutoverEvent{
-					Time:    time.Now().UTC().Format(time.RFC3339),
-					Phase:   cutoverPhaseStepStarted,
-					Level:   "info",
-					Step:    step.stepName,
-					Message: "engine yielded while the deny-egress hold Job is still running — backstop reap deferred to the successor driver (#6289)",
-				})
-				return
-			}
-			// #5359 — reap the region-B hold policies too (best-effort;
-			// same SIGKILL/watch-loss leak class, per-secondary cluster).
-			h.reapSecondaryCutoverEgressPolicies(rctx)
-			if err := reapCutoverEgressPolicy(rctx, deps); err != nil {
-				h.publishCutoverEvent(bus, cutoverEvent{
-					Time:    time.Now().UTC().Format(time.RFC3339),
-					Phase:   cutoverPhaseStepFinished,
-					Level:   "warn",
-					Step:    step.stepName,
-					Message: fmt.Sprintf("deny-egress policy backstop reap FAILED (manual `kubectl delete ccnp cutover-egress-block` required or CSI attaches stay frozen): %v", err),
-				})
-				return
-			}
-			h.publishCutoverEvent(bus, cutoverEvent{
-				Time:    time.Now().UTC().Format(time.RFC3339),
-				Phase:   cutoverPhaseStepFinished,
-				Level:   "info",
-				Step:    step.stepName,
-				Message: "deny-egress hold policy reaped on step exit (#5014 backstop; NotFound = Job trap already cleaned)",
-			})
-		}()
+		defer func() { h.egressHold.StepEnded(ctx, h.cutoverEngineContext(), egressHoldOf(h, deps)) }()
 	}
 
 	// ── Idempotency check (TBD-V56 / #2132) ─────────────────────────────
@@ -2368,6 +2297,11 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 	if attachToExisting == nil || ended != nil {
 		begin[cutoverreconcile.OwnerWaitStepKey] = "" // only a Job that runs says whether it waits
 	}
+	if step.stepName == cutoverStepEgressBlockTest {
+		if err := h.egressHold.Begin(ctx, egressHoldOf(h, deps), begin); err != nil && attachToExisting == nil {
+			return err
+		}
+	}
 	if err := patchCutoverStatus(ctx, deps, begin); err != nil {
 		return fmt.Errorf("status patch (start): %w", err)
 	}
@@ -2403,7 +2337,7 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 		}
 		// Stream the Job Pod's own output into the step's log panel while
 		// it runs — without it the operator saw only the "started" line for
-		// the whole step (a 30-minute gitea-mirror read as a hung step).
+		// the whole step (a 30-minute harbor-prewarm read as a hung step).
 		tailCtx, stopTail := context.WithCancel(ctx)
 		tailDone := make(chan struct{})
 		go func() {
@@ -2412,7 +2346,14 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 				cutoverlogs.Tail(tailCtx, deps.core, deps.ns, ab, step.stepName, jobOrDS)
 			}
 		}()
-		cond, err := watchJobToCompletion(ctx, deps, jobOrDS, cutoverStepDeadline(step))
+		watchJob := func(ctx context.Context) (batchv1.JobConditionType, error) {
+			return watchJobToCompletion(ctx, deps, jobOrDS, cutoverStepDeadline(step))
+		}
+		if step.stepName == cutoverStepEgressBlockTest {
+			remove := func(ctx context.Context) error { return deleteCutoverJobsForStep(ctx, deps, step.stepName) }
+			watchJob = h.egressHold.Follow(deps.core, deps.ns, jobOrDS, remove, watchJob)
+		}
+		cond, err := watchJob(ctx)
 		stopTail()
 		<-tailDone
 		if err != nil {
@@ -2471,7 +2412,8 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 // cutoverStepProof is the one list of what a step must show after its Job
 // ended or its DaemonSet is ready; nil for a step that is done with that.
 // runCutoverStep asks for it at a first run, at a repetition that finds the Job
-// ended and after another replica stopped in the middle of it. A step that
+// ended and after another replica stopped in the middle of it; the chain asks
+// for it when it skips a step that an earlier run recorded as done. A step that
 // gets such a condition gets its case here, not a check of its own there.
 func cutoverStepProof(h *Handler, deps *cutoverDeps, stepName, dsName string) func(context.Context) error {
 	switch stepName {
@@ -2527,7 +2469,7 @@ func (h *Handler) publishCutoverEvent(bus *cutoverBroadcaster, ev cutoverEvent) 
 //
 // TBD-V13 (t38 2026-05-19): exactly this happened — step 5 was mid-flight
 // when catalyst-api restarted; on the fresh Pod nothing re-fired the
-// engine; step 9 (gitea-token-mint) Job was never created; PR #2008's
+// engine; the Job of step 9 (gitea-token-mint, deleted since) was never created; PR #2008's
 // provisioning init-container waited forever for the cutover-step-09
 // token annotation; tenant onboarding blocked permanently.
 //

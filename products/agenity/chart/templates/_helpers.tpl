@@ -309,8 +309,11 @@ empty for no object or no such entry.
 agenity.toolIdentityRequest — the body the sidecar sends to
 POST /api/v1/internal/agent-tokens (docs/contracts/model-contract.md section
 2.2): the Organization, the agent and tier the default entry of
-agentTokens.callers admits for the account agenity, the life, and the acting
-person when there is one. With toolIdentity.readOnly the tier is viewer.
+agentTokens.callers admits for the account agenity, the life, the acting
+person when there is one, and the project and the Environment of toolIdentity
+when they are set. With toolIdentity.readOnly the tier is viewer and there is
+neither. A project or an Environment that is no name stops the render: left
+out, a project would be no limit.
 */ -}}
 {{- define "agenity.toolIdentityRequest" -}}
 {{- $life := int .Values.toolIdentity.ttlSeconds -}}
@@ -320,9 +323,22 @@ person when there is one. With toolIdentity.readOnly the tier is viewer.
 {{- if not (kindIs "bool" .Values.toolIdentity.readOnly) -}}
 {{- fail "toolIdentity.readOnly is true or false: any other word would leave the tools their writes" -}}
 {{- end -}}
+{{- $environment := .Values.toolIdentity.environment | default "" -}}
+{{- if or (not (kindIs "string" $environment)) (and $environment (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" (toString $environment)))) -}}
+{{- fail "toolIdentity.environment is the name of an Environment in quotes, or \"\" for the Organization's default one" -}}
+{{- end -}}
+{{- $project := .Values.toolIdentity.project -}}
+{{- if not (kindIs "string" $project) -}}
+{{- fail "toolIdentity.project is the name of a project in quotes, or \"\" for no limit" -}}
+{{- end -}}
+{{- if and $project (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $project)) -}}
+{{- fail (printf "toolIdentity.project is %q: a project's name is 1 to 63 small letters, digits and dashes" $project) -}}
+{{- end -}}
 {{- $body := dict "organization" (include "agenity.organization" .) "agent" .Values.toolIdentity.agent "tier" (ternary "viewer" .Values.toolIdentity.tier (eq .Values.toolIdentity.readOnly true)) "ttlSeconds" $life -}}
 {{- $person := include "agenity.actingPerson" . -}}
 {{- if $person -}}{{- $_ := set $body "actingPerson" $person -}}{{- end -}}
+{{- if and $project (not .Values.toolIdentity.readOnly) -}}{{- $_ := set $body "project" $project -}}{{- end -}}
+{{- if and $environment (not .Values.toolIdentity.readOnly) -}}{{- $_ := set $body "environment" $environment -}}{{- end -}}
 {{- $body | toJson -}}
 {{- end -}}
 

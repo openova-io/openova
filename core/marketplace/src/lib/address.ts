@@ -6,7 +6,7 @@
 // not serve sold addresses that could not be made. What the customer chose is
 // never replaced behind his back: a change carries the sentence that says so,
 // and an order whose address cannot be made is refused before the payment.
-import { checkSlug, getMyOrgs, getPoolDomains, RequestError } from './api';
+import { checkSlug, getMe, getMyOrgs, getPoolDomains, RequestError } from './api';
 
 export const ADDRESS_STRINGS = {
   loading: 'Reading the domains offered here…',
@@ -23,9 +23,14 @@ export const ADDRESS_STRINGS = {
   taken: (address: string) => `${address} is already taken. Please choose another name.`,
   heldUnder: (slug: string, tld: string) =>
     `You already hold "${slug}" under ".${tld}" from an order that is not paid yet. Choose that domain again, or another name.`,
+  heldUnderGone: (slug: string) =>
+    `You already hold "${slug}" from an order that is not paid yet, under a domain that is no longer offered. Choose another name.`,
+  heldWithoutDomain: (slug: string) =>
+    `You already hold "${slug}" from an order that is not paid yet and names no domain. Choose another name.`,
   changed: 'Your address changed since this page was opened. Check it, then press Purchase again.',
   notAsOrdered: (ordered: string, made: string) =>
     `You ordered ${ordered}, but the address prepared was ${made}. Nothing was charged. Please choose your address again.`,
+  busy: 'Another change of this Organization is still running. Please wait a moment and try again.',
   paidNext: 'You do not need to pay again. Open your Organization to see how far it is.',
   openPaid: 'Open my Organization',
 } as const;
@@ -74,14 +79,19 @@ export function normalizeSlug(s: string): string {
 
 export type AddressCheck =
   | { status: 'idle' | 'checking' | 'available' | 'yours' | 'invalid' | 'error' }
-  | { status: 'taken'; reason: string };
+  // colleagues: an Organization he is a member of and somebody else started.
+  | { status: 'taken'; reason: string; colleagues?: true };
 
 /**
  * Is `<slug>.<tld>` free for this customer? A name held by his own order that
  * is not paid yet is his (the tenant service takes that order up again), but
- * only under the domain it was ordered with.
+ * only under the domain it was ordered with. A colleague's is not: the tenant
+ * service gives a name again only to the one who started it. He is told to take
+ * that domain again only when it is still one of `domains`, the installation's;
+ * an old order may name none. The tenant service refuses with the same sentences
+ * (takenSlugRefusal).
  */
-export async function checkAddress(slug: string, tld: string): Promise<AddressCheck> {
+export async function checkAddress(slug: string, tld: string, domains: string[]): Promise<AddressCheck> {
   try {
     if ((await checkSlug(slug)).available) return { status: 'available' };
   } catch {
@@ -90,9 +100,14 @@ export async function checkAddress(slug: string, tld: string): Promise<AddressCh
   const taken: AddressCheck = { status: 'taken', reason: ADDRESS_STRINGS.taken(`${slug}.${tld}`) };
   if (!localStorage.getItem('org-token')) return taken;
   try {
-    const mine = ((await getMyOrgs()) ?? []).find(o => o.slug === slug && o.status === 'pending_payment');
-    if (!mine) return taken;
-    if (!mine.parent_domain || mine.parent_domain === tld) return { status: 'yours' };
+    const [me, orgs] = await Promise.all([getMe(), getMyOrgs()]);
+    const mine = (orgs ?? []).find(o => o.slug === slug && o.status !== 'deleted');
+    if (!mine || !me.id || !mine.owner_id) return taken;
+    if (mine.owner_id !== me.id) return { ...taken, colleagues: true };
+    if (mine.status !== 'pending_payment') return taken;
+    if (mine.parent_domain === tld) return { status: 'yours' };
+    if (!mine.parent_domain) return { status: 'taken', reason: ADDRESS_STRINGS.heldWithoutDomain(slug) };
+    if (!domains.includes(mine.parent_domain)) return { status: 'taken', reason: ADDRESS_STRINGS.heldUnderGone(slug) };
     return { status: 'taken', reason: ADDRESS_STRINGS.heldUnder(slug, mine.parent_domain) };
   } catch {
     // Who holds it could not be read; that it is held is known.
@@ -110,14 +125,16 @@ export function otherAddress(
   return made.slug === slug && madeTLD === tld ? null : `${made.slug}.${madeTLD}`;
 }
 
-/** What a service gave as its reason (`{"error": "<reason>"}`), or null. */
-function reasonOf(e: RequestError): unknown {
+/** What a service answered: `{"error": "<reason>", "code": "<stable code>"}`. */
+function answerOf(e: RequestError): { error?: unknown; code?: unknown } {
   try {
-    return (JSON.parse(e.body) as { error?: unknown } | null)?.error;
+    return (JSON.parse(e.body) as { error?: unknown; code?: unknown } | null) ?? {};
   } catch {
-    return null;
+    return {};
   }
 }
+
+const reasonOf = (e: RequestError): unknown => answerOf(e).error;
 
 /**
  * Billing refused a second payment: the first one went through and its answer
@@ -135,6 +152,8 @@ export function isAlreadyPaid(e: unknown): boolean {
  */
 export function orderRefusal(e: unknown, address: string): string {
   if (e instanceof RequestError) {
+    // The tenant service's reason; it does not say whether anything was changed.
+    if (answerOf(e).code === 'organization-busy') return ADDRESS_STRINGS.busy;
     const reason = reasonOf(e);
     if (reason === 'slug is already taken') return ADDRESS_STRINGS.taken(address);
     if ([409, 422, 503].includes(e.status) && typeof reason === 'string' && reason.includes(' ')) return reason;

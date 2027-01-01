@@ -56,6 +56,9 @@ spec:
   dependsOn:
     - name: storage-ready
       namespace: flux-system
+    # The images of the capability come first (slot 06d, SOV-627).
+    - name: capability-images
+      namespace: flux-system
   chart:
     spec:
       chart: bp-bge

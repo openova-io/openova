@@ -54,7 +54,7 @@ func TestMakeSessionValidator_RefusesAnEndedSession(t *testing.T) {
 			return "the user was deleted", nil
 		}
 		return "", nil
-	})
+	}, nil)
 	validate := makeSessionValidator(signer, issuer, record, standing, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	signIn := func(email string) error {
 		issued := time.Now().Add(-time.Minute)
@@ -227,7 +227,7 @@ func TestMainAsksForThePersonsStanding(t *testing.T) {
 			for i, left := range n.Lhs {
 				inConfig = inConfig || (isSelector(left, "authCfg", "Standing") && len(n.Rhs) == len(n.Lhs) && isIdent(n.Rhs[i], "standing"))
 				if isIdent(left, "standing") && len(n.Rhs) == len(n.Lhs) {
-					made = types.ExprString(n.Rhs[i]) == "auth.NewStanding(userstanding.FromEnvironment().Refusal)"
+					made = types.ExprString(n.Rhs[i]) == "auth.NewStanding(userstanding.FromEnvironment().Refusal, endSupportSessions)"
 				}
 			}
 		}

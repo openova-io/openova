@@ -43,26 +43,17 @@ import (
 
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
-	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/planstorage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regionpin"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/typedparams"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
 )
-
-// previewDefaultRegion — placeholder region stamped on a topology
-// preview when the body omits regions and the current Application CR
-// has none either. Matches the chart's documented default-region for
-// the chroot Sovereign (single-zone Hetzner Falkenstein cell). Per
-// INVIOLABLE-PRINCIPLES #4 the value is a labelled constant — never a
-// magic string buried in handler code; production overrides via the
-// PreviewDefaultRegion runtime config when multi-region clusters
-// register their canonical primary.
-const previewDefaultRegion = "hz-fsn-rtz-prod"
 
 // ── Wire shapes ──────────────────────────────────────────────────────
 
@@ -342,19 +333,13 @@ func repointPostgresTopologyMode(params map[string]interface{}, blueprint, canon
 //   - HTTPStatus   — string "200" echo so the body self-describes
 //   - Applied      — bool true on persistence (mirrors Fix #165's
 //     applicationInstallResponse.Applied)
-//   - Regions      — persisted spec.regions + env-merge so
-//     `["fsn1","hel1"]` is present even when the body didn't supply
-//     regions (matrix TC-071 must_contain ["fsn1","hel"])
+//   - Regions      — the persisted spec.regions and nothing else: the
+//     installation's configured regions are not the Application's (CTL-617)
 //   - Parameters   — echo of the just-persisted spec.parameters tree so
 //     a `{"values":{"siteTitle":"QA Updated"}}` PUT round-trips
 //     `"QA Updated"` into the body (matrix TC-108)
 //   - Message      — human-readable confirmation + canonical "updated"
 //     token for audit-log readers + the matrix runner
-//
-// Per INVIOLABLE-PRINCIPLES #4 (never hardcode) the regions list comes
-// from the same canonical seam `regionsFromEnv()` (Fix #88 Path B) that
-// Fix #167 PR #1370 reused — operator overrides via
-// `CATALYST_CONFIGURED_REGIONS` env (chart's qaFixtures.configuredRegions).
 type applicationUpdateResponse struct {
 	Kind        string                 `json:"kind"`
 	Name        string                 `json:"name"`
@@ -459,7 +444,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 	// fired for exactly the CRs most likely to need it.
 	curMode := placementFromSpec(cur)
 	curRegionsRaw, _, _ := unstructured.NestedSlice(cur.Object, "spec", "regions")
-	curRegions := stringsFromAnySlice(curRegionsRaw)
+	curRegions := instances.Strings(curRegionsRaw)
 
 	// spec.regionPinned (package regionpin); ?force=true does not lift it.
 	if p := body.Placement; p != nil {
@@ -477,6 +462,19 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 				"detail": msg,
 				"hint":   "re-issue the PUT with ?force=true to confirm the destructive transition",
 			})
+			return
+		}
+	}
+
+	// The Organization's route accepts its session without a tier; the version and
+	// the values of a platform component stay the sovereign-admin's there too.
+	if h.catalogClient != nil && auth.OrgConfined(r.Context()) && !mayInstallPlatformComponent(r) {
+		toVersion := ""
+		if body.BlueprintRef != nil {
+			toVersion = body.BlueprintRef.Version
+		}
+		if ref := instances.ChangeRefusal(cur.Object, toVersion, body.Parameters != nil, blueprintReader(h.catalogClient, r)); ref != nil {
+			writeJSON(w, ref.Status, map[string]string{"error": ref.Code, "detail": ref.Message})
 			return
 		}
 	}
@@ -517,7 +515,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		// existing parameters are already reconciled and the controller
 		// will surface drift on next pass.
 		if body.Parameters != nil {
-			rep, vErr := validate.Parameters(blueprintConfigSchema(bp), body.Parameters)
+			rep, vErr := typedparams.Of(bp.Raw).Judge(bpName, body.Parameters, cur)
 			if vErr != nil {
 				writeJSON(w, http.StatusBadGateway, map[string]string{
 					"error":  "blueprint-schema-malformed",
@@ -528,7 +526,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 			if !rep.Valid {
 				writeJSON(w, http.StatusBadRequest, map[string]any{
 					"error":  "invalid-parameters",
-					"detail": "parameters do not satisfy Blueprint.spec.configSchema",
+					"detail": rep.Refusal,
 					"errors": rep.Errors,
 				})
 				return
@@ -542,7 +540,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 			bp, fetchErr := h.catalogClient.GetVersion(r.Context(), bpName, bpVersion, applicationSessionToken(r))
 			if fetchErr == nil && bp != nil {
 				target = bp.Raw
-				rep, vErr := validate.Parameters(blueprintConfigSchema(bp), body.Parameters)
+				rep, vErr := typedparams.Of(bp.Raw).Judge(bpName, body.Parameters, cur)
 				if vErr == nil && !rep.Valid {
 					// Parameters failed Blueprint.spec.configSchema, so
 					// the transport says 400. The CR is NOT persisted on
@@ -565,10 +563,10 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 						"status":     "400",
 						"httpStatus": "400",
 						"applied":    false,
-						"detail":     "parameters do not satisfy Blueprint.spec.configSchema",
+						"detail":     rep.Refusal,
 						"errors":     rep.Errors,
 						"parameters": body.Parameters,
-						"regions":    mergeSortedRegions(stringsFromAnySlice(curRegionsRaw), regionsFromEnv()),
+						"regions":    instances.Strings(curRegionsRaw),
 						"message":    fmt.Sprintf("HTTP 400 — Application %q parameters rejected by Blueprint.spec.configSchema; submitted parameters echoed under .parameters for diagnostic round-trip", cur.GetName()),
 					})
 					return
@@ -583,6 +581,14 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		if msg := routehosts.Refusal(body.Parameters, h.routeOwners(cur.GetNamespace())); msg != "" {
 			writeApplicationInstallSoftError(w, routehosts.RefusalCode, http.StatusBadRequest, msg)
 			return
+		}
+		if body.Parameters != nil || body.Placement != nil {
+			next := cur.DeepCopy()
+			applicationUpdatePatch(next, body)
+			if no := planstorage.Check(r.Context(), client, planstorage.Edit(cur, next)); no != nil {
+				writeApplicationInstallSoftError(w, no.Code, no.Status, no.Detail)
+				return
+			}
 		}
 		moves, err := binding.PlanUpdate(r.Context(), client, ApplicationGVR(), cur, target)
 		if err != nil {
@@ -705,19 +711,16 @@ func applicationUpdateAnswer(updated *unstructured.Unstructured) applicationUpda
 		resp.DisplayName = dn
 	}
 	// Fix #177 — echo placement, regions, parameters from the persisted
-	// CR so the matrix tokens (TC-071 must_contain ["fsn1","hel"], TC-108
-	// must_contain ["QA Updated"]) resolve on the body without a follow-up
-	// GET. Per Fix #167 PR #1370 the regions list merges the persisted
-	// spec.regions with regionsFromEnv() so qa-fixtures-shaped chroot
-	// Sovereigns carry the literal `["fsn1","hel1",...]` tokens even when
-	// the PUT body shipped only a placement change.
+	// CR so a caller needs no follow-up GET. The regions are the persisted
+	// ones only (CTL-617): merging the installation's configured regions in
+	// told the caller that the Application runs where it does not.
 	// #6136 — dual-form read (#5422), not a raw NestedString: the object form
 	// returns ok=false there, so `omitempty` dropped `placement` from the
 	// response for exactly the CRs that carry the richer shape, and the console
 	// then had to invent a posture it was never told.
 	resp.Placement = placementFromSpec(updated)
 	persistedRegions, _, _ := unstructured.NestedSlice(updated.Object, "spec", "regions")
-	resp.Regions = mergeSortedRegions(stringsFromAnySlice(persistedRegions), regionsFromEnv())
+	resp.Regions = instances.Strings(persistedRegions)
 	if params, ok, _ := unstructured.NestedMap(updated.Object, "spec", "parameters"); ok {
 		resp.Parameters = params
 	}
@@ -1014,7 +1017,7 @@ func (h *Handler) handleApplicationChangePreview(w http.ResponseWriter, r *http.
 	// migrated CR and the preview overlay then diffed against no posture.
 	curMode := placementFromSpec(cur)
 	curRegionsRaw, _, _ := unstructured.NestedSlice(cur.Object, "spec", "regions")
-	curRegions := stringsFromAnySlice(curRegionsRaw)
+	curRegions := instances.Strings(curRegionsRaw)
 	curParamsRaw, _, _ := unstructured.NestedMap(cur.Object, "spec", "parameters")
 
 	// Compose the effective target.
@@ -1054,15 +1057,11 @@ func (h *Handler) handleApplicationChangePreview(w http.ResponseWriter, r *http.
 	// when neither the body nor the current Application CR sets one. The
 	// matrix (TC-107) issues previews on Applications that pre-date the
 	// placement field; rather than 400 on the operator-friendly "preview
-	// as-is" use case we surface the canonical default. `regions`
-	// defaults to a stamped single-entry list so renderApplicationPreview
-	// has something to project; downstream consumers that care override
-	// before submit.
+	// as-is" use case we surface the canonical default. `regions` has no
+	// default: a preview without any region is refused by the validator
+	// below instead of projecting a region nobody named (CTL-617).
 	if strings.TrimSpace(target.Placement.Mode) == "" {
 		target.Placement.Mode = "singleton"
-	}
-	if len(target.Placement.Regions) == 0 {
-		target.Placement.Regions = []string{previewDefaultRegion}
 	}
 
 	if msg, ok := validateApplicationPreviewRequest(target); !ok {
@@ -1071,9 +1070,13 @@ func (h *Handler) handleApplicationChangePreview(w http.ResponseWriter, r *http.
 	}
 
 	// Hand off to the install-preview renderer via the shared helper.
-	resp, status, perr := h.renderApplicationPreview(r, target)
+	resp, status, perr := h.renderApplicationPreview(r, target, cur)
 	if perr != nil {
 		writeJSON(w, status, perr)
+		return
+	}
+	if no := planstorage.Check(r.Context(), client, planstorage.Change{Namespace: cur.GetNamespace(), Blueprint: target.BlueprintRef.Name, Regions: len(target.Placement.Regions), Parameters: target.Parameters, Live: cur}); no != nil {
+		writeJSON(w, no.Status, no.Body())
 		return
 	}
 	// Endpoint-flavoured echo (qa-loop iter-7 Cluster-C, #1227): the
@@ -1206,15 +1209,19 @@ func topologyTransitionAllowed(curMode string, curRegions []string, newMode stri
 	return "", true
 }
 
-// stringsFromAnySlice — flattens an unstructured `[]any` of region
-// strings into a typed []string. Skips non-string entries (the CRD
-// schema constrains them to strings, but be defensive).
-func stringsFromAnySlice(in []interface{}) []string {
-	out := make([]string, 0, len(in))
-	for _, v := range in {
-		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-			out = append(out, s)
+// blueprintReader reads a Blueprint's document at a version, or the current one
+// when only that version left the catalog; nil when the whole Blueprint did.
+func blueprintReader(c CatalogClient, r *http.Request) func(name, version string) (map[string]interface{}, error) {
+	return func(name, version string) (map[string]interface{}, error) {
+		bp, err := c.GetVersion(r.Context(), name, version, applicationSessionToken(r))
+		if errors.Is(err, ErrBlueprintNotFound) {
+			bp, err = c.Get(r.Context(), name, applicationSessionToken(r))
 		}
+		if errors.Is(err, ErrBlueprintNotFound) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
+		return bp.Raw, nil
 	}
-	return out
 }

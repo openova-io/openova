@@ -240,3 +240,8 @@ func pumpExecStream(ctx context.Context, conn *websocket.Conn, stream io.ReadWri
 		}
 	}
 }
+
+// logger is the narrow logging surface this file needs.
+type logger interface {
+	Warn(msg string, args ...any)
+}

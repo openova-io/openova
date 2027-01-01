@@ -21,7 +21,7 @@ func (c *Client) EndUserSessions(ctx context.Context, email string) error {
 	if err != nil {
 		return fmt.Errorf("keycloak.EndUserSessions: %w", err)
 	}
-	id, err := c.findUserByEmail(ctx, saToken, strings.ToLower(strings.TrimSpace(email)))
+	id, _, err := c.findUserByEmail(ctx, saToken, strings.ToLower(strings.TrimSpace(email)))
 	if err != nil {
 		return fmt.Errorf("keycloak.EndUserSessions: %w", err)
 	}

@@ -7,7 +7,12 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -476,6 +481,174 @@ func TestReconcile_RealmProfile_Failures(t *testing.T) {
 			}
 			if kc.profileApplyCalls != tc.wantCalls {
 				t.Errorf("ApplyRealmProfile called %d times, want %d", kc.profileApplyCalls, tc.wantCalls)
+			}
+		})
+	}
+}
+
+// The applications of an Organization take their sign-in values from
+// status.perOrgRealm: state Ready with the Organization's own name. A step that
+// fails elsewhere says nothing about the realm and leaves both as they were read
+// last, and so does an identity server that cannot be asked. Only a realm that
+// is not the Organization's, or was never Ready, is not Ready.
+func TestReconcile_PerOrgRealm_StatusWhenAStepFails(t *testing.T) {
+	t.Parallel()
+	type breakStep func(*testing.T, *Reconciler, *giteaServer, *fakeKeycloak)
+	ready := orgapi.PerOrgRealmStatus{RealmName: "acme", State: "Ready"}
+	refuseOwner := func(_ *testing.T, _ *Reconciler, _ *giteaServer, kc *fakeKeycloak) {
+		kc.membersErr = errors.Join(&accountError{Email: "ceo@acme.com", Err: errAddressNotProven})
+	}
+	stopGit := func(_ *testing.T, _ *Reconciler, gs *giteaServer, _ *fakeKeycloak) { gs.server.Close() }
+	realmAnswers := func(err error) breakStep {
+		return func(_ *testing.T, _ *Reconciler, _ *giteaServer, kc *fakeKeycloak) { kc.realmEnsureErr = err }
+	}
+	unreachable := errors.New("keycloak unreachable")
+	foreign, reserved := fmt.Errorf("realm acme: %w", errRealmNotOurs), fmt.Errorf("realm acme: %w", errReservedRealm)
+	renameSlug := func(t *testing.T, r *Reconciler, _ *giteaServer, _ *fakeKeycloak) {
+		org := getAcme(t, r)
+		org.Spec.Slug = "renamed-acme"
+		if err := r.Update(context.Background(), &org); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+	}
+	cases := []struct {
+		name string
+		// fromStart breaks the step before the realm was ever reported.
+		fromStart  bool
+		breaks     []breakStep
+		wantReason string
+		want       orgapi.PerOrgRealmStatus
+		// wantCondition is the message of PerOrgRealmProvisioned False; "" = absent.
+		wantCondition string
+	}{
+		{name: "one owner's address is refused", breaks: []breakStep{refuseOwner},
+			wantReason: "KeycloakGroupMembersFailed", want: ready},
+		{name: "one owner's address is refused from the start", fromStart: true,
+			breaks:     []breakStep{refuseOwner},
+			wantReason: "KeycloakGroupMembersFailed", want: ready},
+		{name: "the Git server fails", breaks: []breakStep{stopGit},
+			wantReason: "GiteaOrgFailed", want: ready},
+		{name: "the Git server fails from the start", fromStart: true,
+			breaks:     []breakStep{stopGit},
+			wantReason: "GiteaOrgFailed", want: ready},
+		// The pass ends before the realm step: what was read earlier stays.
+		{name: "the slug is not the name", breaks: []breakStep{renameSlug}, wantReason: "SlugMetadataMismatch", want: ready},
+		{name: "the slug is not the name from the start", fromStart: true,
+			breaks: []breakStep{renameSlug}, wantReason: "SlugMetadataMismatch", want: orgapi.PerOrgRealmStatus{}},
+		{name: "the realm cannot be looked at", breaks: []breakStep{realmAnswers(unreachable)},
+			wantReason: "PerOrgRealmFailed", wantCondition: unreachable.Error(),
+			want: orgapi.PerOrgRealmStatus{RealmName: "acme", State: "Ready", LastError: unreachable.Error()}},
+		{name: "the realm cannot be looked at from the start", fromStart: true,
+			breaks:     []breakStep{realmAnswers(unreachable)},
+			wantReason: "PerOrgRealmFailed", wantCondition: unreachable.Error(),
+			want: orgapi.PerOrgRealmStatus{State: "Failed", LastError: unreachable.Error()}},
+		{name: "one owner's address is refused and the realm cannot be looked at",
+			breaks:     []breakStep{refuseOwner, realmAnswers(unreachable)},
+			wantReason: "KeycloakGroupMembersFailed", wantCondition: unreachable.Error(),
+			want: orgapi.PerOrgRealmStatus{RealmName: "acme", State: "Ready", LastError: unreachable.Error()}},
+		{name: "the realm is another administrator's", breaks: []breakStep{realmAnswers(foreign)},
+			wantReason: "PerOrgRealmFailed", wantCondition: foreign.Error(),
+			want: orgapi.PerOrgRealmStatus{RealmName: "acme", State: "Failed", LastError: foreign.Error()}},
+		{name: "the name is the platform's own", breaks: []breakStep{realmAnswers(reserved)},
+			wantReason: "PerOrgRealmFailed", wantCondition: reserved.Error(),
+			want: orgapi.PerOrgRealmStatus{RealmName: "acme", State: "Failed", LastError: reserved.Error()}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, gs, kc := makeReconciler(t, sampleOrg())
+			r.PerOrgRealmEnabled = true
+			if !tc.fromStart {
+				reconcileTwice(t, r, "acme")
+				if got := getAcme(t, r).Status.PerOrgRealm; got != ready {
+					t.Fatalf("before the failure status.perOrgRealm = %+v, want %+v", got, ready)
+				}
+			}
+			for _, b := range tc.breaks {
+				b(t, r, gs, kc)
+			}
+			// More than one pass: the second one starts from the status the
+			// first one wrote.
+			for range 3 {
+				reconcileOnce(t, r)
+			}
+			got := getAcme(t, r)
+			if c := conditionOf(&got, "Ready"); c == nil || c.Status != "False" || c.Reason != tc.wantReason {
+				t.Fatalf("Ready = %+v, want False/%s", c, tc.wantReason)
+			}
+			if got.Status.PerOrgRealm != tc.want {
+				t.Errorf("status.perOrgRealm = %+v, want %+v", got.Status.PerOrgRealm, tc.want)
+			}
+			switch c := conditionOf(&got, "PerOrgRealmProvisioned"); {
+			case tc.wantCondition == "" && c != nil:
+				t.Errorf("PerOrgRealmProvisioned = %+v, want none", c)
+			case tc.wantCondition != "" && (c == nil || c.Status != "False" || c.Reason != "RealmFailed" || c.Message != tc.wantCondition):
+				t.Errorf("PerOrgRealmProvisioned = %+v, want False/RealmFailed with %q", c, tc.wantCondition)
+			}
+		})
+	}
+}
+
+// The realm client of the controller against an identity server that does not
+// answer, in each way that happens. The realm stays Ready, the status says what
+// is wrong, and the next pass comes soon.
+func TestReconcile_PerOrgRealm_AnOutageLeavesAReadyRealmReady(t *testing.T) {
+	t.Parallel()
+	down := func(t *testing.T, h http.HandlerFunc) *httptest.Server {
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	for name, tc := range map[string]struct {
+		server func(*testing.T) string
+		says   string
+	}{
+		"it answers 503": {func(t *testing.T) string {
+			return down(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }).URL
+		}, "503"},
+		"it answers too late": {func(t *testing.T) string {
+			return down(t, func(_ http.ResponseWriter, req *http.Request) {
+				_, _ = io.Copy(io.Discard, req.Body) // the server sees the caller go only after the body
+				<-req.Context().Done()
+			}).URL
+		}, "deadline exceeded"},
+		"it refuses the connection": {func(t *testing.T) string {
+			srv := down(t, func(http.ResponseWriter, *http.Request) {})
+			srv.Close()
+			return srv.URL
+		}, "connection refused"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, _, _ := makeReconciler(t, sampleOrg())
+			r.PerOrgRealmEnabled = true
+			reconcileTwice(t, r, "acme")
+			if got := getAcme(t, r).Status.PerOrgRealm; got != (orgapi.PerOrgRealmStatus{RealmName: "acme", State: "Ready"}) {
+				t.Fatalf("before the outage status.perOrgRealm = %+v", got)
+			}
+			file := filepath.Join(t.TempDir(), "client-secret")
+			if err := os.WriteFile(file, []byte("for-this-test\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sovereign := NewLiveKeycloak(tc.server(t), "sovereign", "catalyst-api-server", "for-this-test")
+			sovereign.http.Timeout = 200 * time.Millisecond
+			r.Realms = NewLiveOrganizationRealms(sovereign, "organization-realms", file, "https://auth.example.com/", &registrarBook{}, "region-a", []string{"region-a"})
+
+			for range 2 {
+				if res := reconcileOnce(t, r); res.RequeueAfter != 30*time.Second {
+					t.Errorf("the next pass comes after %s, want 30s", res.RequeueAfter)
+				}
+			}
+			got := getAcme(t, r)
+			realm := got.Status.PerOrgRealm
+			if realm.State != "Ready" || realm.RealmName != "acme" || !strings.Contains(strings.ToLower(realm.LastError), tc.says) {
+				t.Errorf("status.perOrgRealm = %+v, want acme Ready with an error that says %q", realm, tc.says)
+			}
+			if c := conditionOf(&got, "PerOrgRealmProvisioned"); c == nil || c.Status != "False" || c.Message != realm.LastError {
+				t.Errorf("PerOrgRealmProvisioned = %+v, want False with the error", c)
+			}
+			if c := conditionOf(&got, "Ready"); c == nil || c.Status != "False" || c.Reason != "PerOrgRealmFailed" {
+				t.Errorf("Ready = %+v, want False/PerOrgRealmFailed", c)
 			}
 		})
 	}

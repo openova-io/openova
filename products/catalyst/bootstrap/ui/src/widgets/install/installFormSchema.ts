@@ -17,7 +17,7 @@
  * InstallForm component supplies to RJSF.
  */
 
-import type { UiSchema } from '@rjsf/utils'
+import type { RJSFValidationError, UiSchema } from '@rjsf/utils'
 
 import type { CatalogItem } from '@/lib/catalog.api'
 
@@ -94,12 +94,87 @@ function walk(schema: unknown, ui: UiSchema): void {
       const widget = widgetForHint(hintRaw as UIHint)
       if (widget) ui[key] = { ...(ui[key] ?? {}), 'ui:widget': widget }
     }
+    const limits = limitsText(fieldSchema)
+    if (limits) ui[key] = { ...(ui[key] ?? {}), 'ui:help': limits }
     if ((fieldSchema.type as string | undefined) === 'object' && fieldSchema.properties) {
       const nested: UiSchema = ui[key] && typeof ui[key] === 'object' ? (ui[key] as UiSchema) : {}
       walk(fieldSchema, nested)
       if (Object.keys(nested).length > 0) ui[key] = nested
     }
   }
+}
+
+/** limitsText — what a number may be, shown under its field before anyone types. */
+function limitsText(field: Record<string, unknown>): string | undefined {
+  const { minimum, maximum } = field
+  if (typeof minimum === 'number' && typeof maximum === 'number') return `From ${minimum} to ${maximum}.`
+  if (typeof maximum === 'number') return `At most ${maximum}.`
+  if (typeof minimum === 'number') return `At least ${minimum}.`
+  return undefined
+}
+
+/**
+ * visibleSchema — the configSchema without what the platform sets: fields with
+ * the hint `hidden`, and objects in which nothing else is left. Leaving them
+ * out, not just hiding them, also keeps a required field nobody can see from
+ * stopping the order. The server checks the order against the whole schema.
+ */
+export function visibleSchema(schema: unknown): unknown {
+  if (!schema || typeof schema !== 'object') return schema
+  const obj = schema as Record<string, unknown>
+  if (!obj.properties || typeof obj.properties !== 'object') return schema
+  const properties: Record<string, unknown> = {}
+  let dropped = false
+  for (const [key, raw] of Object.entries(obj.properties)) {
+    const field = raw as Record<string, unknown>
+    if (field?.['x-catalyst-ui-hint'] === 'hidden') {
+      dropped = true
+      continue
+    }
+    const seen = visibleSchema(field) as Record<string, unknown>
+    if (seen !== field && Object.keys(seen.properties as object).length === 0) {
+      dropped = true
+      continue
+    }
+    properties[key] = seen
+  }
+  const out: Record<string, unknown> = { ...obj, properties }
+  if (dropped) {
+    if (Array.isArray(obj.required)) out.required = obj.required.filter((k) => (k as string) in properties)
+    // A stored Application carries the platform's values in its form data: a
+    // closed object would refuse them here once their fields are gone.
+    if (obj.additionalProperties === false) delete out.additionalProperties
+  }
+  return out
+}
+
+/** plainErrors — the validator's messages as sentences, in the server's words. */
+export function plainErrors(schema: unknown, errors: RJSFValidationError[]): RJSFValidationError[] {
+  return errors.map((error) => {
+    const path = (error.property ?? '').split('.').filter(Boolean)
+    const missing = error.name === 'required' ? String(error.params?.missingProperty ?? '') : ''
+    if (missing && path[path.length - 1] !== missing) path.push(missing)
+    const field = fieldAt(schema, path)
+    const name = (field?.title as string | undefined) ?? path.join('.')
+    let message = error.message
+    if (missing) message = `${name} is needed.`
+    else if (error.name === 'maximum') message = `${name} can be at most ${error.params?.limit}.`
+    else if (error.name === 'minimum') message = `${name} must be at least ${error.params?.limit}.`
+    else if (error.name === 'type' && field?.type === 'integer') message = `${name} must be a whole number.`
+    else if (error.name === 'pattern' || error.name === 'format')
+      message = `${name} does not take this value. ${field?.description ?? ''}`.trimEnd()
+    else message = `${name}: ${message}`
+    return { ...error, message, stack: message }
+  })
+}
+
+function fieldAt(schema: unknown, path: string[]): Record<string, unknown> | undefined {
+  let at = schema as Record<string, unknown> | undefined
+  for (const key of path) {
+    const props = at?.properties as Record<string, Record<string, unknown>> | undefined
+    at = props?.[key] ?? (at?.items as Record<string, unknown> | undefined)
+  }
+  return at
 }
 
 /**

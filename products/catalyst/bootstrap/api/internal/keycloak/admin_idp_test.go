@@ -34,14 +34,14 @@ func idpFixture() IdentityProvider {
 		Enabled:                   true,
 		FirstBrokerLoginFlowAlias: "first broker login",
 		Config: map[string]string{
-			"clientId":         "00000000-0000-0000-0000-aaaaaaaaaaaa",
-			"clientSecret":     "kept-in-memory-only",
-			"authorizationUrl": "https://login.microsoftonline.com/T/oauth2/v2.0/authorize",
-			"tokenUrl":         "https://login.microsoftonline.com/T/oauth2/v2.0/token",
-			"jwksUrl":          "https://login.microsoftonline.com/T/discovery/v2.0/keys",
-			"defaultScope":     "openid profile email",
+			"clientId":          "00000000-0000-0000-0000-aaaaaaaaaaaa",
+			"clientSecret":      "kept-in-memory-only",
+			"authorizationUrl":  "https://login.microsoftonline.com/T/oauth2/v2.0/authorize",
+			"tokenUrl":          "https://login.microsoftonline.com/T/oauth2/v2.0/token",
+			"jwksUrl":           "https://login.microsoftonline.com/T/discovery/v2.0/keys",
+			"defaultScope":      "openid profile email",
 			"validateSignature": "true",
-			"useJwksUrl":       "true",
+			"useJwksUrl":        "true",
 		},
 	}
 }

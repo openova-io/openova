@@ -8,13 +8,6 @@
       "reason": "a TokenReview asks the cluster to judge a token and stores nothing"
     },
     {
-      "count": 1,
-      "metric": "K",
-      "owner": "CTL",
-      "path": "products/catalyst/bootstrap/api/internal/jobauth/jobauth.go",
-      "reason": "a TokenReview asks the cluster to judge a token and stores nothing"
-    },
-    {
       "count": 5,
       "metric": "K",
       "owner": "INF",
@@ -180,7 +173,7 @@
       "metric": "K",
       "owner": "INF",
       "path": "products/catalyst/bootstrap/api/internal/machines/routes/kill.go",
-      "reason": "the kill of a test scope is the machine-run operation of contract C9: it writes the time of the kill to one annotation of a TestScope, and clusterwrite audits it before and after; the machine operations controller stops the runs, and the annotation is an operation record that no Git file owns"
+      "reason": "the kill of a test scope is the machine-run operation of contract C9: it writes the time of the kill to status.killedAt of a TestScope, and clusterwrite audits it before and after; the machine operations controller stops the runs, and the status is an operation record that no Git file owns"
     },
     {
       "count": 1,

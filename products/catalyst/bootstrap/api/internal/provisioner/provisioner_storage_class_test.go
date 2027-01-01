@@ -46,8 +46,8 @@ func huaweiTfvarsRequest(t *testing.T) Request {
 	return *r
 }
 
-// 1. Empty StorageClass on a Hetzner prov resolves to the durable hcloud CSI
-//    default — never empty, never local-path.
+//  1. Empty StorageClass on a Hetzner prov resolves to the durable hcloud CSI
+//     default — never empty, never local-path.
 func TestWriteTfvars_StorageClass_HetznerDefault(t *testing.T) {
 	req := tfvarsRequest(t) // Hetzner base; StorageClass left empty.
 	// #4706 — deliberate single-region shape (implicit 1-region is rejected).
@@ -60,8 +60,8 @@ func TestWriteTfvars_StorageClass_HetznerDefault(t *testing.T) {
 	}
 }
 
-// 2. Empty StorageClass on a Huawei prov resolves to the durable EVS CSI
-//    default (evs-ssd) — the bp-huawei-evs-csi slot-55b default class.
+//  2. Empty StorageClass on a Huawei prov resolves to the durable EVS CSI
+//     default (evs-ssd) — the bp-huawei-evs-csi slot-55b default class.
 func TestWriteTfvars_StorageClass_HuaweiDefault(t *testing.T) {
 	req := huaweiTfvarsRequest(t) // StorageClass left empty.
 	// #4706 — deliberate single-region shape (implicit 1-region is rejected).
@@ -74,8 +74,8 @@ func TestWriteTfvars_StorageClass_HuaweiDefault(t *testing.T) {
 	}
 }
 
-// 3. An explicit operator choice is preserved verbatim (the founder's "INPUT
-//    chosen by the user" requirement). Surrounding whitespace is trimmed.
+//  3. An explicit operator choice is preserved verbatim (the founder's "INPUT
+//     chosen by the user" requirement). Surrounding whitespace is trimmed.
 func TestWriteTfvars_StorageClass_ExplicitHonored(t *testing.T) {
 	req := tfvarsRequest(t)
 	// #4706 — deliberate single-region shape (implicit 1-region is rejected).
@@ -89,9 +89,9 @@ func TestWriteTfvars_StorageClass_ExplicitHonored(t *testing.T) {
 	}
 }
 
-// 4. A per-region StorageClass folds into the umbrella value when the umbrella
-//    field is empty (mirrors the ControlPlaneSize/WorkerSize Regions[0]
-//    derivation), so a Regions-only payload still surfaces a class to tofu.
+//  4. A per-region StorageClass folds into the umbrella value when the umbrella
+//     field is empty (mirrors the ControlPlaneSize/WorkerSize Regions[0]
+//     derivation), so a Regions-only payload still surfaces a class to tofu.
 func TestWriteTfvars_StorageClass_PerRegionFoldsToUmbrella(t *testing.T) {
 	req := tfvarsRequest(t)
 	// #4706 — deliberate single-region shape (implicit 1-region is rejected).
@@ -114,8 +114,8 @@ func TestWriteTfvars_StorageClass_PerRegionFoldsToUmbrella(t *testing.T) {
 	}
 }
 
-// 5. An umbrella StorageClass wins over a per-region value (the common wizard
-//    shape sets the class at the top level).
+//  5. An umbrella StorageClass wins over a per-region value (the common wizard
+//     shape sets the class at the top level).
 func TestWriteTfvars_StorageClass_UmbrellaWinsOverRegion(t *testing.T) {
 	req := tfvarsRequest(t)
 	// #4706 — deliberate single-region shape (implicit 1-region is rejected).

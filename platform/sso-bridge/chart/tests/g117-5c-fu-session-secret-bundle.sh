@@ -77,14 +77,15 @@ cat >"${TMP}/bin/curl" <<'EOF'
 # Keycloak with one client, kept in ${T_DIR}/client.json (id k1). Each PUT and
 # POST stores its body; ${T_DIR}/puts gets one line per PUT, its body source.
 # KC_GET=fail fails the read of the client by id; KC_PUT=fail fails every PUT;
-# KC_PUT=drop answers a PUT and keeps nothing.
+# KC_PUT=drop answers a PUT and keeps nothing. OpenBao holds the registrar client
+# of the realm acme, and Keycloak gives that client a token (ADR-0069).
 method=GET; data=""; wfmt=""; u=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -X) method="$2"; shift 2 ;;
     --data-binary) data="$2"; shift 2 ;;
     -w) wfmt="$2"; shift 2 ;;
-    -o|-H|-K|--max-time|--connect-timeout) shift 2 ;;
+    -o|-H|-K|-d|--cacert|--max-time|--connect-timeout) shift 2 ;;
     -*) shift ;;
     *) u="$1"; shift ;;
   esac
@@ -101,6 +102,10 @@ case "${method} ${u}" in
     if [ "${KC_PUT:-}" = drop ]; then body >/dev/null; else body >"${st}.new" && mv "${st}.new" "${st}"; fi ;;
   "POST "*"/clients") body | jq -c '. + {id: "k1"}' >"${st}"; code=201 ;;
   "GET "*"/admin/realms/"*) : ;;
+  "POST http://openbao.test/v1/auth/kubernetes/login") resp='{"auth":{"client_token":"t"}}' ;;
+  "GET http://openbao.test/v1/mounted/data/sso-bridge/sa/sso-bridge-reconciler/realm-registrar-acme/e1")
+    resp='{"data":{"data":{"client_id":"application-registrar","client_secret":"s","realm":"acme"}}}' ;;
+  "POST http://keycloak.test/realms/acme/protocol/openid-connect/token") resp='{"access_token":"tok-acme"}' ;;
   *) echo "stub curl: unexpected ${method} ${u}" >&2; exit 7 ;;
 esac
 printf '%s' "${resp}"
@@ -108,7 +113,7 @@ case "${wfmt}" in '') ;; '\n'*) printf '\n%s' "${code}" ;; *) printf '%s' "${cod
 exit 0
 EOF
 chmod +x "${TMP}/bin/kubectl" "${TMP}/bin/curl"
-TEMPLATE='{"clientId":"librechat","protocol":"openid-connect","attributes":{"post.logout.redirect.uris":"https://chat.acme.test/*"}}'
+TEMPLATE='{"clientId":"librechat","protocol":"openid-connect","attributes":{"post.logout.redirect.uris":"https://chat.acme.test/"}}'
 jq -nc --arg c "${TEMPLATE}" '{metadata:{name:"librechat-sso",namespace:"acme",labels:{"sso.openova.io/app-registration":"librechat"}},data:{realm:"acme","client.json":$c}}' >"${TMP}/cm.json" \
   && jq -e . "${TMP}/cm.json" >/dev/null || { echo "FAIL: the test's own ConfigMap is not JSON"; exit 1; }
 
@@ -118,6 +123,7 @@ run_upsert() {  # $1 = run name, $2 = run whose client.json it starts from ("" =
   if [ -n "${from}" ]; then cp "${TMP}/${from}/client.json" "${d}/client.json"; else : >"${d}/client.json"; fi
   env T_DIR="${d}" PATH="${TMP}/bin:${PATH}" KC_REALM=sovereign KC_ADDR=http://keycloak.test KC_ADMIN_TOKEN=test \
     OPENBAO_ADDR=http://openbao.test OPENBAO_KV_MOUNT=secret OPENBAO_K8S_AUTH_PATH=kubernetes OPENBAO_K8S_AUTH_ROLE=sso-bridge \
+    OPENBAO_WORKLOAD_ROLE=workload OPENBAO_PRODUCER_JWT_FILE="${d}/sa/token" \
     INTERVAL_SECONDS=77 TIMEOUT_SECONDS=600 SOVEREIGN_FQDN_CM_NS=catalyst SOVEREIGN_FQDN_CM_NAME=sovereign-fqdn \
     SOVEREIGN_FQDN_ORG_EMAIL_KEY=orgEmail SOVEREIGN_FQDN_SOVEREIGN_FQDN_KEY=sovereignFQDN RECONCILER_NAMESPACE=sso-bridge \
     "$@" timeout 60 bash "${TMP}/upsert.sh" >"${d}/log" 2>&1
@@ -177,7 +183,7 @@ read -r s4 c4 x4 <<<"$(bundle_vals fix)"
   || fail "the bundle after the repair is '${s4:-} ${c4:-} ${x4:-}', drawn PUTs $(drawn_puts fix)"
 
 echo "[sso-secrets] (5) the template PUT keeps the attributes it does not name"
-[ "$(jq -r '.attributes["post.logout.redirect.uris"]' "${TMP}/next/client.json")" = 'https://chat.acme.test/*' ] \
+[ "$(jq -r '.attributes["post.logout.redirect.uris"]' "${TMP}/next/client.json")" = 'https://chat.acme.test/' ] \
   && [ "$(kc_vals next)" = "${s1:-} ${c1:-} ${x1:-}" ] && [ -n "${s1:-}" ] \
   && pass "after the template PUT Keycloak holds the template's attribute and the three values" \
   || fail "after the template PUT Keycloak holds '$(jq -c '.attributes' "${TMP}/next/client.json" 2>&1)'"

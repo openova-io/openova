@@ -1,14 +1,18 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/agentproject"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgerasure"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgpayback"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgsettings"
 )
 
@@ -25,13 +29,32 @@ func ownOrgApplication(h *handler.Handler) appmanage.OwnOrg {
 	}
 }
 
+// agentProjectGate keeps the changes of an agent that is limited to a project
+// inside that project (package agentproject). It reads the same Application
+// files as the change proposals, and the versions of a Blueprint from the
+// catalog that the install and the update read, as the caller.
+func agentProjectGate(d routeDeps) *agentproject.Gate {
+	catalog := func(r *http.Request, blueprint, version string) (map[string]any, error) {
+		client := d.h.CatalogClient()
+		if client == nil {
+			return nil, errors.New("no catalog is configured")
+		}
+		bp, err := client.GetVersion(r.Context(), blueprint, version, (&auth.Config{}).ReadSessionToken(r))
+		if err != nil {
+			return nil, err
+		}
+		return bp.Raw, nil
+	}
+	return agentproject.New(orgIntakeApps.deps, ownOrgApplication(d.h), catalog, d.h.AuditBus(), d.h.SelfDeploymentID, d.log)
+}
+
 // orgApplicationRoutes are the Sovereign Application handlers the
-// Organization routes run.
-func orgApplicationRoutes(h *handler.Handler) appmanage.Routes {
+// Organization routes run; the update runs behind the project gate.
+func orgApplicationRoutes(h *handler.Handler, projects *agentproject.Gate) appmanage.Routes {
 	return appmanage.Routes{
 		Get:             h.HandleApplicationGet,
 		Status:          h.HandleApplicationStatus,
-		Update:          h.HandleApplicationUpdate,
+		Update:          projects.Update(h.HandleApplicationUpdate),
 		Delete:          h.HandleApplicationDelete,
 		UpgradePreview:  h.HandleApplicationUpgradePreview,
 		TopologyPreview: h.HandleApplicationTopologyPreview,
@@ -71,7 +94,9 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// create_application tool can install Applications in the User's own
 	// Org. `/api/v1/org/applications` is already on the OrgScopeGuard
 	// allowlist (internal/orgaccess orgSafePathPrefixes) — no surface widening.
-	rg.Post("/api/v1/org/applications", h.HandleOrgApplicationInstall)
+	// An agent limited to a project installs into that project only.
+	projects := agentProjectGate(d)
+	rg.Post("/api/v1/org/applications", projects.Create(h.HandleOrgApplicationInstall))
 
 	// #4113 — the TRUE per-Org Apps projection. GET companion to the
 	// install POST above. An Org-scoped customer session on its own
@@ -94,7 +119,7 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// Organization (the #4110 binding) and forces its namespace, then runs
 	// the same Sovereign handler. Under the allowlisted
 	// /api/v1/org/applications prefix — no surface widening.
-	appmanage.RegisterOrgRoutes(rg, ownOrgApplication(h), orgApplicationRoutes(h))
+	appmanage.RegisterOrgRoutes(rg, ownOrgApplication(h), orgApplicationRoutes(h, projects))
 
 	// BSS landing KPI rollup (Refs #1949, TBD-A58). Read-only feed
 	// for the /console/bss landing surface (BssLandingPage.tsx →
@@ -119,6 +144,10 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// first paint (INVIOLABLE-PRINCIPLES.md #1). The non-empty
 	// projection lands with the marketplace/billing wire.
 	rg.Get("/api/v1/org/orders", h.HandleListOrgOrders)
+	// A paid order that cannot be launched is paid back (BSS-629).
+	payBack := &orgpayback.Routes{Forward: h.ProxyOrgBilling}
+	rg.Get("/api/v1/org/orders/{id}/pay-back", payBack.Look)
+	rg.Post("/api/v1/org/orders/{id}/pay-back", payBack.PayBack)
 	// naming-guard: alias — legacy Organization path, one-release deprecation.
 
 	// BSS Revenue rollup (Wave 6 PR 4). Read-only feed for the

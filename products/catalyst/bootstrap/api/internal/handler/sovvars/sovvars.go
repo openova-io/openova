@@ -16,7 +16,9 @@
 // ImageRegistry reads four more keys (SOVEREIGN_CONSUME, LOCAL_REGISTRY_HOST,
 // ORIGIN_REGISTRY_HOST, ORIGIN_PROXY_ENDPOINTS_JSON). They are judged when it
 // is called, by upstream.ImageRegistryOf, so a fault in one of them refuses
-// the image registry alone.
+// the image registry alone. The switch to the Sovereign's own registry is
+// remembered across a restart (upstream/switched): a document that is not
+// found after it is no answer for the image registry.
 //
 // A read of the document has three answers, and they are three different
 // things:
@@ -62,6 +64,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+	"github.com/openova-io/openova/core/controllers/pkg/upstream/switched"
 )
 
 // CacheTTL is how long a good answer is kept before it is read again.
@@ -157,9 +160,10 @@ type Reader struct {
 	newClient func() (kubernetes.Interface, error)
 	now       func() time.Time
 	timeout   time.Duration
+	record    *switched.Record
 
 	mu       sync.Mutex
-	client   kubernetes.Interface // made and used by the refresh in flight only
+	client   kubernetes.Interface // made by a refresh before the first good answer, never changed after it
 	data     map[string]string    // the last good answer; nil when the document was not found
 	known    bool                 // a good answer is held
 	triedAt  time.Time            // when the last refresh started; zero until one has, so the first call starts one
@@ -180,7 +184,7 @@ func NewOf(log *slog.Logger, newClient func() (kubernetes.Interface, error)) *Re
 }
 
 func newReader(log *slog.Logger, newClient func() (kubernetes.Interface, error), now func() time.Time, timeout time.Duration) *Reader {
-	return &Reader{log: log, newClient: newClient, now: now, timeout: timeout}
+	return &Reader{log: log, newClient: newClient, now: now, timeout: timeout, record: switched.New("catalyst-api")}
 }
 
 // inCluster returns a client of the cluster the process runs in.
@@ -334,10 +338,14 @@ func (r *Reader) ChartBase() (string, bool, error) {
 // (upstream.ImageRegistryOf): configured until the cutover has switched this
 // region to the Sovereign's own registry, LOCAL_REGISTRY_HOST afterwards. The
 // error is ErrUnknown when the document could not be read and no earlier
-// answer is kept, or says what the document lacks.
+// answer is kept, switched.ErrHeld when it is missing after the switch, or
+// says what the document lacks.
 func (r *Reader) ImageRegistry(configured string) (upstream.ImageRegistry, error) {
 	data, err := r.document()
 	if err != nil {
+		return upstream.ImageRegistry{}, err
+	}
+	if err := r.record.Silent(context.Background(), r.client, data); err != nil {
 		return upstream.ImageRegistry{}, err
 	}
 	return upstream.ImageRegistryOf(data, configured)
@@ -376,9 +384,17 @@ func (r *Reader) document() (map[string]string, error) {
 // refresh reads the document once and keeps the answer when it is good. A
 // failure keeps the last good answer; the first failure of a window is
 // logged, and so is the good read that ends it, with how long the window
-// lasted (from the start of its first failed read to the good read).
+// lasted (from the start of its first failed read to the good read). What a
+// good answer says of the registry switch is put on record before the callers
+// that wait get it; a record that fails is logged and tried again by the next
+// refresh, and the answer stands.
 func (r *Reader) refresh(done chan struct{}) {
 	data, err := r.read()
+	if err == nil {
+		if rerr := r.record.Saw(context.Background(), r.client, data); rerr != nil {
+			r.logger().Warn("sovereign variables: the registry switch is not on record yet; the next refresh tries again", "err", rerr)
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	defer close(done)

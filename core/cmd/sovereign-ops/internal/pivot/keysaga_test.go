@@ -28,8 +28,7 @@ var (
 // it but its fingerprint.
 func TestReplacesItsOwnKey(t *testing.T) {
 	t.Parallel()
-	c := newCkWorld(t)
-	c.upTo(7)
+	c := ckWorldAt(t, 7)
 	replaced := when(c.status()[ckKeyReplacedAt])
 	if replaced.IsZero() || c.cloud.has() != "first new" || c.inUse() != newAK || c.state() != ckReplacing {
 		t.Fatalf("after step 7: replacedAt %v, the cloud has %s, in use %s, state %s", replaced, c.cloud.has(), c.inUse(), c.state())
@@ -59,7 +58,7 @@ func TestReplacesItsOwnKey(t *testing.T) {
 	gone := false
 	for _, l := range c.cloud.log[mark:] {
 		gone = gone || l == "delete first by new"
-		if strings.HasSuffix(l, " by first") && (!gone || l != "probe by first") {
+		if strings.HasSuffix(l, " by first") && (!gone || l != "answer by first") {
 			t.Errorf("after every reader moved: %s", l)
 		}
 	}
@@ -199,7 +198,7 @@ func TestTurnedShared(t *testing.T) {
 	for _, step := range []int{7, 8, 9} {
 		for _, how := range []string{"list", "variables", "unreadable"} {
 			t.Run(fmt.Sprintf("before step %d by the %s", step+1, how), func(t *testing.T) {
-				c := newCkWorld(t)
+				var c *ckWorld
 				turn := func() {
 					c.onPut = nil
 					switch how {
@@ -213,13 +212,14 @@ func TestTurnedShared(t *testing.T) {
 				}
 				if step == 8 {
 					// In the run that would switch it off, once step 8 is recorded.
+					c = newCkWorld(t)
 					c.onPut = func(path string, data map[string]interface{}) {
 						if s, ok := data["step"].(float64); ok && int(s) == 8 {
 							turn()
 						}
 					}
 				} else {
-					c.upTo(step)
+					c = ckWorldAt(t, step)
 					if step == 9 {
 						c.now = c.now.Add(3 * day)
 					}
@@ -293,17 +293,15 @@ func TestLastUse(t *testing.T) {
 		again  func(c *ckWorld) // before every slot
 		notice string
 	}{
-		"not measured": {set: func(c *ckWorld) { c.cloud.measured = false }, notice: whyUnread},
-		"empty":        {set: func(c *ckWorld) { first(c).used, first(c).noTrack = time.Time{}, true }, notice: whyUnread},
-		"failed":       {set: func(c *ckWorld) { first(c).unread = "AccessDenied" }, notice: whyUnread},
+		"empty":  {set: func(c *ckWorld) { first(c).used, first(c).noTrack = time.Time{}, true }, notice: whyUnread},
+		"failed": {set: func(c *ckWorld) { first(c).unread = "AccessDenied" }, notice: whyUnread},
 		"earlier than a call the Sovereign made": {set: func(c *ckWorld) {
 			first(c).used, first(c).noTrack = first(c).used.Add(-2*time.Minute), true
 		}, notice: whyUnread},
 		"used all the time": {again: func(c *ckWorld) { first(c).used = c.now.Add(-hour) }, notice: whyUsed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newCkWorld(t)
-			c.upTo(7)
+			c := ckWorldAt(t, 7)
 			if k.set != nil {
 				k.set(c)
 			}
@@ -327,8 +325,7 @@ func TestLastUse(t *testing.T) {
 	c.settled()
 
 	// A use inside the time moves the end of the time.
-	c = newCkWorld(t)
-	c.upTo(7)
+	c = ckWorldAt(t, 7)
 	at := when(c.status()[ckKeyReplacedAt]).Add(20 * hour)
 	first(c).used = at
 	c.upTo(9)
@@ -396,8 +393,7 @@ func TestGateIsTheSameForEveryRun(t *testing.T) {
 	}
 
 	// A lost status ConfigMap closes the gate too.
-	c := newCkWorld(t)
-	c.upTo(9)
+	c := ckWorldAt(t, 9)
 	c.now = c.now.Add(8 * day)
 	lost := c.cms["catalyst/self-sovereign-cutover-status"]
 	delete(c.cms, "catalyst/self-sovereign-cutover-status")
@@ -440,8 +436,7 @@ func TestReaderFailsWhileSwitchedOff(t *testing.T) {
 		"the plan fails": {func(c *ckWorld) { c.planExit = 1 }, func(c *ckWorld) { c.planExit = 0 }, 3},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newCkWorld(t)
-			c.upTo(9)
+			c := ckWorldAt(t, 9)
 			c.now = c.now.Add(hour)
 			c.sync()
 			// The invariant of a run is broken on purpose here: the reader.
@@ -491,8 +486,7 @@ func (c *ckWorld) slotUnchecked() {
 // deleted; its time without use counts again.
 func TestSwitchedOnBySomethingElse(t *testing.T) {
 	t.Parallel()
-	c := newCkWorld(t)
-	c.upTo(9)
+	c := ckWorldAt(t, 9)
 	c.now = c.now.Add(8 * day)
 	c.cloud.keys[firstAK].off = false
 	at := c.now
@@ -516,8 +510,7 @@ func TestDaysCountOnlyWithHealthyReaders(t *testing.T) {
 			delete(c.kv[c.ownPath()+"-minted"], "disableIntentAt")
 		},
 	} {
-		c := newCkWorld(t)
-		c.upTo(9)
+		c := ckWorldAt(t, 9)
 		for i := 0; i < 5*4; i++ {
 			c.now = c.now.Add(6 * hour)
 			c.slot()
@@ -582,8 +575,7 @@ func TestForeignKeys(t *testing.T) {
 	})
 	t.Run("the first key is another user's", func(t *testing.T) {
 		for _, step := range []int{7, 8, 9} {
-			c := newCkWorld(t)
-			c.upTo(max(step, 7))
+			c := ckWorldAt(t, max(step, 7))
 			if step == 8 {
 				c.now = c.now.Add(40 * hour)
 			}
@@ -598,8 +590,7 @@ func TestForeignKeys(t *testing.T) {
 		}
 	})
 	t.Run("the first key is gone without a call of this step", func(t *testing.T) {
-		c := newCkWorld(t)
-		c.upTo(9)
+		c := ckWorldAt(t, 9)
 		delete(c.cloud.keys, firstAK)
 		c.now = c.now.Add(hour)
 		c.slot()
@@ -614,8 +605,7 @@ func TestForeignKeys(t *testing.T) {
 			is   map[string]string
 		}{{7, ownKeyFix}, {9, ownKeyFix}, {7, key3Fix}, {9, key3Fix}} {
 			step := k.step
-			c := newCkWorld(t)
-			c.upTo(step)
+			c := ckWorldAt(t, step)
 			before := c.cloud.changes()
 			c.kv[c.ownPath()] = map[string]interface{}{"credentials": ckJSON(k.is), "origin": "creation", "shared": false, "fingerprint": fpOf(k.is)}
 			for i := 0; i < 50; i++ {
@@ -698,8 +688,7 @@ func TestDeleteWithoutAnAnswer(t *testing.T) {
 		t.Errorf("calls %s", c.cloud.changes())
 	}
 
-	c = newCkWorld(t)
-	c.upTo(9)
+	c = ckWorldAt(t, 9)
 	c.cloud.before = func(verb string) {
 		// The list right before the delete does not come.
 		if s := c.saga(); s.DeleteIntentAt != "" && verb == "inspect" {
@@ -744,8 +733,7 @@ func TestEndIsProvenByTheCloud(t *testing.T) {
 // switched off right before the delete is not deleted.
 func TestNoDeleteWithoutTheSwitchedOffState(t *testing.T) {
 	t.Parallel()
-	c := newCkWorld(t)
-	c.upTo(9)
+	c := ckWorldAt(t, 9)
 	seen := false
 	c.cloud.before = func(verb string) {
 		if s := c.saga(); s.DeleteIntentAt != "" && verb == "inspect" && !seen {
@@ -1117,8 +1105,7 @@ func TestEnteredKey(t *testing.T) {
 		}
 	})
 	t.Run("while the first key is switched off", func(t *testing.T) {
-		c := newCkWorld(t)
-		c.upTo(9)
+		c := ckWorldAt(t, 9)
 		cloudKnows(c, key3Fix, "entered", "u")
 		c.enter(key3Fix, false)
 		c.now = c.now.Add(hour)
@@ -1234,8 +1221,7 @@ func TestCutoverLeftTwoKeys(t *testing.T) {
 func TestOffWaitsForSnapshotFile(t *testing.T) {
 	t.Parallel()
 	for _, mark := range []string{"changing", "", pairMark(ownKeyFix)} {
-		c := newCkWorld(t)
-		c.upTo(7)
+		c := ckWorldAt(t, 7)
 		c.stuck[peerID], c.unchecked = true, true
 		c.up[peerID].cpNodes[peerID+"-cp1"] = mark
 		for i := 0; i < 20; i++ {

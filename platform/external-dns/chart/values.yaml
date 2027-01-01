@@ -133,20 +133,17 @@ external-dns:
           name: powerdns-api-credentials
           key: api-key
 
-  # Sources — Service + Ingress + Gateway-API HTTPRoute. Catalyst
-  # Sovereigns use Cilium Gateway API as the primary ingress, so the
-  # gateway-httproute source MUST be enabled by default — without it
-  # bp-* charts that render HTTPRoute (newapi, harbor, marketplace,
-  # etc.) get zero PowerDNS A records allocated and the hostnames
-  # return NXDOMAIN.
-  #
-  # Wave 5.80 (#2410, founder report 2026-05-24T13:00Z): newapi.hw01
-  # + harbor.hw01 returned HTTP 000 / 404 because external-dns
-  # didn't watch the HTTPRoute kind. Adding gateway-httproute fixes
-  # every HTTPRoute-based host on every Sovereign.
+  # Sources — Service and Gateway API HTTPRoute, and no other. A source is a
+  # kind whose objects may ask for a public name, so each one here is held by an
+  # admission rule that says who owns the name (platform/kyverno-policies):
+  # dns-name-ownership for the names a Service or a route states in the
+  # external-dns annotations, route-host-ownership for spec.hostnames of a route.
+  # A kind without such a rule, an Ingress for one, is not read. Every host of a
+  # Sovereign is an HTTPRoute on the Cilium Gateway, so gateway-httproute
+  # stays: without it those hosts get no record.
+  # tests/name-sources-render.sh holds this list.
   sources:
     - service
-    - ingress
     - gateway-httproute
 
   # `sync` policy — ExternalDNS owns the record set. Stale records on

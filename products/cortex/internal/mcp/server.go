@@ -9,8 +9,10 @@
 //   - Caller. Every request carries "Authorization: Bearer <agent token>", accepted by Check
 //     (auth.AgentChecker: catalyst-api's agent token for the Organization cortex serves).
 //     Without one, or with a token Check refuses, the answer is HTTP 401 with the one sentence
-//     Refused and no tool runs; the reason is logged with the token's kid and subject. A realm
-//     token of a person is not an agent token and is refused. A server without Check (the
+//     Refused and no tool runs; the reason is logged with the token's kid, subject and
+//     identifier. An agent acting for a person is refused at the first call after that person
+//     lost his role: Check asks catalyst-api at every call. A realm token of a person is not an
+//     agent token and is refused. A server without Check (the
 //     Application names no Organization) answers every call HTTP 503 with NotConfigured.
 //   - Reading. The tools read through the caller's principals only, so row-level security
 //     trims every answer as it trims the search of a person: knowledge_search searches the
@@ -126,10 +128,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		caller, err = s.Check(r.Context(), bearer)
 	}
 	if err != nil {
-		// The caller learns one fixed sentence; the reason, with the token's kid and subject
-		// where they parse, is logged for us.
-		kid, subject := auth.Peek(bearer)
-		s.log().Info("call refused", "method", r.Method, "path", r.URL.Path, "reason", err.Error(), "kid", kid, "subject", subject)
+		// The caller learns one fixed sentence; the reason, with the token's kid, subject and
+		// identifier where they parse, is logged for us.
+		kid, subject, id := auth.Peek(bearer)
+		s.log().Info("call refused", "method", r.Method, "path", r.URL.Path, "reason", err.Error(), "kid", kid, "subject", subject, "tokenId", id)
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cortex"`)
 		reply(w, http.StatusUnauthorized, nil, nil, &rpcError{codeUnauthorized, Refused})
 		return

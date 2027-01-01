@@ -1,6 +1,7 @@
-// Package agentadmission evaluates the two admission rules of the agent
-// platform (AIP-622) that bp-kyverno-policies renders as native policies:
-// agent-destinations-own-organization and agent-worker-deployments-bounded.
+// Package agentadmission evaluates the three admission rules of the agent
+// platform, native policies: of bp-kyverno-policies (AIP-622)
+// agent-destinations-own-organization and agent-worker-deployments-bounded, and
+// of bp-kagent (SEC-636) agent-worker-namespace-only (worker_namespace_test.go).
 // They are compiled and evaluated as the API server does it (k8s.io/apiserver,
 // see ../remotekeyscope), without a cluster: the match constraints, the match
 // conditions, the validations and their messages. The workflow
@@ -55,7 +56,7 @@ const (
 	apiServer = "system:apiserver"
 )
 
-// The validations of the two policies, by their place in the file.
+// The validations of the first two policies, by their place in the file.
 const (
 	address = iota
 	reference
@@ -79,6 +80,7 @@ const (
 var templates = map[string]string{
 	destinations: "templates/agent-destinations-admission.yaml",
 	workers:      "templates/agent-worker-deployments-admission.yaml",
+	namespace:    "templates/namespace-admission.yaml",
 }
 
 var resources = map[string]schema.GroupVersionResource{
@@ -93,29 +95,55 @@ var resources = map[string]schema.GroupVersionResource{
 	"Service":             {Version: "v1", Resource: "services"},
 	"EndpointSlice":       {Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"},
 	"Deployment":          {Group: "apps", Version: "v1", Resource: "deployments"},
+
+	"Pod":                   {Version: "v1", Resource: "pods"},
+	"ReplicationController": {Version: "v1", Resource: "replicationcontrollers"},
+	"ReplicaSet":            {Group: "apps", Version: "v1", Resource: "replicasets"},
+	"StatefulSet":           {Group: "apps", Version: "v1", Resource: "statefulsets"},
+	"DaemonSet":             {Group: "apps", Version: "v1", Resource: "daemonsets"},
+	"Job":                   {Group: "batch", Version: "v1", Resource: "jobs"},
+	"CronJob":               {Group: "batch", Version: "v1", Resource: "cronjobs"},
 }
 
-var (
-	depsOnce sync.Once
-	depsOut  []byte
-	depsErr  error
-)
+// built builds the dependencies of a chart once.
+var built = map[string]func() error{chartDir: build(chartDir), kagentChart: build(kagentChart)}
 
-// render returns the policy, with the defaults of the API server, and its binding.
-func render(t *testing.T, name string) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
+func build(chart string) func() error {
+	return sync.OnceValue(func() error {
+		// #nosec G204 -- the arguments are constants of this test.
+		if out, err := exec.Command("sh", helmDep, "build", chart).CombinedOutput(); err != nil {
+			return fmt.Errorf("sh %s build %s: %w\n%s", helmDep, chart, err, out)
+		}
+		return nil
+	})
+}
+
+// helmTemplate renders a release of chart; args[0] is its name.
+func helmTemplate(t *testing.T, chart string, args ...string) []byte {
 	t.Helper()
-	depsOnce.Do(func() { depsOut, depsErr = exec.Command("sh", helmDep, "build", chartDir).CombinedOutput() })
-	if depsErr != nil {
-		t.Fatalf("sh %s build %s: %v\n%s", helmDep, chartDir, depsErr, depsOut)
+	if err := built[chart](); err != nil {
+		t.Fatal(err)
 	}
-	// #nosec G204 -- the arguments are constants of this test.
-	cmd := exec.Command("helm", "template", "kyverno-policies", chartDir, "--namespace", "kyverno", "--show-only", templates[name])
 	var stderr bytes.Buffer
+	// #nosec G204 -- the arguments are constants of this test.
+	cmd := exec.Command("helm", append([]string{"template", args[0], chart}, args[1:]...)...)
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("helm template %s: %v\n%s", templates[name], err, stderr.String())
+		t.Fatalf("helm template %v: %v\n%s", args, err, stderr.String())
 	}
+	return out
+}
+
+// render returns the policy, with the defaults of the API server, and its
+// binding. values are further arguments of helm.
+func render(t *testing.T, name string, values ...string) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
+	t.Helper()
+	chart, args := chartDir, []string{"kyverno-policies", "--namespace", "kyverno"}
+	if name == namespace {
+		chart, args = kagentChart, append(kitReleases(t)["substrate-crds"], "--set", "namespaceAdmission.previousWorkerDigests={"+earlier+"}")
+	}
+	out := helmTemplate(t, chart, append(append(args, values...), "--show-only", templates[name])...)
 	pol, bind := &admissionregistrationv1.ValidatingAdmissionPolicy{}, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
 	var kinds []string
 	for _, doc := range decode(t, out) {
@@ -234,8 +262,13 @@ func judge(c compiled, r request) (int, string, error) {
 	if r.old != nil {
 		op, opts, old = admission.Update, &metav1.UpdateOptions{}, r.old
 	}
+	// A debug container reaches a running Pod by its subresource only.
+	subresource := ""
+	if _, debug, _ := unstructured.NestedSlice(r.obj.Object, "spec", "ephemeralContainers"); debug && r.old != nil {
+		subresource = "ephemeralcontainers"
+	}
 	ns := r.obj.GetNamespace()
-	attr := admission.NewAttributesRecord(r.obj, old, gvk, ns, r.obj.GetName(), gvr, "", op, opts, false, &user.DefaultInfo{Name: r.user})
+	attr := admission.NewAttributesRecord(r.obj, old, gvk, ns, r.obj.GetName(), gvr, subresource, op, opts, false, &user.DefaultInfo{Name: r.user})
 	matches, _, _, err := matcher.DefinitionMatches(attr, objInterfaces, validating.NewValidatingAdmissionPolicyAccessor(c.pol))
 	if err != nil {
 		return 0, "", err
@@ -531,7 +564,7 @@ func deploymentTable(t *testing.T) []request {
 
 func tables(t *testing.T) map[string][]request {
 	t.Helper()
-	return map[string][]request{destinations: destinationTable(t), workers: deploymentTable(t)}
+	return map[string][]request{destinations: destinationTable(t), workers: deploymentTable(t), namespace: namespaceTable(t)}
 }
 
 // The API server takes the policies, and each request of the tables ends as its table says.
@@ -694,9 +727,31 @@ func TestEachRuleIsNeeded(t *testing.T) {
 		{workers, "the requester", condition(0, "request.namespace == 'ate-system'")},
 		{workers, "the namespace", condition(0, "request.userInfo.username == '"+substrate+"'")},
 		{workers, "the match on deployments", noResource("deployments")},
+
+		{namespace, "the writers", without(writer)},
+		{namespace, "the form of a worker", without(workerForm)},
+		{namespace, "the form of a part", without(partForm)},
+		{namespace, "the paths of the host", without(hostPath)},
+		{namespace, "nothing of the node", without(nodeShare)},
+		{namespace, "the worker's account", inValidation(workerForm, "variables.account == variables.pool", "true")},
+		{namespace, "the name of a pool", inValidation(workerForm, "variables.pool.startsWith('agents-')", "true")},
+		{namespace, "the worker's image", inValidation(workerForm, "c.image in variables.workerImages", "true")},
+		{namespace, "the worker's image in full", inValidation(workerForm, "c.image in variables.workerImages", "variables.workerImages.exists(i, c.image.startsWith(i.substring(0, i.indexOf('@'))))")},
+		{namespace, "the accounts of the parts", inValidation(partForm, "variables.account in variables.partImages", "true")},
+		{namespace, "the moving tag of a part", inValidation(partForm, "['', ':latest']", "[':none']")},
+		{namespace, "the image as a volume", inValidation(hostPath, "!has(v.image)", "true")},
+		{namespace, "the creation of a Pod only", inValidation(writer, "request.operation == 'CREATE'", "true")},
+		{namespace, "the init containers", replace("containers", "variables.pod.?initContainers.orValue([])", "[]")},
+		{namespace, "the debug containers", replace("containers", "variables.pod.?ephemeralContainers.orValue([])", "[]")},
+		{namespace, "the namespace", condition(0, "true")},
+		{namespace, "an update that changes nothing that runs", condition(1, "true")},
+		{namespace, "a change of what runs", condition(1, "request.operation == 'CREATE'")},
 	}
 	for _, name := range []string{"agents", "agenttemplates", "egresspolicies", "harnesses", "modelconfigs", "modelproviderconfigs", "remotemcpservers", "endpoints", "services", "endpointslices"} {
 		mutants = append(mutants, mutant{destinations, "the match on " + name, noResource(name)})
+	}
+	for _, name := range []string{"pods", "pods/ephemeralcontainers", "replicationcontrollers", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs"} {
+		mutants = append(mutants, mutant{namespace, "the match on " + name, noResource(name)})
 	}
 	all := tables(t)
 	for _, m := range mutants {

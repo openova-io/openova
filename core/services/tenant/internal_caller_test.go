@@ -139,6 +139,8 @@ func TestInternalRoutes_AdmitOnlyBilling(t *testing.T) {
 		{http.MethodGet, "/tenant/internal/tenants/t1/subdomain"},
 		{http.MethodGet, "/tenant/internal/tenants/t1/app-configs"},
 		{http.MethodPost, "/tenant/internal/tenants/t1/launch"},
+		{http.MethodPost, "/tenant/internal/tenants/t1/close-unlaunched"},
+		{http.MethodGet, "/tenant/internal/tenants/t1/close-unlaunched"},
 		{http.MethodGet, "/internal/users/u1/organizations"},
 	}
 	// 500: the call reached the handler, which has no store here, and
@@ -176,7 +178,7 @@ func TestInternalRoutes_AdmitOnlyBilling(t *testing.T) {
 			h.CheckInternalCallersWith(fakeAPIServer(t, func() pods { return tc.billing }))
 			srv := routes(h, []byte("secret"), nil, "*", &ready)
 			for _, route := range routesUnderTest {
-				req := httptest.NewRequest(route.method, route.path, nil)
+				req := httptest.NewRequest(route.method, route.path, strings.NewReader(`{"order_id":"o-1"}`))
 				if tc.authorization != "" {
 					req.Header.Set("Authorization", tc.authorization)
 				}

@@ -1,0 +1,31 @@
+apiVersion: v2
+name: bp-gitea-runner
+description: |
+  The runner of the delivery pipeline (ADR-0064), class plain: one small
+  standing Pod that takes the jobs of Gitea Actions and gives each job a Pod
+  of its own in this one namespace. The chart carries the rights of the
+  runner, the shape of a job's Pod, the quota and the closed network.
+type: application
+version: 0.1.0
+appVersion: "6.2.1"
+dependencies:
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: file://../../secrets-lib/chart
+keywords:
+  - gitea
+  - actions
+  - runner
+  - pipeline
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io
+sources:
+  - https://gitea.com/gitea/runner
+annotations:
+  catalyst.openova.io/no-upstream: "true"
+  # The image of a job stands in the runner's configuration, not in a field of a
+  # Pod, so the release reads it here. The same image as jobs.image of values.yaml.
+  artifacthub.io/images: |
+    - name: job
+      image: docker.io/gitea/runner-images:ubuntu-24.04-v26.12.28@sha256:ad8c3a6b640493fd725c3f6b86818be8c9770939a2592011702cd0bc00cac61a
