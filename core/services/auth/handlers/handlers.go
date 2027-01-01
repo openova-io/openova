@@ -229,7 +229,7 @@ func (h *Handler) SendMagicLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// catalyst-api sends the mail; a code it did not send is an error here.
-	if err := h.CodeCarrier.Carry(ctx, req.Email, code); err != nil {
+	if err := h.CodeCarrier.Carry(r.Context(), req.Email, code); err != nil {
 		slog.Error("failed to send the sign-in code", "error", err)
 		if errors.Is(err, codecarrier.ErrAddress) {
 			respond.Error(w, http.StatusUnprocessableEntity, "we cannot send mail to this address, please check it")

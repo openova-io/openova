@@ -186,7 +186,7 @@ func TestDay2Tail_AWaitThatGoesOnIsNotAbandoned(t *testing.T) {
 // lease: each sentence it says moves the Job and is what the customer reads.
 func TestDay2Tail_TheSentenceOfAWaitMovesTheJob(t *testing.T) {
 	jobs := newMemJobs()
-	h := &Handler{Jobs: jobs, Producer: &recordingPublisher{}}
+	h := &Handler{Jobs: jobs, Outbox: &memOutbox{}, Producer: &recordingPublisher{}}
 	job, data := committed(jobs, "install")
 	h.ready = func(ctx context.Context, _, slug string, _ time.Duration, say func(string)) error {
 		j := jobs.get("k")
