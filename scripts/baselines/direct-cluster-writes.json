@@ -50,6 +50,27 @@
       "reason": "the removal of a joined machine, which a person ordered in Git: the evictions of its Pods, the deletion of its Node, the login data of Machine.status that ended, and the finalizer of the MachineWorker; all carry out the order, none is intent, and none goes to Git"
     },
     {
+      "count": 5,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/jointoken/pools.go",
+      "reason": "the controller join-tokens keeps the record of the region's pool tokens (a ConfigMap of ids, ends and the last failure) and the Secret the node pools read the living one from; a token is made in the cluster, ends within a day and is never intent, and a secret never goes to Git"
+    },
+    {
+      "count": 3,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/jointoken/token.go",
+      "reason": "the controller join-tokens makes and removes the bootstrap tokens of the region, and asks by a dry run that stores nothing whether one is still there; each ends within a day, is never intent, and a secret never goes to Git"
+    },
+    {
+      "count": 1,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/jointoken/workers.go",
+      "reason": "the controller join-tokens writes into the status of a MachineWorker which join secret it made for the machine and when it ends; an observation, never intent, and never in Git"
+    },
+    {
       "count": 1,
       "metric": "K",
       "owner": "INF",
