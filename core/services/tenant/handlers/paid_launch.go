@@ -59,7 +59,7 @@ func (h *Handler) launchFrom(ctx context.Context, s launchStore, id, from string
 	if err := order.check(); err != nil {
 		return nil, err
 	}
-	return store.Launch(ctx, s, id, from, launchStatuses, order.purchase, h.sendLaunch)
+	return store.Launch(ctx, s, id, from, launchStatuses, order.purchase, h.readyToSend(ctx).sendLaunch)
 }
 
 // finishLaunch announces a launch whose process ended before it did, with what
@@ -68,7 +68,7 @@ func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string, or
 	if err := order.check(); err != nil {
 		return nil, err
 	}
-	return store.FinishLaunch(ctx, s, id, launchStatuses, order.again().purchase, h.sendLaunch)
+	return store.FinishLaunch(ctx, s, id, launchStatuses, order.again().purchase, h.readyToSend(ctx).sendLaunch)
 }
 
 // launchCorrected stores the corrected address of the owner on the order t and
@@ -82,7 +82,19 @@ func (h *Handler) launchCorrected(ctx context.Context, s ownerCorrector, t *stor
 	if err := order.check(); err != nil {
 		return nil, err
 	}
-	return s.CorrectOwner(ctx, t, address, order.again().purchase, launchStatuses, h.sendLaunch)
+	return s.CorrectOwner(ctx, t, address, order.again().purchase, launchStatuses, h.readyToSend(ctx).sendLaunch)
+}
+
+// readyToSend is the handler for the events of a launch. Where they are written
+// with the record, the Organization is held meanwhile, so the catalog is asked
+// before. Otherwise it is asked when the cart is sent, as ever.
+func (h *Handler) readyToSend(ctx context.Context) *Handler {
+	if h.Catalog == nil || !store.WithRecord(h.Producer) {
+		return h
+	}
+	ready := *h
+	ready.Catalog = h.Catalog.Read(ctx)
+	return &ready
 }
 
 func (h *Handler) sendLaunch(ctx context.Context, t *store.Tenant) error {

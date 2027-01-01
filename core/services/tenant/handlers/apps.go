@@ -128,9 +128,11 @@ func (h *Handler) queueDayTwo(ctx context.Context, newEvent func() (*events.Even
 	if err := h.Producer.Publish(pubCtx, "org.tenant.events", evt); err != nil {
 		return fmt.Errorf("publish %s: %w", evt.Type, err)
 	}
-	if err := h.callProvisioning(ctx, path, authorization, payload); err != nil {
-		slog.Error("day-2: the provisioning HTTP fast path failed; the event carries the change", "error", err, "tenant_id", tenantID, "event", evt.Type)
-	}
+	store.AfterWrite(ctx, h.Producer, func(ctx context.Context) {
+		if err := h.callProvisioning(ctx, path, authorization, payload); err != nil {
+			slog.Error("day-2: the provisioning HTTP fast path failed; the event carries the change", "error", err, "tenant_id", tenantID, "event", evt.Type)
+		}
+	})
 	return nil
 }
 

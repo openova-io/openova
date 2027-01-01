@@ -1055,6 +1055,10 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 			stillChanging(w, id, err)
 			return
 		}
+		if errors.Is(err, store.ErrAlreadyMember) {
+			respond.Error(w, http.StatusConflict, "this person is a member already, with another role")
+			return
+		}
 		storeFailed(w, err, "failed to add member")
 		return
 	}
