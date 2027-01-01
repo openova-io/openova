@@ -304,8 +304,10 @@ func deletePortions(ctx context.Context, c *mongo.Collection, due bson.D) (n int
 		ids[i] = rows[i].ID
 	}
 	slices.Sort(ids)
-	for portion := range slices.Chunk(ids, deletePortion) {
-		reach := bson.D{{Key: "_id", Value: bson.D{{Key: "$gte", Value: portion[0]}, {Key: "$lte", Value: portion[len(portion)-1]}}}}
+	for len(ids) > 0 {
+		last := min(len(ids), deletePortion) - 1
+		reach := bson.D{{Key: "_id", Value: bson.D{{Key: "$gte", Value: ids[0]}, {Key: "$lte", Value: ids[last]}}}}
+		ids = ids[last+1:]
 		res, err := c.DeleteMany(ctx, bson.D{{Key: "$and", Value: bson.A{due, reach}}})
 		if err != nil {
 			return n, err
