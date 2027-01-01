@@ -16,6 +16,8 @@ metadata:
   labels: {{- include "catalyst-nats.labels" . | nindent 4 }}
 spec:
   name: CATALYST_ORG
+  # The controller signs in as the account stream-controller (bus-accounts.yaml).
+  account: stream-controller
   subjects: ["catalyst.>"]
   storage: file
   retention: limits

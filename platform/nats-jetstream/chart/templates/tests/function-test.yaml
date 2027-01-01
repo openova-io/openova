@@ -21,7 +21,12 @@ the install timeout of its release there (docs/RUNBOOKS.md section 4.5);
 without it T is 300. In an instance of a product (platformInstance: false) the
 test signs in with the mounted credential, and a client without it must be
 refused; the helm test runs after every upgrade, so it also shows that the
-running server holds the credential that the clients mount. The names hold the time and a random number. The script
+running server holds the credential that the clients mount. The names hold the time and a random number.
+On the platform's bus the test signs in as the account function-test (contract
+C3), which may use one stream and one subject only, FUNCTION_TEST and
+function-test.probe; a stream that an earlier run left is removed first. A
+client without an account must be refused there too, from the release on that
+serves signed-in clients alone (catalyst-nats.busUnsigned). The script
 never writes two dollar signs in a row: Kubernetes turns them into one in a
 container's args before the shell reads them.
 */ -}}
@@ -40,6 +45,8 @@ container's args before the shell reads them.
 {{- $port := dig "config" "nats" "port" 4222 $sub }}
 {{- $img := dig "natsBox" "container" "image" dict $sub }}
 {{- $product := include "catalyst-nats.product" . }}
+{{- $platform := not $product }}
+{{- $refuses := or $product (not (include "catalyst-nats.busUnsigned" .)) }}
 {{- $registry := $img.registry }}
 {{- $replicas := 1 }}
 {{- if $product }}
@@ -73,6 +80,9 @@ spec:
     spec:
       restartPolicy: OnFailure
       automountServiceAccountToken: false
+      {{- if $platform }}
+      serviceAccountName: nats-function-test
+      {{- end }}
       containers:
         - name: function-test
           terminationMessagePolicy: FallbackToLogsOnError
@@ -88,7 +98,11 @@ spec:
           env:
             - name: NATS_URL
               value: {{ printf "nats://%s.%s.svc.cluster.local:%v" $fullname .Release.Namespace $port | quote }}
-          {{- if $product }}
+          {{- if $platform }}
+            {{- include "openova.bus.env" (dict "account" "function-test") | nindent 12 }}
+          volumeMounts:
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
+          {{- else }}
           volumeMounts:
             - name: credential
               mountPath: /etc/function-test/credential
@@ -105,21 +119,36 @@ spec:
               NATS_USER={{ include "catalyst-nats.productUser" . }}
               NATS_PASSWORD="$(cat /etc/function-test/credential/password)" || fail "the credential is not mounted"
               export NATS_USER NATS_PASSWORD
+              {{- else }}
+              # The nats tool reads both variables; the password is on no command line.
+              NATS_PASSWORD="$(cat "${NATS_SIGNIN_FILE}")" || fail "the password of the account ${NATS_USER} is not mounted"
+              export NATS_PASSWORD
+              # The account reads its own inbox only.
+              nats() { command nats --inbox-prefix "_INBOX_${NATS_USER}" "$@"; }
               {{- end }}
               start="$(date +%s)"
               id="${start}_$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
+              {{- if $product }}
               stream="FUNCTION_TEST_${id}"
               subject="function-test.${id}"
+              {{- else }}
+              stream="FUNCTION_TEST"
+              subject="function-test.probe"
+              {{- end }}
               body="function test message ${id}"
+              {{- if $platform }}
+              # The stream of a run that ended before its last step.
+              nats --server "${NATS_URL}" stream rm "${stream}" -f >/dev/null 2>&1
+              {{- end }}
               until out="$(nats --server "${NATS_URL}" stream add "${stream}" --subjects "${subject}" --storage file --replicas {{ $replicas }} --defaults 2>&1)"; do
                 [ "$(( $(date +%s) - start ))" -lt {{ $wait }} ] || fail "stream add on ${NATS_URL} failed for {{ $wait }} seconds: $(oneline "${out}")"
                 sleep 5
               done
               # From here every failure deletes the scratch stream, then fails.
               undo() { nats --server "${NATS_URL}" stream rm "${stream}" -f >/dev/null 2>&1; fail "$1"; }
-              {{- if $product }}
+              {{- if $refuses }}
               # The same request without the credential: the server must refuse the connection.
-              out="$( (unset NATS_USER NATS_PASSWORD; nats --server "${NATS_URL}" request "${subject}" "${body}" --raw) 2>&1)" && undo "a client without the credential was served: $(oneline "${out}")"
+              out="$( (unset NATS_USER NATS_PASSWORD; command nats --server "${NATS_URL}" request "${subject}" "${body}" --raw) 2>&1)" && undo "a client without the credential was served: $(oneline "${out}")"
               case "$(printf '%s' "${out}" | tr 'A-Z' 'a-z')" in
                 *"authorization violation"*) ;;
                 *) undo "a client without the credential was not refused by the server: $(oneline "${out}")" ;;
@@ -135,8 +164,11 @@ spec:
               out="$(nats --server "${NATS_URL}" consumer next "${stream}" reader --count 1 --raw 2>/tmp/error)" || undo "consumer next failed: $(oneline "$(cat /tmp/error)")"
               [ "${out}" = "${body}" ] || undo "the pull consumer returned '$(oneline "${out}")', not the message published"
               out="$(nats --server "${NATS_URL}" stream rm "${stream}" -f 2>&1)" || fail "stream rm ${stream} failed: $(oneline "${out}")"
-              echo "FUNCTION-TEST pass {{ .Chart.Name }} stream ${stream} on ${NATS_URL} acknowledged one message, a pull consumer read it back, and the stream was deleted{{ if $product }}; a client without the credential was refused{{ end }}"
-      {{- if $product }}
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} stream ${stream} on ${NATS_URL} acknowledged one message, a pull consumer read it back, and the stream was deleted{{ if $refuses }}; a client without the credential was refused{{ end }}"
+      {{- if $platform }}
+      volumes:
+        {{- include "openova.bus.volume" (dict "account" "function-test") | nindent 8 }}
+      {{- else }}
       volumes:
         - name: credential
           csi:

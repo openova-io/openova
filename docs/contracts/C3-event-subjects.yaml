@@ -4,6 +4,8 @@
 # subject. Components: catalyst-api, a service by its folder under core/services, a controller as
 # <folder under core/controllers>-controller. Empty producers: a reserved subject, or a legacy subject
 # that no component publishes on this stream. payload is the Go type or JSON Schema of the payload.
+# producers and consumers are also the rights on the bus: cd tools/guards && go run ./cmd/bus-accounts writes
+# them into the chart of the bus, and C3-bus-accounts.yaml names the account of each component.
 schema: openova.io/event-subjects/v1
 stream: CATALYST_ORG
 subjects:

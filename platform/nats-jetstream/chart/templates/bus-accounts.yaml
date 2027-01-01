@@ -1,0 +1,88 @@
+{{- /*
+The accounts of the platform's message bus (_bus.tpl, contract C3): their list
+in the server's configuration, their passwords in the secret store, and the
+mounts of the three workloads of this namespace.
+
+The birth Job of platform/secrets-lib writes each password once, in a place that
+the server's service account and the one workload of the account can read, and no
+other (the key `for`). The server and the workloads mount it as a file. The
+JetStream controller alone takes its login from a Secret: an Account object
+knows no other form (entry bus-stream-controller of the exception register).
+*/ -}}
+{{- if not (include "catalyst-nats.product" .) }}
+{{- $bus := include "openova.bus.accounts" . | fromYaml }}
+{{- $server := $bus.server }}
+{{- $unsigned := include "catalyst-nats.busUnsigned" . }}
+{{- $secrets := dict }}
+{{- range $name, $a := $bus.accounts }}
+{{- if eq $name "stream-controller" }}
+{{- $data := dict "username" $name "password" "{{ .password }}" }}
+{{- $_ := set $secrets (printf "bus-%s" $name) (dict "delivery" "synced" "registerId" "bus-stream-controller" "epoch" (int $a.epoch) "sharedAcrossRegions" false "template" (dict "data" $data) "mountedCopies" (list (dict "serviceAccount" $server.serviceAccount))) }}
+{{- else }}
+{{- $_ := set $secrets (printf "bus-%s" $name) (dict "delivery" "mounted" "epoch" (int $a.epoch) "scope" "sa" "serviceAccount" $server.serviceAccount "for" (dict "namespace" $a.namespace "serviceAccount" $a.serviceAccount) "sharedAcrossRegions" false) }}
+{{- end }}
+{{- end }}
+{{- include "openova.secretStores" . }}
+{{ include "openova.generatedSecrets" (dict "ctx" . "secrets" $secrets "peers" list "primary" true) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nats-jetstream-accounts
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "catalyst-nats.labels" . | nindent 4 }}
+  annotations:
+    # The chart version that also serves a client without an account; "none": no version does.
+    catalyst.openova.io/unsigned-clients-in: {{ ternary .Chart.Version "none" (eq $unsigned "true") | quote }}
+data:
+  accounts.conf: |
+    {{- include "catalyst-nats.busConfig" (dict "ctx" . "unsigned" $unsigned) | nindent 4 }}
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: nats-jetstream-accounts
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "catalyst-nats.labels" . | nindent 4 }}
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ include "openova.openbao.address" . | quote }}
+    roleName: workload
+    audience: openbao
+    objects: |
+      {{- range $name, $a := $bus.accounts }}
+      - objectName: {{ $name }}
+        {{- if eq $name "stream-controller" }}
+        secretPath: {{ printf "mounted/data/%s/sa/%s/bus-%s/e%d" $server.namespace $server.serviceAccount $name (int $a.epoch) }}
+        {{- else }}
+        secretPath: {{ include "openova.bus.path" (dict "account" $name) }}
+        {{- end }}
+        secretKey: password
+      {{- end }}
+---
+# The function test signs in as the account function-test.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nats-function-test
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "catalyst-nats.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "function-test") }}
+---
+# The login of the JetStream controller; the Stream object names it.
+apiVersion: jetstream.nats.io/v1beta2
+kind: Account
+metadata:
+  name: stream-controller
+  labels: {{- include "catalyst-nats.labels" . | nindent 4 }}
+spec:
+  name: stream-controller
+  user:
+    secret:
+      name: bus-stream-controller
+    user: username
+    password: password
+{{- end }}

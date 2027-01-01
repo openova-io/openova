@@ -30,6 +30,60 @@ metadata:
     app: nats-jetstream
     chart: nack-0.34.0
 ---
+# Source: bp-nats-jetstream/charts/nats/templates/service-account.yaml
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/component: nats
+    app.kubernetes.io/instance: nats-jetstream
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: nats
+    app.kubernetes.io/version: 2.10.16
+    helm.sh/chart: nats-1.2.0
+  name: nats-jetstream
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: eso-reader
+  namespace: "nats-system"
+  labels:
+    app.kubernetes.io/component: eso-reader
+    secrets.openova.io/library: secrets-lib
+automountServiceAccountToken: false
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nats-jetstream-secrets-birth
+  namespace: "nats-system"
+  labels:
+    app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: "nats-jetstream"
+    secrets.openova.io/library: secrets-lib
+automountServiceAccountToken: false
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+# The function test signs in as the account function-test.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nats-function-test
+  namespace: nats-system
+  labels:
+    app.kubernetes.io/name: nats-jetstream
+    app.kubernetes.io/instance: nats-jetstream
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: messaging
+    app.kubernetes.io/part-of: catalyst
+    catalyst.openova.io/blueprint: bp-nats-jetstream
+    catalyst.openova.io/blueprint-version: "-"
+automountServiceAccountToken: false
+---
 # Source: bp-nats-jetstream/charts/nats/templates/nats-box/contexts-secret.yaml
 apiVersion: v1
 kind: Secret
@@ -54,6 +108,7 @@ apiVersion: v1
 data:
   nats.conf: |
     {
+      include ../nats-bus/accounts.conf;
       "cluster": {
         "name": "nats-jetstream",
         "no_advertise": true,
@@ -86,6 +141,345 @@ metadata:
     app.kubernetes.io/version: 2.10.16
     helm.sh/chart: nats-1.2.0
   name: nats-jetstream-config
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openbao-listener-trust
+  namespace: "nats-system"
+  labels:
+    app.kubernetes.io/component: openbao-listener-trust
+    secrets.openova.io/library: secrets-lib
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflects: openbao/openbao-listener-ca
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nats-jetstream-secrets-birth-openbao-ca
+  namespace: "nats-system"
+  labels:
+    app.kubernetes.io/component: openbao-listener-trust
+    app.kubernetes.io/instance: "nats-jetstream"
+    secrets.openova.io/library: secrets-lib
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflects: openbao/openbao-listener-ca
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nats-jetstream-secrets-birth-82e912a4c3
+  namespace: "nats-system"
+  labels:
+    app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: "nats-jetstream"
+    secrets.openova.io/library: secrets-lib
+data:
+  # <path under mounted/> <length> <symbols> <source: - = new random value | empty = placeholder | file> <reach: all | self> [<key>, default password]
+  plan: |
+    nats-system/sa/nats-jetstream/for/guacamole/access-controller/bus-access-controller/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/mimir/alert-relay/bus-alert-relay/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/org-services/auth/bus-auth/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/org-services/billing/bus-billing/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/catalyst-system/catalyst-api-cutover-driver/bus-catalyst-api/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/chargeback/chargeback/bus-chargeback/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/org-services/domain/bus-domain/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/falco/falco-falcosidekick/bus-falcosidekick/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/nats-system/nats-function-test/bus-function-test/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/machine-ops/machine-controller-operations/bus-machine-controller/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/model-gateway/model-meter/bus-model-meter/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/notification/notification/bus-notification/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/org-services/notification/bus-org-notification/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/catalyst-system/catalyst-organization-controller/bus-organization-controller/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/org-services/organizations/bus-organizations/e1 32 0 - self
+    nats-system/sa/nats-jetstream/for/org-services/provisioning/bus-provisioning/e1 32 0 - self
+    nats-system/sa/nats-jetstream/bus-stream-controller/e1 0 0 /etc/secrets-birth/copy-0/password self
+    nats-system/sa/nats-jetstream/for/vm-migration-system/vm-migration-controller/bus-vm-migration-controller/e1 32 0 - self
+  birth.sh: |
+    #!/bin/sh
+    # secrets-birth (SEC-200): writes this namespace's tier B values into OpenBao.
+    set -eu
+    umask 077
+    MOUNT="${MOUNT:-mounted}"
+    SELF="${SELF_REGION:-}"
+    HERE="${SELF:-this region}"
+    WROTE=0
+    say() { echo "secrets-birth: $*"; }
+    # die <region> <text>: exit 1 while nothing is written (the Job retries),
+    # exit 3 once something is written (the Job ends; raise the epoch).
+    die() {
+      echo "secrets-birth: FATAL: region $1: $2" >&2
+      [ "$WROTE" = 0 ] && exit 1
+      exit 3
+    }
+    last() { printf '%s\n' "$1" | tail -n 1; }
+    # req <header file|-> <method> <url> [curl args]: the body, then the status.
+    req() {
+      _h="$1"; _m="$2"; _u="$3"; shift 3
+      if [ "$_h" = - ]; then
+        curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+      else
+        curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -H "@$_h" -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+      fi
+    }
+    revoke() {
+      for _r in $REGIONS; do
+        _f="$WORK_DIR/tok-$_r"
+        [ -f "$_f" ] && curl -sS --cacert "$BAO_CACERT" --max-time 10 -H "@$_f" -X POST "$(cat "$WORK_DIR/addr-$_r")/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
+        rm -f "$_f"
+      done
+    }
+    REGIONS="self"
+    trap revoke EXIT
+    # keep <region> <address> <login response>: store the region's token.
+    keep() {
+      _t="$(printf '%s' "$3" | sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p')"
+      [ -n "$_t" ] || return 1
+      printf 'X-Vault-Token: %s\n' "$_t" > "$WORK_DIR/tok-$1"
+      printf '%s' "$2" > "$WORK_DIR/addr-$1"
+    }
+    # can_create <region> <path>: the region's token may create mounted/data/<path>.
+    can_create() {
+      _o="$(printf '{"paths":["%s/data/%s"]}' "$MOUNT" "$2" \
+        | req "$WORK_DIR/tok-$1" POST "$(cat "$WORK_DIR/addr-$1")/v1/sys/capabilities-self" --data-binary @-)" || true
+      printf '%s\n' "$_o" | grep -q "\"$MOUNT/data/$2\":\[[^]]*\"create\""
+    }
+    # put <region> <path> <key> <value>: written | refused | error <status>.
+    put() {
+      _e="$(printf '%s' "$4" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+      _o="$(printf '{"options":{"cas":0},"data":{"%s":"%s"}}' "$3" "$_e" \
+        | req "$WORK_DIR/tok-$1" POST "$(cat "$WORK_DIR/addr-$1")/v1/$MOUNT/data/$2" --data-binary @-)" || true
+      case "$(last "$_o")" in
+        200|204) echo written ;;
+        403) echo refused ;;
+        400) if printf '%s' "$_o" | grep -q 'check-and-set'; then echo refused; else echo "error 400"; fi ;;
+        *) echo "error $(last "$_o")" ;;
+      esac
+    }
+    # state <path>: present | absent | empty | error <status>, read here.
+    state() {
+      _o="$(req "$WORK_DIR/tok-self" GET "$BAO_ADDR/v1/$MOUNT/metadata/$1")" || true
+      case "$(last "$_o")" in
+        404) echo absent ;;
+        200)
+          _v="$(printf '%s' "$_o" | sed -n 's/.*"current_version":\([0-9]*\).*/\1/p')"
+          if [ "${_v:-0}" -ge 1 ]; then echo present; else echo empty; fi ;;
+        *) echo "error $(last "$_o")" ;;
+      esac
+    }
+    # value <length> <symbols> <source>: a new random value, the empty string of
+    # a placeholder, or the file's content.
+    value() {
+      if [ "$3" = empty ]; then
+        return 0
+      fi
+      if [ "$3" != - ]; then
+        [ -s "$3" ] || return 1
+        cat "$3"
+        return 0
+      fi
+      _a=$(( $1 - $2 )); _v=""; _s=""
+      while [ "${#_v}" -lt "$_a" ]; do _v="$_v$(head -c 96 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9')"; done
+      while [ "${#_s}" -lt "$2" ]; do _s="$_s$(head -c 96 /dev/urandom | LC_ALL=C tr -dc '!#%+,.:=@^_~-')"; done
+      printf '%s%s' "$(printf '%s' "$_v" | cut -c "1-$_a")" "$( [ "$2" -gt 0 ] && printf '%s' "$_s" | cut -c "1-$2")"
+    }
+    
+    [ -r "$PLAN_FILE" ] || die "$HERE" "the plan $PLAN_FILE is not mounted"
+    [ -r "$JWT_FILE" ] || die "$HERE" "the service-account token $JWT_FILE is not mounted"
+    # 1. Log in here, and at every peer when a value reaches all regions. While the
+    # store's role does not bind this ServiceAccount (an older bp-openbao), wait.
+    while :; do
+      out="$(printf '{"role":"%s","jwt":"%s"}' "$BAO_ROLE" "$(cat "$JWT_FILE")" \
+        | req - POST "$BAO_ADDR/v1/auth/$BAO_K8S_AUTH_PATH/login" --data-binary @-)" || true
+      [ "$(last "$out")" = 403 ] && printf '%s\n' "$out" | grep -q 'service account name not authorized' || break
+      say "login as $BAO_ROLE on auth/$BAO_K8S_AUTH_PATH: the store does not bind this ServiceAccount yet (service account name not authorized); trying again in ${LOGIN_WAIT_SECONDS:-30} s"
+      sleep "${LOGIN_WAIT_SECONDS:-30}"
+    done
+    keep self "$BAO_ADDR" "$out" || die "$HERE" "login as $BAO_ROLE on auth/$BAO_K8S_AUTH_PATH refused (HTTP $(last "$out"))"
+    PEER_IDS=""
+    if grep -qE '^[^ ]+ [^ ]+ [^ ]+ [^ ]+ all( |$)' "$PLAN_FILE" && [ -n "${PEERS:-}" ]; then
+      [ -n "$SELF" ] || die "$HERE" "SELF_REGION is empty: the peers cannot name this region's trust"
+      for p in $PEERS; do
+        id="${p%%=*}"; addr="${p#*=}"
+        out="$(req "$WORK_DIR/tok-self" GET "$BAO_ADDR/v1/identity/oidc/token/$PEER_OIDC_ROLE")" || true
+        jwt="$(printf '%s' "$out" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+        [ -n "$jwt" ] || die "$HERE" "no identity token of role $PEER_OIDC_ROLE for peer $id (HTTP $(last "$out"))"
+        out="$(printf '{"role":"%s","jwt":"%s"}' "$PEER_ROLE" "$jwt" \
+          | req - POST "$addr/v1/auth/jwt-peer-$SELF/login" --data-binary @-)" || true
+        REGIONS="$REGIONS $id"
+        keep "$id" "$addr" "$out" || die "$id" "login as $PEER_ROLE on auth/jwt-peer-$SELF refused (HTTP $(last "$out"))"
+        PEER_IDS="$PEER_IDS $id"
+      done
+    fi
+    # 2. Every region must grant create on every path before anything is written.
+    while read -r path len sym src reach key; do
+      [ -n "$path" ] || continue
+      can_create self "$path" || die "$HERE" "no create right on $MOUNT/data/$path"
+      if [ "$reach" = all ]; then
+        for id in $PEER_IDS; do can_create "$id" "$path" || die "$id" "no create right on $MOUNT/data/$path"; done
+      fi
+    done < "$PLAN_FILE"
+    # 3. Write: here first, then each peer.
+    DIVERGED=""
+    while read -r path len sym src reach key; do
+      [ -n "$path" ] || continue
+      key="${key:-password}"
+      st="$(state "$path")"
+      case "$st" in
+        present|absent) ;;
+        empty) die "$HERE" "$MOUNT/metadata/$path exists with no value (version 0): raise the epoch" ;;
+        *) die "$HERE" "reading $MOUNT/metadata/$path failed ($st)" ;;
+      esac
+      v="$(value "$len" "$sym" "$src")" || die "$HERE" "the source $src of $path is missing or empty"
+      if [ "$st" = absent ]; then
+        r="$(put self "$path" "$key" "$v")"
+        case "$r" in
+          written) WROTE=1; say "$path: written in $HERE" ;;
+          *) die "$HERE" "writing $MOUNT/data/$path failed ($r)" ;;
+        esac
+      else
+        say "$path: present in $HERE"
+      fi
+      if [ "$reach" = all ]; then
+        for id in $PEER_IDS; do
+          r="$(put "$id" "$path" "$key" "$v")"
+          case "$r" in
+            written)
+              WROTE=1
+              if [ "$st" = present ]; then DIVERGED="$DIVERGED $id:$path"; fi
+              say "$path: written in $id" ;;
+            refused)
+              can_create "$id" "$path" || die "$id" "writing $MOUNT/data/$path refused and the create right is gone"
+              [ "$st" = present ] || say "$path: WARNING: $id already holds a value that $HERE did not hold"
+              say "$path: present in $id" ;;
+            *) die "$id" "writing $MOUNT/data/$path failed ($r)" ;;
+          esac
+        done
+      fi
+    done < "$PLAN_FILE"
+    v=""
+    for d in $DIVERGED; do
+      echo "secrets-birth: FATAL: region ${d%%:*}: ${d#*:} was missing there while present in $HERE; it now holds another value: raise the epoch" >&2
+    done
+    [ -z "$DIVERGED" ] || exit 3
+    say "done"
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nats-jetstream-accounts
+  namespace: nats-system
+  labels:
+    app.kubernetes.io/name: nats-jetstream
+    app.kubernetes.io/instance: nats-jetstream
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: messaging
+    app.kubernetes.io/part-of: catalyst
+    catalyst.openova.io/blueprint: bp-nats-jetstream
+    catalyst.openova.io/blueprint-version: "-"
+  annotations:
+    # The chart version that also serves a client without an account; "none": no version does.
+    catalyst.openova.io/unsigned-clients-in: "none"
+data:
+  accounts.conf: |
+    authorization {
+      users = [
+        {
+          user: "access-controller"
+          password: $BUS_PASSWORD_ACCESS_CONTROLLER
+          permissions: {"publish":{"allow":["catalyst.access.break_glass_used.v1","catalyst.access.finding_disposed.v1","catalyst.access.grant_activated.v1","catalyst.access.grant_ended.v1","catalyst.access.recording_removed.v1","catalyst.access.recording_replayed.v1","catalyst.access.recording_sealed.v1","catalyst.access.session_closed.v1","catalyst.access.session_finding.v1","catalyst.access.session_opened.v1"]},"subscribe":{"allow":["_INBOX_access-controller.>"]}}
+        }
+        {
+          user: "alert-relay"
+          password: $BUS_PASSWORD_ALERT_RELAY
+          permissions: {"publish":{"allow":["catalyst.alert.changed.v1"]},"subscribe":{"allow":["_INBOX_alert-relay.>"]}}
+        }
+        {
+          user: "auth"
+          password: $BUS_PASSWORD_AUTH
+          permissions: {"publish":{"allow":["catalyst.erasure.answered.v1","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.CONSUMER.CREATE.CATALYST_ORG.auth-erasure-requests-catalyst-erasure-requested-v1.catalyst.erasure.requested.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.auth-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.auth-erasure-requests-catalyst-erasure-requested-v1","$JS.ACK.CATALYST_ORG.auth-erasure-requests-catalyst-erasure-requested-v1.>"]},"subscribe":{"allow":["_INBOX_auth.>"]}}
+        }
+        {
+          user: "billing"
+          password: $BUS_PASSWORD_BILLING
+          permissions: {"publish":{"allow":["catalyst.billing.order.placed","catalyst.erasure.answered.v1","catalyst.erasure.requested.v1","catalyst.wallet.credited.v1","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.CONSUMER.CREATE.CATALYST_ORG.billing-tenant-events-catalyst-tenant-deleted.catalyst.tenant.deleted","$JS.API.CONSUMER.INFO.CATALYST_ORG.billing-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.billing-tenant-events-catalyst-tenant-deleted","$JS.ACK.CATALYST_ORG.billing-tenant-events-catalyst-tenant-deleted.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.billing-erasure-answers-catalyst-erasure-answered-v1.catalyst.erasure.answered.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.billing-erasure-answers-catalyst-erasure-answered-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.billing-erasure-answers-catalyst-erasure-answered-v1","$JS.ACK.CATALYST_ORG.billing-erasure-answers-catalyst-erasure-answered-v1.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.billing-erasure-requests-catalyst-erasure-requested-v1.catalyst.erasure.requested.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.billing-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.billing-erasure-requests-catalyst-erasure-requested-v1","$JS.ACK.CATALYST_ORG.billing-erasure-requests-catalyst-erasure-requested-v1.>"]},"subscribe":{"allow":["_INBOX_billing.>"]}}
+        }
+        {
+          user: "catalyst-api"
+          password: $BUS_PASSWORD_CATALYST_API
+          permissions: {"publish":{"allow":["catalyst.audit.recorded.v1","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.CONSUMER.CREATE.CATALYST_ORG.catalyst-api-entitlement.catalyst.entitlement.decision.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.catalyst-api-entitlement","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.catalyst-api-entitlement","$JS.ACK.CATALYST_ORG.catalyst-api-entitlement.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.catalyst-api-offer.catalyst.offer.published.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.catalyst-api-offer","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.catalyst-api-offer","$JS.ACK.CATALYST_ORG.catalyst-api-offer.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.catalyst-api-access-hold.catalyst.access.session_finding.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.catalyst-api-access-hold","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.catalyst-api-access-hold","$JS.ACK.CATALYST_ORG.catalyst-api-access-hold.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.*.catalyst.audit.recorded.v1","$JS.API.CONSUMER.CREATE.CATALYST_ORG.*.catalyst.security.runtime_detected.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.*","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.*","$JS.API.CONSUMER.DELETE.CATALYST_ORG.*"],"deny":["$JS.API.CONSUMER.DELETE.CATALYST_ORG.auth-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.CREATE.CATALYST_ORG.auth-erasure-requests-catalyst-erasure-requested-v1.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.auth-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.auth-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.DELETE.CATALYST_ORG.billing-erasure-answers-catalyst-erasure-answered-v1","$JS.API.CONSUMER.CREATE.CATALYST_ORG.billing-erasure-answers-catalyst-erasure-answered-v1.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.billing-erasure-answers-catalyst-erasure-answered-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.billing-erasure-answers-catalyst-erasure-answered-v1","$JS.API.CONSUMER.DELETE.CATALYST_ORG.billing-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.CREATE.CATALYST_ORG.billing-erasure-requests-catalyst-erasure-requested-v1.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.billing-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.billing-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.DELETE.CATALYST_ORG.billing-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.CREATE.CATALYST_ORG.billing-tenant-events-catalyst-tenant-deleted.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.billing-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.billing-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.DELETE.CATALYST_ORG.catalyst-api-access-hold","$JS.API.CONSUMER.DELETE.CATALYST_ORG.catalyst-api-entitlement","$JS.API.CONSUMER.DELETE.CATALYST_ORG.catalyst-api-offer","$JS.API.CONSUMER.DELETE.CATALYST_ORG.chargeback-erasure","$JS.API.CONSUMER.CREATE.CATALYST_ORG.chargeback-erasure.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.chargeback-erasure","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.chargeback-erasure","$JS.API.CONSUMER.DELETE.CATALYST_ORG.chargeback-usage","$JS.API.CONSUMER.CREATE.CATALYST_ORG.chargeback-usage.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.chargeback-usage","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.chargeback-usage","$JS.API.CONSUMER.DELETE.CATALYST_ORG.chargeback-wallet","$JS.API.CONSUMER.CREATE.CATALYST_ORG.chargeback-wallet.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.chargeback-wallet","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.chargeback-wallet","$JS.API.CONSUMER.DELETE.CATALYST_ORG.domain-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.CREATE.CATALYST_ORG.domain-tenant-events-catalyst-tenant-deleted.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.domain-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.domain-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notices-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notices-erasure-requests-catalyst-erasure-requested-v1.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notices-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notices-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notices-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notices-tenant-events-catalyst-tenant-deleted.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notices-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notices-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-billing-order-placed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-billing-order-placed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-billing-order-placed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-billing-order-placed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-domain-registered","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-domain-registered.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-domain-registered","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-domain-registered","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-domain-removed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-domain-removed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-domain-removed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-domain-removed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-domain-verified","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-domain-verified.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-domain-verified","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-domain-verified","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-member-invited","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-member-invited.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-member-invited","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-member-invited","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-payment-received","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-payment-received.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-payment-received","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-payment-received","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-provision-completed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-provision-completed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-provision-completed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-provision-completed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-provision-failed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-provision-failed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-provision-failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-provision-failed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-provision-org_create_failed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-provision-org_create_failed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-provision-org_create_failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-provision-org_create_failed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-provision-started","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-provision-started.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-provision-started","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-provision-started","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-tenant-app_result-v1","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-tenant-app_result-v1.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-tenant-app_result-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-tenant-app_result-v1","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-user-login","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-user-login.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-user-login","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-user-login","$JS.API.CONSUMER.DELETE.CATALYST_ORG.organization-controller-order-placed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.organization-controller-order-placed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.organization-controller-order-placed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.organization-controller-order-placed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.organization-controller-tenant-created","$JS.API.CONSUMER.CREATE.CATALYST_ORG.organization-controller-tenant-created.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.organization-controller-tenant-created","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.organization-controller-tenant-created","$JS.API.CONSUMER.DELETE.CATALYST_ORG.provisioning-catalyst-billing-order-placed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-billing-order-placed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-billing-order-placed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-billing-order-placed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.provisioning-catalyst-tenant-app_install_requested","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-app_install_requested.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-app_install_requested","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-app_install_requested","$JS.API.CONSUMER.DELETE.CATALYST_ORG.provisioning-catalyst-tenant-app_uninstall_requested","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-app_uninstall_requested.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-app_uninstall_requested","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-app_uninstall_requested","$JS.API.CONSUMER.DELETE.CATALYST_ORG.provisioning-catalyst-tenant-created","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-created.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-created","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-created","$JS.API.CONSUMER.DELETE.CATALYST_ORG.provisioning-catalyst-tenant-deleted","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-deleted.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-deleted","$JS.API.CONSUMER.DELETE.CATALYST_ORG.provisioning-catalyst-tenant-order_applied","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-order_applied.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-order_applied","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-order_applied","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-members-cleanup-catalyst-tenant-deleted","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-members-cleanup-catalyst-tenant-deleted.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-members-cleanup-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-members-cleanup-catalyst-tenant-deleted","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-app_failed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-app_failed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-app_failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-app_failed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-app_ready","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-app_ready.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-app_ready","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-app_ready","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-app_removed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-app_removed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-app_removed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-app_removed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-completed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-completed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-completed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-completed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-failed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-failed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-failed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-order_ended","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-order_ended.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-order_ended","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-order_ended","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-org_create_failed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-org_create_failed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-org_create_failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-org_create_failed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-tenant_failed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-tenant_failed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-tenant_failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-tenant_failed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-tenant_removed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-tenant_removed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-tenant_removed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-tenant_removed"]},"subscribe":{"allow":["_INBOX_catalyst-api.>","catalyst.provision.*","catalyst.tenant.app_install_requested","catalyst.tenant.app_uninstall_requested"]}}
+        }
+        {
+          user: "chargeback"
+          password: $BUS_PASSWORD_CHARGEBACK
+          permissions: {"publish":{"allow":["catalyst.entitlement.decision.v1","catalyst.erasure.answered.v1","catalyst.offer.published.v1","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.CONSUMER.CREATE.CATALYST_ORG.chargeback-usage.catalyst.usage.recorded.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.chargeback-usage","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.chargeback-usage","$JS.ACK.CATALYST_ORG.chargeback-usage.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.chargeback-erasure.catalyst.erasure.requested.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.chargeback-erasure","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.chargeback-erasure","$JS.ACK.CATALYST_ORG.chargeback-erasure.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.chargeback-wallet.catalyst.wallet.credited.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.chargeback-wallet","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.chargeback-wallet","$JS.ACK.CATALYST_ORG.chargeback-wallet.>"]},"subscribe":{"allow":["_INBOX_chargeback.>"]}}
+        }
+        {
+          user: "domain"
+          password: $BUS_PASSWORD_DOMAIN
+          permissions: {"publish":{"allow":["catalyst.domain.registered","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.CONSUMER.CREATE.CATALYST_ORG.domain-tenant-events-catalyst-tenant-deleted.catalyst.tenant.deleted","$JS.API.CONSUMER.INFO.CATALYST_ORG.domain-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.domain-tenant-events-catalyst-tenant-deleted","$JS.ACK.CATALYST_ORG.domain-tenant-events-catalyst-tenant-deleted.>"]},"subscribe":{"allow":["_INBOX_domain.>"]}}
+        }
+        {
+          user: "falcosidekick"
+          password: $BUS_PASSWORD_FALCOSIDEKICK
+          permissions: {"publish":{"allow":["catalyst.security.runtime_detected.v1"]},"subscribe":{"allow":["_INBOX_falcosidekick.>"]}}
+        }
+        {
+          user: "function-test"
+          password: $BUS_PASSWORD_FUNCTION_TEST
+          permissions: {"publish":{"allow":["function-test.probe","$JS.API.INFO","$JS.API.STREAM.*.FUNCTION_TEST","$JS.API.STREAM.MSG.GET.FUNCTION_TEST","$JS.API.CONSUMER.*.FUNCTION_TEST.>","$JS.API.CONSUMER.DURABLE.CREATE.FUNCTION_TEST.reader","$JS.API.CONSUMER.MSG.NEXT.FUNCTION_TEST.reader","$JS.ACK.FUNCTION_TEST.>"]},"subscribe":{"allow":["_INBOX_function-test.>"]}}
+        }
+        {
+          user: "machine-controller"
+          password: $BUS_PASSWORD_MACHINE_CONTROLLER
+          permissions: {"publish":{"allow":["$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.CONSUMER.CREATE.CATALYST_ORG.*.catalyst.migration.vm_phase_changed.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.*","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.*","$JS.API.CONSUMER.DELETE.CATALYST_ORG.*"],"deny":["$JS.API.CONSUMER.DELETE.CATALYST_ORG.auth-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.CREATE.CATALYST_ORG.auth-erasure-requests-catalyst-erasure-requested-v1.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.auth-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.auth-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.DELETE.CATALYST_ORG.billing-erasure-answers-catalyst-erasure-answered-v1","$JS.API.CONSUMER.CREATE.CATALYST_ORG.billing-erasure-answers-catalyst-erasure-answered-v1.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.billing-erasure-answers-catalyst-erasure-answered-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.billing-erasure-answers-catalyst-erasure-answered-v1","$JS.API.CONSUMER.DELETE.CATALYST_ORG.billing-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.CREATE.CATALYST_ORG.billing-erasure-requests-catalyst-erasure-requested-v1.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.billing-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.billing-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.DELETE.CATALYST_ORG.billing-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.CREATE.CATALYST_ORG.billing-tenant-events-catalyst-tenant-deleted.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.billing-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.billing-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.DELETE.CATALYST_ORG.catalyst-api-access-hold","$JS.API.CONSUMER.CREATE.CATALYST_ORG.catalyst-api-access-hold.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.catalyst-api-access-hold","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.catalyst-api-access-hold","$JS.API.CONSUMER.DELETE.CATALYST_ORG.catalyst-api-entitlement","$JS.API.CONSUMER.CREATE.CATALYST_ORG.catalyst-api-entitlement.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.catalyst-api-entitlement","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.catalyst-api-entitlement","$JS.API.CONSUMER.DELETE.CATALYST_ORG.catalyst-api-offer","$JS.API.CONSUMER.CREATE.CATALYST_ORG.catalyst-api-offer.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.catalyst-api-offer","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.catalyst-api-offer","$JS.API.CONSUMER.DELETE.CATALYST_ORG.chargeback-erasure","$JS.API.CONSUMER.CREATE.CATALYST_ORG.chargeback-erasure.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.chargeback-erasure","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.chargeback-erasure","$JS.API.CONSUMER.DELETE.CATALYST_ORG.chargeback-usage","$JS.API.CONSUMER.CREATE.CATALYST_ORG.chargeback-usage.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.chargeback-usage","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.chargeback-usage","$JS.API.CONSUMER.DELETE.CATALYST_ORG.chargeback-wallet","$JS.API.CONSUMER.CREATE.CATALYST_ORG.chargeback-wallet.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.chargeback-wallet","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.chargeback-wallet","$JS.API.CONSUMER.DELETE.CATALYST_ORG.domain-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.CREATE.CATALYST_ORG.domain-tenant-events-catalyst-tenant-deleted.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.domain-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.domain-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notices-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notices-erasure-requests-catalyst-erasure-requested-v1.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notices-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notices-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notices-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notices-tenant-events-catalyst-tenant-deleted.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notices-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notices-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-billing-order-placed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-billing-order-placed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-billing-order-placed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-billing-order-placed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-domain-registered","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-domain-registered.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-domain-registered","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-domain-registered","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-domain-removed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-domain-removed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-domain-removed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-domain-removed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-domain-verified","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-domain-verified.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-domain-verified","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-domain-verified","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-member-invited","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-member-invited.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-member-invited","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-member-invited","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-payment-received","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-payment-received.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-payment-received","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-payment-received","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-provision-completed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-provision-completed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-provision-completed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-provision-completed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-provision-failed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-provision-failed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-provision-failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-provision-failed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-provision-org_create_failed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-provision-org_create_failed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-provision-org_create_failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-provision-org_create_failed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-provision-started","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-provision-started.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-provision-started","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-provision-started","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-tenant-app_result-v1","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-tenant-app_result-v1.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-tenant-app_result-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-tenant-app_result-v1","$JS.API.CONSUMER.DELETE.CATALYST_ORG.notification-catalyst-user-login","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-user-login.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-user-login","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-user-login","$JS.API.CONSUMER.DELETE.CATALYST_ORG.organization-controller-order-placed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.organization-controller-order-placed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.organization-controller-order-placed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.organization-controller-order-placed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.organization-controller-tenant-created","$JS.API.CONSUMER.CREATE.CATALYST_ORG.organization-controller-tenant-created.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.organization-controller-tenant-created","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.organization-controller-tenant-created","$JS.API.CONSUMER.DELETE.CATALYST_ORG.provisioning-catalyst-billing-order-placed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-billing-order-placed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-billing-order-placed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-billing-order-placed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.provisioning-catalyst-tenant-app_install_requested","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-app_install_requested.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-app_install_requested","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-app_install_requested","$JS.API.CONSUMER.DELETE.CATALYST_ORG.provisioning-catalyst-tenant-app_uninstall_requested","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-app_uninstall_requested.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-app_uninstall_requested","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-app_uninstall_requested","$JS.API.CONSUMER.DELETE.CATALYST_ORG.provisioning-catalyst-tenant-created","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-created.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-created","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-created","$JS.API.CONSUMER.DELETE.CATALYST_ORG.provisioning-catalyst-tenant-deleted","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-deleted.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-deleted","$JS.API.CONSUMER.DELETE.CATALYST_ORG.provisioning-catalyst-tenant-order_applied","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-order_applied.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-order_applied","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-order_applied","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-members-cleanup-catalyst-tenant-deleted","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-members-cleanup-catalyst-tenant-deleted.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-members-cleanup-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-members-cleanup-catalyst-tenant-deleted","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-app_failed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-app_failed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-app_failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-app_failed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-app_ready","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-app_ready.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-app_ready","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-app_ready","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-app_removed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-app_removed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-app_removed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-app_removed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-completed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-completed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-completed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-completed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-failed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-failed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-failed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-order_ended","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-order_ended.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-order_ended","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-order_ended","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-org_create_failed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-org_create_failed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-org_create_failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-org_create_failed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-tenant_failed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-tenant_failed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-tenant_failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-tenant_failed","$JS.API.CONSUMER.DELETE.CATALYST_ORG.tenant-service-catalyst-provision-tenant_removed","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-tenant_removed.>","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-tenant_removed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-tenant_removed"]},"subscribe":{"allow":["_INBOX_machine-controller.>"]}}
+        }
+        {
+          user: "model-meter"
+          password: $BUS_PASSWORD_MODEL_METER
+          permissions: {"publish":{"allow":["catalyst.usage.recorded.v1"]},"subscribe":{"allow":["_INBOX_model-meter.>"]}}
+        }
+        {
+          user: "notification"
+          password: $BUS_PASSWORD_NOTIFICATION
+          permissions: {"publish":{"allow":["catalyst.erasure.answered.v1","catalyst.notification.accepted.v1","catalyst.notification.delivery_changed.v1","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notices-tenant-events-catalyst-tenant-deleted.catalyst.tenant.deleted","$JS.API.CONSUMER.INFO.CATALYST_ORG.notices-tenant-events-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notices-tenant-events-catalyst-tenant-deleted","$JS.ACK.CATALYST_ORG.notices-tenant-events-catalyst-tenant-deleted.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notices-erasure-requests-catalyst-erasure-requested-v1.catalyst.erasure.requested.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.notices-erasure-requests-catalyst-erasure-requested-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notices-erasure-requests-catalyst-erasure-requested-v1","$JS.ACK.CATALYST_ORG.notices-erasure-requests-catalyst-erasure-requested-v1.>"]},"subscribe":{"allow":["_INBOX_notification.>"]}}
+        }
+        {
+          user: "org-notification"
+          password: $BUS_PASSWORD_ORG_NOTIFICATION
+          permissions: {"publish":{"allow":["$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-billing-order-placed.catalyst.billing.order.placed","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-billing-order-placed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-billing-order-placed","$JS.ACK.CATALYST_ORG.notification-catalyst-billing-order-placed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-domain-registered.catalyst.domain.registered","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-domain-registered","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-domain-registered","$JS.ACK.CATALYST_ORG.notification-catalyst-domain-registered.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-domain-removed.catalyst.domain.removed","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-domain-removed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-domain-removed","$JS.ACK.CATALYST_ORG.notification-catalyst-domain-removed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-domain-verified.catalyst.domain.verified","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-domain-verified","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-domain-verified","$JS.ACK.CATALYST_ORG.notification-catalyst-domain-verified.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-member-invited.catalyst.member.invited","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-member-invited","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-member-invited","$JS.ACK.CATALYST_ORG.notification-catalyst-member-invited.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-payment-received.catalyst.payment.received","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-payment-received","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-payment-received","$JS.ACK.CATALYST_ORG.notification-catalyst-payment-received.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-provision-completed.catalyst.provision.completed","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-provision-completed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-provision-completed","$JS.ACK.CATALYST_ORG.notification-catalyst-provision-completed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-provision-failed.catalyst.provision.failed","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-provision-failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-provision-failed","$JS.ACK.CATALYST_ORG.notification-catalyst-provision-failed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-provision-org_create_failed.catalyst.provision.org_create_failed","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-provision-org_create_failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-provision-org_create_failed","$JS.ACK.CATALYST_ORG.notification-catalyst-provision-org_create_failed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-provision-started.catalyst.provision.started","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-provision-started","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-provision-started","$JS.ACK.CATALYST_ORG.notification-catalyst-provision-started.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-tenant-app_result-v1.catalyst.tenant.app_result.v1","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-tenant-app_result-v1","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-tenant-app_result-v1","$JS.ACK.CATALYST_ORG.notification-catalyst-tenant-app_result-v1.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.notification-catalyst-user-login.catalyst.user.login","$JS.API.CONSUMER.INFO.CATALYST_ORG.notification-catalyst-user-login","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.notification-catalyst-user-login","$JS.ACK.CATALYST_ORG.notification-catalyst-user-login.>"]},"subscribe":{"allow":["_INBOX_org-notification.>"]}}
+        }
+        {
+          user: "organization-controller"
+          password: $BUS_PASSWORD_ORGANIZATION_CONTROLLER
+          permissions: {"publish":{"allow":["catalyst.tenant.deleted","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.CONSUMER.CREATE.CATALYST_ORG.organization-controller-tenant-created.catalyst.tenant.created","$JS.API.CONSUMER.INFO.CATALYST_ORG.organization-controller-tenant-created","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.organization-controller-tenant-created","$JS.ACK.CATALYST_ORG.organization-controller-tenant-created.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.organization-controller-order-placed.catalyst.billing.order.placed","$JS.API.CONSUMER.INFO.CATALYST_ORG.organization-controller-order-placed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.organization-controller-order-placed","$JS.ACK.CATALYST_ORG.organization-controller-order-placed.>"]},"subscribe":{"allow":["_INBOX_organization-controller.>"]}}
+        }
+        {
+          user: "organizations"
+          password: $BUS_PASSWORD_ORGANIZATIONS
+          permissions: {"publish":{"allow":["catalyst.tenant.app_install_requested","catalyst.tenant.app_result.v1","catalyst.tenant.app_uninstall_requested","catalyst.tenant.created","catalyst.tenant.deleted","catalyst.tenant.order_applied","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-app_failed.catalyst.provision.app_failed","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-app_failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-app_failed","$JS.ACK.CATALYST_ORG.tenant-service-catalyst-provision-app_failed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-app_ready.catalyst.provision.app_ready","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-app_ready","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-app_ready","$JS.ACK.CATALYST_ORG.tenant-service-catalyst-provision-app_ready.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-app_removed.catalyst.provision.app_removed","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-app_removed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-app_removed","$JS.ACK.CATALYST_ORG.tenant-service-catalyst-provision-app_removed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-completed.catalyst.provision.completed","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-completed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-completed","$JS.ACK.CATALYST_ORG.tenant-service-catalyst-provision-completed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-failed.catalyst.provision.failed","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-failed","$JS.ACK.CATALYST_ORG.tenant-service-catalyst-provision-failed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-order_ended.catalyst.provision.order_ended","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-order_ended","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-order_ended","$JS.ACK.CATALYST_ORG.tenant-service-catalyst-provision-order_ended.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-org_create_failed.catalyst.provision.org_create_failed","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-org_create_failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-org_create_failed","$JS.ACK.CATALYST_ORG.tenant-service-catalyst-provision-org_create_failed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-tenant_failed.catalyst.provision.tenant_failed","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-tenant_failed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-tenant_failed","$JS.ACK.CATALYST_ORG.tenant-service-catalyst-provision-tenant_failed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-service-catalyst-provision-tenant_removed.catalyst.provision.tenant_removed","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-service-catalyst-provision-tenant_removed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-service-catalyst-provision-tenant_removed","$JS.ACK.CATALYST_ORG.tenant-service-catalyst-provision-tenant_removed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.tenant-members-cleanup-catalyst-tenant-deleted.catalyst.tenant.deleted","$JS.API.CONSUMER.INFO.CATALYST_ORG.tenant-members-cleanup-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.tenant-members-cleanup-catalyst-tenant-deleted","$JS.ACK.CATALYST_ORG.tenant-members-cleanup-catalyst-tenant-deleted.>"]},"subscribe":{"allow":["_INBOX_organizations.>"]}}
+        }
+        {
+          user: "provisioning"
+          password: $BUS_PASSWORD_PROVISIONING
+          permissions: {"publish":{"allow":["catalyst.provision.app_failed","catalyst.provision.app_ready","catalyst.provision.app_removed","catalyst.provision.completed","catalyst.provision.failed","catalyst.provision.order_ended","catalyst.provision.org_create_failed","catalyst.provision.org_created","catalyst.provision.started","catalyst.provision.step","catalyst.provision.tenant_failed","catalyst.provision.tenant_removed","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-billing-order-placed.catalyst.billing.order.placed","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-billing-order-placed","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-billing-order-placed","$JS.ACK.CATALYST_ORG.provisioning-catalyst-billing-order-placed.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-app_install_requested.catalyst.tenant.app_install_requested","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-app_install_requested","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-app_install_requested","$JS.ACK.CATALYST_ORG.provisioning-catalyst-tenant-app_install_requested.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-app_uninstall_requested.catalyst.tenant.app_uninstall_requested","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-app_uninstall_requested","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-app_uninstall_requested","$JS.ACK.CATALYST_ORG.provisioning-catalyst-tenant-app_uninstall_requested.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-created.catalyst.tenant.created","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-created","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-created","$JS.ACK.CATALYST_ORG.provisioning-catalyst-tenant-created.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-deleted.catalyst.tenant.deleted","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-deleted","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-deleted","$JS.ACK.CATALYST_ORG.provisioning-catalyst-tenant-deleted.>","$JS.API.CONSUMER.CREATE.CATALYST_ORG.provisioning-catalyst-tenant-order_applied.catalyst.tenant.order_applied","$JS.API.CONSUMER.INFO.CATALYST_ORG.provisioning-catalyst-tenant-order_applied","$JS.API.CONSUMER.MSG.NEXT.CATALYST_ORG.provisioning-catalyst-tenant-order_applied","$JS.ACK.CATALYST_ORG.provisioning-catalyst-tenant-order_applied.>"]},"subscribe":{"allow":["_INBOX_provisioning.>"]}}
+        }
+        {
+          user: "stream-controller"
+          password: $BUS_PASSWORD_STREAM_CONTROLLER
+          permissions: {"publish":{"allow":["$JS.API.INFO","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.STREAM.CREATE.CATALYST_ORG","$JS.API.STREAM.UPDATE.CATALYST_ORG"]},"subscribe":{"allow":["_INBOX_stream-controller.>"]}}
+        }
+        {
+          user: "vm-migration-controller"
+          password: $BUS_PASSWORD_VM_MIGRATION_CONTROLLER
+          permissions: {"publish":{"allow":["catalyst.migration.alert.v1","catalyst.migration.vm_phase_changed.v1"]},"subscribe":{"allow":["_INBOX_vm-migration-controller.>"]}}
+        }
+      ]
+    }
 ---
 # Source: bp-nats-jetstream/charts/nack/templates/rbac-jetstream-controller.yml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -392,7 +786,8 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: a93f31b988c27436ba4367a75866fdb10617ddb4cb261e26024ba80f2604ac31
+        catalyst.openova.io/bus-accounts: 0ad209b7bb88e5323a1b3b7df6f0f283e0655948a700898334fc1b7cf3b110bd
+        checksum/config: 4ca49b89f1aa66cf98c21c2c5c0a6d511eff83b7044cbd522a2bb38209d63598
       labels:
         app.kubernetes.io/component: nats
         app.kubernetes.io/instance: nats-jetstream
@@ -401,10 +796,57 @@ spec:
         app.kubernetes.io/version: 2.10.16
         helm.sh/chart: nats-1.2.0
     spec:
+      automountServiceAccountToken: false
       containers:
       - args:
-        - --config
-        - /etc/nats-config/nats.conf
+        - |-
+          set -eu
+          while IFS='=' read -r var file; do
+            [ -n "$var" ] || continue
+            [ -r "/var/run/secrets/openova/$file" ] || { echo "openova: secret file $file is not mounted" >&2; exit 78; }
+            export "$var=$(cat "/var/run/secrets/openova/$file")"
+          done <<'OPENOVA_ENV_MAP'
+          BUS_PASSWORD_ACCESS_CONTROLLER=access-controller
+          BUS_PASSWORD_ALERT_RELAY=alert-relay
+          BUS_PASSWORD_AUTH=auth
+          BUS_PASSWORD_BILLING=billing
+          BUS_PASSWORD_CATALYST_API=catalyst-api
+          BUS_PASSWORD_CHARGEBACK=chargeback
+          BUS_PASSWORD_DOMAIN=domain
+          BUS_PASSWORD_FALCOSIDEKICK=falcosidekick
+          BUS_PASSWORD_FUNCTION_TEST=function-test
+          BUS_PASSWORD_MACHINE_CONTROLLER=machine-controller
+          BUS_PASSWORD_MODEL_METER=model-meter
+          BUS_PASSWORD_NOTIFICATION=notification
+          BUS_PASSWORD_ORGANIZATIONS=organizations
+          BUS_PASSWORD_ORGANIZATION_CONTROLLER=organization-controller
+          BUS_PASSWORD_ORG_NOTIFICATION=org-notification
+          BUS_PASSWORD_PROVISIONING=provisioning
+          BUS_PASSWORD_STREAM_CONTROLLER=stream-controller
+          BUS_PASSWORD_VM_MIGRATION_CONTROLLER=vm-migration-controller
+          OPENOVA_ENV_MAP
+          export BUS_PASSWORD_ACCESS_CONTROLLER="\"${BUS_PASSWORD_ACCESS_CONTROLLER}\""
+          export BUS_PASSWORD_ALERT_RELAY="\"${BUS_PASSWORD_ALERT_RELAY}\""
+          export BUS_PASSWORD_AUTH="\"${BUS_PASSWORD_AUTH}\""
+          export BUS_PASSWORD_BILLING="\"${BUS_PASSWORD_BILLING}\""
+          export BUS_PASSWORD_CATALYST_API="\"${BUS_PASSWORD_CATALYST_API}\""
+          export BUS_PASSWORD_CHARGEBACK="\"${BUS_PASSWORD_CHARGEBACK}\""
+          export BUS_PASSWORD_DOMAIN="\"${BUS_PASSWORD_DOMAIN}\""
+          export BUS_PASSWORD_FALCOSIDEKICK="\"${BUS_PASSWORD_FALCOSIDEKICK}\""
+          export BUS_PASSWORD_FUNCTION_TEST="\"${BUS_PASSWORD_FUNCTION_TEST}\""
+          export BUS_PASSWORD_MACHINE_CONTROLLER="\"${BUS_PASSWORD_MACHINE_CONTROLLER}\""
+          export BUS_PASSWORD_MODEL_METER="\"${BUS_PASSWORD_MODEL_METER}\""
+          export BUS_PASSWORD_NOTIFICATION="\"${BUS_PASSWORD_NOTIFICATION}\""
+          export BUS_PASSWORD_ORG_NOTIFICATION="\"${BUS_PASSWORD_ORG_NOTIFICATION}\""
+          export BUS_PASSWORD_ORGANIZATION_CONTROLLER="\"${BUS_PASSWORD_ORGANIZATION_CONTROLLER}\""
+          export BUS_PASSWORD_ORGANIZATIONS="\"${BUS_PASSWORD_ORGANIZATIONS}\""
+          export BUS_PASSWORD_PROVISIONING="\"${BUS_PASSWORD_PROVISIONING}\""
+          export BUS_PASSWORD_STREAM_CONTROLLER="\"${BUS_PASSWORD_STREAM_CONTROLLER}\""
+          export BUS_PASSWORD_VM_MIGRATION_CONTROLLER="\"${BUS_PASSWORD_VM_MIGRATION_CONTROLLER}\""
+          exec 'nats-server' '--config' '/etc/nats-config/nats.conf'
+        command:
+        - /bin/sh
+        - -c
         env:
         - name: POD_NAME
           valueFrom:
@@ -469,11 +911,19 @@ spec:
           name: pid
         - mountPath: /data
           name: nats-jetstream-js
+        - mountPath: /etc/nats-bus
+          name: bus-accounts
+          readOnly: true
+        - mountPath: /var/run/secrets/openova
+          name: bus-passwords
+          readOnly: true
       - args:
         - -pid
         - /var/run/nats/nats.pid
         - -config
         - /etc/nats-config/nats.conf
+        - -config
+        - /etc/nats-bus/accounts.conf
         image: REGISTRY/proxy-dockerhub/natsio/nats-server-config-reloader:0.14.3
         livenessProbe:
           exec:
@@ -507,7 +957,11 @@ spec:
           name: pid
         - mountPath: /etc/nats-config
           name: config
+        - mountPath: /etc/nats-bus
+          name: bus-accounts
+          readOnly: true
       enableServiceLinks: false
+      serviceAccountName: nats-jetstream
       shareProcessNamespace: true
       terminationGracePeriodSeconds: 60
       volumes:
@@ -516,6 +970,15 @@ spec:
         name: config
       - emptyDir: {}
         name: pid
+      - configMap:
+          name: nats-jetstream-accounts
+        name: bus-accounts
+      - csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: nats-jetstream-accounts
+        name: bus-passwords
   volumeClaimTemplates:
   - metadata:
       name: nats-jetstream-js
@@ -525,6 +988,319 @@ spec:
       resources:
         requests:
           storage: 10Gi
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nats-jetstream-secrets-birth-82e912a4c3
+  namespace: "nats-system"
+  labels:
+    app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: "nats-jetstream"
+    secrets.openova.io/library: secrets-lib
+spec:
+  backoffLimit: 6
+  # No deadline: its Pod waits for this region's store to bind its
+  # ServiceAccount (birth.sh step 1) however late, and writes nothing before.
+  # Exit 3: something was written and the run failed after it. A retry could
+  # write a second value; the Job ends and the epoch is raised instead.
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: birth
+          operator: In
+          values: [3]
+  template:
+    metadata:
+      # No instance label here: a policy or Service of the product that selects
+      # on the instance alone would take this Pod for one of its own.
+      labels:
+        app.kubernetes.io/name: secrets-birth
+        secrets.openova.io/library: secrets-lib
+    spec:
+      restartPolicy: Never
+      serviceAccountName: nats-jetstream-secrets-birth
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: birth
+          image: "REGISTRY/proxy-dockerhub/curlimages/curl:8.10.1"
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh"]
+          args: ["/etc/secrets-birth/plan/birth.sh"]
+          env:
+            - {name: BAO_ADDR, value: "https://openbao.openbao.svc.cluster.local:8202"}
+            - {name: BAO_CACERT, value: /etc/openbao-listener/ca.crt}
+            - {name: BAO_K8S_AUTH_PATH, value: kubernetes}
+            - {name: BAO_ROLE, value: secrets-birth}
+            - {name: JWT_FILE, value: /var/run/secrets/openova-birth/jwt}
+            - {name: SELF_REGION, value: ""}
+            - {name: PEERS, value: ""}
+            - {name: PEER_ROLE, value: "secrets-birth-nats-system"}
+            - {name: PEER_OIDC_ROLE, value: "openbao-peer-birth-nats-system"}
+            - {name: PLAN_FILE, value: /etc/secrets-birth/plan/plan}
+            - {name: WORK_DIR, value: /work}
+            - {name: MOUNT, value: mounted}
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "200m"
+              memory: "64Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: plan, mountPath: /etc/secrets-birth/plan, readOnly: true}
+            - {name: jwt, mountPath: /var/run/secrets/openova-birth, readOnly: true}
+            - {name: work, mountPath: /work}
+            - {name: openbao-ca, mountPath: /etc/openbao-listener, readOnly: true}
+            - {name: copy-0, mountPath: /etc/secrets-birth/copy-0, readOnly: true}
+      volumes:
+        - name: plan
+          configMap:
+            name: nats-jetstream-secrets-birth-82e912a4c3
+        - name: jwt
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 600
+                  path: jwt
+        - name: openbao-ca
+          configMap:
+            name: nats-jetstream-secrets-birth-openbao-ca
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: work
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: copy-0
+          secret:
+            secretName: bus-stream-controller
+            items:
+              - {key: password, path: password}
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+# The login of the JetStream controller; the Stream object names it.
+apiVersion: jetstream.nats.io/v1beta2
+kind: Account
+metadata:
+  name: stream-controller
+  labels:
+    app.kubernetes.io/name: nats-jetstream
+    app.kubernetes.io/instance: nats-jetstream
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: messaging
+    app.kubernetes.io/part-of: catalyst
+    catalyst.openova.io/blueprint: bp-nats-jetstream
+    catalyst.openova.io/blueprint-version: "-"
+spec:
+  name: stream-controller
+  user:
+    secret:
+      name: bus-stream-controller
+    user: username
+    password: password
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: bus-stream-controller
+  namespace: "nats-system"
+  labels:
+    secrets.openova.io/library: secrets-lib
+  annotations:
+    secrets.openova.io/register-id: "bus-stream-controller"
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: openbao
+  target:
+    name: bus-stream-controller
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      data:
+        "password": "{{ .password }}"
+        "username": "stream-controller"
+  data:
+    - secretKey: password
+      remoteRef:
+        key: openova/apps/nats-system/bus-stream-controller/e1
+        property: password
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: bus-stream-controller-e1
+  namespace: "nats-system"
+  labels:
+    secrets.openova.io/library: secrets-lib
+spec:
+  length: 32
+  digits: 6
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata:
+  name: bus-stream-controller-e1
+  namespace: "nats-system"
+  labels:
+    secrets.openova.io/library: secrets-lib
+spec:
+  refreshInterval: 1h
+  updatePolicy: IfNotExists
+  deletionPolicy: None
+  secretStoreRefs:
+    - kind: SecretStore
+      name: openbao
+  selector:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
+      name: bus-stream-controller-e1
+  data:
+    - match:
+        secretKey: password
+        remoteRef:
+          remoteKey: openova/apps/nats-system/bus-stream-controller/e1
+          property: password
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: nats-jetstream-accounts
+  namespace: nats-system
+  labels:
+    app.kubernetes.io/name: nats-jetstream
+    app.kubernetes.io/instance: nats-jetstream
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: messaging
+    app.kubernetes.io/part-of: catalyst
+    catalyst.openova.io/blueprint: bp-nats-jetstream
+    catalyst.openova.io/blueprint-version: "-"
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: "https://openbao.openbao.svc.cluster.local:8202"
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: access-controller
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/guacamole/access-controller/bus-access-controller/e1
+        secretKey: password
+      - objectName: alert-relay
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/mimir/alert-relay/bus-alert-relay/e1
+        secretKey: password
+      - objectName: auth
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/org-services/auth/bus-auth/e1
+        secretKey: password
+      - objectName: billing
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/org-services/billing/bus-billing/e1
+        secretKey: password
+      - objectName: catalyst-api
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/catalyst-system/catalyst-api-cutover-driver/bus-catalyst-api/e1
+        secretKey: password
+      - objectName: chargeback
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/chargeback/chargeback/bus-chargeback/e1
+        secretKey: password
+      - objectName: domain
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/org-services/domain/bus-domain/e1
+        secretKey: password
+      - objectName: falcosidekick
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/falco/falco-falcosidekick/bus-falcosidekick/e1
+        secretKey: password
+      - objectName: function-test
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/nats-system/nats-function-test/bus-function-test/e1
+        secretKey: password
+      - objectName: machine-controller
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/machine-ops/machine-controller-operations/bus-machine-controller/e1
+        secretKey: password
+      - objectName: model-meter
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/model-gateway/model-meter/bus-model-meter/e1
+        secretKey: password
+      - objectName: notification
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/notification/notification/bus-notification/e1
+        secretKey: password
+      - objectName: org-notification
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/org-services/notification/bus-org-notification/e1
+        secretKey: password
+      - objectName: organization-controller
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/catalyst-system/catalyst-organization-controller/bus-organization-controller/e1
+        secretKey: password
+      - objectName: organizations
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/org-services/organizations/bus-organizations/e1
+        secretKey: password
+      - objectName: provisioning
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/org-services/provisioning/bus-provisioning/e1
+        secretKey: password
+      - objectName: stream-controller
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/bus-stream-controller/e1
+        secretKey: password
+      - objectName: vm-migration-controller
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/vm-migration-system/vm-migration-controller/bus-vm-migration-controller/e1
+        secretKey: password
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: function-test-bus-e1
+  namespace: nats-system
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: "https://openbao.openbao.svc.cluster.local:8202"
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: password
+        secretPath: mounted/data/nats-system/sa/nats-jetstream/for/nats-system/nats-function-test/bus-function-test/e1
+        secretKey: password
+---
+# Source: bp-nats-jetstream/templates/bus-accounts.yaml
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: openbao
+  namespace: "nats-system"
+  labels:
+    secrets.openova.io/library: secrets-lib
+spec:
+  provider:
+    vault:
+      server: "https://openbao.openbao.svc.cluster.local:8202"
+      caProvider:
+        type: ConfigMap
+        name: openbao-listener-trust
+        key: ca.crt
+      path: secret
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: eso-ns
+          serviceAccountRef:
+            name: eso-reader
 ---
 # Source: bp-nats-jetstream/templates/streams.yaml
 apiVersion: jetstream.nats.io/v1beta2
@@ -538,9 +1314,11 @@ metadata:
     app.kubernetes.io/component: messaging
     app.kubernetes.io/part-of: catalyst
     catalyst.openova.io/blueprint: bp-nats-jetstream
-    catalyst.openova.io/blueprint-version: "1.3.15"
+    catalyst.openova.io/blueprint-version: "-"
 spec:
   name: CATALYST_ORG
+  # The controller signs in as the account stream-controller (bus-accounts.yaml).
+  account: stream-controller
   subjects: ["catalyst.>"]
   storage: file
   retention: limits
@@ -652,6 +1430,7 @@ spec:
     spec:
       restartPolicy: OnFailure
       automountServiceAccountToken: false
+      serviceAccountName: nats-function-test
       containers:
         - name: function-test
           terminationMessagePolicy: FallbackToLogsOnError
@@ -667,23 +1446,44 @@ spec:
           env:
             - name: NATS_URL
               value: "nats://nats-jetstream.nats-system.svc.cluster.local:4222"
+            - name: NATS_USER
+              value: function-test
+            - name: NATS_SIGNIN_FILE
+              value: /var/run/secrets/openova-bus/password
+          volumeMounts:
+            - name: bus-password
+              mountPath: /var/run/secrets/openova-bus
+              readOnly: true
           command: ["/bin/sh", "-c"]
           args:
             - |
               set -u
               fail() { echo "FUNCTION-TEST fail bp-nats-jetstream $1"; exit 1; }
               oneline() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-200; }
+              # The nats tool reads both variables; the password is on no command line.
+              NATS_PASSWORD="$(cat "${NATS_SIGNIN_FILE}")" || fail "the password of the account ${NATS_USER} is not mounted"
+              export NATS_PASSWORD
+              # The account reads its own inbox only.
+              nats() { command nats --inbox-prefix "_INBOX_${NATS_USER}" "$@"; }
               start="$(date +%s)"
               id="${start}_$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
-              stream="FUNCTION_TEST_${id}"
-              subject="function-test.${id}"
+              stream="FUNCTION_TEST"
+              subject="function-test.probe"
               body="function test message ${id}"
+              # The stream of a run that ended before its last step.
+              nats --server "${NATS_URL}" stream rm "${stream}" -f >/dev/null 2>&1
               until out="$(nats --server "${NATS_URL}" stream add "${stream}" --subjects "${subject}" --storage file --replicas 1 --defaults 2>&1)"; do
                 [ "$(( $(date +%s) - start ))" -lt 240 ] || fail "stream add on ${NATS_URL} failed for 240 seconds: $(oneline "${out}")"
                 sleep 5
               done
               # From here every failure deletes the scratch stream, then fails.
               undo() { nats --server "${NATS_URL}" stream rm "${stream}" -f >/dev/null 2>&1; fail "$1"; }
+              # The same request without the credential: the server must refuse the connection.
+              out="$( (unset NATS_USER NATS_PASSWORD; command nats --server "${NATS_URL}" request "${subject}" "${body}" --raw) 2>&1)" && undo "a client without the credential was served: $(oneline "${out}")"
+              case "$(printf '%s' "${out}" | tr 'A-Z' 'a-z')" in
+                *"authorization violation"*) ;;
+                *) undo "a client without the credential was not refused by the server: $(oneline "${out}")" ;;
+              esac
               # A request to a stream subject is answered by JetStream with its acknowledgement: {"stream":"<name>","seq":<n>}.
               out="$(nats --server "${NATS_URL}" request "${subject}" "${body}" --raw 2>&1)" || undo "publish failed: $(oneline "${out}")"
               case "${out}" in
@@ -694,4 +1494,11 @@ spec:
               out="$(nats --server "${NATS_URL}" consumer next "${stream}" reader --count 1 --raw 2>/tmp/error)" || undo "consumer next failed: $(oneline "$(cat /tmp/error)")"
               [ "${out}" = "${body}" ] || undo "the pull consumer returned '$(oneline "${out}")', not the message published"
               out="$(nats --server "${NATS_URL}" stream rm "${stream}" -f 2>&1)" || fail "stream rm ${stream} failed: $(oneline "${out}")"
-              echo "FUNCTION-TEST pass bp-nats-jetstream stream ${stream} on ${NATS_URL} acknowledged one message, a pull consumer read it back, and the stream was deleted"
+              echo "FUNCTION-TEST pass bp-nats-jetstream stream ${stream} on ${NATS_URL} acknowledged one message, a pull consumer read it back, and the stream was deleted; a client without the credential was refused"
+      volumes:
+        - name: bus-password
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: function-test-bus-e1

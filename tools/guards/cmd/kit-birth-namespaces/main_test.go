@@ -17,7 +17,7 @@ func tree(t *testing.T, chartGS, slotGS, peerTrust, args string) string {
 	write(t, root, map[string]string{
 		"platform/x/chart/Chart.yaml":                "name: bp-x\n",
 		"platform/x/chart/values.yaml":               "gs: " + chartGS + "\n",
-		"platform/x/chart/templates/sub/g.yaml":      `{{ include "openova.generatedSecrets" (dict "ctx" . "secrets" .Values.gs "peers" (list)` + args + ") }}\n",
+		"platform/x/chart/templates/sub/g.yaml":      `{{ include "openova.generatedSecrets" (dict "ctx" . "secrets" .Values.gs "peers" $p` + args + ") }}\n",
 		slot08:                                       fmt.Sprintf(hr, "bp-openbao", "openbao", "{peerTrust: {selfRegion: a"+peerTrust+"}}"),
 		"clusters/_template/bootstrap-kit/20-x.yaml": fmt.Sprintf(hr, "bp-x", "acme", "{gs: "+slotGS+"}"),
 		"clusters/_template/providers/p/kit/k.yaml":  "kind: Kustomization\n",
@@ -67,7 +67,7 @@ func TestEveryRuleCanFail(t *testing.T) {
 		{"the include names its namespace", m, "{}", acme, ` "namespace" "other"`, 1, "namespace other holds"},
 		{"a listed namespace no value needs", off, "{}", acme, "", 1, "lists acme in peerTrust.birthNamespaces, where no kit chart"},
 		{"sharedAcrossRegions that is not a boolean", `{a: {delivery: mounted, epoch: 1, sharedAcrossRegions: "false"}}`, "{}", none, "", 1, "which is not a boolean"},
-		{"a namespace that is not a quoted name, in a kit chart", m, "{}", none, ` "namespace" $ns`, 1, unread + `"secrets" .Values.gs "peers" (list) "namespace" $ns) }} ` + cannot},
+		{"a namespace that is not a quoted name, in a kit chart", m, "{}", none, ` "namespace" $ns`, 1, unread + `"secrets" .Values.gs "peers" $p "namespace" $ns) }} ` + cannot},
 	} {
 		lines, code := judge(tree(t, c.chartGS, c.slotGS, c.peerTrust, c.args))
 		if out := strings.Join(lines, "\n"); code != c.code || !strings.Contains(out, c.want) {
@@ -83,7 +83,7 @@ func TestEveryRuleCanFail(t *testing.T) {
 	}
 	// SEC-264: an include that passes the secrets by another path is not judged in
 	// a chart the kit does not install (bp-y, no values.yaml), and is a finding in one it does.
-	other := `{{ include "openova.generatedSecrets" (dict "ctx" . "secrets" $gs "peers" (list)) }}` + "\n"
+	other := `{{ include "openova.generatedSecrets" (dict "ctx" . "secrets" $gs "peers" $p) }}` + "\n"
 	root = tree(t, m, "{}", acme, "")
 	write(t, root, map[string]string{"platform/y/chart/Chart.yaml": "name: bp-y\n", "platform/y/chart/templates/g.yaml": other})
 	if lines, code := judge(root); code != 0 || strings.Join(lines, "\n") != "1 include(s) of the library judged in kit releases; 1 namespace(s) need a peer birth role; 0 finding(s)." {
@@ -91,7 +91,14 @@ func TestEveryRuleCanFail(t *testing.T) {
 	}
 	root = tree(t, m, "{}", none, "")
 	write(t, root, map[string]string{"platform/x/chart/templates/sub/g.yaml": other})
-	if lines, code := judge(root); code != 1 || strings.Join(lines, "\n") != unread+`"secrets" $gs "peers" (list)) }} `+cannot+"\n1 include(s) of the library judged in kit releases; 0 namespace(s) need a peer birth role; 1 finding(s)." {
+	if lines, code := judge(root); code != 1 || strings.Join(lines, "\n") != unread+`"secrets" $gs "peers" $p) }} `+cannot+"\n1 include(s) of the library judged in kit releases; 0 namespace(s) need a peer birth role; 1 finding(s)." {
 		t.Errorf("another path in a kit chart: exit %d, want 1 and its one finding: %v", code, lines)
+	}
+	// SEC-664: the same include with the empty list as its peers writes no value at a peer.
+	for _, empty := range []string{"list", "(list)"} {
+		write(t, root, map[string]string{"platform/x/chart/templates/sub/g.yaml": strings.Replace(other, "$p", empty, 1)})
+		if lines, code := judge(root); code != 0 || strings.Join(lines, "\n") != "1 include(s) of the library judged in kit releases; 0 namespace(s) need a peer birth role; 0 finding(s)." {
+			t.Errorf("another path and %q as peers in a kit chart: exit %d, want 0: %v", empty, code, lines)
+		}
 	}
 }

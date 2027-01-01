@@ -4,7 +4,8 @@
 # Renders the chart with its default values and checks:
 #   1. exactly one Stream object renders, catalyst-org, with exactly the spec of
 #      contract C3: name CATALYST_ORG, subjects ["catalyst.>"], storage file,
-#      retention limits, maxAge "336h", replicas 1, discard old;
+#      retention limits, maxAge "336h", replicas 1, discard old, and the
+#      account stream-controller of the JetStream controller;
 #   2. no KeyValue bucket is named idempotency;
 #   3. the stream name equals the key `stream` of docs/contracts/C3-event-subjects.yaml;
 #   4. the Go code binds to the same stream: the constant StreamCatalystOrg in
@@ -32,7 +33,7 @@ import yaml
 
 render, root = sys.argv[1], sys.argv[2]
 want = {"name": "CATALYST_ORG", "subjects": ["catalyst.>"], "storage": "file",
-        "retention": "limits", "maxAge": "336h", "replicas": 1, "discard": "old"}
+        "retention": "limits", "maxAge": "336h", "replicas": 1, "discard": "old", "account": "stream-controller"}
 fails = []
 docs = [d for d in yaml.safe_load_all(open(render, encoding="utf-8")) if isinstance(d, dict)]
 streams = [d for d in docs if d.get("kind") == "Stream"]

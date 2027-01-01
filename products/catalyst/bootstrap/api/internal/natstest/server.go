@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -27,6 +28,8 @@ type Server struct {
 	URL string // the same after a Restart
 
 	bin, store string
+	config     string   // the file given with -c, empty without one
+	env        []string // added to the environment of the test for the server
 	port       int
 	log        *serverLog
 	cmd        *exec.Cmd
@@ -50,6 +53,21 @@ func Start(t testing.TB, store string) *Server {
 	}
 	return s
 }
+
+// StartConfig runs a server as Start does, with a configuration file and
+// variables (NAME=value) that the file reads. A Restart gives it both again.
+func StartConfig(t testing.TB, store, config string, env ...string) *Server {
+	t.Helper()
+	s := &Server{bin: Binary(t), store: store, hold: -1, config: config, env: env}
+	t.Cleanup(s.end)
+	if err := s.start(anyPort); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// Reload lets the running server read its configuration file again.
+func (s *Server) Reload() error { return s.cmd.Process.Signal(syscall.SIGHUP) }
 
 // Kill ends the server as a crash does. Its port stays taken for Restart, and
 // refuses connections until then.
@@ -75,8 +93,14 @@ func (s *Server) start(port int) error {
 	if s.store != "" {
 		args = append(args, "-js", "-sd", s.store)
 	}
+	if s.config != "" {
+		args = append(args, "-c", s.config)
+	}
 	log := &serverLog{ready: make(chan struct{})}
 	cmd := &exec.Cmd{Path: s.bin, Args: args, Stdout: log, Stderr: log}
+	if len(s.env) > 0 {
+		cmd.Env = append(os.Environ(), s.env...)
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start the NATS server: %w", err)
 	}

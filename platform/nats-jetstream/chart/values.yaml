@@ -37,6 +37,17 @@ nats:
       fileStore:
         pvc:
           size: 10Gi
+    # The accounts of the bus (templates/_bus.tpl, contract C3): the ConfigMap
+    # nats-jetstream-accounts, mounted beside the server's own configuration.
+    # The server reads an include relative to the file that names it.
+    merge:
+      accounts$include: ../nats-bus/accounts.conf
+  # The server's service account reads the accounts' passwords; its Pod gets no
+  # token of the API server.
+  serviceAccount:
+    enabled: true
+    merge:
+      automountServiceAccountToken: false
   container:
     # #4347 — the nats SERVER image must route through the Sovereign-local
     # Harbor dockerhub proxy so it satisfies the cluster-wide Kyverno
@@ -84,13 +95,45 @@ nats:
       resources:
         requests: { cpu: 100m, memory: 256Mi }
         limits: { memory: 1Gi }
+      # The server starts through the shim of platform/secrets-lib, which gives
+      # its configuration the mounted password of each account.
+      command:
+        $tplYaml: '{{ (include "catalyst-nats.busEntry" $ | fromYaml).command | toYaml }}'
+      args:
+        $tplYaml: '{{ (include "catalyst-nats.busEntry" $ | fromYaml).args | toYaml }}'
+    patch:
+      - op: add
+        path: /volumeMounts/-
+        value: { name: bus-accounts, mountPath: /etc/nats-bus, readOnly: true }
+      - op: add
+        path: /volumeMounts/-
+        value: { name: bus-passwords, mountPath: /var/run/secrets/openova, readOnly: true }
   # The subchart lets a member drain its clients for 10 s + 30 s (lame duck) and
   # sets no grace period, so the kubelet killed it after the default 30 s, in
   # the middle of the drain. 60 s lets the server end by itself.
   podTemplate:
     merge:
+      metadata:
+        annotations:
+          # A new account, password epoch or right starts the servers again, one
+          # after another.
+          catalyst.openova.io/bus-accounts:
+            $tplYaml: '{{ include "catalyst-nats.busChecksum" $ }}'
       spec:
         terminationGracePeriodSeconds: 60
+        automountServiceAccountToken: false
+    patch:
+      - op: add
+        path: /spec/volumes/-
+        value: { name: bus-accounts, configMap: { name: nats-jetstream-accounts } }
+      - op: add
+        path: /spec/volumes/-
+        value:
+          name: bus-passwords
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes: { secretProviderClass: nats-jetstream-accounts }
   # #4343 — the config-reloader sidecar (upstream default `reloader.enabled:
   # true`) shares the StatefulSet pod and its base container template ships NO
   # resources. Set them via the same `merge` knob so the sidecar carries
