@@ -34,6 +34,8 @@ on:
       # which holds the packages of every pack).
       - 'core/services/shared/go.mod'
       - 'core/services/shared/go.sum'
+      - 'core/services/shared/endedsessions/**'
+      - 'core/services/shared/sessions/**'
       - 'products/catalyst/bootstrap/api/go.mod'
       - 'products/catalyst/bootstrap/api/go.sum'
       - 'products/catalyst/bootstrap/api/cmd/provider-identity/**'
@@ -58,6 +60,8 @@ on:
       - 'platform/openbao/chart/templates/_config.tpl'
       - 'core/services/shared/go.mod'
       - 'core/services/shared/go.sum'
+      - 'core/services/shared/endedsessions/**'
+      - 'core/services/shared/sessions/**'
       - 'products/catalyst/bootstrap/api/go.mod'
       - 'products/catalyst/bootstrap/api/go.sum'
       - 'products/catalyst/bootstrap/api/cmd/provider-identity/**'
