@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -138,7 +139,7 @@ func TestCheckout_AnOrderThatWaitedTooLong(t *testing.T) {
 	}
 	s.paid(1)
 	s.exec(`ALTER TABLE orders RENAME TO orders_away`)
-	if refusal := s.h.lateRefusal(t.Context(), "org-a", "late"); refusal.status != http.StatusServiceUnavailable || refusal.code != orderUnchecked {
+	if refusal := s.h.lateRefusal(context.Background(), "org-a", "late"); refusal.status != http.StatusServiceUnavailable || refusal.code != orderUnchecked {
 		t.Errorf("the orders cannot be read: %+v; want 503", refusal)
 	}
 	s.exec(`ALTER TABLE orders_away RENAME TO orders`)

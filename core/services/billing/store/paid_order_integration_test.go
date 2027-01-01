@@ -176,7 +176,7 @@ func TestIntegrationHoldsPayment_BehindManyNewerOrders(t *testing.T) {
 	customer := mkCustomer(t, s, "buyer")
 	holds := func(tenantID string, want bool) {
 		t.Helper()
-		if got, err := s.HoldsPayment(t.Context(), tenantID); err != nil || got != want {
+		if got, err := s.HoldsPayment(context.Background(), tenantID); err != nil || got != want {
 			t.Errorf("%s: %v, %v; want %v", tenantID, got, err, want)
 		}
 	}

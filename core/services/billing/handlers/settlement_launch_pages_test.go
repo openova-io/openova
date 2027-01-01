@@ -75,7 +75,7 @@ func TestSettlementLaunch_APassReadsEveryPaidOrder(t *testing.T) {
 	for _, paid := range []int{0, 1, 99, 100, 101, 200, 250} {
 		t.Run(fmt.Sprint(paid), func(t *testing.T) {
 			b := newBacklog(t, paid)
-			if delivered := b.rec.Sweep(t.Context()); delivered != paid {
+			if delivered := b.rec.Sweep(context.Background()); delivered != paid {
 				t.Errorf("delivered %d; want %d", delivered, paid)
 			}
 			b.wantEachOnce(paid)
@@ -88,7 +88,7 @@ func TestSettlementLaunch_APassReadsOldOrdersToo(t *testing.T) {
 	b := newBacklog(t, 100)
 	b.pay("org-almost-a-day", "23 hours 59 minutes")
 	b.pay("org-a-day", "24 hours 1 minute")
-	b.rec.Sweep(t.Context())
+	b.rec.Sweep(context.Background())
 	b.wantEachOnce(102)
 }
 
@@ -97,7 +97,7 @@ func TestSettlementLaunch_APassReadsOldOrdersToo(t *testing.T) {
 func TestSettlementLaunch_APassEndsWhenNobodyAnswers(t *testing.T) {
 	b := newBacklog(t, 150)
 	b.says = func(int) string { return "" }
-	if delivered := b.rec.Sweep(t.Context()); delivered != 0 || b.total != 100 {
+	if delivered := b.rec.Sweep(context.Background()); delivered != 0 || b.total != 100 {
 		t.Errorf("delivered %d after %d launches; want 0 after one page", delivered, b.total)
 	}
 	before := b.total
@@ -107,7 +107,7 @@ func TestSettlementLaunch_APassEndsWhenNobodyAnswers(t *testing.T) {
 		}
 		return "provisioning"
 	}
-	b.rec.Sweep(t.Context())
+	b.rec.Sweep(context.Background())
 	if len(b.offers) != 150 {
 		t.Errorf("%d Organizations were offered after two passes; want 150", len(b.offers))
 	}
@@ -123,8 +123,8 @@ func TestSettlementLaunch_APaymentArrivesDuringAPass(t *testing.T) {
 		}
 		return "active"
 	}
-	b.rec.Sweep(t.Context())
-	b.rec.Sweep(t.Context())
+	b.rec.Sweep(context.Background())
+	b.rec.Sweep(context.Background())
 	b.wantEachOnce(102)
 }
 
@@ -139,7 +139,7 @@ func TestSettlementLaunch_APassEndsWhenNothingIsWrittenDown(t *testing.T) {
 	}
 	same := &fakeAwaitingLaunchStore{orders: full}
 	rec := &SettlementLaunchReconciler{Store: same, Launcher: &Handler{TenantURL: srv.URL}}
-	if delivered := rec.Sweep(t.Context()); delivered != len(full) || len(tenantSvc.launches()) != len(full) || same.calls != 2 {
+	if delivered := rec.Sweep(context.Background()); delivered != len(full) || len(tenantSvc.launches()) != len(full) || same.calls != 2 {
 		t.Errorf("delivered %d with %d launches from %d pages; want %d, each once, from 2", delivered, len(tenantSvc.launches()), same.calls, len(full))
 	}
 }
