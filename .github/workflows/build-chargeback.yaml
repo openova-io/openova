@@ -33,6 +33,8 @@ on:
       - '!products/chargeback/chart/**'
       - 'products/chargeback/chart/Chart.yaml'
       - '!products/chargeback/**/*.md'
+      # The program carries this whole folder, its licence list too.
+      - 'products/chargeback/internal/offer/icons/**'
       - '!products/chargeback/docrender/**'
       - '.github/workflows/build-chargeback.yaml'
     branches: [main]

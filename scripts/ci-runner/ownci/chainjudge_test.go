@@ -91,6 +91,8 @@ func TestChainVerdicts(t *testing.T) {
 		"stopped":                            {green, "10:30:00 run-push: STOPPED at the first failure: other.yaml (push of abc), run r\n", chainRed},
 		"refused":                            {green, "10:30:00 run-push: REFUSED by check (x): abc, run r\n", chainRed},
 		"judged again":                       {green, "10:30:00 run-push: JUDGED AGAIN by the poller (x): abc, run r\n", chainRed},
+		"ended with a held cut":              {green, "10:30:00 run-push: ENDED WITH A HELD CUT after 1 other item(s): cut.yaml base=abc: HELD\n", chainRed},
+		"held, and the chain goes on":        {green, "10:30:00 run-push: HELD, no release is cut from abc before the long tests are green on it: x\n", chainRunning},
 		"not run here":                       {green, "    not run here: r1-retry.yaml (no line)\n" + chainDone, chainRed},
 		"another workflow is not run here":   {green, "    not run here: other.yaml (no line)\n" + chainDone, chainGreen},
 		"nothing done":                       {green, "10:30:00 run-push: chain done: 0 item(s)\n", chainRed},
@@ -145,7 +147,7 @@ func TestTheChainJudgeReadsTheWordsOfRunPush(t *testing.T) {
 		`log() { printf '%s run-push: %s\n' `,
 		`log "dispatch of $wf $* on main's head $sha, run $run"`,
 		`echo "    not run here: $wf ($reason)`,
-		`log "REFUSED by `, `log "JUDGED AGAIN by `, `log "STOPPED at `,
+		`log "REFUSED by `, `log "JUDGED AGAIN by `, `log "STOPPED at `, `log "ENDED WITH A HELD CUT `,
 		`log "chain done: $done_items item(s)"`,
 	} {
 		if !strings.Contains(s, l) {

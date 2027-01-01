@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/tools/guards/internal/kitunits"
+	"github.com/openova-io/openova/tools/guards/internal/kubeversion"
 )
 
 // needTools skips a test whose tools are absent, unless CHART_STRICT_YAML_TOOLS=required
@@ -149,8 +150,9 @@ func TestGuard(t *testing.T) {
 			"  chart: {spec: {chart: bp-a}}\n  values:\n    issuer: ${WILDCARD_CERT_ISSUER}\n    region: ${REGION}\n",
 		kitunits.BaseVars: "WILDCARD_CERT_ISSUER=provider\nREGION=one\n",
 		// The files of two regions name an own-zone issuer, as those of the tree do.
-		primaryVars:   "REGION=first\nWILDCARD_CERT_ISSUER=x-own-zone\n",
-		secondaryVars: "REGION=second\nWILDCARD_CERT_ISSUER=x-own-zone\n",
+		kubeversion.Manifest: "k3sVersion: v1.35.10+k3s1\n",
+		primaryVars:          "REGION=first\nWILDCARD_CERT_ISSUER=x-own-zone\n",
+		secondaryVars:        "REGION=second\nWILDCARD_CERT_ISSUER=x-own-zone\n",
 	}
 	for _, c := range []struct{ name, when, shownAt string }{
 		{"no fault", "false", ""},

@@ -12,8 +12,11 @@
 #   7. OWNCI_POLL_DRY=1 stops, starts, marks and writes nothing.
 #   8. GitHub's budget of the login is spent at the first read: the poll ends 0 with one line that names the
 #      reset, and stops, starts and marks nothing; any other 403 is a fault.
-#   9. a batch of merges starts its release chain, which cuts the release.
-#  10. the next step of the night is asked for once a poll, never in a dry one, and its fault stops no run.
+#   9. a batch of merges starts its release chain, which cuts the release; a batch that is not built stays on record.
+#  10. a second round the queue that merges asked for starts once, with its main and its workflows; one that
+#      runs on another main is stopped first; every poll starts that queue.
+#  11. a candidate the standing installation may take starts the unit ownci-standing, once; a dry poll does not.
+#  12. the next step of the night is asked for once a poll, never in a dry one, and its fault stops no run.
 # Prints each case; exits 1 on any failure. Takes a few seconds (it needs flock, jq and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -74,9 +77,20 @@ cat > "$LAB/bin/systemd-run" << 'EOF'
 echo "$*" >> "$LAB/started"
 for a; do case "$a" in --unit=*) echo "start ${a#--unit=}" >> "$LAB/list"; echo "${a#--unit=}" >> "$LAB/units" ;; esac; done
 EOF
+# date: with $LAB/clock the seconds are what it holds, and only a mark moves them on.
+cat > "$LAB/bin/date" << EOF
+#!/bin/sh
+if [ "\$*" = +%s ] && [ -e "$LAB/clock" ]; then cat "$LAB/clock"; else exec "$(command -v date)" "\$@"; fi
+EOF
 # ownci supersede -repo <r> -sha <old> -by <new>; with $LAB/end the poll that asks is ended there.
+# ownci standing due: 0 while $LAB/due exists, else 3 (nothing to do).
 cat > "$LAB/bin/ownci" << 'EOF'
 #!/bin/sh
+[ "$1" != merge ] || echo "$*" >> "$LAB/queue"
+if [ "$1" = standing ]; then
+  [ "$2" = due ] && [ -e "$LAB/due" ] && exit 0
+  exit 3
+fi
 if [ "$1" = night ]; then echo "$*" >> "$LAB/nights"; [ ! -e "$LAB/night-red" ]; exit; fi
 [ "$1" = supersede ] || exit 0
 if [ -e "$LAB/end" ]; then
@@ -84,7 +98,7 @@ if [ -e "$LAB/end" ]; then
   kill -KILL "$PPID"
   exit 1
 fi
-[ ! -e "$LAB/slow" ] || sleep 2
+[ ! -e "$LAB/clock" ] || echo "$(($(cat "$LAB/clock") + 1))" > "$LAB/clock"
 echo "mark $5 by $7" >> "$LAB/list"
 EOF
 chmod +x "$LAB/bin/"*
@@ -98,6 +112,8 @@ verdict() { # <what> <0 = as expected>
 }
 poll() {
   : > "$LAB/list"
+  : > "$LAB/started"
+  : > "$LAB/queue"
   env -u OWNCI_REPO -u OWNCI_MAX_ACTIVE PATH="$LAB/bin:$PATH" TMPDIR="$LAB/tmp" "$@" sh "$LAB/src/poll.sh" > "$LAB/out" 2>&1
 }
 # pulls "<number> <head> <branch>"...: the open pull requests; the lower number is the older one.
@@ -115,7 +131,7 @@ old() {
   echo "ownci-run-$1-$2" >> "$LAB/units"
 }
 fresh() {
-  rm -rf "$LAB/ci" "$LAB/end" "$LAB/slow" "$LAB/refused"
+  rm -rf "$LAB/ci" "$LAB/end" "$LAB/clock" "$LAB/refused"
   mkdir -p "$LAB/ci/queue"
   : > "$LAB/units"
 }
@@ -164,7 +180,7 @@ poll
 verdict "3 ... also when no pull request is open any more" $?
 
 two
-: > "$LAB/slow"
+date +%s > "$LAB/clock"
 poll OWNCI_MARK_SECONDS=0
 [ "$(grep -c '^mark' "$LAB/list")" -eq 1 ] && marked 12/aaaaaaaaaaa2 && ! marked 11/aaaaaaaaaaa1
 verdict "4 a poll whose time to mark is over leaves the other head" $?
@@ -235,7 +251,6 @@ printf '%040d\n' 1 > "$LAB/ci/push/last-main"
 printf '%040d\trefs/heads/main\n' 3 > "$LAB/main"
 jq -n '{commits: [{sha: ("0" * 39 + "2"), commit: {message: "Merge pull request"}},
   {sha: ("0" * 39 + "3"), commit: {message: "docs(tracker): refresh [skip ci]"}}]}' > "$LAB/compare.json"
-: > "$LAB/started"
 poll
 grep -F -e "--unit=ownci-push-00000000-auto" "$LAB/started" | grep -F -e "--setenv=OWNCI_PUSH_CUT=1" |
   grep -q -F "run-push.sh $(printf '%040d' 2)"
@@ -248,22 +263,71 @@ poll
 [ "$(cat "$LAB/ci/push/built-to")" = "$(printf '%040d' 9)" ] && [ "$(cat "$LAB/ci/push/last-main")" = "$(printf '%040d' 2)" ]
 verdict "9 ... and a gap that an earlier chain left is not forgotten" $?
 
-# 10: the poll starts the next step of the night, and a night that cannot go on stops no pull request.
+main=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+# asks <main>: the queue asks for a second round of 11.
+asks() { printf '%s\n%s\n%s\n' "$1" "a.yaml tree.yaml" "1 0 1" > "$LAB/ci/11/bbbbbbbbbbb1/.again"; }
+round="start ownci-run-11-bbbbbbbbbbb1;"
+fresh
+old 11 bbbbbbbbbbb1
+: > "$LAB/units"
+: > "$LAB/ci/11/bbbbbbbbbbb1/.done"
+pulls "11 bbbbbbbbbbb1 wp/X-1"
+poll
+list "" && [ "$(cat "$LAB/queue")" = "merge -start" ]
+verdict "10 a poll starts the queue that merges" $?
+asks "$main+cccc"
+poll OWNCI_POLL_DRY=1
+list "" && [ -e "$LAB/ci/11/bbbbbbbbbbb1/.again" ] && [ ! -s "$LAB/queue" ]
+verdict "10 the dry mode starts neither the queue nor a second round" $?
+poll
+list "$round" && grep -q -e "OWNCI_ON=$main+cccc /bin/sh /opt/ownci/src/run-pr.sh 11 a.yaml tree.yaml$" "$LAB/started" &&
+  [ ! -e "$LAB/ci/11/bbbbbbbbbbb1/.done" ] && [ -e "$LAB/ci/11/bbbbbbbbbbb1/.again-started" ]
+verdict "10 the second round that was asked for starts, on its main, with its workflows" $?
+poll
+list ""
+verdict "10 ... once" $?
+asks "$main"
+sed -i 's/tree.yaml/tree.yaml;x/' "$LAB/ci/11/bbbbbbbbbbb1/.again"
+poll
+grep -q -e "run-pr.sh 11 a.yaml tree.yamlx$" "$LAB/started"
+verdict "10 a workflow name brings no command with it" $?
+list "stop ownci-run-11-bbbbbbbbbbb1;$round" && grep -q -e "OWNCI_ON=$main /bin/sh" "$LAB/started"
+verdict "10 the one on another main is stopped, and it starts on the new one" $?
+: > "$LAB/units"
+poll
+list "$round" && grep -q -e "OWNCI_ON= /bin/sh /opt/ownci/src/run-pr.sh 11 *$" "$LAB/started" && [ ! -e "$LAB/ci/11/bbbbbbbbbbb1/.again-started" ]
+verdict "10 a second round that was lost: the head gets a whole round" $?
+
+# 11: the standing installation takes a newer candidate, and only then.
+: > "$LAB/started"
+poll
+! grep -q ownci-standing "$LAB/started"
+verdict "11 nothing is due: the following of the standing installation is not started" $?
+: > "$LAB/due"
+poll OWNCI_POLL_DRY=1
+! grep -q ownci-standing "$LAB/started"
+verdict "11 ... nor by a dry poll" $?
+poll
+[ "$(grep -c -e "--unit=ownci-standing .* standing follow -ci $LAB/ci -here $LAB/src\$" "$LAB/started")" -eq 1 ]
+verdict "11 a candidate is due: one unit takes it" $?
+rm "$LAB/due"
+
+# 12: the poll starts the next step of the night, and a night that cannot go on stops no pull request.
 two
 : > "$LAB/nights"
 poll
 [ "$(cat "$LAB/nights")" = "night poll -ci $LAB/ci -dir $LAB/ci/night -runner $LAB/src" ]
-verdict "10 a poll asks for the next step of the night, once" $?
+verdict "12 a poll asks for the next step of the night, once" $?
 two
 touch "$LAB/night-red"
 poll && [ "$(grep -c '^start' "$LAB/list")" -eq 2 ] && grep -q "the night could not go on" "$LAB/out"
-verdict "10 ... a night that cannot go on is said, and the runs still start" $?
+verdict "12 ... a night that cannot go on is said, and the runs still start" $?
 rm "$LAB/night-red"
 two
 : > "$LAB/nights"
 poll OWNCI_POLL_DRY=1
 [ ! -s "$LAB/nights" ]
-verdict "10 ... and a dry poll asks nothing" $?
+verdict "12 ... and a dry poll asks nothing" $?
 
 [ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
 exit "$rc"

@@ -31,6 +31,7 @@ func TestAReadWhoseTimeRunsOutIsNeverToldAsNotFound(t *testing.T) {
 		_ = json.NewEncoder(w).Encode([]catalog.App{{ID: unpaidApp, Slug: "blog", Deployable: true}})
 	}))
 	t.Cleanup(apps.Close)
+	offer := soldOffer(t)
 	for name, c := range map[string]struct {
 		request
 		reads int // how many of its reads the request waits for, at least
@@ -58,7 +59,7 @@ func TestAReadWhoseTimeRunsOutIsNeverToldAsNotFound(t *testing.T) {
 			func(h *handlers.Handler) http.HandlerFunc { return h.ListAppStatuses }}, 3},
 		"ask for the name": {request{"", nil,
 			func(h *handlers.Handler) http.HandlerFunc { return h.CheckSlug }}, 1},
-		"order under the name": {request{`{"slug":"example","name":"Example"}`, owner,
+		"order under the name": {request{`{"slug":"example","name":"Example","plan_id":"s"}`, owner,
 			func(h *handlers.Handler) http.HandlerFunc { return h.CreateOrg }}, 1},
 		"admin look": {request{"", superadmin,
 			func(h *handlers.Handler) http.HandlerFunc { return h.AdminGetTenant }}, 1},
@@ -78,7 +79,7 @@ func TestAReadWhoseTimeRunsOutIsNeverToldAsNotFound(t *testing.T) {
 		db := newDatabase(t)
 		t.Run(name, func(t *testing.T) {
 			s := store.New(client, db)
-			h := &handlers.Handler{Store: s, Producer: &heard{}, Catalog: catalog.New(apps.URL), Pool: orgpool.New("homes.example")}
+			h := &handlers.Handler{Store: s, Producer: &heard{}, Catalog: catalog.New(apps.URL), Pool: orgpool.New("homes.example"), Offer: offer}
 			o := newOrganization(t, s, active)
 			for user, role := range map[string]string{"owner": "owner", "its-member": "member"} {
 				must(t, s.AddMember(t.Context(), &store.Member{TenantID: o.ID, UserID: user, Role: role}))
@@ -108,7 +109,7 @@ func TestAReadWhoseTimeRunsOutIsNeverToldAsNotFound(t *testing.T) {
 func TestAnOrderWhoseReadDoesNotEndHoldsNoName(t *testing.T) {
 	db := newDatabase(t)
 	h := shop(t, store.New(client, db))
-	order := request{`{"slug":"acme","name":"Acme"}`, owner,
+	order := request{`{"slug":"acme","name":"Acme","plan_id":"s"}`, owner,
 		func(h *handlers.Handler) http.HandlerFunc { return h.CreateOrg }}
 	nth := 1
 	for ; ; nth++ {

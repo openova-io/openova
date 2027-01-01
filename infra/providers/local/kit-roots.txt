@@ -36,3 +36,9 @@ bp-sovereign-tls-vars
 # its chart and gate check D0.12 finds no deployed version of it. The release names no
 # dependsOn, so no release of this list brings the slot in. No Pod but its Helm test.
 bp-vcluster-helmrepo
+# Slot 17 runs Valkey, the record of ended sign-in sessions. catalyst-api and catalyst-catalog
+# read it on every signed-in request (CATALYST_SESSION_STORE_ADDR of bp-catalyst-platform) and
+# answer 503 session-check-unavailable while it does not answer: without slot 17 discovery step
+# D0.1 never passes. bp-catalyst-platform names no dependsOn on it, so no release of this list
+# brings the slot in. One Pod (100m CPU) and its Helm test in each region.
+bp-valkey

@@ -327,6 +327,7 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 			"capped", nil, nil, // overage_mode capped, no grow ceiling, no spend limit
 			int64(5990), // prepaid_baisa: M 4.490 + backup 1.500
 			int64(7),    // offer_version
+			nil,         // org_change: no change of a running Organization
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-bss", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(

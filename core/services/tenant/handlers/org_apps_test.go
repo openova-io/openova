@@ -68,12 +68,12 @@ func TestCreateOrg_JudgesTheApplications(t *testing.T) {
 			}))
 			defer provisioning.Close()
 			s, inserts := emptyStore(t)
-			body, _ := json.Marshal(createOrgRequest{Slug: "acme", Name: "Acme", Apps: tc.apps})
+			body, _ := json.Marshal(createOrgRequest{Slug: "acme", Name: "Acme", PlanID: "s", Apps: tc.apps})
 			req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(string(body)))
 			req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "u-1"}))
 			req.Header.Set("Authorization", "Bearer the-caller")
 			rec := httptest.NewRecorder()
-			(&Handler{Pool: testPool, Store: s, Catalog: tc.catalog, ProvisioningURL: provisioning.URL}).CreateOrg(rec, req)
+			(&Handler{Pool: testPool, Store: s, Catalog: tc.catalog, ProvisioningURL: provisioning.URL, Offer: soldOffer(t)}).CreateOrg(rec, req)
 			if tc.want == http.StatusOK {
 				if inserts.Load() == 0 {
 					t.Errorf("refused: %d %s", rec.Code, rec.Body)

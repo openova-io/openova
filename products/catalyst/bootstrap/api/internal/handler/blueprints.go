@@ -11,10 +11,9 @@
 //
 //   - Per ADR-0001 §4.3 Blueprints are stored in Gitea repos under
 //     `<org>/shared-blueprints` (per-Org private), `catalog-sovereign`
-//     (sovereign-curated), and `catalog` (public mirror). The
-//     blueprint-controller (slice C3 #1126) reconciles each repo into
-//     a Blueprint CR; catalog-svc (slice L #1148) joins the three
-//     sources and serves the merged catalog.
+//     (sovereign-curated), and `catalog` (public mirror). catalog-svc
+//     (slice L #1148) joins the three sources and serves the merged
+//     catalog.
 //   - This handler is a THIN WRAPPER over the unified Gitea client
 //     (core/controllers/pkg/gitea, promoted via slice L #1148). No
 //     database, no second source-of-truth.
@@ -24,12 +23,11 @@
 //     env-derived (CATALYST_GITEA_URL + CATALYST_GITEA_TOKEN); nothing
 //     hardcoded.
 //
-// blueprint.yaml validation: Blueprints are validated via the same
-// shape rules the blueprint-controller (slice C3) applies — required
-// `apiVersion`, `kind: Blueprint`, `metadata.name` matching the repo
-// name, `spec.version` matching the published version, well-formed
-// `spec.configSchema`. Schema-only check; semantic validation happens
-// when blueprint-controller next reconciles.
+// blueprint.yaml validation: Blueprints are validated by shape before the
+// commit (ADR-0020 S12) — required `apiVersion`, `kind: Blueprint`,
+// `metadata.name` matching the repo name, `spec.version` matching the
+// published version, well-formed `spec.configSchema`. Schema-only check;
+// semantic validation happens when the Blueprint is admitted.
 package handler
 
 import (
@@ -143,9 +141,9 @@ type blueprintPublishRequest struct {
 	Name          string `json:"name"`
 	Version       string `json:"version"`
 	BlueprintYAML string `json:"blueprintYaml"`
-	// ChartTarball is an optional base64-encoded chart .tgz. When
-	// non-empty the handler writes it as a sibling to blueprint.yaml so
-	// the blueprint-controller's chart-resolver can pick it up.
+	// ChartTarball is read only to be refused: publish stores no chart
+	// archive. It stays in the shape so that a caller who still sends one
+	// gets the 422 with its reason, not a decode error.
 	ChartTarball string `json:"chartTarball,omitempty"`
 }
 
@@ -216,8 +214,8 @@ type curatableBlueprintsResponse struct {
 // ── Constants ────────────────────────────────────────────────────────
 
 // catalogSovereignOrg is the canonical Gitea org name into which
-// curated Blueprints land. blueprint-controller + catalog-svc both
-// listen on this org (per ADR-0001 §4.3).
+// curated Blueprints land. catalog-svc reads this org (per
+// ADR-0001 §4.3).
 const catalogSovereignOrg = "catalog-sovereign"
 
 // sharedBlueprintsRepo is the canonical per-Org repo name where Org
@@ -233,8 +231,8 @@ const blueprintBranch = "main"
 // HandleBlueprintPublish — POST /api/v1/sovereigns/{id}/blueprints/publish
 //
 // Validates + writes a Blueprint to `<org>/shared-blueprints/<bp-name>/blueprint.yaml`
-// via the unified Gitea client. The blueprint-controller picks up the
-// write naturally on its next reconcile loop.
+// through the commit library. A chart archive is refused with 422 before
+// anything is written to Git.
 func (h *Handler) HandleBlueprintPublish(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "id")
 	if _, ok := h.lookupDeploymentForInfra(depID); !ok {
@@ -273,15 +271,18 @@ func (h *Handler) HandleBlueprintPublish(w http.ResponseWriter, r *http.Request)
 		writeBadRequest(w, "invalid-body", decodeErr.Error())
 		return
 	}
+	if body.ChartTarball != "" {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "chart-archive-refused", "detail": "a chart belongs in a registry, and the Blueprint names it by version"})
+		return
+	}
 	if msg, ok := validateBlueprintPublishRequest(body); !ok {
 		writeBadRequest(w, "invalid-blueprint-publish", msg)
 		return
 	}
 
 	// Schema validation: parse the blueprint.yaml and assert the
-	// canonical shape. The blueprint-controller will do its own
-	// validation later; this gate prevents obvious mistakes at
-	// publish-time.
+	// canonical shape. The Blueprint is checked again when it is
+	// admitted; this gate prevents obvious mistakes at publish-time.
 	if msg, ok := validateBlueprintYAML(body); !ok {
 		writeBadRequest(w, "invalid-blueprint-yaml", msg)
 		return
@@ -327,7 +328,7 @@ func (h *Handler) HandleBlueprintPublish(w http.ResponseWriter, r *http.Request)
 		Repo:    sharedBlueprintsRepo,
 		Path:    path,
 		URL:     fmt.Sprintf("/%s/%s/src/branch/%s/%s", body.Org, sharedBlueprintsRepo, blueprintBranch, path),
-		Message: "Blueprint published into org-private catalog; blueprint-controller will reconcile within ~1 min",
+		Message: "Blueprint is stored in the private catalog and is checked when it is admitted",
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -734,15 +735,14 @@ func validateBlueprintPublishRequest(req blueprintPublishRequest) (string, bool)
 		return "blueprintYaml is required", false
 	}
 	if len(req.BlueprintYAML) > 1024*1024 {
-		return "blueprintYaml exceeds 1 MiB; chartTarball is the path for chart contents", false
+		return "blueprintYaml exceeds 1 MiB", false
 	}
 	return "", true
 }
 
 // validateBlueprintYAML parses the supplied YAML and asserts the
 // canonical Blueprint shape. Defense-in-depth against publishing a
-// random YAML; the blueprint-controller does deeper schema validation
-// downstream.
+// random YAML; deeper schema validation happens at admission.
 func validateBlueprintYAML(req blueprintPublishRequest) (string, bool) {
 	doc, err := blueprintedit.DecodeCard([]byte(req.BlueprintYAML))
 	if err != nil {
@@ -799,7 +799,7 @@ func parseBlueprintMeta(raw []byte) (version, title string) {
 }
 
 // looksLikeSemver — first three dotted numbers must be integers.
-// Doesn't enforce full semver grammar (the blueprint-controller does);
+// Doesn't enforce full semver grammar;
 // just rejects obvious typos like "v1" or "latest".
 func looksLikeSemver(v string) bool {
 	v = strings.TrimSpace(v)

@@ -143,7 +143,7 @@ func stepEnv(t *testing.T, here, run, machine string, onhost bool, base map[stri
 }
 
 // imageBin is the job image's folder that holds gh: the shim, put where image/Containerfile
-// copies it.
+// copies it (the build context is the folder above image/).
 func imageBin(t *testing.T, here string) string {
 	t.Helper()
 	b, err := os.ReadFile("../image/Containerfile")
@@ -152,7 +152,7 @@ func imageBin(t *testing.T, here string) string {
 	}
 	dest := ""
 	for _, l := range strings.Split(string(b), "\n") {
-		if f := strings.Fields(l); len(f) == 3 && f[0] == "COPY" && f[1] == "gh-dispatch.sh" {
+		if f := strings.Fields(l); len(f) == 3 && f[0] == "COPY" && f[1] == "image/gh-dispatch.sh" {
 			dest = f[2]
 		}
 	}

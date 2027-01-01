@@ -199,14 +199,6 @@ func readNight(path string) (*nightRecord, error) {
 	return r, nil
 }
 
-func writeWhole(path string, b []byte) error {
-	tmp := path + ".new"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
 func (n *nights) save(r *nightRecord) error { return writeNight(n.path("current.json"), r) }
 
 func writeNight(path string, r *nightRecord) error {

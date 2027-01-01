@@ -15,14 +15,7 @@ import (
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
-func TestCreateAndLaunchBodies_DecodePrepaidAmount(t *testing.T) {
-	var c createOrgRequest
-	if err := json.Unmarshal([]byte(`{"slug":"acme","package_sku":"plan.m","prepaid_amount":"4.490"}`), &c); err != nil {
-		t.Fatal(err)
-	}
-	if c.PrepaidAmount != "4.490" {
-		t.Errorf("create body prepaid_amount = %q", c.PrepaidAmount)
-	}
+func TestLaunchBody_DecodesPrepaidAmount(t *testing.T) {
 	// M 4.490 + backup 1.500 = 5.990.
 	got := decodeLaunchRequest(strings.NewReader(`{"order_id":"o1","package_sku":"plan.m","prepaid_amount":"5.990"}`), "tid")
 	if got.PrepaidAmount != "5.990" {

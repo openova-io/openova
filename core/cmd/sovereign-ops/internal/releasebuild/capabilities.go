@@ -166,7 +166,7 @@ func (j *chartJob) capabilityImages(ctx context.Context, d deps, dir, dst string
 		if err != nil || os.WriteFile(file, b, 0o600) != nil {
 			return nil, false
 		}
-		text, err := d.render(ctx, dir, s.releaseName, s.namespace, file)
+		text, err := d.render(ctx, d.kube, dir, s.releaseName, s.namespace, file)
 		if err != nil {
 			return nil, false
 		}

@@ -28,7 +28,6 @@ import (
 
 	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -53,7 +52,6 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sessionkey"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/userstanding"
 )
 
 func main() {
@@ -235,7 +233,7 @@ func main() {
 
 	// Keycloak auth config (issue #608), wired when CATALYST_KC_ADDR is set;
 	// without it (CI) RequireSession lets every request through.
-	ended, standing := endedsessions.FromEnvironment(log), auth.NewStanding(userstanding.FromEnvironment().Refusal, endSupportSessions)
+	ended, standing := endedsessions.FromEnvironment(log), newStanding()
 	if kcAddr := os.Getenv("CATALYST_KC_ADDR"); kcAddr != "" {
 		authCfg, ownSigned := sessionCheck(kcAddr, h.GetHandoverSigner())
 		authCfg.Ended, authCfg.EndRealmSessions, authCfg.Standing = ended, endRealmSessions, standing
@@ -347,7 +345,7 @@ func main() {
 				"err", err,
 			)
 		} else {
-			setK8sCache(srv, log, h, ended, k8sFactory, k8scache.NewSARCache(), env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
+			setK8sCache(srv, log, h, ended, standing, k8sFactory, k8scache.NewSARCache(), env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
 			orgWatch = k8sFactory
 			log.Info("k8scache: data plane started",
 				"sovereigns", len(k8sFactory.Clusters()),

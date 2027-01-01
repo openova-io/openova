@@ -6119,7 +6119,10 @@ The rule that keeps the console authoritative: **an Organization whose block
 is absent, or whose `addons` is absent or empty, drives nothing — the add-ons
 a sovereign-admin set by hand stay exactly as they are.** Only an explicit,
 non-empty `spec.commerce.addons` replaces the set. An order whose SKUs are all
-unknown applies nothing for the same reason.
+unknown applies nothing for the same reason. The one exception is an order that
+changed the purchase of an Organization that exists (the annotation
+`catalyst.openova.io/ordered-at`): it says the whole purchase, so its empty list
+takes the add-ons off and they are billed no longer.
 
 Nothing here fails the sync; the customer and its Source have already synced
 and the bill must not hinge on an add-on:
@@ -6349,7 +6352,7 @@ prices; the statement issued for period N carries:
 | `plan.<slug>` **in advance** for N+1 — *"M package — November 2026, billed in advance"* | the Source was on a package in the last hour of N, its customer is active when N is rated, the Source is not disabled | 1 `month` × the **flat monthly price** = the book's annual price ÷ 12 (M 53.88 ÷ 12 = 4.490) — never hours × an hourly rate, so a 31-day and a 28-day month both bill M at exactly 4.490 |
 | `plan.<slug>` for N itself, **not paid in advance** — the Source's first period, a period resumed after a suspension, or the first statement of a Source rated before 0.1.65 | each plan span of N | one package for the whole of N: 1 `month` × the flat price, *"M package — October 2026 (not billed in advance)"*; otherwise per span `hour` × (monthly ÷ the hours of N, rounded to 8) |
 | `plan.<slug>` **upgrade** — *"Upgrade M → L — 16 to 31 December 2026, 384 of 744 hours at the 3.500 monthly difference"* | N was paid in advance and the Source moved to a dearer package inside N | the hours on the dearer package × (the monthly **difference** ÷ the hours of N, rounded to 8) |
-| `checkout.credit` — *"Paid at checkout — 4.490 OMR for the M package, credited"* | the Source's FIRST period (no plan-hour before N) and the checkout collected an amount (`spec.commerce.prepaidAmount`) | 1 `period` × −(that amount), at most the package lines above it on the statement, so the package is never charged twice |
+| `checkout.credit` — *"Paid at checkout — 4.490 OMR for the M package, credited"* | a checkout collected an amount: the first order's (`spec.commerce.prepaidAmount`) from the Source's first period on, a later order's (`source_payments`) from the period it was recorded in on, until the amount is used up | 1 `period` × −(what is left of that amount), at most the package and add-on lines of the Source on the statement; the rest is carried to the next statement, so nothing is charged twice and nothing is dropped |
 | the usage above the package for N — `k8s.vcpu`, `k8s.mem_gb`, `k8s.pvc_gb`, `eip.bandwidth_mbps` | grow | in arrears, as below |
 
 The rules, in order: the plan **paid** for N is the advance line an earlier
@@ -6477,7 +6480,33 @@ surcharge, at most the order total) and hands it over as
 `spec.commerce.prepaidAmount` (billing → `order.placed` / the settlement
 launch body `prepaid_amount` → the Organization-record service → provisioning); the adapter records it
 on the platform Source (`cost_sources.prepaid_amount`, `attachPrepaid`, only
-when it differs) and the Source's first statement credits it.
+when it differs) and the Source's first statement credits it. An order that
+changes the purchase of an Organization that exists replaces the block and
+carries the annotation `catalyst.openova.io/ordered-at`; its amount is one row
+of `source_payments` (one per order, written once) and leaves the first order's
+amount alone. The block names the newest order only, so the annotation
+`catalyst.openova.io/order-payments` lists what every order paid, and the
+adapter records each of them: no payment is lost when two orders come while the
+application is away. The invoices stay with the order the Organization was
+created from (`catalyst.openova.io/accepted-order`): who places a change pays
+that change, not the later invoices. The statement of the period the row was written in credits it: the
+period the new package starts in, also when the order was placed in the last
+minutes of the period before.
+
+**A checkout's amount comes back whole.** A checkout collects a full month of
+the plan and its add-ons, also when the month was paid in advance already, so
+one statement can hold less than was collected. `rating.CheckoutCredits`
+credits the payments in the order they were made, against the package lines and
+the add-on lines of the Source after the negotiated terms, never against usage
+above the package. What a statement has no lines for is carried to the next
+one, until the payment is used up. The credited sum is read off the earlier
+statements (a cancelled one credited nothing), so rating a period again gives
+the same credits, and no balance is stored beside them. Example: M is paid in
+advance for November; on 5 November the Organization orders M with the backup
+add-on and pays 5.990. November's statement bills December's M (4.490) and 720
+hours of the add-on (1.479449) and credits 5.969449; the 0.020551 left is
+credited in December. A Source whose first statement was rated before this
+model and credited no checkout is not credited for its first order later.
 
 **The DR topology.** XL includes active-passive (level 1). On S, M and L the
 `dr_topology` cell is **optional and grow-only** at "single region": the
@@ -6577,7 +6606,7 @@ disk). The statement for October:
 |---|---|---|
 | `plan.m` *M package — 10 to 31 October 2026, 528 of 744 hours* | 528 h × (4.490 ÷ 744 = 0.00603495) | 3.186454 |
 | `plan.m` *M package — November 2026, billed in advance* | 1 month × 4.490 | 4.490000 |
-| `checkout.credit` *Paid at checkout — 4.490 OMR for the M package, credited* | −4.490, at most the 7.676454 of package lines | −4.490000 |
+| `checkout.credit` *Paid at checkout — 4.490 OMR for the M package, credited* | −4.490, at most the 7.676454 of package and add-on lines | −4.490000 |
 | `k8s.pvc_gb` | 15,840 gb-h used (30 × 528) − 26,400 allowed (50 × 528) → no excess | 0.000000 |
 | **subtotal** | | **3.186454** |
 
@@ -6631,6 +6660,9 @@ Tests: `internal/rating/commitment_test.go` (the flat monthly price, the
 first statement and its checkout credit, a steady month, an upgrade, up-down-
 up, a downgrade, a cancellation, a suspension and a resumption, a whole
 month not paid in advance in February, an unpriced plan);
+`internal/rating/checkout_credit_test.go` (the credit covers the add-ons and
+carries the rest; over the statements every payment is credited once and
+whole);
 `internal/rating/grow_test.go` (the mode over the cell, grow-only never
 an add-on, the limits above the headline at the package rate to the digit,
 capped billing no compute, a plan change, an unpriced rate, the paid

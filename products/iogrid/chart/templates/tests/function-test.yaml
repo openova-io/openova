@@ -1,0 +1,65 @@
+{{- /*
+The function test (docs/RUNBOOKS.md, function test of a chart), files/function-test.js in the image of
+the website, which is on the node anyway. It signs a fixed test person in, writes and reads back in the
+databases of accounts, billing and machines through the services, raises an alarm and closes it the way the console
+does, reads the databases of jobs and VPN, sees one abuse check arrive in the event store, and finds a sign-in challenge of
+identity-svc in the cache. It shows that calls without the service token are refused, and calls with it too when they
+carry the mark that the public routes write. Two things it cannot show from inside:
+a sign-in by mail, and the way through the public gateway (README.md).
+Its account and the policies that let it reach what it tests are in templates/function-test-access.yaml.
+*/ -}}
+{{- if include "iogrid.bound" . }}
+{{- $me := dict "root" . "name" "function-test" }}
+{{- $cache := .Values.cache }}
+{{- $events := .Values.events }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+  labels:
+    {{- include "iogrid.labels" $me | nindent 4 }}
+    catalyst.openova.io/function-test: "true"
+spec:
+  # The Job runs the test until it passes; seven days end a test that never does.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        {{- include "iogrid.labels" $me | nindent 8 }}
+        catalyst.openova.io/function-test: "true"
+        {{- with include "iogrid.clientLabels" . }}{{ trim . | nindent 8 }}{{ end }}
+    spec:
+      {{- include "iogrid.podSpec" $me | nindent 6 }}
+      restartPolicy: OnFailure
+      nodeSelector: {kubernetes.io/arch: amd64}
+      containers:
+        - name: function-test
+          image: {{ include "iogrid.image" (dict "root" . "name" "web") | quote }}
+          imagePullPolicy: IfNotPresent
+          terminationMessagePolicy: FallbackToLogsOnError
+          command: [node]
+          args:
+            - --eval
+            - |
+              {{- .Files.Get "files/function-test.js" | nindent 14 }}
+            - --
+            - "FUNCTION-TEST pass {{ .Chart.Name }} "
+            - "FUNCTION-TEST fail {{ .Chart.Name }} "
+          env:
+            - {name: RELEASE, value: {{ .Release.Name }}}
+            - {name: BUILDS, value: {{ ternary "on" "off" .Values.builds.enabled | quote }}}
+            - {name: CACHE, value: "{{ $cache.host }}:{{ int $cache.port }}"}
+            - {name: CACHE_FILE, value: /var/run/secrets/{{ ternary "iogrid-cache/password" "iogrid/cache-password" (not (empty $cache.passwordClass)) }}}
+            - {name: EVENTS, value: "{{ $events.host }}:{{ int $events.port }}"}
+            - {name: EVENTS_USER, value: {{ $events.username | quote }}}
+            - {name: EVENTS_FILE, value: /var/run/secrets/{{ ternary "iogrid-events/password" "iogrid/events-password" (not (empty $events.passwordClass)) }}}
+          resources: {{- toYaml (get .Values.resources "function-test") | nindent 12 }}
+          securityContext: {{- include "iogrid.containerSecurity" . | nindent 12 }}
+          volumeMounts: {{- include "iogrid.mounts" $me | trim | nindent 12 }}
+      volumes: {{- include "iogrid.volumes" $me | trim | nindent 8 }}
+{{- end }}
