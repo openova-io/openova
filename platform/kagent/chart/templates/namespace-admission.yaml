@@ -51,8 +51,8 @@ the API server, with the workloads this chart renders.
 {{- $podcert := index .Values "substrate-podcert" "image" -}}
 {{- $plugin := printf "%s/objectstore-plugin" $substrate -}}
 {{- $gateway := .Values.substrate.images.agentgateway -}}
-{{- /* The birth Job of the secrets library (_generated-secrets.tpl), by the same setting and default. */ -}}
-{{- $birth := ((.Values.openova | default dict).secrets | default dict).birthImage | default "harbor.openova.io/proxy-dockerhub/curlimages/curl" -}}
+{{- /* The birth Job of the secrets library (_generated-secrets.tpl), by the same setting; its default image lies in the registry of the others. */ -}}
+{{- $birth := ((.Values.openova | default dict).secrets | default dict).birthImage | default (printf "%s/proxy-dockerhub/curlimages/curl" $podcert.registry) -}}
 {{- /* The ServiceAccount of each part, and the images of its containers. */ -}}
 {{- $parts := dict
   "ate-api-server" (list (printf "%s/ateapi" $substrate) $plugin)
