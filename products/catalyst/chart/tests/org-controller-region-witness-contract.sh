@@ -184,6 +184,8 @@ echo "[org-region-witness] Case 5: the org-controller can DELETE the per-Org wil
 # `certificates: delete` for exactly this reason (#4471/#4462); the Secret half
 # was missed, so the finalizer 403'd every 30s and the Org CR hung Terminating.
 # Measured on hw293 2026-08-10T23:44Z with the verbatim apiserver refusal.
+# `delete` is the only verb: a Secret is read under a Role that names it (Case 6
+# and the Organization's own tree).
 helm template smoke-rbac . \
   --set global.sovereignFQDN=hw293.omantel.biz \
   --show-only templates/controllers/organization-controller-console-tls-secret-role.yaml > "$TMP/rbac.yaml"
@@ -210,9 +212,7 @@ if "delete" not in verbs:
         "the tenant-networking finalizer never drops, and the Organization CR "
         "hangs Terminating forever (#5426)"
     )
-# Least-privilege control: this must NOT become a write-anything grant, nor a
-# read of every Secret of the namespace: a Secret is read by its name (Case 6
-# and the Organization's own tree).
+# Least-privilege control: this must NOT become a write-anything or read-anything grant.
 forbidden = verbs - {"delete"}
 if forbidden:
     sys.exit(
