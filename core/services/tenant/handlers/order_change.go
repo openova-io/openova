@@ -433,11 +433,15 @@ func (h *Handler) applyChangeOrder(ctx context.Context, id string, launch launch
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("read the organization again: %w", err)
-	case t != nil && t.Status != statusDeleted && !hasOrder(t, bought) &&
-		!(t.OrderPending(bought.OrderID) && t.PendingOrder.SentAt != nil):
+	case t != nil && t.Status != statusDeleted && !hasOrder(t, bought) && !isOut(t, bought):
 		return nil, errChangeNotThere
 	}
 	return t, nil
+}
+
+// isOut: the order is pending and went to provisioning.
+func isOut(t *store.Tenant, c store.Commerce) bool {
+	return t.OrderPending(c.OrderID) && t.PendingOrder.SentAt != nil
 }
 
 // goesOut reports whether a pending order goes to provisioning now: it never
