@@ -3997,8 +3997,9 @@ var legacyOriginByName = map[string]string{
 
 // OriginRegistryByProvider holds, per provider name, the address at which a
 // new Sovereign of that provider reaches the registry of the parent, where
-// that is not legacyOriginRegistry. A provider adapter adds its address from
-// init(). Work package SOV-940 deletes it.
+// that is not legacyOriginRegistry. No adapter adds one: every provider's
+// nodes read the parent by its public name and check its certificate
+// (SEC-646). Work package SOV-940 deletes it.
 var OriginRegistryByProvider = map[string]string{}
 
 // SettableKitKeys holds the kit keys that a create request may set in
@@ -4152,11 +4153,9 @@ func readOwnVariables(ctx context.Context) (upstream.Variables, bool, error) {
 // (OwnVariables) when it has one, which must say SOVEREIGN_MODE mothership;
 // else by legacyOwnVariables. Every proxy name gets its origin address in
 // ORIGIN_PROXY_ENDPOINTS_JSON (SOV-135): with a document of its own, the
-// parent's own registry, the one Served makes the child's. That replaces the
-// in-cloud address its provider names (OriginRegistryByProvider, as the
-// Huawei projectRegistry SOV-940 deletes): the child of such a parent pulls
-// every proxy name from that parent, never from its provider's address; a
-// parent without a document keeps the provider's in-cloud address. The kit
+// parent's own registry, the one Served makes the child's; without one,
+// legacyOriginRegistry, unless its provider names another address
+// (OriginRegistryByProvider, which no adapter does). The kit
 // keys of the request (kitKeys, SOV-761) are added to it: a contract key there
 // is refused, and upstream.FromMap refuses a key that is not a kit key. For a
 // parent without a document, CATALOG_URL becomes the address of the kit at the

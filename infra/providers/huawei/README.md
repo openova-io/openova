@@ -52,7 +52,12 @@ image gets there, and the check that names what the project lacks
 
 The substitutes `CLOUD_API_DOMAIN`, `CLOUD_AUTH_URL`, `CLOUD_REGION`,
 `CLOUD_API_INSECURE_TLS`, `CLOUD_INSTALLATION` and
-`HARBOR_PROXY_MIRROR_ENDPOINT` carry them to the kit.
+`HARBOR_PROXY_MIRROR_ENDPOINT` carry them to the kit. A mirror with an `http://`
+address is not handed on: the substitute is then empty.
+
+A node reads the images and charts of the parent by the parent's public name,
+over `https` and with the check of its certificate, from its first boot on. This
+is the same in every project of the cloud (`tests/parent_registry.tftest.hcl`).
 
 `spec.quota` goes into no variable. Before a creation orders anything, the
 engine adds up what the installation asks for in all its regions (machines,
