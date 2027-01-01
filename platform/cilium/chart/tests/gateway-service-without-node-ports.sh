@@ -21,6 +21,10 @@
 set -euo pipefail
 
 CHART="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+# The Kubernetes of a Sovereign, from the one place that names the K3s of a node.
+NODE_CONTENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)/infra/node-content/manifest.yaml"
+KUBE_VERSION="$(sed -n 's/^k3sVersion: \(v[0-9]*\.[0-9]*\.[0-9]*\)+k3s[0-9]*$/\1/p' "$NODE_CONTENT")"
+[ -n "$KUBE_VERSION" ] || { echo "FAIL $NODE_CONTENT names no k3sVersion" >&2; exit 1; }
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -39,7 +43,7 @@ render() { # render <out> <extra api versions, or -> <helm arguments>
   local out="$1" extra="$2"
   shift 2
   [ "$extra" = "-" ] && extra="" || extra=",$extra"
-  helm template cilium "$CHART" --namespace kube-system --kube-version 1.35.10 \
+  helm template cilium "$CHART" --namespace kube-system --kube-version "$KUBE_VERSION" \
     --api-versions "$KINDS$extra" "$@" >"$out"
 }
 

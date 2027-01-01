@@ -54,7 +54,7 @@ func TestCSIMountServesEveryNode(t *testing.T) {
 		if err := os.WriteFile(file, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		out, err := nbpTemplate(helmBin, dirs[r.chart], file, r)
+		out, err := nbpTemplate(helmBin, kubeVersion(t), dirs[r.chart], file, r)
 		if err != nil {
 			t.Fatalf("%s: helm template: %v", where, err)
 		}

@@ -1790,6 +1790,8 @@ func (h *Handler) refusePayment(w http.ResponseWriter, r *http.Request, order *s
 // without it may come from something in front of this service.
 const orderUnchecked = "order-unchecked"
 
+const orderNotChecked = "Your order could not be checked just now. Nothing was charged. Please try again in a moment."
+
 // paymentRefusal is why nothing may be paid for this Organization, nil when its
 // order may be. "Try again" (503) is only for a tenant service that did not
 // answer about the Organization. What it did answer is final and is judged by
@@ -1812,7 +1814,11 @@ func (h *Handler) paymentRefusal(ctx context.Context, tenantID string, apps []st
 	case err != nil:
 		slog.Error("checkout: order not confirmed — nothing charged", "tenant_id", tenantID, "error", err)
 		return address, &noPayment{status: http.StatusServiceUnavailable, code: orderUnchecked,
-			reason: "Your order could not be checked just now. Nothing was charged. Please try again in a moment."}
+			reason: orderNotChecked}
+	case address.PaymentRefusal != "" && address.Status == "pending_payment":
+		// The record has waited too long for its payment, or so it seems there:
+		// whether the order was paid, only billing knows.
+		return address, h.lateRefusal(ctx, tenantID, address.PaymentRefusal)
 	case address.PaymentRefusal != "":
 		slog.Warn("checkout: refused, nothing to pay for this Organization — nothing charged",
 			"tenant_id", tenantID, "reason", address.PaymentRefusal)
@@ -1831,6 +1837,22 @@ func (h *Handler) paymentRefusal(ctx context.Context, tenantID string, apps []st
 		return address, &noPayment{status: http.StatusUnprocessableEntity, reason: address.AppsRefusal + nothingChargedNow}
 	}
 	return address, nil
+}
+
+// lateRefusal is why the order of an Organization that still waits for its
+// payment cannot be paid any more: it is paid and was not launched yet, or
+// reason.
+func (h *Handler) lateRefusal(ctx context.Context, tenantID, reason string) *noPayment {
+	paid, err := h.Store.HoldsPayment(ctx, tenantID)
+	if err != nil {
+		slog.Error("checkout: paid order is not read — nothing charged", "tenant_id", tenantID, "error", err)
+		return &noPayment{status: http.StatusServiceUnavailable, code: orderUnchecked, reason: orderNotChecked}
+	}
+	if paid {
+		reason = orderAlreadyPaid
+	}
+	slog.Warn("checkout: refused, the order waits for no payment — nothing charged", "tenant_id", tenantID, "reason", reason)
+	return &noPayment{status: http.StatusConflict, reason: reason + nothingChargedNow}
 }
 
 // The caller check of the debit port (POST /billing/metering/record). The

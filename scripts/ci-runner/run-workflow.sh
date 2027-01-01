@@ -185,6 +185,16 @@ fi
 # First of all, whatever workflow this is: the logins and the mailbox file of a flight that nobody
 # judged for 72 hours are shredded (ownci/flight.go). A run that goes on has read its files already.
 ownci flight expire || echo "run-workflow: old logins of a flight could not be shredded, see above"
+# A pull request's jobs run its own code and can read this machine's files: before they are handed
+# anything the machine proves that the registry login they reach only reads (ownci logins). The machine
+# that holds the login that publishes runs none of them (77, 78: placed on another one); main's own code
+# (PR 0, run-main.sh) runs there.
+if [ "$EVENT" = pull_request ] && [ "$PR" != 0 ] && ! ownci logins; then
+  echo "run-workflow: $wf does not run on $(hostname): its registry logins are not those of a round (ownci logins, above)"
+  if [ "$mode" = host ] && [ -e "${OWNCI_PUSH_LOGIN:-/etc/ownci/ghcr-push.token}" ]; then exit 77; fi
+  if [ -n "${OWNCI_TURN:-}" ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ]; then exit 78; fi
+  exit 2
+fi # the logins of a round
 secret_flags=""
 leak_pairs=""
 token_src="${OWNCI_DEFAULT_JOB_TOKEN:--}"
@@ -714,7 +724,22 @@ own_service() {
 [ "${service:-machine}" != own ] || own_service
 sweep_services
 sweep_leftovers
+# The standing installation's workflow changes a running installation: it is never played a second
+# time by itself, whatever ended it (ownci standing keeps the record, a person resumes). Its first
+# run counts as the last, so that a job that failed in its set-up is written as failed.
+once=false
+if [ "$EVENT" != pull_request ] && [ "$wf" = foundation-gate-standing.yaml ]; then
+  once=true
+  attempt=2
+fi
 play || rc=$?
+if [ "$once" = true ]; then
+  case "$rc" in 75 | 76)
+    echo "run-workflow: STOP: $wf ended early (exit $rc: 75 a set-up step failed, 76 the disk was full). It is not started again by itself: look at the installation first"
+    rc=1
+    ;;
+  esac
+fi
 # A job that failed in a step of the runner's making (checkout, setup-*, Post ..., an image
 # pull, a download) wrote no failure: the workflow runs once more, and only that run's
 # failures are written ("failed twice in <step>").

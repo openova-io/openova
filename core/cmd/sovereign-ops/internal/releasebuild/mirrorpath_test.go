@@ -187,7 +187,7 @@ func TestTheWorkflowPublishesWhereTheReleaseAsks(t *testing.T) {
 }
 
 // cutoverRender renders the cutover chart with the values of slot 06a.
-func cutoverRender(t *testing.T, helm func(context.Context, string, string, string, string) ([]byte, error), chart string, vars map[string]string) []map[string]interface{} {
+func cutoverRender(t *testing.T, helm func(context.Context, string, string, string, string, string) ([]byte, error), chart string, vars map[string]string) []map[string]interface{} {
 	t.Helper()
 	for _, d := range kitDocs(t, "bootstrap-kit/06a-bp-self-sovereign-cutover.yaml", vars) {
 		if at(d, "kind") != "HelmRelease" {
@@ -201,7 +201,7 @@ func cutoverRender(t *testing.T, helm func(context.Context, string, string, stri
 		if err := os.WriteFile(file, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		text, err := helm(context.Background(), chart, "self-sovereign-cutover", "catalyst", file)
+		text, err := helm(context.Background(), realKube(t), chart, "self-sovereign-cutover", "catalyst", file)
 		if err != nil {
 			t.Fatal(err)
 		}

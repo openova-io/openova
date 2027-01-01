@@ -20,6 +20,13 @@ on:
       - 'products/catalyst/bootstrap/api/cmd/machine-runner/**'
       - 'products/catalyst/bootstrap/api/internal/machines/runner/**'
       - 'products/catalyst/bootstrap/api/internal/machines/runresult/**'
+      # The secret store client the runner is compiled from, and the files of
+      # the modules its go.mod takes from this repository.
+      - 'products/catalyst/bootstrap/api/internal/openbao/**'
+      - 'core/controllers/go.mod'
+      - 'core/controllers/go.sum'
+      - 'core/services/shared/go.mod'
+      - 'core/services/shared/go.sum'
       - 'products/catalyst/bootstrap/api/go.mod'
       - 'products/catalyst/bootstrap/api/go.sum'
       - '.github/workflows/build-machine-runner.yaml'
@@ -29,6 +36,13 @@ on:
       - 'products/catalyst/bootstrap/api/cmd/machine-runner/**'
       - 'products/catalyst/bootstrap/api/internal/machines/runner/**'
       - 'products/catalyst/bootstrap/api/internal/machines/runresult/**'
+      # The secret store client the runner is compiled from, and the files of
+      # the modules its go.mod takes from this repository.
+      - 'products/catalyst/bootstrap/api/internal/openbao/**'
+      - 'core/controllers/go.mod'
+      - 'core/controllers/go.sum'
+      - 'core/services/shared/go.mod'
+      - 'core/services/shared/go.sum'
       - 'products/catalyst/bootstrap/api/go.mod'
       - 'products/catalyst/bootstrap/api/go.sum'
       - '.github/workflows/build-machine-runner.yaml'

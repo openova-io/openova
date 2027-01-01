@@ -28,11 +28,9 @@ COPY products/openova-flow/core/package.json     /repo/products/openova-flow/cor
 COPY products/openova-flow/canvas/package.json   /repo/products/openova-flow/canvas/
 RUN npm ci --workspaces --include-workspace-root
 
-COPY products/                          /repo/products/
-
-# UI source proper. The COPY products/ above already populated all
-# workspace dirs but we re-COPY the leaf subtree explicitly so changes
-# to it don't get masked by docker layer caching of products/.
+# The source of the UI and of its two workspace siblings, and nothing else of
+# products/: what is copied here is the code of this image, and a change of it
+# starts the build (paths of .github/workflows/catalyst-build.yaml).
 COPY products/catalyst/bootstrap/ui/    /repo/products/catalyst/bootstrap/ui/
 COPY products/openova-flow/             /repo/products/openova-flow/
 

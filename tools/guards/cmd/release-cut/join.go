@@ -22,6 +22,9 @@ const joinTrailer = "Candidate-Joined"
 // (the Source of a held pin).
 const sourceTrailer = "Built-From"
 
+// workflowTrailer names, on the same commit, the workflow that wrote the pin (its Workflow).
+const workflowTrailer = "Pinned-By"
+
 // pushTries is how often a cut joins and pushes: a join takes seconds and merges land minutes apart,
 // so a push that loses this many times in a row is not lost to them.
 const pushTries = 10
@@ -131,6 +134,7 @@ func directSince(g gitRepo, base, main string) ([]pin, error) {
 		}
 		for i := range moved {
 			moved[i].Source = trailer(msg, sourceTrailer)
+			moved[i].Workflow = trailer(msg, workflowTrailer)
 		}
 		list = append(list, moved...)
 	}
@@ -145,7 +149,7 @@ func builtFromBase(g gitRepo, base string, pins []pin) error {
 	held := map[string]bool{}
 	for _, p := range newestPins(pins) {
 		if p.Source == "" {
-			return refuse("%s: %q does not say which commit its image was built from (%s); build it again from main", p.Site, strings.TrimSpace(p.Value), sourceTrailer)
+			return refuse("%s: %q does not say which commit its image was built from (%s); build it again from main%s", p.Site, strings.TrimSpace(p.Value), sourceTrailer, byWorkflow(p))
 		}
 		in, seen := held[p.Source]
 		if !seen {
@@ -158,10 +162,18 @@ func builtFromBase(g gitRepo, base string, pins []pin) error {
 			held[p.Source] = in
 		}
 		if !in {
-			return refuse("%s: %q was built from %s, which the base %s does not contain: cut from a commit of main that holds it", p.Site, strings.TrimSpace(p.Value), short(p.Source), short(base))
+			return refuse("%s: %q was built from %s, which the base %s does not contain: cut from a commit of main that holds it%s", p.Site, strings.TrimSpace(p.Value), short(p.Source), short(base), byWorkflow(p))
 		}
 	}
 	return nil
+}
+
+// byWorkflow names the workflow that writes the pin, when the pin does.
+func byWorkflow(p pin) string {
+	if p.Workflow == "" {
+		return ""
+	}
+	return " (the pin is written by " + p.Workflow + ")"
 }
 
 // directMoves is the moved lines of a commit, and whether it moves direct pins only (directMove).

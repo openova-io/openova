@@ -284,6 +284,36 @@ A night whose cutover ends well always ends as `released`. Until its owner has r
 
 **The variables document was not kept.** The flight says so in a warning, and the removal stops before its wipe, because its sweep could not run. Keep it by hand as §0.7 step 1 does, seal it, and hand it over with `ownci night keep-vars -night <id> -from <vars.sealed>`; it is taken while the night is `installing` or `failed`.
 
+### 0.11 The standing installation that follows main
+
+One installation takes each release in place, and the gate's user walks run there. Nothing is wiped or created for it. After a cut, `release-train.yaml` stages and signs the candidate; the next poll of the repository's own runner starts `ownci standing follow` on the machine of the release chains (`scripts/ci-runner/ownci/standing.go`). It dispatches `foundation-gate-standing.yaml` three times, each only after the one before is green:
+
+1. `step=update`: the candidate is verified, the installation's own mirror takes its content, region B is moved and then region A by the upgrade engine, and both regions are checked. A candidate that does not come up is rolled back by the engine.
+2. `step=gate`, twice: the gate with its user walks. Each writes one record to `docs/ledger/acceptance/`.
+
+Only the newest staged candidate is taken; the ones between are contained in it.
+
+**The record.** `ownci standing show` prints `/var/lib/ci/standing/STANDING.md`: the candidate and commit the installation stands on, the state, the reason, and what a person does. After a green round it also says how many merged tasks are not yet deployed there and how many not yet validated. `standing.json` is the same for a program, `history.log` has one line per change, `log/` the log of each step.
+
+| State | Meaning | What a person does |
+|---|---|---|
+| `following` | it takes the next candidate by itself | nothing |
+| `updating`, `gating` | a step runs | nothing; `ownci standing stop -reason <why>` lets that step end and starts none after it |
+| `held` | the next candidate needs a person first: a commit on the way names a step for a person, the candidate does not contain the commit the installation stands on, or that commit is unknown | do the step, then `ownci standing done -commit <sha> -note <what was done>`; the reason names each commit |
+| `stopped` | a step was not green, its run died, or a person stopped it. No later candidate is taken | read the log and the installation, then `ownci standing resume -stands-on <the candidate it runs> -reason <why it may go on>` |
+
+A red gate stops the following as a red update does. The installation then stands on that candidate, and the record says so. So does a set-up step that failed or a disk that was full: other workflows are played again after these, this one never. A record that cannot be written starts nothing (`STOP: the record ... cannot be written` in `follow.log`): make room, then read `show`.
+
+**A change that needs a hand.** A pull request whose change needs a person before or after the upgrade says so in its text, one line per step: `Hand-Step: <what to do>`. In doubt the update is held: the words "hand step" hold it wherever and however they are written (in a list, a checkbox, a table, backticks, a sentence), and so do a text on what to do before or after an upgrade, update, roll-out, release or deployment, manual steps and upgrade notes. A line that says `Hand-Step: none` and nothing else clears such a text, but never a step that is named. A hold costs one look and `ownci standing done`. The text of the pull request and the message of its commit are both read, for every commit between the two candidates. When GitHub does not give the text, nothing starts and the next poll asks again.
+
+**Begin** (once per installation, on the machine of the release chains):
+
+1. The installation has completed its cutover and runs a staged candidate. The parent of the installation runs the Job of the gate (`execution: parent`).
+2. Put its three kubeconfigs, base64, into `/dev/shm/ownci-train/standing/` as `kubeconfig-a`, `kubeconfig-b` and `parent-kubeconfig` (folder 0700, files 0600, root). The parent's is the scoped login of the gate (the ServiceAccount `acceptance-gate/gate`), never an administrator's. These three stay as long as the following lasts, and every job of that machine could read them, as it could any file there: when the following ends for good, `shred -u` them. The copies of a run are in memory too and are shredded after each job. The three are in memory: after a restart of the machine put them there again, otherwise the next step does not start ("is missing") and the following stops.
+3. `ownci standing begin -env <label> -candidate <the candidate it runs>`.
+
+**Before anybody else changes that installation** (a flight that wipes it, an upgrade by hand): `ownci standing stop -reason <why>`, and wait until `show` says `stopped`. A dispatch of `foundation-gate-standing.yaml` by hand is refused until then, and while another run holds the lock. After a new installation: stop, then `begin` with the candidate it was created from.
+
 ## §1 — Fresh provisioning
 
 > **⚠ ALTERNATE-PROVIDER PATH (Hetzner).** The canonical provisioning substrate is **Huawei kom4dc — see [§0](#0--provisioning-on-huawei-kom4dc-canonical-substrate)**, whose protect-list, quota gates, pre-fire sequence, and fire-cadence cap are mandatory for every live fire. This section documents the Hetzner wizard path and is retained for the alternate-provider case only. Do NOT execute these mechanics against the Huawei estate.
@@ -622,7 +652,7 @@ flowchart TD
 
 A fresh install from this tree runs Flux **2.8.8** from the start: cloud-init applies the v2.8.8 `install.yaml` and bp-flux carries the `flux2` chart 2.18.4 (appVersion 2.8.8). Flux 2.8 no longer serves the API versions `v1beta2` and `v2beta2`, so a Sovereign installed on Flux 2.4.0 moves in place **through 2.7, never straight to 2.8** (Flux's upgrade procedure for 2.7 and later). Flux 2.8 needs Kubernetes 1.33 or newer; the 2.10 line needs 1.35 and is not reached from this tree (`docs/ledger/plan/found/CTL-620.md`).
 
-**Move Flux before the Sovereign takes a kit of this tree.** The kit does not move Flux: a Sovereign installed on Flux 2.4.0 keeps that release's HelmRelease definition until a person has done these steps. The definition of Flux 2.4.0 does not declare a field that six slots of the kit use: `spec.healthCheckExprs` (`16`, `16a`, `16c` and `16d`), `spec.install.strategy` and `spec.upgrade.strategy` (`27`), and `readyExpr` in `spec.dependsOn` (`81`). That definition refuses such an object in the server-side apply, and one refused object holds back the whole kit, so the Sovereign takes no change from it until step 5. No other slot needs a field that the definition of Flux 2.4.0 lacks; `tests/e2e/bootstrap-kit/helmrelease_definition_test.go` checks every HelmRelease of the kit against both definitions.
+**Move Flux before the Sovereign takes a kit of this tree.** The kit does not move Flux: a Sovereign installed on Flux 2.4.0 keeps that release's HelmRelease definition until a person has done these steps. The definition of Flux 2.4.0 does not declare a field that seven slots of the kit use: `spec.healthCheckExprs` (`16`, `16a`, `16c` and `16d`), `spec.install.strategy` (`27`) and `spec.upgrade.strategy` (`19` and `27`), and `readyExpr` in `spec.dependsOn` (`81`). That definition refuses such an object in the server-side apply, and one refused object holds back the whole kit, so the Sovereign takes no change from it until step 5. No other slot needs a field that the definition of Flux 2.4.0 lacks; `tests/e2e/bootstrap-kit/helmrelease_definition_test.go` checks every HelmRelease of the kit against both definitions.
 
 1. **Check and record.** `kubectl version` shows a server of 1.33 or newer. No manifest in Git uses a removed version: `git grep -l -E 'toolkit\.fluxcd\.io/v(1beta[12]|2beta[12])' -- clusters platform products ':(exclude,glob)**/tests/**' ':(exclude,glob)**/testdata/**'` lists no manifest (CTL-040 moved them; test fixtures are left out). Record the releases: `helm ls -A -a -o json > /dev/shm/flux-before.json`.
 2. **Hold bp-flux** so helm-controller does not apply the old chart while the controllers move: `flux suspend helmrelease bp-flux -n flux-system`.
@@ -1528,7 +1558,7 @@ Status: the move is not available by these steps yet, because step 2 has no rout
 
 1. *ownership-pivot* writes the first key to `secret/catalyst/cloud/<provider>/sovereign` with `origin: creation`, unless a key is there already. It probes the key and goes on. A key found there that the cloud refuses is set aside at `.../sovereign-set-aside`, the notice `cloudKey.notice` with the reason `new-key-refused` is written, and the first key is taken. When the cloud refuses the first key too, the step fails with the cloud's answer and writes `ownerKeyRequest`: the cutover card then shows the form for a key. The card shows it only while `ownership-pivot` is the step that failed. Enter one that the cloud accepts; that starts the step again. The route answers `not-requested` while no request stands.
 2. *credential-revoke* in mode supplied moves nothing and ends nothing. It proves that the cloud accepts the own key, that the plan gate passed with it, and that the bring-up Secret of every region holds the own key or the first one. When the two differ, `cloudKey.state` reads `replacing`. When the cloud no longer accepts the own key, the step fails and writes `ownerKeyRequest` as well. The card shows no form yet: the engine's next run takes ownership-pivot again, and that step plans with a key that works, or fails itself, and then the form is there. The same happens when a key was written after the plan: *parent-release* stops until ownership-pivot has planned with it.
-3. *release-call* is made only when the custody bundle holds the state file of every cloud of the Sovereign, and ownership-pivot has moved each of them into the Sovereign's own bucket and planned it there. A cloud that is not taken over stops the step with the name of its group, `r<n>`, and sets `pivotOwed` in the status ConfigMap: the engine's next run takes ownership-pivot again by itself, also when it had ended well. When the call is made, `release.clouds` names each cloud the parent let go of. The parent erases nothing and answers 409 `state-not-held` unless the call names each state it has, of every cloud, with the same lineage and a serial that is not lower. A `sovereign-ops` from before this rule names the first cloud's only, so a Sovereign on two clouds needs the newer image first. The parent then compares the key with its own operator credential and with its other deployments, saves the result, and then purges every working directory of the deployment.
+3. *release-call* is made only when the custody bundle holds the state file of every cloud of the Sovereign, and ownership-pivot has moved each of them into the Sovereign's own bucket and planned it there. Right before the call the step reads every state once more from that bucket: each must be there, be of the bundle's lineage and not be older than the bundle's. A cloud that is not taken over stops the step with the name of its group, `r<n>`, a state that is missing or older, or a bundle the parent has sent since, with the name of the state; each sets `pivotOwed` in the status ConfigMap: the engine's next run takes ownership-pivot again by itself, also when it had ended well. When the call is made, `release.clouds` names each cloud the parent let go of. The parent erases nothing and answers 409 `state-not-held` unless the call names each state it has, of every cloud, with the same lineage and a serial that is not lower. A `sovereign-ops` from before this rule names the first cloud's only, so a Sovereign on two clouds needs the newer image first. The parent then compares the key with its own operator credential and with its other deployments, saves the result, and then purges every working directory of the deployment.
 4. *custody-proof* asks for an empty custody report. It no longer asks that the cloud refuses the first key.
 
 A Sovereign that an earlier release left waiting (`ownerWait` in the status ConfigMap `catalyst/self-sovereign-cutover-status`) goes on by itself: the next run of the step removes the wait. The engine looks every few minutes. On a Sovereign whose catalyst-api has `CATALYST_FIRE_CUTOVER_ON_HANDOVER=false`, start it with `POST /api/v1/sovereign/cutover/start`.
@@ -2113,6 +2143,115 @@ The region that writes first is the primary region: the one whose `SOVEREIGN_REG
 **No failover until both regions have the release and every shared entry is ready.** Do not start a planned move of a primary between step 1 and the end of step 4: the region that takes over would begin to write with the earlier token into a store that refuses it, and a value that has not arrived yet would be missing there. When the writing region is lost in that time, the other one takes over with the values it holds; bring it to the release before the lost region returns.
 
 **An entry that stays not Ready.** `kubectl -n <namespace> describe pushsecret <name>` gives the store's words. `permission denied` in the hour after the upgrade: the region that writes does not have the release yet, or the login there is from before it; it is renewed every 15 minutes. When the Secret `openbao-peer-push-token` is missing in the namespace, the namespace is neither one of an Organization (label `openova.io/organization`) nor listed in `peerStores.pushNamespaces` of `bp-external-secrets-stores`. An empty list there serves the namespaces of the Organizations alone.
+
+### 2.43 The registry does not come up after its upgrade
+
+Pulls and pushes answer 503 long after an upgrade of Harbor, and `harbor-core` does not get ready. The first new core that starts changes the database one way (from schema 171 to 190 for 2.14 to 2.16). **The older version does not start on the changed database:** its log ends with `no migration found for version 190`. So neither a rollback of the release alone nor a restart brings the old registry back. The way back is the copy of the database that the upgrade took before it changed anything ([the Harbor Blueprint](../platform/harbor/README.md), "Upgrade of an installed registry").
+
+**What the engine does by itself.** A failed try is made again after 10 minutes, without a last one; the HelmRelease says `retrying after 10m0s`. It never puts the older version back. When the backup itself failed, each try leaves one failed Backup, and the old registry runs on: repair what its `status.error` names, and take no way back. A HelmRelease that is Ready does not prove the registry: the release does not wait for the new core.
+
+**Look before you go back.** Read why the new core stops. The old copies of the core may still answer; do not restart them, they would not come up again.
+
+```
+kubectl -n harbor get pods
+kubectl -n harbor logs deployment/harbor-core --tail=50
+```
+
+- The database or the session store is not reached: repair that. The core starts again by itself and finishes the change.
+- `Dirty database version N. Fix and force version.`, or a fault of the new version that you cannot repair: go back as below. Only when the running database still says `171` and `f` (the query of step 4, in its own Pod), nothing was changed: steps 1, 2, 7, 8, the second block of step 9 and step 10 are enough (`DB` is the NAMESPACE of the record, step 3). Do not leave out that block: the next upgrade within 24 hours would use the old copy again.
+
+**What the way back costs.** All that the registry wrote down after the copy is lost: projects, robots, rules, and the record of each image pushed since. Push those images again. Everyone signs in again. An image that a garbage collection removed since is listed again but cannot be pulled. From step 5 to step 7 the registry answers nobody, and after the cutover it is the only source of images: steps 1 to 4 change nothing and run while the rest of it still answers.
+
+Two regions on one shared database go back together: the change was made for both. Do steps 1, 2, 5, 7 and 10 and the second block of step 9 in each region, and use the earlier of the two records, which may lie in the second region; its copy then belongs to `shared-pg-replica`, and steps 3 and 4 run there. Two regions with a registry each go back one by one.
+
+**Each block can be pasted twice.** `ON_ERROR_STOP=1` ends `psql` at the first statement that fails, and `&&` runs the next command only after one that succeeded. What deletes or renames stands behind the proof of what it relies on. Go to the next step only when the last command ended without an error.
+
+1. Hold the release at once, so that the engine does not go forward again. A `kubectl patch` instead is undone by the kit:
+   ```
+   flux suspend helmrelease bp-harbor -n flux-system
+   ```
+2. Find the revision to go back to: the last one with the old APP VERSION. Note its number. Then see that the old images are still on the nodes, because the registry cannot serve its own: on the node of `harbor-redis-0` the old `redis-photon`, and on one node all of `harbor-core`, `harbor-jobservice`, `registry-photon`, `harbor-registryctl`, `harbor-portal` and `nginx-photon` with the old version. Fetch a missing one now, or carry it over (`ctr -n k8s.io images export` and `import`). Cordon the nodes that lack them.
+   ```
+   helm history harbor -n flux-system
+   crictl images | grep goharbor
+   ```
+3. Read the record and put the copy beside the running database, never over it: the shared database holds other applications too. **Without `recoveryTarget` the restore would repeat the change as well.** `AT` is the time the record was made, after the copy and before the first new core.
+   ```
+   kubectl -n harbor get configmap -l catalyst.openova.io/before-harbor --sort-by=.metadata.creationTimestamp -o custom-columns=BACKUP:.data.backup,NAMESPACE:.data.namespace,CLUSTER:.data.cluster,AT:.metadata.creationTimestamp,FROM:.data.harborFrom,TO:.data.harborTo
+   BACKUP=<backup> DB=<namespace> CLUSTER=<cluster> AT=<at>
+   NODE=$(kubectl -n $DB get pod $(kubectl -n $DB get cluster $CLUSTER -o jsonpath='{.status.currentPrimary}') -o jsonpath='{.spec.nodeName}')
+   kubectl -n $DB get cluster $CLUSTER -o json | jq --arg backup "$BACKUP" --arg at "$AT" --arg node "$NODE" '
+     def given: with_entries(select(.value != null));
+     {apiVersion, kind, metadata: {name: "harbor-before", namespace: .metadata.namespace},
+      spec: ((.spec | {imageName, imagePullSecrets, env, resources, storage, walStorage, projectedVolumeTemplate, serviceAccountTemplate} | given)
+        + {instances: 1, enablePDB: false,
+           postgresql: (.spec.postgresql // {} | {parameters, shared_preload_libraries} | given),
+           affinity: ({nodeSelector: {"kubernetes.io/hostname": $node}, tolerations: .spec.affinity.tolerations} | given),
+           bootstrap: {recovery: {backup: {name: $backup}, recoveryTarget: {targetTime: $at}}}})}' > harbor-before.json
+   kubectl create -f harbor-before.json
+   kubectl -n $DB wait cluster/harbor-before --for=condition=Ready --timeout=30m
+   ```
+   - `recovery ended before configured recovery target was reached` in the log of its Pod: the archive does not reach that time yet. Run `select pg_switch_wal()` on the running database, delete `harbor-before` and create it again.
+   - The archive has a gap after the copy: put `{"targetImmediate": true, "backupID": "<status.backupId of the Backup>"}` in the place of `targetTime`.
+4. See that it is the state of before the change: `171` and `f`. If it says more, the record is of a later try: delete `harbor-before` and do step 3 with the record before it. Then take the registry's database out of it, into a file that only you can read. The file gets its name `registry.dump` only after `pg_restore` has read it to its end:
+   ```
+   umask 077
+   kubectl -n $DB exec harbor-before-1 -c postgres -- psql -d registry -Atc 'select version, dirty from schema_migrations'
+   kubectl -n $DB exec harbor-before-1 -c postgres -- pg_dump --format=custom registry > registry.new &&
+     kubectl -n $DB exec -i harbor-before-1 -c postgres -- pg_restore -f /dev/null < registry.new &&
+     mv registry.new registry.dump && ls -l registry.dump
+   ```
+   Without the line of `ls` at the end there is no whole copy: do not go on to step 5. `could not read from input file: end of file` is a file that was cut short; `pg_restore --list` does not see that. The running database needs room for twice the size of the registry's database, for the second copy and the log of its load; a full volume stops every application on it (`df -h /var/lib/postgresql/data` in its Pod; the size: `select pg_size_pretty(pg_database_size('registry'))`): enlarge the volume first when it has not.
+5. Stop what writes, in every region of the shared database. Note the number of copies that the first line prints; the way out needs it. From here on the registry is down:
+   ```
+   kubectl -n harbor get deployment harbor-core harbor-jobservice
+   kubectl -n harbor scale deployment harbor-core harbor-jobservice --replicas=0
+   kubectl -n harbor wait pod -l 'component in (core,jobservice)' --for=delete --timeout=5m
+   ```
+6. Put the changed database aside under another name and load the file, in the Cluster that takes writes (`W` and `CLUSTER` are in the primary region). Nothing is deleted yet: the database put aside is the way out of a way back that fails.
+   ```
+   W=$(kubectl -n $DB get cluster $CLUSTER -o jsonpath='{.status.currentPrimary}')
+   test -s registry.dump &&
+     kubectl -n $DB exec $W -c postgres -- psql -d postgres -v ON_ERROR_STOP=1 -c "select 1 / (1 - count(*)) as nothing_put_aside_yet from pg_database where datname = 'registry_after'" -c 'alter database registry with allow_connections false' -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'registry'" -c 'alter database registry rename to registry_after' &&
+     kubectl -n $DB exec -i $W -c postgres -- pg_restore --exit-on-error --create -d postgres < registry.dump &&
+     kubectl -n $DB exec $W -c postgres -- psql -d registry -Atc 'select version, dirty from schema_migrations'
+   ```
+   `division by zero`: `registry_after` is there already, an earlier try got this far, and nothing was changed now. Did that try print `171` and `f` at its end? Then go on. Otherwise its load did not end, also when the schema reads 171: run the first command of the way out below, then this step again.
+7. Put the old release back, with the revision of step 2. Helm 3 and Helm 4 both do it, and both copies of the core are started again:
+   ```
+   helm rollback harbor <revision> -n flux-system
+   kubectl -n harbor rollout status deployment/harbor-core --timeout=10m
+   kubectl -n harbor rollout status deployment/harbor-jobservice --timeout=10m
+   ```
+8. The proof: an image that was stored before the upgrade can be pulled, by a node that does not have it or with `crane pull` and an ordinary login, and a new one can be pushed. `bash platform/harbor/tests/upgrade-filled-registry.sh back <state dir>` shows more, where `fill` ran before the upgrade (`HARBOR_URL` and `HARBOR_LOGIN_FILE` as its head says).
+9. Only after the proof, remove what is left over, and uncordon the nodes. The database put aside goes first. The command looks into the running `registry` before it drops the other one, and `division by zero` says that it does not hold the old schema: remove nothing then.
+   ```
+   kubectl -n $DB exec $W -c postgres -- psql -d registry -v ON_ERROR_STOP=1 -c 'select 1 / count(*) as old_schema_is_back from schema_migrations where version = 171 and not dirty' -c 'drop database if exists registry_after'
+   ```
+   When that ended without an error, in every region of the shared database:
+   ```
+   kubectl -n $DB delete clusters.postgresql.cnpg.io harbor-before --ignore-not-found
+   kubectl -n $DB label backups.postgresql.cnpg.io -l catalyst.openova.io/before-harbor catalyst.openova.io/before-harbor-
+   kubectl -n harbor delete configmap -l catalyst.openova.io/before-harbor
+   rm -f registry.dump registry.new harbor-before.json
+   ```
+   The label comes off every Backup, not only off the one you used. An upgrade to the same version within 24 hours would otherwise take a labelled one again instead of a new copy, and the copy of a later try holds the new schema. The Backups themselves stay until their retention ends.
+10. Keep the release held until the kit brings a version of `bp-harbor` that repairs the fault: resumed earlier, the engine upgrades to the same version again. Until then no other change of the kit reaches the registry, and a HelmRelease that was not Ready when it was held keeps those waiting that depend on it. Then: `flux resume helmrelease bp-harbor -n flux-system`.
+
+**The way out**, when step 6 or 7 fails: the changed database is still there. Scale both Deployments to 0 as in step 5. The first command opens the database put aside, which fails when there is none; only then it drops the `registry` of the load and gives the other its name back. Then resume, in each region: the engine goes forward to the new version again.
+
+```
+kubectl -n $DB exec $W -c postgres -- psql -d postgres -v ON_ERROR_STOP=1 -c 'alter database registry_after with allow_connections true' -c 'drop database if exists registry' -c 'alter database registry_after rename to registry'
+```
+```
+flux resume helmrelease bp-harbor -n flux-system
+```
+
+`database "registry_after" does not exist`: step 6 stopped before its rename, or the way out is done already. `registry` is the changed database and nothing was dropped; run only `alter database registry with allow_connections true` in the same way, then resume. `is being accessed by other users`: a core still runs; scale it to 0 and run the command again.
+
+After step 7 the release stands on the old version, and resuming it starts a whole upgrade. Before step 7 the release still says the new one: scale the two Deployments back to the copies they had.
+
+**Times.** The copy may take the upgrade up to 10 minutes; one try of the upgrade ends after 15. Steps 4, 6 and 7 and the way out were rehearsed with the published programs of 2.14.6 and 2.16.0 on a PostgreSQL 16, with a database of 138 MB: the dump took 1 second, step 6 took 2, the old core answered 2 seconds after its start. The return of the release (step 7) was tried on an API server with Helm 3.18 and 4.2: every object was as before the upgrade. The steps have not been walked on an installation yet, so the time of the restore in step 3, and how long the registry is down from step 5 to step 7 there, are not measured.
 
 ### 2.44 A machine the Sovereign did not create joins as a worker
 

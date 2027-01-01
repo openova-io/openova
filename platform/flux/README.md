@@ -162,6 +162,22 @@ spec:
       namespace: <namespace>
 ```
 
+### Fields of a writer that Flux replaced
+
+The API server keeps a field of an object while one field manager still owns it. An object that another writer applied before Flux did carries that writer's entry, so a field that leaves Git stays on the object. `kustomize-controller` takes such an entry over with its argument `--override-manager=<field manager>`: at each reconcile it merges the entries of that manager into its own, and its apply then removes what Git does not hold.
+
+| Named manager | What it wrote |
+|---|---|
+| `catalyst-api/spine-application-producer` | the platform's own Applications, and before them the control-plane Organization and Environment with the owner reference between them, until each of them became a file in Git |
+
+Rules of the list:
+
+- Only a writer that no longer runs. The argument holds for every object that a Kustomization applies, and the controller compares names by prefix: `catalyst-api` would also take the fields of `catalyst-api/network-registry` at every reconcile. A name that a living writer shares can therefore not be released this way. A value of a platform Application that an older version of the console wrote straight into the cluster belongs to `catalyst-api` itself: package `intent` of catalyst-api moves the ownership of these values, and of nothing else, to `kustomize-controller` once the file is applied (CTL-845).
+- An object with `kustomize.toolkit.fluxcd.io/ssa: Merge` is left out.
+- The list stands twice with the same content: in `chart/values.yaml` and in `clusters/_template/bootstrap-kit/03-flux.yaml`. The release of the slot keeps the values of the release before it (`preserveValues`), so a new default of the chart alone reaches only a new installation.
+
+`chart/tests/override-managers.sh` holds these rules. With `--engine` it runs the pinned controller against a throwaway API server; the workflow `intent-lock-apiserver.yaml` does that.
+
 ---
 
 ## Multi-Region GitOps

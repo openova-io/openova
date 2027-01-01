@@ -12,11 +12,12 @@ func TestUserState(t *testing.T) {
 		body   string
 		want   UserState
 	}{
-		"on":      {http.StatusOK, `{"id":"on","enabled":true}`, UserEnabled},
+		"on":      {http.StatusOK, `{"id":"on","enabled":true,"email":"ada@example.com"}`, UserEnabled},
 		"off":     {http.StatusOK, `{"id":"off","enabled":false}`, UserDisabled},
 		"gone":    {http.StatusNotFound, `{"error":"User not found"}`, UserMissing},
 		"refused": {http.StatusForbidden, `{}`, UserUnknown},
 		"silent":  {http.StatusOK, `{"id":"silent"}`, UserUnknown},
+		"empty":   {http.StatusOK, `{}`, UserUnknown},
 		"broken":  {http.StatusOK, `<html>`, UserUnknown},
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,6 +47,11 @@ func TestUserState(t *testing.T) {
 		got, err := c.UserState(t.Context(), id)
 		if got != a.want || (err != nil) != (a.want == UserUnknown) {
 			t.Errorf("UserState(%s) = %v, %v; want %v", id, got, err, a.want)
+		}
+	}
+	for id, want := range map[string]string{"on": "ada@example.com", "off": "", "gone": "", "refused": "error", "broken": "error", "empty": "error"} {
+		if got, err := c.UserEmail(t.Context(), id); (err != nil) != (want == "error") || err == nil && got != want {
+			t.Errorf("UserEmail(%s) = %q, %v; want %q", id, got, err, want)
 		}
 	}
 	if got, err := c.UserStateByEmail(t.Context(), " Ada@Example.com"); got != UserDisabled || err != nil {

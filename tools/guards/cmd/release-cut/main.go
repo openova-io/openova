@@ -94,14 +94,28 @@
 // of scripts/release-candidate.sh), which refuses while one is older or not judged.
 // -held counts the pins held on release/pending: what the next cut of a commit of main would name.
 //
-//	cd tools/guards && go run ./cmd/release-cut hold -repo <dir> -message <subject> [-remote origin] [-source HEAD] [-time <RFC 3339>] [-attempts 5] <path>...
+//	cd tools/guards && go run ./cmd/release-cut product-images [-repo <dir>] [-commit <commit>] [-sign [-sign-key <key>]]
+//
+// refuses an image of ours that a chart of products/ names and no workflow here builds, unless by the
+// digest that product-images.txt lists; -sign, of a cut that is no dry run, signs them (productimages.go).
+//
+//	cd tools/guards && go run ./cmd/release-cut image-paths [-repo <dir>] [-commit <commit>]
+//
+// refuses a file that an image of ours is built from and that the push paths of its build workflow
+// (or the pull request paths, where it has them) do not match, with the image, the file and the
+// workflow (imagepaths.go): what the check above takes as the code of an image is all of it. It
+// reads one commit and no history, and runs with the guards of every pull request.
+//
+//	cd tools/guards && go run ./cmd/release-cut hold -repo <dir> -message <subject> -source <commit> -workflow <workflow file> [-remote origin] [-time <RFC 3339>] [-attempts 5] <path>...
 //
 // is the writer of deploy-bump: the image pins it moved in the paths (the work tree against HEAD;
 // only a value of a line may move) are appended to pins.jsonl of release/pending by a
 // compare-and-swap push (fetch, append, push; a refused push reads and appends again; no merge of
 // main, ever). A pin of a direct-pin manifest of the kit is not held: it is written to main at
-// once, signed, as P4 allows, with the trailer `Built-From: <source>`. -source is the commit the
-// image was built from, which the checkout's HEAD need not be. When no line moved and the message
+// once, signed, as P4 allows, with the trailers `Built-From: <source>` and
+// `Pinned-By: <workflow file>`. -source is the commit the image was built from, which the
+// checkout's HEAD need not be, and -workflow the workflow that writes the pin (GITHUB_WORKFLOW_REF);
+// without either nothing is held, and a pin the cut refuses is named with its workflow. When no line moved and the message
 // names the digest a line pins already, that line is held again with the new source (builtAgain).
 // Prints `<commit> <ref>` per branch written.
 //
@@ -153,7 +167,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		say(stderr, "usage: release-cut since-candidate|batch|node-content|images|guards|hold|push-check|pending-pins|pending drop-line|direct-pins|sites [flags] (see the comment of the command)\n")
+		say(stderr, "usage: release-cut since-candidate|batch|node-content|images|product-images|image-paths|guards|hold|push-check|pending-pins|pending drop-line|direct-pins|sites [flags] (see the comment of the command)\n")
 		return 2
 	}
 	switch args[0] {
@@ -165,6 +179,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runNodeContent(args[1:], stderr)
 	case "images":
 		return runImages(args[1:], stdout, stderr)
+	case "product-images":
+		return runProductImages(args[1:], stdout, stderr)
+	case "image-paths":
+		return runImagePaths(args[1:], stdout, stderr)
 	case "guards":
 		return runGuards(args[1:], stderr)
 	case "push-check":
@@ -180,7 +198,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "sites":
 		return runSites(stdout)
 	}
-	say(stderr, "release-cut: unknown subcommand %q (since-candidate, batch, node-content, images, guards, hold, push-check, pending-pins, pending drop-line, direct-pins, sites)\n", args[0])
+	say(stderr, "release-cut: unknown subcommand %q (since-candidate, batch, node-content, images, product-images, image-paths, guards, hold, push-check, pending-pins, pending drop-line, direct-pins, sites)\n", args[0])
 	return 2
 }
 

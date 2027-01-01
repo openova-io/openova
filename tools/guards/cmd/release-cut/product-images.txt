@@ -1,0 +1,5 @@
+# The one list of the product images the release cut signs: the images under ghcr.io/openova-io/ that
+# a chart of products/ names and no workflow of this repository builds. `release-cut product-images`
+# reads it from the cut's commit. One image a line, <repository> <digest>, for example
+#   ghcr.io/openova-io/openova/<name> sha256:<64 hex digits>
+# The chart must name the same digest (image.digest in its values.yaml), else the cut stops.

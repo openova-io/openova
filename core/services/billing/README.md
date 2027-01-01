@@ -165,9 +165,10 @@ orders page of the sovereign-admin console).
   Organization console, and the order with the status `refunded`.
 - **Not paid back:** an order whose Organization was launched and ran, a change
   that is in force, and an order whose ledger holds no full payment. What was charged for usage stays charged.
-- **A change in force whose Organization was deleted** is paid back once, and it
-  stays in force if the Organization is set back: the Sovereign bears that cost,
-  never the customer.
+- **A change that was in force when its Organization was deleted, and that
+  billing had not heard of yet,** is paid back once, and it stays in force if the
+  Organization is set back: the Sovereign bears that cost, never the customer.
+  Once billing has noted that a change is in force, nothing of it is paid back.
 
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
 surface, `store/` the PostgreSQL store and migrations, `packages/` the
@@ -317,6 +318,8 @@ later and the engine settles invoices from credit in OMR alone.
 `orders.amount_baisa` is the exact total. `orders.amount_omr` predates
 sub-OMR prices; an offer total can be fractional (plan M 4.490 + backup
 1.500 = 5.990), so that whole-OMR view is rounded UP (`pricedOrder.WholeOMR`).
+`order.placed` carries both and the order's `currency`. An event without
+`currency` is from a billing that took every order in OMR.
 
 The credit ledger is exact. A row's value is `amount_omr × 1000000 +
 amount_micro_omr` (millionths of one unit); a customer's balance is the sum

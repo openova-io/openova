@@ -38,6 +38,9 @@ on:
     paths:
       - 'products/vm-migration/**'
       - 'platform/vm-migration-kinds/**'
+      # The files of the module its go.mod takes from this repository.
+      - 'core/controllers/go.mod'
+      - 'core/controllers/go.sum'
       - 'clusters/_template/providers/local/values/provider-values-vm-migration.yaml'
       - 'tools/guards/cmd/check-no-vendor-disk-library/**'
       - '.github/workflows/build-vm-migration.yaml'
@@ -47,6 +50,9 @@ on:
     paths:
       - 'products/vm-migration/**'
       - 'platform/vm-migration-kinds/**'
+      # The files of the module its go.mod takes from this repository.
+      - 'core/controllers/go.mod'
+      - 'core/controllers/go.sum'
       - 'clusters/_template/providers/local/values/provider-values-vm-migration.yaml'
       - 'tools/guards/cmd/check-no-vendor-disk-library/**'
       - '.github/workflows/build-vm-migration.yaml'
