@@ -96,10 +96,8 @@
 //
 //	cd tools/guards && go run ./cmd/release-cut product-images [-repo <dir>] [-commit <commit>] [-sign [-sign-key <key>]]
 //
-// judges the images of ours that the charts of products/ name and no workflow here builds
-// (productimages.go): each must be named by the digest that product-images.txt lists for it, or the
-// cut is refused, named. It is one of the guards of every cut; a cut that is no dry run then signs
-// them with -sign, by digest, before the candidate is made.
+// refuses an image of ours that a chart of products/ names and no workflow here builds, unless by the
+// digest that product-images.txt lists; -sign, of a cut that is no dry run, signs them (productimages.go).
 //
 //	cd tools/guards && go run ./cmd/release-cut image-paths [-repo <dir>] [-commit <commit>]
 //

@@ -29,9 +29,8 @@
 #     guards (CUT_GUARDS below) in a checkout of it, before the coherence check copies an image.
 #     A guard that refuses and one that could not run (a commit older than what a guard calls)
 #     are both exit 1, and the guard is named on stderr. A dry run runs them too.
-#     Either way each image of ours that a chart of products/ names and no workflow here builds
-#     is named by the digest that tools/guards/cmd/release-cut/product-images.txt lists, or the cut
-#     is refused (exit 1); a cut that is no dry run signs it by that digest (release-cut product-images).
+#     Either way an image of a chart of products/ that no workflow here builds is refused (exit 1)
+#     without its digest in release-cut's product-images.txt; no dry run: it is signed by that digest.
 #     Either way a commit whose node content is not pinned (or half pinned) while a provider's
 #     profile needs it is refused (exit 1), named with the build that fills the pin.
 #     Then it runs scripts/check-train-coherent.sh in a checkout of the
@@ -341,7 +340,6 @@ cmd_cut() {
     if [ "$rc" -eq 1 ]; then say "refused: a release guard on $sha (named above); nothing was cut"; exit 1; fi
     [ "$rc" -eq 0 ] || die "the release guards could not run on $sha (exit $rc)"
   fi
-  # The products' images that another build made, each signed by its listed digest (product-images).
   if [ "$dry" -eq 0 ]; then
     rc=0; release_cut product-images -repo "$ROOT" -commit "$sha" -sign -sign-key "${RC_SIGN_KEY:-}" >&2 || rc=$?
     if [ "$rc" -eq 1 ]; then say "refused: a product image of $sha (named above); no candidate was made"; exit 1; fi

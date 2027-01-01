@@ -2,20 +2,14 @@ package main
 
 // productimages.go: the images of the products' charts that another build made.
 //
-// A workflow of this repository signs the image it builds. An image of ours that a product's chart
-// names and no workflow here builds has no signature until the release cut signs it. `release-cut
-// product-images` reads two things of one commit, from Git alone:
-//
-//   - the images the default values of the charts under products/ name (chartImages), without those
-//     a workflow of the commit builds (imageBuilds);
-//   - the list productImageList, `<repository> <digest>` a line: the one place that says which of
-//     them the cut may sign.
-//
-// Each image must be named by the digest the list holds for it. One that is named by a tag alone,
-// is not in the list, or is listed with another digest refuses the cut, named with its chart; so
-// does a line that names an image of ours in a form this file cannot read. An entry whose tag and
+// A workflow of this repository signs the image it builds. An image of ours that the default values
+// of a chart under products/ name and no workflow here builds has no signature until the cut signs
+// it, by the digest that the one list, productImageList, holds for it. One that is named by a tag
+// alone, is not in the list, or is listed with another digest refuses the cut, named with its chart;
+// so does a line that names an image of ours in a form this file cannot read. An entry whose tag and
 // digest are empty, in a chart that takes no appVersion for an empty tag, names no image yet: it is
-// printed and not signed. With -sign the digests are signed, once all of them are judged.
+// printed and not signed. Everything is read from one commit, and nothing is signed before all of
+// it is judged.
 
 import (
 	"flag"
@@ -25,7 +19,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -224,9 +217,8 @@ func (j *imageJudge) chartImages() (named []productImage, unread []string, err e
 	return named, unread, nil
 }
 
-// imagesOfLine are the images of ours that line i of a chart's values names; false: one of them
-// cannot be read. An address with a scheme (a chart's oci://, a page) and a page of github.com are
-// no image.
+// imagesOfLine are the images of ours that line i of a chart's values names; false: one cannot be
+// read. An address with another scheme than docker:// and a page of github.com are no image.
 func (j *imageJudge) imagesOfLine(chart string, lines []string, i int) (out []productImage, ok bool) {
 	l := body(lines[i])
 	ok = true
@@ -242,7 +234,7 @@ func (j *imageJudge) imagesOfLine(chart string, lines []string, i int) (out []pr
 			continue
 		}
 		pairs, key, whole := pairsAround(lines, i, l, m[0], m[1])
-		if !whole || (host != "" && host != productImageHost) {
+		if !whole || (host != "" && host != productImageHost) || (part(3) == "" && key != "organization") {
 			ok = false
 			continue
 		}
@@ -265,10 +257,6 @@ func (j *imageJudge) imagesOfLine(chart string, lines []string, i int) (out []pr
 			ok = ok && (hasTag || hasDigest)
 		} else if p.tag+p.digest == "" {
 			p.tag = "latest" // what a reference without a tag means
-		}
-		if part(3) == "" {
-			ok = false
-			continue
 		}
 		out = append(out, p)
 	}
@@ -311,34 +299,30 @@ func pairsAround(lines []string, i int, l string, from, to int) (pairs map[strin
 	return pairs, key, true
 }
 
-// behindOwner are the names the chart's templates write behind the owner that its values hold.
-func (j *imageJudge) behindOwner(chart string) []string {
-	var out []string
-	for f, lines := range j.files {
-		if !strings.HasPrefix(f, chart+"/templates/") {
-			continue
-		}
-		for _, l := range lines {
-			for _, m := range ownerImage.FindAllStringSubmatch(l, -1) {
-				if !slices.Contains(out, m[1]) {
-					out = append(out, m[1])
-				}
-			}
+// templateLines are the lines of the chart's templates.
+func (j *imageJudge) templateLines(chart string) (out []string) {
+	for _, f := range sortedKeys(j.files) {
+		if strings.HasPrefix(f, chart+"/templates/") {
+			out = append(out, j.files[f]...)
 		}
 	}
-	sort.Strings(out)
+	return out
+}
+
+// behindOwner are the names the chart's templates write behind the owner that its values hold.
+func (j *imageJudge) behindOwner(chart string) (out []string) {
+	for _, m := range ownerImage.FindAllStringSubmatch(strings.Join(j.templateLines(chart), "\n"), -1) {
+		if !slices.Contains(out, m[1]) {
+			out = append(out, m[1])
+		}
+	}
 	return out
 }
 
 // tagFallsBack: a template of the chart uses the chart's appVersion for more than a version label,
 // so an empty tag names the image of that version.
 func (j *imageJudge) tagFallsBack(chart string) bool {
-	for f, lines := range j.files {
-		if strings.HasPrefix(f, chart+"/templates/") && slices.ContainsFunc(lines, func(l string) bool {
-			return strings.Contains(l, ".Chart.AppVersion") && !versionLabel.MatchString(l)
-		}) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(j.templateLines(chart), func(l string) bool {
+		return strings.Contains(l, ".Chart.AppVersion") && !versionLabel.MatchString(l)
+	})
 }

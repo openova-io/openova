@@ -54,10 +54,6 @@ func cutProducts(t *testing.T, work string) (code int, out, errs string, signed 
 	return code, out, errs, *log
 }
 
-func signLine(image string) string {
-	return "cosign sign --yes --key env://RELEASE_KEY --tlog-upload=false " + image
-}
-
 func TestProductImageByDigestIsSigned(t *testing.T) {
 	for name, values := range map[string]string{
 		"keys beside":         "image:\n  # the image\n  repository: " + shopImage + "\n  tag: \"1.0\"\n  digest: \"" + wantA + "\"\n",
@@ -72,7 +68,7 @@ func TestProductImageByDigestIsSigned(t *testing.T) {
 			// The same line twice in the list says the same twice.
 			work := productRepo(t, values, strings.Repeat(shopImage+" "+wantA+"\n", 2), nil)
 			code, _, errs, signed := cutProducts(t, work)
-			if want := signLine(shopImage + "@" + wantA); code != 0 || len(signed) != 1 || signed[0] != want {
+			if want := "cosign sign --yes --key env://RELEASE_KEY --tlog-upload=false " + shopImage + "@" + wantA; code != 0 || len(signed) != 1 || signed[0] != want {
 				t.Errorf("exit %d, signed %q; want only %q\n%s", code, signed, want, errs)
 			}
 		})
@@ -95,22 +91,17 @@ func wantRefused(t *testing.T, values, list string, more map[string]string, says
 
 func TestProductImageWithoutDigestFails(t *testing.T) {
 	listed := shopImage + " " + wantA + "\n"
-	helper := map[string]string{"products/shop/chart/templates/_helpers.tpl": "{{- $tag := .Values.image.tag | default $.Chart.AppVersion }}\n"}
-	noTag := "image:\n  repository: " + shopImage + "\n  tag: \"\"\n  digest: \"\"\n"
-	for name, c := range map[string]struct {
-		values string
-		more   map[string]string
-		says   string
-	}{
-		"a tag alone":             {"image:\n  repository: " + shopImage + "\n  tag: \"1.0\"\n  digest: \"\"\n", nil, "is named by the tag 1.0 and has no digest"},
-		"a tag alone in braces":   {"image: {repository: " + shopImage + ", tag: 1.0}\n", nil, "is named by the tag 1.0 and has no digest"},
-		"a tag in one reference":  {"image: " + shopImage + ":1.0\n", nil, "is named by the tag 1.0 and has no digest"},
-		"no tag in one reference": {"image: " + shopImage + "\n", nil, "is named by the tag latest and has no digest"},
-		"the chart's appVersion":  {noTag, helper, "the chart's appVersion and has no digest"},
-		"a digest too short":      {"image: {repository: " + shopImage + ", tag: \"\", digest: \"sha256:abc\"}\n", nil, `has the digest "sha256:abc"`},
+	helper := "{{- $tag := .Values.image.tag | default $.Chart.AppVersion }}\n"
+	for name, c := range map[string]struct{ values, more, says string }{
+		"a tag alone":             {"image:\n  repository: " + shopImage + "\n  tag: \"1.0\"\n  digest: \"\"\n", "", "is named by the tag 1.0 and has no digest"},
+		"a tag alone in braces":   {"image: {repository: " + shopImage + ", tag: 1.0}\n", "", "is named by the tag 1.0 and has no digest"},
+		"a tag in one reference":  {"image: " + shopImage + ":1.0\n", "", "is named by the tag 1.0 and has no digest"},
+		"no tag in one reference": {"image: " + shopImage + "\n", "", "is named by the tag latest and has no digest"},
+		"the chart's appVersion":  {"image:\n  repository: " + shopImage + "\n  tag: \"\"\n  digest: \"\"\n", helper, "the chart's appVersion and has no digest"},
+		"a digest too short":      {"image: {repository: " + shopImage + ", tag: \"\", digest: \"sha256:abc\"}\n", "", `has the digest "sha256:abc"`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			wantRefused(t, c.values, listed, c.more, shopImage, "products/shop/chart/values.yaml:", c.says)
+			wantRefused(t, c.values, listed, map[string]string{"products/shop/chart/templates/_helpers.tpl": c.more}, shopImage, "products/shop/chart/values.yaml:", c.says)
 		})
 	}
 }
@@ -118,19 +109,16 @@ func TestProductImageWithoutDigestFails(t *testing.T) {
 func TestUnlistedProductImageFails(t *testing.T) {
 	both := "api:\n  image: {repository: " + shopImage + ", tag: \"1\", digest: \"" + wantA + "\"}\nweb:\n  image: {repository: " + webImage + ", tag: \"1\", digest: \"" + wantB + "\"}\n"
 	api := shopImage + " " + wantA + "\n"
-	for name, c := range map[string]struct {
-		list string
-		says []string
-	}{
-		"one of two is listed":      {api, []string{webImage + "@" + wantB, "is not in the list"}},
-		"an empty list":             {"", []string{shopImage + "@" + wantA, webImage + "@" + wantB}},
-		"listed with another":       {api + webImage + " " + wantA + "\n", []string{webImage + "@" + wantB, "listed with another digest, " + wantA}},
-		"listed twice, two digests": {api + webImage + " " + wantB + "\n" + webImage + " " + wantA + "\n", []string{webImage, "is listed twice"}},
-		"a digest of another form":  {api + webImage + " sha256:BBBB\n", []string{webImage, `has the digest "sha256:BBBB"`}},
-		"a tag in the list":         {api + webImage + ":1 " + wantB + "\n", []string{webImage + ":1", "product-images.txt:3"}},
-		"another registry":          {api + webImage + " " + wantB + "\nquay.io/openova-io/x " + wantB + "\n", []string{"quay.io/openova-io/x"}},
+	for name, c := range map[string][]string{ // the list, then what the refusal says
+		"one of two is listed":      {api, webImage + "@" + wantB, "is not in the list"},
+		"an empty list":             {"", shopImage + "@" + wantA, webImage + "@" + wantB},
+		"listed with another":       {api + webImage + " " + wantA + "\n", webImage + "@" + wantB, "listed with another digest, " + wantA},
+		"listed twice, two digests": {api + webImage + " " + wantB + "\n" + webImage + " " + wantA + "\n", webImage, "is listed twice"},
+		"a digest of another form":  {api + webImage + " sha256:BBBB\n", webImage, `has the digest "sha256:BBBB"`},
+		"a tag in the list":         {api + webImage + ":1 " + wantB + "\n", webImage + ":1", "product-images.txt:3"},
+		"another registry":          {api + webImage + " " + wantB + "\nquay.io/openova-io/x " + wantB + "\n", "quay.io/openova-io/x"},
 	} {
-		t.Run(name, func(t *testing.T) { wantRefused(t, both, c.list, nil, c.says...) })
+		t.Run(name, func(t *testing.T) { wantRefused(t, both, c[0], nil, c[1:]...) })
 	}
 	t.Run("no list in the commit", func(t *testing.T) {
 		work := productRepo(t, both, "", nil)
@@ -156,8 +144,7 @@ func TestProductImageInAnUnknownFormFails(t *testing.T) {
 	}
 }
 
-// What needs no signature of the cut: an entry that names no image yet, an image a workflow here
-// builds, an address that is no image. Each leaves the signer alone, the first is printed.
+// No image yet, an image a workflow here builds, an address: none reaches the signer.
 func TestProductImagesTheCutDoesNotSign(t *testing.T) {
 	label := map[string]string{
 		"products/shop/chart/templates/_helpers.tpl": "app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}\n",
@@ -168,17 +155,16 @@ func TestProductImagesTheCutDoesNotSign(t *testing.T) {
 	owner := map[string]string{"products/shop/chart/templates/app.yaml": "image: \"{{ .Values.images.registry }}/{{ .Values.images.organization }}/app:{{ .Values.images.app.tag }}\"\n"}
 	owner[".github/workflows/build-app.yaml"] = built[".github/workflows/build-app.yaml"]
 	for name, c := range map[string]struct {
-		values, list string
-		more         map[string]string
-		says         string
+		values, list, says string
+		more               map[string]string
 	}{
-		"not published, in braces": {"image: {repository: " + shopImage + ", tag: \"\", digest: \"\"}\n", "", label, unpublished},
-		"not published, keys":      {"image:\n  repository: " + shopImage + "\n  tag:\n  digest: null\n", "", label, unpublished},
-		"not published and listed": {"image: {repository: " + shopImage + ", tag: \"\", digest: \"\"}\n", shopImage + " " + wantA + "\n", label, unpublished},
-		"listed and not named":     {"replicas: 1\n", shopImage + " " + wantA + "\n", nil, "listed and not signed: " + shopImage},
-		"built here":               {"image:\n  repository: ghcr.io/openova-io/openova/app\n  tag: \"1234567\"\n", "", built, ": 0 to sign"},
-		"built here, by the owner": {"images:\n  organization: openova-io/openova\n  app:\n    tag: \"1\"\n", "", owner, ": 0 to sign"},
-		"no image":                 {"url: oci://ghcr.io/openova-io\nhome: github.com/openova-io/openova\n# " + shopImage + ":1\n", "", nil, ": 0 to sign"},
+		"not published, in braces": {"image: {repository: " + shopImage + ", tag: \"\", digest: \"\"}\n", "", unpublished, label},
+		"not published, keys":      {"image:\n  repository: " + shopImage + "\n  tag:\n  digest: null\n", "", unpublished, label},
+		"not published and listed": {"image: {repository: " + shopImage + ", tag: \"\", digest: \"\"}\n", shopImage + " " + wantA + "\n", unpublished, label},
+		"listed and not named":     {"replicas: 1\n", shopImage + " " + wantA + "\n", "listed and not signed: " + shopImage, nil},
+		"built here":               {"image:\n  repository: ghcr.io/openova-io/openova/app\n  tag: \"1234567\"\n", "", ": 0 to sign", built},
+		"built here, by the owner": {"images:\n  organization: openova-io/openova\n  app:\n    tag: \"1\"\n", "", ": 0 to sign", owner},
+		"no image":                 {"url: oci://ghcr.io/openova-io\nhome: github.com/openova-io/openova\n# " + shopImage + ":1\n", "", ": 0 to sign", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, out, errs, signed := cutProducts(t, productRepo(t, c.values, c.list, c.more))
