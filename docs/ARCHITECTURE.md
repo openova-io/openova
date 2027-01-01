@@ -704,6 +704,11 @@ Flow, order → Organization → BSS:
    says that its order is settled, by a payment, a voucher or a plan that costs
    nothing (step 3, or the administrator's launch, which asks billing). The rule
    lies in `core/services/tenant/handlers/settled_order.go`.
+   The order holds the Organization's name from here: it can be paid for 24 hours
+   after it was last placed, and an order that is not paid gives the name back
+   after 72 hours. Before the name is given to someone else, billing is asked
+   whether the order was paid: a paid order keeps it, and without a clear answer
+   nobody gets it.
 2. Billing persists `package_sku` and `price_source` on the **order row**
    (`core/services/billing/store`, columns `package_sku`, `price_source`) — the
    order is the source.

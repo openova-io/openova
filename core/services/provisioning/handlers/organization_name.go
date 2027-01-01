@@ -9,8 +9,10 @@ import (
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
-// organizationNamePath is the prefix of the name check. A signed-in person
-// asks it through the tenant service (NeedsIdentity).
+// organizationNamePath is the prefix of the name check. The tenant service asks
+// it for the storefront, whose visitor chooses a name before he signs in, so it
+// needs no verified caller (NeedsIdentity). It says no more than the public name
+// check that asks it: whether a name is taken.
 const organizationNamePath = "/provisioning/organization-names/"
 
 // CheckOrganizationName tells the tenant service whether an Organization of
