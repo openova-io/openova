@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T08:00:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2027-01-01T08:15:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2027-01-01T05:34 | [#12038](https://github.com/openova-io/openova/pull/12038) | #7087 | test(guards): the image check's tests compare a measured wai |
 | 2027-01-01T03:11 | [#12036](https://github.com/openova-io/openova/pull/12036) | #7087 | fix(catalog): the new chart of the capability images is regi |
 | 2027-01-01T02:12 | [#12035](https://github.com/openova-io/openova/pull/12035) | #6867 | fix(chargeback): the contracts page test holds its own day |
+| 2027-01-01T08:06 | [#12033](https://github.com/openova-io/openova/pull/12033) | #7087 | fix(charts): the web firewall, the Organizations' listeners, |
 | 2027-01-01T03:48 | [#12031](https://github.com/openova-io/openova/pull/12031) | #11958 | fix(charts): node pools, the agents' namespace admission, re |
 | 2027-01-01T01:52 | [#12030](https://github.com/openova-io/openova/pull/12030) | #11596 | fix(cutover): the images a Sovereign copies, its snapshots a |
 | 2027-01-01T00:19 | [#12029](https://github.com/openova-io/openova/pull/12029) | #11975 | fix(billing): the checkout compares the currency too; the co |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T18:46 | [#11980](https://github.com/openova-io/openova/pull/11980) | #7087 | fix(notification): remove what a deleted Organization or an  |
 | 2026-12-31T17:07 | [#11978](https://github.com/openova-io/openova/pull/11978) | #7087 | docs(plan): 32 new tasks from the evening's second readers,  |
 | 2026-12-31T20:05 | [#11976](https://github.com/openova-io/openova/pull/11976) | #7087 | fix(guards): a test that hangs is ended and named, a busy ma |
-| 2026-12-31T21:37 | [#11975](https://github.com/openova-io/openova/pull/11975) | #7087 | fix(billing): an order is taken only at the total the custom |
 
 ---
 
