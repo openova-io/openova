@@ -24,14 +24,17 @@ package handlers
 // Organization, and nobody else's. Step 1 waits for no broker: the console shows
 // an end although its event has not left.
 //
-// What sends a waiting row again is an event, never a clock:
+// What sends a waiting row again is an event:
 //
 //   - the received event that caused it: that one is acknowledged only when no
 //     answer to it waits any more (consume), so the broker delivers it again;
 //   - the start of a process (RunOutbox);
 //   - a notice of Handler.Wake: the broker's or the store's connection is back;
 //   - the next event this process sends after one was refused: the broker takes
-//     events again (sentAgain).
+//     events again (sentAgain);
+//   - the refusal itself: it asks for one more look outboxRetry later
+//     (tryAgainLater). A broker can refuse and take events again while its
+//     connection stays, and then nobody gives a notice.
 
 import (
 	"cmp"
@@ -135,6 +138,9 @@ const (
 	storeTimeout   = 10 * time.Second
 	// outboxSenders is how many Organizations are served at the same time.
 	outboxSenders = 8
+	// outboxRetry is the pause after a refusal. An event leaves within one minute
+	// of the broker taking events again: this pause, and the look that follows.
+	outboxRetry = 30 * time.Second
 )
 
 // ending says what an event tells: the end of a Job, the end of a provision, or
@@ -242,6 +248,7 @@ func (h *Handler) keep(k keeping) bool {
 	if err != nil {
 		slog.Error("an end is not kept yet; it is kept when the store answers again", "end", k.what, "error", err)
 		h.unkept.add(k)
+		h.tryAgainLater()
 	}
 	return err == nil
 }
@@ -253,6 +260,7 @@ func (h *Handler) sendOrganization(ctx context.Context, organization string) (er
 	defer func() {
 		if err != nil {
 			h.held.Store(true)
+			h.tryAgainLater()
 		}
 	}()
 	lock, _ := h.sending.LoadOrStore(organization, &sync.Mutex{})
@@ -312,6 +320,17 @@ func (h *Handler) send(ctx context.Context, row *store.Outgoing) error {
 func (h *Handler) sentAgain() {
 	if h.held.CompareAndSwap(true, false) {
 		h.Wake.Notice()
+	}
+}
+
+// tryAgainLater asks for one look after a pause. However many events are refused
+// meanwhile, one look is on its way; while nothing is refused, none is.
+func (h *Handler) tryAgainLater() {
+	if h.retrying.CompareAndSwap(false, true) {
+		time.AfterFunc(cmp.Or(h.retryAfter, outboxRetry), func() {
+			h.retrying.Store(false)
+			h.Wake.Notice()
+		})
 	}
 }
 
@@ -382,7 +401,8 @@ func (h *Handler) sendWaiting(ctx context.Context) {
 	waiting, err := h.outbox().OrganizationsWaiting(listCtx, "")
 	if err != nil {
 		h.held.Store(true)
-		slog.Error("the outbox cannot be read; it is read at the next notice", "error", err)
+		h.tryAgainLater()
+		slog.Error("the outbox cannot be read; it is read again later", "error", err)
 		return
 	}
 	var all sync.WaitGroup

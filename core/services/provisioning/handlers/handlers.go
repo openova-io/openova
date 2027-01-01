@@ -97,6 +97,10 @@ type Handler struct {
 	Wake Wake
 	// held says that a waiting event could not be sent (outbox.go).
 	held atomic.Bool
+	// retrying says that a look is on its way after a refusal, and retryAfter is
+	// its pause (outbox.go). Zero: outboxRetry.
+	retrying   atomic.Bool
+	retryAfter time.Duration
 	// forgetAfter is when RunOutbox removes finished records for the first time
 	// (forget.go). Zero: forgetFirst.
 	forgetAfter time.Duration

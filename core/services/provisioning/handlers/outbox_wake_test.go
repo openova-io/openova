@@ -1,7 +1,8 @@
 package handlers
 
-// outbox_wake_test.go: what sends a waiting row again. No clock does: each test
-// that waits for "nothing" would see the row leave if one did.
+// outbox_wake_test.go: what sends a waiting row again. Only a refusal is followed
+// by a look of its own, and not before outboxRetry has passed: each test that
+// waits for "nothing" would see the row leave if one came earlier.
 
 import (
 	"context"
@@ -124,6 +125,106 @@ func TestOutbox_AnEventRefusedForEverIsNotTriedWithoutPause(t *testing.T) {
 	// One at its own record, one at the start, and one for each event that left.
 	if n := tries.Load(); n > 4 {
 		t.Errorf("the refused event was tried %d times in 300 ms, want at most 4", n)
+	}
+}
+
+// The broker refuses everything, and one event of org-a for ever. It takes events
+// again while its connection stays, so nobody gives a notice and no other event
+// leaves. The events of org-b and org-c leave in their order all the same, and
+// nothing of org-a overtakes the refused one.
+func comesBackInSilence(t *testing.T, h *Handler, b *broker, within time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	runOutbox(t, h)
+	for _, organization := range []string{"org-a", "org-b", "org-c"} {
+		if err := endInstall(h, openJobRow(t, h, organization, organization)); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.publishEvent(ctx, "provision.tenant_removed", organization, map[string]string{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.set(func(e *events.Event) bool { return e.TenantID == "org-a" && e.Type == "provision.app_ready" })
+	back := time.Now()
+	for len(b.events()) < 4 {
+		if time.Since(back) > within {
+			t.Fatalf("%v left within %v, want both events of two Organizations", b.types(), within)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	sent := map[string][]string{}
+	for _, e := range b.events() {
+		sent[e.TenantID] = append(sent[e.TenantID], e.Type)
+	}
+	want := []string{"provision.app_ready", "provision.tenant_removed"}
+	if !slices.Equal(sent["org-b"], want) || !slices.Equal(sent["org-c"], want) || len(sent["org-a"]) != 0 {
+		t.Errorf("sent %v, want %v for org-b and org-c and nothing for org-a", sent, want)
+	}
+}
+
+func TestOutbox_ABrokerThatComesBackInSilenceGetsTheOthersEvents(t *testing.T) {
+	eachStore(t, func(t *testing.T, process func(events.BrokerPublisher) *Handler) {
+		b := &broker{refuse: all}
+		h := process(b)
+		h.retryAfter = 200 * time.Millisecond
+		comesBackInSilence(t, h, b, 20*time.Second)
+		b.set(nil)
+		eventually(t, "the event that was refused longest leaves too", func() bool { return noneWaits(t, h) })
+		if n := len(b.events()); n != 6 {
+			t.Errorf("%d events left, want 6", n)
+		}
+	})
+}
+
+// The same with the pause of a real process.
+func TestOutbox_TheOthersEventsLeaveWithinOneMinute(t *testing.T) {
+	t.Parallel()
+	b := &broker{refuse: all}
+	h := &Handler{Jobs: newMemJobs(), Provisions: newMemProvisions(), Outbox: &memOutbox{}, Producer: b}
+	comesBackInSilence(t, h, b, time.Minute)
+}
+
+// A store that does not answer for a while gives no notice either: the unread
+// outbox is read later, and an end that was not kept is kept.
+func TestOutbox_AStoreThatComesBackInSilenceIsReadAgain(t *testing.T) {
+	jobs, provisions, rows := newMemJobs(), newMemProvisions(), &memOutbox{}
+	first := &Handler{Jobs: jobs, Provisions: provisions, Outbox: rows, Producer: &broker{refuse: all}}
+	if err := endInstall(first, openJobRow(t, first, "org-a", "a")); err != nil {
+		t.Fatal(err)
+	}
+	b := &broker{}
+	away := &awayStore{outboxStore: rows}
+	away.away.Store(true)
+	h := &Handler{Jobs: jobs, Provisions: provisions, Outbox: away, Producer: b, retryAfter: 100 * time.Millisecond}
+	p := openProvision(t, h, "org-b", "order-1", "")
+	s := watched(t, h, true)
+	h.completeProvision(context.Background(), p.ID, "org-b", "bravo")
+	eventually(t, "both were tried more than once", func() bool { return s.looks.Load() > 2 })
+	s.blind.Store(false)
+	eventually(t, "the event left behind leaves", func() bool { return len(b.ids("provision.app_ready")) == 1 })
+	away.away.Store(false)
+	eventually(t, "the end is told", func() bool { return len(b.ids("provision.completed")) == 1 })
+}
+
+// One look follows a refusal, however many events are refused, and none follows
+// it when nothing waits any more.
+func TestOutbox_ARefusalAsksForOneLook(t *testing.T) {
+	b := &broker{refuse: all}
+	h := &Handler{Jobs: newMemJobs(), Provisions: newMemProvisions(), Outbox: &memOutbox{}, Producer: b, retryAfter: 400 * time.Millisecond}
+	s := watched(t, h, false)
+	for i := range 20 {
+		name := fmt.Sprintf("org-%d", i)
+		if err := endInstall(h, openJobRow(t, h, name, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.set(nil)
+	eventually(t, "all have left", func() bool { return len(b.events()) == 20 })
+	time.Sleep(time.Second)
+	// The one at the start, the one after the pause, and the one that the first
+	// event asks for when it leaves.
+	if n := s.looks.Load(); n > 3 {
+		t.Errorf("%d looks at the outbox for 20 refusals, want at most 3", n)
 	}
 }
 
