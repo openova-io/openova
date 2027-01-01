@@ -1,0 +1,65 @@
+name: Test — Tenant Integration (real Postgres)
+
+# Runs the tests of core/services/tenant with a real PostgreSQL: the tables of
+# the Organizations (decision record 0049) pass the tests of every store, and
+# each pair of changes runs 300 times at the same moment. Without a database
+# those tests skip (test-ungated-trees.yaml runs the service that way). The
+# documents pass the same tests in tests/record-overlap.
+
+on:
+  push:
+    paths:
+      - 'core/services/tenant/**'
+      - 'core/services/shared/**'
+      - '.github/workflows/test-tenant-integration.yaml'
+    branches: [main]
+  pull_request:
+    paths:
+      - 'core/services/tenant/**'
+      - 'core/services/shared/**'
+      - '.github/workflows/test-tenant-integration.yaml'
+      - 'docs/contracts/C3-event-subjects.yaml'
+      - 'docs/contracts/C3-examples/**'
+  workflow_dispatch:
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: organizations
+          POSTGRES_PASSWORD: organizations
+          POSTGRES_DB: organizations_test
+        options: >-
+          --health-cmd "pg_isready -U organizations"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    defaults:
+      run:
+        working-directory: core/services/tenant
+    env:
+      ORGANIZATIONS_TEST_PG_URL: postgres://organizations:organizations@localhost:5432/organizations_test?sslmode=disable
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: core/services/tenant/go.mod
+          cache: false
+
+      - name: Download modules
+        run: go mod download
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Run the tests
+        run: go test -race -count=1 -timeout 25m ./...

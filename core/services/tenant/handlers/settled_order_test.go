@@ -46,12 +46,15 @@ func TestLaunch_TheZeroValueIsNoSettledOrder(t *testing.T) {
 // onlyIn: where the service may name the parts of a start. A place that is not
 // listed starts an Organization, or makes a settledOrder, past the rule.
 var onlyIn = map[string][]string{
-	"LaunchTenant":         {"store.Launch", "store.LaunchTenant"},
-	"TakeOverAnnouncement": {"store.FinishLaunch"},
-	"announceLaunch":       {"store.Launch", "store.FinishLaunch", "store.CorrectOwner"},
+	"LaunchTenant":         {"store.launchTogether", "store.LaunchTenant"},
+	"TakeOverAnnouncement": {"store.finishLaunchTogether"},
+	"announceLaunch":       {"store.launchTogether", "store.finishLaunchTogether", "store.correctOwnerTogether"},
+	"launchTogether":       {"store.Launch"},
+	"finishLaunchTogether": {"store.FinishLaunch"},
+	"correctOwnerTogether": {"store.CorrectOwner"},
 	"Launch":               {"handlers.launchFrom"},
 	"FinishLaunch":         {"handlers.finishLaunch"},
-	"CorrectOwner":         {"handlers.launchCorrected", "store.CorrectOwner"},
+	"CorrectOwner":         {"handlers.launchCorrected", "store.CorrectOwner", "store.correctOwnerTogether"},
 	"launchCorrected":      {"handlers.correctOwner"},
 	"sendLaunch":           {"handlers.launchFrom", "handlers.finishLaunch", "handlers.launchCorrected"},
 	"launchTenantRun":      {"handlers.sendLaunch"},
@@ -83,6 +86,14 @@ func TestOnlyASettledOrderStartsAnOrganization(t *testing.T) {
 		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 		if err != nil {
 			return err
+		}
+		if file.Name.Name == "storetest" {
+			return nil // the tests of every store: no program holds them (below)
+		}
+		for _, imported := range file.Imports {
+			if strings.HasSuffix(imported.Path.Value, `/storetest"`) {
+				t.Errorf("%s uses the tests of the stores", path)
+			}
 		}
 		for _, part := range namedParts(file) {
 			where := part.where

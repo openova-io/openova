@@ -77,6 +77,10 @@ func (s *oneTenantStore) EndLaunch(ctx context.Context, id, from, run, to, reaso
 	return true, nil
 }
 
+func (s *oneTenantStore) Together(ctx context.Context, steps func(context.Context) error) error {
+	return steps(ctx)
+}
+
 func (s *oneTenantStore) TakeBackLaunch(ctx context.Context, t *store.Tenant, to, reason string) (bool, error) {
 	if s.t.AnnounceBy == nil || s.t.AnnounceClaim != t.AnnounceClaim {
 		return false, ctx.Err()

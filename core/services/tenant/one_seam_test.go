@@ -45,6 +45,10 @@ var launchSteps = []string{"Launch", "FinishLaunch", "LaunchEnded", "LaunchGiven
 // package says nothing about what it holds, so the store itself is not let into
 // one: outside its package it is made once and given to what asks it for the
 // Organizations and for nothing else (heldPastTheSeam).
+//
+// The second store (store.Tables) is opened by no program at all until a later
+// release moves the Organizations into it: a record written there is one that
+// nobody reads.
 func TestNoWriteOfTheStoreOutsideItsPackage(t *testing.T) {
 	fset := token.NewFileSet()
 	pkgs, exports := goList(t)
@@ -53,15 +57,22 @@ func TestNoWriteOfTheStoreOutsideItsPackage(t *testing.T) {
 	})
 
 	var writes, functions map[string]bool
+	opensTables := false
 	for _, p := range pkgs {
 		if p.ImportPath == storePath {
 			files, info := check(t, fset, from, p)
 			writes, functions = writing(usesOf(files, info))
+			for _, of := range info.Defs {
+				opensTables = opensTables || of != nil && of.Name() == "NewTables"
+			}
 		}
 	}
 	names := slices.Sorted(maps.Keys(writes))
 	t.Logf("the store's %d writing methods: %s", len(names), strings.Join(names, ", "))
 	t.Logf("its writing functions: %s", strings.Join(slices.Sorted(maps.Keys(functions)), ", "))
+	if !opensTables {
+		t.Error("store.NewTables is not found: this test looks for the wrong name")
+	}
 	for _, known := range append([]string{"CreateOwned", "TakeUpUnpaid"}, launchSteps...) {
 		if !functions[known] {
 			t.Errorf("%s is not found as a writing function: this test looks for the wrong calls", known)
@@ -90,6 +101,8 @@ func TestNoWriteOfTheStoreOutsideItsPackage(t *testing.T) {
 				t.Errorf("%s: %s.%s writes past the one seam: use store.Organizations", fset.Position(u.at), on, u.of.Name())
 			case pkg == storePath && on == "" && functions[u.of.Name()] && !slices.Contains(launchSteps, u.of.Name()):
 				t.Errorf("%s: store.%s writes past the one seam: use store.Organizations", fset.Position(u.at), u.of.Name())
+			case u.of.FullName() == storePath+".NewTables":
+				t.Errorf("%s: a program opens the tables of the Organizations before their move", fset.Position(u.at))
 			case pkg == driverPath && slices.Contains(driverWrites, u.of.Name()):
 				t.Errorf("%s: %s.%s writes to the document store itself", fset.Position(u.at), on, u.of.Name())
 			}
@@ -203,7 +216,7 @@ func isTheStore(is types.Type) bool {
 	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != storePath {
 		return false
 	}
-	return named.Obj().Name() == "Store" || named.Obj().Name() == "LockedOrganization"
+	return slices.Contains([]string{"Store", "LockedOrganization", "Tables"}, named.Obj().Name())
 }
 
 // interfaceOf is the interface a method belongs to; nil for any other function.

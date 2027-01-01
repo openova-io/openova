@@ -84,8 +84,7 @@ func (s *Store) TakeBackLaunch(ctx context.Context, t *Tenant, to, reason string
 	defer o.Release()
 	filter := append(withCount(endLaunchFilter(t.ID, t.Status, t.LaunchRun), "announce_claim", t.AnnounceClaim), notAnnounced)
 	done, err := o.update(ctx, filter, func(*Tenant) bson.D {
-		// launch_given_up stays: the next launch still needs its new workflow.
-		return withField(endLaunchUpdate(to, reason, time.Now().UTC()), "$unset", "announce_by", "")
+		return takenBackUpdate(to, reason, time.Now().UTC())
 	})
 	if err != nil {
 		return false, fmt.Errorf("store: take back the launch of tenant %s: %w", t.ID, err)
@@ -108,9 +107,7 @@ func (s *Store) LaunchAnnounced(ctx context.Context, id, run string) error {
 		// nobody who waits for it, so it stays to be announced, with a mark.
 		filter = append(filter, bson.E{Key: "launch_given_up", Value: bson.D{{Key: "$exists", Value: false}}})
 	}
-	_, err = o.update(ctx, filter, func(*Tenant) bson.D {
-		return bson.D{{Key: "$unset", Value: bson.D{{Key: "announce_by", Value: ""}, {Key: "launch_given_up", Value: ""}}}}
-	})
+	_, err = o.update(ctx, filter, func(*Tenant) bson.D { return announcedUpdate() })
 	if err != nil {
 		return fmt.Errorf("store: note the announced launch of tenant %s: %w", id, err)
 	}
@@ -145,11 +142,7 @@ func (s *Store) TakeOverAnnouncement(ctx context.Context, id, launched string, c
 		return nil, nil
 	}
 	t, err := o.updateAndRead(ctx, withCount(missing, "announce_claim", cur.AnnounceClaim), func(cur *Tenant) bson.D {
-		update := launchUpdate(c, launched, now)
-		if cur.firstRunGivenUp() {
-			update = withLaunchRun(withLaunchRequest(update, c, cur), NewLaunchRun(now))
-		}
-		return toAnnounce(update, cur, now)
+		return takenOverUpdate(cur, launched, NewLaunchRun(now), c, now)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("store: take over the announcement of tenant %s: %w", id, err)
@@ -185,19 +178,9 @@ func (s *Store) GiveUpLaunch(ctx context.Context, id, run, reason string, is Lau
 	}
 	defer o.Release()
 	status := ""
-	done, err := o.update(ctx, giveUpFilter(id, run, is), func(cur *Tenant) bson.D {
-		now := time.Now().UTC()
-		if cur.Status == is.Unpaid {
-			status = is.Unpaid
-			return withField(endLaunchUpdate(status, reason, now), "$set", "launch_given_up", true)
-		}
-		if run == "" && cur.AnnounceBy != nil {
-			status = is.Launched
-			return withField(endLaunchUpdate(status, "", now), "$set", "launch_given_up", true)
-		}
-		status = is.Failed
-		return withField(withField(endLaunchUpdate(status, reason, now),
-			"$unset", "announce_by", ""), "$unset", "launch_given_up", "")
+	done, err := o.update(ctx, giveUpFilter(id, run, is), func(cur *Tenant) (update bson.D) {
+		status, update = givenUpUpdate(cur, run, reason, is, time.Now().UTC())
+		return update
 	})
 	if err != nil {
 		return "", fmt.Errorf("store: give up the launch of tenant %s: %w", id, err)
