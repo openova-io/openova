@@ -54,6 +54,7 @@ egress:
       - matchLabels: {io.kubernetes.pod.namespace: gitea, cnpg.io/podRole: instance}
       - matchLabels: {io.kubernetes.pod.namespace: harbor, cnpg.io/podRole: instance}
       - matchLabels: {io.kubernetes.pod.namespace: newapi, cnpg.io/podRole: instance}
+      - matchLabels: {io.kubernetes.pod.namespace: notification, cnpg.io/podRole: instance}
       - matchLabels: {io.kubernetes.pod.namespace: ops-records, cnpg.io/podRole: instance}
       - matchLabels: {io.kubernetes.pod.namespace: org-services, cnpg.io/podRole: instance}
       - matchLabels: {io.kubernetes.pod.namespace: powerdns, cnpg.io/podRole: instance}

@@ -114,6 +114,10 @@ resources:
   # console it is linked from). MUST be registered here or Flux never
   # creates the HR (the #3191 forgotten-slot wedge class).
   - 13f-bp-chargeback.yaml
+  # bp-notification (slot 13g, ADR-0044): the notification service, installed
+  # where the Sovereign offers product notices or sends through its parent.
+  # Holds the installation's parent domains as reserved (SVC-677).
+  - 13g-bp-notification.yaml
   - 14-crossplane-claims.yaml
   - 15-external-secrets.yaml
   - 15a-external-secrets-stores.yaml

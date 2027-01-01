@@ -50,6 +50,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -543,26 +544,17 @@ func (c OrgKeycloakDirectClient) EnsureOrgUser(ctx context.Context, realmAdminUR
 		}
 		return id, nil
 	case http.StatusConflict:
-		// Idempotent recovery: GET ?username=email&exact=true.
-		q := url + "?username=" + email + "&exact=true"
-		greq, _ := http.NewRequestWithContext(ctx, http.MethodGet, q, nil)
-		greq.Header.Set("Authorization", "Bearer "+c.SAToken)
-		gresp, err := hc.Do(greq)
-		if err != nil {
+		// Idempotent recovery: the account of exactly this user name.
+		id, found, err := keycloak.UserIDByName(ctx, hc, url, c.SAToken, email)
+		switch {
+		case err != nil:
 			return "", err
-		}
-		defer gresp.Body.Close()
-		var users []struct {
-			ID string `json:"id"`
-		}
-		_ = json.NewDecoder(gresp.Body).Decode(&users)
-		if len(users) == 0 {
+		case !found:
 			return "", errors.New("keycloak: 409 but lookup empty")
-		}
-		if strings.TrimSpace(users[0].ID) == "" {
+		case id == "":
 			return "", errKeycloakNoUserID
 		}
-		return users[0].ID, nil
+		return id, nil
 	default:
 		return "", fmt.Errorf("keycloak: POST users HTTP %d", resp.StatusCode)
 	}

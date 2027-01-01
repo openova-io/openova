@@ -25,9 +25,11 @@ import (
 //  5. publishOwnMailDomain keeps the mail records of this Sovereign's own domain
 //     equal to what its mail server signs with (SVC-623).
 //
-// Before that work starts it receives the Git writer of the wiring between regions (SOV-650).
+// Before all of that h receives the Git writer of the wiring between regions (SOV-650) and
+// the writer of the installation's list of parent domains (SVC-677).
 func resumeAfterRestart(ctx context.Context, h *handler.Handler) {
 	h.WiringGit = newWiringGit(slog.Default(), os.Getenv)
+	h.ParentDomainList = newParentDomainList(slog.Default(), os.Getenv)
 	handler.StartRestored(h)
 	go newCustody(slog.Default(), h).Resume()
 	h.ResumeInterruptedCutover(ctx)

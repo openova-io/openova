@@ -418,25 +418,30 @@ func TestFunctionTestBound_ModelServersHaveTimeForTheirFirstStart(t *testing.T) 
 	}
 }
 
-// ftbSwitchedOn names the releases the kit installs switched off, with the
-// literal value false in the slot, and the value an overlay sets to true. The
-// chart is rendered switched on, so that its function test is read too.
-var ftbSwitchedOn = map[string]string{"bp-vllm": "enabled"}
+// ftbSwitchedOn names the releases that install nothing with the kit's own
+// values: the switch and the literal the slot sets it to, which is false for a
+// release an overlay switches on, and true for one that installs only where the
+// Sovereign uses it. The chart is rendered with the other value, so that its
+// function test is read too.
+var ftbSwitchedOn = map[string]struct {
+	key  string
+	slot bool
+}{"bp-vllm": {"enabled", false}, "bp-notification": {"onlyWhenUsed", true}}
 
-// ftbSwitchOn returns values with the switch of the release name set to true,
-// and values itself for a release that has none. It fails where the slot does
-// not hold the literal false: a switch a variable sets belongs in ftbSovereign,
+// ftbSwitchOn returns values with the switch of the release name turned, and
+// values itself for a release that has none. It fails where the slot does not
+// hold the literal listed: a switch a variable sets belongs in ftbSovereign,
 // and only while a program of the Sovereign sets that variable.
 func ftbSwitchOn(name string, values map[string]any) (map[string]any, error) {
-	key, ok := ftbSwitchedOn[name]
+	s, ok := ftbSwitchedOn[name]
 	if !ok {
 		return values, nil
 	}
-	if on, isBool := values[key].(bool); !isBool || on {
-		return nil, fmt.Errorf("ftbSwitchedOn lists %s as installed switched off, but its slot sets %s: %v, not the literal false", name, key, values[key])
+	if on, isBool := values[s.key].(bool); !isBool || on != s.slot {
+		return nil, fmt.Errorf("ftbSwitchedOn lists %s as installed switched off, but its slot sets %s: %v, not the literal %v", name, s.key, values[s.key], s.slot)
 	}
 	out := ftbCopy(values)
-	out[key] = true
+	out[s.key] = !s.slot
 	return out, nil
 }
 
@@ -1013,6 +1018,14 @@ spec:
 	for _, bad := range []any{"${ANY_SWITCH:=false}", "false", true, nil} {
 		if _, err := ftbSwitchOn("bp-vllm", map[string]any{"enabled": bad}); err == nil {
 			t.Errorf("B5 a slot that sets enabled: %v passes as installed switched off", bad)
+		}
+	}
+	if on, err := ftbSwitchOn("bp-notification", map[string]any{"onlyWhenUsed": true}); err != nil || on["onlyWhenUsed"] != false {
+		t.Errorf("B5 a release that installs only where it is used is not rendered installed: %v %v", on, err)
+	}
+	for _, bad := range []any{"${ANY_SWITCH:=true}", false, nil} {
+		if _, err := ftbSwitchOn("bp-notification", map[string]any{"onlyWhenUsed": bad}); err == nil {
+			t.Errorf("B5 a slot that sets onlyWhenUsed: %v passes as installed switched off", bad)
 		}
 	}
 	if same, err := ftbSwitchOn("bp-other", off); err != nil || same["enabled"] != false {
