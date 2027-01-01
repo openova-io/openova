@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T10:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2027-01-01T10:45:15Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-01T10:34 | [#12039](https://github.com/openova-io/openova/pull/12039) | #12034 | fix(platform): the engine API, the services and an Organizat |
 | 2027-01-01T05:34 | [#12038](https://github.com/openova-io/openova/pull/12038) | #7087 | test(guards): the image check's tests compare a measured wai |
 | 2027-01-01T03:11 | [#12036](https://github.com/openova-io/openova/pull/12036) | #7087 | fix(catalog): the new chart of the capability images is regi |
 | 2027-01-01T02:12 | [#12035](https://github.com/openova-io/openova/pull/12035) | #6867 | fix(chargeback): the contracts page test holds its own day |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T18:30 | [#11985](https://github.com/openova-io/openova/pull/11985) | #7087 | fix(cortex): the chart of the AI hub passes helm lint |
 | 2026-12-31T18:46 | [#11980](https://github.com/openova-io/openova/pull/11980) | #7087 | fix(notification): remove what a deleted Organization or an  |
 | 2026-12-31T17:07 | [#11978](https://github.com/openova-io/openova/pull/11978) | #7087 | docs(plan): 32 new tasks from the evening's second readers,  |
-| 2026-12-31T20:05 | [#11976](https://github.com/openova-io/openova/pull/11976) | #7087 | fix(guards): a test that hangs is ended and named, a busy ma |
 
 ---
 
