@@ -3308,6 +3308,50 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-ping",
+    "slug": "ping",
+    "title": "Ping",
+    "summary": "Peer-to-peer money transfer settled in USDC on Solana, claimed by a link. Installs on the test network.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "payments",
+      "money-transfer",
+      "usdc",
+      "solana"
+    ],
+    "visibility": "unlisted",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": true
+  },
+  {
     "id": "bp-plane-isolation",
     "slug": "plane-isolation",
     "title": "Plane isolation (per-component default-deny)",
@@ -4857,6 +4901,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/opentelemetry-operator/blueprint.yaml",
   "platform/opentelemetry/blueprint.yaml",
   "platform/ops-records/blueprint.yaml",
+  "platform/ping/blueprint.yaml",
   "platform/plane-isolation/blueprint.yaml",
   "platform/postgres-managed/blueprint.yaml",
   "platform/postgres/blueprint.yaml",
