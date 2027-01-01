@@ -115,14 +115,22 @@ spec:
                     diskMiB: {type: integer, format: int64, minimum: 0}
                     machineID: {type: string}
                     k3sVersion: {type: string}
+                joinRequestedAt:
+                  type: string
+                  format: date-time
+                  description: >-
+                    Since when a join secret of this machine is asked for; absent while none is.
+                    The controller join-tokens makes it, and takes it back when this goes.
                 grant:
                   type: object
                   description: >-
-                    Which version of the machine's own join entry in OpenBao is alive, and when it
-                    ends. The entry itself is never here. It is taken back as soon as the Node of
+                    The join secret of this machine, by the id of its token and the version of the
+                    machine's own entry in OpenBao, and when it ends. Version 0 is one that is being
+                    made. The secret itself is never here. It is taken back as soon as the Node of
                     the machine is in the cluster.
-                  required: [version, expiresAt]
+                  required: [tokenID, version, expiresAt]
                   properties:
+                    tokenID: {type: string, pattern: "^[a-z0-9]{6}$"}
                     version: {type: integer, format: int64, minimum: 0}
                     expiresAt: {type: string, format: date-time}
                 joinStarted:
