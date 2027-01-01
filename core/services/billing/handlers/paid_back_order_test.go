@@ -51,7 +51,8 @@ func TestPaidBackOrder(t *testing.T) {
 			t.Errorf("%s reads who: %s", who[1], body)
 		}
 	}
-	for _, other := range [][3]string{{"somebody", "member", "org-a"}, {"", "", "org-a"}, {buyer, "member", "org-b"}} {
+	s.exec(`INSERT INTO customers (user_id, email) VALUES ('user-other', 'other@example.com')`)
+	for _, other := range [][3]string{{"somebody", "member", "org-a"}, {"user-other", "member", "org-a"}, {"", "", "org-a"}, {buyer, "member", "org-b"}} {
 		if code, _, body := s.paidBackAs(other[0], other[1], other[2]); code != http.StatusNotFound || strings.Contains(body, "setup") {
 			t.Errorf("%v: %d %s, want 404", other, code, body)
 		}
