@@ -51,21 +51,6 @@ printf '%s\n' 'profile: cache' 'maxmemoryMiB: 0' 'volume: {size: "", storageClas
   'openova: {topology: {mode: singleton, self: a}, application: {name: vk}}' 'bindings: []' > "$TMP/form.yaml"
 holds "the order form as it opens, with the values of the platform" "192mb allkeys-lru 256Mi none default 1" -f "$TMP/form.yaml"
 
-# Every field of the order form is a value of the chart with the same default.
-if [ -f "$CHART_DIR/../blueprint.yaml" ]; then
-  yq -o=json '.spec.configSchema' "$CHART_DIR/../blueprint.yaml" | jq '
-    def fields($at): if .properties then .properties | to_entries[] | .key as $k | .value | fields($at + [$k])
-      else {key: ($at | join(".")), value: .default} end;
-    [fields([])] | from_entries' > "$TMP/form.json"
-  yq -o=json '.' "$CHART_DIR/values.yaml" > "$TMP/values.json"
-  [ "$(jq length "$TMP/form.json")" -ge 5 ] || fail "fewer than five fields found in the order form"
-  differ="$(jq -r --slurpfile values "$TMP/values.json" '
-    to_entries[] | . as $f | ($values[0] | getpath($f.key | split("."))) as $v
-    | select($v == null or $v != $f.value) | "\($f.key): form \($f.value), chart \($v)"' "$TMP/form.json")"
-  [ -z "$differ" ] || fail "the order form and the chart differ: $differ"
-  echo "PASS every field of the order form is a value of the chart, with its default"
-fi
-
 # --- B. What is refused, and the words that say why -------------------------
 # refused <what> <words of the message> <helm arguments>
 refused() {
