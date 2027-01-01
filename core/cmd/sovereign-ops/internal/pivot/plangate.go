@@ -85,8 +85,8 @@ func classify(exit int, show []byte, showErr error) planVerdict {
 	return v
 }
 
-// formerSaltAddress is the address, in the root module of all four provider
-// packs, of the first-boot value that ACC-632 ended.
+// formerSaltAddress is the address, in the root module of every provider
+// pack that made it, of the first-boot value that ACC-632 ended.
 const formerSaltAddress = "random_password.keycloak_client_secret_salt"
 
 // formerSaltDropped tells whether a resource to destroy is that one value, no
