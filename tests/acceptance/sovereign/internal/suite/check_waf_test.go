@@ -68,10 +68,10 @@ func (f *wafFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, arg
 	case strings.HasPrefix(q, "get configmaps -n ") && f.maps != nil:
 		return []byte(kubeList(f.maps...)), nil
 	case q == "get nodes -o json":
-		return []byte(kubeList(obj{"status": obj{"addresses": []any{obj{"type": "InternalIP", "address": "10.0.0.5"},
+		return []byte(kubeList(obj{"metadata": obj{"name": "edge-1", "labels": obj{edgeLabel: "edge"}}, "status": obj{"addresses": []any{obj{"type": "InternalIP", "address": "10.0.0.5"},
 			obj{"type": "ExternalIP", "address": "192.0.2.10"}}}})), nil
 	case strings.HasPrefix(q, "get pods -A -l k8s-app=cilium-envoy"):
-		return []byte(map[bool]string{true: kubeList(obj{"metadata": obj{"name": "cilium-envoy-1", "namespace": "kube-system"}}), false: kubeList()}[r.ID == "region-a"]), nil
+		return []byte(map[bool]string{true: kubeList(obj{"metadata": obj{"name": "cilium-envoy-1", "namespace": "kube-system"}, "spec": obj{"nodeName": "edge-1"}, "status": obj{"phase": "Running"}}), false: kubeList()}[r.ID == "region-a"]), nil
 	case strings.HasPrefix(q, "logs -n kube-system cilium-envoy-1 -c cilium-envoy --since="):
 		return []byte(strings.Join(f.logs, "\n")), nil
 	case q == "apply --server-side --dry-run=server --force-conflicts --field-manager=net-g15 -f -":
