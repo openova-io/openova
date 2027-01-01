@@ -13,7 +13,7 @@ ROOT CAUSE (qa-loop iter-16 Fix #65):
   inline `OCIRepository url:` form — because the control-plane wants ONE
   registry handle (the named HelmRepository) that operators can
   re-target per Sovereign (e.g. swing every catalog pull from
-  the public registry to a local Harbor proxy_cache via the
+  `oci://ghcr.io/openova-io` to a local Harbor proxy_cache via the
   cutover-driver, see products/catalyst/bootstrap/api/internal/handler/
   cutover.go) without re-rendering every Application's manifest set.
 

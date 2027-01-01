@@ -1939,7 +1939,7 @@ spec:
   source:
     kind: HelmRepository
     type: oci
-    url: oci://ghcr.io/openova-io
+    url: {{ $.Values.catalog.helmRepository.url }}
     chart: bp-gitea-runner
     version: 0.1.0
   depends:
