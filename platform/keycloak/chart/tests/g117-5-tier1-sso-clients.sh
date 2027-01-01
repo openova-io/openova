@@ -160,4 +160,27 @@ if not idr or idr.get('authenticatorConfig') != 'catalyst-pin-redirector':
 print('  PASS')
 "
 
+# Case 8: Harbor names its public page, on the one host it registers, and no
+# other client names one: the start page of the others begins the sign-in again.
+# The path is held against Harbor itself by platform/harbor/chart/tests/public-page.sh.
+echo "[g117-5-tier1-sso-clients] Case 8: Harbor alone names a public page"
+named="$(printf '%s' "${realm_json}" | jq -r '.clients[] | select(.attributes["bp-sso-bridge.public-page"] != null) | "\(.clientId) \(.attributes["bp-sso-bridge.public-page"]) \(.redirectUris | join(","))"')"
+want="harbor https://registry.${SOV_FQDN}/devcenter-api-2.0 https://registry.${SOV_FQDN}/*"
+[ "$named" = "$want" ] || { echo "FAIL: the clients with a public page are '$named', want '$want'" >&2; exit 1; }
+echo "  PASS"
+
+# Case 9: an installed Sovereign takes the realm up as well: the import runs
+# after an upgrade, not only after the first install.
+echo "[g117-5-tier1-sso-clients] Case 9: the realm import runs after an upgrade"
+hooks="$(printf '%s' "$out" | python3 -c "
+import yaml, sys
+for d in yaml.safe_load_all(sys.stdin):
+    if d and d.get('kind') == 'Job' and 'keycloak-config-cli' in d['metadata']['name']:
+        print(d['metadata'].get('annotations', {}).get('helm.sh/hook', ''))
+")"
+case ",${hooks// /}," in
+  *,post-upgrade,*) echo "  PASS" ;;
+  *) echo "FAIL: the realm import Job has the hooks '${hooks}', want post-upgrade among them" >&2; exit 1 ;;
+esac
+
 echo "[bp-keycloak G117.5 Tier-1 SSO clients] All cases PASS"
