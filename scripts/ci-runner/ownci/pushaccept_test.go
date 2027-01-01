@@ -55,6 +55,47 @@ func TestPushAcceptACommitThatStartsNoBuild(t *testing.T) {
 	wantLines(t, "another one without a build", f.judge(t, map[int]string{2: handPin, 4: handPin}, false), all...)
 }
 
+// Verdicts that end early name a marked commit and are silent about the rest: nobody has judged those.
+func TestPushAcceptNeedsAVerdictOfEveryCommit(t *testing.T) {
+	f := newAcceptFixture(t)
+	docs, all := f.commits[2], []string{"run catalyst-build.yaml", "run services-build.yaml"}
+	pin := map[int]string{2: handPin}
+	f.judge(t, pin, false)
+	if _, err := f.accept(docs, "A Person", "a typing error"); err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, "whole", f.judge(t, pin, false), append(all, "accepted")...)
+
+	tsv := filepath.Join(f.a.run, "dispatch", "push-check.tsv")
+	whole := readTestFile(tsv)
+	rows := strings.Split(whole, "\n")
+	judge := func(text string) []string {
+		t.Helper()
+		writeTestFile(t, tsv, text)
+		got, err := judgePush(f.a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for name, text := range map[string]string{
+		"cut off after the marked one": strings.Join(rows[:2], "\n"),
+		"the last line cut off":        whole[:strings.LastIndex(whole, "\t")],
+		"the first line missing":       strings.Join(rows[1:], "\n"),
+		"a word nobody knows":          strings.Replace(whole, "\tpass\t", "\tperhaps\t", 1),
+	} {
+		wantLines(t, name, judge(text), "again")
+		if err := removeFile(judgeStatePath(f.a)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// After the last try the silent ones count as refused, each with its own builds; the marked one does not.
+	f.a.retries = 1
+	wantLines(t, "the last try", judge(strings.Join(rows[:5], "\n")), "withhold catalyst-build.yaml", "run services-build.yaml")
+	wantFile(t, refusalPath(f.a.ci, f.commits[4]), "<absent>")
+	wantLines(t, "whole again", judge(whole), append(all, "accepted")...)
+}
+
 // A commit that starts a build cannot be marked, and a mark that is there all the same counts for
 // nothing: not on such a commit, not when its paths cannot be read, not without a name.
 func TestPushAcceptNeverCoversAnImage(t *testing.T) {

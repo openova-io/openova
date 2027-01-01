@@ -19,7 +19,8 @@ import (
 // <reset>` (at most 90 minutes) in <ci>/push/<before>/.judged-again, a file kept across restarts,
 // and the poller skips the push until then (-due). After -retries judgments the commits not
 // judged count as refused. A refused commit that starts no image build and that a person has marked
-// (-accept, pushaccept.go) counts no more; when no other is left the answer ends with `accepted`.
+// (-accept, pushaccept.go) counts no more; when no other is left and every commit of the push has a
+// verdict, the answer ends with `accepted`. Verdicts that end early are judged again.
 
 const pushCheckWorkflow = "check-release-owned-lines.yaml"
 
@@ -178,10 +179,15 @@ func judgePush(a judgeArgs) ([]string, error) {
 	}
 	var refused, unanswered []string
 	why := map[string]string{}
+	judged := map[string]bool{}
 	wait := time.Duration(-1)
 	for _, l := range strings.Split(string(raw), "\n") {
 		f := strings.Split(l, "\t")
-		if len(f) < 3 || f[1] == "pass" {
+		if len(f) < 3 {
+			continue
+		}
+		judged[f[0]] = f[1] == "pass" || f[1] == "refused" || f[1] == "unanswered"
+		if f[1] == "pass" {
 			continue
 		}
 		logPush("  %s %s: %s", f[1], f[0], f[2])
@@ -197,16 +203,24 @@ func judgePush(a judgeArgs) ([]string, error) {
 		}
 	}
 	rng, rangeErr := readRangeLog(a.rangeLog)
+	var unjudged []string
 	if named := len(refused) + len(unanswered); named > 0 {
 		refused, unanswered = notAccepted(a, refused, rng, rangeErr), notAccepted(a, unanswered, rng, rangeErr)
-		if len(refused)+len(unanswered) == 0 {
+		for _, c := range rng.commits {
+			if !judged[c] {
+				unjudged = append(unjudged, c)
+			}
+		}
+		if len(refused)+len(unanswered)+len(unjudged) == 0 {
 			logPush("a person has judged every commit of the push of %s that %s refused (%d): every release workflow of the push runs, and nothing is held", a.sha, pushCheckWorkflow, named)
 			return append(judgedLines(wfs, nil), "accepted"), removeFile(state)
 		}
 	}
 	if len(unanswered) > 0 || len(refused) == 0 {
 		cause := fmt.Sprintf("GitHub's API could not answer for %d commit(s)", len(unanswered))
-		if len(unanswered) == 0 {
+		if len(unjudged) > 0 {
+			cause = fmt.Sprintf("the check left no verdict of %d commit(s), the first %s", len(unjudged), unjudged[0])
+		} else if len(unanswered) == 0 {
 			cause = "the check left no verdict of a refused or unanswered commit"
 		}
 		s, err := readJudgeState(state)
@@ -221,8 +235,8 @@ func judgePush(a judgeArgs) ([]string, error) {
 			}
 			return []string{"again"}, judgeAgain(a, push, state, s, cause)
 		}
-		if len(unanswered) > 0 {
-			refused = append(refused, unanswered...)
+		if len(unanswered)+len(unjudged) > 0 {
+			refused = append(append(refused, unanswered...), unjudged...)
 		} else if rangeErr != nil {
 			return nil, rangeErr
 		} else {
