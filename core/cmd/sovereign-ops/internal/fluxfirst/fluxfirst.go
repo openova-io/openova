@@ -45,7 +45,7 @@ const (
 )
 
 // releaseFile is the release's own bp-flux slot, mounted from the ConfigMap
-// that bootstrap-secrets generates from the kit.
+// that the folder clusters/_template/flux-first generates from the kit.
 const releaseFile = "/etc/flux-first/03-flux.yaml"
 
 const (
