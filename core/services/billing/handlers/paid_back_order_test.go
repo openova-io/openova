@@ -42,7 +42,7 @@ func TestPaidBackOrder(t *testing.T) {
 		code, got, body := s.paidBackAs(who[0], who[1], "org-a")
 		if code != http.StatusOK || got["order_id"] != s.order || got["amount_micro_omr"] != 13_990_000.0 || got["currency"] != "OMR" ||
 			got["reason"] != "the setup failed twice" {
-			t.Errorf("%s: %d %s", who[1], code, body)
+			t.Errorf("%v: %d %s", who, code, body)
 		}
 		if at, err := time.Parse(time.RFC3339, fmt.Sprint(got["paid_at"])); err != nil || time.Since(at) > time.Hour {
 			t.Errorf("%s: paid at %v", who[1], got["paid_at"])

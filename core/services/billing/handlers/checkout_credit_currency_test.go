@@ -377,6 +377,11 @@ func TestPayBack_InTheCurrencyOfTheOrder(t *testing.T) {
 	s.exec(`UPDATE orders SET promo_code = 'WELCOME', currency = 'USD'`)
 	s.exec(`UPDATE credit_ledger SET currency = 'USD' WHERE reason = 'order-payment'`)
 	s.holds("ordered", map[string]int64{"OMR": 100_000_000, "USD": 6_010_000})
+	w := httptest.NewRecorder()
+	s.h.AdminOrders(w, withSuperadmin(httptest.NewRequest(http.MethodGet, "/billing/admin/orders", nil)))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"currency":"USD"`) {
+		t.Errorf("the list of orders names no USD: %d %s", w.Code, w.Body)
+	}
 	for range 2 {
 		if code, p, body := s.ask(); code != http.StatusOK || p.AmountMicroOMR != 13_990_000 || p.VoucherMicroOMR != 20_000_000 {
 			t.Fatalf("%d %s", code, body)
