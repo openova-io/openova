@@ -116,6 +116,7 @@ const (
 	platformQuotaDoc       = "platformquota.yaml"
 	platformScopePolicyDoc = "platform-scope-policy.yaml"
 	platformScopeRBACDoc   = "platform-scope-rbac.yaml"
+	databasesRBACDoc       = "platform-databases-rbac.yaml"
 )
 
 // DefaultControllerServiceAccount / DefaultControllerNamespace are the
@@ -858,11 +859,43 @@ spec:
         {{ .PlatformPriorityClass }}.
 `
 
+// databasesRBACTemplate lets the org-controller read this namespace's
+// databases, for the copies the platform adds (Inputs.PlatformStandbys): read
+// only, this namespace only, and only on a Sovereign of more than one region.
+const databasesRBACTemplate = `apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .PlatformScopeReadRole }}-databases
+  namespace: {{ .Slug }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+rules:
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .PlatformScopeReadRole }}-databases
+  namespace: {{ .Slug }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .PlatformScopeReadRole }}-databases
+subjects:
+  - kind: ServiceAccount
+    name: {{ .ControllerServiceAccount }}
+    namespace: {{ .ControllerNamespace }}
+`
+
 // platformScopeRBACTemplate lets the org-controller read this namespace's pods
 // for the classless platform credit (Inputs.ClasslessPlatformCredit) — read only, this
-// namespace only. On a Sovereign of more than one region also the databases,
-// for the copies the platform adds (Inputs.PlatformStandbys). The condition
-// stands in YAML comments: the guard kit-policies reads this text as YAML.
+// namespace only.
 const platformScopeRBACTemplate = `apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -875,11 +908,6 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
-  # beside a second region: {{ if .PairedRegions }}yes
-  - apiGroups: ["postgresql.cnpg.io"]
-    resources: ["clusters"]
-    verbs: ["get", "list"]
-  # {{ else }}no{{ end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

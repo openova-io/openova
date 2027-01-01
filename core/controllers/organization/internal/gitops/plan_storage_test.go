@@ -228,22 +228,40 @@ func TestPlatformScopeRole_ReadsDatabasesOnlyBesideASecondRegion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		role, _, _ := strings.Cut(string(out["vcluster/"+platformScopeRBACDoc]), "\n---\n")
+		pods := string(out["vcluster/"+platformScopeRBACDoc])
+		if pods == "" || strings.Contains(pods, "postgresql.cnpg.io") {
+			t.Errorf("paired %v: the Role for the pods reads more or is missing:\n%s", paired, pods)
+		}
+		doc := string(out["vcluster/"+databasesRBACDoc])
+		if listed := strings.Contains(string(out["vcluster/kustomization.yaml"]), databasesRBACDoc); listed != paired || (doc != "") != paired {
+			t.Errorf("paired %v: the Role for the databases is rendered %v, listed %v", paired, doc != "", listed)
+		}
+		if !paired {
+			continue
+		}
+		role, binding, _ := strings.Cut(doc, "\n---\n")
 		var d struct {
-			Rules []struct{ APIGroups, Resources, Verbs []string } `json:"rules"`
+			Metadata struct{ Name, Namespace string }                 `json:"metadata"`
+			Rules    []struct{ APIGroups, Resources, Verbs []string } `json:"rules"`
+		}
+		var b struct {
+			Metadata struct{ Namespace string }               `json:"metadata"`
+			RoleRef  struct{ Kind, Name string }              `json:"roleRef"`
+			Subjects []struct{ Kind, Name, Namespace string } `json:"subjects"`
 		}
 		if err := yaml.Unmarshal([]byte(role), &d); err != nil {
 			t.Fatal(err)
 		}
-		if !paired {
-			if len(d.Rules) != 1 {
-				t.Errorf("one region: rules %+v, want the pods alone", d.Rules)
-			}
-			continue
+		if err := yaml.Unmarshal([]byte(binding), &b); err != nil {
+			t.Fatal(err)
 		}
-		if len(d.Rules) != 2 || !slices.Equal(d.Rules[1].APIGroups, []string{"postgresql.cnpg.io"}) ||
-			!slices.Equal(d.Rules[1].Resources, []string{"clusters"}) || !slices.Equal(d.Rules[1].Verbs, []string{"get", "list"}) {
-			t.Errorf("two regions: rules %+v, want to read the databases too", d.Rules)
+		if len(d.Rules) != 1 || !slices.Equal(d.Rules[0].APIGroups, []string{"postgresql.cnpg.io"}) ||
+			!slices.Equal(d.Rules[0].Resources, []string{"clusters"}) || !slices.Equal(d.Rules[0].Verbs, []string{"get", "list"}) {
+			t.Errorf("two regions: rules %+v, want to read the databases alone", d.Rules)
+		}
+		if d.Metadata.Namespace != in.Slug || b.Metadata.Namespace != in.Slug || b.RoleRef.Kind != "Role" || b.RoleRef.Name != d.Metadata.Name ||
+			len(b.Subjects) != 1 || b.Subjects[0].Kind != "ServiceAccount" || b.Subjects[0].Name == "" || b.Subjects[0].Namespace == "" {
+			t.Errorf("two regions: the binding %+v does not give the Role %+v to the controller in %s", b, d.Metadata, in.Slug)
 		}
 	}
 }

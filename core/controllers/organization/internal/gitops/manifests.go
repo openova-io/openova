@@ -3282,6 +3282,10 @@ func Render(in Inputs) (map[string][]byte, error) {
 		files["vcluster/"+platformScopePolicyDoc] = platformScopePolicyTemplate
 		files["vcluster/"+platformScopeRBACDoc] = platformScopeRBACTemplate
 		res = append(res, platformQuotaDoc, priorityClassDoc, platformScopePolicyDoc, platformScopeRBACDoc)
+		if in.PairedRegions {
+			files["vcluster/"+databasesRBACDoc] = databasesRBACTemplate
+			res = append(res, databasesRBACDoc)
+		}
 	}
 	if view.PlanStorageHard != "" {
 		files["vcluster/"+planStorageQuotaDoc] = planStorageQuotaTemplate
