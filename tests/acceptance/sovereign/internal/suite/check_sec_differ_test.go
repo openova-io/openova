@@ -169,7 +169,7 @@ func TestSecDifferPassesGeneratedFilesOnly(t *testing.T) {
 	if f := failedSteps(runDiffer(t, differFake{regions: map[string][]obj{"region-a": imports("$(file:UTF-8:/var/run/secrets/openova/gitea-client-secret)")}})); len(f) != 0 {
 		t.Errorf("imports with generated files only fail: %v", f)
 	}
-	derived := differSeed("keycloak|keycloak|tier1-sso|gitea", "")
+	derived := differSecret("tier1-sso|gitea", true)
 	f := failedSteps(runDiffer(t, differFake{regions: map[string][]obj{"region-a": imports(derived)}}))
 	if len(f) != 1 || !strings.Contains(f[0], "client:gitea is the SHA-256 of") {
 		t.Errorf("a derived secret beside a generated file is not named: %v", f)
