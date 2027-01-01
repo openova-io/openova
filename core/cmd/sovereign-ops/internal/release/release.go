@@ -48,10 +48,12 @@
 //	                   repeat makes one more key. Every console session ends;
 //	release-call       the parent is asked to release the Sovereign and purge
 //	                   what it holds, once the custody bundle is seen to hold
-//	                   the state of every cloud of the Sovereign and the
-//	                   pivot's record says each is in the Sovereign's own
-//	                   bucket and planned there, and, on more than one cloud,
-//	                   each accepts the Sovereign's key; its custody
+//	                   the state of every cloud of the Sovereign, the pivot's
+//	                   record says each is planned, and each is read once more
+//	                   in the Sovereign's own bucket: it is there and not older
+//	                   than the bundle's. A state that is not, or a newer
+//	                   bundle, has the pivot run again first. On more than one
+//	                   cloud each accepts the Sovereign's key. The custody
 //	                   report is stored, and a key the parent uses itself, or
 //	                   knows from another installation, is marked shared;
 //	custody-proof      the Sovereign proves on its own that the parent holds
@@ -101,7 +103,12 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
-const usage = "usage: sovereign-ops parent-release --bootstrap-credentials-secret=<namespace>/<name> [--status-configmap=<name>] [--workdir=<dir>] [--openbao-addr=<url>] [--openbao-role=<role>] [--openbao-jwt=<file>] [--provider-identity=<binary>] [--kubeconfig-dir=<dir>] [--peer-kubeconfigs-secret=<name>] [--key-id-field=<field>] [--git-url=<url>] [--repo=<owner>/<name>] [--git-token-secret=<namespace>/<name>/<key>] [--catalyst-api-url=<url>]"
+const usage = "usage: sovereign-ops parent-release --bootstrap-credentials-secret=<namespace>/<name> [--status-configmap=<name>] [--workdir=<dir>] [--openbao-addr=<url>] [--openbao-role=<role>] [--openbao-jwt=<file>] [--provider-identity=<binary>] [--kubeconfig-dir=<dir>] [--peer-kubeconfigs-secret=<name>] [--key-id-field=<field>] [--git-url=<url>] [--repo=<owner>/<name>] [--git-token-secret=<namespace>/<name>/<key>] [--catalyst-api-url=<url>] --bucket-credentials-secret=<namespace>/<name> [--tree-dir=<dir>] [--tofu-cli-config=<file>] [--tofu=<binary>]"
+
+// readLimit is the share of the Job's time (parentReleaseSeconds in the
+// cutover chart's values) for the read of the states before the call: a read
+// that hangs must not leave the call, which counts once, too little time.
+const readLimit = 10 * time.Minute
 
 type config struct {
 	statusNS, statusName string
@@ -121,6 +128,7 @@ type config struct {
 	// How long and how often credential-revoke reads the bring-up drivers of
 	// every region before it revokes the bootstrap key.
 	propagateDeadline, propagateInterval time.Duration
+	readLimit                            time.Duration // how long the read of the states before the call may take
 }
 
 // deps is what the step reaches outside itself; tests replace each.
@@ -139,13 +147,16 @@ type deps struct {
 	// git is the writer of the in-cluster Gitea of the Sovereign fqdn and the
 	// token it logs in with, which the evidence never shows.
 	git func(ctx context.Context, fqdn string) (gitwrite.Writer, string, error)
+	// states reads every state the ownership pivot moved from the Sovereign's
+	// own bucket, as it is there now.
+	states func(ctx context.Context) ([]pivot.StoredState, error)
 }
 
 // Main runs the parent-release step in a Pod of the Sovereign's cluster.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	fs := flag.NewFlagSet("parent-release", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	cfg := config{}
+	cfg := config{readLimit: readLimit}
 	fs.StringVar(&cfg.statusName, "status-configmap", "self-sovereign-cutover-status", "the status ConfigMap of the cutover")
 	fs.StringVar(&cfg.workdir, "workdir", "/work", "the working folder")
 	fs.StringVar(&cfg.openbaoAddr, "openbao-addr", "https://openbao.openbao.svc.cluster.local:8202", "the Sovereign's OpenBao")
@@ -161,11 +172,17 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	fs.StringVar(&cfg.repo, "repo", "openova/sovereign-regions", "the repository of the regions, owner/name")
 	fs.StringVar(&cfg.gitTokenSecret, "git-token-secret", "catalyst-system/catalyst-gitea-token/token", "the Gitea token, namespace/name/key of a Secret")
 	fs.StringVar(&cfg.apiURL, "catalyst-api-url", "http://catalyst-api.catalyst-system.svc.cluster.local:8080", "the console API of the own region, which renews the key of the sessions")
+	// The flags of the read of the states, each as ownership-pivot has it.
+	own := pivot.StoreReader{}
+	fs.StringVar(&own.BucketSecret, "bucket-credentials-secret", "", "the Secret of the key pair of the Sovereign's own bucket, as namespace/name")
+	fs.StringVar(&own.TreeDir, "tree-dir", "", "the folder of the OpenTofu providers a read of the states installs, on the disk; empty is the work folder")
+	fs.StringVar(&own.CLIConfig, "tofu-cli-config", "", "the OpenTofu CLI configuration (the provider mirror)")
+	fs.StringVar(&own.Tofu, "tofu", "tofu", "the OpenTofu binary")
 	// The deadline covers a release interval of the bring-up slots (15
 	// minutes), should the watch label not render them at once, and a roll.
 	fs.DurationVar(&cfg.propagateDeadline, "propagate-deadline", 40*time.Minute, "how long credential-revoke waits for the bring-up drivers of every region to run on the own key")
 	fs.DurationVar(&cfg.propagateInterval, "propagate-interval", 30*time.Second, "how often credential-revoke reads the bring-up drivers")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || !strings.Contains(cfg.bootSecret, "/") {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || !strings.Contains(cfg.bootSecret, "/") || !strings.Contains(own.BucketSecret, "/") {
 		return nil, errors.New(usage)
 	}
 	// The chart passes the wait's bound (stepTimeouts.parentReleasePropagateSeconds)
@@ -179,6 +196,8 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		return nil, err
 	}
 	cfg.statusNS = ns
+	own.StatusNS, own.StatusName, own.Workdir = ns, cfg.statusName, cfg.workdir
+	own.BaoAddr, own.BaoRole, own.CAFile, own.JWTFile, own.Identity = cfg.openbaoAddr, cfg.openbaoRole, *caFile, cfg.jwtFile, cfg.identityBin
 	forAPI, err := apiToken(c.token)
 	if err != nil {
 		return nil, err
@@ -196,6 +215,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		http:     &http.Client{Timeout: 5 * time.Minute}, // the parent purges before it answers; a cut answer is lost
 		now:      time.Now,
 		sleep:    sleepCtx,
+		states:   own.Read,
 		git: func(ctx context.Context, fqdn string) (gitwrite.Writer, string, error) {
 			parts := strings.Split(cfg.gitTokenSecret, "/")
 			if len(parts) != 3 || !packName.MatchString(parts[0]) || !packName.MatchString(parts[1]) || !safe.MatchString(parts[2]) {

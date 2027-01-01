@@ -393,12 +393,17 @@ else
   HELM_TIMEOUT="${HELM_TIMEOUT:-30s}"
   DEP_TIMEOUT="${DEP_TIMEOUT:-120s}"
   # Every chart render describes the cluster of a Sovereign (NET-310): its
-  # Kubernetes (k3s v1.35.10+k3s1, infra/providers/*/variables.tf; Helm 3.16
-  # assumes v1.31, below the kubeVersion of bp-gateway-api) and the seven kinds
+  # Kubernetes, read from the one place that names the K3s of a node (FND-649;
+  # Helm's own built-in version is no Sovereign's), and the seven kinds
   # bp-cilium needs served at gateway.networking.k8s.io/v1.
   # MutatingAdmissionPolicy: first boot has the API server serve it, and the
   # Cilium chart renders its gateway policy only on a server that does.
-  HELM_CLUSTER=(--kube-version v1.35.10 --api-versions "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy,admissionregistration.k8s.io/v1beta1/MutatingAdmissionPolicy")
+  KUBE_VERSION="$(sed -n 's/^k3sVersion: \(v[0-9]*\.[0-9]*\.[0-9]*\)+k3s[0-9]*$/\1/p' infra/node-content/manifest.yaml 2>/dev/null || true)"
+  if [ -z "$KUBE_VERSION" ]; then
+    echo "FAIL: infra/node-content/manifest.yaml names no k3sVersion such as v1.31.4+k3s1: no chart can be rendered" >&2
+    exit 2
+  fi
+  HELM_CLUSTER=(--kube-version "$KUBE_VERSION" --api-versions "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy,admissionregistration.k8s.io/v1beta1/MutatingAdmissionPolicy")
   VENDORED_ON_DEMAND=0
   # A chart that renders nothing at its defaults ON PURPOSE (a kit slot or an
   # overlay switches it on) is not skipped. It carries RENDER_VALUES_FILE, the

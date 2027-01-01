@@ -448,7 +448,7 @@ func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 			t.Fatalf("push-run.txt does not run %s", wf)
 		}
 	}
-	for _, wf := range []string{"foundation-gate.yaml", "foundation-gate-standing.yaml", "mirror-crossplane-packages.yaml"} {
+	for _, wf := range []string{"foundation-gate.yaml", "mirror-crossplane-packages.yaml"} {
 		if run[wf] {
 			t.Fatalf("push-run.txt runs %s, which names the robot's login: give it a line or say why not", wf)
 		}
@@ -461,6 +461,17 @@ func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 				t.Fatalf("%s, which the runner does not run, is handed the robot's login", wf)
 			}
 		}
+	}
+}
+
+// The update in place and each gate run of the standing installation have the longest time a run may state.
+func TestTheRunnerRunsTheStandingInstallation(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "push-run.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "\n"+standingWorkflow+" timeout=12h\n") {
+		t.Errorf("push-run.txt does not run %s with 12 hours", standingWorkflow)
 	}
 }
 

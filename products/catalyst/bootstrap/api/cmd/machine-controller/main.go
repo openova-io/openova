@@ -113,6 +113,7 @@ type controllerFlags struct {
 	rematch        operations.Schedule // when the daily rematch runs are created
 	rematchText    string              // the same, as given
 	withOperations bool                // whether the operations controllers run
+	hostedRewrites string              // the rewrites of the registries the Sovereign hosts, for a joined machine
 }
 
 // parseFlags reads run's arguments and checks them, the rematch schedule against now; with
@@ -132,6 +133,7 @@ func parseFlags(args []string, now time.Time) (controllerFlags, error) {
 	flags.StringVar(&s.OpenBaoAddress, "openbao-address", "", "inventory and operations: the address of OpenBao, for the SSH CA; empty: no first-boot trust (the ConfigMap machine-access holds no key) and no runs over SSH")
 	flags.BoolVar(&s.TestingEnabled, "testing-enabled", false, "operations: whether test runs may start Jobs; off: every test run is refused with testing-disabled")
 	natsURL := flags.String("nats-url", "", "operations: the NATS server whose stream CATALYST_ORG carries "+operations.MigrationSubject+"; a machine under migration gets no Job; empty: none is held")
+	hostedRewrites := flags.String("hosted-rewrites", "", "operations: the rewrites of the registries the Sovereign hosts itself, a JSON object from a registry name to its rules, as its nodes get them; for a machine that joins as a worker")
 	if err := flags.Parse(args); err != nil {
 		return controllerFlags{}, err
 	}
@@ -144,7 +146,7 @@ func parseFlags(args []string, now time.Time) (controllerFlags, error) {
 	if err != nil {
 		return controllerFlags{}, err
 	}
-	f := controllerFlags{names: names, rematchText: *rematchText}
+	f := controllerFlags{names: names, rematchText: *rematchText, hostedRewrites: *hostedRewrites}
 	for _, name := range names {
 		f.withOperations = f.withOperations || name == "operations"
 	}
@@ -214,7 +216,7 @@ func run(args []string) error {
 				return fmt.Errorf("set up the channels of the Plans: %w", err)
 			}
 		case "operations":
-			if err := setupOperations(mgr, s, f.rematch, f.rematchText); err != nil {
+			if err := setupOperations(mgr, f); err != nil {
 				return err
 			}
 		}
@@ -261,7 +263,8 @@ func migrationHold(natsURL string) (*operations.MigrationHold, error) {
 // machines under migration, the scan schedule, the machine-created trigger, the run
 // controllers of scans, patches and tests, the TestScope, PatchPolicy and MaintenanceWindow
 // controllers, and the rematch timer.
-func setupOperations(mgr ctrl.Manager, s operations.Settings, rematch operations.Schedule, rematchText string) error {
+func setupOperations(mgr ctrl.Manager, f controllerFlags) error {
+	s := f.ops
 	if s.Migration != nil {
 		if err := mgr.Add(s.Migration); err != nil {
 			return fmt.Errorf("set up the hold of machines under migration: %w", err)
@@ -290,13 +293,18 @@ func setupOperations(mgr ctrl.Manager, s operations.Settings, rematch operations
 	if err := (&operations.TestScopeReconciler{RunReconciler: runs}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("set up the test scope controller: %w", err)
 	}
+	// Grants stays unset until the platform has a maker of join secrets that are for one
+	// machine and end: a machine is then checked, and its join is refused with that reason.
+	if err := (&operations.WorkerReconciler{RunReconciler: runs, HostedRewrites: []byte(f.hostedRewrites)}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the worker controller: %w", err)
+	}
 	if err := (&operations.PatchPolicyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("set up the patch policy controller: %w", err)
 	}
 	if err := (&operations.MaintenanceWindowReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("set up the maintenance window controller: %w", err)
 	}
-	if err := mgr.Add(&operations.Rematcher{Client: mgr.GetClient(), Schedule: rematch, Text: rematchText}); err != nil {
+	if err := mgr.Add(&operations.Rematcher{Client: mgr.GetClient(), Schedule: f.rematch, Text: f.rematchText}); err != nil {
 		return fmt.Errorf("set up the rematch timer: %w", err)
 	}
 	return nil

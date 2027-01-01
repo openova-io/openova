@@ -28,6 +28,10 @@
 // for each name, and the steps that name it work in that copy. A step that needs what
 // another one writes names it in after. That is the whole serial part of the round.
 //
+// As many steps run at the same time as the job may use processors: the GOMAXPROCS of its
+// environment, which the repository's own runner sets with the bound of a job, else the
+// processors of the machine. -jobs says another number.
+//
 // It names each step the event leaves out, builds the commands of the module once and prints a line for each step that ends,
 // then the whole output of each red step, then the lines of green steps that begin with
 // `slack` or `warning`, then one line `RED: <guard> | <guard>`. In a workflow it writes that
@@ -156,7 +160,8 @@ func run(ctx context.Context, args []string, out, errw io.Writer) int {
 	root := flags.String("root", "", "the root of the checkout (default: the top of the Git tree of the working folder)")
 	list := flags.Bool("list", false, "print each guard and what it holds, run nothing")
 	only := flags.String("only", "", "run only these guards (and what they wait for), separated by commas")
-	jobs := flags.Int("jobs", runtime.NumCPU(), "how many steps run at the same time")
+	// Not NumCPU: it counts the machine's processors, whatever share of them the job gets.
+	jobs := flags.Int("jobs", runtime.GOMAXPROCS(0), "how many steps run at the same time (default: $GOMAXPROCS, else the processors of the machine)")
 	limit := flags.Duration("limit", 15*time.Minute, "a check or a test that takes longer is ended and red")
 	event := flags.String("event", os.Getenv("GITHUB_EVENT_NAME"), "the event of the round (default: $GITHUB_EVENT_NAME, else pull_request)")
 	if err := flags.Parse(args); err != nil {

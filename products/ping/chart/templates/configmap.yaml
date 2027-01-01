@@ -1,0 +1,22 @@
+{{- /*
+The settings of every service with sharedSettings. A ConfigMap can be read by many, so nothing here is
+a credential: ping.settings refuses every name and every value that is not on its list. An empty
+setting is left out.
+*/ -}}
+{{- if include "ping.bindings" . | fromJson }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ping.name" (dict "root" . "component" "settings") }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" (dict "root" . "component" "settings") | nindent 4 }}
+data:
+  KAFKA_BROKERS: ""
+  NODE_ENV: production
+  {{- range $name, $value := include "ping.settings" . | fromJson }}
+  {{- with $value }}
+  {{ $name }}: {{ . | quote }}
+  {{- end }}
+  {{- end }}
+{{- end }}

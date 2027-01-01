@@ -134,6 +134,7 @@ type taskResult struct {
 	test      *runresult.Test
 	facts     *runresult.Document // facts: the host keys, fingerprint and OS read
 	patch     *runresult.Patch    // patch: the counts, written whatever the outcome
+	worker    *runresult.Worker   // the worker tasks: what was read, written whatever the outcome
 	// storeOnFailure stores the files of a task that failed: a patch that changed the
 	// machine before it failed keeps its patch.log.
 	storeOnFailure bool
@@ -171,6 +172,8 @@ func Run(ctx context.Context, cfg Config, env Env) runresult.Document {
 		t = hardeningSSH(ctx, cfg, env, hardenEval)
 	case cfg.Task == TaskPatch && cfg.Mode == ModeSSH:
 		t = patchSSH(ctx, cfg, env)
+	case contains(workerTasks, cfg.Task) && cfg.Mode == ModeSSH:
+		t = worker(ctx, cfg, env)
 	case cfg.Mode == ModeWinRM && (cfg.Task == TaskFacts || cfg.Task == TaskPatch):
 		t = winrmTask(ctx, cfg, env)
 	case cfg.Mode != ModeNode, cfg.Task == TaskTest:
@@ -182,7 +185,7 @@ func Run(ctx context.Context, cfg Config, env Env) runresult.Document {
 	default:
 		t = refused(messageNotSupported + "task " + cfg.Task)
 	}
-	doc := runresult.Document{Outcome: t.outcome, Message: t.message, Patch: t.patch}
+	doc := runresult.Document{Outcome: t.outcome, Message: t.message, Patch: t.patch, Worker: t.worker}
 	doc.Completed = markerExists(env, cfg.Task)
 	done := t.outcome == runresult.Succeeded || t.outcome == runresult.NoChange
 	if done && !doc.Completed {

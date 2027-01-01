@@ -493,7 +493,9 @@ type fixture struct {
 	identity  *fakeIdentity
 	api       *fakeAPI
 	calls     int
-	query     string // the query of the last call to the parent
+	query     string                 // the query of the last call to the parent
+	body      map[string]interface{} // the body of that call
+	stored    []pivot.StoredState    // the states of the Sovereign's bucket; nil: as the bundle has them
 	answer    int
 	reply     string
 	cfg       config
@@ -551,6 +553,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 		f.query = r.URL.RawQuery
 		var body map[string]interface{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.body = body
 		if r.URL.Path != "/api/v1/handover/finalise/dep-1" || r.Header.Get("Authorization") != "Bearer rel-tok" ||
 			body["bootstrapAccessRevoked"] != true || body["cloudCredentialRevoked"] != true || body["stateLineage"] != "lin-1" {
 			w.WriteHeader(http.StatusBadRequest)
@@ -597,7 +600,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 	}}
 	f.withFiles("terraform.tfstate")
 	f.cfg = config{statusNS: "catalyst", statusName: "self-sovereign-cutover-status", workdir: t.TempDir(), peerSecret: "cutover-secondary-kubeconfigs",
-		bootSecret: bootPath, keyIDField: "access_key", repo: regionsRepo, propagateDeadline: 10 * time.Minute, propagateInterval: 30 * time.Second}
+		bootSecret: bootPath, keyIDField: "access_key", repo: regionsRepo, propagateDeadline: 10 * time.Minute, propagateInterval: 30 * time.Second, readLimit: readLimit}
 	f.d = deps{
 		git: func(_ context.Context, fqdn string) (gitwrite.Writer, string, error) {
 			f.gitCalls++
@@ -616,6 +619,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 			return nil
 		},
 	}
+	f.d.states = f.bucketStates
 	f.withPeer("r2.yaml")
 	newAPI(t, f)
 	return f
@@ -1395,6 +1399,26 @@ func TestARemovalOfTheParentsOwnHoldsNothingUp(t *testing.T) {
 	}
 	if left := rep.left(); len(left) != 0 {
 		t.Fatalf("the report still holds %v", left)
+	}
+}
+
+// The time the parent freed the cloud key is no hold: the report is stored as
+// the parent gave it, and the release is done.
+func TestAFreedCloudKeyHoldsNothingUp(t *testing.T) {
+	const at = "2026-12-31T00:00:00Z"
+	reply := strings.TrimSuffix(released, "}") + `,"credentialFreedAt":"` + at + `"}`
+	var rep report
+	if err := json.Unmarshal([]byte(reply), &rep); err != nil || rep.CredentialFreedAt != at || len(rep.left()) != 0 {
+		t.Fatalf("%+v, %v, left %v", rep, err, rep.left())
+	}
+	f := newFixture(t, "supplied")
+	f.identity.revoked = true
+	f.reply = reply
+	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
+		t.Fatal(err)
+	}
+	if f.calls != 1 || f.store.data[reportPath]["report"] != reply || f.status()[subKey("release-call")] != "done" {
+		t.Fatalf("parent calls %d, report %v, status %v", f.calls, f.store.data[reportPath], f.status())
 	}
 }
 

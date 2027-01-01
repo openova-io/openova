@@ -42,6 +42,11 @@ type environmentIntent struct {
 	started      bool // the control plane is committed and the Environments are adopted
 	planned      bool // controlPlane has been called; cpOrg and cpEnv hold what it computed
 	cpOrg, cpEnv *unstructured.Unstructured
+
+	// controlPlaneDone, when set, is closed once the control plane needs no
+	// other try: the platform's own Applications are registered after it
+	// (platformApplications).
+	controlPlaneDone chan struct{}
 }
 
 // newEnvironmentIntent builds the writer of the Environment files over the
@@ -97,17 +102,25 @@ func (e *environmentIntent) cacheSynced() bool {
 	return err == nil && e.synced(d.ClusterID, "organization") && e.synced(d.ClusterID, "environment") && e.synced(d.ClusterID, "useraccess")
 }
 
-// run runs a pass at once and after each event of events, until ctx ends or
-// events closes. Events that arrive during a pass make one more pass: each
-// pass reads every Organization from the cache, so none is missed. A failed
-// pass is tried again after the wait, which doubles from first up to maxWait.
+// run runs the passes of the Environments (runPasses).
 func (e *environmentIntent) run(ctx context.Context, events <-chan intent.CacheEvent, first, maxWait time.Duration) {
+	runPasses(ctx, events, first, maxWait, e.pass, func(wait time.Duration, err error) {
+		e.log.Warn("environment intent: a pass failed; trying again", "wait", wait.String(), "err", err)
+	})
+}
+
+// runPasses runs pass at once and after each event of events, until ctx ends
+// or events closes. Events that arrive during a pass make one more pass: each
+// pass reads its objects from the cache, so none is missed. A failed pass is
+// told to failed and tried again after the wait, which doubles from first up
+// to maxWait.
+func runPasses(ctx context.Context, events <-chan intent.CacheEvent, first, maxWait time.Duration, pass func(context.Context) error, failed func(wait time.Duration, err error)) {
 	for wait := first; ; {
-		if err := e.pass(ctx); err != nil {
+		if err := pass(ctx); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			e.log.Warn("environment intent: a pass failed; trying again", "wait", wait.String(), "err", err)
+			failed(wait, err)
 			t := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
@@ -217,6 +230,10 @@ func (e *environmentIntent) startUp(ctx context.Context, d intent.Deps) error {
 			e.log.Error("environment intent: the control-plane Organization and Environment cannot be committed", "err", err)
 		}
 		e.cpOrg, e.cpEnv = nil, nil // done: a later try of the start-up does not commit or log them again
+	}
+	if e.controlPlaneDone != nil {
+		close(e.controlPlaneDone)
+		e.controlPlaneDone = nil
 	}
 	live, err := e.list(d.ClusterID, "environment")
 	if err != nil {

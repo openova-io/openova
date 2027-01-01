@@ -145,6 +145,7 @@ runs:
         rc=0
         "${RUNNER_TEMP}/release-cut" hold -repo . -message "${message}" \
           -source "${DEPLOY_BUMP_SOURCE:?the commit the image was built from}" \
+          -workflow "${GITHUB_WORKFLOW_REF:?the workflow that writes the pin}" \
           -attempts "${DEPLOY_BUMP_MAX_ATTEMPTS:-5}" -- "${paths[@]}" > "${out}" || rc=$?
         cat "${out}"
         if [ "${rc}" -ne 0 ]; then

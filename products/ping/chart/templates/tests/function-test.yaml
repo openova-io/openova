@@ -1,0 +1,152 @@
+{{- /*
+Function test of bp-ping, as the platform asks of every chart (docs/RUNBOOKS.md 4.5). `helm test` starts
+it. The Job runs it again until it passes, seven days at most, so a store that comes late is still tested;
+one run ends within functionTest.timeoutSeconds. The Job and its network rule stay until the next test.
+
+It waits until five services that own a store answer that they reach it: three of the databases and
+the cache, with the credentials of this release. Then it asks the user service who has
+a phone number nobody has. Without the internal secret the answer must be a refusal (401), with
+it "nobody" (404), which the service can only say after a look into its migrated table.
+
+Last it looks at the way on which auth tells the user service of a new customer, because auth goes on
+without it and only its log says so. It holds a token like that of auth, but of another account:
+- it has to live as long as was asked, and to name the issuer that the user service expects. In a
+  vCluster it lives ten years whatever is asked, and then the user service refuses that of auth too;
+- the user service must refuse it with 401. Without the keys of the cluster it would say 503.
+
+It writes nothing and needs nothing outside the cluster. So it leaves out the wallet service,
+which is ready only once a Solana node has answered it.
+*/ -}}
+{{- if and .Values.functionTest.enabled (include "ping.bindings" . | fromJson) }}
+{{- $args := dict "root" . "component" "function-test" }}
+{{- $bound := int .Values.functionTest.timeoutSeconds }}
+{{- $ready := list }}
+{{- range $name := list "auth" "claim" "ledger" "transfer" "user" }}
+{{- $service := include "ping.service" (dict "root" $ "name" $name) | fromYaml }}
+{{- if $service.enabled }}
+{{- $ready = append $ready (printf "http://%s%s" (include "ping.name" (dict "root" $ "component" $name)) $service.readiness.path) }}
+{{- end }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ping.name" $args }}-ingress
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: '-1'
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bp-ping
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [auth, claim, ledger, transfer, user]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "ping.selector" $args | nindent 14 }}
+---
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+    catalyst.openova.io/function-test: 'true'
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        {{- include "ping.podLabels" $args | nindent 8 }}
+        catalyst.openova.io/function-test: 'true'
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .Release.Name | quote }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "ping.podSecurity" (dict "user" .Values.jobs.runAsUser "group" .Values.jobs.runAsGroup) | nindent 8 }}
+      containers:
+        - name: function-test
+          image: {{ include "ping.proxied" (dict "root" . "image" .Values.jobs.image) | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          env:
+            - name: READY_URLS
+              value: {{ join " " $ready | quote }}
+            - name: USER_URL
+              value: http://{{ include "ping.name" (dict "root" . "component" "user") }}
+            - name: WAIT_SECONDS
+              value: {{ sub $bound 60 | quote }}
+            - name: ISSUER
+              value: {{ include "ping.clusterIssuer" . | quote }}
+            - name: LIFE
+              value: {{ include "ping.tokenLife" . | quote }}
+          command: [/bin/sh, -c]
+          args:
+            - |
+              set -u
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              end=$(( $(date +%s) + WAIT_SECONDS ))
+              for url in $READY_URLS; do
+                until curl --silent --fail --max-time 5 --output /dev/null "$url"; do
+                  [ "$(date +%s)" -lt "$end" ] || fail "no 200 from $url within $WAIT_SECONDS seconds"
+                  sleep 3
+                done
+              done
+              nobody=0000000000000000000000000000000000000000000000000000000000000000
+              ask() {
+                curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' "$@" \
+                  "$USER_URL/users/internal/by-phone-hash/$nobody"
+              }
+              code=$(ask)
+              [ "$code" = 401 ] || fail "an internal question without the secret got $code, not 401"
+              code=$(ask --variable internal@/run/secrets/ping/internal \
+                --expand-header {{ "'x-internal-secret: {{internal:trim}}'" }})
+              [ "$code" = 404 ] || fail "the question for an unknown phone number got $code, not 404"
+              {{- include "ping.says" . | nindent 14 }}
+              token=/run/tokens/user/token
+              from=$(says "$token" iat); to=$(says "$token" exp); issuer=$(says "$token" iss)
+              case "$from.$to" in .*|*.|*[!0-9.]*) fail "a token of the cluster does not say how long it lives" ;; esac
+              [ $(( to - from )) -le "$LIFE" ] || fail "a token of the cluster lives $(( to - from )) seconds, and $LIFE were asked for: the user service refuses that of auth, and a new customer gets no record. So it is in a vCluster: tell the platform"
+              [ "$issuer" = "$ISSUER" ] || fail "the tokens of this cluster are made by $issuer, our programs expect $ISSUER: set clusterIssuer"
+              code=$(curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' --variable "token@$token" \
+                --expand-header {{ "'Authorization: Bearer {{token:trim}}'" }} --header 'Content-Type: application/json' --data '{}' \
+                "$USER_URL/users/internal/create-or-fetch")
+              [ "$code" = 401 ] || fail "a token of another account than that of auth got $code from the user service, not 401"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} the stores answer, the user service looks up a phone number and checks who calls"
+          resources:
+            {{- toYaml .Values.jobs.resources | nindent 12 }}
+          securityContext:
+            {{- include "ping.containerSecurity" (dict "readOnly" true) | nindent 12 }}
+          volumeMounts:
+            - name: internal
+              mountPath: /run/secrets/ping
+              readOnly: true
+            - name: user-token
+              mountPath: /run/tokens/user
+              readOnly: true
+      volumes:
+        {{- include "ping.tokenVolume" (dict "volume" "user-token" "audience" "user") | nindent 8 }}
+        {{- include "ping.secretVolume" (dict "root" . "component" "jobs" "volume" "internal") | nindent 8 }}
+{{- end }}

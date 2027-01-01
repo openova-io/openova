@@ -82,13 +82,6 @@ override_resource {
   }
 }
 
-override_resource {
-  target = random_password.keycloak_client_secret_salt
-  values = {
-    result = "SEC060saltSEC060saltSEC060saltSEC060saltSEC060sa"
-  }
-}
-
 # The body sets the pinned node content, so the control plane is planned and
 # its machine image is looked up by name and digest: one image of this
 # account answers, as tests/pinned.tftest.hcl shows in full.

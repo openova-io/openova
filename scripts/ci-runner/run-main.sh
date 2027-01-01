@@ -5,9 +5,13 @@
 # install-after-merge rule judges them on main after merges. The exit is 1 when a job of a
 # workflow it ran did not pass, or when a workflow it was given selected no job (renamed, misspelled,
 # without a pull_request trigger): the others still run.
+# run-main.sh -commit <commit of main> <workflow file> ... - the same on that commit: poll.sh starts
+# the long tests of main-tests.txt so (ownci main-judge), with
+#   OWNCI_MAIN_RECORD  a file the run folder is written to, where ownci main-judge reads the results;
+#   OWNCI_MAIN_PLACE=1 a host workflow runs on the machine where it starts soonest (host-run.sh).
 #
-# The checkout is origin/main itself (no merge; HEAD^1 is main's parent). The event is a
-# pull_request whose head and base are main's head commit, built from OWNCI_EVENT_PR's pull
+# The checkout is that commit itself (no merge; HEAD^1 is its parent). The event is a
+# pull_request whose head and base are that commit, built from OWNCI_EVENT_PR's pull
 # request object (default 9493) with head.sha, base.sha, head.ref and base.ref replaced; the
 # selection is that pull request's changed paths, so the same jobs are selected as on it. Every
 # workflow named runs, whether its path filter matches or not. Logs under
@@ -18,20 +22,27 @@ REPO="${OWNCI_REPO:-openova-io/openova}"
 CI=/var/lib/ci
 HEADER_FILE=/root/.config/ownci/auth.header
 api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
+want=refs/heads/main
+if [ "${1:-}" = -commit ] && [ "$#" -gt 2 ]; then
+  want="$2"
+  shift 2
+fi
 if [ "$*" = -install ]; then
   # shellcheck disable=SC2046 # one workflow file name per line, no blanks in a name
   set -- $(ownci installs -host-jobs "$here/host-jobs.txt")
 fi
-[ "$#" -gt 0 ] || { echo "usage: run-main.sh -install | <workflow file> ..."; exit 2; }
+[ "$#" -gt 0 ] || { echo "usage: run-main.sh -install | [-commit <commit of main>] <workflow file> ..."; exit 2; }
 
 (
   flock 9
   git -C "$CI/repo.git" fetch -q --prune origin '+refs/heads/*:refs/heads/*'
 ) 9> "$CI/repo.lock"
-sha="$(git -C "$CI/repo.git" rev-parse refs/heads/main)"
+sha="$(git -C "$CI/repo.git" rev-parse --verify "$want^{commit}")"
+git -C "$CI/repo.git" merge-base --is-ancestor "$sha" refs/heads/main || { echo "run-main: $sha is not on main"; exit 1; }
 work="$CI/main/$sha"
 run="$work/run-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 mkdir -p "$run"
+[ -z "${OWNCI_MAIN_RECORD:-}" ] || echo "$run" > "$OWNCI_MAIN_RECORD"
 git clone -q "$CI/repo.git" "$run/src"
 git -C "$run/src" remote set-url origin "https://github.com/$REPO.git"
 git -C "$run/src" checkout -q --detach "$sha"
@@ -68,7 +79,11 @@ for wf in "$@"; do
     continue
   fi
   mode="$(awk -F'\t' -v wf="$wf" '$2 == wf {print $4; exit}' "$run/selection.tsv")"
-  OWNCI_DRY=true sh "$here/run-workflow.sh" "$run" "$wf" "${mode:-light}" $((34900 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 || true
+  if [ "$mode" = host ] && [ "${OWNCI_MAIN_PLACE:-}" = 1 ]; then
+    OWNCI_DRY=true sh "$here/host-run.sh" "$run" "$wf" $((34900 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 || true
+  else
+    OWNCI_DRY=true sh "$here/run-workflow.sh" "$run" "$wf" "${mode:-light}" $((34900 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 || true
+  fi
   echo "run-main: $wf ended"
 done
 ownci results -file "$run/results.tsv" 2> /dev/null || true

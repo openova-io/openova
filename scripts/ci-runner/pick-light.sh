@@ -7,7 +7,8 @@
 #
 # pick-light.sh -probe: this machine's own room, asked by the common line for a light workflow
 # that waits: "room <places> <heavy> <running> <waiting> <load per core x 100> <numbers>", or
-# nothing when it takes none (not installed, kept free by queue/drain, less than OWNCI_MIN_DISK_GB
+# nothing when it takes none (not installed, kept free by queue/drain, the machine that holds the login
+# that publishes, /etc/ownci/ghcr-push.token, less than OWNCI_MIN_DISK_GB
 # of free disk).
 #   places   light workflows its queue would admit now, by the queue's own rule (queue.sh, room)
 #   heavy    1 when a workflow of heavy-workflows.txt runs or waits here
@@ -23,6 +24,7 @@ if [ "${1:-}" = -probe ]; then
   if [ -f "${OWNCI_MACHINE_ENV:-/etc/ownci/machine.env}" ]; then . "${OWNCI_MACHINE_ENV:-/etc/ownci/machine.env}"; fi
   [ -f "$CI/.installed" ] || exit 0
   [ ! -e "$QD/drain" ] || exit 0
+  [ ! -e "${OWNCI_PUSH_LOGIN:-/etc/ownci/ghcr-push.token}" ] || exit 0
   # An answer that is no number (df failed) is no reason to pass the machine over.
   disk_gb="$(df --output=avail -B1G "$CI" 2> /dev/null | tail -n 1 | tr -d ' ')"
   case "$disk_gb" in
@@ -68,7 +70,7 @@ fi
 
 me="$(hostname)"
 key=/root/.ssh/ownci_workers
-probe='l=$(awk "{print int(\$1 * 100 / $(nproc))}" /proc/loadavg); j=$(docker ps -q --filter name=^act- 2> /dev/null | wc -l); w=$(ls /var/lib/ci/queue/light 2> /dev/null | wc -l); test -f /var/lib/ci/.installed || l=99999; test -e /var/lib/ci/queue/drain && l=99999; echo $((l * 1000 + j * 10 + w))'
+probe='l=$(awk "{print int(\$1 * 100 / $(nproc))}" /proc/loadavg); j=$(docker ps -q --filter name=^act- 2> /dev/null | wc -l); w=$(ls /var/lib/ci/queue/light 2> /dev/null | wc -l); test -f /var/lib/ci/.installed || l=99999; test -e /var/lib/ci/queue/drain && l=99999; test -e /etc/ownci/ghcr-push.token && l=99999; echo $((l * 1000 + j * 10 + w))'
 best="$me"
 bestn="$(sh -c "$probe")"
 [ -s /etc/ownci/machines ] || { echo "$best"; exit 0; }
