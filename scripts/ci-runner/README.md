@@ -291,9 +291,15 @@ do not wait: they are refused at once and the poll goes on. The next poll calls 
 old head that was refused is not written again.
 
 **The list of checks is whole, or the round is red.** When `ownci select` or the copy of its list cannot be written
-to the end (a full disk), no check runs and `ci-gate` is `error`: run the head again once there is room. A job
-may not take a name that begins like one of the runner's own marks (`ownci ledger`, `ownci secret-leak`; upper and lower
-case are one), nor one whose matrix values could complete such a name: the selection refuses it and names the job.
+to the end (a full disk), no check runs and `ci-gate` is `error`: run the head again once there is room. The list
+gets its name `selection-all.tsv` only when it is whole, and its last line counts the lines before it. `ownci settle`, which
+judges a head long after its run, calls a list without that end unknown (one of an older runner, or of a machine that
+died): `ci-gate` is then red or `pending`, never `success`, and a new run of the head ends it.
+
+On a pull request a job may not take a name that begins like one of the runner's own marks (`ownci ledger`,
+`ownci secret-leak`; upper and lower case are one), nor one whose matrix values could complete such a name. Its workflow
+does not run (mode `refused`), each of its checks is `error` with the name of the job, and every other workflow runs.
+A push, a dispatch and `run-main.sh` post no status at the head and take the name as it is.
 
 **What `ci-gate` judges.** The round, not the page. `ownci gate -select <run folder>/selection-all.tsv` takes every job
 selected for the head and wants two things of each: a status at the head that is `success`, and a green result in the

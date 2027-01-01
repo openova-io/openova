@@ -94,7 +94,7 @@ if [ "$1" = standing ]; then
   exit 3
 fi
 if [ "$1" = night ]; then echo "$*" >> "$LAB/nights"; [ ! -e "$LAB/night-red" ]; exit; fi
-[ "$1" != settle ] || echo "$*" >> "$LAB/settled"
+if [ "$1" = settle ]; then echo "$*" >> "$LAB/settled"; [ ! -e "$LAB/settle-red" ]; exit; fi
 [ "$1" = supersede ] || exit 0
 if [ -e "$LAB/end" ]; then
   rm "$LAB/end"
@@ -364,6 +364,14 @@ mkdir -p "$LAB/ci/11/aaaaaaaaaaa1/run-1"
 poll
 [ "$(cat "$LAB/settled")" = "settle -repo openova-io/openova -sha aaaaaaaaaaa1 -select $LAB/ci/11/aaaaaaaaaaa1/run-1/selection-all.tsv -limit 12h" ]
 verdict "13 the run has ended: a wait that is too old ends" $?
+old 12 aaaaaaaaaaa2
+: > "$LAB/ci/ledger/aaaaaaaaaaa2.tsv"
+pulls "11 aaaaaaaaaaa1 wp/X-1" "12 aaaaaaaaaaa2 wp/X-2"
+: > "$LAB/settled"
+: > "$LAB/settle-red"
+poll && [ "$(grep -c -E -e '-sha aaaaaaaaaaa1 -select|-sha aaaaaaaaaaa2 -alive' "$LAB/settled")" = 2 ]
+verdict "13 ... and one that fails for a head keeps no other head from it" $?
+rm "$LAB/settle-red"
 
 [ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
 exit "$rc"

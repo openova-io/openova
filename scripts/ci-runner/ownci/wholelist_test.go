@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A green round means that every selected check ran (FND-726): the list of checks is whole or the round
@@ -46,7 +48,8 @@ func TestAListOfChecksThatWasCutOffIsAnError(t *testing.T) {
 		"a long list, room for its first part":  {long, 5000, true},
 		"a long list, the last byte is missing": {long, 500*len("run\ta.yaml\ta\tlight\ta\t-\t-\tx\n") - 1, true},
 		"room for all of it":                    {long, 1 << 20, false},
-		"no check is selected":                  {nil, 0, false},
+		"no check is selected, no room":         {nil, 0, true},
+		"no check is selected":                  {nil, 100, false},
 	} {
 		if err := writeSelection(&fullAfter{c.room}, c.sels, true); errors.Is(err, errFull) != c.cut {
 			t.Errorf("%s: %v", name, err)
@@ -75,9 +78,15 @@ func TestAJobMayNotTakeTheNameOfAMark(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = selectWorkflow("x.yaml", raw, nil, "main", "synchronize", nil)
-		if (err != nil) != refused {
-			t.Errorf("%q: %v, want refused %v", name, err, refused)
+		for event, asked := range map[string]bool{"pull_request": true, "push": false} {
+			eventName = event
+			raw := bytes.ReplaceAll(raw, []byte(`"pull_request":`), []byte(`"`+event+`":`))
+			s, err := selectWorkflow("x.yaml", raw, nil, "main", "synchronize", nil)
+			eventName = "pull_request"
+			if err != nil || len(s) != 1 || s[0].Decision != "run" || (s[0].Mode == modeRefused) != (refused && asked) ||
+				(s[0].Name == strings.Join(strings.Fields(name), " ")) == (refused && asked) || markLike(s[0].Name) != "" && asked {
+				t.Errorf("%s, %q: %+v, %v, want refused %v", event, name, s, err, refused && asked)
+			}
 		}
 	}
 	if markLike(markContext("x.yaml")) == "" || markLike(leakMark) == "" {
@@ -104,11 +113,13 @@ func TestTheRoundEndsRedWithoutAWholeList(t *testing.T) {
 		sel, only, before string
 		red               bool
 		files             string
+		all               bool // the run folder has the whole list under its name
 	}{
-		"whole":                     {list, "", "", false, "a.yaml c.yaml"},
-		"whole, one workflow named": {list, "c.yaml", "", false, "c.yaml"},
-		"cut off":                   {list + "; exit 1", "", "", true, ""},
-		"the copy has no room":      {list, "", `ln -s /dev/full "$run/selection.tsv"`, true, ""},
+		"whole":                     {list, "", "", false, "a.yaml c.yaml", true},
+		"whole, one workflow named": {list, "c.yaml", "", false, "c.yaml", true},
+		"cut off":                   {list + "; exit 1", "", "", true, "", false},
+		"the copy has no room":      {list, "", `ln -s /dev/full "$run/selection.tsv.new"`, true, "", true},
+		"killed while it writes":    {list + `; kill -KILL "$PPID"`, "", "", true, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -123,10 +134,17 @@ func TestTheRoundEndsRedWithoutAWholeList(t *testing.T) {
 			out, err := cmd.CombinedOutput()
 			said, _ := os.ReadFile(filepath.Join(dir, "said")) //nolint:gosec // G304: a file of this test
 			if (err != nil) != c.red || c.red == strings.Contains(string(said), "went on") ||
-				c.red != strings.Contains(string(said), "-context ci-gate -state error") {
+				c.red != strings.Contains(string(said), "-context ci-gate -state error") && !strings.Contains(c.sel, "kill") {
 				t.Errorf("ended %v, said %q: %s", err, said, out)
 			}
+			// The poll takes the list of the newest run folder that has one (poll.sh).
+			if _, err := os.Stat(filepath.Join(dir, "selection-all.tsv")); (err == nil) != c.all {
+				t.Errorf("the whole list is there: %v, want %v", err == nil, c.all)
+			}
 			if c.red {
+				if _, err := os.Stat(filepath.Join(dir, "selection.tsv")); err == nil {
+					t.Error("the run has a list of what it takes on")
+				}
 				return
 			}
 			sel, err := readSelection(filepath.Join(dir, "selection.tsv"))
@@ -265,5 +283,198 @@ func TestSettleOfAHeadThatRunsEndsNoWait(t *testing.T) {
 	}
 	if err := runSettle([]string{"-repo", "o/r", "-sha", "sha", "-dir", dir, "-token-file", token}); err == nil {
 		t.Error("the end of a wait without the selection is no error")
+	}
+}
+
+// A later run of the head left a list that is not whole. Its killed check's wait ends 12 hours later, and the
+// poll gives that list to ownci settle: the head is never green by it, nor while a selected check is red or
+// has no result.
+func TestTheEndOfAWaitNeverTurnsARoundGreenByAListThatIsNotWhole(t *testing.T) {
+	jobs := []selJob{{ID: "a", File: "a.yaml", Name: "a"}, {ID: "x", File: "x.yaml", Name: "x"}, {ID: "y", File: "y.yaml", Name: "y"}}
+	whole := ended(selectionOf(jobs))
+	for name, c := range map[string]struct{ list, x, y, want string }{
+		"whole, a red and one that never ended": {whole, "failure", "", "failure"},
+		"whole, one that never ended":           {whole, "success", "", "failure"},
+		"whole, a red":                          {whole, "failure", "success", "failure"},
+		"whole, all green":                      {whole, "success", "success", "success"},
+		"cut in its second line":                {selectionOf(jobs[:1]) + "run\tx.ya", "failure", "", "failure"},
+		"cut after its first line":              {selectionOf(jobs[:1]), "failure", "", "failure"},
+		"cut, all that ran is green":            {selectionOf(jobs[:1]), "success", "success", "pending"},
+		"cut in its end":                        {strings.TrimSuffix(whole, "\n"), "success", "success", "pending"},
+		"something after its end":               {whole + "run\tz.ya", "success", "success", "pending"},
+		"a line is lost in the middle":          {ended(selectionOf(jobs))[len(selectionOf(jobs[:1])):], "success", "success", "pending"},
+		"an older runner's, without an end":     {selectionOf(jobs), "success", "success", "pending"},
+		"cut to nothing":                        {"", "success", "success", "pending"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work, dir, began := t.TempDir(), t.TempDir(), time.Now().Add(-14*time.Hour)
+			ranIn(t, work, began, jobs, map[string]string{"a.yaml": "success", "x.yaml": c.x, "y.yaml": c.y})
+			list := filepath.Join(runIn(t, work, began.Add(time.Hour)), "selection-all.tsv")
+			write(t, list, c.list, 0)
+			ms := began.UnixMilli()
+			parts := []share{{"a", "a.yaml", ms, "success", "d"}, {"x", "x.yaml", ms, c.x, "d"}, {"y", "y.yaml", ms + 1, "pending", "runs"}}
+			at := []commitStatus{{Context: "a", State: "success"}, {Context: "x", State: c.x}, {Context: "y", State: "pending"},
+				{Context: "ci-gate", State: "error"}}
+			if c.y != "" {
+				parts = append(parts, share{"y", "y.yaml", ms, c.y, "d"})
+			}
+			partsIn(t, dir, parts...)
+			p := &page{at: at}
+			token, before := p.poster(t).tokenFile, http.DefaultTransport
+			http.DefaultTransport = throughPage{p}
+			t.Cleanup(func() { http.DefaultTransport = before })
+			if err := runSettle([]string{"-repo", "o/r", "-sha", "sha", "-select", list, "-limit", "12h", "-dir", dir, "-token-file", token}); err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(p.at, func(s commitStatus) bool { return s.Context == "ci-gate" })
+			if p.at[i].State != c.want {
+				t.Errorf("ci-gate is %s: %s; want %s (posted %v)", p.at[i].State, p.at[i].Description, c.want, p.posts)
+			}
+		})
+	}
+}
+
+// What ownci select prints with -all is whole for its reader, and a list of the run's own part is not one.
+func TestTheWholeListSaysThatItIsWhole(t *testing.T) {
+	one := selection{Decision: "run", File: "a.yaml", JobID: "a", Mode: "light", Name: "a", MatrixKeys: "-", Needs: "-", Reason: "x"}
+	skipped := one
+	skipped.Decision = "skip"
+	for _, sels := range [][]selection{nil, {one}, {one, skipped}} {
+		for _, all := range []bool{true, false} {
+			f, b := filepath.Join(t.TempDir(), "list"), bytes.Buffer{}
+			if err := writeSelection(&b, sels, all); err != nil {
+				t.Fatal(err)
+			}
+			write(t, f, b.String(), 0)
+			if whole, err := wholeList(f); err != nil || whole != all {
+				t.Errorf("%d checks, all %v: whole %v, %v", len(sels), all, whole, err)
+			}
+			if jobs, err := readSelection(f); err != nil || len(jobs) != min(len(sels), 1) {
+				t.Errorf("the end is read as a check: %v, %v", jobs, err)
+			}
+		}
+	}
+}
+
+const ordinary = "    runs-on: ubuntu-latest\n    steps: [{run: 'true'}]\n"
+
+// listOf is the selection of a repository with these workflows for a change of new.yaml.
+func listOf(t *testing.T, event, anyPaths string, files map[string]string) map[string]selection {
+	t.Helper()
+	repo := t.TempDir()
+	dir := filepath.Join(repo, ".github", "workflows")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for f, text := range files {
+		writeFile(t, filepath.Join(dir, f), text)
+	}
+	changed, out := filepath.Join(repo, "changed"), filepath.Join(repo, "out")
+	writeFile(t, changed, ".github/workflows/new.yaml\n")
+	f, err := os.Create(out) //nolint:gosec // G304: a file of this test
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = f
+	err = runSelect([]string{"-repo", repo, "-changed", changed, "-event", event, "-any-paths", anyPaths, "-all"})
+	os.Stdout, eventName, pathsNotApplied = stdout, "pull_request", map[string]bool{}
+	_ = f.Close()
+	if whole, werr := wholeList(out); err != nil || werr != nil || !whole {
+		t.Fatalf("%s: no whole list: %v, %v", event, err, werr)
+	}
+	lines, err := readLines(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]selection{}
+	for _, l := range lines[:len(lines)-1] {
+		c := strings.Split(l, "\t")
+		by[c[1]+" "+c[2]] = selection{Decision: c[0], File: c[1], JobID: c[2], Mode: c[3], Name: c[4], MatrixKeys: c[5], Reason: c[7]}
+	}
+	return by
+}
+
+// One job name in one workflow takes the list from no other: where nothing is posted at the head the name is
+// taken as it is, and a pull request's round refuses that one workflow.
+func TestOneRefusedNameStopsNoOtherWorkflow(t *testing.T) {
+	const named = "jobs:\n  a:\n    name: ${{ matrix.image }} image\n    strategy: {matrix: {image: [x, y]}}\n" + ordinary + "  b:\n" + ordinary
+	other := "on: {pull_request: , push: , workflow_dispatch: }\njobs:\n  end:\n" + ordinary
+	for name, c := range map[string]struct {
+		on, event, any string
+		want           string // the decision and the mode of the job
+		wantName       string
+	}{
+		"a push workflow in its pull request": {"{push: , workflow_dispatch: }", "pull_request", "", "", ""},
+		"... on a push":                       {"{push: , workflow_dispatch: }", "push", "", "run light", "${{ matrix.image }} image"},
+		"... on a dispatch":                   {"{push: , workflow_dispatch: }", "workflow_dispatch", "", "run light", "${{ matrix.image }} image"},
+		"a check of a pull request":           {"{pull_request: , push: }", "pull_request", "", "run refused", "refused: new.yaml a"},
+		"... on a push, too":                  {"{pull_request: , push: }", "push", "", "run light", "${{ matrix.image }} image"},
+		"... named by run-main.sh":            {"{pull_request: , push: }", "pull_request", "new.yaml", "run light", "${{ matrix.image }} image"},
+		"... that no changed path starts":     {"{pull_request: {paths: [x]}}", "pull_request", "", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			by := listOf(t, c.event, c.any, map[string]string{"new.yaml": "on: " + c.on + "\n" + named, "release-night-end.yaml": other})
+			if s := by["release-night-end.yaml end"]; s.Decision != "run" || s.Mode != "light" {
+				t.Errorf("the other workflow: %+v", s)
+			}
+			a, b := by["new.yaml a"], by["new.yaml b"]
+			if c.want == "" {
+				if by["new.yaml -"].Decision != "skip" {
+					t.Errorf("new.yaml: %+v", by)
+				}
+				return
+			}
+			if got := a.Decision + " " + a.Mode; got != c.want || a.Name != c.wantName || b.Decision+" "+b.Mode != c.want || b.Name != "b" {
+				t.Errorf("new.yaml: %+v and %+v, want %s %q", a, b, c.want, c.wantName)
+			}
+		})
+	}
+}
+
+// The round of a refused workflow is red and says why; the other checks are queued as ever.
+func TestTheRoundOfARefusedWorkflowIsRedAndSaysWhy(t *testing.T) {
+	work, p := t.TempDir(), &page{}
+	run := runIn(t, work, time.Now())
+	refusedJobs := []selection{
+		{Decision: "run", File: "new.yaml", JobID: "a", Mode: "light", Name: "refused: new.yaml a", MatrixKeys: "-", Needs: "-"},
+		{Decision: "run", File: "new.yaml", JobID: "b", Mode: "host", Name: "b", MatrixKeys: "-", Needs: "-"},
+	}
+	refuse(refusedJobs, "job a needs another name")
+	var b strings.Builder
+	if err := writeSelection(&b, append(refusedJobs, selection{Decision: "run", File: "c.yaml", JobID: "c", Mode: "light", Name: "c", MatrixKeys: "-", Needs: "-", Reason: "x"}), true); err != nil {
+		t.Fatal(err)
+	}
+	all := filepath.Join(run, "selection-all.tsv")
+	write(t, all, b.String(), 0)
+	write(t, filepath.Join(run, "selection.tsv"), b.String(), 0)
+	write(t, filepath.Join(run, "event.json"), "{}", 0)
+	token, before := p.poster(t).tokenFile, http.DefaultTransport
+	http.DefaultTransport = throughPage{p}
+	t.Cleanup(func() { http.DefaultTransport = before })
+	if err := runQueue([]string{"-select", filepath.Join(run, "selection.tsv"), "-logdir", work, "-sha", "sha", "-repo", "o/r", "-token-file", token}); err != nil {
+		t.Fatal(err)
+	}
+	at := map[string]commitStatus{}
+	for _, s := range p.at {
+		at[s.Context] = s
+	}
+	for _, c := range []string{"refused: new.yaml a", "b"} {
+		if s := at[c]; s.State != "error" || !strings.Contains(s.Description, "job a needs another name") {
+			t.Errorf("%s: %+v", c, s)
+		}
+	}
+	if at["c"].State != "pending" {
+		t.Errorf("c: %+v", at["c"])
+	}
+	if s, d := judgeOf(all, "ci-gate", 0)(p.at); s != "failure" || !strings.Contains(d, "refused: new.yaml a") {
+		t.Errorf("the gate says %s: %s", s, d)
+	}
+	// Nothing starts it: run-pr.sh takes the light and the host workflows by their mode.
+	sh := slurp(t, "../run-pr.sh")
+	for _, mode := range []string{"host", "light"} {
+		if !strings.Contains(sh, `awk -F'\t' '$4 == "`+mode+`" {print $2}' "$run/selection.tsv"`) {
+			t.Errorf("run-pr.sh takes the %s workflows in another way", mode)
+		}
 	}
 }

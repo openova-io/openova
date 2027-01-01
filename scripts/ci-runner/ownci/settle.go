@@ -76,7 +76,17 @@ func runSettle(args []string) error {
 	if rd, err := readRound(*selPath, before); err == nil {
 		keep = rd.leftOut()
 	}
-	gate := func() error { return postVerdict(p, "ci-gate", judgeOf(*selPath, "ci-gate", before)) }
+	// The run that wrote this list is over, and how it ended nobody asks here: a list without its end (a
+	// full disk, a machine that died, an older runner) is not the whole selection, so its head is never
+	// green. ownci gate needs no such look: run-pr.sh asks it only after its own list was written well.
+	gate := func() error {
+		judged := *selPath
+		if whole, err := wholeList(judged); err != nil || !whole {
+			fmt.Fprintf(os.Stderr, "ownci: %s is no whole list of checks (%v): its head does not get green by it\n", judged, err)
+			judged = ""
+		}
+		return postVerdict(p, "ci-gate", judgeOf(judged, "ci-gate", before))
+	}
 	if !*alive {
 		if err := settle(p, *dir, sharedContexts(all), keep, before, gate); err != nil {
 			return err
