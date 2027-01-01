@@ -89,8 +89,9 @@ func Ready(ctx context.Context, deps DepsFunc, org string, named ...*unstructure
 // PlatformOwned reports whether obj is the platform's own Application, not an
 // Organization's intent: one a chart seeds (BootstrapOwnedLabel), or a spine
 // Application (SpineLabel, spec.bootstrap). Adoption leaves it out. The update
-// route commits the placement of a chart-seeded one (EditPlacement); the other
-// writes of its routes act on it in the cluster as before.
+// route commits the placement of a chart-seeded one (EditPlacement), whose
+// deletion is refused (RefuseChartSeededDelete); a spine one is a file of the
+// fleet repository (UpdatePlatformApplication, DeletePlatformApplication).
 func PlatformOwned(obj *unstructured.Unstructured) bool {
 	boot, _, _ := unstructured.NestedBool(obj.Object, "spec", "bootstrap")
 	return obj.GetLabels()[BootstrapOwnedLabel] == "true" || obj.GetLabels()[SpineLabel] == "true" || boot
@@ -429,7 +430,7 @@ func commitFiles(ctx context.Context, d Deps, org string, files []appFile, msg s
 		ws = append(ws, waitTarget{kind: "application", namespace: obj.GetNamespace(), name: obj.GetName(), wantID: out.ChangeID})
 	}
 	change.Files = append(change.Files, extra...)
-	res, err := commitApplications(ctx, d.Git, org, change)
+	res, err := commitApplications(ctx, d, org, change)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -731,7 +732,7 @@ func adopt(ctx context.Context, d Deps, org string, live []*unstructured.Unstruc
 				extra = append(extra, *mark)
 			}
 		}
-		out, err = commitFiles(ctx, d, org, files, msg, gitwrite.Identity{}, gitwrite.ViaController, wait, extra...)
+		out, err = commitFiles(asFound(ctx), d, org, files, msg, gitwrite.Identity{}, gitwrite.ViaController, wait, extra...)
 		var conflict *gitwrite.ConflictError
 		if errors.As(err, &conflict) && conflict.Path == EpochsPath && try < updateRetries {
 			continue
@@ -868,12 +869,12 @@ func AnswerCommitted(w http.ResponseWriter, o Outcome, repo gitwrite.Repo, extra
 }
 
 // AnswerUpdate writes the answer of an update of the file of an Application
-// of Organization org: Answer, with legacy's body of the object as the cluster
+// in repo: Answer, with legacy's body of the object as the cluster
 // holds it once applied (200) and 202 before. committed is the object as the
 // update committed it: both answers carry its spec.parameters under
 // "parameters" beside the file's new blob as the ETag, so a screen keeps them
 // as the base of its next edit and never reads the cluster for one.
-func AnswerUpdate[T any](w http.ResponseWriter, d Deps, o Outcome, org string, committed *unstructured.Unstructured, legacy func(*unstructured.Unstructured) T) {
+func AnswerUpdate[T any](w http.ResponseWriter, d Deps, o Outcome, repo gitwrite.Repo, committed *unstructured.Unstructured, legacy func(*unstructured.Unstructured) T) {
 	var body any // nil: not applied yet, 202
 	if updated := Object(d, o); updated != nil {
 		body = legacy(updated)
@@ -882,7 +883,7 @@ func AnswerUpdate[T any](w http.ResponseWriter, d Deps, o Outcome, org string, c
 	if committed != nil {
 		extra = map[string]any{"parameters": parametersOf(committed)}
 	}
-	answer(w, o, TenantRepo(org), http.StatusOK, body, extra)
+	answer(w, o, repo, http.StatusOK, body, extra)
 }
 
 // answer is Answer with extra's fields set on the body last.

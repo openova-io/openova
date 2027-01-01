@@ -728,7 +728,7 @@ func TestCRDRulesAreTheGoRules(t *testing.T) {
 	}
 	version := strings.TrimPrefix(APIVersion, "migration.openova.io/")
 	for _, k := range []Kind{sourceProvider, networkMap, storageMap, migrationPlan, migrationRun, migrationWave} {
-		f := "products/vm-migration/chart/crds/migration.openova.io_" + k.Plural + ".yaml"
+		f := "platform/vm-migration-kinds/chart/crds/migration.openova.io_" + k.Plural + ".yaml"
 		raw, err := fs.ReadFile(os.DirFS(repoRoot), f)
 		if err != nil {
 			t.Fatalf("read the CRD of %s: %v", k.Name, err)

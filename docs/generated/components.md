@@ -115,6 +115,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/velero | bp-velero | bp-velero | unlisted | 34 |
 | platform/virtual-machine | bp-virtual-machine | bp-virtual-machine | unlisted | - |
 | platform/vllm | bp-vllm | bp-vllm | listed | 39 |
+| platform/vm-migration-kinds | bp-vm-migration-kinds | bp-vm-migration-kinds | unlisted | - |
 | platform/vpa | bp-vpa | bp-vpa | unlisted | 29 |
 | platform/wordpress-tenant | bp-wordpress-tenant | bp-wordpress-tenant | listed | - |
 | products/agenity | bp-agenity | bp-agenity | listed | - |

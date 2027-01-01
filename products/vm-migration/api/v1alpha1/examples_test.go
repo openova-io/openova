@@ -30,12 +30,12 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// The tests in this file read the committed definitions in chart/crds, the
+// The tests in this file read the committed definitions in platform/vm-migration-kinds/chart/crds, the
 // files the chart installs, and put objects through the steps the API server
 // runs on a create or an update: pruning of unknown fields, defaulting, the
 // OpenAPI schema, the list keys and the CEL rules with the server's cost limits.
 
-const crdDir = "../../chart/crds"
+const crdDir = "../../../../platform/vm-migration-kinds/chart/crds"
 
 // ruleCount is the number of x-kubernetes-validations rules in the six
 // definitions. A new rule changes it and needs its own cases below.
@@ -56,7 +56,7 @@ type outcome struct {
 	cost   int64
 }
 
-// loadDefinitions reads every file of chart/crds, defaults and converts it as
+// loadDefinitions reads every file of that folder, defaults and converts it as
 // the server does, and returns the definitions by kind.
 func loadDefinitions(t *testing.T) map[string]*apiextensions.CustomResourceDefinition {
 	t.Helper()

@@ -1,0 +1,158 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machineworkers.machines.openova.io
+  labels:
+    app.kubernetes.io/name: bp-machine-operations
+spec:
+  group: machines.openova.io
+  scope: Namespaced
+  names:
+    kind: MachineWorker
+    listKind: MachineWorkerList
+    singular: machineworker
+    plural: machineworkers
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Machine
+          type: string
+          jsonPath: .spec.machineRef.name
+        - name: Architecture
+          type: string
+          jsonPath: .status.facts.architecture
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Reason
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Ready")].reason
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: |
+            MachineWorker makes one enrolled Machine, which the Sovereign did not create, a
+            worker of its cluster. The operations controller reads the machine first and
+            changes nothing on one that does not fit. A machine that fits gets the K3s version
+            of the control plane and the registry settings of every node, and joins as the Node
+            with the name of the MachineWorker. That Node has the taint
+            machines.openova.io/joined=true:NoSchedule, so only a workload that tolerates it
+            runs there. Deleting the MachineWorker moves the workloads away, takes the machine
+            out of the cluster and then takes the login of the platform off it; the object goes
+            when a run on the machine has said so. Fields that are not listed here are dropped.
+          required: [spec]
+          properties:
+            apiVersion: {type: string}
+            kind: {type: string}
+            metadata:
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 63
+                  pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+            spec:
+              type: object
+              required: [machineRef]
+              properties:
+                machineRef:
+                  type: object
+                  description: The enrolled Machine. It never changes; another machine is another MachineWorker.
+                  required: [namespace, name]
+                  properties:
+                    namespace:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                      x-kubernetes-validations:
+                        - rule: self == oldSelf
+                          message: spec.machineRef.namespace is immutable
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      x-kubernetes-validations:
+                        - rule: self == oldSelf
+                          message: spec.machineRef.name is immutable
+            status:
+              type: object
+              properties:
+                phase:
+                  type: string
+                  enum: [Checking, Refused, Joining, Ready, NotReady, Removing]
+                attempt:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: How many Jobs have ended on the machine for this object.
+                job:
+                  type: object
+                  description: The Job that runs on the machine now.
+                  required: [name, task, startedAt]
+                  properties:
+                    name: {type: string}
+                    task: {type: string, enum: [worker-check, worker-join, worker-leave, worker-forget]}
+                    startedAt: {type: string, format: date-time}
+                retryAt:
+                  type: string
+                  format: date-time
+                  description: When the machine is asked again after a Job that did not succeed.
+                facts:
+                  type: object
+                  description: What the last check read of a machine that fits.
+                  properties:
+                    system: {type: string}
+                    architecture: {type: string}
+                    cpus: {type: integer, format: int64, minimum: 0}
+                    memoryMiB: {type: integer, format: int64, minimum: 0}
+                    diskMiB: {type: integer, format: int64, minimum: 0}
+                    machineID: {type: string}
+                    k3sVersion: {type: string}
+                grant:
+                  type: object
+                  description: >-
+                    Which version of the machine's own join entry in OpenBao is alive, and when it
+                    ends. The entry itself is never here. It is taken back as soon as the Node of
+                    the machine is in the cluster.
+                  required: [version, expiresAt]
+                  properties:
+                    version: {type: integer, format: int64, minimum: 0}
+                    expiresAt: {type: string, format: date-time}
+                joinStarted:
+                  type: boolean
+                  description: Whether a Job that changes the machine was made.
+                joinedAt:
+                  type: string
+                  format: date-time
+                  description: When the agent of the cluster was installed on the machine.
+                left:
+                  type: boolean
+                  description: Whether nothing of the cluster is on the machine any more.
+                forgetBroken:
+                  type: boolean
+                  description: Whether a Job that takes the login off the machine broke off after it began.
+                conditions:
+                  type: array
+                  description: >-
+                    Ready is True while the Node of this machine and the parts that run on every
+                    node are ready, read at every look. Otherwise its reason and message say what
+                    is missing.
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  items:
+                    type: object
+                    required: [type, status, lastTransitionTime, reason, message]
+                    properties:
+                      type: {type: string, enum: [Ready]}
+                      status: {type: string, enum: ["True", "False", Unknown]}
+                      observedGeneration: {type: integer, format: int64, minimum: 0}
+                      lastTransitionTime: {type: string, format: date-time}
+                      reason: {type: string}
+                      message: {type: string}

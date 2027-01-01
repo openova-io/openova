@@ -221,7 +221,12 @@ paths:
         publish. The domain is used once the service has read them; until then
         the notices leave from the Sovereign's own sender. The same domain again
         changes nothing. Another one replaces it and starts again with a new
-        key.
+        key. The domain belongs to the service account that named it: one that is
+        made again under the same name names it again.
+
+        While DNS gives no answer, the domain stays in use for 24 hours after the
+        records were last read. An answer without them ends the use at once. In
+        both cases it is used again once the records are read.
       x-exposure: cluster
       servers:
         - url: http://notification.notification.svc
@@ -254,7 +259,7 @@ paths:
         '422':
           $ref: '#/components/responses/InvalidRegistration'
         '429':
-          description: "`quota-exceeded`: this Organization named another domain less than 10 seconds ago"
+          description: "`quota-exceeded`: this Organization asked for a key less than 10 seconds ago"
           headers:
             Retry-After:
               $ref: '#/components/headers/RetryAfter'
@@ -301,6 +306,50 @@ paths:
           $ref: '#/components/responses/Refused'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/sender-domain/next-key:
+    put:
+      tags: [caller]
+      operationId: changeSenderDomainKey
+      summary: Ask for the next signing key of the sender domain
+      description: |
+        The answer holds in `nextKey` the record to publish beside the ones that
+        are there. The key in use signs until the service has read the new record
+        for 10 minutes; if its own record is gone, the next key takes over at
+        once. Then `oldKey` says how long the former record stays published, for
+        the mails that are still on their way. A key whose record never comes
+        never takes over. While a next key waits, another one is refused; `GET
+        /v1/sender-domain` shows the one that waits.
+      x-exposure: cluster
+      servers:
+        - url: http://notification.notification.svc
+          description: Inside the cluster of the Sovereign
+      responses:
+        '200':
+          $ref: '#/components/responses/SenderDomain'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: "`key-change-waits`: a key change is under way; `message` says since when"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: "`quota-exceeded`: this Organization asked for a key less than 10 seconds ago"
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -704,6 +753,7 @@ components:
             - not-found
             - idempotency-conflict
             - key-taken
+            - key-change-waits
             - unknown-notice
             - invalid-values
             - invalid-recipient
@@ -883,29 +933,53 @@ components:
         records:
           type: array
           items:
-            type: object
-            required: [purpose, type, name, value, state]
-            properties:
-              purpose:
-                type: string
-                enum: [dkim, dmarc]
-              type:
-                type: string
-                enum: [TXT]
-              name:
-                type: string
-                description: The full name of the record
-              value:
-                type: string
-                description: |
-                  The value to publish. For `dmarc` a record with another policy
-                  counts too.
-              state:
-                type: string
-                description: |
-                  `different`: there is another record, or more than one.
-                  `unread`: DNS gave no answer.
-                enum: [found, missing, different, unread]
+            $ref: '#/components/schemas/SenderDomainRecord'
+        nextKey:
+          type: object
+          description: The key that waits for its record. Absent when none waits.
+          required: [requestedAt, record]
+          properties:
+            requestedAt:
+              type: string
+              format: date-time
+            record:
+              $ref: '#/components/schemas/SenderDomainRecord'
+        oldKey:
+          type: object
+          description: The key that signed before. Absent once its record may go.
+          required: [name, keepUntil]
+          properties:
+            name:
+              type: string
+              description: The full name of its record
+            keepUntil:
+              type: string
+              format: date-time
+
+    SenderDomainRecord:
+      type: object
+      required: [purpose, type, name, value, state]
+      properties:
+        purpose:
+          type: string
+          enum: [dkim, dmarc]
+        type:
+          type: string
+          enum: [TXT]
+        name:
+          type: string
+          description: The full name of the record
+        value:
+          type: string
+          description: |
+            The value to publish. For `dmarc` a record with another policy
+            counts too.
+        state:
+          type: string
+          description: |
+            `different`: there is another record, or more than one.
+            `unread`: DNS gave no answer.
+          enum: [found, missing, different, unread]
 
     Quota:
       type: object

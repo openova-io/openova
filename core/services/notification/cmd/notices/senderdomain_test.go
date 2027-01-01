@@ -138,4 +138,55 @@ func TestAProductSendsFromItsOwnDomain(t *testing.T) {
 		t.Errorf("signed by %q: %v", domain, err)
 	}
 	leavesFrom(sent("stall"), "no-reply@example.org")
+
+	// The next key: the mail is signed with the one in use until its record was
+	// there for a while, then with the next, and each signature is confirmed.
+	pass := func(interval string) {
+		t.Helper()
+		if _, err := database.Exec(`UPDATE sender_domains SET claimed_at = claimed_at - $1::interval, next_seen_at = next_seen_at - $1::interval`, interval); err != nil {
+			t.Fatal(err)
+		}
+	}
+	confirmed := func(want string) {
+		t.Helper()
+		raw := sent("shop")
+		if !strings.Contains(raw, "s="+want) {
+			t.Errorf("not signed with %s", want)
+		}
+		if domain, err := dkimtest.Verify(raw, func(name string) string {
+			dns.mu.Lock()
+			defer dns.mu.Unlock()
+			return dns.txt[name]
+		}); err != nil || domain != "mail.example.com" {
+			t.Errorf("signed by %q: %v", domain, err)
+		}
+	}
+	selector := func(r senderdomain.Record) string { s, _, _ := strings.Cut(r.Name, "."); return s }
+	// The pause between two new keys of an Organization is 10 seconds.
+	waitUntil := time.Now().Add(20 * time.Second)
+	for status = 0; status != http.StatusOK && time.Now().Before(waitUntil); time.Sleep(200 * time.Millisecond) {
+		status, answer = call(t, http.MethodPut, base+"/v1/sender-domain/next-key", "shop", "", "")
+	}
+	var asked senderdomain.Status
+	if err := json.Unmarshal([]byte(answer), &asked); err != nil || asked.NextKey == nil {
+		t.Fatalf("%d %s", status, answer)
+	}
+	old, next := selector(named.Records[0]), selector(asked.NextKey.Record)
+	confirmed(old)
+	dns.mu.Lock()
+	dns.txt[asked.NextKey.Record.Name] = asked.NextKey.Record.Value
+	dns.mu.Unlock()
+	pass("1 minute")
+	waitFor(t, base+"/v1/sender-domain", "shop", `"nextKey":{`)
+	confirmed(old)
+	pass("11 minutes")
+	waitFor(t, base+"/v1/sender-domain", "shop", `"oldKey":{`)
+	confirmed(next)
+
+	// A later Organization takes the name before the deletion is told.
+	if status, answer := call(t, http.MethodGet, base+"/v1/sender-domain", "later shop", "", ""); status != http.StatusNotFound {
+		t.Errorf("%d %s", status, answer)
+	}
+	leavesFrom(sent("later shop"), "no-reply@example.org")
+	confirmed(next)
 }

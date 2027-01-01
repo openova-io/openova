@@ -48,14 +48,24 @@ const (
 	chartDir    = "../../chart"
 	chartValues = "../../chart/values.yaml"
 	ciValues    = "../../chart/ci/test-values.yaml"
+	// The platform's part: the definitions and everything outside the
+	// product's namespace.
+	kindsDir    = "../../../../platform/vm-migration-kinds/chart"
+	kindsValues = "../../../../platform/vm-migration-kinds/chart/values.yaml"
 )
 
 // rendered maps "Kind/name" to the document helm wrote for it.
 type rendered map[string][]byte
 
-// helmTemplate renders chartDir with valuesFile and, on top of it, the values
-// in extra, which helm reads from standard input.
+// helmTemplate renders the product's chart as helmTemplateOf does.
 func helmTemplate(t *testing.T, valuesFile, extra string) (rendered, error) {
+	t.Helper()
+	return helmTemplateOf(t, chartDir, valuesFile, extra)
+}
+
+// helmTemplateOf renders the chart in dir with valuesFile and, on top of it,
+// the values in extra, which helm reads from standard input.
+func helmTemplateOf(t *testing.T, dir, valuesFile, extra string) (rendered, error) {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		if os.Getenv("CHART_TOOLS_REQUIRED") != "" {
@@ -67,7 +77,7 @@ func helmTemplate(t *testing.T, valuesFile, extra string) (rendered, error) {
 		extra = "{}"
 	}
 	home := t.TempDir()
-	cmd := exec.Command("helm", "template", "vm-migration", chartDir, "--namespace", chartNamespace, "-f", valuesFile, "-f", "-")
+	cmd := exec.Command("helm", "template", "vm-migration", dir, "--namespace", chartNamespace, "-f", valuesFile, "-f", "-")
 	cmd.Stdin = strings.NewReader(extra)
 	cmd.Env = append(os.Environ(), "HELM_CACHE_HOME="+filepath.Join(home, "cache"), "HELM_CONFIG_HOME="+filepath.Join(home, "config"),
 		"HELM_DATA_HOME="+filepath.Join(home, "data"), "KUBECONFIG="+filepath.Join(home, "none"))
@@ -121,6 +131,40 @@ func mustRender(t *testing.T, extra string) rendered {
 		t.Fatalf("render: %v", err)
 	}
 	return docs
+}
+
+// mustRenderKinds renders the platform's part with its own values and those in
+// extra on top of them.
+func mustRenderKinds(t *testing.T, extra string) rendered {
+	t.Helper()
+	docs, err := helmTemplateOf(t, kindsDir, kindsValues, extra)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	return docs
+}
+
+// outside names what of a render an Organization's account could not write:
+// each object without a namespace and each one of a namespace other than the
+// product's. Every namespaced object of both charts names its namespace.
+func (r rendered) outside(t *testing.T) []string {
+	t.Helper()
+	out := []string{}
+	for key, doc := range r {
+		var meta struct {
+			Metadata struct {
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+		}
+		if err := yaml.Unmarshal(doc, &meta); err != nil {
+			t.Fatal(err)
+		}
+		if ns := meta.Metadata.Namespace; ns != chartNamespace {
+			out = append(out, key+"@"+ns)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (r rendered) decode(t *testing.T, key string, into any) {
@@ -249,8 +293,6 @@ func TestChartObjects(t *testing.T) {
 	want := []string{
 		"CiliumNetworkPolicy/controller",
 		"CiliumNetworkPolicy/vm-migration-function-test-egress",
-		"ClusterRole/vm-migration-controller",
-		"ClusterRoleBinding/vm-migration-controller",
 		"Deployment/vm-migration-controller",
 		"Job/vm-migration-function-test",
 		"Role/vm-migration-controller",
@@ -262,31 +304,64 @@ func TestChartObjects(t *testing.T) {
 		"ServiceAccount/vm-migration-function-test-account",
 		"ServiceAccount/vm-migration-hook",
 		"ServiceAccount/vm-migration-worker",
-		"ValidatingAdmissionPolicy/vm-migration-landing-module",
-		"ValidatingAdmissionPolicy/vm-migration-landing-off",
-		"ValidatingAdmissionPolicyBinding/vm-migration-landing-module",
-		"ValidatingAdmissionPolicyBinding/vm-migration-landing-off",
 	}
 	if got := docs.keys(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("objects =\n%v\nwant\n%v", got, want)
 	}
-	clusterWide := map[string]bool{"ClusterRole": true, "ClusterRoleBinding": true, "ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true}
-	for key, doc := range docs {
-		var meta struct {
-			Metadata struct {
-				Namespace string `json:"namespace"`
-			} `json:"metadata"`
+}
+
+// TestChartBringsNothingOutsideItsNamespace: the product's release brings no
+// object of the cluster itself and none of another namespace, with landing off
+// and with the pack's landing on; the platform's part brings exactly those,
+// and the same reading names them there.
+func TestChartBringsNothingOutsideItsNamespace(t *testing.T) {
+	for name, values := range map[string]string{"landing off": "", "landing on": packVarFileValues} {
+		if got := mustRender(t, values).outside(t); len(got) != 0 {
+			t.Errorf("%s: the product's chart brings %v", name, got)
 		}
-		if err := yaml.Unmarshal(doc, &meta); err != nil {
-			t.Fatal(err)
+	}
+	entries, err := os.ReadDir(chartDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() == "crds" {
+			t.Error("the product's chart brings definitions")
 		}
-		wantNS := chartNamespace
-		if clusterWide[strings.Split(key, "/")[0]] {
-			wantNS = ""
+	}
+	off := []string{
+		"ClusterRole/vm-migration-controller-cluster@",
+		"ClusterRoleBinding/vm-migration-controller-cluster@",
+		"ValidatingAdmissionPolicy/vm-migration-landing-switched-off@",
+		"ValidatingAdmissionPolicy/vm-migration-landing-workspaces@",
+		"ValidatingAdmissionPolicyBinding/vm-migration-landing-switched-off@",
+		"ValidatingAdmissionPolicyBinding/vm-migration-landing-workspaces@",
+	}
+	on := []string{
+		"ClusterRole/vm-migration-controller-cluster@",
+		"ClusterRoleBinding/vm-migration-controller-cluster@",
+		"Role/vm-migration-variable-files@" + migration.InfraNamespace,
+		"RoleBinding/vm-migration-variable-files@" + migration.InfraNamespace,
+		"ValidatingAdmissionPolicy/vm-migration-landing-workspaces@",
+		"ValidatingAdmissionPolicyBinding/vm-migration-landing-workspaces@",
+	}
+	for _, set := range []struct {
+		name, values string
+		want         []string
+	}{{"landing off", "", off}, {"landing on", packVarFileValues, on}} {
+		docs := mustRenderKinds(t, set.values)
+		if got := docs.outside(t); !slices.Equal(got, set.want) || len(docs) != len(set.want) {
+			t.Errorf("%s: the platform's part brings %v, want %v", set.name, docs.keys(), set.want)
 		}
-		if meta.Metadata.Namespace != wantNS {
-			t.Errorf("%s namespace = %q, want %q", key, meta.Metadata.Namespace, wantNS)
-		}
+	}
+}
+
+// TestKindsChartRefusesLandingWithoutAModule: the landing rule would know no
+// module, and an empty address would pass for it.
+func TestKindsChartRefusesLandingWithoutAModule(t *testing.T) {
+	_, err := helmTemplateOf(t, kindsDir, kindsValues, "landing:\n  enabled: true\n  moduleSource: \" \"\n")
+	if err == nil || !strings.Contains(err.Error(), "landing.moduleSource is required when landing.enabled is true") {
+		t.Fatalf("render error = %v", err)
 	}
 }
 
@@ -565,7 +640,8 @@ func TestChartRBAC(t *testing.T) {
 	var role rbacv1.Role
 	var cluster rbacv1.ClusterRole
 	docs.decode(t, "Role/vm-migration-controller", &role)
-	docs.decode(t, "ClusterRole/vm-migration-controller", &cluster)
+	kinds := mustRenderKinds(t, "")
+	kinds.decode(t, "ClusterRole/vm-migration-controller-cluster", &cluster)
 	for _, r := range append(slices.Clone(role.Rules), cluster.Rules...) {
 		for _, list := range [][]string{r.APIGroups, r.Resources, r.Verbs} {
 			if slices.Contains(list, "*") {
@@ -654,7 +730,7 @@ func TestChartRBAC(t *testing.T) {
 	var rb rbacv1.RoleBinding
 	var crb rbacv1.ClusterRoleBinding
 	docs.decode(t, "RoleBinding/vm-migration-controller", &rb)
-	docs.decode(t, "ClusterRoleBinding/vm-migration-controller", &crb)
+	kinds.decode(t, "ClusterRoleBinding/vm-migration-controller-cluster", &crb)
 	if !reflect.DeepEqual(rb.Subjects, subject) || rb.RoleRef != (rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: role.Name}) {
 		t.Errorf("RoleBinding = %+v / %+v", rb.Subjects, rb.RoleRef)
 	}
@@ -1068,11 +1144,11 @@ func TestChartLandingSwitchedOffRule(t *testing.T) {
 		{"switched off with the module", "landing:\n  enabled: false\n  moduleSource: \"" + landingModule + "\"\n", false},
 		{"switched off without the module", "", true},
 	} {
-		docs := mustRender(t, set.values)
+		docs := mustRenderKinds(t, set.values)
 		var policy admissionv1.ValidatingAdmissionPolicy
 		var binding admissionv1.ValidatingAdmissionPolicyBinding
-		docs.decode(t, "ValidatingAdmissionPolicy/vm-migration-landing-off", &policy)
-		docs.decode(t, "ValidatingAdmissionPolicyBinding/vm-migration-landing-off", &binding)
+		docs.decode(t, "ValidatingAdmissionPolicy/vm-migration-landing-switched-off", &policy)
+		docs.decode(t, "ValidatingAdmissionPolicyBinding/vm-migration-landing-switched-off", &binding)
 		wantRules := []admissionv1.NamedRuleWithOperations{{RuleWithOperations: admissionv1.RuleWithOperations{
 			Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update},
 			Rule:       admissionv1.Rule{APIGroups: []string{"migration.openova.io"}, APIVersions: []string{"*"}, Resources: []string{"migrations"}},
@@ -1102,10 +1178,10 @@ func TestChartLandingSwitchedOffRule(t *testing.T) {
 			})
 		}
 	}
-	on := mustRender(t, "landing:\n  enabled: true\n  moduleSource: \""+landingModule+"\"\n  image: img\n"+
+	on := mustRenderKinds(t, "landing:\n  enabled: true\n  moduleSource: \""+landingModule+"\"\n  image: img\n"+
 		"  machineImages:\n    img:\n      refs:\n        native: r\n")
 	for _, key := range on.keys() {
-		if strings.HasSuffix(key, "/vm-migration-landing-off") {
+		if strings.HasSuffix(key, "/vm-migration-landing-switched-off") {
 			t.Errorf("with landing on the chart renders %s", key)
 		}
 	}
@@ -1195,11 +1271,11 @@ func TestChartLandingRule(t *testing.T) {
 		{"disabled", "", disabled},
 		{"disabled with a module", "landing:\n  enabled: false\n  moduleSource: \"" + landingModule + "\"\n", switchedOff},
 	} {
-		docs := mustRender(t, set.values)
+		docs := mustRenderKinds(t, set.values)
 		var policy admissionv1.ValidatingAdmissionPolicy
 		var binding admissionv1.ValidatingAdmissionPolicyBinding
-		docs.decode(t, "ValidatingAdmissionPolicy/vm-migration-landing-module", &policy)
-		docs.decode(t, "ValidatingAdmissionPolicyBinding/vm-migration-landing-module", &binding)
+		docs.decode(t, "ValidatingAdmissionPolicy/vm-migration-landing-workspaces", &policy)
+		docs.decode(t, "ValidatingAdmissionPolicyBinding/vm-migration-landing-workspaces", &binding)
 		wantRules := []admissionv1.NamedRuleWithOperations{{RuleWithOperations: admissionv1.RuleWithOperations{
 			Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update},
 			Rule:       admissionv1.Rule{APIGroups: []string{"opentofu.m.upbound.io"}, APIVersions: []string{"*"}, Resources: []string{"workspaces"}},
@@ -1286,29 +1362,12 @@ func TestChartReadsThePackVariableFilesByName(t *testing.T) {
 		t.Fatalf("the controller reads %v (%v); want the pack's three ConfigMaps", reads, err)
 	}
 
-	var outside []string
-	for key, doc := range docs {
-		var meta struct {
-			Metadata struct {
-				Namespace string `json:"namespace"`
-			} `json:"metadata"`
-		}
-		if err := yaml.Unmarshal(doc, &meta); err != nil {
-			t.Fatal(err)
-		}
-		if ns := meta.Metadata.Namespace; ns != "" && ns != chartNamespace {
-			outside = append(outside, key+"@"+ns)
-		}
-	}
-	sort.Strings(outside)
-	name := "vm-migration-controller-var-files"
-	if want := []string{"Role/" + name + "@" + migration.InfraNamespace, "RoleBinding/" + name + "@" + migration.InfraNamespace}; !slices.Equal(outside, want) {
-		t.Fatalf("the objects outside %s are %v; want %v", chartNamespace, outside, want)
-	}
+	name := "vm-migration-variable-files"
+	kinds := mustRenderKinds(t, packVarFileValues)
 	var role rbacv1.Role
 	var rb rbacv1.RoleBinding
-	docs.decode(t, "Role/"+name, &role)
-	docs.decode(t, "RoleBinding/"+name, &rb)
+	kinds.decode(t, "Role/"+name, &role)
+	kinds.decode(t, "RoleBinding/"+name, &rb)
 	want := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: reads, Verbs: []string{"get"}}}
 	if !reflect.DeepEqual(role.Rules, want) {
 		t.Errorf("the Role in %s grants %+v; want only %+v", migration.InfraNamespace, role.Rules, want)
@@ -1323,7 +1382,7 @@ func TestChartReadsThePackVariableFilesByName(t *testing.T) {
 		landingHead + inlineVarFile: "an inline file only",
 		strings.Replace(packVarFileValues, "enabled: true", "enabled: false", 1): "landing off",
 	} {
-		if _, ok := mustRender(t, values)["Role/"+name]; ok {
+		if _, ok := mustRenderKinds(t, values)["Role/"+name]; ok {
 			t.Errorf("with %s the chart renders the Role %s", why, name)
 		}
 	}

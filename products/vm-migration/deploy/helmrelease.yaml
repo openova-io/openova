@@ -2,7 +2,8 @@
 # the hermetic journeys MIG-G01 and MIG-G02. The suite reads this file,
 # fills in the variables below from ConfigMap flux-system/sovereign-variables
 # and applies it; it removes the release at the end of the run only when the
-# release was absent before. The pack's own values (landing, volume mode,
+# release was absent before. The definitions and every cluster-wide object
+# come with kinds-helmrelease.yaml beside this file, applied first. The pack's own values (landing, volume mode,
 # firmware) come from ConfigMap flux-system/provider-values-vm-migration.
 #
 # The variables are plain ones: a name, or a name with a plain default after
@@ -17,6 +18,8 @@ metadata:
   namespace: flux-system
 spec:
   interval: 15m
+  dependsOn:
+    - name: bp-vm-migration-kinds
   releaseName: vm-migration
   targetNamespace: vm-migration-system
   chart:
@@ -30,12 +33,10 @@ spec:
   install:
     createNamespace: true
     timeout: 10m
-    crds: CreateReplace
     remediation:
       retries: -1
   upgrade:
     timeout: 10m
-    crds: CreateReplace
     remediation:
       retries: 3
   # The chart's function test creates a source provider of type image and

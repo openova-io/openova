@@ -58,6 +58,10 @@ on:
       - 'clusters/_template/bootstrap-kit/86-bp-kagent.yaml'
       - 'platform/kagent/chart/templates/_helpers.tpl'
       - 'platform/kagent/chart/values.yaml'
+      # release_account_test.go of the same folder: the releases this controller
+      # writes are the ones the admission rule release-account admits.
+      - 'platform/bp-vcluster-helmrepo/chart/values.yaml'
+      - 'platform/kyverno-policies/chart/values.yaml'
       - 'platform/secrets-lib/chart/templates/_generated-secrets.tpl'
       - 'platform/stalwart-tenant/chart/templates/deployment.yaml'
       - 'platform/stalwart-tenant/chart/templates/generated-secrets.yaml'

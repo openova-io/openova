@@ -68,7 +68,9 @@ templates/org-services/auth.yaml, ADR-0056); its receiving side is admitted by
 baseline-allow-gateway-org-stream of bp-catalyst-platform.
 In as well: the collector of namespace opentelemetry reads the metrics of each
 database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
-of a database that does not archive stand.
+of a database that does not archive stand, and of the provisioning service only
+(label app=org-provisioning, the list pods) the age of the oldest answer that
+has not left, GET /metrics on 8084 (its receiver prometheus/provisioning).
 */ -}}
 {{- define "allow.org-services.rules" }}
 ingress:
@@ -112,6 +114,9 @@ egress:
     toPorts: [{ports: [{port: "43", protocol: TCP}]}]
 pods:
   - matchLabels: {app: org-provisioning}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+        toPorts: [{ports: [{port: "8084", protocol: TCP}]}]
     egress:
       - toEntities: [ingress, host, remote-node]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
