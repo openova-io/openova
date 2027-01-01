@@ -32,39 +32,52 @@ func addFinished(t *testing.T, s *Store, from, to int) {
 	}
 }
 
+// listTime lists what waits in the three ways the service does, and says how
+// long that took. One event of org-a waits.
+func listTime(t *testing.T, s *Store) time.Duration {
+	t.Helper()
+	ctx := context.Background()
+	start := time.Now()
+	everyone, err := s.OrganizationsWaiting(ctx, "")
+	answers, causeErr := s.OrganizationsWaiting(ctx, "c")
+	rows, rowsErr := s.WaitingOutgoing(ctx, "org-a")
+	took := time.Since(start)
+	if err := errors.Join(err, causeErr, rowsErr); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"org-a"}; !slices.Equal(everyone, want) || !slices.Equal(answers, want) || len(rows) != 1 {
+		t.Fatalf("%v and %v wait with %d events, want org-a with one", everyone, answers, len(rows))
+	}
+	return took
+}
+
 // Listing the events that wait takes the same short time among few finished jobs
 // and among many. The two are measured in turn, so that a busy machine slows
 // both, and the fastest list of each counts.
 func TestOutgoing_TheListIsAsFastAmongManyFinishedJobs(t *testing.T) {
-	const few, many = 200, 40000
 	ctx := context.Background()
-	var stores [2]*Store
-	for i, finished := range []int{few, many} {
-		stores[i], _ = newDocuments(t)
-		if err := stores[i].AddOutgoing(ctx, &Outgoing{ID: "waits", Organization: "org-a", Cause: "c"}); err != nil {
+	filled := func(finished int) *Store {
+		s, _ := newDocuments(t)
+		if err := s.AddOutgoing(ctx, &Outgoing{ID: "waits", Organization: "org-a", Cause: "c"}); err != nil {
 			t.Fatal(err)
 		}
-		addFinished(t, stores[i], 0, finished)
-	}
-	best := [2]time.Duration{time.Hour, time.Hour}
-	for range 40 {
-		for i, s := range stores {
-			start := time.Now()
-			everyone, err := s.OrganizationsWaiting(ctx, "")
-			answers, causeErr := s.OrganizationsWaiting(ctx, "c")
-			rows, rowsErr := s.WaitingOutgoing(ctx, "org-a")
-			best[i] = min(best[i], time.Since(start))
-			if err := errors.Join(err, causeErr, rowsErr); err != nil {
-				t.Fatal(err)
-			}
-			if want := []string{"org-a"}; !slices.Equal(everyone, want) || !slices.Equal(answers, want) || len(rows) != 1 {
-				t.Fatalf("%v and %v wait with %d events, want org-a with one", everyone, answers, len(rows))
-			}
+		addFinished(t, s, 0, finished)
+		// The database counts its rows, as it does by itself a minute later. Until
+		// then it guesses, and may start helpers that take longer than the list.
+		if err := s.db.RunCommand(ctx, bson.D{{Key: "compact", Value: "outgoing_events"}}).Err(); err != nil {
+			t.Fatal(err)
 		}
+		return s
 	}
-	t.Logf("the lists take %v among %d finished jobs and %v among %d", best[0], few, best[1], many)
-	if best[1] > 3*best[0]+3*time.Millisecond {
-		t.Errorf("the lists take %v among %d finished jobs and %v among %d: they grow with the finished ones", best[0], few, best[1], many)
+	few, many := filled(200), filled(40000)
+	amongFew, amongMany := time.Hour, time.Hour
+	for range 40 {
+		amongFew = min(amongFew, listTime(t, few))
+		amongMany = min(amongMany, listTime(t, many))
+	}
+	t.Logf("the lists take %v among 200 finished jobs and %v among 40000", amongFew, amongMany)
+	if amongMany > 2*amongFew+2*time.Millisecond {
+		t.Error("the lists grow with the finished jobs")
 	}
 }
 
