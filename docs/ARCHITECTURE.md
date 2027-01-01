@@ -208,7 +208,7 @@ Components are categorized by where they run:
 |---|---|---|
 | **Catalyst control plane** | Host namespaces of the region clusters. `bp-catalyst-platform`, which carries the API, the console and most controllers, runs in the primary region only (§10.7). A region is one cluster, with no separate management cluster ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md)) | console, marketplace, admin, projector, catalog-svc, provisioning, environment-controller, blueprint-controller, useraccess-controller, organization-controller, application-controller, continuum-controller, billing, gitea, nats-jetstream, openbao, keycloak, observability (Grafana stack) |
 | **Per-host-cluster infrastructure** | Every region's cluster, one host namespace per component ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md)) | cilium, external-dns, powerdns, coraza, flux, crossplane, opentofu (Phase-0 only), sealed-secrets (Phase-0 only), cert-manager, external-secrets, kyverno, trivy, falco, sigstore, syft-grype, vpa, keda, reloader, seaweedfs, velero, harbor |
-| **Application Blueprints** | Inside per-Org vClusters | cnpg, cnpg-pair, ferretdb, valkey, clickhouse, opensearch, stalwart, livekit, matrix, stunner, guacamole, milvus, neo4j, vllm, kserve, knative, librechat, bge, llm-gateway, anthropic-adapter, langfuse, nemo-guardrails, temporal, flink, debezium, iceberg, openmeter, litmus |
+| **Application Blueprints** | Inside per-Org vClusters | cnpg, cnpg-pair, ferretdb, valkey, valkey-instance, clickhouse, opensearch, stalwart, livekit, matrix, stunner, guacamole, milvus, vllm, kserve, knative, librechat, bge, llm-gateway, anthropic-adapter, langfuse, nemo-guardrails, temporal, flink, debezium, iceberg, openmeter, litmus |
 
 The **same upstream technology** can serve in multiple categories. For example: Valkey is **not** part of the control plane (JetStream KV replaces it there) but **is** available as an Application Blueprint when a User wants Redis-compatible caching. Similarly, NATS JetStream is the event spine of the control plane, and a product that needs events gets its own instance of `bp-nats-jetstream` in its own namespace, never the platform's ([ADR-0041](adr/0041-product-events-on-an-own-jetstream-instance.md); target, not built: SVC-372).
 
@@ -260,7 +260,7 @@ Every component picks from this list; nothing else qualifies.
 | Messaging | NATS JetStream | Audit log, billing events, cross-replica fan-out, cross-region Mirror streams |
 | Object | SeaweedFS | Bastion / pod session recordings, large blobs |
 
-No new MongoDB. No new MySQL. No Redis (Valkey substitutes). No Redpanda. No Kafka: it is not offered, neither inside Catalyst nor as a Blueprint for products ([ADR-0041](adr/0041-product-events-on-an-own-jetstream-instance.md)). No MinIO (SeaweedFS substitutes).
+No new MongoDB. No new MySQL. No Redis (Valkey substitutes). No Redpanda. No Kafka: it is not offered, neither inside Catalyst nor as a Blueprint for products ([ADR-0041](adr/0041-product-events-on-an-own-jetstream-instance.md)). No MinIO (SeaweedFS substitutes). No graph database: a product keeps its graph in PostgreSQL, as tables ([ADR-0042](adr/0042-no-graph-database-in-the-catalog.md)).
 
 ### §3.3 Autoscaling — four orthogonal layers
 
@@ -301,7 +301,7 @@ Every Catalyst control-plane component carries an open-source license that allow
 | Composite | Composes |
 |---|---|
 | `bp-catalyst-platform` | The Catalyst control plane itself |
-| `bp-cortex` | AI Hub — kserve, knative, vllm, milvus, neo4j, librechat, bge, llm-gateway, anthropic-adapter, nemo-guardrails, langfuse |
+| `bp-cortex` | AI Hub — kserve, knative, vllm, milvus, librechat, bge, llm-gateway, anthropic-adapter, nemo-guardrails, langfuse |
 | `bp-axon` | SaaS LLM Gateway (also a standalone managed gateway) |
 | `bp-fingate` | Open Banking — keycloak (FAPI mode), openmeter, ext_authz + 6 banking services |
 | `bp-fabric` | Data & Integration — flink, temporal, debezium, iceberg, clickhouse, seaweedfs |
@@ -997,7 +997,7 @@ To change a logo:
 The 58 logo files currently in `public/component-logos/` (44 SVG + 14 PNG) are sourced from the canonical upstream:
 
 - **CNCF artwork repo** — cert-manager, cilium, cnpg (cloudnativepg), crossplane, envoy, external-secrets, falco, flux, harbor, keda, keycloak, knative, kserve, kyverno, litmus, opentelemetry, opentofu, sigstore, vpa.
-- **Project repos** (each upstream's own brand page or repository) — clickhouse, debezium, ferretdb, frpc, gitea, grafana, iceberg, langfuse, librechat, livekit, loki, matrix, milvus, mimir, neo4j, netbird, ntfy, openbao, openmeter, opensearch, reloader, seaweedfs, stalwart, strongswan, stunner, superset, syft-grype, temporal, tempo, trivy, valkey, vcluster, velero, vllm, flink, coraza.
+- **Project repos** (each upstream's own brand page or repository) — clickhouse, debezium, ferretdb, frpc, gitea, grafana, iceberg, langfuse, librechat, livekit, loki, matrix, milvus, mimir, netbird, ntfy, openbao, openmeter, opensearch, reloader, seaweedfs, stalwart, strongswan, stunner, superset, syft-grype, temporal, tempo, trivy, valkey, vcluster, velero, vllm, flink, coraza.
 - **OpenOva-curated** (no upstream brand) — axon, bge, continuum, specter. These ship as in-house marks under the OpenOva license.
 
 The catalog references one additional component (`powerdns`) whose catalog entry sets `logoUrl: null` — PowerDNS has no single-glyph upstream brand mark suitable for a square card tile, so the wizard renders the letter-mark fallback by design.
@@ -1059,7 +1059,6 @@ The table records the canonical upstream logo source for each component for re-v
 | kserve              | KServe                | https://github.com/cncf/artwork/tree/main/projects/kserve                    | CNCF |
 | knative             | Knative               | https://github.com/cncf/artwork/tree/main/projects/knative                   | CNCF |
 | axon                | Axon (OpenOva)        | OpenOva platform-curated                                                     | OpenOva product mark |
-| neo4j               | Neo4j                 | https://neo4j.com/brand                                                       | GPL-3.0 (community) |
 | vllm                | vLLM                  | https://github.com/vllm-project/vllm                                         | Apache-2.0 |
 | milvus              | Milvus                | https://github.com/cncf/artwork/tree/main/projects/milvus                    | CNCF |
 | bge                 | BGE (BAAI)            | BAAI / FlagEmbedding                                                          | MIT |
@@ -1102,6 +1101,7 @@ Optional and à la carte. Users install them as Applications when they need them
 | `bp-cnpg-pair` | **Active-hot-standby PG pair** — primary in region A, ReplicaCluster in region B over Cilium ClusterMesh. **Synchronous**: a write is confirmed by the other region and one more local instance (ADR-0054), for zero-tx-loss multi-region (PR [#2071](https://github.com/openova-io/openova/pull/2071)). Pre-merge guards added by PRs [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093). Orchestrated by `bp-continuum` | Synchronous |
 | `bp-ferretdb` | MongoDB wire protocol on PostgreSQL | Via CNPG WAL streaming |
 | `bp-valkey` | Redis-compatible cache | REPLICAOF |
+| `bp-valkey-instance` | An Organization's own Valkey server, ordered from the catalog: profile `cache` or `durable`, password as a mounted file | None: one server in one region |
 | `bp-clickhouse` | OLAP analytics | ReplicatedMergeTree |
 | `bp-opensearch` | Search + hot SIEM backend | Cross-cluster replication |
 
@@ -1115,7 +1115,7 @@ Optional and à la carte. Users install them as Applications when they need them
 
 ### §7.4 AI / ML
 
-`bp-knative` · `bp-kserve` · `bp-vllm` · `bp-milvus` · `bp-neo4j` · `bp-librechat` · `bp-bge` · `bp-llm-gateway` · `bp-anthropic-adapter`.
+`bp-knative` · `bp-kserve` · `bp-vllm` · `bp-milvus` · `bp-librechat` · `bp-bge` · `bp-llm-gateway` · `bp-anthropic-adapter`.
 
 ### §7.5 AI safety + observability + metering + chaos
 

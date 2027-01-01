@@ -81,6 +81,21 @@ agent:
   # leaves Claude Code's own default.
   toolSearch: false
 
+# Entries of the installation for Agenity's registers: a source of models, a program, a
+# service that listens and speaks. Each name is a file in /etc/agenity/register with the
+# text of its entry. A change counts without a restart.
+#   register:
+#     voice:
+#       version: agenity.org/v1
+#       kind: provider
+#       ...
+register: {}
+# Names of credentials of the Application whose values stand as files in /etc/agenity/keys,
+# for a key_file in a register entry. The value is stored first: a name without one keeps
+# the workspace from starting. Agents run as the same user as the daemon here and can read
+# these files, so only a key belongs here whose use they may have.
+keys: []
+
 # ── openova MCP integration ───────────────────────────────────────────────
 # The chepherd image bundles the `openova-mcp` binary at /usr/local/bin.
 # chepherd injects this MCP-server stanza into EVERY spawned agent's
@@ -215,6 +230,18 @@ service:
   # The key was named metricsPort; a value under that name is still read.
   mcpPort: 9090
 
+# ── Phones and invited Agenities come straight in ─────────────────────────
+# Neither has a browser for the sign-in gate, so the gateway sends three paths of
+# the workspace's host past it, to a port where the daemon answers nothing but
+# such guests: /v2/rooms/, where each request is signed with a key that the
+# person has let in with a code or an invitation from the page, and /phone and
+# /join, two pages that say what to do with such a link. The dashboard, the API
+# and the agents' tools are not on that port. An invited Agenity gets into the
+# one project that it was invited to. Needs Agenity 0.35.0 or newer.
+direct:
+  enabled: false
+  port: 8083
+
 # ── Zero-click SSO gate (bp-oidc-gate companion, #4553/#4556) ─────────────
 # Every per-Org agenity install lands behind a bp-oidc-gate oauth2-proxy that
 # brings the agenity host under the Sovereign zero-click SSO contract (fresh
@@ -257,6 +284,11 @@ oidcGate:
   # back to `agenity-gate`. The org-gitops emitter pins it explicitly to
   # `agenity-<slug>` so each Org gets a distinct client.
   clientId: ""
+  # The name of the gate's objects. Empty → `oidc-gate-<client id>`. For a
+  # namespace whose rule is that the objects of a release begin with its name.
+  # The gate's label carries it too, and an existing Deployment cannot change
+  # that label: set it at the first install or not at all.
+  name: ""
   # REQUIRED while the gate renders: the Keycloak groups whose members the gate
   # admits. The Organization's own group is named by its slug, and the realm's
   # `groups` claim carries that bare name (no leading slash). The realm is
@@ -375,6 +407,8 @@ httpRoute:
   parentRef:
     name: cilium-gateway-console
     namespace: kube-system
+    # One listener of that Gateway. Empty → every listener that the host fits.
+    sectionName: ""
   # Stamp Cache-Control: no-cache on the SPA HTML entry points (/app/, /,
   # index.html) so a browser ALWAYS revalidates the document and picks up
   # newly-rolled content-hashed assets. Image 0.9.17 and newer set the
@@ -475,6 +509,14 @@ networkPolicy:
     # all, for an installation that brings its own.
     allowExternalHttps: null
     httpsPort: 443
+    # true: the workspace reaches no Pod of the cluster but the DNS, and not the
+    # Kubernetes API, whatever another policy opens; with openovaMCP.enabled false
+    # also no machine and not the platform's gateway. Needed where the namespace
+    # is shared with products that the agents must not reach. The Organization's
+    # own Applications, the model gateway and OpenBao are then closed as well. It
+    # is part of the policy above: where that is not rendered (allowExternalHttps
+    # false, networkPolicy.enabled false, a cluster without Cilium) it is refused.
+    denyCluster: false
 
 # ── Agents in Pods of their own ─────────────────────────────────────────
 # Off: every agent runs inside the workspace's Pod. On: Agenity can also give an
@@ -484,8 +526,9 @@ networkPolicy:
 # It needs a workspace image of Agenity 0.18.1 or later. Keep it off until the
 # cluster has the platform's admission rule for these Pods and its rule for what
 # they may call: this chart brings neither, and without the first the right to
-# create Pods reaches every Secret and account of the namespace. Until then the
-# order form (blueprint.yaml) refuses every value below from an Organization.
+# create Pods reaches every Secret and account of the namespace. An install where
+# one of them is missing stops and says which. Until then the order form
+# (blueprint.yaml) refuses every value below from an Organization.
 #
 # The workspace fetches Git for these agents, so it may also call the
 # Organization's own Git server, gitea.<the platform's domain>, when the chart
@@ -495,6 +538,10 @@ networkPolicy:
 # this chart.
 agentPods:
   enabled: false
+  # The name of the program that creates them, and of its objects. Empty →
+  # <release>-pods. Its account is bp-agenity-pods in every release: by that
+  # name the platform's admission rule knows the program.
+  name: ""
   # The image of an agent. The tag is the release of Agenity in the workspace's
   # image, for example v0.18.1. It has no default, because the number of this
   # chart's image is not that of Agenity. "latest" is refused.
@@ -509,6 +556,14 @@ agentPods:
     memoryMiB: 8192
     disk: 10Gi
     pods: 20
+  # What the cluster keeps for one agent; it can use up to its most. Empty (0
+  # for the memory) → what the program asks by itself: 500m and 1024 in releases
+  # of Agenity after 0.36.0, up to that one a quarter of the processors and all
+  # of the memory. A value here needs a release after 0.36.0: an older program
+  # does not know the argument and does not start. 500m is the most, as above.
+  ask:
+    cpu: ""
+    memoryMiB: 0
   # The program that creates them. requests == limits: the per-Org plan
   # LimitRange admits no other ratio.
   resources:
@@ -556,6 +611,18 @@ resources:
   limits:
     cpu: "1"
     memory: 2Gi
+
+# Requests and limits of the init containers. Empty = none stated, and the
+# namespace's LimitRange sizes them. A Pod asks for the largest of its init
+# containers when that is more than its containers together, so set this where
+# the LimitRange's default is larger than the workspace.
+initResources: {}
+
+# timeoutSeconds and failureThreshold of the workspace's liveness probe, which
+# asks every 15 seconds. Empty = the cluster's own: 1 second, 3 misses. A restart
+# ends every agent, so give it more where the workspace has less than one CPU:
+#   {timeoutSeconds: 5, failureThreshold: 8}
+livenessProbe: {}
 
 # ── Pod security / scheduling ─────────────────────────────────────────────
 podAnnotations: {}
