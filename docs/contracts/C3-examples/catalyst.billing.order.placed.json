@@ -1,0 +1,29 @@
+{
+  "id": "01JGFJJZ00ABCDEFGHJKMNPQR1",
+  "type": "order.placed",
+  "source": "billing",
+  "timestamp": "2027-01-02T03:04:05.678901Z",
+  "tenant_id": "org-0001",
+  "data": {
+    "id": "order-0001",
+    "customer_id": "customer-0001",
+    "tenant_id": "org-0001",
+    "plan_id": "plan-m",
+    "apps": ["wordpress"],
+    "addons": [],
+    "topology": {},
+    "amount_omr": 11,
+    "amount_baisa": 10500,
+    "status": "completed",
+    "subdomain": "acme",
+    "app_configs": {"wordpress": {"replicas": 1}},
+    "price_source": "offer:7",
+    "offer_version": 7,
+    "package_sku": "plan.m",
+    "addon_lines": [],
+    "overage_mode": "capped",
+    "grow_ceiling": null,
+    "spend_limit_month": "",
+    "prepaid_amount": "10.500"
+  }
+}

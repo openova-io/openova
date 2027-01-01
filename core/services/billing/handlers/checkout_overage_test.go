@@ -288,8 +288,7 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 		}
 	}))
 	defer tenant.Close()
-	prod := &capturingProducer{}
-	h := &Handler{Store: store.New(db), Packages: packages.NewClient(bss.URL, nil), Producer: prod, TenantURL: tenant.URL}
+	h := &Handler{Store: store.New(db), Packages: packages.NewClient(bss.URL, nil), TenantURL: tenant.URL}
 
 	const wantCeiling = `{"vcpu":4,"memory_gb":16,"disk_gb":250,"bandwidth_mbps":1000}`
 	expectCustomer(mock, "user-grow", "cust-grow", tenantID)
@@ -308,6 +307,8 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)")).
 		WithArgs("cust-grow", int64(-4490000), "order-payment", "order-grow").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	var placed capturedPayload
+	expectOrderPlaced(mock, tenantID, &placed)
 	expectKeyKeptAndCommit(mock)
 
 	rec := postCheckout(t, h, checkoutRequest{
@@ -348,26 +349,19 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 		t.Errorf("launch body = %s", launch)
 	}
 
-	for _, e := range prod.published {
-		if e.Type != "order.placed" {
-			continue
-		}
-		var p map[string]any
-		if err := json.Unmarshal(e.Data, &p); err != nil {
-			t.Fatal(err)
-		}
-		if p["prepaid_amount"] != "4.490" {
-			t.Errorf("order.placed prepaid_amount = %v, want 4.490", p["prepaid_amount"])
-		}
-		if p["overage_mode"] != "grow" || p["spend_limit_month"] != "25.000" {
-			t.Errorf("order.placed overage: %v %v", p["overage_mode"], p["spend_limit_month"])
-		}
-		if c, _ := p["grow_ceiling"].(map[string]any); c["vcpu"] != 4.0 {
-			t.Errorf("order.placed grow_ceiling = %v", p["grow_ceiling"])
-		}
-		return
+	p := placed.decode(t)
+	if p["prepaid_amount"] != "4.490" {
+		t.Errorf("order.placed prepaid_amount = %v, want 4.490", p["prepaid_amount"])
 	}
-	t.Fatalf("no order.placed published; got %v", prod.types())
+	if p["overage_mode"] != "grow" || p["spend_limit_month"] != "25.000" {
+		t.Errorf("order.placed overage: %v %v", p["overage_mode"], p["spend_limit_month"])
+	}
+	if c, _ := p["grow_ceiling"].(map[string]any); c["vcpu"] != 4.0 {
+		t.Errorf("order.placed grow_ceiling = %v", p["grow_ceiling"])
+	}
+	if p["subdomain"] != "grow" {
+		t.Errorf("order.placed subdomain = %v, want grow", p["subdomain"])
+	}
 }
 
 func TestSettlementLaunchBody_OverageMode(t *testing.T) {

@@ -211,7 +211,10 @@ opentelemetry-collector:
                 - source_labels: [__meta_kubernetes_pod_name]
                   target_label: pod
       # The metrics port of the continuum controller's pods on this node: is the
-      # loss of a region covered, per database (rule file region-loss.yaml).
+      # loss of a region covered, per database (rule file region-loss.yaml), and
+      # how many commits its lease has made in Git today, how many of them only
+      # renewed it, and the number they are meant to stay under (an alert compares
+      # the first with the last).
       prometheus/continuum:
         config:
           scrape_configs:
@@ -236,7 +239,7 @@ opentelemetry-collector:
                   target_label: pod
               metric_relabel_configs:
                 - source_labels: [__name__]
-                  regex: continuum_region_loss_uncovered
+                  regex: continuum_region_loss_uncovered|continuum_lease_commits_today|continuum_lease_renewals_today|continuum_lease_commits_bound
                   action: keep
       # The metrics port of the platform's database instances on this node
       # (CNPG, 9187): the archiver's state, from which the rules of

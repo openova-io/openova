@@ -38,11 +38,8 @@ const (
 	rootValue = "root-value-XYZ123456"
 	oneTime   = "otp-value-ABCDEFGHIJ"
 	oldRoot   = "old-root-token-0001"
-	oldSalt   = "old-salt-value-0001"
 	region    = "r1"
 )
-
-var fullRun = []string{"-final-region", "-sign-on-verified"}
 
 type fault struct {
 	re    *regexp.Regexp
@@ -85,7 +82,6 @@ type world struct {
 	active, sts, hcl string
 	deliver, encOn   bool
 	encStage, k3sVer string
-	handled          string
 	tstate           map[string]map[string]any
 	serial           int
 	tokens           map[string]int
@@ -311,7 +307,7 @@ func (w *world) run(stdin io.Reader, stdout io.Writer, argv ...string) error {
 			ns, a = a[1], a[2:]
 		}
 		desc = "kubectl -n " + ns + " " + strings.Join(a, " ")
-		write = a[0] == "apply" || a[0] == "delete" || a[0] == "annotate" || a[0] == "patch"
+		write = a[0] == "apply" || a[0] == "delete" || a[0] == "annotate"
 		do = func(out io.Writer) error { return w.onKube(ns, a, in, out) }
 	case "nodex":
 		desc = "node " + strings.Join(argv[1:], " ")
@@ -426,9 +422,6 @@ func (w *world) onKube(ns string, a []string, in []byte, out io.Writer) error {
 	case a[0] == "get" && a[1] == "configmap":
 		_, err := io.WriteString(out, w.hcl)
 		return err
-	case a[0] == "get" && a[1] == "helmrelease":
-		return enc(map[string]any{"status": map[string]any{"lastHandledReconcileAt": w.handled,
-			"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}})
 	case a[0] == "get" && a[1] == "externalsecrets":
 		return enc(map[string]any{"items": []any{map[string]any{"status": map[string]any{
 			"conditions": []any{map[string]any{"type": "Ready", "status": "True", "reason": "SecretSynced"}}}}}})
@@ -438,8 +431,6 @@ func (w *world) onKube(ns string, a []string, in []byte, out io.Writer) error {
 			"migration": p.migration, "ha_enabled": true, "is_self": a[1] == w.active})
 	case a[0] == "apply":
 		return w.apply(a, in)
-	case a[0] == "patch" && a[1] == "secret":
-		return w.patch(w.secrets[ns+"/"+a[2]], a)
 	case a[0] == "delete" && a[1] == "secret":
 		delete(w.secrets, ns+"/"+a[2])
 		return nil
@@ -458,33 +449,9 @@ func (w *world) onKube(ns string, a []string, in []byte, out io.Writer) error {
 			}
 		}
 		return nil
-	case a[0] == "annotate" && a[1] == "helmrelease":
-		w.handled = strings.TrimPrefix(a[3], "reconcile.fluxcd.io/requestedAt=")
-		return nil
 	}
 	w.t.Errorf("unexpected kubectl call %q", a)
 	return fmt.Errorf("unexpected kubectl call")
-}
-
-// patch takes the JSON patch removes of a key of a Secret; as kubectl, it refuses the remove
-// of a key the Secret does not hold.
-func (w *world) patch(d map[string]string, a []string) error {
-	var ops []struct{ Op, Path string }
-	for _, x := range a {
-		if p, ok := strings.CutPrefix(x, "-p="); ok {
-			if err := json.Unmarshal([]byte(p), &ops); err != nil {
-				return err
-			}
-		}
-	}
-	for _, o := range ops {
-		k, ok := strings.CutPrefix(o.Path, "/data/")
-		if _, has := d[k]; o.Op != "remove" || !ok || !has {
-			return fmt.Errorf("the server rejected the patch %v", o)
-		}
-		delete(d, k)
-	}
-	return nil
 }
 
 func (w *world) apply(a []string, in []byte) error {
@@ -511,8 +478,6 @@ func (w *world) apply(a []string, in []byte) error {
 			switch key + "/" + k {
 			case "catalyst-infra/k3s-join/token":
 				w.seen["agentFull"] = string(raw)
-			case "flux-system/bootstrap-seed/KEYCLOAK_CLIENT_SECRET_SALT":
-				w.seen["salt"] = string(raw)
 			}
 		}
 	case "ConfigMap":
@@ -884,10 +849,10 @@ func (w *world) rotate(method, op string, in map[string]any, key string, rw http
 
 // secretValues lists every secret value the world holds or saw, raw.
 func (w *world) secretValues() []string {
-	vals := []string{unsealA, unsealB, rootValue, oneTime, oldRoot, oldSalt, "oldpasswd1"}
+	vals := []string{unsealA, unsealB, rootValue, oneTime, oldRoot, "oldpasswd1"}
 	vals = append(vals, w.orphans...)
 	vals = append(vals, w.recAll...)
-	for _, k := range []string{"server", "agentFull", "seal", "salt"} {
+	for _, k := range []string{"server", "agentFull", "seal"} {
 		if v := w.seen[k]; v != "" {
 			vals = append(vals, v)
 		}
@@ -906,7 +871,7 @@ func (w *world) secretValues() []string {
 func (w *world) noLeak(t *testing.T) {
 	t.Helper()
 	vals := w.secretValues()
-	for _, v := range append(slices.Clone(w.recAll), w.seen["server"], w.seen["agentFull"], w.seen["seal"], w.seen["salt"]) {
+	for _, v := range append(slices.Clone(w.recAll), w.seen["server"], w.seen["agentFull"], w.seen["seal"]) {
 		if v != "" {
 			vals = append(vals, std64(v))
 		}
@@ -921,17 +886,14 @@ func (w *world) noLeak(t *testing.T) {
 
 func TestMigratePausesResumesAndRepeatsAsNoOp(t *testing.T) {
 	w := newWorld(t)
-	if code, _ := w.exec("-final-region"); code != 3 || !strings.Contains(w.last, "decrypt it into") {
+	if code, _ := w.exec(); code != 3 || !strings.Contains(w.last, "decrypt it into") {
 		t.Fatalf("first run: exit %d, want 3 (pause for the new recovery key):\n%s", code, w.last)
 	}
 	w.decrypt()
-	if code, _ := w.exec("-final-region"); code != 3 || !strings.Contains(w.last, "-sign-on-verified") {
-		t.Fatalf("second run: exit %d, want 3 (pause for the sign-on check):\n%s", code, w.last)
+	if code, _ := w.exec(); code != 0 {
+		t.Fatalf("second run: exit %d, want 0:\n%s", code, w.last)
 	}
-	if code, _ := w.exec(fullRun...); code != 0 {
-		t.Fatalf("third run: exit %d, want 0:\n%s", code, w.last)
-	}
-	if code, n := w.exec(fullRun...); code != 0 || n != 0 {
+	if code, n := w.exec(); code != 0 || n != 0 {
 		t.Fatalf("a run after the end: exit %d with %d writes, want 0 and none:\n%s", code, n, w.last)
 	}
 	w.noLeak(t)
@@ -958,7 +920,7 @@ func TestMigratePausesResumesAndRepeatsAsNoOp(t *testing.T) {
 		t.Error("the policy of the config job is not written")
 	case w.roots != 1 || len(w.tokens) != 0:
 		t.Errorf("%d root tokens made, tokens left valid %q; want 1 and none (the old root token included)", w.roots, keysOf(w.tokens))
-	case len(w.tstate) != 4:
+	case len(w.tstate) != 3:
 		t.Errorf("tofu state: %v", keysOf(w.tstate))
 	}
 	for _, s := range trustroot.RemovedSecrets {
@@ -978,7 +940,7 @@ func TestMigratePausesResumesAndRepeatsAsNoOp(t *testing.T) {
 	if !strings.Contains(w.files["s1"][k3sConfig], "write-kubeconfig-mode") || !strings.Contains(w.files["a1"][agentEnv], "K3S_URL=https://s1:6443") {
 		t.Error("a line another writer owns changed")
 	}
-	for _, f := range []string{"server-token", "agent-token", "seal.key", "bao-token", "recovery-key", "keycloak-salt-old"} {
+	for _, f := range []string{"server-token", "agent-token", "seal.key", "bao-token", "recovery-key"} {
 		if _, err := os.Stat(filepath.Join(w.dir, region+"-"+f)); !os.IsNotExist(err) {
 			t.Errorf("work file %s is not shredded", f)
 		}
@@ -1007,11 +969,11 @@ func TestDryRunWritesNothing(t *testing.T) {
 	if _, err := os.Stat(w.dir); !os.IsNotExist(err) {
 		t.Fatalf("the dry run made the work directory: %v", err)
 	}
-	if code := w.runToEnd(fullRun...); code != 0 {
+	if code := w.runToEnd(); code != 0 {
 		t.Fatalf("run: exit %d:\n%s", code, w.last)
 	}
 	before := dirState(t, w.dir)
-	if code, n := w.exec(append([]string{"-dry-run"}, fullRun...)...); code != 0 || n != 0 || !strings.Contains(w.last, "done") {
+	if code, n := w.exec("-dry-run"); code != 0 || n != 0 || !strings.Contains(w.last, "done") {
 		t.Fatalf("dry run after the end: exit %d with %d writes:\n%s", code, n, w.last)
 	}
 	if after := dirState(t, w.dir); after != before {
@@ -1045,19 +1007,18 @@ func TestAFailureHalfWayRunsAgain(t *testing.T) {
 		{`POST sys/rotate/recovery/verify`, true},
 		{`tofu import -input=false random_password\.k3s_agent_token`, false},
 		{`tofu state push`, true},
-		{`annotate helmrelease`, true},
 	}
 	for _, c := range cases {
 		t.Run(c.key, func(t *testing.T) {
 			w := newWorld(t)
 			w.faults = []*fault{{re: regexp.MustCompile(c.key), after: c.after}}
-			if code := w.runToEnd(fullRun...); code != 1 || !w.faults[0].hit {
+			if code := w.runToEnd(); code != 1 || !w.faults[0].hit {
 				t.Fatalf("run with the fault: exit %d (fault hit %v), want 1:\n%s", code, w.faults[0].hit, w.last)
 			}
-			if code := w.runToEnd(fullRun...); code != 0 {
+			if code := w.runToEnd(); code != 0 {
 				t.Fatalf("the run again: exit %d, want 0:\n%s", code, w.last)
 			}
-			if code, n := w.exec(fullRun...); code != 0 || n != 0 {
+			if code, n := w.exec(); code != 0 || n != 0 {
 				t.Fatalf("a run after the end: exit %d with %d writes:\n%s", code, n, w.last)
 			}
 			w.checkCustody(t)
@@ -1084,13 +1045,13 @@ func TestRecoveryRotationLostAnswer(t *testing.T) {
 			if c.key != "" {
 				w.faults = []*fault{{re: regexp.MustCompile(c.key), after: c.after}}
 			}
-			code, _ := w.exec(fullRun...)
+			code, _ := w.exec()
 			if c.restart {
 				if code != 3 {
 					t.Fatalf("first run: exit %d, want the pause for the key:\n%s", code, w.last)
 				}
 				// A run without the decrypted key pauses again and starts no second rotation.
-				if code, _ = w.exec(fullRun...); code != 3 || w.rotN != 1 {
+				if code, _ = w.exec(); code != 3 || w.rotN != 1 {
 					t.Fatalf("a run without the key: exit %d after %d rotations, want 3 after one:\n%s", code, w.rotN, w.last)
 				}
 				// OpenBao restarts: the rotation it held in memory is gone, the key in custody was
@@ -1101,7 +1062,7 @@ func TestRecoveryRotationLostAnswer(t *testing.T) {
 				if code == 3 && strings.Contains(w.last, "decrypt it into") {
 					w.decrypt()
 				}
-				code, _ = w.exec(fullRun...)
+				code, _ = w.exec()
 			}
 			if code != 0 || (c.key != "" && !w.faults[0].hit) {
 				t.Fatalf("the runs after the lost answer end with exit %d:\n%s", code, w.logs.String())
@@ -1113,16 +1074,16 @@ func TestRecoveryRotationLostAnswer(t *testing.T) {
 	// The other regions of the cluster are migrated while one waits for its key.
 	t.Run("another region while one waits", func(t *testing.T) {
 		w := newWorld(t)
-		if code, _ := w.exec("-sign-on-verified"); code != 3 || !strings.Contains(w.last, "decrypt it into") {
+		if code, _ := w.exec(); code != 3 || !strings.Contains(w.last, "decrypt it into") {
 			t.Fatalf("r1: exit %d, want the pause for the key:\n%s", code, w.last)
 		}
 		w2 := newWorld(t)
 		w2.dir = w.dir
-		if code, _ := w2.call(setFlag(w2.args("-sign-on-verified"), "-region", "r2")); code != 3 || !strings.Contains(w2.last, "decrypt it into") {
+		if code, _ := w2.call(setFlag(w2.args(), "-region", "r2")); code != 3 || !strings.Contains(w2.last, "decrypt it into") {
 			t.Fatalf("r2 while r1 waits: exit %d, want its own pause:\n%s", code, w2.last)
 		}
 		w.decrypt()
-		if code, _ := w.exec("-sign-on-verified"); code != 0 {
+		if code, _ := w.exec(); code != 0 {
 			t.Fatalf("r1 after r2: exit %d:\n%s", code, w.last)
 		}
 		w.checkCustody(t)
@@ -1132,7 +1093,7 @@ func TestRecoveryRotationLostAnswer(t *testing.T) {
 	// rotation.
 	t.Run("after the custody file is verified", func(t *testing.T) {
 		w := newWorld(t)
-		if code, _ := w.exec(fullRun...); code != 3 || !strings.Contains(w.last, "decrypt it into") {
+		if code, _ := w.exec(); code != 3 || !strings.Contains(w.last, "decrypt it into") {
 			t.Fatalf("first run: exit %d, want the pause for the key:\n%s", code, w.last)
 		}
 		sp := filepath.Join(w.dir, "state-"+region+".json")
@@ -1144,7 +1105,7 @@ func TestRecoveryRotationLostAnswer(t *testing.T) {
 		for range 3 {
 			w.faults = append(w.faults, &fault{re: regexp.MustCompile(`^LIST secret/metadata $`)})
 		}
-		if code, _ := w.exec(fullRun...); code == 0 {
+		if code, _ := w.exec(); code == 0 {
 			t.Fatalf("the run with the failing secrets step ended with exit 0:\n%s", w.last)
 		}
 		if state, _ := w.custody(); state != "verified" {
@@ -1152,7 +1113,7 @@ func TestRecoveryRotationLostAnswer(t *testing.T) {
 		}
 		writeFixture(t, sp, string(paused))
 		w.faults = nil
-		if code, _ := w.exec(fullRun...); code != 0 || w.rotN != 1 {
+		if code, _ := w.exec(); code != 0 || w.rotN != 1 {
 			t.Fatalf("the run after the lost state: exit %d after %d rotations, want 0 after one:\n%s", code, w.rotN, w.last)
 		}
 		w.checkCustody(t)
@@ -1162,11 +1123,11 @@ func TestRecoveryRotationLostAnswer(t *testing.T) {
 
 func TestNoSecretInAnyArgv(t *testing.T) {
 	w := newWorld(t)
-	if code := w.runToEnd(fullRun...); code != 0 {
+	if code := w.runToEnd(); code != 0 {
 		t.Fatalf("run: exit %d:\n%s", code, w.last)
 	}
 	server := w.seen["server"]
-	if server == "" || w.seen["seal"] == "" || w.seen["salt"] == "" || len(w.recAll) == 0 {
+	if server == "" || w.seen["seal"] == "" || len(w.recAll) == 0 {
 		t.Fatalf("the run made no new value: %q", keysOf(w.seen))
 	}
 	vals := w.secretValues()
@@ -1192,14 +1153,14 @@ func TestNoSecretInAnyArgv(t *testing.T) {
 func TestOldRootTokenRevokedBeforeItsSecretGoes(t *testing.T) {
 	w := newWorld(t)
 	w.keepOld = true
-	if code := w.runToEnd(fullRun...); code != 1 || !strings.Contains(w.last, "still accepts the old root token") {
+	if code := w.runToEnd(); code != 1 || !strings.Contains(w.last, "still accepts the old root token") {
 		t.Fatalf("run with a revocation that does not hold: exit %d, want 1:\n%s", code, w.last)
 	}
 	if _, ok := w.secrets["openbao/openbao-root-token"]; !ok {
 		t.Fatal("the Secret of the old root token is deleted although OpenBao still accepts the token")
 	}
 	w.keepOld = false
-	if code := w.runToEnd(fullRun...); code != 0 {
+	if code := w.runToEnd(); code != 0 {
 		t.Fatalf("run again: exit %d:\n%s", code, w.last)
 	}
 	if _, ok := w.secrets["openbao/openbao-root-token"]; ok {
@@ -1235,107 +1196,41 @@ func TestFailedNodeEditLeavesNoTmp(t *testing.T) {
 	}
 }
 
-func TestSaltKeptUntilSignOnVerified(t *testing.T) {
-	for _, old := range []string{std64(oldSalt), ""} {
-		t.Run(fmt.Sprintf("salt before the step %t", old != ""), func(t *testing.T) {
-			w := newWorld(t)
-			seed := w.secrets["flux-system/bootstrap-seed"]
-			if old != "" {
-				seed[saltKey] = old
-			}
-			if code := w.runToEnd("-final-region"); code != 3 || !strings.Contains(w.last, "-sign-on-verified") {
-				t.Fatalf("run: exit %d, want the pause for sign-on:\n%s", code, w.last)
-			}
-			kept := filepath.Join(w.dir, region+"-keycloak-salt-old")
-			if _, err := os.Stat(kept); err != nil || seed[saltKey] == old {
-				t.Fatalf("the salt before the step is not kept (%v) or the new salt is not in place", err)
-			}
-			if code, _ := w.exec("-final-region", "-sign-on-failed"); code != 3 || !strings.Contains(w.last, "is back in secret") {
-				t.Fatalf("-sign-on-failed: exit %d, want 3:\n%s", code, w.last)
-			}
-			if v, ok := seed[saltKey]; v != old || ok != (old != "") {
-				t.Fatalf("the salt after -sign-on-failed: %q (present %v), want %q", v, ok, old)
-			}
-			if code, _ := w.exec("-final-region", "-sign-on-failed"); code != 1 || !strings.Contains(w.last, "nothing to put back") {
-				t.Fatalf("-sign-on-failed again: exit %d, want 1:\n%s", code, w.last)
-			}
-			if code, _ := w.exec("-final-region"); code != 3 || !strings.Contains(w.last, "-sign-on-verified") {
-				t.Fatalf("the step again: exit %d, want the pause for sign-on:\n%s", code, w.last)
-			}
-			if code, _ := w.exec(fullRun...); code != 0 {
-				t.Fatalf("-sign-on-verified: exit %d:\n%s", code, w.last)
-			}
-			if _, err := os.Stat(kept); !os.IsNotExist(err) {
-				t.Errorf("the salt before the step is not shredded after sign-on: %v", err)
-			}
-			if s := w.seen["salt"]; s == "" || s == oldSalt || seed[saltKey] != std64(s) {
-				t.Errorf("the salt in force is not the new one")
-			}
-			w.noLeak(t)
-		})
-	}
-}
-
 func TestInterruptReleasesTheLock(t *testing.T) {
 	w := newWorld(t)
 	w.sigAt = regexp.MustCompile(`secrets-encrypt rotate-keys`)
-	code, _ := w.exec(fullRun...)
+	code, _ := w.exec()
 	if w.exitCode != 130 || w.lockLeft || !strings.Contains(w.last, "interrupted by interrupt") {
 		t.Fatalf("interrupted run: exit %d (run returned %d), lock left %v:\n%s", w.exitCode, code, w.lockLeft, w.last)
 	}
-	if code := w.runToEnd(fullRun...); code != 0 {
+	if code := w.runToEnd(); code != 0 {
 		t.Fatalf("the run after the interrupt: exit %d:\n%s", code, w.last)
 	}
 	w.noLeak(t)
 }
 
-// TestFinalRegionRefusedWhileAnotherRegionWaits: the final region shreds the salt file the
-// regions of one cluster share, so -final-region is refused, before it changes anything, while
-// another region has not finished, one that waits for its recovery key included.
-func TestFinalRegionRefusedWhileAnotherRegionWaits(t *testing.T) {
+// TestARegionRunsToItsEndWhileAnotherWaits: the regions of one cluster share no work file, so
+// one runs to its end while another waits for its recovery key, and the last message of a
+// region names its etcd snapshot.
+func TestARegionRunsToItsEndWhileAnotherWaits(t *testing.T) {
 	r1 := newWorld(t)
-	if code, _ := r1.exec("-sign-on-verified"); code != 3 || !strings.Contains(r1.last, "decrypt it into") {
+	if code, _ := r1.exec(); code != 3 || !strings.Contains(r1.last, "decrypt it into") {
 		t.Fatalf("r1: exit %d, want the pause for the key:\n%s", code, r1.last)
-	}
-	r3 := newWorld(t)
-	r3.dir, r3.reg = r1.dir, "r3"
-	if code := r3.runToEnd("-sign-on-verified"); code != 0 {
-		t.Fatalf("r3 while r1 waits: exit %d:\n%s", code, r3.last)
-	}
-	salt := filepath.Join(r1.dir, "keycloak-salt")
-	if _, err := os.Stat(salt); err != nil {
-		t.Fatalf("the salt file after r3: %v", err)
 	}
 	r2 := newWorld(t)
 	r2.dir, r2.reg = r1.dir, "r2"
-	before := dirState(t, r1.dir)
-	for _, extra := range [][]string{fullRun, append([]string{"-dry-run"}, fullRun...)} {
-		code, n := r2.exec(extra...)
-		if code != 1 || n != 0 || !strings.Contains(r2.last, "-final-region is refused while another region of this cluster has not finished: r1 (") {
-			t.Fatalf("r2 %v while r1 waits: exit %d with %d writes, want 1, none and r1 named alone:\n%s", extra, code, n, r2.last)
-		}
-		if after := dirState(t, r1.dir); after != before {
-			t.Fatalf("the refused run %v changed the work directory:\n%s\nwant\n%s", extra, after, before)
-		}
-	}
-	if _, err := os.Stat(salt); err != nil {
-		t.Fatalf("the salt file after the refused run: %v", err)
-	}
-	r1.decrypt()
-	if code, _ := r1.exec("-sign-on-verified"); code != 0 {
-		t.Fatalf("r1 after the key: exit %d:\n%s", code, r1.last)
-	}
-	r1.checkCustody(t)
-	if code := r2.runToEnd(fullRun...); code != 0 {
-		t.Fatalf("r2 with -final-region after r1 and r3: exit %d:\n%s", code, r2.last)
-	}
-	if _, err := os.Stat(salt); !os.IsNotExist(err) {
-		t.Fatalf("the final region left the salt file: %v", err)
+	if code := r2.runToEnd(); code != 0 {
+		t.Fatalf("r2 while r1 waits: exit %d:\n%s", code, r2.last)
 	}
 	if want := "delete the etcd snapshot s1:" + snapshotDir + "/sec-170-r2-"; !strings.Contains(r2.last, want) {
 		t.Fatalf("the last message names no etcd snapshot of the first server, want %q:\n%s", want, r2.last)
 	}
 	r2.checkCustody(t)
+	r1.decrypt()
+	if code, _ := r1.exec(); code != 0 {
+		t.Fatalf("r1 after the key: exit %d:\n%s", code, r1.last)
+	}
+	r1.checkCustody(t)
 }
 
 func setFlag(args []string, flag, v string) []string {
@@ -1368,7 +1263,6 @@ func TestRefusals(t *testing.T) {
 		{name: "region", args: func(w *world) []string { return setFlag(w.args(), "-region", "R 1") }, code: 2, want: "is not a region name"},
 		{name: "seal generation", args: func(w *world) []string { return w.args("-seal-key-generation", "0") }, code: 2, want: "-seal-key-generation must be"},
 		{name: "wait", args: func(w *world) []string { return w.args("-wait", "0s") }, code: 2, want: "-wait positive"},
-		{name: "both sign-on answers", args: func(w *world) []string { return w.args("-sign-on-verified", "-sign-on-failed") }, code: 2, want: "exclude each other"},
 		{name: "armored pgp key", setup: func(w *world) { writeFixture(w.t, w.pgp, "-----BEGIN PGP PUBLIC KEY BLOCK-----\n") }, code: 2, want: "armored"},
 		{name: "not a pgp key", setup: func(w *world) { writeFixture(w.t, w.pgp, std64("hello")) }, code: 2, want: "not an OpenPGP public key"},
 		{name: "work directory open to others", setup: func(w *world) {
@@ -1385,7 +1279,6 @@ func TestRefusals(t *testing.T) {
 		}, code: 1, want: "region r2 of this cluster"},
 		{name: "state file unreadable", setup: func(w *world) { mkdir(w); writeFixture(w.t, filepath.Join(w.dir, "state-r1.json"), "{") }, code: 1, want: "not a state file"},
 		{name: "k3s too old", setup: func(w *world) { w.k3sVer = "v1.33.9+k3s1" }, code: 1, want: "needs v1.33.10"},
-		{name: "salt secret missing", setup: func(w *world) { delete(w.secrets, "flux-system/bootstrap-seed") }, code: 1, want: "bootstrap-seed"},
 		{name: "unseal-key secret missing", setup: func(w *world) { delete(w.secrets, "openbao/openbao-unseal-keys") }, code: 1, want: "unseal keys"},
 		{name: "empty join file", setup: func(w *world) { w.files["s1"][serverJoinFile] = "" }, code: 1, want: "absent or empty"},
 		{name: "agent without a join value", setup: func(w *world) { w.files["a2"][agentEnv] = "K3S_URL=https://s1:6443\n" }, code: 1, want: "carries its join value in none"},
@@ -1398,7 +1291,7 @@ func TestRefusals(t *testing.T) {
 			}},
 		{name: "work file gone after use", setup: func(w *world) {
 			w.faults = []*fault{{re: regexp.MustCompile(`node s1 sh -c set -e.*k3s\.service\.env`)}}
-			if code, _ := w.exec(fullRun...); code != 1 {
+			if code, _ := w.exec(); code != 1 {
 				w.t.Fatalf("the run with the fault: exit %d:\n%s", code, w.last)
 			}
 			if err := os.Remove(filepath.Join(w.dir, region+"-server-token")); err != nil {
@@ -1421,7 +1314,7 @@ func TestRefusals(t *testing.T) {
 			if c.setup != nil {
 				c.setup(w)
 			}
-			args := w.args(fullRun...)
+			args := w.args()
 			if c.args != nil {
 				args = c.args(w)
 			}

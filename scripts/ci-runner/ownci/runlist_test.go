@@ -67,7 +67,7 @@ func viewBoth(t *testing.T, text string) listView {
 // The chain stops at the first workflow that fails, so the guide names each one a push starts
 // behind the last image build, in push-run.txt beside that build's line and in the README.
 func TestTheGuideNamesWhatAFailingLastBuildStops(t *testing.T) {
-	const last, dir = "build-projector.yaml", "../../../.github/workflows"
+	const last = "build-projector.yaml"
 	list, err := os.ReadFile("../push-run.txt")
 	if err != nil {
 		t.Fatal(err)
@@ -88,6 +88,7 @@ func TestTheGuideNamesWhatAFailingLastBuildStops(t *testing.T) {
 	comment = comment[strings.LastIndex(comment, ".yaml\n")+1:]
 	_, about, _ := strings.Cut(string(readme), "`"+last+"` runs too")
 	about, _, _ = strings.Cut(about, "\n  Nineteen more")
+	dir := filepath.Join(repoTree(t), ".github", "workflows")
 	stopped := 0
 	for _, w := range order[at+1:] {
 		raw, err := yqJSON(filepath.Join(dir, w))

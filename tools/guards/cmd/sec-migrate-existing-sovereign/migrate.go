@@ -57,12 +57,10 @@ type config struct {
 	kubeconfig, context, region, workdir, ns, nodeExec  string
 	nodeQuote                                           bool
 	kubectl, tofu, tofuDir, policyFile, pgpKey, kvMount string
-	saltSecret, saltNS, keycloakRelease                 string
-	finalRegion, signOnVerified, signOnFailed           bool
 	tokenTTL                                            string
 	sealGeneration                                      int
 	wait                                                time.Duration
-	serverAddr, agentAddr, sealAddr, saltAddr           string
+	serverAddr, agentAddr, sealAddr                     string
 }
 
 // pause ends a run that waits for the sovereign-admin; the next run goes on from the same place.
@@ -133,8 +131,6 @@ func (m *migration) logf(format string, a ...any) {
 func (m *migration) path(name string) string {
 	return filepath.Join(m.cfg.workdir, m.cfg.region+"-"+name)
 }
-
-func (m *migration) saltPath() string { return filepath.Join(m.cfg.workdir, "keycloak-salt") }
 
 func (m *migration) statePath() string {
 	return filepath.Join(m.cfg.workdir, "state-"+m.cfg.region+".json")
@@ -213,25 +209,13 @@ func (m *migration) open() (func(), error) {
 	return release, nil
 }
 
-// refuseOthers refuses a run while another region of the cluster is being migrated. With
-// -final-region it also refuses while another region has not finished, one that waits for its
-// recovery key included: the final region shreds the salt file the regions share, and a region
-// that has not finished still needs it.
+// refuseOthers refuses a run while another region of the cluster is being migrated; one that
+// waits for its recovery key keeps no other waiting.
 func (m *migration) refuseOthers(others []*state) error {
-	var unfinished []string
 	for _, s := range others {
-		if s.Region == m.cfg.region {
-			continue
-		}
-		if s.busy() {
+		if s.Region != m.cfg.region && s.busy() {
 			return fmt.Errorf("region %s of this cluster is being migrated and has not finished; finish it first: two regions of one cluster are never migrated at once", s.Region)
 		}
-		if !s.Finished {
-			unfinished = append(unfinished, s.Region)
-		}
-	}
-	if m.cfg.finalRegion && len(unfinished) > 0 {
-		return fmt.Errorf("-final-region is refused while another region of this cluster has not finished: %s (a region that waits for its recovery key has not finished); the final region shreds the salt file the regions share, and they still need it: finish them first and give -final-region to the region that finishes last", strings.Join(unfinished, ", "))
 	}
 	return nil
 }
@@ -335,22 +319,6 @@ func (m *migration) token(n int) func() ([]byte, error) {
 		s, err := randomToken(m.d.rand, n)
 		return []byte(s), err
 	}
-}
-
-// salt is the Keycloak client-secret salt, one per Sovereign, shared by the regions.
-func (m *migration) salt() (string, error) {
-	others, err := m.states()
-	if err != nil {
-		return "", err
-	}
-	create := !m.st.Done["kc-salt"]
-	for _, s := range others {
-		if s.Done["kc-salt"] {
-			create = false
-		}
-	}
-	data, err := m.secretFile(m.saltPath(), create, m.token(48))
-	return string(data), err
 }
 
 // --- the cluster ---
@@ -621,8 +589,7 @@ func (m *migration) steps() []step {
 		{"4 join tokens", "tokens", m.tokens},
 		{"5 seal", "seal", m.seal},
 		{"6 tofu import", "tofu", m.tofuImport},
-		{"7 keycloak salt", "keycloak", m.keycloak},
-		{"8 check", "", m.check},
+		{"7 check", "", m.check},
 	}
 }
 
@@ -698,13 +665,6 @@ func (m *migration) dryRun() error {
 		if !ok {
 			return fmt.Errorf("secret %s/openbao-unseal-keys, from which the migration unseals OpenBao, does not exist", m.cfg.ns)
 		}
-	}
-	ok, err := m.exists(m.cfg.saltNS, "secret", m.cfg.saltSecret)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("secret %s/%s, from which release %s reads the salt, does not exist", m.cfg.saltNS, m.cfg.saltSecret, m.cfg.keycloakRelease)
 	}
 	if _, err := m.tofuRun(nil, "state", "list"); err != nil {
 		return err
@@ -1590,13 +1550,6 @@ func (m *migration) tofuImport() error {
 				return err
 			}
 			items = append(items, bytesItem(strings.ReplaceAll(m.cfg.sealAddr, "{region}", m.cfg.region), key, m.cfg.sealGeneration))
-			if m.cfg.finalRegion {
-				salt, err := m.salt()
-				if err != nil {
-					return err
-				}
-				items = append(items, passwordItem(m.cfg.saltAddr, salt))
-			}
 			listed, err := m.tofuRun(nil, "state", "list")
 			if err != nil {
 				return err
@@ -1644,152 +1597,6 @@ func (m *migration) tofuImport() error {
 			return nil
 		})
 	})
-}
-
-// keycloak puts the client-secret salt where the Keycloak release reads it and waits for the
-// release to reconcile; the sovereign-admin then checks sign-on through every client.
-func (m *migration) keycloak() error {
-	if m.cfg.signOnFailed && m.st.Done["keycloak"] {
-		return errors.New("-sign-on-failed: sign-on of this region was verified and the salt before the step is shredded; restore the snapshots of step 1 to go back")
-	}
-	return m.once("keycloak", func() error {
-		if m.cfg.signOnFailed {
-			return m.restoreSalt()
-		}
-		if err := m.once("kc-salt", func() error {
-			salt, err := m.salt()
-			if err != nil {
-				return err
-			}
-			if err := m.keepOldSalt(); err != nil {
-				return err
-			}
-			if err := m.apply(secretManifest(m.cfg.saltNS, m.cfg.saltSecret, map[string]string{saltKey: salt})); err != nil {
-				return err
-			}
-			return m.reconcileKeycloak()
-		}); err != nil {
-			return err
-		}
-		if !m.cfg.signOnVerified {
-			return &pause{fmt.Sprintf("the salt is in place and release %s reconciled; the salt in force before it is kept in %s. Sign on through every Keycloak client of region %s (each console and application that signs on through Keycloak), then run this command again with -sign-on-verified; if a sign-on fails, run it again with -sign-on-failed to put the salt before it back", m.cfg.keycloakRelease, m.oldSaltPath(), m.cfg.region)}
-		}
-		if err := shred(m.oldSaltPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		m.logf("sign-on is verified: the salt before the step is shredded from %s", m.oldSaltPath())
-		if m.cfg.finalRegion {
-			return shred(m.saltPath())
-		}
-		return nil
-	})
-}
-
-const saltKey = "KEYCLOAK_CLIENT_SECRET_SALT"
-
-func (m *migration) oldSaltPath() string { return m.path("keycloak-salt-old") }
-
-// keepOldSalt copies the salt in force before the step, or the mark of its absence, to the
-// work directory once, so that a failed sign-on can put it back without a restore of etcd.
-func (m *migration) keepOldSalt() error {
-	if _, err := os.Stat(m.oldSaltPath()); err == nil {
-		return nil
-	}
-	out, err := m.k.Out("-n", m.cfg.saltNS, "get", "secret", m.cfg.saltSecret, "-o", "json")
-	if err != nil {
-		return fmt.Errorf("secret %s/%s, from which release %s reads the salt, could not be read: %w", m.cfg.saltNS, m.cfg.saltSecret, m.cfg.keycloakRelease, err)
-	}
-	var s struct {
-		Data map[string]string `json:"data"`
-	}
-	if err := json.Unmarshal(out, &s); err != nil {
-		return fmt.Errorf("secret %s/%s is not JSON", m.cfg.saltNS, m.cfg.saltSecret)
-	}
-	old := absentMark
-	if v, ok := s.Data[saltKey]; ok {
-		raw, err := base64.StdEncoding.DecodeString(v)
-		if err != nil {
-			return fmt.Errorf("secret %s/%s holds no readable salt", m.cfg.saltNS, m.cfg.saltSecret)
-		}
-		old = string(raw)
-		m.hide(old)
-	}
-	if err := writeSecret(m.oldSaltPath(), []byte(old)); err != nil {
-		return err
-	}
-	m.logf("the salt in force before this step is kept in %s until sign-on is verified", m.oldSaltPath())
-	return nil
-}
-
-// restoreSalt puts the salt before the step back after a failed sign-on and reconciles
-// Keycloak; the next run without -sign-on-failed applies the new salt again.
-func (m *migration) restoreSalt() error {
-	if !m.st.Done["kc-salt"] {
-		return errors.New("-sign-on-failed: the new salt is not in place in this region; there is nothing to put back")
-	}
-	data, err := readFile(m.oldSaltPath())
-	if err != nil {
-		return fmt.Errorf("-sign-on-failed: the salt before the step is not in %s: %w", m.oldSaltPath(), err)
-	}
-	old := string(data)
-	m.hide(old)
-	if old == absentMark {
-		_, err = m.k.Out("-n", m.cfg.saltNS, "patch", "secret", m.cfg.saltSecret, "--type=json", `-p=[{"op":"remove","path":"/data/`+saltKey+`"}]`)
-	} else {
-		err = m.apply(secretManifest(m.cfg.saltNS, m.cfg.saltSecret, map[string]string{saltKey: old}))
-	}
-	if err != nil {
-		return err
-	}
-	if err := m.reconcileKeycloak(); err != nil {
-		return err
-	}
-	m.st.Done["kc-salt"] = false
-	if err := m.save(); err != nil {
-		return err
-	}
-	return &pause{fmt.Sprintf("the salt before the step is back in secret %s/%s and release %s reconciled; etcd was not restored. Sign-on works as before the step; find why it failed with the new salt, then run this command again without -sign-on-failed to apply the new salt again", m.cfg.saltNS, m.cfg.saltSecret, m.cfg.keycloakRelease)}
-}
-
-// reconcileKeycloak asks Flux to reconcile the Keycloak release and waits until it did.
-func (m *migration) reconcileKeycloak() error {
-	at := m.d.now().UTC().Format(time.RFC3339Nano)
-	if _, err := m.k.Out("-n", m.cfg.saltNS, "annotate", "helmrelease", m.cfg.keycloakRelease, "reconcile.fluxcd.io/requestedAt="+at, "--overwrite"); err != nil {
-		return err
-	}
-	return m.poll("release "+m.cfg.keycloakRelease+" reconciled", func() error { return m.reconciled(at) })
-}
-
-func (m *migration) reconciled(at string) error {
-	out, err := m.k.Out("-n", m.cfg.saltNS, "get", "helmrelease", m.cfg.keycloakRelease, "-o", "json")
-	if err != nil {
-		return err
-	}
-	var hr struct {
-		Status struct {
-			LastHandledReconcileAt string `json:"lastHandledReconcileAt"`
-			Conditions             []struct {
-				Type    string `json:"type"`
-				Status  string `json:"status"`
-				Message string `json:"message"`
-			} `json:"conditions"`
-		} `json:"status"`
-	}
-	if err := json.Unmarshal(out, &hr); err != nil {
-		return err
-	}
-	if hr.Status.LastHandledReconcileAt != at {
-		return errors.New("the reconcile request is not handled yet")
-	}
-	for _, c := range hr.Status.Conditions {
-		if c.Type == "Ready" {
-			if c.Status == "True" {
-				return nil
-			}
-			return fmt.Errorf("condition Ready is %s: %s", c.Status, c.Message)
-		}
-	}
-	return errors.New("no Ready condition")
 }
 
 // check runs the trust-root check of check-live-trust-root and waits until every

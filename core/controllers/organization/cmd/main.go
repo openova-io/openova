@@ -303,6 +303,13 @@ func main() {
 
 	// Decision record 0027 R2: every repository, and the system webhook, on each follower region too.
 	giteaClient := gitea.MustNewWithFollowers(giteaURL, giteaToken, os.Getenv)
+	// ACC-639: the id of the single sign-on source at the Git server, which
+	// binds a person's account to the sign-in.
+	gitSignInSource, err := controller.GitSignInSourceFromEnv(os.Getenv)
+	if err != nil {
+		log.Error(err, "sign-in source of the Git server")
+		os.Exit(2)
+	}
 	// The follower reconcile, the safety net of that copy: every repository of
 	// the writer on every follower with its push mirror, once per interval (the
 	// chart sets GITEA_FOLLOWER_RECONCILE_INTERVAL), on the leader only.
@@ -392,6 +399,7 @@ func main() {
 		AgentSpaceEnabled:         agentSpaceEnabled,
 		GiteaClient:               giteaClient,
 		GitWriter:                 gitWriter,
+		GitSignInSource:           gitSignInSource,
 		HostCluster:               hostCluster,
 		EnvRegionProvider:         envRegionProvider,
 		EnvRegionCode:             envRegionCode,

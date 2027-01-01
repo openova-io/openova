@@ -26,3 +26,16 @@ func (s *Store) PaidOrderOfTenant(ctx context.Context, tenantID string) (*Order,
 	}
 	return s.GetOrder(ctx, id)
 }
+
+// HoldsPayment says whether an order of the Organization is paid and its money
+// is not back yet. Unlike PaidOrderOfTenant it counts an order whose pay-back
+// has begun: nobody may launch that one, but its pay-back still needs the record
+// of the Organization, which is closed before the money moves (pay_back.go). A
+// read error is an error, never "no".
+func (s *Store) HoldsPayment(ctx context.Context, tenantID string) (holds bool, err error) {
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM orders WHERE tenant_id = $1 AND status = 'completed')`, tenantID).Scan(&holds); err != nil {
+		return false, fmt.Errorf("store: does billing hold a payment of %s: %w", tenantID, err)
+	}
+	return holds, nil
+}

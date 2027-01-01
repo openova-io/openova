@@ -247,13 +247,7 @@ func usesMap(t *testing.T, path string) []string {
 // GITHUB_TOKEN). The repository's workflows are not in the runner's deploy build (scripts/ci-runner
 // alone): there the test is skipped.
 func TestEveryWorkflowOfPushModeIsAcceptedThroughTheTool(t *testing.T) {
-	tree, err := filepath.Abs("../../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(tree, ".github", "workflows")); err != nil {
-		t.Skipf("no repository around scripts/ci-runner (the deploy build): %v", err)
-	}
+	tree := repoTree(t)
 	if _, err := exec.LookPath("yq"); err != nil {
 		t.Skipf("yq is not on this host: %v", err)
 	}

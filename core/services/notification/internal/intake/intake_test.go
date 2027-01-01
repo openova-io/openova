@@ -58,7 +58,7 @@ func (testCallers) Authenticate(_ context.Context, bearer string) (caller.Caller
 	case "child-a", "child-b":
 		return caller.Caller{ID: bearer, Kind: caller.Sovereign, DisplayName: "Example"}, nil
 	case "product-a", "product-b":
-		return caller.Caller{ID: "organization/acme/" + bearer, Kind: caller.Organization, DisplayName: bearer}, nil
+		return caller.Caller{ID: "organization/acme/" + bearer, Kind: caller.Organization, Account: "uid-" + bearer, DisplayName: bearer}, nil
 	case "suspended":
 		return caller.Caller{ID: bearer}, caller.ErrSuspended
 	case "forbidden":
