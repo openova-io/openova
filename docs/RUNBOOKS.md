@@ -2087,7 +2087,7 @@ Alert `EventOutboxStandsStill`. An event that a service wrote with its own chang
    P=$(kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}')
    kubectl -n <namespace> exec $P -c postgres -- psql -d <database> -c "select id, subject, created_at, attempts, last_error from event_outbox where published_at is null order by created_at, id limit 5"
    ```
-2. `attempts` stays 0: the relay does not run. Look at the pods of the service that owns the database (billing for `org_billing`) and at their log.
+2. `attempts` stays 0: the relay does not run. Look at the pods of the service that owns the database (billing for `org_billing`, the Organization service for `org_organizations`) and at their log.
 3. `attempts` grows: `last_error` is the event bus's own answer. No responders or a timeout: repair the bus or the path to it. A refusal of the subject: the stream does not carry it, or the service may not publish it.
 4. Never delete the row and never set `published_at` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign.
 5. The proof: the query of step 1 returns no row, and the alert ends by itself.
@@ -2165,7 +2165,7 @@ tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSche
 
 ### 2.49 Will the move of the Organizations succeed
 
-A later release moves the records of the Organizations and of their members from the document store into a PostgreSQL database of their own ([decision record 0049](adr/0049-organization-records-change-in-one-postgresql-transaction.md)). This release rehearses it: after each start, once it is ready, the Organization service copies every record into that database, compares each copy with its document, and takes all of it back in the same transaction. No record changes, no store is switched, and the service does not wait for it. A rehearsal ends after ten minutes at the latest. Which store the service works on is not the rehearsal's affair: see "Which store holds the Organizations" below.
+The records of the Organizations and of their members move from the document store into a PostgreSQL database of their own ([decision record 0049](adr/0049-organization-records-change-in-one-postgresql-transaction.md)). A sovereign-admin turns that on (2.50). Until then the service rehearses it: after each start, once it is ready, the Organization service copies every record into that database, compares each copy with its document, and takes all of it back in the same transaction. No record changes, no store is switched, and the service does not wait for it. A rehearsal ends after ten minutes at the latest. Which store the service works on is not the rehearsal's affair: see "Which store holds the Organizations" below.
 
 1. Read the result in the log of the service: one line for each finding, and the end as the last line.
    ```
@@ -2177,17 +2177,17 @@ A later release moves the records of the Organizations and of their members from
    | `result` | It means | Do |
    |---|---|---|
    | `would_succeed` | every record was copied and found again as it was | nothing; `duration_seconds` is about how long the move will take |
-   | `would_fail` | at least one finding has `stops_the_move: true`, or the tables hold records that no move put there | step 3, before the release that moves |
+   | `would_fail` | at least one finding has `stops_the_move: true`, or the tables hold records that no move put there | step 3, before the move is turned on |
    | `not_finished` | the database or the documents did not answer, another rehearsal was under way, or the time was over; it says nothing about the move | mend what `reason` names, then step 5 |
    | `not_run` | the service has no database to rehearse in, or the marker says the move was made | see step 4 for the first. For the second nothing, unless `store_in_use` is still `documents`: then step 5 |
    | `running` | it has not ended | read again |
 
    `store_in_use` is the store this process chose at its start. `store_marked` is what the marker in the new database says: `documents` until the move was made, and empty when it could not be read.
-3. `findings` names each kind with its full `count` and the first 100 records by their ids. For each table, `read` is `copied` + `left_out` + `failed`.
+3. `findings` names each kind with its full `count` and the first 100 records by their ids. For each table, `read` is `copied` + `left_out` + `merged` + `failed`.
 
    | `kind` | Stops the move | It means |
    |---|---|---|
-   | `second_row_of_a_person` | yes | a person is a member of one Organization twice. `id` is the row that does not fit, `other_id` the one that was copied. Nothing chooses between them for you: compare their roles |
+   | `second_row_of_a_person` | no | a person is a member of one Organization twice. The move keeps one row, with the higher of the two roles (owner, then admin, then every other), and counts the other under `merged`. `id` is the row that came second, `other_id` the one that was there first. If the higher role is not meant, correct it before the move |
    | `refused` | yes | the tables do not take the record as it is; `fields` names what is wrong with it, where that is known |
    | `organization_not_copied` | yes | a member of an Organization that is itself among the findings; settle that one |
    | `different`, `lost`, `rows_too_many` | yes | the copy is not the document. This is a fault of the program or of the database, not of the record: report it with the ids |
@@ -2199,17 +2199,47 @@ A later release moves the records of the Organizations and of their members from
 5. To rehearse again, restart the service: `kubectl -n org-services rollout restart deploy/organizations`.
 6. Each rehearsal writes the records into the database's log before it takes them back, so they pass through its archive too. They stay there as long as the archive keeps its log.
 
-**Which store holds the Organizations.** The marker of a finished move, the one row of the table `organizations_moved` in the new database, says it. The service reads it once, at each start, before it serves: with the marker it works on PostgreSQL, without it on the documents. Nothing in this release writes the marker, so an installation stays on the documents. Its log says `the store of the organizations is chosen`, with `store_in_use`. A marker that appears while the service runs is taken at the next start.
+**Which store holds the Organizations.** The marker of a finished move, the one row of the table `organizations_moved` in the new database, says it. The service reads it once, at each start, before it serves: with the marker it works on PostgreSQL, without it on the documents. Only the move writes the marker (2.50), so without it an installation stays on the documents. Its log says `the store of the organizations is chosen`, with `store_in_use`. A process that began on the documents before the move is refused its next write; it then ends, and its next start works on PostgreSQL.
 
 The service never guesses. Where it has a connection to the new database, it does not start before that database has said which store is true. It asks six times in about two and a half minutes, then ends with `the service does not start`, and the pod begins again. The sentence names the cause:
 
 | The log says | Do |
 |---|---|
 | no connection, no answer, or no login | bring the database of step 4 back; the service then starts by itself |
-| `a move of the organizations is under way` | wait for its end |
+| `a move of the organizations is under way` | wait for its end, ten minutes at most |
 | `is not in the form this release knows` | a later release made this marker. Go back to that release. Never change or delete the table |
 | `the tables are not there` | the marker is there and the records are not. Restore the database; never delete the marker to get the service up, because the documents are an old state from the move on |
 | `is configured in part only` | the environment of the Deployment is not as the chart renders it: reconcile the release |
+
+### 2.50 Moving the Organizations into their own database
+
+The value `orgPostgres.moveOrganizations: true` of the platform chart makes the move at the next start of the Organization service, in its init container `move-organizations`, before the service serves. It is off unless you set it. **There is no way back to the documents**: from the move on they are an old state, a fault is repaired forward, and turning the value off again undoes nothing.
+
+Before you turn it on, all of this is true:
+
+1. The installation has run the release that knows both stores, the one with the rehearsal, before this upgrade. The kit rolls a failed upgrade back by itself, and it must lead to an image that reads the marker. An older image shows the state at the move and is refused every change.
+2. The rehearsal (2.49) says `would_succeed` on this installation, and its `duration_seconds` is far below ten minutes, the limit of the move.
+3. A backup of the database cluster that holds both stores was restored once into a new cluster, and the service started on it and found no difference.
+4. A fresh backup was completed after the last upgrade and before the move. It is there against damage; restoring it gives up every change since.
+
+Nobody can change an Organization while the move runs, and the storefront's Organization pages do not answer until the service serves again: about the duration of the rehearsal.
+
+Read the result in the log of the init container:
+```
+kubectl -n org-services logs deploy/organizations -c move-organizations --tail=-1
+```
+
+| The log says | It means | Do |
+|---|---|---|
+| `the move of the organizations` with `result` `moved` | PostgreSQL is the store | look for `store_in_use` `tables` in the log of the service |
+| `result` `not_moved`, then `was taken back whole` | nothing changed, the service runs on the documents; `reason` and `findings` say why, as in 2.49 | settle it, then restart the service: each start tries again |
+| `are closed and the move has not come to its end` | it stopped between its two commits. Neither store takes changes, and no record is lost | nothing: the next start goes on and ends it, also with the value off. If it stays, `reason` names what stands in the way |
+| `no longer gives the service its connection` | the Organizations have moved, and the connection to their database was taken out of the chart's values | give it back: `orgPostgres.cluster.enabled: true`, or `orgPostgres.externalHost` on a shared instance in the namespace `orgPostgres.sharedNamespace` |
+| `gave no answer that can be used`, `does not answer` | a database is not there, or the marker has an unknown form. The start waited about two and a half minutes and ended; the Pod begins again | as in 2.49, "Which store holds the Organizations" |
+
+**After the move.** The two old tables refuse every write, of every release, with a sentence that says so. The CronJob `organizations-erase-old-documents` erases every hour the old documents of Organizations that were deleted and of members who were removed, and is the one writer that the refusal lets through. The rest of the old documents goes one release later. The events of the Organizations now leave through the outbox of their database: 2.41 is its alert.
+
+**A restored backup.** A backup holds both databases at one moment, so it also holds the truth about the store. One from before the move brings back the documents as the store and no marker; one from after it brings back marker, tables and refusal. Restore the cluster whole, never one of the two databases alone.
 
 ## §3 — Blueprint authoring
 

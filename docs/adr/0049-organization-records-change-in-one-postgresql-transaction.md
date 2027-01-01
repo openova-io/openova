@@ -2,6 +2,7 @@
 
 Status: Accepted
 Date: 2026-12-28
+Amended: 2027-01-02 (step 6, the last section)
 
 ## Context
 
@@ -165,3 +166,29 @@ The task SVC-632 as one piece is larger than size M. These are eight steps; each
 - Connecting the storefront's services to the shared pair needs a task, after CTL-624.
 - The catalog keeps "the last write wins" between two administrators. That is accepted for now.
 - How long the copy takes on a large installation is not known; step 5 measures it.
+
+## Amendment, 2027-01-02: how step 6 is built (SVC-642)
+
+The decision stands. This section settles what it left open and where the code differs from a sentence above.
+
+**Two rules that were open.**
+
+1. **A person who is a member of one Organization twice gets one row.** The documents allow two rows with the same user id. The move writes one of them, with the higher of the two roles (owner above admin above every other), and counts each such case in its report under `merged`. So *merged* is a third set beside *copied* and *left out*. After the move the unique index keeps it at one row per person and Organization, so removing a member always ends that person's access.
+2. **A start without an answer never falls back to the documents.** If the database does not answer, or the marker has a form this release does not know, the start tries for about two and a half minutes and ends; the Pod begins again.
+
+**Where the move runs.** In an init container of the service, `move-organizations`, and not in the service itself. The refusal is a trigger on tables that belong to the login which the other services share, and the running service must not hold that login. The init container runs before every start, also when the move is off and when the chart gives the service no connection to the new database:
+- with the marker, it puts a missing refusal back and lets the service start;
+- a refusal without a marker is brought to its end, whether the value is on or off;
+- a refusal on an installation whose connection to the new database was taken out of the chart's values ends the start with a sentence that names the value. The old tables are the only place that still knows of the move then.
+
+**The locks.** The move holds the store's advisory lock alone, from before its first step until the marker is committed; each start shares it while it reads the marker. The rehearsal shares it too, so neither runs beside the other. Both take the lock of the rehearsals first: a waiting move then never keeps a service from its start.
+
+**The documents held still.** The copy reads the documents through the document database while the refusal's transaction holds back every writer. So the numbers must agree exactly, and a record that appears meanwhile is a fault and ends the move. A write that waits for the move holds one of the 50 connections that the document database has for all its users; measured with 150 writers, the copy could read nothing more, and no other service could either. So the move ends each such write after about a quarter of a second: it gets an error and nothing of it is written.
+
+**A process that began on the documents.** It learns of the move at its next write: the database refuses it, and the service ends and starts again on the new store. The request that was refused gets an error and is not accepted.
+
+**The hourly cleanup** is a CronJob with the same image, `organizations-erase-old-documents`, and not a clock inside the service, for the reason of the shared login.
+
+**The first aid ends with the store it protected.** In PostgreSQL the row lock holds two changes apart, and the lock in the process's memory belongs to the documents only. The chart keeps one replica and its strategy as long as an installation can still run on the documents.
+
+**The value is off.** `orgPostgres.moveOrganizations` is `false` in the release that brings this step, because of the five conditions above; `docs/RUNBOOKS.md` 2.50 says them for a sovereign-admin. No new event subject is needed: the four subjects are in contract C3 and in the shared relay since step 5, so an upgrade that is rolled back leads to a relay that knows them.
