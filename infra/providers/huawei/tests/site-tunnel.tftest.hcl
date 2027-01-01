@@ -75,13 +75,6 @@ override_resource {
   }
 }
 
-override_resource {
-  target = random_password.keycloak_client_secret_salt
-  values = {
-    result = "SEC060saltSEC060saltSEC060saltSEC060saltSEC060sa"
-  }
-}
-
 # SEC-152: the seal key of the control-plane cloud-init is unknown at plan
 # too; the same fixed key as tests/multi_region.tftest.hcl.
 override_resource {

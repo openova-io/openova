@@ -174,6 +174,12 @@ func TestFinalizerPatch_EveryWriteIsMetadataOnly(t *testing.T) {
 			want:   []string{holdFinalizer},
 		},
 		{
+			name:   "remove git-members",
+			delete: true,
+			seed:   []string{holdFinalizer, GitMembersFinalizer},
+			want:   []string{holdFinalizer},
+		},
+		{
 			name:   "remove per-org-realm",
 			delete: true,
 			seed:   []string{holdFinalizer, PerOrgRealmFinalizer},
@@ -301,14 +307,14 @@ func TestReconcileWithoutIdentity_ReachesProvisioning(t *testing.T) {
 			t.Errorf("an Organization write other than a patch: %+v", w)
 		}
 	}
-	if len(writes) != 3 {
-		t.Errorf("want 3 finalizer patches, got %d: %+v", len(writes), writes)
+	if len(writes) != 4 {
+		t.Errorf("want 4 finalizer patches, got %d: %+v", len(writes), writes)
 	}
 	var stored orgapi.Organization
 	if err := r.Get(context.Background(), req.NamespacedName, &stored); err != nil {
 		t.Fatalf("read the Organization back: %v", err)
 	}
-	for _, f := range []string{IacBootstrapFinalizer, PerOrgRealmFinalizer, TenantNetworkingFinalizer} {
+	for _, f := range []string{IacBootstrapFinalizer, PerOrgRealmFinalizer, TenantNetworkingFinalizer, GitMembersFinalizer} {
 		if !containsFinalizer(stored.Finalizers, f) {
 			t.Errorf("finalizer %s missing: %v", f, stored.Finalizers)
 		}

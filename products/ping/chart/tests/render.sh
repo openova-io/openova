@@ -408,7 +408,6 @@ is "G1 its arguments" "$(j on 'one("Deployment"; "ping-gate").spec.template.spec
 --oidc-issuer-url=https://auth.example.com/realms/acme
 --client-id=ping-default-2f3d8729
 --client-secret-file=/run/secrets/ping/gate-client
---code-challenge-method=S256
 --cookie-secret-file=/run/secrets/ping/gate-cookie
 --redirect-url=https://ping-office.acme.example.com/oauth2/callback
 --upstream=http://ping-config/config
@@ -428,6 +427,7 @@ is "G1 its arguments" "$(j on 'one("Deployment"; "ping-gate").spec.template.spec
 --skip-provider-button=true
 --reverse-proxy=true
 --whitelist-domain=ping-office.acme.example.com"
+is "G1 PKCE is set once, in its environment, and by no argument" "$(j on 'one("Deployment"; "ping-gate").spec.template.spec.containers[0] | (.env | tostring) + " " + ([.args[] | select(test("challenge"))] | length | tostring)')" '[{"name":"OAUTH2_PROXY_CODE_CHALLENGE_METHOD","value":"S256"}] 0'
 j on 'one("ConfigMap"; "ping-gate-sso-registration").data["client.json"]' >"$TMP/client.json"
 is "G2 the client is public with PKCE, the code flow alone and one exact redirect" "$(jq -r '[.clientId, .publicClient, .standardFlowEnabled, .directAccessGrantsEnabled, .implicitFlowEnabled, .serviceAccountsEnabled, .attributes["pkce.code.challenge.method"], (.redirectUris | join(",")), (.webOrigins | join(","))] | map(tostring) | join(" ")' "$TMP/client.json")" "ping-default-2f3d8729 true true false false false S256 https://ping-office.acme.example.com/oauth2/callback https://ping-office.acme.example.com"
 is "G2 it is registered in the realm of the staff" "$(j on 'one("ConfigMap"; "ping-gate-sso-registration") | .metadata.labels["sso.openova.io/app-registration"] + " " + .metadata.labels["catalyst.openova.io/org-slug"] + " " + .data.realm')" "ping-default-2f3d8729 acme acme"

@@ -30,15 +30,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/decisionnumber"
 )
 
 const name = "no-decision-numbers"
-
-// mention is the word ruling with the number of a decision after it.
-var mention = regexp.MustCompile(`(?i)\brulings?\s*(?:#\s*)?[0-9][0-9-]*`)
 
 // excluded names each file this guard does not judge, with its reason.
 var excluded = map[string]string{
@@ -99,7 +97,7 @@ func judge(root string, files []string) ([]string, int) {
 			continue
 		}
 		read++
-		locs := mention.FindAllIndex(data, -1)
+		locs := decisionnumber.Mention.FindAllIndex(data, -1)
 		if _, ok := excluded[f]; ok {
 			seen[f] = true
 			clean[f] = len(locs) == 0

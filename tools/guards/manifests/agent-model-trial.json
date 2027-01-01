@@ -1,0 +1,3 @@
+{
+  "elsewhere": "no guard: products/agenity/Containerfile builds it into the workspace image, whose chart runs it as the model trial"
+}

@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T14:30:13Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2027-01-01T19:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,17 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-01T17:24 | [#12060](https://github.com/openova-io/openova/pull/12060) | #7087 | fix(kit): the platform slot declares the namespace its relea |
+| 2027-01-01T16:05 | [#12058](https://github.com/openova-io/openova/pull/12058) | #12047 | docs(plan): the ioGrid catalog ticket may update the API's c |
+| 2027-01-01T17:36 | [#12057](https://github.com/openova-io/openova/pull/12057) | #7087 | fix(ci): only the job that starts a Keycloak requires its in |
+| 2027-01-01T18:46 | [#12051](https://github.com/openova-io/openova/pull/12051) | #7087 | feat(cinova): an install package for Cinova, the service beh |
+| 2027-01-01T17:39 | [#12050](https://github.com/openova-io/openova/pull/12050) | #7087 | feat(ping): an install package for Ping, payments between pe |
+| 2027-01-01T18:42 | [#12049](https://github.com/openova-io/openova/pull/12049) | #7087 | fix(provisioning): each Organization's events leave in order |
+| 2027-01-01T15:08 | [#12048](https://github.com/openova-io/openova/pull/12048) | #7087 | docs(plan): the Valkey catalog item carries its merge commit |
+| 2027-01-01T15:03 | [#12047](https://github.com/openova-io/openova/pull/12047) | #11978 | docs(plan): the three product catalog tickets may add their  |
+| 2027-01-01T18:37 | [#12046](https://github.com/openova-io/openova/pull/12046) | #11968 | fix(secrets): no provider pack makes the former sign-in seed |
+| 2027-01-01T18:29 | [#12045](https://github.com/openova-io/openova/pull/12045) | #7087 | test(continuum): the bound on lease commits never costs the  |
+| 2027-01-01T17:26 | [#12043](https://github.com/openova-io/openova/pull/12043) | #11554 | fix(organization): an Organization's Git access follows its  |
 | 2027-01-01T14:01 | [#12042](https://github.com/openova-io/openova/pull/12042) | #11932 | docs(plan): 11 tasks whose work is on main carry their merge |
 | 2027-01-01T14:16 | [#12041](https://github.com/openova-io/openova/pull/12041) | #7087 | fix(services): the failover controller writes Git with its o |
 | 2027-01-01T11:17 | [#12040](https://github.com/openova-io/openova/pull/12040) | #11964 | fix(ci-runner): a run in folders of its own, one check befor |
@@ -326,17 +337,6 @@ flowchart LR
 | 2026-12-31T23:46 | [#12023](https://github.com/openova-io/openova/pull/12023) | #7087 | fix(provisioner): an installation waits and asks again when  |
 | 2026-12-31T22:44 | [#12022](https://github.com/openova-io/openova/pull/12022) | #7087 | fix(tenant): a person whose change has to wait reads a plain |
 | 2027-01-01T00:25 | [#12015](https://github.com/openova-io/openova/pull/12015) | #7087 | fix(release-cut): a commit that is cut by name is judged by  |
-| 2026-12-31T23:39 | [#12013](https://github.com/openova-io/openova/pull/12013) | #7087 | test(aws): the object-storage key keeps its place on the way |
-| 2026-12-31T21:16 | [#12012](https://github.com/openova-io/openova/pull/12012) | #7087 | fix(ci-runner): ci-gate waits for every selected job, and a  |
-| 2027-01-01T10:52 | [#12006](https://github.com/openova-io/openova/pull/12006) | #7087 | fix(supply-chain): every platform of an image is signed, lis |
-| 2026-12-31T21:56 | [#12005](https://github.com/openova-io/openova/pull/12005) | #7087 | fix(acceptance): part two of the gate judges its aged checks |
-| 2026-12-31T20:56 | [#12002](https://github.com/openova-io/openova/pull/12002) | #7087 | fix(catalyst-api): a wipe refuses the installation it runs o |
-| 2026-12-31T23:04 | [#12001](https://github.com/openova-io/openova/pull/12001) | #7087 | feat(notification): a product's notices leave from its own s |
-| 2026-12-31T19:54 | [#12000](https://github.com/openova-io/openova/pull/12000) | #7087 | fix(billing): an erased address is found in every form and w |
-| 2026-12-31T20:11 | [#11997](https://github.com/openova-io/openova/pull/11997) | #7087 | style(catalyst-api): 68 Go files take the form of gofmt |
-| 2026-12-31T19:02 | [#11996](https://github.com/openova-io/openova/pull/11996) | #7087 | docs(plan): 31 new tasks from the night's second readers, an |
-| 2026-12-31T19:46 | [#11994](https://github.com/openova-io/openova/pull/11994) | #7087 | fix(catalyst-api): the API's own sign-in mail keeps the code |
-| 2026-12-31T21:49 | [#11992](https://github.com/openova-io/openova/pull/11992) | #7087 | fix(sovereign-ops): the hand-over works from an archive that |
 
 ---
 
