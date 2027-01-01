@@ -64,6 +64,10 @@ func TestAChangeThatMayStillSucceedIsNotWithdrawn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	h, db, _ := changeService(t, ownersOrg())
+	offered(t, h, "applying")
+	withdrawn(t, h, db, http.StatusConflict, "being tried")
+
 	h, db, sent := changeService(t, ownersOrg())
 	withdrawn(t, h, db, http.StatusConflict, "not tried yet")
 

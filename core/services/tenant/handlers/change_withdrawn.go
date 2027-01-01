@@ -90,7 +90,7 @@ func mayWithdraw(t *store.Tenant, order string, now time.Time) error {
 		return errChangeInForce
 	case !t.OrderPending(order):
 		return errChangeNotTried
-	case p.SentAt == nil, !p.Ended, p.Doubt != nil && now.Sub(*p.Doubt) < orderOutcomeWait:
+	case !p.Ended, p.Doubt != nil && now.Sub(*p.Doubt) < orderOutcomeWait:
 		return errChangeTried
 	}
 	return nil
