@@ -283,6 +283,10 @@ func (s *s10World) remove(path string) (int, any) {
 		s.nextList = s.refuseFault
 		return cmp.Or(s.refuseStatus, http.StatusConflict), map[string]string{"error": cmp.Or(s.refuseErr, "pool-not-empty"), "field": "replicas"}
 	}
+	if s.need.drains > 0 && s.need.scaled(s) {
+		s.need.drains--
+		return http.StatusConflict, map[string]string{"error": "pool-not-empty", "field": "name", "detail": "the pool still has the nodes ip-10-0-0-1"}
+	}
 	if s.goneStatus != 0 {
 		return s.goneStatus, map[string]string{"error": "boom"}
 	}

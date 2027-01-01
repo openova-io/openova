@@ -97,13 +97,6 @@ override_resource {
 }
 
 override_resource {
-  target = random_password.keycloak_client_secret_salt
-  values = {
-    result = "SEC060saltSEC060saltSEC060saltSEC060saltSEC060sa"
-  }
-}
-
-override_resource {
   target = module.seal.random_bytes.seal
   values = {
     base64 = "c2l0ZS10dW5uZWwtdGVzdC1zZWFsLWtleS0wMTIzNDU2Nzg="

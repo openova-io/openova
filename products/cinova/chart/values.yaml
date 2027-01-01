@@ -1,0 +1,119 @@
+# Values of bp-cinova. The parameters an Application may set are the configSchema of
+# products/cinova/blueprint.yaml; the application controller writes bindings and openova.
+#
+# Everything that needs a key from outside is off until that key is stored: a pod waits for a file that
+# does not exist. The README says in which order to switch it on.
+
+global:
+  # A registry that takes the place of ghcr.io in the two images of Cinova. Empty: their own address, which
+  # the nodes of a Sovereign pull through its registry.
+  imageRegistry: ""
+
+imagePullSecrets:
+  - name: ghcr-pull
+
+# Written by the application controller: bindings.db.
+bindings: {}
+
+# The token secret, declared to platform/secrets-lib: a Job generates it in OpenBao, once.
+generatedSecrets:
+  jwt-secret: {delivery: mounted, epoch: 1, length: 64}
+
+# The model gateway: its address without /v1, because Cinova adds the path itself, and its aliases.
+models:
+  baseURL: http://model-gateway.model-gateway.svc.cluster.local:8080
+  chat: agent-fast
+  search: agent-fast
+  enrichment: agent-default
+  # How many calls the API runs at once: the share of Cinova in what the models can do. The limit lives
+  # in one process, so the API stays at one replica. The job enrich always runs one.
+  maxConcurrent: 1
+
+# The Organization's virtual key named cinova. A pod waits for a key that is switched on and not stored.
+modelKey:
+  enabled: false
+
+# The keys of outside services, by the name of the credential that a sovereign-admin stores.
+credentials:
+  tmdb: {enabled: false, name: tmdb-api-key}
+  youtube: {enabled: false, name: youtube-api-key}
+  expo: {enabled: false, name: expo-access-token}
+
+route:
+  # The public host; unset, the hostname of the Blueprint's endpoint.
+  host: ""
+  parentRef:
+    name: cilium-gateway-console
+    namespace: kube-system
+    sectionName: ""
+
+api:
+  # The platform builds and signs both images of Cinova and writes tag and digest here. Without a tag a
+  # bound release does not render.
+  image: {repository: ghcr.io/openova-io/openova/cinova-api, tag: "", digest: ""}
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+
+# The runs of the ingestion program: times in UTC, and what each run needs besides the bound database.
+#   keys   model-key, tmdb, youtube or expo: while one of them is switched off the job is suspended.
+#          With model-key also the gateway and the cache, which says whether somebody uses the chat
+#   extra  a key that it uses once it is there, and runs without
+#   hosts  outside the cluster, on 443: TMDB, Wikidata, Wikipedia in any language, YouTube, Expo
+ingestion:
+  image: {repository: ghcr.io/openova-io/openova/cinova-ingestion, tag: "", digest: ""}
+  # Three days are room for the first load and the first enrichment. A run that is cut goes on where
+  # it stopped.
+  activeDeadlineSeconds: 259200
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  jobs:
+    delta:
+      schedule: "0 2 * * *"
+      args: [--mode=delta, --media-type=all, --country=US]
+      keys: [tmdb]
+      hosts: [api.themoviedb.org, query.wikidata.org, www.wikidata.org, "*.wikipedia.org"]
+    # After 05:00, when the machines no longer restart for updates.
+    full:
+      schedule: "0 5 * * 0"
+      args: [--mode=full, --media-type=all, --country=US, --min-votes=100, --min-popularity=1]
+      keys: [tmdb]
+      hosts: [api.themoviedb.org, files.tmdb.org, query.wikidata.org, www.wikidata.org, "*.wikipedia.org"]
+    enrich:
+      schedule: "0 6 * * *"
+      args: [--mode=enrich-only, --media-type=all]
+      keys: [model-key]
+    # The portrait trailers, without which Reels shows nothing. YouTube gives the new quota of the day at
+    # 07:00 or 08:00.
+    vertical-trailers:
+      schedule: "30 8 * * *"
+      args: [--mode=vertical-trailers]
+      keys: [youtube]
+      hosts: [www.googleapis.com]
+    notify:
+      schedule: "0 17 * * *"
+      args: [--mode=notify]
+      keys: [tmdb]
+      extra: [expo]
+      hosts: [api.themoviedb.org, exp.host]
+
+# The cache: an Application of bp-valkey-instance, ordered beside this one in the same namespace. Everything
+# in it may be lost.
+cache:
+  # The name of its Helm release, for example sessions-rtz-a. Required once the database is bound.
+  instance: ""
+
+# Where the API and the jobs send traces and metrics, over OTLP gRPC: the collector of the cluster
+# (bp-opentelemetry), http://<service>.<namespace>.svc.cluster.local:<port>. Without it they lose them and
+# go on. Empty: they send nothing. Their log is JSON on standard output.
+telemetry:
+  endpoint: http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4317
+
+networkPolicy:
+  enabled: true
+
+functionTest:
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {cpu: 200m, memory: 64Mi}

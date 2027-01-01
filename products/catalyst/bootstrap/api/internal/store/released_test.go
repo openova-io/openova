@@ -79,3 +79,58 @@ func TestSaveRefusesAFullRecordOfAReleasedChild(t *testing.T) {
 		}
 	}
 }
+
+// TestSaveFreesTheKeyOfATombstoneOnce (CTL-634): the one change of a released
+// record a Store takes is the fingerprint of its cloud key taken off with the
+// time written, also after a restart; nothing else beside it, not without the
+// time, not a second time and never back.
+func TestSaveFreesTheKeyOfATombstoneOnce(t *testing.T) {
+	const id = "0123456789abcdef"
+	at, later := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	tomb := Record{ID: id, Status: StatusReleased, OwnerEmail: "owner@example.org", Custody: Custody{ReleasedAt: &at},
+		Request: RedactedRequest{SovereignFQDN: "c.omani.works", CloudCredentialFingerprint: map[string]string{"aws": "f1"}}}
+	freed := tomb
+	freed.Request.CloudCredentialFingerprint, freed.Custody.CredentialFreedAt = nil, &at
+
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(tomb); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(name string, rec Record) {
+		t.Helper()
+		if err := s.Save(rec); err == nil || !strings.Contains(err.Error(), "is released") {
+			t.Errorf("%s: %v, want a refusal", name, err)
+		}
+	}
+	noTime, keeps, more := freed, freed, freed
+	noTime.Custody.CredentialFreedAt = nil
+	keeps.Request.CloudCredentialFingerprint = tomb.Request.CloudCredentialFingerprint
+	more.OwnerEmail = "other@example.org"
+	refused("no fingerprint and no time", noTime)
+	refused("a time beside the fingerprint", keeps)
+	refused("another change beside it", more)
+
+	if s, err = New(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LoadAll(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(freed); err != nil {
+		t.Fatalf("the freed tombstone: %v", err)
+	}
+	if err := s.Save(freed); err != nil {
+		t.Errorf("the freed tombstone again: %v", err)
+	}
+	again := freed
+	again.Custody.CredentialFreedAt = &later
+	refused("another time", again)
+	refused("the fingerprint back", tomb)
+	if got, err := s.Load(id); err != nil || len(got.Request.CloudCredentialFingerprint) != 0 || got.Custody.CredentialFreedAt == nil || !got.Custody.CredentialFreedAt.Equal(at) {
+		t.Errorf("the record on disk: %+v %v", got, err)
+	}
+}

@@ -58,6 +58,9 @@ spec:
             {{- with include "mops.openbao.storeAddress" $ }}
             - {{ printf "--openbao-address=%s" . | quote }}
             {{- end }}
+            {{- with .Values.workers.hostedRewrites }}
+            - {{ printf "--hosted-rewrites=%s" (. | toJson) | quote }}
+            {{- end }}
             {{- with .Values.events.natsURL }}
             - {{ printf "--nats-url=%s" . | quote }}
             {{- end }}

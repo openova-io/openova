@@ -24,18 +24,23 @@ package handlers
 // Organization, and nobody else's. Step 1 waits for no broker: the console shows
 // an end although its event has not left.
 //
-// What sends a waiting row again is an event, never a clock:
+// What sends a waiting row again is an event:
 //
 //   - the received event that caused it: that one is acknowledged only when no
 //     answer to it waits any more (consume), so the broker delivers it again;
 //   - the start of a process (RunOutbox);
 //   - a notice of Handler.Wake: the broker's or the store's connection is back;
 //   - the next event this process sends after one was refused: the broker takes
-//     events again (sentAgain).
+//     events again (sentAgain);
+//   - the refusal itself: it asks for one more look outboxRetry later
+//     (tryAgainLater). A broker can refuse and take events again while its
+//     connection stays, and then nobody gives a notice.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -55,6 +60,8 @@ type outboxStore interface {
 	WaitingOutgoing(ctx context.Context, organization string) ([]store.Outgoing, error)
 	OrganizationsWaiting(ctx context.Context, cause string) ([]string, error)
 	FinishOutgoing(ctx context.Context, id, outcome string) error
+	MarkWaiting(ctx context.Context) error
+	ForgetOutgoing(ctx context.Context, before time.Time) (int64, error)
 }
 
 // Wake asks RunOutbox to look at the outbox. It holds one notice: a notice that
@@ -131,6 +138,9 @@ const (
 	storeTimeout   = 10 * time.Second
 	// outboxSenders is how many Organizations are served at the same time.
 	outboxSenders = 8
+	// outboxRetry is the pause after a refusal. An event leaves within one minute
+	// of the broker taking events again: this pause, and the look that follows.
+	outboxRetry = 30 * time.Second
 )
 
 // ending says what an event tells: the end of a Job, the end of a provision, or
@@ -158,6 +168,18 @@ func causeOf(ctx context.Context) string {
 	return id
 }
 
+// markEarlier makes the waiting rows of an earlier version visible to the list
+// that follows. While the service is replaced, that version still writes rows
+// without a mark, and a later event of the same Organization must not leave
+// before them. It reads the whole outbox, so it ends with the first
+// forgetFinished.
+func (h *Handler) markEarlier(ctx context.Context) error {
+	if h.alone.Load() {
+		return nil
+	}
+	return h.outbox().MarkWaiting(ctx)
+}
+
 // consume handles a received event. An error leaves it unacknowledged, so that
 // it comes again: the handler's own, or an answer the broker did not accept.
 func (h *Handler) consume(ctx context.Context, event *events.Event, handle func(context.Context, *events.Event) error) error {
@@ -167,6 +189,9 @@ func (h *Handler) consume(ctx context.Context, event *events.Event, handle func(
 	}
 	if event.ID == "" {
 		return nil
+	}
+	if err := h.markEarlier(ctx); err != nil {
+		return err
 	}
 	waiting, err := h.outbox().OrganizationsWaiting(ctx, event.ID)
 	if err != nil {
@@ -238,6 +263,7 @@ func (h *Handler) keep(k keeping) bool {
 	if err != nil {
 		slog.Error("an end is not kept yet; it is kept when the store answers again", "end", k.what, "error", err)
 		h.unkept.add(k)
+		h.tryAgainLater()
 	}
 	return err == nil
 }
@@ -249,6 +275,7 @@ func (h *Handler) sendOrganization(ctx context.Context, organization string) (er
 	defer func() {
 		if err != nil {
 			h.held.Store(true)
+			h.tryAgainLater()
 		}
 	}()
 	lock, _ := h.sending.LoadOrStore(organization, &sync.Mutex{})
@@ -257,6 +284,9 @@ func (h *Handler) sendOrganization(ctx context.Context, organization string) (er
 
 	listCtx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
+	if err := h.markEarlier(listCtx); err != nil {
+		return err
+	}
 	rows, err := h.outbox().WaitingOutgoing(listCtx, organization)
 	if err != nil {
 		return err
@@ -311,12 +341,30 @@ func (h *Handler) sentAgain() {
 	}
 }
 
+// tryAgainLater asks for one look after a pause. However many events are refused
+// meanwhile, one look is on its way; while nothing is refused, none is.
+func (h *Handler) tryAgainLater() {
+	if h.retrying.CompareAndSwap(false, true) {
+		time.AfterFunc(cmp.Or(h.retryAfter, outboxRetry), func() {
+			h.retrying.Store(false)
+			h.Wake.Notice()
+		})
+	}
+}
+
 // writeEnd writes the end a row carries to the Job or the provision it ends. It
 // answers false when the end is nobody's news: the launch was refused, or a
-// newer one took its place, and its owner already has the reason.
+// newer one took its place, and its owner already has the reason. A Job that has
+// no record any more has no place for its end: the end is told, and the later
+// events of its Organization do not wait for a record that never comes back.
 func (h *Handler) writeEnd(ctx context.Context, row *store.Outgoing) (bool, error) {
 	if row.Job != nil {
-		return true, h.jobs().UpdateJob(ctx, row.Job.ID, row.Job)
+		err := h.jobs().UpdateJob(ctx, row.Job.ID, row.Job)
+		if errors.Is(err, store.ErrNoJob) {
+			slog.Warn("a job ended and has no record any more: its end is told all the same", "job_id", row.Job.ID, "tenant_id", row.Organization)
+			err = nil
+		}
+		return true, err
 	}
 	if row.Provision == nil {
 		return true, nil
@@ -346,8 +394,10 @@ func (h *Handler) writeEnd(ctx context.Context, row *store.Outgoing) (bool, erro
 }
 
 // RunOutbox sends what waits in the outbox, at once and then at every notice of
-// Wake, until ctx ends. The first look finds what an earlier process left.
+// Wake, until ctx ends. The first look finds what an earlier process left. What
+// is finished long ago is removed beside it (forgetDaily).
 func (h *Handler) RunOutbox(ctx context.Context) {
+	h.forgetDaily(ctx, cmp.Or(h.forgetAfter, forgetFirst))
 	for {
 		for _, k := range h.unkept.take() {
 			h.keep(k)
@@ -366,10 +416,15 @@ func (h *Handler) RunOutbox(ctx context.Context) {
 func (h *Handler) sendWaiting(ctx context.Context) {
 	listCtx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
-	waiting, err := h.outbox().OrganizationsWaiting(listCtx, "")
+	err := h.markEarlier(listCtx)
+	var waiting []string
+	if err == nil {
+		waiting, err = h.outbox().OrganizationsWaiting(listCtx, "")
+	}
 	if err != nil {
 		h.held.Store(true)
-		slog.Error("the outbox cannot be read; it is read at the next notice", "error", err)
+		h.tryAgainLater()
+		slog.Error("the outbox cannot be read; it is read again later", "error", err)
 		return
 	}
 	var all sync.WaitGroup

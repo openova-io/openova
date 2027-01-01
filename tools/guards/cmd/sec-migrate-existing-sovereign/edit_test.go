@@ -251,7 +251,7 @@ func TestParseAddress(t *testing.T) {
 	if err != nil || a.Module != "module.seal" || a.Type != "random_bytes" || a.Name != "seal" || a.Key == nil || *a.Key != "r1" {
 		t.Fatalf("parseAddress = %+v, %v", a, err)
 	}
-	a, err = parseAddress("random_password.keycloak_client_secret_salt")
+	a, err = parseAddress("random_password.example")
 	if err != nil || a.Module != "" || a.Key != nil {
 		t.Fatalf("parseAddress = %+v, %v", a, err)
 	}
@@ -265,7 +265,7 @@ const stateJSON = `{"version":4,"serial":7,"resources":[
   {"index_key":"r1","attributes":{"result":"a","special":true}},
   {"index_key":"r2","attributes":{"result":"b","special":true}}]},
  {"mode":"data","type":"random_password","name":"k3s_server_token","instances":[{"index_key":"r1","attributes":{}}]},
- {"mode":"managed","type":"random_password","name":"keycloak_client_secret_salt","instances":[{"attributes":{"result":"s"}}]},
+ {"mode":"managed","type":"random_password","name":"example","instances":[{"attributes":{"result":"s"}}]},
  {"mode":"managed","module":"module.seal","type":"random_bytes","name":"seal","instances":[{"index_key":"r1","attributes":{}}]}]}`
 
 func TestPatchState(t *testing.T) {
@@ -294,7 +294,7 @@ func TestPatchState(t *testing.T) {
 	if _, err := patchState([]byte(stateJSON), `module.seal.random_bytes.seal["r1"]`, map[string]any{"keepers": map[string]string{"generation": "1"}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := patchState([]byte(stateJSON), "random_password.keycloak_client_secret_salt", nil, nil); err != nil {
+	if _, err := patchState([]byte(stateJSON), "random_password.example", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, addr := range []string{`random_password.k3s_server_token["r3"]`, "random_password.k3s_server_token", `random_bytes.seal["r1"]`} {

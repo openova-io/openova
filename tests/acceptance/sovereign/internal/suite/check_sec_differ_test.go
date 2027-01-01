@@ -14,29 +14,28 @@ import (
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
-const differSalt = "SEC060testSALTsec060testSALTsec060testSALTsec060t"
-
-// differSeed is a client secret as bp-keycloak derives it: the SHA-256 of seed, with |salt appended when salt is set.
-func differSeed(seed, salt string) string {
-	if salt != "" {
-		seed += "|" + salt
+// differSecret is a made-up client secret of the given form: derived
+// from the fixed seed of that form, or one that no seed gives.
+func differSecret(form string, derived bool) string {
+	if derived {
+		return sha256Hex("keycloak|keycloak|" + form)
 	}
-	return sha256Hex(seed)
+	return sha256Hex("a made-up value for " + form)
 }
 
 // differRealms are the realm imports of one region: the realm sovereign with
 // two clients and the pin broker, and the realm of Organization acme with its
-// broker. salt "" is a Sovereign without the salt.
-func differRealms(salt string) []obj {
+// broker.
+func differRealms(derived bool) []obj {
 	sovereign := map[string]any{"realm": "sovereign",
 		"clients": []any{
-			map[string]any{"clientId": "grafana", "secret": differSeed("keycloak|keycloak|tier1-sso|grafana", salt)},
-			map[string]any{"clientId": "catalyst-api-server", "secret": differSeed("keycloak|keycloak|catalyst-api-server-sa", salt)},
+			map[string]any{"clientId": "grafana", "secret": differSecret("tier1-sso|grafana", derived)},
+			map[string]any{"clientId": "catalyst-api-server", "secret": differSecret("catalyst-api-server-sa", derived)},
 			map[string]any{"clientId": "catalyst-ui"},
 		},
-		"identityProviders": []any{map[string]any{"alias": "catalyst-pin", "config": map[string]any{"clientId": "catalyst-pin", "clientSecret": differSeed("keycloak|keycloak|catalyst-pin-broker", salt)}}},
+		"identityProviders": []any{map[string]any{"alias": "catalyst-pin", "config": map[string]any{"clientId": "catalyst-pin", "clientSecret": differSecret("catalyst-pin-broker", derived)}}},
 	}
-	org := map[string]any{"realm": "acme", "identityProviders": []any{map[string]any{"alias": "sovereign", "config": map[string]any{"clientId": "acme-broker", "clientSecret": differSeed("keycloak|keycloak|tenant-broker|acme", salt)}}}}
+	org := map[string]any{"realm": "acme", "identityProviders": []any{map[string]any{"alias": "sovereign", "config": map[string]any{"clientId": "acme-broker", "clientSecret": differSecret("tenant-broker|acme", derived)}}}}
 	text := func(v any) string {
 		b, _ := json.Marshal(v)
 		return string(b)
@@ -78,10 +77,10 @@ func TestSecDifferRegistered(t *testing.T) {
 	}
 }
 
-func TestSecDifferPassesSaltedSecrets(t *testing.T) {
-	r := runDiffer(t, differFake{regions: map[string][]obj{"region-a": differRealms(differSalt), "region-b": differRealms(differSalt)}})
+func TestSecDifferPassesSecretsNoSeedGives(t *testing.T) {
+	r := runDiffer(t, differFake{regions: map[string][]obj{"region-a": differRealms(false), "region-b": differRealms(false)}})
 	if f := failedSteps(r); len(f) > 0 {
-		t.Fatalf("salted secrets failed: %v", f)
+		t.Fatalf("secrets that no seed gives failed: %v", f)
 	}
 	if n := len(r.run.Steps); n != 2 {
 		t.Fatalf("want one step per region, got %d", n)
@@ -95,7 +94,7 @@ func TestSecDifferPassesSaltedSecrets(t *testing.T) {
 		t.Fatalf("want four hashes, got %v", ev["secret_sha256_prefix"])
 	}
 	b, _ := json.Marshal(ev)
-	for _, cm := range differRealms(differSalt)[:2] {
+	for _, cm := range differRealms(false)[:2] {
 		for _, v := range cm["data"].(obj) {
 			var realm kube.Object
 			_ = json.Unmarshal([]byte(v.(string)), &realm)
@@ -108,8 +107,8 @@ func TestSecDifferPassesSaltedSecrets(t *testing.T) {
 	}
 }
 
-// Each kind of unsalted secret fails the step and is named.
-func TestSecDifferFailsEachUnsaltedForm(t *testing.T) {
+// Each kind of derived secret fails the step and is named.
+func TestSecDifferFailsEachDerivedForm(t *testing.T) {
 	for _, c := range []struct{ what, where string }{
 		{"tier1-sso|grafana", "client:grafana"},
 		{"catalyst-api-server-sa", "client:catalyst-api-server"},
@@ -117,14 +116,14 @@ func TestSecDifferFailsEachUnsaltedForm(t *testing.T) {
 		{"tenant-broker|acme", "idp:sovereign"},
 	} {
 		t.Run(c.what, func(t *testing.T) {
-			realms := differRealms(differSalt)
+			realms := differRealms(false)
 			text := realms[0]["data"].(obj)["sovereign-realm.json"].(string)
 			key, idx := "sovereign-realm.json", 0
 			if strings.HasPrefix(c.what, "tenant-broker") {
 				key, idx = "org-realm.json", 1
 				text = realms[1]["data"].(obj)[key].(string)
 			}
-			text = strings.ReplaceAll(text, differSeed("keycloak|keycloak|"+c.what, differSalt), differSeed("keycloak|keycloak|"+c.what, ""))
+			text = strings.ReplaceAll(text, differSecret(c.what, false), differSecret(c.what, true))
 			realms[idx]["data"] = obj{key: text}
 			r := runDiffer(t, differFake{regions: map[string][]obj{"region-a": realms}})
 			f := failedSteps(r)
@@ -145,8 +144,8 @@ func TestSecDifferFailsWithoutMeasurement(t *testing.T) {
 			{"metadata": obj{"name": "keycloak-sovereign-realm-config"}, "data": obj{"sovereign-realm.json": `{"realm":"sovereign","clients":[{"clientId":"catalyst-ui"}]}`}}}}}, "hold no client secret"},
 		"every secret is a placeholder": {differFake{regions: map[string][]obj{"region-a": {
 			{"metadata": obj{"name": "keycloak-sovereign-realm-config"}, "data": obj{"sovereign-realm.json": `{"realm":"sovereign","clients":[{"clientId":"grafana","secret":"$(env:GRAFANA_SECRET)"}]}`}}}}}, "placeholder"},
-		"no import of the realm sovereign": {differFake{regions: map[string][]obj{"region-a": differRealms(differSalt)[1:]}}, "release name is unknown"},
-		"kubectl fails":                    {differFake{regions: map[string][]obj{"region-a": differRealms(differSalt)}, fail: map[string]bool{"region-b": true}}, "the server is unreachable"},
+		"no import of the realm sovereign": {differFake{regions: map[string][]obj{"region-a": differRealms(false)[1:]}}, "release name is unknown"},
+		"kubectl fails":                    {differFake{regions: map[string][]obj{"region-a": differRealms(false)}, fail: map[string]bool{"region-b": true}}, "the server is unreachable"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -170,7 +169,7 @@ func TestSecDifferPassesGeneratedFilesOnly(t *testing.T) {
 	if f := failedSteps(runDiffer(t, differFake{regions: map[string][]obj{"region-a": imports("$(file:UTF-8:/var/run/secrets/openova/gitea-client-secret)")}})); len(f) != 0 {
 		t.Errorf("imports with generated files only fail: %v", f)
 	}
-	derived := differSeed("keycloak|keycloak|tier1-sso|gitea", "")
+	derived := differSecret("tier1-sso|gitea", true)
 	f := failedSteps(runDiffer(t, differFake{regions: map[string][]obj{"region-a": imports(derived)}}))
 	if len(f) != 1 || !strings.Contains(f[0], "client:gitea is the SHA-256 of") {
 		t.Errorf("a derived secret beside a generated file is not named: %v", f)
@@ -180,16 +179,16 @@ func TestSecDifferPassesGeneratedFilesOnly(t *testing.T) {
 // The imports of a Sovereign whose client secrets are all generated hold only
 // the files the Secrets Store driver mounts: they pass. One other placeholder
 // among them, or a path outside the driver's mount, is not such a file; and a
-// secret derived without the salt stays red next to them.
+// derived secret stays red next to them.
 func TestSecDifferGeneratedFiles(t *testing.T) {
 	const file = "$(file:UTF-8:/var/run/secrets/openova/grafana-client-secret)"
 	for name, c := range map[string]struct{ second, want string }{
-		"all are generated files":     {"$(file:UTF-8:/var/run/secrets/openova/gitea-client-secret)", ""},
-		"one is another placeholder":  {"$(env:GITEA_SECRET)", "1 of them are not the file of a generated secret"},
-		"a file outside the mount":    {"$(file:UTF-8:/etc/gitea-client-secret)", "nothing was measured"},
-		"a path that leaves it":       {"$(file:UTF-8:/var/run/secrets/openova/../gitea)", "nothing was measured"},
-		"text after the placeholder":  {"$(file:UTF-8:/var/run/secrets/openova/gitea)x", "nothing was measured"},
-		"one is derived without salt": {differSeed("keycloak|keycloak|tier1-sso|gitea", ""), "client:gitea is the SHA-256 of"},
+		"all are generated files":    {"$(file:UTF-8:/var/run/secrets/openova/gitea-client-secret)", ""},
+		"one is another placeholder": {"$(env:GITEA_SECRET)", "1 of them are not the file of a generated secret"},
+		"a file outside the mount":   {"$(file:UTF-8:/etc/gitea-client-secret)", "nothing was measured"},
+		"a path that leaves it":      {"$(file:UTF-8:/var/run/secrets/openova/../gitea)", "nothing was measured"},
+		"text after the placeholder": {"$(file:UTF-8:/var/run/secrets/openova/gitea)x", "nothing was measured"},
+		"one is derived":             {differSecret("tier1-sso|gitea", true), "client:gitea is the SHA-256 of"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			imp := realmImports{release: "keycloak", maps: []string{"keycloak-sovereign-realm-config"}, ids: []string{"gitea", "grafana"},

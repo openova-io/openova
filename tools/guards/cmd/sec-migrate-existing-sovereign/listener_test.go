@@ -42,7 +42,7 @@ func TestMigrationDialsTheListenerOfTheStage(t *testing.T) {
 				t.Cleanup(w.srv.Close)
 				w.served = 8200
 			}
-			if code := w.runToEnd(fullRun...); code != 0 {
+			if code := w.runToEnd(); code != 0 {
 				t.Fatalf("stage %q: exit %d:\n%s", c.stage, code, w.logs.String())
 			}
 			if len(w.ports) == 0 {
@@ -68,7 +68,7 @@ func TestMigrationChecksTheListenerCA(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
 			w.ca = c.ca
-			if code := w.runToEnd(fullRun...); code == 0 || !strings.Contains(w.logs.String(), c.want) {
+			if code := w.runToEnd(); code == 0 || !strings.Contains(w.logs.String(), c.want) {
 				t.Fatalf("%s: exit %d, want a stop naming %q:\n%s", c.name, code, c.want, w.logs.String())
 			}
 		})

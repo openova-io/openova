@@ -22,14 +22,17 @@ type products struct {
 	asked   []string
 }
 
-func (p *products) Sender(_ context.Context, callerID string) (*dkim.Signer, error) {
+func (p *products) Sender(_ context.Context, callerID, account string) (*dkim.Signer, error) {
 	p.asked = append(p.asked, callerID)
+	if account != "uid" {
+		return nil, p.err
+	}
 	return p.domains[callerID], p.err
 }
 
 func productMessage(callerID string) channel.Message {
 	m := message()
-	m.CallerID, m.CallerName, m.Texts = callerID, "Acme Shop", productText{}
+	m.CallerID, m.Account, m.CallerName, m.Texts = callerID, "uid", "Acme Shop", productText{}
 	return m
 }
 
