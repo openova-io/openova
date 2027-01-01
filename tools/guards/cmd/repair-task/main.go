@@ -5,8 +5,14 @@
 // in one body; each is judged. Open means: a row of the plan that is not dropped, not a standing package
 // (repeatable), has no ticket (a package with a ticket goes in with "Work-Package:", behind the scope fence),
 // and is not finished. Finished is what scripts/plan.py calls finished: the done marker of its ticket_rev is on
-// main, or a merge on main books it. The plan, the markers, the merges and plan.py itself are read at the base
-// commit, never in the pull request, so a branch cannot open its own task.
+// main, or a merge on main books it.
+//
+// Beside a line with an open task, a line with a finished or a ticketed task is a note and no refusal, because a
+// pull request that joins several tasks is work the plan knows: another merge can finish one of its tasks while it
+// waits, and a ticketed task in it gets its done marker by a plan change, for the merge books only tasks without a ticket.
+//
+// The plan, the markers, the merges and plan.py itself are read at the base commit, never in the pull request, so a
+// branch cannot open its own task.
 //
 // Every pull request is a repair unless it is one of these:
 //   - its body has a line "Work-Package:", or its branch is wp/<ID> or wrong/<ID>-rev<N>: scripts/plan.py check-pr judges it;
@@ -128,7 +134,8 @@ func (p pullRequest) judge() (refused []string, as string, err error) {
 	if err != nil {
 		return nil, "", err
 	}
-	var tasks []string
+	var tasks, notes []string
+	open := false
 	for _, l := range lines {
 		task := strings.TrimSpace(l[1])
 		tasks = append(tasks, task)
@@ -136,15 +143,27 @@ func (p pullRequest) judge() (refused []string, as string, err error) {
 			refused = append(refused, fmt.Sprintf("the line 'Repair-Task:' holds %q, not one ID; write one line for each task", task))
 			continue
 		}
-		why, err := p.closed(plan, task, undone[task])
+		why, known, err := p.closed(plan, task, undone[task])
 		if err != nil {
 			return nil, "", err
 		}
-		if why != "" {
+		switch {
+		case known:
+			notes = append(notes, task+" "+why)
+		case why != "":
 			refused = append(refused, task+" "+why)
+		default:
+			open = true
 		}
 	}
-	return refused, "a repair, task " + strings.Join(tasks, ", "), nil
+	as = "a repair, task " + strings.Join(tasks, ", ")
+	if !open {
+		return append(refused, notes...), as, nil
+	}
+	for _, n := range notes {
+		as += "\nrepair-task: note: " + n
+	}
+	return refused, as, nil
 }
 
 // undone is the set of the tasks named by the merges that the pull request takes back.
@@ -165,30 +184,30 @@ func (p pullRequest) undone() (map[string]bool, error) {
 	return tasks, nil
 }
 
-// closed says why a task is not an open repair task of the plan; it is empty for an open one. A finished task that
-// the pull request opens again (undone) counts as open.
-func (p pullRequest) closed(plan, task string, undone bool) (string, error) {
+// closed says why a task is not an open repair task of the plan; why is empty for an open one. known: the plan knows it as
+// work, finished or behind a ticket, so its line may stand beside one with an open task. A finished task that the pull request opens again (undone) counts as open.
+func (p pullRequest) closed(plan, task string, undone bool) (why string, known bool, err error) {
 	row := fields(plan, task)
 	if row == nil {
-		return "is not a task of the plan on main", nil
+		return "is not a task of the plan on main", false, nil
 	}
 	rev, err := strconv.Atoi(row["ticket_rev"])
 	if err != nil || row["dropped"] == "" || row["repeatable"] == "" {
-		return "", fmt.Errorf("%s: the row of %s has no readable ticket_rev, dropped or repeatable", planFile, task)
+		return "", false, fmt.Errorf("%s: the row of %s has no readable ticket_rev, dropped or repeatable", planFile, task)
 	}
 	switch {
 	case row["dropped"] != "false":
-		return "is dropped from the plan", nil
+		return "is dropped from the plan", false, nil
 	case row["repeatable"] != "false":
-		return "is a standing package, not the task of one fault", nil
+		return "is a standing package, not the task of one fault", false, nil
 	case rev > 0:
-		return "has a ticket: write the line 'Work-Package: " + task + "' instead of 'Repair-Task: " + task + "'", nil
+		return "has a ticket: write the line 'Work-Package: " + task + "' instead of 'Repair-Task: " + task + "'; the merge does not book it, its done marker does", true, nil
 	case undone:
-		return "", nil
+		return "", false, nil
 	}
 	marker, ok, err := p.read(doneDir + task + ".yaml")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if ok {
 		done := map[string]string{}
@@ -196,17 +215,17 @@ func (p pullRequest) closed(plan, task string, undone bool) (string, error) {
 			put(done, l)
 		}
 		if done["id"] == task && done["ticket_rev"] == row["ticket_rev"] {
-			return "is finished: its done marker is on main; a new fault is a new task", nil
+			return "is finished: its done marker is on main; a new fault is a new task", true, nil
 		}
 	}
 	booked, err := p.booked()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if merge := booked[task]; merge != "" {
-		return "is finished: the merge " + merge + " books it; a new fault is a new task. When that merge did not finish it, docs/ledger/plan/unbooked.yaml says so first", nil
+		return "is finished: the merge " + merge + " books it; a new fault is a new task. When that merge did not finish it, docs/ledger/plan/unbooked.yaml says so first", true, nil
 	}
-	return "", nil
+	return "", false, nil
 }
 
 // fields reads the plain "key: value" lines of one row of the plan's list packages, nil when there is no such row.
