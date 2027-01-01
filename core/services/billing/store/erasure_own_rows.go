@@ -34,7 +34,7 @@ const (
 
 	erasureUnpaidReason = "An Organization may have been set up from it, and its bill is settled by the order's id. It names the customer only by the row's number." + erasureEachReason + " A debit that is booked on the order later moves the day."
 
-	erasureRunsReason = "Billing has no report that the Organization was deleted, and a running Organization is billed on its paid order and from its credit account. After that report they go once their keeping time is over."
+	erasureRunsReason = "Billing has no report that the Organization was deleted, and a running Organization is billed on its paid order and from its credit account. After that report, and after a payment that is on its way back has arrived, they go once their keeping time is over."
 
 	// erasureRunsSuffix tells a record without an end day from one of the same
 	// kind that has a day.
@@ -81,10 +81,13 @@ const erasureOrderAt = `GREATEST(d.created_at, (SELECT max(l.created_at) FROM cr
 
 // erasureOrderRuns is true for an order d that a running Organization is billed
 // on: a paid one, or one the credit account names, whose Organization was not
-// reported deleted. It has no end day, however old it is.
+// reported deleted. It is true as well while the payment of d is on its way back
+// to the credit account, whatever became of the Organization. Such an order has
+// no end day, however old it is.
 const erasureOrderRuns = `(NOT EXISTS (SELECT 1 FROM deleted_organizations g WHERE g.tenant_id = d.tenant_id)
 	AND (` + erasurePaidOrder + ` OR EXISTS (SELECT 1 FROM credit_ledger l
-		WHERE l.customer_id = d.customer_id AND lower(l.order_id) = d.id::text)))`
+		WHERE l.customer_id = d.customer_id AND lower(l.order_id) = d.id::text))
+	OR EXISTS (SELECT 1 FROM order_pay_backs b WHERE b.order_id = d.id AND b.paid_at IS NULL))`
 
 // erasureCustomerRuns is true while customer $1 has such an order: the next
 // debit needs the credit too.

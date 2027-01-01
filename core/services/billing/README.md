@@ -461,6 +461,9 @@ bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
   deleted (`deleted_organizations`). While such an order stands, the credit
   account and the redeemed vouchers of its customer stay too, because the next
   debit needs them. The report names these records in lines of their own. An
+  order whose payment is on its way back (`order_pay_backs` without `paid_at`)
+  holds the same records, also after that event; the finished record of a
+  pay-back goes with its order. An
   unpaid order whose report was given without an end day keeps that promise.
 - **Accounts:** the report lists under `accounts` every account that held the
   person's address, and says for each whether it is erased. A request erases the

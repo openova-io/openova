@@ -64,6 +64,44 @@ func count(t *testing.T, db *sql.DB, query string, args ...any) (n int) {
 	return n
 }
 
+// The record of a finished pay-back goes with its order, also on a table made
+// before it could. One whose money has not moved holds the purchase, although the
+// Organization is deleted: the money goes back by what the ledger says.
+func TestDeleteEndedRecords_APayBackHoldsThePurchaseUntilItIsPaid(t *testing.T) {
+	s, db, cleanup := freshSchema(t)
+	defer cleanup()
+	ctx := context.Background()
+	mustExec(t, db, `ALTER TABLE order_pay_backs DROP CONSTRAINT order_pay_backs_order_id_fkey,
+		ADD CONSTRAINT order_pay_backs_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders(id)`)
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rep := seedPerson(t, s, db)
+	orgsGone(t, db)
+	if err := s.EraseCustomer(ctx, rep.ID); err != nil {
+		t.Fatal(err)
+	}
+	const his = `(SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id WHERE c.user_id = 'user-c1')`
+	mustExec(t, db, `UPDATE order_pay_backs SET paid_at = NULL WHERE order_id IN `+his)
+	got := runOn(t, s, "2040-01-01")
+	for _, what := range []string{"paid orders", "entries of the credit account", "redeemed vouchers"} {
+		if got[what] != 0 {
+			t.Errorf("%d %s went while the payment is on its way back", got[what], what)
+		}
+	}
+	if n := count(t, db, `SELECT count(*) FROM order_pay_backs WHERE order_id IN `+his); n != 1 {
+		t.Fatalf("%d records of the open pay-back, want 1", n)
+	}
+	mustExec(t, db, `UPDATE order_pay_backs SET paid_at = now() WHERE paid_at IS NULL`)
+	want := map[string]int64{"paid orders": 1, "entries of the credit account": 2, "redeemed vouchers": 1}
+	if got := runOn(t, s, "2040-01-01"); !maps.Equal(got, want) {
+		t.Fatalf("after the payment went back %v went, want %v", got, want)
+	}
+	if n := count(t, db, `SELECT count(*) FROM order_pay_backs`); n != 1 {
+		t.Fatalf("%d records of pay-backs stay, want the neighbour's", n)
+	}
+}
+
 // Every kind stays until the day before the one the report named and is gone
 // on it; the neighbour and the erased person's row stay.
 func TestDeleteEndedRecords_EachKindGoesOnTheDayTheReportNamed(t *testing.T) {

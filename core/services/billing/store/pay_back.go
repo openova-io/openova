@@ -31,9 +31,12 @@ import (
 // pay-back reverses entries of the purchase, takes its amount from them and
 // names them in its metadata, {"reverses": [entry ids]}. The offer, the voucher
 // and the order's own columns may say something else by then.
+//
+// A row goes with its order, when the keeping time of an erased customer ends. A
+// row without paid_at holds the order and the ledger (erasureOrderRuns).
 var payBackMigrations = []string{
 	`CREATE TABLE IF NOT EXISTS order_pay_backs (
-		order_id UUID PRIMARY KEY REFERENCES orders(id),
+		order_id UUID PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
 		requested_by TEXT NOT NULL,
 		reason TEXT NOT NULL,
 		requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -44,6 +47,14 @@ var payBackMigrations = []string{
 		voucher_micro_omr BIGINT NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS order_pay_backs_begun_idx ON order_pay_backs (attempts, requested_at) WHERE paid_at IS NULL`,
+	// A table made before the record went with its order.
+	`DO $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'order_pay_backs'::regclass
+			AND conname = 'order_pay_backs_order_id_fkey' AND confdeltype = 'c') THEN
+			ALTER TABLE order_pay_backs DROP CONSTRAINT IF EXISTS order_pay_backs_order_id_fkey,
+				ADD CONSTRAINT order_pay_backs_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE;
+		END IF;
+	END $$`,
 }
 
 // payingBack selects the orders of `orders o` whose pay-back began and did not
