@@ -267,3 +267,35 @@ func TestReconcile_GroupMembersRefused(t *testing.T) {
 		t.Errorf("condition = %+v, want Ready=False with the refusal", ready)
 	}
 }
+
+// TestGroupMembers_AllOrAnError: the Git server's members are made equal to
+// this list, so a part of it would shut the rest out.
+func TestGroupMembers_AllOrAnError(t *testing.T) {
+	t.Parallel()
+	var people []string
+	for i := range groupMembersPage + 1 {
+		people = append(people, fmt.Sprintf("p%03d@acme.example", i))
+	}
+	last := people[len(people)-1]
+	s, kc := newSimGroupKC(t, people...)
+	s.unverified = map[string]bool{}
+	for _, p := range people[:len(people)-1] {
+		s.unverified[p] = true
+	}
+
+	got, err := kc.GroupMembers(context.Background(), "g1")
+	if err != nil || len(got) != len(people) {
+		t.Fatalf("read %d members, %v; want %d", len(got), err, len(people))
+	}
+	if want := (GroupMember{ID: "id-" + last, Email: last, EmailVerified: true}); got[len(got)-1] != want || got[0].EmailVerified {
+		t.Errorf("first = %+v, last = %+v, want last %+v and only it verified", got[0], got[len(got)-1], want)
+	}
+
+	if got, err := kc.GroupMembers(context.Background(), " "); err == nil || got != nil {
+		t.Errorf("no group id: %v, %v; want an error", got, err)
+	}
+	s.refuse = "GET /admin/realms/sovereign/groups"
+	if got, err := kc.GroupMembers(context.Background(), "g1"); err == nil || got != nil {
+		t.Errorf("a refused read: %v, %v; want an error and no list", got, err)
+	}
+}

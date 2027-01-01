@@ -76,7 +76,8 @@ type vmSize struct {
 
 // ObserveVM tracks a VirtualMachine composite resource in an Organization
 // namespace. An object that is not a bp-virtual-machine Application, or that
-// sits outside an Organization namespace, is not tracked. A size or power
+// sits outside an Organization namespace, is not tracked. No release of the
+// platform holds a virtual machine, so each one is the customer's. A size or power
 // state that cannot be read is an error, and a resource already tracked keeps
 // the last size it was read at.
 func (c *PlatformCollector) ObserveVM(u *unstructured.Unstructured) error {
@@ -95,10 +96,9 @@ func (c *PlatformCollector) observeVM(u *unstructured.Unstructured, onlyNew bool
 	key := resourceKey("vm", ns, u.GetName(), string(u.GetUID()))
 	c.mu.Lock()
 	org, ok := c.nsOrg[ns]
-	skip := ok && c.overheadExcluded(org, labels, u.GetAnnotations())
 	_, tracked := c.res[key]
 	c.mu.Unlock()
-	if !ok || skip || (onlyNew && tracked) {
+	if !ok || (onlyNew && tracked) {
 		return nil
 	}
 	sz, err := readVMSize(u)

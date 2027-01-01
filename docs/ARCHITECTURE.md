@@ -645,6 +645,29 @@ rule, so the request side never refuses a purchase whose limits fit. Usage above
 is billed in arrears by BSS. The ResourceQuota and LimitRange carry
 `openova.io/overage-mode` and, in grow, `openova.io/grow-ceiling`.
 
+**Agent Pods: a ceiling inside the plan** (ADR-0051, CTL-826). An agent Pod
+counts in `plan-quota` like every Pod of the customer, and also in
+`agent-quota`, scoped `PriorityClass In [catalyst-org-agent]`: half of the
+plan as sold (headline on limits, guaranteed share on requests) and at most one
+Pod per GiB of the plan's memory: S 2, M 4, L 8, XL 16. So a full ceiling stops agents
+only, and the other half stays with the customer's Applications. The figures
+follow from the package's shape, never from the overage mode, and change with
+the plan. A Pod above the ceiling is refused at creation (`exceeded quota:
+agent-quota`) and nothing queues in the cluster: to wait for room and to try
+again is a requirement on the program that starts agents. A smaller plan ends
+no running agent. The Pod counts are upper bounds: an agent has to request at
+most 41m / 170Mi, with limits of 250m / 512Mi, for a plan to hold that many. A
+Pod that requests 250m has no room on S (83m) and M (167m) at any memory size;
+L holds one, XL two. **Not usable yet:** Agenity (v0.18.0), the program that
+starts agents, orders 500m / 4Gi for each, sets no class and ends the run at
+the first refusal, so with it no agent starts on any plan until it states the
+class and smaller requests; its starting of agent Pods is off by default. The
+class has the value -1, below every Application, and never preempts, so on a
+full node an Application, also another Organization's, may end an agent; the
+admission policy of agent Pods refuses an agent without it, and
+`org-platform-scope-synced-pods` refuses it on a Pod out of the vCluster
+(`core/controllers/organization/internal/gitops/agent_ceiling.go`).
+
 **Disk.** The storage of the Organization's namespace is counted against its
 plan by a third host quota, `plan-storage` (`requests.storage`, without a
 scope, because Kubernetes counts storage only in a quota without one):
@@ -704,6 +727,11 @@ Flow, order → Organization → BSS:
    says that its order is settled, by a payment, a voucher or a plan that costs
    nothing (step 3, or the administrator's launch, which asks billing). The rule
    lies in `core/services/tenant/handlers/settled_order.go`.
+   The order holds the Organization's name from here: it can be paid for 24 hours
+   after it was last placed, and an order that is not paid gives the name back
+   after 72 hours. Before the name is given to someone else, billing is asked
+   whether the order was paid: a paid order keeps it, and without a clear answer
+   nobody gets it.
 2. Billing persists `package_sku` and `price_source` on the **order row**
    (`core/services/billing/store`, columns `package_sku`, `price_source`) — the
    order is the source.

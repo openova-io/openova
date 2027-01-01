@@ -78,6 +78,12 @@ interval() {
 }
 [ "$(interval)" = "10m" ] || fail "the organization-controller's follower reconcile interval is '$(interval)', want 10m by default"
 [ "$(interval --set controllers.organization.giteaFollowerReconcileInterval=3m)" = "3m" ] || fail "the follower reconcile interval does not follow controllers.organization.giteaFollowerReconcileInterval"
+source_id() {
+  helm template smoke "$chart_dir" --show-only templates/controllers/organization-controller-deployment.yaml "$@" > "$tmp/o.yaml"
+  yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "CATALYST_GITEA_SIGNIN_SOURCE_ID") | .value' "$tmp/o.yaml"
+}
+[ "$(source_id)" = "1" ] || fail "the sign-in source of the Git server is '$(source_id)', want 1 by default"
+[ "$(source_id --set controllers.organization.giteaSignInSourceId=4)" = "4" ] || fail "the sign-in source does not follow controllers.organization.giteaSignInSourceId"
 
 echo "[gitea-followers] Case 4: the chart copies the admin credential into catalyst-gitea-token"
 copy="$chart_dir/templates/catalyst-gitea-token-secret.yaml"

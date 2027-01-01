@@ -20,7 +20,12 @@
 #      looks for are the billing Pods of this render, the volume it looks for
 #      is the one with their token, and it may list Pods in org-services and
 #      nothing else. Billing: main.go hands the token file to the calls (3).
-#   5. With the marketplace off none of the bindings renders.
+#   5. The way back: the organizations Pod carries a projected token whose
+#      audience is InternalAudience of
+#      core/services/billing/handlers/internal_caller.go, mounted read-only at
+#      DefaultBillingTokenFile, and InternalCaller there is the account that Pod
+#      runs as. Without it no name of an unpaid order is ever given back.
+#   6. With the marketplace off none of the bindings renders.
 #
 # Usage: bash tests/organizations-tokenreview-rbac.sh [CHART_DIR]   (yq v4, helm v3)
 set -uo pipefail
@@ -113,7 +118,19 @@ check "4 its RoleBinding in org-services names that Role and one subject" \
   "$(q '[select(.kind == "RoleBinding" and .metadata.name == "organizations-older-billing" and .metadata.namespace == "org-services")] | map(.roleRef.kind + " " + .roleRef.name + " " + (.subjects | map(.kind + " " + .namespace + "/" + .name) | join(","))) | join(";")' "${f}")" \
   "Role organizations-older-billing ServiceAccount org-services/organizations"
 
-check "5 marketplace off: no binding names the account" "$(q "${binds_sa}"' | length' "${tmp}/off.yaml")" 0
+asked_go="${repo_root}/core/services/billing/handlers/internal_caller.go"
+check "5 the organizations service's token has the audience billing's internal routes ask for" \
+  "$(q "$(pod organizations)"' | .volumes[] | select(.name == "billing-token") | '"${sources}" "${f}")" \
+  "token|$(go_const "${asked_go}" InternalAudience)||"
+mount="$(mount_of organizations billing-token)"
+check "5 mounted read-only" "${mount#* }" "true"
+check "5 the file is the one the service reads" "${mount% *}/token" \
+  "$(go_const "${repo_root}/core/services/tenant/handlers/name_payment.go" DefaultBillingTokenFile)"
+check "5 the account billing admits is the one the organizations Pod runs as" \
+  "system:serviceaccount:org-services:$(q "$(pod organizations)"' | .serviceAccountName' "${f}")" \
+  "$(go_const "${asked_go}" InternalCaller)"
+
+check "6 marketplace off: no binding names the account" "$(q "${binds_sa}"' | length' "${tmp}/off.yaml")" 0
 
 if [ "${failures}" -ne 0 ]; then
   echo "[organizations-tokenreview-rbac] ${failures} case(s) failed"

@@ -33,13 +33,6 @@ override_resource {
 }
 
 override_resource {
-  target = random_password.keycloak_client_secret_salt
-  values = {
-    result = "SEC060saltSEC060saltSEC060saltSEC060saltSEC060sa"
-  }
-}
-
-override_resource {
   target = random_password.object_storage_access_key
   values = {
     result = "contract-test-store-key"

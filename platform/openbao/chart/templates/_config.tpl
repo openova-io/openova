@@ -205,10 +205,19 @@ access-recordings. Each region creates its own key under the same name, so
 with peers (.peers) it may also mint the token that lets it read the public
 keys of its namespace and service account in every peer region (role
 transit-keys of jwt-peer-<region>): a verifier is given all of them, and a
-signature of either region verifies after a failover. */ -}}
+signature of either region verifies after a failover. ACC-640: below its own
+account it may replace the value of one kind of place, git-grant-*: what the
+people who use the product allowed it at the Git server. It has no create and
+nothing on the metadata, so it writes only where the organization-controller
+made the place, for a product that declares a Git client and for a member of its
+Organization, and a place the controller removed stays closed to it. The longer
+path replaces the one above it, so it names read again. */ -}}
 {{- define "openbao.policy.workload" -}}
 path "mounted/data/{{ .ns }}/sa/{{ .sa }}/*" {
   capabilities = ["read"]
+}
+path "mounted/data/{{ .ns }}/sa/{{ .sa }}/git-grant-*" {
+  capabilities = ["read", "update"]
 }
 path "mounted/data/{{ .ns }}/shared/*" {
   capabilities = ["read"]
@@ -1073,6 +1082,9 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 role and no identity role of it is rendered. */ -}}
 {{- $gitClients := .Values.gitClients.enabled -}}
 {{- $gitClientPath := "+/sa/+/git-client-*" -}}
+{{- /* ACC-640: beside it the empty place in which the product keeps what one
+person allowed it. */ -}}
+{{- $gitGrantPath := "+/sa/+/git-grant-*" -}}
 {{- $seen := dict -}}
 {{- range .Values.producers -}}
 {{- $n := toString .name -}}
@@ -1085,7 +1097,7 @@ role and no identity role of it is rendered. */ -}}
 {{- if not (regexMatch $grammar (toString .)) }}{{ fail (printf "producers: %q: pattern %q is not in the path grammar of mounted/" $n (toString .)) }}{{ end -}}
 {{- end -}}
 {{- $paths := .paths -}}
-{{- if and $gitClients (eq $n "organization-controller") }}{{ $paths = append $paths $gitClientPath }}{{ end -}}
+{{- if and $gitClients (eq $n "organization-controller") }}{{ $paths = concat $paths (list $gitClientPath $gitGrantPath) }}{{ end -}}
 {{- $producers = append $producers (dict "name" $n "sa" (toString .serviceAccount) "ns" (toString .namespace) "paths" $paths) -}}
 {{- end -}}
 
@@ -1265,15 +1277,16 @@ region the way pki/ is: its own intermediate, which the root signs. */ -}}
 {{- if $hr -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/sovereign-ops-peer" "payload" (dict "policy" (include "openbao.policy.sovereign-ops-peer" $ctx))) -}}
 {{- end -}}
-{{- /* SVC-638: what the organization-controller of a peer region may write
-here: the id and secret of a product's Git client, never read back. */ -}}
 {{- /* ADR-0069: and the sign-in of the client that registers applications in an
 Organization's realm, which this region's sso-bridge reads. */ -}}
 {{- if $registrar -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/realm-registrar-peer" "payload" (dict "policy" (include "openbao.policy.producer" (dict "paths" (list "sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*"))))) -}}
 {{- end -}}
+{{- /* SVC-638: what the organization-controller of a peer region may write
+here: the id and secret of a product's Git client and (ACC-640) the empty place
+of a person's grant, never read back. */ -}}
 {{- if $gitClients -}}
-{{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/git-client-peer" "payload" (dict "policy" (include "openbao.policy.producer" (dict "paths" (list $gitClientPath))))) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/git-client-peer" "payload" (dict "policy" (include "openbao.policy.producer" (dict "paths" (list $gitClientPath $gitGrantPath))))) -}}
 {{- end -}}
 {{- end -}}
 {{- range $rn := keys $readerOf | sortAlpha -}}

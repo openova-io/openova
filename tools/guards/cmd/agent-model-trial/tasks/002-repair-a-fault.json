@@ -1,0 +1,24 @@
+{
+  "schema": "openova.io/agent-model-trial/v1",
+  "id": "002-repair-a-fault",
+  "title": "find and repair the faults behind a failing test",
+  "prompt": "python3 -m unittest test_split fails in the current folder. Find the cause and repair billing/split.py. The docstring of split says what is right. Do not change the test, the names or the signatures; there may be faults that the test does not show.",
+  "files": {
+    "billing/__init__.py": "",
+    "billing/split.py": "def split(total_cents, weights):\n    \"\"\"Split total_cents over the weights.\n\n    The parts are integers, add up to total_cents exactly and stand in the order\n    of the weights. Each part is the exact share rounded down; the cents that are\n    left go one by one to the largest remainders, the earlier weight first when\n    two are equal. A weight of 0 gets 0. Raises ValueError when no weight is above\n    0 or one is negative.\n    \"\"\"\n    whole = sum(weights)\n    if whole < 0:\n        raise ValueError('no weight above 0')\n    parts = [int(total_cents * w / whole) for w in weights]\n    left = total_cents - sum(parts)\n    order = sorted(range(len(weights)), key=lambda i: weights[i], reverse=True)\n    for i in order[:left]:\n        parts[i] += 1\n    return parts\n",
+    "test_split.py": "import unittest\n\nfrom billing.split import split\n\n\nclass SplitTest(unittest.TestCase):\n    def test_even(self):\n        self.assertEqual(split(100, [1, 1]), [50, 50])\n\n    def test_largest_remainder(self):\n        self.assertEqual(split(100, [2, 5, 2]), [22, 56, 22])\n        self.assertEqual(split(10, [6, 1, 1]), [8, 1, 1])\n        self.assertEqual(split(11, [6, 3, 3]), [5, 3, 3])\n\n\nif __name__ == '__main__':\n    unittest.main()\n"
+  },
+  "checks": [
+    {
+      "files": {
+        "zz_check_split.py": "from billing.split import split\n\nassert split(100, [1, 1]) == [50, 50]\nassert split(11, [6, 3, 3]) == [5, 3, 3]\nassert split(100, [1, 1, 1]) == [34, 33, 33]\nassert split(5, [0, 1, 1]) == [0, 3, 2]\nassert split(0, [3, 4]) == [0, 0]\nbig = 90071992547409931\nassert split(big, [1]) == [big]\nassert split(big, [1, 1]) == [big // 2 + 1, big // 2]\nfor bad in ([], [0, 0], [3, -1]):\n    try:\n        split(10, bad)\n    except ValueError:\n        continue\n    raise AssertionError(bad)\nprint('ok')\n"
+      },
+      "run": ["python3", "zz_check_split.py"],
+      "stdin": "",
+      "stdout": "ok\n"
+    }
+  ],
+  "reference": {
+    "billing/split.py": "def split(total_cents, weights):\n    whole = sum(weights)\n    if whole <= 0 or min(weights) < 0:\n        raise ValueError('no weight above 0, or a negative one')\n    parts = [total_cents * w // whole for w in weights]\n    left = total_cents - sum(parts)\n    order = sorted(range(len(weights)), key=lambda i: -(total_cents * weights[i] % whole))\n    for i in order[:left]:\n        parts[i] += 1\n    return parts\n"
+  }
+}
