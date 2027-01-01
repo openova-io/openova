@@ -3,6 +3,7 @@ The service: command /notices of the image. Two replicas share the private
 database; each takes due notices with a row lock, so neither leads.
 */ -}}
 {{- include "notification.validate" . }}
+{{- if include "notification.installed" . }}
 {{- $mode := include "notification.mode" . }}
 {{- $offer := include "notification.offer" . }}
 {{- $keys := "/var/run/notification/keys" }}
@@ -209,3 +210,4 @@ spec:
                   audience: {{ printf "%s/callers/%s" (include "notification.parentURL" .) .Values.parent.callerId | quote }}
                   expirationSeconds: {{ int .Values.parent.tokenExpirationSeconds }}
         {{- end }}
+{{- end }}
