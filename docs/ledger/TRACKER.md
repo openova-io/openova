@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T21:30:13Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2027-01-01T21:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -314,6 +314,7 @@ flowchart LR
 | 2027-01-01T16:05 | [#12058](https://github.com/openova-io/openova/pull/12058) | #12047 | docs(plan): the ioGrid catalog ticket may update the API's c |
 | 2027-01-01T17:36 | [#12057](https://github.com/openova-io/openova/pull/12057) | #7087 | fix(ci): only the job that starts a Keycloak requires its in |
 | 2027-01-01T19:43 | [#12056](https://github.com/openova-io/openova/pull/12056) | #7087 | feat(notification): change the key of a sender domain withou |
+| 2027-01-01T21:43 | [#12055](https://github.com/openova-io/openova/pull/12055) | #11635 | fix(catalyst-api): the whole control-plane API is formatted, |
 | 2027-01-01T20:52 | [#12054](https://github.com/openova-io/openova/pull/12054) | #11521 | fix(catalyst-api): publish refuses a chart archive it would  |
 | 2027-01-01T20:08 | [#12053](https://github.com/openova-io/openova/pull/12053) | #7087 | feat(machines): a node pool with bounds drains before it shr |
 | 2027-01-01T18:46 | [#12051](https://github.com/openova-io/openova/pull/12051) | #7087 | feat(cinova): an install package for Cinova, the service beh |
@@ -336,7 +337,6 @@ flowchart LR
 | 2027-01-01T03:48 | [#12031](https://github.com/openova-io/openova/pull/12031) | #11958 | fix(charts): node pools, the agents' namespace admission, re |
 | 2027-01-01T01:52 | [#12030](https://github.com/openova-io/openova/pull/12030) | #11596 | fix(cutover): the images a Sovereign copies, its snapshots a |
 | 2027-01-01T00:19 | [#12029](https://github.com/openova-io/openova/pull/12029) | #11975 | fix(billing): the checkout compares the currency too; the co |
-| 2027-01-01T00:31 | [#12028](https://github.com/openova-io/openova/pull/12028) | #7087 | feat(infra): a recipe for the image of a bare-metal server t |
 
 ---
 
