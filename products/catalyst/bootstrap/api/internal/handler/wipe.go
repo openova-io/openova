@@ -48,12 +48,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -66,6 +68,8 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/removal"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wipereport"
 
 	// Side-effect import — registers every cloud-provider adapter so
@@ -192,30 +196,31 @@ type wipeResponse = wipereport.Report
 //     record stays, and this request may be sent again.
 //   - 400 Bad Request when the body cannot be parsed, when the record
 //     names no provider ("provider unknown", never defaulted), or when a
-//     cloud lacks its access or the body names a wrong one
-//     (providergroup.Refused, Bodies). Nothing is removed before that.
+//     cloud lacks its access, the body names a wrong one or the access opens
+//     another account, or nothing tells the account and a wipe was asked before (providergroup.Refused, Bodies, CheckWipe). Nothing is removed before that.
 //   - 404 Not Found when the deployment id is unknown
-//   - 409 Conflict if a purge goroutine is ALREADY running for this
-//     deployment in this process (dep.wipeInFlight==true), OR (issue
+//   - 422 when the record is that of the installation this program runs on
+//     (removal.Own). Nothing is read from the body before that.
+//   - 409 Conflict while a wipe or the clean-up removes this deployment,
+//     here or in another process (beginRemoval), OR (issue
 //     #914) if the deployment is still in `phase1-watching` AND
 //     younger than wipeMinLifeProtection (default 30m). The 409 body
 //     for the latter carries `retryAfterSec` + `minLifeSec` so the
 //     wizard can render a "wait N minutes" countdown. Operator
 //     override: `?force=true` query param.
 //
-// The endpoint is idempotent, including re-wipe of a STRANDED `wiping`
-// record (#5193): a Status=="wiping" row whose owning goroutine died
-// with a prior catalyst-api process (Pod roll, or — pre-#5193 — nginx's
-// 60s proxy-timeout killing a request-bound destroy) is NOT protected
-// by the single-flight guard, because wipeInFlight is in-memory-only
-// and always starts false on a freshly rehydrated Deployment. A fresh
-// POST .../wipe on such a record simply resumes/re-runs the destroy.
+// The endpoint is idempotent. A record left at "wiping" by a process that ended
+// is wiped again by the same request (#5193): nobody holds its removal lock.
 func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
+	ids, _ := ownDeployment(h)
+	own := removal.OwnInstallation(ids...)
 	val, ok := h.deployments.Load(id)
 	if !ok {
-		http.Error(w, "deployment not found", http.StatusNotFound)
+		if !own.RefuseOwn(w, id, provisioner.Request{}) {
+			http.Error(w, "deployment not found", http.StatusNotFound)
+		}
 		return
 	}
 	dep := val.(*Deployment)
@@ -223,6 +228,13 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	// 404 (not 403) on mismatch so a hostile probe can't enumerate which
 	// deployment ids exist by walking 403 vs 404 responses.
 	if !h.checkOwnership(w, r, dep) {
+		return
+	}
+	// The installation this program runs on is never wiped through it, whatever the request confirms.
+	dep.mu.Lock()
+	req := dep.Request
+	dep.mu.Unlock()
+	if own.RefuseOwn(w, id, req) {
 		return
 	}
 	// SOV-430: a released child's cloud resources are its owner's; the
@@ -272,29 +284,13 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	// Issue #914 — minimum-life guard against externally-triggered
 	// wipes that destroy still-converging Sovereigns.
 	//
-	// One Sovereign (2026-05-05) was 28/40 components installed,
-	// 4 actively installing in their 15m install windows, when an
-	// external POST /wipe at T+24m destroyed it. Same shape as B2 #910
-	// (orchestrator marking deployment FAILED prematurely) but on the
-	// WIPE path. Whatever path triggered it (stale browser tab,
-	// decommission button on adjacent deployment, watchdog goroutine),
-	// the result is data destruction without warning.
-	//
-	// Guard logic: when status is `phase1-watching` AND the deployment
-	// is younger than wipeMinLifeProtection (default 30m, runtime-
-	// configurable per docs/INVIOLABLE-PRINCIPLES.md #4), refuse the
-	// wipe with 409 + a clear retry_after_sec hint. Operator can
-	// override with `?force=true` query param when they really mean
-	// it (after reading the wizard banner that says "this Sovereign is
-	// still converging — wait N minutes or click Force Wipe").
-	//
 	// Audit log emitted unconditionally so future incidents have a
 	// single grep target — see [WIPE-AUDIT] tag.
 	force := r.URL.Query().Get("force") == "true"
 	dep.mu.Lock()
 	depStatus := dep.Status
 	depStartedAt := dep.StartedAt
-	depFQDN := dep.Request.SovereignFQDN
+	depFQDN, asked := dep.Request.SovereignFQDN, dep.wipeAskedAt != nil
 	depHandover := lifecycle.HandoverStamps(dep.AdoptedAt, dep.Result)
 	dep.mu.Unlock()
 
@@ -343,52 +339,26 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Single-flight guard — #5193 hardened for idempotent re-wipe.
-	// Refuse ONLY when a goroutine in THIS process is genuinely running
-	// the purge right now (wipeInFlight==true). A record whose Status is
-	// "wiping" but wipeInFlight is false is a STRANDED wipe (a Pod roll
-	// mid-destroy): re-firing the wipe resumes the destroy, idempotent.
-	dep.mu.Lock()
-	if dep.wipeInFlight {
-		dep.mu.Unlock()
-		http.Error(w, "wipe already in progress for this deployment", http.StatusConflict)
-		return
-	}
-	prevStatus := dep.Status
-	dep.Status = "wiping"
-	dep.wipeInFlight = true
-	dep.mu.Unlock()
-	if err := markWipeAsked(h, dep, func() bool { return false }); err != nil {
-		dep.mu.Lock()
-		dep.Status, dep.wipeInFlight = prevStatus, false
-		dep.mu.Unlock()
-		h.log.Error("wipe refused: its mark could not be saved", "id", dep.ID, "err", err)
-		http.Error(w, "the wipe could not be saved to the deployment record, nothing was destroyed; run it again", http.StatusInternalServerError)
+	// SOV-666: the last check, the only one that asks the clouds.
+	if fe := providergroup.CheckWipe(r.Context(), id, dep.Result != nil && depStatus != "wiped", asked, calls); fe != nil {
+		writeInvalidField(w, fe)
 		return
 	}
 
-	// Re-open the events channel for the wipe phase. The previous one
-	// (from provisioning) may have already been closed by the Phase-1
-	// watch goroutine on its terminal exit (deployments.go:575) — Go
-	// has no portable check-without-receive for `closed`, and a CLOSED
-	// channel is non-nil, so the prior `if dep.eventsCh == nil` guard
-	// silently kept a dead channel and the first emit() send panicked
-	// with "send on closed channel" (wipe.go:156).
-	//
-	// Always replace the channel here. Any stragglers reading from the
-	// old channel will see end-of-stream and exit naturally; the wipe
-	// emit goroutine writes to the fresh channel.
+	prevStatus, end, err := beginRemoval(h, dep, removal.ByWipe, func() bool { return false })
+	if err != nil {
+		h.log.Warn("wipe refused", "id", dep.ID, "err", err)
+		removal.Refuse(w, err)
+		return
+	}
+
+	// Always a fresh events channel: the one of the provisioning may be closed, which
+	// a send cannot ask. Whoever still reads the old one sees its end.
 	dep.mu.Lock()
 	dep.eventsCh = make(chan provisioner.Event, 256)
 	dep.mu.Unlock()
 
-	// #5193 — respond immediately; the purge runs in a detached goroutine
-	// whose contexts are rooted in context.Background(), so a slow or
-	// disconnected client (nginx's 60s proxy-timeout) never aborts an
-	// in-flight destroy partway. The wizard (or any client) polls
-	// GET /api/v1/deployments/{id} — `status` flips wiping → wiped, and
-	// `lastWipeReport` carries the same detail the old synchronous
-	// response used to return directly in its body.
+	// #5193: answer at once; a client that goes away never ends a running destroy.
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"deploymentId":  id,
 		"sovereignFQDN": dep.Request.SovereignFQDN,
@@ -397,7 +367,61 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	})
 
 	notifyRegistrar(h).Remove(id)
-	go h.runWipePurge(dep, id, calls, prevStatus)
+	go h.runWipePurge(dep, id, calls, prevStatus, end)
+}
+
+// beginRemoval takes the removal of dep for by: no other one runs, here or in
+// another process (package removal), and the record says so before anything is
+// destroyed. refuse is asked as in markWipeAsked. On an error dep is as it was and
+// nothing may be destroyed. end gives the removal back and saves the record;
+// a second call does nothing.
+func beginRemoval(h *Handler, dep *Deployment, by string, refuse func() bool) (prevStatus string, end func(), err error) {
+	release, err := removal.Lock(h.store, dep.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	dep.mu.Lock()
+	prevStatus = dep.Status
+	dep.mu.Unlock()
+	var runs error
+	taken := false
+	if err = removal.Over(h.store, dep.ID, prevStatus); err == nil {
+		err = markWipeAsked(h, dep, func() bool {
+			if dep.wipeInFlight {
+				runs = fmt.Errorf("%w: %s", removal.ErrRuns, removal.Running(dep.removal))
+			}
+			if runs != nil || refuse() {
+				return true
+			}
+			taken, prevStatus = true, dep.Status
+			dep.wipeInFlight, dep.removal = true, &store.Removal{By: by, Since: time.Now().UTC()}
+			if by == removal.ByWipe {
+				dep.Status = "wiping"
+			}
+			return false
+		})
+	}
+	if err != nil {
+		if taken {
+			dep.mu.Lock()
+			dep.Status, dep.wipeInFlight, dep.removal = prevStatus, false, nil
+			dep.mu.Unlock()
+		}
+		release()
+		return "", nil, cmp.Or(runs, err)
+	}
+	return prevStatus, sync.OnceFunc(func() {
+		dep.mu.Lock()
+		dep.removal = nil
+		dep.mu.Unlock()
+		if holdsRecord(h, dep) {
+			h.persistDeployment(dep)
+		}
+		release()
+		dep.mu.Lock()
+		dep.wipeInFlight = false // last: who sees it may begin the next one at once
+		dep.mu.Unlock()
+	}), nil
 }
 
 // runWipePurge runs the full destructive purge sequence for a wipe —
@@ -409,18 +433,9 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 // nginx 60s proxy-timeout, a dropped wizard tab, a catalyst-api Pod
 // roll of some OTHER request) can never cancel this purge.
 //
-// Always clears dep.wipeInFlight on return (success or failure) so a
-// stranded `wiping` record — one whose owning goroutine died with a
-// prior catalyst-api process — is always re-wipeable via a fresh
-// POST .../wipe; the single-flight guard in WipeDeployment only blocks
-// a genuinely-running goroutine, never a bare status string left over
-// from a dead one.
-func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup.Call, prevStatus string) {
-	defer func() {
-		dep.mu.Lock()
-		dep.wipeInFlight = false
-		dep.mu.Unlock()
-	}()
+// It calls end (beginRemoval) when it returns, however the wipe ended.
+func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup.Call, prevStatus string, end func()) {
+	defer end()
 
 	providerName := provisioner.ResolveProvider(&dep.Request)
 	report := wipeResponse{
@@ -457,6 +472,9 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		}
 	}
 	emit("wipe", "info", "Wipe initiated for "+dep.Request.SovereignFQDN+" (was: "+prevStatus+")")
+	if h.Provisioning.End(id) { // CLD-605: a run that still waits or applies ends before anything is removed
+		emit("wipe", "info", "the running installation was stopped before the wipe removes anything")
+	}
 	// Step 0 — read the Organizations from the LIVE Sovereign before anything is destroyed; release their record sets (orgrecords).
 	orgSets := orgrecords.Read(h.k8sCache, id)
 	orgSets.Release(h.powerdnsZoneClient, emit)
@@ -557,12 +575,11 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		},
 		Summary: func(g providergroup.Report) { emitWipeGroupSummary(emit, g) },
 	}
+	report.AccountUnknown = dep.Result != nil && prevStatus != "wiped" && providergroup.Unrecorded(calls)
 	groups := providergroup.WipeAll(tofuCtx, in, calls, emit)
 	report.AddGroups(groups)
 	// Objects may still stand: the record, its kubeconfigs and its pool name stay until a later wipe destroys them.
-	if !report.TofuDestroyed || report.DisksLeft {
-		report.RetainRecord(id)
-	}
+	report.Close(id)
 
 	// Step 2b — sovereign DNS teardown (#4732 item 7): the canonical A records the prov wrote into
 	// EVERY parent zone (upsertSovereignParentZoneRecords), else a wiped env's console.<fqdn> keeps
@@ -656,32 +673,15 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	}
 
 	// Step 4 — local state cleanup. Three things to clean:
-	//   - kubeconfig file (mode 0600 per file)
+	//   - kubeconfigs of every region, their peer credentials and node addresses (the first-boot logs stay)
 	//   - tofu workdir of each provider group (Destroy leaves them all)
 	//   - on-disk deployment record JSON
 	// A retained record keeps its kubeconfigs: the second wipe drains the cluster with them.
-	if h.kubeconfigsDir != "" && !report.RecordRetained {
-		// Primary kubeconfig.
-		kcPath := filepath.Join(h.kubeconfigsDir, id+".yaml")
-		if err := os.Remove(kcPath); err != nil && !os.IsNotExist(err) {
-			report.Errors = append(report.Errors, "remove kubeconfig: "+err.Error())
-		} else if err == nil {
-			emit("wipe", "info", "kubeconfig file removed: "+kcPath)
-		}
-		// Multi-region secondaries — <id>-<region>.yaml glob.
-		if entries, derr := os.ReadDir(h.kubeconfigsDir); derr == nil {
-			prefix := id + "-"
-			for _, e := range entries {
-				n := e.Name()
-				if strings.HasPrefix(n, prefix) && strings.HasSuffix(n, ".yaml") {
-					p := filepath.Join(h.kubeconfigsDir, n)
-					if rerr := os.Remove(p); rerr != nil && !os.IsNotExist(rerr) {
-						report.Errors = append(report.Errors, "remove secondary kubeconfig "+n+": "+rerr.Error())
-					} else if rerr == nil {
-						emit("wipe", "info", "secondary kubeconfig file removed: "+p)
-					}
-				}
-			}
+	if !report.RecordRetained {
+		if err := lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()); err != nil {
+			report.Errors = append(report.Errors, "remove kubeconfigs: "+err.Error())
+		} else {
+			emit("wipe", "info", "no kubeconfig, peer credential or node address of "+id+" is left")
 		}
 	}
 
@@ -734,7 +734,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		dep.Status = "failed"
 	}
 	// Only a wipe that ends well takes the mark of an earlier one away.
-	dep.disksLeft = report.DisksLeft || (dep.disksLeft && report.RecordRetained)
+	dep.disksLeft = report.Left() || (dep.disksLeft && report.RecordRetained)
 	dep.FinishedAt = time.Now().UTC()
 	dep.mu.Unlock()
 
@@ -792,7 +792,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		dep.Error = ""
 	}
 	dep.mu.Unlock()
-	h.persistDeployment(dep)
+	end() // saves the record
 }
 
 // emitWipeGroupSummary emits one provider group's orphan-purge and G103 lines.
@@ -803,11 +803,11 @@ func emitWipeGroupSummary(emit func(phase, level, msg string), g providergroup.R
 	if wipereport.PurgeTotal(g.ProviderPurge) > 0 {
 		emit("wipe", "info", g.Provider+" orphan purge removed "+itoa(wipereport.PurgeTotal(g.ProviderPurge))+" resource(s) across kinds: "+kindCountSummary(g.ProviderPurge))
 	} else {
-		emit("wipe", "info", g.Provider+" orphan purge: nothing to remove (clean account)")
+		emit("wipe", "info", g.Provider+" orphan purge: nothing to remove")
 	}
 	// G103 (Refs #2670) — the post-wipe verification verdict, for the console and the G104 gate.
 	if g.VerifiedZeroOrphans {
-		emit("wipe", "info", g.Provider+" G103 verification: zero orphans — wipe contract honoured")
+		emit("wipe", "info", g.Provider+" G103 verification: zero orphans among the kinds read")
 	} else if residualTotal := wipereport.PurgeTotal(g.ResidualOrphans); residualTotal > 0 {
 		emit("wipe", "error", g.Provider+" G103 verification: "+itoa(residualTotal)+" catalyst-* resource(s) survived wipe (bastion-* excluded): "+kindCountSummary(g.ResidualOrphans))
 	}

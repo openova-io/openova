@@ -33,8 +33,10 @@ func TestWipe_DestroysInTheCreatedRegion(t *testing.T) {
 	}
 	t.Cleanup(func() { provisioner.OwnVariables = variables })
 
-	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("<DescribeVolumesResponse><volumeSet/></DescribeVolumesResponse>"))
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !answersNoPools(w, r) {
+			_, _ = w.Write([]byte("<DescribeVolumesResponse><volumeSet/></DescribeVolumesResponse>"))
+		}
 	}))
 	t.Cleanup(cloud.Close)
 
@@ -71,6 +73,7 @@ func TestWipe_DestroysInTheCreatedRegion(t *testing.T) {
 
 			p := New()
 			p.client, p.ec2 = cloud.Client(), func(string) string { return cloud.URL }
+			p.autoscaling = p.ec2
 			res, err := p.Wipe(context.Background(), providers.WipeSpec{DeploymentID: id, SovereignFQDN: "t01.omani.works", Creds: fixtureCreds(), Recorded: tc.recorded}, nil)
 			if err != nil {
 				t.Fatal(err)

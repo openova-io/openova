@@ -94,6 +94,9 @@ func TestBuildRefusesANodeImageOfOnePlatform(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			d := testDeps(reg, charts)
 			d.platforms = func(_ context.Context, r ref, digest string) ([]string, error) {
+				if strings.HasPrefix(r.Repo, tofuOriginPath) {
+					return both, nil
+				}
 				got, ok := c.has[r.String()]
 				if digest != reg[r.String()] {
 					t.Errorf("%s was asked by the digest %s", r, digest)
@@ -130,8 +133,8 @@ func TestJudgePlatformsLeavesWhatIsNamed(t *testing.T) {
 			return nil, nil
 		},
 	}
-	named := found{"ghcr.io/corazawaf/coraza-proxy-wasm@" + dg("1"), "a"}
-	problems, notes := judgePlatforms(t.Context(), d, m, []found{named, named, {"quay.io/x/gone:1", "b"}})
+	named := found{value: "ghcr.io/corazawaf/coraza-proxy-wasm@" + dg("1"), where: "a"}
+	problems, notes := judgePlatforms(t.Context(), d, m, []found{named, named, {value: "quay.io/x/gone:1", where: "b"}})
 	if len(problems) != 0 || len(notes) != 1 || !strings.Contains(notes[0], "coraza-proxy-wasm@"+dg("1")+": the project publishes linux/amd64 alone") {
 		t.Errorf("problems %q, notes %q", problems, notes)
 	}

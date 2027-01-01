@@ -9,8 +9,11 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
@@ -18,6 +21,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/openova-io/openova/core/controllers/pkg/upstream/switched"
 	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch/upstreamwatchtest"
 )
 
@@ -63,7 +67,7 @@ func TestDocument(t *testing.T) {
 		{"local", fakeStore{synced: true, item: variables("1", "local")}, local},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := (&document{store: tc.store, configured: origin}).ImageRegistry()
+			got, err := (&document{store: tc.store, configured: origin, client: fake.NewSimpleClientset(), record: switched.New("test")}).ImageRegistry()
 			if (err != nil) != (tc.want == "") || got.Host != tc.want {
 				t.Fatalf("ImageRegistry = %+v, %v; want %q", got, err, tc.want)
 			}
@@ -72,6 +76,44 @@ func TestDocument(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheDocumentMissingAfterTheSwitch: a new process that finds no document
+// answers what the record says, and only a fault of the document itself is
+// reported on the objects.
+func TestTheDocumentMissingAfterTheSwitch(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	fail := false
+	cs.PrependReactor("*", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return fail, nil, errors.New("boom")
+	})
+	// Every call is a new process.
+	answer := func(item interface{}) (string, error) {
+		d := &document{store: fakeStore{synced: true, item: item}, configured: origin, client: cs, record: switched.New("test")}
+		reg, err := d.ImageRegistry()
+		return reg.Host, err
+	}
+	expect := func(when string, item interface{}, want string, passes bool) {
+		t.Helper()
+		got, err := answer(item)
+		if got != want || (err != nil) != (want == "") || Passes(err) != passes {
+			t.Fatalf("%s: %q, %v (passes %v); want %q, passes %v", when, got, err, Passes(err), want, passes)
+		}
+	}
+	noKey := variables("1", "")
+	fail = true
+	expect("the switch that cannot be put on record", variables("1", "local"), "", true)
+	expect("missing, the record cannot be read", nil, "", true)
+	expect("not switched, the record cannot be read", variables("1", "origin"), origin, false)
+	fail = false
+	expect("missing before the switch", nil, origin, false)
+	expect("without the key before the switch", noKey, origin, false)
+	expect("switched, without a host", variables("1", "local", "LOCAL_REGISTRY_HOST", ""), "", false)
+	expect("missing after the switch", nil, "", true)
+	expect("without the key after the switch", noKey, "", true)
+	expect("switched", variables("1", "local"), local, false)
+	expect("the way back", variables("1", "origin"), origin, false)
+	expect("missing after the way back", nil, origin, false)
 }
 
 func TestOnlyAChangeOfTheRegistryIsAnEvent(t *testing.T) {
@@ -129,7 +171,7 @@ func TestWatchEnqueuesEveryObjectAfterTheSwitch(t *testing.T) {
 	list := func(context.Context) ([]reconcile.Request, error) {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: "one"}}, {NamespacedName: types.NamespacedName{Name: "two"}}}, nil
 	}
-	src, watch, err := Watch(mgr, origin, list, logr.Discard())
+	src, watch, err := Watch(mgr, "test", origin, list, logr.Discard())
 	if err != nil {
 		t.Fatal(err)
 	}

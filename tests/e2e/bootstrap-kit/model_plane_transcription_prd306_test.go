@@ -267,7 +267,7 @@ func TestModelPlaneTranscription_Slots85And81(t *testing.T) {
 		meterURL      = "http://meter-transcription.model-gateway.svc.cluster.local:8080/v1"
 		weights       = "10Gi"
 	)
-	dependsOn := []string{"flux-system/bp-bge", "flux-system/storage-ready"}
+	dependsOn := []string{"flux-system/bp-bge", "flux-system/storage-ready", "flux-system/capability-images"}
 	regions := []struct {
 		name string
 		vars map[string]string

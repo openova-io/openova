@@ -21,7 +21,7 @@ func lateFixture(t *testing.T, id string, landed bool, before ...func(*gateFixtu
 	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
 	fx := newGateFixture(t, id, gateHR("bp-cilium", "True", "InstallSucceeded"))
 	fx.h.suppressPostHandoverHooks = false
-	fx.h.clusterMeshRetryBudget = time.Millisecond
+	fx.h.clusterMeshAttemptTimeout = time.Millisecond // each pass of the mesh loop ends at once: never meshed
 	fx.h.convergedLateInterval = 20 * time.Millisecond
 	fx.h.consoleProbe = func(string) error { return nil }
 	fx.h.deployments.Store(id, fx.dep)

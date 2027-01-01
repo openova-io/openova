@@ -67,14 +67,16 @@ type Provider struct {
 	destroy func(ctx context.Context, req provisioner.Request, events chan<- provisioner.Event) error
 	// client sends the signed requests. A test replaces it.
 	client *http.Client
-	// sts, iam and ec2 return the base address of the service; a test points them
-	// at its own server.
-	sts func() string
-	iam func() string
-	ec2 func(region string) string
+	// sts, iam, ec2 and autoscaling return the base address of the service; a
+	// test points them at its own server.
+	sts         func() string
+	iam         func() string
+	ec2         func(region string) string
+	autoscaling func(region string) string
 	// now is the clock the signatures are dated with.
 	now func() time.Time
-	// wait is the pause between two reads of the disk sweep (volumes.go).
+	// wait is the pause between two reads of the disk sweep (volumes.go) and of
+	// the scaling groups (wipe_scaling_groups.go).
 	wait func(ctx context.Context, d time.Duration) error
 }
 
@@ -84,12 +86,13 @@ func New() *Provider {
 		destroy: func(ctx context.Context, req provisioner.Request, events chan<- provisioner.Event) error {
 			return provisioner.New().Destroy(ctx, req, events)
 		},
-		client: &http.Client{Timeout: 30 * time.Second},
-		sts:    func() string { return stsEndpoint },
-		iam:    func() string { return iamEndpoint },
-		ec2:    func(region string) string { return "https://ec2." + region + ".amazonaws.com" },
-		now:    time.Now,
-		wait:   waitFor,
+		client:      &http.Client{Timeout: 30 * time.Second},
+		sts:         func() string { return stsEndpoint },
+		iam:         func() string { return iamEndpoint },
+		ec2:         func(region string) string { return "https://ec2." + region + ".amazonaws.com" },
+		autoscaling: func(region string) string { return "https://autoscaling." + region + ".amazonaws.com" },
+		now:         time.Now,
+		wait:        waitFor,
 	}
 }
 
@@ -215,14 +218,19 @@ func credentialsOf(creds providers.ProviderCreds) (credentials, error) {
 	return c, nil
 }
 
-// Wipe runs `tofu destroy` of the deployment and, when that ended well,
-// deletes the disks its storage driver made, which the state does not hold
-// (volumes.go). A verification that nothing of any other kind is left is not
-// written yet for this pack, so the result says so in Errors and
-// VerifiedZeroOrphans stays false: the wipe handler keeps the workdir. A disk
-// left, or a sweep that did not read every region, sets DisksLeft: the handler
-// then keeps the record too, and a retried wipe sweeps again. An empty FQDN or deployment id is refused
-// before anything runs.
+// unreadKinds are the kinds the module makes and no wipe reads afterwards.
+var unreadKinds = []string{"servers", "images", "load_balancers", "networks", "nat_gateways", "firewalls", "floating_ips", "keypairs", "other volumes", "s3_buckets", "users and roles"}
+
+// Wipe removes the scaling groups and launch templates of the deployment's
+// node pools (wipe_scaling_groups.go), runs its `tofu destroy`, looks for the
+// groups and templates again and, when the destroy ended well, deletes the
+// disks its storage driver made. The state of the destroy holds none of the
+// three. A verification that nothing of any other kind is left is not written
+// yet for this pack, so the result says so in Errors and VerifiedZeroOrphans
+// stays false: the wipe handler keeps the workdir. A group, template or disk
+// left, or a region that could not be read, sets DisksLeft: the handler then
+// keeps the record too, and a retried wipe looks again. An empty FQDN or
+// deployment id is refused before anything runs.
 func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress func(msg string)) (*providers.WipeResult, error) {
 	if progress == nil {
 		progress = func(string) {}
@@ -235,6 +243,8 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		SovereignFQDN: spec.SovereignFQDN,
 		ProviderPurge: map[string][]string{},
 	}
+	// What this look leaves or cannot read, the one after the destroy finds.
+	p.removeScaling(ctx, spec, out, progress, false)
 	events := make(chan provisioner.Event, 32)
 	done := make(chan struct{})
 	go func() {
@@ -261,7 +271,11 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		out.TofuDestroyed = true
 		out.DisksLeft = !p.sweepVolumes(ctx, spec, out, progress)
 	}
-	out.Errors = append(out.Errors, "verification not run: the aws adapter sweeps the storage driver's disks and reads no other kind, so the workdir is kept for a retried wipe")
+	if !p.removeScaling(ctx, spec, out, progress, true) {
+		out.DisksLeft = true
+	}
+	out.KindsNotRead = append(out.KindsNotRead, unreadKinds...)
+	out.Errors = append(out.Errors, "verification not run: the aws adapter looks for scaling groups, launch templates and the storage driver's disks and reads no other kind, so the workdir is kept for a retried wipe")
 	out.WipedAt = time.Now().UTC()
 	return out, nil
 }

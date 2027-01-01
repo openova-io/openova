@@ -241,7 +241,13 @@ version: 0.1.105
 # 0.1.94 also (AIP-622): the agent runtime of an Organization, release bp-kagent and
 # its database, is metered as part of the platform, not as an Application of
 # the Organization. No migration and no chart template changed.
-appVersion: 0.1.94
+# 0.1.95 (BSS-639): the program takes the argument `erase-ended`: one run
+# deletes the records an erasure kept whose keeping time has ended, and exits.
+# templates/cronjob-erase-ended.yaml starts it once a day. Migration: what is
+# still to do for an answered erasure, and what went on its end day.
+# 0.1.96: the same program as 0.1.95. A test of the console holds its own day
+# instead of reading the machine's. No migration and no chart template changed.
+appVersion: 0.1.96
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

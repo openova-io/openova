@@ -229,7 +229,7 @@ var n164Edges = []n164Edge{
 	{from: "entity:host", to: "external-dns", port: 7979},
 	{from: "external-dns", to: "entity:kube-apiserver", port: 443},
 	{from: "external-dns", to: "entity:kube-apiserver", port: 6443},
-	{from: "entity:host", to: "reflector", port: 25080},
+	{from: "entity:host", to: "reflector", port: 8080},
 	{from: "reflector", to: "entity:kube-apiserver", port: 443},
 	{from: "reflector", to: "entity:kube-apiserver", port: 6443},
 	// catalyst: what every pod of the cutover reaches (step 6 adds the
@@ -454,7 +454,7 @@ var n164Unconfigured = []n164Edge{
 	{from: "default", to: "external-dns", port: 7979},
 	{from: "default", to: "catalyst-system", port: 8080},
 	{from: "default", to: "org-services", port: 8080},
-	{from: "default", to: "reflector", port: 25080},
+	{from: "default", to: "reflector", port: 8080},
 	{from: "catalyst", to: "dns:github.com", port: 443},
 	{from: "catalyst", to: "dns:ghcr.io", port: 443},
 	{from: "catalyst", to: "dns:harbor.openova.io", port: 443},

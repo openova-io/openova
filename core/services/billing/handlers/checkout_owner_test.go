@@ -88,7 +88,7 @@ func tenantStandIn(t *testing.T, orgs map[string]map[string]string) (*httptest.S
 
 // checkoutAs posts an XL order for tenantID through the served route.
 func checkoutAs(h *Handler, path, userID, bearer, tenantID string) *httptest.ResponseRecorder {
-	body, _ := json.Marshal(checkoutRequest{PlanID: "xl", TenantID: tenantID, PromoCode: "MUST-NOT-BE-REDEEMED"})
+	body, _ := json.Marshal(atShownTotal(h, checkoutRequest{PlanID: "xl", TenantID: tenantID, PromoCode: "MUST-NOT-BE-REDEEMED"}))
 	r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
 	if bearer != "" {
 		r.Header.Set("Authorization", bearer)

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 
@@ -202,6 +203,33 @@ type appEventPayload struct {
 	DeployIDs []string `json:"deploy_ids"`
 	Action    string   `json:"action"`
 	Error     string   `json:"error"`
+	// AppRequest is the number of the install or uninstall this is the outcome
+	// of; 0 from a provisioning service that does not send it yet.
+	AppRequest int64 `json:"app_request"`
+}
+
+// endAppRequest writes the outcome of a request for the apps ids, in one change
+// of the record. For an app that somebody has asked something newer for since,
+// it changes nothing: events come in any order and more than once.
+func (c *ConsumerHandler) endAppRequest(ctx context.Context, event *events.Event, request int64, became store.AppOutcome, ids []string) error {
+	var replaced []string
+	_, err := c.Store.UpdateTenant(ctx, event.TenantID, func(t *store.Tenant) error {
+		replaced = t.AppRequestEnded(request, became, ids...)
+		return nil
+	})
+	switch {
+	case errors.Is(err, store.ErrTenantNotFound):
+		slog.Info("the outcome of an app is about an Organization that is gone", "type", event.Type, "tenant_id", event.TenantID)
+		return nil
+	case err != nil:
+		slog.Error("failed to write the outcome of an app", "type", event.Type, "tenant_id", event.TenantID, "app_ids", ids, "error", err)
+		return err
+	}
+	if len(replaced) > 0 {
+		slog.Info("the outcome of a replaced request changes nothing", "type", event.Type,
+			"tenant_id", event.TenantID, "app_ids", replaced, "app_request", request)
+	}
+	return nil
 }
 
 // onAppReady clears the "installing" / "uninstalling" state for the app so the
@@ -234,16 +262,8 @@ func (c *ConsumerHandler) onAppReady(ctx context.Context, event *events.Event) e
 	// user's apps actually depend on. Observed live on tenant emrah5:
 	// mysql + postgres pods running but no database cards in console
 	// because tenant.Apps held only [wordpress, formbricks]. Issue #118.
-	if err := c.Store.AtomicAppendApps(ctx, event.TenantID, ids, nil); err != nil {
-		slog.Warn("failed to append ready app ids to tenant.Apps",
-			"tenant_id", event.TenantID, "ids", ids, "error", err)
-		// Non-fatal: the ClearAppState pass below still runs.
-	}
-	for _, id := range ids {
-		if err := c.Store.ClearAppState(ctx, event.TenantID, id); err != nil {
-			slog.Error("failed to clear app state", "tenant_id", event.TenantID, "app_id", id, "error", err)
-			return err
-		}
+	if err := c.endAppRequest(ctx, event, p.AppRequest, store.AppReady, ids); err != nil {
+		return err
 	}
 	slog.Info("app ready", "tenant_id", event.TenantID, "app_id", p.AppID, "deploy_ids", p.DeployIDs)
 	return nil
@@ -265,11 +285,8 @@ func (c *ConsumerHandler) onAppRemoved(ctx context.Context, event *events.Event)
 			"tenant_id", event.TenantID, "event_id", event.ID)
 		return nil
 	}
-	for _, id := range ids {
-		if err := c.Store.RemoveAppFromTenant(ctx, event.TenantID, id); err != nil {
-			slog.Error("failed to remove app", "tenant_id", event.TenantID, "app_id", id, "error", err)
-			return err
-		}
+	if err := c.endAppRequest(ctx, event, p.AppRequest, store.AppRemoved, ids); err != nil {
+		return err
 	}
 	slog.Info("app removed", "tenant_id", event.TenantID, "app_id", p.AppID, "deploy_ids", p.DeployIDs)
 	return nil
@@ -293,11 +310,8 @@ func (c *ConsumerHandler) onAppFailed(ctx context.Context, event *events.Event) 
 			"tenant_id", event.TenantID, "event_id", event.ID)
 		return nil
 	}
-	for _, id := range ids {
-		if err := c.Store.SetAppState(ctx, event.TenantID, id, "failed"); err != nil {
-			slog.Error("failed to set app state=failed", "tenant_id", event.TenantID, "app_id", id, "error", err)
-			return err
-		}
+	if err := c.endAppRequest(ctx, event, p.AppRequest, store.AppFailed, ids); err != nil {
+		return err
 	}
 	slog.Warn("app failed", "tenant_id", event.TenantID, "app_id", p.AppID, "action", p.Action, "error", p.Error)
 	return nil

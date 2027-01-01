@@ -47,6 +47,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/kyverno-cli"
           tar -xzf "$RUNNER_TEMP/kyverno.tar.gz" -C "$RUNNER_TEMP/kyverno-cli" kyverno
           "$RUNNER_TEMP/kyverno-cli/kyverno" version
+      - name: Install the OpenTofu of the check machines (pinned, checksum-verified)
+        run: |
+          . scripts/ci-runner/versions.env
+          curl -fsSL -o "$RUNNER_TEMP/opentofu.tar.gz" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.tar.gz"
+          echo "${TOFU_SHA256}  $RUNNER_TEMP/opentofu.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/opentofu"
+          tar -xzf "$RUNNER_TEMP/opentofu.tar.gz" -C "$RUNNER_TEMP/opentofu" tofu
+          "$RUNNER_TEMP/opentofu/tofu" version
       - name: Set up the commit of the known answer of provider-leaks
         uses: actions/checkout@<version>
         with:

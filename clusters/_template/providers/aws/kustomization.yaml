@@ -9,7 +9,9 @@
 # cloud's render holds anything of it. Slot 55e (the cloud controller, which
 # routes the pods of the workers) is not here: this folder is applied as a
 # whole and holds kinds that the kit installs, so it cannot come in front of
-# the kit; variables/ applies slot 55e. The pack's Compositions are
+# the kit; variables/ applies slot 55e. Slot 55f (the node autoscaler) is here
+# with its source part in sources/; it renders nothing in a region without a
+# node pool that has bounds. The pack's Compositions are
 # in compositions/, applied by the Kustomization provider-compositions once
 # Crossplane's kinds are there: a kind that is not there at first boot must not
 # be listed here, it would keep every release of this folder away (SOV-643).
@@ -25,4 +27,5 @@ kind: Kustomization
 resources:
   - sources
   - ../../bootstrap-kit/55d-bp-aws-ebs-csi.yaml
+  - ../../bootstrap-kit/55f-bp-cluster-autoscaler-aws.yaml
   - values/provider-values-bp-machine-operations.yaml

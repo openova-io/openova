@@ -29,7 +29,7 @@
 //	404     — unknown deployment id (also returned on ownership mismatch
 //	          per the issue #689 anti-enumeration posture)
 //	409     — deployment is still in-flight (runProvisioning may still
-//	          Commit the row), a wipe of it runs, a retry has just begun, or
+//	          Commit the row), a wipe or the clean-up removes it, a retry has just begun, or
 //	          its record names a model key that may still be valid (AIP-623)
 //	422     — deployment has been adopted by a customer; refuse so the
 //	          handover breadcrumb stays intact; or the id is the Sovereign's
@@ -52,6 +52,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/removal"
 )
 
 // noteAppend joins a new note fragment onto an existing one with "; ".
@@ -130,7 +131,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	subdomain := dep.pdmSubdomain
 	domainMode := dep.Request.SovereignDomainMode
 	owner, req := dep.OwnerEmail, dep.Request
-	wiping, seen := dep.wipeInFlight, reapTarget{ID: id, Status: status, FinishedAt: dep.FinishedAt}
+	wiping, run, seen := dep.wipeInFlight, dep.removal, reapTarget{ID: id, Status: status, FinishedAt: dep.FinishedAt}
 	dep.mu.Unlock()
 	out := deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only"}
 
@@ -142,12 +143,6 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The record is the one place that names a key that may still be valid; the janitor asks again and then removes it.
-	if req.ModelKeyStanding != "" {
-		out.Note = "nothing was deleted, the record goes by itself once the key is ended: " + req.ModelKeyStanding
-		writeJSON(w, http.StatusConflict, out)
-		return
-	}
 	// runProvisioning may still Commit the row of a deployment in flight.
 	if isInFlightStatus(status) {
 		out.Note = "deployment is still in-flight (status=" + status + "); wait for terminal state or use POST /wipe to destroy + delete in one shot"
@@ -156,7 +151,25 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	// The record is where a wipe writes what it could not destroy.
 	if wiping {
-		out.Note = "nothing was deleted: a wipe of this deployment is running; wait for its end"
+		out.Note = "nothing was deleted: " + removal.Running(run) + "; wait for its end"
+		writeJSON(w, http.StatusConflict, out)
+		return
+	}
+	release, err := removal.Lock(h.store, id) // a removal in another process
+	if err != nil {
+		out.Note = "nothing was deleted: " + err.Error() + "; ask again later"
+		writeJSON(w, http.StatusConflict, out)
+		return
+	}
+	defer release()
+	// The record is the one place that names a model key that may still be valid. No wipe and no pass of the janitor
+	// closes the record of an unknown account (providergroup.ErrAccountUnknown), so this step ends the key itself.
+	standing := req.ModelKeyStanding
+	if destroyedTerminalStatus(status) {
+		standing = provisioner.EndModelKeyOfRequest(&dep.mu, &dep.Request, id, func(_, _, msg string) { h.log.Error("delete-deployment: "+msg, "id", id) }, func() { h.persistDeployment(dep) })
+	}
+	if standing != "" {
+		out.Note = "nothing was deleted; delete the record again once the gateway answers: " + standing
 		writeJSON(w, http.StatusConflict, out)
 		return
 	}
@@ -177,7 +190,8 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, out)
 		return
 	}
-	h.loops.Wake(id) // its standing loops end now
+	h.Provisioning.End(id) // only now: before the hold is ended this may be a retry's run, which a refused removal leaves alone
+	h.loops.Wake(id)       // its standing loops end now
 	notifyRegistrar(h).Remove(id)
 
 	// Step 1 — the kubeconfigs of ALL its regions, then its cached clusters (the

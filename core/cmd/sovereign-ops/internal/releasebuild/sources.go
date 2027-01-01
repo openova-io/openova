@@ -20,7 +20,9 @@ const kitDir = "clusters/_template"
 // its values, one map per value set, the layers and the required targetPaths
 // of its valuesFrom, and the renderings with the documents of those layers
 // that the kit holds and with the patches of its release (the HelmRelease's
-// namespace/name).
+// namespace/name). dependsOn are the releases it waits for; states are its
+// values with the switches of the kit's gate turned (capabilities.go), nil
+// where it is not behind that gate.
 type slot struct {
 	where, releaseName, namespace, source string
 	release                               string
@@ -29,10 +31,16 @@ type slot struct {
 	layers                                []layer
 	targets                               []target
 	layered                               []layered
+	dependsOn                             []string
+	states                                *switchStates
 }
 
-// found is one reference and where it was read.
-type found struct{ value, where string }
+// found is one reference and where it was read. on are the switches that start
+// the image; empty, it belongs to the base.
+type found struct {
+	value, where string
+	on           []string
+}
 
 // kitSources is what the kit names: its slots, the images of its plain
 // manifests and image overrides, its Crossplane packages, the slots whose
@@ -221,6 +229,7 @@ func (k *kitSources) read(name string, doc []byte) error {
 		var o struct {
 			Spec struct {
 				ReleaseName, TargetNamespace string
+				DependsOn                    []struct{ Name, Namespace string }
 				Chart                        struct {
 					Spec struct {
 						Chart, Version string
@@ -256,6 +265,12 @@ func (k *kitSources) read(name string, doc []byte) error {
 			}
 			if s.source = c.SourceRef.Namespace + "/" + c.SourceRef.Name; c.SourceRef.Kind != "HelmRepository" {
 				s.source = c.SourceRef.Kind + ":" + s.source
+			}
+			for _, d := range o.Spec.DependsOn {
+				if d.Namespace == "" {
+					d.Namespace = h.Metadata.Namespace
+				}
+				s.dependsOn = append(s.dependsOn, d.Namespace+"/"+d.Name)
 			}
 			// A valuesFrom entry names an object of the HelmRelease's own namespace.
 			for _, v := range o.Spec.ValuesFrom {
@@ -293,12 +308,12 @@ func (k *kitSources) read(name string, doc []byte) error {
 		}
 		for _, im := range append(o.Images, o.Spec.Images...) {
 			k.overridden[im.Name] = im.ref()
-			k.images = append(k.images, found{im.ref(), where})
+			k.images = append(k.images, found{value: im.ref(), where: where})
 		}
 	case group == "pkg.crossplane.io" && (h.Kind == "Provider" || h.Kind == "Function" || h.Kind == "Configuration"):
 		var o struct{ Spec struct{ Package string } }
 		err := yaml.Unmarshal(doc, &o)
-		k.xpkgs = append(k.xpkgs, found{o.Spec.Package, where})
+		k.xpkgs = append(k.xpkgs, found{value: o.Spec.Package, where: where})
 		return err
 	default:
 		// The text values of a ConfigMap: the documents a slot's valuesFrom may read.
@@ -323,14 +338,14 @@ func (k *kitSources) read(name string, doc []byte) error {
 		}
 		ims, err := imagesIn(doc)
 		for _, im := range ims {
-			k.plain = append(k.plain, found{im, where})
+			k.plain = append(k.plain, found{value: im, where: where})
 		}
 		if err != nil {
 			return err
 		}
 		nodes, err := nodeImages(doc)
 		for _, im := range nodes {
-			k.onNodes = append(k.onNodes, found{im, where})
+			k.onNodes = append(k.onNodes, found{value: im, where: where})
 		}
 		return err
 	}
@@ -391,7 +406,7 @@ func blueprintCharts(tree, host, chartsPath string) ([]found, error) {
 		if chart == "" || bp.Spec.Version == "" {
 			return nil, fmt.Errorf("%s names no chart or no spec.version", name)
 		}
-		out = append(out, found{host + "/" + chartsPath + "/" + chart + ":" + bp.Spec.Version, name})
+		out = append(out, found{value: host + "/" + chartsPath + "/" + chart + ":" + bp.Spec.Version, where: name})
 	}
 	return out, nil
 }

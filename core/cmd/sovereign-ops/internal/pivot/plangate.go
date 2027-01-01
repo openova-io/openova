@@ -102,7 +102,8 @@ func (p *pivot) planHolds(ctx context.Context) (bool, string, error) {
 const varsName = "tofu.auto.tfvars.json"
 
 // planGate plans the bootstrap module of the running revision on the pushed
-// state, with the own key in place of the bootstrap key, and applies nothing.
+// state, with the own key in the variables that carry the cloud's key
+// (placeKey), and applies nothing.
 // It fetches the whole tree, which holds the packs of every cloud, each with
 // the files its module reads (releasebuild.PackTree). Each further cloud is planned
 // the same way (planGroup); one that does not pass stops the step with its name.
@@ -114,12 +115,12 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 	if err != nil {
 		return "", nil, err
 	}
-	vars, err := substitute(raw, p.boot, p.own)
+	p.red.add(secretLeaves(raw)...)
+	dir, err := p.fetchTree(ctx)
 	if err != nil {
 		return "", nil, err
 	}
-	p.red.add(secretLeaves(raw)...)
-	dir, err := p.fetchTree(ctx)
+	vars, err := placeKey(ctx, p.firstPlace(dir, dir), raw, p.boot, p.own)
 	if err != nil {
 		return "", nil, err
 	}
@@ -200,10 +201,11 @@ func (p *pivot) fetchTree(ctx context.Context) (string, error) {
 	return dir, nil
 }
 
-// substitute puts the own key into the bootstrap run's variables: each
-// string that is a value of the bootstrap key becomes the own key's value of
-// the same credential. A bootstrap value left anywhere in the result after
-// that refuses the plan: it never runs with the bootstrap key.
+// substitute puts another key into variables that hold one: each string that is
+// a value of the key boot becomes the key own's value of the same credential.
+// The rotation uses it, on inputs that hold the key they were written with; the
+// variables of a bootstrap run may hold none (placeKey). A value of boot left
+// anywhere in the result after that is refused.
 func substitute(raw []byte, boot, own map[string]string) ([]byte, error) {
 	swap := map[string]string{}
 	for k, b := range boot {
@@ -215,11 +217,9 @@ func substitute(raw []byte, boot, own map[string]string) ([]byte, error) {
 		}
 		swap[b] = own[k]
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var doc map[string]interface{}
-	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("the tofu.auto.tfvars.json of the custody bundle is not a JSON object: %w", err)
+	doc, err := variablesOf(raw)
+	if err != nil {
+		return nil, err
 	}
 	out, err := json.Marshal(eachString(doc, func(s string) string {
 		if n, ok := swap[s]; ok {
@@ -230,18 +230,7 @@ func substitute(raw []byte, boot, own map[string]string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	for k, b := range boot {
-		// A string of the file holds b exactly when the file holds b as JSON
-		// writes it: JSON escapes one character at a time.
-		esc, err := json.Marshal(b)
-		if err != nil {
-			return nil, err
-		}
-		if own[k] != b && (bytes.Contains(out, []byte(b)) || bytes.Contains(out, esc[1:len(esc)-1])) {
-			return nil, fmt.Errorf("the variables of the bootstrap run hold the bootstrap credential %s inside a longer value; the plan never runs with the bootstrap key", k)
-		}
-	}
-	return out, nil
+	return out, noBootKey(out, boot, own)
 }
 
 // eachString replaces each string below v, in place, with f of it.

@@ -31,6 +31,7 @@ func TestAProductSendsItsOwnNotice(t *testing.T) {
 	out := &outlet{name: "mail"}
 	s := newService(database, parts{
 		Callers: testCallers{}, Registry: caller.NewPostgres(database, clock.System{}), Quota: openQuota{},
+		Domains:   testDomains(database, noDNS{}),
 		Catalogue: texts, Vault: testVault{}, Channels: []channel.Channel{out}, Events: testEvents{}, Signals: signals, Clock: clock.System{},
 	})
 	l, err := net.Listen("tcp", "127.0.0.1:0")

@@ -143,7 +143,7 @@ func seedBridgeSecret(t *testing.T, f multiRegionFixture, kubeconfig string) {
 func TestConsoleRegionTargets_UnusableSecondaryKubeconfigIsUnwired_6107(t *testing.T) {
 	ctx := context.Background()
 
-	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 	f.r.ConfiguredRegions = hw293ConfiguredRegions
 	seedBridgeSecret(t, f, stubSecondaryKubeconfig)
 
@@ -207,7 +207,7 @@ func TestConsoleRegionTargets_UnusableSecondaryKubeconfigIsUnwired_6107(t *testi
 func TestConsoleRegionTargets_CompleteSecondaryKubeconfigStaysWired_6107(t *testing.T) {
 	ctx := context.Background()
 
-	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 	f.r.ConfiguredRegions = hw293ConfiguredRegions
 	seedBridgeSecret(t, f, completeSecondaryKubeconfig)
 
@@ -235,7 +235,7 @@ func TestConsoleRegionTargets_CompleteSecondaryKubeconfigStaysWired_6107(t *test
 func TestConsoleRegionTargets_AbsentKeyKeepsTheNoneWording_6107(t *testing.T) {
 	ctx := context.Background()
 
-	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 	f.r.ConfiguredRegions = hw293ConfiguredRegions
 	f.r.RegionClientBuilder = nil
 

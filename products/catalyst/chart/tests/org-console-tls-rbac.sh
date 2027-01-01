@@ -20,6 +20,10 @@
 #      delete.
 #   3. Vacuity: the same assertion of case 1 fails on a render whose
 #      clusterissuers rule was removed, and passes again on the real render.
+#   4. The organization-controller reads the agent workers (workerpools get, list,
+#      watch) by its own ClusterRole: the removal of an Organization waits until
+#      they are gone, also where the agent platform and its role are not
+#      installed (CTL-830). It writes none.
 #
 # POSIX tools, helm and yq only (the assertions read the rendered rules, never a
 # text grep, which a YAML comment would satisfy).
@@ -88,6 +92,7 @@ granted "$TMP/org.yaml" cert-manager.io clusterissuers get
 granted "$TMP/org.yaml" "" secrets get
 granted "$TMP/org.yaml" gateway.networking.k8s.io gateways get update
 granted "$TMP/org.yaml" gateway.networking.k8s.io httproutes get create update delete
+granted "$TMP/org.yaml" compose.openova.io webapplicationfirewalls get list watch update
 
 echo "[org-console-tls-rbac] Case 2: catalyst-api's role holds none of its former console write verbs"
 withheld "$TMP/api.yaml" cert-manager.io certificates create update patch delete
@@ -113,6 +118,17 @@ fail=0
 granted "$TMP/stripped.yaml" cert-manager.io certificates get list watch create update delete
 if [ "$fail" -ne 0 ]; then
   echo "FAIL: the stripped render lost more than the clusterissuers rule" >&2
+  exit 1
+fi
+
+echo "[org-console-tls-rbac] Case 4: the organization-controller reads the agent workers and writes none"
+granted "$TMP/org.yaml" ate.dev workerpools get list watch
+if [ "$(verbs_of "$TMP/org.yaml" ate.dev workerpools | wc -l)" -ne 3 ]; then
+  echo "FAIL: ate.dev/workerpools grants more than get, list and watch"
+  fail=1
+fi
+if [ "$fail" -ne 0 ]; then
+  echo "org-console-tls-rbac: FAILED"
   exit 1
 fi
 echo "org-console-tls-rbac: PASS"

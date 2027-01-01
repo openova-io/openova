@@ -20,7 +20,8 @@
 //
 // Auth: two machines call it, neither with a session. On a parent the caller is
 // a region's first-boot script, which proves itself with the bearer token of its
-// deployment (admitBearer). On a Sovereign the caller is the parent's hand-over,
+// deployment: admitReport before the report is read, admitBearer for the region
+// it names. On a Sovereign the caller is the parent's hand-over,
 // whose signed token the route checks before this handler (internal/parentcall).
 // A Sovereign that is a parent itself has both callers: there the route marks
 // the call of a child's region (kubeconfigroute.AsChildRegion).
@@ -31,7 +32,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -40,6 +40,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
@@ -138,10 +139,7 @@ func isChroot() bool {
 	return strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) != ""
 }
 
-// safeIDPattern rejects path-traversal + shell-meta in deploymentId
-// and regionKey. Both come from authenticated callers but defense-in-
-// depth — the filename is composed from these and written to a
-// shared-PVC directory.
+// safeIDPattern is the shape of an id or a region that may become part of a file name.
 var safeIDPattern = kubeconfigroute.SafeName
 
 // persistSecondaryKubeconfig writes one region's kubeconfig into dir under its
@@ -190,6 +188,40 @@ func persistSecondaryKubeconfig(dir, clusterID, raw string) (string, error) {
 	return path, nil
 }
 
+// reportHash is what recorded reads from dep, under its lock: the hash of the
+// bearer that a region of dep reports with. It is empty, and the report refused,
+// for this Sovereign's own record, whose regions come from its parent and never
+// from a first boot, and for one that is being wiped or was: a late report would
+// bring back a file of a cluster that is gone.
+func reportHash(h *Handler, dep *Deployment, recorded func() string) string {
+	if h.chrootServesDeployment(dep) {
+		return ""
+	}
+	dep.mu.Lock()
+	defer dep.mu.Unlock()
+	if dep.wipeInFlight || dep.Status == "wiping" || dep.Status == "wiped" {
+		return ""
+	}
+	return recorded()
+}
+
+// admitReport admits a caller whose bearer is one of a deployment held here. The
+// deployment's name is in the report, which is not read before.
+func admitReport(h *Handler, w http.ResponseWriter, r *http.Request) bool {
+	hash := "none" // no bearer has this hash
+	h.deployments.Range(func(_, val any) bool {
+		dep := val.(*Deployment)
+		known := reportHash(h, dep, func() string {
+			return kubeconfigroute.StoredBearerHash(dep.kubeconfigBearerHash, len(dep.Request.Regions), dep.Result)
+		})
+		if deploymentbearer.Check(r.Header.Get("Authorization"), known, "") == nil {
+			hash = known
+		}
+		return hash == "none"
+	})
+	return admitBearer(h, w, r, "", hash, "")
+}
+
 // HandleSovereignSecondaryKubeconfig handles POST
 // /api/v1/sovereign/secondary-kubeconfig.
 //
@@ -206,28 +238,16 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		})
 		return
 	}
+	if fromRegion && !admitReport(h, w, r) {
+		return
+	}
 	var body secondaryKubeconfigRequest
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error":  "invalid-body",
-			"detail": "expect JSON {deploymentId, regionKey, kubeconfigYaml}",
-		})
+	if !kubeconfigroute.ReadReport(w, r, &body) {
 		return
 	}
 	body.DeploymentID = strings.TrimSpace(body.DeploymentID)
 	body.RegionKey = strings.TrimSpace(body.RegionKey)
-	if !safeIDPattern.MatchString(body.DeploymentID) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error":  "invalid-deploymentId",
-			"detail": "must match ^[a-z0-9][a-z0-9-]{0,62}$",
-		})
-		return
-	}
-	if !safeIDPattern.MatchString(body.RegionKey) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error":  "invalid-regionKey",
-			"detail": "must match ^[a-z0-9][a-z0-9-]{0,62}$",
-		})
+	if kubeconfigroute.RefuseName(w, "deploymentId", body.DeploymentID) || kubeconfigroute.RefuseName(w, "regionKey", body.RegionKey) {
 		return
 	}
 	val, known := h.deployments.Load(body.DeploymentID)
@@ -240,12 +260,9 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 			return
 		}
 		dep := val.(*Deployment)
-		dep.mu.Lock()
-		hash := kubeconfigroute.BearerHash(dep.kubeconfigBearerHash, &dep.Request, dep.Result, dep.ID, body.RegionKey, h.kubeconfigsDir, secondaryKubeconfigsDir())
-		dep.mu.Unlock()
-		if h.chrootServesDeployment(dep) {
-			hash = "" // its own regions come from its parent, never from a first boot
-		}
+		hash := reportHash(h, dep, func() string {
+			return kubeconfigroute.BearerHash(dep.kubeconfigBearerHash, &dep.Request, dep.Result, dep.ID, body.RegionKey, h.kubeconfigsDir, secondaryKubeconfigsDir())
+		})
 		if !admitBearer(h, w, r, body.DeploymentID, hash, "to accept a kubeconfig") {
 			return
 		}

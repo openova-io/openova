@@ -129,6 +129,11 @@ type Reconciler struct {
 	// nil has no watch to tell.
 	agentPlatform *platformSeen
 
+	// consoleFront tells the watch of the console Gateway's firewall object that
+	// the Gateway stands behind it, or is on its way (tenant_console_move.go).
+	// Nil without SetupWithManager.
+	consoleFront *platformSeen
+
 	// ControllerServiceAccount / ControllerNamespace are this controller's own
 	// ServiceAccount, bound per Org namespace for that read (empty = the
 	// chart defaults, gitops.DefaultControllerServiceAccount / Namespace).
@@ -143,14 +148,11 @@ type Reconciler struct {
 	Keycloak KeycloakClient
 
 	// TenantEventPublisher publishes the canonical `tenant.deleted` domain
-	// event on Org-CR finalizer teardown so the provisioning service's
-	// tenant.deleted consumer runs the SECOND half of Org teardown — pruning
-	// the `org-tenants` gitops dir (the <slug> Namespace manifest + tenant
-	// HelmReleases from the org-tenants Flux Kustomization inventory). Without
-	// this, a raw `kubectl delete organization` fires ONLY the org-controller
-	// half of teardown (per-Org vCluster Flux + tenant-networking) and never
-	// publishes tenant.deleted, so the org-tenants Kustomization perpetually
-	// recreates the ns + HRs (#5364). Nil on a no-NATS install (Catalyst-Zero /
+	// event on Org-CR finalizer teardown (#5364). The services that keep rows
+	// by the Organization's name remove them on it, today the notification
+	// service. The Organization's own files are not its business: catalyst-api
+	// removes them on the tenant-service's event, which names the
+	// Organization's record. Nil on a no-NATS install (Catalyst-Zero /
 	// NATS_URL unset) — the publish then degrades to a logged no-op, matching
 	// pre-#5364 behavior. Interface for testability + nil-safety.
 	TenantEventPublisher TenantEventPublisher
@@ -492,7 +494,9 @@ type httpDoer interface {
 // (offer_source.go, BSS-103). So does a change of the image registry in
 // flux-system/sovereign-variables (image_registry.go) and one of the DNS items
 // (tenant_dns_items.go, CTL-824), and a change of an Organization's agent
-// workers enqueues that Organization (agent_workers_watch.go).
+// workers enqueues that Organization (agent_workers_watch.go). A change of the
+// firewall in front of the console Gateway enqueues the Organizations behind
+// it (tenant_console_move.go).
 //
 // The Organization's space on the agent platform of kit slot 86 (AIP-204) is
 // not written here but by AgentSpaceReconciler in a Pod of its own
@@ -510,8 +514,13 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if b, err = r.watchDNSItems(mgr, b); err != nil {
 		return err
 	}
+	if err := r.addConsoleFollower(mgr); err != nil {
+		return err
+	}
 	r.agentPlatform = newPlatformSeen()
-	return b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache())).Complete(r)
+	r.consoleFront = newPlatformSeen()
+	return b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache())).
+		WatchesRawSource(r.consoleFrontSource(mgr.GetCache())).Complete(r)
 }
 
 // Reconcile is the controller-runtime entry point. It is called for
@@ -539,24 +548,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// before the Keycloak/Gitea ensure steps prevents recreating
 	// artifacts we're about to delete.
 	if !org.DeletionTimestamp.IsZero() {
-		// #5364 — emit the canonical `tenant.deleted` event so the provisioning
-		// service's tenant.deleted consumer runs the SECOND half of Org teardown:
-		// pruning the `org-tenants` gitops dir (the <slug> Namespace manifest +
-		// tenant HelmReleases from the org-tenants Flux Kustomization inventory).
-		// The teardowns below are only the FIRST half (per-Org vCluster Flux +
-		// tenant-networking); the org-tenants dir is owned by the provisioning
-		// service and is pruned ONLY on a tenant.deleted event. Before this fix a
-		// raw `kubectl delete organization` never published tenant.deleted (only
-		// tenant-service's DELETE /api/organizations/{id} route did), so the
-		// org-tenants Kustomization perpetually recreated the ns + HRs.
+		// #5364 — emit the canonical `tenant.deleted` event: the services that
+		// keep rows by the Organization's name remove them on it (see
+		// TenantEventPublisher).
 		//
 		// Published FIRST (before dropping any finalizer) + BEST-EFFORT: a nil
 		// publisher (no NATS) or a publish failure logs + continues — it NEVER
 		// blocks finalizer removal, so a NATS hiccup cannot wedge the CR in
-		// Terminating. We are unambiguously in the delete path (DeletionTimestamp
-		// is set), which is the only guard the consumer's idempotent git prune
-		// needs against a day-2-reinstall race. A duplicate publish across
-		// finalizer-requeue passes is harmless (the consumer prune is idempotent).
+		// Terminating. A duplicate publish across finalizer-requeue passes is
+		// harmless (the consumers are idempotent and go by the event's time).
 		r.publishTenantDeleted(ctx, &org)
 
 		// Per-Org vCluster Flux teardown (PR #3700 §4.3). The Flux CR pair
@@ -568,13 +568,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.teardownPerOrgFlux(ctx, &org); err != nil {
 			// A wait for Flux sets one timer, at its deadline: the
 			// HelmRelease watch (organizationsForHelmRelease) wakes the
-			// Organization when its Keycloak release is deleted. Any other
-			// error is retried in 30 s.
+			// Organization when its Keycloak release or its agent runtime's
+			// is deleted, the WorkerPool watch (organizationsForWorkerPool)
+			// when its agent workers are. Any other error is retried in 30 s.
 			after := 30 * time.Second
 			var wait *fluxPruneWait
 			if errors.As(err, &wait) {
 				log.Info("per-org-flux teardown waits for Flux", "for", wait.msg)
-				r.noteTeardownWait(ctx, &org, wait.msg)
+				r.noteTeardown(ctx, &org, wait.reason, wait.msg)
 				after = max(time.Until(wait.deadline), time.Second)
 			} else {
 				log.Error(err, "per-org-flux teardown")
@@ -739,6 +740,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// until it is due bounds the requeue of this pass. It comes before the
 	// withdrawal below, which writes this TLSReady.
 	tlsCond, tlsRepeatIn := r.repeatFailedIssuance(ctx, &org, tlsCond)
+	// The console Gateway may be on its way behind its firewall or back
+	// (NET-629): the listeners follow it. A pending move is woken by the
+	// firewall object (tenant_console_move.go) and comes back once its time to
+	// load is over.
+	tlsRepeatIn = sooner(tlsRepeatIn, r.moveConsoleListeners(ctx, &org))
 	// The console route. An Organization with a pool host says whether the route
 	// is in place, ConsoleRouteReady, in the status of a pass that succeeds or
 	// fails. A hold and a pass that ends in an error keep the live status: a True
@@ -884,8 +890,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.holdStatus(ctx, &org, statusCondition("Ready", "OfferUnknown", msg))
 	}
 	// The same rule for the registry: written from a guess, the origin's host
-	// would go back into Git after the cutover.
+	// would go back into Git after the cutover. A document that has not been
+	// read yet, or that is missing after the switch, is no state of the
+	// Organization: the status stays and the queue retries.
 	imageRegistry, err := r.vclusterImageRegistry()
+	if upstreamwatch.Passes(err) {
+		return ctrl.Result{}, fmt.Errorf("the image registry is not known yet, nothing written: %w", err)
+	}
 	if err != nil {
 		msg := "the image registry is unknown, nothing written: " + err.Error()
 		return r.holdStatus(ctx, &org, statusCondition("Ready", registryHoldReason, msg))
@@ -1269,6 +1280,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	conds = append(conds, routeConds...)
 	runtimeCond, runtimeErr := r.agentRuntimeReadyCondition(ctx, org.Spec.Slug, runtime)
 	conds = append(conds, runtimeCond)
+	// SOV-737 - a Secret of another program stands where a copy belongs.
+	copiesConds, copiesOpen := r.secretCopiesNotInPlace(ctx, org.Spec.Slug)
+	conds = append(conds, copiesConds...)
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{
@@ -1317,7 +1331,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the Org converges to Ready=True once the artifacts are genuinely there.
 	// A pending owner grant sets no timer: the create of the grant Flux
 	// applies enqueues the Organization (organization_watches.go).
-	if !vcReady || consoleServingDegraded ||
+	if !vcReady || consoleServingDegraded || copiesOpen ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return requeueWithin(ctrl.Result{RequeueAfter: 10 * time.Minute}, tlsRepeatIn), nil
 	}
@@ -1326,34 +1340,29 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// requeue exactly at it (plus a second, so the clock is past it) and the
 	// next render returns the quota to the grow ceiling.
 	if stopLifts > 0 {
-		return ctrl.Result{RequeueAfter: stopLifts + time.Second}, nil
+		return requeueWithin(ctrl.Result{RequeueAfter: stopLifts + time.Second}, tlsRepeatIn), nil
 	}
-	return ctrl.Result{}, nil
+	return requeueWithin(ctrl.Result{}, tlsRepeatIn), nil
 }
 
 // publishTenantDeleted best-effort emits the canonical `tenant.deleted` domain
-// event so the provisioning service's tenant.deleted consumer runs the SECOND
-// half of Org teardown — pruning the `org-tenants` gitops dir (the <slug>
-// Namespace manifest + tenant HelmReleases). See the Reconcile deletion-branch
-// comment + the TenantEventPublisher field doc for the split-teardown root
-// cause (#5364).
+// event (#5364). See the TenantEventPublisher field doc for who acts on it.
 //
 // Contract (all enforced here so callers stay a single line):
 //   - Nil publisher (no NATS / Catalyst-Zero) → silent no-op: the Org-delete
 //     path degrades to its pre-#5364 behavior, never a wedge.
-//   - The payload carries {id, slug} both set to the Org slug. The consumer
-//     keys its teardown off `slug` (a tenant UUID is not required); `id` is set
+//   - The payload carries {id, slug} both set to the Org slug; `id` is set
 //     non-empty so the envelope matches what tenant-service emits.
 //   - The publish is BOUNDED (5s ctx) and BEST-EFFORT: a marshal error, a nil
 //     typed publisher, a broker stall, or a Nak all log a warning and RETURN —
 //     the finalizer removal in the caller proceeds regardless, so a NATS hiccup
-//     can never strand the CR in Terminating. The consumer's git prune is
-//     idempotent, so the next tenant.deleted (or a live re-walk) reconverges.
+//     can never strand the CR in Terminating. The next pass of the deletion
+//     publishes again.
 func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organization) {
 	if r.TenantEventPublisher == nil {
 		// No NATS wired (NATS_URL unset) — degrade to pre-#5364 behavior. The
-		// org-controller half of teardown still runs; only the org-tenants prune
-		// (which requires the bus) is skipped, exactly as before this fix.
+		// org-controller half of teardown still runs; only what other services
+		// remove on the event stays.
 		return
 	}
 	slug := org.Spec.Slug
@@ -1362,9 +1371,8 @@ func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organ
 	}
 	ev, err := natsbus.NewEvent("tenant.deleted", "organization-controller", slug,
 		map[string]string{
-			// The provisioning consumer unmarshals {id, slug} and keys teardown
-			// off slug (consumer.go handleTenantDeleted). id is set to the slug so
-			// the envelope is non-empty + shape-compatible with tenant-service.
+			// id is set to the slug so the envelope is non-empty +
+			// shape-compatible with tenant-service.
 			"id":   slug,
 			"slug": slug,
 		})
@@ -1378,11 +1386,11 @@ func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organ
 	pubCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := r.TenantEventPublisher.Publish(pubCtx, natsbus.SubjectTenantDeleted, ev); err != nil {
-		r.Log.Error(err, "tenant.deleted: publish failed — org-tenants gitops prune deferred (finalizer still proceeds; consumer prune is idempotent on the next tenant.deleted / re-walk; #5364)",
+		r.Log.Error(err, "tenant.deleted: publish failed — the next pass of the deletion publishes again (finalizer still proceeds; #5364)",
 			"slug", slug, "subject", natsbus.SubjectTenantDeleted)
 		return
 	}
-	r.Log.Info("tenant.deleted published — provisioning consumer will prune the org-tenants gitops dir (ns + tenant HelmReleases) (#5364)",
+	r.Log.Info("tenant.deleted published (#5364)",
 		"slug", slug, "subject", natsbus.SubjectTenantDeleted)
 }
 

@@ -158,6 +158,35 @@ if [ "$RULES" != "$WANT" ]; then
 fi
 echo "  PASS (baseline-default-deny admits ${GUAC_NS}/access-controller on ${GUAC_PORT}/TCP and nothing else of ${GUAC_NS})"
 
+echo "[nats-url] Case 2d: the organization-controller gets the bus address of catalyst-api, and may reach it (SVC-658)"
+# Without NATS_URL the controller announces no deleted Organization
+# (core/controllers/organization/cmd/main.go), and what the services keep of it
+# stays for the next Organization of the name.
+ORG_TEMPLATE="templates/controllers/organization-controller-deployment.yaml"
+controller_nats() { yq -o=json -I=0 '[select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "controller") | .env[] | select(.name == "NATS_URL") | .value]' "$1"; }
+want_nats() { # <what> <file> <want>
+  local got
+  got="$(controller_nats "$2")"
+  if [ "$got" != "$3" ]; then
+    echo "FAIL: organization-controller NATS_URL $1 rendered ${got}, want $3 (SVC-658)" >&2
+    exit 1
+  fi
+}
+helm template smoke-org . --set global.sovereignFQDN=omantel.biz --show-only "${ORG_TEMPLATE}" > "$TMP/org.yaml"
+want_nats "on a Sovereign" "$TMP/org.yaml" '["'"${HOST_NATS}"'"]'
+helm template smoke-org . --set global.sovereignFQDN=omantel.biz --set catalystApi.natsURL=nats://bus.example:4222 --show-only "${ORG_TEMPLATE}" > "$TMP/org.yaml"
+want_nats "with catalystApi.natsURL" "$TMP/org.yaml" '["nats://bus.example:4222"]'
+helm template smoke-org . --set global.sovereignFQDN=omantel.biz --set controllers.organization.env.NATS_URL=nats://own.example:4222 --show-only "${ORG_TEMPLATE}" > "$TMP/org.yaml"
+want_nats "with its own env entry" "$TMP/org.yaml" '["nats://own.example:4222"]'
+helm template smoke-org . --show-only "${ORG_TEMPLATE}" > "$TMP/org.yaml"
+want_nats "without a Sovereign" "$TMP/org.yaml" '[]'
+BUS_RULES="$(yq '[select(.metadata.name == "baseline-default-deny") | .spec.egress[].toEndpoints[].matchExpressions[] | select(.key == "k8s:io.kubernetes.pod.namespace" and .operator == "In") | .values[] | select(. == "nats-system")] | length' "$TMP/cnp.yaml")"
+if [ "$BUS_RULES" -lt 1 ]; then
+  echo "FAIL: baseline-default-deny names no egress to namespace nats-system: no Pod of catalyst-system reaches the bus (SVC-658)" >&2
+  exit 1
+fi
+echo "  PASS (NATS_URL=${HOST_NATS}; catalystApi.natsURL moves it; none without a Sovereign; the baseline names nats-system)"
+
 echo "[nats-url] Case 3: api-deployment-kustomize twin carries the same host-ns default (render-split parity)"
 # The kustomize twin is applied as it is and no Helm render selects it: its
 # values must equal the defaults Cases 2 and 2b rendered, whole and as literals.

@@ -94,8 +94,8 @@ func (f *fakeHetznerNamePrefix) handler() http.Handler {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"meta":  map[string]any{"pagination": map[string]any{"next_page": nil}},
-				kind:    entries,
+				"meta": map[string]any{"pagination": map[string]any{"next_page": nil}},
+				kind:   entries,
 			})
 		})
 		mux.HandleFunc(path+"/", func(w http.ResponseWriter, r *http.Request) {

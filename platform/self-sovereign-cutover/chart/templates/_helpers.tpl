@@ -243,6 +243,7 @@ set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME}
   --release-path "${REGISTRY_PATH_RELEASE}" --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "{{ . }}"
 if [ -n "${RELEASE_CANDIDATE}" ]; then set -- "$@" --candidate "${RELEASE_CANDIDATE}" --candidate-kit "${RELEASE_CANDIDATE_KIT}"; fi
 if [ -n "${REGISTRY_PROXY_PROJECTS_JSON}" ]; then set -- "$@" --proxy-projects "${REGISTRY_PROXY_PROJECTS_JSON}" --xpkg-path "${REGISTRY_PATH_XPKG}"; fi
+if [ -n "${RELEASE_CAPABILITIES:-}" ]; then set -- "$@" --capabilities "${RELEASE_CAPABILITIES}"; fi
 if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
 if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
 umask 077
@@ -260,7 +261,7 @@ Not here: candidateKit, which depends on the region's cloud.
 {{- define "bp-self-sovereign-cutover.closureCopyEnv" -}}
 {{- range $name, $key := dict "ORIGIN_REGISTRY_HOST" "originHost" "ORIGIN_REGISTRY_SCHEME" "originScheme" "ORIGIN_REGISTRY_CA_B64" "originCAB64"
       "LOCAL_REGISTRY_SCHEME" "toScheme" "LOCAL_REGISTRY_CA_B64" "toCAB64" "REGISTRY_PATH_RELEASE" "releasePath" "REGISTRY_PATH_XPKG" "xpkgPath"
-      "REGISTRY_PROXY_PROJECTS_JSON" "proxyProjectsJSON" }}
+      "REGISTRY_PROXY_PROJECTS_JSON" "proxyProjectsJSON" "RELEASE_CAPABILITIES" "capabilities" }}
 - name: {{ $name }}
   value: {{ include "bp-self-sovereign-cutover.jsonText" (index $.Values.closureCopy $key) | quote }}
 {{- end }}

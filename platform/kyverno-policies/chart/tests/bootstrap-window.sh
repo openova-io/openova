@@ -15,15 +15,17 @@
 # line, as the helper renders it) holds Deny. CMP-062 to CMP-064 and SEC-275
 # move policies from the first kind to the others; the counts stay.
 #
-#   defaults                                        4 (forbid-local-path-storage,
+#   defaults                                        6 (forbid-local-path-storage,
 #                                                     forbid-nodeport-service,
-#                                                     base-workspace-maintenance-window
-#                                                     and route-host-ownership,
+#                                                     base-workspace-maintenance-window,
+#                                                     route-host-ownership,
+#                                                     ci-job-privilege and
+#                                                     dns-name-ownership,
 #                                                     fixed Deny)
-#   --set compliancePolicies.sovereignConsume=local 11
-#   --set compliancePolicies.bootstrapMode=false    12
+#   --set compliancePolicies.sovereignConsume=local 13
+#   --set compliancePolicies.bootstrapMode=false    14
 #
-# The twelfth is the ImageValidatingPolicy cosign-verified, whose
+# The fourteenth is the ImageValidatingPolicy cosign-verified, whose
 # imageVerification.action is Deny by default since SEC-273. It enforces only
 # with consume exactly origin: under local, or any other value, the helper
 # bp-kyverno-policies.imageActions holds it at [Audit].
@@ -91,9 +93,9 @@ check() {
 run_test() {
   # The self-test runs first on every chart run, so CI, which passes only the chart, runs its cases too.
   ( self_test )
-  check "defaults" 4
-  check "sovereignConsume=local" 11 --set compliancePolicies.sovereignConsume=local
-  check "bootstrapMode=false" 12 --set compliancePolicies.bootstrapMode=false
+  check "defaults" 6
+  check "sovereignConsume=local" 13 --set compliancePolicies.sovereignConsume=local
+  check "bootstrapMode=false" 14 --set compliancePolicies.bootstrapMode=false
   echo "$TAG ALL PASS"
 }
 

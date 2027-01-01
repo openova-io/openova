@@ -28,6 +28,20 @@
         "chart-strict-yaml | check"
       ],
       "tree": "charts"
+    },
+    {
+      "name": "every image of a capability",
+      "run": [
+        "cd core/cmd/sovereign-ops",
+        "KIT_CHART_DEPS=required go test -count=1 -run TestTheKitsCapabilitiesHoldWhatTheyStart ./internal/releasebuild"
+      ],
+      "env": {
+        "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+      },
+      "after": [
+        "chart-strict-yaml | check"
+      ],
+      "tree": "charts"
     }
   ]
 }

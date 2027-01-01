@@ -223,18 +223,11 @@ type Deployment struct {
 	regionGate        *crossregion.Verdict
 	crossRegionLanded crossregion.Signal
 
-	// wipeInFlight — #5193. True only while THIS catalyst-api process's
-	// goroutine owns an active tofu-destroy purge for this deployment.
-	// Guarded by mu. Deliberately in-memory-only (never persisted via
-	// toRecord/fromRecord): a Deployment rehydrated after a Pod roll
-	// always starts with wipeInFlight=false even when the persisted
-	// Status is still "wiping" from a purge the OLD process abandoned
-	// mid-destroy (nginx 60s proxy-timeout killing a request-bound
-	// destroy, or the roll itself). That is what makes a stranded
-	// `wiping` record re-wipeable: the single-flight guard in
-	// WipeDeployment only refuses a genuinely-running goroutine in
-	// THIS process, never a bare status string left over from a dead
-	// one.
+	// wipeInFlight is true while a goroutine of this process removes what the
+	// deployment made, a wipe or the clean-up; removal says which, also in the
+	// record. beginRemoval sets both, guarded by mu. A loaded record starts
+	// without them: its process ended, so it can be wiped again (#5193).
+	removal      *store.Removal
 	wipeInFlight bool
 
 	// custody is the record's custody fields (SOV-430): the account, the
@@ -432,6 +425,7 @@ func (d *Deployment) toRecord() store.Record {
 		KubeconfigBearerHash: d.kubeconfigBearerHash,
 		AdoptedAt:            d.AdoptedAt,
 		WipeAskedAt:          d.wipeAskedAt,
+		Removal:              d.removal,
 		DisksLeft:            d.disksLeft,
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
@@ -940,6 +934,13 @@ func startLinkLoop(h *Handler, dep *Deployment) string {
 	return ""
 }
 
+// StopLinkLoops ends the loops of startLinkLoop when the server stops: none starts any
+// more, a pass under way is cut short (each of its steps is safe to repeat, and the next
+// process starts the loop again). It reports false when ctx ended before the last loop.
+func StopLinkLoops(ctx context.Context, h *Handler) bool {
+	return h.loops.End(ctx, loopClusterMesh, loopClusterMeshStartupRetry)
+}
+
 // WaitOrphanReleases blocks until every releaseOrphanedReservation goroutine
 // spawned by restoreFromStore has run to completion — including the trailing
 // persistDeployment write, not just the pdm.Release call.
@@ -1243,6 +1244,9 @@ func (d *Deployment) State() map[string]any {
 	}
 	if d.Error != "" {
 		out["error"] = d.Error
+	}
+	if d.removal != nil {
+		out["removal"] = d.removal // who removes it now, and since when
 	}
 	// #5193 — surface the most recent async wipe purge report so GET
 	// /deployments/{id} carries the same detail the old synchronous
@@ -1754,7 +1758,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	// with this read otherwise (the goroutine takes dep.mu before mutating
 	// Status, but the response writer here reads it without the lock).
 	initialStatus := dep.Status
-	h.Provisioning.Go(func() { h.runProvisioning(dep, ownDoc) })
+	h.Provisioning.Run(id, func(run context.Context) { h.runProvisioning(run, dep, ownDoc) })
 
 	writeJSON(w, http.StatusCreated, map[string]string{
 		"id":        id,
@@ -2242,7 +2246,7 @@ func (h *Handler) GetDeploymentEvents(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocResult) { // SOV-810: the first run uses the create's one read; the stored record keeps none
+func (h *Handler) runProvisioning(run context.Context, dep *Deployment, ownDoc *provisioner.OwnDocResult) { // SOV-810: the first run uses the create's one read; the stored record keeps none
 	// Pre-seed the 5 Phase-0 lifecycle Job rows ("provisioner" group)
 	// BEFORE prov.Provision starts. This guarantees:
 	//
@@ -2304,7 +2308,7 @@ func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocRes
 	// to exhaust (max ~125 min) plus 55 min Phase-1 Helm-watch + safety
 	// margin. CATALYST_PHASE1_WATCH_TIMEOUT is independent (120m,
 	// runProvisioning path) and has its own ceiling.
-	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Minute)
+	ctx, cancel := context.WithTimeout(run, 180*time.Minute)
 	defer cancel()
 
 	result, err := prov.Provision(ctx, dep.Request.WithOwnDoc(ownDoc), producer)
@@ -2349,7 +2353,9 @@ func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocRes
 
 	// Capture Phase-0 outcome under the lock.
 	dep.mu.Lock()
+	wiping := dep.wipeInFlight
 	switch {
+	case wiping: // CLD-605: the wipe ended this run; status and reservation are the wipe's
 	case isPartialFailure:
 		// G117 #2840 — operator-actionable terminal state. Renders a
 		// "partial-failure" pill in the wizard + operator-console
@@ -2386,8 +2392,7 @@ func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocRes
 	// install would fail or silently downgrade, so the operator decides.
 	if err == nil && result != nil {
 		applyComplete(h, dep, result)
-	} else {
-		h.persistDeployment(dep)
+	} else if h.persistDeployment(dep); !wiping {
 		h.releasePDMReservation(dep)
 	}
 
@@ -2396,42 +2401,24 @@ func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocRes
 	// (isDone), so no write may follow it — CI met one after it, 2026-11-20.
 	h.persistDeployment(dep)
 
-	// Close the SSE live channel + done signal AFTER both phases
-	// have settled. Existing tests that drive runProvisioning's
-	// failure-fast path (no real tofu) still hit close because the
-	// Phase-0 error skips the watch.
-	//
-	// Wave 5.135: if a concurrent Wipe handler has taken ownership
-	// (Status == "wiping") it has already replaced dep.eventsCh with
-	// a fresh channel and is sending events through it from its own
-	// goroutines. Closing the (new) channel here races those sends
-	// and panics "send on closed channel" inside the huawei wipe
-	// callback (wipe.go:442). The Wipe handler closes its own
-	// channel at wipe.go:649 on terminal exit; skip the close here.
-	// Wave 5.156 (2026-05-27): also skip when Status=="wiped" — wipe.go
-	// flips Status from "wiping" → "wiped" at line 643 BEFORE closing
-	// the channel at line 661. If runProvisioning's defer fires after
-	// the Status flip but before wipe.go's close, the original Wave 5.135
-	// guard (which only checked "wiping") let the close through here,
-	// then wipe.go's close panicked "close of closed channel".
-	// Witnessed on hw33 zero-touch wipe #2 of 3 (2026-05-27T12:41:59Z).
+	closeRun(dep)
+}
+
+// closeRun closes the live stream and the done signal of a run whose last write
+// has landed. A wipe has put its own stream into eventsCh and closes it itself
+// ("wiping" and "wiped", Waves 5.135 and 5.156): a close here would end a send
+// of the wipe in a panic. The recover holds a second close off the process.
+func closeRun(dep *Deployment) {
 	dep.mu.Lock()
-	skipClose := dep.Status == "wiping" || dep.Status == "wiped"
-	dep.mu.Unlock()
-	if !skipClose {
-		// Defense-in-depth: even with the status guard, a third concurrent
-		// path could close between the check and the close. Wrap in a
-		// func+recover so a double-close doesn't crash the catalyst-api
-		// process.
+	defer dep.mu.Unlock()
+	if !dep.wipeInFlight && dep.Status != "wiping" && dep.Status != "wiped" {
 		func() {
 			defer func() { _ = recover() }()
 			close(dep.eventsCh)
 		}()
 	}
-	func() {
-		defer func() { _ = recover() }()
-		close(dep.done)
-	}()
+	defer func() { _ = recover() }()
+	close(dep.done)
 }
 
 // applyComplete takes over a successful apply, the first one or a retried
@@ -2439,6 +2426,10 @@ func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocRes
 // the step to ready.
 func applyComplete(h *Handler, dep *Deployment, result *provisioner.Result) {
 	dep.mu.Lock()
+	if dep.wipeInFlight { // what was applied is the wipe's to destroy
+		dep.mu.Unlock()
+		return
+	}
 	if old := dep.Result; old != nil {
 		// The first region may have reported in while the apply still ran.
 		if result.KubeconfigPath == "" {
@@ -2466,7 +2457,9 @@ func applyComplete(h *Handler, dep *Deployment, result *provisioner.Result) {
 	h.commitPDMWithRetry(dep, result)
 	h.upsertSovereignParentZoneRecordsFromResult(context.Background(), dep, result)
 	startDelegation(h, dep, result)
-	h.runPhase1Watch(dep)
+	if h.Provisioning.Leave(dep.ID) { // a wipe ends the watch itself (liveWatcher)
+		h.runPhase1Watch(dep)
+	}
 }
 
 // commitPDMWithRetry promotes the deployment's PDM reservation to

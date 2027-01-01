@@ -115,6 +115,9 @@ func (h *Handler) recordRefusedApplications(ctx context.Context, data tenantCrea
 			"deploy_ids": deployIDs,
 			"action":     "install",
 			"error":      sentence,
+			// Lower than the number of every request made on the record: an
+			// Organization is refused an app only when it is created.
+			"app_request": 1,
 		})
 	}
 	return nil

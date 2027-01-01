@@ -1,6 +1,18 @@
 # bp-sovereign-tls-vars
 
-Renders the `sovereign-tls-vars` ConfigMap in `flux-system` — nothing else.
+Renders the `sovereign-tls-vars` ConfigMap in `flux-system`. Where the shared
+Gateway gave up port 443 (`sharedGateway.httpsPort`, off by default) it also
+renders the Flux Kustomizations that bring the firewall in front of the Gateway
+([ADR-0050](../../docs/adr/0050-a-new-installation-has-a-firewall-in-front-of-its-gateway.md)):
+`sovereign-firewall-gate`, `sovereign-firewall`, `sovereign-firewall-intent`,
+`sovereign-firewall-front` and `sovereign-firewall-ports`. The listeners take the
+inner ports only after the last two have seen the front on the public ports of
+every edge node (`frontReady`); until then the Gateway answers there.
+After the ports went back to 443 and 80 it renders the form that takes the
+firewall away again, once the Gateway holds its public listeners.
+The console's own Gateway has the same switch (`consoleGateway.httpsPort`, off
+at `443` and at `8443`) and Kustomizations of its own, whose names begin with
+`sovereign-console-firewall`; the gate is one for both.
 
 ## What it is
 
@@ -18,7 +30,11 @@ What stands in front of the shared Gateway reads its listeners too
 `console-http-redirect` attaches to, and `SHARED_FRONT_SERVER_NAMES` and
 `SHARED_FRONT_CERTIFICATES` are the host names and certificates the
 Composition `waf-coraza` serves (Kustomization `provider-compositions`).
-Without a `WebApplicationFirewall` object nothing reads these two.
+`CONSOLE_FRONT_SERVER_NAMES` and `CONSOLE_FRONT_CERTIFICATES` are the same two
+for the console's own Gateway, each host by its exact name; the hosts of
+Organizations are not in them, because the organization controller writes those
+into the firewall object (`spec.organizationHosts`).
+Without a `WebApplicationFirewall` object nothing reads these four.
 
 `sovereign-tls` owns the shared Gateway: `PARENT_DOMAINS_LISTENERS_YAML` is
 its whole listener list, one https/http pair per zone, the pair of
@@ -80,13 +96,14 @@ two-Helm-release-owner conflict on the same-named ConfigMap).
 |---|---|---|
 | `global.sovereignFQDN` | `""` | `${SOVEREIGN_FQDN}` cloud-init substitute |
 | `parentZones` | `[]` | `${PARENT_DOMAINS_YAML}` cloud-init substitute |
-| `consoleGateway.httpsPort` | `443` | `${CONSOLE_GATEWAY_HTTPS_PORT:=443}` (Huawei hostNetwork sets `8443`) |
-| `consoleGateway.httpPort` | `80` | `${CONSOLE_GATEWAY_HTTP_PORT:=80}` (Huawei hostNetwork sets `8080`) |
+| `consoleGateway.httpsPort` | `443` | `${CONSOLE_GATEWAY_HTTPS_PORT:=443}` (`8443` where the Gateway is served on the nodes' own ports); `8445` behind its firewall |
+| `consoleGateway.httpPort` | `80` | `${CONSOLE_GATEWAY_HTTP_PORT:=80}` (`8080` where the Gateway is served on the nodes' own ports); `8082` behind its firewall |
 | `sharedGateway.httpsPort` | `443` | `${SOVEREIGN_GATEWAY_HTTPS_PORT:=443}`; `8444` behind the firewall `waf-coraza` |
 | `sharedGateway.httpPort` | `80` | `${SOVEREIGN_GATEWAY_HTTP_PORT:=80}`; `8081` behind the firewall `waf-coraza` |
+| `sharedGateway.frontReady`, `consoleGateway.frontReady` | `false` | the ConfigMaps `sovereign-firewall-ports` and `sovereign-console-firewall-ports` (`valuesFrom` of slot 12a), written by the kit. Never set by hand: it moves the Gateway off its public ports |
 
-`8444` and `8081` are the ports the serving probe of the Applications knows
-beside the standard ones (`GatewayProbePort`, `core/controllers/pkg/serving`):
+`8444`, `8081`, `8445` and `8082` are the ports the serving probe of the
+Applications knows beside the public ones (`GatewayProbePort`, `core/controllers/pkg/serving`):
 behind other ports an Application's state reads Unknown.
 
 Empty `global.sovereignFQDN` (Catalyst-Zero / not-yet-provisioned)

@@ -1002,10 +1002,13 @@ func rbacAssignSovereignRef(dep *Deployment) string {
 }
 
 // deploymentFQDN is the Sovereign FQDN of dep: its result's, else its request's.
+// It takes dep.mu: the import of the hand-over record replaces the result.
 func deploymentFQDN(dep *Deployment) string {
 	if dep == nil {
 		return ""
 	}
+	dep.mu.Lock()
+	defer dep.mu.Unlock()
 	if dep.Result != nil && strings.TrimSpace(dep.Result.SovereignFQDN) != "" {
 		return strings.TrimSpace(dep.Result.SovereignFQDN)
 	}

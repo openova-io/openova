@@ -2301,6 +2301,9 @@ type Provisioner struct {
 
 	// tofu runs the tofu commands of a deployment; nil runs the tofu binary.
 	tofu tofuRunner
+
+	// pause waits between two tries of the apply; nil is Pause.
+	pause func(ctx context.Context, d time.Duration) error
 }
 
 // tofuRunner runs a tofu command in a working folder. Run streams the
@@ -2827,27 +2830,29 @@ func (p *Provisioner) applyDir(ctx context.Context, req Request, deployDir, modu
 	// worst-case (6 retries × exponential), but most provs settle by
 	// retry #3 (~10 min). The 30m wipe-min-life-protection threshold
 	// (handler/wipe.go) is bumped via env override per #914 if needed.
-	const maxApplyRetries = 6
-	const baseBackoff = 90 * time.Second
-	var lastErr error
+	// CLD-605: the schedule is NextTry's, and what the apply created before the
+	// refusal stays in the state, so the next plan asks only for the rest.
+	pauseFor := p.pause
+	if pauseFor == nil {
+		pauseFor = Pause
+	}
 	// Wave 5.145 (hw30 #21 fix-forward 2026-05-27): the consecutive failures
 	// of each resource address (applyFailures), so a prov whose address keeps
 	// failing despite the per-retry name salt stops after the third attempt
 	// instead of spending the remaining backoffs.
 	failed := applyFailures{}
-	for attempt := 1; attempt <= maxApplyRetries; attempt++ {
+	for attempt := 1; ; attempt++ {
 		err := p.runTofu(ctx, deployDir, applyArgs, emit)
 		if err == nil {
-			lastErr = nil
 			break
 		}
-		lastErr = err
 		// Only a failure that providers.ApplyErrorClassifier (or OpenTofu's own
 		// read-after-create text, classifyApplyError) calls transient is
 		// retried; a configuration error does not fix itself on retry.
 		errStr := err.Error()
 		class := classifyApplyError(req.Provider, errStr)
-		if attempt < maxApplyRetries && class.Retryable {
+		now := time.Now()
+		if backoff, again := NextTry(ctx, attempt, now); again && class.Retryable {
 			// Wave 5.145 — stop early when the same resource address keeps
 			// failing despite the per-retry name salt: the cloud's capacity for
 			// it is unhealthy, and the remaining backoffs would be spent on a
@@ -2855,9 +2860,10 @@ func (p *Provisioner) applyDir(ctx context.Context, req Request, deployDir, modu
 			if stuck := failed.record(class); len(stuck) > 0 {
 				return nil, nil, fmt.Errorf("%s: %d resource address(es) failed in 3 or more consecutive attempts despite the per-retry name salt — %v. The cloud's capacity for that zone and flavor is unhealthy. Retry later, or try another zone or flavor (deployment_id=%s)", class.Reason, len(stuck), stuck, req.DeploymentID)
 			}
-			backoff := baseBackoff * time.Duration(1<<(attempt-1))
-			emit("tofu-apply", "warn", fmt.Sprintf("%s — attempt %d/%d, re-planning + retrying in %s", class.Reason, attempt, maxApplyRetries, backoff))
-			time.Sleep(backoff)
+			emit("tofu-apply", "warn", NextTryNotice(class.Reason, cloudAnswer(errStr), attempt, now, backoff))
+			if werr := pauseFor(ctx, backoff); werr != nil {
+				return nil, nil, fmt.Errorf("tofu apply: %w (the wait for the next try ended: %w)", err, werr)
+			}
 			// Wave 5.139 — bump the retry_attempt salt so any worker
 			// NOT yet in state (i.e. the ones the prior attempt hit
 			// Common.0021 on) gets a NEW name on this retry's plan.
@@ -2876,9 +2882,6 @@ func (p *Provisioner) applyDir(ctx context.Context, req Request, deployDir, modu
 			continue
 		}
 		return nil, nil, fmt.Errorf("tofu apply: %w", err)
-	}
-	if lastErr != nil {
-		return nil, nil, fmt.Errorf("tofu apply: %w", lastErr)
 	}
 
 	// The adapter's step after a successful `tofu apply` (providers.PostApplier),
@@ -3202,10 +3205,19 @@ func tofuCLIConfigEnv(own upstream.Variables, found bool, dir string) (string, e
 	return "TF_CLI_CONFIG_FILE=" + path, nil
 }
 
+// tofuStopTime is how long an interrupted tofu command has to finish the calls
+// under way and to write its state; a variable only so a test need not wait.
+var tofuStopTime = 5 * time.Minute
+
 // runTofu executes `tofu <args>` in deployDir, streaming stdout/stderr lines
 // as Events to the wizard.
 func (p *Provisioner) runTofu(ctx context.Context, deployDir string, args []string, emit func(string, string, string)) error {
 	cmd := exec.CommandContext(ctx, "tofu", args...)
+	// CLD-605: when ctx ends (a wipe, the deadline), OpenTofu gets an interrupt:
+	// it starts nothing new and writes what it created to the state, which the
+	// wipe destroys by. One that has not ended after tofuStopTime is killed.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = tofuStopTime
 	cmd.Dir = deployDir
 	cmd.Env = append(os.Environ(),
 		// HCLOUD_TOKEN must be in the environment for the hcloud provider —
@@ -3920,7 +3932,7 @@ func legacyOwnVariables(apiURL string) (string, upstream.Variables, error) {
 		PathRelease:       "openova-io/release",
 		PathProviderPacks: "openova-io/provider-packs",
 		PathXpkg:          "proxy-xpkg",
-		PathTofuProviders: "openova-io/tofu-providers",
+		PathTofuProviders: "openova-io/tofu-providers-2",
 		PathNodeArtifacts: "openova-io/node-artifacts",
 		ProxyProjects: map[string]string{
 			"docker.io":            "proxy-dockerhub",

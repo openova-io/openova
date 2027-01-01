@@ -27,7 +27,7 @@ const (
 // an answer. The list is written into each erasure when it is requested. A
 // service is on it because it holds the data, whether or not it answers yet:
 // left out, a service that keeps a person's data would not be seen.
-var ErasureServices = []string{"auth", "billing", "chargeback", "organization"}
+var ErasureServices = []string{"auth", "billing", "chargeback", "notification", "organization"}
 
 // The keeping time of the records of a purchase, in months.
 const (
@@ -107,13 +107,18 @@ type ErasureReport struct {
 	Complete    bool                   `json:"complete"`
 	CompletedAt *time.Time             `json:"completed_at"`
 	Services    []ErasureServiceResult `json:"services"`
+	// Accounts are all accounts of the person, the one the request names first.
+	Accounts []ErasureAccount `json:"accounts"`
+	// Ended is what billing deleted since, because its keeping time was over.
+	Ended []ErasureEnded `json:"ended"`
 }
 
 // erasureMigrations is appended to the migrations of Migrate. The keeping
 // time has no default: the law differs by country, so each Sovereign records
-// its own. The address itself is never written here; its digest goes when
-// the last service has answered.
-var erasureMigrations = []string{
+// its own. The address itself is never written here; its digest goes
+// from customer_erasures when the last service has answered and stays in
+// erased_addresses, by which a later write is judged.
+var erasureMigrations = append([]string{
 	`ALTER TABLE settings ADD COLUMN IF NOT EXISTS purchase_records_keep_months INT
 		CHECK (purchase_records_keep_months BETWEEN 1 AND 600)`,
 	`CREATE TABLE IF NOT EXISTS customer_erasures (
@@ -136,7 +141,7 @@ var erasureMigrations = []string{
 		PRIMARY KEY (erasure_id, service)
 	)`,
 	erasureOwnAnswer,
-}
+}, erasureGuards...)
 
 // ErasureAddressDigest is how a request names an address without carrying it:
 // the hex SHA-256 of "<erasure id>:<address in lower case>". The erasure id
@@ -255,8 +260,8 @@ func (s *Store) RequestErasure(ctx context.Context, userID, requestedBy string) 
 	return report, nil
 }
 
-// insertErasureTx records a new erasure with one missing result per service
-// and completes req.
+// insertErasureTx records a new erasure with one missing result per service and
+// the accounts of the person, and completes req.
 func insertErasureTx(ctx context.Context, tx *sql.Tx, req *ErasureRequested, address, requestedBy string) error {
 	var months sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
@@ -282,7 +287,7 @@ func insertErasureTx(ctx context.Context, tx *sql.Tx, req *ErasureRequested, add
 			return fmt.Errorf("store: erasure: record %s: %w", service, err)
 		}
 	}
-	return nil
+	return recordErasureAccounts(ctx, tx, req.ErasureID, req.UserID, address)
 }
 
 // RecordErasureAnswer writes one service's answer into the report. The first
@@ -396,6 +401,9 @@ func (s *Store) erasureReport(ctx context.Context, q erasureQuerier, id string) 
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: erasure report: results: %w", err)
+	}
+	if err := rep.readEndedAndAccounts(ctx, q); err != nil {
+		return nil, err
 	}
 	return &rep, nil
 }

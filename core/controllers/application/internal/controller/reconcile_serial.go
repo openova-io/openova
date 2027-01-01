@@ -191,7 +191,7 @@ func (w *Runner) SetupWithManager(mgr ctrl.Manager) error {
 		b = b.Watches(newObject(wt.kind), handler.EnqueueRequestsFromMapFunc(wt.mapFn), builder.WithPredicates(wt.pred))
 	}
 	if w.R.Registry == nil {
-		src, watch, err := upstreamwatch.Watch(mgr, w.R.Cfg.OriginImageRegistry, m.everyApplication, logr.FromSlogHandler(w.R.Log.Handler()))
+		src, watch, err := upstreamwatch.Watch(mgr, "application-controller", w.R.Cfg.OriginImageRegistry, m.everyApplication, logr.FromSlogHandler(w.R.Log.Handler()))
 		if err != nil {
 			return err
 		}

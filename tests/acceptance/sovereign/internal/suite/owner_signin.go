@@ -29,7 +29,7 @@ import (
 //
 //	{"address": "<the owner the create request named>", "imap": "<host:port>",
 //	 "user": "<login name, absent: the address>", "password": "<password>",
-//	 "folder": "<folder the mail is filed in, absent: INBOX>"}
+//	 "folder": "<folder the mail is filed in>"}
 type ownerMailbox struct {
 	address, folder string
 	box             storefront.Mailbox
@@ -88,13 +88,15 @@ func readOwnerMailbox(path string) (ownerMailbox, error) {
 		return ownerMailbox{}, errors.New("the file of the gate's mailbox names no IMAP server as host:port")
 	case f.Password == "":
 		return ownerMailbox{}, errors.New("the file of the gate's mailbox holds no password")
+	case strings.TrimSpace(f.Folder) == "":
+		return ownerMailbox{}, errors.New("the file of the gate's mailbox does not name the folder that is read (its key folder, for example INBOX)")
 	}
 	for _, v := range []string{f.Address, f.User, f.Password, f.Folder} {
 		if strings.ContainsAny(v, "\r\n") {
 			return ownerMailbox{}, errors.New("a value in the file of the gate's mailbox is not one line")
 		}
 	}
-	return ownerMailbox{address: f.Address, folder: nonEmpty(f.Folder, "INBOX"),
+	return ownerMailbox{address: f.Address, folder: f.Folder,
 		box: storefront.Mailbox{Addr: f.IMAP, User: nonEmpty(f.User, f.Address), Password: f.Password, ServerName: host}}, nil
 }
 

@@ -208,10 +208,14 @@ func run(args []string, table []ratchet, out, errw io.Writer) int {
 	return 0
 }
 
-// lowerAll runs the writer of every green ratchet that has room, and then the
-// ratchet again: it must be green and without room.
+// lowerAll runs the writer of every green ratchet that has room, one after the
+// other, and then these ratchets again, at the same time: each must be green and
+// without room.
 func lowerAll(root string, table []ratchet, now []result, out io.Writer) int {
 	code := 0
+	var lowered []ratchet
+	var wrote []result
+	var had []int
 	for i, r := range table {
 		switch {
 		case len(now[i].room) == 0:
@@ -221,15 +225,17 @@ func lowerAll(root string, table []ratchet, now []result, out io.Writer) int {
 			say(out, "ratchet-slack: %s is red; its baseline is left alone\n", r.name)
 			code = 1
 		default:
-			wrote := call(root, r.dir, r.lower)
-			after := call(root, r.dir, r.check)
-			if wrote.code != 0 || after.code != 0 || len(after.room) > 0 {
-				say(out, "ratchet-slack: %s was not lowered (writer exit %d, check exit %d):\n%s%s\n", r.name, wrote.code, after.code, wrote.text, after.text)
-				code = 1
-				continue
-			}
-			say(out, "ratchet-slack: %s lowered %d entries\n", r.name, len(now[i].room))
+			lowered, had = append(lowered, r), append(had, len(now[i].room))
+			wrote = append(wrote, call(root, r.dir, r.lower))
 		}
+	}
+	for i, after := range judge(root, lowered) {
+		if wrote[i].code != 0 || after.code != 0 || len(after.room) > 0 {
+			say(out, "ratchet-slack: %s was not lowered (writer exit %d, check exit %d):\n%s%s\n", lowered[i].name, wrote[i].code, after.code, wrote[i].text, after.text)
+			code = 1
+			continue
+		}
+		say(out, "ratchet-slack: %s lowered %d entries\n", lowered[i].name, had[i])
 	}
 	return code
 }

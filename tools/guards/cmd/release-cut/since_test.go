@@ -42,7 +42,7 @@ func runSinceT(t *testing.T, args ...string) (stdout string, code int) {
 // C1: the paths are those between the NEWEST candidate and the base, not the older one's, and
 // neither a branch under rc/ nor an id that is no candidate counts.
 func TestSinceCandidateListsPathsSinceNewest(t *testing.T) {
-	setGitEnv(t)
+	t.Parallel()
 	_, work, base := sinceFixture(t)
 	want := "docs/a b.md\nplatform/kyverno-policies/chart/values.yaml\n"
 	if got, code := runSinceT(t, "-repo", work, "-base", base); code != 0 || got != want {
@@ -53,7 +53,7 @@ func TestSinceCandidateListsPathsSinceNewest(t *testing.T) {
 // C1 in CI: the checkout is shallow; -depth 1 fetches the candidate one commit deep and the list
 // is the same.
 func TestSinceCandidateShallowCheckout(t *testing.T) {
-	setGitEnv(t)
+	t.Parallel()
 	origin, _, base := sinceFixture(t)
 	shallow := filepath.Join(t.TempDir(), "shallow")
 	mustGit(t, filepath.Dir(shallow), "init", "--quiet", "-b", "main", shallow)
@@ -66,7 +66,7 @@ func TestSinceCandidateShallowCheckout(t *testing.T) {
 }
 
 func TestSinceCandidateWithoutCandidatePrintsNothing(t *testing.T) {
-	setGitEnv(t)
+	t.Parallel()
 	_, work := scratchRemote(t)
 	writeFile(t, work, "docs/a.md", "a\n")
 	base := commitAll(t, work, "only main")
@@ -96,8 +96,8 @@ func TestSinceCandidateArguments(t *testing.T) {
 // changed list (as conformance-local.yaml joins them); with the pull request's paths alone it
 // is taken as published.
 func TestSinceCandidatePackTakesMainChartFromTree(t *testing.T) {
+	t.Parallel()
 	needTools(t, "bash", "kubectl", "yq")
-	setGitEnv(t)
 	_, work, base := sinceFixture(t)
 	since, code := runSinceT(t, "-repo", work, "-base", base)
 	if code != 0 || !strings.Contains(since, "platform/kyverno-policies/chart/values.yaml") {

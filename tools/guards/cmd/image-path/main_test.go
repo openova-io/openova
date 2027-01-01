@@ -74,6 +74,23 @@ func want(t *testing.T, label string, rc, wantRC int, out, pattern string) {
 	}
 }
 
+// wantWait holds the time in the STILL FILLING line of ref against the stated
+// wait. The line prints what the clock measured, so on a loaded machine a wait
+// of 1s is printed as 1.1s: the time is compared as a time, not as a text. It
+// is never shorter than the stated wait and never twice as long.
+func wantWait(t *testing.T, out, ref string, stated time.Duration) {
+	t.Helper()
+	m := regexp.MustCompile(`(?m)^FAIL ` + regexp.QuoteMeta(ref) + ` STILL FILLING .*\[no answer within (\S+) `).FindStringSubmatch(out)
+	if m == nil {
+		t.Errorf("%s: no STILL FILLING line that names its wait:\n%s", ref, out)
+		return
+	}
+	got, err := time.ParseDuration(m[1])
+	if err != nil || got < stated || got >= 2*stated {
+		t.Errorf("%s: no answer within %s (%v), want the stated %s or a little more:\n%s", ref, m[1], err, stated, out)
+	}
+}
+
 const robot = "robot$openova-bot"
 
 func TestProbe(t *testing.T) {
@@ -468,7 +485,8 @@ func TestProbeStillFilling(t *testing.T) {
 	want(t, "once stored it is answered at once", rc, 0, out, `(?m)^PASS ghcr.io/slowfill/app:1 .* blobs=3$`)
 
 	rc, out = run("1s", "ghcr.io/neveranswer/app:1\n")
-	want(t, "no answer within the stated time", rc, 1, out, `(?m)^FAIL ghcr.io/neveranswer/app:1 STILL FILLING .*no answer within 1s .*2 of 3 blobs not read: the cache is still fetching, nothing is known to be missing`)
+	want(t, "no answer within the stated time", rc, 1, out, `(?m)^FAIL ghcr.io/neveranswer/app:1 STILL FILLING .*no answer within \S+ .*2 of 3 blobs not read: the cache is still fetching, nothing is known to be missing`)
+	wantWait(t, out, "ghcr.io/neveranswer/app:1", time.Second)
 	want(t, "  and the summary names it", rc, 1, out, `(?m)^IMAGE-PATH FAIL 1/1: ghcr.io/neveranswer/app:1 \(STILL FILLING\)$`)
 
 	rc, out = run("10s", "ghcr.io/slowfill/app:1\nghcr.io/openova-io/openova/gone:1\n")

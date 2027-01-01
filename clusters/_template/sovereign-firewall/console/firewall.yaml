@@ -1,0 +1,44 @@
+# The web application firewall in front of the console's own Gateway of this
+# region (ADR-0050, point 12): the console, its API, the storefront with the
+# sign-up, and the hosts of the Organizations. Applied only where that Gateway
+# is to give up its public ports (CONSOLE_GATEWAY_HTTPS_PORT); no installation does so
+# by default. The file beside this folder is the same for the shared Gateway.
+#
+# IfNotPresent: the kit creates the object and never changes one that exists. The
+# file clusters/<fqdn>/intent/firewalls/kube-system/cilium-gateway-console.yaml of
+# the fleet repository takes it over. The organization controller alone writes
+# spec.organizationHosts, in every region, so no file and no kit names it.
+#
+# The storefront blocks from the first day: strangers reach it before anybody
+# signs in, and what they send is short. A body over 128 KiB gets 413 there. The
+# console and its API take files, logs and whole archives, so their bodies pass
+# unread; their addresses and headers are judged and only logged, as are those of
+# every Organization's host.
+apiVersion: compose.openova.io/v1alpha1
+kind: WebApplicationFirewall
+metadata:
+  name: cilium-gate-bee0b646
+  namespace: kube-system
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+    catalyst.openova.io/gateway-front: cilium-gateway-console
+spec:
+  gatewayRef:
+    name: cilium-gateway-console
+  mode: detect
+  level: 1
+  ruleSet:
+    version: 4.14.0
+  failureMode: closed
+  hostOverrides:
+    - host: marketplace.${SOVEREIGN_FQDN}
+      mode: block
+    - host: console.${SOVEREIGN_FQDN}
+      requestBody: pass
+    - host: api.${SOVEREIGN_FQDN}
+      requestBody: pass
+  crossplane:
+    compositionRef:
+      name: waf-coraza
