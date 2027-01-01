@@ -25,6 +25,7 @@ import (
 // notification service, not a caller of its parent's.
 func withNotifySeams(t *testing.T, read func(path string) ([]byte, error)) {
 	t.Helper()
+	waitForRegistrations(t) // a removal of an earlier test reads what is set here
 	prevKeys, prevDelay, prevOwn := notifyJWKS, notifycallers.RetryDelay, notifycallers.OwnService
 	notifycallers.OwnService = func() *notifycallers.Client { return notifycallers.FromEnv(os.Getenv) }
 	notifycallers.RetryDelay = func(int) time.Duration { return time.Millisecond }
