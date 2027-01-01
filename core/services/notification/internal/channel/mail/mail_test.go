@@ -53,6 +53,7 @@ type server struct {
 	mu       sync.Mutex
 	replies  map[string]string // by verb; "" = the normal answer; "drop" = hang up
 	noTLS    bool
+	reports  bool // offers delivery reports, to a session that is logged in
 	sessions int
 	commands []string
 	login    string
@@ -102,7 +103,7 @@ func (s *server) serve(conn net.Conn) {
 	s.sessions++
 	s.mu.Unlock()
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
-	in, encrypted := bufio.NewReader(conn), false
+	in, encrypted, loggedIn := bufio.NewReader(conn), false, false
 	say := func(line string) { _, _ = io.WriteString(conn, line+"\r\n") }
 	say("220 ready")
 	for {
@@ -127,7 +128,14 @@ func (s *server) serve(conn net.Conn) {
 		case "EHLO":
 			switch {
 			case encrypted:
-				say("250-here\r\n250-8BITMIME\r\n250 AUTH PLAIN")
+				s.mu.Lock()
+				reports := s.reports && loggedIn
+				s.mu.Unlock()
+				if reports {
+					say("250-here\r\n250-DSN\r\n250-8BITMIME\r\n250 AUTH PLAIN")
+				} else {
+					say("250-here\r\n250-8BITMIME\r\n250 AUTH PLAIN")
+				}
 			case noTLS:
 				say("250-here\r\n250 AUTH PLAIN")
 			default:
@@ -145,6 +153,7 @@ func (s *server) serve(conn net.Conn) {
 			s.mu.Lock()
 			s.login = string(raw)
 			s.mu.Unlock()
+			loggedIn = true
 			say("235 ok")
 		case "DATA":
 			say("354 go")
@@ -296,6 +305,35 @@ func TestSenderModes(t *testing.T) {
 			}
 			if id := got.Header.Get("Message-ID"); id != "<"+noticeID+"@"+tc.hello+">" {
 				t.Errorf("Message-ID is %q", id)
+			}
+		})
+	}
+}
+
+// A server that writes delivery reports is asked for every one of them. Like the
+// platform's mail server, the fake one offers them only after the login. Without a
+// domain for bounces nobody would read them.
+func TestAsksForDeliveryReports(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reports bool
+		bounce  string
+		want    string
+	}{
+		"offered":                      {true, bounce, "RCPT TO:<" + recipient + "> NOTIFY=SUCCESS,FAILURE,DELAY"},
+		"not offered":                  {false, bounce, "RCPT TO:<" + recipient + ">"},
+		"offered, nobody to read them": {true, "", "RCPT TO:<" + recipient + ">"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newServer(t)
+			s.reports = tc.reports
+			c, _ := adapter(t, s)
+			c.cfg.BounceDomain = tc.bounce
+			if result, err := c.Send(context.Background(), message(), rendered()); err != nil || result.State != notice.Sent {
+				t.Fatalf("got %+v, %v", result, err)
+			}
+			commands, _, _ := s.seen()
+			if !strings.Contains("\n"+strings.Join(commands, "\n")+"\n", "\n"+tc.want+"\n") {
+				t.Errorf("no %q in %q", tc.want, commands)
 			}
 		})
 	}
