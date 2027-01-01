@@ -495,8 +495,8 @@ most `n` processors (`--cpus`), and `GOMAXPROCS=<n>` and `VITEST_MAX_WORKERS=<n>
 vitest count the machine's cores. Unset or 0, the default, is no bound. A push, a dispatch, a run on main,
 a job on the machine itself and a service container have none. The bound is for one container: a workflow
 with two jobs at once takes twice as much. A program that asks for the machine's cores in another way still
-sees them all: `tools/guards/cmd/run-all` (tree-guards) starts one step per core, so under a small bound its
-steps are slower and nearer to their time limits. Try it on ONE machine: note how long some checks took there
+sees them all. `tools/guards/cmd/run-all` (tree-guards) follows the bound: see "The guard round in a share
+of the machine". Try it on ONE machine: note how long some checks took there
 (`ran for <n>s` in the output of each workflow, and the duration in the job's status), set the line, read
 the same checks again after a few rounds, and take the line away when they are slower and no fewer turn
 red by a time limit. The time limits of the jobs were set for jobs without a bound; the task FND-704
