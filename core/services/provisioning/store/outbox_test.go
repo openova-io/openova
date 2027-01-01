@@ -18,13 +18,13 @@ import (
 
 // documents opens the named database of the document store that
 // PROVISIONING_TEST_MONGO_URI names.
-func documents(t *testing.T, name string) *Store {
+func documents(t *testing.T, name string, more ...*options.ClientOptions) *Store {
 	t.Helper()
 	uri := os.Getenv("PROVISIONING_TEST_MONGO_URI")
 	if uri == "" {
 		t.Skip("PROVISIONING_TEST_MONGO_URI names no document store")
 	}
-	client, err := mongo.Connect(options.Client().ApplyURI(uri))
+	client, err := mongo.Connect(append(more, options.Client().ApplyURI(uri))...)
 	if err != nil {
 		t.Fatal(err)
 	}

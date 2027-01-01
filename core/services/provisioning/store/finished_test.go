@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/event"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // addFinished stores finished Jobs and their finished events.
@@ -128,6 +131,69 @@ func TestOutgoing_ARowThatAnEarlierVersionSentDoesNotWait(t *testing.T) {
 	organizations, listErr := s.OrganizationsWaiting(ctx, "")
 	if err := errors.Join(err, listErr); err != nil || len(rows) != 0 || len(organizations) != 0 {
 		t.Errorf("%d rows of %v wait (%v), want none", len(rows), organizations, err)
+	}
+}
+
+func count(t *testing.T, c *mongo.Collection) int64 {
+	t.Helper()
+	n, err := c.CountDocuments(context.Background(), bson.D{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// More rows are due than one statement of the database takes parameters
+// (65,535). One run removes them all.
+func TestForget_ALargeBacklogGoesInOneRun(t *testing.T) {
+	const due = 70000
+	s, _ := newDocuments(t)
+	ctx, later := context.Background(), time.Now().Add(time.Hour)
+	addFinished(t, s, 0, due)
+	if err := s.AddOutgoing(ctx, &Outgoing{ID: "waits", Organization: "org-a"}); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	jobs, err := s.ForgetJobs(ctx, later, []string{"job-7"})
+	if err != nil || jobs != due-1 || count(t, s.jobs()) != 1 {
+		t.Errorf("%d jobs removed (%v), want all but the one to keep", jobs, err)
+	}
+	if kept, err := s.GetJob(ctx, "job-7"); err != nil || kept == nil {
+		t.Errorf("the job to keep is gone (%v)", err)
+	}
+	events, err := s.ForgetOutgoing(ctx, later)
+	if err != nil || events != due || count(t, s.outgoing()) != 1 {
+		t.Errorf("%d events removed (%v), want all but the one that waits", events, err)
+	}
+	t.Logf("removed in %v", time.Since(start))
+}
+
+// A run is cut off after its first portion. That portion is gone, and the next
+// run removes the rest.
+func TestForget_ARunThatIsCutOffIsContinued(t *testing.T) {
+	const rest = 1000
+	s, database := newDocuments(t)
+	addFinished(t, s, 0, deletePortion+rest)
+	later := time.Now().Add(time.Hour)
+	for name, forget := range map[string]func(context.Context, *Store) (int64, error){
+		"jobs":   func(ctx context.Context, s *Store) (int64, error) { return s.ForgetJobs(ctx, later, nil) },
+		"events": func(ctx context.Context, s *Store) (int64, error) { return s.ForgetOutgoing(ctx, later) },
+	} {
+		ctx, cut := context.WithCancel(context.Background())
+		defer cut()
+		cutOff := documents(t, database, options.Client().SetMonitor(&event.CommandMonitor{
+			Succeeded: func(_ context.Context, e *event.CommandSucceededEvent) {
+				if e.CommandName == "delete" {
+					cut()
+				}
+			},
+		}))
+		if n, err := forget(ctx, cutOff); err == nil || n != deletePortion {
+			t.Errorf("%s: the run that was cut off removed %d (%v), want %d and an error", name, n, err, deletePortion)
+		}
+		if n, err := forget(context.Background(), s); err != nil || n != rest {
+			t.Errorf("%s: the next run removed %d (%v), want %d", name, n, err, rest)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 )
@@ -30,7 +31,7 @@ func (h *Handler) forgetDaily(ctx context.Context, after time.Duration) {
 		}
 		jobs, events, err := h.forgetFinished(ctx, time.Now().Add(-keepFinished))
 		if err != nil {
-			slog.Error("finished jobs are not removed; the next try is in a day", "error", err)
+			slog.Error("finished jobs or events are left; the next run goes on in a day", "jobs", jobs, "events", events, "error", err)
 		} else if jobs+events > 0 {
 			slog.Info("finished jobs and events removed", "jobs", jobs, "events", events, "older_than", keepFinished)
 		}
@@ -41,7 +42,8 @@ func (h *Handler) forgetDaily(ctx context.Context, after time.Duration) {
 
 // forgetFinished removes the Jobs that ended and the events that were finished
 // before the given time. A Job whose event has not left stays: what waits is read
-// first, and a Job that ended long ago tells no second end.
+// first, and a Job that ended long ago tells no second end. The numbers count
+// beside an error too: what a run has reached is gone.
 func (h *Handler) forgetFinished(ctx context.Context, before time.Time) (jobs, events int64, err error) {
 	ctx, cancel := context.WithTimeout(ctx, forgetTimeout)
 	defer cancel()
@@ -64,9 +66,7 @@ func (h *Handler) forgetFinished(ctx context.Context, before time.Time) (jobs, e
 			}
 		}
 	}
-	if jobs, err = h.jobs().ForgetJobs(ctx, before, keep); err != nil {
-		return 0, 0, err
-	}
-	events, err = h.outbox().ForgetOutgoing(ctx, before)
-	return jobs, events, err
+	jobs, jobsErr := h.jobs().ForgetJobs(ctx, before, keep)
+	events, eventsErr := h.outbox().ForgetOutgoing(ctx, before)
+	return jobs, events, errors.Join(jobsErr, eventsErr)
 }

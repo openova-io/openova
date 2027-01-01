@@ -267,16 +267,50 @@ func (s *Store) FinishOutgoing(ctx context.Context, id, outcome string) error {
 }
 
 // ForgetOutgoing removes the events that were finished before the given time and
-// says how many. A waiting one stays, however old it is. Until then a finished
+// says how many, also beside an error. A waiting one stays, however old it is. Until then a finished
 // row is the proof that its event was told, for a repeated delivery of its
 // cause: before must be older than the broker keeps an event.
 func (s *Store) ForgetOutgoing(ctx context.Context, before time.Time) (int64, error) {
-	res, err := s.outgoing().DeleteMany(ctx, bson.D{
+	n, err := deletePortions(ctx, s.outgoing(), bson.D{
 		{Key: "finished_at", Value: bson.D{{Key: "$lt", Value: before}}},
 		{Key: "waiting", Value: bson.D{{Key: "$ne", Value: true}}},
 	})
 	if err != nil {
-		return 0, fmt.Errorf("store: remove the finished events: %w", err)
+		return n, fmt.Errorf("store: remove the finished events: %w", err)
 	}
-	return res.DeletedCount, nil
+	return n, nil
+}
+
+// deletePortion is how many rows one statement deletes. FerretDB passes each
+// row's id to PostgreSQL as a parameter, and a statement takes 65,535 of them.
+const deletePortion = 20000
+
+// deletePortions deletes the rows that match due, in the order of their ids, and
+// says how many. Each portion is a statement of its own: what an interrupted run
+// has reached is gone, and the next run goes on with the rest.
+func deletePortions(ctx context.Context, c *mongo.Collection, due bson.D) (n int64, err error) {
+	cursor, err := c.Find(ctx, due, options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		return 0, err
+	}
+	var rows []struct {
+		ID string `bson:"_id"`
+	}
+	if err := cursor.All(ctx, &rows); err != nil {
+		return 0, err
+	}
+	ids := make([]string, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ID
+	}
+	slices.Sort(ids)
+	for portion := range slices.Chunk(ids, deletePortion) {
+		reach := bson.D{{Key: "_id", Value: bson.D{{Key: "$gte", Value: portion[0]}, {Key: "$lte", Value: portion[len(portion)-1]}}}}
+		res, err := c.DeleteMany(ctx, bson.D{{Key: "$and", Value: bson.A{due, reach}}})
+		if err != nil {
+			return n, err
+		}
+		n += res.DeletedCount
+	}
+	return n, nil
 }
