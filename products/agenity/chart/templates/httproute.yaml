@@ -19,6 +19,9 @@ spec:
   parentRefs:
     - name: {{ .Values.httpRoute.parentRef.name }}
       namespace: {{ .Values.httpRoute.parentRef.namespace }}
+      {{- with .Values.httpRoute.parentRef.sectionName }}
+      sectionName: {{ . | quote }}
+      {{- end }}
   hostnames:
     {{- range .Values.httpRoute.hostnames }}
     - {{ include "agenity.ownHost" (dict "host" . "value" "httpRoute.hostnames") | quote }}
@@ -96,6 +99,9 @@ spec:
       backendRefs:
         - name: {{ include "agenity.fullname" . }}
           port: {{ .Values.service.port }}
+    {{- end }}
+    {{- if include "agenity.directHost" . }}
+    {{- include "agenity.directRule" . | nindent 4 }}
     {{- end }}
     # ── Rule 2b: everything else → the daemon (assets, API, /app/*, WS) ────
     - matches:

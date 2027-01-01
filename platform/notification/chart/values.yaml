@@ -54,6 +54,9 @@ mail:
   # The envelope sender, the address a bounce goes to:
   #   notice  <notice id>@<offer.domain>: a later bounce names its notice. The
   #           mail server must let the login send as every address of the domain.
+  #           A mail server of the cluster (namespace below) hands its delivery
+  #           reports to port 2525 of this service, and the notice then says
+  #           waiting, delivered or failed.
   #   sender  the sender address itself, for a mail server that lets a login
   #           send only as its own address. A later bounce is not attributed to
   #           its notice, which stays "sent"; the service says so at its start.

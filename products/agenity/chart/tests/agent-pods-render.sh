@@ -8,13 +8,21 @@
 #      the program that creates the Pods, never the workspace's.
 #   4. That program runs restricted, asks for as much as its limit and for no
 #      more than 500m, and takes orders from the workspace's account alone.
+#      It is told no Secret for an agent: the platform's rule refuses one.
 #   5. Both images come through the platform's registry when it is set.
 #   6. The workspace gets the addresses and a token that is good for this
-#      program only, in no other container.
+#      program only, in no other container. It listens to other Pods on the port
+#      that the agents are told, and only while agents have Pods.
 #   7. A value that would open a limit or pin no version stops the render, and
 #      so does a cluster or a value that leaves the network rules out.
 #   8. The workspace may call the Organization's Git server, and with the switch
 #      off it may not.
+#   9. On a cluster the install stops while the platform's admission rule is
+#      missing, does not refuse or means another account, and while its network
+#      rule is missing.
+#  10. What the cluster keeps for an agent is said to the program only when it is
+#      set, and never above 500m or above the most.
+#  11. No value gives the program a right to volume claims (ADR-0051).
 #
 # The network rules between the three are in agent-pods-network.sh.
 #
@@ -57,7 +65,7 @@ without="$(render)" || fail "the chart does not render"
 with="$(on)" || fail "the chart does not render with agentPods.enabled"
 
 echo "[agent-pods] Case 1: off renders nothing of it"
-got="$(grep -inE "agent-pod|agenity-pods|$pods|AGENITY_PODS|AGENITY_LINE|agenity-agent|signal\.|gitea\." <<<"$without" || true)"
+got="$(grep -inE "agent-pod|agenity-pods|$pods|AGENITY_PODS|AGENITY_LINE|MCP_LISTEN|agenity-agent|signal\.|gitea\." <<<"$without" || true)"
 is "lines about it" "$got" ""
 is "with the switch off by name" "$(render --set agentPods.enabled=false)" "$without"
 
@@ -110,6 +118,11 @@ if grep -q "ghcr\.io/" <<<"$got"; then fail "an image still comes from outside: 
 echo "[agent-pods] Case 6: what the workspace gets"
 is "its addresses" "$(pick "$with" StatefulSet "$name" '.spec.template.spec.containers[0].env | map(select(.name == "AGENITY_PODS_*" or .name == "AGENITY_LINE_URL"))')" \
   "[{\"name\":\"AGENITY_PODS_URL\",\"value\":\"http://$pods.acme.svc:9091\"},{\"name\":\"AGENITY_PODS_TOKEN_FILE\",\"value\":\"/var/run/agenity/pods/token\"},{\"name\":\"AGENITY_LINE_URL\",\"value\":\"ws://$name.acme.svc:9090/line\"}]"
+# listens <render>: where the agents' tools listen, and the address the agents get.
+listens() { pick "$1" StatefulSet "$name" '[.spec.template.spec.containers[0].env[] | select(.name == "CHEPHERD_MCP_LISTEN" or .name == "AGENITY_LINE_URL") | .value]'; }
+is "where it listens to the agents" "$(listens "$with")" "[\"0.0.0.0:9090\",\"ws://$name.acme.svc:9090/line\"]"
+out="$(on --set service.mcpPort=9191)" || fail "the chart does not render with another port"
+is "where it listens with another port" "$(listens "$out")" "[\"0.0.0.0:9191\",\"ws://$name.acme.svc:9191/line\"]"
 is "its token" "$(pick "$with" StatefulSet "$name" '.spec.template.spec.volumes[] | select(.name == "pods-token")')" \
   '{"name":"pods-token","projected":{"sources":[{"serviceAccountToken":{"path":"token","audience":"agenity-pods","expirationSeconds":600}}]}}'
 is "the containers that hold the token" "$(yq -N -o json -I 0 '.' <<<"$with" | jq -c '.spec.template.spec | select(.) | ((.initContainers // []) + .containers)[] | .name as $box | (.volumeMounts // [])[] | select(.name == "pods-token") | [$box, .mountPath, .readOnly]')" \
@@ -130,6 +143,8 @@ refused "agentPods.most.cpus is 3" --set agentPods.most.cpus=3
 refused "agentPods.most.memoryMiB is 0" --set agentPods.most.memoryMiB=0
 refused "agentPods.most.pods is 0" --set agentPods.most.pods=0
 refused "agentPods.most.disk" --set agentPods.most.disk=
+refused "pod" --set agentPods.most.pod=1
+refused "agentPods" --set-string "agentPods.name=Agenity Pods"
 refused "agentPods.enabled needs networkPolicy.enabled" --set networkPolicy.enabled=false
 if said="$("$helm" template agenity "$chart_dir" --namespace acme --set oidcGate.allowedGroups[0]=acme --set sovereignFqdn=acme.example.com \
   --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 2>&1)"; then fail "it renders on a cluster without Cilium"; fi
@@ -148,5 +163,87 @@ out="$(on --set openovaMCP.enabled=false)" || fail "the chart does not render wi
 is "the gateway without the tool server" "$(pick "$out" CiliumNetworkPolicy "$name-external-egress" '[.spec.egress[] | select(has("toEntities")) | .toEntities[]]')" '["ingress","host","remote-node"]'
 out="$(render --set openovaMCP.enabled=false)" || fail "the chart does not render without the tool server"
 is "the gateway without either" "$(pick "$out" CiliumNetworkPolicy "$name-external-egress" '[.spec.egress[] | select(has("toEntities"))]')" '[]'
+
+echo "[agent-pods] Case 9: the platform's rules, on a cluster"
+# helm reads a cluster only in an install, so the question is put to the helper
+# itself, in a copy of the chart: one answer for each state of a cluster.
+copy="$(mktemp -d)"
+trap 'rm -rf "$copy"' EXIT
+cp -r "$chart_dir" "$copy/chart"
+cat > "$copy/chart/templates/zz-asked.yaml" <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: asked
+data:
+  {{- range $state, $has := .Values.asked }}
+  {{ $state }}: {{ include "agenity.agentPodsUnheld" $has | quote }}
+  {{- end }}
+EOF
+# The platform's own rule is one of them: its words and the helper's have to fit.
+# Its one dependency lies beside it in the repository; the copy holds it unpacked.
+platform="$chart_dir/../../../platform"
+cp -r "$platform/kyverno-policies/chart" "$copy/policies"
+rm -rf "$copy/policies/charts"
+mkdir "$copy/policies/charts"
+cp -r "$platform/kube-access-lib/chart" "$copy/policies/charts/kube-access-lib"
+"$helm" template policies "$copy/policies" --show-only templates/agent-pod-admission.yaml |
+  yq -o json 'select(.kind == "ValidatingAdmissionPolicy")' > "$copy/platform.json"
+is "the platform's rule" "$(jq -r .metadata.name "$copy/platform.json")" agent-pods
+jq -n --slurpfile platform "$copy/platform.json" '
+  {spec: {failurePolicy: "Fail", matchConditions: [{expression: "request.userInfo.?username.orValue('"'"''"'"').matches('"'"'^system:serviceaccount:[^:]+:bp-agenity-pods$'"'"')"}]}} as $policy
+  | {spec: {policyName: "agent-pods", validationActions: ["Deny"]}} as $binding
+  | {account: "bp-agenity-pods", policy: $policy, binding: $binding, fence: {spec: {}}} as $all
+  | {asked: {
+      all: $all,
+      nothing: ($all + {policy: {}, binding: {}, fence: {}}),
+      nopolicy: ($all + {policy: {}}),
+      ignores: ($all + {policy: ($policy * {spec: {failurePolicy: "Ignore"}})}),
+      nobinding: ($all + {binding: {}}),
+      foreign: ($all + {binding: ($binding * {spec: {policyName: "another"}})}),
+      warns: ($all + {binding: ($binding * {spec: {validationActions: ["Warn", "Audit"]}})}),
+      platform: ($all + {policy: $platform[0]}),
+      ends: ($all + {policy: ($policy * {spec: {matchConditions: [{expression: "request.userInfo.username.endsWith('"'"':bp-agenity-pods'"'"')"}]}})}),
+      another: ($all + {account: "acme-bp-agenity-pods"}),
+      tail: ($all + {account: "agenity-pods"}),
+      begins: ($all + {account: "bp-agenity"}),
+      nofence: ($all + {fence: {}})}}' > "$copy/asked.json"
+asked="$("$helm" template agenity "$copy/chart" --namespace acme --set "oidcGate.allowedGroups[0]=acme" -f "$copy/asked.json" --show-only templates/zz-asked.yaml)" ||
+  fail "the copy of the chart does not render"
+said() { yq ".data.$1" <<<"$asked"; }
+is "all there" "$(said all)" ""
+is "the platform's own rule" "$(said platform)" ""
+is "a rule without a pattern" "$(said ends)" ""
+for state in nothing nopolicy ignores nobinding foreign warns; do
+  is "$state" "$(said "$state")" "the platform's admission rule agent-pods is not on this cluster, or does not refuse"
+done
+for state in another tail begins; do
+  grep -q "does not name the account" <<<"$(said "$state")" || fail "$state: '$(said "$state")'"
+done
+is "nofence" "$(said nofence)" "the platform's network rule agent-pod-fence is not in this namespace"
+# A name is that of the objects. The account stays the one the platform knows.
+out="$(on --set agentPods.name=agenity-pods)" || fail "the chart does not render with a name"
+is "the objects of the program" "$(comm -13 <(objects "$without") <(objects "$out") | tr '\n' ' ')" \
+  "CiliumNetworkPolicy/agenity-pods CiliumNetworkPolicy/agenity-pods-and-the-workspace Deployment/agenity-pods Role/agenity-pods RoleBinding/agenity-pods Service/agenity-pods ServiceAccount/$account "
+is "its account" "$(pick "$out" Deployment agenity-pods '.spec.template.spec.serviceAccountName')" "\"$account\""
+is "the address the workspace has" "$(pick "$out" StatefulSet "$name" '.spec.template.spec.containers[0].env[] | select(.name == "AGENITY_PODS_URL") | .value')" '"http://agenity-pods.acme.svc:9091"'
+
+echo "[agent-pods] Case 10: what the cluster keeps for an agent"
+# args <render>: the arguments of the program, one a line.
+args() { yq -N "select(.kind == \"Deployment\" and .metadata.name == \"$pods\") | .spec.template.spec.containers[0].args[]" <<<"$1"; }
+# more <render> <render>: the lines that only the second one has, and that only the first one has.
+more() { diff <(printf '%s\n' "$1") <(printf '%s\n' "$2") | grep '^[<>]' | sed 's/  */ /g' || true; }
+is "a word of it by itself" "$(args "$with" | grep -- --ask || true)" ""
+out="$(on --set agentPods.ask.cpu=250m --set agentPods.ask.memoryMiB=768)" || fail "the chart does not render with agentPods.ask"
+is "what changes with it" "$(more "$with" "$out")" "> - --ask-cpu=250m
+> - --ask-memory=768"
+is "500m is allowed" "$(args "$(on --set agentPods.ask.cpu=500m)" | grep -- --ask)" "--ask-cpu=500m"
+refused "agentPods.ask.cpu is 501m" --set agentPods.ask.cpu=501m
+refused "agentPods.ask.memoryMiB is 8193" --set agentPods.ask.memoryMiB=8193
+refused "ask" --set-string agentPods.ask.cpu=1
+refused "ask" --set agentPods.ask.memory=1Gi
+
+echo "[agent-pods] Case 11: no claim for a sign-in"
+refused "signIns" --set agentPods.signIns.enabled=true
 
 echo "[agent-pods] PASS"

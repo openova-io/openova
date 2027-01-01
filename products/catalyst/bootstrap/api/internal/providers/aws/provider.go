@@ -77,8 +77,8 @@ type Provider struct {
 	autoscaling func(region string) string
 	// now is the clock the signatures are dated with.
 	now func() time.Time
-	// wait is the pause between two reads of a sweep (volumes.go, sweeper.go) and
-	// of the scaling groups (wipe_scaling_groups.go).
+	// wait is the pause between two looks of a wipe (pools_wipe.go, volumes.go,
+	// sweeper.go, wipe_scaling_groups.go).
 	wait func(ctx context.Context, d time.Duration) error
 }
 
@@ -221,12 +221,15 @@ func credentialsOf(creds providers.ProviderCreds) (credentials, error) {
 	return c, nil
 }
 
-// Wipe removes the scaling groups and launch templates of the deployment's
-// node pools (wipe_scaling_groups.go), runs its `tofu destroy` and looks for the
-// groups and templates again, also after a destroy that failed. When the destroy
-// ended well it then deletes the disks its storage driver made (volumes.go) and
-// looks for every other kind that the deployment may have left (sweeper.go). The
-// state of the destroy holds no group, template or such disk.
+// Wipe ends the machines and the scaling groups of the deployment, the ones of
+// its additional node pools included (pools_wipe.go), runs its `tofu destroy` and
+// looks for the groups and their launch templates again, also after a destroy
+// that failed (wipe_scaling_groups.go). When a machine or a group is left, or
+// could not be read, the destroy does not run, the handler keeps the record, and
+// a retried wipe begins again. When the destroy ended well it then deletes the
+// disks its storage driver made (volumes.go) and looks for every other kind that
+// the deployment may have left (sweeper.go). The state of the destroy holds no
+// group, template or such disk.
 // VerifiedZeroOrphans is true only when all of these looks ended without an
 // error and found nothing. Otherwise Errors says what is left or was not read,
 // the wipe handler keeps the workdir, and a retried wipe destroys and sweeps
@@ -249,8 +252,13 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		SovereignFQDN: spec.SovereignFQDN,
 		ProviderPurge: map[string][]string{},
 	}
-	// What this look leaves or cannot read, the one after the destroy finds.
-	p.removeScaling(ctx, spec, out, progress, false)
+	if err := p.endPools(ctx, spec, out, progress); err != nil {
+		out.Errors = append(out.Errors, "tofu destroy not run, because a machine of the installation could start again: "+err.Error())
+		out.DisksLeft = true
+		out.KindsNotRead = append(p.SweepKinds(), sweptKind)
+		out.WipedAt = time.Now().UTC()
+		return out, nil
+	}
 	events := make(chan provisioner.Event, 32)
 	done := make(chan struct{})
 	go func() {
@@ -273,7 +281,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	<-done
 	// Before the looks below: a group that stands starts machines and disks
 	// again, and what it leaves is in Errors, so they verify nothing.
-	poolsGone := p.removeScaling(ctx, spec, out, progress, true)
+	poolsGone := p.removeScaling(ctx, spec, out, progress)
 	if derr != nil {
 		out.Errors = append(out.Errors, "tofu destroy: "+derr.Error(), "sweep and verification not run: the destroy did not end well")
 		out.KindsNotRead = append(p.SweepKinds(), sweptKind)

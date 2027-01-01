@@ -18,13 +18,14 @@ const (
 // forms holds every subject an outbox may write and its envelope, which is the
 // `envelope` of the subject in docs/contracts/C3-event-subjects.yaml
 // (TestOutboxEnvelopeMatchesC3 compares the two). The envelope is a property
-// of the subject and not of the sender: the readers of the domain subject and
-// of the four Organization subjects look for the older envelope's type and
-// tenant_id, and drop a message without them as somebody else's.
+// of the subject and not of the sender: the readers of the domain subject, of
+// the Organization subjects and of a paid order look for the older envelope's
+// type and tenant_id, and drop a message without them as somebody else's.
 var forms = map[string]form{
 	"catalyst.erasure.answered.v1":            formCloudEvents,
 	"catalyst.erasure.requested.v1":           formCloudEvents,
 	"catalyst.wallet.credited.v1":             formCloudEvents,
+	"catalyst.billing.order.placed":           formLegacy,
 	"catalyst.domain.registered":              formLegacy,
 	"catalyst.tenant.created":                 formLegacy,
 	"catalyst.tenant.deleted":                 formLegacy,
@@ -38,6 +39,9 @@ const (
 	// canonicalPrefix is what a canonical subject has in front of the older
 	// envelope's type.
 	canonicalPrefix = "catalyst."
+	// billingPrefix is what stands in front of the type of an order event,
+	// which is `order.placed` on the subject catalyst.billing.order.placed.
+	billingPrefix = "catalyst.billing."
 )
 
 type cloudEvent struct {
@@ -63,6 +67,15 @@ type legacyEvent struct {
 	Data      json.RawMessage `json:"data"`
 }
 
+// legacyType returns the older envelope's type of a subject, the inverse of
+// events.CanonicalSubject.
+func legacyType(subject string) string {
+	if t := strings.TrimPrefix(subject, billingPrefix); strings.HasPrefix(t, "order.") {
+		return t
+	}
+	return strings.TrimPrefix(subject, canonicalPrefix)
+}
+
 // encode returns the message of a row, sent by source.
 func encode(e Event, source string) ([]byte, error) {
 	switch forms[e.Subject] {
@@ -83,7 +96,7 @@ func encode(e Event, source string) ([]byte, error) {
 		}
 		return json.Marshal(legacyEvent{
 			ID:        e.ID,
-			Type:      strings.TrimPrefix(e.Subject, canonicalPrefix),
+			Type:      legacyType(e.Subject),
 			Source:    source,
 			Timestamp: e.CreatedAt.UTC(),
 			TenantID:  e.CESubject,

@@ -262,6 +262,11 @@ jobs:
     # the pair test 30 s.
     env:
       GO_TEST_TIMEOUT: 30m
+      # This job starts the Keycloak of the integration test, so the test fails
+      # here when none is named. It stands at the job, not at the step that
+      # starts the Keycloak: a job that loses that step still fails. Other jobs
+      # that run this package have no Keycloak, and the test skips there.
+      KEYCLOAK_IT_REQUIRED: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -292,10 +297,11 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      # TestIntegrationARemovedAdministratorLeavesNoSupportSession FAILS when CI
-      # is set and KEYCLOAK_IT_URL is not. build-organization-controller.yaml
-      # starts Keycloak the same way and explains the network choice; two jobs
-      # may share the host's network, so name and port differ per run.
+      # TestIntegrationARemovedAdministratorLeavesNoSupportSession FAILS when
+      # KEYCLOAK_IT_REQUIRED (set at the job) is set and KEYCLOAK_IT_URL is not.
+      # build-organization-controller.yaml starts Keycloak the same way and
+      # explains the network choice; two jobs may share the host's network, so
+      # name and port differ per run.
       - name: Start the pinned Keycloak
         run: |
           set -euo pipefail
@@ -349,6 +355,20 @@ jobs:
 
       - name: Run unit + integration tests
         run: go test -race -count=1 -timeout "$GO_TEST_TIMEOUT" ./...
+
+      # The test ran in the step above; this step names it, so a skip, a rename or
+      # a -run filter that matches nothing turns the job red.
+      - name: Prove that the Keycloak integration test ran
+        run: |
+          set -euo pipefail
+          name=TestIntegrationARemovedAdministratorLeavesNoSupportSession
+          out="$RUNNER_TEMP/keycloak-it.txt"
+          rc=0
+          go test -race -count=1 -v -run "^${name}\$" ./cmd/api/ > "$out" 2>&1 || rc=$?
+          cat "$out"
+          [ "$rc" -eq 0 ] || { echo "::error::${name} failed (exit ${rc})"; exit 1; }
+          grep -q -E "^--- PASS: ${name} \(" "$out" || { echo "::error::${name} did not run and pass"; exit 1; }
+          if grep -q -E '^ *--- SKIP' "$out"; then echo "::error::${name} skipped a part"; exit 1; fi
 
       - name: Remove the Keycloak
         if: always()

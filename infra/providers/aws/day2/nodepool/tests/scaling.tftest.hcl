@@ -191,20 +191,19 @@ run "the_tags_of_the_group_and_of_its_machines" {
   }
 }
 
-# The product's name stands in no tag of this cloud, also when a label of the
-# pool brings it: the node carries the label, the group does not.
-run "a_label_that_names_the_product_is_no_tag" {
+# The product's name stands in no tag of this cloud. A label of the pool that
+# brings it is refused, by its key and by its value: left out in silence, it
+# would keep a pool at 0 machines for the Pods that select it.
+run "a_label_key_that_names_the_product_refused" {
   command = plan
-  variables { node_labels = { "catalyst.openova.io/kind" = "gpu", "gpu.example.com/kind" = "OpenOva" } }
+  variables { node_labels = { "catalyst.openova.io/kind" = "gpu" } }
+  expect_failures = [aws_launch_template.pool]
+}
 
-  assert {
-    condition     = length(regexall("(?i)catalyst|openova", join(" ", [for t in aws_autoscaling_group.pool[0].tag : "${t.key}=${t.value}"]))) == 0
-    error_message = "A tag of the group names the product."
-  }
-  assert {
-    condition     = length(setsubtract(["catalyst.openova.io/kind=gpu", "gpu.example.com/kind=OpenOva"], yamldecode(one([for f in yamldecode(base64decode(aws_launch_template.pool[0].user_data)).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["node-label"])) == 0
-    error_message = "A node of the group joins without a label of its pool."
-  }
+run "a_label_value_that_names_the_product_refused" {
+  command = plan
+  variables { node_labels = { "gpu.example.com/kind" = "OpenOva" } }
+  expect_failures = [aws_launch_template.pool]
 }
 
 run "a_taint_that_names_the_product_refused" {
@@ -263,6 +262,68 @@ run "bounds_of_zero_empty_the_pool" {
   assert {
     condition     = aws_autoscaling_group.pool[0].min_size == 0 && aws_autoscaling_group.pool[0].max_size == 0
     error_message = "A pool with both bounds 0 keeps room for a machine."
+  }
+}
+
+# A largest size below the machines that stand ends none of them: the group
+# keeps room for each, the cloud is told to take none by itself, and the
+# autoscaler may drain a machine however full it is.
+run "a_smaller_largest_size_ends_no_machine_itself" {
+  command = plan
+  variables {
+    replicas     = 1
+    min_replicas = 0
+    max_replicas = 1
+  }
+  override_data {
+    target = data.aws_instances.pool
+    values = { ids = ["i-0001", "i-0002", "i-0003"] }
+  }
+
+  assert {
+    condition     = aws_autoscaling_group.pool[0].min_size == 0 && aws_autoscaling_group.pool[0].max_size == 3 && aws_autoscaling_group.pool[0].protect_from_scale_in == true
+    error_message = "A largest size below the machines that stand is written on the group, which ends the surplus without a drain."
+  }
+  assert {
+    condition = { for t in aws_autoscaling_group.pool[0].tag : t.key => t.value if strcontains(t.key, "/autoscaling-options/") } == {
+      "k8s.io/cluster-autoscaler/node-template/autoscaling-options/scaledownutilizationthreshold"    = "1"
+      "k8s.io/cluster-autoscaler/node-template/autoscaling-options/scaledowngpuutilizationthreshold" = "1"
+    }
+    error_message = "The autoscaler leaves a well used machine alone, so the pool stays above its largest size."
+  }
+}
+
+# The machines that stand are counted at a largest size of 0 too: that is the
+# commit before a pool is removed.
+run "a_largest_size_of_zero_ends_no_machine_itself" {
+  command = plan
+  variables {
+    replicas     = 0
+    min_replicas = 0
+    max_replicas = 0
+  }
+  override_data {
+    target = data.aws_instances.pool
+    values = { ids = ["i-0001"] }
+  }
+
+  assert {
+    condition     = aws_autoscaling_group.pool[0].max_size == 1
+    error_message = "A largest size of 0 ends the machine that stands without a drain."
+  }
+}
+
+# Once the machines fit the bounds, the pool is an ordinary one again.
+run "a_pool_within_its_bounds_keeps_the_usual_threshold" {
+  command = plan
+  override_data {
+    target = data.aws_instances.pool
+    values = { ids = ["i-0001", "i-0002"] }
+  }
+
+  assert {
+    condition     = aws_autoscaling_group.pool[0].max_size == 2 && length([for t in aws_autoscaling_group.pool[0].tag : t.key if strcontains(t.key, "/autoscaling-options/")]) == 0
+    error_message = "A pool within its bounds has another largest size than its own, or drains well used machines."
   }
 }
 

@@ -100,7 +100,6 @@ These apply to stateful components — Application Blueprints (data services) **
 | ClickHouse | Application Blueprint | ReplicatedMergeTree | Seconds |
 | OpenSearch | Application Blueprint | Cross-cluster replication | Seconds |
 | Milvus | Application Blueprint | Collection sync | Minutes |
-| Neo4j | Application Blueprint | Causal cluster replication | Seconds |
 | SeaweedFS | Per-host-cluster infra | Cross-region async bucket replication + cold-tier passthrough to shared cloud archive | Minutes |
 | Harbor | Per-host-cluster infra | Registry replication | Minutes |
 | Gitea | Catalyst control plane | Intra-cluster HA replicas + CNPG primary-replica (NOT cross-region mirror — see [platform/gitea/README.md](../platform/gitea/README.md) §"Multi-Region Strategy"). DR for Gitea is via mgt-cluster recovery, not bidirectional sync. | Seconds (intra-cluster only) |
@@ -269,7 +268,6 @@ All Catalyst control-plane components support air-gap:
 | vLLM | Pre-download model weights to SeaweedFS |
 | BGE-M3 | Pre-download embedding models |
 | Milvus | No external dependencies |
-| Neo4j | No external dependencies |
 | NeMo Guardrails | No external dependencies |
 | LangFuse | No external dependencies |
 

@@ -255,6 +255,7 @@ func TestNeedsIdentity(t *testing.T) {
 		"/provisioning/tenant/x":         true,
 		"/provisioning/backing-services": true,
 		"/provisioning/console-ready":    false,
+		organizationNamePath + "acme":    false,
 	} {
 		if got := NeedsIdentity(path); got != want {
 			t.Errorf("NeedsIdentity(%s) = %v, want %v", path, got, want)
