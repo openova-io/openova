@@ -123,6 +123,7 @@ on:
       - 'core/controllers/access/api/v1alpha1/types.go'
       - 'core/controllers/access/internal/broker/internal.go'
       - 'core/controllers/organization/cmd/main.go'
+      - 'core/controllers/organization/internal/controller/organization_realm.go'
       - 'core/controllers/organization/internal/gitops/manifests.go'
       - 'core/controllers/organization/internal/gitops/model_trial_fence.go'
       - 'core/controllers/organization/internal/gitops/org_tenant.go'
