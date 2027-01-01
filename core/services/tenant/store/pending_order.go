@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // PendingOrder is a settled change order that is on its way to the
 // Organization's file. The record takes its purchase, and names it, when
@@ -29,6 +32,16 @@ type PendingOrder struct {
 // OrderPending reports whether the order is on its way to this Organization.
 func (t *Tenant) OrderPending(orderID string) bool {
 	return t.PendingOrder != nil && t.PendingOrder.OrderID == orderID
+}
+
+// WithdrawOrder takes a change that is not in force off the record for good.
+func (t *Tenant) WithdrawOrder(orderID string) {
+	if t.OrderPending(orderID) {
+		t.PendingOrder = nil
+	}
+	if !slices.Contains(t.WithdrawnOrders, orderID) {
+		t.WithdrawnOrders = append(slices.Clone(t.WithdrawnOrders), orderID)
+	}
 }
 
 // OrderEnded writes what became of a pending order: failure is "" when the

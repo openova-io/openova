@@ -479,6 +479,9 @@ func (h *Handler) changeByOrder(launch launchRequest, bought store.Commerce, kno
 			if hasOrder(t, bought) {
 				return errHasLaterOrder
 			}
+			if slices.Contains(t.WithdrawnOrders, bought.OrderID) {
+				return errOrderPaidBack
+			}
 			now := time.Now().UTC()
 			former = t.PendingOrder
 			if former != nil && !t.OrderPending(bought.OrderID) {
