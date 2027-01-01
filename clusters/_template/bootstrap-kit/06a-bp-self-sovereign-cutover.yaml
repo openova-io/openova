@@ -21,14 +21,11 @@
 #   ConfigMap to flip registriesYamlActive=v2). disableWait: true makes
 #   Helm exit when the manifests apply rather than waiting on a Ready
 #   condition that never fires.
+#
+# The Namespace catalyst, into which this release installs, is declared in
+# slot 13 (13-bp-catalyst-platform.yaml), which writes into it too. One Flux
+# Kustomization applies both slots, and it applies namespaces first.
 
----
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: catalyst
-  labels:
-    catalyst.openova.io/sovereign: ${SOVEREIGN_FQDN}
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
