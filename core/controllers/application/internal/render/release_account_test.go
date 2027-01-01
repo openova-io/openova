@@ -179,11 +179,12 @@ var installableUnlisted = []string{
 // notByARelease are the objects a chart's templates hold that the release of
 // an Application never brings.
 var notByARelease = map[string]string{
-	"platform/nats-jetstream Stream": "only the platform's own instance renders it; an Application's release has platformInstance: false from the Blueprint, whose configSchema offers no other value (templates/streams.yaml)",
-	"platform/postgres Application":  "only a kit slot registers itself (templates/application-cr.yaml)",
-	"platform/postgres Config":       "a kubeconfig in the text of a ConfigMap, no object (templates/retire-gate.yaml)",
-	"platform/postgres Continuum":    "an Application's Continuum comes with its region file, not with the chart (templates/continuum.yaml)",
-	"platform/valkey Application":    "only a kit slot registers itself (templates/application-cr.yaml)",
+	"platform/nats-jetstream Account": "only the platform's own instance renders it, with the accounts of the platform's services; an Application's release has platformInstance: false (templates/bus-accounts.yaml)",
+	"platform/nats-jetstream Stream":  "only the platform's own instance renders it; an Application's release has platformInstance: false from the Blueprint, whose configSchema offers no other value (templates/streams.yaml)",
+	"platform/postgres Application":   "only a kit slot registers itself (templates/application-cr.yaml)",
+	"platform/postgres Config":        "a kubeconfig in the text of a ConfigMap, no object (templates/retire-gate.yaml)",
+	"platform/postgres Continuum":     "an Application's Continuum comes with its region file, not with the chart (templates/continuum.yaml)",
+	"platform/valkey Application":     "only a kit slot registers itself (templates/application-cr.yaml)",
 }
 
 var (
