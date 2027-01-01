@@ -1,0 +1,124 @@
+# bp-notification — bootstrap-kit slot 13g, the notification service of a
+# Sovereign (chart platform/notification/chart, decision record 0044). Two
+# replicas in namespace notification serve port 8080; ClusterIP, the one route
+# is the public one of an offer, never a node port.
+#
+# The slot is on every Sovereign, the service only where it has a use
+# (onlyWhenUsed): where the Sovereign offers product notices to others
+# (NOTIFY_OFFER_DOMAIN, the key slots 13 and 95 read) or sends its own notices
+# through its parent (MAIL_MODE parent, with ORIGIN_PARENT_NOTIFY_URL).
+# Elsewhere the release holds nothing, not even the namespace.
+#
+# The reserved domains (SVC-677). A product may send its own notices from a
+# domain it has proven. No product can name a domain of the installation, nor a
+# name below or above one: parentDomains takes PARENT_DOMAINS_YAML, the list
+# every chart of the kit reads, and poolDomains takes ORG_POOL_DOMAINS. A
+# parent domain that a sovereign-admin adds in the console is written into
+# PARENT_DOMAINS_YAML (catalyst-api, step installation-domain-list); the
+# release renders again and the Pods roll with the longer list. With an offer
+# and an empty list the render stops: an empty list never means that nothing is
+# reserved.
+#
+# PRIMARY-ONLY, as slot 13f: the service keeps its notices in its own database,
+# and the other regions reach it over the mesh (slot 13e).
+#
+# dependsOn, each pinned to flux-system: bp-cnpg (the Cluster's operator),
+# bp-reflector (the object store's Secret, below), bp-openbao (the keys and the
+# database login), bp-secrets-store-csi (the driver that mounts them) and
+# bp-cilium (the CiliumNetworkPolicy). Not bp-catalyst-platform: in the mode
+# parent the first sign-in code of the console goes through this service. The
+# chart comes through the HelmRepository bp-flux of slot 03.
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-notification
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "13g"
+    catalyst.openova.io/ring: foundation
+    catalyst.openova.io/component: notification
+    catalyst.openova.io/region-role: primary
+spec:
+  suspend: ${SECONDARY_HR_SUSPEND:=false}
+  interval: 15m
+  releaseName: notification
+  targetNamespace: notification
+  dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
+      namespace: flux-system
+    - name: bp-cnpg
+      namespace: flux-system
+    - name: bp-openbao
+      namespace: flux-system
+    - name: bp-secrets-store-csi
+      namespace: flux-system
+    - name: bp-cilium
+      namespace: flux-system
+  chart:
+    spec:
+      chart: bp-notification
+      # Lockstep with platform/notification/chart/Chart.yaml and blueprint.yaml.
+      version: 0.1.4
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  # No createNamespace: the chart renders its namespace, and only where it
+  # installs the service. The Pods wait for their mounts until the birth and
+  # binder Jobs have written the keys and the role; the release does not wait.
+  install:
+    timeout: 10m
+    disableWait: true
+    remediation:
+      retries: 5
+  upgrade:
+    timeout: 10m
+    disableWait: true
+    remediation:
+      retries: 3
+  # The function test runs after each install and upgrade. Its bound T,
+  # values.functionTest.timeoutSeconds, is the install timeout
+  # (docs/RUNBOOKS.md section 4.5). The chart renders no test where it
+  # installs nothing.
+  test:
+    enable: true
+    ignoreFailures: true
+    timeout: 10m
+  valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: cnpg.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: cnpg.backup.objectStore.endpoint
+  values:
+    onlyWhenUsed: true
+    mailMode: ${MAIL_MODE:=local}
+    offer:
+      domain: "${NOTIFY_OFFER_DOMAIN:=}"
+    parent:
+      url: "${ORIGIN_PARENT_NOTIFY_URL:=}"
+      callerId: '${SOVEREIGN_DEPLOYMENT_ID:-}'
+    # The installation's own domains: no product sends from one of them.
+    parentDomains: ${PARENT_DOMAINS_YAML:=[]}
+    poolDomains: '${ORG_POOL_DOMAINS:=}'
+    cnpg:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
+    functionTest:
+      timeoutSeconds: 600
+    # The step-07 cutover pivots global.imageRegistry by a sed that matches
+    # `^      imageRegistry:`, so the 6-space indent is REQUIRED.
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
+      imageRegistry: ''
+      registryMirror: ${REGISTRY_MIRROR:=harbor.openova.io}
+      sovereignFQDN: ${SOVEREIGN_FQDN}

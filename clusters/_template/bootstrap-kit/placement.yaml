@@ -243,6 +243,10 @@ spec:
     - {file: 13f-bp-chargeback.yaml, hr: bp-chargeback, vcluster: host, target: host,
        namespace: chargeback,
        justification: "#6723 ADR-0014 D4/D5 — standalone BSS application (own CNPG + hook-Job RBAC scoped to its namespace); host-native like every control-plane app; per-component CNPs in-chart"}
+    # ── bp-notification (13g, ADR-0044): the notification service ──
+    - {file: 13g-bp-notification.yaml, hr: bp-notification, vcluster: host, target: host,
+       namespace: notification,
+       justification: "ADR-0044: a platform service of the control plane with its own CNPG, its own OpenBao keys and a fence of its own; its own namespace, so that no other workload can take its account"}
 
     # ── §4 PLACEMENT EXCEPTION — host-staying on the pure-OSS Sovereign
     #    stack (a SOVEREIGNTY decision, NOT an unfinished task) ──────────

@@ -221,7 +221,7 @@ func upgradedBootstrapSecrets() []liveSecret {
 		case "flux-system/ghcr-pull":
 			s.annotations = reflection("org-services,catalyst,catalyst-system,gitea,harbor,org-.*,(?!(?:flux-system)$)[a-z][a-z0-9-]*")
 		case "flux-system/object-storage":
-			s.annotations = reflection("openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records,ate-system")
+			s.annotations = reflection("openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,notification,ops-records,ate-system")
 		}
 		out = append(out, s)
 	}
