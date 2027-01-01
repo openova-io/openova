@@ -2,8 +2,8 @@
 
 package transition
 
-// go test -tags long: every order of every grid, and many more random ones. The
-// workflow continuum-long-tests runs it when a person starts it.
+// go test -tags long -timeout 40m: every order of every grid, and many more random
+// ones. No workflow runs it: it is run by hand before a change of the move.
 const (
 	long         = true
 	randomSeed   = 640

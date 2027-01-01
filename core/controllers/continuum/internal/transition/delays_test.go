@@ -29,6 +29,9 @@ type delays struct {
 	// says so. Only a primary that was seen to run is interrupted: one that ran
 	// and was demoted without a token while nobody saw it leaves no trace.
 	noToken float64
+	// fenced: there is a writer lease, and with it the register of the right to
+	// confirm alone (right.go).
+	fenced bool
 }
 
 var everyDelay = []delays{
@@ -39,6 +42,9 @@ var everyDelay = []delays{
 	{name: "restarts", restart: .1, noCommit: .15, noRecord: .1},
 	{name: "interrupted", flux: 4, noToken: .2},
 	{name: "all", flux: 3, promotion: 4, unknown: 3, restart: .03, noCommit: .03, noRecord: .03, noToken: .05},
+	{name: "right", fenced: true},
+	{name: "right, flux", fenced: true, flux: 4},
+	{name: "right, all", fenced: true, flux: 3, promotion: 4, unknown: 3, restart: .03, noCommit: .03, noRecord: .03, noToken: .05},
 }
 
 // written is one writer's time and the rows it has acknowledged in it, a history
@@ -75,7 +81,62 @@ type delayed struct {
 	total    map[string]map[int]int // member → writer → the rows it acknowledged
 	regionOf map[int]string         // writer → its region
 	given    map[int]bool           // writers whose rows the policy gave up: their region was lost
+	right    map[string]string      // member → the regions its register names
+	taken    map[string]time.Time   // member → when that was written
+	covered  map[string]time.Time   // member → both regions have had every write since
 	bad      []string
+}
+
+// rights does with res what the controller does with it where there is a writer
+// lease: nothing is written whose right cannot be had.
+func (x *delayed) rights(g Group, rec *Record, v View, p Policy, res Result) Result {
+	stop := func(why string) Result { return PlanBlocked(g, rec, v, p, why) }
+	for _, m := range g.Members {
+		if cm := Adopt(m, v, x.right[m.Key()], ""); cm != nil && Ruled(m, v) && !rec.InFlight() {
+			out := stop(cm.Reason)
+			out.Commit = cm
+			return out
+		}
+	}
+	for _, m := range g.Members {
+		k := m.Key()
+		writer, standby, ok := Covered(m, v)
+		switch {
+		case !ok || rec.InFlight() || res.Record.InFlight() || res.Commit != nil:
+			delete(x.covered, k)
+		case x.covered[k].IsZero():
+			x.covered[k] = v.Now
+		case Lasted(x.covered[k], v.Now) && v.Now.Sub(x.taken[k]) >= p.RegionLoss:
+			x.right[k] = writer + "+" + standby
+		}
+	}
+	take := func(res Result) string {
+		needs := RightNeeds(g, rec, v, res)
+		for _, n := range needs {
+			holds := x.right[n.Member.Key()]
+			if why := n.Refused(holds); why != "" && (holds != "" || Ruled(n.Member, v)) {
+				return why
+			}
+			if n.Returns(holds) && v.Now.Sub(x.taken[n.Member.Key()]) < p.RegionLoss {
+				return "the right was taken a moment ago"
+			}
+		}
+		for _, n := range needs {
+			if k := n.Member.Key(); x.right[k] != n.Region && (x.right[k] != "" || Ruled(n.Member, v)) {
+				x.right[k], x.taken[k] = n.Region, v.Now
+			}
+		}
+		return ""
+	}
+	why := take(res)
+	if why == "" {
+		return res
+	}
+	out := stop(why)
+	if take(out) != "" {
+		out.Commit = nil
+	}
+	return out
 }
 
 func (x *delayed) flux() {
@@ -211,7 +272,9 @@ func (x *delayed) see(born time.Time) View {
 // put commits c and judges it: a promotion carries no token that is older than
 // the newest demotion, and the primary in the file of a region that answers is
 // changed only when the change before has been applied there.
-func (x *delayed) put(tick int, c Commit) {
+// It carries the newest token that rec holds, and no two files of a member name
+// each its own region.
+func (x *delayed) put(tick int, rec *Record, c Commit) {
 	k, r := c.Member, c.Region
 	f, ms := x.files[k][r].Fields, x.live[k][r]
 	number := func(tok string) int {
@@ -223,6 +286,18 @@ func (x *delayed) put(tick int, c Commit) {
 	}
 	if x.down[r].IsZero() && c.Fields.Primary != f.Primary && ms.AppliedPrimary != f.Primary {
 		x.bad = append(x.bad, fmt.Sprintf("tick %d: %s in %s is to name %s while Flux there has not applied %s", tick, c.App, r, c.Fields.Primary, f.Primary))
+	}
+	if c.Fields.Primary == r && rec.InFlight() {
+		for q, other := range x.files[k] {
+			if q != r && other.Fields.Primary == q {
+				x.bad = append(x.bad, fmt.Sprintf("%stick %d: the files of %s name %s and %s, each in its own", oneWriter, tick, c.App, q, r))
+			}
+		}
+		for _, tok := range []string{rec.Tokens[k], rec.HandOver[k], rec.LastWriters[k].Token} {
+			if had := c.Fields.PromotionToken; tok != "" && (had == "" || number(tok) > number(had)) {
+				x.bad = append(x.bad, fmt.Sprintf("%stick %d: %s is named in %s with %q, and the record has %s", newestToken, tick, c.App, r, had, tok))
+			}
+		}
 	}
 	if c.Fields.Primary == r && f.Primary != r {
 		tok, newest := c.Fields.PromotionToken, x.newest[k]
@@ -261,13 +336,14 @@ func (o order) runDelayed(t *testing.T, d delays, seed int64) []string {
 	x := &delayed{world: w, delays: d, rnd: rand.New(rand.NewSource(seed)), //nolint:gosec // a fixed list of test cases, no secret
 		git: map[string][]map[string]FileView{}, at: map[string]int{}, lag: map[string]int{}, frozen: map[string]bool{}, apart: map[string]bool{},
 		hidden: map[string]int{}, pending: map[string]int{}, rows: map[string]map[string]history{}, missed: map[string]int{}, shown: map[string]bool{}, demoted: map[string]history{},
-		total: map[string]map[int]int{}, regionOf: map[int]string{}, given: map[int]bool{}}
+		total: map[string]map[int]int{}, regionOf: map[int]string{}, given: map[int]bool{},
+		right: map[string]string{}, taken: map[string]time.Time{}, covered: map[string]time.Time{}}
 	for k := range w.files {
 		x.rows[k], x.total[k] = map[string]history{}, map[int]int{}
 		x.begins(k, begin)
 	}
 	p := policy
-	p.AutoPromoteOnRegionLoss = true
+	p.AutoPromoteOnRegionLoss, p.Fenced = true, d.fenced
 	s := &gapRun{}
 	w.setDesired("a")
 	quiet, n, rest := false, 0, 0
@@ -281,6 +357,9 @@ func (o order) runDelayed(t *testing.T, d delays, seed int64) []string {
 		}
 		v := x.see(born)
 		res := Plan(g, s.rec, v, p)
+		if d.fenced {
+			res = x.rights(g, s.rec, v, p, res)
+		}
 		if quiet || x.rnd.Float64() >= d.noRecord {
 			if res.Record != nil {
 				s.rec = res.Record
@@ -295,7 +374,7 @@ func (o order) runDelayed(t *testing.T, d delays, seed int64) []string {
 			}
 			s.gaps, s.promotions, _ = NextGaps(s.gaps, s.promotions, g, s.rec, v, res.Commit)
 			if res.Commit != nil && (x.rnd.Float64() >= d.noCommit || quiet) {
-				x.put(n, *res.Commit)
+				x.put(n, res.Record, *res.Commit)
 			}
 		}
 		x.flux()
@@ -308,7 +387,7 @@ func (o order) runDelayed(t *testing.T, d delays, seed int64) []string {
 				}
 			}
 			if calm && runs > 1 {
-				x.bad = append(x.bad, fmt.Sprintf("tick %d: %s runs a primary in %d regions, and none was ever silent", n, m.App, runs))
+				x.bad = append(x.bad, fmt.Sprintf("%stick %d: %s runs a primary in %d regions, and none was ever silent", oneWriter, n, m.App, runs))
 			}
 		}
 		for r := range x.hidden {
@@ -365,7 +444,7 @@ func (o order) runDelayed(t *testing.T, d delays, seed int64) []string {
 			}
 		}
 		if len(in) != 1 || in[0] != desired {
-			bad = append(bad, fmt.Sprintf("%s runs a primary in %v, not in %s", m.App, in, desired))
+			bad = append(bad, fmt.Sprintf("%s%s runs a primary in %v, not in %s", aWriter, m.App, in, desired))
 			continue
 		}
 		for wr, rows := range x.total[k] {

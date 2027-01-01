@@ -383,7 +383,10 @@ func plan(g Group, rec *Record, v View, p Policy) Result {
 				res.Message = fmt.Sprintf("the move from %s to %s is not begun: %s does not answer; once it is lost, %s takes over without it", from, desired, from, desired)
 				return res
 			}
+			old := rec
 			rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", from, desired, v.Now.Unix()), From: from, To: desired, StartedAt: ts(v.Now), LossMode: true}
+			rec.HandOver, rec.HandOverFrom = handOver(g, old, from, v)
+			rec.Demotions, rec.LastWriters = unpromoted(g, old, from, v)
 			break
 		}
 		// A planned move demotes the writer first. A target that does not
@@ -778,7 +781,7 @@ func (e evaluator) eval(s step) evalResult {
 		}
 		if !rv.Reachable {
 			if l, dur := lost(e.v, from, e.p); l {
-				if e.p.mayMoveOnLoss(from) {
+				if e.mayLeave(from) {
 					e.rec.LossMode = true
 					if f.Fields.Primary != to {
 						// Never promote elsewhere while the lost region's

@@ -3481,6 +3481,7 @@ Some messages of a move are about a region that answers. None of them needs a co
 
 - *"region ... has not applied primary=..."* Flux in that region is late or stands still. Continuum changes the primary in a region's file again only after the change before has arrived there. Read Flux in that region.
 - *"does not show whether it runs as a primary"* or *"does not show whether it promoted"*. The region's database cluster reports no instance, or could not be read. Nobody is promoted on that. Bring its Pods back, or read why the region's API refuses the read. If the region falls silent instead, it is judged by `regionLossSeconds` as above.
+- *"answers again and is demoted in ..."* the other region was given the right to go on alone and did not use it. Continuum waits until `regionLossSeconds` have passed since then, gives the right back and demotes the last writer.
 - *"promote with the token of the newest demotion"* is a commit, no wait: the last writer was demoted once more after the new primary was named, and Continuum replaced the token by itself.
 - *"its demotion token is outdated: follow that region again ..."* is a commit, no wait: as above, but that last demotion ended without a token. Continuum takes the name back and demotes the last writer once more.
 

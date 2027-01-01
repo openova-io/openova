@@ -295,7 +295,7 @@ func (e evaluator) tokenOf(m Member, next string) (token string, ok bool, wait e
 	}
 	leave := regionfile.TransitionFields{Primary: next}
 	if !rv.Reachable {
-		if l, _ := lost(e.v, r, e.p); !l || !e.p.mayMoveOnLoss(r) {
+		if l, _ := lost(e.v, r, e.p); !l || !e.mayLeave(r) {
 			return "", false, evalResult{msg: fmt.Sprintf("waiting: region %s, the last writer of %s, does not answer; without its demotion token %s is promoted only once that region is lost and the policy allows it", r, m.App, m.App)}
 		}
 		if r == e.rec.From {
@@ -357,6 +357,13 @@ func (e evaluator) tokenOf(m Member, next string) (token string, ok bool, wait e
 	o.Unsure, o.Demotion = false, Demotion{}
 	e.rec.setLastWriter(m, o)
 	return o.Token, true, evalResult{}
+}
+
+// mayLeave reports that a member may be promoted away from region r, which is
+// lost, without a demotion token: the policy allows it, or the placement asks for
+// it and the right to confirm alone decides (right.go).
+func (e evaluator) mayLeave(r string) bool {
+	return e.p.mayMoveOnLoss(r) || moveOnLoss(e.g, r, e.v, e.p)
 }
 
 // standby reports that the database shows that it runs no primary and is to run
