@@ -245,9 +245,9 @@ version: 0.1.105
 # deletes the records an erasure kept whose keeping time has ended, and exits.
 # templates/cronjob-erase-ended.yaml starts it once a day. Migration: what is
 # still to do for an answered erasure, and what went on its end day.
-# 0.1.96: the database copies that the platform adds to a website are not charged
+# 0.1.97: the database copies that the platform adds to a website are not charged
 # to the customer.
-appVersion: 0.1.96
+appVersion: 0.1.97
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`
