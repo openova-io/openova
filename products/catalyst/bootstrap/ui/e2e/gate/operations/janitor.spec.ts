@@ -2,8 +2,11 @@
 // verdicts, read from its own log (kubectl logs, JSON records "[JANITOR] ...", products/catalyst/
 // bootstrap/api/internal/handler/janitor.go), and the provisioning rows of the jobs feed. One test per
 // ledger row; the title is the row id and its clause. The janitor passes every five minutes; the window
-// read holds several passes.
+// read holds several passes. A catalyst-api sweeps the account of a cloud only where it holds that cloud's
+// credentials (cleanCloudOrphans): one that holds none has nothing to sweep with, and the rows then assert that
+// it neither reports nor deletes anything there. Its passes say which case it is (judge.ts, cloudSweepKeys).
 import { test, expect } from '../fixtures.ts'
+import { cloudSweepKeys } from './judge.ts'
 import { catalystApiLog, janitorRecords, jobsFeed, selfId, type LogRecord } from './lib.ts'
 
 const WINDOW = '40m'
@@ -25,19 +28,20 @@ function sweeps(recs: LogRecord[]): Sweep[] {
   return out
 }
 
-async function janitor(): Promise<{ recs: LogRecord[]; passes: LogRecord[] }> {
+async function janitor(): Promise<{ recs: LogRecord[]; passes: LogRecord[]; swept: boolean }> {
   const recs = janitorRecords(await catalystApiLog(WINDOW))
   const passes = recs.filter((r) => r.msg === PASS)
   expect(passes.length, `janitor passes in the last ${WINDOW} of the catalyst-api log`).toBeGreaterThan(0)
-  return { recs, passes }
+  return { recs, passes, swept: passes.some((p) => cloudSweepKeys(p).length > 0) }
 }
 
 test('R1 catalyst-api orphan-sweep no longer reaps a ready Sovereign — denylist inversion (case "wiped": eligible; default: protect) holds on the live env.', async ({ page }) => {
   const id = await selfId(page)
-  const { recs } = await janitor()
+  const { recs, swept } = await janitor()
   const all = sweeps(recs)
   const kept = all.filter((s) => s.verdict.startsWith('skipped (active deployment)'))
-  expect(kept.length, 'resources of the ready deployment that the sweep protects').toBeGreaterThan(0)
+  if (swept) expect(kept.length, 'resources of the ready deployment that the sweep protects').toBeGreaterThan(0)
+  else expect(all, 'verdicts of a sweep although no pass swept a cloud').toEqual([])
   const keptKeys = new Set(kept.map((s) => `${s.kind} ${s.name}`))
   const hit = all.filter((s) => keptKeys.has(`${s.kind} ${s.name}`) && /would-reap|reaped|deleted/i.test(s.verdict))
   expect(hit.map((s) => `${s.kind} ${s.name}: ${s.verdict}`), 'protected resources that a pass also marks for reaping').toEqual([])
@@ -56,24 +60,24 @@ test('M1 janitor hardening — log-only/dry-run for a full live cycle before any
 })
 
 test('G4 A janitor pass with the destructive gate CLOSED reports its cloud sweeps under a …WouldReap key and NEVER under a …Deleted key — a dry run must not report deletions that did not happen (#5545).', async () => {
-  const { passes } = await janitor()
-  const local = new Set(['orphanKubeconfigsDeleted', 'orphanTofuWorkdirsDeleted'])
+  const { passes, swept } = await janitor()
   for (const p of passes) {
     expect(p.destructive, 'the destructive gate is closed').toBe(false)
-    expect(Object.keys(p).filter((k) => k.endsWith('Deleted') && !local.has(k)), `a pass at ${String(p.time)}: cloud sweeps under a …Deleted key`).toEqual([])
+    expect(cloudSweepKeys(p).filter((k) => k.endsWith('Deleted')), `a pass at ${String(p.time)}: cloud sweeps under a …Deleted key`).toEqual([])
   }
   const last = passes[passes.length - 1]
-  expect(Object.keys(last).filter((k) => /^orphan.+WouldReap$/.test(k)).length, 'the cloud sweeps of the last pass, under …WouldReap keys').toBeGreaterThan(0)
+  if (swept) expect(cloudSweepKeys(last).length, 'the cloud sweeps of the last pass, under …WouldReap keys').toBeGreaterThan(0)
 })
 
 test('G5 janitor log-only live proof (the dry-run full-cycle observation).', async () => {
-  const { recs } = await janitor()
+  const { recs, swept } = await janitor()
   const ends = recs.map((r, i) => (r.msg === PASS ? i : -1)).filter((i) => i >= 0)
   expect(ends.length, 'two pass ends, so that one whole cycle lies between them').toBeGreaterThanOrEqual(2)
   const cycle = recs.slice(ends[ends.length - 2] + 1, ends[ends.length - 1] + 1)
-  const swept = sweeps(cycle)
-  expect(swept.length, 'the cloud sweep verdicts of one whole cycle').toBeGreaterThan(0)
-  expect(swept.filter((s) => !(s.verdict.startsWith('skipped') || (s.verdict.startsWith('would-reap') && /log-only/.test(s.verdict)))).map((s) => `${s.kind} ${s.name}: ${s.verdict}`), 'verdicts of the cycle that acted').toEqual([])
+  const verdicts = sweeps(cycle)
+  if (swept) expect(verdicts.length, 'the cloud sweep verdicts of one whole cycle').toBeGreaterThan(0)
+  else expect(verdicts, 'verdicts of a sweep although no pass swept a cloud').toEqual([])
+  expect(verdicts.filter((s) => !(s.verdict.startsWith('skipped') || (s.verdict.startsWith('would-reap') && /log-only/.test(s.verdict)))).map((s) => `${s.kind} ${s.name}: ${s.verdict}`), 'verdicts of the cycle that acted').toEqual([])
   const end = cycle[cycle.length - 1]
   expect(end.destructive, 'the cycle ends log-only').toBe(false)
   expect(end.reaped, 'nothing reaped').toBe(0)
@@ -85,7 +89,10 @@ test('228 A re-prov AFTER a wipe does NOT false-fail on orphaned catalyst-* VPCs
   expect(rows.length, 'the provisioning rows of this Sovereign').toBeGreaterThan(0)
   expect(rows.filter((j) => j.status !== 'succeeded').map((j) => `${j.jobName}: ${j.status}`), 'provisioning rows that did not reach green').toEqual([])
   expect(rows.filter((j) => /VPC already exists|quota/i.test(`${j.reason ?? ''} ${j.message ?? ''}`)).map((j) => j.jobName), 'a VPC or quota conflict while provisioning').toEqual([])
-  const { passes } = await janitor()
+  const { passes, swept } = await janitor()
+  // Without the cloud's credentials the leftovers are the sweep of the Sovereign that provisions, which wiped the
+  // prior deployment; that none stood in the way is what the provisioning rows above say.
+  if (!swept) return
   const last = passes[passes.length - 1]
   const keys = Object.keys(last).filter((k) => /^orphanVPCs(WouldReap|Deleted)$/.test(k))
   expect(keys, 'the last pass swept the networks').not.toEqual([])

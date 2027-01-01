@@ -177,6 +177,36 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": true
   },
   {
+    "id": "bp-agenity-hub",
+    "slug": "agenity-hub",
+    "title": "Agenity hub",
+    "summary": "One project for agent workspaces that run in different places. The workspaces meet here, by invitation, and talk over its relay when they cannot reach each other.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "ai",
+      "agents",
+      "hub",
+      "relay"
+    ],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-agents-service-management",
     "slug": "agents-service-management",
     "title": "Service Management Agents",
@@ -197,6 +227,37 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [
       "bp-kagent",
       "bp-ops-records"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-arsvp",
+    "slug": "arsvp",
+    "title": "ARSVP",
+    "summary": "Clean pages for the ARSVP reading extension, also where its own clean-up fails.",
+    "icon": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect x='4' y='4' width='120' height='120' rx='28' fill='%230f1115'/%3E%3Cpath d='M64 26v12M64 90v12' stroke='%23e6e6e6' stroke-width='7' stroke-linecap='round'/%3E%3Crect x='38' y='55' width='64' height='18' rx='9' fill='%237aa7ff'/%3E%3Crect x='17' y='59' width='14' height='10' rx='5' fill='%237aa7ff'/%3E%3C/svg%3E",
+    "tagline": null,
+    "tags": [
+      "reading",
+      "accessibility",
+      "browser-extension"
+    ],
+    "visibility": "unlisted",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-axon"
     ],
     "shareable": false,
     "contextSchema": null,
@@ -334,7 +395,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "rag",
       "ai"
     ],
-    "visibility": "listed",
+    "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
     "version": "1.0.4",
@@ -358,6 +419,47 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             ],
             "roles": {
               "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-capability-images",
+    "slug": "capability-images",
+    "title": "Capability Images",
+    "summary": "Fetches and verifies the images of a capability that is switched on after the cutover, before its workload starts.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -749,6 +851,47 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-cluster-autoscaler-aws",
+    "slug": "cluster-autoscaler-aws",
+    "title": "AWS node autoscaler",
+    "summary": "The node autoscaler of a Sovereign region on AWS: the upstream cluster\nautoscaler, which adds machines to a node pool with bounds when Pods\ncannot be placed and removes them when they stand empty. It calls the\ncloud with the control plane's own identity; no key is stored.\nBootstrap-kit slot 55f, listed only by the AWS provider overlay,\ninstalls it and turns it on in a region that has such a pool.\n",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "1.0.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-cluster-autoscaler-hcloud",
     "slug": "cluster-autoscaler-hcloud",
     "title": "Cluster Autoscaler (Hetzner)",
@@ -1066,7 +1209,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-external-dns",
     "slug": "external-dns",
     "title": "ExternalDNS",
-    "summary": "Synchronises Kubernetes Ingress/HTTPRoute/Service hostnames into the Sovereign's PowerDNS authoritative zones automatically.",
+    "summary": "Synchronises Kubernetes HTTPRoute/Service hostnames into the Sovereign's PowerDNS authoritative zones automatically.",
     "icon": "external-dns.svg",
     "tagline": null,
     "tags": [],
@@ -1418,6 +1561,51 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       }
     },
     "hasUserUIEndpoint": true
+  },
+  {
+    "id": "bp-gitea-runner",
+    "slug": "gitea-runner",
+    "title": "Gitea Runner",
+    "summary": "Runs each job of a pushed workflow in a Pod of its own and removes it when the job ends.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "pipeline",
+      "runner",
+      "gitea"
+    ],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-gitea"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
   },
   {
     "id": "bp-grafana",
@@ -2341,6 +2529,45 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "class": "platform-component",
     "lifecycle": "experimental",
     "version": "1.0.3",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-lvm-localpv",
+    "slug": "lvm-localpv",
+    "title": "Storage on a machine's own disks",
+    "summary": "The storage of a Sovereign on a machine of its own, with no cloud to ask\nfor a volume: the upstream OpenEBS LVM LocalPV driver and the cluster's\ndefault StorageClass, one thin logical volume per claim in a volume group\nof the machine, created on the machine of the first consumer. The driver\nasks no cloud and reads no key. Bootstrap-kit slot 55f, listed only by the\noverlay of the provider pack given-server, installs it.\n",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "1.0.0",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3672,7 +3899,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "whisper",
       "ai"
     ],
-    "visibility": "listed",
+    "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
     "version": "1.0.3",
@@ -4511,12 +4738,15 @@ export const TOPOLOGY_BY_ID: Readonly<Record<string, BlueprintTopology>> = Objec
 
 /** Source files this catalog was built from (for diagnostics / CI logs). */
 export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
+  "platform/agenity-hub/blueprint.yaml",
   "platform/agenity/blueprint.yaml",
   "platform/agents-service-management/blueprint.yaml",
+  "platform/arsvp/blueprint.yaml",
   "platform/aws-cloud-controller/blueprint.yaml",
   "platform/aws-ebs-csi/blueprint.yaml",
   "platform/axon/blueprint.yaml",
   "platform/bge/blueprint.yaml",
+  "platform/capability-images/blueprint.yaml",
   "platform/capability-probe/blueprint.yaml",
   "platform/catalyst-edge-routes/blueprint.yaml",
   "platform/catalyst-platform/blueprint.yaml",
@@ -4526,6 +4756,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/chargeback/blueprint.yaml",
   "platform/cilium-policies/blueprint.yaml",
   "platform/cilium/blueprint.yaml",
+  "platform/cluster-autoscaler-aws/blueprint.yaml",
   "platform/cluster-autoscaler-hcloud/blueprint.yaml",
   "platform/cnpg-pair/blueprint.yaml",
   "platform/cnpg/blueprint.yaml",
@@ -4542,6 +4773,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/fingate/blueprint.yaml",
   "platform/flux/blueprint.yaml",
   "platform/gateway-api/blueprint.yaml",
+  "platform/gitea-runner/blueprint.yaml",
   "platform/gitea/blueprint.yaml",
   "platform/grafana/blueprint.yaml",
   "platform/guacamole/blueprint.yaml",
@@ -4563,6 +4795,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/litmus/blueprint.yaml",
   "platform/livekit/blueprint.yaml",
   "platform/loki/blueprint.yaml",
+  "platform/lvm-localpv/blueprint.yaml",
   "platform/machine-operations/blueprint.yaml",
   "platform/matrix/blueprint.yaml",
   "platform/mimir/blueprint.yaml",

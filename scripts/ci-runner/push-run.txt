@@ -69,7 +69,10 @@ build-openova-mcp.yaml
 build-ops-records.yaml
 build-vm-migration.yaml
 build-node-content.yaml
-# build-projector.yaml its pin is controllers.projector of the catalyst chart, whose values ship it off (enabled: false), so no Sovereign runs the image
+# The catalyst chart ships this service off (services.projector.enabled: false), but it pins the image, and a
+# cut refuses while an image it pins is older than its code (release-cut images): without its line nothing on this
+# runner could build it again. Last of the image builds, so a failing one stops none of them.
+build-projector.yaml
 # Started only by `run-push.sh -dispatch` (its one trigger is workflow_dispatch, so no push
 # selects it): step 5 of a rotation of the release key (docs/RUNBOOKS.md 2.16) signs again,
 # with the key of the runner, every chart and image a release of main lists (FND-065); without all=true it
@@ -106,6 +109,9 @@ release-gate.yaml timeout=12h
 # any other dispatch is a rehearsal: it does every read and check and stops before the wipe. Its jobs end inside 640 minutes (rules 90, flight 240, ready 300, end 10), so
 # the 12 hours never kill its last job, which shreds the keys.
 release-flight.yaml timeout=12h
+# Dispatched by `ownci night` only (docs/RUNBOOKS.md 0.10): it removes the installation that night made, by its mark.
+# Its one job ends inside 200 minutes, so the 4 hours of the machine never kill the step that shreds the key.
+release-night-end.yaml
 # Started by `run-push.sh -dispatch warmup-bastion-harbor.yaml ref=<ref>` (no push trigger; the
 # cut's commit carries [skip ci]) and run as the job warmup-bastion-harbor of catalyst-build and
 # blueprint-release: it copies every first-party image the ref pins from ghcr into the parent
@@ -113,7 +119,7 @@ release-flight.yaml timeout=12h
 # kit runs it as its last job, for the images it has just published. Its secrets: push-secrets.txt.
 warmup-bastion-harbor.yaml
 # Not an image: the OpenTofu provider packages the clouds' tofu-providers.txt files list, each pushed
-# only when its version is absent at the origin and never moved. The cutover of a Sovereign copies
+# only when it is absent at the origin; a published tag never moves. The cutover of a Sovereign copies
 # every one of them, so a listed package that is not published stops it. The job publish does not
 # run on a pull request; `run-push.sh -dispatch` publishes what is missing by hand.
 mirror-tofu-providers.yaml

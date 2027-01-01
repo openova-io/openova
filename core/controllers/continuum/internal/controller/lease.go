@@ -66,7 +66,8 @@ func (c *Controller) readLease(ctx context.Context, repo Repo, path string) (gro
 		lease.unwritten = lease.Transition == nil
 		return lease, nil
 	}
-	lease.LeaseFile = transition.LeaseFile{Group: mark.Group, HandedOver: mark.RenewedAt, Gaps: mark.Gaps, Promotions: mark.Promotions}
+	lease.LeaseFile = transition.LeaseFile{Group: mark.Group, HandedOver: mark.RenewedAt, Gaps: mark.Gaps, Promotions: mark.Promotions, Moves: mark.Moves,
+		Commits: mark.Commits, Settings: mark.Settings}
 	lease.unwritten = true
 	return lease, nil
 }
@@ -76,12 +77,15 @@ func (c *Controller) handOver(ctx context.Context, members []member, st groupSta
 	mark := transition.HandOverMark(st.group, c.now())
 	// What the peer of a writer may lack, and what a promotion may have lost, is
 	// no record of a move: it goes with the lease. An earlier version ignores it.
-	mark.Gaps, mark.Promotions = held.Gaps, held.Promotions
+	mark.Gaps, mark.Promotions, mark.Moves = held.Gaps, held.Promotions, held.Moves
+	// So do the commits of the day, this one among them, and the times a writer
+	// was made to wait for its standby: the hand-over begins no new day.
+	mark.Commits, mark.Settings = held.CommitsOn(c.now()).With(nil, false), held.Settings
 	body, err := mark.Marshal()
 	if err != nil {
 		return err
 	}
-	err = c.Store.Write(ctx, held.repo, path, body, held.sha,
+	err = c.write(ctx, st.judgedBy, held.repo, path, body, held.sha,
 		fmt.Sprintf("continuum(%s): %s — lease handed over to the branch %s", c.Region, st.group, regionfile.LeaseBranch))
 	if errors.Is(err, ErrConflict) {
 		c.log().Info("lease compare-and-swap lost at the hand-over; another region acted", "group", st.group)

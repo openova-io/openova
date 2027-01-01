@@ -1,0 +1,14 @@
+{
+  "holds": "Every image of this repository that a DaemonSet of the kit runs is built for linux/amd64 and linux/arm64",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "node-platforms -render \"$RUNNER_TEMP/kit-render\""
+      ],
+      "after": [
+        "kit-render | the kit at its value sets"
+      ]
+    }
+  ]
+}

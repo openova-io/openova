@@ -132,6 +132,15 @@ spec:
     - capability: postgres
       contract: v1
       implementation: in-cluster
+  # The bucket of this instance's scheduled backup (docs/adr/0053), ordered with the instance. backupOf is the
+  # Cluster by its default name (instance.name). The login of the bucket goes to the secret store, to a path no
+  # Pod's role reads, and from there into the one Secret that values.backup.objectStore.secretName names.
+  requires:
+    - capability: object-storage
+      contract: v1
+      alias: backup
+      backupOf: postgres
+      optional: true
   # ── Shareability + Contexts (#3370) ─────────────────────────────────
   # shareable: instances of this Blueprint support multi-application
   # reuse — one instance serves many consumer applications, each through

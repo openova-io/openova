@@ -160,10 +160,15 @@ func TestEraseCustomer_AUserIDThatIsAnotherAccountsAddressStays(t *testing.T) {
 		t.Fatal(err)
 	}
 	retiredBy(t, s, db, "BEFORE", address)
+	mustExec(t, db, `INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr) SELECT id, 'o', 'm', 1 FROM customers WHERE user_id = 'user-2'`)
+	mustExec(t, db, `INSERT INTO order_pay_backs (order_id, requested_by, reason) SELECT id, $1, 'the setup failed' FROM orders`, address)
 	run()
 	var by string
 	if err := db.QueryRow(`SELECT revoked_by FROM promo_codes WHERE code = 'BEFORE'`).Scan(&by); err != nil || by != address {
 		t.Errorf("before the erasure retired by %q (%v), want the other account", by, err)
+	}
+	if err := db.QueryRow(`SELECT requested_by FROM order_pay_backs`).Scan(&by); err != nil || by != address {
+		t.Errorf("before the erasure paid back by %q (%v), want the other account", by, err)
 	}
 	if by := retiredBy(t, s, db, "AFTER", address); by != address {
 		t.Errorf("after the erasure retired by %q, want the other account", by)

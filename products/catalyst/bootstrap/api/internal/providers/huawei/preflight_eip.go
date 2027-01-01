@@ -40,6 +40,7 @@ package huawei
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -98,8 +99,9 @@ func blocklist() map[string]bool {
 // (<prefix>-<region>-<bw>-bw). The pre-flight chooses both, so the refused
 // addresses it releases before the plan can reach only an EIP that OpenTofu
 // still allocates, a load balancer's (elb_primary, elb_console), which carries
-// no egress.
-var egressEIPs = []struct{ kind, bw string }{{"nat", "nat"}, {"cp", "cp1"}}
+// no egress. The control plane's comes first, so the first address asked for is
+// the first control plane's (CLD-605).
+var egressEIPs = []struct{ kind, bw string }{{"cp", "cp1"}, {"nat", "nat"}}
 
 // eipTarget is one egress EIP of one region that the state does not hold yet.
 type eipTarget struct{ code, kind, bw string }
@@ -149,8 +151,17 @@ const (
 // released (provider.go records them all), and then the sixth falls to
 // OpenTofu: the quota leaves no room to step past it.
 //
-// On a failed cloud call every EIP this call allocated is released and the
-// error returned: no address is left that no state knows.
+// When the cloud answers that it has no address to give (noAddressFree), the
+// choice waits and asks again for the same EIP, on the schedule of
+// provisioner.NextTry over the whole choice, and keeps the EIPs it has. A
+// refused EIP held at that moment takes the room the draw needs, so the held
+// ones are released first and none is held after that. At the end of the
+// schedule the error is a *noAddressError with the cloud's answer (CLD-605).
+//
+// On any other failed cloud call, at the end of the schedule and when ctx ends
+// (a wipe ended the run), every EIP this call allocated is released and the
+// error returned: no address is left that no state knows. After ctx ended no
+// address is asked for and no import returned.
 func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inState map[string]bool, progress func(msg string)) ([]providers.StateImport, error) {
 	if progress == nil {
 		progress = func(string) {}
@@ -221,8 +232,56 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 	gaveUp := 0 // the held EIPs that sit in the room of an EIP left to OpenTofu
 	release := func(list []rawPublicIP) {
 		for _, e := range list {
-			if err := deleteEIP(ctx, client, hw, region, e.ID); err != nil {
+			if err := deleteEIP(context.WithoutCancel(ctx), client, hw, region, e.ID); err != nil {
 				progress(fmt.Sprintf("NAT EIP pre-flight: could not release %s (%s): %v — the wipe's name-prefix purge removes it", e.Address, e.BandwidthName, err))
+			}
+		}
+	}
+	// letGo records the held EIPs to the learned blocklist BEFORE it releases
+	// them (Wave 5.157, #3722), so the next prov does not draw them again. The
+	// pool hands them to the next allocations: OpenTofu's, for the load
+	// balancers' EIPs and an egress EIP that gave up below.
+	letGo := func() {
+		if len(held) == 0 {
+			return
+		}
+		addrs := make([]string, 0, len(held))
+		for _, e := range held {
+			addrs = append(addrs, e.Address)
+		}
+		if err := recordPoisonedEIPs(addrs, spec.DeploymentID, time.Now()); err != nil {
+			progress(fmt.Sprintf("Wave 5.157: could not persist learned poison %v (non-fatal): %v", addrs, err))
+		} else {
+			progress(fmt.Sprintf("Wave 5.157 (#3722): recorded %d refused EIP(s) to the learned blocklist", len(addrs)))
+		}
+		release(held)
+		held, gaveUp = nil, 0
+	}
+	tried := 0 // the draws the cloud refused for want of an address
+	draw := func(t eipTarget, n int) (rawPublicIP, error) {
+		for {
+			if err := ctx.Err(); err != nil {
+				return rawPublicIP{}, fmt.Errorf("egress EIP %s: the run ended: %w", t.resource(), err)
+			}
+			e, err := allocateNATEIP(client, hw, region, fmt.Sprintf("%s-%s-%s-preflight-%d", prefix, t.code, t.bw, n))
+			var none *noAddressError
+			if !errors.As(err, &none) {
+				return e, err
+			}
+			if len(held) > 0 {
+				letGo()
+				holdBudget = 0
+			}
+			tried++
+			now := time.Now()
+			wait, again := provisioner.NextTry(ctx, tried, now)
+			if !again {
+				return rawPublicIP{}, fmt.Errorf("egress EIP %s: no address after %d tries: %w", t.resource(), tried, err)
+			}
+			progress(provisioner.NextTryNotice(fmt.Sprintf("egress EIP %s: the cloud has no public address to give; the %d chosen so far are kept", t.resource(), len(imports)),
+				none.answer, tried, now, wait))
+			if werr := pauseFor(ctx, wait); werr != nil {
+				return rawPublicIP{}, fmt.Errorf("egress EIP %s: the wait for the next try ended (%w): %w", t.resource(), werr, err)
 			}
 		}
 	}
@@ -233,7 +292,7 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 			continue
 		}
 		for n := 1; ; n++ {
-			e, err := allocateNATEIP(client, hw, region, fmt.Sprintf("%s-%s-%s-preflight-%d", prefix, t.code, t.bw, n))
+			e, err := draw(t, n)
 			if err != nil {
 				release(held)
 				release(chosen)
@@ -255,23 +314,45 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 			break
 		}
 	}
-	if len(held) > 0 {
-		// Wave 5.157 (#3722) — persist the poison BEFORE releasing it, so the
-		// next prov does not draw it again from the pool.
-		addrs := make([]string, 0, len(held))
-		for _, e := range held {
-			addrs = append(addrs, e.Address)
-		}
-		if err := recordPoisonedEIPs(addrs, spec.DeploymentID, time.Now()); err != nil {
-			progress(fmt.Sprintf("Wave 5.157: could not persist learned poison %v (non-fatal): %v", addrs, err))
-		} else {
-			progress(fmt.Sprintf("Wave 5.157 (#3722): recorded %d refused EIP(s) to the learned blocklist", len(addrs)))
-		}
-		// The pool hands these to OpenTofu's next allocations: the load
-		// balancers' EIPs, and an egress EIP only if one gave up above.
-		release(held)
+	letGo()
+	if err := ctx.Err(); err != nil {
+		release(chosen)
+		return nil, fmt.Errorf("egress EIPs: the run ended: %w", err)
 	}
 	return imports, nil
+}
+
+// pauseFor waits between two draws; a variable only so a test need not wait.
+var pauseFor = provisioner.Pause
+
+// noAddressError is the cloud's answer that it has no public address to give
+// at this moment. A later request can succeed.
+type noAddressError struct{ answer string }
+
+func (e *noAddressError) Error() string {
+	return "the cloud has no public address to give: " + e.answer
+}
+
+// noAddressFree reports whether the cloud's answer to an EIP request says that
+// it has no address to give. It is the one place that knows this answer: the
+// pre-flight and ClassifyApplyError both ask it. The status is not judged, since
+// the code decides:
+//   - the project's EIP quota is in use: VPC.0521, OverQuota floatingip,
+//     measured as a 409 (docs/ledger/plan/spikes/SOV-750.md);
+//   - the cloud's address pool is sold out (poolSoldOut).
+//
+// Any other answer, also one that reads alike, is a failure with the cloud's
+// own words and is not waited for.
+func noAddressFree(answer string) bool {
+	return strings.Contains(answer, "VPC.0521") || poolSoldOut(answer)
+}
+
+// poolSoldOut reports the cloud's answer that no address of its pool is left:
+// VPC.0532, "The EIP pool has been sold out and no more ip addresses can be
+// allocated." (also read by scripts/prov-preflight.sh). The sentence counts
+// alone, because OpenTofu's provider may print it without the code.
+func poolSoldOut(answer string) bool {
+	return strings.Contains(answer, "VPC.0532") || strings.Contains(answer, "EIP pool has been sold out")
 }
 
 // reusableNATEIP returns the EIP of target t that this deployment already
@@ -367,6 +448,9 @@ func allocateNATEIP(client *http.Client, hw hwCreds, region, name string) (rawPu
 	}
 	url := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodPost, url, req)
+	if err == nil && status >= 400 && noAddressFree(string(resp)) {
+		return rawPublicIP{}, &noAddressError{answer: fmt.Sprintf("status %d: %s", status, snippet(resp, 240))}
+	}
 	if err != nil || status >= 400 {
 		return rawPublicIP{}, fmt.Errorf("allocate NAT EIP %s: status %d err %v: %s", name, status, err, snippet(resp, 240))
 	}

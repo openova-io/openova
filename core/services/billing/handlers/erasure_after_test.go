@@ -60,7 +60,7 @@ func TestCheckout_OfAnErasedPersonIsRefused(t *testing.T) {
 	if err := s.h.Store.SetPurchaseRecordsKeepMonths(ctx, 12); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.h.Store.RequestErasure(ctx, s.user, "admin")
+	rep, err := s.h.Store.RequestErasure(ctx, s.user, "admin", store.ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}

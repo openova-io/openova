@@ -66,6 +66,16 @@ if ! grep -qE '^      port: 443$' <<<"$out"; then
   echo "FAIL: the parentRef names no https port: hubble.<fqdn> would answer over plain HTTP" >&2
   exit 1
 fi
+# NET-629: the Gateway changes its https port while the firewall is switched on
+# or off; the route names both ports, whichever of the two the kit gives it.
+for port in 443 8444; do
+  got=$("$helm" template smoke "$chart_dir" "${base_args[@]}" --set "catalystOverlay.hubbleUI.gatewayRef.port=$port" \
+    --show-only templates/hubble-ui-httproute.yaml | yq '[.spec.parentRefs[] | .namespace + "/" + .name + ":" + (.port | tostring)] | sort | join(" ")')
+  if [ "$got" != "kube-system/cilium-gateway:443 kube-system/cilium-gateway:8444" ]; then
+    echo "FAIL: with port $port the route names '$got', want the Gateway on 443 and on 8444, once each" >&2
+    exit 1
+  fi
+done
 echo "  PASS"
 
 echo "[bp-cilium G117.5 W3.D1 hubble decorative-gate removal] All cases PASS"

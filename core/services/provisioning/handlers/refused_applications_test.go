@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -49,6 +50,35 @@ func TestTenantCreated_ARefusedApplicationEndsWithItsReason(t *testing.T) {
 	}
 }
 
+// The refusal has the number of its launch, so the failure of the app's own
+// install is the same result; an order from before that number has 1.
+func TestTenantCreated_ARefusalHasTheNumberOfItsLaunch(t *testing.T) {
+	for launch, want := range map[int64]int64{8: 8, 0: 1} {
+		h, _, pub := apiHarness(t, http.StatusCreated, refusedAnswer)
+		h.Jobs = newMemJobs()
+		order := orderPayload
+		order.AppRequest = launch
+		if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, order)); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range pub.events() {
+			var p struct {
+				AppRequest int64 `json:"app_request"`
+			}
+			if e.Type != "provision.app_failed" {
+				continue
+			}
+			if err := json.Unmarshal(e.Data, &p); err != nil || p.AppRequest != want {
+				t.Errorf("launch %d: the refusal has the number %d, %v, want %d", launch, p.AppRequest, err, want)
+			}
+			want = -1
+		}
+		if want != -1 {
+			t.Errorf("launch %d: no refusal was sent", launch)
+		}
+	}
+}
+
 // failingJobs cannot write a Job.
 type failingJobs struct{ *memJobs }
 
@@ -77,13 +107,37 @@ func TestWaitForOrderedApp_ARefusedProductIsNotWaitedFor(t *testing.T) {
 	if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, orderPayload)); err != nil {
 		t.Fatal(err)
 	}
-	refused, err := h.waitForOrderedApp(context.Background(), orderPayload.ID, "acme", "stalwart-mail", time.Minute)
+	refused, err := h.waitForOrderedApp(context.Background(), orderPayload.ID, "acme", "stalwart-mail", time.Minute, nil)
 	if err != nil || !strings.Contains(refused, "cannot be installed") {
 		t.Errorf("refused product = %q, %v; want its sentence at once", refused, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if refused, err := h.waitForOrderedApp(ctx, orderPayload.ID, "acme", "wordpress", time.Millisecond); err == nil || refused != "" {
+	if refused, err := h.waitForOrderedApp(ctx, orderPayload.ID, "acme", "wordpress", time.Millisecond, nil); err == nil || refused != "" {
 		t.Errorf("other product = %q, %v; want the failed wait", refused, err)
+	}
+}
+
+// A refusal whose event the outbox did not take is not acked: the order comes
+// again, finds the Job of the refusal and keeps the event then.
+func TestRecordRefused_AnEventThatIsNotKeptComesAgain(t *testing.T) {
+	h, _, pub := apiHarness(t, http.StatusCreated, refusedAnswer)
+	h.Jobs = newMemJobs()
+	away := &awayStore{outboxStore: h.Outbox}
+	away.away.Store(true)
+	h.Outbox = away
+	var answer map[string]any
+	if err := json.Unmarshal([]byte(refusedAnswer), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.recordRefusedApplications(context.Background(), orderPayload, answer); err == nil {
+		t.Fatal("acked although the event of the refusal is not kept")
+	}
+	away.away.Store(false)
+	if err := h.recordRefusedApplications(context.Background(), orderPayload, answer); err != nil {
+		t.Fatal(err)
+	}
+	if e := pub.byType("provision.app_failed"); e == nil {
+		t.Error("the refusal was not sent by the next delivery")
 	}
 }

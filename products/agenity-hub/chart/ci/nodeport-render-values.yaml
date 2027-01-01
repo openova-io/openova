@@ -1,0 +1,7 @@
+# Read by scripts/check-no-nodeports.sh only. At its defaults this chart renders
+# its ServiceAccount alone, so the guard renders it a second time with a hub on
+# and scans that render, the relay's load balancer included, for a NodePort.
+httpRoute:
+  hostnames: [hub.example.com]
+relay:
+  publicAddress: 203.0.113.10

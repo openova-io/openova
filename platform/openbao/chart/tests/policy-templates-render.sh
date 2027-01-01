@@ -16,7 +16,9 @@
 #       the literal template {{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES
 #       .metadata.service_account_namespace}} (and _name), which Helm leaves
 #       alone and the reconciler completes with the accessor of its mount;
-#       eso-ns may create below mounted/ but never read a value there, and
+#       eso-ns may create below mounted/ and reads there only the keys of its
+#       namespace's backup buckets, <ns>/backup/* (SEC-631), which workload
+#       never names, and
 #       writes the metadata of a push to its own namespace of the apps prefix;
 #       no policy of these has sudo except sovereign-admin on lease lookup;
 #       workload (PRD-607) updates transit/sign/<ns>.<sa>.* and reads
@@ -153,7 +155,7 @@ want_policy() {  # $1 name $2 key name -> the exact text the chart must render
     workload-nodb-pki) want_policy workload-nodb "${2-}"; printf 'path "pki/sign/partner-client" {\n  capabilities = ["update"]\n}\n' ;;
     db-binder) printf 'path "db/config/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/roles/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/static-roles/%s.*" {\n  capabilities = ["create", "update", "read", "delete"]\n}\npath "db/rotate-role/%s.*" {\n  capabilities = ["update"]\n}\npath "secret/data/openova/apps/%s/db.regions/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$NS" "$NS" "$NS" "$NS" ;;
     postgres-binding) printf 'path "mounted/data/%s/shared/binding-*" {\n  capabilities = ["create", "update"]\n}\npath "mounted/metadata/%s/shared/binding-*" {\n  capabilities = ["read", "delete"]\n}\npath "mounted/data/%s/sa/+/binding-*" {\n  capabilities = ["create", "update"]\n}\npath "mounted/metadata/%s/sa/+/binding-*" {\n  capabilities = ["read", "delete"]\n}\n' "$NS" "$NS" "$NS" "$NS" ;;
-    eso-ns) printf 'path "mounted/data/%s/*" {\n  capabilities = ["create"]\n}\npath "mounted/metadata/%s/*" {\n  capabilities = ["read", "delete"]\n}\npath "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\npath "secret/metadata/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read", "list", "delete"]\n}\n' "$NS" "$NS" "$NS" "$NS" ;;
+    eso-ns) printf 'path "mounted/data/%s/*" {\n  capabilities = ["create"]\n}\npath "mounted/data/%s/backup/*" {\n  capabilities = ["read"]\n}\npath "mounted/metadata/%s/*" {\n  capabilities = ["read", "delete"]\n}\npath "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\npath "secret/metadata/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read", "list", "delete"]\n}\n' "$NS" "$NS" "$NS" "$NS" "$NS" ;;
     tofu-state) printf 'path "transit/datakey/plaintext/%s" {\n  capabilities = ["update"]\n}\npath "transit/decrypt/%s" {\n  capabilities = ["update"]\n}\n' "$2" "$2" ;;
     tofu-state-backup) printf 'path "transit/backup/%s" {\n  capabilities = ["read"]\n}\n' "$2" ;;
     tofu-state-mint) printf 'path "auth/token/create/tofu-state" {\n  capabilities = ["update"]\n}\n' ;;
@@ -187,7 +189,8 @@ check() {
     cmp -s "$TMP/want.hcl" "$TMP/got.hcl" || echo "T2 policy $p differs: $(tr '\n' ' ' < "$TMP/got.hcl")"
     if [ "$p" != sovereign-admin ] && grep -q sudo "$TMP/got.hcl"; then echo "T2 policy $p has sudo"; fi
   done
-  policy "$r" eso-ns | grep -A1 '^path "mounted/data/' | grep -E '"(read|update|list)"' >/dev/null && echo "T2 eso-ns may read or update a value below mounted/"
+  [ "$(policy "$r" eso-ns | awk '/^path "mounted\/data\// && !/\/backup\/\*" \{$/ {getline; print}' | grep -cE '"(read|update|list)"')" = 0 ] || echo "T2 eso-ns may read or update a value below mounted/ outside backup/"
+  [ "$(policy "$r" workload | grep -c '/backup/')" = 0 ] || echo "T2 workload names the backup tier"
   [ "$(policy "$r" sovereign-admin | grep -c sudo)" = 1 ] || echo "T2 sovereign-admin has sudo on more than lease lookup"
   # T3
   [ "$(payload "$r" auth.kubernetes.role.workload.json)" = '{"audience":"openbao","bound_service_account_names":["*"],"bound_service_account_namespaces":["*"],"max_ttl":"1h","policies":["workload"],"ttl":"15m"}' ] \

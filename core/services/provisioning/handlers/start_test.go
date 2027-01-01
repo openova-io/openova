@@ -64,7 +64,7 @@ func TestStart_OnlyThePaidOrderOfTheCaller(t *testing.T) {
 		{"another Organization's address", "u-owner", http.StatusOK, order("subdomain", "victim"), http.StatusForbidden, "another Organization"},
 		{"an order that is not paid", "u-owner", http.StatusNotFound, order(), http.StatusForbidden, "not paid"},
 		{"another order than the paid one", "u-owner", http.StatusOK, order("order_id", "order-2"), http.StatusForbidden, "not paid"},
-		{"billing cannot answer", "u-owner", http.StatusInternalServerError, order(), http.StatusBadGateway, "billing"},
+		{"billing cannot answer", "u-owner", http.StatusInternalServerError, order(), http.StatusBadGateway, msgUnavailable},
 		{"no order", "u-owner", http.StatusOK, order("order_id", ""), http.StatusBadRequest, ""},
 		{"the owner of the paid order", "u-owner", http.StatusOK, order(), http.StatusCreated, ""},
 		{"an administrator of the Organization", "u-admin", http.StatusOK, order(), http.StatusCreated, ""},
@@ -76,7 +76,7 @@ func TestStart_OnlyThePaidOrderOfTheCaller(t *testing.T) {
 					rows.add(&store.Provision{TenantID: id, OrderID: order, Status: "failed", Refused: true})
 				}
 			}
-			h := &Handler{Provisions: rows, Producer: &recordingPublisher{}, TenantURL: tenant.URL}
+			h := &Handler{Provisions: rows, Outbox: &memOutbox{}, Producer: &recordingPublisher{}, TenantURL: tenant.URL}
 			h.BillingURL = billingFake(t, c.billing, paidOrderOfOrgA).URL
 			body, _ := json.Marshal(c.body)
 			req := httptest.NewRequest(http.MethodPost, "/provisioning/start", bytes.NewReader(body))

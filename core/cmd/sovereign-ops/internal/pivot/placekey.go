@@ -208,11 +208,12 @@ func (p *pivot) groupSecret(ctx context.Context, g CloudGroup, secret string, ke
 }
 
 // createdWith is the key the group's cloud was created with: the one its
-// variables raw hold under the names of the pack's credentials, and when that is
-// no whole key the one the cloud's own first region keeps. A field neither
-// place holds is left out.
+// variables raw hold under the names of the pack's credentials, and when they
+// hold none the one the cloud's own first region keeps. Variables with one part
+// of a key and not the other are refused. A field neither place holds is left
+// out.
 func (p *pivot) createdWith(ctx context.Context, g CloudGroup, pack string, raw []byte) (map[string]string, error) {
-	fields, err := profileFields(pack)
+	fields, err := profileCredentials(pack)
 	if err != nil {
 		return nil, err
 	}
@@ -220,16 +221,11 @@ func (p *pivot) createdWith(ctx context.Context, g CloudGroup, pack string, raw 
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, errors.New("its variables are not a JSON object")
 	}
-	boot := map[string]string{}
-	for field := range fields {
-		for _, name := range keyVariables(g.Provider, field) {
-			if v, _ := doc[name].(string); strings.TrimSpace(v) != "" {
-				boot[field] = strings.TrimSpace(v)
-				break
-			}
-		}
-	}
+	boot, err := heldParts(g.Provider, fields, doc)
 	p.red.add(values(boot)...)
+	if err != nil {
+		return nil, err
+	}
 	if cloudkey.Fingerprint(g.Provider, boot) != "" {
 		return boot, nil
 	}

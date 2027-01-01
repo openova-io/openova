@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T22:30:08Z` |
+| Last refreshed | `2027-01-01T12:30:09Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,10 +307,29 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-01T11:17 | [#12040](https://github.com/openova-io/openova/pull/12040) | #11964 | fix(ci-runner): a run in folders of its own, one check befor |
+| 2027-01-01T10:34 | [#12039](https://github.com/openova-io/openova/pull/12039) | #12034 | fix(platform): the engine API, the services and an Organizat |
+| 2027-01-01T05:34 | [#12038](https://github.com/openova-io/openova/pull/12038) | #7087 | test(guards): the image check's tests compare a measured wai |
+| 2027-01-01T03:11 | [#12036](https://github.com/openova-io/openova/pull/12036) | #7087 | fix(catalog): the new chart of the capability images is regi |
+| 2027-01-01T02:12 | [#12035](https://github.com/openova-io/openova/pull/12035) | #6867 | fix(chargeback): the contracts page test holds its own day |
+| 2027-01-01T08:06 | [#12033](https://github.com/openova-io/openova/pull/12033) | #7087 | fix(charts): the web firewall, the Organizations' listeners, |
+| 2027-01-01T03:48 | [#12031](https://github.com/openova-io/openova/pull/12031) | #11958 | fix(charts): node pools, the agents' namespace admission, re |
+| 2027-01-01T01:52 | [#12030](https://github.com/openova-io/openova/pull/12030) | #11596 | fix(cutover): the images a Sovereign copies, its snapshots a |
+| 2027-01-01T00:19 | [#12029](https://github.com/openova-io/openova/pull/12029) | #11975 | fix(billing): the checkout compares the currency too; the co |
+| 2027-01-01T00:31 | [#12028](https://github.com/openova-io/openova/pull/12028) | #7087 | feat(infra): a recipe for the image of a bare-metal server t |
+| 2027-01-01T01:21 | [#12027](https://github.com/openova-io/openova/pull/12027) | #11916 | feat(billing): what an erasure keeps goes on its end day |
+| 2026-12-31T22:51 | [#12026](https://github.com/openova-io/openova/pull/12026) | #7087 | fix(catalyst-api): a wipe is refused for another account tha |
 | 2026-12-31T21:57 | [#12025](https://github.com/openova-io/openova/pull/12025) | #7087 | docs(protocol): the work is cut by area, read once and joine |
+| 2027-01-01T00:18 | [#12024](https://github.com/openova-io/openova/pull/12024) | #7087 | fix(catalyst-api): the leftover sweep reads every list whole |
+| 2026-12-31T23:46 | [#12023](https://github.com/openova-io/openova/pull/12023) | #7087 | fix(provisioner): an installation waits and asks again when  |
+| 2026-12-31T22:44 | [#12022](https://github.com/openova-io/openova/pull/12022) | #7087 | fix(tenant): a person whose change has to wait reads a plain |
+| 2027-01-01T00:25 | [#12015](https://github.com/openova-io/openova/pull/12015) | #7087 | fix(release-cut): a commit that is cut by name is judged by  |
+| 2026-12-31T23:39 | [#12013](https://github.com/openova-io/openova/pull/12013) | #7087 | test(aws): the object-storage key keeps its place on the way |
 | 2026-12-31T21:16 | [#12012](https://github.com/openova-io/openova/pull/12012) | #7087 | fix(ci-runner): ci-gate waits for every selected job, and a  |
+| 2027-01-01T10:52 | [#12006](https://github.com/openova-io/openova/pull/12006) | #7087 | fix(supply-chain): every platform of an image is signed, lis |
 | 2026-12-31T21:56 | [#12005](https://github.com/openova-io/openova/pull/12005) | #7087 | fix(acceptance): part two of the gate judges its aged checks |
 | 2026-12-31T20:56 | [#12002](https://github.com/openova-io/openova/pull/12002) | #7087 | fix(catalyst-api): a wipe refuses the installation it runs o |
+| 2026-12-31T23:04 | [#12001](https://github.com/openova-io/openova/pull/12001) | #7087 | feat(notification): a product's notices leave from its own s |
 | 2026-12-31T19:54 | [#12000](https://github.com/openova-io/openova/pull/12000) | #7087 | fix(billing): an erased address is found in every form and w |
 | 2026-12-31T20:11 | [#11997](https://github.com/openova-io/openova/pull/11997) | #7087 | style(catalyst-api): 68 Go files take the form of gofmt |
 | 2026-12-31T19:02 | [#11996](https://github.com/openova-io/openova/pull/11996) | #7087 | docs(plan): 31 new tasks from the night's second readers, an |
@@ -318,25 +337,6 @@ flowchart LR
 | 2026-12-31T21:49 | [#11992](https://github.com/openova-io/openova/pull/11992) | #7087 | fix(sovereign-ops): the hand-over works from an archive that |
 | 2026-12-31T20:26 | [#11989](https://github.com/openova-io/openova/pull/11989) | #7087 | fix(guards): one command before a push runs every guard step |
 | 2026-12-31T18:30 | [#11985](https://github.com/openova-io/openova/pull/11985) | #7087 | fix(cortex): the chart of the AI hub passes helm lint |
-| 2026-12-31T18:46 | [#11980](https://github.com/openova-io/openova/pull/11980) | #7087 | fix(notification): remove what a deleted Organization or an  |
-| 2026-12-31T17:07 | [#11978](https://github.com/openova-io/openova/pull/11978) | #7087 | docs(plan): 32 new tasks from the evening's second readers,  |
-| 2026-12-31T20:05 | [#11976](https://github.com/openova-io/openova/pull/11976) | #7087 | fix(guards): a test that hangs is ended and named, a busy ma |
-| 2026-12-31T21:37 | [#11975](https://github.com/openova-io/openova/pull/11975) | #7087 | fix(billing): an order is taken only at the total the custom |
-| 2026-12-31T20:31 | [#11972](https://github.com/openova-io/openova/pull/11972) | #7087 | fix(tenant): the record of an Organization's applications fo |
-| 2026-12-31T17:28 | [#11971](https://github.com/openova-io/openova/pull/11971) | #7087 | test(gate): two tests judge by what happened and not by when |
-| 2026-12-31T20:42 | [#11967](https://github.com/openova-io/openova/pull/11967) | #7087 | fix(auth): a sign-in code opens one session |
-| 2026-12-31T15:58 | [#11966](https://github.com/openova-io/openova/pull/11966) | #7087 | docs(plan): the merged tasks BSS-623 and SVC-612 carry their |
-| 2026-12-31T16:00 | [#11965](https://github.com/openova-io/openova/pull/11965) | #7087 | docs(plan): 11 new tasks from the evening's second readers,  |
-| 2026-12-31T20:18 | [#11964](https://github.com/openova-io/openova/pull/11964) | #7087 | fix(ci-runner): a check job of a pull request compiles only  |
-| 2026-12-31T20:08 | [#11963](https://github.com/openova-io/openova/pull/11963) | #7087 | fix(acceptance): the end of the first cloud key is judged wh |
-| 2026-12-31T16:29 | [#11960](https://github.com/openova-io/openova/pull/11960) | #7087 | feat(billing): a customer's erasure reaches billing's rows |
-| 2026-12-31T15:39 | [#11959](https://github.com/openova-io/openova/pull/11959) | #7087 | docs(plan): the merged repair NET-632 carries its merge comm |
-| 2026-12-31T16:48 | [#11955](https://github.com/openova-io/openova/pull/11955) | #7087 | docs(plan): the gate manifest holds CLD-G20, one region on H |
-| 2026-12-31T15:13 | [#11954](https://github.com/openova-io/openova/pull/11954) | #7087 | docs(plan): 33 new tasks, one cut in parts, decision record  |
-| 2026-12-31T14:37 | [#11951](https://github.com/openova-io/openova/pull/11951) | #7087 | docs(plan): rows FND-704, FND-705 and FND-706, three repairs |
-| 2026-12-31T15:39 | [#11947](https://github.com/openova-io/openova/pull/11947) | #7087 | fix(ci): the check round's time limits fit today's tests |
-| 2026-12-31T16:01 | [#11946](https://github.com/openova-io/openova/pull/11946) | #7087 | fix: 2 finished repairs joined onto today's main (agent work |
-| 2026-12-31T16:59 | [#11944](https://github.com/openova-io/openova/pull/11944) | #7087 | fix(cutover): the network the independence proof closed is o |
 
 ---
 

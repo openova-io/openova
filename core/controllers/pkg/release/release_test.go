@@ -156,3 +156,53 @@ func TestMarshalOneByteForm(t *testing.T) {
 		t.Errorf("a twice listed artifact: %v", err)
 	}
 }
+
+// TestCapabilities: an image is left out only when every capability it belongs
+// to is known to be off; a switch nobody names, or with a value that is neither
+// true nor false, counts as on.
+func TestCapabilities(t *testing.T) {
+	for _, c := range []struct {
+		names []string
+		state string
+		want  bool
+	}{
+		{nil, "", true}, {nil, "A=false", true},
+		{[]string{"A"}, "", true}, {[]string{"A"}, "B=false", true},
+		{[]string{"A"}, "A=false", false}, {[]string{"A"}, "A=true", true},
+		{[]string{"A"}, "A=", true}, {[]string{"A"}, "A=no", true},
+		{[]string{"A", "B"}, "A=false,B=false", false}, {[]string{"A", "B"}, "A=false,B=true", true}, {[]string{"A", "B"}, "A=false", true},
+	} {
+		state, err := ParseCapabilities(c.state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := (Artifact{Capabilities: c.names}).Needed(state); got != c.want {
+			t.Errorf("an image of %v with %q is needed: %v, want %v", c.names, c.state, got, c.want)
+		}
+	}
+	for _, s := range []string{"A", "a=true", "A=true,", "=true", "A=true,A=false"} {
+		if _, err := ParseCapabilities(s); err == nil {
+			t.Errorf("%q was read", s)
+		}
+	}
+	r := Release{SchemaVersion: SchemaVersion, Version: "1.0.0", Channel: "stable", Kubernetes: Kubernetes{"v1.31.0", "v1.31.99"},
+		Kit: Kit{"openova-io/release/catalyst-kit", d1}, Artifacts: []Artifact{
+			{Path: "proxy-quay/b", Digest: d2, Kind: KindImage, Capabilities: []string{"B_2", "A", "B_2"}}}}
+	b, err := Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := Parse(b)
+	if err != nil || strings.Join(back.Artifacts[0].Capabilities, " ") != "A B_2" {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	for name, a := range map[string]Artifact{
+		"no variable's name": {Path: "proxy-quay/b", Digest: d2, Kind: KindImage, Capabilities: []string{"a-b"}},
+		"a chart":            {Path: "openova-io/a", Digest: d2, Kind: KindChart, Capabilities: []string{"A"}},
+	} {
+		r.Artifacts = []Artifact{a}
+		if _, err := Marshal(r); err == nil || !strings.Contains(err.Error(), "artifacts[0].capabilities[0]") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

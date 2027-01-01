@@ -6,7 +6,8 @@
 #   Renders this chart the way the bootstrap-kit slot 13f and a per-Org install
 #   do (enforcement off AND over events on the bus; adapter.billingHook.callbackSecret set),
 #   renders every ClusterPolicy and ValidatingPolicy of platform/kyverno-policies/chart but
-#   the image rule cosign-verified and the host rule route-host-ownership at its canonical action
+#   the image rule cosign-verified and the two rules that read the Gateways,
+#   route-host-ownership and dns-name-ownership, at its canonical action
 #   (compliancePolicies.bootstrapMode=false), and runs
 #   `kyverno apply <policies> --resource <render>` with the kyverno CLI. Any
 #   `fail` or `error` result fails this gate.
@@ -126,12 +127,14 @@ fi
 # verifies at the registry named in the image (ghcr.io), which a render-time
 # gate cannot reach for an unpublished image tag, and the CLI reports a fail
 # then whatever the action. Gate check SEC-G14 proves the rule on a Sovereign.
-# routeHostOwnership.enabled=false leaves route-host-ownership out: it reads the
-# owner of a host from the Gateways of the cluster, and without a cluster the
-# read is an error. tools/guards/cmd/kit-policies renders those Gateways and
-# applies the rule to the route of this chart as the kit installs it.
+# routeHostOwnership.enabled=false and dnsNameOwnership.enabled=false leave
+# route-host-ownership and dns-name-ownership out: they read the owner of a name
+# from the Gateways of the cluster, and without a cluster the read is an error.
+# tools/guards/cmd/kit-policies renders those Gateways and applies both rules to
+# this chart as the kit installs it.
 "$helm" template kp "$policies_chart" --set compliancePolicies.bootstrapMode=false \
   --set compliancePolicies.routeHostOwnership.enabled=false \
+  --set compliancePolicies.dnsNameOwnership.enabled=false \
   --set imageVerification.enabled=false > "$work/policies-all.yaml" 2>"$work/policies.err" \
   || fail "rendering $policies_chart failed: $(head -3 "$work/policies.err")"
 # ClusterPolicy and ValidatingPolicy documents ONLY — the CLI loads zero policies from a file that

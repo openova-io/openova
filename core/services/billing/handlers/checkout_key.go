@@ -41,8 +41,9 @@ import (
 //     storage was cleared do not know the key of the first sending. 409 with the
 //     code already-ordered, the newest order whose Organization is not deleted
 //     and that Organization, and the older ones; nothing written. A customer who
-//     wants one more sends besides_order with the order named here. Whether an
-//     Organization that was reported as deleted still is, the tenant service
+//     wants one more sends besides_order with the order named here. The same
+//     answer when another of its people already ordered the Organization. Whether
+//     an Organization that was reported as deleted still is, the tenant service
 //     says (goneOrganizations); while it cannot, 502 and nothing written. The
 //     answer names in living the reported ones that exist after all, so that a
 //     client whose own list misses one does not take it for deleted
@@ -84,13 +85,13 @@ func sentCheckoutKey(r *http.Request) (string, error) {
 
 // checkoutKey is the key this request is paid under. The fingerprint covers
 // every field of the body that says what is ordered, with an absent list equal
-// to an empty one and the topology in its canonical form. The total the customer
-// agreed to is a condition of the order and not a part of it: a release that
-// does not know the field gives the same fingerprint. The prefix keeps a key a client sends apart
-// from one made here.
+// to an empty one and the topology in its canonical form. The price the customer
+// agreed to (total, currency, offer version) is a condition of the order and
+// not a part of it: a release that does not know the fields gives the same
+// fingerprint. The prefix keeps a key a client sends apart from one made here.
 func (req checkoutRequest) checkoutKey(sent, topology string) (*store.CheckoutKey, error) {
 	req.Topology = topology
-	req.ExpectedTotalBaisa = nil
+	req.ExpectedTotalBaisa, req.ExpectedCurrency, req.ExpectedOfferVersion = nil, "", nil
 	if req.Apps == nil {
 		req.Apps = []string{}
 	}
@@ -142,7 +143,7 @@ func answerRepeatedCheckout(w http.ResponseWriter, err error, living ...string) 
 	case errors.As(err, &ordered):
 		slog.Info("checkout: purchase already ordered", "order_id", ordered.OrderID)
 		body := map[string]any{
-			"error":     "you already ordered this; nothing was paid again",
+			"error":     "this is already ordered; nothing was paid again",
 			"code":      "already-ordered",
 			"order_id":  ordered.OrderID,
 			"tenant_id": ordered.TenantID,

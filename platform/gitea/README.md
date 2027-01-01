@@ -122,7 +122,7 @@ DISABLE_NEW_PUSH = false
 DEFAULT_INTERVAL = 1m
 ```
 
-A push mirror to a follower region forces: without a check it would replace whatever the follower holds. The Git server therefore asks the follower first (`chart/templates/mirror-hooks.yaml`). When the follower holds a commit this server lacks, nothing is pushed, and the mirror's last error and the log of the organization-controller name the ref and the commit. Bring the commit to the writer, or remove it on the follower; the follower reconcile asks for the push again at each pass (every ten minutes by default), so the mirror then resumes by itself.
+A push mirror to a follower region forces: without a check it would replace whatever the follower holds. The Git server therefore asks the follower first (`chart/templates/mirror-hooks.yaml`). When the follower holds a commit this server lacks, nothing is pushed, and the mirror's last error and the log of the organization-controller name the ref and the commit. Bring the commit to the writer, or remove it on the follower; the follower reconcile asks for the push again at each pass (every ten minutes by default), so the mirror then resumes by itself. Which of the two is right is the sovereign-admin's to decide ([ADR-0059](../../docs/adr/0059-a-git-mirror-asks-before-it-pushes.md)).
 
 ---
 
@@ -163,6 +163,12 @@ jobs:
 - **Switching it off** hides Actions and queues nothing new. The runs that exist stay in the database.
 - **With follower regions**, switch it on in the writer region only: a push mirror's push into a follower counts as a push there, so the follower would queue the same jobs again.
 - By default logs and artifacts lie on the `/data` volume, beside the repositories. Size `gitea.persistence.size` for them.
+
+### Actions Runner
+
+The runner is a Blueprint of its own, [`platform/gitea-runner`](../gitea-runner/README.md)
+([ADR-0064](../../docs/adr/0064-the-delivery-pipeline-runs-as-gitea-actions-jobs-each-a-pod-on-kubernetes.md)):
+each job gets a Pod of its own, and the registration token is a mounted file.
 
 ---
 

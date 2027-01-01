@@ -399,7 +399,7 @@ func (r *Reconciler) consoleOrgListenersReadback(ctx context.Context, c client.C
 	// The per-Org pair MUST ride the live apex ports — same derivation the
 	// up-path uses, so the verifier can never demand a port the writer would
 	// not have written.
-	httpsPort, httpPort := consoleApexListenerPorts(specListeners)
+	httpsPort, httpPort, _ := organizationListenerPorts(specListeners)
 	wantPort := map[string]int64{names.HTTPSName: httpsPort, names.HTTPName: httpPort}
 
 	for _, n := range []string{names.HTTPSName, names.HTTPName} {
@@ -410,7 +410,7 @@ func (r *Reconciler) consoleOrgListenersReadback(ctx context.Context, c client.C
 		}
 		if got, ok := listenerPort(m); ok && got != wantPort[n] {
 			out.PortDrift = append(out.PortDrift, fmt.Sprintf(
-				"%s binds %d, the apex pair serves %d", n, got, wantPort[n]))
+				"%s binds %d, the Organizations' listeners belong on %d", n, got, wantPort[n]))
 		}
 	}
 

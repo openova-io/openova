@@ -46,6 +46,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
+	"github.com/openova-io/openova/core/controllers/pkg/orgend"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
@@ -56,6 +57,29 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(orgapi.AddToScheme(scheme))
 	utilruntime.Must(pcapi.AddToScheme(scheme))
+}
+
+// managerOptions are the manager's scheme and what it caches.
+//
+// The only ConfigMaps this program watches are the declarations of Git clients
+// (SVC-638); every other one is read directly, never cached.
+//
+// Secrets are never cached: the program gets the few it needs by name, each
+// under a Role of one namespace. A cached read would list and watch every
+// Secret of the cluster, for which the program has no right, and would then
+// wait for that list without an end.
+func managerOptions() (ctrl.Options, error) {
+	gitClientDeclared, err := labels.NewRequirement(controller.GitClientLabel, selection.Exists, nil)
+	if err != nil {
+		return ctrl.Options{}, err
+	}
+	return ctrl.Options{
+		Scheme: scheme,
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&corev1.ConfigMap{}: {Label: labels.NewSelector().Add(*gitClientDeclared)},
+		}},
+		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
+	}, nil
 }
 
 func main() {
@@ -122,13 +146,15 @@ func main() {
 	giteaURL := mustEnv("CATALYST_GITEA_URL", log)
 	giteaToken := mustEnv("CATALYST_GITEA_TOKEN", log)
 
-	// #3084 Part 2 — per-Org Keycloak realm auto-wiring. Defaults to
-	// DISABLED (opt-in) — this path is FATAL-on-failure on the Org-creation
-	// (Pillar-1 onboarding) path, so a KC-admin-API hiccup would break Org
-	// creation. It ships dormant; an operator enables it by setting
-	// CATALYST_PER_ORG_REALM_ENABLED=true AFTER validating on a live
-	// Sovereign (hw101 + a tenant Org). See PR #3101 merge-readiness review.
+	// ADR-0069: every Organization has a realm of its own, kept by this
+	// controller with the client CATALYST_KC_REALMS_CLIENT_ID of realm master,
+	// whose secret is the mounted file CATALYST_KC_REALMS_SECRET_FILE. The chart
+	// sets all three. Without the switch no realm is made and the status says so;
+	// the client is needed all the same, because a realm made earlier is removed
+	// with its Organization.
 	perOrgRealmEnabled := envBoolDefaultFalse("CATALYST_PER_ORG_REALM_ENABLED")
+	realmsClientID := envOr("CATALYST_KC_REALMS_CLIENT_ID", "organization-realms")
+	realmsSecretFile := mustEnv("CATALYST_KC_REALMS_SECRET_FILE", log)
 
 	hostCluster := mustEnv("CATALYST_HOST_CLUSTER", log)
 	// Issue #4077 — seed values for the single region of the Environment CR
@@ -174,12 +200,14 @@ func main() {
 		log.Error(err, "region registry")
 		os.Exit(1)
 	}
+	ownRegion := strings.TrimSpace(os.Getenv(regions.EnvRegionID))
 	sovereignFQDN := envOr("SOVEREIGN_FQDN", hostCluster)
 	sovereignRegionRepoOwner := envOr("SOVEREIGN_REGION_REPO_OWNER", "openova")
 	sovereignRegionRepo := envOr("SOVEREIGN_REGION_REPO", "sovereign-regions")
 	// Slice F2 (#1098): namespace where federation client-secret K8s
-	// Secrets live. Defaults to the controller's own namespace so the
-	// ClusterRole `secrets:get` rule + cache scope stay minimal.
+	// Secrets live. The chart's value federationSecretNamespace sets it and
+	// gives the controller its right to get Secrets there; without the value
+	// the controller has no such right.
 	fedSecretNs := envOr("CATALYST_FEDERATION_SECRET_NAMESPACE", "catalyst-controllers")
 	// Namespace where per-Org UserAccess Claim CRs are written. Defaults
 	// to `catalyst-system` per the qa-fixtures convention. Per Inviolable
@@ -249,23 +277,16 @@ func main() {
 	tenantConsoleLBIPv4 := strings.TrimSpace(os.Getenv("CATALYST_TENANT_CONSOLE_LB_IPV4"))
 	tenantPrimaryLBIPv4 := strings.TrimSpace(os.Getenv("CATALYST_OTECH_INGRESS_IPV4"))
 
-	// The only ConfigMaps this program watches are the declarations of Git
-	// clients (SVC-638); every other one is read directly, never cached.
-	gitClientDeclared, err := labels.NewRequirement(controller.GitClientLabel, selection.Exists, nil)
+	options, err := managerOptions()
 	if err != nil {
 		log.Error(err, "git client label")
 		os.Exit(1)
 	}
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme: scheme,
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&corev1.ConfigMap{}: {Label: labels.NewSelector().Add(*gitClientDeclared)},
-		}},
-		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
-		HealthProbeBindAddress: probeAddr,
-		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "organization-controller.orgs.openova.io",
-	})
+	options.Metrics = metricsserver.Options{BindAddress: metricsAddr}
+	options.HealthProbeBindAddress = probeAddr
+	options.LeaderElection = enableLeaderElection
+	options.LeaderElectionID = "organization-controller.orgs.openova.io"
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), options)
 	if err != nil {
 		log.Error(err, "manager init")
 		os.Exit(1)
@@ -312,12 +333,13 @@ func main() {
 		log.Error(err, "the store's listener")
 		os.Exit(1)
 	}
-	iacTokens := iacbootstrap.NewOpenBaoStore(iacbootstrap.OpenBaoConfig{
+	baoCfg := iacbootstrap.OpenBaoConfig{
 		Addr:      openbaoAddr,
 		Role:      iacbootstrap.Role,
 		TokenFile: iacbootstrap.TokenFile,
 		CAFile:    envOr("OPENBAO_CA_FILE", storetls.DefaultCAFile),
-	})
+	}
+	iacTokens := iacbootstrap.NewOpenBaoStore(baoCfg)
 	// The administrator's token creates the robots; each robot mints its
 	// own token by Basic auth (Gitea refuses a token on that route).
 	iacGitea := iacbootstrap.Gitea{Client: giteaClient}
@@ -355,6 +377,8 @@ func main() {
 	}
 
 	liveKC := controller.NewLiveKeycloak(kcAddr, kcRealm, kcSAID, kcSASecret)
+	realms := controller.NewLiveOrganizationRealms(liveKC, realmsClientID, realmsSecretFile,
+		"https://auth."+sovereignFQDN, iacbootstrap.NewRegistrarStore(iacTokens, ownRegion, nil), ownRegion, regionRegistry.IDs())
 	r := &controller.Reconciler{
 		Client:                    mgr.GetClient(),
 		PodReader:                 mgr.GetAPIReader(),
@@ -364,6 +388,7 @@ func main() {
 		Log:                       log.WithName("reconciler"),
 		Keycloak:                  liveKC,
 		PerOrgRealmEnabled:        perOrgRealmEnabled,
+		Realms:                    realms,
 		AgentSpaceEnabled:         agentSpaceEnabled,
 		GiteaClient:               giteaClient,
 		GitWriter:                 gitWriter,
@@ -417,7 +442,7 @@ func main() {
 	// PartnerClient request in the Organization's namespace: the requester holds no credential
 	// at the sign-in service.
 	if perOrgRealmEnabled {
-		pcr := &controller.PartnerClientReconciler{Client: mgr.GetClient(), Keycloak: liveKC, Log: log.WithName("partnerclient")}
+		pcr := &controller.PartnerClientReconciler{Client: mgr.GetClient(), Keycloak: realms.Partners(), Log: log.WithName("partnerclient")}
 		if err := pcr.SetupWithManager(mgr); err != nil {
 			log.Error(err, "setup partnerclient")
 			os.Exit(1)
@@ -430,7 +455,7 @@ func main() {
 	// whole right at the Git server (docs/SECURITY.md section 5.5).
 	if envBoolDefaultFalse("CATALYST_GIT_CLIENTS_ENABLED") {
 		gitClients := controller.NewGitClientReconciler(r, giteaClient,
-			iacbootstrap.NewGitClientStore(iacTokens, strings.TrimSpace(os.Getenv(regions.EnvRegionID)), nil),
+			iacbootstrap.NewGitClientStore(iacTokens, ownRegion, nil),
 			log.WithName("gitclient"))
 		if err := gitClients.SetupWithManager(mgr); err != nil {
 			log.Error(err, "setup gitclient")
@@ -464,76 +489,55 @@ func main() {
 		"console_lb_ipv4", tenantConsoleLBIPv4,
 		"primary_lb_ipv4_fallback", tenantPrimaryLBIPv4)
 
-	// D35 consume-leg — subscribe to the two canonical Catalyst NATS
-	// subjects so a `tenant.created` / `order.placed` envelope nudges
-	// the matching Organization CR into a fresh Reconcile within ~50ms
-	// of the publish. Best-effort wiring: when NATS_URL is unset (e.g.
-	// Catalyst-Zero contabo path where NATS is not deployed) we log
-	// "NATS not wired" and continue — the existing 30s informer
-	// requeue fallback inside r.Reconcile keeps the controller correct.
+	// The bus. Without NATS_URL there is none (Catalyst-Zero): nothing is sent
+	// or read, and the watches of the API server alone drive the reconciler.
 	natsURL := strings.TrimSpace(os.Getenv("NATS_URL"))
-	if natsURL != "" {
-		// #5364 — publish leg: the reconciler emits the canonical
-		// `tenant.deleted` event on Org-CR finalizer teardown; the notification
-		// service removes on it what it keeps of the Organization. The
-		// publisher waits for a broker that starts later than this Pod (the
-		// kit orders no slot 07 before slot 13). An address that is no address
-		// logs + leaves the publisher nil, never fatal: the finalizer path
-		// does not need the bus.
-		if pub, err := natsbus.NewWaitingPublisher(natsURL); err != nil {
-			log.Error(err, "natsbus: no publisher — tenant.deleted emit-on-finalizer disabled (#5364); Org deletes still run the org-controller-half teardown",
-				"nats_url", natsURL)
-		} else {
-			r.TenantEventPublisher = pub
-			defer pub.Close()
-			log.Info("natsbus: tenant.deleted publish-leg wired (#5364)",
-				"nats_url", natsURL, "subject", natsbus.SubjectTenantDeleted)
+	if natsURL == "" {
+		log.Info("natsbus: NATS_URL unset — no event is sent or read")
+	} else {
+		// Both legs wait for a bus that starts later than this Pod: the kit
+		// orders no slot 07 before slot 13. Only an address that is no address
+		// is an error.
+		pub, err := natsbus.NewWaitingPublisher(natsURL)
+		if err != nil {
+			log.Error(err, "natsbus: publisher", "nats_url", natsURL)
+			os.Exit(1)
+		}
+		defer pub.Close()
+		// The end of an Organization goes through an outbox: the reconciler
+		// records it, the relay sends it until the bus has it.
+		r.Ends = controller.NewEndOutbox(mgr, os.Getenv("POD_NAMESPACE"))
+		ends := &controller.OrganizationEndReconciler{Relay: &orgend.Relay{Outbox: r.Ends, Publisher: pub}, Log: log.WithName("organization-end")}
+		if err := ends.SetupWithManager(mgr); err != nil {
+			log.Error(err, "setup organization-end")
+			os.Exit(1)
 		}
 
+		sub, err := natsbus.NewWaitingSubscriber(natsURL)
+		if err != nil {
+			log.Error(err, "natsbus: subscriber", "nats_url", natsURL)
+			os.Exit(1)
+		}
+		bridge := &controller.NATSBridge{
+			Client: mgr.GetClient(),
+			Log:    log.WithName("natsbridge"),
+		}
+		// Only events from the first start on: the informer has reconciled
+		// every Organization there is, and the stream keeps 14 days of older
+		// ones, also about Organizations whose name another one has since.
+		newOnly := natsbus.SubscribeOptions{NewOnly: true}
 		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-			sub, err := natsbus.Connect(natsURL)
-			if err != nil {
-				log.Error(err, "natsbus: connect failed — D35 consume-leg disabled",
-					"nats_url", natsURL)
-				return nil // non-fatal — informer requeue is the canonical fallback
-			}
-			bridge := &controller.NATSBridge{
-				Client: mgr.GetClient(),
-				Log:    log.WithName("natsbridge"),
-			}
-			// Only events from the first start on: the informer has reconciled
-			// every Organization there is, and the stream keeps 14 days of older
-			// ones, also about Organizations whose name another one has since.
-			newOnly := natsbus.SubscribeOptions{NewOnly: true}
-			if err := sub.Subscribe(ctx,
-				natsbus.SubjectTenantCreated,
-				"organization-controller-tenant-created",
-				bridge.HandleTenantCreated,
-				newOnly,
-			); err != nil {
-				log.Error(err, "natsbus: subscribe tenant.created failed")
-			}
-			if err := sub.Subscribe(ctx,
-				natsbus.SubjectOrderPlaced,
-				"organization-controller-order-placed",
-				bridge.HandleOrderPlaced,
-				newOnly,
-			); err != nil {
-				log.Error(err, "natsbus: subscribe order.placed failed")
-			}
-			<-ctx.Done()
-			sub.Close()
+			defer sub.Close()
+			sub.Run(ctx,
+				natsbus.Subscription{Subject: natsbus.SubjectTenantCreated, Durable: "organization-controller-tenant-created",
+					Handler: bridge.HandleTenantCreated, Options: newOnly},
+				natsbus.Subscription{Subject: natsbus.SubjectOrderPlaced, Durable: "organization-controller-order-placed",
+					Handler: bridge.HandleOrderPlaced, Options: newOnly})
 			return nil
 		})); err != nil {
 			log.Error(err, "natsbus: add runnable failed")
 			os.Exit(1)
 		}
-		log.Info("natsbus: D35 consume-leg wired",
-			"nats_url", natsURL,
-			"subjects", []string{natsbus.SubjectTenantCreated, natsbus.SubjectOrderPlaced},
-		)
-	} else {
-		log.Info("natsbus: NATS_URL unset — D35 consume-leg disabled (informer-requeue fallback only)")
 	}
 
 	// CTL-120 — the placeholder of the fleet intent path. The Kustomization

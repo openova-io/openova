@@ -78,27 +78,32 @@ const staleProvisionTimeout = 30 * time.Minute
 func (h *Handler) StartConsumer(ctx context.Context, consumer events.BrokerSubscriber) error {
 	slog.Info("starting provisioning event consumer")
 	return consumer.Subscribe(ctx, func(event *events.Event) error {
-		switch event.Type {
-		case "order.placed":
-			return h.handleOrderPlaced(ctx, event)
-		case "tenant.created":
-			// TBD-C16 (#1722): voucher-accept → Organization CR.
-			// organization-controller fans out vCluster + Keycloak
-			// group + Gitea org + UserAccess from the CR. Closes the
-			// D29 zero-touch convergence gap that left orgs in a
-			// stuck "tenant row exists, no controller artefacts" state.
-			return h.handleTenantCreated(ctx, event)
-		case "tenant.app_install_requested":
-			return h.handleAppInstallRequested(ctx, event)
-		case "tenant.app_uninstall_requested":
-			return h.handleAppUninstallRequested(ctx, event)
-		case "tenant.deleted":
-			return h.handleTenantDeleted(ctx, event)
-		default:
-			slog.Debug("ignoring event", "type", event.Type)
-		}
-		return nil
+		return h.consume(ctx, event, h.dispatch)
 	})
+}
+
+// dispatch hands a received event to its handler.
+func (h *Handler) dispatch(ctx context.Context, event *events.Event) error {
+	switch event.Type {
+	case "order.placed":
+		return h.handleOrderPlaced(ctx, event)
+	case "tenant.created":
+		// TBD-C16 (#1722): voucher-accept → Organization CR.
+		// organization-controller fans out vCluster + Keycloak
+		// group + Gitea org + UserAccess from the CR. Closes the
+		// D29 zero-touch convergence gap that left orgs in a
+		// stuck "tenant row exists, no controller artefacts" state.
+		return h.handleTenantCreated(ctx, event)
+	case "tenant.app_install_requested":
+		return h.handleAppInstallRequested(ctx, event)
+	case "tenant.app_uninstall_requested":
+		return h.handleAppUninstallRequested(ctx, event)
+	case "tenant.deleted":
+		return h.handleTenantDeleted(ctx, event)
+	default:
+		slog.Debug("ignoring event", "type", event.Type)
+	}
+	return nil
 }
 
 // day-2 events share a small shape; keeping them in one struct.
@@ -176,8 +181,10 @@ func day2Key(key, eventID string) string {
 //	the Job is completed  a duplicate: nil, nothing runs
 //	the Job is held       error: the event comes again
 //
-// A failure that nobody takes leaves the Job open too: the event comes again,
-// so the Organization's record always hears how the change ended.
+// A failure that the store does not keep leaves the Job open too, and one that
+// the broker does not take waits in the outbox: in both cases the event comes
+// again (consume), so the Organization's record always hears how the change
+// ended.
 //
 // failed is the payload of provision.app_failed; "error" is added.
 func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string, fresh *store.Job, failed map[string]any, tail func(*store.Job)) error {
@@ -218,13 +225,13 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 		}
 		reason = fmt.Sprintf("catalyst-api did not commit the change in the %v after it was asked for; its last answer: %s", Day2GiveUpAfter, reason)
 	}
+	setJobStep(job, 0, "failed", reason)
+	endJob(job, "failed", reason)
 	failed["error"] = reason
-	if err := h.sendEvent("provision.app_failed", data.TenantID, failed); err != nil {
-		h.markJobStep(ctx, job, 0, "pending", reason)
-		return fmt.Errorf("the failure of the %s of %s is not announced: %w", op, data.AppSlug, err)
+	if err := h.publishEvent(ctx, "provision.app_failed", data.TenantID, failed, endOfJob(job)); err != nil {
+		h.markJobStep(ctx, job, 0, "pending", reason) // open for the event that comes again
+		return fmt.Errorf("the failure of the %s of %s is not kept: %w", op, data.AppSlug, err)
 	}
-	h.markJobStep(ctx, job, 0, "failed", reason)
-	h.finalizeJob(ctx, job, "failed", reason)
 	return nil
 }
 
@@ -238,7 +245,7 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 //
 // Preemption (issue #99): the async waiter registers its cancel func in
 // h.day2Cancels under the tenant slug. handleTenantDeleted calls
-// CancelAllFor(slug) at the top of teardown so in-flight waits for a doomed
+// CancelAllFor(slug, id) once the Organization is deleted so in-flight waits for a doomed
 // tenant stop immediately instead of polling a terminating namespace.
 func (h *Handler) runInstallJob(ctx context.Context, data appChangeData) error {
 	return h.runDay2Job(ctx, data, "install", h.newInstallJob(ctx, data), day2Outcome(data, "install"),
@@ -267,10 +274,10 @@ func day2Outcome(data appChangeData, op string) map[string]any {
 // A tail that panics ends like any other: the panic is logged and the change
 // gets its outcome, so no app stays "installing" for ever.
 func (h *Handler) launchDay2Tail(data appChangeData, job *store.Job) {
-	waitCtx, cancel := h.day2Cancels.Register(context.Background(), data.TenantSlug, job.ID)
+	waitCtx, cancel := h.day2Cancels.Register(context.Background(), data.TenantSlug, data.TenantID, job.ID)
 	uninstall := job.Kind == "uninstall"
 	go func() {
-		// The end may not have been taken, or not written to the Job.
+		// The end may not have been kept, or not have left.
 		defer h.resumeLater(context.Background())
 		defer cancel()
 		defer h.day2Cancels.Unregister(data.TenantSlug, job.ID)
@@ -305,37 +312,50 @@ const day2ResumeAfter = day2AttemptLease + 5*time.Minute
 // when the lease of every other one has. A tail writes to its Job at least
 // every 10 minutes (one product's wait), so a Job that did not move for
 // day2AttemptLease has none. A tail of this process that leaves its Job running
-// sets its own timer (launchDay2Tail); nothing reads the Jobs in a loop. Two
-// processes that take the same Job in the same moment both wait and both
-// report with the same request number: the record keeps the outcome that comes
-// last, which is the same one when both waits end alike. A Job that is taken
-// over is only waited for and announced: catalyst-api is not asked again, so
-// two processes never carry out one change here (TakeAbandonedJob).
+// sets its own timer (launchDay2Tail); nothing reads the Jobs in a loop. Of
+// two processes one takes a Job (TakeAbandonedJob). It is only waited for and
+// announced: catalyst-api is not asked again. Should the first wait still run
+// after all, both report with the same request number, and the Organization's
+// record keeps the outcome that comes first.
 func (h *Handler) ResumeDay2Jobs(ctx context.Context) {
 	h.resumeLater(ctx)
 	h.resumeAbandonedJobs(ctx)
 }
 
 // resumeLater looks for abandoned Jobs once, when the lease of a Job that
-// moved just now has passed.
+// moved just now has passed. The end of a wait that has not left yet, or that
+// the store has not kept, gets a notice then, and another look later for as long
+// as it waits: no received event brings it again, and a broker that refuses
+// while its connection stays gives no notice.
 func (h *Handler) resumeLater(ctx context.Context) {
 	after := h.after
 	if after == nil {
 		after = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	}
-	after(day2ResumeAfter, func() { h.resumeAbandonedJobs(ctx) })
+	after(day2ResumeAfter, func() {
+		set := h.resumeAbandonedJobs(ctx)
+		if ctx.Err() != nil || !h.held.Load() && !h.unkept.waits() {
+			return
+		}
+		h.Wake.Notice()
+		if !set {
+			h.resumeLater(ctx)
+		}
+	})
 }
 
-func (h *Handler) resumeAbandonedJobs(ctx context.Context) {
+// resumeAbandonedJobs takes over every abandoned Job. It answers whether it set
+// a later look itself, because the Jobs cannot be read now.
+func (h *Handler) resumeAbandonedJobs(ctx context.Context) bool {
 	for ctx.Err() == nil {
 		job, err := h.jobs().TakeAbandonedJob(ctx, time.Now().UTC().Add(-day2AttemptLease))
 		if err != nil {
 			slog.Error("day-2 change: the abandoned Jobs cannot be read", "error", err)
 			h.resumeLater(ctx)
-			return
+			return true
 		}
 		if job == nil {
-			return
+			return false
 		}
 		slog.Warn("day-2 change: an abandoned wait is taken over", "tenant", job.TenantSlug, "app", job.AppSlug, "job_id", job.ID)
 		h.launchDay2Tail(appChangeData{
@@ -343,6 +363,7 @@ func (h *Handler) resumeAbandonedJobs(ctx context.Context) {
 			DeployIDs: job.DeployIDs, DeploySlugs: job.DeploySlugs, AppRequest: job.AppRequest,
 		}, job)
 	}
+	return false
 }
 
 // cancelDay2 ends the Job of a wait that the deletion of its Organization
@@ -355,17 +376,27 @@ func (h *Handler) cancelDay2(ctx context.Context, job *store.Job) {
 	h.finalizeJob(ctx, job, "failed", reason)
 }
 
-// failInstall announces that slug, a product of the install, did not come up,
-// and then ends the Job. An announcement that nobody took leaves the Job
-// running: resumeLater repeats the tail.
+// tellEnd tells the end of a committed change: the end of the Job and its event
+// are kept as one row of the outbox, which writes the one and sends the other
+// (outbox.go). A row the store refuses leaves the Job running, and the end is
+// kept at the next notice (persist); when this process is gone by then,
+// resumeLater repeats the tail. The first end that is kept stays the end.
+// publish names its event type itself, where the guard of the event subjects
+// reads it.
+func (h *Handler) tellEnd(job *store.Job, publish func() error) {
+	h.persist(job.Kind+" "+job.ID, publish)
+}
+
+// failInstall ends the Job because slug, a product of the install, did not
+// come up, and tells it (tellEnd).
 func (h *Handler) failInstall(ctx context.Context, data appChangeData, job *store.Job, slug, reason string) {
 	failed := day2Outcome(data, "install")
 	failed["app_slug"], failed["error"] = slug, reason
-	if err := h.sendEvent("provision.app_failed", data.TenantID, failed); err != nil {
-		return
-	}
-	h.markJobStep(ctx, job, 1, "failed", reason)
-	h.finalizeJob(ctx, job, "failed", reason)
+	setJobStep(job, 1, "failed", reason)
+	endJob(job, "failed", reason)
+	h.tellEnd(job, func() error {
+		return h.publishEvent(ctx, "provision.app_failed", data.TenantID, failed, endOfJob(job))
+	})
 }
 
 // waitAndFinalizeInstall runs the async tail of an install job: wait for each
@@ -391,7 +422,9 @@ func (h *Handler) waitAndFinalizeInstall(ctx context.Context, data appChangeData
 		ready = h.waitForVclusterApp
 	}
 	for _, slug := range waitSlugs {
-		if err := ready(ctx, hostNS, slug, 10*time.Minute); err != nil {
+		if err := ready(ctx, hostNS, slug, appReadyTimeout, func(sentence string) {
+			h.markJobStep(ctx, job, 1, "running", sentence)
+		}); err != nil {
 			if ctx.Err() != nil {
 				slog.Warn("day-2 install: wait canceled — tenant delete preempted",
 					"tenant", data.TenantSlug, "app", slug, "job_id", job.ID)
@@ -407,12 +440,12 @@ func (h *Handler) waitAndFinalizeInstall(ctx context.Context, data appChangeData
 			slog.Error("update job step", "job_id", job.ID, "idx", 1, "error", err)
 		}
 	}
-	if err := h.sendEvent("provision.app_ready", data.TenantID, day2Outcome(data, "install")); err != nil {
-		return // resumeLater repeats the tail.
-	}
-	h.markJobStep(ctx, job, 1, "completed", "ok")
-	h.markJobStep(ctx, job, 2, "completed", "ok")
-	h.finalizeJob(ctx, job, "succeeded", "")
+	setJobStep(job, 1, "completed", "ok")
+	setJobStep(job, 2, "completed", "ok")
+	endJob(job, "succeeded", "")
+	h.tellEnd(job, func() error {
+		return h.publishEvent(ctx, "provision.app_ready", data.TenantID, day2Outcome(data, "install"), endOfJob(job))
+	})
 
 	slog.Info("day-2 install completed (async)", "tenant", data.TenantSlug, "app", data.AppSlug)
 }
@@ -482,15 +515,14 @@ func (h *Handler) waitAndFinalizeUninstall(ctx context.Context, data appChangeDa
 	h.endUninstall(ctx, data, job, "ok")
 }
 
-// endUninstall announces the removal and then ends the Job. An announcement
-// that nobody took leaves the Job running: resumeLater repeats the tail.
+// endUninstall ends the Job of a removal and tells it (tellEnd).
 func (h *Handler) endUninstall(ctx context.Context, data appChangeData, job *store.Job, waited string) {
-	if err := h.sendEvent("provision.app_removed", data.TenantID, day2Outcome(data, "uninstall")); err != nil {
-		return
-	}
-	h.markJobStep(ctx, job, 1, "completed", waited)
-	h.markJobStep(ctx, job, 2, "completed", "ok")
-	h.finalizeJob(ctx, job, "succeeded", "")
+	setJobStep(job, 1, "completed", waited)
+	setJobStep(job, 2, "completed", "ok")
+	endJob(job, "succeeded", "")
+	h.tellEnd(job, func() error {
+		return h.publishEvent(ctx, "provision.app_removed", data.TenantID, day2Outcome(data, "uninstall"), endOfJob(job))
+	})
 	slog.Info("day-2 uninstall completed (async)", "tenant", data.TenantSlug, "app", data.AppSlug)
 }
 
@@ -591,36 +623,62 @@ func (h *Handler) waitForVclusterAppGone(ctx context.Context, namespace, appSlug
 type tenantDeletedData struct {
 	ID   string `json:"id"`
 	Slug string `json:"slug"`
+	// TenantID is set by the Organization controller alone, whose id is the
+	// slug: the label openova.io/tenant-id of the Organization that is gone.
+	// Empty: that Organization carried no such label.
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
-// handleTenantDeleted removes what a deleted tenant owns, then reports it
-// removed:
+// organizationController is the source of the tenant.deleted events that
+// report a deletion the control plane has done. Every other source orders one.
+const organizationController = "organization-controller"
+
+// deletionFailedSentence is what the customer reads when the deletion of an
+// Organization is refused (the console shows it). The reason stays in the log.
+const deletionFailedSentence = "This Organization could not be deleted and is still running. Contact the administrator."
+
+// handleTenantDeleted handles the two meanings of tenant.deleted.
+//
+// From the Organization controller it is a REPORT: the Organization is gone.
+// Nothing is left to order, so catalyst-api is not called and nothing is
+// reported removed; the in-flight day-2 waits of that Organization's own
+// record (the slug, and the id its label carried) are canceled. A report
+// without that id touches nothing: the name may be a newer Organization's.
+//
+// From the tenant service it is an ORDER: remove what the deleted tenant owns,
+// then report it removed:
 //
 //  0. Refuse an id and a slug that are not one Organization (namesItsOwn).
-//  1. Preempt the in-flight day-2 waits of the tenant (issue #99).
-//  2. Delete the Organization through catalyst-api's internal route
+//  1. Delete the Organization through catalyst-api's internal route
 //     (deleteOrganization), the path that owns it: its file and its
 //     Environments' files go in one commit, and the Organization controller
 //     removes the `<slug>` namespace, the vCluster and the Applications.
-//  3. Only when catalyst-api answered done (or absent), emit
+//     The call carries the record's id; catalyst-api removes nothing when the
+//     Organization of that slug has another id.
+//  2. When catalyst-api answered done, absent, or that another record made the
+//     Organization of the name (nothing of this one stands), preempt the
+//     in-flight day-2 waits of the tenant (issue #99).
+//  3. Only then, emit
 //     provision.tenant_removed: the tenant service hard-deletes the record on
 //     that event, never before.
 //
 // A transient answer (transientChange: catalyst-api down, old, 5xx) returns
 // the error, so the event is not acknowledged and comes again with backoff,
 // until Day2GiveUpAfter has passed since the deletion was asked for. A final
-// refusal, or the bound reached, keeps the record and logs the reason; no
-// tenant_removed is emitted for an Organization that is still there.
+// refusal, or the bound reached, keeps the record: failDeletion counts it and
+// tells the tenant service, so that the customer reads that the Organization
+// still runs. No tenant_removed is emitted for an Organization that is still
+// there.
 //
-// Only the tenant service's event does this: its id is the Organization's
-// record, which catalyst-api compares. The Organization controller sends the
-// type too, with the slug as id, once the Organization is going already; an
-// Organization without a record has nothing to compare, so that event, late or
-// repeated, would delete a newer one of the same name.
+// The event also comes again while the broker refuses tenant_removed or
+// tenant_failed. Then the order is answered already and is not carried out a
+// second time (answered).
+//
+// Only the tenant service's event orders a deletion: its id is the
+// Organization's record, which catalyst-api compares. The controller's report
+// carries the slug as id and comes again, so taken as an order, late or
+// repeated, it would delete a newer Organization of the same name.
 func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) error {
-	if event.Source == "organization-controller" {
-		return nil
-	}
 	var data tenantDeletedData
 	if err := json.Unmarshal(event.Data, &data); err != nil {
 		slog.Error("failed to unmarshal tenant.deleted data", "error", err)
@@ -630,6 +688,17 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 		slog.Warn("tenant.deleted rejected — missing or malformed slug",
 			"tenant_id", data.ID, "slug", data.Slug)
 		return nil // #105
+	}
+	if event.Source == organizationController {
+		n := h.day2Cancels.CancelAllFor(data.Slug, data.TenantID)
+		slog.Info("tenant.deleted received — the Organization is gone; its in-flight day-2 jobs are canceled",
+			"tenant_id", data.TenantID, "slug", data.Slug, "canceled", n)
+		return nil
+	}
+	for _, answer := range []string{"provision.tenant_removed", "provision.tenant_failed"} {
+		if done, err := h.answered(ctx, answer); err != nil || done {
+			return err
+		}
 	}
 	own, err := h.namesItsOwn(ctx, data)
 	if err != nil {
@@ -642,20 +711,17 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 	}
 	slog.Info("tenant.deleted received — tearing down", "tenant_id", data.ID, "slug", data.Slug)
 
-	// Preempt any in-flight day-2 waits for this tenant (issue #99). A wait
-	// polling a terminating namespace would just burn 10 min returning its
-	// own "not ready" error; canceling lets those goroutines exit right away
-	// and marks their jobs as canceled rather than silently timed-out.
-	if n := h.day2Cancels.CancelAllFor(data.Slug); n > 0 {
-		slog.Info("teardown: preempted in-flight day-2 jobs",
-			"slug", data.Slug, "canceled", n)
-	}
-
 	if h.OrganizationAPI == nil {
 		slog.Error("teardown: tenant not removed: the catalyst-api client is not configured", "slug", data.Slug)
 		return errors.New("tenant.deleted: the catalyst-api client is not configured")
 	}
-	if err := h.OrganizationAPI.deleteOrganization(ctx, data.Slug, data.ID); err != nil {
+	err = h.OrganizationAPI.deleteOrganization(ctx, data.Slug, data.ID)
+	if ofAnotherRecord(err) {
+		slog.Warn("teardown: another record made the Organization of the name; it stays, and this record goes",
+			"tenant_id", data.ID, "slug", data.Slug)
+		err = nil
+	}
+	if err != nil {
 		if transientChange(err) && time.Since(event.Timestamp) < Day2GiveUpAfter {
 			slog.Warn("teardown: catalyst-api did not delete the Organization yet; the event comes again", "slug", data.Slug, "error", err)
 			return err
@@ -665,15 +731,25 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 			reason = fmt.Sprintf("catalyst-api did not delete the Organization in the %s after it was asked for; its last answer: %v", Day2GiveUpAfter, err)
 		}
 		slog.Error("teardown: tenant not removed, its record stays", "slug", data.Slug, "reason", reason)
-		return nil
+		return h.failDeletion(ctx, data)
 	}
 
-	h.publishEvent(ctx, "provision.tenant_removed", data.ID, map[string]string{
+	// Preempt the in-flight day-2 waits for this tenant (issue #99). A wait
+	// polling a terminating namespace would just burn 10 min returning its
+	// own "not ready" error; canceling lets those goroutines exit right away
+	// and marks their jobs as canceled rather than silently timed-out. Only
+	// after the deletion: a refused deletion leaves the Organization's work
+	// alone.
+	if n := h.day2Cancels.CancelAllFor(data.Slug, data.ID); n > 0 {
+		slog.Info("teardown: preempted in-flight day-2 jobs",
+			"slug", data.Slug, "canceled", n)
+	}
+
+	slog.Info("teardown: tenant removed", "slug", data.Slug)
+	return h.publishEvent(ctx, "provision.tenant_removed", data.ID, map[string]string{
 		"id":   data.ID,
 		"slug": data.Slug,
 	})
-	slog.Info("teardown: tenant removed", "slug", data.Slug)
-	return nil
 }
 
 // namesItsOwn: the id and the slug of a deletion belong to one Organization. The
@@ -686,6 +762,29 @@ func (h *Handler) namesItsOwn(ctx context.Context, data tenantDeletedData) (bool
 	return len(launches) == 0 || slices.ContainsFunc(launches, func(p store.Provision) bool {
 		return p.Subdomain == data.Slug
 	}), nil
+}
+
+// failDeletion reports that the deletion ordered for data was not done:
+// provision.tenant_failed with the action "delete" and the sentence for the
+// customer, never the reason. An event that cannot be kept is returned, so the
+// order comes again and the customer is told then.
+func (h *Handler) failDeletion(ctx context.Context, data tenantDeletedData) error {
+	if err := h.publishEvent(ctx, "provision.tenant_failed", data.ID, map[string]string{
+		"tenant_id": data.ID,
+		"slug":      data.Slug,
+		"action":    "delete",
+		"error":     deletionFailedSentence,
+	}); err != nil {
+		return fmt.Errorf("tenant.deleted: the failed deletion is not reported yet: %w", err)
+	}
+	h.failedDeletions.Add(1)
+	return nil
+}
+
+// FailedDeletionCount is the number of ordered deletions of an Organization
+// that were refused or given up since this process started.
+func (h *Handler) FailedDeletionCount() uint64 {
+	return h.failedDeletions.Load()
 }
 
 func (h *Handler) handleOrderPlaced(ctx context.Context, event *events.Event) error {
@@ -703,11 +802,11 @@ func (h *Handler) handleOrderPlaced(ctx context.Context, event *events.Event) er
 		slog.Error("order.placed rejected — invalid subdomain",
 			"tenant_id", data.TenantID, "subdomain", data.Subdomain,
 			"expected", "[a-z][a-z0-9-]{2,30}")
-		h.publishEvent(ctx, "provision.tenant_failed", data.TenantID, map[string]string{
+		// Acked once this is out; redelivery won't help a bad payload.
+		return h.publishEvent(ctx, "provision.tenant_failed", data.TenantID, map[string]string{
 			"tenant_id": data.TenantID,
 			"error":     "invalid subdomain: must match [a-z][a-z0-9-]{2,30}",
 		})
-		return nil // Acked; redelivery won't help a bad payload.
 	}
 	slog.Info("received order.placed event",
 		"tenant_id", data.TenantID,
@@ -826,10 +925,13 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 		return provision, err
 	}
 
-	h.publishEvent(ctx, "provision.started", tenantID, map[string]string{
+	if err := h.publishEvent(ctx, "provision.started", tenantID, map[string]string{
 		"provision_id": provision.ID,
 		"plan_id":      planID,
-	})
+	}, named("started|"+provision.ID)); err != nil {
+		h.unstarted.Store(provision.ID, true)
+		return nil, err
+	}
 
 	go h.runProvisioningWorkflow(provision.ID, tenantID, subdomain, depSlugs, appSlugs, len(provision.Steps))
 
@@ -1035,7 +1137,9 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 		wg.Add(1)
 		go func(appSlug, stepName string, stepIdx int) {
 			defer wg.Done()
-			refused, err := h.waitForOrderedApp(ctx, tenantID, hostNS, appSlug, 10*time.Minute)
+			refused, err := h.waitForOrderedApp(ctx, tenantID, hostNS, appSlug, appReadyTimeout, func(sentence string) {
+				h.markStepWithMessage(ctx, provisionID, stepIdx, stepName, "running", sentence)
+			})
 			if err != nil {
 				failed.Store(true)
 				h.failStep(ctx, provisionID, tenantID, stepIdx, stepName, err.Error())
@@ -1081,9 +1185,14 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 // --- step tracking helpers ---
 
 func (h *Handler) markStep(ctx context.Context, provisionID string, idx int, name, status string) {
+	h.markStepWithMessage(ctx, provisionID, idx, name, status, "")
+}
+
+func (h *Handler) markStepWithMessage(ctx context.Context, provisionID string, idx int, name, status, message string) {
 	step := store.ProvisionStep{
 		Name:      name,
 		Status:    status,
+		Message:   message,
 		StartedAt: time.Now().UTC(),
 	}
 	if err := h.provisions().UpdateStep(ctx, provisionID, idx, step); err != nil {
@@ -1119,12 +1228,15 @@ func (h *Handler) completeStepWithMessage(ctx context.Context, provisionID, tena
 		progress := (completed * 100) / totalSteps
 		h.updateProgress(ctx, provisionID, progress)
 
-		h.publishEvent(ctx, "provision.step", tenantID, map[string]string{
+		// A step that is not kept is only logged: the row holds the progress too.
+		if err := h.publishEvent(ctx, "provision.step", tenantID, map[string]string{
 			"provision_id": provisionID,
 			"step_index":   fmt.Sprintf("%d", idx),
 			"step_name":    name,
 			"progress":     fmt.Sprintf("%d", progress),
-		})
+		}); err != nil {
+			slog.Error("a step is not announced", "provision_id", provisionID, "step", name, "error", err)
+		}
 
 		slog.Info("provisioning step completed",
 			"provision_id", provisionID,
@@ -1156,33 +1268,24 @@ func (h *Handler) failStep(ctx context.Context, provisionID, tenantID string, id
 	slog.Error("provisioning step failed", "provision_id", provisionID, "step", name, "error", message)
 }
 
-// failProvision marks a provision and its current step as failed, publishes
-// provision.failed so downstream services can react.
+// failProvision marks a provision and its current step as failed and publishes
+// provision.failed so downstream services can react. When the launch was refused
+// or replaced its owner already has the reason, and a second one would replace
+// the true cause with a timeout: then nothing is said (writeEnd).
 func (h *Handler) failProvision(ctx context.Context, provisionID, tenantID string, stepIndex int, message string) {
-	p, err := h.provisions().GetProvision(ctx, provisionID)
-	if err != nil || p == nil {
-		slog.Error("failed to get provision for failure", "error", err)
-		return
-	}
-
-	markProvisionFailed(p, stepIndex, message)
-	ended, err := h.provisions().EndProvision(ctx, provisionID, p)
-	if err != nil {
-		slog.Error("failed to mark provision as failed", "error", err)
-	} else if !ended {
-		// The launch was refused or replaced: its owner already has the reason,
-		// and a second one would replace the true cause with a timeout.
-		slog.Info("provision failed after its end — not announced", "provision_id", provisionID, "error", message)
-		return
-	}
-	if h.overruled(ctx, p) {
-		slog.Info("provision failed for a launch that was refused or replaced — not announced", "provision_id", provisionID, "error", message)
-		return
-	}
-
-	h.publishEvent(ctx, "provision.failed", tenantID, endOfLaunch(p, map[string]string{"error": message}))
-
 	slog.Error("provisioning failed", "provision_id", provisionID, "step", stepIndex, "error", message)
+	h.persist("provision "+provisionID, func() error {
+		p, err := h.provisions().GetProvision(ctx, provisionID)
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			slog.Error("the failed provision has no record", "provision_id", provisionID)
+			return nil
+		}
+		markProvisionFailed(p, stepIndex, message)
+		return h.publishEvent(ctx, "provision.failed", tenantID, endOfLaunch(p, map[string]string{"error": message}), endOf(p))
+	})
 }
 
 // completedStepProgress returns the percent of steps that are in the terminal
@@ -1209,25 +1312,16 @@ func (h *Handler) updateProgress(ctx context.Context, provisionID string, progre
 	}
 }
 
-func (h *Handler) publishEvent(_ context.Context, eventType, tenantID string, data any) {
-	_ = h.sendEvent(eventType, tenantID, data)
-}
-
-// sendEvent publishes an event and says whether the broker took it. It logs
-// the error.
-func (h *Handler) sendEvent(eventType, tenantID string, data any) error {
+// publishEvent keeps the event in the outbox and sends it as soon as the broker
+// takes it (outbox.go). An error means that it was not kept: the caller must not
+// go on as if it were said. tells names what the event tells, when that is not
+// the answer to the received event being handled.
+func (h *Handler) publishEvent(ctx context.Context, eventType, tenantID string, data any, tells ...ending) error {
 	event, err := events.NewEvent(eventType, "provisioning", tenantID, data)
 	if err != nil {
-		slog.Error("failed to create event", "type", eventType, "error", err)
-		return err
+		return fmt.Errorf("create %s: %w", eventType, err)
 	}
-	pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := h.Producer.Publish(pubCtx, topicProvisionEvents, event); err != nil {
-		slog.Error("failed to publish event", "type", eventType, "error", err)
-		return err
-	}
-	return nil
+	return h.record(ctx, event, tells)
 }
 
 // buildProvisionSteps returns the provisioning timeline exactly as the funnel

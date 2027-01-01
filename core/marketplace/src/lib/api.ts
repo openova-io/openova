@@ -13,7 +13,7 @@ import {
   type VoucherProblem,
 } from './checkoutPaymentGate';
 import { forgetVoucherCodes } from './checkoutAttempt';
-import { refusedCodeMessage } from './checkoutSignIn';
+import { signInRefusalMessage, signInUnansweredMessage } from './checkoutSignIn';
 import { endBothSessions } from './signOut';
 
 const API_BASE = '/api';
@@ -86,7 +86,7 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, { ...opts, headers });
   if (res.status === 401 && token && path !== '/auth/refresh') {
     // Try to refresh the token once, then retry the original request.
-    await refreshSession();
+    await refreshSession(token);
     const newToken = localStorage.getItem('org-token');
     if (newToken && newToken !== token) {
       const retryHeaders: Record<string, string> = {
@@ -190,6 +190,27 @@ export class RequestError extends Error {
   }
 }
 
+/** The platform cannot use the address that was typed; `message` is the sentence for the customer. */
+export class AddressRefusedError extends Error {
+  readonly status = 400;
+  constructor(message: string) {
+    super(message);
+    this.name = 'AddressRefusedError';
+  }
+}
+
+/** The sentence of a 400 `email-invalid` answer, or null when the body is anything else. */
+function addressRefusalOf(body: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const { error, detail } = (parsed ?? {}) as { error?: unknown; detail?: unknown };
+  return error === 'email-invalid' && typeof detail === 'string' && detail ? detail : null;
+}
+
 const INVALID_PROMO_PREFIX = 'invalid promo code: ';
 
 /** Why billing refused the code, from its 400 body; null when the 400 is about anything else. */
@@ -233,6 +254,8 @@ function requestError(status: number, body: string, headers?: HeaderBag): Error 
   if (missing !== null) return new InsufficientCreditError(message, missing);
   const problem = status === 400 ? voucherProblemOf(body) : null;
   if (problem !== null) return new VoucherRefusedError(message, problem);
+  const refusal = status === 400 ? addressRefusalOf(body) : null;
+  if (refusal !== null) return new AddressRefusedError(refusal);
   return new RequestError(message, status, body);
 }
 
@@ -257,14 +280,37 @@ function clearAuthTokens(): void {
 
 /**
  * Renew the session with the stored refresh token; callers at the same time
- * share one renewal, because the server spends the refresh token on use. Never
- * throws: read `org-token` afterwards.
+ * share one renewal, because the server spends the refresh token on use.
+ * `refused` is the token that is no longer good. Never throws: read
+ * `org-token` afterwards.
  */
-export function refreshSession(): Promise<void> {
+export function refreshSession(refused: string | null = localStorage.getItem('org-token')): Promise<void> {
   if (!refreshing) {
-    refreshing = tryRefresh().finally(() => { refreshing = null; });
+    refreshing = renewSession(refused).finally(() => { refreshing = null; });
   }
   return refreshing;
+}
+
+// Every page of the storefront shares one stored session, and the server
+// accepts a refresh token once. So one page renews at a time (ACC-642): the
+// others wait for the browser's lock and then find the session renewed, or
+// ended, by the page before them. A browser without Web Locks renews without
+// waiting; tryRefresh then still never ends a session that another page
+// renewed meanwhile.
+async function renewSession(refused: string | null): Promise<void> {
+  const renew = async () => {
+    const stored = localStorage.getItem('org-token');
+    if (stored && stored !== refused) return;
+    await tryRefresh();
+  };
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks) return renew();
+  try {
+    await locks.request('org-session-renewal', renew);
+  } catch {
+    // The browser gave no lock: the session stays as it is, as after a
+    // renewal that did not get through.
+  }
 }
 
 async function tryRefresh(): Promise<void> {
@@ -282,7 +328,7 @@ async function tryRefresh(): Promise<void> {
     if (res.ok) {
       const data = await res.json();
       setAuthTokens(data.token, data.refresh_token);
-    } else if (isAuthRejection(res.status)) {
+    } else if (isAuthRejection(res.status) && localStorage.getItem('org-refresh-token') === rt) {
       clearAuthTokens();
     }
     // Any other status (429, 5xx) is transient: keep the session and let the
@@ -337,24 +383,33 @@ export const getIndustries = async (): Promise<Industry[]> => {
 // state it instead of hardcoding a number that drifts (UAT row 84). Optional:
 // a server predating the field simply omits it and the client falls back.
 export const sendMagicLink = (email: string) =>
-  request<{ message: string; expires_in_sec?: number }>('/auth/magic-link', {
-    method: 'POST',
-    body: JSON.stringify({ email }),
-  });
+  codeRequest<{ message: string; expires_in_sec?: number }>('/auth/magic-link', { email }, 'code-request');
 
-// A refused code reaches the customer as a sentence; any other failure keeps its text.
-export const verifyMagicLink = async (email: string, code: string): Promise<AuthResponse> => {
+export const verifyMagicLink = (email: string, code: string) =>
+  codeRequest<AuthResponse>('/auth/verify', { email, code }, 'code-entry');
+
+/** What the sign-in page says when the code was not sent: the sentences of codeRequest. */
+export function sendCodeProblem(e: unknown): string {
+  if (e instanceof RateLimitError || e instanceof AddressRefusedError || e instanceof RequestError) return e.message;
+  return signInUnansweredMessage('code-request');
+}
+
+// Every refusal on the two sign-in code routes reaches the customer as a
+// sentence, never as a status code or a raw answer.
+async function codeRequest<T>(path: string, body: Record<string, string>, subject: 'code-request' | 'code-entry'): Promise<T> {
   try {
-    return await request<AuthResponse>('/auth/verify', {
-      method: 'POST',
-      body: JSON.stringify({ email, code }),
-    });
+    return await request<T>(path, { method: 'POST', body: JSON.stringify(body) });
   } catch (e) {
-    const sentence = e instanceof RequestError && e.status === 401 ? refusedCodeMessage(e.body) : null;
-    if (sentence) throw new RequestError(sentence, 401, (e as RequestError).body);
-    throw e;
+    if (e instanceof RateLimitError) {
+      throw new RateLimitError(rateLimitMessage({ retry_after: e.retryAfterSec }, subject), e.retryAfterSec);
+    }
+    if (e instanceof AddressRefusedError) throw e; // its message is the server's own sentence
+    if (e instanceof RequestError) {
+      throw new RequestError(signInRefusalMessage(e.status, e.body, subject), e.status, e.body);
+    }
+    throw new Error(signInUnansweredMessage(subject));
   }
-};
+}
 
 export const getMe = async (): Promise<User> => {
   const data = await request<{ user: User }>('/auth/me');
@@ -417,6 +472,78 @@ export const createTenant = async (data: CreateTenantRequest): Promise<Tenant> =
 };
 
 export const getMyOrgs = () => request<Tenant[]>('/tenant/orgs');
+
+export const getOrg = (id: string) => request<Tenant>(`/tenant/orgs/${encodeURIComponent(id)}`);
+
+const BEFORE_PAYMENT = 'before-payment';
+const correctedKey = (id: string) => `org-owner-corrected:${id}`;
+
+/** The server's own sentence in the body of a refusal, else the given one. */
+function sentenceOf(body: string, otherwise: string): string {
+  let sentence: unknown;
+  try { sentence = JSON.parse(body)?.error; } catch { /* not JSON: the other sentence */ }
+  return typeof sentence === 'string' && sentence ? sentence : otherwise;
+}
+
+/**
+ * Proves the mailbox of an address with the code mailed to it, and gives the
+ * proof: a session of that address. This browser stays signed in as it is, so
+ * the call goes past `request`, which would send and renew its own session.
+ */
+export async function proveAddress(address: string, code: string): Promise<string> {
+  const post = (path: string, body: object) => fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const failed = 'The code could not be checked just now. Please try again.';
+  const res = await post('/auth/verify', { email: address, code }).catch(() => null);
+  if (!res) throw new Error(failed);
+  if (!res.ok) throw new Error(sentenceOf(await res.text(), failed));
+  const session = (await res.json()) as AuthResponse;
+  // Only the short-lived token is needed: end the rest, best-effort.
+  void post('/auth/logout', { refresh_token: session.refresh_token }).catch(() => {});
+  return session.token;
+}
+
+/**
+ * Replaces the address of an order that the sign-in does not take, with the
+ * proof of the new mailbox. The order goes on by itself, and nothing is paid
+ * again. A refusal is thrown with the server's own sentence.
+ */
+export async function correctOwnerEmail(id: string, address: string, proof: string): Promise<Tenant> {
+  let org: Tenant;
+  try {
+    org = await request<Tenant>(`/tenant/orgs/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ owner_email: address, owner_email_proof: proof }),
+    });
+  } catch (e) {
+    if (!(e instanceof RequestError)) throw e;
+    throw new Error(sentenceOf(e.body, 'The address could not be changed just now. Please try again.'));
+  }
+  // The mark of the launch the correction started. An order that still waits
+  // for its payment is launched for the first time, without a mark.
+  const mark = org.launch_run || BEFORE_PAYMENT;
+  try { localStorage.setItem(correctedKey(id), mark); } catch { /* storage blocked: the console asks for a sign-in either way */ }
+  return org;
+}
+
+/**
+ * True when the order's address was corrected here: this browser's session
+ * still names the old one, so the console is opened with its own sign-in.
+ */
+export function ownerEmailCorrected(id: string): boolean {
+  try { return localStorage.getItem(correctedKey(id)) !== null; } catch { return false; }
+}
+
+/** The mark of the launch that the correction made here started, or '' when it started none. */
+export function correctedLaunchRun(id: string): string {
+  try {
+    const mark = localStorage.getItem(correctedKey(id));
+    return mark && mark !== BEFORE_PAYMENT ? mark : '';
+  } catch { return ''; }
+}
 
 export const checkSlug = (slug: string) =>
   request<{ available: boolean }>(`/tenant/check-slug/${encodeURIComponent(slug)}`);
@@ -728,6 +855,7 @@ export interface Tenant {
   plan_id: string;
   apps: string[];
   status: string;
+  owner_id?: string;
   // #4176 — server-authoritative console host: `console.<slug>.<parentDomain>`
   // (e.g. console.demo.omani.works). Derived server-side from the Org's chosen
   // pool parent domain; the client MUST use this for the post-checkout redirect
@@ -735,6 +863,10 @@ export interface Tenant {
   // marketplace runs on the Sovereign domain yields the wrong, unreachable host).
   console_host?: string;
   parent_domain?: string;
+  /** The sentence of an order that waits for another address of its owner (correctOwnerEmail). */
+  owner_email_problem?: string;
+  /** The mark of the launch the order is in; a later launch has a greater one, the first none. */
+  launch_run?: string;
 }
 
 export interface CheckoutRequest {
@@ -761,14 +893,18 @@ export interface CheckoutRequest {
   // The customer's own order of this same purchase that he was shown and wants
   // one more beside. Without it billing refuses the purchase as already ordered.
   besides_order?: string;
-  // The total the page showed when the customer pressed. Billing takes the order
-  // only at it, else it refuses with the new quote (changedTotal in
+  // The quote the page showed when the customer pressed: its total, the currency
+  // of it, and the version of the offer it was priced from (the usage of a grow
+  // order is billed at that offer's rates). Billing takes the order only at
+  // them, else it refuses with the new quote (changedTotal in
   // lib/checkoutAttempt.ts).
   expected_total_baisa?: number;
+  expected_currency?: string;
+  expected_offer_version?: number;
 }
 
-/** What is bought, without the Organization it is bought for and the total agreed to. */
-export type PurchaseContent = Omit<CheckoutRequest, 'tenant_id' | 'promo_code' | 'expected_total_baisa'>;
+/** What is bought, without the Organization it is bought for and the price agreed to. */
+export type PurchaseContent = Omit<CheckoutRequest, 'tenant_id' | 'promo_code' | 'expected_total_baisa' | 'expected_currency' | 'expected_offer_version'>;
 
 /** A grow ceiling on the wire: each ≥ the package's allowance, ≤ its grow ceiling. */
 export interface GrowCeilingBody {
@@ -826,6 +962,8 @@ export interface QuoteLine {
 export interface QuoteResponse {
   currency: string;
   price_source: string;
+  /** Billing's quote names it; one read from the published document does not. */
+  offer_version?: number;
   package_sku?: string;
   plan_id?: string;
   plan_amount_baisa: number;
@@ -857,6 +995,8 @@ export interface Provision {
   // pending | provisioning | completed | failed (store.Provision.Status).
   status: string;
   steps: ProvisionStep[];
+  // The mark of the launch this record watches (Tenant.launch_run).
+  launch_run?: string;
   // 0-100 rollup the provisioning service stamps as steps complete
   // (store.Provision.Progress). Optional so older payloads still decode.
   progress?: number;

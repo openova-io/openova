@@ -27,7 +27,8 @@ package main
 //	                   manifest, the way the warm-up's copy wrote it before
 //	                   24 Nov 2026 (only an index's child); -indexed
 //	                   serves it the way ghcr publishes it, an index whose
-//	                   linux/amd64 child is that manifest; -childless serves the
+//	                   linux/amd64 child is that manifest and whose linux/arm64
+//	                   child has one layer more; -childless serves the
 //	                   index while its child is unknown; -absent names a
 //	                   repository the registry lacks; -stale gives it another
 //	                   image; -no-config and -no-layer serve the manifest
@@ -72,8 +73,10 @@ func published(repo string) (string, bool) {
 var (
 	okChild     = "sha256:" + strings.Repeat("a", 64)
 	brokenChild = "sha256:" + strings.Repeat("b", 64)
+	unknownArm  = "sha256:" + strings.Repeat("d", 64)
 	stubConfig  = digestOf("{}")
 	stubLayer1  = digestOf("layer")
+	stubArm     = digestOf("arm64 layer") // only the arm64 half of a first-party index has it
 	stubLayer2  = "sha256:" + strings.Repeat("f", 64)
 	stubTiny    = "sha256:" + strings.Repeat("1", 64)
 	stubHuge    = "sha256:" + strings.Repeat("2", 64)
@@ -91,6 +94,7 @@ type stubOptions struct {
 	fillAfter                         time.Duration
 	absent, stale, indexed, childless map[string]bool
 	noConfig, noLayer                 map[string]bool
+	noArm, noArmLayer                 map[string]bool // the arm64 child, or its own layer, is absent
 	remembers, noPush                 map[string]bool
 	remembersConfig, forgets          map[string]bool
 	// noLogin: the pull-through project refuses a read with a login, as a
@@ -156,14 +160,16 @@ func (s *stub) enoughHeads(key string) chan struct{} {
 	return ch
 }
 
-func stubIndex(child string) []byte {
+func stubIndex(child, arm string) []byte {
 	b, _ := json.Marshal(map[string]any{
 		"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
 		"manifests": []map[string]any{
 			{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": child, "size": 1,
 				"platform": map[string]string{"os": "linux", "architecture": "amd64"}},
-			{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:" + strings.Repeat("d", 64), "size": 1,
+			{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": arm, "size": 1,
 				"platform": map[string]string{"os": "linux", "architecture": "arm64"}},
+			{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:" + strings.Repeat("e", 64), "size": 1,
+				"platform": map[string]string{"os": "unknown", "architecture": "unknown"}},
 		},
 	})
 	return b
@@ -297,15 +303,18 @@ func (s *stub) manifest(w http.ResponseWriter, repo, ref string) {
 			note += " (stale)"
 		}
 		image := stubManifest(note, stubLayer1)
-		sum := sha256.Sum256(image)
-		digest := "sha256:" + hex.EncodeToString(sum[:])
+		digest := digestOf(string(image))
+		half := stubManifest(note+" arm64", stubLayer1, stubArm)
+		arm := digestOf(string(half))
 		switch {
 		case s.opt.absent[repo]:
 			s.unknown(w, "MANIFEST_UNKNOWN")
+		case ref == arm && s.opt.indexed[repo] && !s.opt.noArm[repo]:
+			s.send(w, http.StatusOK, single, half)
 		case strings.HasPrefix(ref, "sha256:") && (ref != digest || s.opt.childless[repo]):
 			s.unknown(w, "MANIFEST_UNKNOWN")
 		case !strings.HasPrefix(ref, "sha256:") && (s.opt.indexed[repo] || s.opt.childless[repo]):
-			s.send(w, http.StatusOK, index, stubIndex(digest))
+			s.send(w, http.StatusOK, index, stubIndex(digest, arm))
 		default:
 			s.send(w, http.StatusOK, single, image)
 		}
@@ -326,9 +335,9 @@ func (s *stub) manifest(w http.ResponseWriter, repo, ref string) {
 	case !indexed:
 		s.unknown(w, "MANIFEST_UNKNOWN")
 	case !strings.HasPrefix(ref, "sha256:") && strings.HasSuffix(repo, "damaged/app"):
-		s.send(w, http.StatusOK, index, stubIndex(brokenChild))
+		s.send(w, http.StatusOK, index, stubIndex(brokenChild, unknownArm))
 	case !strings.HasPrefix(ref, "sha256:"):
-		s.send(w, http.StatusOK, index, stubIndex(okChild))
+		s.send(w, http.StatusOK, index, stubIndex(okChild, unknownArm))
 	case ref == okChild:
 		s.send(w, http.StatusOK, single, stubManifest("child", stubLayer1, stubLayer2))
 	default:
@@ -406,11 +415,13 @@ func (s *stub) blob(w http.ResponseWriter, r *http.Request, repo, digest string)
 		s.send(w, http.StatusOK, "application/octet-stream", []byte(strings.Repeat("x", int(stubSizes[stubTiny]))))
 		return
 	}
-	present := digest == stubConfig || digest == stubLayer1 || digest == stubLayer2
+	present := digest == stubConfig || digest == stubLayer1 || digest == stubLayer2 || digest == stubArm
 	name, first := published(repo)
 	switch {
 	case first && s.opt.absent[name]:
 		present = false
+	case first && s.opt.noArmLayer[name] && digest == stubArm:
+		present = s.stored(repo, digest)
 	case first && s.opt.noConfig[name] && digest == stubConfig:
 		present = s.stored(repo, digest)
 	case first && s.opt.forgets[name] && digest == stubLayer1:
@@ -456,8 +467,11 @@ func (s *stub) blob(w http.ResponseWriter, r *http.Request, repo, digest string)
 		return
 	}
 	body := "{}"
-	if digest == stubLayer1 {
+	switch digest {
+	case stubLayer1:
 		body = "layer"
+	case stubArm:
+		body = "arm64 layer"
 	}
 	s.send(w, http.StatusOK, "application/octet-stream", []byte(body))
 }

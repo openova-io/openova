@@ -4,7 +4,9 @@
 # taints; nothing here touches the bootstrap workers. The known behaviours of
 # this cloud (contract C6) hold by construction: no public address, the
 # security group of the facts and no rule, exactly the image of the facts, the
-# cloud's own provider and one resource type, the instance.
+# cloud's own provider. A pool without bounds is instances and nothing else; a
+# pool with bounds is a scaling group and its configuration (scaling.tf), whose
+# machines are named after the configuration instead of by index.
 
 locals {
   # The per-region facts; one that is not a JSON object decodes to no entry.
@@ -27,7 +29,11 @@ locals {
   availability_zone = var.zone != "" ? var.zone : try(local.entries[var.region_code].availability_zone, "")
   zone_label        = var.zone != "" ? var.zone : var.region_code
 
-  names = [for i in range(var.replicas) : "${var.name_prefix}-${var.pool_name}-${i}"]
+  # A pool with bounds has no instance of its own here: the group starts them.
+  bounded = var.max_replicas >= 0
+  fixed   = local.bounded ? 0 : var.replicas
+  pool_id = "${var.name_prefix}-${var.pool_name}"
+  names   = [for i in range(local.fixed) : "${local.pool_id}-${i}"]
 
   # The pool's labels, then those this module sets (and node_labels may not
   # name); the provider and region labels are those of the bootstrap workers.
@@ -92,7 +98,7 @@ locals {
   # Comment lines are dropped, as for the bootstrap workers.
   user_data = replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
     k3s_version                = var.k3s_version
-    k3s_token                  = var.k3s_token
+    k3s_token                  = local.bounded ? var.join_token : var.k3s_token
     server_url                 = local.server
     enable_unattended_upgrades = var.enable_unattended_upgrades
     enable_fail2ban            = var.enable_fail2ban
@@ -104,11 +110,12 @@ locals {
     registry_path_node_artifacts = lookup(var.variables, "REGISTRY_PATH_NODE_ARTIFACTS", "node-artifacts")
     node_labels                  = local.label_args
     node_taints                  = local.taint_args
+    provider_id                  = local.bounded
   }), "/(?m)^[ ]*#( |$).*\n/", "")
 }
 
 resource "huaweicloud_compute_instance" "node" {
-  count = var.replicas
+  count = local.fixed
 
   name              = local.names[count.index]
   image_id          = var.image_ref

@@ -122,8 +122,12 @@ func committedPlatformOwned(content []byte) bool {
 // {id}, the only way the provisioning service changes what an Organization
 // runs after its order:
 //
-//	POST   /api/v1/internal/organizations/{id}/applications            {"product": "<catalogue id>"}
-//	DELETE /api/v1/internal/organizations/{id}/applications/{product}
+//	POST   /api/v1/internal/organizations/{id}/applications?tenant=<id>            {"product": "<catalogue id>"}
+//	DELETE /api/v1/internal/organizations/{id}/applications/{product}?tenant=<id>
+//
+// <id> is the Organization's id in the tenant service: the route acts only for
+// the id the Organization's label carries, and never on the platform's own
+// Organization (owned, owner.go).
 //
 // An install commits the product's Application (ApplicationOf) as the
 // initial Applications are committed; a product the Organization already
@@ -175,6 +179,9 @@ func (rt *Route) HandleApplications(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		intent.WriteRefusal(w, err)
+		return
+	}
+	if !rt.owned(w, r, d, slug) {
 		return
 	}
 	if r.Method == http.MethodDelete {

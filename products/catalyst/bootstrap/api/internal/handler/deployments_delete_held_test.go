@@ -98,7 +98,7 @@ func TestDeleteDeployment_NoWriterBringsTheRecordBack(t *testing.T) {
 		},
 		"the reservation release": func(h *Handler, dep *Deployment) { h.releaseOrphanedReservation(dep.ID, "omani.works", "held") },
 		"the release token": func(h *Handler, dep *Deployment) {
-			if _, ok := mintReleaseToken(h, dep.ID); ok {
+			if _, err := mintReleaseToken(h, dep.ID); err == nil {
 				t.Error("a release token was minted for a removed deployment")
 			}
 		},

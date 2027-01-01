@@ -84,21 +84,23 @@ func (l *leaving) organizationDeleted(e *events.Event) error {
 		slog.Warn("the notices of a deleted Organization are not all removed; the event comes again", "organization", data.Slug, "error", err)
 		return err
 	}
-	slog.Info("the notices, types and names of a deleted Organization are removed", "organization", data.Slug)
+	slog.Info("the notices, types, names and sender domains of a deleted Organization are removed", "organization", data.Slug)
 	return nil
 }
 
 // erasureRequested handles catalyst.erasure.requested.v1.
 func (l *leaving) erasureRequested(e *events.Event) error {
 	var data struct {
-		ErasureID     string `json:"erasureId"`
-		AddressDigest string `json:"addressDigest"`
+		ErasureID     string   `json:"erasureId"`
+		AddressDigest string   `json:"addressDigest"`
+		PhoneDigests  []string `json:"phoneDigests"`
+		NameDigests   []string `json:"nameDigests"`
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), leavingTimeout)
 	defer cancel()
 	err := store.ErrMalformedErasure
 	if json.Unmarshal(e.Data, &data) == nil {
-		err = l.notices.Erase(ctx, data.ErasureID, data.AddressDigest)
+		err = l.notices.Erase(ctx, data.ErasureID, store.Person{Address: data.AddressDigest, Phones: data.PhoneDigests, Names: data.NameDigests})
 	}
 	switch {
 	case errors.Is(err, store.ErrMalformedErasure):

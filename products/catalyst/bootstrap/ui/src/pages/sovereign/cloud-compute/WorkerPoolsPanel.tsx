@@ -1,7 +1,8 @@
 /**
  * WorkerPoolsPanel — the added node pools of the Sovereign (SOV-710), under
- * the Node Pools list. A pool is added from the panel's button, its count is
- * changed and it is removed from its row; each is one commit to the pool's
+ * the Node Pools list. A pool is added from the panel's button, its size (a
+ * fixed count, or bounds between which the autoscaler counts) is changed and
+ * it is removed from its row; each is one commit to the pool's
  * file in the primary region's folder, which the composition applies on its
  * next reconcile. The panel shows what Git holds: the machines follow, and
  * the list above shows them once they join.
@@ -11,14 +12,16 @@ import { useState } from 'react'
 import { ModalShell } from '@/components/CrudModals/_shared'
 import {
   addPool,
+  boundsProblem,
   countProblem,
   poolNameProblem,
   removePool,
   sentenceOf,
-  setPoolCount,
+  setPoolSize,
   useWorkerPools,
   useWorkerPoolsRefresh,
   type PoolCommit,
+  type PoolSize,
   type WorkerPool,
   type WorkerPools,
 } from './workerPools.api'
@@ -40,6 +43,9 @@ function addBlocked(p: WorkerPools): string {
 /** Why a pool is not removed now, or '' when it may be. */
 function removeBlocked(p: WorkerPools, pool: WorkerPool): string {
   if (pool.error) return ''
+  if (pool.bounds && pool.bounds.max !== 0 && (p.primary === '' || pool.region === p.primary)) {
+    return 'Set both bounds to 0 and wait for the nodes to leave before removing the pool.'
+  }
   if (pool.replicas !== 0 && (p.primary === '' || pool.region === p.primary)) {
     return 'Set the count to 0 and wait for the nodes to leave before removing the pool.'
   }
@@ -117,14 +123,14 @@ export function WorkerPoolsPanel() {
                         <td className="cloud-list-cell cloud-list-cell-mono">{pool.flavor}</td>
                         <td className="cloud-list-cell">{pool.zone || 'the region’s'}</td>
                         <td className="cloud-list-cell" data-testid={`${TEST_ID}-row-${pool.region}-${pool.name}-count`}>
-                          {pool.replicas}
+                          {pool.bounds ? `${pool.bounds.min} to ${pool.bounds.max}, set by the autoscaler` : pool.replicas}
                         </td>
                       </>
                     )}
                     <td className="cloud-list-cell">
                       {pool.error ? null : (
                         <button type="button" className={button} data-testid={`${TEST_ID}-row-${pool.region}-${pool.name}-scale`} onClick={() => setDialog({ kind: 'count', pool })}>
-                          Set count
+                          {pool.bounds ? 'Set bounds' : 'Set count'}
                         </button>
                       )}{' '}
                       <button
@@ -150,7 +156,7 @@ export function WorkerPoolsPanel() {
           </p>
         ) : null}
         {dialog?.kind === 'add' ? <AddDialog pools={p} onClose={() => setDialog(null)} onDone={onCommitted('Pool added')} /> : null}
-        {dialog?.kind === 'count' ? <CountDialog pools={p} pool={dialog.pool} onClose={() => setDialog(null)} onDone={onCommitted(`Count of ${dialog.pool.name} set`)} /> : null}
+        {dialog?.kind === 'count' ? <CountDialog pools={p} pool={dialog.pool} onClose={() => setDialog(null)} onDone={onCommitted(`${dialog.pool.bounds ? 'Bounds' : 'Count'} of ${dialog.pool.name} set`)} /> : null}
         {dialog?.kind === 'remove' ? <RemoveDialog pool={dialog.pool} onClose={() => setDialog(null)} onDone={onCommitted(`Pool ${dialog.pool.name} removed`)} /> : null}
       </>
     )
@@ -160,7 +166,7 @@ export function WorkerPoolsPanel() {
     <section data-testid={TEST_ID} className="my-3 space-y-2">
       <h2 className="text-sm font-semibold">Added pools</h2>
       <p className="text-xs text-[var(--color-text-dim)]">
-        A pool is a file in the primary region’s folder of this Sovereign’s Git. Adding it, changing its count and removing it are each one commit; the machines follow on the next reconcile.
+        A pool is a file in the primary region’s folder of this Sovereign’s Git. Adding it, changing its size and removing it are each one commit; the machines follow on the next reconcile.
       </p>
       {body}
     </section>
@@ -199,23 +205,67 @@ function Failed({ text }: { text: string }) {
   ) : null
 }
 
+/** The inputs of a size as typed. */
+interface TypedSize {
+  scaled: boolean
+  count: string
+  min: string
+  max: string
+}
+
+function sizeOf(t: TypedSize): PoolSize {
+  return t.scaled ? { bounds: { min: Number(t.min), max: Number(t.max) } } : { count: Number(t.count) }
+}
+
+function sizeProblem(t: TypedSize, most: number): string {
+  return t.scaled ? boundsProblem(t.min, t.max, most) : countProblem(t.count, most)
+}
+
+/** The count of a fixed pool, or the two bounds of a scaled one. */
+function SizeFields({ value, most, onChange }: { value: TypedSize; most: number; onChange: (t: TypedSize) => void }) {
+  const inputs = value.scaled
+    ? ([
+        ['min', 'Smallest size'],
+        ['max', 'Largest size'],
+      ] as const)
+    : ([['count', 'Count']] as const)
+  return (
+    <>
+      {inputs.map(([key, text]) => (
+        <label key={key} className="block">
+          <span className={label}>
+            {text} (0 to {most})
+          </span>
+          <input
+            data-testid={`${TEST_ID}-${key}`}
+            className={field}
+            inputMode="numeric"
+            value={value[key]}
+            onChange={(e) => onChange({ ...value, [key]: e.target.value })}
+          />
+        </label>
+      ))}
+    </>
+  )
+}
+
 function AddDialog({ pools, onClose, onDone }: DialogProps & { pools: WorkerPools }) {
   const [name, setName] = useState('')
   const [flavor, setFlavor] = useState(pools.flavors[0] ?? '')
   const [zone, setZone] = useState('')
-  const [count, setCount] = useState('1')
+  const [size, setSize] = useState<TypedSize>({ scaled: false, count: '1', min: '1', max: '2' })
   const w = useWrite(onDone, onClose)
-  const problem = poolNameProblem(name) || (flavor.trim() === '' ? 'Name the machine type of the pool.' : '') || countProblem(count, pools.maxReplicas)
+  const problem = poolNameProblem(name) || (flavor.trim() === '' ? 'Name the machine type of the pool.' : '') || sizeProblem(size, pools.maxReplicas)
   return (
     <ModalShell
       id="pool-add"
       open
       title="Add pool"
-      subtitle={`In region ${pools.primary}. The machine type and zone are fixed once the pool is added.`}
+      subtitle={`In region ${pools.primary}. The machine type, the zone and whether the autoscaler sizes it are fixed once the pool is added.`}
       onClose={onClose}
       primary={{
         label: 'Add',
-        onClick: () => void w.run(() => addPool(pools.primary, name, flavor.trim(), zone.trim(), Number(count))),
+        onClick: () => void w.run(() => addPool(pools.primary, name, flavor.trim(), zone.trim(), sizeOf(size))),
         loading: w.busy,
         disabled: w.busy || problem !== '',
       }}
@@ -244,11 +294,18 @@ function AddDialog({ pools, onClose, onDone }: DialogProps & { pools: WorkerPool
           <span className={label}>Zone (empty: the region’s)</span>
           <input data-testid={`${TEST_ID}-zone`} className={field} value={zone} onChange={(e) => setZone(e.target.value)} />
         </label>
-        <label className="block">
-          <span className={label}>Count (0 to {pools.maxReplicas})</span>
-          <input data-testid={`${TEST_ID}-count`} className={field} inputMode="numeric" value={count} onChange={(e) => setCount(e.target.value)} />
-        </label>
-        {problem && (name !== '' || count !== '1') ? (
+        {pools.bounds ? (
+          <label className="flex items-center gap-2">
+            <input type="checkbox" data-testid={`${TEST_ID}-scaled`} checked={size.scaled} onChange={(e) => setSize({ ...size, scaled: e.target.checked })} />
+            <span className="text-xs">Add and remove machines by need, between two bounds</span>
+          </label>
+        ) : pools.boundsRefused ? (
+          <p data-testid={`${TEST_ID}-bounds-refused`} className="text-xs text-[var(--color-text-dim)]">
+            {pools.boundsRefused}
+          </p>
+        ) : null}
+        <SizeFields value={size} most={pools.maxReplicas} onChange={setSize} />
+        {problem && (name !== '' || size.count !== '1' || size.scaled) ? (
           <p data-testid={`${TEST_ID}-problem`} className="text-xs">
             {problem}
           </p>
@@ -260,29 +317,35 @@ function AddDialog({ pools, onClose, onDone }: DialogProps & { pools: WorkerPool
 }
 
 function CountDialog({ pools, pool, onClose, onDone }: DialogProps & { pools: WorkerPools; pool: WorkerPool }) {
-  const [count, setCount] = useState(String(pool.replicas))
+  const [size, setSize] = useState<TypedSize>({
+    scaled: pool.bounds !== undefined,
+    count: String(pool.replicas),
+    min: String(pool.bounds?.min ?? 0),
+    max: String(pool.bounds?.max ?? 0),
+  })
   const w = useWrite(onDone, onClose)
-  const problem = countProblem(count, pools.maxReplicas)
+  const problem = sizeProblem(size, pools.maxReplicas)
   return (
     <ModalShell
       id="pool-count"
       open
-      title={`Set the count of ${pool.name}`}
-      subtitle="A lower count removes machines without draining them first."
+      title={`Set the ${size.scaled ? 'bounds' : 'count'} of ${pool.name}`}
+      subtitle={
+        size.scaled
+          ? 'Between the bounds the autoscaler drains a machine before it removes it. A largest size below the number of machines that run removes the rest without draining them.'
+          : 'A lower count removes machines without draining them first.'
+      }
       onClose={onClose}
       primary={{
         label: 'Save',
-        onClick: () => void w.run(() => setPoolCount(pool.region, pool.name, Number(count))),
+        onClick: () => void w.run(() => setPoolSize(pool, sizeOf(size))),
         loading: w.busy,
         disabled: w.busy || problem !== '',
       }}
       secondary={{ label: 'Cancel', onClick: onClose }}
     >
       <div className="space-y-2 text-sm">
-        <label className="block">
-          <span className={label}>Count (0 to {pools.maxReplicas})</span>
-          <input data-testid={`${TEST_ID}-count`} className={field} inputMode="numeric" value={count} onChange={(e) => setCount(e.target.value)} />
-        </label>
+        <SizeFields value={size} most={pools.maxReplicas} onChange={setSize} />
         {problem ? (
           <p data-testid={`${TEST_ID}-problem`} className="text-xs">
             {problem}

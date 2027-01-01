@@ -13,6 +13,10 @@
 // and a pause of its own, so one that accepts a call and never answers takes no
 // time from the others. Deleting an absent policy is success, so every attempt
 // may be repeated.
+//
+// Fail closed on what is not known: a list of regions that cannot be read is
+// the entry Unread of the record, never an empty list, and the status says next
+// to the regions that are left why each one is (WhyKey, SOV-733).
 package egresshold
 
 import (
@@ -34,6 +38,12 @@ const (
 	// commas, whose network the proof may have closed and nobody has read back
 	// as open since. Empty = every region is open.
 	LeftKey = "egressHoldRegionsLeft"
+	// WhyKey is the key with the reason of the last attempt at each region that
+	// is still closed: "<region>: <reason>; <region>: <reason>".
+	WhyKey = "egressHoldRegionsLeftWhy"
+	// Unread stands in LeftKey for the regions nobody could name, because the
+	// list of the further regions was not read. It goes once the list is read.
+	Unread = "further-regions-not-measured"
 	// Primary is the name of the region the engine runs in.
 	Primary = "primary"
 
@@ -69,8 +79,9 @@ const (
 
 // Installation is what a Keeper needs of the platform.
 type Installation struct {
-	// Regions names the regions the step closes.
-	Regions func() []string
+	// Regions names the regions the step closes, from the source the step has
+	// its access from. With an error the names are those that are known.
+	Regions func(ctx context.Context) ([]string, error)
 	// Open opens one region and reads it back (Open above).
 	Open func(ctx context.Context, region string) error
 	// Phase tells how far the step's Job is, also one that another process
@@ -91,6 +102,7 @@ type Times struct {
 	PauseMax time.Duration // the longest pause
 	Wait     time.Duration // how long the end of the step waits for the regions
 	Watch    time.Duration // between two looks at the record
+	Next     time.Duration // how long the step's next Pod has to start after one was ended (Follow)
 }
 
 func (t Times) withDefaults() Times {
@@ -104,6 +116,7 @@ func (t Times) withDefaults() Times {
 	or(&t.PauseMax, 30*time.Second)
 	or(&t.Wait, 30*time.Second)
 	or(&t.Watch, 30*time.Second)
+	or(&t.Next, 3*time.Minute)
 	return t
 }
 
@@ -117,17 +130,32 @@ type Keeper struct {
 }
 
 // Begin is called before the step's Job is created: it ends a release that
-// still runs, which would open what the new Job closes, and returns the value
-// of LeftKey to write before the Job can close a region.
-func (k *Keeper) Begin(ctx context.Context, inst Installation) string {
+// still runs, which would open what the new Job closes, and adds to patch what
+// the status must say before the Job can close a region. With an error the
+// regions are not measured: no new Job may be created. A Job that runs already
+// keeps its hold, and the record then holds Unread.
+func (k *Keeper) Begin(ctx context.Context, inst Installation, patch map[string]string) error {
 	k.takeOver()
-	names := inst.Regions()
-	rctx, cancel := context.WithTimeout(ctx, k.Times.withDefaults().Call)
-	defer cancel()
-	if status, err := inst.Read(rctx); err == nil {
-		names = append(names, split(status[LeftKey])...)
-	}
-	return join(names)
+	call := k.Times.withDefaults().Call
+	var names []string
+	err := bounded(ctx, call, func(cctx context.Context) (err error) {
+		if names, err = inst.Regions(cctx); err != nil {
+			names = append(names, Unread)
+			return fmt.Errorf("the regions of the independence proof are not measured, so it does not begin: %w", err)
+		}
+		return nil
+	})
+	err = errors.Join(err, bounded(ctx, call, func(cctx context.Context) error {
+		status, err := inst.Read(cctx)
+		if err != nil {
+			return fmt.Errorf("the regions an earlier independence proof left are not measured, so it does not begin: %w", err)
+		}
+		earlier := split(status[LeftKey])
+		names = append(names, slices.DeleteFunc(earlier, func(name string) bool { return name == Unread })...)
+		return nil
+	}))
+	patch[LeftKey], patch[WhyKey] = join(names), ""
+	return err
 }
 
 // takeOver keeps Watch from starting a release and ends the one that runs.
@@ -159,9 +187,8 @@ func (k *Keeper) StepEnded(ctx, engine context.Context, inst Installation) {
 		}
 		engine = wctx // this process ends: nothing goes on in the background
 	}
-	names := inst.Regions()
 	k.giveBack()
-	r := k.start(engine, inst, names)
+	r := k.start(engine, inst, []string{Primary, Unread}) // Unread: the list is read, and what it names is opened
 	if r == nil {
 		return // the engine has ended: the next one reads the record
 	}
@@ -170,7 +197,7 @@ func (k *Keeper) StepEnded(ctx, engine context.Context, inst Installation) {
 	case <-wctx.Done():
 	}
 	if left := r.remaining(); len(left) > 0 {
-		inst.Say("warn", "the network of "+join(left)+" is not open yet after the independence proof: tried again until it is read back as open ("+LeftKey+" in the cutover's status names what is left)")
+		inst.Say("warn", "the network of "+join(left)+" is not open yet after the independence proof ("+r.reasons()+"): tried again until it is read back as open ("+LeftKey+" and "+WhyKey+" in the cutover's status name what is left and why)")
 		r.tellWhenOpen()
 		return
 	}
@@ -224,7 +251,7 @@ func (k *Keeper) start(ctx context.Context, inst Installation, names []string) *
 	if k.active != nil {
 		return k.active
 	}
-	r := &release{inst: inst, times: k.Times.withDefaults(), left: map[string]bool{}, moved: make(chan struct{}, 1), done: make(chan struct{})}
+	r := &release{inst: inst, times: k.Times.withDefaults(), left: map[string]bool{}, why: map[string]string{}, moved: make(chan struct{}, 1), done: make(chan struct{})}
 	ctx, r.cancel = context.WithCancel(ctx)
 	k.active = r
 	for _, name := range names {
@@ -248,11 +275,12 @@ type release struct {
 	times   Times
 	cancel  context.CancelFunc
 	done    chan struct{}
-	moved   chan struct{} // a region was opened, or its attempts ended
+	moved   chan struct{} // an attempt at a region ended
 	workers sync.WaitGroup
 
 	mu      sync.Mutex
-	left    map[string]bool // every region taken on; true = not read back as open
+	left    map[string]bool   // every region taken on; true = not read back as open
+	why     map[string]string // what the last attempt at a region failed with
 	working int
 	tell    bool
 }
@@ -276,11 +304,28 @@ func (r *release) open(ctx context.Context, region string) {
 		r.left[region] = !opened
 		r.working--
 		r.mu.Unlock()
-		select {
-		case r.moved <- struct{}{}:
-		default:
-		}
+		r.signal()
 	}()
+}
+
+func (r *release) signal() {
+	select {
+	case r.moved <- struct{}{}:
+	default:
+	}
+}
+
+// openNow is one attempt. For Unread it reads the list and takes on the regions
+// it names.
+func (r *release) openNow(ctx, cctx context.Context, region string) error {
+	if region != Unread {
+		return r.inst.Open(cctx, region)
+	}
+	names, err := r.inst.Regions(cctx)
+	for _, name := range names {
+		r.open(ctx, name)
+	}
+	return err
 }
 
 // attempts tries one region until it is read back as open. It gives up only
@@ -289,13 +334,17 @@ func (r *release) open(ctx context.Context, region string) {
 func (r *release) attempts(ctx context.Context, region string) bool {
 	pause := r.times.Pause
 	for {
-		err := r.bounded(ctx, func(cctx context.Context) error { return r.inst.Open(cctx, region) })
+		err := r.bounded(ctx, func(cctx context.Context) error { return r.openNow(ctx, cctx, region) })
 		if err == nil {
 			return true
 		}
 		if ctx.Err() != nil {
 			return false
 		}
+		r.mu.Lock()
+		r.why[region] = short(err)
+		r.mu.Unlock()
+		r.signal()
 		r.inst.Log.Warn("the network of a region is not open yet after the independence proof", "region", region, "err", err, "nextAttemptIn", pause.String())
 		if !sleep(ctx, pause) {
 			return false
@@ -313,17 +362,17 @@ func (r *release) attempts(ctx context.Context, region string) bool {
 	}
 }
 
-// keepRecord writes the regions that are left until none is and the record
-// says so, or until no region is tried any more. While the step's Job may still
-// close a region the record stays whole, and Watch comes back to it.
+// keepRecord writes the regions that are left, and why, until none is and the
+// record says so, or until no region is tried any more. While the step's Job may
+// still close a region the record keeps every name, and Watch comes back to it.
 func (r *release) keepRecord(ctx context.Context) {
-	pause, read, written := r.times.Pause, false, ""
+	pause, read, written, writtenWhy := r.times.Pause, false, "", ""
 	for {
 		trying := r.stillTrying()
 		if !read {
 			err := r.bounded(ctx, func(cctx context.Context) error {
 				status, err := r.inst.Read(cctx)
-				written = status[LeftKey]
+				written, writtenWhy = status[LeftKey], status[WhyKey]
 				return err
 			})
 			if read = err == nil; read {
@@ -333,15 +382,29 @@ func (r *release) keepRecord(ctx context.Context) {
 				trying = r.stillTrying()
 			}
 		}
-		now, settled := join(r.remaining()), false
+		now, why, settled := join(r.remaining()), r.reasons(), false
 		if read {
-			settled = now == written
+			settled = now == written && why == writtenWhy
 			if !settled {
 				err := r.bounded(ctx, func(cctx context.Context) error {
-					if phase, err := r.inst.Phase(cctx); err != nil || phase != Ended {
+					phase, err := r.inst.Phase(cctx)
+					if err != nil || phase == Running {
 						return errors.Join(errStepNotEnded, err)
 					}
-					return r.inst.Record(cctx, map[string]string{LeftKey: now})
+					patch := map[string]string{WhyKey: why}
+					if phase == Ended {
+						patch[LeftKey] = now
+					}
+					if phase == Ended || why != writtenWhy {
+						if err := r.inst.Record(cctx, patch); err != nil {
+							return err
+						}
+						writtenWhy = why
+					}
+					if phase != Ended && now != written {
+						return errStepNotEnded
+					}
+					return nil
 				})
 				switch {
 				case err == nil:
@@ -371,7 +434,11 @@ func (r *release) keepRecord(ctx context.Context) {
 var errStepNotEnded = errors.New("the step's Job has not ended")
 
 func (r *release) bounded(ctx context.Context, call func(context.Context) error) error {
-	cctx, cancel := context.WithTimeout(ctx, r.times.Call)
+	return bounded(ctx, r.times.Call, call)
+}
+
+func bounded(ctx context.Context, limit time.Duration, call func(context.Context) error) error {
+	cctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	return call(cctx)
 }
@@ -393,6 +460,29 @@ func (r *release) remaining() []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// reasons is the value of WhyKey.
+func (r *release) reasons() string {
+	left := r.remaining()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, region := range left {
+		if why := r.why[region]; why != "" {
+			out = append(out, region+": "+why)
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
+// short is an error as one line of a status.
+func short(err error) string {
+	line := []rune(strings.Join(strings.Fields(err.Error()), " "))
+	if len(line) > 400 {
+		line = append(line[:400], []rune("...")...)
+	}
+	return string(line)
 }
 
 // tellWhenOpen says it once when a release that nobody waits for has opened

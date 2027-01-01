@@ -21,7 +21,9 @@
 // the tools of package mcp, to agents only, counted as every other route: behind the check of an
 // agent token of catalyst-api whose issuer is --agent-issuer and whose Organization is
 // --organization, signed by a key of the key set at --agent-keys-url (never found through
-// discovery); a realm token is refused there. Without --organization it logs one line at start
+// discovery); a realm token is refused there. A token that acts for a person passes only while
+// the catalyst-api of --agent-keys-url says, at each call, that the person still has the role
+// (auth.URLStanding). Without --organization it logs one line at start
 // and POST /mcp answers every call 503 (mcp.NotConfigured). On --health-listen,
 // which no route publishes, it serves GET /healthz, GET /readyz (200 only while the database
 // answers) and GET /metrics.
@@ -179,7 +181,11 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 		// Without an Organization no agent token can be admitted: /mcp answers every call 503.
 		var agentCheck func(context.Context, string) (auth.Caller, error)
 		if *organization != "" {
-			agents, err := auth.NewAgent(auth.AgentConfig{Issuer: *agentIssuer, Organization: *organization, Keys: auth.URLKeySource(client, *agentKeys)})
+			standing, err := auth.URLStanding(client, *agentKeys)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			agents, err := auth.NewAgent(auth.AgentConfig{Issuer: *agentIssuer, Organization: *organization, Keys: auth.URLKeySource(client, *agentKeys), Standing: standing})
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("agent tokens: %w", err)
 			}

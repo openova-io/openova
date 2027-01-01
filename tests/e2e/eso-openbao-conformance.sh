@@ -15,9 +15,11 @@
 #   E2  PushSecret with a Password generator and updatePolicy IfNotExists (the shape of the shared
 #       seeds): an absent key is written once and keeps its value over later reconciles; a key
 #       written by hand is left as it was. Control: the same PushSecret with Replace changes.
-#   E3  PushSecret to a JWT-authenticated store (the shape of the peer stores): the token is an
-#       OpenBao identity token minted by a VaultDynamicSecret generator; the push lands. Control:
-#       a key outside the grant of the JWT role is refused.
+#   E3  PushSecret to a JWT-authenticated store (the shape of the peer stores): a
+#       ClusterExternalSecret gives the namespace an OpenBao identity token that its own
+#       ServiceAccount obtained and that names the namespace; the store takes the token of the
+#       namespace that pushes; the push lands. Controls: a key of another namespace and a key
+#       outside the prefix are refused, with no admission rule in the cluster.
 #   E4  deletionPolicy: Delete: deleting the PushSecret deletes its key in OpenBao. Control: with
 #       deletionPolicy None the key stays.
 #   E5  Namespaced SecretStore with serviceAccountRef: it logs in as its own ServiceAccount.
@@ -45,6 +47,7 @@ BAO_NS=openbao
 ESO_NS=external-secrets-system
 APP_NS=conf-app
 SCOPED_NS=conf-ns
+PEER_KEY="openova/apps/$APP_NS/peer"
 BAO_PORT="${BAO_PORT:-8200}"
 BAO_SVC="http://openbao.$BAO_NS.svc.cluster.local:8200"
 AUD=openbao-peer-push
@@ -225,10 +228,6 @@ EOF
   ob_in policy write openbao-peer-token - >/dev/null <<EOF
 path "identity/oidc/token/$AUD" { capabilities = ["read"] }
 EOF
-  ob_in policy write "$AUD" - >/dev/null <<EOF
-path "$kv/data/$apps/*" { capabilities = ["create", "update", "read"] }
-path "$kv/metadata/$apps/*" { capabilities = ["create", "update", "read"] }
-EOF
   ob_in policy write conformance-delete - >/dev/null <<EOF
 path "$kv/data/$apps/conf/delete/*" { capabilities = ["create", "update", "read", "delete"] }
 path "$kv/metadata/$apps/conf/delete/*" { capabilities = ["create", "update", "read", "delete"] }
@@ -238,21 +237,30 @@ path "$kv/data/$SCOPED_NS/*" { capabilities = ["read"] }
 path "$kv/metadata/$SCOPED_NS/*" { capabilities = ["read", "list"] }
 EOF
   local r
-  for r in "external-secrets:external-secrets-read,external-secrets-push" "openbao-peer-token:openbao-peer-token" \
-           "conformance-delete:conformance-delete"; do
+  for r in "external-secrets:external-secrets-read,external-secrets-push" "conformance-delete:conformance-delete"; do
     ob write "auth/kubernetes/role/${r%%:*}" bound_service_account_names=external-secrets \
       bound_service_account_namespaces="$ESO_NS" policies="${r#*:}" ttl=15m max_ttl=1h >/dev/null
   done
   ob write auth/kubernetes/role/conf-ns bound_service_account_names=conf-reader \
     bound_service_account_namespaces="$SCOPED_NS" policies=conf-ns ttl=15m max_ttl=1h >/dev/null
+  ob write auth/kubernetes/role/eso-ns bound_service_account_names=eso-reader \
+    bound_service_account_namespaces="*" policies=openbao-peer-token ttl=15m max_ttl=1h >/dev/null
   ob write identity/oidc/config issuer="http://127.0.0.1:$BAO_PORT" >/dev/null
   ob write "identity/oidc/key/$AUD" algorithm=RS256 allowed_client_ids="$AUD" rotation_period=24h verification_ttl=24h >/dev/null
-  ob write "identity/oidc/role/$AUD" key="$AUD" client_id="$AUD" ttl=1h template='{"openova_region":"b"}' >/dev/null
+  local k8s_accessor peer_accessor
+  k8s_accessor="$(ob read -field=accessor sys/auth/kubernetes)"
+  ob write "identity/oidc/role/$AUD" key="$AUD" client_id="$AUD" ttl=1h \
+    template="{\"openova_namespace\":{{identity.entity.aliases.$k8s_accessor.metadata.service_account_namespace}},\"openova_region\":\"b\"}" >/dev/null
   ob auth enable -path=jwt-peer-b jwt >/dev/null
+  peer_accessor="$(ob read -field=accessor sys/auth/jwt-peer-b)"
+  ob_in policy write "$AUD-b" - >/dev/null <<EOF
+path "$kv/data/$apps/{{identity.entity.aliases.$peer_accessor.metadata.openova_namespace}}/*" { capabilities = ["create", "update", "read"] }
+path "$kv/metadata/$apps/{{identity.entity.aliases.$peer_accessor.metadata.openova_namespace}}/*" { capabilities = ["create", "update", "read"] }
+EOF
   ob write auth/jwt-peer-b/config oidc_discovery_url="http://127.0.0.1:$BAO_PORT/v1/identity/oidc" >/dev/null
   ob_in write "auth/jwt-peer-b/role/$AUD" - >/dev/null <<EOF
 {"role_type": "jwt", "bound_audiences": ["$AUD"], "user_claim": "sub", "bound_claims": {"openova_region": "b"},
- "token_policies": ["$AUD"], "token_ttl": "15m", "token_max_ttl": "1h"}
+ "claim_mappings": {"openova_namespace": "openova_namespace"}, "token_policies": ["$AUD-b"], "token_ttl": "15m", "token_max_ttl": "1h"}
 EOF
   ob kv put "$kv/$apps/conf/read" username=alice password="$P_READ" >/dev/null
   ob kv put "$kv/$apps/conf/seed-kept" username=hand password="$P_HAND" >/dev/null
@@ -285,23 +293,29 @@ stores() {
   store SecretStore conf-ns-store "$SCOPED_NS" "$(k8s_auth conf-ns conf-reader)"
   cat <<EOF
 apiVersion: $GEN_API
-kind: VaultDynamicSecret
-metadata: {name: $AUD-token, namespace: $ESO_NS}
+kind: ClusterGenerator
+metadata: {name: $AUD-token}
 spec:
-  method: GET
-  path: identity/oidc/token/$AUD
-  resultType: Data
-  provider:
-    server: $BAO_SVC
-    auth: $(k8s_auth openbao-peer-token external-secrets)
+  kind: VaultDynamicSecret
+  generator:
+    vaultDynamicSecretSpec:
+      method: GET
+      path: identity/oidc/token/$AUD
+      resultType: Data
+      provider:
+        server: $BAO_SVC
+        auth: $(k8s_auth eso-ns eso-reader)
 ---
 apiVersion: $ESO_API
-kind: ExternalSecret
-metadata: {name: $AUD-token, namespace: $ESO_NS}
+kind: ClusterExternalSecret
+metadata: {name: $AUD-token}
 spec:
-  refreshInterval: 15m
-  target: {name: $AUD-token, creationPolicy: Owner}
-  dataFrom: [{sourceRef: {generatorRef: {apiVersion: $GEN_API, kind: VaultDynamicSecret, name: $AUD-token}}}]
+  externalSecretName: $AUD-token
+  namespaceSelectors: [{matchExpressions: [{key: kubernetes.io/metadata.name, operator: In, values: [$APP_NS]}]}]
+  externalSecretSpec:
+    refreshInterval: 15m
+    target: {name: $AUD-token, creationPolicy: Owner}
+    dataFrom: [{sourceRef: {generatorRef: {apiVersion: $GEN_API, kind: ClusterGenerator, name: $AUD-token}}}]
 EOF
 }
 
@@ -371,6 +385,7 @@ run() {
   k create namespace "$APP_NS" --dry-run=client -o yaml | apply >/dev/null
   k create namespace "$SCOPED_NS" --dry-run=client -o yaml | apply >/dev/null
   k -n "$SCOPED_NS" create serviceaccount conf-reader >/dev/null
+  k -n "$APP_NS" create serviceaccount eso-reader >/dev/null
   until_ok 120 apply_stores || fail "the stores were not accepted"
   ready clustersecretstores.external-secrets.io/vault-region1 || fail "store vault-region1 not Ready"
   ready clustersecretstores.external-secrets.io/conformance-delete || fail "store conformance-delete not Ready"
@@ -417,20 +432,24 @@ EOF
   pass "E2 PushSecret with generator and IfNotExists: written once and kept while the Replace control changed 4 times; a hand-written key untouched"
 
   # E3
-  ready externalsecrets.external-secrets.io/$AUD-token "$ESO_NS" || fail "E3 the generator did not mint the push token"
-  local claims; claims="$(jwt_payload "$(secret_val "$ESO_NS" $AUD-token token)")"
-  grep -q '"openova_region":"b"' <<<"$claims" && grep -Eq "\"aud\":\\[?\"$AUD\"" <<<"$claims" || fail "E3 the token is not the identity token: $claims"
-  store ClusterSecretStore vault-b "" "{jwt: {path: jwt-peer-b, role: $AUD, secretRef: {name: $AUD-token, namespace: $ESO_NS, key: token}}}" | apply >/dev/null
+  until_ok 60 k -n "$APP_NS" get externalsecrets.external-secrets.io/$AUD-token >/dev/null || fail "E3 the namespace got no ExternalSecret for its push token"
+  ready externalsecrets.external-secrets.io/$AUD-token "$APP_NS" || fail "E3 the generator did not mint the push token"
+  local claims; claims="$(jwt_payload "$(secret_val "$APP_NS" $AUD-token token)")"
+  grep -q '"openova_region":"b"' <<<"$claims" && grep -q "\"openova_namespace\":\"$APP_NS\"" <<<"$claims" && grep -Eq "\"aud\":\\[?\"$AUD\"" <<<"$claims" || fail "E3 the token is not the identity token: $claims"
+  store ClusterSecretStore vault-b "" "{jwt: {path: jwt-peer-b, role: $AUD, secretRef: {name: $AUD-token, key: token}}}" | apply >/dev/null
   ready clustersecretstores.external-secrets.io/vault-b || fail "E3 the JWT store vault-b not Ready"
   local vp; vp="$(openssl rand -hex 12)"
   k -n "$APP_NS" create secret generic conf-peer-src --from-literal=value="$vp" >/dev/null
-  { push conf-peer-push vault-b conf-peer-src openova/apps/conf/peer None
+  { push conf-peer-push vault-b conf-peer-src "$PEER_KEY" None
+    push conf-peer-foreign vault-b conf-peer-src openova/apps/conf/peer None
     push conf-peer-outside vault-b conf-peer-src catalyst/conf/peer-outside None; } | apply >/dev/null
   ready pushsecrets.external-secrets.io/conf-peer-push "$APP_NS" || fail "E3 PushSecret conf-peer-push not Ready"
-  check_eq peer "$(remote openova/apps/conf/peer value)" "$vp" && managed openova/apps/conf/peer || fail "E3 the push did not land"
+  check_eq peer "$(remote "$PEER_KEY" value)" "$vp" && managed "$PEER_KEY" || fail "E3 the push did not land"
+  not_ready pushsecrets.external-secrets.io/conf-peer-foreign "$APP_NS" && remote_absent openova/apps/conf/peer \
+    || fail "E3 control: a key of another namespace was written"
   not_ready pushsecrets.external-secrets.io/conf-peer-outside "$APP_NS" && remote_absent catalyst/conf/peer-outside \
     || fail "E3 control: a key outside the JWT role's grant was written"
-  pass "E3 PushSecret to a JWT-authenticated store: identity token minted by the generator, push landed; outside the grant refused"
+  pass "E3 PushSecret to a JWT-authenticated store: identity token of the pushing namespace, push landed; another namespace's key and a key outside the prefix refused"
 
   # E4
   k -n "$APP_NS" create secret generic conf-delete-src --from-literal=value="$(openssl rand -hex 12)" >/dev/null

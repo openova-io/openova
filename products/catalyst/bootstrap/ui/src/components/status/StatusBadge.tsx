@@ -14,8 +14,8 @@ import { objectStateOf } from '@/lib/objectStatus'
 type Tone = 'ok' | 'bad' | 'unknown'
 
 function toneOf(state: string): Tone {
-  if (state === 'Ready') return 'ok'
-  if (state === 'NotReady') return 'bad'
+  if (state === 'Ready' || state === 'Covered') return 'ok'
+  if (state === 'NotReady' || state === 'Not covered') return 'bad'
   return 'unknown'
 }
 

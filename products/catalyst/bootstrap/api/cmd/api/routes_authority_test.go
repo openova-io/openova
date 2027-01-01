@@ -33,7 +33,7 @@ var openToAnyone = map[string]string{
 	"DELETE /api/v1/auth/session":                      "signs the caller out",
 	"POST /api/v1/auth/session":                        "signs the caller out",
 	"POST /api/v1/auth/test-session":                   "404 unless the test sign-in is switched on, then its own check",
-	"POST /api/v1/credentials/validate":                "checks a value that the caller brings, before there is a session; changes nothing",
+	"POST /api/v1/credentials/validate":                "asks a cloud's own API about a value that the caller brings, before there is a session; changes nothing; a pack whose caller names the address needs a session (routes_try_test.go)",
 	"POST /api/v1/credentials/object-storage/validate": "checks a value that the caller brings, before there is a session; changes nothing",
 	"POST /api/v1/registrar/{registrar}/validate":      "checks a value that the caller brings, before there is a session; changes nothing",
 	"POST /api/v1/subdomains/check":                    "checks a value that the caller brings, before there is a session; changes nothing",

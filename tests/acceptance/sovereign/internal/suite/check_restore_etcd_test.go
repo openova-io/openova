@@ -359,6 +359,47 @@ func TestRestoreEtcdCheck_Fails(t *testing.T) {
 	}
 }
 
+// TestRestoreEtcdCheck_ReadsOldAndNewPlaces: a region whose bucket holds the
+// flat snapshots from before decision record 0071 and the folders of its
+// servers. The drill restores the newest of the region wherever it lies, also
+// in the folder of a server that is gone, and whichever place the file of the
+// first server names. What K3s writes under .metadata is never a snapshot.
+func TestRestoreEtcdCheck_ReadsOldAndNewPlaces(t *testing.T) {
+	for _, tc := range []struct{ name, folder, newest string }{
+		{"the newest in another server's folder", "etcd/hw-a/cp-a", "etcd/hw-a/cp-a0/etcd-snapshot-cp-a0-%d"},
+		{"the newest in the server's own folder", "etcd/hw-a/cp-a", "etcd/hw-a/cp-a/etcd-snapshot-cp-a-%d"},
+		{"the newest from before the change", "etcd/hw-a/cp-a", "etcd/hw-a/etcd-snapshot-cp-b-%d"},
+		{"a first server that still names the region's folder", "etcd/hw-a", "etcd/hw-a/cp-gone/etcd-snapshot-cp-gone-%d"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newEtcdDrill(t, tc.folder, 3*time.Hour)
+			at, lm := d.now.Add(-3*time.Hour).Unix(), "2026-11-30T11:00:00.000Z"
+			d.newest = fmt.Sprintf(tc.newest, at)
+			var objects [][2]string
+			for _, key := range []string{
+				fmt.Sprintf("etcd/hw-a/.metadata/etcd-snapshot-cp-b-%d", at+60),
+				fmt.Sprintf("etcd/hw-a/cp-a/.metadata/etcd-snapshot-cp-a-%d", at+60),
+				fmt.Sprintf("etcd/hw-a/cp-a/etcd-snapshot-cp-a-%d", at-60),
+				fmt.Sprintf("etcd/hw-a/cp-a/on-demand-cp-a-%d", at+60),
+				fmt.Sprintf("etcd/hw-a/cp-a0/etcd-snapshot-cp-a0-%d", at-60),
+				fmt.Sprintf("etcd/hw-a/etcd-snapshot-cp-b-%d", at-60),
+				d.newest,
+			} {
+				objects = append(objects, [2]string{key, lm})
+			}
+			d.fake.bucket.serve("https://obs.example.test/bkt/?list-type=2&prefix=etcd%2Fhw-a%2F", s3Listing(false, objects...))
+			d.fake.bucket.serve("https://obs.example.test/bkt/"+d.newest, []byte("snapshot"))
+			r := d.run(t)
+			if failed := failedSteps(r); len(failed) != 0 {
+				t.Fatalf("failed steps %q, want the newest snapshot of the region restored", failed)
+			}
+			if ev := r.run.Steps[0].Evidence; ev["snapshot"] != d.newest {
+				t.Errorf("restored %v, want %s", ev["snapshot"], d.newest)
+			}
+		})
+	}
+}
+
 // TestRestoreEtcdCheck_OnlyScheduledSnapshots: an on-demand snapshot is never
 // the newest scheduled one, and a listing without a scheduled snapshot stops
 // the fetch.

@@ -266,7 +266,8 @@ func TestWipe_RefusedWhenTheRecordCannotBeSaved(t *testing.T) {
 	const id = "0a1b2c3d4e5f7a09"
 	h, dep, st, calls := hookedRecord(t, id, func() {})
 	path := filepath.Join(st.Dir(), id+".json")
-	if err := errors.Join(os.Remove(path), os.MkdirAll(filepath.Join(path, "in the way"), 0o700)); err != nil {
+	aside := filepath.Join(t.TempDir(), "record") // put back as it was: a record that is gone was removed by another process
+	if err := errors.Join(os.Rename(path, aside), os.MkdirAll(filepath.Join(path, "in the way"), 0o700)); err != nil {
 		t.Fatal(err)
 	}
 	wantReply(t, "the wipe", callWipeDeployment(h, id, "", hetznerWipeBody), http.StatusInternalServerError, "nothing was destroyed")
@@ -275,7 +276,7 @@ func TestWipe_RefusedWhenTheRecordCannotBeSaved(t *testing.T) {
 		t.Errorf("status %q, in flight %v, %d destroys: want nothing changed", dep.Status, dep.wipeInFlight, calls.Load())
 	}
 	dep.mu.Unlock()
-	if err := os.RemoveAll(path); err != nil {
+	if err := errors.Join(os.RemoveAll(path), os.Rename(aside, path)); err != nil {
 		t.Fatal(err)
 	}
 	wantReply(t, "the wipe once it can", callWipeDeployment(h, id, "", hetznerWipeBody), http.StatusAccepted, "")

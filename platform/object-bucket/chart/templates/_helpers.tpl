@@ -42,6 +42,11 @@ and its binding), and the binding, at a new epoch or at the same path, then name
 With consumer.organizationId, the id an Organization gets once when it is made, the digest is taken of
 that id too: a second Organization of the same name never has the bucket name of the first. A Context
 without it (an Organization older than the id, and .Values.buckets) keeps the name its bucket has.
+An entry with bucketOf and writePrefix makes no bucket: it is a second key of the bucket of another
+Context of the SAME consumer and name (bucketOf is that Context's alias), which reads the bucket and
+writes only the keys that begin with writePrefix. Its elements bucketOf and writePrefix are set on
+such an entry alone, and its identity has a name of its own, a digest of the key, the bucket and the
+prefix, so an entry that names another bucket or prefix gets a new key.
 */ -}}
 {{- define "objectBucket.contexts" -}}
 {{- $out := list }}
@@ -62,11 +67,16 @@ without it (an Organization older than the id, and .Values.buckets) keeps the na
 {{- $ns := toString ($consumer.namespace | default "") }}
 {{- if not (regexMatch $dns $ns) }}{{ fail (printf "%s: consumer.namespace %q is not a namespace" $at $ns) }}{{ end }}
 {{- if and (index $p 2) (ne (index $p 2) $ns) }}{{ fail (printf "%s: consumer.namespace %q is not the section's namespace %s" $at $ns (index $p 2)) }}{{ end }}
+{{- $database := toString ($consumer.database | default "") }}
+{{- if and $database (not (regexMatch $dns $database)) }}{{ fail (printf "%s: consumer.database %q is not the name of a database" $at $database) }}{{ end }}
 {{- $binding := $e.binding | default dict }}
 {{- if not (kindIs "map" $binding) }}{{ fail (printf "%s: binding is not a map" $at) }}{{ end }}
 {{- $path := toString ($binding.path | default "") }}
-{{- if not (regexMatch (printf "^mounted/data/%s/shared/binding-%s/e[1-9][0-9]*$" $ns $alias) $path) }}
-{{- fail (printf "%s: binding.path %q is not mounted/data/%s/shared/binding-%s/e<N>" $at $path $ns $alias) }}
+{{- /* The backup of a database (consumer.database) has its key in the backup tier, which no Pod's role reads; an
+Application's own bucket never lies there, and a backup never in the tier every service account reads. */}}
+{{- $tier := ternary "backup" "shared" (ne $database "") }}
+{{- if not (regexMatch (printf "^mounted/data/%s/%s/binding-%s/e[1-9][0-9]*$" $ns $tier $alias) $path) }}
+{{- fail (printf "%s: binding.path %q is not mounted/data/%s/%s/binding-%s/e<N>" $at $path $ns $tier $alias) }}
 {{- end }}
 {{- $versioning := false }}
 {{- if hasKey $e "versioning" }}
@@ -85,10 +95,30 @@ without it (an Organization older than the id, and .Values.buckets) keeps the na
 {{- $key := printf "%s/%s/%s" $ns $name $alias }}
 {{- if hasKey $seen $key }}{{ fail (printf "%s: the Context %s is listed twice" $at $key) }}{{ end }}
 {{- $_ := set $seen $key true }}
+{{- if or (hasKey $e "bucketOf") (hasKey $e "writePrefix") }}
+{{- range $f := (list "versioning" "objectLock" "retentionDays") }}
+{{- if hasKey $e $f }}{{ fail (printf "%s: %s belongs to the Context that makes the bucket, not to a second key with bucketOf" $at $f) }}{{ end }}
+{{- end }}
+{{- $of := toString ($e.bucketOf | default "") }}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{0,30}$" $of) }}{{ fail (printf "%s: bucketOf %q is not an alias" $at $of) }}{{ end }}
+{{- $prefix := toString ($e.writePrefix | default "") }}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9-]{0,62}/$" $prefix) }}{{ fail (printf "%s: writePrefix %q is not a name that ends with /" $at $prefix) }}{{ end }}
+{{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "bucket" "" "user" "" "versioning" false "objectLock" false "retentionDays" 0 "bucketOf" $of "writePrefix" $prefix) }}
+{{- continue }}
+{{- end }}
 {{- $digested := ternary (printf "%s/locked" $key) $key (eq (toString $e.objectLock) "true") }}
 {{- with $consumer.organizationId }}{{ $digested = printf "%s/%s" $digested (toString .) }}{{ end }}
 {{- $bucket := printf "%s-%s" (trunc 54 $name | trimSuffix "-") (sha256sum $digested | trunc 8) }}
 {{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "bucket" $bucket "user" $bucket "versioning" $versioning "objectLock" ($e.objectLock | default false) "retentionDays" $days) }}
+{{- end }}
+{{- range $c := $out }}
+{{- if $c.bucketOf }}
+{{- range $t := $out }}
+{{- if and (eq $t.key (printf "%s/%s/%s" $c.namespace $c.name $c.bucketOf)) (not $t.bucketOf) }}{{ $_ := set $c "bucket" $t.bucket }}{{ end }}
+{{- end }}
+{{- if not $c.bucket }}{{ fail (printf "bp-object-bucket: the Context %s: no Context %s/%s/%s makes a bucket in this release" $c.key $c.namespace $c.name $c.bucketOf) }}{{ end }}
+{{- $_ := set $c "user" (printf "%s-%s" (trunc 54 $c.name | trimSuffix "-") (sha256sum (printf "%s/%s/%s" $c.key $c.bucket $c.writePrefix) | trunc 8)) }}
+{{- end }}
 {{- end }}
 {{- if and $out (ne .Release.Namespace .Values.seaweedfs.namespace) }}
 {{- fail (printf "bp-object-bucket: a release with Contexts runs in namespace %s (seaweedfs.namespace), not %s" .Values.seaweedfs.namespace .Release.Namespace) }}
@@ -97,11 +127,12 @@ without it (an Organization older than the id, and .Values.buckets) keeps the na
 {{- end }}
 
 {{- /*
-objectBucket.gone: the buckets of the list the cluster holds (jobs.yaml) whose Context is gone from current
-(bucket -> Context), as a JSON list of {raw, old, delete, job, stays}: the entry as the list holds it, the
+objectBucket.gone: the keys of the list the cluster holds (jobs.yaml) whose Context is gone from current
+(identity -> Context), as a JSON list of {raw, old, delete, job, stays}: the entry as the list holds it, the
 entry as the new list holds it, whether its Job deletes the bucket too, whether it has a Job, whether it
 stays in the list. A namespace with a Context of .Values.buckets is the platform's own: no section of an
-Organization ever deletes a bucket of it.
+Organization ever deletes a bucket of it. A second key (bucketOf) holds no bucket: its Job deletes the key
+and the binding, and it leaves the list.
 */ -}}
 {{- define "objectBucket.gone" -}}
 {{- $root := .root }}
@@ -116,18 +147,19 @@ Organization ever deletes a bucket of it.
 {{- end }}
 {{- $sections := $root.Values.organizationContexts | default dict }}
 {{- $out := list }}
-{{- range $bucket, $raw := $previous }}
-{{- if not (hasKey $current $bucket) }}
+{{- range $user, $raw := $previous }}
+{{- if not (hasKey $current $user) }}
 {{- $old := fromJson $raw }}
-{{- if or (ne (toString $old.bucket) $bucket) (not $old.path) (not $old.key) }}
-{{- fail (printf "bp-object-bucket: ConfigMap %s-contexts holds a Context %s that is not a Context of this chart" $root.Release.Name $bucket) }}
+{{- if or (ne (toString $old.user) $user) (not $old.path) (not $old.key) }}
+{{- fail (printf "bp-object-bucket: ConfigMap %s-contexts holds a Context %s that is not a Context of this chart" $root.Release.Name $user) }}
 {{- end }}
 {{- $ns := toString $old.namespace }}
 {{- $removed := and (hasKey $sections $ns) (not (get $sections $ns)) (not (hasKey $own $ns)) }}
-{{- $delete := and $removed (ne (toString $old.objectLock) "true") }}
+{{- $second := not (empty $old.bucketOf) }}
+{{- $delete := and $removed (not $second) (ne (toString $old.objectLock) "true") }}
 {{- $kept := eq (toString $old.kept) "true" }}
 {{- $_ := set $old "kept" true }}
-{{- $out = append $out (dict "raw" $raw "old" $old "delete" $delete "job" (or $delete (not $kept)) "stays" (not $delete)) }}
+{{- $out = append $out (dict "raw" $raw "old" $old "delete" $delete "job" (or $delete (not $kept)) "stays" (not (or $delete $second))) }}
 {{- end }}
 {{- end }}
 {{- toJson $out }}
@@ -208,6 +240,7 @@ spec:
             - {name: BINDING_PATH, value: {{ $ctx.path | quote }}}
             - {name: VERSIONING, value: {{ $ctx.versioning | toString | quote }}}
             - {name: OBJECT_LOCK, value: {{ $ctx.objectLock | default false | toString | quote }}}
+            - {name: WRITE_PREFIX, value: {{ $ctx.writePrefix | default "" | quote }}}
             - {name: RETENTION_DAYS, value: {{ $ctx.retentionDays | int64 | toString | quote }}}
             - {name: SEAWEEDFS_MASTER, value: {{ $root.Values.seaweedfs.master | quote }}}
             - {name: SEAWEEDFS_FILER, value: {{ $root.Values.seaweedfs.filer | quote }}}

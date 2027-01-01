@@ -5,8 +5,9 @@ package suite
 // a child Sovereign through its own API and the child walks on its own. The
 // walk:
 //
-//  1. reads the parent's FQDN and the fleet folder of every region and finds
-//     the parent Independent with its cutover complete;
+//  1. reads the parent's FQDN and the fleet folder of every region, finds the
+//     parent Independent with its cutover complete and, for a request that
+//     names no regions, reads the shape of the child from the parent;
 //  2. sets mothership mode through the parent's own fleet repository and waits
 //     until the cluster and the API run it;
 //  3. denies every company host (github.com, ghcr.io, harbor.openova.io, the
@@ -19,9 +20,12 @@ package suite
 //     tests/acceptance/sovereign/fixtures/child-request.json); the parent
 //     refuses a request whose orgEmail is not the e-mail of the session that
 //     sends it, so a body without orgEmail takes the e-mail of the owner's
-//     session and a committed body names no person; a region of the body
-//     without cloudRegion takes the cloud region of the parent's region at
-//     the same place, so the body names no region of an installation; a body
+//     session and a committed body names no person; a body without regions
+//     asks for the regions of the parent, in their order: the provider, the
+//     sizes and the workers of the parent's own list and the cloud region of
+//     each region's base inputs, so the body names no cloud and no region of
+//     an installation; a region the body does name without cloudRegion takes
+//     the cloud region of the parent's region at the same place; a body
 //     without sovereignFQDN names the child <sovereignSubdomain>.<the parent's
 //     FQDN>, inside the parent's own zone, so the create needs no pool
 //     manager (the gate's body is byo with a label only);
@@ -206,6 +210,7 @@ type childWalk struct {
 	cc         *CheckContext
 	rec        childWalkRec
 	body       []byte
+	shape      []any // the regions of the request, when it names none
 	fqdn       string
 	folder     map[string]string
 	vars       map[string]*childWalkVars
@@ -315,6 +320,101 @@ func (w *childWalk) parent(ctx context.Context) {
 		ev["region"] = w.writer().ID
 		return w.independentNow(ctx, w.writer(), ev)
 	})
+	if w.failed() || !w.shapeless() {
+		return
+	}
+	w.rec.Step("", "the parent's own list of regions gives the shape of the child", func(ev Evidence) error {
+		return w.shapeOfParent(ctx, ev)
+	})
+}
+
+// shapeless says whether the request names no regions, so that the child
+// takes those of the parent.
+func (w *childWalk) shapeless() bool {
+	var body struct {
+		Regions any `json:"regions"`
+	}
+	if json.Unmarshal(w.body, &body) != nil {
+		return false
+	}
+	list, ok := body.Regions.([]any)
+	return body.Regions == nil || ok && len(list) == 0
+}
+
+// childWalkShape holds the keys a region of the child takes from the parent's
+// own list as they stand there. Its cloudRegion is not one of them: the list
+// holds a canonical name there, the base inputs the cloud's own.
+var childWalkShape = []string{"provider", "controlPlaneSize", "workerSize", "workerCount"}
+
+// shapeOfParent builds the regions of the request from the parent: one for
+// each of its regions, in the same order. It runs before the first change on
+// the parent and names the region it refuses.
+func (w *childWalk) shapeOfParent(ctx context.Context, ev Evidence) error {
+	list, err := w.regionList(ctx)
+	if err != nil {
+		return err
+	}
+	if len(list) != len(w.cc.Regions) {
+		return fmt.Errorf("the parent's own list names %d regions, the run %d", len(list), len(w.cc.Regions))
+	}
+	var shape []any
+	var providers, clouds []string
+	nth := map[string]int{} // the regions of each provider so far
+	for i, r := range w.cc.Regions {
+		vars, err := w.git().data(ctx, r, "flux-system", "sovereign-variables")
+		if err != nil {
+			return fmt.Errorf("region %d (%s): %w", i, r.ID, err)
+		}
+		provider, _ := list[i]["provider"].(string)
+		if provider == "" || provider != vars["PROVIDER"] {
+			return fmt.Errorf("region %d (%s): the parent's own list names the provider %q, the region itself %q", i, r.ID, provider, vars["PROVIDER"])
+		}
+		inputs, err := w.git().document(ctx, r, "sovereign-base-inputs", "inputs.auto.tfvars.json")
+		if err != nil {
+			return fmt.Errorf("region %d (%s): the base inputs cannot be read: %w", i, r.ID, err)
+		}
+		// The base inputs of a region hold the regions of its provider alone,
+		// in the order of the list.
+		_, own := regionAddCodes(inputs)
+		at := nth[provider]
+		nth[provider]++
+		if at >= len(own) || strings.TrimSpace(own[at]) == "" {
+			return fmt.Errorf("region %d (%s): its base inputs hold no cloud region for it: %q", i, r.ID, own)
+		}
+		region := map[string]any{"cloudRegion": own[at]}
+		for _, k := range childWalkShape {
+			if v, ok := list[i][k]; ok {
+				region[k] = v
+			}
+		}
+		shape, providers, clouds = append(shape, region), append(providers, provider), append(clouds, own[at])
+	}
+	ev["parent_providers"], ev["parent_cloud_regions"] = providers, clouds
+	w.shape = shape
+	return nil
+}
+
+// regionList is the list of regions the parent holds of itself, as its API
+// reads it: a JSON array, or a JSON string that holds the array.
+func (w *childWalk) regionList(ctx context.Context) ([]map[string]any, error) {
+	const at = "catalyst-system/sovereign-fqdn regionsJson"
+	d, err := w.git().data(ctx, w.writer(), "catalyst-system", "sovereign-fqdn")
+	if err != nil {
+		return nil, err
+	}
+	raw := strings.TrimSpace(d["regionsJson"])
+	var inner string
+	if json.Unmarshal([]byte(raw), &inner) == nil {
+		raw = strings.TrimSpace(inner)
+	}
+	if raw == "" {
+		return nil, fmt.Errorf("the parent holds no list of its regions (%s of region %s)", at, w.writer().ID)
+	}
+	var list []map[string]any
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return nil, fmt.Errorf("the parent's list of its regions (%s of region %s): %w", at, w.writer().ID, err)
+	}
+	return list, nil
 }
 
 // writer is the first region of the parent: the one that holds the hand-over
@@ -722,8 +822,9 @@ func (w *childWalk) create(ctx context.Context) {
 	})
 }
 
-// placed is the body of the request, with each region that names no
-// cloudRegion placed in the cloud region of the parent's region at the same
+// placed is the body of the request. A body that names no regions takes the
+// shape of the parent, and the provider of its first region where it names no
+// provider. Each region a body does name without cloudRegion is placed in the cloud region of the parent's region at the same
 // place (the base inputs of the writer): the child lives in the parent's cloud
 // account, and a committed body names no region of an installation. A body
 // that names no sovereignFQDN takes the name <sovereignSubdomain>.<the
@@ -742,6 +843,18 @@ func (w *childWalk) placed(ctx context.Context, ev Evidence) ([]byte, error) {
 		}
 		body["sovereignFQDN"] = label + "." + w.fqdn
 		ev["child_fqdn"], named = body["sovereignFQDN"], true
+	}
+	if len(w.shape) > 0 {
+		var providers, clouds []string
+		for _, x := range w.shape {
+			r := x.(map[string]any)
+			providers, clouds = append(providers, r["provider"].(string)), append(clouds, r["cloudRegion"].(string))
+		}
+		body["regions"], named = w.shape, true
+		if s, _ := body["provider"].(string); strings.TrimSpace(s) == "" {
+			body["provider"] = providers[0]
+		}
+		ev["child_providers"], ev["parent_cloud_regions"] = providers, clouds
 	}
 	regions, _ := body["regions"].([]any)
 	var open []int

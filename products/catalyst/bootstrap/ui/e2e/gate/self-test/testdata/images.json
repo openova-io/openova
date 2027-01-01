@@ -1,0 +1,7 @@
+[
+  { "what": "image of ghcr", "ref": "ghcr.io/openova-io/agenity:abc", "platform": true },
+  { "what": "image through the proxy project", "ref": "registry.t10.omani.works/proxy-ghcr/openova-io/agenity:abc", "platform": true },
+  { "what": "platform image under its own path", "ref": "registry.t10.omani.works/openova-io/openova/mcp:abc", "platform": true },
+  { "what": "image of another registry", "ref": "docker.io/library/busybox:1", "platform": false },
+  { "what": "image of another owner", "ref": "ghcr.io/other/openova-io/agenity:abc", "platform": false }
+]

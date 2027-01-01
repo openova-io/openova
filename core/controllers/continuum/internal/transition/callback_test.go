@@ -58,7 +58,7 @@ func (c callBack) run(t *testing.T) bool {
 		w.asks(m.Key(), begin, begin == "a" && !c.plain)
 	}
 	p := policy
-	p.GitWriterMoves, p.GitRegion, p.AutoPromoteOnRegionLoss = false, "a", c.auto
+	p.GitRegion, p.AutoPromoteOnRegionLoss = "a", c.auto
 	s := &gapRun{}
 	if c.moved {
 		w.setDesired(c.home)

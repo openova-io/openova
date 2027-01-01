@@ -172,7 +172,7 @@ global:
 image:
   driver:
     repository: ghcr.io/openova-io/openova/evs-csi-plugin
-    tag: "v0.1.11-idc.1"
+    tag: "v0.1.11-idc.2"
     pullPolicy: IfNotPresent
   sidecars:
     provisioner:
