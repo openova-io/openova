@@ -2,7 +2,7 @@
   "schema": "openova.io/lock-stages/v1",
   "stages": {
     "access": "audit",
-    "applications": "audit",
+    "applications": "deny",
     "blueprints": "deny",
     "environments": "audit",
     "flux": "audit",
