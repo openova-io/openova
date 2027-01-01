@@ -1,59 +1,18 @@
-// post_handover_spine_apps_test.go — unit coverage for the #4212 Seam 3
-// spine Application-CR producer. Exercises:
-//   - the pure CR-render contract (shape parseSpec requires + the
-//     adopt-not-roll label),
-//   - deployment-derived env-ref / regions / owner-labels,
-//   - present-HR filtering (only spine HRs actually on the cluster),
-//   - the full enroll loop server-side-applying one Application CR per
-//     present spine HR via a fake dynamic client.
+// Unit tests of the platform's own Applications as this API renders them: the
+// shape of an entry, the values taken from the Sovereign's record, and one
+// entry per member of the roster whose HelmRelease is present. The commit of
+// an entry is tested in internal/intent.
 package handler
 
 import (
-	"context"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/dynamic"
-	dynamicfake "k8s.io/client-go/dynamic/fake"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
-
-// spineFakeDynamic registers the HelmRelease + Application GVRs so the
-// producer's List (HRs) + Patch (Application SSA) calls resolve.
-func spineFakeDynamic(seed ...runtime.Object) *dynamicfake.FakeDynamicClient {
-	scheme := runtime.NewScheme()
-	listKinds := map[schema.GroupVersionResource]string{
-		helmwatch.HelmReleaseGVR: "HelmReleaseList",
-		ApplicationGVR():         "ApplicationList",
-	}
-	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, seed...)
-}
-
-// spineHRObj builds a minimal bootstrap-spine HelmRelease in flux-system.
-func spineHRObj(name string) *unstructured.Unstructured {
-	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "helm.toolkit.fluxcd.io/v2",
-		"kind":       "HelmRelease",
-		"metadata": map[string]any{
-			"name":      name,
-			"namespace": helmwatch.FluxNamespace,
-		},
-		"spec":   map[string]any{},
-		"status": map[string]any{},
-	}}
-}
 
 func newSpineTestDeployment() *Deployment {
 	return &Deployment{
@@ -309,123 +268,37 @@ func TestSpineRegions_PrefersRegionsThenSingle(t *testing.T) {
 	}
 }
 
-// TestPresentSpineHRs_OnlyExistingSpine asserts the producer enrolls only
-// spine HRs that actually exist — never fabricates a CR for a missing one.
-func TestPresentSpineHRs_OnlyExistingSpine(t *testing.T) {
-	// Cluster has openbao + gitea spine HRs (+ an unrelated bp-velero), but
-	// NOT keycloak/harbor.
-	dyn := spineFakeDynamic(
-		spineHRObj("bp-openbao"),
-		spineHRObj("bp-gitea"),
-		spineHRObj("bp-velero"), // not in the DR-capable spine roster
-	)
-	h := New(silentLogger())
-	dep := newSpineTestDeployment()
-
-	present := h.presentSpineHRs(dyn, dep)
-	gotCharts := map[string]bool{}
-	for _, sc := range present {
-		gotCharts[sc.Chart] = true
+// TestPlatformApplicationsOnlyForAPresentRelease: one entry per roster member
+// whose HelmRelease is present, with the label that adopts it and no owner
+// reference; an absent one is never invented, and a HelmRelease outside the
+// roster gives none.
+func TestPlatformApplicationsOnlyForAPresentRelease(t *testing.T) {
+	for k, v := range map[string]string{
+		"SOVEREIGN_FQDN":           "t99.omani.works",
+		"SOVEREIGN_REGIONS_JSON":   `[{"provider":"huawei","cloudRegion":"me-east-215-a"}]`,
+		"SOVEREIGN_PRIMARY_REGION": "",
+		"SOVEREIGN_REPLICA_REGION": "",
+	} {
+		t.Setenv(k, v)
 	}
-	if len(present) != 2 || !gotCharts["openbao"] || !gotCharts["gitea"] {
-		t.Fatalf("presentSpineHRs = %v charts (%v), want exactly openbao+gitea", len(present), gotCharts)
-	}
-	if gotCharts["keycloak"] || gotCharts["harbor"] {
-		t.Fatalf("presentSpineHRs fabricated a CR for an absent spine HR: %v", gotCharts)
-	}
-}
-
-// withCreateUpdateApplier swaps the package-level applySpineApplicationCR
-// seam for a Create-or-Update applier the dynamic-fake client supports
-// (the fake client cannot decode an ApplyPatchType body — it tries to map
-// the unstructured JSON onto a typed struct). The replacement preserves the
-// SAME create-or-merge idempotency the production server-side-apply has, so
-// the enroll loop's behaviour (one CR per HR, idempotent re-run) is faithfully
-// exercised. Returns a restore func.
-func withCreateUpdateApplier(t *testing.T) func() {
-	t.Helper()
-	prev := applySpineApplicationCR
-	applySpineApplicationCR = func(dyn dynamic.Interface, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
-		ri := dyn.Resource(ApplicationGVR()).Namespace(spineApplicationNamespace)
-		existing, err := ri.Get(context.Background(), obj.GetName(), metav1.GetOptions{})
-		if err == nil {
-			obj.SetResourceVersion(existing.GetResourceVersion())
-			return ri.Update(context.Background(), obj, metav1.UpdateOptions{})
-		}
-		return ri.Create(context.Background(), obj, metav1.CreateOptions{})
-	}
-	return func() { applySpineApplicationCR = prev }
-}
-
-// TestEnrollSpineApplications_StampsOneCRPerPresentHR drives the full enroll
-// loop through the fake dynamic client and asserts one Application CR landed
-// per present spine HR, with the right name + adopt label, and that a
-// re-run is an idempotent no-op (same count, no duplicates).
-func TestEnrollSpineApplications_StampsOneCRPerPresentHR(t *testing.T) {
-	defer withCreateUpdateApplier(t)()
-	dyn := spineFakeDynamic(
-		spineHRObj("bp-openbao"),
-		spineHRObj("bp-keycloak"),
-		spineHRObj("bp-harbor"),
-		spineHRObj("bp-gitea"),
-	)
-	h := New(silentLogger())
-	dep := newSpineTestDeployment()
-
-	present := h.presentSpineHRs(dyn, dep)
-	if len(present) != 4 {
-		t.Fatalf("present = %d, want 4", len(present))
-	}
-	envRef := spineEnvironmentRef(dep)
-	orgRef := spineOrganizationSlug(dep)
-	regions := spineRegions(dep)
-	owner := spineOwnerLabels(dep)
-
-	enrolled := h.enrollSpineApplications(dyn, dep, present, envRef, orgRef, regions, owner, "")
-	if enrolled != 4 {
-		t.Fatalf("enrolled = %d, want 4", enrolled)
-	}
-
-	// Verify each spine Application CR exists with the adopt label.
-	for _, sc := range present {
-		got, err := dyn.Resource(ApplicationGVR()).Namespace(spineApplicationNamespace).
-			Get(context.Background(), platformApplicationName(sc.Chart), metav1.GetOptions{})
-		if err != nil {
-			t.Fatalf("spine Application %s not created: %v", platformApplicationName(sc.Chart), err)
-		}
-		if got.GetLabels()["catalyst.openova.io/adopts-helmrelease"] != sc.HRName {
-			t.Fatalf("CR %s adopts-helmrelease = %q, want %q",
-				got.GetName(), got.GetLabels()["catalyst.openova.io/adopts-helmrelease"], sc.HRName)
-		}
-	}
-
-	// Idempotent re-run: still 4 enrolled, and the total Application count
-	// stays 4 (server-side-apply merge, no duplicates).
-	enrolled2 := h.enrollSpineApplications(dyn, dep, present, envRef, orgRef, regions, owner, "")
-	if enrolled2 != 4 {
-		t.Fatalf("re-run enrolled = %d, want 4 (idempotent)", enrolled2)
-	}
-	list, err := dyn.Resource(ApplicationGVR()).Namespace(spineApplicationNamespace).
-		List(context.Background(), metav1.ListOptions{})
+	apps, err := PlatformApplications(map[string]bool{"bp-openbao": true, "bp-gitea": true, "bp-velero": true})
 	if err != nil {
-		t.Fatalf("list applications: %v", err)
+		t.Fatal(err)
 	}
-	if len(list.Items) != 4 {
-		t.Fatalf("Application count after re-run = %d, want 4 (no duplicates)", len(list.Items))
+	got := map[string]string{}
+	for _, a := range apps {
+		got[a.GetName()] = a.GetLabels()["catalyst.openova.io/adopts-helmrelease"]
+		if len(a.GetOwnerReferences()) != 0 {
+			t.Errorf("%s has owner references %v; want none", a.GetName(), a.GetOwnerReferences())
+		}
 	}
-}
-
-// spinePrereqFakeDynamic registers the Organization + Environment GVRs (plus
-// HelmRelease + Application) so the producer's reads of them resolve.
-func spinePrereqFakeDynamic(seed ...runtime.Object) *dynamicfake.FakeDynamicClient {
-	scheme := runtime.NewScheme()
-	listKinds := map[schema.GroupVersionResource]string{
-		helmwatch.HelmReleaseGVR: "HelmReleaseList",
-		ApplicationGVR():         "ApplicationList",
-		organizationGVR():        "OrganizationList",
-		EnvironmentGVR():         "EnvironmentList",
+	if len(got) != 2 || got["platform-openbao"] != "bp-openbao" || got["platform-gitea"] != "bp-gitea" {
+		t.Fatalf("entries %v; want platform-openbao and platform-gitea only", got)
 	}
-	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, seed...)
+	t.Setenv("SOVEREIGN_FQDN", "")
+	if apps, err := PlatformApplications(map[string]bool{"bp-gitea": true}); err == nil || apps != nil {
+		t.Fatalf("without SOVEREIGN_FQDN: %v %v; want an error and no entry", apps, err)
+	}
 }
 
 // TestSpineControlPlaneObjects_OrgAndMultiRegionEnv proves the control-plane
@@ -620,56 +493,6 @@ func TestRenderSpineApplicationCR_EnvOwnerRefWiredOnlyWhenUIDKnown(t *testing.T)
 	}
 }
 
-// TestEnrollSpineUntilOwned_WritesNoOrganizationOrEnvironment drives the
-// parent's enrolment over a child cluster that holds the four spine
-// HelmReleases and the control-plane Environment its own API committed
-// (ADR-0039 E4): every spine Application is owned by that Environment, with
-// its UID, and the parent creates, changes or deletes no Organization and no
-// Environment in the child's cluster.
-func TestEnrollSpineUntilOwned_WritesNoOrganizationOrEnvironment(t *testing.T) {
-	defer withCreateUpdateApplier(t)()
-	dep := newSpineAdjacentRegionDeployment()
-	envRef, orgRef := spineEnvironmentRef(dep), spineOrganizationSlug(dep)
-	env, err := spineEnvironment(dep, envRef, orgRef, spineRegions(dep), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	env.SetUID(types.UID("uid-of-the-committed-environment"))
-	dyn := spinePrereqFakeDynamic(
-		spineHRObj("bp-openbao"),
-		spineHRObj("bp-keycloak"),
-		spineHRObj("bp-harbor"),
-		spineHRObj("bp-gitea"),
-		env,
-	)
-	h := New(silentLogger())
-
-	if n := h.enrollSpineUntilOwned(dyn, dep, envRef, orgRef, spineRegions(dep), spineOwnerLabels(dep)); n != 4 {
-		t.Fatalf("enrolled = %d, want 4", n)
-	}
-	for _, sc := range drCapableSpine {
-		app, err := dyn.Resource(ApplicationGVR()).Namespace(spineApplicationNamespace).
-			Get(context.Background(), platformApplicationName(sc.Chart), metav1.GetOptions{})
-		if err != nil {
-			t.Fatalf("spine Application %s not created: %v", platformApplicationName(sc.Chart), err)
-		}
-		refs := app.GetOwnerReferences()
-		if len(refs) != 1 || refs[0].Kind != "Environment" || refs[0].Name != "hw291-omantel-biz-cp" || refs[0].UID != "uid-of-the-committed-environment" {
-			t.Fatalf("Application %s ownerReferences = %+v, want Environment/hw291-omantel-biz-cp uid-of-the-committed-environment", app.GetName(), refs)
-		}
-	}
-	for _, a := range dyn.Actions() {
-		res := a.GetResource().Resource
-		if (res == "organizations" || res == "environments") && a.GetVerb() != "get" && a.GetVerb() != "list" && a.GetVerb() != "watch" {
-			t.Fatalf("the parent wrote in the child's cluster: %s %s", a.GetVerb(), res)
-		}
-	}
-	orgs, err := dyn.Resource(organizationGVR()).List(context.Background(), metav1.ListOptions{})
-	if err != nil || len(orgs.Items) != 0 {
-		t.Fatalf("Organizations in the child's cluster: %d (%v); want 0", len(orgs.Items), err)
-	}
-}
-
 // TestControlPlaneIntent_FromTheSovereignsOwnRecord: the Sovereign's own API
 // computes its control-plane Organization and Environment from the record its
 // environment gives, with the names and spec fields of the spine producer
@@ -778,119 +601,5 @@ func TestDRCapableSpineRoster_MatchesEPICSet(t *testing.T) {
 		default:
 			t.Fatalf("chart %q MultiRegionMode = %q, want a DR-capable multi-region mode", sc.Chart, sc.MultiRegionMode)
 		}
-	}
-}
-
-// TestShouldStartupSpineReconcile_Guards covers the #4212 startup-enrollment
-// gate: a ready, handed-over deployment with a readable kubeconfig re-fires
-// the idempotent spine producer (so an env that handed over before the
-// producer shipped heals zero-touch on the next catalyst-api roll), while
-// not-ready / not-handed-over / regionless / kubeconfig-lost records are
-// skipped.
-func TestShouldStartupSpineReconcile_Guards(t *testing.T) {
-	dir := t.TempDir()
-	h := &Handler{log: silentLogger(), kubeconfigsDir: dir}
-	kcPath := filepath.Join(dir, "depspine.yaml")
-	if err := os.WriteFile(kcPath, []byte("apiVersion: v1\nkind: Config\n"), 0o600); err != nil {
-		t.Fatalf("write kubeconfig: %v", err)
-	}
-	now := time.Now().UTC()
-	twoRegions := []provisioner.RegionSpec{
-		{Provider: "huawei", CloudRegion: "me-east-215-a"},
-		{Provider: "huawei", CloudRegion: "me-east-215-b"},
-	}
-	cases := []struct {
-		name string
-		dep  *Deployment
-		want bool
-	}{
-		{
-			name: "ready-handed-over-kubeconfig-present",
-			dep: &Deployment{ID: "s1", Status: "ready",
-				Request: provisioner.Request{SovereignFQDN: "t99.omani.works", Regions: twoRegions},
-				Result:  &provisioner.Result{KubeconfigPath: kcPath, HandoverFiredAt: &now}},
-			want: true,
-		},
-		{
-			name: "single-region-ready-handed-over-still-enrolls",
-			dep: &Deployment{ID: "s2", Status: "ready",
-				Request: provisioner.Request{SovereignFQDN: "t99.omani.works", Regions: twoRegions[:1]},
-				Result:  &provisioner.Result{KubeconfigPath: kcPath, HandoverFiredAt: &now}},
-			want: true,
-		},
-		{
-			name: "not-yet-handed-over-skipped",
-			dep: &Deployment{ID: "s3", Status: "ready",
-				Request: provisioner.Request{SovereignFQDN: "t99.omani.works", Regions: twoRegions},
-				Result:  &provisioner.Result{KubeconfigPath: kcPath}},
-			want: false,
-		},
-		{
-			name: "failed-status-skipped",
-			dep: &Deployment{ID: "s4", Status: "failed",
-				Request: provisioner.Request{SovereignFQDN: "t99.omani.works", Regions: twoRegions},
-				Result:  &provisioner.Result{KubeconfigPath: kcPath, HandoverFiredAt: &now}},
-			want: false,
-		},
-		{
-			name: "no-regions-mothership-self-skipped",
-			dep: &Deployment{ID: "s5", Status: "ready",
-				Request: provisioner.Request{},
-				Result:  &provisioner.Result{KubeconfigPath: kcPath, HandoverFiredAt: &now}},
-			want: false,
-		},
-		{
-			name: "kubeconfig-missing-warn-and-skip",
-			dep: &Deployment{ID: "s6", Status: "ready",
-				Request: provisioner.Request{SovereignFQDN: "t99.omani.works", Regions: twoRegions},
-				Result:  &provisioner.Result{KubeconfigPath: filepath.Join(dir, "absent.yaml"), HandoverFiredAt: &now}},
-			want: false,
-		},
-		{
-			name: "result-nil-skipped",
-			dep: &Deployment{ID: "s7", Status: "ready",
-				Request: provisioner.Request{SovereignFQDN: "t99.omani.works", Regions: twoRegions}},
-			want: false,
-		},
-		{
-			name: "single-region-via-request-region-field",
-			dep: &Deployment{ID: "s8", Status: "ready",
-				Request: provisioner.Request{SovereignFQDN: "t99.omani.works", Region: "me-east-215"},
-				Result:  &provisioner.Result{KubeconfigPath: kcPath, HandoverFiredAt: &now}},
-			want: true,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := h.shouldStartupSpineReconcile(tc.dep); got != tc.want {
-				t.Errorf("shouldStartupSpineReconcile = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-// TestIsNoMatchOrCRDMissing: only an unknown resource type is the retry
-// signal of the spine enrolment; any other apply error is not.
-func TestIsNoMatchOrCRDMissing(t *testing.T) {
-	cases := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"nil", nil, false},
-		{"not found", apierrors.NewNotFound(schema.GroupResource{Group: "apps.openova.io", Resource: "applications"}, "x"), true},
-		{"no matches for kind", errString("no matches for kind \"Application\" in version \"apps.openova.io/v1alpha1\""), true},
-		{"server doesn't have type", errString("the server doesn't have a resource type \"applications\""), true},
-		{"could not find resource", errString("could not find the requested resource"), true},
-		{"unrelated", errString("connection refused"), false},
-		{"validation", errString("admission webhook denied the request"), false},
-		{"conflict", apierrors.NewConflict(schema.GroupResource{Resource: "applications"}, "x", errString("the object has been modified")), false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isNoMatchOrCRDMissing(tc.err); got != tc.want {
-				t.Errorf("isNoMatchOrCRDMissing(%v) = %v, want %v", tc.err, got, tc.want)
-			}
-		})
 	}
 }

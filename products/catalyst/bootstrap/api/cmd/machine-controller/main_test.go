@@ -339,7 +339,8 @@ func TestOperationsRegistersThePatchControllers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := setupOperations(rec, s, rematch, operations.DefaultRematchSchedule); err != nil {
+	const hosted = `{"registry.example":{"^a/(.*)":"b/$1"}}`
+	if err := setupOperations(rec, controllerFlags{ops: s, rematch: rematch, rematchText: operations.DefaultRematchSchedule, hostedRewrites: hosted}); err != nil {
 		t.Fatalf("setupOperations: %v", err)
 	}
 
@@ -385,6 +386,11 @@ func TestOperationsRegistersThePatchControllers(t *testing.T) {
 		t.Errorf("the test scope reconciler has the client %v and the settings %#v", r.Client, r.Settings)
 	}
 
+	// No maker of a join secret that ends is wired yet; a join is refused with that reason.
+	if r, ok := reconciler("machine-worker").(*operations.WorkerReconciler); !ok || r.RunReconciler == nil || r.Grants != nil || string(r.HostedRewrites) != hosted {
+		t.Errorf("the controller machine-worker reconciles with %#v", reconciler("machine-worker"))
+	}
+
 	runs, windows, policies := v1alpha1.MachineRunKind.GroupKind().String(), v1alpha1.MaintenanceWindowKind.GroupKind().String(), v1alpha1.PatchPolicyKind.GroupKind().String()
 	for name, want := range map[string][]string{
 		"patch-policy":       {runs, windows, policies},
@@ -392,6 +398,7 @@ func TestOperationsRegistersThePatchControllers(t *testing.T) {
 		"machine-patch-run":  {"Job.batch", runs, windows},
 		"machine-test-run":   {"Job.batch", runs, windows, v1alpha1.TestScopeKind.GroupKind().String()},
 		"machine-test-scope": {windows, v1alpha1.TestScopeKind.GroupKind().String()},
+		"machine-worker":     {"Job.batch", v1alpha1.MachineWorkerKind.GroupKind().String(), "Node"},
 	} {
 		informers.take()
 		warm, ok := controllers[name].(interface{ Warmup(context.Context) error })
@@ -437,7 +444,7 @@ func TestOperationsErasesEnrolCredentialsThroughOpenBao(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := setupOperations(rec, s, rematch, operations.DefaultRematchSchedule); err != nil {
+		if err := setupOperations(rec, controllerFlags{ops: s, rematch: rematch, rematchText: operations.DefaultRematchSchedule}); err != nil {
 			t.Fatalf("setupOperations: %v", err)
 		}
 		var runs *operations.RunReconciler
@@ -502,7 +509,7 @@ func TestOperationsHoldsMachinesUnderMigration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := setupOperations(rec, s, rematch, operations.DefaultRematchSchedule); err != nil {
+		if err := setupOperations(rec, controllerFlags{ops: s, rematch: rematch, rematchText: operations.DefaultRematchSchedule}); err != nil {
 			t.Fatalf("setupOperations: %v", err)
 		}
 		var added []*operations.MigrationHold

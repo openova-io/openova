@@ -1,17 +1,12 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
   import { orgAddress } from '../lib/orgAddress';
-  import { getPlans, planFor, type User, type Org, type Plan } from '../lib/api';
+  import { getPlans, type User, type Org, type Plan } from '../lib/api';
   import { path, MARKETPLACE_URL } from '../lib/config';
+  import { orderSettled, planLabel } from '../lib/offer';
 
   let plans = $state<Plan[]>([]);
   $effect(() => { getPlans().then(p => { plans = p; }).catch(() => {}); });
-
-  // The package sku, when set, names the plan (it is the authority); otherwise plan_id is the slug of a plan of the offer.
-  function planName(planId: string | undefined, packageSKU: string | undefined): string {
-    if (!planId) return '—';
-    return planFor(plans, planId, packageSKU)?.name ?? planId.substring(0, 8).toUpperCase();
-  }
 </script>
 
 <PortalShell activePage="dashboard">
@@ -28,7 +23,7 @@
         </div>
         <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
           <p class="text-sm text-[var(--color-text-dim)]">Plan</p>
-          <p class="mt-1 text-2xl font-bold text-[var(--color-accent)]">{planName(org.plan_id, org.package_sku)}</p>
+          <p class="mt-1 text-2xl font-bold text-[var(--color-accent)]">{orderSettled(org) ? planLabel(plans, org) || '—' : 'After payment'}</p>
         </div>
         <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
           <p class="text-sm text-[var(--color-text-dim)]">Status</p>

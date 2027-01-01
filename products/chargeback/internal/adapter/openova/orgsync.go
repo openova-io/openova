@@ -2,10 +2,12 @@ package openova
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -480,7 +482,35 @@ type commerceSpec struct {
 	// add-ons, credited on the Source's first statement (DESIGN.md §22.11);
 	// nil when the block says nothing.
 	PrepaidAmount *store.Decimal
+	// LaterOrder is true when the block is that of an order placed after the
+	// one the Organization was created from (orderedAtAnnotation).
+	LaterOrder bool
+	// Payments is what every order of the Organization paid, from its first
+	// later order on (orderPaymentsAnnotation); empty before that.
+	Payments []orderPayment
 }
+
+// orderPayment is what one order paid at its checkout; First marks the order
+// the Organization was created from.
+type orderPayment struct {
+	Order  string        `json:"order"`
+	Amount store.Decimal `json:"amount"`
+	First  bool          `json:"first"`
+}
+
+// orderedAtAnnotation is written by the control plane when an order changes
+// the purchase of an Organization that exists.
+const orderedAtAnnotation = "catalyst.openova.io/ordered-at"
+
+// acceptedOrderAnnotation is written with it: "order <id>" is the order the
+// Organization was created from, any other value says that it was created
+// without one.
+const acceptedOrderAnnotation = "catalyst.openova.io/accepted-order"
+
+// orderPaymentsAnnotation is written with it: a JSON list of orderPayment. The
+// commerce block names the newest order only, so the payment of an order that
+// another one followed before this sync ran stands nowhere else.
+const orderPaymentsAnnotation = "catalyst.openova.io/order-payments"
 
 // readCommerce reads spec.commerce without ever failing: a block that is not
 // a map, or a field of the wrong type, reads as absent.
@@ -495,6 +525,13 @@ func readCommerce(u *unstructured.Unstructured) commerceSpec {
 		return c
 	}
 	c.Present = true
+	c.LaterOrder = u.GetAnnotations()[orderedAtAnnotation] != ""
+	if raw := u.GetAnnotations()[orderPaymentsAnnotation]; raw != "" {
+		if err := json.Unmarshal([]byte(raw), &c.Payments); err != nil {
+			slog.Warn("openova adapter: the payments of the Organization's orders are not readable", "org", u.GetName(), "error", err)
+			c.Payments = nil
+		}
+	}
 	pkg, _ := block["packageSKU"].(string)
 	c.PackageSKU = strings.TrimSpace(pkg)
 	src, _ := block["priceSource"].(string)
@@ -580,10 +617,24 @@ type costSourceSpec struct {
 	ProjectID string
 }
 
+// firstOrderID is the order the Organization was created from: that of its
+// commerce block until a later order replaces the block, and what was noted
+// then afterwards. A later order may be another owner's, who agreed to pay that
+// order and not the invoices of the Organization.
+func firstOrderID(u *unstructured.Unstructured) string {
+	if first := u.GetAnnotations()[acceptedOrderAnnotation]; first != "" {
+		if id, ok := strings.CutPrefix(first, "order "); ok {
+			return strings.TrimSpace(id)
+		}
+		return ""
+	}
+	return readCommerce(u).OrderID
+}
+
 // OrderID names the billing order the Organization with this slug came
-// from: its spec.commerce.orderID, read live so an order recorded after the
-// last sync is seen. "" with no error means no Organization carries the
-// slug or it was not created by an order. The wallet debit uses it, so the
+// from (firstOrderID), read live so an order recorded after the last sync is
+// seen. "" with no error means no Organization carries the slug or it was not
+// created by an order. The wallet debit uses it, so the
 // billing service is always asked by order, never by slug.
 func (s *OrgSync) OrderID(ctx context.Context, slug string) (string, error) {
 	slug = strings.TrimSpace(slug)
@@ -594,7 +645,7 @@ func (s *OrgSync) OrderID(ctx context.Context, slug string) (string, error) {
 	u, err := res.Get(ctx, slug, metav1.GetOptions{})
 	switch {
 	case err == nil && objectSlug(u) == slug:
-		return readCommerce(u).OrderID, nil
+		return firstOrderID(u), nil
 	case err != nil && !apierrors.IsNotFound(err):
 		return "", fmt.Errorf("get organization %s: %w", slug, err)
 	}
@@ -605,7 +656,7 @@ func (s *OrgSync) OrderID(ctx context.Context, slug string) (string, error) {
 	}
 	for i := range list.Items {
 		if objectSlug(&list.Items[i]) == slug {
-			return readCommerce(&list.Items[i]).OrderID, nil
+			return firstOrderID(&list.Items[i]), nil
 		}
 	}
 	return "", nil
@@ -1012,6 +1063,10 @@ func (s *OrgSync) assignPlatformBook(ctx context.Context, f orgFields, src store
 // when none of the listed SKUs names a feature: there is nothing to apply, so
 // nothing is written.
 //
+// An order that changed the purchase of an Organization that exists says the
+// whole purchase, so its empty list does mean something: the customer gave up
+// the last add-on, and it is billed no longer.
+//
 // Failures are WARNs, never a sync failure — the customer and its Source have
 // already synced and billing must not hinge on an add-on. A SKU no feature
 // carries is skipped and the rest applied. A key the store refuses — the
@@ -1022,6 +1077,14 @@ func (s *OrgSync) assignPlatformBook(ctx context.Context, f orgFields, src store
 func (s *OrgSync) attachCommerce(ctx context.Context, f orgFields, c store.Customer, src store.CostSource) {
 	cm := f.Commerce
 	if len(cm.Addons) == 0 {
+		if !cm.LaterOrder || len(src.Addons) == 0 {
+			return
+		}
+		if _, err := s.Repo.SetSourceAddons(ctx, src.ID, nil); err != nil {
+			slog.Warn("openova adapter: add-ons given up by a later order not taken off; the customer and its Source still sync", "org", f.Slug, "customer", c.ID, "source", src.ID, "addons", src.Addons, "order", cm.OrderID, "error", err)
+			return
+		}
+		slog.Info("openova adapter: a later order gave up every add-on", "org", f.Slug, "customer", c.ID, "source", src.ID, "addons", src.Addons, "order", cm.OrderID)
 		return
 	}
 	features, err := s.Repo.ListFeatures(ctx)
@@ -1093,27 +1156,48 @@ func (s *OrgSync) attachOverage(ctx context.Context, f orgFields, c store.Custom
 }
 
 // attachPrepaid records on the Organization's platform Source what its
-// checkout collected (spec.commerce.prepaidAmount), so the first statement
-// credits it and the package is never charged twice (DESIGN.md §22.11). Only
-// when the block names an amount and the Source does not already carry the
-// same figure; a refusal is a WARN, never a sync failure.
+// checkouts collected, so the statements credit it and the package is never
+// charged twice (DESIGN.md §22.11): the payments the Organization lists, and
+// that of its commerce block (spec.commerce.prepaidAmount) when the list does
+// not hold it. Each is written once; a refusal is a WARN, never a sync failure.
 func (s *OrgSync) attachPrepaid(ctx context.Context, f orgFields, c store.Customer, src store.CostSource) {
-	pa := f.Commerce.PrepaidAmount
-	if pa == nil {
-		return
+	cm := f.Commerce
+	payments := cm.Payments
+	if cm.PrepaidAmount != nil && !slices.ContainsFunc(payments, func(p orderPayment) bool { return p.Order == cm.OrderID }) {
+		payments = append(slices.Clone(payments), orderPayment{Order: cm.OrderID, Amount: *cm.PrepaidAmount, First: !cm.LaterOrder})
 	}
+	for _, p := range payments {
+		if p.First {
+			s.attachFirstPayment(ctx, f, c, src, p)
+			continue
+		}
+		// The first order's amount stays on the Source: its first statement
+		// may still be to come.
+		recorded, err := s.Repo.RecordSourcePayment(ctx, src.ID, p.Order, p.Amount, time.Now())
+		switch {
+		case err != nil:
+			slog.Warn("openova adapter: payment of a later order not recorded; the customer and its Source still sync", "org", f.Slug, "customer", c.ID, "source", src.ID, "prepaid_amount", p.Amount, "order", p.Order, "error", err)
+		case recorded:
+			slog.Info("openova adapter: platform source records the payment of a later order", "org", f.Slug, "customer", c.ID, "source", src.ID, "prepaid_amount", p.Amount, "order", p.Order)
+		}
+	}
+}
+
+// attachFirstPayment writes the amount of the order the Organization was
+// created from onto the Source, unless the Source carries the same figure.
+func (s *OrgSync) attachFirstPayment(ctx context.Context, f orgFields, c store.Customer, src store.CostSource, p orderPayment) {
 	if src.PrepaidAmount != nil {
 		have, ok1 := new(big.Rat).SetString(string(*src.PrepaidAmount))
-		want, ok2 := new(big.Rat).SetString(string(*pa))
+		want, ok2 := new(big.Rat).SetString(string(p.Amount))
 		if ok1 && ok2 && have.Cmp(want) == 0 {
 			return
 		}
 	}
-	if err := s.Repo.SetSourcePrepaid(ctx, src.ID, *pa); err != nil {
-		slog.Warn("openova adapter: prepaid amount not recorded; the customer and its Source still sync", "org", f.Slug, "customer", c.ID, "source", src.ID, "prepaid_amount", *pa, "order", f.Commerce.OrderID, "error", err)
+	if err := s.Repo.SetSourcePrepaid(ctx, src.ID, p.Amount); err != nil {
+		slog.Warn("openova adapter: prepaid amount not recorded; the customer and its Source still sync", "org", f.Slug, "customer", c.ID, "source", src.ID, "prepaid_amount", p.Amount, "order", p.Order, "error", err)
 		return
 	}
-	slog.Info("openova adapter: platform source records the checkout's prepaid amount", "org", f.Slug, "customer", c.ID, "source", src.ID, "prepaid_amount", *pa, "order", f.Commerce.OrderID)
+	slog.Info("openova adapter: platform source records the checkout's prepaid amount", "org", f.Slug, "customer", c.ID, "source", src.ID, "prepaid_amount", p.Amount, "order", p.Order)
 }
 
 // sameKeySet reports whether two key lists name the same set, whatever their

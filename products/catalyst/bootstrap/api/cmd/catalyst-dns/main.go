@@ -10,20 +10,22 @@
 // vars, write the records, exit 0 on success.
 //
 // Inputs (env vars):
-//   DYNADOT_API_KEY     — Dynadot account API key (account-scoped, covers
-//                         every domain owned by the account)
-//   DYNADOT_API_SECRET  — Dynadot account API secret
-//   DOMAIN              — Pool domain (e.g. omani.works)
-//   SUBDOMAIN           — Sovereign subdomain (e.g. omantel)
-//   LB_IP               — Hetzner load-balancer IPv4 the records point at
+//
+//	DYNADOT_API_KEY     — Dynadot account API key (account-scoped, covers
+//	                      every domain owned by the account)
+//	DYNADOT_API_SECRET  — Dynadot account API secret
+//	DOMAIN              — Pool domain (e.g. omani.works)
+//	SUBDOMAIN           — Sovereign subdomain (e.g. omantel)
+//	LB_IP               — Hetzner load-balancer IPv4 the records point at
 //
 // Output: writes the canonical 6-record set per dynadot.AddSovereignRecords:
-//   *.<SUBDOMAIN>.<DOMAIN>          A → <LB_IP>
-//   console.<SUBDOMAIN>.<DOMAIN>    A → <LB_IP>
-//   gitea.<SUBDOMAIN>.<DOMAIN>      A → <LB_IP>
-//   harbor.<SUBDOMAIN>.<DOMAIN>     A → <LB_IP>
-//   admin.<SUBDOMAIN>.<DOMAIN>      A → <LB_IP>
-//   api.<SUBDOMAIN>.<DOMAIN>        A → <LB_IP>
+//
+//	*.<SUBDOMAIN>.<DOMAIN>          A → <LB_IP>
+//	console.<SUBDOMAIN>.<DOMAIN>    A → <LB_IP>
+//	gitea.<SUBDOMAIN>.<DOMAIN>      A → <LB_IP>
+//	harbor.<SUBDOMAIN>.<DOMAIN>     A → <LB_IP>
+//	admin.<SUBDOMAIN>.<DOMAIN>      A → <LB_IP>
+//	api.<SUBDOMAIN>.<DOMAIN>        A → <LB_IP>
 //
 // Idempotent: re-running with the same inputs writes the same records again
 // (Dynadot dedupes by (subdomain, type) under add_dns_to_current_setting=yes).

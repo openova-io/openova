@@ -198,14 +198,8 @@ func TestTheLimitOfACalledJobIsItsOwn(t *testing.T) {
 // Every caller of the repository that calls a local workflow gets that workflow's jobs, and none
 // calls a workflow that calls one again (called.go reads one level).
 func TestEveryCallerOfTheRepositoryHasItsCalledJobs(t *testing.T) {
-	tree, err := filepath.Abs("../../..")
-	if err != nil {
-		t.Fatal(err)
-	}
+	tree := repoTree(t)
 	files, _ := filepath.Glob(filepath.Join(tree, ".github", "workflows", "*.y*ml"))
-	if len(files) == 0 {
-		t.Skip("no repository around scripts/ci-runner (the deploy build)")
-	}
 	n := 0
 	for _, f := range files {
 		if !strings.Contains(slurp(t, f), "uses: ./.github/workflows/") {

@@ -90,9 +90,14 @@ func (c Config) domain() string {
 	return c.From.Address[strings.LastIndex(c.From.Address, "@")+1:]
 }
 
-// Domains are the domains this service itself sends as.
+// Domains are the domains this service itself sends as, each of them once: the
+// address for returned mail has the sender's own domain as a rule.
 func (c Config) Domains() []string {
-	return []string{c.From.Address[strings.LastIndex(c.From.Address, "@")+1:], c.domain()}
+	from, returned := c.From.Address[strings.LastIndex(c.From.Address, "@")+1:], c.domain()
+	if strings.EqualFold(from, returned) {
+		return []string{from}
+	}
+	return []string{from, returned}
 }
 
 // envelopeSender is the address a bounce of this message goes to.
@@ -107,7 +112,7 @@ func (c Config) envelopeSender(messageID string) string {
 type Senders interface {
 	// Sender returns that domain with its key, or nil: the mail then leaves
 	// from the sender of the configuration.
-	Sender(ctx context.Context, callerID string) (*dkim.Signer, error)
+	Sender(ctx context.Context, callerID, account string) (*dkim.Signer, error)
 }
 
 // Channel is the adapter.
@@ -161,7 +166,7 @@ func (c *Channel) Send(ctx context.Context, m channel.Message, r channel.Rendere
 	var signer *dkim.Signer
 	if m.Texts != nil {
 		var err error
-		if signer, err = c.senders.Sender(ctx, m.CallerID); err != nil {
+		if signer, err = c.senders.Sender(ctx, m.CallerID, m.Account); err != nil {
 			return channel.Result{}, fmt.Errorf("mail: the sender domain of the product cannot be read: %w", err)
 		}
 	}

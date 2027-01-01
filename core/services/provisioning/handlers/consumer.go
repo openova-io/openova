@@ -54,6 +54,10 @@ type orderPlacedData struct {
 	// app's configSchema) are dropped with a warn log so a stale
 	// frontend can't tunnel arbitrary YAML into the rendered manifest.
 	AppConfigs map[string]map[string]any `json:"app_configs,omitempty"`
+	// Change is set on an order for an Organization that already runs
+	// (BSS-620): its plan and applications change by tenant.order_applied and
+	// tenant.app_{install,uninstall}_requested, never by a provision.
+	Change json.RawMessage `json:"change,omitempty"`
 }
 
 const topicProvisionEvents = "org.provision.events"
@@ -72,6 +76,7 @@ const staleProvisionTimeout = 30 * time.Minute
 // per-event handlers. The subscriber argument is whatever transport the
 // service was wired with — a NATS-backed MultiSubscriber (subjects
 // `catalyst.tenant.created` / `catalyst.tenant.deleted` /
+// `catalyst.tenant.order_applied` /
 // `catalyst.tenant.app_{install,uninstall}_requested` /
 // `catalyst.billing.order.placed`). It satisfies events.BrokerSubscriber,
 // as the test fakes do, so the dispatch loop below is transport-agnostic.
@@ -98,6 +103,8 @@ func (h *Handler) dispatch(ctx context.Context, event *events.Event) error {
 		return h.handleAppInstallRequested(ctx, event)
 	case "tenant.app_uninstall_requested":
 		return h.handleAppUninstallRequested(ctx, event)
+	case "tenant.order_applied":
+		return h.handleOrderApplied(ctx, event)
 	case "tenant.deleted":
 		return h.handleTenantDeleted(ctx, event)
 	default:
@@ -815,6 +822,10 @@ func (h *Handler) handleOrderPlaced(ctx context.Context, event *events.Event) er
 		"apps", data.Apps,
 		"app_configs_keys", appConfigsKeys(data.AppConfigs),
 	)
+	if changesOrganization(data.Change) {
+		slog.Info("order.placed is for an Organization that runs; nothing is provisioned", "tenant_id", data.TenantID, "order_id", data.OrderID)
+		return nil
+	}
 	_, err := h.startProvisioning(ctx, data.TenantID, data.OrderID, data.PlanID, data.Apps, data.Subdomain, "")
 	return err
 }

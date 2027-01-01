@@ -49,6 +49,23 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+var nodeK3s = regexp.MustCompile(`(?m)^k3sVersion: (v[0-9]+\.[0-9]+\.[0-9]+)\+k3s[0-9]+$`)
+
+// kubeVersion is the Kubernetes of a Sovereign, which every render names: k3sVersion of the node
+// content, the one place that says which K3s a node gets.
+func kubeVersion(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "node-content", "manifest.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := nodeK3s.FindSubmatch(b)
+	if m == nil {
+		t.Fatal("infra/node-content/manifest.yaml names no k3sVersion such as v1.31.4+k3s1")
+	}
+	return string(m[1])
+}
+
 // repoRoot returns the absolute path to the repository root by walking up
 // from the test file's directory until a sentinel file (docs/PRINCIPLES.md)
 // is found.

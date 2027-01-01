@@ -136,7 +136,7 @@ func (f *fixture) current(id string) {
 }
 
 func of(organization, account string) caller.Caller {
-	return caller.Caller{ID: "organization/" + organization + "/" + account, Kind: caller.Organization, DisplayName: organization}
+	return caller.Caller{ID: "organization/" + organization + "/" + account, Kind: caller.Organization, Account: "uid-" + account, DisplayName: organization}
 }
 
 var shop, stall = of("acme", "shop"), of("other", "stall")
@@ -163,7 +163,7 @@ func (f *fixture) later(c caller.Caller) Status {
 
 func (f *fixture) sends(c caller.Caller, domain string) {
 	f.t.Helper()
-	s, err := f.Sender(context.Background(), c.ID)
+	s, err := f.Sender(context.Background(), c.ID, c.Account)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestASlowCheckDoesNotUndoALaterOne(t *testing.T) {
 	f.zone.publish(s)
 	f.later(shop)
 	claimed := f.now()
-	g, err := f.of(context.Background(), shop.ID)
+	g, err := f.of(context.Background(), shop.ID, shop.Account)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestDueDomainsAreChecked(t *testing.T) {
 func TestALateCheckDoesNotVerifyAnotherRegistration(t *testing.T) {
 	f := newFixture(t)
 	f.zone.publish(f.put(shop, "mail.example.com"))
-	old, err := f.of(context.Background(), shop.ID)
+	old, err := f.of(context.Background(), shop.ID, shop.Account)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,11 +425,11 @@ func TestTheKeyFollowsTheVaultAndIsNeverShown(t *testing.T) {
 	}
 	f.sends(shop, "mail.example.com") // sealed with k2 by the check
 
-	g, err := f.of(context.Background(), shop.ID)
+	g, err := f.of(context.Background(), shop.ID, shop.Account)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, plain, err := f.open(g)
+	_, plain, err := f.open(g.key)
 	if err != nil {
 		t.Fatal(err)
 	}

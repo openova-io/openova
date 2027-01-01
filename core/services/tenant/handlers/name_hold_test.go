@@ -44,7 +44,7 @@ func newStorefront(t *testing.T, status int, platform string) *storefront {
 	}))
 	t.Cleanup(provisioning.Close)
 	s, db := newStore(t)
-	f.db, f.h = db, &Handler{Pool: testPool, Store: s, Producer: f.sent, ProvisioningURL: provisioning.URL}
+	f.db, f.h = db, &Handler{Pool: testPool, Store: s, Producer: f.sent, ProvisioningURL: provisioning.URL, Offer: soldOffer(t)}
 	f.billing = newBilling(t, f.h)
 	return f
 }
@@ -69,9 +69,9 @@ func (f *storefront) order(t *testing.T, user string) (code int, id string) {
 
 // place sends the storefront's order with its old field, or without it.
 func (f *storefront) place(user string, oldField bool) *httptest.ResponseRecorder {
-	body := `{"slug":"acme","name":"Acme"}`
+	body := `{"slug":"acme","name":"Acme","plan_id":"s"}`
 	if oldField {
-		body = `{"slug":"acme","name":"Acme","defer_launch":true}`
+		body = `{"slug":"acme","name":"Acme","plan_id":"s","defer_launch":true}`
 	}
 	req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+user)

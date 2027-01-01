@@ -15,6 +15,9 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -47,6 +50,8 @@ type plCase struct {
 	git     bool
 	// noJoinToken: nothing makes the join token of pools with bounds.
 	noJoinToken bool
+	nodes       []*corev1.Node // of the cluster this API runs in
+	noNodes     bool           // they cannot be read
 }
 
 var (
@@ -57,6 +62,18 @@ var (
 func plServe(t *testing.T, g gitwrite.Writer, c plCase, claims *auth.Claims, method, target, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	route := &PoolsRoute{FQDN: kkFQDN, Pack: c.pack, Primary: func() (string, bool) { return c.primary, c.primary != "" }}
+	route.Clients = func() (kubernetes.Interface, error) {
+		if c.noNodes {
+			return nil, errors.New("no way to the cluster")
+		}
+		cs := k8sfake.NewSimpleClientset()
+		for _, n := range c.nodes {
+			if err := cs.Tracker().Add(n); err != nil {
+				return nil, err
+			}
+		}
+		return cs, nil
+	}
 	if c.git {
 		route.Git = g
 	}

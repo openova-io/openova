@@ -119,6 +119,7 @@ beforeEach(() => {
     'GET /k8s/hardeningbaseline': list(),
     'GET /k8s/machinerun': list(),
     'GET /k8s/machinesource': list(),
+    'GET /k8s/machineworker': list(),
     'GET /k8s/maintenancewindow/catalyst-infra/w1': ok(W1),
   }
   install()
@@ -137,6 +138,7 @@ function renderAt(entry: string) {
     createRoute({ getParentRoute: () => root, path: '/machine-operations/baselines', component: () => <MachineOpsLayout tab="baselines" /> }),
     createRoute({ getParentRoute: () => root, path: '/machine-operations/runs', component: () => <MachineOpsLayout tab="runs" /> }),
     createRoute({ getParentRoute: () => root, path: '/machine-operations/sources', component: () => <MachineOpsLayout tab="sources" /> }),
+    createRoute({ getParentRoute: () => root, path: '/machine-operations/workers', component: () => <MachineOpsLayout tab="workers" /> }),
   ]
   const router = createRouter({ routeTree: root.addChildren(children), history: createMemoryHistory({ initialEntries: [entry] }) })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
@@ -169,6 +171,7 @@ describe('the route group /machine-operations', () => {
       ['baselines', '/machine-operations/baselines', 'No hardening baseline is defined.'],
       ['runs', '/machine-operations/runs', 'No run has been started.'],
       ['sources', '/machine-operations/sources', 'No machine source is defined.'],
+      ['workers', '/machine-operations/workers', 'No machine joins this Sovereign as a worker.'],
     ]
     for (const [tab, path, empty] of steps) {
       fireEvent.click(screen.getByTestId(`machine-ops-tab-${tab}`))
@@ -184,6 +187,7 @@ describe('the route group /machine-operations', () => {
       baselines: ['hardeningbaseline'],
       runs: ['machinerun'],
       sources: ['machinesource'],
+      workers: ['machineworker'],
     })
     const listed = calls.filter((c) => c.path === '/k8s/scanpolicy')
     expect(listed.length).toBeGreaterThan(0)
@@ -277,6 +281,19 @@ describe('the cells of each tab', () => {
         ['src1', 'cloud-account', 'not ready: CredentialsMissing', '7', 'EditRemove'],
         ['src2', 'declared', 'ready', '—', 'EditRemove'],
         ['src3', 'nodes', 'unknown', '0', 'EditRemove'],
+      ],
+    },
+    {
+      entry: '/machine-operations/workers',
+      route: 'GET /k8s/machineworker',
+      items: [
+        obj('arm-1', { machineRef: { namespace: 'catalyst-infra', name: 'rack-7' } }, { phase: 'Refused', facts: { architecture: 'riscv64' }, conditions: [{ type: 'Ready', status: 'False', reason: 'ArchitectureNotSupported', message: 'the machine is riscv64' }] }),
+        obj('arm-2', { machineRef: { namespace: 'catalyst-infra', name: 'rack-8' } }),
+      ],
+      head: ['Name', 'Machine', 'Architecture', 'Phase', 'State', ''],
+      rows: [
+        ['arm-1', 'rack-7', 'riscv64', 'Refused', 'the machine is riscv64', 'EditRemove'],
+        ['arm-2', 'rack-8', '—', '—', '—', 'EditRemove'],
       ],
     },
   ]
@@ -842,15 +859,21 @@ describe('the templates an add starts from', () => {
     expect(where(refused(specOf('machinesource'), { type: 'declared', hypervisor: { provider: 'vc1' } }))).toEqual(['spec'])
   })
 
-  it('is a spec each kind admits, once the window of a patch policy is named', () => {
+  it('is a spec each kind admits, once the window of a patch policy and the machine of a worker are named', () => {
+    const named: Record<string, object> = {
+      'patch-policies': { windowRef: { name: 'w1' } },
+      workers: { machineRef: { namespace: 'catalyst-infra', name: 'rack-7' } },
+    }
     for (const tab of TABS) {
       if (!tab.template) continue
-      const spec = tab.id === 'patch-policies' ? { ...tab.template.spec, windowRef: { name: 'w1' } } : tab.template.spec
+      const spec = { ...tab.template.spec, ...named[tab.id] }
       expect(refused(specOf(tab.kind), spec), tab.id).toEqual([])
     }
     // The patch policy names no window until the person sets one, and its hint says so.
     expect(refused(specOf('patchpolicy'), tabOf('patch-policies').template!.spec)).not.toEqual([])
     expect(tabOf('patch-policies').template!.hint).toContain('windowRef.name')
+    expect(refused(specOf('machineworker'), tabOf('workers').template!.spec)).toEqual(['spec.machineRef.name: shorter than 1'])
+    expect(tabOf('workers').template!.hint).toContain('machineRef.name')
   })
 
   it('names the release of the hardening content the machine runner carries', () => {

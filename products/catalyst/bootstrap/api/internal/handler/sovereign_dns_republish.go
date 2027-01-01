@@ -6,12 +6,11 @@
 // called ONCE — at Phase-0 success — and writes the A records for every
 // CanonicalSovereignSubdomain into the parent zone.  When the canonical
 // subdomain list grows (e.g. #3265 added "newapi" and "pdns-admin"), Sovereigns
-// that were provisioned BEFORE the change stay with the old, shorter list.
-// hw126 (deployment id c986326a77d391d4) was provisioned with 14 subdomains;
-// #3265 raised it to 16.  The gap manifests as NXDOMAIN on newapi.<fqdn> and
-// pdns-admin.<fqdn> even though the Cilium Gateway HTTPRoute is Accepted and
-// the LB is healthy — the ONLY missing piece is the A record in the parent
-// PowerDNS zone.
+// that were provisioned BEFORE the change stay with the old, shorter list: a
+// Sovereign made with 14 subdomains lacks the two that #3265 added.  The gap
+// manifests as NXDOMAIN on newapi.<fqdn> and pdns-admin.<fqdn> even though the
+// Cilium Gateway HTTPRoute is Accepted and the LB is healthy — the ONLY missing
+// piece is the A record in the parent PowerDNS zone.
 //
 // This endpoint provides an operator-callable re-trigger so the operator does
 // NOT need to re-provision (wipe + re-create) a live Sovereign just to pick up
@@ -19,7 +18,8 @@
 //
 // Endpoint
 // ────────
-//   POST /internal/deployments/{id}/republish-dns
+//
+//	POST /internal/deployments/{id}/republish-dns
 //
 // Auth model
 // ──────────
@@ -46,15 +46,16 @@
 //
 // Response
 // ────────
-//   200 JSON:
-//     {
-//       "deploymentId": "c986326a77d391d4",
-//       "sovereignFQDN": "hw126.omantel.biz",
-//       "lbIP": "1.2.3.4",
-//       "parentZones": ["omantel.biz"],
-//       "published": ["console","auth",...,"newapi","pdns-admin"],
-//       "publishedCount": 16
-//     }
+//
+//	200 JSON:
+//	  {
+//	    "deploymentId": "<deployment id>",
+//	    "sovereignFQDN": "<fqdn>",
+//	    "lbIP": "1.2.3.4",
+//	    "parentZones": ["<parent zone>"],
+//	    "published": ["console","auth",...,"newapi","pdns-admin"],
+//	    "publishedCount": 16
+//	  }
 //
 // Error responses follow the standard writeJSON shape (see handler.go).
 package handler

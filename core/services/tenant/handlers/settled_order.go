@@ -74,5 +74,16 @@ func (h *Handler) askSettled(w http.ResponseWriter, r *http.Request, id string) 
 		respond.Error(w, http.StatusConflict, orderNotSettled)
 		return settledOrder{}, false
 	}
+	if word.Change != nil {
+		// The newest order changed the Organization while it ran. Its start alone
+		// would put the purchase on the record and not into force: the
+		// Organization resource is made once. So the change is applied first.
+		if _, err := h.applyChangeOrder(r.Context(), id, *word); err != nil {
+			slog.Error("launch: the newest order is not applied", "tenant_id", id, "order_id", word.OrderID, "error", err)
+			respond.Error(w, http.StatusServiceUnavailable, "the last change of this Organization is paid and not applied yet; nothing was started, try again")
+			return settledOrder{}, false
+		}
+		order = order.again()
+	}
 	return order, true
 }

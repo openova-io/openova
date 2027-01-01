@@ -15,6 +15,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +32,8 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store/supportsessions"
 )
 
 // TestMakeSessionValidator_RefusesAnEndedSession: the OpenID provider gives no
@@ -54,7 +59,7 @@ func TestMakeSessionValidator_RefusesAnEndedSession(t *testing.T) {
 			return "the user was deleted", nil
 		}
 		return "", nil
-	}, nil)
+	}, nil, nil, supportsessions.Directory(registerFolder(t)))
 	validate := makeSessionValidator(signer, issuer, record, standing, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	signIn := func(email string) error {
 		issued := time.Now().Add(-time.Minute)
@@ -89,20 +94,62 @@ func TestMakeSessionValidator_RefusesAnEndedSession(t *testing.T) {
 	}
 }
 
-// TestEndingSessionsEndsThemInTheRecord: a revoke made with the dependencies of
-// the access routes ends the person's session in the record.
-func TestEndingSessionsEndsThemInTheRecord(t *testing.T) {
-	log, ctx := slog.New(slog.NewTextHandler(io.Discard, nil)), context.Background()
+// TestMain gives the whole program one folder for the client secret of the
+// sign-in server. A Standing may still read it when its test ends, so no test
+// sets secretfile.ServerDir.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "client-secret")
+	if err != nil {
+		panic(err)
+	}
+	secretfile.ServerDir = dir
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// writeServerSecret lays the client secret down for the time of the test.
+func writeServerSecret(t *testing.T, secret string) {
+	t.Helper()
+	file := filepath.Join(secretfile.ServerDir, secretfile.ClientSecretKey)
+	if err := os.WriteFile(file, []byte(secret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(file) })
+}
+
+// registerFolder is a folder for the register of support sessions. A Standing
+// may still write into it when the test ends, so removing it is tried until it
+// is empty.
+func registerFolder(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		for os.RemoveAll(dir) != nil {
+			time.Sleep(time.Millisecond)
+		}
+	})
+	return dir
+}
+
+// revoking lays the grant of subject into Git, as applied, and returns its
+// revoke with the dependencies of the access routes.
+func revoking(t *testing.T, subject string, record *endedsessions.Record, standing *auth.Standing) (revoke func() error, commits func() int) {
+	t.Helper()
+	ctx := context.Background()
 	w := fake.New()
 	t.Cleanup(w.Close)
-	c := &liveCache{objs: map[string]*unstructured.Unstructured{"rbac-alice": liveGrant("rbac-alice", false)}}
+	grant := liveGrant("rbac-alice", false)
+	if err := unstructured.SetNestedField(grant.Object, subject, "spec", "user", "keycloakSubject"); err != nil {
+		t.Fatal(err)
+	}
+	c := &liveCache{objs: map[string]*unstructured.Unstructured{"rbac-alice": grant}}
 	d := intent.Deps{Git: w, Cache: c, ClusterID: "c1", FQDN: "console.example", SyncWait: 50 * time.Millisecond}
-	record := endedsessions.New(endedsessionstest.NewMemory())
-	a := &accessIntent{deps: endingSessions(log, func() (intent.Deps, error) { return d, nil }, record),
+	a := &accessIntent{deps: endingSessions(func() (intent.Deps, error) { return d, nil }, record, standing),
 		list: func(string, string) ([]*unstructured.Unstructured, error) {
-			return []*unstructured.Unstructured{liveGrant("rbac-alice", false)}, nil
+			return []*unstructured.Unstructured{grant}, nil
 		},
-		synced: func(string, string) bool { return true }, log: log}
+		synced: func(string, string) bool { return true }, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	a.start(ctx)
 	got, err := a.get(ctx)
 	if err != nil {
@@ -119,17 +166,109 @@ func TestEndingSessionsEndsThemInTheRecord(t *testing.T) {
 	c.mu.Lock()
 	c.objs["rbac-alice"] = file // Flux applies the adoption
 	c.mu.Unlock()
+	return func() error {
+		_, err := intent.DeleteAccess(ctx, got, "rbac-alice", gitwrite.Identity{}, gitwrite.ViaAPI)
+		return err
+	}, func() int { return len(w.Commits()) }
+}
 
+// supportSession is a support session of the initiator, an hour old.
+func supportSession(t *testing.T, initiator string) string {
+	t.Helper()
 	issued := time.Now().Add(-time.Hour)
-	session := endedsessions.Session{ID: "jti:a", Persons: []string{"rbac-alice"}, IssuedAt: issued, Expires: issued.Add(endedsessions.Lifetime)}
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"typ": "session", "jti": "s", "support_session": true, "email": "support+alice@org.example",
+		"initiated_by": initiator, "iat": issued.Unix(), "exp": issued.Add(endedsessions.Lifetime).Unix()}).SignedString([]byte("of this test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+// TestEndingSessionsEndsThemInTheRecord: a revoke made with the dependencies of
+// the access routes ends the person's session in the record.
+func TestEndingSessionsEndsThemInTheRecord(t *testing.T) {
+	ctx := context.Background()
+	record := endedsessions.New(endedsessionstest.NewMemory())
+	dir := registerFolder(t)
+	start := func() *auth.Standing {
+		return auth.NewStanding(func(context.Context, auth.Person) (string, error) { return "", nil }, nil, nil, supportsessions.Directory(dir))
+	}
+	standing := start()
+	revoke, _ := revoking(t, "alice@site.example", record, standing)
+	issued := time.Now().Add(-time.Hour)
+	session := endedsessions.Session{ID: "jti:a", Persons: []string{"alice@site.example"}, IssuedAt: issued, Expires: issued.Add(endedsessions.Lifetime)}
 	if err := record.Check(ctx, session); err != nil {
 		t.Fatalf("before the revoke: %v", err)
 	}
-	if _, err := intent.DeleteAccess(ctx, got, "rbac-alice", gitwrite.Identity{}, gitwrite.ViaAPI); err != nil {
+	support := supportSession(t, "alice@site.example")
+	if err := auth.CheckStanding(ctx, standing, record, support); err != nil {
+		t.Fatalf("the support session before the revoke: %v", err)
+	}
+	if err := revoke(); err != nil {
 		t.Fatal(err)
 	}
 	if err := record.Check(ctx, session); !errors.Is(err, endedsessions.ErrEnded) {
 		t.Errorf("after the revoke: %v; want %v", err, endedsessions.ErrEnded)
+	}
+	if err := auth.CheckStanding(ctx, start(), endedsessions.New(endedsessionstest.NewMemory()), support); !errors.Is(err, auth.ErrNoStanding) {
+		t.Errorf("the support session after the revoke and a start: %v; want ErrNoStanding", err)
+	}
+}
+
+// TestRevokingAGrantByTheUserIDEndsTheSupportSessions: the members list of the
+// console names the person by the user id. The Standing is the one of main, and
+// the sign-in server refuses nobody: the person is the owner of the
+// installation.
+func TestRevokingAGrantByTheUserIDEndsTheSupportSessions(t *testing.T) {
+	const id, address = "9b2f0c1e-1111-4222-8333-444455556666", "alice@site.example"
+	var away atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer := "[]"
+		switch path := r.URL.Path; {
+		case away.Load():
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		case path == "/realms/site/protocol/openid-connect/token":
+			answer = `{"access_token":"service"}`
+		case path == "/admin/realms/site/users" && r.URL.Query().Get("email") == address:
+			answer = `[{"id":"` + id + `"}]`
+		case path == "/admin/realms/site/users/"+id:
+			answer = `{"id":"` + id + `","enabled":true,"email":"` + address + `"}`
+		}
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(server.Close)
+	for name, value := range map[string]string{"CATALYST_KC_ADDR": server.URL, "CATALYST_KC_REALM": "site", "CATALYST_KC_SA_CLIENT_ID": "catalyst-api-server",
+		"OPERATOR_EMAIL": address, "CATALYST_SUPPORT_SESSIONS_DIR": registerFolder(t)} {
+		t.Setenv(name, value)
+	}
+	writeServerSecret(t, "test-only")
+
+	record, standing := endedsessions.New(endedsessionstest.NewMemory()), newStanding()
+	revoke, commits := revoking(t, id, record, standing)
+	support := supportSession(t, address)
+	check := func(standing *auth.Standing) error {
+		return auth.CheckStanding(t.Context(), standing, endedsessions.New(endedsessionstest.NewMemory()), support)
+	}
+	if err := check(standing); err != nil {
+		t.Fatalf("before the revoke: %v", err)
+	}
+	before := commits()
+	away.Store(true)
+	if err := revoke(); !errors.Is(err, intent.ErrNotReady) || commits() != before {
+		t.Errorf("while the sign-in server cannot be asked: %v, %d new commits; want ErrNotReady and none", err, commits()-before)
+	}
+	away.Store(false)
+	if err := check(newStanding()); err != nil {
+		t.Errorf("after the revoke that was refused: %v", err)
+	}
+	if err := revoke(); err != nil {
+		t.Fatal(err)
+	}
+	for name, st := range map[string]*auth.Standing{"the same program": standing, "after a start": newStanding()} {
+		if err := check(st); !errors.Is(err, auth.ErrNoStanding) {
+			t.Errorf("%s: %v; want ErrNoStanding", name, err)
+		}
 	}
 }
 
@@ -227,13 +366,13 @@ func TestMainAsksForThePersonsStanding(t *testing.T) {
 			for i, left := range n.Lhs {
 				inConfig = inConfig || (isSelector(left, "authCfg", "Standing") && len(n.Rhs) == len(n.Lhs) && isIdent(n.Rhs[i], "standing"))
 				if isIdent(left, "standing") && len(n.Rhs) == len(n.Lhs) {
-					made = types.ExprString(n.Rhs[i]) == "auth.NewStanding(userstanding.FromEnvironment().Refusal, endSupportSessions)"
+					made = types.ExprString(n.Rhs[i]) == "newStanding()"
 				}
 			}
 		}
 		return true
 	})
-	toProvider := passes(body, "newOIDCProvider", "standing") &&
+	toProvider := passes(body, "newOIDCProvider", "standing") && passes(body, "setK8sCache", "standing") &&
 		passes(parsedFunc(t, "oidc_session_validator.go", "newOIDCProvider"), "makeSessionValidator", "standing")
 	if !made || !inConfig || !toProvider {
 		t.Errorf("made %v, in auth.Config %v, given to the OpenID provider %v; want all", made, inConfig, toProvider)
@@ -241,18 +380,25 @@ func TestMainAsksForThePersonsStanding(t *testing.T) {
 }
 
 // TestSetK8sCacheGivesTheAccessRoutesTheRecord: the access routes take their
-// dependencies through endingSessions, with the record that main made.
+// dependencies through endingSessions, with the record that main made, and what
+// an earlier run left open is taken up.
 func TestSetK8sCacheGivesTheAccessRoutesTheRecord(t *testing.T) {
-	found := false
+	found, resumed := false, false
 	ast.Inspect(parsedFunc(t, "network_registry_wire.go", "setK8sCache"), func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && types.ExprString(call) == "standing.Resume(ended)" {
+			resumed = true
+		}
 		if call, ok := n.(*ast.CallExpr); ok && isIdent(call.Fun, "newAccessIntent") {
 			for _, arg := range call.Args {
-				found = found || passes(arg, "endingSessions", "ended")
+				found = found || passes(arg, "endingSessions", "ended") && passes(arg, "endingSessions", "standing")
 			}
 		}
 		return true
 	})
 	if !found {
-		t.Error("newAccessIntent does not get endingSessions(..., ended): a revoked grant ends no session")
+		t.Error("newAccessIntent does not get endingSessions(..., ended, standing): a revoked grant ends no session")
+	}
+	if !resumed {
+		t.Error("nothing resumes the endings that an earlier run left open")
 	}
 }

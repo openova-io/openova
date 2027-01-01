@@ -161,7 +161,7 @@ func drvRender(t *testing.T, helmBin, root string, r drvRelease, chart string) [
 	if err := os.WriteFile(vfile, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(helmBin, "template", r.name, dir, "--namespace", r.ns, "-f", vfile, "--kube-version", "v1.35.10", "--skip-schema-validation") //nolint:gosec // G204: the helm of the job, the chart of the tree
+	cmd := exec.Command(helmBin, "template", r.name, dir, "--namespace", r.ns, "-f", vfile, "--kube-version", kubeVersion(t), "--skip-schema-validation") //nolint:gosec // G204: the helm of the job, the chart of the tree
 	out, err := cmd.Output()
 	if err != nil {
 		var stderr []byte
