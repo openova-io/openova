@@ -114,6 +114,8 @@ func (h *Handler) Routes() http.Handler {
 	// confirmation shows, and the closure itself. Idempotent.
 	internal.HandleFunc("GET /tenant/internal/tenants/{id}/close-unlaunched", h.InternalUnlaunched)
 	internal.HandleFunc("POST /tenant/internal/tenants/{id}/close-unlaunched", h.InternalCloseUnlaunched)
+	internal.HandleFunc("GET /tenant/internal/tenants/{id}/orders/{order}/withdraw", h.InternalChangeOutcome)
+	internal.HandleFunc("POST /tenant/internal/tenants/{id}/orders/{order}/withdraw", h.InternalWithdrawChange)
 	// Billing asks this before it erases a customer (BSS-623). The path lies
 	// outside the prefixes the gateway forwards; the caller check is the same.
 	mux.Handle("GET /internal/users/{id}/organizations", h.internalOnly(http.HandlerFunc(h.InternalListOwnedOrganizations)))

@@ -3,7 +3,7 @@
   import PlanChange from './PlanChange.svelte';
   import { getOffer, getCreditBalance, type User, type Org, type Plan, type CreditBalance } from '../lib/api';
   import { formatOMR } from '../lib/currency';
-  import { orderSettled, planLabel, plansFromOffer } from '../lib/offer';
+  import { orderSettled, pendingChange, planLabel, plansFromOffer } from '../lib/offer';
 
   let offer = $state.raw<unknown>(null);
   const plans = $derived<Plan[]>(plansFromOffer(offer));
@@ -89,6 +89,9 @@
         {/if}
       {:else}
         <p class="text-sm text-[var(--color-text-dim)]">No plan on this Organization.</p>
+      {/if}
+      {#if org?.pending_order}
+        <p class="mt-3 text-sm text-[var(--color-warn)]" role="status">{pendingChange(plans, org)}</p>
       {/if}
     </div>
 

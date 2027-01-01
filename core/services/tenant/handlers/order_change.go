@@ -479,6 +479,9 @@ func (h *Handler) changeByOrder(launch launchRequest, bought store.Commerce, kno
 			if hasOrder(t, bought) {
 				return errHasLaterOrder
 			}
+			if slices.Contains(t.WithdrawnOrders, bought.OrderID) {
+				return errOrderPaidBack
+			}
 			now := time.Now().UTC()
 			former = t.PendingOrder
 			if former != nil && !t.OrderPending(bought.OrderID) {
@@ -487,9 +490,12 @@ func (h *Handler) changeByOrder(launch launchRequest, bought store.Commerce, kno
 			if !goesOut(former, now) {
 				return errOrderOut
 			}
-			t.PendingOrder = &store.PendingOrder{OrderID: bought.OrderID, Bought: bought}
+			t.PendingOrder = &store.PendingOrder{OrderID: bought.OrderID, Bought: bought, AskedAt: now}
 			if former != nil {
-				t.PendingOrder.Failure = former.Failure
+				t.PendingOrder.Failure, t.PendingOrder.Doubt = former.Failure, former.Doubt
+				if former.SentAt == nil {
+					t.PendingOrder.Doubt = &former.AskedAt
+				}
 			}
 			if former != nil && former.SentAt != nil {
 				t.PendingOrder.SentAt = &now
@@ -525,8 +531,12 @@ func (h *Handler) changeByOrder(launch launchRequest, bought store.Commerce, kno
 		},
 		TakeBack: func(t *store.Tenant) {
 			t.TakeBackAppRequest(request)
-			if t.OrderPending(bought.OrderID) {
-				t.PendingOrder = former
+			// Part of it may have gone out all the same. A first try stays as one
+			// that did not go out; a later one leaves what was known before it.
+			if t.OrderPending(bought.OrderID) && former != nil && former.SentAt != nil {
+				back := *former
+				back.Doubt = &t.PendingOrder.AskedAt
+				t.PendingOrder = &back
 			}
 		},
 		// The outcome may have come before this: then the order is not pending any

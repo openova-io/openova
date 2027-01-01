@@ -47,13 +47,14 @@ func refuseOrderTx(ctx context.Context, tx *sql.Tx, order *Order, key *CheckoutK
 // was read before the lock; when it is stale the newest order differs from it
 // and the answer is a refusal, never a debit too many.
 //
-// An order whose pay-back began or ended refuses too, whichever it is: a
-// pay-back closes the Organization for good.
+// An order whose pay-back began refuses too, whichever it is. One that is paid
+// back refuses for good, because its Organization was closed, unless it was a
+// change: that one was withdrawn and the Organization goes on.
 func refusePendingOrderTx(ctx context.Context, tx *sql.Tx, tenantID, applied string) error {
 	var back string
 	err := tx.QueryRowContext(ctx,
 		`SELECT o.id FROM orders o
-		  WHERE o.tenant_id = $1 AND (o.status = '`+OrderPaidBack+`' OR o.status = 'completed' AND `+payingBack+`)
+		  WHERE o.tenant_id = $1 AND (o.status = '`+OrderPaidBack+`' AND o.org_change IS NULL OR o.status = 'completed' AND `+payingBack+`)
 		  ORDER BY o.created_at DESC LIMIT 1`, tenantID).Scan(&back)
 	if err == nil {
 		return &OrderPendingError{OrderID: back}

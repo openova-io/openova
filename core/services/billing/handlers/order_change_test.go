@@ -30,6 +30,10 @@ type changeShop struct {
 	judge http.HandlerFunc
 	// launch answers the offer of a settled order; nil applies it.
 	launch http.HandlerFunc
+	// withdraw answers the question whether a change goes back; withdrawals
+	// counts the ones that were asked to do it.
+	withdraw    http.HandlerFunc
+	withdrawals int
 	// applied is the order the Organization's record names.
 	applied string
 	asked   []map[string]any
@@ -69,6 +73,15 @@ func newChangeShop(t *testing.T) *changeShop {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": map[bool]string{true: "ok", false: "active"}[check],
 				"order_id": s.applied, "slug": "acme"})
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/tenant/internal/tenants/org-a/orders/") && strings.HasSuffix(r.URL.Path, "/withdraw") {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if r.Method == http.MethodPost {
+				s.withdrawals++
+			}
+			s.withdraw(w, r)
 			return
 		}
 		rest.ServeHTTP(w, r)
@@ -332,14 +345,15 @@ func TestChangeOrder_AFailedChangeIsFoundAndPaidBack(t *testing.T) {
 	}
 }
 
-// A pay-back closes the Organization for good: nobody buys a change for it from
-// its first step on, and a change itself is never one to pay back that way.
+// A pay-back of its first order closes the Organization for good: nobody buys a
+// change for it from its first step on. A change that is in force is not one to
+// pay back.
 func TestChangeOrder_AndThePayBack(t *testing.T) {
 	ctx := context.Background()
 	s := newChangeShop(t)
 	id := s.ordered(s.post("key-1", toXL()))
 	var refused *store.PayBackRefusedError
-	if _, err := s.h.Store.BeginPayBack(ctx, id, "admin", "asked"); !errors.As(err, &refused) || !strings.Contains(refused.Reason, "changed an Organization") {
+	if _, err := s.h.Store.BeginPayBack(ctx, id, "admin", "asked"); !errors.As(err, &refused) || !strings.Contains(refused.Reason, "has the change") {
 		t.Errorf("a pay-back of the change: %v, want it refused", err)
 	}
 	// The first order of the Organization, whose pay-back began; then it ended.
@@ -383,5 +397,182 @@ func TestOrderChangeColumn(t *testing.T) {
 	b, _ := json.Marshal(settlementLaunchBody(&store.Order{ID: "o", TenantID: "t"}))
 	if strings.Contains(string(b), "change") {
 		t.Errorf("an ordinary order's launch body names a change: %s", b)
+	}
+}
+
+var (
+	changeFailed = answers(http.StatusOK, `{"launched":false,"status":"active","change":"failed","reason":"no right"}`)
+	withdraws    = answers(http.StatusOK, `{"name":"Acme GmbH","slug":"acme","status":"active","withdraws":true,"reason":"no right"}`)
+	mayComeYet   = `{"name":"Acme GmbH","slug":"acme","status":"active","withdraws":false,"refused":"the change is being tried"}`
+)
+
+// payBack is the sovereign-admin's look at a pay-back and his request of it. He
+// types no name: nothing is deleted.
+func (s *changeShop) payBack(id string) (payBackPreview, int, string) {
+	s.Helper()
+	path := "/billing/admin/orders/" + id + "/pay-back"
+	var seen payBackPreview
+	look := erasureCall(s.h, "sovereign-admin", http.MethodGet, path, "")
+	if err := json.Unmarshal(look.Body.Bytes(), &seen); err != nil || look.Code != http.StatusOK {
+		s.Fatalf("the look: %d %s", look.Code, look.Body)
+	}
+	w := erasureCall(s.h, "sovereign-admin", http.MethodPost, path, `{"reason":"asked"}`)
+	return seen, w.Code, w.Body.String()
+}
+
+// wallet asserts what the customer has and the status of his one order.
+func (s *changeShop) wallet(when, status string, want int64) {
+	s.Helper()
+	var got string
+	var balance int64
+	s.scan(&got, `SELECT status FROM orders ORDER BY created_at LIMIT 1`)
+	s.scan(&balance, `SELECT SUM(amount_omr::bigint * 1000000 + amount_micro_omr) FROM credit_ledger`)
+	if got != status || balance != want {
+		s.Errorf("%s: the order is %q and the wallet holds %d, want %q and %d", when, got, balance, status, want)
+	}
+}
+
+// A change that failed is paid back while the Organization runs on: it is
+// withdrawn there first, and two requests at the same moment move the money once.
+func TestChangeOrder_AFailedOneIsPaidBackAndTheOrganizationStays(t *testing.T) {
+	s := newChangeShop(t)
+	s.launch, s.withdraw = changeFailed, withdraws
+	id := s.ordered(s.post("key-1", toXL()))
+
+	seen, _, _ := s.payBack(id)
+	if !seen.Change || seen.Deletes || seen.Refused != "" || seen.FailedFor != "no right" || seen.Organization == nil || seen.Organization.Name != "Acme GmbH" {
+		t.Errorf("seen before = %+v, want a change that goes back and no deletion", seen)
+	}
+	s.wallet("paid back", store.OrderPaidBack, 100_000_000)
+	if s.withdrawals != 1 {
+		t.Errorf("%d withdrawals, want 1", s.withdrawals)
+	}
+	if _, code, body := s.payBack(id); code != http.StatusOK {
+		t.Errorf("a repeat: %d %s", code, body)
+	}
+	offers := len(s.offers)
+	s.sweep()
+	s.wallet("asked again", store.OrderPaidBack, 100_000_000)
+	if len(s.offers) != offers {
+		t.Error("an order that is paid back was offered")
+	}
+}
+
+func TestChangeOrder_TwoPayBacksAtOnceMoveTheMoneyOnce(t *testing.T) {
+	s := newChangeShop(t)
+	s.launch, s.withdraw = changeFailed, withdraws
+	id := s.ordered(s.post("key-1", toXL()))
+	var wg sync.WaitGroup
+	codes := make([]int, 4)
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = erasureCall(s.h, "sovereign-admin", http.MethodPost, "/billing/admin/orders/"+id+"/pay-back", `{"reason":"asked"}`).Code
+		}()
+	}
+	wg.Wait()
+	for _, code := range codes {
+		if code != http.StatusOK {
+			t.Errorf("answers %v, want the one record four times", codes)
+			break
+		}
+	}
+	s.wallet("paid back", store.OrderPaidBack, 100_000_000)
+}
+
+// A change that may still succeed is not paid back: the order stays paid and is
+// offered again. Also when that is known only at the withdrawal itself.
+func TestChangeOrder_OneUnderWayIsNotPaidBack(t *testing.T) {
+	s := newChangeShop(t)
+	s.launch, s.withdraw = changeFailed, func(w http.ResponseWriter, r *http.Request) {
+		answers(map[string]int{http.MethodGet: 200, http.MethodPost: 409}[r.Method], mayComeYet)(w, r)
+	}
+	id := s.ordered(s.post("key-1", toXL()))
+	seen, code, body := s.payBack(id)
+	if seen.Refused != "the change is being tried" || code != http.StatusConflict || s.withdrawals != 0 {
+		t.Errorf("seen %+v, answered %d %s, %d withdrawals", seen, code, body, s.withdrawals)
+	}
+	s.set(func() {
+		s.withdraw = func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				withdraws(w, r)
+				return
+			}
+			answers(http.StatusConflict, mayComeYet)(w, r)
+		}
+	})
+	if _, code, body := s.payBack(id); code != http.StatusConflict || !strings.Contains(body, "being tried") || s.withdrawals != 1 {
+		t.Errorf("a try began meanwhile: %d %s, %d withdrawals", code, body, s.withdrawals)
+	}
+	s.wallet("refused", "completed", 86_010_000)
+	s.set(func() { s.launch = nil })
+	s.sweep()
+	if s.applied != id {
+		t.Errorf("applied %q, want the order that was offered again", s.applied)
+	}
+	if seen, code, body := s.payBack(id); code != http.StatusConflict || !strings.Contains(seen.Refused, "has the change") {
+		t.Errorf("in force: seen %+v, answered %d %s", seen, code, body)
+	}
+	s.wallet("in force", "completed", 86_010_000)
+}
+
+// After the pay-back the customer can buy a change again. Until the money moved
+// he cannot: his balance would be short of it.
+func TestChangeOrder_AfterAPayBackTheNextOneIsTaken(t *testing.T) {
+	s := newChangeShop(t)
+	s.launch, s.withdraw = changeFailed, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			withdraws(w, r)
+			return
+		}
+		answers(http.StatusInternalServerError, `{"error":"try again"}`)(w, r)
+	}
+	id := s.ordered(s.post("key-1", toXL()))
+	s.pending(s.post("key-2", toXL()))
+	if _, code, body := s.payBack(id); code != http.StatusAccepted {
+		t.Fatalf("begun: %d %s", code, body)
+	}
+	s.pending(s.post("key-3", toXL()))
+	s.wallet("begun", "completed", 86_010_000)
+
+	s.set(func() { s.launch, s.withdraw = nil, withdraws })
+	(&SettlementLaunchReconciler{Store: s.h.Store, Launcher: s.h, PayBacks: s.h}).Sweep(context.Background())
+	s.wallet("paid back", store.OrderPaidBack, 100_000_000)
+	next := s.ordered(s.post("key-4", toXL()))
+	if s.applied != next || next == id {
+		t.Errorf("applied %q, want the next order %q", s.applied, next)
+	}
+	s.wallet("ordered again", store.OrderPaidBack, 86_010_000)
+}
+
+// The sovereign-admin's list says why a change is not in force: the reason of
+// the last try that ended, also when the service does not answer meanwhile.
+func TestChangeOrder_TheListSaysWhyItFailed(t *testing.T) {
+	s := newChangeShop(t)
+	s.launch = answers(http.StatusServiceUnavailable, `{"error":"try again"}`)
+	s.ordered(s.post("key-1", toXL()))
+	says := func(want string) {
+		t.Helper()
+		orders, err := s.h.Store.ListRecentOrders(context.Background())
+		if err != nil || len(orders) != 1 || orders[0].ChangeFailure != want {
+			t.Errorf("the list = %+v, %v; want the reason %q", orders, err, want)
+		}
+	}
+	says("no try of it has ended yet")
+	long := strings.Repeat("x", 600)
+	for _, step := range []struct {
+		launch http.HandlerFunc
+		want   string
+	}{
+		{changeFailed, "no right"},
+		{answers(http.StatusServiceUnavailable, `{"error":"try again"}`), "no right"},
+		{answers(http.StatusOK, `{"status":"active","change":"applying"}`), ""},
+		{answers(http.StatusOK, `{"status":"active","change":"failed","reason":"`+long+`"}`), long[:500]},
+		{nil, ""},
+	} {
+		s.set(func() { s.launch = step.launch })
+		s.sweep()
+		says(step.want)
 	}
 }

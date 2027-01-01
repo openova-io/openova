@@ -115,6 +115,9 @@ type Tenant struct {
 	OrderedAt *time.Time `bson:"ordered_at,omitempty" json:"ordered_at,omitempty"`
 	// PendingOrder is a paid change that is not in force yet.
 	PendingOrder *PendingOrder `bson:"pending_order,omitempty" json:"pending_order,omitempty"`
+	// WithdrawnOrders are the changes that were paid back before they were in
+	// force: none of them is applied any more, however late it is offered.
+	WithdrawnOrders []string `bson:"withdrawn_orders,omitempty" json:"-"`
 	// ParentDomain — the org-pool parent apex the customer chose at the
 	// /addons step (e.g. "omani.works"). #4176/#4179: the per-Org console
 	// lives at `console.<subdomain>.<parent_domain>`. On a Sovereign whose

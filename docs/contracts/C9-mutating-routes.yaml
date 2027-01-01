@@ -458,6 +458,7 @@ routes:
   - {component: tenant, method: PUT, path: "/tenant/admin/tenants/{id}/status", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: POST, path: "/tenant/internal/tenants/{id}/close-unlaunched", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: POST, path: "/tenant/internal/tenants/{id}/launch", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: tenant, method: POST, path: "/tenant/internal/tenants/{id}/orders/{order}/withdraw", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: POST, path: "/tenant/orgs", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: DELETE, path: "/tenant/orgs/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: PUT, path: "/tenant/orgs/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
