@@ -210,7 +210,7 @@ The store's administrator key (`seaweedfs-s3-secret`) stays in the store's names
 | Purpose | Bucket, and the one identity that opens it | Secret in the store's namespace | Namespaces that get a copy |
 |---|---|---|---|
 | Backups of the cluster | `kit-cluster-backups` | `object-storage-cluster-backups` | `velero` |
-| Archives of the databases | `kit-database-archives` | `object-storage-database-archives` | `shared-data`, `gitea`, `powerdns`, `powerdns-admin`, `cnpg`, `org-services`, `chargeback`, `ops-records`, `ate-system`, `harbor` |
+| Archives of the databases | `kit-database-archives` | `object-storage-database-archives` | `shared-data`, `gitea`, `powerdns`, `powerdns-admin`, `cnpg`, `org-services`, `chargeback`, `notification`, `ops-records`, `ate-system`, `harbor` |
 | The registry | `kit-registry` | `object-storage-registry` | `harbor` |
 | Snapshots of the secret store | `kit-secret-store-snapshots` | `object-storage-secret-store-snapshots` | `openbao` |
 | State of the infrastructure | `kit-infrastructure-state` | `object-storage-infrastructure-state` | `crossplane-system` |

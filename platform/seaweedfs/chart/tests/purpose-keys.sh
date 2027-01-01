@@ -84,7 +84,7 @@ check "R4 the registry: harbor alone" test "$(allowed registry)" = harbor
 check "R4 the secret store's snapshots: openbao alone" test "$(allowed secret-store-snapshots)" = openbao
 check "R4 the infrastructure's state: crossplane-system alone" test "$(allowed infrastructure-state)" = crossplane-system
 check "R4 the databases' archives: the namespaces with a database" \
-  test "$(allowed database-archives)" = "shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records,ate-system,harbor"
+  test "$(allowed database-archives)" = "shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,notification,ops-records,ate-system,harbor"
 check "R4 Gitea's bundle of repositories: gitea alone" test "$(allowed repository-bundles)" = gitea
 check "R5 the registry's own names" test "$(q "$ES | select(.spec.target.name == \"object-storage-registry\") | .spec.target.template.data | [.REGISTRY_STORAGE_S3_ACCESSKEY, .REGISTRY_STORAGE_S3_SECRETKEY, .REGISTRY_STORAGE_S3_REGION] | join(\"|\")")" = 'KITREGISTRY|{{ .password }}|us-east-1'
 check "R5 the same names for the archives of the registry's database" test "$(q "$ES | select(.spec.target.name == \"object-storage-database-archives\") | .spec.target.template.data | [.REGISTRY_STORAGE_S3_ACCESSKEY, .REGISTRY_STORAGE_S3_SECRETKEY, .REGISTRY_STORAGE_S3_REGION] | join(\"|\")")" = 'KITDATABASEARCHIVES|{{ .password }}|us-east-1'

@@ -36,6 +36,7 @@ var spReaders = map[string][]string{
 	"bp-powerdns-admin":    {"database-archives"},
 	"bp-catalyst-platform": {"database-archives"},
 	"bp-chargeback":        {"database-archives"},
+	"bp-notification":      {"database-archives"},
 	"bp-postgres-shared":   {"database-archives"},
 	"bp-postgres-shared-b": {"database-archives"},
 	"bp-postgres-shared-c": {"database-archives"},
@@ -206,6 +207,56 @@ func TestStorePurposes_TheSlotsReadTheNamesOfTheChart(t *testing.T) {
 		if !used[key] {
 			t.Errorf("no slot reads %s", key)
 		}
+	}
+}
+
+// Whoever gets a copy of the given login reads the store, so it is a reader of a
+// purpose too. The reflector's list names it, and no list of this file: a new
+// database turns this red before its slot has one line of a purpose. A slot gets
+// the login in no other way than the one the test above reads.
+func TestStorePurposes_WhoeverGetsTheGivenLoginHasAPurpose(t *testing.T) {
+	tree := ppRead(t)
+	docs, err := ppReadDocs(tree, ppTree+"/bootstrap-secrets/object-storage.yaml")
+	if err != nil || len(docs) != 1 || stID(docs[0]) != "Secret flux-system/object-storage" {
+		t.Fatalf("the Secret flux-system/object-storage is not in its file: %v", err)
+	}
+	var readers []string
+	for _, list := range spChartReaders(t) {
+		readers = append(readers, list...)
+	}
+	for _, list := range []string{"reflection-allowed-namespaces", "reflection-auto-namespaces"} {
+		names, _ := ppGet(docs[0], "metadata", "annotations", "reflector.v1.k8s.emberstack.com/"+list).(string)
+		if len(strings.Split(names, ",")) < 5 {
+			t.Errorf("%s names %q: the reader of the list is broken", list, names)
+		}
+		for ns := range strings.SplitSeq(names, ",") {
+			if !slices.Contains(readers, ns) {
+				t.Errorf("%s gets the given login (%s) and the key of no purpose: name it in purposeKeys of the store's chart", ns, list)
+			}
+		}
+	}
+	login := regexp.MustCompile(`OBJECT_STORAGE_(BUCKET|ACCESS_KEY|SECRET_KEY)|^object-storage$`)
+	var walk func(slot string, v any)
+	walk = func(slot string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, x := range v {
+				if k != "capability" { // the capability has the name of the Secret
+					walk(slot, x)
+				}
+			}
+		case []any:
+			for _, x := range v {
+				walk(slot, x)
+			}
+		case string:
+			if login.MatchString(v) {
+				t.Errorf("%s writes the given login into its values: %q", slot, v)
+			}
+		}
+	}
+	for name, d := range spReleases(t, tree) {
+		walk(name, ppGet(d, "spec", "values"))
 	}
 }
 
