@@ -30,7 +30,6 @@ type side struct {
 	id    string
 	look  *store.Tenant
 	marks []string
-	runs  []string // marks carried by events of the past, "" first
 	sent  func() []string
 }
 
@@ -131,7 +130,10 @@ func randomStep(r *rand.Rand) (string, func(ctx context.Context, s *side) string
 			return say(s, o, err)
 		}
 	case 4:
-		reason := []string{"", "no room"}[r.Intn(2)]
+		reason := ""
+		if r.Intn(2) == 1 {
+			reason = "no room"
+		}
 		return "ended", func(ctx context.Context, s *side) string {
 			ok, err := store.LaunchEnded(ctx, s.o.Launches(), s.id, run(s), status, reason, "provisioning", "pending_payment", "failed")
 			return fmt.Sprint(ok, nameOf(err))
@@ -350,7 +352,7 @@ func TestTheSameRandomStepsInBothStores(t *testing.T) {
 			}()
 			for seed := range seeds {
 				ctx := t.Context()
-				r := rand.New(rand.NewSource(seed))
+				r := rand.New(rand.NewSource(seed)) // #nosec G404 -- the same seed gives the same steps again
 				broker.mu.Lock()
 				broker.types = nil
 				broker.mu.Unlock()
@@ -361,7 +363,7 @@ func TestTheSameRandomStepsInBothStores(t *testing.T) {
 					if err != nil {
 						return []string{err.Error()}
 					}
-					defer rows.Close()
+					defer func() { _ = rows.Close() }()
 					for rows.Next() {
 						var x string
 						_ = rows.Scan(&x)
