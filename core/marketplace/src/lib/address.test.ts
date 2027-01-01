@@ -138,6 +138,19 @@ describe('checkAddress', () => {
     expect(await checkAddress('acme', 'one.example', offered)).toEqual({ status: 'taken', reason: AS.taken('acme.one.example') });
   });
 
+  it('tells the owner that his order is paid while it waits for its installation, under any domain', async () => {
+    localStorage.setItem('org-token', 'signed-in');
+    answers['/api/tenant/check-slug/acme'] = taken;
+    const paid = 'Your order for acme.one.example is already paid and waits for its installation. You do not need to pay again.';
+    for (const status of ['pending_payment', 'provisioning', 'failed']) {
+      answers['/api/tenant/orgs'] = held({ status, paid_not_installed: true });
+      for (const tld of offered) expect(await checkAddress('acme', tld, offered)).toEqual({ status: 'taken', reason: paid });
+    }
+    // A colleague hears nothing about the payment.
+    answers['/api/tenant/orgs'] = held({ owner_id: 'u2', status: 'provisioning', paid_not_installed: true });
+    expect(await checkAddress('acme', 'one.example', offered)).toEqual({ status: 'taken', reason: AS.taken('acme.one.example'), colleagues: true });
+  });
+
   it('a name of an Organization that is already paid is taken, also for its owner', async () => {
     localStorage.setItem('org-token', 'signed-in');
     answers['/api/tenant/check-slug/acme'] = taken;

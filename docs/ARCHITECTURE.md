@@ -731,7 +731,10 @@ Flow, order → Organization → BSS:
    after it was last placed, and an order that is not paid gives the name back
    after 72 hours. Before the name is given to someone else, billing is asked
    whether the order was paid: a paid order keeps it, and without a clear answer
-   nobody gets it.
+   within two seconds nobody gets it. Until the Organization is installed, the
+   customer who paid reads that the order is paid (`paid_not_installed` in his
+   list of Organizations, code `order-paid` when he orders the name again); to
+   everybody else the name is taken.
 2. Billing persists `package_sku` and `price_source` on the **order row**
    (`core/services/billing/store`, columns `package_sku`, `price_source`) — the
    order is the source.

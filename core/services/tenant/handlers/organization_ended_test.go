@@ -21,12 +21,23 @@ type endedElsewhere struct {
 	acme, similar string
 }
 
-// onEachStore runs test on the document store and on the tables (which need
-// their database).
+// documentsInUse is the document store as the store in use.
+type documentsInUse struct {
+	records
+	events store.Events
+}
+
+func (d documentsInUse) Events() store.Events { return d.events }
+
+// onEachStore runs test with the listener as the service builds it (WorkOn), on
+// the document store and on the tables (which need their database).
 func onEachStore(t *testing.T, test func(e *endedElsewhere)) {
-	for name, open := range map[string]func(t *testing.T) records{
-		"documents": func(t *testing.T) records { s, _ := newStore(t); return s },
-		"tables": func(t *testing.T) records {
+	for name, open := range map[string]func(t *testing.T, broker store.Events) storeInUse{
+		"documents": func(t *testing.T, broker store.Events) storeInUse {
+			s, _ := newStore(t)
+			return documentsInUse{s, broker}
+		},
+		"tables": func(t *testing.T, _ store.Events) storeInUse {
 			tables := store.NewTables(storetest.Pool(t, storetest.Database(t)))
 			if err := tables.CreateSchema(t.Context()); err != nil {
 				t.Fatal(err)
@@ -36,7 +47,7 @@ func onEachStore(t *testing.T, test func(e *endedElsewhere)) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := &endedElsewhere{T: t, sent: &recordingProducer{}}
-			e.MembersCleanupConsumer = &MembersCleanupConsumer{Store: open(t), Producer: e.sent}
+			_, e.MembersCleanupConsumer = (&Handler{Producer: e.sent}).WorkOn(open(t, e.sent))
 			e.acme, e.similar = e.create("acme", statusActive), e.create("acme-2", statusActive)
 			test(e)
 		})

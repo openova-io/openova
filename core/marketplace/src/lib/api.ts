@@ -897,6 +897,8 @@ export interface Tenant {
   owner_email_problem?: string;
   /** The mark of the launch the order is in; a later launch has a greater one, the first none. */
   launch_run?: string;
+  /** Its order is paid and it is not installed yet. */
+  paid_not_installed?: boolean;
 }
 
 export interface CheckoutRequest {

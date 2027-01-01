@@ -90,13 +90,13 @@ const (
 	batchBytes = 1 << 20
 )
 
-// each hands every document of the collection to do, some at a time, and holds
+// each hands the documents that fulfil filter to do, some at a time, and holds
 // no more than those. It asks for no order: to sort, the document database
 // would load all of them.
-func each(ctx context.Context, from *mongo.Collection, do func([]bson.Raw) error) error {
+func each(ctx context.Context, from *mongo.Collection, filter bson.D, do func([]bson.Raw) error) error {
 	free, cancel := untimed(ctx)
 	defer cancel()
-	cursor, err := from.Find(free, bson.D{}, options.Find().SetBatchSize(batchOf))
+	cursor, err := from.Find(free, filter, options.Find().SetBatchSize(batchOf))
 	if err != nil {
 		return unanswered(ctx, err)
 	}

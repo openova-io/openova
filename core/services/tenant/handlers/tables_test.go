@@ -1,29 +1,46 @@
 package handlers
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"sync"
 	"testing"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/store"
 	"github.com/openova-io/openova/core/services/tenant/store/storetest"
 )
 
-// The service over the tables of the Organizations: an order, its payment, an
-// installation and an invitation, through the routes. No other service is asked
-// while the Organization is held, and the events wait beside the record.
+// The service after the move: it starts, finds the marker and works on the
+// tables. An order, its payment, an installation and an invitation, through the
+// routes. No other service is asked while the Organization is held, the events
+// wait beside the record, and the store brings them to the broker. Nobody
+// answers for the documents.
 func TestTheServiceOverTheTables(t *testing.T) {
-	db := storetest.Pool(t, storetest.Database(t))
+	address := storetest.Database(t)
+	db := storetest.Pool(t, address)
 	tables := store.NewTables(db)
 	if err := tables.CreateSchema(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO organizations_moved (moved_at) VALUES (now())`); err != nil {
+		t.Fatal(err)
+	}
+	documents, err := mongo.Connect(options.Client().ApplyURI("mongodb://127.0.0.1:1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = documents.Disconnect(context.Background()) })
 	h, _ := handlerOver(t, &fakeDatabase{}, true)
 	platform, err := url.Parse(h.ProvisioningURL)
 	if err != nil {
@@ -42,7 +59,16 @@ func TestTheServiceOverTheTables(t *testing.T) {
 		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(watched.Close)
-	h.Store, h.Producer = tables, tables.Events()
+	broker := &recordingProducer{}
+	inUse, err := store.ChooseStore(t.Context(), documents, "tenants", broker, func() (*sql.DB, error) { return sql.Open("postgres", address) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Store, h.Producer, h.Rehearsal = nil, broker, inUse.Rehearsal()
+	consumer, _ := h.WorkOn(inUse)
+	if !store.WithRecord(h.Producer) {
+		t.Error("the handler gives its events to the broker, past the record")
+	}
 	h.ProvisioningURL, h.Catalog, h.Offer = watched.URL, catalog.New(watched.URL), catalog.NewOffer(watched.URL)
 	service := h.Routes()
 
@@ -107,12 +133,11 @@ func TestTheServiceOverTheTables(t *testing.T) {
 	// consumer's producer is the broker itself.
 	e := appEvent("provision.app_ready", newerTime, "app-wp")
 	e.TenantID = made.ID
-	broker := &recordingProducer{}
 	if err := (&ConsumerHandler{Store: tables, Producer: deadProducer{}}).Start(t.Context(), feed{e}); err == nil {
 		t.Error("the result was not taken and the event is not delivered again")
 	}
 	for range 2 {
-		if err := (&ConsumerHandler{Store: tables, Producer: broker}).Start(t.Context(), feed{e}); err != nil {
+		if err := consumer.Start(t.Context(), feed{e}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -139,6 +164,29 @@ func TestTheServiceOverTheTables(t *testing.T) {
 			t.Errorf("the invitation %s answered %d %s, want %d", c.body, code, answer, c.want)
 		}
 	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	bus := &onTheBus{want: 3, end: cancel}
+	inUse.SendEvents(ctx, bus)
+	if want := []string{"catalyst.tenant.created", "catalyst.tenant.app_install_requested", "catalyst.tenant.app_install_requested"}; !slices.Equal(bus.subjects, want) {
+		t.Errorf("the broker got %v, want %v", bus.subjects, want)
+	}
+}
+
+// onTheBus is the broker as the store's outbox sees it. It ends the relay after
+// the number of messages that the test waits for.
+type onTheBus struct {
+	subjects []string
+	want     int
+	end      context.CancelFunc
+}
+
+func (b *onTheBus) PublishRaw(_ context.Context, subject, _ string, _ []byte) error {
+	if b.subjects = append(b.subjects, subject); len(b.subjects) == b.want {
+		b.end()
+	}
+	return nil
 }
 
 // free says whether no change holds an Organization.

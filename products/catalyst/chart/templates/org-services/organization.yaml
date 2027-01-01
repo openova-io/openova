@@ -213,8 +213,9 @@ spec:
               value: {{ .Values.keycloakHostBridge.realmName | default "sovereign" | quote }}
             {{- with include "catalyst.organizationsConnection" . }}
             # The connection to the Organizations' own database (decision record 0049;
-            # organizations-database.yaml). The service rehearses the move of its records there and
-            # leaves nothing behind. User and password are the files `username` and `password` of
+            # organizations-database.yaml). At its start the service reads there which store holds the
+            # Organizations, and does not start without the answer; then it rehearses the move of
+            # its records and leaves nothing behind (docs/RUNBOOKS.md 2.49). User and password are the files `username` and `password` of
             # the folder, never an environment value.
             - name: ORGANIZATIONS_DB_HOST
               valueFrom:
