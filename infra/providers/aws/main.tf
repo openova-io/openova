@@ -356,15 +356,6 @@ resource "random_password" "k3s_agent_token" {
   special  = false
 }
 
-# SEC-060: the salt of the derived Keycloak client secrets. The bootstrap-kit
-# slots 09 (bp-keycloak) and 13 (bp-catalyst-platform) append it to the seed of
-# every derived Keycloak client secret, so no secret can be computed from the
-# release name and namespace alone. The value stays in the state.
-resource "random_password" "keycloak_client_secret_salt" {
-  length  = 48
-  special = false
-}
-
 # ── Network ──────────────────────────────────────────────────────────────────
 
 resource "aws_vpc" "region" {
@@ -756,9 +747,6 @@ locals {
     cluster_cidr          = local.region_pod_cidr[r.code]
     pod_supernet          = local.pod_supernet
     service_cidr          = local.region_service_cidr[r.code]
-
-    # SEC-060: the salt of the derived Keycloak client secrets.
-    keycloak_client_secret_salt = random_password.keycloak_client_secret_salt.result
 
     region_canonical_label = local.region_label[r.code]
     # The primary and the replica are positions 0 and 1 of the whole

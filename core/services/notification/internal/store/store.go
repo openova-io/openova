@@ -18,6 +18,7 @@ var (
 	ErrKeyInUse    = errors.New("idempotency key in use") // Accept returns the first notice with it
 	ErrLeaseLost   = errors.New("lease lost")             // another dispatcher owns the row now
 	ErrUnavailable = errors.New("database unavailable")   // 503 at intake (N16)
+	ErrNotSettled  = errors.New("notice still queued")    // a report came before the attempt ended
 )
 
 // New is a notice to accept. Request.Values is empty when Sealed is set.
@@ -76,6 +77,14 @@ type Outcome struct {
 	Channel     string
 	Reason      notice.Reason
 	ProviderRef string
+}
+
+// Reported is what a delivery report, or the parent, says of a sent notice:
+// Delivered, Failed with a reason, or Sent and Waiting.
+type Reported struct {
+	State    notice.State
+	Delivery notice.Delivery
+	Reason   notice.Reason
 }
 
 // Store is the persistence port of intake and dispatcher.

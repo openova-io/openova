@@ -382,7 +382,8 @@ is not protected, and the condition says that too.
 Three metrics on the metrics port of the controller carry the state, for each
 group and each of its databases: `continuum_lease_commits_today`,
 `continuum_lease_renewals_today` and the aim, `continuum_lease_commits_bound`.
-Databases that move together share one lease file and so one number.
+Databases that move together share one lease file and so one number. The
+collector of the region keeps all three, so an alert has values to read.
 
 ## Code
 

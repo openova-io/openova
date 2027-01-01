@@ -25,6 +25,34 @@ type kcUser struct {
 	Attributes    map[string][]string `json:"attributes"`
 }
 
+// GroupMember is one person of an Organization's group.
+type GroupMember struct {
+	ID            string // the subject of the person's sign-in
+	Email         string
+	EmailVerified bool
+}
+
+// GroupMembers returns every member of the group, or an error; never a part
+// of them.
+func (k *LiveKeycloak) GroupMembers(ctx context.Context, groupID string) ([]GroupMember, error) {
+	if strings.TrimSpace(groupID) == "" {
+		return nil, fmt.Errorf("keycloak: group members: the group id is empty")
+	}
+	tok, err := k.serviceAccountToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	users, err := k.groupMembers(ctx, tok, url.PathEscape(k.realm), groupID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]GroupMember, 0, len(users))
+	for _, u := range users {
+		out = append(out, GroupMember{ID: u.ID, Email: u.Email, EmailVerified: u.EmailVerified})
+	}
+	return out, nil
+}
+
 // address is the account's e-mail as the roster is compared with it.
 func (u kcUser) address() string { return strings.ToLower(strings.TrimSpace(u.Email)) }
 

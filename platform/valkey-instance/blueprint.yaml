@@ -1,0 +1,75 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-valkey-instance
+spec:
+  version: 0.1.0
+  card:
+    title: Valkey
+    summary: A Valkey server of your own, for caches, sessions, queues and rate limits. It speaks the Redis protocol and is reached only from your own namespace, with a password.
+    description: "One Valkey server with one address. Profile cache keeps data in memory only and evicts the least recently used keys when it is full. Profile durable writes an append-only file each second to a volume and refuses writes when it is full. There is no replica and no failover: when the server's machine is lost, profile cache starts empty, and profile durable starts again from its volume, which a storage class that is local to a machine keeps on that machine."
+    icon: valkey.svg
+    license: BSD-3-Clause
+    tags: [valkey, redis, cache, data]
+    docs: https://valkey.io/docs/
+  visibility: unlisted
+  class: data-service
+  lifecycle: experimental
+  # Not sold alone: an Organization orders it beside the Application that uses it.
+  storefront:
+    sold: false
+  configSchema:
+    type: object
+    properties:
+      profile:
+        type: string
+        enum: [cache, durable]
+        default: cache
+        description: |
+          cache = in memory only, the least recently used keys are evicted when
+          it is full. durable = an append-only file on a volume, writes are
+          refused when it is full. Choose it at the order: it cannot be changed
+          later.
+      maxmemoryMiB:
+        type: integer
+        minimum: 0
+        default: 0
+        description: |
+          How much data the server holds, in MiB. 0 takes the default of the
+          profile: 192 for cache, 1024 for durable. The smallest other value
+          is 48.
+      volume:
+        type: object
+        properties:
+          size:
+            type: string
+            default: 5Gi
+            description: |
+              Size of the volume of profile durable. Give it at least three
+              times the memory: the append-only file grows before it is
+              rewritten.
+  placementSchema:
+    modes: [singleton]
+    default: singleton
+  manifests:
+    chart: bp-valkey-instance
+  upgrades:
+    from: ["0.x"]
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ''
+          clusters: [A]
+          roles:
+            A: singleton
+  multiInstance:
+    enabled: true
+    maxPerOrg: 0           # 0 = without a limit
+    namingTemplate: '{{.AppName}}-{{.InstanceID}}'
+    isolationLevel: namespace
+  endpoints: []
