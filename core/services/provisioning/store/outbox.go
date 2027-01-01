@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -65,24 +67,62 @@ const (
 
 func (s *Store) outgoing() *mongo.Collection { return s.db.Collection("outgoing_events") }
 
-// EnsureOutboxIndexes creates the index the waiting rows are found by. Safe to
-// call at every start: index creation is idempotent.
+// EnsureOutboxIndexes creates the index that gives each order number of an
+// Organization once. Safe to call at every start: index creation is idempotent.
 func (s *Store) EnsureOutboxIndexes(ctx context.Context) error {
-	_, err := s.outgoing().Indexes().CreateOne(ctx, mongo.IndexModel{
-		Keys:    bson.D{{Key: "waiting", Value: 1}, {Key: "organization", Value: 1}, {Key: "seq", Value: 1}},
-		Options: options.Index().SetName("waiting_events"),
-	})
+	numbers := mongo.IndexModel{
+		Keys:    bson.D{{Key: "organization", Value: 1}, {Key: "seq", Value: 1}},
+		Options: options.Index().SetName("uniq_organization_seq").SetUnique(true),
+	}
+	_, err := s.outgoing().Indexes().CreateOne(ctx, numbers)
 	if err != nil {
-		return fmt.Errorf("store: ensure outbox indexes: %w", err)
+		// Rows from before this index may share a number.
+		changed, sepErr := s.separateNumbers(ctx)
+		if sepErr != nil || !changed {
+			return fmt.Errorf("store: ensure outbox indexes: %w", errors.Join(err, sepErr))
+		}
+		if _, err = s.outgoing().Indexes().CreateOne(ctx, numbers); err != nil {
+			return fmt.Errorf("store: ensure outbox indexes: %w", err)
+		}
 	}
 	return nil
 }
 
+// separateNumbers gives the later one of two rows with the same number the next
+// one, and reports whether there were any.
+func (s *Store) separateNumbers(ctx context.Context) (changed bool, err error) {
+	cursor, err := s.outgoing().Find(ctx, bson.D{},
+		options.Find().SetProjection(bson.D{{Key: "organization", Value: 1}, {Key: "seq", Value: 1}}))
+	if err != nil {
+		return false, fmt.Errorf("store: read the order numbers: %w", err)
+	}
+	var rows []Outgoing
+	if err := cursor.All(ctx, &rows); err != nil {
+		return false, fmt.Errorf("store: read the order numbers: %w", err)
+	}
+	slices.SortFunc(rows, func(a, b Outgoing) int {
+		return cmp.Or(cmp.Compare(a.Organization, b.Organization), cmp.Compare(a.Seq, b.Seq), cmp.Compare(a.ID, b.ID))
+	})
+	for i := 1; i < len(rows); i++ {
+		before, row := rows[i-1], &rows[i]
+		if row.Organization != before.Organization || row.Seq > before.Seq {
+			continue
+		}
+		row.Seq, changed = before.Seq+1, true
+		if _, err := s.outgoing().UpdateOne(ctx, bson.D{{Key: "_id", Value: row.ID}},
+			bson.D{{Key: "$set", Value: bson.D{{Key: "seq", Value: row.Seq}}}}); err != nil {
+			return false, fmt.Errorf("store: number the event %s: %w", row.ID, err)
+		}
+	}
+	return changed, nil
+}
+
 var lastSeq atomic.Int64
 
-// nextSeq is the order number of a new row: the time, and always more than the
-// number before it in this process. Two processes order their rows by their
-// clocks.
+// nextSeq is the order number this process proposes for a new row: the time, and
+// always more than the number before it in this process. Two processes order
+// their rows by their clocks, and may propose the same number: the store gives
+// it to one of them (AddOutgoing).
 func nextSeq() int64 {
 	for {
 		last := lastSeq.Load()
@@ -94,17 +134,29 @@ func nextSeq() int64 {
 }
 
 // AddOutgoing records an event to send. An event that is recorded already stays
-// as it is, sent or not, and that is no error.
+// as it is, sent or not, and that is no error. The insert takes the order number
+// too: the unique index refuses a number that another row of the Organization
+// has, whichever process wrote it, and the next one is proposed.
 func (s *Store) AddOutgoing(ctx context.Context, o *Outgoing) error {
 	body, err := bson.Marshal(o.OutgoingBody)
 	if err != nil {
 		return fmt.Errorf("store: encode the event %s: %w", o.ID, err)
 	}
-	o.Body, o.Waiting, o.Seq, o.CreatedAt = body, true, nextSeq(), time.Now().UTC()
-	if _, err := s.outgoing().InsertOne(ctx, o); err != nil && !mongo.IsDuplicateKeyError(err) {
-		return fmt.Errorf("store: record the event %s: %w", o.ID, err)
+	o.Body, o.Waiting, o.CreatedAt = body, true, time.Now().UTC()
+	for {
+		o.Seq = nextSeq()
+		_, err := s.outgoing().InsertOne(ctx, o)
+		if err == nil {
+			return nil
+		}
+		if !mongo.IsDuplicateKeyError(err) {
+			return fmt.Errorf("store: record the event %s: %w", o.ID, err)
+		}
+		// The event is there, or only its number is taken.
+		if there, err := s.HasOutgoing(ctx, o.ID); err != nil || there {
+			return err
+		}
 	}
-	return nil
 }
 
 // HasOutgoing says whether the event was recorded, sent or not.
