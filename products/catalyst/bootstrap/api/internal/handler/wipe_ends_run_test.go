@@ -92,7 +92,9 @@ func s5Ops() []string {
 	defer s5Mu.Unlock()
 	ops := make([]string, 0, len(s5Seen))
 	for _, c := range s5Seen {
-		ops = append(ops, c.Op)
+		if c.Op != "variables" { // composed on this side, no call of the cloud
+			ops = append(ops, c.Op)
+		}
 	}
 	return ops
 }
