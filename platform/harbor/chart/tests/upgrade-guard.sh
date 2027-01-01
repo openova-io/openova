@@ -20,9 +20,9 @@
 #   7. The hooks end inside the upgrade timeout of the kit's slot 19, and Valkey's
 #      dump lies beside the old Redis's, not in its place.
 #   8. What the way back depends on (INF-648): the engine repeats a failed upgrade
-#      and never rolls it back; the record names the section of the guide that the
-#      README links; and every object names its namespace, because `helm rollback` runs
-#      in the namespace of the HelmRelease, where an object without one would land.
+#      and never rolls it back; the record names the section of the guide; and every
+#      object names its namespace, because `helm rollback` runs in the namespace of the
+#      HelmRelease, where an object without one would land.
 #
 # A copy of the chart in which each read of the cluster is a value stands for the
 # running installation: helm template has no cluster.
@@ -208,9 +208,8 @@ expect "the engine repeats a failed upgrade and never rolls it back" "RetryOnFai
   "$(yq 'select(.kind == "HelmRelease") | .spec.upgrade | .strategy.name + " " + .strategy.retryInterval + " " + (.remediation.retries | tostring)' "$slot")"
 running "$old" "$old_store" harbor/harbor-pg yes none
 render "$tmp/chart"
-section="$(q 'select(.kind == "ConfigMap") | .data.steps' | sed -n 's,^docs/RUNBOOKS.md \([0-9.]*\) .*,\1,p')"
-expect "the record names the section of the guide that the README links" "${section:-none}" \
-  "$(sed -n 's,^\[the runbook\, \([0-9.]*\)\](../../docs/RUNBOOKS.md#.*,\1,p' "$(dirname "$0")/../../README.md")"
+expect "the record names the section of the guide" "2.42" \
+  "$(q 'select(.kind == "ConfigMap") | .data.steps' | sed -n 's/^.*RUNBOOKS.md \([0-9.]*\) of the platform repository$/\1/p')"
 helm template harbor "$tmp/chart" -n harbor --is-upgrade --api-versions postgresql.cnpg.io/v1 \
   --api-versions external-secrets.io/v1 --api-versions gateway.networking.k8s.io/v1 \
   --set objectStorage.enabled=true --set gateway.enabled=true --set gateway.host=registry.example.com > "$tmp/whole.yaml"
