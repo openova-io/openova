@@ -1677,6 +1677,10 @@ const organizationWithoutAddress = "This Organization has no address, so it cann
 // errTenantUnknown: the tenant service holds no Organization of that id.
 var errTenantUnknown = errors.New("the tenant service does not know this Organization")
 
+// errAppsUnchecked: the catalog does not answer, so the tenant service cannot
+// say whether the applications of the order can be sold.
+var errAppsUnchecked = errors.New("the applications cannot be checked: the catalog does not answer")
+
 // fetchTenantAddress asks the tenant service for the address, with billing's
 // token (callTenant), and whether apps can be sold with it. Short timeout so we
 // don't block the checkout's answer.
@@ -1699,6 +1703,15 @@ func (h *Handler) fetchTenantAddress(ctx context.Context, tenantID string, apps 
 		return address, json.NewDecoder(resp.Body).Decode(&address)
 	case http.StatusNotFound:
 		return address, errTenantUnknown
+	case http.StatusBadGateway:
+		var answer struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&answer)
+		if strings.HasPrefix(answer.Error, "The applications ") {
+			return address, errAppsUnchecked
+		}
+		return address, fmt.Errorf("tenant service answered %d %s", resp.StatusCode, answer.Error)
 	default:
 		return address, fmt.Errorf("tenant service answered %d", resp.StatusCode)
 	}
@@ -1753,10 +1766,14 @@ func (h *Handler) paymentRefusal(ctx context.Context, tenantID string, apps []st
 	case errors.Is(err, errTenantUnknown):
 		slog.Warn("checkout: refused, there is no such Organization — nothing charged", "tenant_id", tenantID)
 		return address, &noPayment{status: http.StatusConflict, reason: organizationGone}
-	case err != nil:
-		slog.Error("checkout: address not confirmed — nothing charged", "tenant_id", tenantID, "error", err)
+	case errors.Is(err, errAppsUnchecked):
+		slog.Error("checkout: applications not checked — nothing charged", "tenant_id", tenantID, "error", err)
 		return address, &noPayment{status: http.StatusServiceUnavailable,
-			reason: "Your address could not be confirmed just now. Nothing was charged. Please try again in a moment."}
+			reason: "The list of applications cannot be read just now, so your order was not placed. Nothing was charged. Please try again in a moment."}
+	case err != nil:
+		slog.Error("checkout: order not confirmed — nothing charged", "tenant_id", tenantID, "error", err)
+		return address, &noPayment{status: http.StatusServiceUnavailable,
+			reason: "Your order could not be checked just now. Nothing was charged. Please try again in a moment."}
 	case address.PaymentRefusal != "":
 		slog.Warn("checkout: refused, nothing to pay for this Organization — nothing charged",
 			"tenant_id", tenantID, "reason", address.PaymentRefusal)

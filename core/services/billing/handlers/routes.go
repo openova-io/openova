@@ -37,6 +37,8 @@ func (h *Handler) Routes() http.Handler {
 
 	// The order an Organization has paid: its customer and a superadmin.
 	mux.HandleFunc("GET /billing/tenants/{id}/paid-order", h.PaidOrder)
+	// What became of its money when the order was paid back: the same two.
+	mux.HandleFunc("GET /billing/tenants/{id}/paid-back", h.PaidBackOrder)
 
 	// What the organizations service asks with its own identity.
 	internal := http.NewServeMux()

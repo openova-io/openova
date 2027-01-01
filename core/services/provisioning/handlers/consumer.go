@@ -1174,14 +1174,9 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 		idx := appStartIdx + i
 		stepName := prov.Steps[idx].Name
 		h.markStep(ctx, provisionID, idx, stepName, "running")
-		if _, retired := retiredProducts[appSlug]; retired {
-			h.completeStepWithMessage(ctx, provisionID, tenantID, idx, stepName, totalSteps,
-				fmt.Sprintf("%s: %s; nothing was installed", appSlug, retiredSentence))
-			continue
-		}
-		if _, ok := applicationOfProduct[appSlug]; !ok {
-			h.completeStepWithMessage(ctx, provisionID, tenantID, idx, stepName, totalSteps,
-				fmt.Sprintf("%s has no Application on this Sovereign; nothing was installed", appSlug))
+		if sentence := leftOutSentence(appSlug, stepName); sentence != "" {
+			h.completeStepAs(ctx, provisionID, tenantID, idx, totalSteps,
+				store.ProvisionStep{Name: stepName, Message: sentence, LeftOut: true})
 			continue
 		}
 		wg.Add(1)
@@ -1196,7 +1191,7 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 				return
 			}
 			if refused != "" { // this app's part ends here, the order goes on
-				h.failStep(ctx, provisionID, tenantID, stepIdx, stepName, refused)
+				h.writeFailedStep(ctx, provisionID, stepIdx, store.ProvisionStep{Name: stepName, Message: refused, LeftOut: true})
 				return
 			}
 			h.completeStep(ctx, provisionID, tenantID, stepIdx, stepName, totalSteps)
@@ -1255,12 +1250,13 @@ func (h *Handler) completeStep(ctx context.Context, provisionID, tenantID string
 }
 
 func (h *Handler) completeStepWithMessage(ctx context.Context, provisionID, tenantID string, idx int, name string, totalSteps int, message string) {
-	step := store.ProvisionStep{
-		Name:    name,
-		Status:  "completed",
-		Message: message,
-		DoneAt:  time.Now().UTC(),
-	}
+	h.completeStepAs(ctx, provisionID, tenantID, idx, totalSteps, store.ProvisionStep{Name: name, Message: message})
+}
+
+// completeStepAs writes step as completed now and rolls the progress up.
+func (h *Handler) completeStepAs(ctx context.Context, provisionID, tenantID string, idx, totalSteps int, step store.ProvisionStep) {
+	name := step.Name
+	step.Status, step.DoneAt = "completed", time.Now().UTC()
 	if err := h.provisions().UpdateStep(ctx, provisionID, idx, step); err != nil {
 		slog.Error("failed to complete step", "step", idx, "error", err)
 	}
@@ -1299,23 +1295,25 @@ func (h *Handler) completeStepWithMessage(ctx context.Context, provisionID, tena
 // failStep marks a single step as failed without failing the whole provision.
 // Used by sibling parallel workers so the UI sees which app broke.
 func (h *Handler) failStep(ctx context.Context, provisionID, tenantID string, idx int, name, message string) {
-	step := store.ProvisionStep{
-		Name:   name,
-		Status: "failed",
-		// #5646 — every caller here passes a RAW Go error (`err.Error()`), and
-		// this field is printed verbatim to a paying customer by
-		// ProvisioningTimeline.svelte. Those errors are assembled at runtime out
-		// of Kubernetes object names (`tenant-<slug>-kubeconfig`), so without
-		// this boundary the banned term reaches the funnel from an OBJECT NAME
-		// rather than from any string literal — the #5435 class, which no source
-		// grep can see. The unabridged error still goes to the log line below.
-		Message: customerFacingMessage(message),
-		DoneAt:  time.Now().UTC(),
-	}
+	h.writeFailedStep(ctx, provisionID, idx, store.ProvisionStep{Name: name, Message: message})
+}
+
+// writeFailedStep writes step as failed now.
+func (h *Handler) writeFailedStep(ctx context.Context, provisionID string, idx int, step store.ProvisionStep) {
+	message := step.Message
+	step.Status, step.DoneAt = "failed", time.Now().UTC()
+	// #5646 — every caller here passes a RAW Go error (`err.Error()`), and
+	// this field is printed verbatim to a paying customer by
+	// ProvisioningTimeline.svelte. Those errors are assembled at runtime out
+	// of Kubernetes object names (`tenant-<slug>-kubeconfig`), so without
+	// this boundary the banned term reaches the funnel from an OBJECT NAME
+	// rather than from any string literal — the #5435 class, which no source
+	// grep can see. The unabridged error still goes to the log line below.
+	step.Message = customerFacingMessage(message)
 	if err := h.provisions().UpdateStep(ctx, provisionID, idx, step); err != nil {
 		slog.Error("failed to mark step as failed", "step", idx, "error", err)
 	}
-	slog.Error("provisioning step failed", "provision_id", provisionID, "step", name, "error", message)
+	slog.Error("provisioning step failed", "provision_id", provisionID, "step", step.Name, "error", message)
 }
 
 // failProvision marks a provision and its current step as failed and publishes
@@ -1400,7 +1398,7 @@ func buildProvisionSteps(depSlugs, apps []string, appNames map[string]string) []
 	}
 	for _, appID := range apps {
 		steps = append(steps, store.ProvisionStep{
-			Name:   fmt.Sprintf("Deploying %s", appDisplayName(appNames, appID)),
+			Name:   deployStepPrefix + appDisplayName(appNames, appID),
 			Status: "pending",
 		})
 	}

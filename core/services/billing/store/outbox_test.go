@@ -464,7 +464,7 @@ func TestCreditOnlyCheckout_OrderPlacedCarriesTheWholeOrder(t *testing.T) {
 	expectOrderInsert(mock).WillReturnRows(orderRow())
 	expectCheckoutDebit(mock).WillReturnResult(sqlmock.NewResult(0, 1))
 	expectOrderPlaced(mock, "tenant", jsonArg(`{
-		"id": "order-v", "customer_id": "cust", "tenant_id": "tenant", "plan_id": "xl",
+		"id": "order-v", "order_id": "order-v", "customer_id": "cust", "tenant_id": "tenant", "plan_id": "xl",
 		"apps": ["blog"], "addons": ["backup"], "topology": "single-region",
 		"amount_omr": 14, "amount_baisa": 13990, "status": "completed",
 		"subdomain": "acme", "app_configs": {"blog": {"title": "Acme"}},
