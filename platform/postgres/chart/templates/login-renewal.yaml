@@ -25,7 +25,7 @@ a value. Any one of these is enough:
 Without any, nothing of this file renders: a new installation, a login that was
 never copied, and every upgrade after the renewal.
 
-Two Jobs run after the upgrade, one after the other. Each step is one plain
+Three Jobs run after the upgrade, one after the other. Each step is one plain
 command. When the Pod of a Job is replaced (its node restarts, it is evicted),
 every step of that Job runs from the first again, so each must be safe to run
 twice; "again:" says why it is.
@@ -37,7 +37,7 @@ The first Job, only where the old Secret still stands:
            The uid is also the patch's precondition: another Secret of that name
            is refused. Again: the same patch of the same Secret. That holds only
            while the old Secret stands, so mark has a Job of its own: Helm starts
-           the second Job when the first is complete, and a complete Job does not
+           the next Job when one is complete, and a complete Job does not
            run again.
 The second Job:
   copies   every copy found in the render is deleted. Again: they are gone, which
@@ -46,8 +46,12 @@ The second Job:
            with a new password, without "true", and sets that password on the
            role. Again: the new one has no label, so nothing is found.
   created  waits until the new Secret is there. Again: it only reads.
-  login    logs in with the new Secret; it is tried again until the server has
-           taken the password. Again: it only reads.
+The third Job, whose Pod mounts the new Secret as files, so it starts after the
+Secret is there:
+  pgpass   copies the Secret's password file for the server's client, which reads
+           none that others may read too. Again: the same file.
+  login    logs in with it; it is tried again until the server has taken the
+           password. Again: it only reads.
   restart  restarts the workloads of the namespace whose pod template names the
            Secret, so that they read the new one. Again: one more rolling
            restart, with the same login.
@@ -125,11 +129,14 @@ copied for a moment before the next upgrade; that login is not renewed again.
 {{- $steps = append $steps (dict "name" "change" "args" (list "delete" "secrets" (printf "--namespace=%s" $ns) (printf "--field-selector=metadata.name=%s" $secret) (printf "--selector=openova.io/login-renewal=%s" $uid) "--wait=false")) }}
 {{- end }}
 {{- $steps = append $steps (dict "name" "created" "args" (list "wait" "--for=create" (printf "secret/%s" $secret) (printf "--namespace=%s" $ns) "--timeout=5m")) }}
-{{- $steps = append $steps (dict "name" "login") }}
+{{- /* A server without databases[] was made with the database and the role "app" (cluster.yaml). */}}
+{{- $last := list
+  (dict "name" "pgpass" "command" "install" "args" (list "-m" "0600" "/etc/login/pgpass" "/work/pgpass"))
+  (dict "name" "login" "command" "psql" "args" (list (printf "--host=%s-rw" $instance) "--port=5432" "--dbname=app" "--username=app" "--no-psqlrc" "--no-password" "--set=ON_ERROR_STOP=1" "--command=SELECT current_user")) }}
 {{- if $restart }}
-{{- $steps = append $steps (dict "name" "restart" "args" (concat (list "rollout" "restart" (printf "--namespace=%s" $ns)) $restart)) }}
+{{- $last = append $last (dict "name" "restart" "args" (concat (list "rollout" "restart" (printf "--namespace=%s" $ns)) $restart)) }}
 {{- end }}
-{{- $steps = append $steps (dict "name" "done" "args" (list "annotate" "clusters.postgresql.cnpg.io" $instance (printf "--namespace=%s" $ns) "openova.io/login-renewal-" "openova.io/login-renewal-record-")) }}
+{{- $last = append $last (dict "name" "done" "args" (list "annotate" "clusters.postgresql.cnpg.io" $instance (printf "--namespace=%s" $ns) "openova.io/login-renewal-" "openova.io/login-renewal-record-")) }}
 {{- $rules := list
   (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $secret) "verbs" (list "get" "list" "patch" "delete"))
   (dict "apiGroups" (list "postgresql.cnpg.io") "resources" (list "clusters") "resourceNames" (list $instance) "verbs" (list "get" "patch")) }}
@@ -220,11 +227,12 @@ subjects:
     name: {{ $name }}
     namespace: {{ $ns }}
 {{- end }}
-{{- $job := dict "root" . "objects" $name "secret" $secret }}
+{{- $job := dict "root" . "objects" $name }}
 {{- if $old }}
 {{ include "bp-postgres.loginRenewalJob" (merge (dict "name" (printf "%s-mark" $name) "weight" "-1" "steps" (list $record $mark)) $job) }}
 {{- end }}
 {{ include "bp-postgres.loginRenewalJob" (merge (dict "name" $name "weight" "0" "steps" $steps) $job) }}
+{{ include "bp-postgres.loginRenewalJob" (merge (dict "name" (printf "%s-login" $name) "weight" "1" "steps" $last "secret" $secret) $job) }}
 {{- end }}
 
 {{- /* The uid of the Secret <instance>-app whose login is to be renewed; empty when none is. A
@@ -291,15 +299,22 @@ spec:
       {{- with initial .steps }}
       initContainers:
         {{- range . }}
-        {{- include "bp-postgres.loginRenewalStep" (dict "root" $.root "step" . "secret" $.secret) | nindent 8 }}
+        {{- include "bp-postgres.loginRenewalStep" (dict "root" $.root "step" .) | nindent 8 }}
         {{- end }}
       {{- end }}
       containers:
-        {{- include "bp-postgres.loginRenewalStep" (dict "root" .root "step" (last .steps) "secret" .secret) | nindent 8 }}
+        {{- include "bp-postgres.loginRenewalStep" (dict "root" .root "step" (last .steps)) | nindent 8 }}
       volumes:
         - name: files
           configMap:
             name: {{ .objects }}
+        {{- with .secret }}
+        - name: login
+          secret:
+            secretName: {{ . }}
+            items:
+              - {key: pgpass, path: pgpass}
+        {{- end }}
         - name: cache
           emptyDir:
             sizeLimit: 32Mi
@@ -315,12 +330,12 @@ spec:
                     - {key: ca.crt, path: ca.crt}
 {{- end -}}
 
-{{- /* One container of a Job: kubectl with the step's arguments, or, for the step without
-     arguments, psql of the server's own image with the new Secret as its environment. */ -}}
+{{- /* One container of a Job: kubectl with the step's arguments, or, for a step that names its
+     command, that command of the server's own image beside the new Secret. */ -}}
 {{- define "bp-postgres.loginRenewalStep" -}}
 {{- $image := .root.Values.retireGate.image -}}
 - name: {{ .step.name }}
-  {{- if .step.args }}
+  {{- if not .step.command }}
   image: {{ printf "%s:%s" $image.repository $image.tag | quote }}
   imagePullPolicy: {{ $image.pullPolicy | default "IfNotPresent" }}
   command: [kubectl]
@@ -334,16 +349,15 @@ spec:
     - {name: cache, mountPath: /work}
   {{- else }}
   image: {{ include "bp-postgres.imageRef" .root | quote }}
-  command: [psql]
-  args: ["--no-psqlrc", "--no-password", "--set=ON_ERROR_STOP=1", "--command=SELECT current_user"]
+  command: [{{ .step.command }}]
+  args:
+    {{- toYaml .step.args | nindent 4 }}
   env:
     - {name: PGCONNECT_TIMEOUT, value: "10"}
-    {{- $keys := dict "PGHOST" "host" "PGPORT" "port" "PGDATABASE" "dbname" "PGUSER" "username" "PGPASSWORD" "password" }}
-    {{- range $env, $key := $keys }}
-    - name: {{ $env }}
-      valueFrom:
-        secretKeyRef: {name: {{ $.secret | quote }}, key: {{ $key }}}
-    {{- end }}
+    - {name: PGPASSFILE, value: /work/pgpass}
+  volumeMounts:
+    - {name: login, mountPath: /etc/login, readOnly: true}
+    - {name: cache, mountPath: /work}
   {{- end }}
   # Requests equal limits: the namespace of an Organization may demand it.
   resources:

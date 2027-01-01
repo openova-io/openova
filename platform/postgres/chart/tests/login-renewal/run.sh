@@ -58,7 +58,10 @@ cleanup() {
 trap cleanup EXIT
 rc=0
 same() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got '$2', want '$3'"; rc=1; fi; }
-port() { python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+port() { # a port of this machine that nothing listens on
+  local p
+  while p=$((RANDOM % 20000 + 20000)); do (: < "/dev/tcp/127.0.0.1/$p") 2> /dev/null || { echo "$p"; return; }; done
+}
 
 # ---- PostgreSQL: a server of its own port rules, so that a password is checked ----
 sql() { psql -X -q -A -t -v ON_ERROR_STOP=1 -c "$1"; }
@@ -114,7 +117,7 @@ operator() { # one look of CloudNativePG at the Cluster $1
   if ! secret "$1" > /dev/null; then
     pw=$(openssl rand -hex 16)
     jq -n --arg n "$1" --arg p "$pw" --argjson a "$marks" '{apiVersion: "v1", kind: "Secret", type: "kubernetes.io/basic-auth",
-      metadata: {name: ($n + "-app"), annotations: $a}, stringData: {username: $n, password: $p, dbname: "postgres", host: ($n + "-rw"), port: "5432"}}' \
+      metadata: {name: ($n + "-app"), annotations: $a}, stringData: {username: "app", password: $p, dbname: "app", host: ($n + "-rw"), port: "5432", pgpass: "\($n)-rw:5432:app:app:\($p)\n"}}' \
       | kubectl -n "$NS" create -f - > /dev/null
     echo "$1" >> "$RUN/logins-made"
     { echo "$pw"; printf %s "$pw" | base64; } >> "$RUN/login-values"
@@ -147,16 +150,22 @@ login() { PGHOST=127.0.0.1 PGPORT=$DBPORT PGDATABASE=postgres PGUSER=$1 PGPASSWO
 password() { secret "$1" | jq -r '.data.password | @base64d'; }
 
 step() { # runs container $2 of the Job $1 as its ServiceAccount
-  local d="$RUN/pod" c a s k env=() args=()
+  local d="$RUN/pod" c a s args=()
   c=$(jq -c --arg n "$2" '.spec.template.spec | (.initContainers + .containers)[] | select(.name == $n)' <<< "$1")
   mapfile -t args < <(jq -r '.args[]' <<< "$c")
   if [ "$(jq -r '.command[0]' <<< "$c")" = kubectl ]; then
     for a in "${!args[@]}"; do args[a]=${args[a]//\/etc\/login-renewal/$d}; args[a]=${args[a]//=\/work/=$d/cache}; done
     env -u KUBECONFIG kubectl "${args[@]}"
   else
-    while IFS=$'\t' read -r a s k; do env+=("$a=$(kubectl -n "$NS" get secret "$s" -o json | jq -r --arg k "$k" '.data[$k] | @base64d')"); done \
-      < <(jq -r '.env[] | select(.valueFrom) | [.name, .valueFrom.secretKeyRef.name, .valueFrom.secretKeyRef.key] | @tsv' <<< "$c")
-    env -i PATH="$PATH" "${env[@]}" PGHOST=127.0.0.1 PGPORT="$DBPORT" psql "${args[@]}"
+    # The files the Pod sees: the Secret as its volume names it. The client then
+    # speaks to this server, whose role and database carry the server's name.
+    for a in "${!args[@]}"; do args[a]=${args[a]//\/etc\/login/$d\/login}; args[a]=${args[a]/#\/work/$d\/cache}; done
+    if [ "$(jq -r '.command[0]' <<< "$c")" = install ]; then install "${args[@]}"; return; fi
+    s=$(jq -r '.args[] | select(startswith("--host=")) | ltrimstr("--host=") | rtrimstr("-rw")' <<< "$c")
+    [ "${args[*]:0:4}" = "--host=$s-rw --port=5432 --dbname=app --username=app" ] || { echo "the login asks for ${args[*]:0:4}"; return 1; }
+    sed "s/^$s-rw:5432:app:app:/127.0.0.1:$DBPORT:postgres:$s:/" "$d/cache/pgpass" > "$d/cache/here"
+    chmod 0600 "$d/cache/here"
+    env -i PATH="$PATH" PGPASSFILE="$d/cache/here" psql --host=127.0.0.1 --port="$DBPORT" --dbname=postgres --username="$s" "${args[@]:4}"
   fi
 }
 # Runs each new Job. File $RUN/stop-before names a step at which the Job fails;
@@ -172,6 +181,11 @@ kubelet() {
       kubectl -n "$NS" get configmap "$(jq -r '.spec.template.spec.volumes[] | select(.configMap) | .configMap.name' <<< "$job")" -o json > "$d/cm"
       for i in mark.json copies.json; do jq -r --arg k "$i" '.data[$k]' "$d/cm" > "$d/$i"; done
       kubectl -n "$NS" create token "$sa" > "$d/token"
+      for s in $(jq -r '.spec.template.spec.volumes[] | select(.secret) | .secret.secretName' <<< "$job"); do # the Pod does not start without it
+        mkdir -p "$d/login"
+        until kubectl -n "$NS" get secret "$s" -o json 2> /dev/null | jq -er '.data.pgpass | @base64d' > "$d/login/pgpass" || [ -e "$RUN/stop" ]; do sleep 0.3; done
+        chmod 0644 "$d/login/pgpass"
+      done
       jq -r .data.kubeconfig "$d/cm" | D="$d" S="https://127.0.0.1:$API" yq '.clusters[0].cluster = {"server": strenv(S), "insecure-skip-tls-verify": true}
         | .users[0].user.tokenFile = strenv(D) + "/token"' > "$d/kubeconfig"
       ok=Complete
@@ -216,7 +230,7 @@ starts() { kubectl -n "$NS" get deployment "app-$1" -o json | jq -r '.spec.templ
 copies() { kubectl get secrets -A -o json | jq --arg r "$NS/$1-app" '[.items[] | select(.metadata.annotations["reflector.v1.k8s.emberstack.com/reflects"] == $r)] | length'; }
 due() { kubectl -n "$NS" get cluster "$1" -o json | jq -r '.metadata.annotations // {} | .["openova.io/login-renewal"] // .["openova.io/login-renewal-record"] // "none"'; }
 made() { grep -cx "$1" "$RUN/logins-made"; }
-left() { kubectl get roles,rolebindings,jobs,serviceaccounts,configmaps -A -o json | jq -r '[.items[] | select(.metadata.name | test("-login-renewal(-mark)?$")) | .kind + "/" + .metadata.name] | join(" ")'; }
+left() { kubectl get roles,rolebindings,jobs,serviceaccounts,configmaps -A -o json | jq -r '[.items[] | select(.metadata.name | test("-login-renewal(-mark|-login)?$")) | .kind + "/" + .metadata.name] | join(" ")'; }
 a_day_later() { # the controller that removes a Job which ended, after its ttlSecondsAfterFinished
   kubectl -n "$NS" get jobs -o json | jq -r '.items[] | select(.status.conditions and .spec.ttlSecondsAfterFinished <= 86400 and .spec.ttlSecondsAfterFinished != null) | .metadata.name' \
     | xargs -r kubectl -n "$NS" delete job > /dev/null
@@ -246,7 +260,7 @@ retried() { # retried <server> <step> [held]: an upgrade that stops before the s
   same "$1: the upgrade that stops before $2, and the one that follows the rollback at once" "$got $next" "failed passed"
 }
 touch "$RUN/looks"
-STEPS="record mark copies change created login restart done"
+STEPS="record mark copies change created pgpass login restart done"
 again=(); for s in $STEPS; do again+=("again-$s"); done
 BACK="record mark change created restart done"
 back=(); for s in $BACK; do back+=("back-$s"); done
