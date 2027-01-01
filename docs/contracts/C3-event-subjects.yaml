@@ -29,6 +29,7 @@ subjects:
   - {subject: catalyst.tenant.app_uninstall_requested, envelope: legacy, owner: BSS, producers: [tenant], consumers: [catalyst-api, provisioning], payload: core/services/shared/events/events.go, delivery: at-least-once}
   - {subject: catalyst.tenant.created, envelope: legacy, owner: BSS, producers: [tenant], consumers: [organization-controller, provisioning], payload: core/services/shared/events/events.go, delivery: at-least-once}
   - {subject: catalyst.tenant.deleted, envelope: legacy, owner: BSS, producers: [organization-controller, tenant], consumers: [billing, domain, notification, provisioning, tenant], payload: core/services/shared/events/events.go, delivery: at-least-once}
+  - {subject: catalyst.tenant.order_applied, envelope: legacy, owner: BSS, producers: [tenant], consumers: [provisioning], payload: core/services/shared/events/events.go, delivery: at-least-once}
   - {subject: catalyst.user.login, envelope: legacy, owner: BSS, producers: [], consumers: [notification], payload: core/services/shared/events/events.go, delivery: at-least-once}
   - {subject: catalyst.audit.recorded.v1, envelope: cloudevents, owner: CTL, producers: [catalyst-api], consumers: [catalyst-api], payload: products/catalyst/bootstrap/api/internal/audit/audit.go, delivery: at-least-once}
   - {subject: catalyst.alert.changed.v1, envelope: cloudevents, owner: FND, producers: [alert-relay], consumers: [], payload: docs/contracts/C3-alert-changed-v1.schema.json, delivery: at-least-once}

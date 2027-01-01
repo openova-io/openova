@@ -1,0 +1,350 @@
+package handlers
+
+// order_change_test.go: an order that changes an Organization that runs is put
+// to that Organization's own service before anything is debited, it is paid once,
+// and the next one waits until it is applied. On a real database.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/openova-io/openova/core/services/billing/store"
+)
+
+// changeShop is a keyShop whose Organization org-a runs: its service judges the
+// changes and takes the settled ones.
+type changeShop struct {
+	*keyShop
+	mu sync.Mutex
+	// judge answers the question before the debit; nil is the yes.
+	judge http.HandlerFunc
+	// launch answers the offer of a settled order; nil applies it.
+	launch http.HandlerFunc
+	// applied is the order the Organization's record names.
+	applied string
+	asked   []map[string]any
+	bearers []string
+	offers  []map[string]any
+}
+
+func newChangeShop(t *testing.T) *changeShop {
+	t.Helper()
+	s := &changeShop{keyShop: newKeyShop(t), applied: "order-of-the-creation"}
+	members, err := url.Parse(s.h.TenantURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest := httputil.NewSingleHostReverseProxy(members)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		check := r.URL.Path == "/tenant/orgs/org-a/order-check"
+		if offer := strings.HasSuffix(r.URL.Path, "/launch"); check || offer {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &body)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			answer := s.judge
+			if check {
+				s.asked, s.bearers = append(s.asked, body), append(s.bearers, r.Header.Get("Authorization"))
+			} else {
+				s.offers, answer = append(s.offers, body), s.launch
+				s.launches.Add(1)
+			}
+			if answer != nil {
+				answer(w, r)
+				return
+			}
+			if !check {
+				s.applied, _ = body["order_id"].(string)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": map[bool]string{true: "ok", false: "active"}[check],
+				"order_id": s.applied, "slug": "acme"})
+			return
+		}
+		rest.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	s.h.TenantURL = srv.URL
+	return s
+}
+
+// set changes what the Organization's service does.
+func (s *changeShop) set(change func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	change()
+}
+
+func toXL(giveUp ...string) checkoutRequest {
+	return checkoutRequest{PlanID: "xl", TenantID: "org-a", Apps: []string{"blog"}, Change: &orderChange{RemoveApps: giveUp}}
+}
+
+func (s *changeShop) ordered(rec *httptest.ResponseRecorder) string {
+	s.Helper()
+	var got checkoutResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK || got.OrderID == "" {
+		s.Fatalf("answered %d %s, want a paid order", rec.Code, rec.Body)
+	}
+	return got.OrderID
+}
+
+func (s *changeShop) pending(rec *httptest.ResponseRecorder) {
+	s.Helper()
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"order-pending"`) {
+		s.Errorf("answered %d %s, want 409 order-pending", rec.Code, rec.Body)
+	}
+}
+
+// debited asserts how many orders were paid, each the whole price of plan XL.
+func (s *changeShop) debited(orders int) {
+	s.Helper()
+	var got, micro int64
+	s.scan(&got, `SELECT count(*) FROM orders`)
+	s.scan(&micro, `SELECT COALESCE(-SUM(amount_omr::bigint * 1000000 + amount_micro_omr), 0) FROM credit_ledger WHERE reason = 'order-payment'`)
+	if got != int64(orders) || micro != int64(orders)*13_990_000 {
+		s.Errorf("%d orders and %d micro-OMR debited, want %d and %d", got, micro, orders, orders*13_990_000)
+	}
+}
+
+func (s *changeShop) sweep() {
+	(&SettlementLaunchReconciler{Store: s.h.Store, Launcher: s.h}).Sweep(context.Background())
+}
+
+// as sends the change as another person.
+func (s *changeShop) as(user, key string) *httptest.ResponseRecorder {
+	s.Helper()
+	rec := httptest.NewRecorder()
+	s.h.Checkout(rec, s.request(key, user, toXL()))
+	return rec
+}
+
+func TestChangeOrder_ARefusalTouchesNoMoney(t *testing.T) {
+	const tryAgain = "no order was placed"
+	for _, tc := range []struct {
+		name, answer string
+		status, want int
+		says         string
+	}{
+		{"not signed in", `{"error":"invalid token"}`, 401, 401, "sign in again"},
+		{"no right to order", `{"error":"owner role required"}`, 403, 403, "only an owner"},
+		{"no such Organization reads the same", `{"error":"organization not found"}`, 404, 403, "only an owner"},
+		{"a smaller plan", `{"error":"plan-smaller","message":"Plan S is smaller than plan M."}`, 409, 409, "Plan S is smaller"},
+		{"an unknown Application", `{"error":"app-unknown","message":"No such Application: x"}`, 422, 422, "app-unknown"},
+		{"a refusal that is no JSON", `<html>`, 409, 502, tryAgain},
+		{"a yes without the address", `{"status":"ok","order_id":"o"}`, 200, 502, tryAgain},
+		{"a yes that is no JSON", `<html>`, 200, 502, tryAgain},
+		{"the service fails", `{}`, 500, 502, tryAgain},
+		{"a service without the route", ``, 405, 502, tryAgain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newChangeShop(t)
+			s.judge = answers(tc.status, tc.answer)
+			rec := s.post("key-1", toXL())
+			if rec.Code != tc.want || !strings.Contains(rec.Body.String(), tc.says) {
+				t.Errorf("answered %d %s, want %d with %q", rec.Code, rec.Body, tc.want, tc.says)
+			}
+			s.paid(0)
+		})
+	}
+	// The Organization changed between the two questions.
+	t.Run("refused directly before the debit", func(t *testing.T) {
+		s := newChangeShop(t)
+		s.judge = func(w http.ResponseWriter, r *http.Request) {
+			if len(s.asked) > 1 {
+				answers(409, `{"error":"plan-smaller"}`)(w, r)
+				return
+			}
+			answers(200, `{"status":"ok","order_id":"order-of-the-creation","slug":"acme"}`)(w, r)
+		}
+		if rec := s.post("key-1", toXL()); rec.Code != http.StatusConflict {
+			t.Errorf("answered %d %s, want 409", rec.Code, rec.Body)
+		}
+		s.paid(0)
+	})
+}
+
+// The answer of a paid change says what was bought, and the Organization and the
+// event get exactly that, with the order, its time and what is given up.
+func TestChangeOrder_IsHandedOverWhole(t *testing.T) {
+	s := newChangeShop(t)
+	id := s.ordered(s.post("key-1", toXL("wiki")))
+	s.paid(1)
+	s.debited(1)
+
+	change := map[string]any{"remove_apps": []any{"wiki"}}
+	for i, asked := range s.asked {
+		if s.bearers[i] != bearerOf(s.user) || asked["package_sku"] != "plan.xl" ||
+			!reflect.DeepEqual(asked["apps"], []any{"blog"}) || !reflect.DeepEqual(asked["change"], change) {
+			t.Errorf("question %d was asked as %q: %v", i, s.bearers[i], asked)
+		}
+	}
+	if len(s.asked) != 2 {
+		t.Errorf("%d questions, want one before the customer's row and one before the debit", len(s.asked))
+	}
+	offer := s.offers[0]
+	if offer["order_id"] != id || offer["ordered_at"] == nil || offer["package_sku"] != "plan.xl" || !reflect.DeepEqual(offer["change"], change) {
+		t.Errorf("the Organization was offered %v", offer)
+	}
+	var raw []byte
+	s.scan(&raw, `SELECT payload FROM event_outbox WHERE subject = $1`, store.OrderPlacedSubject)
+	for _, want := range []string{id, `"acme"`, `"wiki"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("order.placed names no %s: %s", want, raw)
+		}
+	}
+	var state string
+	s.scan(&state, `SELECT launch_state FROM orders`)
+	if state != store.LaunchDone {
+		t.Errorf("the applied order is %q, want it closed", state)
+	}
+}
+
+// While a paid change is not applied, neither the same request again (its answer
+// was lost), nor one after a reload, nor another owner pays for a second one.
+func TestChangeOrder_TheNextOneWaitsUntilItIsApplied(t *testing.T) {
+	s := newChangeShop(t)
+	s.exec(`INSERT INTO customers (user_id, tenant_id, email) VALUES ($1, 'org-a', 'other@example.com')`, s.stranger)
+	s.exec(`INSERT INTO credit_ledger (customer_id, amount_omr, reason) SELECT id, 100, 'test-credit' FROM customers WHERE user_id = $1`, s.stranger)
+	s.launch = answers(http.StatusServiceUnavailable, `{"error":"try again"}`)
+
+	first := s.post("key-1", toXL())
+	id := s.ordered(first)
+	s.sameAnswer(first, s.post("key-1", toXL()))
+	s.pending(s.post("key-2", toXL()))
+	s.pending(s.as(s.stranger, "key-3"))
+	s.debited(1)
+
+	// However long it takes.
+	s.exec(`UPDATE orders SET created_at = now() - interval '3 days'`)
+	s.pending(s.as(s.stranger, "key-4"))
+	s.debited(1)
+
+	// A record that names no order is older than the field: a paid order of the
+	// last day holds the next one back, an older one is taken as applied.
+	s.set(func() { s.applied = "" })
+	s.exec(`UPDATE orders SET created_at = now() - interval '23 hours'`)
+	s.pending(s.as(s.stranger, "key-5"))
+
+	s.set(func() { s.launch = nil })
+	s.sweep()
+	if s.applied != id {
+		t.Fatalf("the sweep applied %q, want %q", s.applied, id)
+	}
+	s.ordered(s.as(s.stranger, "key-6"))
+	s.debited(2)
+}
+
+func TestChangeOrder_TwoOwnersAtOncePayOnce(t *testing.T) {
+	s := newChangeShop(t)
+	s.exec(`INSERT INTO customers (user_id, tenant_id, email) VALUES ($1, 'org-a', 'other@example.com')`, s.stranger)
+	s.exec(`INSERT INTO credit_ledger (customer_id, amount_omr, reason) SELECT id, 100, 'test-credit' FROM customers WHERE user_id = $1`, s.stranger)
+	s.launch = answers(http.StatusServiceUnavailable, `{"error":"try again"}`)
+	reqs := []*http.Request{s.request("key-1", s.user, toXL()), s.request("key-2", s.stranger, toXL())}
+	codes := make([]int, len(reqs))
+	var wg sync.WaitGroup
+	for i, r := range reqs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			s.h.Checkout(rec, r)
+			codes[i] = rec.Code
+		}()
+	}
+	wg.Wait()
+	if codes[0]+codes[1] != http.StatusOK+http.StatusConflict {
+		t.Errorf("answers %v, want one 200 and one 409", codes)
+	}
+	s.debited(1)
+}
+
+// Only an answer that names the order says that the Organization has it: one
+// that runs is no proof, and the offer of the older order closes no newer one.
+func TestChangeOrder_StaysOpenUntilItsOrderIsNamed(t *testing.T) {
+	s := newChangeShop(t)
+	s.launch = answers(http.StatusOK, `{"launched":false,"status":"active"}`)
+	id := s.ordered(s.post("key-1", toXL()))
+	open := func(when string, want bool) {
+		t.Helper()
+		var state string
+		s.scan(&state, `SELECT launch_state FROM orders WHERE id = $1`, id)
+		if (state != store.LaunchDone) != want {
+			t.Errorf("%s: the order is %q, want open %v", when, state, want)
+		}
+	}
+	open("the service named no order", true)
+	var older string
+	s.scan(&older, `INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, status, created_at, launch_state, same_purchase_judged)
+		SELECT customer_id, tenant_id, 'm', 0, 'completed', created_at - interval '1 hour', 'waits', true FROM orders RETURNING id`)
+	if err := s.h.Store.NoteLaunch(context.Background(), older, store.LaunchDone, true); err != nil {
+		t.Fatal(err)
+	}
+	open("the older order was launched", true)
+	s.set(func() { s.launch = nil })
+	s.sweep()
+	open("the service named it", false)
+}
+
+// A pay-back closes the Organization for good: nobody buys a change for it from
+// its first step on, and a change itself is never one to pay back that way.
+func TestChangeOrder_AndThePayBack(t *testing.T) {
+	ctx := context.Background()
+	s := newChangeShop(t)
+	id := s.ordered(s.post("key-1", toXL()))
+	var refused *store.PayBackRefusedError
+	if _, err := s.h.Store.BeginPayBack(ctx, id, "admin", "asked"); !errors.As(err, &refused) || !strings.Contains(refused.Reason, "changed an Organization") {
+		t.Errorf("a pay-back of the change: %v, want it refused", err)
+	}
+	// The first order of the Organization, whose pay-back began; then it ended.
+	s.exec(`UPDATE orders SET org_change = NULL, launch_state = 'waits'`)
+	if _, err := s.h.Store.BeginPayBack(ctx, id, "admin", "asked"); err != nil {
+		t.Fatal(err)
+	}
+	s.pending(s.post("key-2", toXL()))
+	s.exec(`UPDATE order_pay_backs SET paid_at = now()`)
+	s.exec(`UPDATE orders SET status = $1`, store.OrderPaidBack)
+	s.pending(s.post("key-3", toXL()))
+	s.debited(1)
+}
+
+// The Organization was deleted after the payment and before the change was
+// applied: what was paid for the change comes back, once.
+func TestChangeOrder_OfADeletedOrganizationIsPaidBack(t *testing.T) {
+	s := newChangeShop(t)
+	s.launch = answers(http.StatusOK, `{"launched":false,"status":"deleted"}`)
+	s.ordered(s.post("key-1", toXL()))
+	s.sweep()
+	s.sweep()
+	var status string
+	var balance int64
+	s.scan(&status, `SELECT status FROM orders`)
+	s.scan(&balance, `SELECT SUM(amount_omr::bigint * 1000000 + amount_micro_omr) FROM credit_ledger`)
+	if status != store.OrderPaidBack || balance != 100_000_000 {
+		t.Errorf("the order is %q and the wallet holds %d, want it paid back once", status, balance)
+	}
+}
+
+// A change that gives nothing up is still a change; an order without one stays
+// what it was on every wire.
+func TestOrderChangeColumn(t *testing.T) {
+	if got := (*orderChange)(nil).column(); got != nil {
+		t.Errorf("no change is kept as %s", got)
+	}
+	if got := string((&orderChange{}).column()); got != `{"remove_apps":[]}` {
+		t.Errorf("an empty change is kept as %s", got)
+	}
+	b, _ := json.Marshal(settlementLaunchBody(&store.Order{ID: "o", TenantID: "t"}))
+	if strings.Contains(string(b), "change") {
+		t.Errorf("an ordinary order's launch body names a change: %s", b)
+	}
+}

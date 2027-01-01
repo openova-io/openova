@@ -82,6 +82,9 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /tenant/orgs/{id}/apps", deprecatedAlias("/api/organizations/{id}/apps", h.InstallApp))
 	mux.HandleFunc("DELETE /tenant/orgs/{id}/apps/{slug}", deprecatedAlias("/api/organizations/{id}/apps/{slug}", h.UninstallApp))
 	mux.HandleFunc("GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview", deprecatedAlias("/api/organizations/{id}/apps/{slug}/uninstall-preview", h.UninstallPreview))
+	// Asked by billing with the customer's own token before it debits a change of
+	// a running Organization; it writes nothing (order_change.go).
+	mux.HandleFunc("POST /tenant/orgs/{id}/order-check", h.OrderCheck)
 	// The backing-services alias had no caller left; it is retired in exchange
 	// for the owned-organizations route below (BSS-623): the storefront back
 	// end keeps its number of routes.

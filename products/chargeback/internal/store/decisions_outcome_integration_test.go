@@ -282,10 +282,11 @@ func TestIntegrationDecisionsOfCustomer(t *testing.T) {
 // place, so the decision-notice migration comes after the federation
 // migration already shipped, the uplink migration (BSS-302) after it, and the
 // Organization-identity migration (BSS-619) after it, the erasure
-// migration (BSS-623) after that, and the one that ends the keeping time of an
-// erasure (BSS-639) is the last of the list. MigrateUpTo refuses a version past
-// the list before it touches the database, so one past the last migration is
-// refused here without one.
+// migration (BSS-623) after that, the one that ends the keeping time of an
+// erasure (BSS-639) next, and the payments of later orders (BSS-620) is the
+// last of the list. MigrateUpTo refuses a version past the list before it
+// touches the database, so one past the last migration is refused here without
+// one.
 func TestDecisionNoticeMigrationIsTheLast(t *testing.T) {
 	if store.MigrationDecisionNotice <= store.MigrationFederation {
 		t.Fatalf("the decision-notice migration is number %d, the federation migration %d; want it after", store.MigrationDecisionNotice, store.MigrationFederation)
@@ -302,6 +303,9 @@ func TestDecisionNoticeMigrationIsTheLast(t *testing.T) {
 	if store.MigrationErasureEnded != store.MigrationErasure+1 {
 		t.Fatalf("the migration that ends the keeping time is number %d, the erasure migration %d; want it right after", store.MigrationErasureEnded, store.MigrationErasure)
 	}
+	if store.MigrationSourcePayments != store.MigrationErasureEnded+1 {
+		t.Fatalf("the source-payments migration is number %d, the one that ends the keeping time %d; want it right after", store.MigrationSourcePayments, store.MigrationErasureEnded)
+	}
 	db, err := sql.Open("postgres", "")
 	if err != nil {
 		t.Fatal(err)
@@ -309,9 +313,9 @@ func TestDecisionNoticeMigrationIsTheLast(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	err = store.New(db).MigrateUpTo(context.Background(), store.MigrationErasureEnded+1)
+	err = store.New(db).MigrateUpTo(context.Background(), store.MigrationSourcePayments+1)
 	if err == nil || !strings.Contains(err.Error(), "out of range") {
-		t.Fatalf("MigrateUpTo(%d) = %v; want it out of range (a migration follows the one that ends the keeping time)", store.MigrationErasureEnded+1, err)
+		t.Fatalf("MigrateUpTo(%d) = %v; want it out of range (a migration follows the source-payments one)", store.MigrationSourcePayments+1, err)
 	}
 }
 
@@ -336,8 +340,8 @@ func TestDecisionAnswerCarriesNoAlertTime(t *testing.T) {
 	}
 }
 
-// On a migrated database the last version recorded is the migration that ends
-// the keeping time of an erasure, four after the decision-notice one, and the columns the decision-notice
+// On a migrated database the last version recorded is the source-payments
+// migration, five after the decision-notice one, and the columns the decision-notice
 // migration adds are there (its number is found by its content, so this also
 // proves the migration is in the list).
 func TestIntegrationDecisionNoticeMigrationIsTheLastApplied(t *testing.T) {
@@ -347,8 +351,8 @@ func TestIntegrationDecisionNoticeMigrationIsTheLastApplied(t *testing.T) {
 	if err := st.DB().QueryRowContext(ctx, `SELECT max(version) FROM schema_migrations`).Scan(&last); err != nil {
 		t.Fatal(err)
 	}
-	if last != store.MigrationErasureEnded || store.MigrationErasureEnded != store.MigrationDecisionNotice+4 {
-		t.Fatalf("the last migration applied = %d; want the migration that ends the keeping time %d, four after the decision-notice migration %d", last, store.MigrationErasureEnded, store.MigrationDecisionNotice)
+	if last != store.MigrationSourcePayments || store.MigrationSourcePayments != store.MigrationDecisionNotice+5 {
+		t.Fatalf("the last migration applied = %d; want the source-payments migration %d, five after the decision-notice migration %d", last, store.MigrationSourcePayments, store.MigrationDecisionNotice)
 	}
 	var cols int
 	if err := st.DB().QueryRowContext(ctx, `SELECT count(*) FROM information_schema.columns

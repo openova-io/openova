@@ -1,17 +1,23 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
-  import { getPlans, getCreditBalance, type User, type Org, type Plan, type CreditBalance } from '../lib/api';
+  import PlanChange from './PlanChange.svelte';
+  import { getOffer, getCreditBalance, type User, type Org, type Plan, type CreditBalance } from '../lib/api';
   import { formatOMR } from '../lib/currency';
-  import { orderSettled, planLabel } from '../lib/offer';
+  import { orderSettled, planLabel, plansFromOffer } from '../lib/offer';
 
-  let plans = $state<Plan[]>([]);
+  let offer = $state.raw<unknown>(null);
+  const plans = $derived<Plan[]>(plansFromOffer(offer));
   let plansError = $state(false);
   let balance = $state<CreditBalance | null>(null);
   let balanceError = $state(false);
 
+  function readBalance() {
+    getCreditBalance().then(b => { balance = b; balanceError = false; }).catch(() => { balanceError = true; });
+  }
+
   $effect(() => {
-    getPlans().then(p => plans = p).catch(() => { plansError = true; });
-    getCreditBalance().then(b => balance = b).catch(() => { balanceError = true; });
+    getOffer().then(o => { offer = o; }).catch(() => { plansError = true; });
+    readBalance();
   });
 
   // #85 — amounts in state are already baisa (1/1000 OMR), normalized by
@@ -85,5 +91,11 @@
         <p class="text-sm text-[var(--color-text-dim)]">No plan on this Organization.</p>
       {/if}
     </div>
+
+    {#if org && org.status === 'active' && plans.length > 0}
+      {#key org.id}
+        <PlanChange {org} {offer} {plans} onOrdered={readBalance} />
+      {/key}
+    {/if}
   {/snippet}
 </PortalShell>

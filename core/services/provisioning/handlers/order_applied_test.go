@@ -1,0 +1,125 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/openova-io/openova/core/services/shared/events"
+)
+
+var orderedAt = time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC)
+
+func orderAppliedEvent(t *testing.T, p events.TenantOrderAppliedPayload, at time.Time) *events.Event {
+	t.Helper()
+	e, err := events.NewEvent("tenant.order_applied", "tenant-service", p.ID, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Timestamp = at
+	return e
+}
+
+// oneEvent delivers one event to the consumer's dispatch.
+type oneEvent struct{ event *events.Event }
+
+func (o oneEvent) Subscribe(_ context.Context, handle func(*events.Event) error) error {
+	return handle(o.event)
+}
+func (oneEvent) Close() {}
+
+// TestOrderApplied_TheOrganizationsFileGetsThePurchase: the event reaches
+// catalyst-api as one PUT with the plan, the whole commerce block and the time
+// of the order, and creates nothing.
+func TestOrderApplied_TheOrganizationsFileGetsThePurchase(t *testing.T) {
+	h, api, pub := apiHarness(t, http.StatusOK, `{"status":"committed"}`)
+	event := orderAppliedEvent(t, events.TenantOrderAppliedPayload{TenantCreatedPayload: orderPayload, OrderedAt: orderedAt}, time.Now())
+	if err := h.StartConsumer(context.Background(), oneEvent{event}); err != nil {
+		t.Fatal(err)
+	}
+	calls := api.calls()
+	if len(calls) != 1 {
+		t.Fatalf("%d calls to catalyst-api, want 1", len(calls))
+	}
+	if got, want := calls[0].method+" "+calls[0].path, "PUT /api/v1/internal/organizations/acme/order?tenant=tenant-abc"; got != want {
+		t.Errorf("call = %s, want %s", got, want)
+	}
+	got, _ := json.Marshal(calls[0].body)
+	want := `{"commerce":{"addons":["addon.backup"],"orderID":"order-1","packageSKU":"plan.m","priceSource":"offer:7"},"orderedAt":"2026-12-28T09:30:00Z","planSlug":"m"}`
+	if string(got) != want {
+		t.Errorf("body = %s\nwant   %s", got, want)
+	}
+	if n := len(pub.events()); n != 0 {
+		t.Errorf("%d events published, want none", n)
+	}
+}
+
+// TestOrderApplied_ATransientAnswerComesAgain: what can succeed later naks the
+// event until the bound; what cannot is acked.
+func TestOrderApplied_ATransientAnswerComesAgain(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		answer string
+		age    time.Duration
+		again  bool
+	}{
+		{"catalyst-api is down", http.StatusServiceUnavailable, `{"error":"git-unavailable"}`, 0, true},
+		{"an older catalyst-api has no such route", http.StatusNotFound, "404 page not found", 0, true},
+		{"the bound is reached", http.StatusServiceUnavailable, `{"error":"git-unavailable"}`, Day2GiveUpAfter + time.Minute, false},
+		{"the Organization is gone", http.StatusNotFound, `{"error":"no-organization"}`, 0, false},
+		{"the plan is refused", http.StatusUnprocessableEntity, `{"error":"unknown-plan"}`, 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, api, _ := apiHarness(t, c.status, c.answer)
+			event := orderAppliedEvent(t, events.TenantOrderAppliedPayload{TenantCreatedPayload: orderPayload, OrderedAt: orderedAt}, time.Now().Add(-c.age))
+			if err := h.handleOrderApplied(context.Background(), event); (err != nil) != c.again {
+				t.Errorf("error = %v, want again = %v", err, c.again)
+			}
+			if n := len(api.calls()); n != 1 {
+				t.Errorf("%d calls, want 1", n)
+			}
+		})
+	}
+}
+
+// TestOrderApplied_AnIncompleteEventMakesNoCall.
+func TestOrderApplied_AnIncompleteEventMakesNoCall(t *testing.T) {
+	noSlug, noPurchase := orderPayload, tenantCreatedPayload{ID: "tenant-abc", Slug: "acme", PlanID: "m"}
+	noSlug.Slug = "../acme"
+	for name, p := range map[string]events.TenantOrderAppliedPayload{
+		"slug":     {TenantCreatedPayload: noSlug, OrderedAt: orderedAt},
+		"purchase": {TenantCreatedPayload: noPurchase, OrderedAt: orderedAt},
+		"time":     {TenantCreatedPayload: orderPayload},
+	} {
+		h, api, _ := apiHarness(t, http.StatusOK, `{}`)
+		if err := h.handleOrderApplied(context.Background(), orderAppliedEvent(t, p, time.Now())); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if n := len(api.calls()); n != 0 {
+			t.Errorf("%s: %d calls, want none", name, n)
+		}
+	}
+}
+
+// TestOrderPlaced_AChangeProvisionsNothing: an order for an Organization that
+// runs starts no second provision (the handler has no store: a provision would
+// panic), and an absent or null change is not one.
+func TestOrderPlaced_AChangeProvisionsNothing(t *testing.T) {
+	h, api, pub := apiHarness(t, http.StatusOK, `{}`)
+	event := &events.Event{ID: "evt-2", Type: "order.placed", TenantID: "tenant-abc",
+		Data: []byte(`{"tenant_id":"tenant-abc","order_id":"order-2","plan_id":"l","subdomain":"acme","change":{"remove_apps":[]}}`)}
+	if err := h.handleOrderPlaced(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.calls()) != 0 || len(pub.events()) != 0 {
+		t.Errorf("a change order made %d calls and %d events, want none", len(api.calls()), len(pub.events()))
+	}
+	for raw, want := range map[string]bool{"": false, "null": false, " null ": false, "{}": true} {
+		if got := changesOrganization([]byte(raw)); got != want {
+			t.Errorf("changesOrganization(%q) = %v, want %v", raw, got, want)
+		}
+	}
+}

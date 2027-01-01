@@ -38,11 +38,17 @@ const (
 // readLaunchAnswer reads InternalLaunchTenant's answer. Only the service's own
 // words count: a 404 without its JSON error comes from something else on the
 // way (as in isDeleted), and money may go back on the word "deleted".
-func readLaunchAnswer(resp *http.Response) (launchOutcome, error) {
+//
+// change is the id of an order that changes a running Organization, else "". The
+// state of the Organization does not say that it has the change; only an answer
+// that names the order does. A service that does not know changes names none, so
+// the order stays open until one does.
+func readLaunchAnswer(resp *http.Response, change string) (launchOutcome, error) {
 	var answer struct {
 		Launched  bool   `json:"launched"`
 		Announced bool   `json:"announced"`
 		Status    string `json:"status"`
+		OrderID   string `json:"order_id"`
 		Error     string `json:"error"`
 	}
 	err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer)
@@ -60,6 +66,8 @@ func readLaunchAnswer(resp *http.Response) (launchOutcome, error) {
 		return launchNoRecord, nil
 	case resp.StatusCode == http.StatusNotFound:
 		return launchWaits, fmt.Errorf("the tenant service answered 404 without a reason")
+	case change != "" && answer.Status != "deleted" && answer.OrderID != change:
+		return launchWaits, fmt.Errorf("the Organization does not have the change yet")
 	case answer.Status == "active":
 		return launchDone, nil
 	case answer.Launched || answer.Status == "provisioning":
@@ -76,7 +84,7 @@ func readLaunchAnswer(resp *http.Response) (launchOutcome, error) {
 
 // launchRecorder keeps what came of an offer (store/awaiting_launch.go).
 type launchRecorder interface {
-	NoteLaunch(ctx context.Context, tenantID, state string, taken bool) error
+	NoteLaunch(ctx context.Context, orderID, state string, taken bool) error
 	CloseDeletedOrder(ctx context.Context, orderID string, noRecord bool) (paidBack bool, err error)
 }
 
@@ -93,16 +101,16 @@ func recordLaunch(ctx context.Context, s launchRecorder, order *store.Order, out
 	case launchNotAsked:
 		return
 	case launchDone:
-		err = s.NoteLaunch(ctx, order.TenantID, store.LaunchDone, true)
+		err = s.NoteLaunch(ctx, order.ID, store.LaunchDone, true)
 	case launchStarts:
-		err = s.NoteLaunch(ctx, order.TenantID, store.LaunchStarts, true)
+		err = s.NoteLaunch(ctx, order.ID, store.LaunchStarts, true)
 	case launchDeleted, launchNoRecord:
 		var paidBack bool
 		paidBack, err = s.CloseDeletedOrder(ctx, order.ID, outcome == launchNoRecord)
 		log.Warn("a paid order's Organization is not there to launch", "no_record", outcome == launchNoRecord, "paid_back", paidBack)
 	default:
 		log.Error("a paid order is not launched; it stays open and is offered again", "paid_at", order.CreatedAt, "error", launchErr)
-		err = s.NoteLaunch(ctx, order.TenantID, store.LaunchWaits, outcome == launchStopped)
+		err = s.NoteLaunch(ctx, order.ID, store.LaunchWaits, outcome == launchStopped)
 	}
 	if err != nil {
 		log.Error("the state of a paid order is not written down; the next sweep asks again", "error", err)

@@ -62,6 +62,7 @@ var walkedRoutes = map[string]routeWalk{
 	"DELETE /tenant/orgs/{id}/members/{userId}":             {},
 	"POST /organizations/{id}/apps":                         add,
 	"POST /tenant/orgs/{id}/apps":                           add,
+	"POST /tenant/orgs/{id}/order-check":                    {body: `{"package_sku":"plan.m","change":{"remove_apps":[]}}`},
 	"DELETE /organizations/{id}/apps/{slug}":                {},
 	"DELETE /tenant/orgs/{id}/apps/{slug}":                  {},
 	"DELETE /tenant/admin/tenants/{id}":                     {},

@@ -158,28 +158,31 @@ func (s *Store) CheckPayBack(ctx context.Context, orderID string) (*PayBackCheck
 
 func checkPayBack(ctx context.Context, q oneRow, orderID string) (*PayBackCheck, error) {
 	var status, launch string
+	var change bool
 	var price, paid int64
 	var c PayBackCheck
 	err := q.QueryRowContext(ctx,
-		`SELECT o.status, o.tenant_id, o.launch_state, o.launch_started_at, o.amount_baisa * 1000, (`+orderPaidMicro+`)
-		   FROM orders o WHERE o.id = $1::text::uuid`, orderID).Scan(&status, &c.TenantID, &launch, &c.LaunchStartedAt, &price, &paid)
+		`SELECT o.status, o.tenant_id, o.launch_state, o.launch_started_at, o.amount_baisa * 1000, o.org_change IS NOT NULL, (`+orderPaidMicro+`)
+		   FROM orders o WHERE o.id = $1::text::uuid`, orderID).Scan(&status, &c.TenantID, &launch, &c.LaunchStartedAt, &price, &change, &paid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUnknownOrder
 	}
 	if err != nil {
 		return nil, fmt.Errorf("store: may order %s be paid back: %w", orderID, err)
 	}
-	c.Refused = payBackRefusal(status, c.TenantID, launch, price, paid)
+	c.Refused = payBackRefusal(status, c.TenantID, launch, change, price, paid)
 	c.Record, err = payBackOf(ctx, q, orderID)
 	return &c, err
 }
 
-func payBackRefusal(status, tenantID, launch string, price, paid int64) string {
+func payBackRefusal(status, tenantID, launch string, change bool, price, paid int64) string {
 	switch {
 	case status == OrderPaidBack:
 		return "this order was already paid back"
 	case status != "completed" || tenantID == "":
 		return "this order is not a paid order of an Organization"
+	case change:
+		return "this order changed an Organization that runs, and a pay-back would delete that Organization"
 	case launch == LaunchDone:
 		return "the Organization of this order was launched and ran"
 	case launch == "gone":

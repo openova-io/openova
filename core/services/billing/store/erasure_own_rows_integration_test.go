@@ -32,6 +32,8 @@ var erasureColumns = map[string]map[string]string{
 		"promo_code": noPerson, "topology": noPerson, "price_source": noPerson, "package_sku": noPerson, "addon_lines": noPerson,
 		"offer_version": noPerson, "overage_mode": noPerson, "grow_ceiling": noPerson, "spend_limit_month": noPerson,
 		"prepaid_baisa": noPerson, "same_purchase_judged": noPerson,
+		// The catalog names of the applications a change of the order gives up.
+		"org_change": noPerson,
 		// One of billing's own words and two times of billing's clock
 		// (awaiting_launch.go): nothing a person typed. They stay as long as their
 		// order: launch_started_at decides whether a payment may go back.
@@ -577,8 +579,8 @@ func TestEraseCustomer_WhatIsKnownOfALaunchStaysWithItsOrder(t *testing.T) {
 		return id
 	}
 	taken, waiting, back := paid("org-taken"), paid("org-waiting"), paid("org-back")
-	must(s.NoteLaunch(ctx, "org-taken", LaunchStarts, true))
-	must(s.NoteLaunch(ctx, "org-waiting", LaunchWaits, false))
+	must(s.NoteLaunch(ctx, taken, LaunchStarts, true))
+	must(s.NoteLaunch(ctx, waiting, LaunchWaits, false))
 	if ok, err := s.CloseDeletedOrder(ctx, back, false); err != nil || !ok {
 		t.Fatalf("before the erasure: paid back %v, %v", ok, err)
 	}

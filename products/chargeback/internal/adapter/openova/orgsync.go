@@ -480,7 +480,14 @@ type commerceSpec struct {
 	// add-ons, credited on the Source's first statement (DESIGN.md §22.11);
 	// nil when the block says nothing.
 	PrepaidAmount *store.Decimal
+	// LaterOrder is true when the block is that of an order placed after the
+	// one the Organization was created from (orderedAtAnnotation).
+	LaterOrder bool
 }
+
+// orderedAtAnnotation is written by the control plane when an order changes
+// the purchase of an Organization that exists.
+const orderedAtAnnotation = "catalyst.openova.io/ordered-at"
 
 // readCommerce reads spec.commerce without ever failing: a block that is not
 // a map, or a field of the wrong type, reads as absent.
@@ -495,6 +502,7 @@ func readCommerce(u *unstructured.Unstructured) commerceSpec {
 		return c
 	}
 	c.Present = true
+	c.LaterOrder = u.GetAnnotations()[orderedAtAnnotation] != ""
 	pkg, _ := block["packageSKU"].(string)
 	c.PackageSKU = strings.TrimSpace(pkg)
 	src, _ := block["priceSource"].(string)
@@ -1100,6 +1108,18 @@ func (s *OrgSync) attachOverage(ctx context.Context, f orgFields, c store.Custom
 func (s *OrgSync) attachPrepaid(ctx context.Context, f orgFields, c store.Customer, src store.CostSource) {
 	pa := f.Commerce.PrepaidAmount
 	if pa == nil {
+		return
+	}
+	if f.Commerce.LaterOrder {
+		// The first order's amount stays on the Source: its first statement
+		// may still be to come.
+		recorded, err := s.Repo.RecordSourcePayment(ctx, src.ID, f.Commerce.OrderID, *pa, time.Now())
+		switch {
+		case err != nil:
+			slog.Warn("openova adapter: payment of a later order not recorded; the customer and its Source still sync", "org", f.Slug, "customer", c.ID, "source", src.ID, "prepaid_amount", *pa, "order", f.Commerce.OrderID, "error", err)
+		case recorded:
+			slog.Info("openova adapter: platform source records the payment of a later order", "org", f.Slug, "customer", c.ID, "source", src.ID, "prepaid_amount", *pa, "order", f.Commerce.OrderID)
+		}
 		return
 	}
 	if src.PrepaidAmount != nil {

@@ -69,6 +69,11 @@ type Order struct {
 	// "active". See #91.
 	PromoDeleted bool `json:"promo_deleted,omitempty"`
 
+	// AppliedOrder is, for an order that comes after a first one, the order the
+	// Organization's record held at the check ("" when it names none). Not a
+	// column: CreditOnlyCheckout compares it with the newest paid order.
+	AppliedOrder *string `json:"-"`
+
 	// #6971 — where the money on this order came from, so the receipt and
 	// the later reconciliation with BSS match line by line.
 	//
@@ -113,6 +118,10 @@ type Order struct {
 	// Setup is what the order.placed event carries beside the order. It is no
 	// column and no answer: only CreditOnlyCheckout reads it.
 	Setup OrderSetup `json:"-"`
+	// Change is set on an order that changes an Organization that runs: a JSON
+	// object {"remove_apps": [slug, ...]} naming the applications the customer
+	// gave up. NULL on every other order, and on every row that predates it.
+	Change json.RawMessage `json:"change,omitempty"`
 }
 
 // Overage modes an order carries.
@@ -129,9 +138,9 @@ func orderOverageMode(s string) string {
 	return s
 }
 
-// orderGrowCeiling turns a scanned grow_ceiling column into the Order field:
+// nullableJSON turns a scanned nullable JSONB column into its Order field:
 // NULL (or JSON null) is no ceiling.
-func orderGrowCeiling(b []byte) json.RawMessage {
+func nullableJSON(b []byte) json.RawMessage {
 	if len(b) == 0 || string(b) == "null" {
 		return nil
 	}
@@ -321,6 +330,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 		// add-ons, handed over so BSS credits it on the first statement.
 		// Every older row collected nothing BSS can credit: 0 is truthful.
 		`ALTER TABLE orders ADD COLUMN IF NOT EXISTS prepaid_baisa BIGINT NOT NULL DEFAULT 0`,
+		// The change an order makes to an Organization that runs. Every older
+		// row was placed for a new one: NULL is truthful.
+		`ALTER TABLE orders ADD COLUMN IF NOT EXISTS org_change JSONB`,
 		`CREATE TABLE IF NOT EXISTS settings (
 			id INT PRIMARY KEY DEFAULT 1,
 			stripe_public_key TEXT NOT NULL DEFAULT '',
@@ -479,12 +491,12 @@ func (s *Store) CreateOrder(ctx context.Context, o *Order) error {
 	o.AddonLines = orderAddonLines(o.AddonLines)
 	o.OverageMode = orderOverageMode(o.OverageMode)
 	err := s.db.QueryRowContext(ctx,
-		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version, org_change)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 		 RETURNING id, created_at`,
 		o.CustomerID, o.TenantID, o.PlanID, o.Apps, o.Addons, orderTopology(o.Topology), o.AmountOMR, o.AmountBaisa, o.Status, nilIfEmpty(o.StripeSessionID), nilIfEmpty(o.PromoCode),
 		nilIfEmpty(o.PackageSKU), o.PriceSource, o.AddonLines,
-		o.OverageMode, nilIfEmptyJSON(o.GrowCeiling), nilIfEmpty(o.SpendLimitMonth), o.PrepaidBaisa, o.OfferVersion,
+		o.OverageMode, nilIfEmptyJSON(o.GrowCeiling), nilIfEmpty(o.SpendLimitMonth), o.PrepaidBaisa, o.OfferVersion, nilIfEmptyJSON(o.Change),
 	).Scan(&o.ID, &o.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("store: create order: %w", err)
@@ -503,19 +515,19 @@ func (s *Store) GetOrder(ctx context.Context, id string) (*Order, error) {
 	var promoCode sql.NullString
 	var promoDeletedAt sql.NullTime
 	var packageSKU, spendLimit sql.NullString
-	var growCeiling []byte
+	var growCeiling, change []byte
 	err := s.db.QueryRowContext(ctx,
 		`SELECT o.id, o.customer_id, o.tenant_id, o.plan_id, o.apps, o.addons, o.topology,
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
 		        o.promo_code, pc.deleted_at, o.package_sku, o.price_source, o.addon_lines,
-		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version
+		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version, o.org_change
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
 		  WHERE o.id = $1`, id,
 	).Scan(&o.ID, &o.CustomerID, &o.TenantID, &o.PlanID, &o.Apps, &o.Addons, &o.Topology,
 		&o.AmountOMR, &o.AmountBaisa, &o.Status, &sessionID, &o.CreatedAt,
 		&promoCode, &promoDeletedAt, &packageSKU, &o.PriceSource, &o.AddonLines,
-		&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion)
+		&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion, &change)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -527,7 +539,7 @@ func (s *Store) GetOrder(ctx context.Context, id string) (*Order, error) {
 	o.PromoDeleted = promoDeletedAt.Valid
 	o.PackageSKU = packageSKU.String
 	o.SpendLimitMonth = spendLimit.String
-	o.GrowCeiling = orderGrowCeiling(growCeiling)
+	o.GrowCeiling, o.Change = nullableJSON(growCeiling), nullableJSON(change)
 	return &o, nil
 }
 
@@ -542,7 +554,7 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		`SELECT o.id, o.customer_id, o.tenant_id, o.plan_id, o.apps, o.addons, o.topology,
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
 		        o.promo_code, pc.deleted_at, o.package_sku, o.price_source, o.addon_lines,
-		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version,
+		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version, o.org_change,
 		        `+seenWaiting+`, `+seenEnded+`, `+payingBack+`
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
@@ -562,11 +574,11 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		var promoCode sql.NullString
 		var promoDeletedAt sql.NullTime
 		var packageSKU, spendLimit sql.NullString
-		var growCeiling []byte
+		var growCeiling, change []byte
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.TenantID, &o.PlanID, &o.Apps, &o.Addons, &o.Topology,
 			&o.AmountOMR, &o.AmountBaisa, &o.Status, &sessionID, &o.CreatedAt,
 			&promoCode, &promoDeletedAt, &packageSKU, &o.PriceSource, &o.AddonLines,
-			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion, &o.LaunchWaits, &o.DeletedAfterLaunch, &o.PayingBack); err != nil {
+			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion, &change, &o.LaunchWaits, &o.DeletedAfterLaunch, &o.PayingBack); err != nil {
 			return nil, fmt.Errorf("store: scan order: %w", err)
 		}
 		o.StripeSessionID = sessionID.String
@@ -574,7 +586,7 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		o.PromoDeleted = promoDeletedAt.Valid
 		o.PackageSKU = packageSKU.String
 		o.SpendLimitMonth = spendLimit.String
-		o.GrowCeiling = orderGrowCeiling(growCeiling)
+		o.GrowCeiling, o.Change = nullableJSON(growCeiling), nullableJSON(change)
 		orders = append(orders, o)
 	}
 	if orders == nil {
@@ -605,7 +617,7 @@ func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, limit int) ([]Orde
 		`SELECT o.id, o.customer_id, o.tenant_id, o.plan_id, o.apps, o.addons, o.topology,
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
 		        o.promo_code, pc.deleted_at, o.package_sku, o.price_source, o.addon_lines,
-		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version
+		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version, o.org_change
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
 		  WHERE `+offered+`
@@ -623,11 +635,11 @@ func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, limit int) ([]Orde
 		var promoCode sql.NullString
 		var promoDeletedAt sql.NullTime
 		var packageSKU, spendLimit sql.NullString
-		var growCeiling []byte
+		var growCeiling, change []byte
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.TenantID, &o.PlanID, &o.Apps, &o.Addons, &o.Topology,
 			&o.AmountOMR, &o.AmountBaisa, &o.Status, &sessionID, &o.CreatedAt,
 			&promoCode, &promoDeletedAt, &packageSKU, &o.PriceSource, &o.AddonLines,
-			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion); err != nil {
+			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion, &change); err != nil {
 			return nil, fmt.Errorf("store: scan order awaiting launch: %w", err)
 		}
 		o.StripeSessionID = sessionID.String
@@ -635,7 +647,7 @@ func (s *Store) ListOrdersAwaitingLaunch(ctx context.Context, limit int) ([]Orde
 		o.PromoDeleted = promoDeletedAt.Valid
 		o.PackageSKU = packageSKU.String
 		o.SpendLimitMonth = spendLimit.String
-		o.GrowCeiling = orderGrowCeiling(growCeiling)
+		o.GrowCeiling, o.Change = nullableJSON(growCeiling), nullableJSON(change)
 		orders = append(orders, o)
 	}
 	if orders == nil {
@@ -1313,6 +1325,10 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 // ErrCheckoutKeyReused with nothing written. nil: every call is an order of its
 // own.
 //
+// With order.Change set the order changes an Organization that runs: a second
+// order of it is then wanted, and it is refused as *OrderPendingError while an
+// earlier paid order is not applied or is being paid back (order_change.go).
+//
 // The order.placed event is written in the same transaction: an order is
 // paid and announced, or neither. The relay sends the event when the bus is
 // there, so a bus that is away neither fails a checkout nor loses its event.
@@ -1373,12 +1389,7 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 	if err := lockOrganizationOrders(ctx, tx, order.TenantID); err != nil {
 		return 0, fmt.Errorf("store: credit-only checkout: %w", err)
 	}
-	if key != nil {
-		if err := refuseSamePurchase(ctx, tx, order, key.BesidesOrder, key.Gone); err != nil {
-			return 0, err
-		}
-	}
-	if err := refuseSecondPaymentTx(ctx, tx, order.TenantID); err != nil {
+	if err := refuseOrderTx(ctx, tx, order, key); err != nil {
 		return 0, err
 	}
 	credit := 0
@@ -1405,14 +1416,14 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 	// 1. Persist the order.
 	order.OverageMode = orderOverageMode(order.OverageMode)
 	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version, same_purchase_judged, launch_state)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, true, 'waits')
+		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version, org_change, same_purchase_judged, launch_state)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, true, 'waits')
 		 RETURNING id, created_at`,
 		order.CustomerID, order.TenantID, order.PlanID, order.Apps, order.Addons,
 		orderTopology(order.Topology), order.AmountOMR, order.AmountBaisa, order.Status,
 		nilIfEmpty(order.StripeSessionID), nilIfEmpty(order.PromoCode),
 		nilIfEmpty(order.PackageSKU), order.PriceSource, order.AddonLines,
-		order.OverageMode, nilIfEmptyJSON(order.GrowCeiling), nilIfEmpty(order.SpendLimitMonth), order.PrepaidBaisa, order.OfferVersion,
+		order.OverageMode, nilIfEmptyJSON(order.GrowCeiling), nilIfEmpty(order.SpendLimitMonth), order.PrepaidBaisa, order.OfferVersion, nilIfEmptyJSON(order.Change),
 	).Scan(&order.ID, &order.CreatedAt); err != nil {
 		return 0, fmt.Errorf("store: credit-only create order: %w", err)
 	}
@@ -1568,6 +1579,8 @@ func insertOrderPlacedTx(ctx context.Context, tx *sql.Tx, order *Order) error {
 		"overage_mode":      order.OverageMode,
 		"grow_ceiling":      order.GrowCeiling,
 		"spend_limit_month": order.SpendLimitMonth,
+		// The change of an Organization that runs, null on every other order.
+		"change": order.Change,
 		// What the checkout collected for the package and its BSS add-ons,
 		// "" when nothing (#6971); credited on the first BSS statement.
 		"prepaid_amount": events.FormatBaisa(order.PrepaidBaisa),
