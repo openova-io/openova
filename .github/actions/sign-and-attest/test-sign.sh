@@ -579,7 +579,10 @@ passes
 
 # The order of the steps, and what runs them. A held image is not signed.
 CASE=order OUT=/dev/null CALLS=/dev/null
-ORDER="$(python3 -c 'import sys, yaml; print("|".join(s["name"] + "?" + s.get("if", "") for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]))' "$ACTION")"
+ORDER="$(awk '
+  /^    - / { sub(/^    - (name: )?/, ""); out = out sep $0 "?"; sep = "|" }
+  /^      if: / { sub(/^      if: /, ""); out = out $0 }
+  END { print out }' "$ACTION")"
 SCANS="?steps.platforms.outputs.platforms != ''"
 if [ "$ORDER" != "Check the inputs?|Read the platforms?|Install Trivy${SCANS}|Scan every platform${SCANS}|Install cosign?|Install Syft?|Sign, attest and verify?" ]; then
   fail "the steps of the action are: ${ORDER}"
