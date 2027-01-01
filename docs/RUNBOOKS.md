@@ -2054,7 +2054,7 @@ Alert `EventOutboxStandsStill`. An event that a service wrote with its own chang
 4. Never delete the row and never set `published_at` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign.
 5. The proof: the query of step 1 returns no row, and the alert ends by itself.
 
-### 2.42 A machine the Sovereign did not create joins as a worker
+### 2.44 A machine the Sovereign did not create joins as a worker
 
 An owner's machine, a bare-metal server of another processor architecture for example, works in the cluster as a `MachineWorker` (`docs/adr/0076-a-given-machine-joins-as-a-worker-with-a-secret-that-ends.md`). The machine is enrolled first: it is a Machine of class `host` or `virtual-machine`, reached over SSH, with the platform's login on it.
 
