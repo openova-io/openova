@@ -22,6 +22,7 @@ The console uses this service only in the mode `parent`. With `relay` it keeps i
 | Value | Meaning |
 |---|---|
 | `mailMode` | `local` (default), `relay`, `none` or `parent` |
+| `onlyWhenUsed` | `false` (default): the release installs the service. `true`, as kit slot 13g sets it: only with `offer.domain` or in the mode `parent`; elsewhere the release holds nothing |
 | `offer.domain` | parent only: the mail domain it sends its children's notices from, for example `notify.example.org`; empty = it serves no child |
 | `offer.publicRoute` | the HTTPRoute `notification.<sovereign-fqdn>`; renders only with `offer.domain` |
 | `parent.url`, `parent.callerId` | child only: the parent's address, `https://<host>`, and the name under which the parent registered this Sovereign |
@@ -31,6 +32,7 @@ The console uses this service only in the mode `parent`. With `relay` it keeps i
 | `api.namespace` | the namespace of this Sovereign's catalyst-api, `catalyst-system`: the network policy admits the API from there |
 | `adminSubjects` | the identities that may register callers; the default is the account of catalyst-api in `api.namespace` |
 | `parentDomains` | the parent domains of the Sovereign, `[{name: <apex>, role: <primary\|org-pool>}]`: pass the kit's `PARENT_DOMAINS_YAML`. No product may send from one of them, from the Sovereign's own name or from `offer.domain`, nor from a name above or below. With `offer.domain` and an empty list the render stops |
+| `poolDomains` | the kit's `ORG_POOL_DOMAINS`, domains by commas: pool domains that the Sovereign serves, reserved like the parent domains |
 | `senderDomains.reserved` | more domains that no product may send from |
 | `vaultKeys.current`, `vaultKeys.ids` | the key that seals now, and every key that may still open a value |
 | `cnpg.*` | the chart's own CloudNativePG cluster |
