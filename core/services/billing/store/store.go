@@ -1555,7 +1555,7 @@ func insertWalletCreditedTx(ctx context.Context, tx *sql.Tx, customerID string, 
 // insertOrderPlacedTx writes the order.placed event of order inside tx, behind
 // every earlier event of the same Organization.
 func insertOrderPlacedTx(ctx context.Context, tx *sql.Tx, order *Order) error {
-	payload, err := json.Marshal(map[string]any{
+	data := map[string]any{
 		"id":           order.ID,
 		"customer_id":  order.CustomerID,
 		"tenant_id":    order.TenantID,
@@ -1567,7 +1567,7 @@ func insertOrderPlacedTx(ctx context.Context, tx *sql.Tx, order *Order) error {
 		"amount_baisa": order.AmountBaisa,
 		"status":       order.Status,
 		"subdomain":    order.Setup.Subdomain,
-		"app_configs":  order.Setup.AppConfigs,
+		"app_configs":  nil,
 		// Price provenance (#6971), so a downstream BSS hand-over can match
 		// the order's lines against the offer version it was priced from.
 		"price_source":  order.PriceSource,
@@ -1584,7 +1584,12 @@ func insertOrderPlacedTx(ctx context.Context, tx *sql.Tx, order *Order) error {
 		// What the checkout collected for the package and its BSS add-ons,
 		// "" when nothing (#6971); credited on the first BSS statement.
 		"prepaid_amount": events.FormatBaisa(order.PrepaidBaisa),
-	})
+	}
+	payload, err := json.Marshal(data)
+	if err == nil && order.Setup.AppConfigs != nil {
+		data["app_configs"] = storableAppConfigs(order.ID, order.Setup.AppConfigs, outbox.MaxPayload-len(payload))
+		payload, err = json.Marshal(data)
+	}
 	if err != nil {
 		return fmt.Errorf("store: order placed: encode: %w", err)
 	}

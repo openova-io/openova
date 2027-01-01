@@ -1633,6 +1633,8 @@ func (h *Handler) lookupTenantAppConfigs(tenantID string) map[string]map[string]
 		AppConfigs map[string]map[string]any `json:"app_configs"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&t); err != nil {
+		slog.Warn("lookupTenantAppConfigs: the answer cannot be read, every application starts with its defaults",
+			"tenant_id", tenantID, "error", err)
 		return nil
 	}
 	return t.AppConfigs
