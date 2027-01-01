@@ -24,7 +24,8 @@ catalyst.openova.io/blueprint: {{ .root.Chart.Name }}
 {{- $ref -}}
 {{- end }}
 
-{{- /* vm-migration.required: renders nothing; fails when a required value is empty. images.relay is not in
+{{- /* vm-migration.required: renders nothing; fails when a required value is empty, or when the block
+landing is one the controller refuses at start. images.relay is not in
 the list: no template runs a relay yet, and a release must not have to invent an image nothing pulls. */ -}}
 {{- define "vm-migration.required" -}}
 {{- $_ := required "registryHost is required: the Sovereign's own registry host" .Values.registryHost -}}
@@ -33,5 +34,14 @@ the list: no template runs a relay yet, and a release must not have to invent an
 {{- $_ = required "events.natsURL is required: the address of the event stream" .Values.events.natsURL -}}
 {{- range $name := list "controller" "worker" -}}
 {{- $_ = include "vm-migration.image" (dict "root" $ "name" $name) -}}
+{{- end -}}
+{{- if and .Values.landing.enabled (not (trim (toString .Values.landing.moduleSource))) -}}
+{{- fail "landing.moduleSource is required when landing.enabled is true" -}}
+{{- end -}}
+{{- if and .Values.landing.enabled (not (trim (toString .Values.landing.image))) -}}
+{{- fail "landing.image is required when landing.enabled is true: it is the key of landing.machineImages a landed machine boots, and without it the controller refuses to start" -}}
+{{- end -}}
+{{- if and (toString .Values.landing.image) (not (hasKey (.Values.landing.machineImages | default dict) (toString .Values.landing.image))) -}}
+{{- fail (printf "landing.image %q is not a key of landing.machineImages: the controller refuses it at start" (toString .Values.landing.image)) -}}
 {{- end -}}
 {{- end }}

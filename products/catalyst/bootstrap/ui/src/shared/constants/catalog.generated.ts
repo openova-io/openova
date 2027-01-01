@@ -4702,6 +4702,31 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-vm-migration-kinds",
+    "slug": "vm-migration-kinds",
+    "title": "Virtual machine migration, the platform's part",
+    "summary": "The definitions of a migration, the migration controller's rights outside its namespace and the rules for landing a machine.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-vpa",
     "slug": "vpa",
     "title": "Vertical Pod Autoscaler",
@@ -4967,6 +4992,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/velero/blueprint.yaml",
   "platform/virtual-machine/blueprint.yaml",
   "platform/vllm/blueprint.yaml",
+  "platform/vm-migration-kinds/blueprint.yaml",
   "platform/vm-migration/blueprint.yaml",
   "platform/vpa/blueprint.yaml",
   "platform/wordpress-tenant/blueprint.yaml"

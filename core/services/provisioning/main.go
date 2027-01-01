@@ -202,6 +202,10 @@ func main() {
 	// Health check — no middleware.
 	mux.HandleFunc("GET /healthz", health.Handler())
 
+	// The age of the oldest event that has not left, for the collector. The
+	// gateway passes on paths below /provisioning/ alone.
+	mux.HandleFunc("GET /metrics", h.Metrics)
+
 	// Provisioning routes: the admin, start and day-2 change endpoints and the
 	// reads of one Organization require a JWT and a session that has not
 	// ended (handlers.Serve).

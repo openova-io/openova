@@ -75,6 +75,9 @@ type Deps struct {
 	// Organization's repository holds once its robot is gone (ApplicationFiles). It commits nothing. Nil: the API has
 	// no such access, and such a repository cannot be read.
 	OwnGit RepoLister
+	// Records keeps what a commit of an Application file writes as the platform's own, for the
+	// application-controller. Nil keeps nothing: then the controller takes none of the platform's names.
+	Records *ApplicationRecords
 }
 
 // ObjectCache is the part of the informer cache the package uses. A kind is

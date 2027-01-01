@@ -181,6 +181,13 @@
       "owner": "INF",
       "path": "products/catalyst/bootstrap/api/internal/machines/routes/enrol.go",
       "reason": "machine-run is an operation of contract C9: it makes the enrol run of one discovered machine a sovereign-admin requests, and clusterwrite audits it before and after; the run is an operation record the machine operations controller carries, its credential lives in OpenBao only, and no Git file owns it"
+    },
+    {
+      "count": 3,
+      "metric": "K",
+      "owner": "SEC",
+      "path": "products/catalyst/bootstrap/api/internal/intent/record.go",
+      "reason": "the record of what the platform itself wrote into an Application's file, as digests in one ConfigMap per Application, and one per Organization that says what stood there is recorded (ADR-0078): it proves the writer to the application-controller, so it lies where no commit reaches; it is evidence about a commit, never intent, and never goes to Git"
     }
   ],
   "counts": {

@@ -1,0 +1,9 @@
+apiVersion: v2
+name: bp-vm-migration-kinds
+description: The platform's part of moving virtual machines - the definitions of a migration, the controller's rights outside its namespace and the landing rules.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+annotations:
+  # The definitions are generated from products/vm-migration/api; there is no upstream chart.
+  catalyst.openova.io/no-upstream: "true"

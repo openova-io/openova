@@ -46,9 +46,10 @@ const (
 // policyWindowEnforced are the policies of the chart that enforce in the
 // posture this check measures, the window closed by sovereignConsume local: the
 // ones whose values block sets action Enforce, which the window holds at
-// audit, and the six whose template denies outside the window too
+// audit, and the seven whose template denies outside the window too
 // (base-workspace-maintenance-window, ci-job-privilege, dns-name-ownership,
-// forbid-local-path-storage, forbid-nodeport-service, route-host-ownership).
+// forbid-local-path-storage, forbid-nodeport-service, release-account,
+// route-host-ownership).
 // cosign-verified is not listed: its mode is the helper bp-kyverno-policies.imageActions, which holds
 // it at [Audit] for any sovereignConsume other than origin whatever its
 // action, because the verifier reads a registry the Sovereign may not reach
@@ -57,7 +58,8 @@ const (
 var policyWindowEnforced = []string{
 	"base-workspace-maintenance-window", "ci-job-privilege", "cilium-l7-mtls", "dns-name-ownership",
 	"flux-managed", "forbid-local-path-storage", "forbid-nodeport-service", "harbor-proxy-pull",
-	"image-tag-pinned", "probes-present", "resource-requests", "route-host-ownership", "substrate-stays-on-host",
+	"image-tag-pinned", "probes-present", "release-account", "resource-requests", "route-host-ownership",
+	"substrate-stays-on-host",
 }
 
 // policyWindowFlux are the field managers of the Flux controllers: the only

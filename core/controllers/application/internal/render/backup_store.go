@@ -3,6 +3,7 @@ package render
 import (
 	"fmt"
 	"regexp"
+	"sort"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -35,28 +36,38 @@ const (
 // namespace, the alias and the epoch.
 var backupPath = regexp.MustCompile(`^mounted/data/(([a-z0-9-]+)/backup/binding-([a-z][a-z0-9-]*)/e[1-9][0-9]*)$`)
 
+// BackupAliases are the bindings of values that hold the backup of a database,
+// in the order of their names. With one, BackupStore writes
+// values.backup.objectStore.
+func BackupAliases(values map[string]interface{}) []string {
+	bindings, _ := values["bindings"].(map[string]interface{})
+	var out []string
+	for alias, v := range bindings {
+		b, _ := v.(map[string]interface{})
+		if of, _ := b["backupOf"].(string); of != "" {
+			out = append(out, alias)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // BackupStore delivers the bucket of hr's backup binding: it wires hr to the
 // Secret and returns the ExternalSecret that writes it. A release without such
 // a binding stays as it is and gets nil. region is the canonical region the
 // release runs in; it is part of the archive's path, so that two regions never
 // share one.
 func BackupStore(hr *unstructured.Unstructured, region string) (*unstructured.Unstructured, error) {
-	bindings, _, _ := unstructured.NestedMap(hr.Object, "spec", "values", "bindings")
-	alias, path := "", ""
-	for a, v := range bindings {
-		b, _ := v.(map[string]interface{})
-		if of, _ := b["backupOf"].(string); of == "" {
-			continue
-		}
-		if alias != "" {
-			return nil, fmt.Errorf("backup store: the bindings %q and %q both hold the backup of a database; the chart has one backup section", alias, a)
-		}
-		alias = a
-		path, _ = b["path"].(string)
-	}
-	if alias == "" {
+	values, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
+	aliases := BackupAliases(values)
+	if len(aliases) == 0 {
 		return nil, nil
 	}
+	if len(aliases) > 1 {
+		return nil, fmt.Errorf("backup store: the bindings %q and %q both hold the backup of a database; the chart has one backup section", aliases[0], aliases[1])
+	}
+	alias := aliases[0]
+	path, _, _ := unstructured.NestedString(values, "bindings", alias, "path")
 	release, ns := HelmReleaseName(hr), HelmReleaseNamespace(hr)
 	m := backupPath.FindStringSubmatch(path)
 	if m == nil || m[2] != ns || m[3] != alias {

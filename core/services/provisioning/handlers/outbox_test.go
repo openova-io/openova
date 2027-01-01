@@ -26,8 +26,46 @@ import (
 
 // memOutbox is the store's outbox in memory.
 type memOutbox struct {
-	mu   sync.Mutex
-	rows []store.Outgoing // in the order of Seq
+	mu     sync.Mutex
+	rows   []store.Outgoing // in the order of Seq
+	pauses map[string]store.Pause
+}
+
+func (m *memOutbox) PauseOf(_ context.Context, organization string) (*store.Pause, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p, ok := m.pauses[organization]; ok {
+		return &p, nil
+	}
+	return nil, nil
+}
+
+func (m *memOutbox) KeepPause(_ context.Context, p store.Pause) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pauses == nil {
+		m.pauses = map[string]store.Pause{}
+	}
+	m.pauses[p.Organization] = p
+	return nil
+}
+
+func (m *memOutbox) EndPause(_ context.Context, organization string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.pauses, organization)
+	return nil
+}
+
+func (m *memOutbox) OldestWaiting(context.Context) (out time.Time, _ error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.rows {
+		if r.Waiting && (out.IsZero() || r.CreatedAt.Before(out)) {
+			out = r.CreatedAt
+		}
+	}
+	return out, nil
 }
 
 func copyOutgoing(o store.Outgoing) store.Outgoing {
@@ -51,7 +89,7 @@ func (m *memOutbox) AddOutgoing(_ context.Context, o *store.Outgoing) error {
 		}
 	}
 	row := copyOutgoing(*o)
-	row.Waiting = true
+	row.Waiting, row.CreatedAt = true, time.Now()
 	m.rows = append(m.rows, row)
 	return nil
 }

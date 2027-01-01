@@ -1,0 +1,21 @@
+# The platform's sign-in release with values of its own, written by somebody of
+# the Organization: refused.
+#
+# Run: kyverno test platform/kyverno-policies/chart/tests/release-account
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: release-account-values-test
+policies:
+  - ../../policy.yaml
+resources:
+  - resources.yaml
+variables: ../../values.yaml
+userinfo: ../user-info.yaml
+results:
+  - policy: release-account
+    isValidatingPolicy: true
+    kind: HelmRelease
+    resources:
+      - acme/bp-keycloak
+    result: fail

@@ -44,11 +44,11 @@ func definitionFiles(t *testing.T, root fs.FS) []string {
 		"platform/machine-operations/chart/crds/maintenancewindows.yaml", "platform/machine-operations/chart/crds/patchpolicies.yaml",
 		"platform/machine-operations/chart/crds/scanpolicies.yaml", "platform/machine-operations/chart/crds/testscopes.yaml",
 		// MIG-151: the migration routes (internal/migration) write these kinds.
-		"products/vm-migration/chart/crds/migration.openova.io_migrationplans.yaml", "products/vm-migration/chart/crds/migration.openova.io_migrations.yaml",
-		"products/vm-migration/chart/crds/migration.openova.io_networkmaps.yaml", "products/vm-migration/chart/crds/migration.openova.io_sourceproviders.yaml",
-		"products/vm-migration/chart/crds/migration.openova.io_storagemaps.yaml",
+		"platform/vm-migration-kinds/chart/crds/migration.openova.io_migrationplans.yaml", "platform/vm-migration-kinds/chart/crds/migration.openova.io_migrations.yaml",
+		"platform/vm-migration-kinds/chart/crds/migration.openova.io_networkmaps.yaml", "platform/vm-migration-kinds/chart/crds/migration.openova.io_sourceproviders.yaml",
+		"platform/vm-migration-kinds/chart/crds/migration.openova.io_storagemaps.yaml",
 		// MIG-170: the migration routes write the MigrationWave too.
-		"products/vm-migration/chart/crds/migration.openova.io_migrationwaves.yaml")
+		"platform/vm-migration-kinds/chart/crds/migration.openova.io_migrationwaves.yaml")
 	sort.Strings(files)
 	return files
 }

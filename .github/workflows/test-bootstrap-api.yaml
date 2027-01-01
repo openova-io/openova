@@ -24,7 +24,7 @@ name: Test — Bootstrap API (Go)
 #                                                     CRDs (ACC-121); the routes of
 #                                                     internal/accessintent check their
 #                                                     rules too (ACC-202)
-#   products/vm-migration/chart/crds/**               the migration CRDs, whose schemas
+#   platform/vm-migration-kinds/chart/crds/**               the migration CRDs, whose schemas
 #                                                     the routes of internal/migration
 #                                                     validate against (MIG-151)
 #   products/vm-migration/api/v1alpha1/testdata/examples.yaml
@@ -114,7 +114,7 @@ on:
       - 'products/continuum/chart/values.yaml'
       - 'platform/crossplane-claims/chart/templates/crds/**'
       - 'platform/guacamole/chart/crds/**'
-      - 'products/vm-migration/chart/crds/**'
+      - 'platform/vm-migration-kinds/chart/crds/**'
       - 'products/vm-migration/api/v1alpha1/testdata/examples.yaml'
       - 'products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml'
       - 'docs/contracts/c5-upstream-variables.schema.json'
@@ -163,7 +163,7 @@ on:
       - 'products/continuum/chart/values.yaml'
       - 'platform/crossplane-claims/chart/templates/crds/**'
       - 'platform/guacamole/chart/crds/**'
-      - 'products/vm-migration/chart/crds/**'
+      - 'platform/vm-migration-kinds/chart/crds/**'
       - 'products/vm-migration/api/v1alpha1/testdata/examples.yaml'
       - 'products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml'
       - 'docs/contracts/c5-upstream-variables.schema.json'
