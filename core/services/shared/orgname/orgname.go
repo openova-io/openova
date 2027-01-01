@@ -61,9 +61,7 @@ func Check(name string) string {
 // identity server takes every address this check takes, and refuses every one
 // it refuses but for the few testdata/addresses.txt marks as stricter.
 func CheckAddress(address string) string {
-	parsed, err := mail.ParseAddress(address)
-	if err != nil || parsed.Address != address || strings.TrimSpace(address) != address || len(address) > 254 || firstUnstorable(address) != "" ||
-		strings.ContainsFunc(address, breaksLine) || strings.ContainsFunc(address, above('\uffff')) {
+	if !PlainAddress(address) {
 		return NotAnAddress
 	}
 	at := strings.LastIndexByte(address, '@')
@@ -72,6 +70,17 @@ func CheckAddress(address string) string {
 		return NotAnAddress
 	}
 	return ""
+}
+
+// PlainAddress reports whether address is one bare mail address in the plain
+// form: no display name, no comment, no quoted part, no blank around it, no
+// control character, at most 254 bytes. It judges the form alone. Whether the
+// identity server takes the address is CheckAddress's question, and a route
+// may answer that one differently for a person it already knows.
+func PlainAddress(address string) bool {
+	parsed, err := mail.ParseAddress(address)
+	return err == nil && parsed.Address == address && strings.TrimSpace(address) == address && len(address) <= 254 && firstUnstorable(address) == "" &&
+		!strings.ContainsFunc(address, breaksLine) && !strings.ContainsFunc(address, above('\uffff'))
 }
 
 func firstUnstorable(s string) string {

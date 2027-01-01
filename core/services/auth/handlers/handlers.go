@@ -693,12 +693,14 @@ func tooMany(w http.ResponseWriter, reason string, wait int) {
 
 // oneAddress reports whether email is one bare mail address, and answers the
 // request when it is not. Codes, counts and mails all go by this one string.
+// It judges the form alone: whether the identity server takes the address is
+// addressRefusal's question, which a person who signed in before passes.
 func oneAddress(w http.ResponseWriter, email string) bool {
-	reason := orgname.CheckAddress(email)
-	if reason != "" {
-		respond.JSON(w, http.StatusBadRequest, map[string]any{"error": "invalid-email", "detail": reason})
+	if orgname.PlainAddress(email) {
+		return true
 	}
-	return reason == ""
+	respond.JSON(w, http.StatusBadRequest, map[string]any{"error": "invalid-email", "detail": orgname.NotAnAddress})
+	return false
 }
 
 // clientIP returns the address the sign-in limits count by: the first entry of
