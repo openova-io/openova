@@ -63,6 +63,12 @@ unpublished:
     version: "0.1.0"
     issue: 7087
     reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"
+  # PRD-803 adds this chart at 0.1.0. Its card is unlisted. The change that removes this row, after the
+  # release that publishes the chart, makes the card listed.
+  - chart: bp-cinova
+    version: "0.1.0"
+    issue: 7087
+    reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"
   # bp-gitea-runner is new on this branch at its first version; only the next cut of a release candidate
   # publishes it, and the row is deleted when it is published (the cut does that itself:
   # tools/guards/cmd/release-cut/pinned.go).
