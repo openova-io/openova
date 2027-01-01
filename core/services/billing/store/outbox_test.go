@@ -469,7 +469,8 @@ func TestCreditOnlyCheckout_OrderPlacedCarriesTheWholeOrder(t *testing.T) {
 		"amount_omr": 14, "amount_baisa": 13990, "status": "completed",
 		"subdomain": "acme", "app_configs": {"blog": {"title": "Acme"}},
 		"price_source": "offer:7", "offer_version": 7, "package_sku": "plan.xl", "addon_lines": [],
-		"overage_mode": "cap", "grow_ceiling": null, "spend_limit_month": "25.000", "prepaid_amount": "4.490"
+		"overage_mode": "cap", "grow_ceiling": null, "spend_limit_month": "25.000", "prepaid_amount": "4.490",
+		"change": null
 	}`))
 	mock.ExpectCommit()
 

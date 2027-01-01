@@ -209,6 +209,10 @@ type checkoutRequest struct {
 	// ExpectedOfferVersion is the quote's offer_version. A grow order needs it:
 	// its usage is billed at rates that are in no total.
 	ExpectedOfferVersion *int64 `json:"expected_offer_version,omitempty"`
+	// Change is present on an order that changes an Organization that runs. Apps
+	// are then the applications it shall have, Addons replace the add-ons it
+	// has, and Change names the applications it gives up.
+	Change *orderChange `json:"change,omitempty"`
 }
 
 // pricing builds the pricing request from the body.
@@ -399,7 +403,12 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	// the catalog holds its applications, or nothing is charged: asked before the
 	// customer row is written, and again directly before the debit.
 	order := req.order("", topology, priced)
-	if !h.mayBePaid(w, r, order, req.BesidesOrder, req.Apps) {
+	if req.Change == nil && !h.mayBePaid(w, r, order, req.BesidesOrder, req.Apps) {
+		return
+	}
+	// A change of an Organization that runs is judged by that Organization's
+	// service instead, which knows what it has (order_check.go).
+	if req.Change != nil && h.orderAccepted(w, r, req, topology) == nil {
 		return
 	}
 
@@ -423,11 +432,15 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	// names the exact shortfall in micro-OMR, and the transaction rolls back,
 	// so no order, no debit, and the voucher is not redeemed. The balance
 	// never goes below zero.
+	order.Change = req.Change.column()
 	order.CustomerID = cust.ID
 	// Asked before the transaction, so that no request to another service runs
 	// under the customer's row lock.
 	var living []string
-	if key.Gone, living, err = h.goneOrganizations(ctx, order); err != nil {
+	if req.Change == nil {
+		key.Gone, living, err = h.goneOrganizations(ctx, order)
+	}
+	if err != nil {
 		slog.Error("checkout: look for the same purchase", "error", err, "tenant_id", req.TenantID)
 		if errors.Is(err, errTenantUnavailable) {
 			respond.Error(w, http.StatusBadGateway, msgTenantUnavailable)
@@ -456,17 +469,26 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	// this answer and the debit, the open order covers: it is paid back
 	// (store.CloseDeletedOrder). A refusal because this very request was paid
 	// meanwhile, by its repeat, gets the answer of that payment.
-	address, refusal := h.paymentRefusal(ctx, req.TenantID, nil)
-	if refusal != nil {
-		if sentKey != "" && answerRepeatedCheckout(w, h.Store.FindCheckout(ctx, userID, req.TenantID, key)) {
+	//
+	// The event is kept for good and provisioning refuses one without an
+	// address; neither answer passes one that is empty.
+	if req.Change != nil {
+		org := h.orderAccepted(w, r, req, topology)
+		if org == nil {
 			return
 		}
-		h.refusePayment(w, r, order, req.BesidesOrder, refusal)
-		return
+		order.Setup.Subdomain, order.AppliedOrder = org.Slug, &org.OrderID
+	} else {
+		address, refusal := h.paymentRefusal(ctx, req.TenantID, nil)
+		if refusal != nil {
+			if sentKey != "" && answerRepeatedCheckout(w, h.Store.FindCheckout(ctx, userID, req.TenantID, key)) {
+				return
+			}
+			h.refusePayment(w, r, order, req.BesidesOrder, refusal)
+			return
+		}
+		order.Setup.Subdomain = address.Subdomain
 	}
-	// The event is kept for good and provisioning refuses one without an
-	// address; paymentRefusal passes none that is empty.
-	order.Setup.Subdomain = address.Subdomain
 	balanceAfter, err := h.Store.CreditOnlyCheckout(ctx, order, key)
 	if err != nil {
 		if answerRepeatedCheckout(w, err, living...) {
@@ -477,6 +499,17 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 			slog.Info("checkout: promo not redeemed",
 				"customer_id", cust.ID, "code", req.PromoCode, "reason", invalid.Error())
 			respond.Error(w, http.StatusBadRequest, "invalid promo code: "+invalid.Error())
+			return
+		}
+		var pending *store.OrderPendingError
+		if errors.As(err, &pending) {
+			slog.Info("checkout: an earlier order is not applied yet",
+				"tenant_id", req.TenantID, "order_id", pending.OrderID)
+			respond.JSON(w, http.StatusConflict, map[string]any{
+				"code": "order-pending",
+				"error": "An earlier order of this Organization is paid and is still being applied. " +
+					"Nothing was charged now. Order again when the plan shows it; if it does not, contact support.",
+			})
 			return
 		}
 		var short *store.InsufficientCreditError
@@ -1227,8 +1260,8 @@ func priceFromOffer(doc *packages.Document, req pricingRequest, ov overageReques
 	for _, l := range q.Lines {
 		p.Lines = append(p.Lines, store.OrderLine{SKU: l.SKU, Name: l.Name, AmountBaisa: l.PriceMinor, Redundant: l.Redundant})
 	}
-	// Apps are free for now (an app record has no price field).
-	_ = req.Apps
+	// Apps are free for now (an app record has no price field). Checkout has
+	// had them checked against the catalog (orderAccepted).
 
 	// Overage (founder model 2026-10-10). The package's rates ride on the
 	// quote in both modes when it offers grow, so the storefront can show
@@ -1430,6 +1463,12 @@ type launchBody struct {
 	// and not the cart of its own record: the unpaid order may have been taken
 	// up again with another cart after this one was priced.
 	Cart launchCart `json:"cart"`
+	// OrderedAt is when the order was paid: of two orders of one Organization
+	// the later one counts.
+	OrderedAt *time.Time `json:"ordered_at,omitempty"`
+	// Change is the order's change of an Organization that runs, left out on
+	// every other order.
+	Change json.RawMessage `json:"change,omitempty"`
 }
 
 // launchCart is the paid cart. The lists are never null; Addons is the whole
@@ -1475,8 +1514,13 @@ func settlementLaunchBody(order *store.Order) launchBody {
 			Addons:   orderList(order.ID, "addons", order.Addons),
 			Topology: order.Topology,
 		},
+		Change: order.Change,
 	}
 	b.Addons = events.BSSAddonSKUs(b.Cart.Addons)
+	if !order.CreatedAt.IsZero() {
+		at := order.CreatedAt.UTC()
+		b.OrderedAt = &at
+	}
 	if b.PackageSKU != "" {
 		b.OverageMode = events.NormaliseOverageMode(order.OverageMode)
 		if b.OverageMode == "" {
@@ -1545,7 +1589,11 @@ func (h *Handler) launchTenant(ctx context.Context, order *store.Order) (launchO
 		return launchWaits, fmt.Errorf("tenant launch call for %s failed: %w", tenantID, err)
 	}
 	defer resp.Body.Close()
-	outcome, err := readLaunchAnswer(resp)
+	change := ""
+	if len(order.Change) > 0 {
+		change = order.ID
+	}
+	outcome, err := readLaunchAnswer(resp, change)
 	if err != nil {
 		return outcome, fmt.Errorf("tenant launch for %s: %w", tenantID, err)
 	}

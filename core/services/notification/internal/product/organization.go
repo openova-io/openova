@@ -29,12 +29,30 @@ const noticesAtOnce = 500
 // Younger is decided by times that no caller can set: this service's clock
 // wrote the row, the organization-controller's the deletion.
 //
+// The sender domains go first and wait for no other store: a later
+// Organization, or anybody else, must not meet the former one's key because the
+// counters are away.
+//
 // Each step is a transaction of its own and forget runs before its commit. So
 // a run that was cut, or whose forget failed, has either done a step whole or
 // not at all; the next run does the rest, and one more finds nothing.
 func (p *Postgres) DeleteOrganization(ctx context.Context, slug string, deleted time.Time, forget func(context.Context, []string) error) error {
 	if !slugs.MatchString(slug) || deleted.IsZero() {
 		return ErrNoOrganization
+	}
+	if err := p.inTx(ctx, func(tx *sql.Tx) error {
+		if err := lockOrganization(ctx, tx, slug); err != nil {
+			return err
+		}
+		// The sealed private keys are in this row and nowhere else, and each mail
+		// reads it anew. The age of the domain decides, not that of its caller,
+		// and neither naming the same domain again nor a new key makes it
+		// younger: only a new registration counts for a later Organization.
+		_, err := tx.ExecContext(ctx, `DELETE FROM sender_domains WHERE created_at <= $2
+			AND caller_id IN (SELECT id FROM product_callers WHERE organization = $1)`, slug, deleted)
+		return err
+	}); err != nil {
+		return err
 	}
 	for {
 		var notices int
@@ -57,8 +75,7 @@ func (p *Postgres) DeleteOrganization(ctx context.Context, slug string, deleted 
 		}
 	}
 	return p.inTx(ctx, func(tx *sql.Tx) error {
-		// The lock of registered: no registration of this name runs beside.
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, slug); err != nil {
+		if err := lockOrganization(ctx, tx, slug); err != nil {
 			return err
 		}
 		const old = ` WHERE confirmed_at <= $2 AND caller_id IN (SELECT id FROM product_callers WHERE organization = $1)`
@@ -70,14 +87,6 @@ func (p *Postgres) DeleteOrganization(ctx context.Context, slug string, deleted 
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM notice_types t`+old+`
 			AND NOT EXISTS (SELECT 1 FROM notices WHERE notice_type_id = t.id)`, slug, deleted); err != nil {
-			return err
-		}
-		// The sealed private key is in this row and nowhere else, and each mail
-		// reads it anew. The age of the domain decides, not that of its caller,
-		// and naming the same domain again does not make it younger: only a new
-		// proof with a new key counts for a later Organization.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM sender_domains WHERE created_at <= $2
-			AND caller_id IN (SELECT id FROM product_callers WHERE organization = $1)`, slug, deleted); err != nil {
 			return err
 		}
 		var callers []string

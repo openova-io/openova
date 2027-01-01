@@ -248,7 +248,9 @@ address: r.example:443
 				}
 				return dst, err
 			},
-			render: func(context.Context, string, string, string, string) ([]byte, error) { return []byte(c.rendered), nil },
+			render: func(context.Context, string, string, string, string, string) ([]byte, error) {
+				return []byte(c.rendered), nil
+			},
 		}
 		images, err := chartImages(context.Background(), d, &chartJob{r: ref{Host: "r.example", Repo: "bp-x", Tag: "1"}, where: "b.yaml"}, t.TempDir())
 		var got []string

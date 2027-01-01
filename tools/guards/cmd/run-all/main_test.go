@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +85,57 @@ func TestAGreenTree(t *testing.T) {
 	}
 	code, out = start(t, root, "-list")
 	want(t, code, 0, out, "hello: it greets\ns: x\n")
+}
+
+// TestMain is also the command itself: TestTheBoundOfTheJob starts this program again as
+// run-all, because the bound of a job reaches it in the environment of its process.
+func TestMain(m *testing.M) {
+	if root := os.Getenv("RUN_ALL_ROOT"); root != "" {
+		os.Exit(run(context.Background(), []string{"-root", root, "-only", "s", "-limit", "1m"}, os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
+// A job with a bound runs that many steps at the same time, whatever the machine has. Each
+// step says it is in, waits until as many as the bound were in at once, notes how many it
+// sees, waits for one more that must not come, notes again and leaves. A round of fewer
+// steps at a time does not open the door and ends at its limit.
+func TestTheBoundOfTheJob(t *testing.T) {
+	for _, bound := range []int{2, 3} {
+		t.Run(strconv.Itoa(bound), func(t *testing.T) {
+			var steps []string
+			for i := range 3 * bound {
+				steps = append(steps, fmt.Sprintf(`{"name": "%d", "env": {"D": "$RUNNER_TEMP"}, "run": [
+					"count() { n=$(ls \"$D/in\" | wc -l); echo \"$n\" >> \"$D/seen\"; }",
+					"mkdir -p \"$D/in\"", "touch \"$D/in/%d\"",
+					"until [ -e \"$D/open\" ]; do count; if [ \"$n\" -ge %d ]; then touch \"$D/open\"; fi; sleep 0.05; done",
+					"sleep 0.5", "count", "rm \"$D/in/%d\""]}`, i, i, bound, i))
+			}
+			root := tree(t, map[string]string{"tools/guards/manifests/s.json": script(strings.Join(steps, ","))})
+			c := exec.Command(os.Args[0]) // #nosec G204 -- this program
+			c.Env = append(os.Environ(), "RUN_ALL_ROOT="+root, "GOMAXPROCS="+strconv.Itoa(bound))
+			b, err := c.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v\n%s", err, b)
+			}
+			want(t, 0, 0, string(b), fmt.Sprintf("%d steps, %d at a time\n", 3*bound, bound))
+			seen, err := os.ReadFile(filepath.Join(os.Getenv("RUNNER_TEMP"), "seen"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			most := 0
+			for _, f := range strings.Fields(string(seen)) {
+				n, err := strconv.Atoi(f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				most = max(most, n)
+			}
+			if most != bound {
+				t.Errorf("%d steps ran at the same time under a bound of %d", most, bound)
+			}
+		})
+	}
 }
 
 // Every way a guard can be red: the check, a test, a script that ends in the middle, a

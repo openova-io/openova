@@ -58,17 +58,16 @@ const gatewayV1 = "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.
 	"gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute," +
 	"gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy"
 
-// kubeVersion is the Kubernetes of a Sovereign (infra/node-content/manifest.yaml).
-// Without it helm assumes the version it was built with, and v1.31 of Helm 3.16
-// is below the kubeVersion of bp-gateway-api. The renders of the kit in
-// scripts/check-freshprov-image-registry.sh and tools/guards state the same one.
-const kubeVersion = "v1.35.10"
-
 // helmTemplate renders a chart folder with helm template, with the values
-// file when it is not empty, on a cluster of kubeVersion that serves gatewayV1.
-func helmTemplate(bin string) func(ctx context.Context, dir, release, namespace, values string) ([]byte, error) {
-	return func(ctx context.Context, dir, release, namespace, values string) ([]byte, error) {
-		args := []string{"template", release, dir, "--namespace", namespace, "--include-crds", "--kube-version", kubeVersion, "--api-versions", gatewayV1}
+// file when it is not empty, on a cluster of the Kubernetes version kube
+// (readK3s) that serves gatewayV1. Without a version helm assumes the one it was
+// built with, so a render that names none is refused.
+func helmTemplate(bin string) func(ctx context.Context, kube, dir, release, namespace, values string) ([]byte, error) {
+	return func(ctx context.Context, kube, dir, release, namespace, values string) ([]byte, error) {
+		if kube == "" {
+			return nil, fmt.Errorf("the render of %s names no Kubernetes version", dir)
+		}
+		args := []string{"template", release, dir, "--namespace", namespace, "--include-crds", "--kube-version", kube, "--api-versions", gatewayV1}
 		if values != "" {
 			args = append(args, "--values", values)
 		}

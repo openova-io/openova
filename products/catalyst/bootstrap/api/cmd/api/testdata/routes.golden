@@ -226,6 +226,7 @@ POST /api/v1/deployments/{depId}/admin/user-access handler.(*Handler).CreateUser
 POST /api/v1/deployments/{depId}/jobs/{jobId}/retry handler.(*Handler).RetryJob-fm 3
 POST /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/{action} handler.(*Handler).ReconcilerAction-fm 3
 POST /api/v1/deployments/{depId}/refresh-watch handler.(*Handler).RefreshWatch-fm 3
+POST /api/v1/deployments/{id}/decommissioned lifecycle.(*Custody).Decommissioned-fm 7
 POST /api/v1/deployments/{id}/mint-handover-token handler.(*Handler).MintHandoverToken-fm 7
 POST /api/v1/deployments/{id}/network-registry lifecycle.(*NetworkRegistry).Serve-fm 7
 POST /api/v1/deployments/{id}/notification-caller RegisterNotificationCaller.(closure) 7
@@ -330,6 +331,7 @@ PUT /api/v1/catalog/{name}/iac handler.(*Handler).HandleCatalogBlueprintIaCEdit-
 PUT /api/v1/deployments/{depId}/admin/user-access/{name} handler.(*Handler).UpdateUserAccess-fm 6
 PUT /api/v1/deployments/{id}/cloudinit-log handler.(*Handler).PutCloudInitLog-fm 1
 PUT /api/v1/deployments/{id}/kubeconfig handler.(*Handler).PutKubeconfig-fm 1
+PUT /api/v1/internal/organizations/{id}/order orgintake.(*Route).HandleOrder-fm 1
 PUT /api/v1/internal/organizations/{org}/products/{product}/credentials/{name} productdoor.(*Door).HandleCredential-fm 1
 PUT /api/v1/migration/source-providers/{name}/credentials migration.(*Route).Credentials-fm 3
 PUT /api/v1/migration/{kind}/{name} migration.(*Route).Put-fm 3

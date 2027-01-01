@@ -12,6 +12,11 @@
       "why": "Every page carries an access token of the realm: without an issuer the backend refuses every page, and the chart renders nothing for an issuer that is not the https address of a realm; there is no installer and no first user."
     },
     {
+      "blueprint": "bp-cinova",
+      "test": "products/cinova/chart/tests/render.sh",
+      "why": "Without its database the chart renders no route and no program; the API mounts the secret that signs its tokens from OpenBao and does not start without it, and the route leads to /api/v1 and /healthz alone."
+    },
+    {
       "blueprint": "bp-cortex",
       "test": "products/cortex/chart/tests/render.sh",
       "why": "Every request carries an access token of the realm; the chart renders nothing without an https issuer."

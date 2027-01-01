@@ -16,9 +16,11 @@ import (
 // region's node autoscaler sizes. They run where the route says that the pack's
 // pools take bounds, whatever steps 2 to 6 did, on a pool of their own.
 //
-// The load is a Deployment of two Pods that ask for a node of the pool and
-// refuse to share one, so one node never holds both. A Pod needs only to be
-// placed: whether its container runs is not judged. Between the commit of step
+// The pool begins with no node, so its first machine starts from what the tags of
+// its group say about a node that does not exist yet. The load is a Deployment of
+// one Pod, then of two, that ask for a node of the pool and refuse to share one,
+// so one node never holds both. A Pod needs only to be placed: whether its
+// container runs is not judged. Between the commit of step
 // 7 and the end of step 9 the check commits nothing, and at the end the pool's
 // file still says what step 7 wrote: the count moved with no hand.
 //
@@ -26,7 +28,7 @@ import (
 // within ten minutes of an addition: the wait of step 9 is that of CLD-G04.
 const (
 	scaleByNeedLoad      = "scale-by-need"
-	scaleByNeedMin       = 1
+	scaleByNeedMin       = 0
 	scaleByNeedMax       = 2
 	scaleByNeedVariables = "/platform/root/sovereign-variables.yaml"
 )
@@ -35,7 +37,7 @@ const (
 const scaleByNeedManifest = `{"apiVersion": "apps/v1", "kind": "Deployment",
   "metadata": {"name": %q, "namespace": %q, "labels": {
     "app.kubernetes.io/managed-by": "flux", "kustomize.toolkit.fluxcd.io/name": "scale-gate"}},
-  "spec": {"replicas": 2, "selector": {"matchLabels": {"app": "scale-by-need"}}, "template": {
+  "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "scale-by-need"}}, "template": {
     "metadata": {"labels": {"app": "scale-by-need", "policy.cilium.io/enforced": "true"}},
     "spec": {"nodeSelector": {"` + cldG04PoolLabel + `": %q},
       "affinity": {"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [
@@ -73,6 +75,13 @@ func (w *scaleByCommitWalk) byNeed(ctx context.Context, rec StepRecorder, skip f
 			created = true
 			load := fmt.Sprintf(scaleByNeedManifest, scaleByNeedLoad, ns, w.pool.name, strings.TrimSpace(string(image)))
 			if _, err := w.g.kubectl(w.region, ctx, strings.NewReader(load), "-n", ns, "apply", "-f", "-"); err != nil {
+				return err
+			}
+			if err := w.sized(ctx, 1, ev); err != nil {
+				return err
+			}
+			ev["after_first"] = ev["after"]
+			if _, err := w.g.kubectl(w.region, ctx, nil, "-n", ns, "scale", "deployment", scaleByNeedLoad, fmt.Sprintf("--replicas=%d", scaleByNeedMax)); err != nil {
 				return err
 			}
 			return w.sized(ctx, scaleByNeedMax, ev)

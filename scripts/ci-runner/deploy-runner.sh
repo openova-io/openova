@@ -15,7 +15,7 @@
 # Exits 1 naming the machines when a stage or a switch fails; a failed stage switches none.
 # /opt/ownci/deployed names the commit of each machine. A release chain that runs keeps its own
 # run-push.sh, but the workflows it starts after the switch run the new release: deploy when no
-# ownci-push-* unit runs, or check that chain's verdict after.
+# ownci-push-* and no ownci-standing unit runs, or check that chain's verdict after.
 #
 # deploy-runner.sh --build <git dir> <ref> <folder>: step 1 alone, into <folder> (which must not
 # exist), from the commit <ref> of the repository <git dir>; nothing else is read or changed. The

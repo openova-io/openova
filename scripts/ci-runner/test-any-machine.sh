@@ -321,6 +321,10 @@ case_1() {
   rm "$LAB/c/ci/.installed"
   [ -z "$(probe a)$(probe c)" ]
   verdict "a machine that is kept free or not installed says nothing" $?
+  : > "$LAB/b/ghcr-push.token"
+  echo "OWNCI_PUSH_LOGIN='$LAB/b/ghcr-push.token'" >> "$LAB/b/machine.env"
+  [ -z "$(probe b)" ]
+  verdict "a machine that holds the login that publishes says nothing" $?
 }
 
 case_2() {

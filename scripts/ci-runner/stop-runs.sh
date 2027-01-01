@@ -2,9 +2,10 @@
 # stop-runs.sh: on this machine, ends every run of the runner by its own process tree: the
 # units ownci-run-*, ownci-install-* and ownci-wf-* (stopped by their exact names, as listed),
 # and any run-pr.sh started by hand outside them (its pid and descendants, run-workflow.sh first,
-# so that their trap removes their job containers). Statuses are left as they are: the runs are
+# so that their trap removes their job containers). A long test of main (ownci-main-*) is stopped
+# too: it gave no verdict, and poll.sh starts it again. Statuses are left as they are: the runs are
 # queued again by poll.sh. Releases (ownci-push-*) are not touched.
-for u in $(systemctl list-units 'ownci-run-*' 'ownci-install-*' 'ownci-wf-*' --state=active --no-legend --plain | awk '{print $1}'); do
+for u in $(systemctl list-units 'ownci-run-*' 'ownci-install-*' 'ownci-main-*' 'ownci-wf-*' --state=active --no-legend --plain | awk '{print $1}'); do
   systemctl stop "$u" && echo "stop-runs: $u stopped"
 done
 tree() {

@@ -10,12 +10,11 @@
 //  5. the static seal key on the control-plane nodes, OpenBao 2.7 with a seal migration,
 //     a new recovery key, and the Secrets of the old trust root deleted;
 //  6. the new values imported into the tofu state, then the local copies shredded;
-//  7. the Keycloak client-secret salt;
-//  8. the check of check-live-trust-root, and every ExternalSecret synced.
+//  7. the check of check-live-trust-root, and every ExternalSecret synced.
 //
 // Every step records its progress in the work directory; a run that stops at a failure
 // goes on from there when it runs again. Exit status 3 is a pause that waits for the
-// sovereign-admin (a chart delivery, a sign-on check); the message says what to do. The procedure
+// sovereign-admin (a chart delivery, the recovery key); the message says what to do. The procedure
 // and its rollback are in docs/RUNBOOKS.md, "Trust-root migration of an existing cluster".
 package main
 
@@ -82,19 +81,12 @@ func run(args []string, stderr io.Writer, d deps) int {
 	fs.StringVar(&c.policyFile, "policy-file", "", "the policy openbao-config-admin: the rendered seal-config ConfigMap of the chart, or its HCL (required)")
 	fs.StringVar(&c.pgpKey, "recovery-pgp-key", "", "file with the sovereign-admin's OpenPGP public key, binary in base64, to encrypt the new recovery key to (required)")
 	fs.StringVar(&c.kvMount, "kv-mount", "secret", "KV version 2 mount whose key set must survive")
-	fs.StringVar(&c.saltSecret, "salt-secret", "bootstrap-seed", "Secret from which the Keycloak release reads KEYCLOAK_CLIENT_SECRET_SALT")
-	fs.StringVar(&c.saltNS, "salt-namespace", "flux-system", "namespace of the salt Secret and the Keycloak release")
-	fs.StringVar(&c.keycloakRelease, "keycloak-release", "bp-keycloak", "HelmRelease of Keycloak")
-	fs.BoolVar(&c.finalRegion, "final-region", false, "the last region of the cluster: import the salt into the tofu state and shred it")
-	fs.BoolVar(&c.signOnVerified, "sign-on-verified", false, "the sovereign-admin signed on through every Keycloak client after the salt step")
-	fs.BoolVar(&c.signOnFailed, "sign-on-failed", false, "a sign-on failed after the salt step: put the salt before it back")
 	fs.StringVar(&c.tokenTTL, "token-ttl", "24h", "lifetime of the migration's OpenBao token")
 	fs.IntVar(&c.sealGeneration, "seal-key-generation", 1, "seal_key_generation of the tofu module")
 	fs.DurationVar(&c.wait, "wait", 15*time.Minute, "longest wait for one condition")
 	fs.StringVar(&c.serverAddr, "server-token-address", `random_password.k3s_server_token["{region}"]`, "tofu address of the server join value")
 	fs.StringVar(&c.agentAddr, "agent-token-address", `random_password.k3s_agent_token["{region}"]`, "tofu address of the agent join value")
 	fs.StringVar(&c.sealAddr, "seal-key-address", `module.seal.random_bytes.seal["{region}"]`, "tofu address of the seal key")
-	fs.StringVar(&c.saltAddr, "salt-address", "random_password.keycloak_client_secret_salt", "tofu address of the Keycloak salt")
 	dry := fs.Bool("dry-run", false, "read the work directory and the cluster, say what a run would do, and write nothing")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -122,10 +114,6 @@ func run(args []string, stderr io.Writer, d deps) int {
 	}
 	if c.sealGeneration < 1 || c.wait <= 0 {
 		_, _ = fmt.Fprintln(stderr, "-seal-key-generation must be 1 or more and -wait positive")
-		return 2
-	}
-	if c.signOnVerified && c.signOnFailed {
-		_, _ = fmt.Fprintln(stderr, "-sign-on-verified and -sign-on-failed exclude each other")
 		return 2
 	}
 	m := &migration{

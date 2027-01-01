@@ -284,6 +284,36 @@ A night whose cutover ends well always ends as `released`. Until its owner has r
 
 **The variables document was not kept.** The flight says so in a warning, and the removal stops before its wipe, because its sweep could not run. Keep it by hand as §0.7 step 1 does, seal it, and hand it over with `ownci night keep-vars -night <id> -from <vars.sealed>`; it is taken while the night is `installing` or `failed`.
 
+### 0.11 The standing installation that follows main
+
+One installation takes each release in place, and the gate's user walks run there. Nothing is wiped or created for it. After a cut, `release-train.yaml` stages and signs the candidate; the next poll of the repository's own runner starts `ownci standing follow` on the machine of the release chains (`scripts/ci-runner/ownci/standing.go`). It dispatches `foundation-gate-standing.yaml` three times, each only after the one before is green:
+
+1. `step=update`: the candidate is verified, the installation's own mirror takes its content, region B is moved and then region A by the upgrade engine, and both regions are checked. A candidate that does not come up is rolled back by the engine.
+2. `step=gate`, twice: the gate with its user walks. Each writes one record to `docs/ledger/acceptance/`.
+
+Only the newest staged candidate is taken; the ones between are contained in it.
+
+**The record.** `ownci standing show` prints `/var/lib/ci/standing/STANDING.md`: the candidate and commit the installation stands on, the state, the reason, and what a person does. After a green round it also says how many merged tasks are not yet deployed there and how many not yet validated. `standing.json` is the same for a program, `history.log` has one line per change, `log/` the log of each step.
+
+| State | Meaning | What a person does |
+|---|---|---|
+| `following` | it takes the next candidate by itself | nothing |
+| `updating`, `gating` | a step runs | nothing; `ownci standing stop -reason <why>` lets that step end and starts none after it |
+| `held` | the next candidate needs a person first: a commit on the way names a step for a person, the candidate does not contain the commit the installation stands on, or that commit is unknown | do the step, then `ownci standing done -commit <sha> -note <what was done>`; the reason names each commit |
+| `stopped` | a step was not green, its run died, or a person stopped it. No later candidate is taken | read the log and the installation, then `ownci standing resume -stands-on <the candidate it runs> -reason <why it may go on>` |
+
+A red gate stops the following as a red update does. The installation then stands on that candidate, and the record says so. So does a set-up step that failed or a disk that was full: other workflows are played again after these, this one never. A record that cannot be written starts nothing (`STOP: the record ... cannot be written` in `follow.log`): make room, then read `show`.
+
+**A change that needs a hand.** A pull request whose change needs a person before or after the upgrade says so in its text, one line per step: `Hand-Step: <what to do>`. In doubt the update is held: the words "hand step" hold it wherever and however they are written (in a list, a checkbox, a table, backticks, a sentence), and so do a text on what to do before or after an upgrade, update, roll-out, release or deployment, manual steps and upgrade notes. A line that says `Hand-Step: none` and nothing else clears such a text, but never a step that is named. A hold costs one look and `ownci standing done`. The text of the pull request and the message of its commit are both read, for every commit between the two candidates. When GitHub does not give the text, nothing starts and the next poll asks again.
+
+**Begin** (once per installation, on the machine of the release chains):
+
+1. The installation has completed its cutover and runs a staged candidate. The parent of the installation runs the Job of the gate (`execution: parent`).
+2. Put its three kubeconfigs, base64, into `/dev/shm/ownci-train/standing/` as `kubeconfig-a`, `kubeconfig-b` and `parent-kubeconfig` (folder 0700, files 0600, root). The parent's is the scoped login of the gate (the ServiceAccount `acceptance-gate/gate`), never an administrator's. These three stay as long as the following lasts, and every job of that machine could read them, as it could any file there: when the following ends for good, `shred -u` them. The copies of a run are in memory too and are shredded after each job. The three are in memory: after a restart of the machine put them there again, otherwise the next step does not start ("is missing") and the following stops.
+3. `ownci standing begin -env <label> -candidate <the candidate it runs>`.
+
+**Before anybody else changes that installation** (a flight that wipes it, an upgrade by hand): `ownci standing stop -reason <why>`, and wait until `show` says `stopped`. A dispatch of `foundation-gate-standing.yaml` by hand is refused until then, and while another run holds the lock. After a new installation: stop, then `begin` with the candidate it was created from.
+
 ## §1 — Fresh provisioning
 
 > **⚠ ALTERNATE-PROVIDER PATH (Hetzner).** The canonical provisioning substrate is **Huawei kom4dc — see [§0](#0--provisioning-on-huawei-kom4dc-canonical-substrate)**, whose protect-list, quota gates, pre-fire sequence, and fire-cadence cap are mandatory for every live fire. This section documents the Hetzner wizard path and is retained for the alternate-provider case only. Do NOT execute these mechanics against the Huawei estate.
@@ -1229,7 +1259,15 @@ The command does nothing unless `--confirm-fqdn` is the `sovereign_fqdn` of the 
 
 It destroys every further cloud first and the first cloud last. In each it destroys the units in the reverse order of `spec.bootstrapUnits` of that pack's `pack.yaml`, then the base, and it prints each `tofu destroy` log on its standard error. It writes one JSON line with `result` and `evidence` on its standard output. It destroys only what the states hold: a disk, balancer or EIP that the Sovereign made at run time stays in the cloud unless step 3 released it. Every resource of the first cloud whose `bucket` is the state bucket (the bucket and its settings) is taken out of the state (`tofu state rm`) and not destroyed. A bucket of the same name in a further cloud is another bucket and is destroyed. The canary's state is not destroyed either: its one `terraform_data` makes nothing in a cloud, and step 2 leaves the canary, which is no day-2 claim. The bucket holds the state of the destroy, and it stays: delete it at the cloud once nothing more is needed from it. The command exits non-zero on a refusal and on a destroy that fails. Run it again after a fix: a destroyed state holds no resources and is skipped.
 
-`scripts/sovereign-lifecycle.sh wipe <deployment id> <fqdn> <decommission flags>` does the same from the lifecycle, and only step 5: do steps 1 to 4 first. It sends the parent's wipe first. On the answer 409 `released`, it runs `sovereign-ops decommission` with the flags that follow the FQDN and `--confirm-fqdn <fqdn>` last; `SOVEREIGN_OPS` names the binary, and the default is the one on the `PATH`. It exits 5 when the decommission destroyed every state, and 6 when it refused or stopped, also when it can neither destroy a further cloud nor see it destroyed. The parent records no wipe of a released Sovereign.
+`scripts/sovereign-lifecycle.sh wipe <deployment id> <fqdn> <decommission flags>` does the same from the lifecycle, and only step 5: do steps 1 to 4 first. It sends the parent's wipe first. On the answer 409 `released`, it reads the parent's record of the deployment and stops with exit 1, before anything is destroyed, when that record is of another Sovereign than `<fqdn>` or cannot be read. Then it runs `sovereign-ops decommission` with the flags that follow the FQDN and `--confirm-fqdn <fqdn>` last; `SOVEREIGN_OPS` names the binary, and the default is the one on the `PATH`. It exits 5 when the decommission destroyed every state and the parent took the report of it, and 6 when it refused or stopped, also when it can neither destroy a further cloud nor see it destroyed. The parent records no wipe of a released Sovereign.
+
+**The report frees the cloud key.** The parent counts the key of a released Sovereign as taken until it is told that the Sovereign is gone; then it takes the key's fingerprint off its record and writes `credentialFreedAt`. The script sends that report itself, only after a decommission that ended well. Exit 7 says that the Sovereign is destroyed but the parent did not take the report. Repeat it alone, and send it by hand also after step 5 without the script, or when the Sovereign was removed in another way:
+
+```sh
+scripts/sovereign-lifecycle.sh decommissioned <deployment id> <fqdn>
+```
+
+Only the owner of the record and a sovereign-admin of the parent may do it (`POST /api/v1/deployments/{id}/decommissioned`; anybody else gets a 404). Send it only when nothing of that Sovereign runs any more: the parent cannot see that, and the next Sovereign that gets the key may replace and end it. A report cannot be taken back. `<fqdn>` is the Sovereign that is gone, sent as the header `X-Confirm-Sovereign-FQDN`: when it is missing or is not the one of the record, the answer is 412 `confirm-fqdn-required` and nothing is freed. Each call is one audit event, a repeat changes nothing, and a Sovereign that is not released answers 409 `not-released`.
 
 ### 2.18 Restore OpenBao
 
@@ -1520,7 +1558,7 @@ Status: the move is not available by these steps yet, because step 2 has no rout
 
 1. *ownership-pivot* writes the first key to `secret/catalyst/cloud/<provider>/sovereign` with `origin: creation`, unless a key is there already. It probes the key and goes on. A key found there that the cloud refuses is set aside at `.../sovereign-set-aside`, the notice `cloudKey.notice` with the reason `new-key-refused` is written, and the first key is taken. When the cloud refuses the first key too, the step fails with the cloud's answer and writes `ownerKeyRequest`: the cutover card then shows the form for a key. The card shows it only while `ownership-pivot` is the step that failed. Enter one that the cloud accepts; that starts the step again. The route answers `not-requested` while no request stands.
 2. *credential-revoke* in mode supplied moves nothing and ends nothing. It proves that the cloud accepts the own key, that the plan gate passed with it, and that the bring-up Secret of every region holds the own key or the first one. When the two differ, `cloudKey.state` reads `replacing`. When the cloud no longer accepts the own key, the step fails and writes `ownerKeyRequest` as well. The card shows no form yet: the engine's next run takes ownership-pivot again, and that step plans with a key that works, or fails itself, and then the form is there. The same happens when a key was written after the plan: *parent-release* stops until ownership-pivot has planned with it.
-3. *release-call* is made only when the custody bundle holds the state file of every cloud of the Sovereign, and ownership-pivot has moved each of them into the Sovereign's own bucket and planned it there. A cloud that is not taken over stops the step with the name of its group, `r<n>`, and sets `pivotOwed` in the status ConfigMap: the engine's next run takes ownership-pivot again by itself, also when it had ended well. When the call is made, `release.clouds` names each cloud the parent let go of. The parent erases nothing and answers 409 `state-not-held` unless the call names each state it has, of every cloud, with the same lineage and a serial that is not lower. A `sovereign-ops` from before this rule names the first cloud's only, so a Sovereign on two clouds needs the newer image first. The parent then compares the key with its own operator credential and with its other deployments, saves the result, and then purges every working directory of the deployment.
+3. *release-call* is made only when the custody bundle holds the state file of every cloud of the Sovereign, and ownership-pivot has moved each of them into the Sovereign's own bucket and planned it there. Right before the call the step reads every state once more from that bucket: each must be there, be of the bundle's lineage and not be older than the bundle's. A cloud that is not taken over stops the step with the name of its group, `r<n>`, a state that is missing or older, or a bundle the parent has sent since, with the name of the state; each sets `pivotOwed` in the status ConfigMap: the engine's next run takes ownership-pivot again by itself, also when it had ended well. When the call is made, `release.clouds` names each cloud the parent let go of. The parent erases nothing and answers 409 `state-not-held` unless the call names each state it has, of every cloud, with the same lineage and a serial that is not lower. A `sovereign-ops` from before this rule names the first cloud's only, so a Sovereign on two clouds needs the newer image first. The parent then compares the key with its own operator credential and with its other deployments, saves the result, and then purges every working directory of the deployment.
 4. *custody-proof* asks for an empty custody report. It no longer asks that the cloud refuses the first key.
 
 A Sovereign that an earlier release left waiting (`ownerWait` in the status ConfigMap `catalyst/self-sovereign-cutover-status`) goes on by itself: the next run of the step removes the wait. The engine looks every few minutes. On a Sovereign whose catalyst-api has `CATALYST_FIRE_CUTOVER_ON_HANDOVER=false`, start it with `POST /api/v1/sovereign/cutover/start`.
@@ -1554,7 +1592,7 @@ The step compares each state in the bucket with the one it was handed. Where the
 
 **The mark of the key.** `cloudCredentialShared` of the create request says whether something else uses the cloud key. Absent means `true`. Only `false`, together with the fingerprint of the same key, lets a later run end the key, so say `false` only for a key made for this one Sovereign. Every request that creates a test installation says `true`. The parent turns `false` into `true` when it uses the key itself or when another deployment has it. `cloudKey.shared` in the status ConfigMap shows the mark. A key once found shared stays on the list `secret/catalyst/cloud/<provider>/sovereign-shared`; nothing removes an entry. A deleted record whose key the parent could not read counts as a possible user of every key of that cloud: from then on this parent turns each `false` for that cloud into `true`, for good, and no command removes such an entry. That is the safe side; its price is that new Sovereigns of this parent on that cloud keep their first key.
 
-**A create that answers 409 `cloud-key-in-use`.** The key was promised to another Sovereign alone, or that Sovereign's record was deleted without a wipe. Use another key. A wipe that ended well frees the key; deleting the record does not, because the Sovereign may still run, and the parent's own clean-up of a record does not either. The decommission of a released Sovereign does not free its key yet.
+**A create that answers 409 `cloud-key-in-use`.** The key was promised to another Sovereign alone, or that Sovereign's record was deleted without a wipe. Use another key. A wipe that ended well frees the key; deleting the record does not, because the Sovereign may still run, and the parent's own clean-up of a record does not either. The key of a released Sovereign is free once its decommission is reported to the parent (section 2.17): `scripts/sovereign-lifecycle.sh wipe` does it, or `scripts/sovereign-lifecycle.sh decommissioned <deployment id> <fqdn>` by hand.
 
 **Mode minted.** Before parent-release revokes the bootstrap key, credential-revoke takes four steps:
 
@@ -2073,6 +2111,77 @@ Alert `EventOutboxStandsStill`. An event that a service wrote with its own chang
 3. `attempts` grows: `last_error` is the event bus's own answer. No responders or a timeout: repair the bus or the path to it. A refusal of the subject: the stream does not carry it, or the service may not publish it.
 4. Never delete the row and never set `published_at` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign.
 5. The proof: the query of step 1 returns no row, and the alert ends by itself.
+
+### 2.42 Upgrading two regions to the login per namespace
+
+From the release that brings it on, the store of a region takes a shared value from another region only with a token that names the namespace it comes from (`docs/SECURITY.md` section 5.5). A region of an earlier release sends a token without that name. So the order decides whether the shared values keep flowing during the upgrade:
+
+| Which region has the release | What happens to a push of the region that writes |
+|---|---|
+| The writing region alone | It goes on: a store of the earlier release takes the new token |
+| The other region alone | It is refused and External Secrets repeats it. The values that are there stay readable, but a value that changes meanwhile does not arrive |
+| Both | It goes on, each namespace to its own values |
+
+The region that writes first is the primary region: the one whose `SOVEREIGN_REGION_ROLE` is `primary` and whose shared databases take the writes. While a failover stands, those are two regions: end it first (§6).
+
+1. **Upgrade the region that writes first.** Name it in the request: `"region": "primary"` in the candidate form of `PUT /api/v1/sovereign/release`. Without `region` that form moves the other regions first, which is the wrong order here. The version form moves every region in one commit and has no order: the pushes then wait until both regions have the release and go on by themselves.
+2. **Wait until its namespaces have their login.** In that region:
+   ```
+   kubectl -n flux-system get helmreleases bp-openbao bp-external-secrets-stores
+   kubectl get clusterexternalsecrets openbao-peer-push-token -o jsonpath='{.status.conditions}{"\n"}{.status.failedNamespaces}{"\n"}'
+   kubectl get externalsecrets -A --field-selector metadata.name=openbao-peer-push-token
+   ```
+   Both releases are Ready, no namespace is listed as failed, and each line of the last read is Ready.
+3. **Upgrade the other region**, with its name as `region`. Its store applies the new rule within some minutes of its release `bp-openbao` being Ready. Until it has the release, the few entries that this region itself writes into the first one (its `db-region-view`) are refused there; they follow by themselves.
+4. **Read every shared entry.** In both regions:
+   ```
+   kubectl get pushsecrets -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,STORES:.spec.secretStoreRefs[*].name,READY:.status.conditions[?(@.type=="Ready")].status,REFRESHED:.status.refreshTime'
+   kubectl get externalsecrets -A
+   ```
+   An entry is shared when `STORES` names a `vault-<other region>`. Each one is `True` **and** its `REFRESHED` is later than the end of step 3: an entry refreshes once an hour, and until then `True` still speaks of the push before the upgrade. Every ExternalSecret of both regions is Ready.
+
+**No failover until both regions have the release and every shared entry is ready.** Do not start a planned move of a primary between step 1 and the end of step 4: the region that takes over would begin to write with the earlier token into a store that refuses it, and a value that has not arrived yet would be missing there. When the writing region is lost in that time, the other one takes over with the values it holds; bring it to the release before the lost region returns.
+
+**An entry that stays not Ready.** `kubectl -n <namespace> describe pushsecret <name>` gives the store's words. `permission denied` in the hour after the upgrade: the region that writes does not have the release yet, or the login there is from before it; it is renewed every 15 minutes. When the Secret `openbao-peer-push-token` is missing in the namespace, the namespace is neither one of an Organization (label `openova.io/organization`) nor listed in `peerStores.pushNamespaces` of `bp-external-secrets-stores`. An empty list there serves the namespaces of the Organizations alone.
+
+### 2.44 A machine the Sovereign did not create joins as a worker
+
+An owner's machine, a bare-metal server of another processor architecture for example, works in the cluster as a `MachineWorker` (`docs/adr/0076-a-given-machine-joins-as-a-worker-with-a-secret-that-ends.md`). The machine is enrolled first: it is a Machine of class `host` or `virtual-machine`, reached over SSH, with the platform's login on it.
+
+> **State today:** the machine is read and judged, and its join is refused with the reason `JoinSecretNotAvailable`. A machine gets a join secret made for it alone, which ends within a day, and no part of the platform makes one yet. It never gets the lasting secret of the cluster's own agents, and nobody puts one there by hand.
+
+**Before the order**
+
+- Ubuntu 22.04 or 24.04 with systemd and cgroup v2, `x86_64` or `aarch64`, at least 2 processors, 3500 MiB of memory and 30 GiB free under `/var/lib`, and never a node of another cluster.
+- The machine reaches a server of the cluster on port 6443, the Sovereign's registry, which gives it the installer of K3s as it does to every node, and the release of K3s on `github.com`, which has the program; the nodes and the machine reach each other on the ports of the cluster's network. The platform opens no firewall for it.
+- In a Sovereign of two regions the order stands in the folder of both. Each region has its own SSH authority, and the machine trusts the one of the region it shall work in; the other region says that it cannot log in. A machine that trusts both works in the region that claims it first, and the other says `BelongsToAnotherCluster`.
+
+**Order and remove.** In the console, **Machine operations**, tab **Workers**: add a worker with the name its Node gets and the machine in `machineRef`. The file goes into Git and Flux makes the object. **Remove** there takes the machine out again. Do not delete the object or the Node by hand.
+
+**Which workloads run there.** The Node has the taint `machines.openova.io/joined=true:NoSchedule` and the label `machines.openova.io/joined=<name>`. A workload asks for the machine with both:
+
+```yaml
+nodeSelector: {kubernetes.io/arch: arm64, machines.openova.io/joined: <name>}
+tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSchedule}]
+```
+
+**What the state says** (`kubectl -n catalyst-infra get machineworkers`; the sentence is in the condition `Ready`):
+
+| Phase | Reason | What to do |
+|---|---|---|
+| Refused | `MachineNotFound`, `MachineNotEnrolled`, `MachineNotEligible` | Enrol the machine, or release it from its quarantine. |
+| Refused | `AddressNotAccepted` | The platform checks the address of a given machine before it connects to it. Correct the address of the Machine. |
+| Refused | `MachineTaken`, `NodeNameTaken` | Another worker has this machine, or a Node has this name. Remove one, or choose another name. |
+| Refused | `SystemNotSupported`, `ArchitectureNotSupported`, `ToolsMissing`, `RoomTooSmall`, `BelongsToAnotherCluster`, `ClusterNotReached`, `RegistryNotReached`, `ReleaseNotReached` | The sentence says what was read. Nothing was changed on the machine. It is read again every 30 minutes. |
+| Refused | `RegistryNotLocal`, `JoinSecretNotAvailable` | The Sovereign is not ready to take a machine; nothing on the machine helps. |
+| Checking, Joining | `Running`, `RunFailed`, `MachineBusy` | Wait: a run that broke off is finished by the next one, ten minutes later. |
+| Joining, NotReady | `NodeNotRegistered`, `NodeNotReady`, `NodePartsNotReady`, `NodeOfAnotherMachine` | Read the sentence: it names the parts that are missing. On the machine `journalctl -u k3s-agent`. |
+| Removing | `WorkloadsMoving` | A disruption budget holds the named Pods. Give their Application another replica elsewhere; the removal goes on by itself. |
+| Removing | `RunFailed` | The machine does not answer or a step failed. It is asked again until a run on it says that nothing is left. "A volume is still mounted at" a path, or a path below `/run/cilium` "is still mounted": the agent is stopped and does not start again, no file on that path and no file of K3s was removed; restart the machine, the removal goes on by itself. |
+
+**What a removal does:** the Node takes no new Pods, its Pods are evicted, the agent and every file of the cluster go off the machine, the Node and the join secret are deleted, and last the login of the platform goes. A Pod without a controller is not made again elsewhere, and data on a volume that lives on the machine's own disk goes with it: move it first. Kernel state that only a restart clears, packet-filter rules for example, stays until the machine restarts.
+
+**A machine that never answers again** keeps its `MachineWorker` in Removing; its Node is gone already. When the machine is destroyed, delete its Machine from the source that lists it: the `MachineWorker` then goes, and nothing was read on the machine. When the Machine is deleted while its Node still answers, the Pods move away first, as their disruption budgets allow; then the Node goes, and the files of the cluster and the login of the platform stay on the machine.
 
 ## §3 — Blueprint authoring
 
@@ -4414,8 +4523,7 @@ A cluster provisioned before the trust-root changes (the mothership, or any kept
 4. new server and agent join values;
 5. the static seal key on the control-plane nodes, OpenBao 2.7 with a seal migration, a new recovery key encrypted to the sovereign-admin's OpenPGP key and proved by OpenBao's verification, the old root token revoked (and the revocation proved) before its Secret goes, and the Secrets of the old trust root deleted;
 6. the new values written into the tofu state (`tofu import` with a placeholder id, then `tofu state pull`, the value set in the pulled state, `tofu state push -` from stdin: no value is an argument; `bcrypt_hash` is set to null), then the local copies shredded;
-7. the Keycloak client-secret salt (with `-final-region`); the salt in force before it stays in `<work dir>/<region>-keycloak-salt-old` until sign-on is verified;
-8. the check of `check-live-trust-root`, and every ExternalSecret synced.
+7. the check of `check-live-trust-root`, and every ExternalSecret synced.
 
 **Before the first run**: k3s v1.33.10 or later on every node (SOV-721); the tofu working directory initialised with the new module; a work directory of mode 0700 on the sovereign-admin's machine; the rendered seal-config ConfigMap of the OpenBao chart as `-policy-file`; the sovereign-admin's OpenPGP public key, binary in base64, as `-recovery-pgp-key`.
 
@@ -4429,7 +4537,7 @@ go run ./cmd/sec-migrate-existing-sovereign -kubeconfig <file> -context <region 
   -policy-file <file> -recovery-pgp-key <file> -dry-run
 ```
 
-Then the same command without `-dry-run`. Exit status 0 is done, 1 a failure (run again after the cause is repaired; finished steps are skipped), 2 a refused command line, 3 a pause that names what the sovereign-admin does next: deliver the new OpenBao chart; decrypt the new recovery key (`jq -r '.keys_base64[0]' <region>-recovery-keys.json | base64 -d | gpg -d > <region>-recovery-key`, mode 0600) and run again, which presents it to OpenBao's verification; or sign on through every Keycloak client and run again with `-sign-on-verified`, or with `-sign-on-failed` to put the salt before the step back without an etcd restore. Run each region in turn without `-final-region`; while one region waits for its recovery key, the other regions may be migrated. `-final-region` goes only to the region that finishes last, after every other region of the cluster has finished: that region writes the salt into the tofu state and then shreds `<work dir>/keycloak-salt`, the salt file the regions share, so a run that carries `-final-region` is refused before it changes anything while another region has not finished (a region that waits for its recovery key has not finished), and the refusal names those regions. A region that never ran has no state in the work directory, so the run cannot refuse on its account: run every other region to its end first. A second run of a finished region changes nothing. A run lost at any point of the recovery-key rotation is run again: OpenBao keeps the recovery key in force until the verification, so the run either verifies the key in custody, starts the rotation again, or proves that the key in custody is the one in force. SIGINT or SIGTERM releases the lock of the work directory and ends the run with exit status 130. No secret value is printed: every value the run reads or makes is redacted from its output and errors.
+Then the same command without `-dry-run`. Exit status 0 is done, 1 a failure (run again after the cause is repaired; finished steps are skipped), 2 a refused command line, 3 a pause that names what the sovereign-admin does next: deliver the new OpenBao chart; or decrypt the new recovery key (`jq -r '.keys_base64[0]' <region>-recovery-keys.json | base64 -d | gpg -d > <region>-recovery-key`, mode 0600) and run again, which presents it to OpenBao's verification. Run each region in turn; while one region waits for its recovery key, the other regions may be migrated. A second run of a finished region changes nothing. A run lost at any point of the recovery-key rotation is run again: OpenBao keeps the recovery key in force until the verification, so the run either verifies the key in custody, starts the rotation again, or proves that the key in custody is the one in force. SIGINT or SIGTERM releases the lock of the work directory and ends the run with exit status 130. No secret value is printed: every value the run reads or makes is redacted from its output and errors.
 
 **Points of no return**, in step order (each one is final once its step is done):
 
@@ -4438,9 +4546,7 @@ Then the same command without `-dry-run`. Exit status 0 is done, 1 a failure (ru
 3. step 5, the seal migration: the old unseal keys no longer unseal; the way back is the raft snapshot of step 1;
 4. step 5, the recovery-key verification: the old recovery key stops at that moment, and `<region>-recovery-keys.json` holds the only copy of the new one;
 5. step 5, the revocation of the old root token: final; a new root token is made from the recovery key through OpenBao's `sys/generate-root`;
-6. step 5, the deletion of the Secrets of the old trust root, and step 6, the shred of the local copies: the values exist only in the snapshots of step 1 and in the tofu state;
-7. step 7, `-sign-on-verified`: the salt before the step is shredded; until then `-sign-on-failed` puts it back;
-8. step 7 of the region that carries `-final-region`, with `-sign-on-verified`: the shared salt file `<work dir>/keycloak-salt` is shredded, and no region can take its salt step after it; that is why the run refuses `-final-region` while another region of the cluster has not finished, one that waits for its recovery key included.
+6. step 5, the deletion of the Secrets of the old trust root, and step 6, the shred of the local copies: the values exist only in the snapshots of step 1 and in the tofu state.
 
 **Check**, at any time, read only: `go run ./cmd/check-live-trust-root [-node-exec "ssh -l root" -node-exec-quote] <kubeconfig> [context ...]` checks the current context, or each context named, and exits 1 while one is not migrated.
 

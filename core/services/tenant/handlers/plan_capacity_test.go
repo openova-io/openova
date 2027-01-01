@@ -5,12 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"sync/atomic"
 	"testing"
 
 	"github.com/openova-io/openova/core/services/tenant/catalog"
-	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
 // offerDoc is a committed offer as billing serves it on GET /billing/offer:
@@ -150,7 +148,7 @@ func TestPlanAllows_AnOldCatalogIDWithoutPackageSKUNamesTheWayOut(t *testing.T) 
 		t.Fatalf("status = %d, want 409", rec.Code)
 	}
 	body := decode(t, rec)
-	want := "The plan of this organization is not a plan of the offer; an owner or admin of the organization sets a plan of the offer with PUT /api/organizations/{id}."
+	want := "The plan of this organization is not a plan of the offer; an order or a sovereign-admin sets a plan of the offer."
 	if body["error"] != "plan-unknown" || body["message"] != want {
 		t.Fatalf("body = %v, want plan-unknown with the message %q", body, want)
 	}
@@ -240,84 +238,3 @@ func TestPlanSlug_TheStoredFormIsTheSlug(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
-
-// PUT /organizations/{id} stores a plan of the offer as its slug, with the
-// other fields of the body.
-func TestApplyOrgUpdate_APlanOfTheOfferIsStoredAsItsSlug(t *testing.T) {
-	srv, _ := offerServer(t, http.StatusOK, offerDoc)
-	h := &Handler{Offer: catalog.NewOffer(srv.URL)}
-
-	for in, want := range map[string]string{"plan.M": "m", "s": "s"} {
-		row := &store.Tenant{Name: "Old", PlanID: oldCatalogID}
-		rec := httptest.NewRecorder()
-		if !updateRow(h, rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr(in)}) {
-			t.Fatalf("plan_id %q of the offer was refused: %d %s", in, rec.Code, rec.Body.String())
-		}
-		if row.PlanID != want || row.Name != "New" {
-			t.Fatalf("plan_id %q: record = {Name:%q PlanID:%q}, want {Name:New PlanID:%q}", in, row.Name, row.PlanID, want)
-		}
-	}
-}
-
-// PUT /organizations/{id} with a plan_id that is not a plan of the offer
-// answers 422 plan-unknown, and the record UpdateOrg would write is left as
-// stored: no field of the body is applied.
-func TestApplyOrgUpdate_AnUnknownPlanIs422AndNothingIsWritten(t *testing.T) {
-	srv, _ := offerServer(t, http.StatusOK, offerDoc)
-	h := &Handler{Offer: catalog.NewOffer(srv.URL)}
-
-	for _, in := range []string{oldCatalogID, "bundle.s", "xxl"} {
-		row := &store.Tenant{Name: "Old", PlanID: "s"}
-		before := *row
-		rec := httptest.NewRecorder()
-		if updateRow(h, rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr(in)}) {
-			t.Fatalf("plan_id %q is not a plan of the offer and the update went on", in)
-		}
-		if rec.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("plan_id %q: status = %d, want 422", in, rec.Code)
-		}
-		if body := decode(t, rec); body["error"] != "plan-unknown" {
-			t.Fatalf("plan_id %q: body = %v, want error plan-unknown", in, body)
-		}
-		if !reflect.DeepEqual(*row, before) {
-			t.Fatalf("plan_id %q: the record changed on a refusal: %+v", in, *row)
-		}
-	}
-}
-
-// PUT /organizations/{id} with a plan_id while the offer cannot be read
-// answers 502, and the record is left as stored.
-func TestApplyOrgUpdate_AnUnreachableOfferIs502AndNothingIsWritten(t *testing.T) {
-	down, _ := offerServer(t, http.StatusServiceUnavailable, `{"error":"offer-unavailable"}`)
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
-
-	for name, h := range map[string]*Handler{
-		"offer 503":           {Offer: catalog.NewOffer(down.URL)},
-		"billing unreachable": {Offer: catalog.NewOffer(closed.URL)},
-		"no offer reader":     {},
-	} {
-		row := &store.Tenant{Name: "Old", PlanID: oldCatalogID}
-		before := *row
-		rec := httptest.NewRecorder()
-		if updateRow(h, rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr("s")}) {
-			t.Fatalf("%s: the update went on without the offer", name)
-		}
-		if rec.Code != http.StatusBadGateway {
-			t.Fatalf("%s: status = %d, want 502", name, rec.Code)
-		}
-		if !reflect.DeepEqual(*row, before) {
-			t.Fatalf("%s: the record changed on a refusal: %+v", name, *row)
-		}
-	}
-}
-
-// updateRow is what UpdateOrg does with a body: the plan is checked, and only
-// then the fields are applied to the record.
-func updateRow(h *Handler, rec *httptest.ResponseRecorder, row *store.Tenant, body orgUpdate) bool {
-	planID, ok := h.checkOrgPlan(context.Background(), rec, body)
-	if ok {
-		body.applyTo(row, planID)
-	}
-	return ok
-}

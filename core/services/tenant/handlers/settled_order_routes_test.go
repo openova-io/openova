@@ -37,7 +37,7 @@ type routeWalk struct {
 }
 
 var (
-	create = routeWalk{body: `{"slug":"acme","name":"Acme"}`, says: []string{"none", statusPendingPayment}}
+	create = routeWalk{body: `{"slug":"acme","name":"Acme","plan_id":"s"}`, says: []string{"none", statusPendingPayment}}
 	update = routeWalk{body: `{"name":"Acme Two","status":"provisioning"}`}
 	invite = routeWalk{body: `{"email":"new@one.example","role":"member","user_id":"u-3"}`}
 	add    = routeWalk{body: `{"slug":"wordpress"}`}
@@ -62,6 +62,7 @@ var walkedRoutes = map[string]routeWalk{
 	"DELETE /tenant/orgs/{id}/members/{userId}":             {},
 	"POST /organizations/{id}/apps":                         add,
 	"POST /tenant/orgs/{id}/apps":                           add,
+	"POST /tenant/orgs/{id}/order-check":                    {body: `{"package_sku":"plan.m","change":{"remove_apps":[]}}`},
 	"DELETE /organizations/{id}/apps/{slug}":                {},
 	"DELETE /tenant/orgs/{id}/apps/{slug}":                  {},
 	"DELETE /tenant/admin/tenants/{id}":                     {},
@@ -73,7 +74,6 @@ var walkedRoutes = map[string]routeWalk{
 	"GET /organizations/{id}/members":                       {},
 	"GET /tenant/orgs/{id}/members":                         {},
 	"GET /organizations/{id}/apps/{slug}/uninstall-preview": {},
-	"GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview":   {},
 	"GET /organizations/{id}/backing-services":              {},
 	"GET /organizations/{id}/app-statuses":                  {},
 	"GET /tenant/internal/tenants/{id}/subdomain":           {},
@@ -94,6 +94,8 @@ var walkedRoutes = map[string]routeWalk{
 	"PUT /tenant/admin/tenants/{id}/status": {
 		body: `{"status":"provisioning"}`, starts: everyLaunch, says: everyLaunch,
 	},
+	"GET /tenant/internal/tenants/{id}/orders/{order}/withdraw":  {},
+	"POST /tenant/internal/tenants/{id}/orders/{order}/withdraw": {},
 }
 
 // An Organization starts only when its order is settled, whichever route asks:
@@ -146,9 +148,9 @@ func TestEveryRouteStartsAnOrganizationOnlyForASettledOrder(t *testing.T) {
 // settlement starts it once.
 func TestAnOrderedOrganizationStartsAtItsSettlement(t *testing.T) {
 	for _, body := range []string{
-		`{"slug":"acme","name":"Acme"}`,
-		`{"slug":"acme","name":"Acme","defer_launch":false}`,
-		`{"slug":"acme","name":"Acme","defer_launch":true}`,
+		`{"slug":"acme","name":"Acme","plan_id":"s"}`,
+		`{"slug":"acme","name":"Acme","plan_id":"s","defer_launch":false}`,
+		`{"slug":"acme","name":"Acme","plan_id":"s","defer_launch":true}`,
 	} {
 		db := &fakeDatabase{}
 		service, starts := serviceOver(t, db, false)

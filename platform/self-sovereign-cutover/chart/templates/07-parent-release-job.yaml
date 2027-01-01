@@ -1,39 +1,16 @@
 {{- /*
 Step 07 - parent-release (SOV-435).
 
-The command is parent-release of the platform's sovereign-ops image (core/cmd/sovereign-ops/internal/release). It runs
-after ownership-pivot and before egress-block-test, and ends the parent's hold on the Sovereign in five sub-steps it
-records in the cutover's status ConfigMap (release.<name>: done):
-
-  credential-revoke  the plan gate and a probe of the own key. Mode supplied ends
-                     no key and reads one of the Sovereign in every region's
-                     bootstrap Secret. Mode minted puts the own key there, waits
-                     for the drivers (bringup) and revokes the bootstrap key.
-                     Each further cloud is asked for its own key first.
-  access-revoke      each further region gets the installation's own login
-                     region-peer (kept in OpenBao) and is reached with it; then
-                     parent-bootstrap goes in every region and handover-peer in
-                     each further one, which must refuse the parent's login.
-                     On more than one cloud, what the creation opened for the
-                     parent is closed on each and read back.
-  session-key-renew  the console API makes a new key for its sessions: one signed
-                     before is refused in every region.
-  release-call       one call to the parent's finalise endpoint with the custody
-                     bundle's release token, once every cloud's state is planned
-                     in the own bucket and, on more than one, every cloud
-                     accepts the own key; the custody report is stored in OpenBao
-                     and a key the parent goes on knowing is marked as shared.
-  custody-proof      the bootstrap key is rejected (mode minted), no account of
-                     the parent is left in any region, its report holds nothing
-                     and no Secret carries a parent credential. Only then is
-                     custodyHolder: self written. The custody bundle is kept
-                     for the cutover's retry and its trigger until the chain is
-                     complete: custodyBundleDeletionOwed records the deletion.
+The command is parent-release of the platform's sovereign-ops image. It runs after ownership-pivot and before
+egress-block-test, and ends the parent's hold on the Sovereign in five sub-steps it records in the cutover's status
+ConfigMap (release.<name>: done): credential-revoke, access-revoke, session-key-renew, release-call, custody-proof.
+What each one does and proves is written once, at the head of core/cmd/sovereign-ops/internal/release/release.go.
 
 A failure before release-call leaves the hand-over where it was, and a repeat run continues from the first sub-step that
 does not hold. The step reads the bootstrap cloud key through the API server into memory (the Secret is in flux-system)
 and the peer regions' kubeconfigs from the optional Secret of secondaryRegions.kubeconfigSecretName; every other value
-comes from OpenBao, logged in with the token of audience openbao of the sovereign-ops ServiceAccount (rbac.yaml). Its
+comes from OpenBao, logged in with the token of audience openbao of the sovereign-ops ServiceAccount (rbac.yaml).
+OpenTofu reads the states, as in ownership-pivot, so the bucket's key pair, the volumes and the sizes are that step's. Its
 last line is the result line {"command","result","evidence","error"}; exit 75 means a transient failure.
 */ -}}
 {{- $deadline := add (int .Values.stepTimeouts.parentReleaseSeconds) (int .Values.stepTimeouts.parentReleasePropagateSeconds) }}
@@ -69,9 +46,12 @@ data:
           - parent-release
           - --status-configmap={{ .Values.status.configMapName }}
           - --workdir=/work
+          - --tree-dir=/tree
+          - --tofu-cli-config=/etc/opentofu/cli/.tofurc
           - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr | default (include "ssc.openbao.address" $) }}
           - --openbao-role={{ .Values.ownershipPivot.serviceAccountName }}
           - --openbao-jwt=/var/run/secrets/openbao/token
+          - --bucket-credentials-secret=flux-system/{{ .Values.ownershipPivot.objectStorageSecretName }}
           - --bootstrap-credentials-secret=flux-system/{{ .Values.ownershipPivot.cloudCredentialsSecretName }}
           - --kubeconfig-dir=/secondary-kubeconfigs
           - --peer-kubeconfigs-secret={{ .Values.secondaryRegions.kubeconfigSecretName }}
@@ -81,13 +61,16 @@ data:
           - {name: CATALYST_API_TOKEN_FILE, value: /var/run/secrets/catalyst-api/token}
         volumeMounts:
           - {name: work, mountPath: /work}
+          - {name: tree, mountPath: /tree}
+          - {name: tofu-cli, mountPath: /etc/opentofu/cli, readOnly: true}
+          - {name: tofu-oci-login, mountPath: /etc/opentofu/oci, readOnly: true}
           - {name: catalyst-api-token, mountPath: /var/run/secrets/catalyst-api, readOnly: true}
           - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
           - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
           - {name: openbao-listener-ca, mountPath: /etc/openbao-listener-ca, readOnly: true}
         resources:
-          requests: { cpu: 50m, memory: 64Mi }
-          limits:   { memory: 256Mi }
+          requests: { cpu: 100m, memory: 512Mi, ephemeral-storage: 1Gi }
+          limits:   { memory: 2Gi }
         securityContext:
           runAsNonRoot: true
           allowPrivilegeEscalation: false
@@ -96,7 +79,10 @@ data:
             drop: ["ALL"]
     volumes:
       - name: work
-        emptyDir: {medium: Memory, sizeLimit: 16Mi}
+        emptyDir: {medium: Memory, sizeLimit: 512Mi}
+      - {name: tree, emptyDir: {sizeLimit: 2Gi}}
+      - {name: tofu-cli, configMap: {name: cutover-step-03x-ownership-pivot, items: [{key: .tofurc, path: .tofurc}]}}
+      - {name: tofu-oci-login, secret: {secretName: {{ (first (.Values.imagePullSecrets | default (list (dict "name" "ghcr-pull")))).name }}, optional: true, items: [{key: .dockerconfigjson, path: config.json}]}}
       - {name: openbao-token, projected: {sources: [{serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}}]}}
       {{- /* SEC-639: made for the two routes of the console API this step calls (the audience). */}}
       - {name: catalyst-api-token, projected: {sources: [{serviceAccountToken: {audience: catalyst-parent-release, expirationSeconds: 3600, path: token}}]}}

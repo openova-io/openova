@@ -382,11 +382,11 @@ func TestExpireShredsTheLoginsNobodyEnded(t *testing.T) {
 		}
 	}
 	dir := filepath.Dir(c.store)
-	logins := []string{"mothership-key", "parent-kubeconfig", "owner-mailbox", "run/key/a.yaml", "part-two/mailbox", "part-two/old/r-1.kubeconfig"}
-	stay := []string{"note", "flight/partial_record", "flight/.run"}
+	logins := []string{"mothership-key", "parent-kubeconfig", "owner-mailbox", "run/key/a.yaml", "part-two/mailbox", "part-two/old/r-1.kubeconfig", "standing-run/a.yaml"}
+	stay := []string{"note", "standing/kubeconfig-a", "flight/partial_record", "flight/.run"}
 	outside := filepath.Join(t.TempDir(), "outside")
 	writeFile(t, outside, "x")
-	for _, f := range append([]string{"note"}, logins...) {
+	for _, f := range append([]string{"note", "standing/kubeconfig-a"}, logins...) {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -431,7 +431,7 @@ func TestExpireShredsTheLoginsNobodyEnded(t *testing.T) {
 	if err != nil || string(b) != "x" {
 		t.Errorf("the file a link names was touched: %q, %v", b, err)
 	}
-	if s := out.String(); strings.Count(s, "nobody ended it for 72 hours") != 7 || strings.Contains(s, flightMarker) {
+	if s := out.String(); strings.Count(s, "nobody ended it for 72 hours") != 8 || strings.Contains(s, flightMarker) {
 		t.Errorf("it says %q", s)
 	}
 	// Through the command, as run-workflow.sh calls it; and a machine that never had a flight.
