@@ -258,7 +258,7 @@ func TestWipeOfTwoClouds_RefusedByTheNameOfTheCloudWithoutAccess(t *testing.T) {
 			twoCloudFiles(t, nil)
 			h, dep, root := huaweiAndHetzner(t, "dep-two-clouds-refused")
 			message := refusedWipe(t, callWipeDeployment(h, dep.ID, "", c.body), dep, root, c.field)
-			for _, want := range []string{`no access to the cloud "` + c.cloud + `"`, "in the request (" + c.field + ")", "record", "variables file", c.file, "Nothing was removed"} {
+			for _, want := range []string{`no access to the cloud "` + c.cloud + `"`, "in the request (" + c.field + ")", "record", "the keys kept while it was made or removed", c.file, "Nothing was removed"} {
 				if !strings.Contains(message, want) {
 					t.Errorf("the refusal does not say %q: %s", want, message)
 				}

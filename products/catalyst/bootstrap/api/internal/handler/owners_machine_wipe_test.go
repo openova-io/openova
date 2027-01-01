@@ -138,25 +138,18 @@ func TestValidateCredentials_OwnersServerRejectsTheKey(t *testing.T) {
 		}
 	}()
 	key, _ := omKey(t)
-	for address, want := range map[string]struct {
-		code int
-		says string
-	}{
-		l.Addr().String(): {http.StatusOK, "credentials rejected"},
-		"127.0.0.1:1":     {http.StatusServiceUnavailable, "could not reach"},
-	} {
-		body, err := json.Marshal(map[string]any{"provider": givenserver.Name, "credentials": map[string]string{
-			"server_address": address, "server_host_key": ssh.FingerprintSHA256(host.PublicKey()),
-			"server_key": key, "server_disks": "/dev/disk/by-id/nvme-EXAMPLE",
-			"object_storage_endpoint": "https://s3.example.test", "object_storage_region": "r", "object_storage_bucket": "b",
-			"object_storage_access_key": "a", "object_storage_secret_key": "s",
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if code, got := postValidate(t, string(body)); code != want.code || got.Valid || !strings.Contains(got.Message, want.says) {
-			t.Errorf("%s: got %d %+v, want %d %q", address, code, got, want.code, want.says)
-		}
+	// One that does not answer: no_answer_page_test.go of the adapter.
+	body, err := json.Marshal(map[string]any{"provider": givenserver.Name, "credentials": map[string]string{
+		"server_address": l.Addr().String(), "server_host_key": ssh.FingerprintSHA256(host.PublicKey()),
+		"server_key": key, "server_disks": "/dev/disk/by-id/nvme-EXAMPLE",
+		"object_storage_endpoint": "https://s3.example.test", "object_storage_region": "r", "object_storage_bucket": "b",
+		"object_storage_access_key": "a", "object_storage_secret_key": "s",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, got := postValidate(t, string(body)); code != http.StatusOK || got.Valid || !strings.Contains(got.Message, "credentials rejected") {
+		t.Errorf("got %d %+v, want 200 and the rejected key", code, got)
 	}
 }
 

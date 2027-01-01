@@ -26,6 +26,8 @@
 #                     names of the keys that changed;
 #         init        tofu init, with the engine's provider plugin cache (at most 15 minutes);
 #         plan        tofu plan -detailed-exitcode -lock=false (at most 30 minutes).
+#       No file holds a key of a cloud, and the state is encrypted (ADR-0080): init and plan run
+#       through tfvars-regenerate -run, which gives tofu the keys by its environment.
 #       A deployment on two clouds has one working directory per provider group, <id> and
 #       <id>~r<i>, as the engine keeps them. Each is copied and staged with the module of its
 #       own provider, and init and plan run for each; the steps of another group carry its name
@@ -78,7 +80,7 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 begin() { step="$1"; say "begin $1 $(now)"; }
 finish() { say "end $step $1 $(now)"; }
 lines() { while IFS= read -r l; do say "line $step $l"; done; }
-errors() { grep 'Error: ' "$1" | sed 's/^[^E]*Error: /Error: /' | head -20 | lines; }
+errors() { sed 's/^tfvars-regenerate: /Error: /' "$1" | grep 'Error: ' | sed 's/^[^E]*Error: /Error: /' | head -20 | lines; }
 # drift < plan output: for each object of tofu's "changed outside of OpenTofu" part whose
 # attributes change from an IP address, one action-shaped line naming the object, the IP
 # addresses the state holds and those the cloud reports (none when the object is gone).
@@ -121,18 +123,25 @@ stage() {
   if [ -d "$mod" ]; then cp -R "$mod/." "$dst/" || rc=1; fi
   [ -f "$dst/main.tf" ] || { echo "the module of the commit under test has no main.tf" | lines; rc=1; }
 }
+# keyed <seconds> <command>...: the command in the copy of the provider group $suffix, with the
+# cloud's keys and the key of the state in its environment.
+keyed() {
+  secs="$1"; shift
+  if [ -f "$t/in/providers/_contract/cloudprofile.schema.json" ]; then set -- -providers "$t/in/providers" -- "$@"; else set -- -- "$@"; fi
+  limit "$secs" "$t/in/bin/tfvars-regenerate" -record "$recs/$id.json" -dir "$t/w/$id" -kept "$work/$id" -run "${suffix:--}" "$@"
+}
 # check_plan <suffix>: init and plan in the copy of one provider group.
 check_plan() {
   name="${1:+-${1#?}}"
   begin "init$name"
   cd "$t/w/$id$1" || { finish 1; return; }
-  limit 900 tofu init -input=false -no-color > "$t/out" 2>&1
+  keyed 900 tofu init -input=false -no-color > "$t/out" 2>&1
   rc=$?
   errors "$t/out"
   finish "$rc"
   [ "$rc" = 0 ] || return
   begin "plan$name"
-  limit 1800 tofu plan -detailed-exitcode -lock=false -input=false -no-color > "$t/out" 2>&1
+  keyed 1800 tofu plan -detailed-exitcode -lock=false -input=false -no-color > "$t/out" 2>&1
   rc=$?
   grep -E '^  # .* (will|must) be ' "$t/out" | head -400 | lines
   # An object that only moved has this line alone. Counted apart from the actions, so that no
@@ -146,7 +155,7 @@ check_plan() {
 }
 begin copy
 t="$(mktemp -d "${TMPDIR:-/tmp}/cld-g12.XXXXXX")" || { echo "no temporary directory" | lines; finish 1; exit 0; }
-# The copy holds the state and the credentials: it goes on every way out. A dropped exec stream
+# The copy holds the state and the variables, which hold secrets: it goes on every way out. A dropped exec stream
 # reaches this shell as HUP, or as PIPE at its next write.
 trap 'rm -rf "$t"' EXIT
 trap 'rm -rf "$t"; exit 1' HUP INT PIPE TERM
@@ -345,6 +354,11 @@ self_test() {
 if [ "$1" = -record ] && [ -f "$2" ] && [ "$3" = -groups ]; then
   echo "- fakecloud"; [ -z "${FAKE_PAIR:-}" ] || echo "~r1 othercloud"; exit 0
 fi
+if [ "$5" = -kept ] && [ "$6" = "$CATALYST_TOFU_WORKDIR/0123456789abcdef" ] && [ "$7" = -run ] && [ "$9" = -providers ]; then
+  [ "${FAKE_KEYS:-ok}" = ok ] || { echo "tfvars-regenerate: no place has the cloud's key x"; exit 3; }
+  cd "$4${8#-}" || exit 3
+  shift 11; FAKE_KEYED=yes exec "$@"
+fi
 [ "$1" = -record ] && [ -f "$2" ] && [ "$3" = -dir ] && [ -f "$4/tofu.auto.tfvars.json" ] || { echo "bad arguments $*"; exit 2; }
 [ "$5" = -providers ] && [ -f "$6/_contract/cloudprofile.schema.json" ] && [ -f "$6/_contract/contract.json" ] \
   && [ -f "$6/fakecloud/profile.yaml" ] \
@@ -356,6 +370,7 @@ echo "changed regions"
 EOF
   cat > "$t/bin/tofu" <<'EOF'
 #!/bin/sh
+[ "${FAKE_KEYED:-}" = yes ] || { echo "Error: tofu runs without the keys"; exit 1; }
 case "$1" in
   init)
     [ "$TF_PLUGIN_CACHE_DIR" = "$FAKE_CACHE" ] || { echo "Error: no plugin cache"; exit 1; }
@@ -528,6 +543,7 @@ EOF
   case_run 1 "rule plan: exit code 0 without the line No changes. is FAIL" 'without the line No changes.' FAKE_PLAN=silent
   case_run 1 "rule finish: a step that did not finish is FAIL" 'the step did not finish' FAKE_PLAN=hang
   case_run 1 "rule init: a failed init is FAIL with its error" 'Error: Failed to query available provider packages' FAKE_INIT=fail
+  case_run 1 "rule keys: a cloud's key that no place has is FAIL and is named" "Error: no place has the cloud's key x" FAKE_KEYS=missing
   case_run 1 "rule regenerate: a record the engine refuses is FAIL" 'exit code 3: the engine refuses' FAKE_REGEN=fail
   # A deployment on two clouds: a second provider group with its own directory and module.
   local r1="$eng/tofu/$id~r1" other="$cand/infra/providers/othercloud"

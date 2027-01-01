@@ -48,6 +48,7 @@ func pair(t *testing.T) (string, []string) {
 		}
 	}
 	peers := []string{"", `{"regions":[]}`}
+	sealKeys(t, req)
 	if err := provisioner.WriteGroupTfvars(context.Background(), dirs, peers, req); err != nil {
 		t.Fatalf("WriteGroupTfvars: %v", err)
 	}
@@ -63,16 +64,15 @@ func pair(t *testing.T) (string, []string) {
 }
 
 // TestGroupsRoundTrip: the file of each provider group is written again as it
-// was, the credentials of a cloud, which no record holds, from its own group's
-// file alone.
+// was, and none of them holds a key of a cloud.
 func TestGroupsRoundTrip(t *testing.T) {
 	recordPath, dirs := pair(t)
 	want := make([][]byte, len(dirs))
 	for i, d := range dirs {
 		want[i] = readFile(t, filepath.Join(d, tfvarsName))
 	}
-	if bytes.Contains(want[0], []byte(secondCloudKey)) || !bytes.Contains(want[1], []byte(secondCloudKey)) {
-		t.Fatal("the second cloud's key must be in the second group's file and in no other")
+	if all := bytes.Join(want, nil); bytes.Contains(all, []byte(secondCloudKey)) || bytes.Contains(all, []byte("test-huawei-access-key")) {
+		t.Fatal("a file of the deployment holds a key of a cloud")
 	}
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"-record", recordPath, "-dir", dirs[0]}, &stdout, &stderr); code != 0 {
