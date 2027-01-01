@@ -12,7 +12,7 @@ import (
 // first Register.
 func TestDay2CancelRegistry_ZeroValueUsable(t *testing.T) {
 	var r day2CancelRegistry
-	ctx, cancel := r.Register(context.Background(), "tenant-a", "job-1")
+	ctx, cancel := r.Register(context.Background(), "tenant-a", "id-a", "job-1")
 	t.Cleanup(cancel)
 	if ctx == nil {
 		t.Fatal("Register returned nil context")
@@ -28,14 +28,14 @@ func TestDay2CancelRegistry_ZeroValueUsable(t *testing.T) {
 // that tenant observes ctx.Done immediately.
 func TestDay2CancelRegistry_CancelAllForCancelsRegistered(t *testing.T) {
 	var r day2CancelRegistry
-	ctxA, cancelA := r.Register(context.Background(), "tenant-x", "job-1")
+	ctxA, cancelA := r.Register(context.Background(), "tenant-x", "id-x", "job-1")
 	t.Cleanup(cancelA)
-	ctxB, cancelB := r.Register(context.Background(), "tenant-x", "job-2")
+	ctxB, cancelB := r.Register(context.Background(), "tenant-x", "id-x", "job-2")
 	t.Cleanup(cancelB)
-	ctxOther, cancelOther := r.Register(context.Background(), "tenant-y", "job-3")
+	ctxOther, cancelOther := r.Register(context.Background(), "tenant-y", "id-y", "job-3")
 	t.Cleanup(cancelOther)
 
-	if n := r.CancelAllFor("tenant-x"); n != 2 {
+	if n := r.CancelAllFor("tenant-x", "id-x"); n != 2 {
 		t.Fatalf("CancelAllFor returned %d, want 2", n)
 	}
 
@@ -57,7 +57,7 @@ func TestDay2CancelRegistry_CancelAllForCancelsRegistered(t *testing.T) {
 	}
 
 	// Subsequent CancelAllFor on same slug is a no-op.
-	if n := r.CancelAllFor("tenant-x"); n != 0 {
+	if n := r.CancelAllFor("tenant-x", "id-x"); n != 0 {
 		t.Fatalf("second CancelAllFor returned %d, want 0", n)
 	}
 }
@@ -66,9 +66,9 @@ func TestDay2CancelRegistry_CancelAllForCancelsRegistered(t *testing.T) {
 // path after CancelAllFor has already evicted the entry.
 func TestDay2CancelRegistry_UnregisterIsIdempotent(t *testing.T) {
 	var r day2CancelRegistry
-	_, cancel := r.Register(context.Background(), "tenant-z", "job-1")
+	_, cancel := r.Register(context.Background(), "tenant-z", "id-z", "job-1")
 	t.Cleanup(cancel)
-	r.CancelAllFor("tenant-z")
+	r.CancelAllFor("tenant-z", "id-z")
 	// Previously-registered Unregister must not panic.
 	r.Unregister("tenant-z", "job-1")
 	// And a never-registered pair must also no-op.
@@ -87,14 +87,14 @@ func TestDay2CancelRegistry_ConcurrentRegisterCancel(t *testing.T) {
 	for i := 0; i < N; i++ {
 		go func(i int) {
 			defer wgReg.Done()
-			ctx, cancel := r.Register(context.Background(), "tenant-c", jobID(i))
+			ctx, cancel := r.Register(context.Background(), "tenant-c", "id-c", jobID(i))
 			_ = cancel
 			ctxs[i] = ctx
 		}(i)
 	}
 	wgReg.Wait()
 
-	if n := r.CancelAllFor("tenant-c"); n != N {
+	if n := r.CancelAllFor("tenant-c", "id-c"); n != N {
 		t.Fatalf("CancelAllFor returned %d, want %d", n, N)
 	}
 	for i, ctx := range ctxs {

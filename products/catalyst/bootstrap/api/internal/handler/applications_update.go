@@ -43,7 +43,6 @@ import (
 
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
-	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
@@ -51,6 +50,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regionpin"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/typedparams"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
 )
 
@@ -514,7 +514,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		// existing parameters are already reconciled and the controller
 		// will surface drift on next pass.
 		if body.Parameters != nil {
-			rep, vErr := validate.Parameters(instances.ConfigSchema(bp.Raw), body.Parameters)
+			rep, vErr := typedparams.Of(bp.Raw).Judge(bpName, body.Parameters, cur)
 			if vErr != nil {
 				writeJSON(w, http.StatusBadGateway, map[string]string{
 					"error":  "blueprint-schema-malformed",
@@ -539,7 +539,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 			bp, fetchErr := h.catalogClient.GetVersion(r.Context(), bpName, bpVersion, applicationSessionToken(r))
 			if fetchErr == nil && bp != nil {
 				target = bp.Raw
-				rep, vErr := validate.Parameters(instances.ConfigSchema(bp.Raw), body.Parameters)
+				rep, vErr := typedparams.Of(bp.Raw).Judge(bpName, body.Parameters, cur)
 				if vErr == nil && !rep.Valid {
 					// Parameters failed Blueprint.spec.configSchema, so
 					// the transport says 400. The CR is NOT persisted on
@@ -1061,7 +1061,7 @@ func (h *Handler) handleApplicationChangePreview(w http.ResponseWriter, r *http.
 	}
 
 	// Hand off to the install-preview renderer via the shared helper.
-	resp, status, perr := h.renderApplicationPreview(r, target)
+	resp, status, perr := h.renderApplicationPreview(r, target, cur)
 	if perr != nil {
 		writeJSON(w, status, perr)
 		return

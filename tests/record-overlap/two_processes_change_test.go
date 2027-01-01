@@ -121,11 +121,11 @@ func TestTwoApplicationChangesInTwoProcessesBothStay(t *testing.T) {
 	for range rounds {
 		o := newOrganization(t, one, active)
 		atOnce(func() {
-			if err := one.AtomicAppendApps(ctx, o.ID, []string{"second"}, map[string]string{"second": "installing"}); err != nil {
+			if err := changeApp(ctx, one, o.ID, "second", "installing"); err != nil {
 				t.Error(err)
 			}
 		}, func() {
-			if err := other.SetAppState(ctx, o.ID, unpaidApp, "installed"); err != nil {
+			if err := changeApp(ctx, other, o.ID, unpaidApp, "installed"); err != nil {
 				t.Error(err)
 			}
 		})

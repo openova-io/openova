@@ -99,7 +99,8 @@ metadata:
     # then fails the audience check with 401 "invalid audience" (caught live on
     # otech62, 2026-05-03). Reloader rolls the Deployment when those resources
     # land, fixing the race without requiring strict Flux dependsOn ordering.
-    configmap.reloader.stakater.com/reload: "sovereign-fqdn"
+    # notification-offer (ADR-0044): the offer below arrives or changes the same way.
+    configmap.reloader.stakater.com/reload: "sovereign-fqdn,notification-offer"
     # catalyst-gitea-token (CTL-801): it also holds the admin credential of the follower copy.
     secret.reloader.stakater.com/reload: "handover-jwt-public,catalyst-gitea-token"
 spec:
@@ -195,16 +196,28 @@ spec:
           env:
             - name: PORT
               value: "8080"
-            # The notification service of a parent (ADR-0044) — off here:
-            # an empty value registers no caller and offers nothing.
+            # The notification service of a parent (ADR-0044). Both addresses
+            # come from the ConfigMap notification-offer of this namespace:
+            # url, where this API reaches the service, and publicURL
+            # (https://<host>), where the children do. Without the ConfigMap
+            # no caller is registered and nothing is offered. A Pod reads it
+            # when it starts; Reloader restarts it when the ConfigMap changes.
             - name: CATALYST_NOTIFICATION_URL
-              value: ""
+              valueFrom:
+                configMapKeyRef:
+                  name: notification-offer
+                  key: url
+                  optional: true
             # ADR-0045: only an API with a parent names its token here. Empty:
             # this one sends no sign-in code through a parent.
             - name: CATALYST_NOTIFICATION_TOKEN_FILE
               value: ""
             - name: CATALYST_NOTIFICATION_PUBLIC_URL
-              value: ""
+              valueFrom:
+                configMapKeyRef:
+                  name: notification-offer
+                  key: publicURL
+                  optional: true
             - name: NOTIFY_OFFER_DOMAIN
               value: ""
             - name: NOTIFY_RECORDS_CONFIGMAP
@@ -1689,6 +1702,13 @@ spec:
             - name: catalyst-api-server
               mountPath: /var/run/secrets/catalyst-api-server
               readOnly: true
+            # notification-token (ADR-0044) — this Pod's own service-account
+            # token of audience notification: the Bearer catalyst-api calls
+            # this parent's notification service with
+            # (DefaultTokenFile in internal/notifycallers).
+            - name: notification-token
+              mountPath: /var/run/secrets/openova.io/notification
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
@@ -1746,6 +1766,14 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: catalyst-api-cloud-credentials
+        # notification-token (ADR-0044) — see its volumeMount above.
+        - name: notification-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: notification
+                  expirationSeconds: 3600
+                  path: token
         # SEC-224: the same Secret the CATALYST_KC_* variables above read;
         # optional, as they are, because Catalyst-Zero runs no Keycloak.
         - name: catalyst-api-server

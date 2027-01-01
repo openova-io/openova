@@ -823,6 +823,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			fmt.Sprintf("parameters do not match Blueprint configSchema: %s",
 				strings.Join(rep.Errors, "; ")))
 	}
+	// 6.1. A parameter the schema does not name reaches no chart.
+	refused, standing, uerr := r.unnamedParameters(ctx, app, org, bp, envSpec.OrganizationRef, spec, imageRegistry)
+	if uerr != nil {
+		return r.markDegraded(ctx, app, ReasonGiteaError, fmt.Sprintf("judge the parameters: %v", uerr))
+	}
+	if len(refused) > 0 {
+		return r.markFailed(ctx, app, ReasonInvalid, validate.UnnamedMessage(spec.BlueprintName, refused))
+	}
 
 	// 6.5 (G117.6, Refs #2745) — Topology fan-out resolution.
 	//
@@ -1336,6 +1344,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			return r.markDegraded(ctx, app, ReasonRenderError, werr.Error())
 		}
 	}
+	// Every release runs as the account of its own namespace, on both render
+	// paths. The account is committed first, just before the files.
+	if aerr := topo.SetReleaseAccount(deliveries, app.GetNamespace()); aerr != nil {
+		return r.markDegraded(ctx, app, ReasonRenderError, aerr.Error())
+	}
 	files, ferr := topo.RegionFiles(deliveries)
 	if ferr != nil {
 		return r.markDegraded(ctx, app, ReasonRenderError, ferr.Error())
@@ -1346,6 +1359,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	files, ferr = r.withReleaseFences(ctx, app, bp, spec, deliveries, files)
 	if ferr != nil {
 		return ferr
+	}
+	if err := r.commitReleaseAccount(ctx, app.GetNamespace(), orgSlug, tenantRepo, tenantBranch, files); err != nil {
+		return r.markDegraded(ctx, app, ReasonGiteaError, err.Error())
 	}
 	if governed {
 		// ADR-0015 D8 — the Continuum rides in every region file, and the
@@ -1582,6 +1598,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	regionStatuses = withRegionServing(regionStatuses, serving)
 	if dnsNote != "" {
 		finalMessage = strings.TrimPrefix(finalMessage+"; "+dnsNote, "; ")
+	}
+	if note := standingNote(spec.BlueprintName, standing); note != "" {
+		finalMessage = strings.TrimPrefix(finalMessage+"; "+note, "; ")
 	}
 	su := statusUpdate{
 		Phase:         finalPhase,

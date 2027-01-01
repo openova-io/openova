@@ -440,6 +440,13 @@ run "three_region_mgmt_fsn_hel" {
     ]
   }
 
+  # CTL-827: a second replica of the database operator needs a second worker;
+  # the control plane takes no workload beside a worker.
+  assert {
+    condition     = strcontains(local.control_plane_flux_bootstrap, "CNPG_OPERATORS: \"2\"") && length(local.secondary_region_flux_bootstrap) == 2 && alltrue([for k, b in local.secondary_region_flux_bootstrap : strcontains(b, "CNPG_OPERATORS: \"2\"")])
+    error_message = "A region with two workers must render CNPG_OPERATORS \"2\"."
+  }
+
   assert {
     condition     = length(output.secondary_region_keys) == 2
     error_message = "Three-region payload (mgmt + fsn + hel) must produce exactly 2 secondary regions (regions[1..2])."
@@ -801,6 +808,12 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
   }
 
   # ── Secondary nbg1-1 cloud-init must carry nbg1's own values, NOT hel1's ──
+  # CTL-827: one worker is one machine that takes workloads.
+  assert {
+    condition     = length(local.secondary_region_flux_bootstrap) == 2 && alltrue([for k, b in local.secondary_region_flux_bootstrap : strcontains(b, "CNPG_OPERATORS: \"1\"")])
+    error_message = "A region with one worker must render CNPG_OPERATORS \"1\"."
+  }
+
   assert {
     condition     = strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGION_KEY: nbg1-1")
     error_message = "Secondary nbg1-1 cloud-init must render SOVEREIGN_REGION_KEY=nbg1-1 (the each.key from local.secondary_regions); got primary's value instead."
@@ -1525,7 +1538,7 @@ run "variables_kit_key_reaches_variables_env" {
   command = plan
 
   assert {
-    condition     = var.variables["SOVEREIGN_CNPG_INSTANCES"] == "3" && strcontains(local.control_plane_cloud_init, "\n  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    content: |\n${join("", [for k in sort(keys(var.variables)) : "      ${k}=${var.variables[k]}\n" if !contains(["SOVEREIGN_MODE", "HANDOVER_HOLD_SECONDS", "ORIGIN_REGISTRY_CA_B64", "REGISTRY_PULL_SECRET", "REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "RELEASE_VERSION", "RELEASE_SYNC_SCHEDULE", "DNS_MODE", "DNS_UPSTREAM_API_URL", "MAIL_RELAY_HOST", "MAIL_RELAY_PORT", "MAIL_FROM", "MAIL_RELAY_SECRET", "K3S_UPGRADE_CONCURRENCY", "CLOUD_CREDENTIAL_ROTATION_SCHEDULE", "CLOUD_CREDENTIAL_ROTATION_NONCE", "KURED_START_TIME", "KURED_END_TIME", "KURED_TIME_ZONE"], k)])}\n  - path: /var/lib/catalyst/oci_fetch\n")
+    condition     = var.variables["SOVEREIGN_CNPG_INSTANCES"] == "3" && strcontains(local.control_plane_cloud_init, "\n  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    content: |\n${join("", [for k in sort(keys(var.variables)) : "      ${k}=${var.variables[k]}\n" if !contains(["SOVEREIGN_MODE", "HANDOVER_HOLD_SECONDS", "ORIGIN_REGISTRY_CA_B64", "REGISTRY_PULL_SECRET", "REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "RELEASE_VERSION", "RELEASE_SYNC_SCHEDULE", "DNS_MODE", "DNS_UPSTREAM_API_URL", "MAIL_RELAY_HOST", "MAIL_RELAY_PORT", "MAIL_FROM", "MAIL_RELAY_SECRET", "K3S_UPGRADE_CONCURRENCY", "CLOUD_CREDENTIAL_ROTATION_SCHEDULE", "CLOUD_CREDENTIAL_ROTATION_NONCE", "KURED_START_TIME", "KURED_END_TIME", "KURED_TIME_ZONE"], k)])}  - path: /var/lib/catalyst/oci_fetch\n")
     error_message = "SOV-761, SOV-153 (E3): the kit key SOVEREIGN_CNPG_INSTANCES of variables must reach /var/lib/catalyst/variables.env of the control-plane cloud-init as the line SOVEREIGN_CNPG_INSTANCES=3, beside every key whose value is not its contract default (HANDOVER_AUTO=false), and the 21 keys of this document equal to their default must not be written."
   }
 }
@@ -1915,7 +1928,7 @@ run "seal_key_and_profile_in_each_control_plane" {
 
   assert {
     condition = alltrue([for ud in concat([local.control_plane_cloud_init], values(local.secondary_region_cloud_init)) :
-      can(regex("(?s)\n    for i in \\$\\(seq 60\\); do \\[ -b /dev/sdb \\] && break; sleep 2; done\n.*\n  - \\|\n    \\[ -b /dev/sdb \\] \\|\\| exit 96\n    blkid /dev/sdb >/dev/null 2>&1 \\|\\| mkfs\\.ext4 -q -L catalyst-seal /dev/sdb\n    grep -q catalyst-seal /etc/fstab \\|\\| echo 'LABEL=catalyst-seal /var/lib/catalyst/seal ext4 defaults,nodev,nosuid,noexec 0 2' >>/etc/fstab\n    mkdir -p /var/lib/catalyst/seal && mount /var/lib/catalyst/seal\n    install -d -m 0700 -o 100 -g 1000 /var/lib/catalyst/seal\n    install -m 0400 [^\n]* /var/lib/catalyst/seal/openbao-seal-493ee6f33a535b93\\.key\n", ud))
+      can(regex("(?s)\n    for i in \\$\\(seq 60\\); do \\[ -b /dev/sdb \\] && break; sleep 2; done\n  - \\|\n    \\[ -b /dev/sdb \\] \\|\\| exit 96\n    blkid /dev/sdb >/dev/null 2>&1 \\|\\| mkfs\\.ext4 -q -L catalyst-seal /dev/sdb\n    grep -q catalyst-seal /etc/fstab \\|\\| echo 'LABEL=catalyst-seal /var/lib/catalyst/seal ext4 defaults,nodev,nosuid,noexec 0 2' >>/etc/fstab\n    mkdir -p /var/lib/catalyst/seal && mount /var/lib/catalyst/seal\n    install -d -m 0700 -o 100 -g 1000 /var/lib/catalyst/seal\n    install -m 0400 [^\n]* /var/lib/catalyst/seal/openbao-seal-493ee6f33a535b93\\.key\n", ud))
     ])
     error_message = "CLD-183: the control-plane cloud-init of each region must wait for the seal volume /dev/sdb, stop with exit 96 when it is missing, format it with the label catalyst-seal, mount it at /var/lib/catalyst/seal and only then install the key file there."
   }

@@ -210,10 +210,39 @@ opentelemetry-collector:
                   target_label: namespace
                 - source_labels: [__meta_kubernetes_pod_name]
                   target_label: pod
+      # The metrics port of the continuum controller's pods on this node: is the
+      # loss of a region covered, per database (rule file region-loss.yaml).
+      prometheus/continuum:
+        config:
+          scrape_configs:
+            - job_name: continuum
+              scrape_interval: 30s
+              metrics_path: /metrics
+              kubernetes_sd_configs:
+                - role: pod
+                  namespaces:
+                    names: [catalyst-system]
+                  selectors:
+                    - role: pod
+                      field: "spec.nodeName=${env:OTEL_K8S_NODE_NAME}"
+                      label: "app.kubernetes.io/name=continuum-controller"
+              relabel_configs:
+                - source_labels: [__meta_kubernetes_pod_container_port_number]
+                  regex: "9090"
+                  action: keep
+                - source_labels: [__meta_kubernetes_namespace]
+                  target_label: namespace
+                - source_labels: [__meta_kubernetes_pod_name]
+                  target_label: pod
+              metric_relabel_configs:
+                - source_labels: [__name__]
+                  regex: continuum_region_loss_uncovered
+                  action: keep
       # The metrics port of the platform's database instances on this node
       # (CNPG, 9187): the archiver's state, from which the rules of
       # clusters/_template/sovereign-region/observability/database-archive.yaml
-      # say that a database does not archive. The namespaces are the ones a kit
+      # say that a database does not archive, and the age of the oldest event of
+      # an outbox (event-outbox.yaml beside it). The namespaces are the ones a kit
       # slot installs a database in; the allow file of this namespace
       # (platform/network-policies) opens the port to the same list. The label
       # cluster is the name of the database Cluster.
@@ -313,7 +342,7 @@ opentelemetry-collector:
     service:
       pipelines:
         metrics:
-          receivers: [otlp, prometheus, prometheus/kubelet, prometheus/catalyst-api, prometheus/cnpg]
+          receivers: [otlp, prometheus, prometheus/kubelet, prometheus/catalyst-api, prometheus/cnpg, prometheus/continuum]
           processors: [memory_limiter, batch]
           exporters: [otlp_http/mimir]
         # What the logs pipeline counts, on its way to the same metric store.

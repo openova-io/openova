@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
@@ -19,6 +20,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/shared/respond"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
 // Handler holds dependencies for provisioning HTTP handlers.
@@ -56,14 +58,24 @@ type Handler struct {
 	// (launch.go) and the two provision reads read (provision_reads.go); nil
 	// means Store.
 	Provisions provisionStore
+	// Outbox keeps the events that have to leave (outbox.go); nil means Store.
+	Outbox outboxStore
 
 	// TenantURL is the tenant service, which says who may change an
-	// Organization (caller.go). Empty: DefaultTenantURL.
+	// Organization (caller.go). Empty: orgroutes.DefaultURL.
 	TenantURL string
 
 	// BillingURL is the billing service, which says which order of an
 	// Organization is paid (caller.go). Empty: DefaultBillingURL.
 	BillingURL string
+
+	// InternalReviewer says whose token a call of an internal route carries
+	// (ready_applications.go). nil: each is answered 401.
+	InternalReviewer tokenreview.TokenReviewer
+
+	// ReadCluster reads a path of the Kubernetes API for the internal route.
+	// nil: k8sGet.
+	ReadCluster func(path string) ([]byte, error)
 
 	// day2Cancels tracks in-flight day-2 job wait contexts so tenant.deleted
 	// can preempt them (issue #99). Zero value is ready to use.
@@ -73,6 +85,20 @@ type Handler struct {
 	// workflow did not start because the database failed (launch.go). Zero
 	// value is ready to use.
 	unstarted sync.Map
+
+	// failedDeletions counts the ordered deletions that were not done
+	// (failDeletion); FailedDeletionCount reads it.
+	failedDeletions atomic.Uint64
+	// sending holds one lock per Organization, so that its events leave in their
+	// order (outbox.go). Zero value is ready to use.
+	sending sync.Map
+	// Wake asks RunOutbox for one more look at the outbox. Whoever learns that
+	// the broker or the store is back gives it a notice (main.go).
+	Wake Wake
+	// held says that a waiting event could not be sent (outbox.go).
+	held atomic.Bool
+	// unkept holds the ends the store has not taken yet (outbox.go).
+	unkept unkept
 }
 
 // startRequest is the JSON body of a start: the order the caller has paid.
@@ -626,8 +652,9 @@ func (h *Handler) waitForVclusterApp(ctx context.Context, namespace, appSlug str
 	return fmt.Errorf("app %s not ready in %s after %s", appSlug, namespace, timeout)
 }
 
-// k8sGet makes a GET request to the in-cluster Kubernetes API. It is the only
-// request this service makes to that API: it reads and never writes (CTL-205).
+// k8sGet makes a GET request to the in-cluster Kubernetes API. Beside the review
+// of an internal caller's token it is the only request this service makes to that
+// API: it reads and never writes (CTL-205).
 // The Organization is created through catalyst-api (organization_api.go).
 func (h *Handler) k8sGet(path string) ([]byte, error) {
 	host := os.Getenv("KUBERNETES_SERVICE_HOST")

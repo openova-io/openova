@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1872,6 +1873,16 @@ func TestReconcileTenantConsoleTLS_IssuesCertAndAppendsListener(t *testing.T) {
 	}
 	if secret, _, _ := unstructured.NestedString(cert.Object, "spec", "secretName"); secret != "org-wildcard-tls-acme-omani-homes" {
 		t.Errorf("cert secretName: got %q, want org-wildcard-tls-acme-omani-homes", secret)
+	}
+	// The Secret is copied into the Organization's own namespace and no other.
+	copied, _, _ := unstructured.NestedStringMap(cert.Object, "spec", "secretTemplate", "annotations")
+	if want := map[string]string{
+		"reflector.v1.k8s.emberstack.com/reflection-allowed":            "true",
+		"reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces": "acme",
+		"reflector.v1.k8s.emberstack.com/reflection-auto-enabled":       "true",
+		"reflector.v1.k8s.emberstack.com/reflection-auto-namespaces":    "acme",
+	}; !maps.Equal(copied, want) {
+		t.Errorf("cert secretTemplate annotations: got %v, want %v", copied, want)
 	}
 	if issuer, _, _ := unstructured.NestedString(cert.Object, "spec", "issuerRef", "name"); issuer != "letsencrypt-dns01-prod-own-zone" {
 		t.Errorf("cert issuerRef.name: got %q, want the configured letsencrypt-dns01-prod-own-zone", issuer)

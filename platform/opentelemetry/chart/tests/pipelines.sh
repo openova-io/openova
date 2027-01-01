@@ -14,7 +14,7 @@
 #       the API's pods and the platform's database instances on the node, the
 #       collector's own metrics; no jaeger, no zipkin.
 #       Each pod scrapes its own node only: the kubelet target is the pod's host IP
-#       and the two pod discoveries select the pod's node (O2, O3);
+#       and the three pod discoveries select the pod's node (O2, O3);
 #   C5  the Service keeps its name and exactly the OTLP ports 4317 and 4318, type
 #       ClusterIP, internalTrafficPolicy Local; no container port binds the node, and
 #       the values say so with 0: a null is kept as the upstream default by the Helm 4
@@ -69,7 +69,7 @@ c2() {
   got="$(yq '.service.pipelines | keys | sort | join(",")' "$r")"
   [ "$got" = "logs,metrics,metrics/database_logins,traces" ] || { echo "    pipelines: '$got'"; bad=1; }
   for want in \
-    "metrics|otlp,prometheus,prometheus/kubelet,prometheus/catalyst-api,prometheus/cnpg|memory_limiter,batch|otlp_http/mimir" \
+    "metrics|otlp,prometheus,prometheus/kubelet,prometheus/catalyst-api,prometheus/cnpg,prometheus/continuum|memory_limiter,batch|otlp_http/mimir" \
     "logs|otlp,filelog|memory_limiter,transform/database_logins,batch|otlp_http/loki,count/database_logins" \
     "metrics/database_logins|count/database_logins|memory_limiter,deltatocumulative/database_logins,batch|otlp_http/mimir" \
     "traces|otlp|memory_limiter,batch|otlp_grpc/tempo"; do
@@ -98,13 +98,15 @@ c3() {
 c4() {
   local r="$1" rd="$2" bad=0 got
   got="$(yq '.receivers | keys | sort | join(",")' "$r")"
-  [ "$got" = "filelog,otlp,prometheus,prometheus/catalyst-api,prometheus/cnpg,prometheus/kubelet" ] || { echo "    receivers: '$got'"; bad=1; }
+  [ "$got" = "filelog,otlp,prometheus,prometheus/catalyst-api,prometheus/cnpg,prometheus/continuum,prometheus/kubelet" ] || { echo "    receivers: '$got'"; bad=1; }
   got="$(yq '.receivers.otlp.protocols.grpc.endpoint + " " + .receivers.otlp.protocols.http.endpoint + " " + (.receivers.filelog.include | join(","))' "$r")"
   [ "$got" = '${env:MY_POD_IP}:4317 ${env:MY_POD_IP}:4318 /var/log/pods/*/*/*.log' ] || { echo "    otlp and filelog: '$got'"; bad=1; }
   got="$(yq '.receivers["prometheus/kubelet"].config.scrape_configs[0] | .scheme + " " + .metrics_path + " " + (.static_configs[0].targets | join(","))' "$r")"
   [ "$got" = 'https /metrics/cadvisor ${env:OTEL_K8S_NODE_IP}:10250' ] || { echo "    kubelet scrape: '$got'"; bad=1; }
   got="$(yq '.receivers["prometheus/catalyst-api"].config.scrape_configs[0] | (.kubernetes_sd_configs[0].namespaces.names | join(",")) + " " + .kubernetes_sd_configs[0].selectors[0].field + " " + .kubernetes_sd_configs[0].selectors[0].label + " " + .relabel_configs[0].action + ":" + .relabel_configs[0].regex' "$r")"
   [ "$got" = 'catalyst-system spec.nodeName=${env:OTEL_K8S_NODE_NAME} app.kubernetes.io/name=catalyst-api keep:8080' ] || { echo "    API scrape: '$got'"; bad=1; }
+  got="$(yq '.receivers["prometheus/continuum"].config.scrape_configs[0] | (.kubernetes_sd_configs[0].namespaces.names | join(",")) + " " + .kubernetes_sd_configs[0].selectors[0].field + " " + .kubernetes_sd_configs[0].selectors[0].label + " " + .relabel_configs[0].action + ":" + .relabel_configs[0].regex + " " + .metric_relabel_configs[0].regex' "$r")"
+  [ "$got" = 'catalyst-system spec.nodeName=${env:OTEL_K8S_NODE_NAME} app.kubernetes.io/name=continuum-controller keep:9090 continuum_region_loss_uncovered' ] || { echo "    continuum scrape: '$got'"; bad=1; }
   got="$(yq '.receivers["prometheus/cnpg"].config.scrape_configs[0] | (.kubernetes_sd_configs[0].namespaces.names | join(",")) + " " + .kubernetes_sd_configs[0].selectors[0].field + " " + .kubernetes_sd_configs[0].selectors[0].label + " " + .relabel_configs[0].action + ":" + .relabel_configs[0].regex' "$r")"
   [ "$got" = 'ate-system,chargeback,cnpg,gitea,harbor,newapi,ops-records,org-services,powerdns,powerdns-admin,shared-data spec.nodeName=${env:OTEL_K8S_NODE_NAME} cnpg.io/podRole=instance keep:9187' ] || { echo "    database scrape: '$got'"; bad=1; }
   got="$(yq '.receivers["prometheus/cnpg"].config.scrape_configs[0].relabel_configs | map(select(has("target_label")) | .target_label) | join(",")' "$r")"

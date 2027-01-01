@@ -113,6 +113,7 @@ func apiHarness(t *testing.T, status int, answer string) (*Handler, *fakeCatalys
 	pub := &recordingPublisher{}
 	h := &Handler{
 		Producer:        pub,
+		Outbox:          &memOutbox{},
 		Provisions:      newMemProvisions(),
 		Pool:            orgpool.New("omani.homes", "omani.rest"),
 		SovereignFQDN:   "test.omani.works",

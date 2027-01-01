@@ -87,7 +87,7 @@ func erase(t *testing.T, s *Store, user, address string) (id string, run func())
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 12); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.RequestErasure(ctx, user, "admin")
+	rep, err := s.RequestErasure(ctx, user, "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestEraseCustomer_NothingWritesTheAddressAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	mkCustomer(t, s, "c2")
-	if _, err := s.RequestErasure(ctx, "user-c2", address); err != nil {
+	if _, err := s.RequestErasure(ctx, "user-c2", address, ErasureDetails{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.CreateCustomer(ctx, &Customer{UserID: "user-late", TenantID: "x", Email: address}); err != nil {
@@ -284,6 +284,7 @@ func TestEraseCustomer_NothingWritesTheAddressAgain(t *testing.T) {
 	// every column that may name a person, by a statement of its own. The
 	// request that waits in the outbox keeps its payload: the services need it.
 	mustExec(t, db, `INSERT INTO promo_codes (code, credit_omr) VALUES ('RAW', 1)`)
+	mustExec(t, db, `INSERT INTO order_pay_backs (order_id, requested_by, reason) VALUES ($1, 'user-late', 'his setup failed')`, order.ID)
 	for _, m := range erasureMentions {
 		value, where := "'x "+address+"'", ""
 		if m.json {
@@ -378,7 +379,7 @@ func TestEraseCustomer_ARepeatedRequestKeepsItsUserIDUntilItIsSent(t *testing.T)
 	_, run := erase(t, s, address, address)
 	run()
 	mustExec(t, db, `UPDATE event_outbox SET published_at = now()`)
-	if _, err := s.RequestErasure(ctx, address, "admin"); err != nil {
+	if _, err := s.RequestErasure(ctx, address, "admin", ErasureDetails{}); err != nil {
 		t.Fatal(err)
 	}
 	due, err := s.ListDueOutbox(ctx, 10)
@@ -437,6 +438,43 @@ func TestEraseCustomer_SeesAWriterThatWasUnderWay(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The same for a pay-back that is being written: its reason may name the person.
+func TestEraseCustomer_SeesAPayBackThatWasUnderWay(t *testing.T) {
+	const address = "p1@example.com"
+	s, db, cleanup := freshSchema(t)
+	defer cleanup()
+	ctx := context.Background()
+	id, _ := erase(t, s, "user-1", address)
+	cust, err := s.GetCustomerByUserID(ctx, "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order string
+	if err := db.QueryRow(`INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr) VALUES ($1, 'o', 'm', 1) RETURNING id`, cust.ID).Scan(&order); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`INSERT INTO order_pay_backs (order_id, requested_by, reason) VALUES ($1, 'admin-1', $2)`, order, "asked by "+address); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.EraseCustomer(ctx, id) }()
+	time.Sleep(100 * time.Millisecond)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if text := contents(t, db)["order_pay_backs"]; text == "" || strings.Contains(text, address) {
+		t.Errorf("the pay-backs after the erasure: %q, want a row without the address", text)
 	}
 }
 

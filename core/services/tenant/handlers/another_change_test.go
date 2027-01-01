@@ -61,7 +61,7 @@ func TestWhoeverWaitsForAnotherChangeIsToldSo(t *testing.T) {
 			db := &fakeDatabase{}
 			putWithMembers(t, db, acme(change.status))
 			h, _ := handlerOver(t, db, true)
-			other, err := h.Store.LockOrganization(context.Background(), "t-1")
+			other, err := h.Store.(*store.Store).LockOrganization(context.Background(), "t-1")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +82,7 @@ func TestWhoeverWaitsForAnotherChangeIsToldSo(t *testing.T) {
 			putWithMembers(t, db, acme(change.status))
 			db.put(t, "tenant_changes", map[string]any{"_id": "t-1|1", "tenant_id": "t-1", "n": int64(1), "at": time.Now()})
 			h, _ := handlerOver(t, db, true)
-			other, err := h.Store.LockOrganization(context.Background(), "t-1")
+			other, err := h.Store.(*store.Store).LockOrganization(context.Background(), "t-1")
 			if err != nil {
 				t.Fatal(err)
 			}

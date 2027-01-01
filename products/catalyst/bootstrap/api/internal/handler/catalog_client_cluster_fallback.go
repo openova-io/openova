@@ -336,7 +336,7 @@ func parseBlueprintCRToCatalog(u *unstructured.Unstructured) (*CatalogBlueprint,
 		}
 		bp.Card = card
 	}
-	// `Raw` carries the entire object so instances.ConfigSchema has spec
+	// `Raw` carries the entire object so typedparams.Of has spec
 	// available downstream.
 	rawBytes, err := json.Marshal(u.Object)
 	if err == nil {

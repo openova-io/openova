@@ -103,8 +103,9 @@ func fakeBlueprintInCatalogWithCap(name string, endpoints []map[string]interface
 		Version: "1.0.0",
 		Raw: map[string]interface{}{
 			"spec": map[string]interface{}{
-				"version":   "1.0.0",
-				"endpoints": endpoints,
+				"version":    "1.0.0",
+				"visibility": "listed",
+				"endpoints":  endpoints,
 				"sso": map[string]interface{}{
 					"realm":       "sovereign",
 					"silentLogin": true,
@@ -121,6 +122,16 @@ func fakeBlueprintInCatalogWithCap(name string, endpoints []map[string]interface
 		},
 	}
 	return newFakeCatalog(bp)
+}
+
+// taking gives bp a schema that names the parameters, each with any value.
+func taking(bp *CatalogBlueprint, names ...string) *CatalogBlueprint {
+	named := map[string]interface{}{}
+	for _, n := range names {
+		named[n] = map[string]interface{}{}
+	}
+	bp.Raw["spec"].(map[string]interface{})["configSchema"] = map[string]interface{}{"type": "object", "properties": named}
+	return bp
 }
 
 // newTestHandler returns a Handler with the endpoint deps prewired.

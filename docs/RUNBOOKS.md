@@ -593,7 +593,7 @@ flowchart TD
 
 A fresh install from this tree runs Flux **2.8.8** from the start: cloud-init applies the v2.8.8 `install.yaml` and bp-flux carries the `flux2` chart 2.18.4 (appVersion 2.8.8). Flux 2.8 no longer serves the API versions `v1beta2` and `v2beta2`, so a Sovereign installed on Flux 2.4.0 moves in place **through 2.7, never straight to 2.8** (Flux's upgrade procedure for 2.7 and later). Flux 2.8 needs Kubernetes 1.33 or newer; the 2.10 line needs 1.35 and is not reached from this tree (`docs/ledger/plan/found/CTL-620.md`).
 
-**Move Flux before the Sovereign takes a kit of this tree.** The kit does not move Flux: a Sovereign installed on Flux 2.4.0 keeps that release's HelmRelease definition until a person has done these steps. The definition of Flux 2.4.0 does not declare a field that five slots of the kit use: `spec.healthCheckExprs` (`16a`, `16c` and `16d`), `spec.install.strategy` and `spec.upgrade.strategy` (`27`), and `readyExpr` in `spec.dependsOn` (`81`). That definition refuses such an object in the server-side apply, and one refused object holds back the whole kit, so the Sovereign takes no change from it until step 5. No other slot needs a field that the definition of Flux 2.4.0 lacks; `tests/e2e/bootstrap-kit/helmrelease_definition_test.go` checks every HelmRelease of the kit against both definitions.
+**Move Flux before the Sovereign takes a kit of this tree.** The kit does not move Flux: a Sovereign installed on Flux 2.4.0 keeps that release's HelmRelease definition until a person has done these steps. The definition of Flux 2.4.0 does not declare a field that six slots of the kit use: `spec.healthCheckExprs` (`16`, `16a`, `16c` and `16d`), `spec.install.strategy` and `spec.upgrade.strategy` (`27`), and `readyExpr` in `spec.dependsOn` (`81`). That definition refuses such an object in the server-side apply, and one refused object holds back the whole kit, so the Sovereign takes no change from it until step 5. No other slot needs a field that the definition of Flux 2.4.0 lacks; `tests/e2e/bootstrap-kit/helmrelease_definition_test.go` checks every HelmRelease of the kit against both definitions.
 
 1. **Check and record.** `kubectl version` shows a server of 1.33 or newer. No manifest in Git uses a removed version: `git grep -l -E 'toolkit\.fluxcd\.io/v(1beta[12]|2beta[12])' -- clusters platform products ':(exclude,glob)**/tests/**' ':(exclude,glob)**/testdata/**'` lists no manifest (CTL-040 moved them; test fixtures are left out). Record the releases: `helm ls -A -a -o json > /dev/shm/flux-before.json`.
 2. **Hold bp-flux** so helm-controller does not apply the old chart while the controllers move: `flux suspend helmrelease bp-flux -n flux-system`.
@@ -1902,6 +1902,41 @@ kubectl -n <namespace> exec <cluster>-1 -c postgres -- env PGPASSWORD=wrong psql
 
 Within a minute or two the query above shows the role `login-check`, with 1 or 2: a client that prefers TLS tries once more without it. No alert follows.
 
+### 2.40 The loss of a region is not covered
+
+Alert `RegionLossNotCovered`: for 15 minutes the database named in the alert has confirmed its writes without a copy in the peer region. It still answers. If the region of its writer were lost now, the writes since then could be lost.
+
+1. Read since when and why, in the region of the writer. The console shows the same on the Continuum page:
+   ```
+   kubectl get continuums.dr.openova.io -A -o json | jq -r '.items[] | . as $c | .status.conditions[]? | select(.type=="RegionLossCovered" and .status!="True") | [$c.metadata.namespace, $c.metadata.name, .status, .lastTransitionTime, .message] | @tsv'
+   ```
+2. Find out which side has more BEFORE anything is done to the copy; the message of step 1 and the condition `RegionLossUnprotected` of the same resource tell.
+   - *"the peer region holds writes the local region lacks"*: the peer may hold the only copy of confirmed writes. Do not clone it again, do not delete it and do not touch its volume: it is the source. A sovereign-admin chooses which side is kept: [the PostgreSQL Blueprint](../platform/postgres/README.md), "A peer that does not follow any more".
+   - The message does not say it: that alone does not prove that the peer has less, Continuum may not have seen how far the copy came. Mend what keeps the copy from running or from reaching the writer without changing its data (its node, the network path between the regions, room on its volume), then read the message again.
+   - The copy runs and reaches the writer, the message does not say it, and the log of the copy says that the WAL it asks for is gone from the writer: the peer has less, and the writer's region is the only copy. Only then is it cloned again from the writer (the same section).
+
+   To read the copy, in the peer region: `kubectl -n <namespace> get cluster` and the log of its instance.
+3. The condition `StandbyWaiting` of the same resource says something else: writes in the region of the writer may be waiting now, or the peer keeps the writer's WAL and does not apply it. Its message says which, and why.
+4. `Unknown` raises no alert: the controller cannot read the state. Look at the controller's log and at the connection to the peer region.
+5. Do not start a planned move of the database while the copy does not follow.
+6. The proof: `RegionLossCovered` is `True`, and the alert ends. Once the copy follows again and has caught up, the writer waits for it by itself. Two states do not end by themselves:
+   - the peer is ahead: it stands until a sovereign-admin has chosen (step 2);
+   - the Git server of the installation runs in the peer region and that region is not promoted automatically: no write waits for the peer, however well it follows, and the message says so. It ends when the writer is back in the region of the Git server; here a planned move of the writer is the remedy, once the copy follows.
+
+### 2.41 An event does not leave the outbox
+
+Alert `EventOutboxStandsStill`. An event that a service wrote with its own change has not reached the event bus for more than five minutes. Events leave in their order, so every later event of that database waits behind the one the alert names. None is lost: they stay in the table `event_outbox`.
+
+1. Read the head of the queue and what the last attempt said. `attempts` is 0 when no relay has tried it:
+   ```
+   P=$(kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}')
+   kubectl -n <namespace> exec $P -c postgres -- psql -d <database> -c "select id, subject, created_at, attempts, last_error from event_outbox where published_at is null order by created_at, id limit 5"
+   ```
+2. `attempts` stays 0: the relay does not run. Look at the pods of the service that owns the database (billing for `org_billing`) and at their log.
+3. `attempts` grows: `last_error` is the event bus's own answer. No responders or a timeout: repair the bus or the path to it. A refusal of the subject: the stream does not carry it, or the service may not publish it.
+4. Never delete the row and never set `published_at` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign.
+5. The proof: the query of step 1 returns no row, and the alert ends by itself.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
@@ -3081,11 +3116,15 @@ Required pattern: lease-based failover with cloud-witness. DMZ data plane over p
 
 **A failed version upgrade of such an Application does not return to the old version by itself.** This holds for an `active-hot-standby` or `active-passive` Application that a `Continuum` governs. Which region is the Primary is a value of its release, so a rollback would also undo a move of the Primary. Flux tries the failed upgrade again one minute after each failure, on the state it reached. The way back is a change of the desired state: set `spec.blueprintRef.version` of the `Application` to the old version; Flux then upgrades to that one. While a try runs, up to 15 minutes, the Application reads `Provisioning`; the cause of the failure before stands in the condition `Released` of the `HelmRelease`, in the region where it fails. An Application of another placement keeps Flux's rollback.
 
-**Writes wait and nothing ends it.** The Continuum of a shared database says `StandbyWaiting` for longer than `regionLossSeconds`. Three causes have no bound of their own:
+**Writes wait and nothing ends it.** The Continuum of a shared database says `StandbyWaiting` for longer than `regionLossSeconds`. Five causes have no bound of their own:
 
 - The message says "does not say whether its standbys follow": the writer's metrics cannot be read. A sovereign-admin takes `peerStandby` out of the region file of the WRITER's region, by one commit in the writer's Gitea. The step, what it costs and when the value returns are in `platform/postgres/README.md`.
 - The message says "runs as a primary too": two regions run a primary. Do not take the value out before a person has decided which of the two stays: the writer would confirm alone beside the other.
 - The Git server does not answer. No step of the product ends the wait then: bring Git back first.
+- The message says "which region holds the writer lease is not known now": the witness does not answer this region, and no region commits without it. Bring the way to the witness back; the release follows at the next evaluation.
+- The other region holds the writer lease and is lost or cut off. This region goes on alone only as the holder, because the other one could promote its own copy meanwhile. Promote the Git writer to this region (automatic promotion does it by itself); the release follows at the next evaluation. If the other region has taken over already, leave the wait: this database becomes the standby there.
+
+**A region is lost and no other one is promoted.** The Continuum says "is not promoted, because `<region>` may have confirmed writes that `<other>` does not have". The lost region went on alone before it was lost, so its writes exist only there. Bring it back; the group goes on by itself. Only when it is gone for good, and the writes since it went on alone are given up: name the other region as `primary` under `openova.topology` in the file of every region in Git, and as the Primary in the placement. This cannot be undone, and the lost region must not start again with its old database.
 
 ### 6.3 cnpg-pair Blueprint (PR #2071)
 

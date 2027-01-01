@@ -57,20 +57,10 @@ import (
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
-	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
+	"github.com/openova-io/openova/core/controllers/pkg/orgend"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch"
 )
-
-// TenantEventPublisher is the narrow publish seam the deletion path uses to
-// emit the canonical `tenant.deleted` domain event (#5364). *natsbus.Publisher
-// satisfies it in production; unit tests inject a fake. The interface (rather
-// than a concrete *natsbus.Publisher field) keeps the Reconciler testable and
-// lets main.go leave the field nil on a no-NATS install (Catalyst-Zero), where
-// the emit degrades to a logged no-op.
-type TenantEventPublisher interface {
-	Publish(ctx context.Context, subject string, ev *natsbus.Event) error
-}
 
 // userAccessGVR is the CLUSTER-scoped UserAccess CR group/version/kind
 // the reconciler reads per Org owner (catalyst-api commits it). Defined in
@@ -142,15 +132,16 @@ type Reconciler struct {
 	// Keycloak is the Keycloak Admin client (interface for testability).
 	Keycloak KeycloakClient
 
-	// TenantEventPublisher publishes the canonical `tenant.deleted` domain
-	// event on Org-CR finalizer teardown (#5364). The services that keep rows
-	// by the Organization's name remove them on it, today the notification
-	// service. The Organization's own files are not its business: catalyst-api
-	// removes them on the tenant-service's event, which names the
-	// Organization's record. Nil on a no-NATS install (Catalyst-Zero /
-	// NATS_URL unset) — the publish then degrades to a logged no-op, matching
-	// pre-#5364 behavior. Interface for testability + nil-safety.
-	TenantEventPublisher TenantEventPublisher
+	// Ends is the outbox the deletion path records the end of an Organization
+	// in; OrganizationEndReconciler sends it as `tenant.deleted`. The event is a
+	// REPORT, not an order: the provisioning service cancels the running install
+	// waits of the Organization's record, the tenant service drops the record's
+	// member rows and the notification service removes the rows it keeps by the
+	// Organization's name; none calls the control plane for it. The
+	// Organization's own files are not its business: catalyst-api removes them
+	// on the tenant service's event. Nil without a bus (NATS_URL unset): there is
+	// no service to tell, and nothing is recorded.
+	Ends *orgend.Outbox
 
 	// PerOrgRealmEnabled gates the per-Org Keycloak realm auto-wiring
 	// (#3084 Part 2). When true, Reconcile find-or-creates a realm named
@@ -536,16 +527,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// before the Keycloak/Gitea ensure steps prevents recreating
 	// artifacts we're about to delete.
 	if !org.DeletionTimestamp.IsZero() {
-		// #5364 — emit the canonical `tenant.deleted` event: the services that
-		// keep rows by the Organization's name remove them on it (see
-		// TenantEventPublisher).
-		//
-		// Published FIRST (before dropping any finalizer) + BEST-EFFORT: a nil
-		// publisher (no NATS) or a publish failure logs + continues — it NEVER
-		// blocks finalizer removal, so a NATS hiccup cannot wedge the CR in
-		// Terminating. A duplicate publish across finalizer-requeue passes is
-		// harmless (the consumers are idempotent and go by the event's time).
-		r.publishTenantDeleted(ctx, &org)
+		// Record the end of the Organization before any finalizer goes: after
+		// the last one nobody knows of it any more. Only the API server is
+		// asked, never the bus, so a bus that is away does not hold the
+		// Organization.
+		if err := r.recordEnd(ctx, &org); err != nil {
+			return ctrl.Result{}, err
+		}
 
 		// Per-Org vCluster Flux teardown (PR #3700 §4.3). The Flux CR pair
 		// carries NO ownerRef (cross-namespace GC trap), so the GC won't
@@ -1326,55 +1314,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: stopLifts + time.Second}, nil
 	}
 	return ctrl.Result{}, nil
-}
-
-// publishTenantDeleted best-effort emits the canonical `tenant.deleted` domain
-// event (#5364). See the TenantEventPublisher field doc for who acts on it.
-//
-// Contract (all enforced here so callers stay a single line):
-//   - Nil publisher (no NATS / Catalyst-Zero) → silent no-op: the Org-delete
-//     path degrades to its pre-#5364 behavior, never a wedge.
-//   - The payload carries {id, slug} both set to the Org slug; `id` is set
-//     non-empty so the envelope matches what tenant-service emits.
-//   - The publish is BOUNDED (5s ctx) and BEST-EFFORT: a marshal error, a nil
-//     typed publisher, a broker stall, or a Nak all log a warning and RETURN —
-//     the finalizer removal in the caller proceeds regardless, so a NATS hiccup
-//     can never strand the CR in Terminating. The next pass of the deletion
-//     publishes again.
-func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organization) {
-	if r.TenantEventPublisher == nil {
-		// No NATS wired (NATS_URL unset) — degrade to pre-#5364 behavior. The
-		// org-controller half of teardown still runs; only what other services
-		// remove on the event stays.
-		return
-	}
-	slug := org.Spec.Slug
-	if slug == "" {
-		slug = org.Name
-	}
-	ev, err := natsbus.NewEvent("tenant.deleted", "organization-controller", slug,
-		map[string]string{
-			// id is set to the slug so the envelope is non-empty +
-			// shape-compatible with tenant-service.
-			"id":   slug,
-			"slug": slug,
-		})
-	if err != nil {
-		r.Log.Error(err, "tenant.deleted: build event failed — skipping publish (finalizer proceeds; #5364)",
-			"slug", slug)
-		return
-	}
-	// Bound the wait so a broker stall cannot hang the delete. On timeout/err we
-	// log + continue — the finalizer must not wedge on a NATS hiccup.
-	pubCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := r.TenantEventPublisher.Publish(pubCtx, natsbus.SubjectTenantDeleted, ev); err != nil {
-		r.Log.Error(err, "tenant.deleted: publish failed — the next pass of the deletion publishes again (finalizer still proceeds; #5364)",
-			"slug", slug, "subject", natsbus.SubjectTenantDeleted)
-		return
-	}
-	r.Log.Info("tenant.deleted published (#5364)",
-		"slug", slug, "subject", natsbus.SubjectTenantDeleted)
 }
 
 // reconcileConsoleServing brings up the last piece of the per-Org customer

@@ -252,7 +252,7 @@ run "hetzner_render_is_valid" {
   # apply above applies it and shred removes it. The token appears nowhere
   # else in clear but on the k3s server line.
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/k3s-join.yaml\n    permissions: '0600'\n    content: |\n      {apiVersion: v1, kind: Namespace, metadata: {name: catalyst-infra}}\n      ---\n      {apiVersion: v1, kind: Secret, metadata: {name: k3s-join, namespace: catalyst-infra}, data: {token: ${base64encode("render-test-agent-token")}}}\n\n") && length(regexall("k3s-join", output.rendered_cloud_init)) == 4 && length(regexall("render-test-agent-token", output.boot_text)) == 1
+    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/k3s-join.yaml\n    permissions: '0600'\n    content: |\n      {apiVersion: v1, kind: Namespace, metadata: {name: catalyst-infra}}\n      ---\n      {apiVersion: v1, kind: Secret, metadata: {name: k3s-join, namespace: catalyst-infra}, data: {token: ${base64encode("render-test-agent-token")}}}\n  - path: /run/catalyst-seal-stage/") && length(regexall("k3s-join", output.rendered_cloud_init)) == 4 && length(regexall("render-test-agent-token", output.boot_text)) == 1
     error_message = "CLD-173: first boot must write k3s-join.yaml with Namespace catalyst-infra and Secret catalyst-infra/k3s-join holding the agent token, apply it with the bootstrap Secrets and shred it, and carry the token in clear only on the k3s server line."
   }
 
@@ -558,7 +558,7 @@ run "huawei_render_is_valid" {
   # apply above applies it and shred removes it. The token appears nowhere
   # else in clear but on the k3s server line.
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/k3s-join.yaml\n    permissions: '0600'\n    content: |\n      {apiVersion: v1, kind: Namespace, metadata: {name: catalyst-infra}}\n      ---\n      {apiVersion: v1, kind: Secret, metadata: {name: k3s-join, namespace: catalyst-infra}, data: {token: ${base64encode("render-test-agent-token")}}}\n\n") && length(regexall("k3s-join", output.rendered_cloud_init)) == 4 && length(regexall("render-test-agent-token", output.boot_text)) == 1
+    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/k3s-join.yaml\n    permissions: '0600'\n    content: |\n      {apiVersion: v1, kind: Namespace, metadata: {name: catalyst-infra}}\n      ---\n      {apiVersion: v1, kind: Secret, metadata: {name: k3s-join, namespace: catalyst-infra}, data: {token: ${base64encode("render-test-agent-token")}}}\n  - path: /run/catalyst-seal-stage/") && length(regexall("k3s-join", output.rendered_cloud_init)) == 4 && length(regexall("render-test-agent-token", output.boot_text)) == 1
     error_message = "CLD-173 (huawei branch): first boot must write k3s-join.yaml with Namespace catalyst-infra and Secret catalyst-infra/k3s-join holding the agent token, apply it with the bootstrap Secrets and shred it, and carry the token in clear only on the k3s server line."
   }
 

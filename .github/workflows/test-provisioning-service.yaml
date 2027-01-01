@@ -44,6 +44,7 @@ on:
     paths:
       - 'core/services/provisioning/**'
       - 'products/catalyst/bootstrap/api/internal/orgintake/**'
+      - 'docs/contracts/C3-examples/**'
       - '.github/workflows/test-provisioning-service.yaml'
   workflow_dispatch:
 

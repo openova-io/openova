@@ -148,7 +148,7 @@ export const deleteOrg = (orgId: string) =>
   request<{ status: string }>(`/organizations/${orgId}`, { method: 'DELETE' });
 
 // Domains
-export const getDomains = (orgId: string) => request<Domain[]>(`/domain/list?tenant_id=${orgId}`);
+export const getDomains = (orgId: string) => request<Domain[]>(`/domain/domains/${encodeURIComponent(orgId)}`);
 
 // Billing
 // #85 — prefer `credit_baisa` from the new backend; fall back to the legacy
@@ -373,9 +373,11 @@ export interface Org {
   app_states?: Record<string, string>;
   /** The offer package sku the Organization bought ("plan.m"): when set it is the authority for the plan, over plan_id (the slug of a plan of the offer; an Organization bought before 13 December may still hold an old catalog id there). */
   package_sku?: string;
+  /** Why, in words for the User; read only beside the status "deletion_failed". */
+  status_message?: string;
 }
 export interface Member { id: string; user_id: string; email: string; role: string; joined_at: string; }
-export interface Domain { id: string; domain: string; tld: string; subdomain: string; dns_status: string; }
+export interface Domain { id: string; type: 'subdomain' | 'byod'; domain: string; tld: string; subdomain: string; dns_status: string; }
 export interface CreditEntry {
   id: string;
   amount_baisa: number;

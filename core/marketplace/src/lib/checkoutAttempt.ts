@@ -13,7 +13,7 @@
 // without a voucher order's content, see forgetVoucherCodes); it is offered to
 // the customer who sent it and to nobody else.
 
-import type { CheckoutRequest, QuoteResponse } from './api';
+import type { CheckoutRequest, QuoteResponse, Tenant } from './api';
 
 const STORE_PREFIX = 'org-checkout-attempt:'; // + the customer's id
 
@@ -179,6 +179,16 @@ export function changedTotal(e: Refusal): QuoteResponse | null {
   return typeof quote?.amount_baisa === 'number' ? quote : null;
 }
 
+// The name that was typed is the address of an Organization the customer is a
+// member of and somebody else started.
+export class ColleaguesOrganization extends Error {
+  readonly tenant: Tenant;
+  constructor(tenant: Tenant) {
+    super(ATTEMPT_STRINGS.organizationOrderedTitle);
+    this.tenant = tenant;
+  }
+}
+
 /**
  * The quote and the currency credit is kept in, if billing refused the order
  * because credit cannot pay an offer in another currency. No second press helps.
@@ -204,7 +214,9 @@ export const ATTEMPT_STRINGS = {
   orderedDetail: 'You ordered the same package with the same apps before, maybe in another tab or on another device. You did not pay again. Open it below, or order one more: that is a second Organization with its own address, and you pay for it as well.',
   orderedUnlistedDetail: 'You ordered the same package with the same apps before. You did not pay again. Its Organization exists, but it is not in your list, so this page cannot open it: please contact support. Or order one more: that is a second Organization with its own address, and you pay for it as well.',
   organizationOrderedTitle: 'This Organization is already ordered',
-  organizationOrderedDetail: 'You ordered this Organization before, and you order an Organization only once. This order was not placed and you did not pay for it. Open the Organization below, or order what is in your cart as one more: that is a second Organization with its own address, and you pay for it as well.',
+  organizationOrderedDetail: 'You or another member ordered this Organization before, and an Organization is ordered once. This order was not placed and you did not pay for it. Open the Organization below, or choose another name and order what is in your cart as one more: that is a second Organization with its own address, and you pay for it as well.',
+  organizationUnpaidTitle: 'A member of this Organization already started it',
+  organizationUnpaidDetail: 'It is not paid yet, and the member who started it can pay for it. This order was not placed and you did not pay for anything. You can choose another name and order what is in your cart as one more: that is a second Organization with its own address, and you pay for it as well.',
   openOrdered: 'Open my Organization',
   startDelayedTitle: 'Your order is placed and your payment is kept',
   startDelayedDetail: 'Your Organization could not be started right away. You do not need to do anything: we keep trying, and it starts by itself. You do not pay again, so please do not order it a second time.',

@@ -164,7 +164,7 @@ func TestRunCommand_EraseEnded(t *testing.T) {
 	if err := st.SetPurchaseRecordsKeepMonths(ctx, 12); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := st.RequestErasure(ctx, "user-1", "admin")
+	rep, err := st.RequestErasure(ctx, "user-1", "admin", store.ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}

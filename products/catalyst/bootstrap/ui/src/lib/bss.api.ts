@@ -445,6 +445,12 @@ export interface Order {
    *  currency) when absent so an omitted code never mis-renders the baisa
    *  amount as 10×-inflated USD. */
   currency: string
+  /** The order is paid and its Organization is not launched yet. */
+  launchWaits: boolean
+  /** The order is paid and its Organization was deleted after its launch. */
+  deletedAfterLaunch: boolean
+  /** Its pay-back began and the money has not moved yet. */
+  payingBack: boolean
 }
 
 export interface OrdersResponse {
@@ -505,6 +511,9 @@ export async function getOrders(): Promise<OrdersResponse> {
               : 0,
           currency:
             typeof r.currency === 'string' && r.currency !== '' ? r.currency : 'OMR',
+          launchWaits: r.launchWaits === true,
+          deletedAfterLaunch: r.deletedAfterLaunch === true,
+          payingBack: r.payingBack === true,
         }
       })
       .filter((o): o is Order => o !== null)
@@ -734,4 +743,70 @@ export async function listOrgRecords(): Promise<OrgRecord[]> {
   } catch {
     return []
   }
+}
+
+/** What a pay-back of an order would do, as read at the moment of the answer. */
+export interface PayBackPreview {
+  /** Why the order cannot be paid back now; empty when it can. */
+  refused: string
+  /** The Organization and its data are deleted for good. */
+  deletes: boolean
+  /** Null when billing refuses the order without asking for its Organization. */
+  organization: { name: string; slug: string; status: string } | null
+  /** When a launch was first taken; null when none ever was. */
+  launchStartedAt: string | null
+}
+
+/** What the API said went wrong, or the status when it said nothing. */
+async function refusalOf(res: Response): Promise<Error> {
+  let detail = `HTTP ${res.status}`
+  try {
+    const body = (await res.json()) as { detail?: string; error?: string }
+    detail = body.detail ?? body.error ?? detail
+  } catch {
+    // ignore
+  }
+  return new Error(detail)
+}
+
+const payBackPath = (id: string) => `${API_BASE}/v1/org/orders/${encodeURIComponent(id)}/pay-back`
+
+/**
+ * previewPayBack — GET /v1/org/orders/{id}/pay-back. Changes nothing. An answer
+ * that does not say what would be deleted is an error, never a "nothing".
+ */
+export async function previewPayBack(id: string): Promise<PayBackPreview> {
+  const res = await authedFetch(payBackPath(id), { headers: { Accept: 'application/json' } })
+  if (!res.ok) throw await refusalOf(res)
+  const body = (await res.json()) as {
+    refused?: string
+    deletes?: boolean
+    organization?: { name: string; slug: string; status: string } | null
+    launch_started_at?: string | null
+  }
+  const organization = body.organization ?? null
+  if (typeof body.deletes !== 'boolean' || typeof body.refused !== 'string' || (body.deletes && !organization?.name)) {
+    throw new Error('The answer does not say what the pay-back would do.')
+  }
+  return {
+    refused: body.refused,
+    deletes: body.deletes,
+    organization,
+    launchStartedAt: body.launch_started_at ?? null,
+  }
+}
+
+/**
+ * payBackOrder — POST /v1/org/orders/{id}/pay-back. Pays an order back whose
+ * launch failed for good. `organization` is the name the person typed; billing
+ * compares it. A repeat moves no money. Resolves also when the pay-back only
+ * began: billing then finishes it by itself.
+ */
+export async function payBackOrder(id: string, reason: string, organization: string): Promise<void> {
+  const res = await authedFetch(payBackPath(id), {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason, organization }),
+  })
+  if (!res.ok) throw await refusalOf(res)
 }

@@ -71,13 +71,13 @@ import (
 
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
-	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/agentproject"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/typedparams"
 )
 
 // ApplicationGVR — the Namespaced Application CRD shipped at
@@ -386,7 +386,7 @@ func (h *Handler) HandleApplicationInstall(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	h.installApplicationCore(w, r, dep, depID, body)
+	h.installApplicationCore(w, r, dep, depID, body, false)
 }
 
 // installApplicationCore performs the catalog-fetch → schema-validate →
@@ -402,8 +402,8 @@ func (h *Handler) HandleApplicationInstall(w http.ResponseWriter, r *http.Reques
 // binding for the org path). The Blueprint's class and lifecycle (contract C1)
 // are judged here, for both. `body.OrganizationRef` MUST already be the
 // resolved Org identity (the org path forces it to the tenant's real
-// namespace before calling).
-func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request, dep *Deployment, depID string, body applicationInstallRequest) {
+// namespace before calling) and set ownOrganization: listed Blueprints only.
+func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request, dep *Deployment, depID string, body applicationInstallRequest, ownOrganization bool) {
 	if h.catalogClient == nil {
 		writeApplicationInstallSoftError(w, "catalog-not-wired", http.StatusServiceUnavailable,
 			"catalog client unconfigured (CATALYST_CATALOG_URL); install requires the catalog upstream")
@@ -437,11 +437,15 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// 2. Validate user parameters against Blueprint.spec.configSchema.
-	//    Same code the application-controller runs at admission, so a
-	//    400 here mirrors the eventual reconcile rejection.
-	configSchema := instances.ConfigSchema(bp.Raw)
-	rep, vErr := validate.Parameters(configSchema, body.Parameters)
+	typed := typedparams.Of(bp.Raw)
+	if msg := typed.NotOffered(body.BlueprintRef.Name); ownOrganization && msg != "" {
+		writeApplicationInstallSoftError(w, typedparams.CodeNotOffered, http.StatusForbidden, msg)
+		return
+	}
+
+	// 2. Validate user parameters against Blueprint.spec.configSchema, with
+	//    the code the application-controller runs before it writes a release.
+	rep, vErr := typed.Judge(body.BlueprintRef.Name, body.Parameters, nil)
 	if vErr != nil {
 		// Internal error compiling the schema — Blueprint itself is
 		// bugged. Surface as 502 so the operator sees "blueprint
@@ -524,13 +528,13 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 	// with the Sovereign host, 201 the moment the env was set to the Org
 	// host). Empty (mothership / no registry row) ⇒ no stamp, fail-closed.
 	owners := h.routeOwners(body.OrganizationRef)
-	orgConsoleHost := owners.ConsoleHost
 	// SEC-648 — the hosts the caller typed, before the platform stamps its own.
 	if msg := routehosts.Refusal(body.Parameters, owners); msg != "" {
 		writeApplicationInstallSoftError(w, routehosts.RefusalCode, http.StatusBadRequest, msg)
 		return
 	}
-	obj := agentproject.Stamp(r.Context(), newApplicationUnstructured(body, sovereignFQDN, orgConsoleHost))
+	body.Parameters = owners.StateMailDomain(body.BlueprintRef.Name, body.Parameters)
+	obj := agentproject.Stamp(r.Context(), newApplicationUnstructured(body, sovereignFQDN, owners.ConsoleHost))
 	// CTL-162 — committed to the Organization's repository; Flux applies it, nothing here writes to the cluster.
 	d, err := intent.Ready(r.Context(), h.appIntent, appNS)
 	if err == nil {

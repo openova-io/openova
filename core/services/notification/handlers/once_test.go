@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -286,4 +287,51 @@ func TestValkeyLedger(t *testing.T) {
 	claim(ClaimDone)
 	must(ledger.Release(ctx, id))
 	claim(ClaimDone)
+}
+
+// Two replicas get one result at once, each until it is acknowledged: the owner
+// gets one mail.
+func TestOneResultAtTwoReplicasIsOneMail(t *testing.T) {
+	addr := os.Getenv("REDIS_ADDR")
+	if addr == "" {
+		t.Skip("REDIS_ADDR is not set: run under with-valkey")
+	}
+	h, mails, tenantSvc, authSvc := handlerWithMocks(t)
+	defer tenantSvc.Close()
+	defer authSvc.Close()
+	var replicas [2]*Handler
+	for i := range replicas {
+		script := quota.NewValkey(func() (valkey.Client, error) { return db.ConnectValkey(addr) })
+		defer script.Close()
+		replicas[i] = &Handler{Mailer: h.Mailer, Enricher: h.Enricher, Ledger: ValkeyLedger{Script: script}}
+	}
+	for round := range 60 {
+		evt := mkEventTenant(t, "tenant.app_result.v1", "tenant-abc", map[string]any{"outcome": "ready", "app_slug": "ghost"})
+		evt.ID = t.Name() + strconv.FormatInt(time.Now().UnixNano(), 36)
+		var wg sync.WaitGroup
+		for _, replica := range replicas {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for end := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+					sub := &answerSubscriber{event: evt}
+					if err := replica.StartConsumer(context.Background(), sub); err != nil {
+						t.Error(err)
+						return
+					}
+					if sub.answer == nil {
+						return
+					}
+					if time.Now().After(end) {
+						t.Errorf("never acknowledged: %v", sub.answer)
+						return
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if len(mails.sent) != round+1 {
+			t.Fatalf("round %d: %d mails, want one per result", round+1, len(mails.sent))
+		}
+	}
 }

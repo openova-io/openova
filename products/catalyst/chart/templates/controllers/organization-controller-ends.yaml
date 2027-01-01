@@ -1,0 +1,51 @@
+{{- /*
+The outbox of ended Organizations (SVC-673): the organization-controller has no
+database, so the end of an Organization is written into this ConfigMap before
+its last finalizer goes, and is taken out once the message bus has it
+(core/controllers/pkg/orgend). One entry of about 250 bytes for each end that
+is not sent yet.
+
+The chart renders it without `data`, so no upgrade touches the entries, and
+keeps it at an uninstall. The Role names this one object; `create` cannot be
+limited to a name, which is why the chart makes it and not the controller.
+*/ -}}
+{{- if .Values.controllers.organization.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: organization-ends
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "controllers.fullname" "organization" }}-ends
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["organization-ends"]
+    verbs: ["get", "list", "watch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "controllers.fullname" "organization" }}-ends
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "controllers.fullname" "organization" }}-ends
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "controllers.fullname" "organization" }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

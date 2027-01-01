@@ -71,13 +71,6 @@ func ChangeRefusal(live map[string]interface{}, toVersion string, newValues bool
 	return ClassLifecycleRefusal(blueprint, class, "", false)
 }
 
-// ConfigSchema returns spec.configSchema of a Blueprint document, or nil when
-// it declares none (no constraint, the contract of validate.Parameters).
-func ConfigSchema(document map[string]interface{}) interface{} {
-	spec, _ := document["spec"].(map[string]interface{})
-	return spec["configSchema"]
-}
-
 // classLifecycle reads spec.class and spec.lifecycle; a document that declares
 // none gives empty strings.
 func classLifecycle(document map[string]interface{}) (class, lifecycle string) {

@@ -34,6 +34,10 @@ func TestLaunch_TheZeroValueIsNoSettledOrder(t *testing.T) {
 	if got, err := h.finishLaunch(context.Background(), s, "t-1", settledOrder{}); got != nil || !errors.Is(err, errNotSettled) {
 		t.Errorf("finishLaunch = %v, %v; want errNotSettled", got, err)
 	}
+	launched := storedOrder(statusFailed, refusedAddress)
+	if got, err := h.launchCorrected(context.Background(), corrections{storeOf(launched)}, launched, "owner@acme.example", settledOrder{}); got != nil || !errors.Is(err, errNotSettled) {
+		t.Errorf("launchCorrected = %v, %v; want errNotSettled", got, err)
+	}
 	if s.t.Status != statusPendingPayment || len(prod.published) != 0 {
 		t.Errorf("the record is %q and %d events went out", s.t.Status, len(prod.published))
 	}
@@ -42,14 +46,20 @@ func TestLaunch_TheZeroValueIsNoSettledOrder(t *testing.T) {
 // onlyIn: where the service may name the parts of a start. A place that is not
 // listed starts an Organization, or makes a settledOrder, past the rule.
 var onlyIn = map[string][]string{
-	"LaunchTenant":         {"handlers.launchFrom", "store.LaunchTenant"},
-	"TakeOverAnnouncement": {"handlers.finishLaunch"},
-	"announceLaunch":       {"handlers.launchFrom", "handlers.finishLaunch"},
-	"launchTenantRun":      {"handlers.announceLaunch"},
-	`"tenant.created"`:     {"handlers.launchTenantRun"},
-	"settledOrder{}":       {"handlers.settledBy", "handlers.again"},
-	"settledBy":            {"handlers.launchPaid", "handlers.askSettled"},
-	"launchPaid":           {"handlers.InternalLaunchTenant"},
+	"LaunchTenant":         {"store.Launch", "store.LaunchTenant"},
+	"TakeOverAnnouncement": {"store.FinishLaunch"},
+	"announceLaunch":       {"store.Launch", "store.FinishLaunch", "store.CorrectOwner"},
+	"Launch":               {"handlers.launchFrom"},
+	"FinishLaunch":         {"handlers.finishLaunch"},
+	"CorrectOwner":         {"handlers.launchCorrected", "store.CorrectOwner"},
+	"launchCorrected":      {"handlers.correctOwner"},
+	"sendLaunch":           {"handlers.launchFrom", "handlers.finishLaunch", "handlers.launchCorrected"},
+	"launchTenantRun":      {"handlers.sendLaunch"},
+	// changeEvents is the list of the types that may go out at all.
+	`"tenant.created"`: {"handlers.launchTenantRun", "store.changeEvents"},
+	"settledOrder{}":   {"handlers.settledBy", "handlers.again"},
+	"settledBy":        {"handlers.launchPaid", "handlers.askSettled"},
+	"launchPaid":       {"handlers.InternalLaunchTenant"},
 }
 
 // The rule lies in one place: no other code of the service starts an
@@ -74,18 +84,9 @@ func TestOnlyASettledOrderStartsAnOrganization(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, decl := range file.Decls {
-			where := file.Name.Name + ", outside a function"
-			var body ast.Node = decl
-			if fn, ok := decl.(*ast.FuncDecl); ok {
-				if fn.Body == nil {
-					continue
-				}
-				where, body = file.Name.Name+"."+fn.Name.Name, fn.Body
-			} else if g := decl.(*ast.GenDecl); g.Tok == token.TYPE {
-				continue
-			}
-			ast.Inspect(body, func(n ast.Node) bool {
+		for _, part := range namedParts(file) {
+			where := part.where
+			ast.Inspect(part.body, func(n ast.Node) bool {
 				switch x := n.(type) {
 				case *ast.Ident:
 					note(x.Name, where)
@@ -118,6 +119,32 @@ func TestOnlyASettledOrderStartsAnOrganization(t *testing.T) {
 			}
 		}
 	}
+}
+
+type namedPart struct {
+	where string
+	body  ast.Node
+}
+
+// namedParts are the functions, variables and constants of a file, by package
+// and name.
+func namedParts(file *ast.File) []namedPart {
+	var parts []namedPart
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Body != nil {
+				parts = append(parts, namedPart{file.Name.Name + "." + d.Name.Name, d.Body})
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				if v, ok := spec.(*ast.ValueSpec); ok {
+					parts = append(parts, namedPart{file.Name.Name + "." + v.Names[0].Name, v})
+				}
+			}
+		}
+	}
+	return parts
 }
 
 // selected is the path of a selector behind its variable: purchase.OrderID.

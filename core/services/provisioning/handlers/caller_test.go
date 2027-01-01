@@ -91,7 +91,7 @@ func TestDay2Change_CallerOwnsTheOrganization(t *testing.T) {
 		{"the owner, honest slug", "/provisioning/apps/uninstall", "u-owner", map[string]any{"tenant_id": "org-a", "tenant_slug": "acme", "app_slug": "wordpress", "idempotency_key": "k"}, http.StatusAccepted, 1},
 	} {
 		a, api := sequenceClient(t, answer{http.StatusCreated, `{}`})
-		h := &Handler{OrganizationAPI: a, Jobs: newMemJobs(), Producer: &recordingPublisher{}, TenantURL: tenant.URL}
+		h := &Handler{OrganizationAPI: a, Jobs: newMemJobs(), Outbox: &memOutbox{}, Producer: &recordingPublisher{}, TenantURL: tenant.URL}
 		body, _ := json.Marshal(c.body)
 		req := httptest.NewRequest(http.MethodPost, c.path, bytes.NewReader(body))
 		switch {
@@ -140,7 +140,7 @@ func TestServe_RefusesAnEndedSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, api := sequenceClient(t, answer{http.StatusCreated, `{}`})
-	h := &Handler{OrganizationAPI: a, Jobs: newMemJobs(), Producer: &recordingPublisher{}, TenantURL: tenantFake(t).URL}
+	h := &Handler{OrganizationAPI: a, Jobs: newMemJobs(), Outbox: &memOutbox{}, Producer: &recordingPublisher{}, TenantURL: tenantFake(t).URL}
 	record := endedsessions.New(endedsessionstest.NewMemory())
 	served := Serve(h.Routes(), []byte(callerTestSecret), record)
 	install := func(key string) *httptest.ResponseRecorder {
@@ -176,7 +176,7 @@ func TestServe_RefusesAnEndedSignIn(t *testing.T) {
 func TestDay2Change_HandlerRefusesWithoutIdentity(t *testing.T) {
 	tenant := tenantFake(t)
 	a, api := sequenceClient(t, answer{http.StatusCreated, `{}`})
-	h := &Handler{OrganizationAPI: a, Jobs: newMemJobs(), Producer: &recordingPublisher{}, TenantURL: tenant.URL}
+	h := &Handler{OrganizationAPI: a, Jobs: newMemJobs(), Outbox: &memOutbox{}, Producer: &recordingPublisher{}, TenantURL: tenant.URL}
 	body, _ := json.Marshal(map[string]any{"tenant_id": "org-a", "tenant_slug": "acme", "app_slug": "wordpress", "idempotency_key": "k"})
 	req := httptest.NewRequest(http.MethodPost, "/provisioning/apps/install", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer x.y.z")
@@ -185,6 +185,60 @@ func TestDay2Change_HandlerRefusesWithoutIdentity(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if rec.Code != http.StatusUnauthorized || len(api.calls()) != 0 {
 		t.Fatalf("answered %d %s with %d calls to catalyst-api, want 401 and none", rec.Code, rec.Body.String(), len(api.calls()))
+	}
+}
+
+// TestDay2Change_TenantServiceCannotAnswer — whatever goes wrong in the call to
+// the tenant service, the customer reads one plain sentence with a 502: no
+// address inside the cluster, no raw error or answer, and nothing runs.
+func TestDay2Change_TenantServiceCannotAnswer(t *testing.T) {
+	const raw = "dial tcp 192.0.2.7:5432: secret-detail"
+	fake := func(status int, body string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	noSlug := http.NewServeMux()
+	noSlug.HandleFunc("GET "+orgroutes.Members, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"user_id":"u-owner","role":"owner"}]`))
+	})
+	noSlug.HandleFunc("GET "+orgroutes.Organization, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"org-a"}`))
+	})
+	bare := httptest.NewServer(noSlug)
+	t.Cleanup(bare.Close)
+
+	for name, address := range map[string]string{
+		"not reached":      closed.URL,
+		"no valid address": "http://bad host:8083",
+		"answers 500":      fake(http.StatusInternalServerError, raw),
+		"answers no JSON":  fake(http.StatusOK, raw),
+		"gives no slug":    bare.URL,
+	} {
+		a, api := sequenceClient(t, answer{http.StatusCreated, `{}`})
+		h := &Handler{OrganizationAPI: a, Jobs: newMemJobs(), Producer: &recordingPublisher{}, TenantURL: address}
+		body, _ := json.Marshal(map[string]any{"tenant_id": "org-a", "app_slug": "wordpress", "idempotency_key": "k"})
+		req := httptest.NewRequest(http.MethodPost, "/provisioning/apps/install", bytes.NewReader(body))
+		req.Header.Set("Authorization", bearerOf(t, "u-owner"))
+		rec := httptest.NewRecorder()
+		Serve(h.Routes(), []byte(callerTestSecret), nil).ServeHTTP(rec, req)
+		time.Sleep(50 * time.Millisecond)
+		var got map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Errorf("%s: the answer is not JSON: %s", name, rec.Body.String())
+			continue
+		}
+		if rec.Code != http.StatusBadGateway || len(got) != 1 || got["error"] != msgUnavailable {
+			t.Errorf("%s: answered %d %s, want 502 and only the plain sentence", name, rec.Code, rec.Body.String())
+		}
+		if n := len(api.calls()); n != 0 {
+			t.Errorf("%s: %d calls to catalyst-api, want none", name, n)
+		}
 	}
 }
 

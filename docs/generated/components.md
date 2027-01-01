@@ -118,6 +118,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | products/agenity | bp-agenity | bp-agenity | listed | - |
 | products/agenity-hub | bp-agenity-hub | bp-agenity-hub | unlisted | - |
 | products/agents-service-management | bp-agents-service-management | bp-agents-service-management | unlisted | - |
+| products/arsvp | bp-arsvp | bp-arsvp | unlisted | - |
 | products/axon | bp-axon | bp-axon | unlisted | 82 |
 | products/catalyst | bp-catalyst-platform | bp-catalyst-platform | unlisted | 13 |
 | products/catalyst-migrator | - | - | - | - |

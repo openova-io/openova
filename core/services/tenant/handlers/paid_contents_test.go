@@ -160,7 +160,8 @@ func TestLaunchPaid_FinishesWithWhatWasPaid(t *testing.T) {
 }
 
 // What was paid for and does not run yet keeps its plan and its add-ons: the
-// change is refused in plain words and nothing of it is written.
+// change is refused in plain words and nothing of it is written. Once it runs,
+// a bought plan is changed by an order (org_update_fixed_fields_test.go).
 func TestUpdateOrganization_KeepsWhatWasPaidUntilItRuns(t *testing.T) {
 	plan := func(p string) orgUpdate { return orgUpdate{PlanID: &p} }
 	name := "Acme and Sons"
@@ -176,7 +177,6 @@ func TestUpdateOrganization_KeepsWhatWasPaidUntilItRuns(t *testing.T) {
 		{"add-ons", statusFailed, "o-1", orgUpdate{AddOns: []string{"addon.backup", "addon.more"}}, true},
 		{"the plan it has", statusFailed, "o-1", plan("xl"), false},
 		{"name", statusFailed, "o-1", orgUpdate{Name: &name}, false},
-		{"plan, running", statusActive, "o-1", plan("m"), false},
 		{"plan, not paid yet", statusPendingPayment, "", plan("m"), false},
 		{"plan, never ordered", statusFailed, "", plan("m"), false},
 	} {

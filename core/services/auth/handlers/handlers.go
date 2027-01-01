@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/openova-io/openova/core/services/auth/store"
 	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
@@ -125,11 +127,11 @@ func (h *Handler) GoogleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // Magic link brute-force hardening (#81):
-//   - Code TTL reduced from 15m → 5m (smaller attack window).
-//   - Max 5 wrong verify attempts per code; the 6th wrong attempt invalidates
-//     the code (deletes `magic:<email>` and `magic:<email>:attempts`).
-//   - Per-IP leaky bucket: at most `magicRateMax` verify attempts per
-//     `magicRateWindow` per source IP.
+//   - A code lives for magicCodeTTL, and the count of its wrong attempts lives
+//     exactly as long (putCodeScript, signin_code.go).
+//   - The wrong attempt number magicMaxAttempts takes the code away.
+//   - Per caller's address at most `magicRateMax` verify and
+//     `magicIssueRateMax` issue requests per `magicRateWindow`.
 const (
 	// magicCodeTTL — how long an issued 6-digit sign-in code stays valid.
 	//
@@ -157,6 +159,25 @@ const (
 // from drifting apart again.
 func magicCodeExpiresInSec() int { return int(magicCodeTTL.Seconds()) }
 
+// addressRefusal is the sentence for an address the identity server would not
+// take, so that a customer reads it at the first step and not after the
+// payment. Somebody who has signed in with such an address before still gets a
+// code: that is how the person reaches the order and corrects its address.
+func addressRefusal(ctx context.Context, email string, lookup func(context.Context, string) (*store.User, error)) (string, error) {
+	refusal := orgname.CheckAddress(email)
+	if refusal == "" {
+		return "", nil
+	}
+	user, err := lookup(ctx, email)
+	if err != nil {
+		return "", err
+	}
+	if user != nil {
+		return "", nil
+	}
+	return refusal, nil
+}
+
 // SendMagicLink generates a 6-digit code, stores it in Valkey, and emails it.
 func (h *Handler) SendMagicLink(w http.ResponseWriter, r *http.Request) {
 	var req magicLinkRequest
@@ -169,12 +190,26 @@ func (h *Handler) SendMagicLink(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "email is required")
 		return
 	}
+	if !oneAddress(w, req.Email) {
+		return
+	}
 
 	// Cap issuance per source IP before composing any mail — see
 	// magicIssueRateMax. Counted in its own bucket so a resend never consumes
 	// the verify allowance the customer needs immediately afterwards.
-	if err := h.checkMagicRateLimit(r.Context(), "issue", clientIP(r), magicIssueRateMax); err != nil {
-		respond.Error(w, http.StatusTooManyRequests, "too many code requests, please try again in a minute")
+	if wait := h.checkMagicRateLimit(r.Context(), "issue", clientIP(r), magicIssueRateMax); wait > 0 {
+		tooMany(w, "too many code requests, please try again later", wait)
+		return
+	}
+
+	refusal, err := addressRefusal(r.Context(), req.Email, h.Store.GetUserByEmail)
+	if err != nil {
+		slog.Error("failed to look up the person of an address", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if refusal != "" {
+		respond.JSON(w, http.StatusBadRequest, map[string]string{"error": "email-invalid", "detail": refusal})
 		return
 	}
 
@@ -185,20 +220,13 @@ func (h *Handler) SendMagicLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Store code in Valkey with a short TTL. A fresh code resets any prior
-	// attempt counter so a legitimate user who re-requested isn't locked out
-	// by stale failures against the old code.
-	ctx := r.Context()
-	key := "magic:" + req.Email
-	attemptsKey := key + ":attempts"
-	cmd := h.Valkey.B().Set().Key(key).Value(code).Ex(magicCodeTTL).Build()
-	if err := h.Valkey.Do(ctx, cmd).Error(); err != nil {
+	// A fresh code comes with a fresh count, so a legitimate user who asked
+	// again isn't locked out by stale failures against the old code.
+	if err := putCode(r.Context(), h.Valkey, req.Email, code, magicCodeTTL); err != nil {
 		slog.Error("failed to store magic code", "error", err)
 		respond.Error(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	// Clear any prior attempts — the old code is gone.
-	h.Valkey.Do(ctx, h.Valkey.B().Del().Key(attemptsKey).Build())
 
 	// catalyst-api sends the mail; a code it did not send is an error here.
 	if err := h.CodeCarrier.Carry(ctx, req.Email, code); err != nil {
@@ -232,6 +260,9 @@ func (h *Handler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "email and code are required")
 		return
 	}
+	if !oneAddress(w, req.Email) {
+		return
+	}
 
 	ctx := r.Context()
 	ip := clientIP(r)
@@ -240,12 +271,12 @@ func (h *Handler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 	// 10^6 code space regardless of which email it targets. The gateway's
 	// per-IP rate limiter is bypassed when XFF is spoofable, so we enforce
 	// here as well; the direct TCP peer is the fallback.
-	if err := h.checkMagicRateLimit(ctx, "verify", ip, magicRateMax); err != nil {
-		respond.Error(w, http.StatusTooManyRequests, "too many attempts, please try again later")
+	if wait := h.checkMagicRateLimit(ctx, "verify", ip, magicRateMax); wait > 0 {
+		tooMany(w, "too many attempts, please try again later", wait)
 		return
 	}
 
-	verdict, attempts, err := h.useCode(ctx, req.Email, req.Code)
+	verdict, attempts, err := useCode(ctx, h.Valkey, req.Email, req.Code)
 	if err != nil {
 		slog.Error("sign-in code cannot be checked", "error", err)
 		respond.Error(w, http.StatusInternalServerError, "internal error")
@@ -257,14 +288,11 @@ func (h *Handler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 	case codeWrong:
 		// The same answer as the console's sign-in: a stable code for the page
 		// and the attempts that are left.
-		refusal := map[string]any{"error": "pin-invalid", "detail": "code incorrect"}
-		if attempts == 0 {
-			// An uncounted attempt gets no number: a guess would mislead.
-			slog.Warn("wrong sign-in code not counted")
-		} else {
-			refusal["attemptsRemaining"] = magicMaxAttempts - attempts
-		}
-		respond.JSON(w, http.StatusUnauthorized, refusal)
+		respond.JSON(w, http.StatusUnauthorized, map[string]any{
+			"error":             "pin-invalid",
+			"detail":            "code incorrect",
+			"attemptsRemaining": magicMaxAttempts - attempts,
+		})
 		return
 	case codeExhausted:
 		respond.Error(w, http.StatusUnauthorized, "code invalidated after too many attempts")
@@ -633,34 +661,44 @@ func (h *Handler) presentedSession(r *http.Request) (endedsessions.Session, bool
 
 // --- Helpers ---
 
-// checkMagicRateLimit enforces a per-IP leaky bucket on /auth/verify.
-// Returns nil if the call is allowed, non-nil (and the caller should 429) if
-// the IP has exceeded `magicRateMax` in the current `magicRateWindow`.
-// We use Valkey's INCR + EXPIRE pattern: first hit sets the window, each hit
-// increments, caller decides after N. If Valkey is unreachable we fail OPEN
-// (log + allow) — the alternative is to block legitimate traffic on a cache
-// blip, which is worse than the marginal brute-force risk.
-// bucket names the leaky bucket ("verify" or "issue") so the two magic-code
-// paths are counted separately — a customer legitimately re-requesting a code
-// must not eat the allowance they need to then type it in.
-func (h *Handler) checkMagicRateLimit(ctx context.Context, bucket, ip string, max int) error {
+// checkMagicRateLimit counts one request of ip on a sign-in code route. It
+// returns 0 when the call is allowed, and otherwise the whole seconds until the
+// count of this caller ends: after `limit` requests in `magicRateWindow`.
+// If Valkey is unreachable we fail OPEN (log + allow): this count only slows a
+// caller down, and without the store no code can be laid or used up anyway.
+// bucket names the count ("verify" or "issue") so the two code paths are
+// counted separately — a customer legitimately re-requesting a code must not
+// eat the allowance they need to then type it in.
+func (h *Handler) checkMagicRateLimit(ctx context.Context, bucket, ip string, limit int64) int {
 	if ip == "" {
-		return nil
+		return 0
 	}
-	key := "ratelimit:magic-" + bucket + ":" + ip
-	n, err := h.Valkey.Do(ctx, h.Valkey.B().Incr().Key(key).Build()).ToInt64()
+	n, left, err := countCaller(ctx, h.Valkey, "ratelimit:magic-"+bucket+":"+ip, magicRateWindow)
 	if err != nil {
-		slog.Warn("magic rate-limit incr failed, failing open", "bucket", bucket, "error", err)
-		return nil
+		slog.Warn("magic rate limit cannot count, failing open", "bucket", bucket, "error", err)
+		return 0
 	}
-	if n == 1 {
-		h.Valkey.Do(ctx,
-			h.Valkey.B().Expire().Key(key).Seconds(int64(magicRateWindow.Seconds())).Build())
+	if n <= limit {
+		return 0
 	}
-	if n > int64(max) {
-		return fmt.Errorf("rate limited: %d > %d", n, max)
+	return max(1, int((left+time.Second-1)/time.Second))
+}
+
+// tooMany refuses a caller for wait seconds and says so in the header and in
+// the body, as the gateway does: the page tells the person how long to wait.
+func tooMany(w http.ResponseWriter, reason string, wait int) {
+	w.Header().Set("Retry-After", strconv.Itoa(wait))
+	respond.JSON(w, http.StatusTooManyRequests, map[string]any{"error": reason, "retry_after": wait})
+}
+
+// oneAddress reports whether email is one bare mail address, and answers the
+// request when it is not. Codes, counts and mails all go by this one string.
+func oneAddress(w http.ResponseWriter, email string) bool {
+	reason := orgname.CheckAddress(email)
+	if reason != "" {
+		respond.JSON(w, http.StatusBadRequest, map[string]any{"error": "invalid-email", "detail": reason})
 	}
-	return nil
+	return reason == ""
 }
 
 // clientIP returns the address the sign-in limits count by: the first entry of

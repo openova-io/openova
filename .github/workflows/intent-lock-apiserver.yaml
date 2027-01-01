@@ -74,6 +74,7 @@ on:
       - 'platform/cert-manager/chart/values.yaml'
       - 'platform/cilium/chart/**'
       - 'platform/cluster-classes/schema.json'
+      - 'platform/cnpg/chart/**'
       - 'platform/cnpg-pair/chart/**'
       - 'platform/crossplane-claims/chart/**'
       - 'platform/flux/chart/**'

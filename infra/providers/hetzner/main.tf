@@ -976,9 +976,11 @@ locals {
     sovereign_region_role   = "primary"
 
     # CLD-131 — the Flux substitutes of this pack, from its own file.
-    provider_substitutes_yaml = templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
+    # CNPG_OPERATORS (slot 16, CTL-827) is appended here: 2 from two
+    # workers on, because the control plane takes no workload beside a worker.
+    provider_substitutes_yaml = format("%s\nCNPG_OPERATORS: \"%d\"\n", chomp(templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
       default_storage_class = var.default_storage_class
-    })
+    })), var.worker_count >= 2 ? 2 : 1)
     # NET-131 — no mesh layer: this module publishes no mesh endpoint
     # (network_registry), so it gives no peer list and the mesh stays off.
     mesh_peers_json = ""
@@ -1556,9 +1558,11 @@ locals {
       sovereign_region_role   = "secondary"
 
       # CLD-131 — the Flux substitutes of this pack, from its own file.
-      provider_substitutes_yaml = templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
+      # CNPG_OPERATORS (slot 16, CTL-827) is appended here: 2 from two
+      # workers on, because the control plane takes no workload beside a worker.
+      provider_substitutes_yaml = format("%s\nCNPG_OPERATORS: \"%d\"\n", chomp(templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
         default_storage_class = var.default_storage_class
-      })
+      })), r.worker_count >= 2 ? 2 : 1)
       # NET-131 — no mesh layer: this module publishes no mesh endpoint
       # (network_registry), so it gives no peer list and the mesh stays off.
       mesh_peers_json = ""

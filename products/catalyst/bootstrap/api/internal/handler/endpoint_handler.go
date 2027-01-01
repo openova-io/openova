@@ -67,6 +67,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/typedparams"
 )
 
 // ── Wire shapes (mirror docs/api/catalyst-api-openapi.yaml) ─────────
@@ -557,6 +558,7 @@ func (h *Handler) HandleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ownOrganization := false
 	if claims := auth.ClaimsFromContext(r.Context()); claims != nil {
 		// #4937 — an Org-scoped customer session (marketplace→console
 		// handover, tier=org-admin) is the authority over its OWN Org: this
@@ -574,6 +576,7 @@ func (h *Handler) HandleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		// the existing tier-admin-or-higher + own-Org checks unchanged — ZERO
 		// behaviour change for the operator console.
 		if ownOrg, scoped := h.orgScopeForRequest(r); scoped && ownOrg != "" {
+			ownOrganization = true
 			if ns := h.orgNamespaceForRequest(r); ns != "" {
 				body.Org = ns
 			} else {
@@ -596,6 +599,16 @@ func (h *Handler) HandleCreateInstance(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+
+	meta, err := h.fetchBlueprint(r.Context(), r, body.Blueprint)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "blueprint-unavailable", "message": err.Error()})
+		return
+	}
+	if no := meta.RefuseCreate(r.Context(), body.Blueprint, body.Values, ownOrganization); no != nil {
+		writeJSON(w, no.Status, map[string]string{"code": no.Code, "message": no.Message})
+		return
 	}
 
 	client, err := h.dynamicClientOrFallback()
@@ -725,10 +738,10 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	// created via this path gets spec.parameters.sovereignFqdn. No-op for
 	// non-agenity Blueprints.
 	seed.SovereignFQDN = h.sovereignFQDN()
-	// #4624 — stamp the ORG's public console host (from the tenant
-	// registry) so a bp-agenity instance gets
+	// #4624 — stamp the ORG's public console host (from the tenant registry) for
 	// spec.parameters.openovaMCP.tenantHost. Empty ⇒ no stamp, fail-closed.
-	seed.OrgConsoleHost = h.routeOwners(seed.Namespace).ConsoleHost
+	owners := h.routeOwners(seed.Namespace)
+	seed.OrgConsoleHost, seed.Values = owners.ConsoleHost, owners.StateMailDomain(seed.Blueprint, seed.Values)
 
 	// #3370 — backing-service journey. BEFORE creating the consumer:
 	// for each selection, either auto-create the backing service as its
@@ -1279,6 +1292,7 @@ type blueprintMeta struct {
 	// exact semver; the old create path omitted it and every
 	// console-created CR failed admission on a real apiserver).
 	Version string `yaml:"version,omitempty" json:"version,omitempty"`
+	typedparams.Blueprint
 	// Class and Lifecycle — contract C1; read by instances.ClassLifecycleRefusal.
 	Class     string `yaml:"class,omitempty" json:"class,omitempty"`
 	Lifecycle string `yaml:"lifecycle,omitempty" json:"lifecycle,omitempty"`

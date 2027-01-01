@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/core/services/shared/events"
-	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
 // fakeMembersDeleter records the arguments passed to DeleteMembersByTenant so
@@ -16,36 +15,32 @@ type fakeMembersDeleter struct {
 	calls []string
 	n     int64
 	err   error
-	// tenant is the row the consumer reads; readErr fails that read.
-	tenant  *store.Tenant
-	readErr error
 }
 
-func (f *fakeMembersDeleter) GetTenant(context.Context, string) (*store.Tenant, error) {
-	return f.tenant, f.readErr
-}
-
-func (f *fakeMembersDeleter) DeleteMembersByTenant(_ context.Context, tenantID string) (int64, error) {
+func (f *fakeMembersDeleter) DeleteMembersByTenant(_ context.Context, tenantID string) (int64, bool, error) {
 	f.calls = append(f.calls, tenantID)
 	if f.err != nil {
-		return 0, f.err
+		return 0, false, f.err
 	}
-	return f.n, nil
+	return f.n, true, nil
 }
 
+// mkMembersTenantDeletedEvent is the report of the Organization controller: its
+// id is the slug, and tenant_id is the id of the record.
 func mkMembersTenantDeletedEvent(tenantID, slug string) *events.Event {
-	payload, _ := json.Marshal(map[string]string{"id": tenantID, "slug": slug})
+	payload, _ := json.Marshal(map[string]string{"id": slug, "slug": slug, "tenant_id": tenantID})
 	return &events.Event{
 		ID:       "evt-mem-td",
 		Type:     "tenant.deleted",
-		TenantID: tenantID,
+		Source:   organizationController,
+		TenantID: slug,
 		Data:     payload,
 	}
 }
 
 // TestMembersHandleTenantDeleted_DeletesMembers is the primary #96 regression
-// guard. A valid tenant.deleted event must trigger exactly one purge of member
-// rows keyed by the tenant ID in the payload.
+// guard. The report of a deletion must trigger exactly one purge of member rows,
+// keyed by the id of the record in the payload.
 func TestMembersHandleTenantDeleted_DeletesMembers(t *testing.T) {
 	fake := &fakeMembersDeleter{n: 5}
 	c := &MembersCleanupConsumer{deleter: fake}
@@ -58,42 +53,27 @@ func TestMembersHandleTenantDeleted_DeletesMembers(t *testing.T) {
 	}
 }
 
-// TestMembersHandleTenantDeleted_FallsBackToEnvelopeTenantID: older or partial
-// publishers may emit an empty inner body; the envelope TenantID still lets
-// the cascade succeed.
-func TestMembersHandleTenantDeleted_FallsBackToEnvelopeTenantID(t *testing.T) {
-	fake := &fakeMembersDeleter{}
-	c := &MembersCleanupConsumer{deleter: fake}
-	evt := &events.Event{
-		ID:       "evt",
-		Type:     "tenant.deleted",
-		TenantID: "tenant-envelope",
-		Data:     json.RawMessage(`{}`),
-	}
-	if err := c.handleTenantDeleted(context.Background(), evt); err != nil {
-		t.Fatalf("handleTenantDeleted: %v", err)
-	}
-	if got := fake.calls; len(got) != 1 || got[0] != "tenant-envelope" {
-		t.Fatalf("want fallback to envelope id, got %v", got)
-	}
-}
-
-// TestMembersHandleTenantDeleted_EmptyTenantIDSkipsSilently: no id anywhere
-// means there is nothing to cascade. Must not touch the store and must not
-// error (so the partition offset advances past the malformed event).
-func TestMembersHandleTenantDeleted_EmptyTenantIDSkipsSilently(t *testing.T) {
-	fake := &fakeMembersDeleter{}
-	c := &MembersCleanupConsumer{deleter: fake}
-	evt := &events.Event{
-		ID:   "evt",
-		Type: "tenant.deleted",
-		Data: json.RawMessage(`{}`),
-	}
-	if err := c.handleTenantDeleted(context.Background(), evt); err != nil {
-		t.Fatalf("handleTenantDeleted: %v", err)
-	}
-	if len(fake.calls) != 0 {
-		t.Fatalf("store must not be called when no tenant id is available, got %v", fake.calls)
+// TestMembersHandleTenantDeleted_KeepsTheMembers: the order of the tenant
+// service can still be refused, and the owner must then find the Organization; a
+// report without the record's id names nobody. Neither purges, neither is
+// delivered again.
+func TestMembersHandleTenantDeleted_KeepsTheMembers(t *testing.T) {
+	order := mkMembersTenantDeletedEvent("tenant-7", "acme")
+	order.Source, order.TenantID = "tenant-service", "tenant-7"
+	for name, evt := range map[string]*events.Event{
+		"the order":                      order,
+		"a report without the record id": mkMembersTenantDeletedEvent("", "acme"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeMembersDeleter{}
+			c := &MembersCleanupConsumer{deleter: fake}
+			if err := c.handleTenantDeleted(context.Background(), evt); err != nil {
+				t.Fatalf("handleTenantDeleted: %v", err)
+			}
+			if len(fake.calls) != 0 {
+				t.Fatalf("members purged for %v, want none", fake.calls)
+			}
+		})
 	}
 }
 
@@ -129,13 +109,17 @@ func TestMembersHandleTenantDeleted_StoreErrorPropagates(t *testing.T) {
 
 // Without the Organization's status nothing is purged: the event comes again.
 func TestMembersHandleTenantDeleted_UnreadStatusPurgesNothing(t *testing.T) {
-	fake := &fakeMembersDeleter{readErr: fmt.Errorf("ferretdb: connection refused")}
-	c := &MembersCleanupConsumer{deleter: fake}
-	if err := c.handleTenantDeleted(context.Background(), mkMembersTenantDeletedEvent("tenant-7", "acme")); err == nil {
+	f, s := newFakeDocStore(t)
+	seedOrg(f, statusDeleted)
+	f.set(func() {
+		f.refuse = func(command string, _ map[string]any) bool { return command == "find" }
+	})
+	c := &MembersCleanupConsumer{Store: s}
+	if err := c.handleTenantDeleted(t.Context(), mkMembersTenantDeletedEvent(lateOrg, "acme")); err == nil {
 		t.Error("the read error is not returned, so the event is lost")
 	}
-	if len(fake.calls) != 0 {
-		t.Errorf("purged %v without knowing the status", fake.calls)
+	if n := f.count("members"); n != 1 {
+		t.Errorf("%d members left without knowing the status, want 1", n)
 	}
 }
 

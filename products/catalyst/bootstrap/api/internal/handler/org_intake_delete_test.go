@@ -25,11 +25,12 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
+// deleteOrg asks for the deletion of Organization slug of tenant; an empty tenant is not sent.
 func (f *intakeFixture) deleteOrg(t *testing.T, slug, tenant, auth string) (int, map[string]any) {
 	t.Helper()
 	r := chi.NewRouter()
 	r.Delete("/api/v1/internal/organizations/{id}", f.rt.HandleDelete)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/internal/organizations/"+slug+"?tenant="+url.QueryEscape(tenant), nil)
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/internal/organizations/"+slug+tenantQuery(tenant), nil)
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}
@@ -56,6 +57,14 @@ func applicationFiles(t *testing.T, sim *fluxSim, org string) []string {
 		}
 	}
 	return out
+}
+
+// tenantQuery is the query that names the Organization's tenant; empty for none.
+func tenantQuery(tenant string) string {
+	if tenant == "" {
+		return ""
+	}
+	return "?tenant=" + url.QueryEscape(tenant)
 }
 
 // TestInternalOrgDelete — without the provisioning service's token 401 and
