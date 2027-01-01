@@ -15,6 +15,7 @@
 #   9. a batch of merges starts its release chain, which cuts the release; a batch that is not built stays on record.
 #  10. a second round the queue that merges asked for starts once, with its main and its workflows; one that
 #      runs on another main is stopped first; every poll starts that queue.
+#  11. a candidate the standing installation may take starts the unit ownci-standing, once; a dry poll does not.
 # Prints each case; exits 1 on any failure. Takes a few seconds (it needs flock, jq and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -76,9 +77,14 @@ echo "$*" >> "$LAB/started"
 for a; do case "$a" in --unit=*) echo "start ${a#--unit=}" >> "$LAB/list"; echo "${a#--unit=}" >> "$LAB/units" ;; esac; done
 EOF
 # ownci supersede -repo <r> -sha <old> -by <new>; with $LAB/end the poll that asks is ended there.
+# ownci standing due: 0 while $LAB/due exists, else 3 (nothing to do).
 cat > "$LAB/bin/ownci" << 'EOF'
 #!/bin/sh
 [ "$1" != merge ] || echo "$*" >> "$LAB/queue"
+if [ "$1" = standing ]; then
+  [ "$2" = due ] && [ -e "$LAB/due" ] && exit 0
+  exit 3
+fi
 [ "$1" = supersede ] || exit 0
 if [ -e "$LAB/end" ]; then
   rm "$LAB/end"
@@ -284,6 +290,19 @@ verdict "10 the one on another main is stopped, and it starts on the new one" $?
 poll
 list "$round" && grep -q -e "OWNCI_ON= /bin/sh /opt/ownci/src/run-pr.sh 11 *$" "$LAB/started" && [ ! -e "$LAB/ci/11/bbbbbbbbbbb1/.again-started" ]
 verdict "10 a second round that was lost: the head gets a whole round" $?
+
+# 11: the standing installation takes a newer candidate, and only then.
+: > "$LAB/started"
+poll
+! grep -q ownci-standing "$LAB/started"
+verdict "11 nothing is due: the following of the standing installation is not started" $?
+: > "$LAB/due"
+poll OWNCI_POLL_DRY=1
+! grep -q ownci-standing "$LAB/started"
+verdict "11 ... nor by a dry poll" $?
+poll
+[ "$(grep -c -e "--unit=ownci-standing .* standing follow -ci $LAB/ci -here $LAB/src\$" "$LAB/started")" -eq 1 ]
+verdict "11 a candidate is due: one unit takes it" $?
 
 [ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
 exit "$rc"

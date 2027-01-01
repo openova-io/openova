@@ -17,14 +17,16 @@ const (
 
 // The names that can wipe or reach a Sovereign: the mothership's key and the kubeconfigs of the
 // parent and of the two regions, and the mailbox that gets the owner's sign-in code. Only the
-// flight and the gate of an installation receive them.
+// flight and the gate of an installation receive them, and the update of the standing installation
+// the three kubeconfigs of that installation, from its own folder. It never gets the mothership's key.
 var wipeCapable = []string{"ACCEPTANCE_KUBECONFIG_A", "ACCEPTANCE_KUBECONFIG_B", "ACCEPTANCE_OWNER_ADDRESS", "ACCEPTANCE_OWNER_MAILBOX", "ACCEPTANCE_PARENT_KUBECONFIG", "CATALYST_MOTHERSHIP_KEY"}
 
-// What push-secrets.txt hands a dispatch of the flight and of the gate: exactly their named
+// What push-secrets.txt hands a dispatch of the flight, of the gate and of the standing one: exactly their named
 // secrets, plus the two "*" names every workflow without a line of its own receives.
 var flightAndGateSecrets = map[string]string{
-	flightWorkflow: "ACCEPTANCE_OWNER_ADDRESS ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN CATALYST_MOTHERSHIP_KEY GITHUB_TOKEN OWNCI_REGISTRY_TOKEN",
-	gateWorkflow:   "ACCEPTANCE_KUBECONFIG_A ACCEPTANCE_KUBECONFIG_B ACCEPTANCE_OWNER_MAILBOX ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_WRITER_KEY",
+	flightWorkflow:   "ACCEPTANCE_OWNER_ADDRESS ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN CATALYST_MOTHERSHIP_KEY GITHUB_TOKEN OWNCI_REGISTRY_TOKEN",
+	gateWorkflow:     "ACCEPTANCE_KUBECONFIG_A ACCEPTANCE_KUBECONFIG_B ACCEPTANCE_OWNER_MAILBOX ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_WRITER_KEY",
+	standingWorkflow: "ACCEPTANCE_KUBECONFIG_A ACCEPTANCE_KUBECONFIG_B ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_WRITER_KEY",
 }
 
 func TestTheFlightAndTheGateArePlannedWithTheirNamedSecrets(t *testing.T) {
@@ -53,8 +55,13 @@ func TestAWipeCapableSecretGoesToTheFlightAndTheGateOnly(t *testing.T) {
 		if !held[l.name] {
 			continue
 		}
-		if l.workflow != flightWorkflow && l.workflow != gateWorkflow {
+		// The standing installation: its three kubeconfigs alone, from the folder no flight fills.
+		standing := l.workflow == standingWorkflow && strings.Contains(l.name, "_KUBECONFIG")
+		if l.workflow != flightWorkflow && l.workflow != gateWorkflow && !standing {
 			t.Errorf("push-secrets.txt gives %s to %q: only %s and %s may receive it", l.name, l.workflow, flightWorkflow, gateWorkflow)
+		}
+		if standing != strings.HasPrefix(l.file, "/dev/shm/ownci-train/standing/") {
+			t.Errorf("push-secrets.txt reads %s of %s from %s: the folder standing is for %s, and it reads no other", l.name, l.workflow, l.file, standingWorkflow)
 		}
 		if !strings.HasPrefix(l.file, "/dev/shm/ownci-train/") {
 			t.Errorf("push-secrets.txt reads %s of %s from %s: a wipe-capable secret is a file of one run under /dev/shm/ownci-train", l.name, l.workflow, l.file)
@@ -83,7 +90,7 @@ func TestTheFlightAndTheGateAreRefusedWhenAFileIsMissing(t *testing.T) {
 	}
 	var list []string
 	for _, l := range lines {
-		if l.workflow == "*" || l.workflow == flightWorkflow || l.workflow == gateWorkflow {
+		if l.workflow == "*" || flightAndGateSecrets[l.workflow] != "" {
 			list = append(list, strings.TrimSpace(l.workflow+" "+l.name+" "+local(l.file)+" "+l.mark))
 		}
 	}

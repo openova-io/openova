@@ -40,3 +40,7 @@ release-gate.yaml store bind
 # parent kubeconfig and the flight store the gate reads in /dev/shm of the machine, and its last job
 # shreds the keys: the whole workflow runs on the machine, for the same reason.
 release-flight.yaml rules bind
+# The update and the gate of the standing installation (started by `ownci standing follow`) keep the
+# run's copies of its logins in /dev/shm of the machine and shred them. In a job container they would
+# lie on the disk of the machine, and stay.
+foundation-gate-standing.yaml update bind

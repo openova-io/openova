@@ -248,6 +248,36 @@ The cutover of an installation ends by deleting the parent's access to it. What 
 
 A FAIL record of a complete cutover **is** committed and counts, like any other. An installation without a pause (no `releaseAfterHours`, or 0) is judged in one whole run: leave `part` out. A whole run of an installation that pauses is refused by the job `store` of `release-gate.yaml`.
 
+### 0.10 The standing installation that follows main
+
+One installation takes each release in place, and the gate's user walks run there. Nothing is wiped or created for it. After a cut, `release-train.yaml` stages and signs the candidate; the next poll of the repository's own runner starts `ownci standing follow` on the machine of the release chains (`scripts/ci-runner/ownci/standing.go`). It dispatches `foundation-gate-standing.yaml` three times, each only after the one before is green:
+
+1. `step=update`: the candidate is verified, the installation's own mirror takes its content, region B is moved and then region A by the upgrade engine, and both regions are checked. A candidate that does not come up is rolled back by the engine.
+2. `step=gate`, twice: the gate with its user walks. Each writes one record to `docs/ledger/acceptance/`.
+
+Only the newest staged candidate is taken; the ones between are contained in it.
+
+**The record.** `ownci standing show` prints `/var/lib/ci/standing/STANDING.md`: the candidate and commit the installation stands on, the state, the reason, and what a person does. After a green round it also says how many merged tasks are not yet deployed there and how many not yet validated. `standing.json` is the same for a program, `history.log` has one line per change, `log/` the log of each step.
+
+| State | Meaning | What a person does |
+|---|---|---|
+| `following` | it takes the next candidate by itself | nothing |
+| `updating`, `gating` | a step runs | nothing; `ownci standing stop -reason <why>` lets that step end and starts none after it |
+| `held` | the next candidate needs a person first: a commit on the way names a step for a person, the candidate does not contain the commit the installation stands on, or that commit is unknown | do the step, then `ownci standing done -commit <sha> -note <what was done>`; the reason names each commit |
+| `stopped` | a step was not green, its run died, or a person stopped it. No later candidate is taken | read the log and the installation, then `ownci standing resume -stands-on <the candidate it runs> -reason <why it may go on>` |
+
+A red gate stops the following as a red update does. The installation then stands on that candidate, and the record says so. So does a set-up step that failed or a disk that was full: other workflows are played again after these, this one never. A record that cannot be written starts nothing (`STOP: the record ... cannot be written` in `follow.log`): make room, then read `show`.
+
+**A change that needs a hand.** A pull request whose change needs a person before or after the upgrade says so in its text, one line per step: `Hand-Step: <what to do>`. In doubt the update is held: the words "hand step" hold it wherever and however they are written (in a list, a checkbox, a table, backticks, a sentence), and so do a text on what to do before or after an upgrade, update, roll-out, release or deployment, manual steps and upgrade notes. A line that says `Hand-Step: none` and nothing else clears such a text, but never a step that is named. A hold costs one look and `ownci standing done`. The text of the pull request and the message of its commit are both read, for every commit between the two candidates. When GitHub does not give the text, nothing starts and the next poll asks again.
+
+**Begin** (once per installation, on the machine of the release chains):
+
+1. The installation has completed its cutover and runs a staged candidate. The parent of the installation runs the Job of the gate (`execution: parent`).
+2. Put its three kubeconfigs, base64, into `/dev/shm/ownci-train/standing/` as `kubeconfig-a`, `kubeconfig-b` and `parent-kubeconfig` (folder 0700, files 0600, root). The parent's is the scoped login of the gate (the ServiceAccount `acceptance-gate/gate`), never an administrator's. These three stay as long as the following lasts, and every job of that machine could read them, as it could any file there: when the following ends for good, `shred -u` them. The copies of a run are in memory too and are shredded after each job. The three are in memory: after a restart of the machine put them there again, otherwise the next step does not start ("is missing") and the following stops.
+3. `ownci standing begin -env <label> -candidate <the candidate it runs>`.
+
+**Before anybody else changes that installation** (a flight that wipes it, an upgrade by hand): `ownci standing stop -reason <why>`, and wait until `show` says `stopped`. A dispatch of `foundation-gate-standing.yaml` by hand is refused until then, and while another run holds the lock. After a new installation: stop, then `begin` with the candidate it was created from.
+
 ## §1 — Fresh provisioning
 
 > **⚠ ALTERNATE-PROVIDER PATH (Hetzner).** The canonical provisioning substrate is **Huawei kom4dc — see [§0](#0--provisioning-on-huawei-kom4dc-canonical-substrate)**, whose protect-list, quota gates, pre-fire sequence, and fire-cadence cap are mandatory for every live fire. This section documents the Hetzner wizard path and is retained for the alternate-provider case only. Do NOT execute these mechanics against the Huawei estate.

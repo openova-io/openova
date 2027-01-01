@@ -123,6 +123,10 @@ warmup-bastion-harbor.yaml
 # run on a pull request; `run-push.sh -dispatch` publishes what is missing by hand.
 mirror-tofu-providers.yaml
 # mirror-crossplane-packages.yaml it copies third-party Crossplane provider packages, not an image built here, into the parent cluster's Harbor with the robot's login, only when its own file changes or by hand; the runner does not run it yet (the warm-up's repair enabled only what images built on main and the cut need)
-# foundation-gate-standing.yaml it has no push trigger and updates a standing Sovereign with the acceptance kubeconfigs (ACCEPTANCE_PARENT_KUBECONFIG, ACCEPTANCE_KUBECONFIG_A and _B), which the runner does not hold
+# Started only by a dispatch: `ownci standing follow` (standing.go) starts it for each staged and signed candidate, once with
+# step=update and twice with step=gate, because all of its jobs together may take longer than the 12 hours a run has: the
+# jobs of step=update end inside 610 minutes, those of step=gate inside 690. It updates the standing installation in place;
+# it wipes and installs nothing. run-push.sh starts it only with the lock of that installation. Its secrets: push-secrets.txt.
+foundation-gate-standing.yaml timeout=12h
 # pool-domain-manager-build.yaml its image runs in the Deployment of clusters/contabo-mkt/apps/pool-domain-manager (the workflow's header), outside this repository; no chart here pins it, so no Sovereign runs it
 # build-d31-acceptance.yaml its image is the region-kill harness a person starts by hand against a Sovereign (platform/cnpg-pair/tests/acceptance/README.md); no chart pins it, so no Sovereign runs it
