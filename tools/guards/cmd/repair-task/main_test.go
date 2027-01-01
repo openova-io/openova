@@ -158,6 +158,15 @@ func TestUnreadable(t *testing.T) {
 	}
 }
 
+// The merges of main take seconds to read: a pull request that joins many tasks reads them once.
+func TestTheMergesAreReadOnce(t *testing.T) {
+	p, asked := at(base, strings.Repeat("Repair-Task: AAA-001\nRepair-Task: AAA-008\n", 20), "core/a.go"), 0
+	p.booked = func() (map[string]string, error) { asked++; return nil, nil }
+	if refused, _, err := p.judge(); err != nil || len(refused) != 0 || asked != 1 {
+		t.Errorf("refused %q, error %v, asked %d times, want once", refused, err, asked)
+	}
+}
+
 // history is a repository of a test. A commit is made at the day it is given, in 2026.
 type history struct {
 	t   *testing.T

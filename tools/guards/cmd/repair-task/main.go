@@ -45,6 +45,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -130,6 +131,7 @@ func (p pullRequest) judge() (refused []string, as string, err error) {
 	if !ok {
 		return nil, "", fmt.Errorf("%s is not in the base commit", planFile)
 	}
+	p.booked = sync.OnceValues(p.booked) // seconds of work, and a joined pull request names many tasks
 	undone, err := p.undone()
 	if err != nil {
 		return nil, "", err
