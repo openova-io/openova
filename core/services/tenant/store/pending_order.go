@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"slices"
 	"time"
 )
@@ -27,6 +28,17 @@ type PendingOrder struct {
 	// Failure is why it is not in force although it was tried. It stays until
 	// the order is in force, also while it is tried again.
 	Failure string `bson:"failure,omitempty" json:"-"`
+}
+
+// MarshalJSON adds what the Organization console names the change by: its plan
+// and when it was ordered.
+func (p PendingOrder) MarshalJSON() ([]byte, error) {
+	type plain PendingOrder
+	return json.Marshal(struct {
+		plain
+		PackageSKU string     `json:"package_sku,omitempty"`
+		OrderedAt  *time.Time `json:"ordered_at,omitempty"`
+	}{plain(p), p.Bought.PackageSKU, p.Bought.OrderedAt})
 }
 
 // OrderPending reports whether the order is on its way to this Organization.

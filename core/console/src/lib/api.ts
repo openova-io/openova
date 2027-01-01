@@ -399,6 +399,8 @@ export interface Org {
   grow_ceiling?: Record<string, unknown>;
   spend_limit_month?: string;
   order_id?: string;
+  /** A paid change of this Organization that is not in force yet. */
+  pending_order?: { order_id: string; package_sku?: string; ordered_at?: string };
   /** Why, in words for the User; read only beside the status "deletion_failed". */
   status_message?: string;
 }

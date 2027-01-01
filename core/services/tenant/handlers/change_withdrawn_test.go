@@ -3,6 +3,7 @@ package handlers
 // change_withdrawn_test.go: a paid change is either in force or paid back.
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -119,5 +120,29 @@ func TestAChangeOfAnOrganizationThatIsGone(t *testing.T) {
 	withdrawn(t, h, db, http.StatusOK, statusDeleted)
 	if code, answer := send(h.Routes(), http.MethodPost, strings.Replace(withdrawOrd2, "t-1", "t-9", 1), ""); code != http.StatusNotFound || !strings.Contains(answer, "tenant not found") {
 		t.Errorf("no record: %d %s", code, answer)
+	}
+}
+
+// The owner's own record says that his paid change is not in force yet: which
+// one and since when. Why it failed is the sovereign-admin's to read.
+func TestTheRecordSaysWhichChangeIsPending(t *testing.T) {
+	h, db, _ := changeService(t, ownersOrg())
+	offered(t, h, "applying")
+	orderEnds(t, h, "ord-2", "the reason")
+	org := theOrg(t, db)
+	raw, err := json.Marshal(org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said struct {
+		Pending map[string]any `json:"pending_order"`
+	}
+	if err := json.Unmarshal(raw, &said); err != nil {
+		t.Fatal(err)
+	}
+	bought := org.PendingOrder.Bought
+	if said.Pending["order_id"] != "ord-2" || bought.PackageSKU == "" || said.Pending["package_sku"] != bought.PackageSKU ||
+		said.Pending["ordered_at"] != bought.OrderedAt.Format(time.RFC3339Nano) || strings.Contains(string(raw), "the reason") {
+		t.Errorf("the record says %s", raw)
 	}
 }
