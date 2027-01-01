@@ -13,7 +13,7 @@ ROOT CAUSE (qa-loop iter-16 Fix #65):
   inline `OCIRepository url:` form — because the control-plane wants ONE
   registry handle (the named HelmRepository) that operators can
   re-target per Sovereign (e.g. swing every catalog pull from
-  `oci://ghcr.io/openova-io` to a local Harbor proxy_cache via the
+  the public registry to a local Harbor proxy_cache via the
   cutover-driver, see products/catalyst/bootstrap/api/internal/handler/
   cutover.go) without re-rendering every Application's manifest set.
 
@@ -71,7 +71,7 @@ WHY `flux-system` (matches controller default `SOURCE_NAMESPACE`):
 
 WHY type=oci (matches blueprint-release.yaml publish path):
   blueprint-release.yaml pushes every chart as an OCI artifact via
-  `helm push` (registry: `.Values.catalog.helmRepository.url`). The matching
+  `helm push <chart>.tgz oci://ghcr.io/openova-io`. The matching
   HelmRepository MUST set `spec.type: oci` so Flux source-controller
   uses the OCI client; the default (`http`) would 404 on a chart pull.
 
