@@ -1,32 +1,10 @@
 {{- /*
 Step 07 - parent-release (SOV-435).
 
-The command is parent-release of the platform's sovereign-ops image (core/cmd/sovereign-ops/internal/release). It runs
-after ownership-pivot and before egress-block-test, and ends the parent's hold on the Sovereign in five sub-steps it
-records in the cutover's status ConfigMap (release.<name>: done):
-
-  credential-revoke  the plan gate and a probe of the own key. Mode supplied ends
-                     no key and reads one of the Sovereign in every region's
-                     bootstrap Secret. Mode minted puts the own key there, waits
-                     for the drivers (bringup) and revokes the bootstrap key.
-  access-revoke      each further region gets the installation's own login
-                     region-peer (kept in OpenBao) and is reached with it; then
-                     parent-bootstrap goes in every region and handover-peer in
-                     each further one, which must refuse the parent's login.
-  session-key-renew  the console API makes a new key for its sessions: one signed
-                     before is refused in every region.
-  release-call       one call to the parent's finalise endpoint with the custody
-                     bundle's release token, once every cloud's state is planned
-                     and, read again right before the call, in the own bucket
-                     and not older than the bundle's; else ownership-pivot runs
-                     again first. The custody report is stored in OpenBao and a
-                     key the parent goes on knowing is marked as shared.
-  custody-proof      the bootstrap key is rejected (mode minted), no account of
-                     the parent is left in any region, its report holds nothing
-                     and no Secret carries a parent credential. Only then is
-                     custodyHolder: self written. The custody bundle is kept
-                     for the cutover's retry and its trigger until the chain is
-                     complete: custodyBundleDeletionOwed records the deletion.
+The command is parent-release of the platform's sovereign-ops image. It runs after ownership-pivot and before
+egress-block-test, and ends the parent's hold on the Sovereign in five sub-steps it records in the cutover's status
+ConfigMap (release.<name>: done): credential-revoke, access-revoke, session-key-renew, release-call, custody-proof.
+What each one does and proves is written once, at the head of core/cmd/sovereign-ops/internal/release/release.go.
 
 A failure before release-call leaves the hand-over where it was, and a repeat run continues from the first sub-step that
 does not hold. The step reads the bootstrap cloud key through the API server into memory (the Secret is in flux-system)
