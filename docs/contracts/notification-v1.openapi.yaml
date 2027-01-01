@@ -319,8 +319,9 @@ paths:
         are there. The key in use signs until the service has read the new record
         for 10 minutes; if its own record is gone, the next key takes over at
         once. Then `oldKey` says how long the former record stays published, for
-        the mails that are still on their way. While a next key waits, this
-        changes nothing. A key whose record never comes never takes over.
+        the mails that are still on their way. A key whose record never comes
+        never takes over. While a next key waits, another one is refused; `GET
+        /v1/sender-domain` shows the one that waits.
       x-exposure: cluster
       servers:
         - url: http://notification.notification.svc
@@ -334,13 +335,19 @@ paths:
           $ref: '#/components/responses/Refused'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: "`key-change-waits`: a key change is under way; `message` says since when"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '429':
           description: "`quota-exceeded`: this Organization asked for a key less than 10 seconds ago"
           headers:
             Retry-After:
               $ref: '#/components/headers/RetryAfter'
           content:
-            application/problem+json:
+            application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '503':
@@ -746,6 +753,7 @@ components:
             - not-found
             - idempotency-conflict
             - key-taken
+            - key-change-waits
             - unknown-notice
             - invalid-values
             - invalid-recipient

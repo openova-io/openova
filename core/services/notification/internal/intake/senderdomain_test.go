@@ -32,6 +32,9 @@ func TestTheContractNamesTheSenderDomain(t *testing.T) {
 	if !strings.Contains(contract, "\n  /v1/sender-domain/next-key:\n    put:\n") {
 		t.Error("the route of the next key is missing")
 	}
+	if !strings.Contains(contract, "            - key-change-waits\n") {
+		t.Error("the refusal of a second next key is missing")
+	}
 	_, schemas, _ := strings.Cut(contract, "\n    SenderDomain:\n      type: object\n")
 	schemas, _, _ = strings.Cut(schemas, "\n    Quota:\n")
 	record, at := senderdomain.Record{}, time.Now()
@@ -73,10 +76,16 @@ func TestSenderDomainRoutes(t *testing.T) {
 		{"another product removes nothing", http.MethodDelete, "product-b", "", http.StatusNotFound, "not-found"},
 		{"its own", http.MethodGet, "product-a", "", http.StatusOK, ""},
 		{"a key at once after the domain", putKey, "product-a", "", http.StatusTooManyRequests, "quota-exceeded"},
+		{"the first key", putKey + " later", "product-a", "", http.StatusOK, `"nextKey":{`},
+		{"a second key while one waits", putKey, "product-a", "", http.StatusConflict, `"key-change-waits","message":"A key change is under way since 20`},
 		{"its own goes", http.MethodDelete, "product-a", "", http.StatusNoContent, ""},
 		{"it is gone", http.MethodGet, "product-a", "", http.StatusNotFound, "not-found"},
 	} {
 		method, route := tc.method, path
+		if method == putKey+" later" {
+			f.clock.add(senderdomain.KeyPause)
+			method = putKey
+		}
 		if method == putKey {
 			method, route = http.MethodPut, path+"/next-key"
 		}

@@ -93,6 +93,13 @@ type Status struct {
 	OldKey    *OldKey    `json:"oldKey,omitempty"`
 }
 
+// KeyWaitsError refuses another next key while one waits.
+type KeyWaitsError struct{ Since time.Time }
+
+func (e KeyWaitsError) Error() string {
+	return "a key change is under way since " + e.Since.Format(time.RFC3339)
+}
+
 // NextKey is the key that takes over once its record was read.
 type NextKey struct {
 	RequestedAt time.Time `json:"requestedAt"`
@@ -222,7 +229,8 @@ func (r *Registry) Put(ctx context.Context, c caller.Caller, domain string) (Sta
 
 // NewKey makes the next key of this product's domain and says what to publish.
 // The key in use signs until the record of the next one was read. While one
-// waits, this changes nothing.
+// waits it is never replaced, also when it does not open here: its record may be
+// published, and another replica may hold the vault key already.
 func (r *Registry) NewKey(ctx context.Context, c caller.Caller) (Status, error) {
 	if c.Organization() == "" || c.Account == "" {
 		return Status{}, caller.ErrForbidden
@@ -231,25 +239,33 @@ func (r *Registry) NewKey(ctx context.Context, c caller.Caller) (Status, error) 
 	if err != nil {
 		return Status{}, err
 	}
-	waits := g.next.id != ""
-	if waits {
-		_, _, err := r.open(g.next)
-		waits = err == nil // one that does not open would never take over
+	if g.next.id != "" {
+		return Status{}, KeyWaitsError{Since: g.nextAt.Time.UTC()}
 	}
-	if !waits {
-		k, err := r.newKey(c.Organization())
-		if err != nil {
-			return Status{}, err
+	k, err := r.newKey(c.Organization())
+	if err != nil {
+		return Status{}, err
+	}
+	// Of two requests at once the first wins. The registration keeps its age:
+	// the deletion of its Organization still takes it.
+	res, err := r.db.ExecContext(ctx, `UPDATE sender_domains SET next_id = $2, next_record = $3,
+			next_sealed_key_id = $4, next_sealed_key = $5, next_state = 'unread', next_at = $6, next_seen_at = NULL,
+			next_check_at = $6
+		WHERE id = $1 AND next_id IS NULL`,
+		g.id, k.id, k.record, k.sealed.KeyID, k.sealed.Data, r.now())
+	if err != nil {
+		return Status{}, clean(err)
+	}
+	if rows, err := res.RowsAffected(); err != nil {
+		return Status{}, clean(err)
+	} else if rows == 0 {
+		g, err := r.of(ctx, c.ID, c.Account)
+		if err == nil && g.next.id != "" {
+			err = KeyWaitsError{Since: g.nextAt.Time.UTC()}
+		} else if err == nil {
+			err = ErrTooSoon // the registration itself is a new one
 		}
-		// Of two requests at once the first wins. The registration keeps its
-		// age: the deletion of its Organization still takes it.
-		if _, err := r.db.ExecContext(ctx, `UPDATE sender_domains SET next_id = $3, next_record = $4,
-				next_sealed_key_id = $5, next_sealed_key = $6, next_state = 'unread', next_at = $7, next_seen_at = NULL,
-				next_check_at = $7
-			WHERE id = $1 AND COALESCE(next_id, '') = $2`,
-			g.id, g.next.id, k.id, k.record, k.sealed.KeyID, k.sealed.Data, r.now()); err != nil {
-			return Status{}, clean(err)
-		}
+		return Status{}, err
 	}
 	return r.Get(ctx, c)
 }
@@ -327,11 +343,10 @@ func (r *Registry) Get(ctx context.Context, c caller.Caller) (Status, error) {
 // Remove gives the domain back. The next mail leaves from the environment's
 // own sender.
 func (r *Registry) Remove(ctx context.Context, c caller.Caller) error {
-	g, err := r.of(ctx, c.ID, c.Account)
-	if err != nil {
+	if _, err := r.of(ctx, c.ID, c.Account); err != nil {
 		return err
 	}
-	res, err := r.db.ExecContext(ctx, `DELETE FROM sender_domains WHERE caller_id = $1 AND account = $2`, c.ID, g.account)
+	res, err := r.db.ExecContext(ctx, `DELETE FROM sender_domains WHERE caller_id = $1 AND account = $2`, c.ID, c.Account)
 	if err != nil {
 		return clean(err)
 	}
@@ -581,20 +596,11 @@ func (r *Registry) open(k key) (*rsa.PrivateKey, []byte, error) {
 }
 
 // of returns the registration of this caller. One that another account made
-// under the same name is none. One from before the accounts were written down
-// has no account: the first account that comes takes it, once.
+// under the same name is none, and one without an account belongs to nobody:
+// its owner names the domain again and proves it with a new key.
 func (r *Registry) of(ctx context.Context, callerID, account string) (registration, error) {
-	read := func() (registration, error) {
-		return scan(r.db.QueryRowContext(ctx, `SELECT `+columns+` FROM sender_domains WHERE caller_id = $1`, callerID))
-	}
-	g, err := read()
-	if err == nil && g.account == "" && account != "" {
-		if _, err := r.db.ExecContext(ctx, `UPDATE sender_domains SET account = $2 WHERE id = $1 AND account = ''`, g.id, account); err != nil {
-			return registration{}, clean(err)
-		}
-		g, err = read()
-	}
-	if err == nil && g.account != account {
+	g, err := scan(r.db.QueryRowContext(ctx, `SELECT `+columns+` FROM sender_domains WHERE caller_id = $1`, callerID))
+	if err == nil && (account == "" || g.account != account) {
 		return registration{}, ErrNotFound
 	}
 	return g, err

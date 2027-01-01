@@ -96,7 +96,7 @@ A product may send its own notices from a domain of its Organization. Take a nam
 | `pending` | a record is `missing`, `different` from the one asked for (also: there are two of them), or `unread` because DNS gave no answer |
 | `verified` | the domain is in use |
 | `taken` | another product sends from it, or it is one of the environment's own |
-| `unusable` | the service cannot open the private key; ask for the next key |
+| `unusable` | the service cannot open the private key; ask for the next key, or when one waits already remove the domain and name it again |
 
 - The records stay published. They are read again each hour; when one is gone, the notices leave from the environment's sender again. That is an answer of the DNS; while it gives none (no reply, a server that fails or refuses) the domain stays in use for 24 hours after the records were last read, and not longer. No notice is lost in either case, and the domain is in use again once the records are read.
 - Another domain replaces the former one and starts again with a new key. The same domain again changes nothing. `DELETE /v1/sender-domain` gives it back.
@@ -107,7 +107,7 @@ A product may send its own notices from a domain of its Organization. Take a nam
 
 ### Change the key
 
-1. `PUT /v1/sender-domain/next-key`, without a body. `nextKey.record` in the answer is the record to publish; it has a name of its own, so the record in use stays as it is. Asked again, the answer is the same.
+1. `PUT /v1/sender-domain/next-key`, without a body. `nextKey.record` in the answer is the record to publish; it has a name of its own, so the record in use stays as it is. Asked again while that key waits, the answer is 409 `key-change-waits` with the time it was asked for; `GET /v1/sender-domain` shows its record.
 2. Publish it beside the others. The mails go on with the key in use. When the service has read the new record for 10 minutes it signs with the new key; `GET /v1/sender-domain` then shows that key in `records` and no `nextKey` any more. The private half of the old key is deleted.
 3. Leave the old record until `oldKey.keepUntil`, 7 days later: a mail that is still on its way was signed with it. Then remove it.
 

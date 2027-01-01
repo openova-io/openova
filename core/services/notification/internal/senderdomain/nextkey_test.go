@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -40,6 +39,16 @@ func (f *fixture) newKey(c caller.Caller) Status {
 	return s
 }
 
+// waits wants a second next key refused, with the time of the first.
+func (f *fixture) waits(c caller.Caller, since time.Time) {
+	f.t.Helper()
+	f.clock.add(KeyPause)
+	var waits KeyWaitsError
+	if _, err := f.NewKey(context.Background(), c); !errors.As(err, &waits) || !waits.Since.Equal(since) {
+		f.t.Errorf("a second next key: %v, want the refusal since %s", err, since)
+	}
+}
+
 // verified returns a fixture whose shop sends from mail.example.com.
 func verified(t *testing.T) (*fixture, Status) {
 	t.Helper()
@@ -62,10 +71,8 @@ func TestTheKeyChangesWithoutAGap(t *testing.T) {
 		t.Fatalf("%+v", asked)
 	}
 	f.signs(shop, old.Name)
-	if again := f.newKey(shop); again.NextKey.Record.Name != next.Name || again.NextKey.Record.Value != next.Value {
-		t.Error("asked again, the key that waits is another one")
-	}
-	if s := f.later(shop); s.NextKey == nil || s.NextKey.Record.State != Missing || s.State != Verified {
+	f.waits(shop, asked.NextKey.RequestedAt)
+	if s := f.later(shop); s.NextKey == nil || s.NextKey.Record != (Record{"dkim", "TXT", next.Name, next.Value, Missing}) || s.State != Verified {
 		t.Errorf("before the record is there: %+v", s)
 	}
 	f.signs(shop, old.Name)
@@ -150,19 +157,44 @@ func TestANextKeyHealsADomainWhoseKeyDoesNotOpen(t *testing.T) {
 	f.want(f.later(shop), "verified found found")
 	f.signs(shop, next.Name)
 
-	// The same happens to a key that waits: another one is asked for.
-	lost := f.newKey(shop).NextKey.Record
+	// A key that waits and never opens does not take over. Its owner gives the
+	// domain back and names it again.
+	lost := f.newKey(shop).NextKey
 	if _, err := f.db.Exec(`UPDATE sender_domains SET next_sealed_key = sealed_key`); err != nil {
 		t.Fatal(err)
 	}
-	f.zone.set(lost.Name, lost.Value)
+	f.zone.set(lost.Record.Name, lost.Record.Value)
 	f.later(shop)
 	f.clock.add(settle)
 	f.later(shop)
 	f.signs(shop, next.Name)
-	if again := f.newKey(shop).NextKey.Record; again.Name == lost.Name {
-		t.Error("a key that does not open waits for ever")
+	f.waits(shop, lost.RequestedAt)
+	if err := f.Remove(context.Background(), shop); err != nil {
+		t.Fatal(err)
 	}
+	f.zone.publish(f.put(shop, "mail.example.com"))
+	f.want(f.later(shop), "verified found found")
+}
+
+// A new vault key is mounted on one replica and not yet on the other. Asked
+// there, the key that waits stays: its record may be published already.
+func TestAReplicaWithoutTheVaultKeyReplacesNoKeyThatWaits(t *testing.T) {
+	f, _ := verified(t)
+	next := f.newKey(shop).NextKey
+	f.key("k2", "2")
+	f.current("k2")
+	f.zone.set(next.Record.Name, next.Record.Value)
+	f.later(shop) // sealed with k2 from here on
+	away := filepath.Join(f.keys, "k2")
+	if err := os.Rename(away, filepath.Join(t.TempDir(), "k2")); err != nil {
+		t.Fatal(err)
+	}
+	f.current("k1")
+	f.waits(shop, next.RequestedAt)
+	f.key("k2", "2")
+	f.clock.add(settle)
+	f.want(f.later(shop), "verified found found")
+	f.signs(shop, next.Record.Name)
 }
 
 // A vault that cannot seal at this moment leaves the domain as it is.
@@ -232,26 +264,25 @@ func TestOneOfManyNextKeysWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	var all sync.WaitGroup
-	told := make([]string, len(replicas))
-	for i, r := range replicas {
+	told := make(chan Record, len(replicas))
+	for _, r := range replicas {
 		all.Add(1)
 		go func() {
 			defer all.Done()
 			s, err := r.NewKey(context.Background(), shop)
-			if err != nil || s.NextKey == nil {
+			var refused KeyWaitsError
+			if err == nil && s.NextKey != nil {
+				told <- s.NextKey.Record
+			} else if !errors.As(err, &refused) {
 				t.Errorf("%+v, %v", s, err)
-				return
 			}
-			told[i] = s.NextKey.Record.Name
 		}()
 	}
 	all.Wait()
-	waits := f.newKey(shop).NextKey.Record
-	for _, name := range told {
-		if name != waits.Name {
-			t.Errorf("an owner was told %q, and %q waits", name, waits.Name)
-		}
+	if len(told) != 1 {
+		t.Fatalf("%d owners were told a key, want one", len(told))
 	}
+	waits := <-told
 	// A check that read the row before the key was asked for ends now.
 	if _, err := f.db.Exec(`UPDATE sender_domains SET claimed_at = $1`, claimed); err != nil {
 		t.Fatal(err)
@@ -384,20 +415,64 @@ func TestALaterOrganizationOfTheSameNameIsAnotherCaller(t *testing.T) {
 	f.sends(shop, "") // a notice of the first that still waits
 }
 
-// A row from before the identities were written down goes to the first account
-// that comes, and to no second one.
-func TestAnOlderDomainGetsItsAccountOnce(t *testing.T) {
-	f, _ := verified(t)
+// account reads whose row it is, past the registry.
+func (f *fixture) account() (account string) {
+	f.t.Helper()
+	if err := f.db.QueryRow(`SELECT account FROM sender_domains`).Scan(&account); err != nil {
+		f.t.Fatal(err)
+	}
+	return account
+}
+
+// A row without an account is given to nobody, whoever comes and whatever he
+// asks. Named again, the domain gets a new key and its owner.
+func TestADomainWithoutAnAccountIsNobodys(t *testing.T) {
+	f, first := verified(t)
+	ctx := context.Background()
 	if _, err := f.db.Exec(`UPDATE sender_domains SET account = ''`); err != nil {
 		t.Fatal(err)
 	}
-	before := shop
-	before.Account = ""
-	f.sends(before, "mail.example.com") // a notice from before, too
-	f.sends(shop, "mail.example.com")
-	f.sends(nextShop, "")
-	f.sends(shop, "mail.example.com")
-	if s := f.later(shop); !strings.HasPrefix(states(s), Verified) {
-		t.Errorf("%+v", s)
+	unknown := shop
+	unknown.Account = ""
+	for _, c := range []caller.Caller{shop, nextShop, unknown} {
+		f.sends(c, "")
+		if _, err := f.Get(ctx, c); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%q reads it: %v", c.Account, err)
+		}
+		if err := f.Remove(ctx, c); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%q removes it: %v", c.Account, err)
+		}
+		if _, err := f.NewKey(ctx, c); err == nil {
+			t.Errorf("%q changes its key", c.Account)
+		}
+	}
+	if account := f.account(); account != "" {
+		t.Errorf("the row went to %q", account)
+	}
+	f.clock.add(KeyPause)
+	s := f.put(shop, "mail.example.com")
+	if s.Records[0].Name == first.Records[0].Name {
+		t.Error("the domain is not proven again")
+	}
+	f.sends(shop, "")
+	f.zone.publish(s)
+	f.want(f.later(shop), "verified found found")
+	f.signs(shop, s.Records[0].Name)
+}
+
+// The Organization was made again and its deletion still waits. The first thing
+// the later one does is an ordinary notice: the domain of the former one does
+// not sign it, and the row stays as it is, with an account and without.
+func TestAnOrdinaryNoticeTakesNoDomain(t *testing.T) {
+	for _, account := range []string{shop.Account, ""} {
+		f, _ := verified(t)
+		if _, err := f.db.Exec(`UPDATE sender_domains SET account = $1`, account); err != nil {
+			t.Fatal(err)
+		}
+		f.sends(nextShop, "")
+		f.sends(nextShop, "")
+		if got := f.account(); got != account {
+			t.Errorf("the row of %q went to %q", account, got)
+		}
 	}
 }

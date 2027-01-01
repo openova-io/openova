@@ -2,7 +2,8 @@
 -- a notice (ADR-0044). Additive only.
 
 -- The identity Kubernetes gave the service account of the caller. A later
--- Organization of the same name has another one. Empty in the rows from before.
+-- Organization of the same name has another one. A row without it is nobody's:
+-- it signs nothing until its domain is named again.
 alter table sender_domains add column account        text not null default '';
 alter table notices        add column caller_account text not null default '';
 

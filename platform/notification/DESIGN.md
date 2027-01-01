@@ -49,10 +49,12 @@ limit for each child, and an open relay after one mistake).
   another caller needs the room. Neither holds a recipient or a value.
 - The private key of a sender domain is sealed with the vault key and bound to its registration. It
   goes when the product names another domain or removes it, when its next key takes over, or when its
-  caller goes. A caller with a sender domain keeps its place.
+  caller goes. A key that waits for its record is never replaced by another next key, also when one
+  replica cannot open it yet. A caller with a sender domain keeps its place.
 - A registration and a notice hold the identity (UID) of the service account behind the name. It is
   read from the token after the TokenReview accepted that token, so the API server vouches for it.
-  A registration from before this was written down goes to the first account of its name that comes.
+  A registration without an identity belongs to nobody and signs nothing; naming the domain again
+  replaces it, with a new key to prove.
 - When an Organization is deleted (`catalyst.tenant.deleted`), the notices, types, names and sender
   domains of its callers and their counters go with it. The sender domains go first, in a transaction
   that touches no other store, so they go while Valkey is away. The controller sends the event twice, as
