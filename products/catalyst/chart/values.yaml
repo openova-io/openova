@@ -2836,7 +2836,7 @@ intentLock:
   stages:
     applications: audit
     organizations: audit
-    access: audit
+    access: deny
     environments: audit
     policy: deny
     blueprints: deny
