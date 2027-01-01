@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T22:30:08Z` |
+| Last refreshed | `2027-01-01T00:30:11Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,10 +307,18 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-01T00:19 | [#12029](https://github.com/openova-io/openova/pull/12029) | #11975 | fix(billing): the checkout compares the currency too; the co |
+| 2026-12-31T22:51 | [#12026](https://github.com/openova-io/openova/pull/12026) | #7087 | fix(catalyst-api): a wipe is refused for another account tha |
 | 2026-12-31T21:57 | [#12025](https://github.com/openova-io/openova/pull/12025) | #7087 | docs(protocol): the work is cut by area, read once and joine |
+| 2027-01-01T00:18 | [#12024](https://github.com/openova-io/openova/pull/12024) | #7087 | fix(catalyst-api): the leftover sweep reads every list whole |
+| 2026-12-31T23:46 | [#12023](https://github.com/openova-io/openova/pull/12023) | #7087 | fix(provisioner): an installation waits and asks again when  |
+| 2026-12-31T22:44 | [#12022](https://github.com/openova-io/openova/pull/12022) | #7087 | fix(tenant): a person whose change has to wait reads a plain |
+| 2027-01-01T00:25 | [#12015](https://github.com/openova-io/openova/pull/12015) | #7087 | fix(release-cut): a commit that is cut by name is judged by  |
+| 2026-12-31T23:39 | [#12013](https://github.com/openova-io/openova/pull/12013) | #7087 | test(aws): the object-storage key keeps its place on the way |
 | 2026-12-31T21:16 | [#12012](https://github.com/openova-io/openova/pull/12012) | #7087 | fix(ci-runner): ci-gate waits for every selected job, and a  |
 | 2026-12-31T21:56 | [#12005](https://github.com/openova-io/openova/pull/12005) | #7087 | fix(acceptance): part two of the gate judges its aged checks |
 | 2026-12-31T20:56 | [#12002](https://github.com/openova-io/openova/pull/12002) | #7087 | fix(catalyst-api): a wipe refuses the installation it runs o |
+| 2026-12-31T23:04 | [#12001](https://github.com/openova-io/openova/pull/12001) | #7087 | feat(notification): a product's notices leave from its own s |
 | 2026-12-31T19:54 | [#12000](https://github.com/openova-io/openova/pull/12000) | #7087 | fix(billing): an erased address is found in every form and w |
 | 2026-12-31T20:11 | [#11997](https://github.com/openova-io/openova/pull/11997) | #7087 | style(catalyst-api): 68 Go files take the form of gofmt |
 | 2026-12-31T19:02 | [#11996](https://github.com/openova-io/openova/pull/11996) | #7087 | docs(plan): 31 new tasks from the night's second readers, an |
@@ -329,14 +337,6 @@ flowchart LR
 | 2026-12-31T16:00 | [#11965](https://github.com/openova-io/openova/pull/11965) | #7087 | docs(plan): 11 new tasks from the evening's second readers,  |
 | 2026-12-31T20:18 | [#11964](https://github.com/openova-io/openova/pull/11964) | #7087 | fix(ci-runner): a check job of a pull request compiles only  |
 | 2026-12-31T20:08 | [#11963](https://github.com/openova-io/openova/pull/11963) | #7087 | fix(acceptance): the end of the first cloud key is judged wh |
-| 2026-12-31T16:29 | [#11960](https://github.com/openova-io/openova/pull/11960) | #7087 | feat(billing): a customer's erasure reaches billing's rows |
-| 2026-12-31T15:39 | [#11959](https://github.com/openova-io/openova/pull/11959) | #7087 | docs(plan): the merged repair NET-632 carries its merge comm |
-| 2026-12-31T16:48 | [#11955](https://github.com/openova-io/openova/pull/11955) | #7087 | docs(plan): the gate manifest holds CLD-G20, one region on H |
-| 2026-12-31T15:13 | [#11954](https://github.com/openova-io/openova/pull/11954) | #7087 | docs(plan): 33 new tasks, one cut in parts, decision record  |
-| 2026-12-31T14:37 | [#11951](https://github.com/openova-io/openova/pull/11951) | #7087 | docs(plan): rows FND-704, FND-705 and FND-706, three repairs |
-| 2026-12-31T15:39 | [#11947](https://github.com/openova-io/openova/pull/11947) | #7087 | fix(ci): the check round's time limits fit today's tests |
-| 2026-12-31T16:01 | [#11946](https://github.com/openova-io/openova/pull/11946) | #7087 | fix: 2 finished repairs joined onto today's main (agent work |
-| 2026-12-31T16:59 | [#11944](https://github.com/openova-io/openova/pull/11944) | #7087 | fix(cutover): the network the independence proof closed is o |
 
 ---
 

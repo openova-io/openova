@@ -10,8 +10,9 @@
 # with the flags given; the answer goes to standard output.
 # Exit codes: 0 nothing was left; 1 leftovers were found; 2 usage error, or the
 # document cannot be read or lacks a key; 3 not measured (the program does not
-# build, the provider has no lister, a listing failed, a DNS name could not be
-# asked, any other exit code).
+# build, a cloud of the deployment's record has no document here, the provider has
+# no lister, a listing failed or could not be read to its last page, a DNS name
+# could not be asked, any other exit code).
 set -uo pipefail
 
 api="$(cd "$(dirname "$0")/.." && pwd)/products/catalyst/bootstrap/api"

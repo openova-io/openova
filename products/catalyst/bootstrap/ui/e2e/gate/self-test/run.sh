@@ -13,7 +13,9 @@
 # the harness cannot run stops the run; a test that names no check of its folder fails the run, and a check without a
 # test reads as not run; a run killed in the middle keeps the results of what ran; a test's own Organization is removed
 # also after the test hit its time limit, one that stays is named, and the sweep at the start takes only what an
-# earlier run left; no folder of the real manifest has a test without a check, and the late tests stand last.
+# earlier run left; the judges of the regression rows (judge.ts of three folders) accept what an installation of today
+# has and refuse a broken one (FND-659); no folder of the real manifest has a test without a check, and the late tests
+# stand last.
 set -euo pipefail
 export KUBECONFIG=/dev/null
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -126,6 +128,9 @@ echo "  PASS  a run killed in the middle keeps the PASS and the FAIL it measured
 
 node --experimental-strip-types e2e/gate/self-test/names.ts 2> "$work/log" || { cat "$work/log"; fail "the sweep takes an Organization by a wrong name or age"; }
 echo "  PASS  the sweep takes the names the checks make, older than a run can last, and no other name"
+
+node --experimental-strip-types e2e/gate/self-test/judges.ts 2> "$work/log" || { cat "$work/log"; fail "a judge of the regression rows answers wrongly"; }
+echo "  PASS  the judges of the regression rows accept what an installation of today has and refuse a broken one"
 
 PATH="$here/organization:$PATH" NODE_OPTIONS="--import=file://$here/resolve.mjs" GATE_REMOVAL_SECONDS=3 run_local SELF-G17 SELF-G18 SELF-G19
 sed 's/^/    | /' "$work/log"

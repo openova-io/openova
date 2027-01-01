@@ -69,7 +69,10 @@ build-openova-mcp.yaml
 build-ops-records.yaml
 build-vm-migration.yaml
 build-node-content.yaml
-# build-projector.yaml its pin is controllers.projector of the catalyst chart, whose values ship it off (enabled: false), so no Sovereign runs the image
+# The catalyst chart ships this service off (services.projector.enabled: false), but it pins the image, and a
+# cut refuses while an image it pins is older than its code (release-cut images): without its line nothing on this
+# runner could build it again. Last of the image builds, so a failing one stops none of them.
+build-projector.yaml
 # Started only by `run-push.sh -dispatch` (its one trigger is workflow_dispatch, so no push
 # selects it): step 5 of a rotation of the release key (docs/RUNBOOKS.md 2.16) signs again,
 # with the key of the runner, every chart and image a release of main lists (FND-065); without all=true it

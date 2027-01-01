@@ -202,6 +202,11 @@ type checkoutRequest struct {
 	// ExpectedTotalBaisa is the total the customer was shown and agreed to:
 	// amount_baisa of the quote. An order is taken only at it (checkout_total.go).
 	ExpectedTotalBaisa *int64 `json:"expected_total_baisa,omitempty"`
+	// ExpectedCurrency is the quote's currency: a total is one only with it.
+	ExpectedCurrency string `json:"expected_currency,omitempty"`
+	// ExpectedOfferVersion is the quote's offer_version. A grow order needs it:
+	// its usage is billed at rates that are in no total.
+	ExpectedOfferVersion *int64 `json:"expected_offer_version,omitempty"`
 }
 
 // pricing builds the pricing request from the body.
@@ -380,7 +385,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	quote := priced.response(req.PlanID)
-	if refuseAnotherTotal(w, req.ExpectedTotalBaisa, quote) {
+	if refuseAnotherTotal(w, req, quote) || refuseAnotherCurrency(w, quote) {
 		return
 	}
 

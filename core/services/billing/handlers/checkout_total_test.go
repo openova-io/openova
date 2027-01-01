@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// atShownTotal is the request as the page sends it: with the total its customer
+// atShownTotal is the request as the page sends it: with the price its customer
 // is shown, unless the test names one. Without a readable offer there is none.
 func atShownTotal(h *Handler, req checkoutRequest) checkoutRequest {
 	if req.ExpectedTotalBaisa != nil || req.AsksOnly {
@@ -20,17 +20,23 @@ func atShownTotal(h *Handler, req checkoutRequest) checkoutRequest {
 		return req
 	}
 	if priced, err := h.priceOrder(context.Background(), req.pricing(topology)); err == nil {
-		req.ExpectedTotalBaisa = &priced.TotalBaisa
+		req.ExpectedTotalBaisa, req.ExpectedCurrency, req.ExpectedOfferVersion = &priced.TotalBaisa, priced.Currency, &priced.OfferVersion
 	}
 	return req
+}
+
+// publish puts another offer in the place of the one billing prices from.
+func (s *keyShop) publish(change func(offer offerTree)) {
+	s.Helper()
+	offer := readOfferTree(s.T)
+	change(offer)
+	s.h.Packages = offerClient(s.T, offer)
 }
 
 // reprice publishes an offer in which plan XL costs another price.
 func (s *keyShop) reprice(omr string) {
 	s.Helper()
-	offer := readOfferTree(s.T)
-	offerPackage(s.T, offer, "plan.xl")["price_month"] = omr
-	s.h.Packages = offerClient(s.T, offer)
+	s.publish(func(offer offerTree) { offerPackage(s.T, offer, "plan.xl")["price_month"] = omr })
 }
 
 // quoted is the order of plan XL at the total the page shows now.
@@ -46,7 +52,7 @@ func (s *keyShop) quoted(req checkoutRequest) checkoutRequest {
 	if err := json.Unmarshal(rec.Body.Bytes(), &quote); err != nil || rec.Code != http.StatusOK {
 		s.Fatalf("quote: %d %s (%v)", rec.Code, rec.Body, err)
 	}
-	req.ExpectedTotalBaisa = &quote.AmountBaisa
+	req.ExpectedTotalBaisa, req.ExpectedCurrency, req.ExpectedOfferVersion = &quote.AmountBaisa, quote.Currency, &quote.OfferVersion
 	return req
 }
 
