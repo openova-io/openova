@@ -5,6 +5,7 @@
   { "call": "deleteOrg", "method": "DELETE", "path": "/organizations/org-a" },
   { "call": "getMembers", "method": "GET", "path": "/organizations/org-a/members" },
   { "call": "inviteMember", "method": "POST", "path": "/organizations/org-a/members" },
+  { "call": "removeMember", "method": "DELETE", "path": "/organizations/org-a/members/m-1" },
   { "call": "getUninstallPreview", "method": "GET", "path": "/organizations/org-a/apps/wordpress/uninstall-preview" },
   { "call": "installApp", "method": "POST", "path": "/organizations/org-a/apps" },
   { "call": "uninstallApp", "method": "DELETE", "path": "/organizations/org-a/apps/wordpress" },

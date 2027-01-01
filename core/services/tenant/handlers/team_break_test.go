@@ -203,8 +203,8 @@ func TestTeam_TheAnswersTheTeamPageWordsItself(t *testing.T) {
 		answer, want int
 		code         string
 	}{
-		{http.StatusServiceUnavailable, http.StatusBadGateway, codeInvitationIncomplete},
-		{http.StatusConflict, http.StatusConflict, codeRefusedByTheRecord},
+		{http.StatusServiceUnavailable, http.StatusBadGateway, "invitation-incomplete"},
+		{http.StatusConflict, http.StatusConflict, "refused-by-the-record"},
 	} {
 		f := newTeamFixture(t)
 		f.answer, f.body = c.answer, `{"error":"is-owner","detail":"A sentence."}`
