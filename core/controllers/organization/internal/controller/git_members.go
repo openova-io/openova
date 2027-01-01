@@ -11,7 +11,8 @@
 //   - An account that merely has the same name or address is never taken over:
 //     it is reported and gets nothing.
 //   - An empty list removes nobody, and neither does a list that could not be
-//     read: a roster that is wrong as a whole shuts nobody out.
+//     read: a roster that is wrong as a whole shuts nobody out. A list whose
+//     every owner was looked at and refused for an unproven address is read.
 //   - The local accounts of the Git server (the administrator, the robots)
 //     are never touched.
 //   - The repository of the desired state (catalyst-tenant) stays closed: no
@@ -95,29 +96,37 @@ type gitPerson struct {
 // when something is open that no watch announces; err is a failed call, which
 // the caller hands to the work queue after the status is written.
 func (r *Reconciler) gitMembersCondition(ctx context.Context, org *orgapi.Organization, groupID, gitOrg string) (cond orgapi.Condition, waiting bool, err error) {
-	return r.gitPeopleCondition(ctx, org, groupID, gitOrg, r.ensureWorkRepository(ctx, gitOrg))
+	return r.gitPeopleCondition(ctx, org, groupID, gitOrg, nil, r.ensureWorkRepository(ctx, gitOrg))
 }
 
-// gitMembersAfterRefusal keeps the people at the Git server in a pass that ends
-// early because the group step refused an owner: that refusal must not leave a
-// membership to somebody who was taken off the list. It does nothing while the
+// gitMembersOfAFailedPass keeps the people at the Git server in a pass that ends
+// early because the group step refused an owner or the Organization's own realm
+// failed: neither may leave a membership to somebody who was taken off the list.
+// refusal is the error of the group step, or nil. It does nothing while the
 // Organization has no place at the Git server yet, and nothing when an owner
 // was refused for anything but an unproven address, or the group was not looked
 // at: that owner stays as he is (rosterAfter), and the next pass decides.
-func (r *Reconciler) gitMembersAfterRefusal(ctx context.Context, org *orgapi.Organization, groupID string, refusal error) []orgapi.Condition {
-	if slices.ContainsFunc(rosterAfter(realmMembers(org), refusal), func(m RealmMember) bool { return m.Held }) {
-		return nil
+func (r *Reconciler) gitMembersOfAFailedPass(ctx context.Context, org *orgapi.Organization, groupID string, refusal error) []orgapi.Condition {
+	unproven := map[string]bool{}
+	for _, m := range rosterAfter(realmMembers(org), refusal) {
+		if m.Held {
+			return nil
+		}
+		if m.Unproven {
+			unproven[m.Email] = true
+		}
 	}
 	if _, err := r.GiteaClient.GetOrg(ctx, org.Spec.Slug); errors.Is(err, gitea.ErrOrgNotFound) {
 		return nil
 	}
-	cond, _, _ := r.gitPeopleCondition(ctx, org, groupID, org.Spec.Slug, nil)
+	cond, _, _ := r.gitPeopleCondition(ctx, org, groupID, org.Spec.Slug, unproven, nil)
 	return []orgapi.Condition{cond}
 }
 
 // gitPeopleCondition is gitMembersCondition after the work repository, whose
-// error repoErr it reports beside its own.
-func (r *Reconciler) gitPeopleCondition(ctx context.Context, org *orgapi.Organization, groupID, gitOrg string, repoErr error) (cond orgapi.Condition, waiting bool, err error) {
+// error repoErr it reports beside its own. unproven are the addresses the group
+// step refused because nobody has proven them.
+func (r *Reconciler) gitPeopleCondition(ctx context.Context, org *orgapi.Organization, groupID, gitOrg string, unproven map[string]bool, repoErr error) (cond orgapi.Condition, waiting bool, err error) {
 	cond = orgapi.Condition{
 		Type: GitMembersReadyCondition, Status: "False", LastTransitionTime: metav1.NewTime(time.Now()),
 	}
@@ -130,7 +139,7 @@ func (r *Reconciler) gitPeopleCondition(ctx context.Context, org *orgapi.Organiz
 		}
 		return cond, false, err
 	}
-	open, memberErr := r.syncGitMembers(ctx, org, groupID, gitOrg)
+	open, memberErr := r.syncGitMembers(ctx, org, groupID, gitOrg, unproven)
 	err = errors.Join(err, memberErr)
 	open = append(open, r.closeFollowerMembers(ctx, gitOrg)...)
 
@@ -175,8 +184,8 @@ func (r *Reconciler) ensureWorkRepository(ctx context.Context, gitOrg string) er
 // syncGitMembers makes the members of the Gitea organization the people of
 // the roster. One person's fault does not hold the others; open names what
 // waits for a person.
-func (r *Reconciler) syncGitMembers(ctx context.Context, org *orgapi.Organization, groupID, gitOrg string) (open []string, err error) {
-	people, open, err := r.gitPeople(ctx, org, groupID)
+func (r *Reconciler) syncGitMembers(ctx context.Context, org *orgapi.Organization, groupID, gitOrg string, unproven map[string]bool) (open []string, err error) {
+	people, open, err := r.gitPeople(ctx, org, groupID, unproven)
 	if err != nil {
 		return open, err
 	}
@@ -289,10 +298,17 @@ func (r *Reconciler) sayGitMembersChanged() {
 	}
 }
 
+const gitAddressNotVerified = ": the address is not verified, the person is not a member"
+
 // gitPeople joins the roster with the identities of the Organization's group
 // (EnsureGroupMembers has just made it equal to the roster), keyed by subject.
 // Only a proven address counts.
-func (r *Reconciler) gitPeople(ctx context.Context, org *orgapi.Organization, groupID string) (map[string]gitPerson, []string, error) {
+//
+// The group step keeps the addresses of unproven out of the group, so their
+// absence says nothing about the group. When anybody else is listed and the
+// group holds none of them, the group is not the list's: an error, and nobody
+// is removed.
+func (r *Reconciler) gitPeople(ctx context.Context, org *orgapi.Organization, groupID string, unproven map[string]bool) (map[string]gitPerson, []string, error) {
 	identities, err := r.Keycloak.GroupMembers(ctx, groupID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the identities of the Organization: %w", err)
@@ -304,13 +320,19 @@ func (r *Reconciler) gitPeople(ctx context.Context, org *orgapi.Organization, gr
 	people := map[string]gitPerson{}
 	var open []string
 	seen := map[string]bool{}
-	found := 0
+	refused, expected, found := 0, 0, 0
 	for _, o := range org.Spec.Owners {
 		email := strings.ToLower(strings.TrimSpace(o.Email))
 		if email == "" || seen[email] {
 			continue
 		}
 		seen[email] = true
+		if unproven[email] {
+			refused++
+			open = append(open, email+gitAddressNotVerified)
+			continue
+		}
+		expected++
 		id, ok := byEmail[email]
 		if !ok || id.ID == "" {
 			open = append(open, email+": no account of this address in the Organization's group yet")
@@ -320,14 +342,14 @@ func (r *Reconciler) gitPeople(ctx context.Context, org *orgapi.Organization, gr
 		team, ok := gitTeamOfRole[o.Role]
 		switch {
 		case !id.EmailVerified:
-			open = append(open, email+": the address is not verified, the person is not a member")
+			open = append(open, email+gitAddressNotVerified)
 		case !ok:
 			open = append(open, fmt.Sprintf("%s: the role %q has no rights at the Git server", email, o.Role))
 		default:
 			people[id.ID] = gitPerson{subject: id.ID, email: email, team: team}
 		}
 	}
-	if found == 0 {
+	if found == 0 && (expected > 0 || refused == 0) {
 		return nil, open, errors.New("the Organization's group holds nobody of the member list: nobody was removed at the Git server")
 	}
 	return people, open, nil

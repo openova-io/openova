@@ -516,6 +516,126 @@ func TestGitMembers_ARefusedOwnerKeepsNobodyWhoLeft(t *testing.T) {
 	}
 }
 
+// TestGitMembers_APassThatEndsEarly: the list changes while the group step
+// refuses an address nobody has proven, or the Organization's realm fails.
+// Whoever left the list is out at the Git server, unless the list or the group
+// could not be read.
+func TestGitMembers_APassThatEndsEarly(t *testing.T) {
+	stays, unproven, gone := owner("stays@x.test", "owner"), owner("unproven@x.test", "owner"), owner("gone@x.test", "owner")
+	type owners = []orgapi.OrganizationOwner
+	for name, c := range map[string]struct {
+		before, after owners
+		realmFails    bool
+		groupUnread   bool
+		listUnread    bool // the group step looked at nobody
+		want          owners
+		ready, reason string // of the two conditions
+	}{
+		"one of two owners left, the other is unproven": {
+			before: owners{unproven, gone}, after: owners{unproven},
+			ready: "KeycloakGroupMembersFailed", reason: gitMembersIncomplete,
+		},
+		"the only owner hands over to an unproven one": {
+			before: owners{gone}, after: owners{unproven},
+			ready: "KeycloakGroupMembersFailed", reason: gitMembersIncomplete,
+		},
+		"a proven owner stays beside an unproven one": {
+			before: owners{stays, unproven, gone}, after: owners{stays, unproven}, want: owners{stays},
+			ready: "KeycloakGroupMembersFailed", reason: gitMembersIncomplete,
+		},
+		"the realm fails and nobody is refused": {
+			before: owners{stays, gone}, after: owners{stays}, realmFails: true, want: owners{stays},
+			ready: "PerOrgRealmFailed", reason: gitMembersSynced,
+		},
+		"the realm fails and the only owner is unproven": {
+			before: owners{gone}, after: owners{unproven}, realmFails: true,
+			ready: "KeycloakGroupMembersFailed", reason: gitMembersIncomplete,
+		},
+		"the group cannot be read, every owner unproven": {
+			before: owners{gone}, after: owners{unproven}, groupUnread: true, want: owners{gone},
+			ready: "KeycloakGroupMembersFailed", reason: "GitMembersFailed",
+		},
+		"the group step looked at nobody and the realm fails": {
+			before: owners{gone}, after: owners{unproven}, realmFails: true, listUnread: true, want: owners{gone},
+			ready: "KeycloakGroupMembersFailed",
+		},
+		"the group cannot be read and the realm fails": {
+			before: owners{stays, gone}, after: owners{stays}, realmFails: true, groupUnread: true, want: owners{stays, gone},
+			ready: "PerOrgRealmFailed", reason: "GitMembersFailed",
+		},
+		"the list is empty and the realm fails": {
+			before: owners{stays, gone}, realmFails: true, want: owners{stays, gone},
+			ready: "PerOrgRealmFailed", reason: "NoMembersNamed",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			where := func(list owners) map[string]string {
+				out := map[string]string{}
+				for _, o := range list {
+					out[nameOf(o.Email)] = "administrators"
+				}
+				return out
+			}
+			org := sampleOrg()
+			org.Spec.Owners = c.before
+			r, gs, kc := makeReconciler(t, org)
+			r.PerOrgRealmEnabled = true
+			pass := func() {
+				t.Helper()
+				if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pass() // the finalizer
+			pass()
+			wantWhere(t, gs, "acme", where(c.before))
+
+			now := getAcme(t, r)
+			now.Spec.Owners = c.after
+			if err := r.Update(context.Background(), &now); err != nil {
+				t.Fatal(err)
+			}
+			kc.refused = map[string]error{unproven.Email: errAddressNotProven}
+			if c.realmFails {
+				kc.realmEnsureErr = errors.New("realm down")
+			}
+			if c.groupUnread {
+				kc.readMembersErr = errors.New("group down")
+			}
+			if c.listUnread {
+				kc.membersErr = errors.New("group down")
+			}
+			for range 2 { // the second pass changes nothing more
+				pass()
+				wantWhere(t, gs, "acme", where(c.want))
+				after := getAcme(t, r)
+				if ready := conditionOf(&after, "Ready"); ready == nil || ready.Reason != c.ready {
+					t.Errorf("Ready = %+v, want %s", ready, c.ready)
+				}
+				cond := conditionOf(&after, GitMembersReadyCondition)
+				if (cond == nil) != (c.reason == "") || cond != nil && cond.Reason != c.reason {
+					t.Errorf("%s = %+v, want %q", GitMembersReadyCondition, cond, c.reason)
+				}
+			}
+			if _, there := gs.repos["acme/work"]; !there {
+				t.Error("the work repository is gone")
+			}
+		})
+	}
+}
+
+// TestGitMembers_ARefusedAddressProvesNoGroup: a group that holds nobody of the
+// list removes nobody while a proven owner is listed, also beside a refused one.
+func TestGitMembers_ARefusedAddressProvesNoGroup(t *testing.T) {
+	r, gs, kc, org := membersFixture(t, owner("o@x.test", "owner"), owner("un@x.test", "owner"))
+	wantSynced(t, r, kc, org)
+	cond, _, err := r.gitPeopleCondition(context.Background(), org, "empty-group", "acme", map[string]bool{"un@x.test": true}, nil)
+	if err == nil || cond.Reason != "GitMembersFailed" {
+		t.Errorf("condition = %+v, err = %v, want an error", cond, err)
+	}
+	wantWhere(t, gs, "acme", map[string]string{nameOf("o@x.test"): "administrators", nameOf("un@x.test"): "administrators"})
+}
+
 // TestGitMembers_ARefusedOwnerOfANewOrganization: nothing is made or asked at
 // the Git server for an Organization that has no place there yet.
 func TestGitMembers_ARefusedOwnerOfANewOrganization(t *testing.T) {

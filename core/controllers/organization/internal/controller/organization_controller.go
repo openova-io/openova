@@ -827,9 +827,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// off the roster.
 	var realmOK bool
 	realmStatus, realmOK = r.reconcilePerOrgRealm(ctx, &org, rosterAfter(realmMembers(&org), groupErr))
+	// The people at the Git server, for the same reason: this pass ends below.
 	var gitMembersConds []orgapi.Condition
-	if groupErr != nil {
-		gitMembersConds = r.gitMembersAfterRefusal(ctx, &org, kcID, groupErr)
+	if groupErr != nil || !realmOK {
+		gitMembersConds = r.gitMembersOfAFailedPass(ctx, &org, kcID, groupErr)
 	}
 	if groupErr != nil && realmOK {
 		return fail(groupReason, groupErr.Error(), gitMembersConds...)
