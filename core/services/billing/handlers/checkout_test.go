@@ -58,8 +58,6 @@ func TestCheckout_VoucherCoversFullTotal_PaidByCredit(t *testing.T) {
 	h := &Handler{
 		Store:    store.New(db),
 		Packages: offerClient(t, readOfferTree(t)),
-		// Producer left nil — dispatchOrderPlaced no-ops when there's
-		// no broker wired.
 	}
 
 	// 1. GetCustomerByUserID — pre-existing customer (skip CreateCustomer).
@@ -85,7 +83,8 @@ func TestCheckout_VoucherCoversFullTotal_PaidByCredit(t *testing.T) {
 	)).WithArgs("cust-acme", int64(-13990000), "order-payment", "order-acme-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	// 4. The voucher's credit writes the wallet-credited event in the same
-	//    transaction, naming the new order, before the COMMIT.
+	//    transaction, naming the new order, then the paid order's own event
+	//    follows, before the COMMIT.
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM orders WHERE customer_id = $1 AND status = 'completed'")).
 		WithArgs("cust-acme", 50).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("order-acme-1"))
@@ -93,6 +92,7 @@ func TestCheckout_VoucherCoversFullTotal_PaidByCredit(t *testing.T) {
 		WithArgs(sqlmock.AnyArg(), "catalyst.wallet.credited.v1",
 			[]byte(`{"orderIds":["order-acme-1"],"amountMicro":14000000,"balanceAfterMicro":10000,"cause":"voucher"}`)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectOrderPlaced(mock, "tenant-acme", sqlmock.AnyArg())
 	expectKeyKeptAndCommit(mock)
 
 	body, _ := json.Marshal(atShownTotal(h, checkoutRequest{
@@ -165,6 +165,7 @@ func TestCheckout_PreExistingCreditCoversTotal_PaidByCredit(t *testing.T) {
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-acme-2", int64(-13990000), "order-payment", "order-acme-2").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectOrderPlaced(mock, "tenant-acme-2", sqlmock.AnyArg())
 	expectKeyKeptAndCommit(mock)
 
 	body, _ := json.Marshal(atShownTotal(h, checkoutRequest{
@@ -361,6 +362,7 @@ func TestCheckout_BalanceEqualToTotal_PaidLeavesZero(t *testing.T) {
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-equal", int64(-13990000), "order-payment", "order-equal").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectOrderPlaced(mock, "tenant-cust-equal", sqlmock.AnyArg())
 	expectKeyKeptAndCommit(mock)
 
 	rec := postXLCheckout(t, h, "user-equal", "cust-equal", "")

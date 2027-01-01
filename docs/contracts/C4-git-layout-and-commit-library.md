@@ -107,7 +107,7 @@ type Writer interface {
 
 // Scope binds a robot identity to the path prefixes it may write.
 type Scope struct {
-	Name     string   // "fleet-intent", "fleet-evidence", "org-intent", "catalog", "fleet-rendered", "org-rendered", "cluster-rendered", "region-platform"
+	Name     string   // "fleet-intent", "fleet-evidence", "org-intent", "catalog", "fleet-rendered", "org-rendered", "cluster-rendered", "region-platform", "continuum-fleet", "continuum-org"
 	Robot    string   // Gitea user whose token is used and who is the committer
 	Prefixes []string // a Change may only touch paths under one of these; "" allows every path
 }
@@ -119,11 +119,16 @@ func Catalog() Scope                           // robot "catalyst-fleet-bot", pr
 func FleetRendered(sovereignFQDN string) Scope // robot SharedRobot, prefixes "clusters/<fqdn>/regions/", "clusters/<fqdn>/continuum/"  (CTL-260)
 func OrgRendered() Scope                       // robot SharedRobot, prefixes "regions/", "vcluster/", "continuum/"  (CTL-260)
 func ClusterRendered(folder, name string, clusters []string) Scope // robot SharedRobot, prefix "clusters/<cluster>/<folder>/<name>/" per cluster  (CTL-260)
+func ContinuumFleet(sovereignFQDN string) Scope // robot ContinuumRobot, the prefixes of FleetRendered  (CTL-638)
+func ContinuumOrg() Scope                       // robot ContinuumRobot, prefixes "regions/", "continuum/"  (CTL-638)
 func Summary(text string) string               // the first line of text, cut to 72 characters
 func Check(c Change) error                     // what Commit refuses before any network call (items 4 to 6); for test doubles
 
 // SharedRobot names the identity behind the token the controllers use today (CATALYST_GITEA_TOKEN).
 const SharedRobot = "catalyst-shared"
+
+// ContinuumRobot is the robot of Continuum on the writer region's Git server.  (CTL-638)
+const ContinuumRobot = "catalyst-continuum-bot"
 
 // TokenSource returns the access token of a robot.
 type TokenSource interface {
@@ -133,6 +138,10 @@ type TokenSource interface {
 // SharedTokenSource returns the same token for every robot. With it, the committer
 // of every commit is SharedRobot whatever Scope.Robot says. Used until CTL-126.
 func SharedTokenSource(token string) TokenSource
+
+// RobotTokenFile returns the token of one robot from a mounted file, read for each
+// request, and an error for every other robot.  (CTL-638)
+func RobotTokenFile(robot, path string) TokenSource
 
 type Config struct {
 	BaseURL     string        // Gitea base URL, in-cluster; required
@@ -187,6 +196,16 @@ hosts)` covers the per-Environment repository `<org><suffix>` of the environment
 `ClusterRendered("applications", app, regions)` the pre-ADR-0015 per-Application repository
 `<org>/<app>`, whose files the application-controller only deletes. The organization-controller
 commits the placeholder `intent/.keep.yaml` with `OrgIntent(slug)`.
+
+Continuum's scopes (CTL-638): Continuum of every region commits as its own robot
+`catalyst-continuum-bot`, through `ContinuumFleet(fqdn)` in the fleet repository and
+`ContinuumOrg()` in an Organization repository, with `RobotTokenFile`. The robot is a
+restricted user of the writer region's Git server, without administrator rights. The hook of
+the platform chart creates it and mints its token (scope `write:repository`) into the key
+`continuum-token` of `catalyst-system/catalyst-gitea-token`. Before the token it gives the
+robot write access to the fleet repository and to each `<slug>/catalyst-tenant` that is there;
+the organization-controller gives it for those made later. The Sovereign's API copies that key
+alone to each region that is not the writer.
 
 Semantics:
 

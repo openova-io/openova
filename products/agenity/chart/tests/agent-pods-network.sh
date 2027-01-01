@@ -5,7 +5,8 @@
 #   1. An agent's Pod reaches the port of the agents' tools and no other port of
 #      the workspace, also when it carries the gate's label. Nobody else reaches
 #      that port: not the gate, not another Pod, not an agent's Pod of another
-#      namespace or of the vCluster. The page is the gate's alone.
+#      namespace, of the vCluster or of a second installation in the same
+#      namespace. The page is the gate's alone.
 #   2. The program that creates the Pods is reached by the workspace alone.
 #   3. The workspace reaches that program, which calls the Kubernetes API and
 #      the DNS and nothing else.
@@ -13,6 +14,15 @@
 #   5. With the switch off an agent's Pod reaches nothing.
 #   6. The denials hold by themselves: also where a rule of somebody else admits
 #      every Pod of every namespace and of every cluster of the mesh.
+#   7. In a namespace that is shared with others (networkPolicy.egress.denyCluster)
+#      the workspace still reaches the program that creates the Pods, and no other
+#      Pod. The guests' port stays the gateway's, and closed to an agent's Pod.
+#   8. The program calls nobody outside the cluster, and an agent's Pod reaches
+#      neither the page nor the program.
+#   9. The port on which the workspace really listens to other Pods
+#      (CHEPHERD_MCP_LISTEN) is the one that the rules hold, also when it is
+#      moved, with the gate and without it. With the switch off it listens to
+#      its own Pod only.
 #
 # The rendered policies are read as Cilium's documentation says: a denial wins,
 # an admission is needed, NotIn also means a Pod without the key, a selector
@@ -105,10 +115,13 @@ expect() {
   [ "$got" = "$1" ] || fail "$2, port $6 ${7:-TCP}: $got, expected $1"
 }
 
-agent="$(caller app.kubernetes.io/component=agent-pod)"
-agent_as_gate="$(caller app.kubernetes.io/component=agent-pod catalyst.openova.io/component=oidc-gate-agenity-acme)"
-agent_elsewhere="$(caller app.kubernetes.io/component=agent-pod io.kubernetes.pod.namespace=other)"
-agent_vcluster="$(caller app.kubernetes.io/component=agent-pod vcluster.loft.sh/managed-by=acme)"
+mine=agenity.org/pods-of=agenity-bp-agenity
+agent="$(caller app.kubernetes.io/component=agent-pod "$mine")"
+agent_second="$(caller app.kubernetes.io/component=agent-pod agenity.org/pods-of=second-bp-agenity)"
+agent_nobodys="$(caller app.kubernetes.io/component=agent-pod)"
+agent_as_gate="$(caller "$mine" app.kubernetes.io/component=agent-pod catalyst.openova.io/component=oidc-gate-agenity-acme)"
+agent_elsewhere="$(caller "$mine" app.kubernetes.io/component=agent-pod io.kubernetes.pod.namespace=other)"
+agent_vcluster="$(caller "$mine" app.kubernetes.io/component=agent-pod vcluster.loft.sh/managed-by=acme)"
 other="$(caller app.kubernetes.io/name=wordpress app.kubernetes.io/instance=agenity)"
 
 echo "[agent-pods-network] Case 1: the workspace"
@@ -126,6 +139,8 @@ expect refused "the gate to the agents' tools" in "$workspace" "$gate" 9090
 for port in 8080 9090; do
   expect refused "an agent's Pod of another namespace" in "$workspace" "$agent_elsewhere" "$port"
   expect refused "an agent's Pod of the vCluster" in "$workspace" "$agent_vcluster" "$port"
+  expect refused "an agent's Pod of a second installation" in "$workspace" "$agent_second" "$port"
+  expect refused "an agent's Pod that names no installation" in "$workspace" "$agent_nobodys" "$port"
   expect refused "another Pod of the namespace" in "$workspace" "$other" "$port"
   expect refused "the program that creates the Pods" in "$workspace" "$program" "$port"
   for entity in ingress world remote-node; do
@@ -163,7 +178,7 @@ load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 --set oidcGa
 expect reached "the gateway to the page" in "$workspace" ingress 8080
 expect reached "an agent's Pod to the agents' tools" in "$workspace" "$agent" 9090
 expect refused "an agent's Pod to the page" in "$workspace" "$agent" 8080
-for one in "$other" "$agent_elsewhere" "$agent_vcluster"; do
+for one in "$other" "$agent_elsewhere" "$agent_vcluster" "$agent_second" "$agent_nobodys"; do
   expect refused "a Pod that is no agent's Pod of the namespace to the agents' tools" in "$workspace" "$one" 9090
 done
 # With no policy but the chart's own, the port has to be opened by the chart.
@@ -204,5 +219,66 @@ expect refused "another Pod of another cluster to the program" in "$program" "$(
 # it would close the workspace's ways out where they are left open on purpose.
 got="$(yq -N -o json -I 0 'select(.kind == "CiliumNetworkPolicy" and .metadata.name == "agenity-bp-agenity-pods-and-the-workspace") | .spec.enableDefaultDeny' <<<"$out")"
 [ "$got" = '{"ingress":false,"egress":false}' ] || fail "the added policy of the workspace changes a default: $got"
+
+echo "[agent-pods-network] Case 7: in a namespace that is shared with others"
+# What an Organization opens for calls out of every Pod of its namespace.
+rest_of_the_organization='
+{"endpointSelector":{},"egress":[{"toEndpoints":[{"matchExpressions":[{"key":"k8s:io.kubernetes.pod.namespace","operator":"Exists"},{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}]}]},{"toEntities":["kube-apiserver"]}]}'
+load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 --set networkPolicy.egress.denyCluster=true --set direct.enabled=true
+rules+="$rest_of_the_organization"
+second="$(jq -c '. + {"app.kubernetes.io/instance": "second"}' <<<"$program")"
+elsewhere="$(jq -c '. + {"io.kubernetes.pod.namespace": "other"}' <<<"$program")"
+in_vcluster="$(jq -c '. + {"vcluster.loft.sh/managed-by": "acme"}' <<<"$program")"
+dns="$(caller io.kubernetes.pod.namespace=kube-system k8s-app=kube-dns)"
+expect reached "the workspace calls the program" out "$workspace" "$program" 9091
+expect reached "the workspace asks the DNS" out "$workspace" "$dns" 53 UDP
+for one in "$other" "$gate" "$agent" "$second" "$elsewhere" "$in_vcluster"; do
+  for port in 80 5432 9091; do
+    expect refused "the workspace calls a Pod that is not the program: $one" out "$workspace" "$one" "$port"
+  done
+done
+expect refused "the workspace calls the Kubernetes API" out "$workspace" kube-apiserver 443
+expect reached "the gateway to the guests' port" in "$workspace" ingress 8083
+expect refused "the gateway to the page" in "$workspace" ingress 8080
+expect refused "the gateway to the agents' tools" in "$workspace" ingress 9090
+expect refused "an agent's Pod to the guests' port" in "$workspace" "$agent" 8083
+expect reached "an agent's Pod to the agents' tools" in "$workspace" "$agent" 9090
+# Without agents in Pods of their own the program is a Pod like every other one.
+load --set networkPolicy.egress.denyCluster=true
+rules+="$rest_of_the_organization"
+program="$(caller app.kubernetes.io/name=bp-agenity-pods app.kubernetes.io/instance=agenity)"
+expect refused "the workspace calls what is named like the program" out "$workspace" "$program" 9091
+
+echo "[agent-pods-network] Case 8: what the program and an agent's Pod do not reach"
+load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1
+expect refused "the program calls the maker of Claude" out "$program" world 443
+expect refused "an agent's Pod to the page" in "$workspace" "$agent" 8080
+expect refused "an agent's Pod to the program" in "$program" "$agent" 9091
+
+echo "[agent-pods-network] Case 9: the port that listens to other Pods"
+# listens: the address of the agents' tools in the workspace, empty for the daemon's own, 127.0.0.1.
+listens() { yq -N 'select(.kind == "StatefulSet") | .spec.template.spec.containers[].env[] | select(.name == "CHEPHERD_MCP_LISTEN") | .value' <<<"$out"; }
+for moved in 9090 9191; do
+  for gate_on in true false; do
+    load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 --set service.mcpPort=$moved --set oidcGate.enabled=$gate_on
+    # Whatever another rule of the namespace admits: only denials hold here.
+    rules+="$every_pod"
+    port="$(listens)"
+    [ "$port" = "0.0.0.0:$moved" ] || fail "the agents' tools listen on '$port', expected 0.0.0.0:$moved: an agent's Pod finds nobody"
+    port="${port##*:}"
+    expect reached "an agent's Pod to the port that listens" in "$workspace" "$agent" "$port"
+    for one in "$other" "$program" "$agent_second" "$agent_nobodys" "$agent_elsewhere" "$agent_vcluster" "$(far "$other")" "$(far "$agent_second")" "$(far "$agent_nobodys")"; do
+      expect refused "a Pod that is no agent's Pod of this installation to the port that listens: $one" in "$workspace" "$one" "$port"
+    done
+    if [ "$gate_on" = true ]; then expect refused "the gate to the port that listens" in "$workspace" "$gate" "$port"; fi
+    # The one that is not closed (templates/agent-pods.yaml says why). Without a
+    # rule of somebody else that admits the other region it is refused.
+    expect reached "an agent's Pod of the same name in another region" in "$workspace" "$(far "$agent")" "$port"
+    rules="${rules%"$every_pod"}"
+    expect refused "an agent's Pod of the same name in another region" in "$workspace" "$(far "$agent")" "$port"
+  done
+done
+load
+[ -z "$(listens)" ] || fail "with the switch off the agents' tools listen on $(listens), expected the daemon's own address"
 
 echo "[agent-pods-network] PASS"
