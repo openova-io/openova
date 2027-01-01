@@ -446,7 +446,7 @@ rolePasswords:
 # slots 16a, 16c and 16d read as values (rolePasswords.retired true). A failed
 # check fails the hook with a sentence naming the workload or the owner; the
 # release retries.
-#   consumers[]  {namespace, kind (Deployment or StatefulSet), name,
+#   consumers[]  {namespace, kind (Deployment, StatefulSet or CronJob), name,
 #                 secrets: the names of the Secrets its old template read,
 #                 static: a string only its new pod template holds, such as
 #                 the role of annotation secrets.openova.io/db-login}

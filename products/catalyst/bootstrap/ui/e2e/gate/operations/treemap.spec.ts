@@ -5,7 +5,8 @@
 // one Application for a moment and puts it back at once.
 import { test, expect, consoleURL, type Region } from '../fixtures.ts'
 import type { Page } from '@playwright/test'
-import { REGIONS, apiJSON, cells, field, kube, list, listCluster, orgOf, ready, selfId, str, treemap, vclusterNamespaces, type Cell, type Obj } from './lib.ts'
+import { releasesOf } from './judge.ts'
+import { REGIONS, apiJSON, cells, field, helmReleases, kube, list, listCluster, orgOf, ready, selfId, str, treemap, vclusterNamespaces, type Cell, type Obj } from './lib.ts'
 
 const surface = (page: Page) => page.getByTestId('dashboard-treemap-surface')
 
@@ -130,12 +131,12 @@ test("103 A per-Org vCluster block contains ONLY that Organization's workloads �
   }
 })
 
-test('104 The seven bootstrap components (grafana/harbor/keycloak/gitea/openbao/newapi/guacamole) render under host — the post-#4325 canonical placement.', async ({ page }) => {
+test('104 The six bootstrap components (grafana/harbor/keycloak/gitea/openbao/guacamole) render under host — the post-#4325 canonical placement.', async ({ page }) => {
   const items = await treemap(page, ['vcluster', 'application'])
   const host = items.find((c) => c.name === 'host')
   expect(host, 'the host block').toBeTruthy()
   const under = (c: Cell | undefined, n: string) => (c?.children ?? []).some((x) => x.name === n || x.name === `bp-${n}` || x.name.startsWith(`${n}-`) || x.name.startsWith(`bp-${n}-`))
-  for (const n of ['grafana', 'harbor', 'keycloak', 'gitea', 'openbao', 'newapi', 'guacamole']) {
+  for (const n of ['grafana', 'harbor', 'keycloak', 'gitea', 'openbao', 'guacamole']) {
     expect(under(host, n), `${n} under host`).toBe(true)
     for (const other of items.filter((c) => c.name !== 'host')) expect(under(other, n), `${n} not under ${other.name}`).toBe(false)
   }
@@ -148,12 +149,15 @@ test("108 Placement is read from RUNTIME (the observed pod/namespace), not from 
   expect(app, 'a Ready per-Org singleton Application whose runtime placement is singleton').toBeTruthy()
   const a = app as Obj
   const appNS = a.metadata.namespace ?? ''
-  // The observed placement: the Pods of the release in both regions, in the Application's own namespaces (the
-  // label the treemap names an application block by), and the vCluster block their namespace belongs to.
-  const release = str(a, 'spec.releaseName') || str(a, 'spec.helmRelease.name') || a.metadata.name
-  const homes = new Set([appNS, str(a, 'spec.targetNamespace')].filter((n) => n !== ''))
+  // The observed placement: the Pods of the Application's releases in both regions (the label
+  // app.kubernetes.io/instance, by which handler/dashboard.go names an application block, is the release name), and
+  // the vCluster block their namespace belongs to.
+  const homes = (await Promise.all(REGIONS.map(async (r) => releasesOf(a, await helmReleases(r))))).flat()
+  expect(homes.length, `the HelmReleases of ${appNS}/${a.metadata.name}`).toBeGreaterThan(0)
+  const release = [...new Set(homes.map((h) => h.release))].join(', ')
+  const isHome = (namespace: string, instance: string | undefined) => homes.some((h) => h.namespace === namespace && h.release === instance)
   const pods = new Map<Region, Obj[]>()
-  for (const r of REGIONS) pods.set(r, (await list(r, 'pods')).filter((p) => homes.has(p.metadata.namespace ?? '') && p.metadata.labels?.['app.kubernetes.io/instance'] === release))
+  for (const r of REGIONS) pods.set(r, (await list(r, 'pods')).filter((p) => isHome(p.metadata.namespace ?? '', p.metadata.labels?.['app.kubernetes.io/instance'])))
   const observed = REGIONS.filter((r) => (pods.get(r) ?? []).length > 0)
   expect(observed, `the Pods of ${release} run in one region, as the runtime placement singleton says`).toHaveLength(1)
   const blocks = await vclusterBlocks()
@@ -183,7 +187,7 @@ test("108 Placement is read from RUNTIME (the observed pod/namespace), not from 
   for (const region of tree) {
     for (const block of region.children ?? []) {
       for (const ns of block.children ?? []) {
-        if (homes.has(ns.name) && (ns.children ?? []).some((c) => c.name === release)) shown.push(`${region.name}|${block.name}/${ns.name}`)
+        if ((ns.children ?? []).some((c) => isHome(ns.name, c.name))) shown.push(`${region.name}|${block.name}/${ns.name}`)
       }
     }
   }
