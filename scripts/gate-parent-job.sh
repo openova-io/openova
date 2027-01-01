@@ -41,18 +41,22 @@
 #        plus the Playwright release the harness pins) and writes browser=<ref@digest>. A browser image
 #        that cannot be built is a warning: the line is missing and the browser checks are not run.
 #        Both images carry the part of the commit's history that the check FND-G21 reads (history_of).
+#        An image is reused for IMAGE_REUSE_DAYS after it was built and is built again after that (young_digest).
 #   gate-parent-job.sh prune-images <commit>
-#        Deletes the image tags that runs of the gate made more than 30 days ago (stale_images says which).
-#        Needs GH_TOKEN. What cannot be deleted is a warning and never fails the gate: exit 0.
+#        Deletes the image tags that runs of the gate made more than IMAGE_PRUNE_DAYS ago (stale_images says which).
+#        No run uses an image that old, so none loses an image to another run. Needs GH_TOKEN. What cannot be deleted
+#        is a warning and never fails the gate: exit 0.
 #   gate-parent-job.sh run --mode addresses|live|regions|update|browser --out <dir> --targets <addresses>
 #                         --job-image <ref@digest> [--probe-image <ref@digest>] [--browser-image <ref@digest>]
-#        Creates the Job with the run's inputs, then the run's NetworkPolicy for <addresses> (as targets
-#        prints them; none, or one that is not the IPv4 address of a host, ends the run with exit code 2
-#        before anything is created), the pull credential in a Secret, and last the region kubeconfigs and
-#        the tool scripts in a Secret of the run (never in the Job object), without which no container
-#        starts. The Job owns its Secrets and its Pod the NetworkPolicy, so a killed runner leaves nothing
-#        behind an hour after the Job ended. Streams the Job's log, fetches the files the Job printed and deletes the Job, both
-#        Secrets and the NetworkPolicy whatever happened. Into <dir>: name, outputs (key=value),
+#        Creates the pull credential in a Secret, then the Job with the run's inputs, then the run's NetworkPolicy
+#        for <addresses> (as targets prints them; none, or one that is not the IPv4 address of a host, ends the
+#        run with exit code 2 before anything is created), and last the region kubeconfigs and the tool scripts
+#        in a Secret of the run (never in the Job object). No container of the gate starts before that Secret:
+#        the Pod's init container waits for it, INPUT_SECONDS at most, and then the Pod ends. The Job owns the
+#        Secret of the run and its Pod the NetworkPolicy; the pull Secret belongs to a Job without a Pod that ends
+#        after LEASE_SECONDS. So a runner that is killed at any moment leaves no Pod waiting for it, and nothing at
+#        all behind an hour after the Job ended. Streams the Job's log, fetches the files the Job printed and deletes both
+#        Jobs, both Secrets and the NetworkPolicy whatever happened. Into <dir>: name, outputs (key=value),
 #        summary.md, errors, files/<path>, gate.log. Exit 0 when the Job did its work and every file
 #        arrived whole.
 #        Mode update (FND-076) runs scripts/standing-update.sh in the Job: it needs CANDIDATE_ID,
@@ -89,14 +93,22 @@
 #        The last step of part one, after every row is in the record: keeps it, compressed, with the SHA-256 of its
 #        bytes, the end of the pause and the time from which part two may start (part_two_from: when the installation has
 #        the age that a check of part two needs; none when no check needs one) in the flight store. That digest is the one
-#        seal: the file carries none itself. Exit 0 sealed; 3 part one ended later than PART_ONE_MARGIN_MINUTES before the end of the
-#        pause: nothing is kept; 1 the file is not one partial record of part one, or cannot be kept.
+#        seal: the file carries none itself. Before that it writes the commit of this checkout into the record (judged_by):
+#        the program that judges whether the one record is complete. Exit 0 sealed; 3 part one ended later than
+#        PART_ONE_MARGIN_MINUTES before the end of the pause: nothing is kept; 1 the file is not one partial record of part one, or cannot be kept.
 #   gate-parent-job.sh unseal --out <dir> --deployment <id> --candidate <id> --store <flight store> --run <flight run>
 #        The start of part two: writes that record into <dir>, its digest beside it (partial_sha256, which the suite
 #        compares with the bytes it reads: --partial-sha256), and prints the record's path; refused (exit 1) when it is
-#        not there, not the bytes that were sealed, or of another deployment or candidate. Before part_two_from it is
-#        refused and nothing is noted. The fact part_two_began in
-#        the store says that part two came this far: before it, the end of a dispatch keeps the store.
+#        not there, not the bytes that were sealed, of another deployment or candidate, or names no judging program. Before
+#        part_two_from it is refused and nothing is noted. The fact part_two_began in the store says that part two came
+#        this far: before it, the end of a dispatch keeps the store.
+#   gate-parent-job.sh judge --partial <partial record> --candidate <checkout with its history> --out <dir>
+#        Builds the program of the commit that the sealed record names into <dir>/program and prints which one it is.
+#        Refused (exit 1) when that commit is not there or not in the history of this checkout's commit. A candidate
+#        that is older than the rule of that program (JUDGE_RULE) is said to be that, here and with the verdict.
+#   gate-parent-job.sh complete --judge <dir> --manifest <gates.json> <record>
+#        The verdict of that program: exit 0 the record names every check it owes; 1 it does not, or it could not
+#        be judged, each with its own sentence.
 #   gate-parent-job.sh joined <partial record> <record>
 #        Refuses (exit 1, each reason on a line) a record that is not the partial record carried on: any field of the
 #        run that differs (its installation, candidate, release, capabilities, provision, ...), a step of part
@@ -387,12 +399,22 @@ ok = t.endswith("manifest.v2+json") or t.endswith("image.manifest.v1+json")
 sys.exit(0 if ok and print(d) is None and d.startswith("sha256:") else 1)'
 }
 
+# A run may hold an image for as long as it lasts, and prune-images of another run knows nothing of it. So the two ages are
+# apart: a run takes no image older than the first, and none is deleted before the second. The days between them are longer
+# than any run. build_push writes the time into the image; an image without it is as an old one.
+IMAGE_REUSE_DAYS=20 IMAGE_PRUNE_DAYS=30
+young_digest() { # $1 tag: prints its digest when the image was built in the last $IMAGE_REUSE_DAYS days
+  docker buildx imagetools inspect "$1" --format '{{json .Image}}' 2> /dev/null | jq -e --argjson days "$IMAGE_REUSE_DAYS" \
+    '.config.Labels["org.opencontainers.image.created"] | fromdateiso8601 > now - $days * 86400' > /dev/null 2>&1 && existing_digest "$1"
+}
+
 build_push() { # $1 tag, $2 Containerfile, $3 context, more: extra flags; prints the digest
   local tag="$1" file="$2" ctx="$3" meta
   shift 3
   meta="$(mktemp)"
   docker buildx build --builder gate-parent-job --platform linux/amd64 --provenance=false --sbom=false \
     --label org.opencontainers.image.source=https://github.com/openova-io/openova \
+    --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     -f "$file" -t "$tag" --push --metadata-file "$meta" "$@" "$ctx" >&2 || { rm -f "$meta"; return 1; }
   python3 -c 'import json, sys; d = json.load(open(sys.argv[1])).get("containerimage.digest", ""); print(d); sys.exit(0 if d.startswith("sha256:") else 1)' "$meta"
   local rc=$?; rm -f "$meta"; return $rc
@@ -424,14 +446,14 @@ history_of() {
 # stale_images <commit>: stdin the versions of the image repository (gh api; one or more JSON lists), prints the
 # ids of those to delete, the oldest first and at most 100. The repository also holds images that are not the
 # gate's: a version goes only when it has tags, every one of them is a tag cmd_image gives, none belongs to
-# <commit> or is the present probe image, and it is older than 30 days. A deleted image that a later run needs
-# is built again.
+# <commit> or is the present probe image, and it is older than $IMAGE_PRUNE_DAYS days. A deleted image that a later
+# run needs is built again.
 stale_images() {
-  jq -rs --arg commit "$1" --arg probe "gate-probe-$(recipe_hash probe)" '
+  jq -rs --argjson days "$IMAGE_PRUNE_DAYS" --arg commit "$1" --arg probe "gate-probe-$(recipe_hash probe)" '
     [.[][] | (.metadata.container.tags // []) as $tags
       | select(($tags | length) > 0 and ($tags | all(test("^gate-((suite|job|browser)-[0-9a-f]{40}(-[0-9a-f]{12})?|probe-[0-9a-f]{12})$"))))
       | select($tags | all(. != $probe and (contains($commit) | not)))
-      | select((.created_at | fromdateiso8601) < now - 30 * 86400)]
+      | select((.created_at | fromdateiso8601) < now - $days * 86400)]
     | sort_by(.created_at) | .[:100][] | .id'
 }
 
@@ -469,7 +491,7 @@ cmd_image() {
   local work probe job suite="" browser="" jtag ptag btag d
   work="$(mktemp -d)"
   ptag="$IMAGE_REPO:gate-probe-$(recipe_hash probe)"
-  if d="$(existing_digest "$ptag")"; then
+  if d="$(young_digest "$ptag")"; then
     echo "gate-parent-job: the probe image exists: $ptag" >&2
   else
     recipe_probe > "$work/probe.Containerfile"
@@ -478,7 +500,7 @@ cmd_image() {
   fi
   probe="$IMAGE_REPO@$d"
   jtag="$IMAGE_REPO:gate-job-$commit-$(recipe_hash job)"
-  if d="$(existing_digest "$jtag")"; then
+  if d="$(young_digest "$jtag")"; then
     echo "gate-parent-job: the Job image of $commit exists: $jtag" >&2
   else
     # The suite image, as .github/workflows/build-conformance.yaml builds it.
@@ -508,7 +530,7 @@ cmd_image() {
   job="$IMAGE_REPO@$d"
   if [ -f "$cand/$HARNESS_DIR/e2e/gate/checks.ts" ]; then
     btag="$IMAGE_REPO:gate-browser-$commit-$(recipe_hash browser)"
-    if d="$(existing_digest "$btag")"; then
+    if d="$(young_digest "$btag")"; then
       echo "gate-parent-job: the browser image of this commit exists: $d" >&2
       browser="$IMAGE_REPO@$d"
     else
@@ -587,22 +609,57 @@ browser_manifests() {
         "GITHUB_RUN_ID", "HOME", "TMPDIR"))))' "$job" > "$job.new" && mv "$job.new" "$job" && printf '%s\n' "$life" > "$1/deadline"
 }
 
-# live_manifests OUTDIR LIST: hands the list of the cloud keys to the container gate of a live Job, where the suite reads it,
-# and to no other. The list is one key of the Secret of the run. The volume that every container mounts names all the other
-# keys, and a second volume, mounted by the container gate alone, names that one. Without a list the files stay as they are.
+# A runner that is stopped between two creates must leave nothing that waits for it, and the gate may only create and
+# delete on the parent. So every object has its end from the start:
+#   the Pod   holds its network back until the NetworkPolicy stands, and that one belongs to the Pod: the containers of the
+#             gate may start only after the last object, the Secret of the run. A Secret that is not there keeps a Pod waiting
+#             until the Job's deadline (almost 18 hours in the mode live), so it is optional and an init container waits for it instead,
+#             INPUT_SECONDS at most, and copies it into the memory of the Pod. A copy: the files of an optional Secret
+#             vanish with the Secret, and the gate still deletes its users when the Secret is gone.
+#   the pull Secret   must be there before the Pod, or its images are never pulled. It belongs to a Job of the same name
+#             that starts no Pod and ends after LEASE_SECONDS: by then every image is pulled or the run has given up.
+INPUT_SECONDS=600 LEASE_SECONDS=3600
+WAIT_FOR_INPUTS='trap "exit 143" TERM
+until [ -e "$1/..data/gate-parent-job.sh" ]; do
+  [ "$SECONDS" -lt "$3" ] || { echo "the Secret of the run did not come within $3 seconds: its runner was stopped"; exit 1; }
+  sleep 2 & wait "$!"
+done
+umask 077
+for f in "$1"/..data/*; do
+  to="$2"; [ "${f##*/}" != "${5:-}" ] || to="$4"
+  cp -L "$f" "$to/" || exit 1
+done'
+bounded_manifests() { # OUTDIR
+  local job="$1/job.json"
+  jq --arg wait "$WAIT_FOR_INPUTS" --arg seconds "$INPUT_SECONDS" '.spec.template.spec |= (.containers[0] as $gate
+      | .volumes |= map(if .name == "run" then {name: "inputs", secret: (.secret + {optional: true})}, {name: "run", emptyDir: {medium: "Memory", sizeLimit: "4Mi"}} else . end)
+      | .initContainers = [($gate | {image, imagePullPolicy, securityContext, resources}) + {name: "inputs",
+          command: ["/bin/bash", "-c", $wait, "inputs", "/run/gate-inputs", "/run/gate-secret", $seconds],
+          volumeMounts: [{name: "inputs", mountPath: "/run/gate-inputs", readOnly: true}, {name: "run", mountPath: "/run/gate-secret"}]}])' \
+    "$job" > "$job.new" && mv "$job.new" "$job" || return 1
+  [ ! -s "${GATE_LOGIN_DIR:-$1}/pull.json" ] || jq --argjson life "$LEASE_SECONDS" '.metadata.name += "-pull" | .spec = {parallelism: 0, backoffLimit: 0,
+      activeDeadlineSeconds: $life, ttlSecondsAfterFinished: 60, template: {metadata: .spec.template.metadata, spec: (.spec.template.spec
+        | {restartPolicy, automountServiceAccountToken, enableServiceLinks, securityContext, containers: [.initContainers[0] | del(.volumeMounts) | .command = ["/bin/true"]]})}}' \
+    "$job" > "$1/pull-job.json"
+}
+
+# live_manifests OUTDIR LIST, after bounded_manifests: hands the list of the cloud keys to the container gate of a live Job,
+# where the suite reads it, and to no other. The list is one key of the Secret of the run, which the init container alone
+# mounts: it copies that key to a folder of its own in the memory of the Pod, which the container gate alone mounts beside
+# it, and every other key to the one that all share. Without a list the files stay as they are.
 live_manifests() {
   local job="$1/job.json" secret="${GATE_LOGIN_DIR:-$1}/secret.json"
   [ -n "$2" ] || return 0
   [ -s "$2" ] || { echo "gate-parent-job: ACCEPT_CLOUD_KEY_LIST names no file with a list" >&2; return 1; }
   jq --rawfile l "$2" --arg k "$CLOUD_KEYS_FILE" '.data[$k] = ($l | @base64)' "$secret" > "$secret.new" && mv "$secret.new" "$secret" \
-    && jq --slurpfile s "$secret" --arg k "$CLOUD_KEYS_FILE" --arg d "$CLOUD_KEYS_MOUNT" '.spec.template.spec |= (
-        (.volumes[] | select(.name == "run").secret).items = [$s[0].data | keys[] | select(. != $k) | {key: ., path: .}]
-        | .volumes += [{name: "cloud-keys", secret: {secretName: $s[0].metadata.name, defaultMode: 288, items: [{key: $k, path: $k}]}}]
-        | (.containers[] | select(.name == "gate").volumeMounts) += [{name: "cloud-keys", mountPath: $d, readOnly: true}])' \
+    && jq --arg k "$CLOUD_KEYS_FILE" --arg d "$CLOUD_KEYS_MOUNT" '.spec.template.spec |= ({name: "cloud-keys", mountPath: $d} as $mount
+        | .volumes += [{name: "cloud-keys", emptyDir: {medium: "Memory", sizeLimit: "1Mi"}}]
+        | .initContainers[0] |= (.command += [$d, $k] | .volumeMounts += [$mount])
+        | (.containers[] | select(.name == "gate").volumeMounts) += [$mount + {readOnly: true}])' \
       "$job" > "$job.new" && mv "$job.new" "$job"
 }
 
-# manifests MODE NAME JOB_IMAGE PROBE_IMAGE OUTDIR: writes secret.json, pull.json (when a pull
+# manifests MODE NAME JOB_IMAGE PROBE_IMAGE OUTDIR: writes secret.json, pull.json and pull-job.json (when a pull
 # credential is set), job.json and resources (one line: what the Pod requests and its limits). Only
 # secret.json and pull.json hold a credential; they are written to GATE_LOGIN_DIR (default OUTDIR)
 # with mode 600 and removed by the caller once created. Exit 2 when GATE_RESOURCES is not valid. The
@@ -689,7 +746,8 @@ json.dump(job, open(os.path.join(out, "job.json"), "w"), indent=1)
 open(os.path.join(out, "secrets"), "w").write(name + ("\n" + pull_name if pull_name else "") + "\n")
 open(os.path.join(out, "deadline"), "w").write("%d\n" % deadline)
 PY
-    [ "$?" = 0 ] && case "$1" in browser) browser_manifests "$5" ;; live) live_manifests "$5" "$keys" ;; esac
+    [ "$?" = 0 ] && { [ "$1" != browser ] || browser_manifests "$5"; } && bounded_manifests "$5" \
+      && { [ "$1" != live ] || live_manifests "$5" "$keys"; }
   )
 }
 
@@ -718,8 +776,8 @@ if not items:
     print("none"); sys.exit(0)
 pod = items[0]
 status = pod.get("status", {})
-cs = {c.get("name"): c for c in status.get("containerStatuses", []) or []}
-names = [c.get("name") for c in pod.get("spec", {}).get("containers", []) or []] or list(cs)
+cs = {c.get("name"): c for k in ("initContainerStatuses", "containerStatuses") for c in status.get(k, []) or []}
+names = [c.get("name") for k in ("initContainers", "containers") for c in pod.get("spec", {}).get(k, []) or []] or list(cs)
 def state(n):
     return (cs.get(n) or {}).get("state", {}) or {}
 def reason(n):
@@ -809,6 +867,7 @@ cleanup_names() { # $1 the folder of the run
   # Pod, or once the container gate has ended, is it deleted here.
   view="$(pod_view "$name" 2> /dev/null)" || view=unread
   pk delete job "$name" --ignore-not-found --wait=false --cascade=background > /dev/null || rc=1
+  [ ! -e "$1/pull-job.json" ] || pk delete job "$name-pull" --ignore-not-found --wait=false --cascade=background > /dev/null || rc=1
   if [ -s "$1/secrets" ]; then
     while read -r s; do
       [ -n "$s" ] || continue
@@ -876,15 +935,27 @@ cmd_run() {
     ( umask 077; jq --slurpfile p "$RUN_LOGINS/pull.json" '.data.pull = $p[0].data[".dockerconfigjson"]' "$RUN_LOGINS/secret.json" > "$RUN_LOGINS/secret.json.new" ) \
       && mv "$RUN_LOGINS/secret.json.new" "$RUN_LOGINS/secret.json" || die "the pull credential could not be added to the Secret of the run"
   fi
-  # The Job is created first and owns the rest, so a runner that is killed at any moment leaves nothing: Kubernetes
-  # deletes the Job an hour after it ended, and what it owns with it. The Pod starts no container before the last object,
-  # its Secret, exists. The NetworkPolicy belongs to the Pod: it must outlive the Job while a stopped Pod deletes its users.
-  pk create -f "$RUN_OUT/job.json" > /dev/null || die "the Job could not be created"
+  own() { # $1 the file of an object, $2 the object it belongs to
+    ( umask 077; jq --argjson o "$2" '.metadata.ownerReferences = [$o]' "$1" > "$1.new" ) && mv "$1.new" "$1" \
+      || die "the owner of $(basename "$1" .json) could not be written"
+  }
+  job_owner() { pk get job "$1" -o json | jq -ce '{apiVersion: "batch/v1", kind: "Job", name: .metadata.name, uid: (.metadata.uid // error("no uid"))}'; }
+  # Every object belongs to a Job that ends by itself (bounded_manifests), so a runner that is killed at any moment leaves
+  # nothing: Kubernetes deletes a Job after it ended, and what it owns with it. The Pod starts no container of the gate
+  # before the last object, its Secret, exists. The NetworkPolicy belongs to the Pod: it must outlive the Job while a
+  # stopped Pod deletes its users.
   local created owner pod_owner="" i
+  if [ -s "$RUN_LOGINS/pull.json" ]; then
+    pk create -f "$RUN_OUT/pull-job.json" > /dev/null || die "the Job that owns the pull Secret could not be created"
+    owner="$(job_owner "$name-pull")" || die "the Job that owns the pull Secret could not be read"
+    own "$RUN_LOGINS/pull.json" "$owner"
+    pk create -f "$RUN_LOGINS/pull.json" > /dev/null || die "the pull Secret of the run could not be created"
+    rm -f "$RUN_LOGINS/pull.json"
+  fi
+  pk create -f "$RUN_OUT/job.json" > /dev/null || die "the Job could not be created"
   created="$(date +%s)"
   echo "gate-parent-job: created the Job $name in $NS on the parent; $(cat "$RUN_OUT/resources")" >&2
-  owner="$(pk get job "$name" -o json | jq -ce '{apiVersion: "batch/v1", kind: "Job", name: .metadata.name, uid: (.metadata.uid // error("no uid"))}')" \
-    || die "the Job could not be read"
+  owner="$(job_owner "$name")" || die "the Job could not be read"
   for ((i = 0; i < 30; i++)); do
     pod_owner="$(pk get pods -l "job-name=$name" -o json \
       | jq -ce '.items[0].metadata | {apiVersion: "v1", kind: "Pod", name: .name, uid: (.uid // error("no uid"))}' 2> /dev/null)" && break
@@ -892,20 +963,11 @@ cmd_run() {
     sleep "${GATE_OWNER_SECONDS:-2}"
   done
   policy_json "$name" "$targets" > "$RUN_OUT/policy.json"
-  own() { # $1 the file of an object, $2 the object it belongs to
-    ( umask 077; jq --argjson o "$2" '.metadata.ownerReferences = [$o]' "$1" > "$1.new" ) && mv "$1.new" "$1" \
-      || die "the owner of $(basename "$1" .json) could not be written"
-  }
   own "$RUN_OUT/policy.json" "${pod_owner:-$owner}"
   own "$RUN_LOGINS/secret.json" "$owner"
-  if [ -s "$RUN_LOGINS/pull.json" ]; then own "$RUN_LOGINS/pull.json" "$owner"; fi
   pk create -f "$RUN_OUT/policy.json" > /dev/null \
     || die "the NetworkPolicy of the run could not be created: the Role of the gate needs create, get and delete on networkpolicies (scripts/gate-parent-access.yaml)"
   echo "gate-parent-job: created the NetworkPolicy $name: the Pods of the Job may reach TCP 6443, 443, 80, 8080 to 8082 and 8443 to 8445 and UDP and TCP 53 of $targets and nothing else but DNS" >&2
-  if [ -s "$RUN_LOGINS/pull.json" ]; then
-    pk create -f "$RUN_LOGINS/pull.json" > /dev/null || die "the pull Secret of the run could not be created"
-    rm -f "$RUN_LOGINS/pull.json"
-  fi
   pk create -f "$RUN_LOGINS/secret.json" > /dev/null || die "the Secret of the run could not be created"
   rm -f "$RUN_LOGINS/secret.json"
   # 1. Every container starts: the node pulls the images. A container that can never start ends the run at
@@ -915,6 +977,7 @@ cmd_run() {
   while :; do
     st="$(pod_view "$name")" || die "the Pod of the Job could not be read"
     case "$st" in
+      "ended gate:PodInitializing"*) die "the Pod of the Job ended before its container gate started: the Secret of the run did not reach it within $INPUT_SECONDS seconds, or the node ended it" ;;
       started | ended*) break ;;
       stuck*) die "the Pod of the Job cannot start: ${st#stuck }" ;;
       backoff*)
@@ -1833,7 +1896,7 @@ PARTIAL_SHAPE='.part == "one" and ([.env, .run_id, .deployment_id] | all(type ==
   and (.part_two_from | type == "string" and test("^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?$"))'
 
 cmd_seal() {
-  local left
+  local left by
   part_flags "$@"
   [ -n "$RECORD" ] && [ -n "$UNTIL" ] || usage
   if ! part_one || discovery_run; then die "only a run of part one that waited for the pause seals a record"; fi
@@ -1843,6 +1906,10 @@ cmd_seal() {
     echo "gate-parent-job: part one ended $left minutes before the end of the pause ($UNTIL), and it must end $PART_ONE_MARGIN_MINUTES minutes before it: the run is halted and its partial record is not kept" >&2
     return 3
   fi
+  # The program that judges a whole run is the one of this checkout, so it judges the run in two parts as well: part two
+  # may start from a later checkout, or from a candidate that was cut before the rule. Named here, under the seal.
+  by="$(git -C "$TOOLS" rev-parse HEAD 2> /dev/null)" && [[ "$by" =~ ^[0-9a-f]{40}$ ]] || die "the commit of this checkout cannot be read: the record would name no program that judges it"
+  jq --arg by "$by" '.judged_by = $by' "$RECORD" > "$RECORD.new" && mv "$RECORD.new" "$RECORD" || die "the judging program could not be written into $RECORD"
   # The record goes in last: a store that holds it holds its digest and both times too.
   printf '%s' "$UNTIL" | store_put hold_until && jq -j 'if .part_two_from == "" then "none" else .part_two_from end' "$RECORD" | store_put part_two_from \
     && sha256sum < "$RECORD" | cut -d' ' -f1 | store_put partial_sha256 \
@@ -1873,10 +1940,61 @@ cmd_unseal() {
   jq -e --arg f "$from" '.part_two_from == (if $f == "none" then "" else $f end)' "$OUT_DIR/partial.json" > /dev/null || die "the sealed record names another time for part two than the flight store"
   jq -e --arg d "$DEPLOYMENT" --arg c "$CANDIDATE" '.deployment_id == $d and (.candidate.id // "") == $c' "$OUT_DIR/partial.json" > /dev/null \
     || die "the sealed record of part one is of another deployment or candidate than this run names"
+  judge_of "$OUT_DIR/partial.json" > /dev/null
   name="$(jq -r '"\(.env)-\(.run_id)"' "$OUT_DIR/partial.json")"
   [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "the sealed record names no run"
   mv "$OUT_DIR/partial.json" "$OUT_DIR/$name.partial.json" && rm -f "$OUT_DIR/partial_record" "$OUT_DIR/part_two_from"
   echo "$OUT_DIR/$name.partial.json"
+}
+
+# The rule by which one record is complete, and the module of the program that holds it.
+JUDGE_MODULE=tests/acceptance/sovereign
+JUDGE_RULE="$JUDGE_MODULE/internal/suite/record_complete.go"
+judge_of() { # $1 a partial record: prints the commit of the program that judges it
+  jq -er '.judged_by | strings | select(test("\\A[0-9a-f]{40}\\z"))' "$1" 2> /dev/null \
+    || die "the record of part one names no program that judges it (judged_by, the commit of its workflow): nothing is judged; start a new installation with this workflow"
+}
+
+cmd_judge() {
+  local partial="" cand="" to="" by commit rule about
+  while [ $# -gt 1 ]; do
+    case "$1" in --partial) partial="$2" ;; --candidate) cand="$2" ;; --out) to="$2" ;; *) usage ;; esac
+    shift 2
+  done
+  [ $# = 0 ] && [ -n "$partial" ] && [ -n "$cand" ] && [ -n "$to" ] || usage
+  by="$(judge_of "$partial")" || exit 1
+  [ "$(git -C "$TOOLS" rev-parse --is-shallow-repository 2> /dev/null)" = false ] || die "this checkout holds no whole history: the program $by cannot be looked up in it"
+  git -C "$TOOLS" cat-file -e "$by^{commit}" 2> /dev/null || die "the program that judges the record of part one, commit $by, is not in the repository"
+  # Only what was merged before this run may judge: a commit of a branch could hold any rule.
+  git -C "$TOOLS" merge-base --is-ancestor "$by" HEAD || die "the program that judges the record of part one, commit $by, is not in the history of this workflow's commit"
+  rule="$(git -C "$TOOLS" log -1 --format=%H "$by" -- "$JUDGE_RULE")"
+  [ -n "$rule" ] && git -C "$TOOLS" cat-file -e "$by:$JUDGE_RULE" 2> /dev/null || die "the program of commit $by has no rule for a complete record ($JUDGE_RULE)"
+  commit="$(git -C "$cand" rev-parse HEAD)" || die "the commit of the candidate cannot be read"
+  about="The record is judged by the program of commit $by, the one of part one's workflow."
+  git -C "$cand" merge-base --is-ancestor "$rule" "$commit" 2> /dev/null \
+    || about="$about The candidate $commit is older than the rule of that program (last changed in $rule): the candidate's own program is not asked."
+  rm -rf "$to"; mkdir -p "$to/src" && to="$(cd "$to" && pwd)" || die "the folder $to cannot be written"
+  git -C "$TOOLS" archive --format=tar "$by" -- "$JUDGE_MODULE" | tar -x -C "$to/src" \
+    && ( cd "$to/src/$JUDGE_MODULE" && go build -o "$to/program" ./cmd/sovereign-acceptance ) || die "the program of commit $by could not be built"
+  rm -rf "$to/src"
+  printf '%s\n' "$about" | tee "$to/about"
+}
+
+cmd_complete() {
+  local judge="" manifest="" rc
+  while [ $# -gt 1 ]; do
+    case "$1" in --judge) judge="$2" ;; --manifest) manifest="$2" ;; *) usage ;; esac
+    shift 2
+  done
+  [ $# = 1 ] && [ -n "$judge" ] && [ -n "$manifest" ] || usage
+  [ -x "$judge/program" ] && [ -s "$judge/about" ] || die "there is no program to judge the record with: the step judge did not run"
+  "$judge/program" record-complete --manifest "$manifest" "$1"; rc=$?
+  cat "$judge/about"
+  case "$rc" in
+    0) ;;
+    1) die "the record does not name every check it owes" ;;
+    *) die "the record could not be judged (exit code $rc of the program): this says nothing about its checks" ;;
+  esac
 }
 
 # The suite joins the two parts; this reads its result beside the partial record once more, so that a fault of the join
@@ -1887,8 +2005,8 @@ cmd_joined() {
   bad="$(jq -rn --slurpfile p "$1" --slurpfile r "$2" '
     def rank: {"PASS": 0, "SKIP": 1, "FAIL": 2}[tostring] // -1;       # an unknown word is better than no result
     def counted: group_by([.journey, .id, .name, .status]) | map({key: (.[0] | [.journey, .id, .name, .status] | map(tostring) | join(" ")), value: length}) | from_entries;
-    # What part two adds to: every other field of the run is one of part one. The first eight are the partial record alone.
-    ["part", "part_two_from", "regions", "region_ips", "logins", "organization_namespaces", "peer_logins", "unmet_needs", "checks", "steps", "journeys", "result", "finished_at"] as $grows
+    # What part two adds to: every other field of the run is one of part one. The first nine are the partial record alone.
+    ["part", "judged_by", "part_two_from", "regions", "region_ips", "logins", "organization_namespaces", "peer_logins", "unmet_needs", "checks", "steps", "journeys", "result", "finished_at"] as $grows
     | $p[0] as $p | $r[0] as $r | [$r.checks[]?] as $checks | ([$r.steps[]?] | counted) as $steps
     | (if $p.part != "one" then "the first file is not a partial record of part one" else empty end),
       (if $r | has("part") then "the record is a partial one" else empty end),
@@ -1964,7 +2082,7 @@ self_test() {
   # exists). It writes every call into calls, the Job state from job.state, the log from log.txt;
   # the Pod's container gate is in the state STUB_GATE, the container probe (when STUB_PROBE is
   # set) in the state STUB_PROBE, a JSON object; STUB_HANG: following the log never ends the Job;
-  # STUB_UNSCHEDULED: the Pod is Pending, not scheduled, with that message and no container status.
+  # STUB_UNSCHEDULED: the Pod is Pending, not scheduled, with that message and no container status; STUB_POD: the whole answer.
   # The regions (kubeconfigs $T/sec/ka and kb): `config view` prints the server of the file; STUB_DOWN
   # (a or b) cannot be reached; STUB_CHAIN is the status ConfigMap (down: not reached, missing: NotFound,
   # seq: one line of chain.seq per reading, then its last line); while the file clock exists (the stub
@@ -2005,8 +2123,10 @@ case "$a" in
     if [ -n "${STUB_NO_RECORD:-}" ]; then echo 'Error from server (Forbidden): configmaps is forbidden' >&2; exit 1; fi
     r="$(basename "$k" .yaml)"; f="${a#* get configmap }"; f="$S/${f%% *}${r#k}.json"; [ ! -f "$f" ] || cat "$f" ;;
   *" create -f "*) f="${a#* create -f }"; f="${f%% *}"; cp "$f" "$S/created-$(basename "$f")"; echo created ;;
+  *" get job "*"-pull "*) printf '{"metadata": {"name": "j-pull", "uid": "uid-pull-job"}}\n' ;;
   *" get job "*) printf '{"metadata": {"name": "j", "uid": "uid-job"}, "status": {%s}}\n' "$(cat "$S/job.state" 2>/dev/null)" ;;
   *" get pods "*) [ "$(grep -c ' get pods ' "$S/calls")" -gt "${STUB_NO_POD:-0}" ] || { echo '{"items": []}'; exit 0; }
+    if [ -n "${STUB_POD:-}" ]; then echo "$STUB_POD"; exit 0; fi
     g="${STUB_GATE:-running}"; [ ! -s "$S/job.state" ] || g=terminated
     p=""; [ -z "${STUB_PROBE:-}" ] || p=', {"name": "probe", "state": '"$STUB_PROBE"'}'
     if [ -n "${STUB_UNSCHEDULED:-}" ]; then
@@ -2292,7 +2412,22 @@ STUB
     capabilities: ["multi-region", "second-cloud"], provision: {fresh: false, created_at: "2025-11-20T00:00:00Z"}, finished_at: "a", result: "FAIL", journeys: {J1: "PASS", J2: "FAIL"},
     steps: [{journey: "J1", id: "J1.1", name: "opens", status: "PASS"}, {journey: "J2", id: "J2.1", name: "installs", status: "FAIL"}],
     checks: [{id: "SOV-G01", status: "PASS"}, {id: "SOV-G02", status: "FAIL"}, {id: "SOV-G03", status: "SKIP"}] | map(.state_at_run = "required")}' > "$p"
-  sealed() { ( export ACCEPT_PART="${PART-one}"; now() { date -u -d 2025-11-20T02:00:00Z +%s; }; cmd_seal --record "$1" --until "$2" --store "$st" --run "${3:-flight-1}" ) > "$T/part/out" 2>&1; }
+  # The program that judges the one record: a repository whose commits hold no rule, the first rule and the next one, a
+  # branch with a rule that was never merged, and a stand-in go that takes the source of the program as the program.
+  local J="$T/judge" jgit none first next branch
+  jgit="git -c user.name=t -c user.email=t@t -c commit.gpgsign=false -C $J/main"
+  mkdir -p "$J/bin" "$J/main/$JUDGE_MODULE/cmd" "$J/main/$JUDGE_MODULE/internal/suite"
+  printf '%s\n' '#!/usr/bin/env bash' '[ "$1 $2" = "build -o" ] && [ ! -e broken ] && cp "$4" "$3" && chmod +x "$3"' > "$J/bin/go"; chmod +x "$J/bin/go"
+  ruled() { # ruled TEXT: the program with that rule, committed; the record says itself whether it is complete
+    printf '%s\n' '#!/usr/bin/env bash' "echo 'judged by $1'" '[ "$1 $2" = "record-complete --manifest" ] && [ -s "$3" ] || exit 2' 'exit "$(cat "$4")"' > "$J/main/$JUDGE_MODULE/cmd/sovereign-acceptance"
+    [ "$1" = none ] || echo "$1" > "$J/main/$JUDGE_RULE"
+    $jgit add . && $jgit commit -q -m "feat: $1" && $jgit rev-parse HEAD
+  }
+  git init -q -b main "$J/main"
+  none="$(ruled none)" first="$(ruled first)"
+  $jgit checkout -q -b branch && branch="$(ruled branch)" && $jgit checkout -q main
+  next="$(ruled next)"
+  sealed() { ( export ACCEPT_PART="${PART-one}"; TOOLS="${SEALER-$J/main}"; now() { date -u -d 2025-11-20T02:00:00Z +%s; }; cmd_seal --record "$1" --until "$2" --store "$st" --run "${3:-flight-1}" ) > "$T/part/out" 2>&1; }
   opened() { ( now() { date -u -d "${AT-2025-11-21T06:00:00Z}" +%s; }; cmd_unseal --out "$T/part/two" --deployment "$1" --candidate "$2" --store "$st" --run "${3:-flight-1}" ) > "$T/part/out" 2>&1; }
   sealed "$p" 2025-11-20T04:59:00Z; [ $? = 3 ] && [ ! -e "$st/partial_record" ] && grep -q 'the run is halted and its partial record is not kept' "$T/part/out"
   ok $? "seal: a part one that ended less than three hours before the end of the pause is halted and keeps nothing"
@@ -2311,7 +2446,8 @@ STUB
   ! opened d1 c1 && grep -q 'no sealed record of part one' "$T/part/out"; ok $? "unseal: without a sealed part one there is no part two"
   sealed "$p" 2025-11-20T05:00:00Z && opened d1 c1 && [ "$(cat "$T/part/out")" = "$T/part/two/envone-r1.partial.json" ] && cmp -s "$p" "$T/part/two/envone-r1.partial.json" \
     && [ "$(cat "$st/hold_until")" = 2025-11-20T05:00:00Z ] && [ "$(cat "$T/part/two/partial_sha256")" = "$(sha256sum < "$p" | cut -d ' ' -f 1)" ]
-  ok $? "seal and unseal: part two reads the bytes part one wrote, with their digest for the suite, sealed at the latest three hours before the end of the pause"
+  [ $? = 0 ] && [ "$(jq -r .judged_by "$p")" = "$next" ]
+  ok $? "seal and unseal: the record names the program of the checkout that sealed it; part two reads the bytes part one wrote, with their digest for the suite, sealed at the latest three hours before the end of the pause"
   # The age that a check of part two needs: before it part two is refused and the store stays as it was, at it the same
   # store opens. A store that names another time than the record, or none, opens nothing.
   u=''
@@ -2327,7 +2463,7 @@ STUB
   # The seal is the last step of part one: the workflow's own rows come in before it, and none after it.
   u="$(awk '/^  part_two:/ {exit} /merge-check/ {m = NR} /gate-parent-job.sh seal / {s = NR} END {print (m && s > m) ? "last" : "not last"}' "$TOOLS/.github/workflows/foundation-gate.yaml")"
   jq '.checks += [{id: "FND-G07", state_at_run: "required", status: "PASS"}]' "$p" > "$T/part/more" && cp "$p" "$T/part/kept" && cp "$T/part/more" "$p"
-  sealed "$p" 2025-11-20T05:00:00Z && opened d1 c1 && cmp -s "$T/part/more" "$T/part/two/envone-r1.partial.json" && [ "$u" = last ]
+  sealed "$p" 2025-11-20T05:00:00Z && opened d1 c1 && cmp -s "$p" "$T/part/two/envone-r1.partial.json" && jq -e 'any(.checks[]; .id == "FND-G07")' "$p" > /dev/null && [ "$u" = last ]
   ok $? "seal: a record that got the workflow's rows after the suite wrote it is what part two opens; the seal comes after the last of them ($u)"
   cp "$T/part/kept" "$p"; sealed "$p" 2025-11-20T05:00:00Z
   u=0
@@ -2336,14 +2472,64 @@ STUB
   opened d1 '' && u=3
   opened d1 c1 flight-2 && u=4
   jq '.checks[1].status = "PASS"' "$p" | gzip -nc > "$st/partial_record"; opened d1 c1 && u=5
-  [ "$u" = 0 ]; ok $? "unseal: another deployment, another candidate, none, another flight and changed bytes are refused (case $u)"
+  jq --arg by "$first" '.judged_by = $by' "$p" | gzip -nc > "$st/partial_record"; opened d1 c1 && u=6
+  [ "$u" = 0 ]; ok $? "unseal: another deployment, another candidate, none, another flight, changed bytes and another judging program written in by hand are refused (case $u)"
+  # A record that names no program, sealed with the right digest: a seal of an older workflow, or a store written by hand.
+  u=''
+  for o in 'del(.judged_by)' '.judged_by = ""' '.judged_by = "main"' '.judged_by = [.judged_by]' '.judged_by += "\n"' '.judged_by |= .[:12]'; do
+    jq "$o" "$p" > "$T/part/unnamed"
+    sha256sum < "$T/part/unnamed" | cut -d ' ' -f 1 > "$st/partial_sha256"; gzip -nc "$T/part/unnamed" > "$st/partial_record"
+    ! opened d1 c1 && grep -q 'names no program that judges it' "$T/part/out" || u="$u [$o]"
+  done
+  [ -z "$u" ]; ok $? "unseal: a sealed record that names no program by its whole commit is refused, and said as that$u"
+  ( SEALER="$J" sealed "$p" 2025-11-20T05:00:00Z ); [ $? = 1 ] && grep -q 'would name no program that judges it' "$T/part/out"
+  ok $? "seal: a checkout whose commit cannot be read seals nothing"
+
+  # judge and complete: the program that the record names, whatever this checkout and the candidate hold by now.
+  judges() { # judges COMMIT CANDIDATE-COMMIT [CHECKOUT]: builds the program that a record names COMMIT as
+    jq -n --arg by "$1" '{judged_by: $by}' > "$J/partial.json"
+    git -C "$J/cand" checkout -q "$2"
+    ( export PATH="$J/bin:$PATH"; TOOLS="${3:-$J/main}"; cmd_judge --partial "$J/partial.json" --candidate "$J/cand" --out "$J/to" ) > "$T/part/out" 2>&1
+  }
+  completes() { echo "$1" > "$J/record"; echo '{}' > "$J/gates"; ( cmd_complete --judge "$J/to" --manifest "$J/gates" "$J/record" ) > "$T/part/out" 2>&1; }
+  git clone -q "$J/main" "$J/cand"; u=''
+  [ -n "$none" ] && [ -n "$first" ] && [ -n "$next" ] && [ -n "$branch" ] || u="$u no-history"
+  judges "$first" "$first" && ! grep -q older "$T/part/out" && completes 0 && grep -q '^judged by first$' "$T/part/out" && grep -q "program of commit $first" "$T/part/out" || u="$u the-one-named"
+  judges "$next" "$next" && completes 0 && grep -q '^judged by next$' "$T/part/out" || u="$u the-newest"
+  # A tag that stood on part one's commit and was moved to the newer rule between the parts: the record holds the commit,
+  # so the tag changes nothing, and a record that names a tag names no program.
+  $jgit tag gate-program "$first"; judges "$first" "$next" && completes 0 && grep -q '^judged by first$' "$T/part/out" || u="$u tag"
+  $jgit tag -f gate-program "$next" > /dev/null; judges "$first" "$next" && completes 0 && grep -q '^judged by first$' "$T/part/out" || u="$u tag-moved"
+  judges gate-program "$next" && u="$u tag-as-name"
+  grep -q 'names no program that judges it' "$T/part/out" || u="$u tag-unsaid"
+  [ -z "$u" ]; ok $? "judge: a rule that changed or a tag that moved after part one does not judge its record: the program is the commit the record names$u"
+  judges "$next" "$first" && grep -qF "The candidate $first is older than the rule of that program (last changed in $next)" "$T/part/out" \
+    && ! completes 1 && grep -qF "The candidate $first is older than the rule" "$T/part/out" && grep -q 'judged by next' "$T/part/out"
+  ok $? "judge: a candidate older than the rule is named as that, at the start and with the verdict, and its own program does not judge"
+  u=''
+  git clone -q --depth 1 "file://$J/main" "$J/shallow"
+  refuses() { ! judges "$1" "$next" "${3:-}" && grep -q "$2" "$T/part/out" && [ ! -e "$J/to/program" ] || u="$u [$2]"; rm -rf "$J/to"; }
+  rm -rf "$J/to"
+  refuses '' 'names no program that judges it'
+  refuses "$(printf '0%.0s' {1..40})" 'is not in the repository'
+  refuses "$branch" "is not in the history of this workflow's commit"
+  refuses "$none" 'has no rule for a complete record'
+  refuses "$next" 'holds no whole history' "$J/shallow"
+  touch "$J/main/$JUDGE_MODULE/broken"; $jgit add . && $jgit commit -q -m "feat: broken"; refuses "$($jgit rev-parse HEAD)" 'could not be built'
+  [ -z "$u" ]; ok $? "judge: no program, one that is not there, one that was never merged, one without the rule, a checkout without its history and one that cannot be built are refused$u"
+  u=''
+  judges "$first" "$next" || u="$u build"
+  completes 1; [ $? = 1 ] && grep -q 'does not name every check it owes' "$T/part/out" || u="$u lacks-a-check"
+  completes 2; [ $? = 1 ] && grep -q 'could not be judged (exit code 2' "$T/part/out" && ! grep -q 'every check it owes' "$T/part/out" || u="$u not-judged"
+  rm -f "$J/to/program"; completes 0; [ $? = 1 ] && grep -q 'there is no program to judge the record with' "$T/part/out" || u="$u no-program"
+  [ -z "$u" ]; ok $? "complete: a record that lacks a check, one that could not be judged and a missing program are refused, each with its own sentence$u"
   joins() { jq "$1" "$p" > "$T/part/r.json"; ( cmd_joined "$p" "$T/part/r.json" ) > "$T/part/out" 2>&1; }
   # What part two adds: a check of its own with the step it judged it by.
   local judged=' | .checks += [{id: "SOV-G05", status: "PASS"}] | .steps += [{journey: "SOV-G05", id: "SOV-G05.P1", name: "ended", status: "PASS"}]'
   joins 'del(.part) | .finished_at = "b" | .checks[0].status = "FAIL" | .checks[2].status = "FAIL" | .steps += [.steps[0], {journey: "P2", id: "P2.1", name: "opens", status: "PASS"}] | .journeys.P2 = "PASS"'"$judged"
   ok $? "joined: the record with every check and step of part one, more of part two and two checks that got worse is accepted"
   jq '. + {regions: ["r-1"], region_ips: {}, logins: {}, organization_namespaces: {"r-1": []}, peer_logins: {}, unmet_needs: [], part_two_from: "2025-11-21T06:00:00Z"}' "$p" > "$T/part/alone.json"
-  jq "del(.part, .part_two_from)$judged" "$p" > "$T/part/r.json"; ( cmd_joined "$T/part/alone.json" "$T/part/r.json" ) > "$T/part/out" 2>&1
+  jq "del(.part, .judged_by, .part_two_from)$judged" "$p" > "$T/part/r.json"; ( cmd_joined "$T/part/alone.json" "$T/part/r.json" ) > "$T/part/out" 2>&1
   ok $? "joined: the fields that only the partial record holds are not missed in the one record"
   u=''
   for o in '.' 'del(.part) | .run_id = "r2"' 'del(.part) | .deployment_id = "d2"' 'del(.part) | .env = "envtwo"' 'del(.part) | .candidate.commit = "0b"' \
@@ -2598,10 +2784,21 @@ STUB
   [ "$(step_if '"Part two: commit the one record (PASS or FAIL)"')" = "$want" ] && [ "$(step_if '"Part two: push with the release-writer key"')" = "$want" ] \
     && [ "$(step_if 'Validate the record')" = "steps.run.outputs.not_measured != 'true' && inputs.part != 'one'" ] \
     && grep -q -F 'set -euo pipefail' <<< "$v" && ! grep -q -F 'commit=' <<< "$v" \
-    && [ "$(grep -n -F -e 'acceptance-gate.py validate-record' -e 'gate-parent-job.sh joined' -e 'gate-parent-job.sh plan' <<< "$v" | grep -o -e validate-record -e joined -e 'sh plan' | tr '\n' ' ')" = 'validate-record joined sh plan ' ] \
+    && [ "$(grep -n -F -e 'acceptance-gate.py validate-record' -e 'gate-parent-job.sh complete --judge "$PART/judge"' -e 'gate-parent-job.sh joined' -e 'gate-parent-job.sh plan' <<< "$v" | grep -o -e validate-record -e 'sh complete' -e joined -e 'sh plan' | tr '\n' ' ')" = 'validate-record sh complete joined sh plan ' ] \
+    && ! grep -q -F 'record-complete' <<< "$v" \
     && [ "$(grep -F 'plan "$CHAIN" "$rec"' <<< "$v" | sed 's/^ *//')" = 'bash scripts/gate-parent-job.sh plan "$CHAIN" "$rec" >> "$GITHUB_OUTPUT"' ] \
     && [ "$(grep -c -F "github.event_name != 'merge_group' && inputs.part != 'two' &&" "$wf")" = 2 ] && [ "$(grep -c -F "inputs.part == 'two' && needs.unit" "$wf")" = 1 ]
-  ok $? "workflow: part one offers no record to the commit; part two commits a valid record that carries part one on, for a complete cutover"
+  ok $? "workflow: part one offers no record to the commit; part two commits a valid record that the named program calls complete and that carries part one on, for a complete cutover"
+  # The step of the sealed record builds the program before anything waits; a second part two of an installation that has
+  # its record is refused by the step's own text, before that record is touched.
+  o="$(rg="$wf" step_body '"Part two: open the sealed record of part one"')" u=''
+  [ "$(grep -o -e 'job.sh unseal' -e 'job.sh judge' -e 'GITHUB_OUTPUT' <<< "$o" | tr '\n' ' ')" = 'job.sh unseal job.sh judge GITHUB_OUTPUT ' ] || u="$u order"
+  [ "$(awk '/^  part_two:/ {f = 1} f && /- uses: actions\/checkout/ {c = 1} c && /fetch-depth: 0/ {print "whole"; exit} c && /- name:/ {exit}' "$wf")" = whole ] || u="$u history"
+  o="$(rg="$wf" step_body '"Part two: the one record is valid and carries part one on"')"
+  mkdir -p "$T/part/again/record" "$T/part/again/docs/ledger/acceptance"; echo new > "$T/part/again/record/envone-r1.json"; echo first > "$T/part/again/docs/ledger/acceptance/envone-r1.json"
+  ( cd "$T/part/again" && PART="$T/part/again" PARTIAL=x CHAIN=complete GITHUB_OUTPUT="$T/part/again/o" bash --noprofile --norc -eo pipefail -c "$o" ) > "$T/part/out" 2>&1 && u="$u second-run"
+  grep -q 'is there already: one installation gives one record' "$T/part/out" && [ "$(cat "$T/part/again/docs/ledger/acceptance/envone-r1.json")" = first ] || u="$u first-record"
+  [ -n "$o" ] && [ -z "$u" ]; ok $? "workflow: part two builds the named program before its wait, from a whole history, and a second part two leaves the first record as it is$u"
   reset_stub
   ( export STUB_FAIL_TIMES=2 GATE_UNREAD_MINUTES=5; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
     inner_setup; inner_addresses ) > "$T/w6.out" 2>&1
@@ -2749,6 +2946,33 @@ PY
   ok $? "manifests: the Secret of the run holds the kubeconfigs, the session and the scripts"
   python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if s["type"] == "kubernetes.io/dockerconfigjson" else 1)' "$T/m/pull.json"
   ok $? "manifests: the pull Secret is of type dockerconfigjson"
+  # What bounds a Pod whose runner was stopped between two creates: the wait for the inputs, and the Job of the pull Secret.
+  jq -e --arg image "$JI" --arg s "$INPUT_SECONDS" '.spec.template.spec | . as $p | (.volumes | map({key: .name, value: .}) | from_entries) as $v
+      | $v.inputs.secret == {secretName: "gate-42-1-live-abc", defaultMode: 288, optional: true} and $v.run.emptyDir.medium == "Memory"
+      and ([.volumes[] | select(.secret)] | length == 1) and all(.containers[].volumeMounts[]; .name != "inputs")
+      and (.initContainers | length == 1) and (.initContainers[0] | .image == $image and .resources == $p.containers[0].resources
+        and .securityContext == $p.containers[0].securityContext and .command[-3:] == ["/run/gate-inputs", "/run/gate-secret", $s]
+        and [.volumeMounts[] | .name, .mountPath] == ["inputs", "/run/gate-inputs", "run", "/run/gate-secret"])' "$T/m/job.json" > /dev/null \
+    && [ "$INPUT_SECONDS" -le 900 ]
+  ok $? "manifests: no container of the gate reads the Secret of the run itself; an init container waits a quarter of an hour at most and hands it over in memory"
+  jq -e --arg image "$JI" '.kind == "Job" and .metadata.name == "gate-42-1-live-abc-pull" and .spec.parallelism == 0 and ([.spec | .activeDeadlineSeconds, .ttlSecondsAfterFinished | numbers] | length == 2 and .[0] <= 3600 and .[1] <= 60)
+      and (.spec.template.spec | .restartPolicy == "Never" and .automountServiceAccountToken == false and .securityContext.runAsNonRoot
+        and (has("volumes") or has("imagePullSecrets") | not) and [.containers[].image] == [$image])' "$T/m/pull-job.json" > /dev/null
+  ok $? "manifests: the Job of the pull Secret starts no Pod and ends within the hour"
+  waited() { # waited SECONDS: the init container's own command, on folders of the test
+    local w; mapfile -d '' -t w < <(jq -j --arg from "$T/w/from" --arg to "$T/w/to" --arg s "$1" '.spec.template.spec.initContainers[0].command[:-3] + [$from, $to, $s] | .[] + "\u0000"' "$T/m/job.json")
+    timeout -k 5 90 "${w[@]}" > "$T/w/out" 2>&1
+  }
+  mkdir -p "$T/w/from/..one" "$T/w/from/..two" "$T/w/to"; ln -s ..one "$T/w/from/..data"
+  waited 0; o=$?
+  [ "$o" = 1 ] && grep -q 'did not come within 0 seconds: its runner was stopped' "$T/w/out" && [ -z "$(ls "$T/w/to")" ]
+  ok $? "run: a runner that is killed before the last object leaves a Pod that ends by itself, with the reason"
+  # The kubelet swaps the folder ..data as one, then links the names: the copy takes the folder, so it is whole.
+  echo script > "$T/w/from/..two/gate-parent-job.sh"; echo key > "$T/w/from/..two/ka"
+  ( sleep 1; ln -sfn ..two "$T/w/from/..data" ) &
+  waited 60; o=$?; wait "$!"
+  [ "$o" = 0 ] && [ "$(cat "$T/w/to/gate-parent-job.sh" "$T/w/to/ka" | paste -sd' ' -)" = 'script key' ] && [ "$(stat -c %A "$T/w/to/ka" | cut -c 5-)" = '------' ]
+  ok $? "run: the inputs that arrive while the Pod waits are handed over whole, readable by their owner alone"
   mkdir -p "$T/m2"
   ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb"; TOOLS="$T/tools" manifests addresses gate-1-1-addresses-x "$JI" none "$T/m2" )
   python3 -c 'import json, sys; p = json.load(open(sys.argv[1]))["spec"]["template"]["spec"]; sys.exit(0 if [c["name"] for c in p["containers"]] == ["gate"] and "imagePullSecrets" not in p else 1)' "$T/m2/job.json"
@@ -2833,9 +3057,13 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   reset_stub; mkdir -p "$T/ld"
   ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" GATE_TOOLS="$T/tools" GITHUB_RUN_ID=42 ENV_LABEL=envone GATE_LOGIN_DIR="$T/ld" GATE_PULL_USER=bot GATE_PULL_TOKEN=pull-token-jkl
     TOOLS="$T/tools" cmd_run --mode live --out "$T/r0" --targets "$TG" --job-image "$JI" --probe-image "$PI" ) > "$T/r0.out" 2>&1 \
-    && [ "$(grep -o 'create -f [^ ]*' "$T/calls" | paste -sd' ' -)" = "create -f $T/r0/job.json create -f $T/r0/policy.json create -f $T/ld/pull.json create -f $T/ld/secret.json" ] \
+    && [ "$(grep -o 'create -f [^ ]*' "$T/calls" | paste -sd' ' -)" = "create -f $T/r0/pull-job.json create -f $T/ld/pull.json create -f $T/r0/job.json create -f $T/r0/policy.json create -f $T/ld/secret.json" ] \
     && [ -z "$(find "$T/ld" -type f)" ]
   ok $? "run: the Secrets are written to the folder of the logins, not beside the output, and are gone after it"
+  OWNER() { jq -r '[.metadata.ownerReferences[] | .kind, .uid] | join(" ")' "$T/created-$1.json"; }
+  [ "$(OWNER pull)" = "Job uid-pull-job" ] && [ "$(OWNER secret)" = "Job uid-job" ] && [ "$(OWNER policy)" = "Pod uid-pod" ] \
+    && [ "$(grep -o 'delete job [^ ]*' "$T/calls" | sort -u | paste -sd' ' -)" = "delete job $(cat "$T/r0/name") delete job $(cat "$T/r0/name")-pull" ]
+  ok $? "run: the pull Secret is there before the Pod that needs it and belongs to the Job that ends within the hour; both Jobs are deleted"
 
   # a whole run against the stand-in parent: created, streamed, read, deleted
   reset_stub
@@ -2850,7 +3078,6 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
       and [.spec.egress[].to[].ipBlock.cidr] == ["203.0.113.1/32", "203.0.113.24/32"]' --arg n "$(cat "$T/r1/name")" "$T/created-policy.json" > /dev/null \
     && grep -q "delete networkpolicy gate-42-1-live-" "$T/calls"
   ok $? "run: the run's NetworkPolicy for its addresses is created before the Secret, without which no container starts, and deleted with it"
-  OWNER() { jq -r '[.metadata.ownerReferences[] | .kind, .uid] | join(" ")' "$T/created-$1.json"; }
   [ "$(OWNER policy)" = "Pod uid-pod" ] && [ "$(OWNER secret)" = "Job uid-job" ] && jq -e '.spec.ttlSecondsAfterFinished > 0' "$T/created-job.json" > /dev/null
   ok $? "run: a runner that is killed leaves nothing: the Job deletes itself, the Secret goes with the Job and the NetworkPolicy with the Pod"
   reset_stub
@@ -2944,6 +3171,23 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   o=$?
   [ "$o" = 1 ] && grep -q 'cannot start: probe:CreateContainerConfigError (no such key)' "$T/r8.out" && [ "$(calls_of ' get pods ')" = 3 ] # its owner, the first reading, the cleanup
   ok $? "run: a container that can never start fails the run at the first reading"
+  # The same Pod as the runner sees it when it is still there: its init container has ended, no container of the gate began.
+  reset_stub
+  ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" GITHUB_RUN_ID=56 GATE_START_MINUTES=0
+    export STUB_POD='{"items": [{"metadata": {"name": "p", "uid": "uid-pod"}, "spec": {"initContainers": [{"name": "inputs"}], "containers": [{"name": "gate"}]}, "status": {"phase": "Failed",
+      "initContainerStatuses": [{"name": "inputs", "state": {"terminated": {"exitCode": 1}}}], "containerStatuses": [{"name": "gate", "state": {"waiting": {"reason": "PodInitializing"}}}]}}]}'
+    TOOLS="$T/tools" cmd_run --mode addresses --out "$T/r23" --targets "$TG" --job-image "$JI" ) > "$T/r23.out" 2>&1
+  o=$?
+  [ "$o" = 1 ] && grep -q 'ended before its container gate started: the Secret of the run did not reach it' "$T/r23.out" && ! grep -q ' logs ' "$T/calls" && grep -q 'delete job gate-56-1-addresses-' "$T/calls"
+  ok $? "run: a Pod that ended before its container gate started fails the run with that reason"
+  reset_stub
+  ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" GITHUB_RUN_ID=57 GATE_PULL_MINUTES=0 GATE_START_MINUTES=0
+    export STUB_POD='{"items": [{"metadata": {"name": "p", "uid": "uid-pod"}, "spec": {"initContainers": [{"name": "inputs"}], "containers": [{"name": "gate"}]}, "status": {"phase": "Pending",
+      "initContainerStatuses": [{"name": "inputs", "state": {"waiting": {"reason": "ImagePullBackOff"}}}], "containerStatuses": [{"name": "gate", "state": {"waiting": {"reason": "PodInitializing"}}}]}}]}'
+    TOOLS="$T/tools" cmd_run --mode addresses --out "$T/r24" --targets "$TG" --job-image "$JI" ) > "$T/r24.out" 2>&1
+  o=$?
+  [ "$o" = 1 ] && grep -q 'could not pull an image of the Job for 0 minutes: inputs:ImagePullBackOff' "$T/r24.out"
+  ok $? "run: an init container whose image cannot be pulled fails the run with its reason"
   reset_stub; { echo "suite output"; echo GATE-DONE; } > "$T/log.txt"
   ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" GITHUB_RUN_ID=51 STUB_GATE=terminated STUB_PROBE='{"running": {}}' STUB_HANG=1 GATE_FOLLOW_MAX=5
     TOOLS="$T/tools" cmd_run --mode live --out "$T/r9" --targets "$TG" --job-image "$JI" --probe-image "$PI" ) > "$T/r9.out" 2>&1
@@ -3088,11 +3332,14 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   ( HISTORY_COMMITS=9 HISTORY_DEPLOYS=4
     c="$($G rev-parse HEAD)"
     history_of "$H/src" "$c" "$H/image/.git" && printf '%s\n' "$c" > "$H/image/.git/HEAD" \
+      && git -C "$H/src" log --format='%H %P' -n 9 HEAD | awk '{own[$1] = 1; for (i = 2; i <= NF; i++) up[$i] = 1} END {for (p in up) if (!(p in own)) print p}' > "$H/edge" \
       && reads "$H/src" > "$H/want" && reads "$H/image" > "$H/got" ) 2> "$H/err"
   [ $? = 0 ] && [ "$(grep -c ' deploy' "$H/want")" -ge 4 ] && grep -q '^+version: 8' "$H/want" && cmp -s "$H/want" "$H/got" \
     && ! git -C "$H/image" cat-file -e "$($G rev-parse HEAD:file-1)" 2> /dev/null
   ok $? "history: the images hold the history that FND-G21 reads, and no file that it does not read"
-  git clone -q --depth 2 "file://$H/src" "$H/shallow" && ! history_of "$H/shallow" HEAD "$H/none" 2> /dev/null
+  [ "$(git -C "$H/image" rev-parse --is-shallow-repository)" = true ] && [ "$(sort "$H/image/.git/shallow")" = "$(sort -u "$H/edge")" ] && [ -s "$H/edge" ]
+  ok $? "history: the images name the edge of their history, so git walks to it without an error"
+  git clone -q --depth 2 "file://$H/src" "$H/shallow" && ! history_of "$H/shallow" HEAD "$H/none" 2> "$H/err" && grep -q 'holds no whole history' "$H/err" && [ ! -e "$H/none" ]
   ok $? "history: a checkout without its history is refused, never carried as if it were whole"
 
   # prune-images: only the gate's own old tags
@@ -3117,6 +3364,51 @@ STUB
   : > "$T/gh.calls"
   o="$(STUB_GH_DOWN=1 bash "$SELF" prune-images "$own")"
   [ $? = 0 ] && grep -q '^::warning::' <<< "$o" && ! grep -q DELETE "$T/gh.calls"; ok $? "prune-images: a registry that does not answer is a warning and deletes nothing"
+
+  # image: what is reused and what is built again. A stand-in docker knows each tag's time of building (file built: "<part of
+  # the tag> <time or none>") and keeps the arguments of every build; the candidate is a commit without a browser harness, then with one.
+  local I="$T/images" ic
+  mkdir -p "$I/bin" "$I/cand/scripts" "$I/cand/$JUDGE_MODULE" "$I/cand/$HARNESS_DIR/e2e/gate"
+  cat > "$I/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  login*) cat > /dev/null ;;
+  "buildx inspect"*) ;;
+  "buildx imagetools inspect"*)
+    t="$(awk -v tag="$4" 'index(tag, $1) {print $2; exit}' "$STUB_IMAGES/built")"
+    [ -n "$t" ] || exit 1
+    case "$*" in
+      *.Manifest*) echo '{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:found"}' ;;
+      *.Image*) jq -n --arg t "$t" '{config: {Labels: (if $t == "none" then null else {"org.opencontainers.image.created": $t} end)}}' ;;
+    esac ;;
+  "buildx build"*)
+    echo "$*" >> "$STUB_IMAGES/builds"
+    while [ $# -gt 1 ]; do [ "$1" != --metadata-file ] || echo '{"containerimage.digest": "sha256:made"}' > "$2"; shift; done ;;
+  *) exit 9 ;;
+esac
+STUB
+  printf '%s\n' '#!/usr/bin/env bash' 'touch "${@: -2:1}"' > "$I/bin/go"
+  chmod +x "$I/bin/docker" "$I/bin/go"
+  touch "$I/cand/scripts/check-live-nodeports.sh" "$I/cand/$HARNESS_DIR/e2e/gate/checks.ts"; echo 'print("{}")' > "$I/cand/scripts/acceptance-gate.py"; echo x > "$I/cand/$JUDGE_MODULE/go.mod"
+  git init -q -b main "$I/cand"; git -C "$I/cand" add . && git -C "$I/cand" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m "feat: one"
+  ic="$(git -C "$I/cand" rev-parse HEAD)"
+  imaged() { # imaged AGE...: the ages in days (or none, or absent) of the images probe, job and browser; prints which were built
+    local k v; : > "$I/built"; : > "$I/builds"
+    for k in probe job browser; do
+      case "$1" in absent) ;; none) echo "gate-$k- none" ;; *) echo "gate-$k- $(date -u -d "$1 days ago" +%Y-%m-%dT%H:%M:%SZ)" ;; esac >> "$I/built"; shift
+    done
+    ( export PATH="$I/bin:$PATH" STUB_IMAGES="$I" GH_TOKEN=x GITHUB_ACTOR=x; cmd_image --candidate "$I/cand" --commit "$ic" --output "$I/out" ) > "$I/log" 2>&1 || { echo failed; return; }
+    v="$(grep -o ' -t [^ ]*:gate-[a-z]*' "$I/builds" | sed 's/.*gate-//' | paste -sd' ' -)"; echo "$v"
+  }
+  [ "$(imaged 1 1 1)" = '' ] && [ "$(grep -c 'sha256:found' "$I/out")" = 3 ]; ok $? "image: images that were built a day ago are reused"
+  o="$(imaged $((IMAGE_REUSE_DAYS + 1)) $((IMAGE_REUSE_DAYS + 1)) $((IMAGE_REUSE_DAYS + 1)))"
+  [ "$o" = 'probe suite job browser' ] && [ "$(grep -c 'sha256:made' "$I/out")" = 4 ] && ! grep -q 'sha256:found' "$I/out" \
+    && [ "$(grep -cE 'label org.opencontainers.image.created=20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z ' "$I/builds")" = 4 ]
+  ok $? "image: every image that another run may soon delete is built again, with the time in it ($o)"
+  [ "$(imaged none none none)" = 'probe suite job browser' ] && [ "$(imaged absent 1 1)" = probe ] && [ "$(imaged 1 1 absent)" = browser ]
+  ok $? "image: an image that does not say when it was built is as an old one, and only what is missing is built"
+  # A run ends within days (its longest job is bounded at a day): that is how far the two ages must be apart.
+  [ $((IMAGE_PRUNE_DAYS - IMAGE_REUSE_DAYS)) -ge 7 ]; ok $? "image, prune-images: an image that a run may take is at least a week away from being deleted"
 
   # the workflow
   local WF="$TOOLS/.github/workflows/foundation-gate.yaml"
@@ -3198,15 +3490,26 @@ STUB
       [ $# -lt 4 ] || export ACCEPT_CLOUD_KEY_LIST="$4"
       mkdir -p "$1"; TOOLS="$T/tools" manifests "$2" gate-70-1-x "$JI" "$3" "$1" )
   }
-  # What a container of the Job can read of the Secret: the keys of the volumes it mounts.
-  local sees='. as $j | [$j.spec.template.spec.containers[] | {key: .name, value: [.volumeMounts[] as $m | $j.spec.template.spec.volumes[] | select(.name == $m.name and .secret) | (.secret.items // ["all"])[] | .key? // .]}] | from_entries'
-  mans "$ck/m" live "$PI" "$ck/list.json" && jq -e "$sees"' | (.gate | index("cloud-keys.json") and index("ka")) and (.probe | index("cloud-keys.json") == null and index("all") == null and index("sso-zero-click-probe.mjs") and index("gate-parent-job.sh") and index("session"))' "$ck/m/job.json" > /dev/null \
-    && [ "$(jq -r '.data["cloud-keys.json"]' "$ck/m/secret.json" | base64 -d)" = "$CK" ] \
-    && [ "$(jq -c '[.data | keys[] | select(. != "cloud-keys.json")]' "$ck/m/secret.json")" = "$(jq -c '[.spec.template.spec.volumes[] | select(.name == "run").secret.items[].key]' "$ck/m/job.json")" ] \
-    && ! grep -q -e AKIA -e ACCEPT_CLOUD_KEY_LIST "$ck/m/job.json"
-  ok $? "cloud keys: in the Job the container gate can read the list and the container probe cannot; the Job object holds neither the list nor its name"
-  mans "$ck/none" live "$PI" '' && ! grep -q -e cloud-keys -e ACCEPT_CLOUD_KEY_LIST "$ck/none/job.json" "$ck/none/secret.json" && jq -e "$sees"' == {gate: ["all"], probe: ["all"]}' "$ck/none/job.json" > /dev/null \
-    && mans "$ck/b" browser "$BI" "$ck/list.json" && ! grep -q -e cloud-keys -e ACCEPT_CLOUD_KEY_LIST -e "$(base64 -w0 < "$ck/list.json")" "$ck/b/job.json" "$ck/b/secret.json" \
+  # The Secret is mounted by the init container alone; its own command, run on folders of the test, says what goes where.
+  handed() { # handed DIR: unpacks DIR/secret.json as the kubelet does and runs the init container's command of DIR/job.json on it
+    local k w
+    mkdir -p "$1/from/..one" "$1/run" "$1/keys"; ln -sfn ..one "$1/from/..data"
+    for k in $(jq -r '.data | keys[]' "$1/secret.json"); do jq -r --arg k "$k" '.data[$k]' "$1/secret.json" | base64 -d > "$1/from/..one/$k"; done
+    mapfile -d '' -t w < <(jq -j --arg d "$1" '.spec.template.spec.initContainers[0].command | map({"/run/gate-inputs": "\($d)/from", "/run/gate-secret": "\($d)/run", "/run/gate-cloud-keys": "\($d)/keys"}[.] // .) | .[] + "\u0000"' "$1/job.json")
+    timeout -k 5 30 "${w[@]}"
+  }
+  local mounts='.spec.template.spec | . as $p | {secrets: [.volumes[] | select(.secret) | .name], inputs: [(.initContainers + .containers)[] | select(any(.volumeMounts[]; .name == "inputs")) | .name],
+    keys: [(.initContainers + .containers)[] | select(any(.volumeMounts[]; .name == "cloud-keys")) | .name], memory: [.volumes[] | select(.name == "run" or .name == "cloud-keys") | .emptyDir.medium]}'
+  u=''
+  mans "$ck/m" live "$PI" "$ck/list.json" && jq -e "$mounts"' == {secrets: ["inputs"], inputs: ["inputs"], keys: ["inputs", "gate"], memory: ["Memory", "Memory"]}' "$ck/m/job.json" > /dev/null || u="$u mounts"
+  jq -e '.spec.template.spec.containers[] | select(.name == "gate").volumeMounts[] | select(.name == "cloud-keys") == {name: "cloud-keys", mountPath: "/run/gate-cloud-keys", readOnly: true}' "$ck/m/job.json" > /dev/null || u="$u read-only"
+  ! grep -q -e AKIA -e ACCEPT_CLOUD_KEY_LIST "$ck/m/job.json" || u="$u job-object"
+  handed "$ck/m" && [ "$(ls -A "$ck/m/keys")" = cloud-keys.json ] && [ "$(cat "$ck/m/keys/cloud-keys.json")" = "$CK" ] && [ "$(stat -c %A "$ck/m/keys/cloud-keys.json" | cut -c 5-)" = '------' ] || u="$u list"
+  [ "$(ls -A "$ck/m/run" | LC_ALL=C sort | paste -sd' ' -)" = "$(jq -r '[.data | keys[] | select(. != "cloud-keys.json")] | join(" ")' "$ck/m/secret.json")" ] && [ -s "$ck/m/run/ka" ] && [ -s "$ck/m/run/gate-parent-job.sh" ] || u="$u shared"
+  [ -z "$u" ]; ok $? "cloud keys: in the Job the container gate can read the list and the container probe cannot; it lies in the memory of the Pod, and the Job object holds neither the list nor its name$u"
+  mans "$ck/none" live "$PI" '' && ! grep -q -e '"cloud-keys' -e ACCEPT_CLOUD_KEY_LIST "$ck/none/job.json" && jq -e '.data | has("cloud-keys.json") | not' "$ck/none/secret.json" > /dev/null \
+    && handed "$ck/none" && [ -z "$(ls -A "$ck/none/keys")" ] && [ -s "$ck/none/run/ka" ] \
+    && mans "$ck/b" browser "$BI" "$ck/list.json" && ! grep -q -e '"cloud-keys' -e ACCEPT_CLOUD_KEY_LIST -e "$(base64 -w0 < "$ck/list.json")" "$ck/b/job.json" "$ck/b/secret.json" \
     && ! mans "$ck/gone" live "$PI" "$ck/not-there" 2> /dev/null
   ok $? "cloud keys: a live Job without a list is as before, a browser Job never gets one, and a list that is not there stops the run"
   # The suite in the container gate: its inputs with the list, and the ones of today without it.
@@ -3294,6 +3597,19 @@ STUB
     TOOLS="$T/tools" cmd_run --mode live --out "$T/r22" --targets "$TG" --job-image "$JI" --probe-image "$PI" ) > "$T/r22.out" 2>&1
   grep -qx '431 passed' "$T/r22/gate.log" && [ -s "$T/r22/probe-container.log" ] && ! LEAKS "$T/r22.out" "$T/r22"
   ok $? "redact: no log of a run holds a cookie or a bearer value: not the one that is followed, not gate.log, not a container's"
+  reset_stub; { cat "$T/rd/in"; echo "431 passed"; echo GATE-DONE; } > "$T/log.txt"
+  ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" GITHUB_RUN_ID=74 GATE_BROWSER_CHECKS="$CHECKS" GATE_RUN=74 ENV_LABEL=envone
+    TOOLS="$T/tools" cmd_run --mode browser --out "$T/r25" --targets "$TG" --job-image "$JI" --browser-image "$BI" ) > "$T/r25.out" 2>&1
+  grep -qx '431 passed' "$T/r25/browser-container.log" && ! LEAKS "$T/r25.out" "$T/r25"
+  ok $? "redact: the log of the container browser is filtered when it is fetched from the parent"
+  # The Job prints the suite's log as a file; its bytes reach the runner as they are, so it is filtered in the Job.
+  mkdir -p "$T/il/bin" "$T/il/shared" "$T/il/scratch"; echo session > "$T/il/session"
+  printf '%s\n' '#!/usr/bin/env bash' 'cat "$SUITE_PRINTS"; echo "431 passed"' > "$T/il/bin/sovereign-acceptance"; chmod +x "$T/il/bin/sovereign-acceptance"
+  ( export PATH="$T/il/bin:$PATH" SUITE_PRINTS="$T/rd/in" ENV_LABEL=envone; SHARED="$T/il/shared" SCRATCH="$T/il/scratch" SECRET_DIR="$T/il" CANDIDATE_ROOT="$T/il" KA=a KB=b CHAIN=complete
+    live_wait() { :; }; chain_plan() { echo suite=true; }; sso_check() { :; }; sso_delete() { :; }
+    inner_live; echo GATE-DONE ) > "$T/il/log" 2>&1
+  parse_log "$T/il/log" "$T/il/run" 2> /dev/null && grep -qx '431 passed' "$T/il/run/files/acceptance.log" && ! LEAKS "$T/il/run/files"
+  ok $? "redact: the suite's log, acceptance.log, leaves the Job filtered"
 
   # stale-users: who may be deleted
   STALE() { # $1 kind; the ids, in one line
@@ -3444,6 +3760,8 @@ case "${1:-}" in
   plan) shift; cmd_plan "$@" ;;
   seal) shift; cmd_seal "$@" ;;
   unseal) shift; cmd_unseal "$@" ;;
+  judge) shift; cmd_judge "$@" ;;
+  complete) shift; cmd_complete "$@" ;;
   joined) shift; cmd_joined "$@" ;;
   blank) shift; cmd_blank "$@" ;;
   cloud-key-list) shift; cmd_cloud_key_list "$@" ;;

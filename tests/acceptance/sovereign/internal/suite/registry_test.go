@@ -88,7 +88,9 @@ func TestLoadManifest(t *testing.T) {
 	for name, p := range map[string]string{
 		"a missing file": filepath.Join(dir, "none.json"),
 		"not JSON":       write("bad.json", "schema: x\n"),
-		"another schema": write("other.json", `{"schema":"openova.io/gates/v0","checks":[]}`),
+		"another schema": write("other.json", `{"schema":"openova.io/gates/v0","checks":[{"id":"FND-G01"}]}`),
+		"no check":       write("empty.json", `{"schema":"openova.io/gates/v1","checks":[]}`),
+		"no checks key":  write("bare.json", `{"schema":"openova.io/gates/v1"}`),
 	} {
 		if _, err := LoadManifest(p); !errors.Is(err, ErrManifest) {
 			t.Errorf("%s: want an ErrManifest error, got %v", name, err)
