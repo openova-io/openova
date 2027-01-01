@@ -102,6 +102,31 @@ func TestTheServiceOverTheTables(t *testing.T) {
 		t.Errorf("the record: %+v, %v", got, err)
 	}
 
+	// The result of the installation waits on the record until the broker has it,
+	// and its reader knows it by its own ID. So it is no row of the outbox: the
+	// consumer's producer is the broker itself.
+	e := appEvent("provision.app_ready", newerTime, "app-wp")
+	e.TenantID = made.ID
+	broker := &recordingProducer{}
+	if err := (&ConsumerHandler{Store: tables, Producer: deadProducer{}}).Start(t.Context(), feed{e}); err == nil {
+		t.Error("the result was not taken and the event is not delivered again")
+	}
+	for range 2 {
+		if err := (&ConsumerHandler{Store: tables, Producer: broker}).Start(t.Context(), feed{e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(broker.published) != 1 || broker.published[0].Type != "tenant.app_result.v1" || broker.published[0].ID != "app-result:"+made.ID+":"+e.ID+":app-wp" {
+		t.Errorf("told %+v, want the one result with its own ID", broker.published)
+	}
+	got, err = tables.GetTenant(t.Context(), made.ID)
+	if err != nil || got == nil || len(got.AppResults) != 0 || got.AppStates["app-wp"] != "" {
+		t.Errorf("the record after the installation: %+v, %v", got, err)
+	}
+	if got := waiting(); len(got) != 3 {
+		t.Errorf("after the result wait %v", got)
+	}
+
 	members := "/organizations/" + made.ID + "/members"
 	for _, c := range []struct {
 		body string
