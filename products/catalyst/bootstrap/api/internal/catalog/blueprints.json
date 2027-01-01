@@ -723,6 +723,40 @@
       "hasUserUIEndpoint": false
     },
     {
+      "id": "bp-cinova",
+      "slug": "cinova",
+      "title": "Cinova",
+      "summary": "The service behind a mobile app for discovering films and series, with search in plain language.",
+      "icon": null,
+      "tagline": null,
+      "tags": [
+        "cinova",
+        "films",
+        "series",
+        "discovery",
+        "mobile"
+      ],
+      "visibility": "unlisted",
+      "class": "application",
+      "lifecycle": "experimental",
+      "version": "0.1.0",
+      "depends": [
+        "bp-valkey-instance",
+        "bp-axon"
+      ],
+      "shareable": false,
+      "contextSchema": null,
+      "topology": {
+        "supported": [
+          "singleton"
+        ],
+        "multiRegion": "singleton",
+        "singleRegion": "singleton",
+        "perTopology": {}
+      },
+      "hasUserUIEndpoint": false
+    },
+    {
       "id": "bp-cluster-autoscaler-aws",
       "slug": "cluster-autoscaler-aws",
       "title": "AWS node autoscaler",
