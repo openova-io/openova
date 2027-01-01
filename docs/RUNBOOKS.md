@@ -2087,11 +2087,11 @@ tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSche
 | Checking, Joining | `Running`, `RunFailed`, `MachineBusy` | Wait: a run that broke off is finished by the next one, ten minutes later. |
 | Joining, NotReady | `NodeNotRegistered`, `NodeNotReady`, `NodePartsNotReady`, `NodeOfAnotherMachine` | Read the sentence: it names the parts that are missing. On the machine `journalctl -u k3s-agent`. |
 | Removing | `WorkloadsMoving` | A disruption budget holds the named Pods. Give their Application another replica elsewhere; the removal goes on by itself. |
-| Removing | `RunFailed` | The machine does not answer or a step failed. It is asked again until a run on it says that nothing is left. "A volume is still mounted": no file was removed there; restart the machine, the removal goes on by itself. |
+| Removing | `RunFailed` | The machine does not answer or a step failed. It is asked again until a run on it says that nothing is left. "A volume is still mounted at" a path, or a path below `/run/cilium` "is still mounted": the agent is stopped and does not start again, no file on that path and no file of K3s was removed; restart the machine, the removal goes on by itself. |
 
 **What a removal does:** the Node takes no new Pods, its Pods are evicted, the agent and every file of the cluster go off the machine, the Node and the join secret are deleted, and last the login of the platform goes. A Pod without a controller is not made again elsewhere, and data on a volume that lives on the machine's own disk goes with it: move it first. Kernel state that only a restart clears, packet-filter rules for example, stays until the machine restarts.
 
-**A machine that never answers again** keeps its `MachineWorker` in Removing; its Node is gone already. When the machine is destroyed, delete its Machine from the source that lists it: the `MachineWorker` then goes, and nothing was read on the machine.
+**A machine that never answers again** keeps its `MachineWorker` in Removing; its Node is gone already. When the machine is destroyed, delete its Machine from the source that lists it: the `MachineWorker` then goes, and nothing was read on the machine. When the Machine is deleted while its Node still answers, the Pods move away first, as their disruption budgets allow; then the Node goes, and the files of the cluster and the login of the platform stay on the machine.
 
 ## §3 — Blueprint authoring
 

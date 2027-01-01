@@ -47,7 +47,7 @@
       "metric": "K",
       "owner": "INF",
       "path": "products/catalyst/bootstrap/api/internal/machines/operations/worker_removal.go",
-      "reason": "the removal of a joined machine, which a person ordered in Git: the evictions of its Pods, the login data of Machine.status that ended, and the finalizer of the MachineWorker; all carry out the order, none is intent, and none goes to Git"
+      "reason": "the removal of a joined machine, which a person ordered in Git: the evictions of its Pods, the deletion of its Node, the login data of Machine.status that ended, and the finalizer of the MachineWorker; all carry out the order, none is intent, and none goes to Git"
     },
     {
       "count": 1,

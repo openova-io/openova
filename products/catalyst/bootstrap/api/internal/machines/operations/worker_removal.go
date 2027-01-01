@@ -77,27 +77,34 @@ func (p *workerPass) remove(ctx context.Context) (ctrl.Result, error) {
 		// Nothing was changed on the machine: it stays enrolled as it was.
 		return p.release(ctx)
 	}
-	if p.m == nil {
-		// Nothing says any more how the machine is reached: the cluster's side goes.
-		if err := p.deleteNode(ctx); err != nil {
-			return ctrl.Result{}, err
-		}
-		return p.release(ctx)
-	}
 	if !s.Left {
 		waits, err := p.moveAway(ctx)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		if waits != "" && p.m == nil {
+			// Nobody can ask a machine without a Machine to leave: when its Node is
+			// silent too, nothing that runs there is known, and the Node goes.
+			n, mine, err := p.node(ctx)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if !mine || !nodeReady(n) {
+				waits = ""
+			}
+		}
 		if waits != "" {
 			return p.say(ctx, v1alpha1.WorkerRemoving, WorkerReasonMoving, waits, workerLook)
 		}
-	} else {
+	}
+	if s.Left || p.m == nil {
 		if err := p.deleteNode(ctx); err != nil {
 			return ctrl.Result{}, err
 		}
-		if !Enrolled(p.m) {
-			return p.release(ctx) // the login is off and only this object is left
+		// Without a Machine nothing says how the machine is reached; a Machine
+		// without a login was asked already. Only this object is left.
+		if p.m == nil || !Enrolled(p.m) {
+			return p.release(ctx)
 		}
 	}
 	if s.RetryAt != nil && p.now().Before(s.RetryAt.Time) {

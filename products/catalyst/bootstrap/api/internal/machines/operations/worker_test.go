@@ -534,6 +534,46 @@ func TestWorkerWhoseMachineIsGoneLeavesTheCluster(t *testing.T) {
 	}
 }
 
+// A worker and its Machine may go from Git in one commit: what runs on the
+// machine still moves away first, as its disruption budget allows, as long as
+// the Node answers.
+func TestWorkerWhoseMachineIsGoneLosesNoPodAtOnce(t *testing.T) {
+	for _, silent := range []bool{false, true} {
+		budget := true
+		w := joined(t, &interceptor.Funcs{SubResourceCreate: func(ctx context.Context, c client.Client, sub string, obj, body client.Object, opts ...client.SubResourceCreateOption) error {
+			if sub == "eviction" && budget {
+				return apierrors.NewTooManyRequests("the disruption budget needs 1 healthy Pod", 0)
+			}
+			return c.SubResource(sub).Create(ctx, obj, body, opts...)
+		}})
+		w.create(podOn("app-1", ""))
+		w.delete(givenMachine(nil))
+		w.delete(workerObject("worker-a"))
+		if !silent {
+			for range 2 {
+				w.want(v1alpha1.WorkerRemoving, WorkerReasonMoving)
+				if n := w.node(); n == nil || !n.Spec.Unschedulable {
+					t.Fatalf("the Node is %+v while a budget holds a Pod on it", n)
+				}
+			}
+			budget = false
+			w.want(v1alpha1.WorkerRemoving, WorkerReasonMoving) // the Pod is leaving
+			if w.node() == nil {
+				t.Fatal("the Node went before its Pod")
+			}
+		} else {
+			n := w.node()
+			n.Status.Conditions[0].Status = corev1.ConditionUnknown
+			if err := w.c.Status().Update(context.Background(), n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if left := w.pass(); left != nil || w.node() != nil {
+			t.Errorf("silent %v: the worker (%v) or its Node (%v) stays", silent, left, w.node())
+		}
+	}
+}
+
 func TestWorkerIsWokenByItsJobAndItsNode(t *testing.T) {
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{annotationWorker: ns + "/worker-a"}}}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{runner.WorkerLabel: "worker-a"}}}
