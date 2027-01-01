@@ -67,6 +67,10 @@ func TestConfigOwn(t *testing.T) {
 	if strings.Join(c.Reserved, " ") != "cloud.example.net homes.example.com notify.example.org example.org" {
 		t.Errorf("reserved domains: %v", c.Reserved)
 	}
+	// The address for returned mail has the sender's domain: it counts once.
+	if same, err := loadConfig(env(nil)); err != nil || strings.Join(same.Reserved, " ") != "example.org" {
+		t.Errorf("reserved domains: %v, %v", same.Reserved, err)
+	}
 	if !c.Caller.OfferOutside || c.Caller.PublicURL != "https://notification.example.org" || len(c.Caller.AdminSubjects) != 2 {
 		t.Errorf("caller settings: %+v", c.Caller)
 	}
@@ -260,7 +264,9 @@ func (testCallers) Authenticate(_ context.Context, bearer string) (caller.Caller
 	switch bearer {
 	case "console":
 	case "shop", "stall":
-		return caller.Caller{ID: "organization/acme/" + bearer, Kind: caller.Organization, DisplayName: bearer}, nil
+		return caller.Caller{ID: "organization/acme/" + bearer, Kind: caller.Organization, Account: "uid-" + bearer, DisplayName: bearer}, nil
+	case "later shop": // of a later Organization with the same name
+		return caller.Caller{ID: "organization/acme/shop", Kind: caller.Organization, Account: "uid-later", DisplayName: "shop"}, nil
 	default:
 		return caller.Caller{}, caller.ErrUnauthenticated
 	}

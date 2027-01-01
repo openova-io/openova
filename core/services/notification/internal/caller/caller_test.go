@@ -122,6 +122,27 @@ func inside(name string) string {
 	return "h." + encode([]byte(`{"aud":["notification"],"sub":"claimed-by-the-token"}`)) + "." + name
 }
 
+// product is a token of a service account as Kubernetes writes it.
+func product(namespace, name, uid, signature string) string {
+	return "h." + encode([]byte(`{"aud":["notification"],"kubernetes.io":{"namespace":"`+namespace+`","serviceaccount":{"name":"`+name+`","uid":"`+uid+`"}}}`)) + "." + signature
+}
+
+// Two Organizations of one name, one after the other: the same id, and another
+// account behind it. A claim about another account than the review named, or a
+// token that the review refuses, names none.
+func TestAnAccountIsMoreThanItsName(t *testing.T) {
+	const web = "system:serviceaccount:acme:web"
+	first, later, odd := product("acme", "web", "uid-1", "a"), product("acme", "web", "uid-2", "b"), product("other", "web", "uid-3", "c")
+	tokens := NewTokens(config(), &cluster{users: map[string]string{first: web, later: web, odd: web}}, memory{}, start())
+	for token, account := range map[string]string{first: "uid-1", later: "uid-2", odd: ""} {
+		got, err := tokens.Authenticate(context.Background(), token)
+		if err != nil || got.ID != "organization/acme/web" || got.Account != account {
+			t.Errorf("%+v, %v, want the account %q", got, err, account)
+		}
+	}
+	wantErr(t, tokens, product("acme", "web", "uid-1", "forged"), ErrUnauthenticated)
+}
+
 func config() Config {
 	return Config{PublicURL: publicURL, AdminSubjects: []string{admin}, OfferOutside: true}
 }

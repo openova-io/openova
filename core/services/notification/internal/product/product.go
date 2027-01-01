@@ -187,7 +187,7 @@ func (p *Postgres) registered(ctx context.Context, c caller.Caller, do func(*sql
 	now := p.clock.Now().UTC()
 	old := now.Add(-keepRetired)
 	return p.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, organization); err != nil {
+		if err := lockOrganization(ctx, tx, organization); err != nil {
 			return err
 		}
 		// The hour covers a notice that intake checked and has not stored yet.
@@ -225,6 +225,13 @@ func (p *Postgres) registered(ctx context.Context, c caller.Caller, do func(*sql
 		}
 		return do(tx, now)
 	})
+}
+
+// lockOrganization makes the registrations of one Organization, and its
+// deletion, wait for each other until tx ends.
+func lockOrganization(ctx context.Context, tx *sql.Tx, slug string) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, slug)
+	return err
 }
 
 func (p *Postgres) inTx(ctx context.Context, do func(*sql.Tx) error) error {

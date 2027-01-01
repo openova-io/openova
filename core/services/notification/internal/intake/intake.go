@@ -101,6 +101,7 @@ func Routes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /v1/sender-domain", serve(h, http.StatusOK, h.domain))
 	mux.HandleFunc("PUT /v1/sender-domain", serve(h, http.StatusOK, h.putDomain))
 	mux.HandleFunc("DELETE /v1/sender-domain", serve(h, http.StatusNoContent, h.removeDomain))
+	mux.HandleFunc("PUT /v1/sender-domain/next-key", serve(h, http.StatusOK, h.nextKey))
 	mux.HandleFunc("GET /v1/quota", serve(h, http.StatusOK, h.quota))
 }
 
