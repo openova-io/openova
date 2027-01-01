@@ -64,6 +64,23 @@ func TestOrganization_RefusesASignInRealmOfThePlatform(t *testing.T) {
 	}
 }
 
+// TestOrganizationSlugIsNoNameOfTheSnapshots: neither the namespace of the agent snapshots' store nor
+// the folder that holds every Organization's snapshots in it is the name of an Organization.
+func TestOrganizationSlugIsNoNameOfTheSnapshots(t *testing.T) {
+	for _, slug := range []string{"ate-system", "atespaces"} {
+		obj := readSample(t, "organization-sample-reserved-slug.yaml")
+		if err := unstructured.SetNestedField(obj.Object, slug, "spec", "slug"); err != nil {
+			t.Fatal(err)
+		}
+		if errs := Validate(obj); len(errs) != 1 || !strings.Contains(errs[0].Error(), `"spec.slug" must not validate the schema (not)`) {
+			t.Errorf("the slug %s: want one error, the not rule of spec.slug, got %v", slug, errs)
+		}
+		if !ReservedOrganizationSlug(slug) {
+			t.Errorf("ReservedOrganizationSlug(%q) = false", slug)
+		}
+	}
+}
+
 // TestReservedOrganizationSlug_TheRealmOfThisInstallation: the configured realm
 // name is refused beside the list, and an ordinary name is not.
 func TestReservedOrganizationSlug_TheRealmOfThisInstallation(t *testing.T) {
@@ -71,6 +88,44 @@ func TestReservedOrganizationSlug_TheRealmOfThisInstallation(t *testing.T) {
 	for slug, want := range map[string]bool{"north": true, "sovereign": true, "mgmt": true, "acme-co": false, "": false} {
 		if got := ReservedOrganizationSlug(slug); got != want {
 			t.Errorf("ReservedOrganizationSlug(%q) = %v, want %v", slug, got, want)
+		}
+	}
+}
+
+// TestThePlatformsOwnRealmsAreNoOrganizationsName: an Organization's slug names
+// its sign-in realm and its Gitea Org. The realms sovereign and master and the
+// platform's Gitea Orgs are refused by the schema and by
+// ReservedOrganizationSlug, and an ordinary name by neither.
+func TestThePlatformsOwnRealmsAreNoOrganizationsName(t *testing.T) {
+	obj := readSample(t, "organization-sample-reserved-slug.yaml")
+	for slug, want := range map[string]bool{
+		"sovereign": true, "master": true, "openova": true, "catalog-sovereign": true,
+		"catalyst-policy-exceptions": true, "gateway-system": true, "knative-serving": true, "kube-node-lease": true,
+		"kube-public": true, "local-path-storage": true, "openova-system": true, "vcluster-system": true,
+		"acme-co": false, "sovereign-bank": false, "masters": false,
+	} {
+		if err := unstructured.SetNestedField(obj.Object, slug, "spec", "slug"); err != nil {
+			t.Fatal(err)
+		}
+		if refused := len(Validate(obj)) != 0; refused != want {
+			t.Errorf("slug %s: the schema refuses it: %v, want %v", slug, refused, want)
+		}
+		if got := ReservedOrganizationSlug(slug); got != want {
+			t.Errorf("ReservedOrganizationSlug(%s) = %v; want %v", slug, got, want)
+		}
+	}
+}
+
+// TestOrganizationSlugIsNoGroupOfARealm: an Organization cannot take the name of a group that a
+// realm of the platform uses for its own people.
+func TestOrganizationSlugIsNoGroupOfARealm(t *testing.T) {
+	for _, slug := range []string{"sovereign-admins", "sovereign-ops", "sovereign-viewers", "org-admins", "org-ops", "org-viewers"} {
+		obj := readSample(t, "organization-sample-reserved-slug.yaml")
+		if err := unstructured.SetNestedField(obj.Object, slug, "spec", "slug"); err != nil {
+			t.Fatal(err)
+		}
+		if errs := Validate(obj); len(errs) != 1 || !strings.Contains(errs[0].Error(), `"spec.slug" must not validate the schema (not)`) {
+			t.Errorf("the slug %s: want one error, the not rule of spec.slug, got %v", slug, errs)
 		}
 	}
 }

@@ -2,7 +2,7 @@
   import { getApps, getQuote, NO_PACKAGE_MESSAGE, type App, type AddOn, type QuoteResponse } from '../lib/api';
   import { readCart, setPackage, setOverage, settleCart } from '../lib/cart';
   import { loadPool, normalizeSlug, poolProblem, type Pool } from '../lib/address';
-  import { formatOMR } from '../lib/currency';
+  import { formatMoney, formatOMR } from '../lib/currency';
   import { documentQuote, overageSummary, quoteRequestFor, quoteable, lineAmountLabel, QUOTE_STRINGS } from '../lib/quote';
   import {
     drTopologyFor,
@@ -135,7 +135,9 @@
   // it answered (overage_mode / grow_ceiling / spend_limit_month), else the
   // cart's choice. Shown when the package can grow or the cart chose grow.
   const canGrow = $derived(Boolean(doc && cart.packageSku && growModelFor(doc, cart.packageSku)));
-  const overage = $derived(overageSummary(shownQuote, cart, doc, formatOMR));
+  // A figure of the quote, in the quote's own currency, as on the checkout page.
+  const priced = (amount: number) => formatMoney(amount, shownQuote?.currency ?? 'OMR');
+  const overage = $derived(overageSummary(shownQuote, cart, doc, priced));
   // Active-passive on a grow_only package: the standby is usage, not a line.
   const standbyAsUsage = $derived(
     overage.mode === 'grow' && Boolean(doc && cart.packageSku && drTopologyFor(doc, cart.packageSku)?.growOnly),
@@ -514,7 +516,7 @@
             <div class="bcp-summary-head">
               <strong>{hotStandby ? 'Active-hot-standby' : 'Single-region'}</strong>
               <span class="bcp-summary-price {hotStandby ? '' : 'free'}">
-                {hotStandby && standbyAsUsage ? PACKAGE_STRINGS.grow.billedAsUsage : hotStandby ? (shownQuote ? (shownQuote.topology_amount_baisa > 0 ? `+${formatOMR(shownQuote.topology_amount_baisa)} / mo` : QUOTE_STRINGS.included) : QUOTE_STRINGS.pending) : 'FREE'}
+                {hotStandby && standbyAsUsage ? PACKAGE_STRINGS.grow.billedAsUsage : hotStandby ? (shownQuote ? (shownQuote.topology_amount_baisa > 0 ? `+${priced(shownQuote.topology_amount_baisa)} / mo` : QUOTE_STRINGS.included) : QUOTE_STRINGS.pending) : 'FREE'}
               </span>
             </div>
             {#if hotStandby}
@@ -630,18 +632,18 @@
             {#if shownQuote}
               <div class="breakdown-row" data-testid="review-total-plan">
                 <span>{selectedPlan?.name || cart.planName || 'Plan'} plan</span>
-                <span>{formatOMR(shownQuote.plan_amount_baisa)}</span>
+                <span>{priced(shownQuote.plan_amount_baisa)}</span>
               </div>
               {#each shownQuote.lines as line (line.sku)}
                 <div class="breakdown-row" data-testid="review-total-package-addon-{line.sku}">
                   <span>{line.name}</span>
-                  <span>{lineAmountLabel(line, formatOMR)}</span>
+                  <span>{lineAmountLabel(line, priced)}</span>
                 </div>
               {/each}
               {#if shownQuote.topology_amount_baisa > 0}
                 <div class="breakdown-row">
                   <span>Active-hot-standby</span>
-                  <span>+{formatOMR(shownQuote.topology_amount_baisa)}</span>
+                  <span>+{priced(shownQuote.topology_amount_baisa)}</span>
                 </div>
               {/if}
             {/if}
@@ -654,7 +656,7 @@
           </div>
           <div class="total-row">
             <span>Total</span>
-            <strong data-testid="review-total" data-source={fromDocument ? 'document' : 'quote'}>{shownQuote ? formatOMR(shownQuote.amount_baisa) : QUOTE_STRINGS.pending}</strong>
+            <strong data-testid="review-total" data-source={fromDocument ? 'document' : 'quote'}>{shownQuote ? priced(shownQuote.amount_baisa) : QUOTE_STRINGS.pending}</strong>
           </div>
           {#if fromDocument}
             <p class="quote-doc" data-testid="review-total-from-document">{QUOTE_STRINGS.fromDocument}</p>

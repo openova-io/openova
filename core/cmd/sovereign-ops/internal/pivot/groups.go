@@ -79,8 +79,8 @@ func (g CloudGroup) keyPlanSerial() string  { return g.status("planSerial") }
 func (g CloudGroup) keyPlanKey() string     { return g.status("planKey") }
 func (g CloudGroup) keyPlanSummary() string { return g.status("planSummary") }
 
-// folder is the group's folder in the custody bundle of the deployment id.
-func (g CloudGroup) folder(id string) string { return id + "~" + g.Name + "/" }
+// Folder is the group's folder in the custody bundle of the deployment id.
+func (g CloudGroup) Folder(id string) string { return id + "~" + g.Name + "/" }
 
 // GroupInputsPath is where the variables of the bootstrap run called name
 // (BaseName or UnitName) are kept, in the field variables: the module of a
@@ -91,10 +91,10 @@ func GroupInputsPath(name string) string { return "catalyst/tofu/" + name + "-in
 // targets are the group's base state and the states of its units.
 func (g CloudGroup) targets(id string) []target {
 	key := func(name string) string { return "tofu-state/" + name + "/terraform.tfstate" }
-	ts := []target{{key: key(g.BaseName()), dir: "cloud-" + g.Name, custody: g.folder(id) + "terraform.tfstate", status: g.status("state")}}
+	ts := []target{{key: key(g.BaseName()), dir: "cloud-" + g.Name, custody: g.Folder(id) + "terraform.tfstate", status: g.status("state")}}
 	for _, u := range g.Units {
 		ts = append(ts, target{key: key(g.UnitName(u)), dir: "cloud-" + g.Name + "-" + u,
-			custody: g.folder(id) + "tofu-state/" + u + "/terraform.tfstate", status: g.status("unit." + u + ".state")})
+			custody: g.Folder(id) + "tofu-state/" + u + "/terraform.tfstate", status: g.status("unit." + u + ".state")})
 	}
 	return ts
 }
@@ -204,7 +204,7 @@ func (p *pivot) groupsWithUnits(ctx context.Context) ([]CloudGroup, error) {
 	}
 	known := map[string]bool{}
 	for i, g := range groups {
-		known[g.folder(p.kit.deploymentID)] = true
+		known[g.Folder(p.kit.deploymentID)] = true
 		pack, err := p.groupPack(ctx, g)
 		if err != nil {
 			return nil, err
@@ -245,36 +245,30 @@ func (p *pivot) groupPack(ctx context.Context, g CloudGroup) (string, error) {
 	return pack, nil
 }
 
-// groupKey is the cloud key a group is planned with. boot is the key its
-// variables raw hold, the one the cloud was created with; own is the key at the
-// Sovereign's own path of that provider when one is there, as the owner may
-// have written it, and boot when the path is empty (held is then false). A
-// value there that is no whole key is an error: the run writes over nothing.
+// groupKey is the cloud key a group is planned with. boot is the key the cloud
+// was created with (createdWith), and the own key when no place holds that one
+// any more. own is the key at the Sovereign's own path of that provider when
+// one is there, as the owner may have written it, and boot when the path is
+// empty (held is then false). A key is whole when it has every part the pack's
+// profile requires. A value there that is no whole key is an error: the run
+// writes over nothing.
 func (p *pivot) groupKey(ctx context.Context, g CloudGroup, pack string, raw []byte) (boot, own map[string]string, held bool, err error) {
-	fields, err := profileFields(pack)
+	if boot, err = p.createdWith(ctx, g, pack, raw); err != nil {
+		return nil, nil, false, err
+	}
+	own, held, err = p.storedKey(ctx, g.Provider, pack)
 	if err != nil {
 		return nil, nil, false, err
 	}
-	var doc map[string]interface{}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, nil, false, fmt.Errorf("its variables are not a JSON object")
+	fields, err := profileCredentials(pack)
+	if err != nil {
+		return nil, nil, false, err
 	}
-	boot = map[string]string{}
-	for field := range fields {
-		for _, name := range []string{g.Provider + "_" + field, field} {
-			if v, _ := doc[name].(string); strings.TrimSpace(v) != "" {
-				boot[field] = strings.TrimSpace(v)
-				break
-			}
+	if lacks := keyLacks(g.Provider, fields, boot); lacks != "" {
+		if !held {
+			return nil, nil, false, fmt.Errorf("no place holds a whole cloud key of the %s pack: not its variables, not the Secret %s of its first region, not %s/%s; the key the cloud was created with lacks %s", g.Provider, bringUpSecret, kvMount, OwnKeyPath(g.Provider), lacks)
 		}
-	}
-	p.red.add(values(boot)...)
-	if cloudkey.Fingerprint(g.Provider, boot) == "" {
-		return nil, nil, false, fmt.Errorf("its variables hold no whole cloud key of the %s pack", g.Provider)
-	}
-	own, held, err = p.storedKey(ctx, g.Provider)
-	if err != nil {
-		return nil, nil, false, err
+		return own, own, true, nil
 	}
 	if !held {
 		return boot, boot, false, nil
@@ -288,8 +282,8 @@ func (p *pivot) groupKey(ctx context.Context, g CloudGroup, pack string, raw []b
 }
 
 // storedKey reads the key at the Sovereign's own path of the provider; held is
-// false when the path holds no value.
-func (p *pivot) storedKey(ctx context.Context, provider string) (creds map[string]string, held bool, err error) {
+// false when the path holds no value. pack names the parts of a whole key.
+func (p *pivot) storedKey(ctx context.Context, provider, pack string) (creds map[string]string, held bool, err error) {
 	path := OwnKeyPath(provider)
 	rec, err := p.kv.get(ctx, path)
 	if err != nil {
@@ -305,8 +299,12 @@ func (p *pivot) storedKey(ctx context.Context, provider string) (creds map[strin
 		creds[k] = strings.TrimSpace(s)
 	}
 	p.red.add(values(creds)...)
-	if cloudkey.Fingerprint(provider, creds) == "" {
-		return nil, true, fmt.Errorf("%s/%s holds a value that is no whole cloud key", kvMount, path)
+	fields, err := profileCredentials(pack)
+	if err != nil {
+		return nil, false, err
+	}
+	if lacks := keyLacks(provider, fields, creds); lacks != "" {
+		return nil, true, fmt.Errorf("%s/%s holds a value that is no whole cloud key: it lacks %s", kvMount, path, lacks)
 	}
 	return creds, true, nil
 }
@@ -346,6 +344,8 @@ func (p *pivot) workingKey(ctx context.Context, g CloudGroup, vars []byte, boot,
 // pack at the running revision, with the variables and on the state of its own
 // run and with its own key. After a plan that passes, the Sovereign keeps what
 // the cloud needs from then on: its key and the variables of each of its runs.
+// Once parent-release has closed the parent's access on the cloud, the
+// variables open nothing for the parent (asClosed).
 //
 // The key gets no mark: the kit says of the first cloud's key only whether
 // something else uses it, so this one counts as shared and nothing ends it.
@@ -354,7 +354,7 @@ func (p *pivot) planGroup(ctx context.Context, g CloudGroup, facts map[string]st
 	if err != nil {
 		return "", err
 	}
-	raw, err := p.custodyFile(ctx, g.folder(p.kit.deploymentID)+varsName)
+	raw, err := p.custodyFile(ctx, g.Folder(p.kit.deploymentID)+varsName)
 	if err != nil {
 		return "", err
 	}
@@ -367,20 +367,34 @@ func (p *pivot) planGroup(ctx context.Context, g CloudGroup, facts map[string]st
 	if err != nil {
 		return "", err
 	}
-	vars, err := substitute(raw, boot, own)
+	vars, err := placeKey(ctx, p.groupPlace(g, pack, pack), raw, boot, own)
 	if err != nil {
 		return "", err
 	}
+	if vars, err = p.asClosed(&g, vars); err != nil {
+		return "", err
+	}
 	inputs := map[string][]byte{g.BaseName(): vars}
+	var notes []string
 	for _, u := range g.Units {
-		raw, err := p.custodyFile(ctx, g.folder(p.kit.deploymentID)+"tofu-state/"+u+"/"+varsName)
+		raw, err := p.custodyFile(ctx, g.Folder(p.kit.deploymentID)+"tofu-state/"+u+"/"+varsName)
 		if err != nil {
 			return "", fmt.Errorf("the variables of the bootstrap unit %s: %w", u, err)
 		}
 		p.red.add(secretLeaves(raw)...)
-		if inputs[g.UnitName(u)], err = substitute(raw, boot, own); err != nil {
+		at := p.groupPlace(g, pack, filepath.Join(pack, "day2", u))
+		unit, err := placeKey(ctx, at, raw, boot, own)
+		if err != nil {
 			return "", err
 		}
+		if inputs[g.UnitName(u)], err = p.asClosed(&g, unit); err != nil {
+			return "", err
+		}
+		moved, err := movedPlaces(at, u, raw, inputs[g.UnitName(u)])
+		if err != nil {
+			return "", err
+		}
+		notes = append(notes, moved...)
 	}
 	serial := p.status[g.status("state")+"Serial"]
 	base := g.targets(p.kit.deploymentID)[0]
@@ -414,7 +428,7 @@ func (p *pivot) planGroup(ctx context.Context, g CloudGroup, facts map[string]st
 	if dead != "" {
 		ev += "; " + dead + "; the key the cloud was created with took its place"
 	}
-	return ev, nil
+	return withNotes(ev, notes), nil
 }
 
 // keepInputs stores the variables of the bootstrap run name; a record that
@@ -453,7 +467,11 @@ func (p *pivot) groupPlansHold(ctx context.Context) (bool, string, error) {
 		if s := p.status[g.keyPlanSerial()]; s == "" || s != serial {
 			return false, fmt.Sprintf("the plan of %s was made on serial %q of its state and the pushed serial is %q", g, s, serial), nil
 		}
-		creds, held, err := p.storedKey(ctx, g.Provider)
+		pack, err := p.groupPack(ctx, g)
+		if err != nil {
+			return false, "", err
+		}
+		creds, held, err := p.storedKey(ctx, g.Provider, pack)
 		if err != nil {
 			return false, "", err
 		}
@@ -461,7 +479,7 @@ func (p *pivot) groupPlansHold(ctx context.Context) (bool, string, error) {
 			return false, "the plan of " + g.String() + " was not made with the key at " + kvMount + "/" + OwnKeyPath(g.Provider), nil
 		}
 		if p.status[ownerwait.KeyRequest] != "" {
-			vars, err := p.custodyFile(ctx, g.folder(p.kit.deploymentID)+varsName)
+			vars, err := p.custodyFile(ctx, g.Folder(p.kit.deploymentID)+varsName)
 			if err != nil {
 				return false, "", err
 			}

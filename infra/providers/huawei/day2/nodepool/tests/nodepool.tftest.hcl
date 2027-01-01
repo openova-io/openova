@@ -228,15 +228,16 @@ run "node_registry_rule_is_the_bootstrap_modules" {
   }
 }
 
-# The wrapped module: the instance is its one resource type, so it writes no
-# security-group rule and no native resource of this cloud.
-run "instance_is_the_one_resource_type" {
+# The wrapped module: the instance, and for a pool with bounds the scaling group
+# and its configuration, are its resource types, so it writes no security-group
+# rule and no native resource of this cloud.
+run "the_machines_are_the_only_resources" {
   command = plan
   variables { replicas = 0 }
 
   assert {
-    condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^(?:resource|data) \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["huaweicloud_compute_instance"])
-    error_message = "The module declares a resource or data source other than huaweicloud_compute_instance."
+    condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^(?:resource|data) \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["huaweicloud_compute_instance", "huaweicloud_as_groups", "huaweicloud_as_configuration", "huaweicloud_as_group"])
+    error_message = "The module declares a resource or data source other than the instance, the scaling group and its configuration."
   }
 }
 
@@ -293,6 +294,10 @@ run "zero_replicas" {
   command = plan
   variables { replicas = 0 }
 
+  assert {
+    condition     = length(huaweicloud_as_group.pool) + length(huaweicloud_as_configuration.pool) == 0 && output.scaling_group_name == ""
+    error_message = "A pool without bounds plans a scaling group."
+  }
   assert {
     condition     = output.node_names == [] && length(huaweicloud_compute_instance.node) == 0
     error_message = "A pool of zero replicas plans an instance."

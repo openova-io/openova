@@ -104,3 +104,13 @@ spec:
           path: mounted/data/guacamole/shared/binding-recordings/e2
         versioning: true
         objectLock: true
+      # The frame renderer's own key: it reads the recordings bucket and writes only its index.
+      - name: guacamole
+        capability: object-storage
+        contract: v1
+        alias: frames
+        consumer: {blueprint: bp-guacamole, application: guacamole, namespace: guacamole, mode: shared}
+        binding:
+          path: mounted/data/guacamole/shared/binding-frames/e1
+        bucketOf: recordings
+        writePrefix: frames/

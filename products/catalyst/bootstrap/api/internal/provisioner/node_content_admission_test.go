@@ -166,8 +166,10 @@ func TestCheckNodeContentPinByPackAndRole(t *testing.T) {
 			t.Errorf("%s control plane, unpinned: the pack does not need the pin, got %v", name, err)
 		}
 	}
-	if len(declared) != 1 || declared[0] != "aws" {
-		t.Fatalf("packs declaring controlPlaneNeedsNodeContent: %v, want [aws]", declared)
+	// aws boots its control plane from the machine image of the node content;
+	// given-server lays the node content onto a machine that is there already.
+	if strings.Join(declared, ",") != "aws,given-server" {
+		t.Fatalf("packs declaring controlPlaneNeedsNodeContent: %v, want [aws given-server]", declared)
 	}
 	mixed := Request{Regions: []RegionSpec{
 		{Provider: "hetzner", CloudRegion: "fsn1", ControlPlaneSize: "cx42", WorkerSize: "cx32"},

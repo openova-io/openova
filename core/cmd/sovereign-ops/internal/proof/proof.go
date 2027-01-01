@@ -564,7 +564,7 @@ func (p *Prober) organization(ctx context.Context) string {
 		defer cancel()
 		deadline := p.now().Add(p.Cfg.CleanupTimeout)
 		for {
-			code := call(cctx, http.MethodDelete, base+"/"+slug, nil)
+			code := call(cctx, http.MethodDelete, base+"/"+slug+"?tenant="+slug, nil) // the tenantID of the order
 			if code != http.StatusServiceUnavailable || !p.now().Before(deadline) || p.sleep(cctx, p.Cfg.Interval) != nil {
 				return code
 			}

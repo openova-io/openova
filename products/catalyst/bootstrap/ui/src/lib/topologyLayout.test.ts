@@ -159,5 +159,9 @@ describe('topologyLayout — synthetic 4-depth graph', () => {
       'k->v',
       'r->k',
     ])
+    const k8s = tiny.topology.regions[0].clusters[0]
+    k8s.version = ''
+    const unmeasured = topologyLayout(tiny).nodes.find((n) => n.id === 'k')
+    expect(unmeasured?.sublabel).toBe(`${k8s.nodeCount} nodes`)
   })
 })

@@ -1,0 +1,10 @@
+{
+  "name": "agenity-agent-tools",
+  "description": "The agent programs of the agenity image, installed by the Containerfile with npm ci, so package-lock.json holds the checksum of each. The program of claude-code for this image is named here itself: as an optional part of claude-code npm would leave it out in silence when its checksum is wrong. OpenCode is the program that needs no AVX2; the package @opencode/cli would choose by the processor of the build machine.",
+  "private": true,
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.357",
+    "@anthropic-ai/claude-code-linux-x64": "2.1.357",
+    "@opencode/cli-linux-x64-baseline": "2.6.7"
+  }
+}

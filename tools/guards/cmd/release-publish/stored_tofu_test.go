@@ -101,7 +101,7 @@ func TestAnotherOrNoStoredOpenTofuIsRed(t *testing.T) {
 // releaseWorkflows returns the workflows that make, sign, stage, install and judge a release, and
 // every workflow they call.
 func releaseWorkflows(t *testing.T) []string {
-	next := []string{"release-train.yaml", "release-fill.yaml", "release-flight.yaml", "release-gate.yaml", "cut-release-candidate.yaml", "release-key-resign.yaml", "blueprint-release.yaml"}
+	next := []string{"release-train.yaml", "release-fill.yaml", "release-flight.yaml", "release-gate.yaml", "release-night-end.yaml", "cut-release-candidate.yaml", "release-key-resign.yaml", "blueprint-release.yaml"}
 	seen := map[string]bool{}
 	var names []string
 	for len(next) > 0 {

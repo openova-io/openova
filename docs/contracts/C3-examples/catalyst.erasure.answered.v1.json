@@ -1,0 +1,26 @@
+{
+  "specversion": "1.0",
+  "id": "01JGFJJZ00ABCDEFGHJKMNPQR7",
+  "type": "io.openova.catalyst.erasure.answered.v1",
+  "source": "billing/sovereign.example",
+  "time": "2027-01-02T03:04:05.678901Z",
+  "datacontenttype": "application/json",
+  "data": {
+    "erasureId": "5f0c2b1e-7a44-4d0e-9a53-0d6a3c1b7e21",
+    "service": "billing",
+    "removed": [
+      {
+        "what": "mail address",
+        "count": 1
+      }
+    ],
+    "kept": [
+      {
+        "what": "paid orders",
+        "count": 2,
+        "reason": "The law on invoices asks to keep the records of a purchase.",
+        "until": "2037-01-02"
+      }
+    ]
+  }
+}

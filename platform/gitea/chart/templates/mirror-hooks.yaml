@@ -1,5 +1,5 @@
 {{- /*
-CTL-615 (decision record 0027): a push to a follower region never overwrites
+CTL-615 (decision record 0059): a push to a follower region never overwrites
 commits that only the follower holds.
 
 Gitea pushes a mirror with `git push --mirror`, which forces, on each commit,

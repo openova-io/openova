@@ -151,8 +151,9 @@ func writerOf(m Member, old string, v View) string {
 }
 
 // gapWriteEvery is how often a new position alone is written: each write is a
-// commit.
-const gapWriteEvery = time.Hour
+// commit. The regions that see the writer hold the later ones in memory, and a
+// promotion writes them.
+const gapWriteEvery = 6 * time.Hour
 
 // RememberGaps is the stored gaps with the later positions this controller has
 // seen since they were written.

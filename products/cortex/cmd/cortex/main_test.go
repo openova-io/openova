@@ -17,7 +17,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +32,7 @@ import (
 type fakeDB struct {
 	store.Store
 	closed bool
+	readAs []string // the principals of the last Sources call
 }
 
 func (f *fakeDB) Ping(context.Context) error { return nil }
@@ -39,7 +42,10 @@ func (f *fakeDB) Listen(ctx context.Context, fn func(string)) error {
 	<-ctx.Done()
 	return nil
 }
-func (f *fakeDB) Sources(context.Context, []string) ([]store.SourceStatus, error) { return nil, nil }
+func (f *fakeDB) Sources(_ context.Context, p []string) ([]store.SourceStatus, error) {
+	f.readAs = p
+	return nil, nil
+}
 
 func dbFile(t *testing.T, text string) string {
 	t.Helper()
@@ -129,6 +135,7 @@ func TestItRefusesToStart(t *testing.T) {
 		{"an http issuer", flags(t, "--issuer", "http://auth.acme.example/realms/acme"), `auth: issuer "http://auth.acme.example/realms/acme" is not an https address`},
 		{"a gateway of no scheme", flags(t, "--model-gateway-url", "model-gateway:8080/v1"), `"model-gateway:8080/v1" is not an http or https address`},
 		{"a database that fails", flags(t, "--rerank-alias", "rerank-default"), "the database is away"},
+		{"a member group without a name", flags(t, "--member-groups", "operations,"), "auth: a member group has no name"},
 		{"an address in use", flags(t, "--listen", "256.0.0.1:1"), "cortex query cannot listen"},
 		{"no agent issuer", flags(t, "--agent-issuer", ""), `agent tokens: auth: issuer "" is not an https address`},
 		{"no agent issuer, no organization", flags(t, "--agent-issuer", "", "--organization", ""), `agent tokens: auth: issuer "" is not an https address`},
@@ -181,9 +188,19 @@ func newKey(t *testing.T) *rsa.PrivateKey {
 // names, and nowhere else: no discovery document leads to it.
 func agentKeys(t *testing.T) (*rsa.PrivateKey, string) {
 	t.Helper()
+	return catalystAPI(t, nil)
+}
+
+// catalystAPI is agentKeys with the route that says whether a token stands; nil: no such route.
+func catalystAPI(t *testing.T, standing http.HandlerFunc) (*rsa.PrivateKey, string) {
+	t.Helper()
 	key := newKey(t)
 	doc := keySet(key)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == auth.StandingPath && standing != nil {
+			standing(w, r)
+			return
+		}
 		if r.URL.Path != "/api/v1/auth/signers.jwks" {
 			http.NotFound(w, r)
 			return
@@ -365,10 +382,115 @@ func TestItServesWithoutAnOrganization(t *testing.T) {
 	}
 }
 
+// TestItReadsTheMemberGroups: --member-groups decides who reads as org:members. Without the flag it
+// is the groups of a realm of the Organization's own; with it those groups alone; empty, nobody,
+// and the log says so once.
+func TestItReadsTheMemberGroups(t *testing.T) {
+	const nobody = "nobody reads what is shared with the Organization's members"
+	for _, tc := range []struct {
+		what   string
+		flags  []string
+		group  string
+		member bool
+		warned int
+	}{
+		{"by default a group of the realm's", nil, "org-viewers", true, 0},
+		{"by default no other group", nil, "operations", false, 0},
+		{"the group that is named", []string{"--member-groups=operations"}, "operations", true, 0},
+		{"named, the default ones no longer", []string{"--member-groups=operations"}, "org-viewers", false, 0},
+		{"empty: nobody", []string{"--member-groups="}, "org-viewers", false, 1},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			db := &fakeDB{}
+			var url string
+			_, keys := agentKeys(t)
+			realmKey, issuer, realmSrv := realm(t)
+			api, _, out, stop := start(t, flags(t, append([]string{"--agent-keys-url", keys, "--issuer", issuer}, tc.flags...)...), realmSrv.Client(), db, &url)
+			person := sign(t, realmKey, map[string]any{"iss": issuer, "aud": auth.Audience, "sub": "alice", "groups": []string{tc.group}, "exp": time.Now().Add(5 * time.Minute).Unix()})
+			if code, body := call(t, http.MethodGet, api+"/v1/sources", person); code != 200 {
+				t.Errorf("GET /v1/sources: %d %s", code, body)
+			}
+			if code := stop(); code != 0 {
+				t.Fatalf("exit code %d", code)
+			}
+			if got := slices.Contains(db.readAs, "org:members"); got != tc.member {
+				t.Errorf("a person of the group %s read as %v, want a member: %t", tc.group, db.readAs, tc.member)
+			}
+			if n := strings.Count(out.String(), nobody); n != tc.warned {
+				t.Errorf("the log says %q %d times, want %d:\n%s", nobody, n, tc.warned, out)
+			}
+		})
+	}
+}
+
 // bucket stands for the originals binding; the folder "fails" cannot be opened.
 func bucket(dir string) (ingest.Objects, error) {
 	if dir == "fails" {
 		return nil, errors.New("the endpoint is not https")
 	}
 	return nil, nil
+}
+
+// TestAnAgentIsAskedForItsPersonAtEveryCall: one token, valid for its whole life, over POST /mcp.
+// The answer of catalyst-api at each call decides, and every refusal is one line in the log with
+// the token's identifier. An agent without a person is not asked about.
+func TestAnAgentIsAskedForItsPersonAtEveryCall(t *testing.T) {
+	var answer atomic.Pointer[http.HandlerFunc]
+	set := func(h http.HandlerFunc) { answer.Store(&h) }
+	var asked atomic.Int32
+	var token string
+	key, keys := catalystAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+token {
+			t.Errorf("asked with %s and another bearer than the caller's", r.Method)
+		}
+		(*answer.Load())(w, r)
+	})
+	token = agentToken(t, key, map[string]any{"jti": "j-person", "acting_person": map[string]any{"email": "boss@acme.example", "tier": "admin"}})
+	says := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status); _, _ = io.WriteString(w, body) }
+	}
+	_, issuer, realmSrv := realm(t)
+	var url string
+	api, _, out, stop := start(t, flags(t, "--agent-keys-url", keys, "--issuer", issuer), realmSrv.Client(), &fakeDB{}, &url)
+	refusals := 0
+	for _, step := range []struct {
+		name   string
+		answer http.HandlerFunc
+		want   int
+	}{
+		{"an admin", says(200, `{"stands":true}`), 200},
+		{"lowered to viewer", says(403, `{"error":"acting-person-not-admin"}`), 401},
+		{"an admin again", says(200, `{"stands":true}`), 200},
+		{"the role cannot be read", says(503, `{"error":"organization-read-failed"}`), 401},
+		{"no such route", says(404, ""), 401},
+		{"a page in place of the answer", says(200, "<html></html>"), 401},
+		{"another place that says yes", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.RawQuery != "" {
+				_, _ = io.WriteString(w, `{"stands":true}`)
+				return
+			}
+			http.Redirect(w, r, auth.StandingPath+"?elsewhere", http.StatusFound)
+		}, 401},
+		{"the connection breaks", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, 401},
+	} {
+		set(step.answer)
+		if code, body := call(t, http.MethodPost, api+"/mcp", token); code != step.want {
+			t.Errorf("%s: %d %s, want %d", step.name, code, body, step.want)
+		}
+		if step.want != 200 {
+			refusals++
+		}
+	}
+	before := asked.Load()
+	if code, body := call(t, http.MethodPost, api+"/mcp", agentToken(t, key, nil)); code != 200 || asked.Load() != before {
+		t.Errorf("an agent without a person: %d %s, asked %d times", code, body, asked.Load()-before)
+	}
+	stop()
+	if got := strings.Count(out.String(), "tokenId=j-person") + strings.Count(out.String(), `"tokenId":"j-person"`); got != refusals {
+		t.Errorf("%d lines name the token, want %d:\n%s", got, refusals, out)
+	}
+	if strings.Contains(out.String(), token) {
+		t.Error("the log holds the token")
+	}
 }

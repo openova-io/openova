@@ -8,7 +8,7 @@ description: |
   model gateway with the Application's virtual key.
 type: application
 version: 0.1.5
-appVersion: "0.1.3"
+appVersion: "0.1.5"
 annotations:
   # No upstream chart: the workloads run the cortex image of this repo (products/cortex).
   catalyst.openova.io/no-upstream: "true"

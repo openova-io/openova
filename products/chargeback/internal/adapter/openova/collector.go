@@ -140,7 +140,8 @@ func isVClusterControlPlane(labels, annotations map[string]string) bool {
 //     bp-kagent-postgres on the database's PVCs.
 //
 // bp-wordpress-tenant and bp-stalwart-tenant are the customer's purchase and
-// stay metered, as does anything else a customer installs from the catalog —
+// stay metered (but for the database standbys the platform adds, addedStandby),
+// as does anything else a customer installs from the catalog —
 // including a customer workload synced from the vCluster under a
 // -x-<org>-x-vcluster suffix. So does an agent Pod: the agent workspace starts
 // it under its own labels, but its component label (platformscope, the
@@ -204,6 +205,63 @@ func (c *PlatformCollector) overheadExcluded(org string, labels, annotations map
 	return isVClusterControlPlane(labels, annotations) || isPlatformStack(labels)
 }
 
+// ─── The local standbys of a paired website database are not usage either ───
+//
+// A website over two regions gets local standbys next to the one database
+// instance per region the customer ordered: they keep writes possible when a
+// machine is lost (ADR-0054 decision 5). They are the platform's protection.
+// The org-controller credits them in the plan's quota (plan_quota_included.go
+// pairedStandbys), and the meters draw the same line.
+//
+// The bp-wordpress-tenant chart marks such a Cluster with platformStandbysLabel
+// in spec.inheritedMetadata.labels, which CNPG stamps on every instance pod and
+// PVC. One instance per region stays the customer's: the one CNPG gives the role
+// primary. A switchover moves the role, so a standby is tracked at size zero
+// rather than left out: noteSize then ends the old primary's metering and starts
+// the new one's when the role moves.
+const (
+	platformStandbysLabel = "openova.io/platform-standbys"
+	cnpgInstanceRoleLabel = "cnpg.io/instanceRole"
+	cnpgPrimaryRole       = "primary"
+	// CNPG stamps no inherited label on the pod of a Job. The Job "join"
+	// clones a new local standby.
+	cnpgJobRoleLabel = "cnpg.io/jobRole"
+	cnpgJoinJob      = "join"
+)
+
+// addedStandby reports whether a pod or PVC is a local standby the platform
+// added to a paired database. settled is false while CNPG has not given the
+// instance its role yet: the caller waits for the event that carries it, and
+// the resource is then metered from its creation. Callers hold c.mu.
+//
+// Every label read here is one a customer can write on his own objects in the
+// vCluster, and the syncer carries it to the host. What he cannot do is take
+// off vclusterManagedByLabel, which the syncer stamps on all it carries. The
+// website database is made on the host by the CNPG operator and never has that
+// label. So a synced object is the customer's whatever else it says, and it is
+// turned away before anything is read from it: it neither claims to be a
+// standby or a clone Job, nor changes what is known about a host cluster.
+func (c *PlatformCollector) addedStandby(org, namespace string, labels map[string]string) (standby, settled bool) {
+	if _, synced := labels[vclusterManagedByLabel]; synced {
+		return false, true
+	}
+	cluster := labels[cnpgClusterLabel]
+	if cluster == "" || org == c.overheadOrg {
+		return false, true
+	}
+	key := namespace + "/" + cluster
+	if job := labels[cnpgJobRoleLabel]; job != "" {
+		return job == cnpgJoinJob && c.standbyClusters[key], true
+	}
+	if labels[platformStandbysLabel] != "true" {
+		delete(c.standbyClusters, key)
+		return false, true
+	}
+	c.standbyClusters[key] = true
+	role := labels[cnpgInstanceRoleLabel]
+	return role != cnpgPrimaryRole, role != ""
+}
+
 // PlatformCollector watches pods and PVCs across Organization-labelled
 // namespaces and emits usage_records per Organization (ADR-0014 D3 case 1):
 // event-driven through informers, with an hourly reconciliation pass (D3a).
@@ -233,6 +291,9 @@ type PlatformCollector struct {
 	nsOrg map[string]string           // namespace → Organization slug
 	res   map[string]*trackedResource // resource key → lifecycle + factors
 	dirty map[string]bool             // Organization slugs touched by events
+	// standbyClusters holds the <namespace>/<cluster> of each CNPG Cluster
+	// seen with platformStandbysLabel, for the pods of its Jobs (addedStandby).
+	standbyClusters map[string]bool
 
 	// overheadOrg is the slug of the Sovereign's OWN Organization
 	// (spec.kind = internal). Namespaces with no Organization label are the
@@ -403,6 +464,9 @@ func (c *PlatformCollector) init() {
 	if c.dirty == nil {
 		c.dirty = map[string]bool{}
 	}
+	if c.standbyClusters == nil {
+		c.standbyClusters = map[string]bool{}
+	}
 	if c.nsLabel == nil {
 		c.nsLabel = map[string]string{}
 	}
@@ -558,6 +622,13 @@ func (c *PlatformCollector) ObservePod(pod *corev1.Pod) {
 	key := resourceKey("pod", pod.Namespace, pod.Name, string(pod.UID))
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	standby, settled := c.addedStandby(org, pod.Namespace, pod.Labels)
+	if !settled {
+		return
+	}
+	if standby {
+		cores, gib, limCores, limGib = 0, 0, 0, 0
+	}
 	tr, ok := c.res[key]
 	if !ok {
 		tr = &trackedResource{Org: org, Namespace: pod.Namespace, Name: pod.Name, Kind: "pod", Created: pod.CreationTimestamp.Time.UTC()}
@@ -610,6 +681,13 @@ func (c *PlatformCollector) ObservePVC(pvc *corev1.PersistentVolumeClaim) {
 	key := resourceKey("pvc", pvc.Namespace, pvc.Name, string(pvc.UID))
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	standby, settled := c.addedStandby(org, pvc.Namespace, pvc.Labels)
+	if !settled {
+		return
+	}
+	if standby {
+		gb = 0
+	}
 	tr, ok := c.res[key]
 	if !ok {
 		tr = &trackedResource{Org: org, Namespace: pvc.Namespace, Name: pvc.Name, Kind: "pvc", Created: pvc.CreationTimestamp.Time.UTC()}

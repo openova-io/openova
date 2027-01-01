@@ -29,6 +29,8 @@ on:
       - 'products/cortex/Containerfile'
       - '.github/workflows/build-bp-cortex.yaml'
       - 'products/cortex/**'
+      # read by a test of products/cortex/internal/auth
+      - 'core/controllers/organization/internal/controller/organization_realm.go'
   workflow_dispatch:
 
 env:

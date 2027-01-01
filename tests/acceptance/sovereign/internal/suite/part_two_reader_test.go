@@ -150,6 +150,10 @@ func TestReaderJoin(t *testing.T) {
 	if run, err := joinParts(one, &two, map[string]string{"X-BOTH": partBoth}); !errors.Is(err, ErrJoin) || run != nil {
 		t.Errorf("a check that part one never judged is taken on part two's word: %v", err)
 	}
+	two.Checks = []CheckResult{}
+	if run, err := joinParts(one, &two, map[string]string{"X-AGED": ""}); !errors.Is(err, ErrJoin) || run != nil || !strings.Contains(err.Error(), "X-AGED") {
+		t.Errorf("a check of part two that has no result is not named: %v", err)
+	}
 	if got := worseCheck(CheckResult{Status: "NOT-MEASURED"}, CheckResult{Status: Skip}).Status; got == Skip {
 		t.Errorf("unknown and SKIP give %s", got)
 	}

@@ -15,9 +15,14 @@ resolves to `org-<orgSubdomain>` via `bp-wordpress-tenant.orgRealm`
 per-Org Sovereign that populates `org.realm`, `data.realm` resolves to
 the Org slug (G117 locked-decision #6).
 
+Not rendered when the sign-in is the Organization's own Keycloak
+(`ssoFromOrgKeycloak`): that Keycloak's realm import already holds the client
+`wordpress`, so nothing reads a registration in the shared Keycloak, and every
+Organization would ask for the same client id there.
+
 Per the Aux-2 audit `tier-3/bp-wordpress-tenant.md` §3.
 */}}
-{{- if and .Values.wordpress.enabled .Values.oidc.enabled }}
+{{- if and .Values.wordpress.enabled .Values.oidc.enabled (not (include "bp-wordpress-tenant.ssoFromOrgKeycloak" .)) }}
 {{- $clientId := include "bp-wordpress-tenant.oidcClientId" . -}}
 {{- $realm := include "bp-wordpress-tenant.orgRealm" . -}}
 {{- $host := include "bp-wordpress-tenant.ingressHost" . -}}

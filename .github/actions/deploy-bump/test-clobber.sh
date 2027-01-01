@@ -60,6 +60,7 @@ YAML
 )
 MAIN_SHA="$(git -C "${WORK}/upstream.git" rev-parse main)"
 
+DEPLOY_BUMP_SOURCE="$(git -C "${WORK}/upstream.git" rev-parse main)"; export DEPLOY_BUMP_SOURCE
 ACTION_BODY="$(awk '/^      run: \|$/{flag=1; next} flag' "$(dirname "$0")/action.yaml")"
 GITHUB_OUTPUT="${WORK}/gh-output"; export GITHUB_OUTPUT; touch "${GITHUB_OUTPUT}"
 export DEPLOY_BUMP_PATHS="values.yaml"

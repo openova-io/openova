@@ -326,9 +326,21 @@ type Seal struct {
 // key it was created with). OwnKey is set for every pack, Console for every
 // pack of mode supplied.
 type Identity struct {
-	Mode    string           `json:"mode"`
-	OwnKey  OwnKey           `json:"ownKey,omitempty"`
-	Console *IdentityConsole `json:"console,omitempty"`
+	Mode   string `json:"mode"`
+	OwnKey OwnKey `json:"ownKey,omitempty"`
+	// ObjectStorageKey is set for every pack.
+	ObjectStorageKey ObjectStorageKey `json:"objectStorageKey,omitempty"`
+	Console          *IdentityConsole `json:"console,omitempty"`
+}
+
+// ObjectStorageKey says which key opens the pack's object store: a separate one
+// that the installation made (installation) or its owner gave (owner), the cloud
+// key itself (cloud-key), or none of a cloud (none). The two fields name the
+// credential fields of an owner's key and are empty otherwise.
+type ObjectStorageKey struct {
+	Source         string `json:"source"`
+	KeyIDField     string `json:"keyIdField,omitempty"`
+	KeySecretField string `json:"keySecretField,omitempty"`
 }
 
 // OwnKey says whether the identity of a supplied key can make and end a key
@@ -341,6 +353,28 @@ type OwnKey struct {
 	KeysPerIdentity int    `json:"keysPerIdentity"`
 	KeyIDField      string `json:"keyIdField"`
 	KeySecretField  string `json:"keySecretField"`
+	// Measured is nil until the cloud was measured; the Sovereign then ends no
+	// key on this pack.
+	Measured *KeyMeasured `json:"measured,omitempty"`
+}
+
+// KeyMeasured is what sovereign-ops measure-cloud-key found at the cloud of the
+// pack Pack whose identity service is at Address, and on which day: whether a caller makes and ends keys of its own there, what the
+// cloud answers to a key that is switched off or deleted, how late it reports a
+// use of a key, with which kinds of call that was measured, and how much earlier
+// than the use the reported time may be. Version 0 is the older form, which names
+// no cloud; a Sovereign ends no key by it.
+type KeyMeasured struct {
+	Version                int      `json:"version,omitempty"`
+	Pack                   string   `json:"pack,omitempty"`
+	Address                string   `json:"address,omitempty"`
+	Calls                  []string `json:"calls,omitempty"`
+	Day                    string   `json:"day"`
+	Caller                 bool     `json:"caller"`
+	OffAnswer              string   `json:"offAnswer,omitempty"`
+	DeletedAnswer          string   `json:"deletedAnswer,omitempty"`
+	LastUseDelaySeconds    int64    `json:"lastUseDelaySeconds,omitempty"`
+	LastUseRoundingSeconds int64    `json:"lastUseRoundingSeconds,omitempty"`
 }
 
 // IdentityConsole is the page of the cloud's console on which its owner makes

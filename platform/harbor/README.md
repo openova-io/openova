@@ -155,7 +155,7 @@ database:
   type: internal  # or external for CNPG
 
 redis:
-  type: internal  # or external for Valkey
+  type: internal  # upstream's key; the image is Valkey
 
 core:
   secretName: harbor-core-secret
@@ -180,7 +180,7 @@ them: the cutover's pre-warm and `release-sync` fill each region's registry.
 |---|---|---|
 | Postgres | database `registry` on `shared-pg` | own cluster `harbor-pg` in the namespace `harbor` |
 | Object storage | the bucket of its cloud, from the root | the bucket of its cloud, under `regions/<region label>` |
-| Redis (sessions, job queue, blob-descriptor cache) | `redis.type: internal` | `redis.type: internal` |
+| Valkey (sessions, job queue, blob-descriptor cache; upstream's key is `redis`) | `redis.type: internal` | `redis.type: internal` |
 
 `registry.<sovereign-fqdn>` is one name in every region and leads to the
 region's own registry. With `crossRegion.regionLocal: true` the chart keeps:
@@ -280,7 +280,7 @@ waited on the front.
 - The cluster DNS is on the same path (the components and every caller of the
   registry resolve through it); bp-kured holds k3s's CoreDNS at two copies with
   a budget of its own (`platform/kured/chart/templates/coredns-availability.yaml`).
-- Kept single: Harbor's redis, one StatefulSet with a ReadWriteOnce volume in
+- Kept single: Harbor's session store (Valkey, named `harbor-redis`), one StatefulSet with a ReadWriteOnce volume in
   the primary region that the other region reaches over the mesh (#5406); two
   unreplicated copies would split the sessions. `harbor-jobservice` and
   `harbor-portal` are not on the pull path and keep one copy.
@@ -297,30 +297,30 @@ config blob answers 404, although the upstream registry serves both. Every pull
 of that image then fails, on every node that pulls it, until the cached
 artifact is deleted; the next pull then fetches the image whole.
 
-Why Harbor does not recover by itself (pinned upstream Harbor v2.14.6, chart
-goharbor/harbor-helm 1.18.6; source at
-<https://github.com/goharbor/harbor/tree/v2.14.6>):
+Why Harbor does not recover by itself (pinned upstream Harbor v2.16.0, chart
+goharbor/harbor-helm 1.20.0; source at
+<https://github.com/goharbor/harbor/tree/v2.16.0>):
 
 - A pull by digest is served from the registry's own storage as soon as
   Harbor's database lists the artifact (`src/controller/proxy/controller.go`
-  lines 172-180, `src/controller/proxy/local.go` lines 54-64); storage is not
+  lines 172-180, `src/controller/proxy/local.go` lines 57-67); storage is not
   asked, and there is no fallback to upstream. A blob is served locally when
-  storage answers that it exists (`local.go` lines 84-86). So a manifest or
+  storage answers that it exists (`local.go` lines 88-90). So a manifest or
   blob that storage has lost while the database still lists it stays broken.
 - An index pulled by tag is served for 7 days from the cache of manifest lists
-  (`controller.go` line 47, lines 209-228), whatever is left in storage, so the
+  (`controller.go` line 47, lines 199-224), whatever is left in storage, so the
   index keeps answering 200.
 - Not the cause in this version: retention and the untagged clean-up of
   garbage collection. Every pull-through project gets a retention policy at
   creation (keep what was pulled in the last 7 days, daily;
-  `src/server/v2.0/handler/project.go` lines 64-65 and 242-249,
-  `src/pkg/retention/policy/models.go` lines 134-176), and garbage collection
+  `src/server/v2.0/handler/project.go` lines 68 and 249-258,
+  `src/pkg/retention/policy/models.go` lines 141-184), and garbage collection
   may delete untagged artifacts (`src/jobservice/job/impl/gc/garbage_collection.go`
-  lines 533-538). Both list artifacts with the default filter, which leaves out
+  lines 557-600). Both list artifacts with the default filter, which leaves out
   a child that an index references (`src/pkg/artifact/dao/dao.go` lines 63-68;
   retention lists through the API, `src/pkg/clients/core/image.go` lines 24-32),
   and deleting a referenced child is refused (`src/controller/artifact/controller.go`
-  lines 354-374). Neither removes a child while its tagged index stays. This
+  lines 372-388). Neither removes a child while its tagged index stays. This
   chart sets no retention rule for a pull-through project, and the garbage
   collection it can schedule (below, SOV-623) never deletes untagged artifacts.
 
@@ -366,6 +366,157 @@ On a two-region Sovereign both regions run the check against one database; a
 deletion the other region already made answers 404 and counts nothing. Test:
 `tests/proxy-cache-integrity.sh` runs the rendered script against stand-ins for
 harbor-core and kubectl.
+
+### Upgrade of an installed registry (INF-638)
+
+An installation with Harbor 2.14 goes to 2.16.0 in one step: upstream supports
+the direct step from 2.14.0 on. The first new core that starts migrates the
+database (`schema_migrations` from 171 to 190). Projects, robots, rules and
+artifact records stay; the images themselves lie in the object store and are not
+touched. **The step is one way.** Upstream has no migration back, and an old core
+does not start on the new schema (`no migration found for version 190`).
+
+What the chart does before Helm changes anything (`templates/upgrade-guard.yaml`,
+pre-upgrade hooks, only when the running version differs):
+
+1. It asks CloudNativePG for one Backup of the registry's database and waits
+   until its own status says `completed`. In every other case the upgrade ends
+   there and the old release runs on: the backup failed (seen at once, the
+   reason is in the Backup's `status.error`), it was not done within
+   `upgradeBackup.timeoutSeconds`, or the database has no archive (then the
+   render names the Cluster). The object is `<release>-before-<version>-r<revision>`
+   with the label `catalyst.openova.io/before-harbor`. An attempt within 24 hours
+   uses a completed one again, because the attempt before may have migrated the
+   schema; an older one is left alone and a new one is made. Backups that failed
+   stay as objects: delete them by that label when the cause is repaired.
+2. It runs the new image of the session store once, on the node of the running
+   store. Harbor opens a session for every request, so while the one store Pod is
+   replaced the registry answers 503, also to pulls. After the cutover the nodes
+   pull only from this registry; a node without the new image could not fetch it
+   then. If the store's Pod moves to another node in just that moment, the fault
+   is still possible: load the image on that node by hand.
+3. Last, it writes the **record of the way back**: a ConfigMap in the registry's
+   namespace with the name of the Backup. Its data name the Backup, the Cluster
+   and the two versions. Its own `metadata.creationTimestamp` is the time to
+   restore to: the backup had ended and no new core had started. It stays after a
+   failed upgrade, and a second attempt does not touch it:
+   `kubectl -n harbor get configmap -l catalyst.openova.io/before-harbor`.
+
+An upgrade is seen by clients: **pulls and pushes answer 503 until the new store
+is up**; a kubelet tries a pull again by itself. The store starts empty, in a
+directory of its own on the same volume
+(`persistence.persistentVolumeClaim.redis.subPath: valkey`): every signed-in
+person signs in again, and a job that was queued is gone. The schedules (clean-up
+by retention, garbage collection) are in the database; the job service puts the
+missing ones back when it starts. Should it have started before the new store,
+restart `harbor-jobservice` once.
+
+**A green release does not say that the migration went well.** Kit slot 19
+upgrades with `disableWait: true` and ignores a failed function test. Once the
+hooks have passed, Helm hands over the new objects and the HelmRelease is Ready;
+neither Helm nor Flux rolls back or tries again when the new core then fails. Look yourself:
+`kubectl -n harbor rollout status deployment/harbor-core`, and the HelmRelease's
+condition `TestSuccess`. While the new core fails, the old copies of
+`harbor-core` stay, because a roll removes none before a new one is Ready; one
+that restarts on the migrated schema does not come up again. What the new core
+says in its log decides:
+
+- The database was not reached: repair that. The kubelet starts the core again by
+  itself, and it goes on with the migration.
+- `Dirty database version N. Fix and force version.`: a migration failed half-way
+  (`schema_migrations.dirty = true`). No start repairs that: take the way back.
+
+Do not go back with `helm rollback` alone once the schema is migrated: old cores
+stop with the message above.
+
+**The way back is a restore to the recorded time.** It loses what the registry's
+database recorded after it (projects, robots, rules, pushes), every session and
+every queued job. The images of later pushes stay in the object store without a
+record. After the cutover this registry is the only source of images and charts, so nothing
+below may pull from it while it is down: steps 1 to 4 run while what is
+left of the registry still answers, and step 6 takes the old chart from the
+cluster. These steps have not been rehearsed on an installation.
+
+1. Hold the release: `flux suspend helmrelease bp-harbor -n flux-system`. (A plain
+   `kubectl patch` of `spec.suspend` is undone when Flux applies the kit again.)
+2. See that these images are on the nodes (`crictl images` on the node; the
+   kubelet removes unused ones only when the disk is nearly full):
+   - on the node of `harbor-redis-0`: the old `redis-photon`;
+   - on the nodes that ran them before the upgrade: the old `harbor-core`,
+     `harbor-jobservice`, `registry-photon`, `harbor-registryctl`,
+     `harbor-portal` and `nginx-photon`. One node that has them all is enough:
+     cordon the others until the registry serves again.
+   - on the node of the database's Pod: the PostgreSQL image and CloudNativePG's
+     own. They are there, since that Pod runs from them.
+
+   Fetch a missing one now while the registry still answers, or carry it over from
+   another node or a machine with outside access (`ctr -n k8s.io images export`
+   and `import`).
+3. Create a second CloudNativePG Cluster from the backup, in the namespace of the
+   first and never over it: the shared database holds other applications too. The
+   recovery needs its target. **Without `recoveryTarget` it replays the archive to
+   its end, the migration included.**
+
+   ```yaml
+   apiVersion: postgresql.cnpg.io/v1
+   kind: Cluster
+   metadata:
+     name: harbor-before
+     namespace: <namespace in the record>
+   spec:
+     instances: 1
+     imageName: <spec.imageName of the Cluster in the record>
+     storage: {size: <at least that Cluster's>}
+     affinity:
+       # The node of the running database's Pod: it holds both images.
+       nodeSelector: {kubernetes.io/hostname: <node>}
+     bootstrap:
+       recovery:
+         backup: {name: <backup in the record>}
+         recoveryTarget:
+           targetTime: "<metadata.creationTimestamp of the record>"
+   ```
+
+   PostgreSQL ends with `recovery ended before configured recovery target was
+   reached` when the archive does not reach that time yet: run
+   `select pg_switch_wal()` on the writing Cluster, wait for the segment, create
+   the second Cluster again. If the archive has a gap after the backup, restore to
+   the end of the backup itself: in place of `targetTime`,
+   `targetImmediate: true` and `backupID: <status.backupId of the Backup>`.
+4. In its Pod, check `select * from schema_migrations` in the database `registry`:
+   171 and not dirty. If it says more, the record is of a later attempt: take the
+   record before it. Then dump it: `pg_dump --format=custom registry`.
+5. Scale `harbor-core` and `harbor-jobservice` to 0, in both regions of a shared
+   database. From here on the registry is down. Load the dump on the writing
+   Cluster with `pg_restore --clean --if-exists --create -d postgres`: that
+   replaces the database `registry` as a whole, so nothing of the newer schema stays.
+6. Go back to the revision that Helm keeps in the cluster, not to a chart from the
+   registry: `helm history harbor -n flux-system` (Flux keeps the release in the
+   HelmRelease's namespace), take the last revision with the old APP VERSION, then
+   `helm rollback harbor <revision> -n flux-system`. The old store finds its own
+   directory and starts.
+7. When the registry serves again, set the old chart version of `bp-harbor` in the
+   installation's Git repository, then
+   `flux resume helmrelease bp-harbor -n flux-system`. Resumed earlier, Flux goes
+   forward to the new version again. Uncordon the nodes.
+8. Take the label `catalyst.openova.io/before-harbor` off the Backup, so that the
+   next upgrade makes a new one, and delete the second Cluster.
+
+**Two regions on one database** (the shared layout; two regions with a registry
+each upgrade independently). Each region's release upgrades by itself, and the
+first new core that starts, in either region, migrates for both: a lock in the
+database lets one migrate, a second waits and finds the work done. So each region
+takes a backup before its own upgrade, the first region of `shared-pg`, the second
+of the follower `shared-pg-replica`, and the way back uses **the earlier of the two
+records**: the later one may already hold the migration. Until the other region has
+its new version too, its old cores go on with the connections they have, but one
+that restarts does not come up: let both regions take the release at the same time.
+A region that has no Cluster yet, because its database pair is not switched on, is
+refused with both names: switch the pair on first. When Flux has used up its tries
+by then, `flux reconcile helmrelease bp-harbor -n flux-system --reset` starts again.
+
+`platform/harbor/tests/upgrade-filled-registry.sh` proves an upgrade on a real
+registry: `fill` before it, `verify` after it.
 
 ### Pull-mirror policy
 
@@ -499,7 +650,7 @@ spec:
 | Harbor Core | 0.5 | 512Mi |
 | Registry | 0.5 | 512Mi |
 | Database | 0.5 | 512Mi |
-| Redis | 0.25 | 256Mi |
+| Valkey | 0.25 | 256Mi |
 | Trivy | 0.5 | 1Gi |
 | **Total** | **2.25** | **2.75Gi** |
 
@@ -507,18 +658,12 @@ spec:
 
 ## Backup Strategy
 
-Harbor data backed up via Velero to Archival S3:
-
-```mermaid
-flowchart LR
-    Harbor[Harbor] --> Velero[Velero]
-    Velero --> S3[Archival S3]
-```
-
-**Backed up:**
-- Database (PostgreSQL)
-- Registry storage (blobs)
-- Configuration
+The registry's database (projects, robots, rules, configuration, artifact
+records) is backed up by CloudNativePG to the Sovereign's object store: the
+write-ahead log all the time and a base backup every day, kept 30 days
+(`templates/_cnpg-backup.tpl`; on the shared database
+`platform/postgres/chart/templates/backup.yaml`), and one more before every
+upgrade of Harbor (above). The images lie in the object store itself.
 
 ---
 
@@ -534,7 +679,7 @@ flowchart LR
 **Negative:**
 - Resource overhead (~3GB RAM)
 - Operational responsibility
-- Backup requirements (handled by Velero)
+- Backup requirements (the database: CloudNativePG; the images: the object store)
 
 ---
 

@@ -38,7 +38,8 @@ func eraseRequest(id string) store.ErasureRequest {
 // eraseKeptColumns are the text columns the erasure leaves alone, each with
 // its reason. A whole table stands as "table.*".
 var eraseKeptColumns = map[string]string{
-	"erasures.*":                                     "the answers: ids, counts and dates, no person",
+	"erasures.*":                                     "the answers: ids, counts and dates, no person; a salted digest until its last use",
+	"erasure_ended.*":                                "kinds and counts, no person",
 	"account_entries.kind":                           "a fixed word",
 	"account_entries.currency":                       "a currency code",
 	"account_mappings.key":                           "a key of the chart of accounts",
@@ -506,6 +507,14 @@ func TestErasure_RemovesThePersonEverywhere(t *testing.T) {
 	eraseSeedAll(t, db)
 	eraseExec(t, db, `UPDATE partners SET status = 'suspended'`)
 	eraseExec(t, db, `UPDATE statements SET customer_id = $1, status = 'issued', issued_at = '2026-03-31'`, eraseClosed)
+	// The invoice is the last record of the purchase; what the seed left to a
+	// default is dated today.
+	for column, table := range map[string]string{"issued_at": "credit_notes", "paid_at": "payments", "entered_at": "account_entries"} {
+		eraseExec(t, db, `UPDATE `+table+` SET `+column+` = '2026-03-30'`)
+	}
+	for _, table := range []string{"payment_intents", "commercial_outbox"} {
+		eraseExec(t, db, `UPDATE `+table+` SET created_at = '2026-03-30'`)
+	}
 	if t.Failed() {
 		return
 	}

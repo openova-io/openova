@@ -25,6 +25,7 @@
 // amount is in **baisa** (the storefront's unit): never mix in an
 // OMR-denominated value here.
 
+import type { QuoteResponse } from './api';
 import { formatOMR } from './currency';
 
 /** Why billing does not redeem a code (its PromoCodeError reasons). */
@@ -92,6 +93,23 @@ export function voucherTooSmallMessage(voucherBaisa: number, stillMissing: numbe
  */
 export function creditShortMessage(missing: number): string {
   return `Your credit does not cover this order: ${formatOMR(missing)} is still missing. The order was not placed.`;
+}
+
+/**
+ * Why credit cannot pay this quote at all, or null when it can: the offer is in
+ * another currency than the credit, and there is no exchange rate. The rule is
+ * billing's (refuseAnotherCurrency, core/services/billing/handlers/checkout_total.go):
+ * an order that costs nothing needs no credit, except in grow mode, whose usage
+ * is taken from it later.
+ */
+export function creditCurrencyProblem(quote: QuoteResponse | null, creditCurrency: string): string | null {
+  if (!quote || (quote.amount_baisa === 0 && quote.overage_mode !== 'grow')) return null;
+  if (quote.currency.trim().toUpperCase() === creditCurrency) return null;
+  return (
+    `This offer is priced in ${quote.currency}, but your credit is kept in ${creditCurrency}. ` +
+    'Credit can only pay for an offer in its own currency, so this order cannot be paid from your credit. ' +
+    'No order was placed and nothing was taken from your credit.'
+  );
 }
 
 const PROBLEM_TEXT: Record<VoucherProblem, string> = {

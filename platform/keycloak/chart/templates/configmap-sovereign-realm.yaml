@@ -15,8 +15,19 @@ SecretProviderClass keycloak-sso-clients, "$(file:UTF-8:/var/run/secrets/openova
 the secret of catalyst-api-server is generatedSecrets.catalyst-api-server,
 which catalyst-api and bp-sso-bridge read through the library's reader copies.
 This template writes no Secret: the earlier catalyst-kc-sa-credentials and
-catalyst-kc-master-admin-credentials are gone; bp-sso-bridge reads the master
-admin password as its reader copy of generatedSecrets.keycloak-admin.
+catalyst-kc-master-admin-credentials are gone, and nobody outside this
+namespace reads the master admin password.
+
+Second import, master-realm.json (ADR-0069): the master realm gets one
+service-account client, organization-realms, whose only right is the realm role
+create-realm. Keycloak lets its holder administer the realms it made itself and
+no other. The import names nothing else of the master realm, so nothing else of
+it changes. The client keeps scope "roles" and the full role mapping: without
+them its token would not carry the rights on the realms it made. Those rights
+are some 470 bytes for each realm, and Keycloak refuses a request whose header
+passes 64 KiB: with 136 realms every call of the controller would end with HTTP
+431. So the client's tokens are lightweight ones: they name the client, and
+Keycloak looks its rights up at each call.
 
 Mutual exclusion with the Organization realm (issue #915, C1): with
 realmConfig.tenant.enabled the Organization realm ConfigMap
@@ -49,7 +60,15 @@ renders nothing.
      (Keycloak stores the profile as serialized JSON), so we build the
      map with Go templating then `toJson`-encode it twice: once for the
      inner profile document, once (implicitly, via the realm being valid
-     JSON) for the surrounding string. */ -}}
+     JSON) for the surrounding string.
+
+     `email` is edited by an administrator only. The platform gives rights by
+     the address: the owner roster of an Organization names people by it, the
+     organization-controller finds their account by it, and the realm of an
+     Organization (ADR-0069) links a sign-in to an account by it. An address a
+     person could type in themselves would be somebody else's rights (STRIDE,
+     elevation of privilege). A new person's address comes from the mailbox
+     code, which proves it. */ -}}
 {{- $userProfileDoc := dict
     "attributes" (list
       (dict "name" "username" "displayName" "${username}"
@@ -59,7 +78,7 @@ renders nothing.
       (dict "name" "email" "displayName" "${email}"
         "validations" (dict "email" (dict) "length" (dict "max" 255))
         "required" (dict "roles" (list "user"))
-        "permissions" (dict "view" (list "admin" "user") "edit" (list "admin" "user"))
+        "permissions" (dict "view" (list "admin" "user") "edit" (list "admin"))
         "multivalued" false)
       (dict "name" "firstName" "displayName" "${firstName}"
         "validations" (dict "length" (dict "max" 255) "person-name-prohibited-characters" (dict))
@@ -1072,6 +1091,43 @@ data:
             { "authenticator": "idp-create-user-if-unique", "requirement": "ALTERNATIVE", "priority": 10, "autheticatorFlow": false },
             { "authenticator": "idp-auto-link", "requirement": "ALTERNATIVE", "priority": 20, "autheticatorFlow": false }
           ]
+        },
+        {{- /*
+        The first sign-in through every other sign-in service, a company's
+        own above all. It makes no account: the person needs one already (the
+        roster of an Organization, or one sign-in by mail), and it is linked
+        only after the person confirmed it by mail or by the account's own
+        sign-in. An account made here would carry an address nobody proved,
+        and the mail sign-in of that address's holder would later join the
+        same account. The organization-controller and the administrator's
+        route of catalyst-api name this flow on every sign-in service they
+        make. The realm must not name it in firstBrokerLoginFlow: the import
+        makes the realm before its flows, and Keycloak refuses a realm that
+        names a flow it does not hold. The built-in flow "first broker login"
+        cannot be changed by an import.
+        */ -}}
+        {
+          "alias": "first broker login known account",
+          "description": "First sign-in through a sign-in service other than the mail one: links an existing account after a proof, never makes one.",
+          "providerId": "basic-flow",
+          "topLevel": true,
+          "builtIn": false,
+          "authenticationExecutions": [
+            { "authenticator": "idp-detect-existing-broker-user", "requirement": "REQUIRED", "priority": 10, "autheticatorFlow": false },
+            { "authenticator": "idp-confirm-link", "requirement": "REQUIRED", "priority": 20, "autheticatorFlow": false },
+            { "flowAlias": "known account proof", "requirement": "REQUIRED", "priority": 30, "autheticatorFlow": true }
+          ]
+        },
+        {
+          "alias": "known account proof",
+          "description": "The person proves the account by mail or by its own sign-in.",
+          "providerId": "basic-flow",
+          "topLevel": false,
+          "builtIn": false,
+          "authenticationExecutions": [
+            { "authenticator": "idp-email-verification", "requirement": "ALTERNATIVE", "priority": 10, "autheticatorFlow": false },
+            { "authenticator": "idp-username-password-form", "requirement": "ALTERNATIVE", "priority": 20, "autheticatorFlow": false }
+          ]
         }
       ],
       "identityProviders": [
@@ -1261,6 +1317,43 @@ data:
               "manage-clients"
             ]
           }
+        }
+      ]
+    }
+  master-realm.json: |
+    {
+      "realm": "master",
+      "clients": [
+        {
+          "clientId": "organization-realms",
+          "name": "Organization realms",
+          "description": "The organization-controller makes, corrects and removes the realm of each Organization with it. Its only right is create-realm.",
+          "enabled": true,
+          "protocol": "openid-connect",
+          "publicClient": false,
+          "standardFlowEnabled": false,
+          "implicitFlowEnabled": false,
+          "directAccessGrantsEnabled": false,
+          "serviceAccountsEnabled": true,
+          "authorizationServicesEnabled": false,
+          "fullScopeAllowed": true,
+          "secret": "$(file:UTF-8:/var/run/secrets/openova/organization-realms)",
+          "redirectUris": [],
+          "webOrigins": [],
+          "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"],
+          "optionalClientScopes": ["address", "phone", "offline_access", "microprofile-jwt"],
+          "attributes": {
+            "access.token.lifespan": "300",
+            "client.use.lightweight.access.token.enabled": "true"
+          }
+        }
+      ],
+      "users": [
+        {
+          "username": "service-account-organization-realms",
+          "enabled": true,
+          "serviceAccountClientId": "organization-realms",
+          "realmRoles": ["create-realm"]
         }
       ]
     }

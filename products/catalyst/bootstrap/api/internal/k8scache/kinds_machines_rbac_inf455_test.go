@@ -21,7 +21,8 @@ import (
 //   - the three rules of the group, verb by verb: machines and machinesources
 //     read-only; machineruns read, created and updated (no patch, no delete);
 //     patchpolicies and maintenancewindows read-only; scanpolicies and
-//     hardeningbaselines read-only (INF-490);
+//     hardeningbaselines read-only (INF-490); testscopes read-only, with patch
+//     on their status alone, where the kill route writes (INF-515);
 //   - nothing wider: no wildcard group, resource or verb reaches the group, and
 //     the role names no other resource of it;
 //   - every kind of the group in DefaultKinds has its rule, so a kind added to
@@ -91,7 +92,8 @@ func TestMachineKindsGrantedToTheCatalystAPI(t *testing.T) {
 		"maintenancewindows": read,
 		"scanpolicies":       read,
 		"hardeningbaselines": read,
-		"testscopes":         {"get", "list", "patch", "watch"},
+		"testscopes":         read,
+		"testscopes/status":  {"patch"},
 	}
 	if got := slices.Sorted(maps.Keys(verbs)); !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
 		t.Errorf("the role names %v of %s, want exactly %v", got, group, slices.Sorted(maps.Keys(want)))
@@ -114,7 +116,8 @@ func TestMachineKindsGrantedToTheCatalystAPI(t *testing.T) {
 		}
 	}
 	slices.Sort(cached)
-	if !slices.Equal(cached, slices.Sorted(maps.Keys(want))) {
-		t.Errorf("the cache registers %v of %s, the role grants %v: each kind needs its rule and each rule its kind", cached, group, slices.Sorted(maps.Keys(want)))
+	kinds := slices.DeleteFunc(slices.Sorted(maps.Keys(want)), func(res string) bool { return strings.Contains(res, "/") }) // a subresource is no kind
+	if !slices.Equal(cached, kinds) {
+		t.Errorf("the cache registers %v of %s, the role grants %v: each kind needs its rule and each rule its kind", cached, group, kinds)
 	}
 }

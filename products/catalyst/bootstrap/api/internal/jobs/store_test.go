@@ -465,10 +465,10 @@ func TestStore_DeriveTreeView_RollsUpGroupStatus(t *testing.T) {
 	t0 := time.Now().UTC().Truncate(time.Second)
 	tEnd := t0.Add(2 * time.Minute)
 	cases := []struct {
-		name     string
-		status   string
-		start    *time.Time
-		finish   *time.Time
+		name   string
+		status string
+		start  *time.Time
+		finish *time.Time
 	}{
 		{"install-a", StatusSucceeded, &t0, &tEnd},
 		{"install-b", StatusFailed, &t0, &tEnd},

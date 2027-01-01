@@ -1,8 +1,7 @@
 
 # Per-host Certificate (BYO mode only). Free-subdomain Organizations are
-# covered by the per-parent-zone wildcard *.omani.homes that
-# cert-manager + powerdns-webhook issues per epic #825 sub-2 (one
-# wildcard per parent in the role:org-pool list).
+# covered by the certificate of their own zone, *.<sub>.omani.homes, that
+# the organization-controller writes.
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:

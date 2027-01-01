@@ -239,13 +239,33 @@ type Config struct {
 	EnforcementTransport string
 }
 
+// DatabaseFromEnv is the part of FromEnv that says how to reach the database.
+// A subcommand that needs nothing else starts with it alone.
+func DatabaseFromEnv() (Config, error) {
+	c := Config{
+		DatabaseURL:         get("DATABASE_URL", "postgres://chargeback:chargeback@localhost:5432/chargeback?sslmode=disable"),
+		DatabaseOpenBaoRole: strings.TrimSpace(os.Getenv("DATABASE_OPENBAO_ROLE")),
+	}
+	if c.DatabaseOpenBaoRole != "" {
+		u, err := url.Parse(c.DatabaseURL)
+		if err != nil || u.User != nil || u.Query().Has("user") || u.Query().Has("password") || u.Query().Has("passfile") {
+			return c, errors.New("DATABASE_URL must name only the server and the database when DATABASE_OPENBAO_ROLE is set: the user comes from OpenBao")
+		}
+	}
+	return c, nil
+}
+
 // FromEnv builds the configuration; it fails only on values that would make
 // the process unsafe to run and on a required value that is absent (a
 // malformed duration falls back with a warning).
 func FromEnv() (Config, error) {
+	database, err := DatabaseFromEnv()
+	if err != nil {
+		return database, err
+	}
 	c := Config{
-		DatabaseURL:            get("DATABASE_URL", "postgres://chargeback:chargeback@localhost:5432/chargeback?sslmode=disable"),
-		DatabaseOpenBaoRole:    strings.TrimSpace(os.Getenv("DATABASE_OPENBAO_ROLE")),
+		DatabaseURL:            database.DatabaseURL,
+		DatabaseOpenBaoRole:    database.DatabaseOpenBaoRole,
 		OperatorEmails:         splitList(os.Getenv("OPERATOR_EMAILS")),
 		PublicURL:              strings.TrimRight(get("PUBLIC_URL", "http://localhost:8080"), "/"),
 		ListenAddr:             get("LISTEN_ADDR", ":8080"),
@@ -298,12 +318,6 @@ func FromEnv() (Config, error) {
 		c.EncryptionKeyB64 = os.Getenv("APP_ENCRYPTION_KEY")
 	default:
 		return c, fmt.Errorf("the master key: %w", err)
-	}
-	if c.DatabaseOpenBaoRole != "" {
-		u, err := url.Parse(c.DatabaseURL)
-		if err != nil || u.User != nil || u.Query().Has("user") || u.Query().Has("password") || u.Query().Has("passfile") {
-			return c, errors.New("DATABASE_URL must name only the server and the database when DATABASE_OPENBAO_ROLE is set: the user comes from OpenBao")
-		}
 	}
 	switch c.EnforcementTransport {
 	case "events", "none":

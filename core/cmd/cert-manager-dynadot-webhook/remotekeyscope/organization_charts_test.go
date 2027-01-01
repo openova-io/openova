@@ -89,6 +89,19 @@ var organizationValues = map[string][][]string{
 		"sovereignFqdn=example.works", "httpRoute.hostnames[0]=agenity.acme.example.works",
 		"oidcGate.allowedGroups[0]=acme",
 	})},
+	"bp-nats-jetstream": {
+		slices.Concat(application, natsProduct),
+		slices.Concat(application, natsProduct, []string{"productInstance.servers=3"}),
+	},
+}
+
+// natsProduct is spec.manifests.values of the Blueprint bp-nats-jetstream, which
+// every install from the catalog gets: the instance of a product (ADR-0041).
+var natsProduct = []string{
+	"platformInstance=false",
+	"generatedSecrets.nats-client.delivery=mounted", "generatedSecrets.nats-client.epoch=1",
+	"generatedSecrets.nats-client.length=32", "generatedSecrets.nats-client.scope=shared",
+	"generatedSecrets.nats-client.sharedAcrossRegions=false", "generatedSecrets.nats-client.perRelease=true",
 }
 
 // notInOrganization names the templates that hold such an object and render none
@@ -99,6 +112,9 @@ var notInOrganization = map[string]map[string]string{
 	},
 	"bp-wordpress-tenant": {
 		"templates/db-credentials.yaml": "a binder of one region in its own namespace: a Job, no store entry",
+	},
+	"bp-nats-jetstream": {
+		"templates/product-credential.yaml": "a mounted credential of one region: a Job and a mount; the chart refuses any other delivery",
 	},
 }
 
@@ -270,6 +286,11 @@ func TestPeerStoresBySelector(t *testing.T) {
 		}
 		return set(pushSecret(organization, key), []any{map[string]any{"kind": "SecretStore", "name": "openbao"}, r}, "secretStoreRefs")
 	}
+	// The ExternalSecret that delivers the login of the peer stores into the
+	// namespace names no store: a generator mints its value.
+	login := externalSecret(organization, nil)
+	login.Object["spec"] = map[string]any{"dataFrom": []any{map[string]any{"sourceRef": map[string]any{
+		"generatorRef": map[string]any{"apiVersion": "generators.external-secrets.io/v1alpha1", "kind": "ClusterGenerator", "name": "openbao-peer-push-token"}}}}}
 	twoLabels := peers()
 	twoLabels["matchLabels"].(map[string]any)["store"] = "openbao"
 	withExpression := peers()
@@ -277,6 +298,7 @@ func TestPeerStoresBySelector(t *testing.T) {
 	for _, strict := range []bool{false, true} {
 		c := compile(pol, strict)
 		check(t, c, []evalCase{
+			{"the login of the peer stores", login, true},
 			{"the peer stores by their label, own key", push(own, "", peers()), true},
 			{"the peer stores by their label, foreign key", push(foreign, "", peers()), false},
 		}, pol.Spec.Validations[0].Message)

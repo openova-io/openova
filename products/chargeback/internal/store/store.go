@@ -687,6 +687,9 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	orgIdentityMigrationSQL,
 	// BSS-623: the answered erasures. Located by content as MigrationErasure.
 	erasureMigrationSQL,
+	// BSS-639: what is still to do for an answered erasure, and what went on
+	// its end day. Located by content as MigrationErasureEnded.
+	erasureEndedMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

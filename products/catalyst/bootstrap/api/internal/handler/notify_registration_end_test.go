@@ -4,11 +4,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // calls gives "METHOD /path" of every request the stub got, in order.
@@ -35,7 +37,7 @@ var endOfRecord = map[string]func(t *testing.T, h *Handler, id string){
 		}
 	},
 	"reap": func(t *testing.T, h *Handler, id string) {
-		if err := h.reapDeployment(id, "test", t.TempDir()); err != nil {
+		if err := reapNow(h, id, "test", t.TempDir()); err != nil {
 			t.Fatal(err)
 		}
 	},
@@ -60,6 +62,13 @@ func releaseWith(t *testing.T, h *Handler, id, mailService string) {
 	if err := Custody(h).Release(id, lifecycle.Tombstone(rec, time.Now(), 7, relLineage)); err != nil {
 		t.Fatal(err)
 	}
+	// The strike writes the record after the removal: not into a folder the test has removed.
+	t.Cleanup(func() {
+		waitForNotify(t, "the caller is struck", func() bool {
+			rec, err := h.store.Load(id)
+			return err == nil && !slices.Contains(rec.Custody.Owed(), store.RemoveCaller)
+		})
+	})
 }
 
 // TestRegistrationEndsWithTheRecord: whichever way the record goes, the
@@ -179,6 +188,7 @@ func TestReleaseEndsOrKeepsTheRegistration(t *testing.T) {
 			}
 			if c.removed {
 				waitForNotify(t, "the removal", func() bool { return stub.calls() == "DELETE /v1/callers/"+relID })
+				waitForNotify(t, "the note is struck", noteStruck(t, f))
 			} else {
 				time.Sleep(100 * time.Millisecond)
 				if calls := stub.calls(); calls != "" {

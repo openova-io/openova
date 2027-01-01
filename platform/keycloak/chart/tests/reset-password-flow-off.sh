@@ -9,8 +9,11 @@
 #
 #   Case 1  Sovereign mode (the default): the one realm says false.
 #   Case 2  tenant mode (realmConfig.tenant.enabled): the one realm says false.
-#   Case 3  two per-Organization realms beside the Sovereign realm: all three
-#           say false.
+#
+# Not judged: the import of realm master (master-realm.json). It names one client
+# and its account and no setting of the realm, which stays Keycloak's own. The
+# realm of an Organization is written by the organization-controller, whose tests
+# hold the same setting.
 #
 # Each case also fails when a realm leaves the setting out (the realm import
 # would then keep whatever an existing realm holds) and when the number of
@@ -51,6 +54,7 @@ check_case() {
     [ -e "$file" ] || continue
     jq -e . "$file" >/dev/null || { echo "FAIL: $name: $file is not JSON" >&2; exit 1; }
     [ "$(jq -r 'has("realm")' "$file")" = true ] || continue
+    [ "$(jq -r .realm "$file")" != master ] || continue
     got=$((got + 1))
     value="$(jq -r 'if has("resetPasswordAllowed") then .resetPasswordAllowed | tostring else "not set" end' "$file")"
     if [ "$value" != false ]; then
@@ -77,11 +81,5 @@ check_case tenant 1 \
   --set realmConfig.tenant.adminEmail=admin@acme.example \
   --set sovereignFQDN=acme.omani.homes \
   --set gateway.host=keycloak.acme.omani.homes
-
-check_case per-org 3 \
-  --set sovereignFQDN=smoke.omani.works \
-  --set 'tenantRealms[0].slug=acme' \
-  --set 'tenantRealms[0].displayName=Acme Corp' \
-  --set 'tenantRealms[1].slug=beta'
 
 echo "[reset-password-flow-off] all cases green"

@@ -4,9 +4,10 @@ package main
 // own bearer, at the two paths shared/orgroutes names. Its tests run against a
 // fake that answers ONLY on those patterns, so this test holds them against
 // THIS service's real routes(): a path named there that this service does not
-// serve fails here, the defect the second review found (the caller asked
-// /organizations/..., which routes() does not mount: 404, read as 403, so every
-// owner was refused).
+// serve fails here, the defect the second review found (the caller asked a path
+// that routes() did not mount: 404, read as 403, so every owner was refused).
+// The console's /organizations calls have their own test,
+// organization_calls_test.go.
 
 import (
 	"crypto/hmac"
@@ -42,8 +43,7 @@ func hs256(t *testing.T, secret []byte, sub string) string {
 // shared/orgroutes: this service's router holds the pattern exactly; through
 // routes(), without a token it answers 401 (mounted behind JWTAuth), and signed
 // in it reaches the handler (the Handler here has no store, so the handler's
-// panic reads as Recovery's 500, never the mux's 404 or 405). The paths the
-// caller asked before are not mounted: 404 signed in.
+// panic reads as Recovery's 500, never the mux's 404 or 405).
 func TestOrgRoutes_AreMountedByTheTenantService(t *testing.T) {
 	secret := []byte("orgroutes-test-secret")
 	bearer := "Bearer " + hs256(t, secret, "u-owner")
@@ -74,11 +74,6 @@ func TestOrgRoutes_AreMountedByTheTenantService(t *testing.T) {
 		}
 		if code := ask(path, bearer); code == http.StatusNotFound || code == http.StatusMethodNotAllowed || code == http.StatusUnauthorized {
 			t.Errorf("GET %s signed in answered %d, want it to reach the handler", path, code)
-		}
-	}
-	for _, path := range []string{"/organizations/org-a/members", "/organizations/org-a"} {
-		if code := ask(path, bearer); code != http.StatusNotFound {
-			t.Errorf("GET %s signed in answered %d, want 404: routes() does not mount it", path, code)
 		}
 	}
 }

@@ -230,7 +230,7 @@ variables {
     REGISTRY_PATH_RELEASE              = "openova-io/release"
     REGISTRY_PATH_PROVIDER_PACKS       = "openova-io/provider-packs"
     REGISTRY_PATH_XPKG                 = "proxy-xpkg"
-    REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers"
+    REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers-2"
     REGISTRY_PATH_NODE_ARTIFACTS       = "node-artifacts"
     REGISTRY_PATH_VULN_DB              = "proxy-vulndb/aquasecurity/trivy-db"
     REGISTRY_PROXY_PROJECTS_JSON       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}"
@@ -438,6 +438,13 @@ run "three_region_mgmt_fsn_hel" {
         worker_count       = 2
       },
     ]
+  }
+
+  # CTL-827: a second replica of the database operator needs a second worker;
+  # the control plane takes no workload beside a worker.
+  assert {
+    condition     = strcontains(local.control_plane_flux_bootstrap, "CNPG_OPERATORS: \"2\"") && length(local.secondary_region_flux_bootstrap) == 2 && alltrue([for k, b in local.secondary_region_flux_bootstrap : strcontains(b, "CNPG_OPERATORS: \"2\"")])
+    error_message = "A region with two workers must render CNPG_OPERATORS \"2\"."
   }
 
   assert {
@@ -745,6 +752,8 @@ run "qa_mode_on_body_overrides_win" {
 #      on the secondary clusters because hcloud-ccm read
 #      HCLOUD_LB_LOCATION="hel1" on the nbg1 cluster, asked Hetzner to
 #      allocate the LB in hel1, and nbg1's CCM didn't own that location.
+#      The Gateways have no such Service any more (CLD-184), so the key is
+#      written nowhere, and this run holds that too.
 #   2. OpenovaFlow canvas could not group bubbles by region — every
 #      FlowNode.region was "hel1" (the primary's region), so the canvas
 #      drew every secondary's bubbles inside the primary super-bubble.
@@ -799,30 +808,26 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
   }
 
   # ── Secondary nbg1-1 cloud-init must carry nbg1's own values, NOT hel1's ──
+  # CTL-827: one worker is one machine that takes workloads.
+  assert {
+    condition     = length(local.secondary_region_flux_bootstrap) == 2 && alltrue([for k, b in local.secondary_region_flux_bootstrap : strcontains(b, "CNPG_OPERATORS: \"1\"")])
+    error_message = "A region with one worker must render CNPG_OPERATORS \"1\"."
+  }
+
   assert {
     condition     = strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGION_KEY: nbg1-1")
     error_message = "Secondary nbg1-1 cloud-init must render SOVEREIGN_REGION_KEY=nbg1-1 (the each.key from local.secondary_regions); got primary's value instead."
   }
 
   assert {
-    condition     = strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "HCLOUD_LB_LOCATION: \"nbg1\"")
-    error_message = "Secondary nbg1-1 cloud-init must render HCLOUD_LB_LOCATION=\"nbg1\" (r.cloud_region); got primary's hel1 instead — breaks hcloud-ccm clustermesh-apiserver LB allocation (D10/D12)."
-  }
-
-  assert {
-    condition     = !strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "HCLOUD_LB_LOCATION: \"hel1\"")
-    error_message = "Secondary nbg1-1 cloud-init must NOT carry primary's HCLOUD_LB_LOCATION=\"hel1\"."
+    condition     = !strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGION_KEY: hel1")
+    error_message = "Secondary nbg1-1 cloud-init must NOT carry the SOVEREIGN_REGION_KEY of the primary."
   }
 
   # ── Secondary sin-2 cloud-init must carry sin's own values, NOT hel1's ────
   assert {
     condition     = strcontains(local.secondary_region_flux_bootstrap["sin-2"], "SOVEREIGN_REGION_KEY: sin-2")
     error_message = "Secondary sin-2 cloud-init must render SOVEREIGN_REGION_KEY=sin-2 (each.key)."
-  }
-
-  assert {
-    condition     = strcontains(local.secondary_region_flux_bootstrap["sin-2"], "HCLOUD_LB_LOCATION: \"sin\"")
-    error_message = "Secondary sin-2 cloud-init must render HCLOUD_LB_LOCATION=\"sin\" (r.cloud_region)."
   }
 
   # ── K3s node-label must derive from the per-region `region` var, never a
@@ -908,9 +913,14 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
     error_message = "Primary cloud-init must render SOVEREIGN_REGION_KEY=hel1 (var.region) — fix must not regress the primary path."
   }
 
+  # The Gateways have no cloud load balancer Service, so no key of its name
+  # or location is written into the first boot of any region.
   assert {
-    condition     = strcontains(local.control_plane_flux_bootstrap, "HCLOUD_LB_LOCATION: \"hel1\"")
-    error_message = "Primary cloud-init must render HCLOUD_LB_LOCATION=\"hel1\" (var.region)."
+    condition = alltrue([
+      for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) :
+      !can(regex("(?m)^ *(HCLOUD_LB_LOCATION|SOVEREIGN_FQDN_SLUG):", doc))
+    ])
+    error_message = "No cloud-init may write HCLOUD_LB_LOCATION or SOVEREIGN_FQDN_SLUG: no release of the pack reads them, and first boot has a size ceiling."
   }
 
   assert {
@@ -932,6 +942,296 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
       strcontains(doc, "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-own-zone\"\n")
     ])
     error_message = "SOV-311: with wildcard_cert_use_staging \"false\" the Flux bootstrap of every region must set WILDCARD_CERT_ISSUER to letsencrypt-dns01-prod-own-zone."
+  }
+}
+
+# ── CLD-184: the front doors are declared by this module on host ports ──────
+# ADR-0026 points 1, 4 and 5: the load balancers of the module forward to the
+# edge nodes (the control-plane machines) at the host ports of the
+# host-network Envoy — 443/80 for the main Gateway, 8443/8080 for the console
+# Gateway — and no cloud controller makes a load balancer. The run takes three
+# regions with one worker each, so a worker exists in every region whose
+# cloud-init must not carry the edge label.
+run "front_doors_on_host_ports_of_edge_nodes" {
+  command = plan
+
+  # The mock gives every server the id "1"; these overrides give the
+  # control-plane machines and the workers ids of their own, so a load
+  # balancer member reads as the machine it points at.
+  override_resource {
+    target = hcloud_server.control_plane
+    values = {
+      id           = "101"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+  override_resource {
+    target = hcloud_server.secondary_control_plane
+    values = {
+      id           = "201"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+  override_resource {
+    target = hcloud_server.worker
+    values = {
+      id           = "901"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+  override_resource {
+    target = hcloud_server.secondary_worker
+    values = {
+      id           = "902"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+
+  variables {
+    sovereign_deployment_id = "test1234deadbeef"
+    cluster_mesh_name       = "test-mesh"
+    cluster_mesh_id         = 1
+    regions = [
+      {
+        code               = "hel1"
+        cloud_region       = "hel1"
+        role               = "primary"
+        control_plane_size = "cpx32"
+        worker_size        = "cpx32"
+        worker_count       = 1
+      },
+      {
+        code               = "nbg1"
+        cloud_region       = "nbg1"
+        role               = "secondary"
+        control_plane_size = "cpx32"
+        worker_size        = "cpx32"
+        worker_count       = 1
+      },
+      {
+        code               = "sin"
+        cloud_region       = "sin"
+        role               = "secondary"
+        control_plane_size = "cpx32"
+        worker_size        = "cpx32"
+        worker_count       = 1
+      },
+    ]
+    region                    = "hel1"
+    object_storage_region     = "hel1"
+    console_isolation_enabled = "true"
+  }
+
+  # ── The console load balancer forwards to the console Gateway's host ports.
+  assert {
+    condition     = hcloud_load_balancer_service.console_https[0].listen_port == 443 && hcloud_load_balancer_service.console_https[0].destination_port == 8443
+    error_message = "CLD-184: the console load balancer must forward public 443 to edge node:8443, the HTTPS host port of the console Gateway (node:443 belongs to the main Gateway)."
+  }
+
+  assert {
+    condition     = hcloud_load_balancer_service.console_http[0].listen_port == 80 && hcloud_load_balancer_service.console_http[0].destination_port == 8080
+    error_message = "CLD-184: the console load balancer must forward public 80 to edge node:8080, the HTTP host port of the console Gateway."
+  }
+
+  # ── The main and the per-region load balancers forward to 443/80/53.
+  assert {
+    condition = alltrue(concat(
+      [
+        hcloud_load_balancer_service.https.destination_port == 443,
+        hcloud_load_balancer_service.http.destination_port == 80,
+        hcloud_load_balancer_service.dns.destination_port == 53,
+      ],
+      [for k, s in hcloud_load_balancer_service.secondary_https : s.destination_port == 443],
+      [for k, s in hcloud_load_balancer_service.secondary_http : s.destination_port == 80],
+      [for k, s in hcloud_load_balancer_service.secondary_dns : s.destination_port == 53],
+    )) && length(hcloud_load_balancer_service.secondary_https) == 2
+    error_message = "CLD-184: every load balancer of the module must forward 443/80/53 to the same host ports of the edge nodes, in the primary and in both secondary regions."
+  }
+
+  # ── Never a node port (the range 30000-32767) on any load balancer service.
+  assert {
+    condition = alltrue([
+      for p in concat(
+        [
+          hcloud_load_balancer_service.https.destination_port,
+          hcloud_load_balancer_service.http.destination_port,
+          hcloud_load_balancer_service.dns.destination_port,
+          hcloud_load_balancer_service.console_https[0].destination_port,
+          hcloud_load_balancer_service.console_http[0].destination_port,
+        ],
+        [for k, s in hcloud_load_balancer_service.secondary_https : s.destination_port],
+        [for k, s in hcloud_load_balancer_service.secondary_http : s.destination_port],
+        [for k, s in hcloud_load_balancer_service.secondary_dns : s.destination_port],
+        [for k, s in hcloud_load_balancer_service.secondary_console_https : s.destination_port],
+        [for k, s in hcloud_load_balancer_service.secondary_console_http : s.destination_port],
+      ) : p < 30000 || p > 32767
+    ])
+    error_message = "NodePorts are forbidden: no load balancer service of the module may forward to the node port range 30000-32767."
+  }
+
+  # ── The edge nodes are the control-plane machines of every region.
+  assert {
+    condition = alltrue([
+      for doc in concat([local.control_plane_cloud_init], values(local.secondary_region_cloud_init)) :
+      strcontains(doc, "--node-label=catalyst.openova.io/node-role=edge ")
+    ]) && length(local.secondary_region_cloud_init) == 2
+    error_message = "CLD-184: k3s must start the control-plane machine of every region with --node-label=catalyst.openova.io/node-role=edge, the selector of gatewayAPI.hostNetwork.nodes in bootstrap-kit slot 01."
+  }
+
+  assert {
+    condition = alltrue([
+      for doc in concat([local.worker_cloud_init], values(local.secondary_region_worker_cloud_init)) :
+      !strcontains(doc, "node-role=edge")
+    ]) && length(local.secondary_region_worker_cloud_init) == 2
+    error_message = "CLD-184: a worker is no edge node and no load balancer member; its cloud-init must not carry the edge label."
+  }
+
+  # ── The bootstrap Cilium install and the slot-01 upgrade both turn on the
+  # ── gateway host network, with the console Gateway on 8443/8080.
+  assert {
+    condition = alltrue([
+      for doc in concat([local.control_plane_cloud_init], values(local.secondary_region_cloud_init)) :
+      can(regex("(?m)^ *gatewayAPI: \\{.*hostNetwork: \\{enabled: true,", doc))
+    ])
+    error_message = "CLD-184: the bootstrap cilium values of every region must carry gatewayAPI.hostNetwork.enabled: true (gateway_host_network = true, as the profile's mode external-hostport requires)."
+  }
+
+  # The kit reads the ports from Git (CLD-202), the module writes the load
+  # balancers: this assertion joins the two.
+  assert {
+    condition = alltrue([
+      for k, v in {
+        CILIUM_GATEWAY_HOSTNETWORK_ENABLED = "true"
+        CONSOLE_GATEWAY_HTTPS_PORT         = tostring(hcloud_load_balancer_service.console_https[0].destination_port)
+        CONSOLE_GATEWAY_HTTP_PORT          = tostring(hcloud_load_balancer_service.console_http[0].destination_port)
+        SOVEREIGN_GATEWAY_HTTPS_PORT       = tostring(hcloud_load_balancer_service.https.destination_port)
+        SOVEREIGN_GATEWAY_HTTP_PORT        = tostring(hcloud_load_balancer_service.http.destination_port)
+      } : try(yamldecode(file("${path.module}/../../../clusters/_template/providers/hetzner/variables/provider-variables.yaml")).data[k], "absent") == v
+    ])
+    error_message = "CLD-184: clusters/_template/providers/hetzner/variables/provider-variables.yaml must set CILIUM_GATEWAY_HOSTNETWORK_ENABLED \"true\" and give both Gateways the ports the load balancers of the module forward to."
+  }
+
+  # ── dnsdist binds host port 53 on the edge nodes only, the members of the
+  # ── 53 services: the chart's dnsdist.edgeNodesOnly (bootstrap-kit slot 11).
+  assert {
+    condition = alltrue([
+      for k in ["POWERDNS_DNSDIST_HOSTPORT", "POWERDNS_DNSDIST_EDGE_ONLY"] :
+      try(yamldecode(file("${path.module}/../../../clusters/_template/providers/hetzner/variables/provider-variables.yaml")).data[k], "absent") == "true"
+    ])
+    error_message = "CLD-184: clusters/_template/providers/hetzner/variables/provider-variables.yaml must set POWERDNS_DNSDIST_HOSTPORT and POWERDNS_DNSDIST_EDGE_ONLY \"true\", so the hostPort:53 DaemonSet runs on the edge nodes only and no worker listens on 53."
+  }
+
+  # ── The members of every load balancer are the control-plane machines, read
+  # ── by the machine each member points at: a worker is never a member.
+  assert {
+    condition = (
+      length(hcloud_load_balancer_target.control_plane) == 1 &&
+      length(hcloud_load_balancer_target.console_control_plane) == 1 &&
+      length(hcloud_load_balancer_target.secondary_control_plane) == 2 &&
+      alltrue([for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane) : t.type == "server" && t.server_id == 101]) &&
+      length(hcloud_load_balancer_target.secondary_console_control_plane) == 2 &&
+      alltrue([for t in concat(values(hcloud_load_balancer_target.secondary_control_plane), values(hcloud_load_balancer_target.secondary_console_control_plane)) : t.type == "server" && t.server_id == 201])
+    )
+    error_message = "CLD-184: the main and the console load balancers must have the primary control-plane machine as their only member, and each secondary load balancer, main and console, its region's control-plane machine; a worker (ids 901 and 902 here) is never a member."
+  }
+
+  # ── A worker target that comes back under another name fails here: the
+  # ── module's files declare exactly four load-balancer targets, each of
+  # ── type server and pointing at a control-plane machine, and the plan holds
+  # ── no member beyond the six of those four resources.
+  assert {
+    condition = (
+      length(regexall("(?m)^resource \"hcloud_load_balancer_target\" ", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 4 &&
+      length([
+        for b in regexall("(?ms)^resource \"hcloud_load_balancer_target\" \"[a-z0-9_]+\" \\{.*?^\\}", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")])) : b
+        if can(regex("(?m)^  type += \"server\"$", b)) && can(regex("(?m)^  server_id += hcloud_server\\.(control_plane|secondary_control_plane)\\[[a-z.]+\\]\\.id$", b))
+      ]) == 4 &&
+      length(hcloud_load_balancer_target.control_plane) + length(hcloud_load_balancer_target.console_control_plane) + length(hcloud_load_balancer_target.secondary_control_plane) + length(hcloud_load_balancer_target.secondary_console_control_plane) == 6
+    )
+    error_message = "CLD-184: the module must declare exactly four load-balancer targets (control_plane, console_control_plane, secondary_control_plane, secondary_console_control_plane), each of type server with server_id from hcloud_server.control_plane or hcloud_server.secondary_control_plane; a target of a worker, a label selector or an address is no edge node."
+  }
+
+  # ── The members are reached over the private network: the firewall has no
+  # ── 8443/8080 rule, so a public member path would leave the console dark.
+  assert {
+    condition = alltrue([
+      for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane, values(hcloud_load_balancer_target.secondary_control_plane), values(hcloud_load_balancer_target.secondary_console_control_plane)) :
+      t.use_private_ip == true
+    ])
+    error_message = "CLD-184: every member of the main, console and secondary load balancers must have use_private_ip = true; hcloud_firewall.main opens no 8443/8080, so the console Gateway's host ports are reached only over the private network."
+  }
+}
+
+# ── CLD-184 with ha_enabled: three control-plane machines in the primary
+# ── region are three edge nodes, and each is a member of the main and of the
+# ── console load balancer; the secondary region keeps its one control plane.
+run "front_doors_with_three_edge_nodes_when_ha_enabled" {
+  command = plan
+
+  override_resource {
+    target = hcloud_server.control_plane
+    values = {
+      id           = "101"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+  override_resource {
+    target = hcloud_server.secondary_control_plane
+    values = {
+      id           = "201"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+  override_resource {
+    target = hcloud_server.worker
+    values = {
+      id           = "901"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+  override_resource {
+    target = hcloud_server.secondary_worker
+    values = {
+      id           = "902"
+      ipv4_address = "203.0.113.20"
+    }
+  }
+
+  variables {
+    ha_enabled                = true
+    console_isolation_enabled = "true"
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx32", worker_size = "cpx32", worker_count = 2 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx32", worker_size = "cpx32", worker_count = 2 },
+    ]
+  }
+
+  assert {
+    condition     = length(hcloud_server.control_plane) == 3 && length(hcloud_load_balancer_target.control_plane) == 3 && length(hcloud_load_balancer_target.console_control_plane) == 3
+    error_message = "CLD-184: with ha_enabled the main and the console load balancers must each have 3 members, one per control-plane machine."
+  }
+
+  assert {
+    condition     = alltrue([for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane) : t.type == "server" && t.server_id == 101])
+    error_message = "CLD-184: with ha_enabled every member of the main and the console load balancers must be a control-plane machine; a worker (id 901 here) is never a member."
+  }
+
+  assert {
+    condition     = length(hcloud_load_balancer_target.secondary_control_plane) == 1 && alltrue([for k, t in hcloud_load_balancer_target.secondary_control_plane : t.server_id == 201])
+    error_message = "CLD-184: the secondary region keeps one control-plane machine as the one member of its load balancer; ha_enabled adds control planes in the primary region only."
+  }
+
+  assert {
+    condition = alltrue([
+      for t in concat(hcloud_load_balancer_target.control_plane, hcloud_load_balancer_target.console_control_plane, values(hcloud_load_balancer_target.secondary_control_plane), values(hcloud_load_balancer_target.secondary_console_control_plane)) :
+      t.use_private_ip == true
+    ])
+    error_message = "CLD-184: with ha_enabled every member must still have use_private_ip = true."
+  }
+
+  assert {
+    condition     = strcontains(local.control_plane_cloud_init, "--node-label=catalyst.openova.io/node-role=edge ") && !strcontains(local.worker_cloud_init, "node-role=edge")
+    error_message = "CLD-184: with ha_enabled every control-plane machine starts as an edge node and no worker does; the three machines share one cloud-init."
   }
 }
 
@@ -1121,7 +1421,7 @@ run "node_registry_file_without_origin_when_consume_is_local" {
       REGISTRY_PATH_RELEASE              = "openova-io/release"
       REGISTRY_PATH_PROVIDER_PACKS       = "openova-io/provider-packs"
       REGISTRY_PATH_XPKG                 = "proxy-xpkg"
-      REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers"
+      REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers-2"
       REGISTRY_PATH_NODE_ARTIFACTS       = "node-artifacts"
       REGISTRY_PATH_VULN_DB              = "proxy-vulndb/aquasecurity/trivy-db"
       REGISTRY_PROXY_PROJECTS_JSON       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}"
@@ -1203,7 +1503,7 @@ run "catalog_url_and_candidate" {
       REGISTRY_HOST                = "registry.parent.example.test", REGISTRY_SCHEME = "https", LOCAL_REGISTRY_HOST = "registry.sov.example.test", ORIGIN_REGISTRY_HOST = "ghcr.io",
       ORIGIN_REGISTRY_SCHEME       = "https", ORIGIN_REGISTRY_CA_B64 = "", ORIGIN_PROXY_ENDPOINTS_JSON = "{\"docker.io\":\"https://registry.parent.example.test\",\"gcr.io\":\"https://registry.parent.example.test\",\"ghcr.io\":\"https://registry.parent.example.test\",\"harbor.openova.io\":\"https://registry.parent.example.test\",\"quay.io\":\"https://registry.parent.example.test\",\"registry-1.docker.io\":\"https://registry.parent.example.test\",\"registry.k8s.io\":\"https://registry.parent.example.test\",\"xpkg.upbound.io\":\"https://xpkg.example.test\"}", REGISTRY_PULL_SECRET = "ghcr-pull",
       REGISTRY_PATH_CHARTS         = "openova-io", REGISTRY_PATH_RELEASE = "openova-io/release", REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
-      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
+      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers-2", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "20261120T060000Z-4be7a11", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
@@ -1238,7 +1538,7 @@ run "variables_kit_key_reaches_variables_env" {
   command = plan
 
   assert {
-    condition     = var.variables["SOVEREIGN_CNPG_INSTANCES"] == "3" && strcontains(local.control_plane_cloud_init, "\n  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    content: |\n${join("", [for k in sort(keys(var.variables)) : "      ${k}=${var.variables[k]}\n" if !contains(["SOVEREIGN_MODE", "HANDOVER_HOLD_SECONDS", "ORIGIN_REGISTRY_CA_B64", "REGISTRY_PULL_SECRET", "REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "RELEASE_VERSION", "RELEASE_SYNC_SCHEDULE", "DNS_MODE", "DNS_UPSTREAM_API_URL", "MAIL_RELAY_HOST", "MAIL_RELAY_PORT", "MAIL_FROM", "MAIL_RELAY_SECRET", "K3S_UPGRADE_CONCURRENCY", "CLOUD_CREDENTIAL_ROTATION_SCHEDULE", "CLOUD_CREDENTIAL_ROTATION_NONCE", "KURED_START_TIME", "KURED_END_TIME", "KURED_TIME_ZONE"], k)])}\n  - path: /var/lib/catalyst/oci_fetch\n")
+    condition     = var.variables["SOVEREIGN_CNPG_INSTANCES"] == "3" && strcontains(local.control_plane_cloud_init, "\n  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    content: |\n${join("", [for k in sort(keys(var.variables)) : "      ${k}=${var.variables[k]}\n" if !contains(["SOVEREIGN_MODE", "HANDOVER_HOLD_SECONDS", "ORIGIN_REGISTRY_CA_B64", "REGISTRY_PULL_SECRET", "REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "RELEASE_VERSION", "RELEASE_SYNC_SCHEDULE", "DNS_MODE", "DNS_UPSTREAM_API_URL", "MAIL_RELAY_HOST", "MAIL_RELAY_PORT", "MAIL_FROM", "MAIL_RELAY_SECRET", "K3S_UPGRADE_CONCURRENCY", "CLOUD_CREDENTIAL_ROTATION_SCHEDULE", "CLOUD_CREDENTIAL_ROTATION_NONCE", "KURED_START_TIME", "KURED_END_TIME", "KURED_TIME_ZONE"], k)])}  - path: /var/lib/catalyst/oci_fetch\n")
     error_message = "SOV-761, SOV-153 (E3): the kit key SOVEREIGN_CNPG_INSTANCES of variables must reach /var/lib/catalyst/variables.env of the control-plane cloud-init as the line SOVEREIGN_CNPG_INSTANCES=3, beside every key whose value is not its contract default (HANDOVER_AUTO=false), and the 21 keys of this document equal to their default must not be written."
   }
 }
@@ -1269,7 +1569,7 @@ run "variables_refuses_a_key_that_is_not_a_key_name" {
       REGISTRY_HOST                = "registry.parent.example.test", REGISTRY_SCHEME = "https", LOCAL_REGISTRY_HOST = "registry.sov.example.test", ORIGIN_REGISTRY_HOST = "ghcr.io",
       ORIGIN_REGISTRY_SCHEME       = "https", ORIGIN_REGISTRY_CA_B64 = "", ORIGIN_PROXY_ENDPOINTS_JSON = "{\"docker.io\":\"https://registry.parent.example.test\",\"gcr.io\":\"https://registry.parent.example.test\",\"ghcr.io\":\"https://registry.parent.example.test\",\"harbor.openova.io\":\"https://registry.parent.example.test\",\"quay.io\":\"https://registry.parent.example.test\",\"registry-1.docker.io\":\"https://registry.parent.example.test\",\"registry.k8s.io\":\"https://registry.parent.example.test\",\"xpkg.upbound.io\":\"https://xpkg.example.test\"}", REGISTRY_PULL_SECRET = "ghcr-pull",
       REGISTRY_PATH_CHARTS         = "openova-io", REGISTRY_PATH_RELEASE = "openova-io/release", REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
-      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
+      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers-2", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
@@ -1292,7 +1592,7 @@ run "variables_refuses_a_value_with_a_control_character" {
       REGISTRY_HOST                = "registry.parent.example.test", REGISTRY_SCHEME = "https", LOCAL_REGISTRY_HOST = "registry.sov.example.test", ORIGIN_REGISTRY_HOST = "ghcr.io",
       ORIGIN_REGISTRY_SCHEME       = "https", ORIGIN_REGISTRY_CA_B64 = "", ORIGIN_PROXY_ENDPOINTS_JSON = "{\"docker.io\":\"https://registry.parent.example.test\",\"gcr.io\":\"https://registry.parent.example.test\",\"ghcr.io\":\"https://registry.parent.example.test\",\"harbor.openova.io\":\"https://registry.parent.example.test\",\"quay.io\":\"https://registry.parent.example.test\",\"registry-1.docker.io\":\"https://registry.parent.example.test\",\"registry.k8s.io\":\"https://registry.parent.example.test\",\"xpkg.upbound.io\":\"https://xpkg.example.test\"}", REGISTRY_PULL_SECRET = "ghcr-pull",
       REGISTRY_PATH_CHARTS         = "openova-io", REGISTRY_PATH_RELEASE = "openova-io/release", REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
-      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
+      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers-2", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
@@ -1424,7 +1724,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "REGISTRY_PATH_NODE_ARTIFACTS"       = "node-artifacts"
       "REGISTRY_PATH_PROVIDER_PACKS"       = "openova-io/provider-packs"
       "REGISTRY_PATH_RELEASE"              = "openova-io/release"
-      "REGISTRY_PATH_TOFU_PROVIDERS"       = "openova-io/tofu-providers"
+      "REGISTRY_PATH_TOFU_PROVIDERS"       = "openova-io/tofu-providers-2"
       "REGISTRY_PATH_VULN_DB"              = "proxy-vulndb/proxy-vulndb/aquasecurity/trivy-db"
       "REGISTRY_PATH_XPKG"                 = "proxy-xpkg"
       "REGISTRY_PROXY_PROJECTS_JSON"       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"public.ecr.aws\":\"proxy-ecr\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"proxy-xpkg\"}"
@@ -1628,7 +1928,7 @@ run "seal_key_and_profile_in_each_control_plane" {
 
   assert {
     condition = alltrue([for ud in concat([local.control_plane_cloud_init], values(local.secondary_region_cloud_init)) :
-      can(regex("(?s)\n    for i in \\$\\(seq 60\\); do \\[ -b /dev/sdb \\] && break; sleep 2; done\n.*\n  - \\|\n    \\[ -b /dev/sdb \\] \\|\\| exit 96\n    blkid /dev/sdb >/dev/null 2>&1 \\|\\| mkfs\\.ext4 -q -L catalyst-seal /dev/sdb\n    grep -q catalyst-seal /etc/fstab \\|\\| echo 'LABEL=catalyst-seal /var/lib/catalyst/seal ext4 defaults,nodev,nosuid,noexec 0 2' >>/etc/fstab\n    mkdir -p /var/lib/catalyst/seal && mount /var/lib/catalyst/seal\n    install -d -m 0700 -o 100 -g 1000 /var/lib/catalyst/seal\n    install -m 0400 [^\n]* /var/lib/catalyst/seal/openbao-seal-493ee6f33a535b93\\.key\n", ud))
+      can(regex("(?s)\n    for i in \\$\\(seq 60\\); do \\[ -b /dev/sdb \\] && break; sleep 2; done\n  - \\|\n    \\[ -b /dev/sdb \\] \\|\\| exit 96\n    blkid /dev/sdb >/dev/null 2>&1 \\|\\| mkfs\\.ext4 -q -L catalyst-seal /dev/sdb\n    grep -q catalyst-seal /etc/fstab \\|\\| echo 'LABEL=catalyst-seal /var/lib/catalyst/seal ext4 defaults,nodev,nosuid,noexec 0 2' >>/etc/fstab\n    mkdir -p /var/lib/catalyst/seal && mount /var/lib/catalyst/seal\n    install -d -m 0700 -o 100 -g 1000 /var/lib/catalyst/seal\n    install -m 0400 [^\n]* /var/lib/catalyst/seal/openbao-seal-493ee6f33a535b93\\.key\n", ud))
     ])
     error_message = "CLD-183: the control-plane cloud-init of each region must wait for the seal volume /dev/sdb, stop with exit 96 when it is missing, format it with the label catalyst-seal, mount it at /var/lib/catalyst/seal and only then install the key file there."
   }
@@ -2099,8 +2399,8 @@ run "every_region_publishes_its_console_address" {
     error_message = "network_registry must publish the gateway's and the console gateway's address of each region."
   }
   assert {
-    condition     = join(",", [for s in hcloud_load_balancer_service.secondary_console_https : "${s.load_balancer_id}/${s.listen_port}/${s.destination_port}"]) == "4/443/443" && join(",", [for s in hcloud_load_balancer_service.secondary_console_http : "${s.load_balancer_id}/${s.listen_port}/${s.destination_port}"]) == "4/80/80"
-    error_message = "The console balancer of a further region must send 443 and 80 to the same ports of its nodes, as the primary's does."
+    condition     = join(",", [for s in hcloud_load_balancer_service.secondary_console_https : "${s.load_balancer_id}/${s.listen_port}/${s.destination_port}"]) == "4/443/8443" && join(",", [for s in hcloud_load_balancer_service.secondary_console_http : "${s.load_balancer_id}/${s.listen_port}/${s.destination_port}"]) == "4/80/8080"
+    error_message = "The console balancer of a further region must send 443 and 80 to 8443 and 8080 of its edge node, the host ports of the console Gateway, as the primary's does."
   }
 }
 

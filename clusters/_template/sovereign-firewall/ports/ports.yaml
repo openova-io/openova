@@ -1,0 +1,17 @@
+# The front was seen on the public ports of every edge node: the Gateway may give
+# them up (NET-629). The HelmRelease bp-sovereign-tls-vars reads this ConfigMap as
+# a value (valuesFrom, slot 12a); the label makes the helm-controller read it at
+# once and not at its next interval. Applied by the Flux Kustomizations
+# sovereign-firewall-ports and sovereign-console-firewall-ports.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${FIREWALL}-ports
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  values.yaml: |
+    ${GATEWAY_VALUES}:
+      frontReady: true

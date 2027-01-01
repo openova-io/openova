@@ -1,0 +1,6 @@
+# The two answers of a sovereign-admin, with a name and an address that RFC 2606
+# and RFC 5737 keep for documents. Read by chart/tests.
+httpRoute:
+  hostnames: [hub.example.com]
+relay:
+  publicAddress: 203.0.113.10

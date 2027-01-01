@@ -19,14 +19,15 @@
  * query string.
  *
  * Per INVIOLABLE-PRINCIPLES #5 the page requires tier-admin or higher
- * (the API's gate is the source of truth; this page surfaces the 403
- * as an error toast).
+ * (the API's gate is the source of truth; on a refusal the page says that
+ * the role may not see the matrix, and shows no empty grid).
  */
 
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
 import { PortalShell } from '@/pages/sovereign/PortalShell'
+import { unreadableText } from '@/shared/lib/refusedRead'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import {
   RBAC_TIERS,
@@ -176,10 +177,11 @@ export function AccessMatrixPage({
 
         {matrixQ.isError ? (
           <div data-testid="matrix-err" className="mb-3 rounded-md border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">
-            {(matrixQ.error as Error).message}
+            {unreadableText(matrixQ.error, 'access matrix')}
           </div>
         ) : null}
 
+        {matrixQ.isError && matrix.users.length === 0 ? null : (
         <div className="overflow-x-auto rounded-md border border-[var(--color-border)]">
           <table className="w-full text-sm">
             <thead>
@@ -226,6 +228,7 @@ export function AccessMatrixPage({
             </tbody>
           </table>
         </div>
+        )}
 
         {editor ? (
           <CellEditorModal

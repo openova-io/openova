@@ -1,0 +1,87 @@
+# The two Gateways of a Sovereign cloud.example with the parent zone orgs.example,
+# as the kit and the organization-controller write them.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: ClusterResource
+metadata:
+  name: cluster-resources
+spec:
+  crds:
+    - ../route-host-ownership/crd-httproutes.yaml
+    - ../route-host-ownership/crd-gateways.yaml
+  resources:
+    - apiVersion: gateway.networking.k8s.io/v1
+      kind: Gateway
+      metadata:
+        name: cilium-gateway
+        namespace: kube-system
+      spec:
+        gatewayClassName: cilium
+        listeners:
+          - name: https
+            hostname: "*.orgs.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - {key: kubernetes.io/metadata.name, operator: In, values: [catalyst-system, keycloak, kube-system, powerdns]}
+          - name: https-sovereign
+            hostname: "*.cloud.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - {key: kubernetes.io/metadata.name, operator: In, values: [catalyst-system, keycloak, kube-system, powerdns]}
+    - apiVersion: gateway.networking.k8s.io/v1
+      kind: Gateway
+      metadata:
+        name: cilium-gateway-console
+        namespace: kube-system
+      spec:
+        gatewayClassName: cilium
+        listeners:
+          - name: console-https
+            hostname: "console.cloud.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - {key: kubernetes.io/metadata.name, operator: In, values: [catalyst-system, keycloak, kube-system, powerdns]}
+          - name: console-https-acme
+            hostname: "*.acme.orgs.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - {key: kubernetes.io/metadata.name, operator: In, values: [acme, catalyst-system]}
+          - name: console-https-beta
+            hostname: "*.beta.orgs.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - {key: kubernetes.io/metadata.name, operator: In, values: [beta, catalyst-system]}
+          - name: console-https-shop
+            hostname: "*.shop.orgs.example"
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchExpressions:
+                    - {key: kubernetes.io/metadata.name, operator: In, values: [gamma, catalyst-system]}

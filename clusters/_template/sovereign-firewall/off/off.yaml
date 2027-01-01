@@ -1,0 +1,14 @@
+# What the firewall Kustomizations point at after the firewall was switched off
+# (platform/sovereign-tls-vars, templates/firewall-kustomizations.yaml). Flux
+# removes what a Kustomization applied before and no longer builds, and it
+# cannot build an empty folder; so each builds this placeholder, under a name
+# of its own (spec.nameSuffix).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sovereign-firewall-off
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+data:
+  firewall: "off"

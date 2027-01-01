@@ -1,0 +1,55 @@
+# Slot 55f: the node autoscaler of an AWS region (bp-cluster-autoscaler-aws,
+# the upstream cluster autoscaler). The overlay of the AWS provider pack
+# (clusters/_template/providers/aws/kustomization.yaml) lists this release and
+# its sources folder the source part 55f-bp-cluster-autoscaler-aws-source.yaml;
+# the kit lists neither, so another cloud never renders them.
+#
+# It writes the number of machines of the node pools with bounds, between
+# those bounds, and of no other pool (docs/adr/0068). It finds them by the
+# tags the pool's module writes, by the installation's id.
+#
+# REGION_NODE_AUTOSCALER is the region's switch. The commit that adds a pool
+# with bounds writes "true" into the region's variables document, the commit
+# that removes the last one "false" (products/catalyst/bootstrap/api/internal/
+# lifecycle/pools.go). It is off without such a pool because the right to read
+# the groups comes with the first one: without it the autoscaler ends at its
+# start. Only the primary region has node pools, so only it is switched on.
+#
+# disableWait: right after that commit the pool's rights are not there yet, and
+# the Pod starts again until they are. That is no fault of the release.
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-cluster-autoscaler-aws
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "55f"
+    catalyst.openova.io/ring: provider
+spec:
+  interval: 15m
+  releaseName: cluster-autoscaler
+  targetNamespace: kube-system
+  install:
+    timeout: 15m
+    disableWait: true
+    remediation:
+      retries: -1
+  upgrade:
+    timeout: 15m
+    disableWait: true
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: bp-cluster-autoscaler-aws
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-cluster-autoscaler-aws
+        namespace: flux-system
+  values:
+    enabled: ${REGION_NODE_AUTOSCALER:=false}
+    cluster-autoscaler:
+      autoDiscovery:
+        clusterName: "${SOVEREIGN_DEPLOYMENT_ID}"

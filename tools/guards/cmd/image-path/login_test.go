@@ -193,7 +193,8 @@ func TestStillFillingNamesTheAbsentBlob(t *testing.T) {
 
 	f := startFront(t, opt, absentAndHeld("proxy-ghcr/healthy/app"))
 	rc, out := runWith(t, probeEnv(withOther(t, f.url, "https://registry.example"), robot, "node-token"), "ghcr.io/healthy/app:1\n", args...)
-	want(t, "a proxied image", rc, 1, out, `(?m)^FAIL ghcr.io/healthy/app:1 STILL FILLING .*no answer within 600ms .*1 blob\(s\) answered 404, first sha256:`)
+	want(t, "a proxied image", rc, 1, out, `(?m)^FAIL ghcr.io/healthy/app:1 STILL FILLING .*no answer within \S+ .*1 blob\(s\) answered 404, first sha256:`)
+	wantWait(t, out, "ghcr.io/healthy/app:1", 600*time.Millisecond)
 	if strings.Contains(out, "nothing is known to be missing") {
 		t.Errorf("one blob answered 404 and the line says that nothing is known to be missing:\n%s", out)
 	}

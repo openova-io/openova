@@ -36,6 +36,21 @@ func NewRateLimiter(client valkey.Client, rpm, redeemLimit, redeemWindowSec int,
 	return &RateLimiter{client: client, rpm: rpm, redeemLimit: redeemLimit, redeemWindowSec: redeemWindowSec, trustedProxies: trustedProxies}
 }
 
+// countScript counts one request and gives the count its end in the same step,
+// also to a count that was left without one, so no count of a caller stays for
+// ever. KEYS: the count. ARGV: its life in seconds.
+const countScript = `
+local n = redis.call('INCR', KEYS[1])
+if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return n
+`
+
+// count adds one request to key, which ends the given seconds after its first.
+func (rl *RateLimiter) count(ctx context.Context, key string, seconds int) (int64, error) {
+	return rl.client.Do(ctx, rl.client.B().Eval().Script(countScript).Numkeys(1).
+		Key(key).Arg(strconv.Itoa(seconds)).Build()).AsInt64()
+}
+
 // Middleware returns HTTP middleware that enforces the rate limit.
 // If Valkey is unavailable, requests are allowed through (fail open).
 func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
@@ -52,18 +67,11 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 
 		ctx := context.Background()
 
-		// INCR the counter; creates key with value 1 if it doesn't exist.
-		result := rl.client.Do(ctx, rl.client.B().Incr().Key(key).Build())
-		count, err := result.AsInt64()
+		count, err := rl.count(ctx, key, 60)
 		if err != nil {
-			slog.Warn("rate limiter: valkey INCR failed, allowing request", "error", err)
+			slog.Warn("rate limiter: valkey cannot count, allowing request", "error", err)
 			next.ServeHTTP(w, r)
 			return
-		}
-
-		// Set expiry on first increment so the key auto-cleans.
-		if count == 1 {
-			rl.client.Do(ctx, rl.client.B().Expire().Key(key).Seconds(60).Build())
 		}
 
 		if int(count) > rl.rpm {
@@ -94,10 +102,7 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 			}
 			bucket := now.Unix() / int64(win)
 			rkey := fmt.Sprintf("rl:redeem:%s:%d", ip, bucket)
-			if rcount, rerr := rl.client.Do(ctx, rl.client.B().Incr().Key(rkey).Build()).AsInt64(); rerr == nil {
-				if rcount == 1 {
-					rl.client.Do(ctx, rl.client.B().Expire().Key(rkey).Seconds(int64(win)).Build())
-				}
+			if rcount, rerr := rl.count(ctx, rkey, win); rerr == nil {
 				if int(rcount) > rl.redeemLimit {
 					w.Header().Set("Retry-After", strconv.Itoa(win))
 					respond.JSON(w, http.StatusTooManyRequests, map[string]any{

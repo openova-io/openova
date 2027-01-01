@@ -25,6 +25,9 @@ Organization / Application / Blueprint canon.
 > own contract — the `chepherd run` CLI, the `CHEPHERD_*` env vars — is passed
 > through unchanged so the overlaid image keeps working. Only the product identity is rebranded.
 
+> **Workspaces in different places.** The meeting point that joins them, with its
+> relay, is a Blueprint of its own: [`products/agenity-hub`](../agenity-hub/).
+
 ## The journey this enables (UAT 218–223)
 
 1. A User, signed into their Org (passwordless 6-digit PIN), opens the
@@ -104,6 +107,8 @@ The rest is set by the platform or by an operator, in `chart/values.yaml`:
 | `toolIdentity.ttlSeconds` | `3600` | The bearer's life, 60 to 3600 s; renewed every third of it. |
 | `toolIdentity.actingPerson` | `""` | The person the agent acts for; empty = the Organization's owner. |
 | `toolIdentity.readOnly` | `false` | `true`: the agents' tools read what the Organization has and change nothing (tier viewer, no acting person). |
+| `toolIdentity.project` | `""` | A project's name: the agents' tools create and change Applications of that project only. Empty = no limit: they create, and change none. `readOnly` wins over it. |
+| `toolIdentity.environment` | `""` | The one Environment the agents' tools change something in. Empty = the Organization's one Environment of its default type; with several of that type, name one. |
 | `agentPods.enabled` | `false` | Agents can have a Pod of their own. Needs a workspace image of Agenity 0.18.1 or later, and `agentPods.image.tag` with that release (`v0.18.1`). |
 | `persistence.state.size` | `5Gi` | Runtime state and the workspace home (CSI default class — **local-path forbidden**, #3971). |
 
@@ -144,8 +149,12 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   gate) passes the `baseline` pod-security level: no added capability, no
   hostPath volume, no Unconfined seccomp profile, no host namespace or port.
   `chart/tests/baseline-pod-security.sh` checks each control of the level.
-  Every container except the workspace's own also passes `restricted` and has a
-  read-only root filesystem (`chart/tests/helper-containers-restricted.sh`).
+  The workspace Pod also passes `restricted`: every container runs as user 1000,
+  without a capability and without a way to gain one. An agent can therefore not
+  install a system package or start a container in the workspace. Every container
+  except the workspace's own has a read-only root filesystem
+  (`chart/tests/helper-containers-restricted.sh`). User 1000 is also the default
+  of the image, and `fsGroup` gives it the files of an existing workspace.
 - **Agents in Pods of their own** (`agentPods.enabled`, off): a small program with
   its own account creates and deletes these Pods. It may do that in the
   namespace of the release and has no other right; the workspace has none, only a
@@ -240,9 +249,35 @@ Organization, the agent `agenity`, tier developer, a life of at most one hour
   `spec.owners` of the Organization object, read when the chart is installed,
   or `toolIdentity.actingPerson`). catalyst-api writes the claim
   `acting_person` only while that person holds admin or owner in the
-  Organization, read at every issue; only such a token may call
-  `create_application`. Without a person the token stays at developer and the
-  agent can read, not create.
+  Organization; only such a token may call `create_application`. It reads the
+  role again at every call with the token: the changes of the agent are refused
+  from the moment the person holds neither, and its reads too from the moment
+  the person is not in the Organization. Without a person the token stays at
+  developer and the agent can read, not create.
+- **The Environment.** The token names one Environment, and the agent creates
+  and changes Applications there only.
+- **The audit record.** Each change of an agent is in the audit record with the
+  agent, the person, the Environment and the identifier of the token.
+- **The project.** With `toolIdentity.project` the request names a project and
+  catalyst-api writes the claim `project` into the token. The agent then
+  creates Applications in that project (catalyst-api marks each with the label
+  `catalyst.openova.io/project`) and changes the version or the parameters of
+  Applications that carry the mark, with the tool `update_application`. An
+  Application without the mark, or with another project's, is refused and stays
+  as it is; so is a second workspace. The agent installs only a listed
+  Blueprint that says so (`spec.agentInstallable: true`), and only the version
+  that the Blueprint in the cluster has; to that one it also moves an
+  Application. Of the parameters the agent sets only the number of
+  instances (`replicas` or `instances`) and what the Blueprint's
+  `configSchema` marks `x-catalyst-agent-settable`, never `enabled`; every
+  other one is a person's to set, and so is a name of a new
+  Application that belongs to a sibling's objects
+  (`docs/contracts/model-contract.md` section 2.4). Uninstalling stays a
+  person's. The value holds for the tokens this workspace asks for; `project`
+  in the caller's entry (`agentTokens.callers`) holds for every token of the
+  ServiceAccount. The limit
+  is on what the agent asks of the platform: the project's Applications still
+  run beside the others in the Organization's namespace.
 - A first pass runs as the init container `tool-identity-init`, so the first
   tool server already finds the key set and the bearer. It never blocks the
   Pod: when catalyst-api cannot be reached the sidecar keeps asking.

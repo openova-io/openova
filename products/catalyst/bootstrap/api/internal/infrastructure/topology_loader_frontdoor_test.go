@@ -13,8 +13,8 @@
 //
 // The front-door kind comes from the cloud profile of the provider
 // (spec.network.loadBalancer.mode). These tests read the profiles of this
-// repository: the Huawei pack is external-hostport, the Hetzner pack
-// controller.
+// repository: every pack is external-hostport since CLD-184 retired the
+// controller mode (ADR-0026).
 package infrastructure
 
 import (
@@ -138,10 +138,11 @@ func TestFrontDoor_LiveChrootPath_SurfacesLBFromRecord(t *testing.T) {
 	}
 }
 
-// TestFrontDoor_DeclaredPath_CloudLBForHetzner asserts the mothership /
-// declared path also emits the structured listeners + a controller
-// FrontDoorKind for a provider that provisions a real cloud LB.
-func TestFrontDoor_DeclaredPath_CloudLBForHetzner(t *testing.T) {
+// TestFrontDoor_DeclaredPath_HostPortsForHetzner asserts the mothership /
+// declared path also emits the structured listeners + the
+// external-hostport FrontDoorKind for Hetzner: since CLD-184 its module's hcloud LB targets
+// the host ports node:443/:80 of the edge nodes, as Huawei's ELB does.
+func TestFrontDoor_DeclaredPath_HostPortsForHetzner(t *testing.T) {
 	useRepositoryProfiles(t, "")
 	in := LoaderInput{
 		DeploymentID:  "depHZ",
@@ -166,8 +167,8 @@ func TestFrontDoor_DeclaredPath_CloudLBForHetzner(t *testing.T) {
 	if lb.PublicIP != "5.6.7.8" {
 		t.Errorf("LB PublicIP = %q, want 5.6.7.8", lb.PublicIP)
 	}
-	if lb.FrontDoorKind != "controller" {
-		t.Errorf("FrontDoorKind = %q, want controller (the hetzner profile's mode: a real cloud LB)", lb.FrontDoorKind)
+	if lb.FrontDoorKind != "external-hostport" {
+		t.Errorf("FrontDoorKind = %q, want external-hostport (the hetzner profile's mode)", lb.FrontDoorKind)
 	}
 	if len(lb.Listeners) == 0 {
 		t.Errorf("LB.Listeners empty on the declared path")

@@ -170,7 +170,7 @@ func (c prdMCPCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 		if _, err := c.kubectl(g.region, ctx, strings.NewReader(sa), "apply", "-f", "-"); err != nil {
 			return err
 		}
-		out, err := c.kubectl(g.region, ctx, nil, "-n", prdG09Org, "create", "token", prdG09Agent, "--duration=10m")
+		out, err := c.kubectl(g.region, ctx, nil, "-n", prdG09Org, "create", "token", prdG09Agent, "--audience=catalyst-agent-tokens", "--duration=10m")
 		if err != nil {
 			return err
 		}

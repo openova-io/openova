@@ -1,0 +1,10 @@
+# A cluster without a Gateway.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: ClusterResource
+metadata:
+  name: cluster-resources
+spec:
+  crds:
+    - ../route-host-ownership/crd-httproutes.yaml
+    - ../route-host-ownership/crd-gateways.yaml
+  resources: []

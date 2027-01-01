@@ -46,10 +46,13 @@ MAIN_SHA="$(git -C "${WORK}/upstream.git" rev-parse main)"
 # Worker — single-commit happy path: clone, bump tag, run deploy-bump.
 WORK_C="${WORK}/wf-c"
 git clone -b main "${WORK}/upstream.git" "${WORK_C}" >/dev/null 2>&1
+# main merged on since the image was built: the job's checkout is not at the image's commit.
+git -C "${WORK_C}" -c user.name=wf-c -c user.email=wf-c@test.local commit -q --allow-empty -m "merged since"
 sed -i 's/tag: "0a1b2c3"/tag: "abc1234"/' "${WORK_C}/values.yaml"
 
 export DEPLOY_BUMP_PATHS="values.yaml"
 export DEPLOY_BUMP_MESSAGE="deploy: update to abc1234"
+export DEPLOY_BUMP_SOURCE="${MAIN_SHA}"
 export DEPLOY_BUMP_MAX_ATTEMPTS="5"
 export DEPLOY_BUMP_USER_NAME="wf-c"
 export DEPLOY_BUMP_USER_EMAIL="wf-c@test.local"
@@ -73,6 +76,10 @@ PINS="$(git -C "${WORK}/upstream.git" show release/pending:pins.jsonl)"
 if ! grep -q '"site":"values.yaml"' <<<"${PINS}" || ! grep -q 'tag: \\"abc1234\\"' <<<"${PINS}"; then
   echo "TEST FAIL: basic path didn't hold the bump in release/pending:pins.jsonl." >&2
   echo "${PINS}" >&2
+  exit 1
+fi
+if ! grep -q "\"source\":\"${MAIN_SHA}\"" <<<"${PINS}"; then
+  echo "TEST FAIL: the pin does not name the commit its image was built from (${MAIN_SHA}): ${PINS}" >&2
   exit 1
 fi
 if [ "$(git -C "${WORK}/upstream.git" rev-parse main)" != "${MAIN_SHA}" ]; then
@@ -112,6 +119,26 @@ if [ "$(git -C "${WORK}/upstream.git" rev-parse release/pending)" != "${PENDING_
 fi
 if ! grep -q '^pushed=true$' "${GITHUB_OUTPUT}"; then
   echo "TEST FAIL: idempotent re-run should report pushed=true (the value is held)" >&2
+  exit 1
+fi
+
+# The commit the image was built from: the commit of the run by default (here
+# the checkout's own), and the one a job on main passes, although its shallow
+# checkout lacks it.
+if ! grep -q "\"source\":\"${MAIN_SHA}\"" <<<"${PINS}"; then
+  echo "TEST FAIL: without a source the entry does not name the commit of the run" >&2
+  exit 1
+fi
+BUILT="1111111111222222222233333333334444444444"
+WORK_F="${WORK}/wf-f"
+git clone -b main "${WORK}/upstream.git" "${WORK_F}" >/dev/null 2>&1
+sed -i 's/tag: "0a1b2c3"/tag: "1111111"/' "${WORK_F}/values.yaml"
+( cd "${WORK_F}" && export DEPLOY_BUMP_SOURCE="${BUILT}" && eval "${ACTION_BODY}" ) || {
+  echo "TEST FAIL: a hold with the built commit exited non-zero" >&2
+  exit 1
+}
+if ! git -C "${WORK}/upstream.git" show release/pending:pins.jsonl | tail -n 1 | grep -q "\"source\":\"${BUILT}\""; then
+  echo "TEST FAIL: the entry does not record the built commit that was passed" >&2
   exit 1
 fi
 

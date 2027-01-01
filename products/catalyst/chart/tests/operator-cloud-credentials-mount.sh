@@ -161,6 +161,9 @@ refused "a cloud without an epoch" "clouds.huawei.epoch must be 1 or more" --set
 refused "a cloud without a key" "clouds.huawei.keys names no key" --set "$CC.clouds.huawei.epoch=1"
 refused "a malformed provider" "is no provider name" --set "$CC.clouds.Huawei.epoch=1" --set "$CC.clouds.Huawei.keys={access_key}"
 refused "a malformed key" "is no credential key" --set "$CC.clouds.huawei.epoch=1" --set "$CC.clouds.huawei.keys={access/key}"
+refused "a setting of the cloud calls" "cloud_api_domain is set from the installation document" --set "$CC.clouds.huawei.epoch=1" --set "$CC.clouds.huawei.keys={access_key,cloud_api_domain}"
+refused "the second setting" "cloud_api_insecure_tls is set from the installation document" --set "$CC.clouds.huawei.epoch=1" --set "$CC.clouds.huawei.keys={cloud_api_insecure_tls}"
+refused "a key named twice" "clouds.huawei.keys names a key twice" --set "$CC.clouds.huawei.epoch=1" --set "$CC.clouds.huawei.keys={access_key,access_key}"
 
 if [ "$fail" -ne 0 ]; then
   echo "FAIL: the operator's cloud credentials are not delivered as mounted files only (CLD-106)" >&2

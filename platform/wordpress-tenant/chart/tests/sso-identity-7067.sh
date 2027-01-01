@@ -121,8 +121,9 @@ for r in ra rb rc; do
   helm template "blog-rtz-$r" "$TMP/cluster" -n acme -f "$TMP/org-$r.yaml" --set oidc.issuerURL="$ORG_ISSUER" \
     --set openova.identity.realm=acme --set openova.identity.issuerURL=https://auth.example.works/realms/acme > "$TMP/org-$r-id.out"
   grep -q 'key: "openova/apps/acme/oidc/wordpress"' "$TMP/org-$r-id.out" || fail "own Keycloak ($r), identity contract: the client secret is another Keycloak's"
-  grep -q '"clientId": "wordpress"' "$TMP/org-$r-id.out" || fail "own Keycloak ($r), identity contract: the client is another Keycloak's"
 done
+[ "$(yq ea '[select(.kind == "Job") | .. | select(tag == "!!map" and .name == "KC_CLIENT_ID") | .value] | unique | join(",")' "$TMP/org-ra-id.out")" = wordpress ] \
+  || fail "own Keycloak, identity contract: the client is another Keycloak's"
 grep -A3 'name: KC_CLIENT_SECRET' "$TMP/org-ra.out" | grep 'name: blog-bp-wordpress-tenant-oidc' >/dev/null || fail "own Keycloak: the primary's hook does not read the delivered secret"
 grep -qF "value: \"$ORG_ISSUER\"" "$TMP/org-ra.out" || fail "own Keycloak: the primary's hook does not use the Organization's issuer"
 # The issuer of another Organization's Keycloak is not this Organization's: refused as before.
@@ -133,6 +134,16 @@ fi
 helm template wordpress "$TMP/cluster" -n acme --set adminUser.email=owner@example.com --set oidc.issuerURL="$ORG_ISSUER" > "$TMP/org-one.out"
 grep -A3 'name: KC_CLIENT_SECRET' "$TMP/org-one.out" | grep 'name: wordpress-oidc-client-secret' >/dev/null || fail "own Keycloak, one region: the hook does not read bp-keycloak's Secret"
 grep -q 'openova/apps/acme/oidc' "$TMP/org-one.out" && fail "own Keycloak, one region: reads the store"
+# The registration asks the Sovereign's shared Keycloak for a client. It is
+# rendered for a sign-in there, and not for the Organization's own Keycloak,
+# whose realm import holds the client already: every Organization would ask the
+# shared one for the same id, and the second would be refused.
+registrations() { yq ea '[select(.kind == "ConfigMap" and (.metadata.labels | has("sso.openova.io/app-registration"))) | .metadata.labels["sso.openova.io/app-registration"]] | join(",")' "$1"; }
+[ "$(registrations "$TMP/id.out")" = acme-blog ] || fail "shared Keycloak, identity contract: not exactly one registration, of the instance's client"
+[ "$(registrations "$TMP/legacy.out")" = wordpress ] || fail "shared Keycloak, legacy: not exactly one registration"
+for o in org-ra org-rb org-rc org-ra-id org-rb-id org-rc-id org-one; do
+  [ -z "$(registrations "$TMP/$o.out")" ] || fail "own Keycloak ($o): registers a client in the shared Keycloak"
+done
 
 # Offline, NOTES.txt says no secret was rendered (probe ConfigMap, as below).
 cp -R "$CHART_DIR" "$TMP/off"

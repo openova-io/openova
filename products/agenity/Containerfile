@@ -37,13 +37,21 @@
 # the choice is explained; change both together.
 ARG AGENITY_REF=5d91d7d443199b541254005e6a5490946a03dc07
 
+# These parts are pinned by what they ARE, not only by their name: the base images by
+# digest, the agenity source by its commit, the Node archive by checksum, the programs of
+# the agents by agent-tools/package-lock.json and the Python tool by
+# agent-tools/requirements.txt. One that is not the one we chose makes the build red. To
+# raise one, change its name and its digest together; chart/tests/image-parts-are-pinned.sh
+# holds it. Not pinned: the packages that apt-get installs from Ubuntu's signed archive, in
+# the version of the day of the build.
+
 # ─── Stage 0: fetch the PUBLIC agenity (chepherd daemon) source ────────────
 # git is the pin mechanism. AGENITY_REF may be a tag, a branch, OR a bare
 # commit SHA — `git clone --branch` rejects a SHA, so we init + fetch the
 # exact ref + checkout FETCH_HEAD, which accepts all three. GitHub allows
 # fetching a reachable full SHA (uploadpack.allowReachableSHA1InWant), so a
 # pinned commit works without auth. The repo is public — no token needed.
-FROM alpine/git:latest AS agenity-src
+FROM docker.io/alpine/git:v2.56.1@sha256:6b1d697616ee661cada7b2eb3e46202087ccb6aa14cdee2b316b3cf0f2930d06 AS agenity-src
 ARG AGENITY_REF
 WORKDIR /src
 RUN git init -q \
@@ -53,16 +61,19 @@ RUN git init -q \
  && echo "fetched agenity@${AGENITY_REF}: $(git rev-parse HEAD)"
 
 # ─── Stage 1: build the Agenity web UI (mirrors public Containerfile S1) ───
-FROM node:22-alpine AS web-builder
+FROM docker.io/library/node:22.24.0-alpine3.25@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS web-builder
 WORKDIR /build/web
-COPY --from=agenity-src /src/web/package.json /src/web/package-lock.json ./
+# npm ci runs the install scripts of the packages: never as root.
+RUN chown node:node /build/web
+USER node
+COPY --from=agenity-src --chown=node:node /src/web/package.json /src/web/package-lock.json ./
 RUN npm ci --prefer-offline
-COPY --from=agenity-src /src/web/ ./
+COPY --from=agenity-src --chown=node:node /src/web/ ./
 # Build with production API path (no proxy prefix needed — same-origin).
 RUN npm run build
 
 # ─── Stage 2: build the chepherd daemon Go binary (mirrors public S2) ──────
-FROM golang:1.27-alpine AS go-builder
+FROM docker.io/library/golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS go-builder
 WORKDIR /build
 COPY --from=agenity-src /src/go.mod /src/go.sum ./
 RUN go mod download
@@ -88,7 +99,7 @@ RUN go run ./scripts/third-party-notices
 # (replace directive in products/openova-mcp/go.mod), so the build needs
 # both module trees. The build context is the repo root; copy the whole
 # repo and build from the module directory.
-FROM golang:1.25-alpine AS mcp-builder
+FROM docker.io/library/golang:1.25.14-alpine3.24@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS mcp-builder
 WORKDIR /build
 COPY . .
 WORKDIR /build/products/openova-mcp
@@ -96,12 +107,14 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-s -w" \
     -o /usr/local/bin/openova-mcp ./cmd/openova-mcp
 
 # ─── Stage 4: runtime image (mirrors public Containerfile S3) ──────────────
+# In three parts: the base, the programs of the agents installed on it by a user without
+# rights, and the image itself, which takes only their folder.
 # ubuntu 22.04 + podman (rootless-in-pod ContainerRuntime) + the chepherd
 # daemon binary + the Astro web UI + the catalog, then overlay openova-mcp.
 # ENTRYPOINT is chepherd-entrypoint and ports 8080/9090 are EXPOSEd — the
 # bp-agenity chart's StatefulSet (`chepherd run --headless --listen ...`)
 # depends on exactly this contract.
-FROM ubuntu:22.04
+FROM docker.io/library/ubuntu:jammy-20261214.1@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f AS runtime-base
 
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -114,8 +127,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
-# Graphify (#725) — daemon-central codebase knowledge-graph plugin. Pinned.
-RUN pip3 install --no-cache-dir graphifyy==0.8.35
+# Graphify (#725) — daemon-central codebase knowledge-graph plugin. Pinned
+# with everything it needs, each by checksum; only finished wheels, so nothing is built here.
+COPY products/agenity/agent-tools/requirements.txt /opt/agent-tools/requirements.txt
+RUN pip3 install --no-cache-dir --only-binary :all: --require-hashes -r /opt/agent-tools/requirements.txt
 
 # ── Agent runtime: node + claude-code (#4111) ──────────────────────────────
 # The bp-agenity image is the chepherd *daemon*; the separate chepherd-agent
@@ -126,30 +141,53 @@ RUN pip3 install --no-cache-dir graphifyy==0.8.35
 # spawning fails before any model call. Bake node 22 + the claude-code CLI in
 # at /usr/bin/claude (the path internal/ptyhost/agentcatalog expects) so a
 # BareExec spawn of the `claude-code` flavor works out of the box. node 22 is
-# the floor for the modern agent CLIs (#741). Pinned for reproducibility: the version of
-# claude-code that agenity itself builds into its image of the agents.
+# the floor for the modern agent CLIs (#741). The checksum is the one that nodejs.org
+# publishes for this archive in SHASUMS256.txt. The archive names an owner by number, and root's
+# tar would keep it: --no-same-owner gives the files to root, so that no user who ever gets
+# that number owns the programs here.
 ARG NODE_VERSION=22.14.0
-ARG CLAUDE_CODE_VERSION=2.1.357
+ARG NODE_SHA256=9d942932535988091034dc94cc5f42b6dc8784d6366df3a36c4c9ccb3996f0c2
 RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz" \
       -o /tmp/node.tar.gz \
+ && echo "${NODE_SHA256}  /tmp/node.tar.gz" | sha256sum -c - \
  && mkdir -p /opt/node \
- && tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1 \
+ && tar -xzf /tmp/node.tar.gz --no-same-owner -C /opt/node --strip-components=1 \
  && rm /tmp/node.tar.gz \
  && ln -sf /opt/node/bin/node /usr/local/bin/node \
  && ln -sf /opt/node/bin/npm  /usr/local/bin/npm \
- && ln -sf /opt/node/bin/npx  /usr/local/bin/npx \
- && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
- # agentcatalog's claude-code row expects the binary at /usr/bin/claude.
- && ln -sf /opt/node/bin/claude /usr/bin/claude \
- && /usr/bin/claude --version
-# OpenCode is the agent for the models of other makers. Its package brings the same program for
-# five kinds of machines, of which this image needs the one that npm linked.
-ARG OPENCODE_VERSION=2.6.7
-RUN npm install -g "@opencode/cli@${OPENCODE_VERSION}" \
- && rm -rf /opt/node/lib/node_modules/@opencode/cli/node_modules/@opencode/cli-* \
- && ln -sf /opt/node/bin/opencode /usr/local/bin/opencode \
- && HOME=/tmp/try opencode --version \
- && rm -rf /tmp/try
+ && ln -sf /opt/node/bin/npx  /usr/local/bin/npx
+
+# claude-code in the version that agenity itself builds into its image of the agents, and
+# OpenCode, the agent for the models of other makers. npm ci takes exactly what the lock
+# file names and refuses a package with another checksum. It would only leave out an OPTIONAL
+# one in silence, so package.json names the program of claude-code itself and the optional
+# ones, those for other machines, stay out.
+#
+# OpenCode comes as its "baseline" program, by name. The package @opencode/cli would choose
+# in its install script by the processor of the machine that BUILDS the image, and the
+# program for newer processors (AVX2) does not start on an older one. The baseline runs on both.
+#
+# npm ci runs the install script of claude-code. It runs as nobody and in a stage of its
+# own, so it can change nothing in the image but its own folder.
+FROM runtime-base AS agent-tools
+RUN chown nobody:nogroup /opt/agent-tools
+USER nobody
+ENV HOME=/tmp/nobody
+COPY products/agenity/agent-tools/package.json products/agenity/agent-tools/package-lock.json /opt/agent-tools/
+RUN cd /opt/agent-tools && npm ci --omit=optional --no-audit --no-fund \
+ && node_modules/.bin/claude --version \
+ && node_modules/@opencode/cli-linux-x64-baseline/bin/opencode --version
+
+FROM runtime-base
+# A copy from a stage keeps the owner that the file has there, and the user 1000 of the page's
+# stage is the user of the agents here. So every copy gives its files to root: an agent can start
+# its programs and not change them, nor the page that the daemon serves to a person's browser.
+COPY --chown=0:0 --from=agent-tools /opt/agent-tools /opt/agent-tools
+# agentcatalog's claude-code row expects the binary at /usr/bin/claude.
+RUN ln -sf /opt/agent-tools/node_modules/.bin/claude /usr/bin/claude \
+ && ln -sf /opt/agent-tools/node_modules/@opencode/cli-linux-x64-baseline/bin/opencode /usr/local/bin/opencode
+# Neither replaces itself by a newer one at run time: the agents get the daemon's environment.
+ENV DISABLE_AUTOUPDATER=1 OPENCODE_DISABLE_AUTOUPDATE=1
 
 # Non-root user for the chepherd process itself.
 RUN useradd -m -u 1000 -s /bin/bash chepherd \
@@ -159,18 +197,18 @@ RUN useradd -m -u 1000 -s /bin/bash chepherd \
     && echo "chepherd:100000:65536" >> /etc/subuid \
     && echo "chepherd:100000:65536" >> /etc/subgid
 
-COPY --from=go-builder  /usr/local/bin/chepherd /usr/local/bin/chepherd
-COPY --from=web-builder /build/web/dist          /app/web/dist
-COPY --from=go-builder  /build/catalog            /app/catalog
-COPY --from=go-builder  /build/LICENSE /build/THIRD_PARTY_NOTICES /app/
-COPY --from=agenity-src /src/scripts/chepherd-entrypoint.sh /usr/local/bin/chepherd-entrypoint
+COPY --chown=0:0 --from=go-builder  /usr/local/bin/chepherd /usr/local/bin/chepherd
+COPY --chown=0:0 --from=web-builder /build/web/dist          /app/web/dist
+COPY --chown=0:0 --from=go-builder  /build/catalog            /app/catalog
+COPY --chown=0:0 --from=go-builder  /build/LICENSE /build/THIRD_PARTY_NOTICES /app/
+COPY --chown=0:0 --from=agenity-src /src/scripts/chepherd-entrypoint.sh /usr/local/bin/chepherd-entrypoint
 # The help and the messages of the program name the command agenity.
 RUN chmod +x /usr/local/bin/chepherd-entrypoint \
  && ln -s chepherd /usr/local/bin/agenity
 
 # Bake the openova-mcp binary in at the path the chart's
 # CHEPHERD_EXTRA_MCP_JSON stanza references (openovaMCP.binaryPath).
-COPY --from=mcp-builder /usr/local/bin/openova-mcp /usr/local/bin/openova-mcp
+COPY --chown=0:0 --from=mcp-builder /usr/local/bin/openova-mcp /usr/local/bin/openova-mcp
 
 # Podman storage config for rootless inside container.
 RUN mkdir -p /home/chepherd/.config/containers && \
@@ -186,7 +224,8 @@ VOLUME ["/home/chepherd/.local/state/chepherd"]
 
 EXPOSE 8080 9090
 
-# Run as root inside the container — chepherd-entrypoint chowns the state
-# volume, optionally loads the agent image into the in-pod podman storage,
-# then `exec`s the daemon (`chepherd run …`).
+# The user chepherd, by number, so that Kubernetes can tell it is not root. The
+# entrypoint needs no root: it loads an agent image where one is mounted (never in
+# a Pod of the chart), then `exec`s the daemon (`chepherd run …`).
+USER 1000:1000
 ENTRYPOINT ["/usr/local/bin/chepherd-entrypoint"]

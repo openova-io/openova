@@ -95,11 +95,11 @@ func TestCheckout_VoucherCoversFullTotal_PaidByCredit(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	expectKeyKeptAndCommit(mock)
 
-	body, _ := json.Marshal(checkoutRequest{
+	body, _ := json.Marshal(atShownTotal(h, checkoutRequest{
 		PlanID:    "xl",
 		TenantID:  "tenant-acme",
 		PromoCode: "WELCOME50",
-	})
+	}))
 	req := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = withCustomerClaims(req, "user-acme-1", "ops@acme.test")
@@ -167,10 +167,10 @@ func TestCheckout_PreExistingCreditCoversTotal_PaidByCredit(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	expectKeyKeptAndCommit(mock)
 
-	body, _ := json.Marshal(checkoutRequest{
+	body, _ := json.Marshal(atShownTotal(h, checkoutRequest{
 		PlanID:   "xl",
 		TenantID: "tenant-acme-2",
-	})
+	}))
 	req := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = withCustomerClaims(req, "user-acme-2", "ops2@acme.test")
@@ -232,11 +232,11 @@ func TestCheckout_VoucherPartialCover_402RollsBackRedemption(t *testing.T) {
 	expectLockRedeemBalance(mock, "cust-t38", "WALK-T38-2138", 10, 10000000)
 	mock.ExpectRollback()
 
-	body, _ := json.Marshal(checkoutRequest{
+	body, _ := json.Marshal(atShownTotal(h, checkoutRequest{
 		PlanID:    "xl",
 		TenantID:  "tenant-t38",
 		PromoCode: "WALK-T38-2138",
-	})
+	}))
 	req := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = withCustomerClaims(req, "user-t38", "walk@t38.test")

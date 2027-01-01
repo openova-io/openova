@@ -19,7 +19,9 @@ Before the release applies anything its hook Job checks, in this region:
      only when it logs in as that role) and no reference in it to one of its
      old Secrets is required (an env value or envFrom of it, a secret volume or
      a projected secret, without optional true), so a pod restarted afterwards
-     starts on its static role;
+     starts on its static role. A consumer that is a CronJob has no rollout:
+     its Job template is read the same way, and no Job of it may be running,
+     because that Job can be of the template before;
   2. on the primary instance of each Cluster of the namespace, no client
      session of a role that owns a database is open: the consumers of the
      other regions dial the primary, and an owner still in use stops the gate.
@@ -48,15 +50,15 @@ consumers never depend on this release.
 {{- /* ADR-0048: a consumer with a database of its own in this region logs in
 with its own cluster's password, not with a login of this one. */}}
 {{- if eq (toString $c.ownDatabase) "true" }}{{ continue }}{{ end }}
-{{- if or (not $c.namespace) (not $c.name) (not $c.secrets) (not $c.static) (not (has (toString $c.kind) (list "Deployment" "StatefulSet"))) }}
-{{- fail (printf "bp-postgres: retireGate.consumers[%d] needs namespace, name, secrets, static and kind Deployment or StatefulSet, got %v (SEC-292)" $i $c) }}
+{{- if or (not $c.namespace) (not $c.name) (not $c.secrets) (not $c.static) (not (has (toString $c.kind) (list "Deployment" "StatefulSet" "CronJob"))) }}
+{{- fail (printf "bp-postgres: retireGate.consumers[%d] needs namespace, name, secrets, static and kind Deployment, StatefulSet or CronJob, got %v (SEC-292)" $i $c) }}
 {{- end }}
 {{- range $w := concat (list $c.namespace $c.name $c.static) $c.secrets }}
 {{- if not (regexMatch "^[A-Za-z0-9][-A-Za-z0-9_.]*$" (toString $w)) }}
 {{- fail (printf "bp-postgres: retireGate.consumers[%d] holds %q, which is not a name: the gate reads its consumers as words (SEC-292)" $i (toString $w)) }}
 {{- end }}
 {{- end }}
-{{- $kind := ternary "deployments" "statefulsets" (eq (toString $c.kind) "Deployment") }}
+{{- $kind := printf "%ss" (lower (toString $c.kind)) }}
 {{- $_ := set $byNs $c.namespace (append (get $byNs $c.namespace | default list) (dict "kind" $kind "name" $c.name)) }}
 {{- $lines = append $lines (printf "%s %s %s %s %s" $c.namespace $kind $c.name (join "," $c.secrets) $c.static) }}
 {{- end }}
@@ -108,10 +110,10 @@ subjects:
   - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $ns | quote }}}
 {{- range $cns := keys $byNs | sortAlpha }}
 {{- $rules := list }}
-{{- range $kind := list "deployments" "statefulsets" }}
+{{- range $kind := list "deployments" "statefulsets" "cronjobs" }}
 {{- $names := list }}
 {{- range (get $byNs $cns) }}{{ if eq .kind $kind }}{{ $names = append $names .name }}{{ end }}{{ end }}
-{{- if $names }}{{ $rules = append $rules (dict "apiGroups" (list "apps") "resources" (list $kind) "resourceNames" ($names | uniq | sortAlpha) "verbs" (list "get")) }}{{ end }}
+{{- if $names }}{{ $rules = append $rules (dict "apiGroups" (list (ternary "batch" "apps" (eq $kind "cronjobs"))) "resources" (list $kind) "resourceNames" ($names | uniq | sortAlpha) "verbs" (list "get")) }}{{ end }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -308,6 +310,13 @@ while read -r cns kind name secrets static; do
     bad "$kind $cns/$name cannot be read ($out): the owner logins stay until it can"
     continue
   fi
+  if [ "$kind" = cronjobs ]; then
+    # No rollout: the next Job takes the template as it is now. A Job that runs
+    # now can be of the template before, and its pod can start again.
+    n="$(printf '%s' "$out" | jq -r '.status.active // [] | length')"
+    [ "$n" = 0 ] || bad "$kind $cns/$name has $n Job(s) running, which can be of its old template: the owner logins stay until they have ended"
+    out="$(printf '%s' "$out" | jq -c '{spec: {template: .spec.jobTemplate.spec.template}}')"
+  else
   # As kubectl rollout status: every pod is of the new template (pods equal to
   # updated, so no old pod is left while it drains) and available.
   st="$(printf '%s' "$out" | jq -r '[.metadata.generation, (.status.observedGeneration // 0), (.spec.replicas // 1), (.status.replicas // 0), (.status.updatedReplicas // 0), (.status.readyReplicas // 0), (.status.availableReplicas // 0), (.status.currentRevision // "-"), (.status.updateRevision // "-")] | map(tostring) | join(" ")')"
@@ -315,6 +324,7 @@ while read -r cns kind name secrets static; do
   set -- $st
   if [ "$1" != "$2" ] || [ "$4" != "$3" ] || [ "$5" != "$3" ] || [ "$6" != "$3" ] || [ "$7" != "$3" ] || [ "$8" != "$9" ]; then
     bad "$kind $cns/$name has not finished rolling out (generation $1, observed $2; $4 pods, $5 updated, $6 ready and $7 available of $3 replicas; revision $8 of $9): the owner logins stay until it has"
+  fi
   fi
   if ! printf '%s' "$out" | jq -e --arg v "$static" '[.spec.template | .. | strings | select(. == $v)] | length > 0' >/dev/null; then
     bad "the pod template of $kind $cns/$name does not name its static login $static: its release has not moved to its static role, so the owner logins stay"

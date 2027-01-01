@@ -14,7 +14,9 @@
 #      tool-identity containers mount, and the sidecar asks for this
 #      Organization, agent agenity, tier developer, a life of one hour;
 #   6. the acting person: from the value, else the owner (then an admin) of the
-#      Organization object, else none;
+#      Organization object, else none; the project the tools are limited to:
+#      only when the value names one, never beside readOnly, and a value that
+#      names none stops the render; the Environment in the same way;
 #   7. the renewal script, run with a stand-in curl: it writes the bearer and
 #      the key set by rename, never prints the bearer, keeps the old bearer on
 #      a refusal, and waits a third of the life after a pass, 30 s after a
@@ -108,6 +110,7 @@ echo "[own-sign-in] 5. the account and the request"
 mounts="$(yq '[(.spec.template.spec.initContainers[], .spec.template.spec.containers[]) | select(.volumeMounts[]?.name == "tool-identity-account") | .name] | join(" ")' <<<"$sts")"
 [ "$mounts" = "tool-identity-init tool-identity" ] || fail "the account token is mounted by '$mounts'"
 [ "$(yq '.spec.template.spec.volumes[] | select(.name == "tool-identity-account") | .projected.sources[0].serviceAccountToken.expirationSeconds' <<<"$sts")" = 3600 ] || fail "the account token is not projected"
+[ "$(yq '.spec.template.spec.volumes[] | select(.name == "tool-identity-account") | .projected.sources[0].serviceAccountToken.audience' <<<"$sts")" = catalyst-agent-tokens ] || fail "the account token is not made for the token route alone"
 [ "$(body_of "$all")" = '{"agent":"agenity","organization":"acme","tier":"developer","ttlSeconds":3600}' ] || fail "the request is $(body_of "$all")"
 [ "$(yq '.spec.template.spec.containers[] | select(.name == "tool-identity") | .env[] | select(.name == "AGENITY_API_URL") | .value' <<<"$sts")" = https://console.acme.omani.homes ] || fail "the sidecar does not ask the console"
 
@@ -142,6 +145,23 @@ n="$(yq 'select(.kind == "StatefulSet")' <<<"$only" | yq '[(.spec.template.spec.
 for wrong in yes null; do
   if render --set-string toolIdentity.readOnly=$wrong >/dev/null; then fail "readOnly=$wrong rendered"; fi
 done
+limited='{"actingPerson":"owner@acme.example","agent":"agenity","organization":"acme","project":"shop","tier":"developer","ttlSeconds":3600}'
+[ "$(body_of "$(render --set toolIdentity.project=shop --set toolIdentity.actingPerson=owner@acme.example)")" = "$limited" ] || fail "the request does not name the project"
+[ "$(body_of "$(render --set toolIdentity.project=shop --set toolIdentity.actingPerson=owner@acme.example --set toolIdentity.readOnly=true)")" = "$reads" ] || fail "readOnly does not win over project"
+[ "$(body_of "$(render --set-string toolIdentity.project=)")" = '{"agent":"agenity","organization":"acme","tier":"developer","ttlSeconds":3600}' ] || fail "an empty project changes the request"
+for wrong in Shop ' shop' 'shop ' -shop shop- shop.web 'shop/web' 'shоp' $'shop\n' '*' "$(printf 'a%.0s' {1..64})"; do
+  if render --set-string "toolIdentity.project=$wrong" >/dev/null; then fail "project '$wrong' rendered"; fi
+done
+for wrong in null true 7; do
+  if render --set "toolIdentity.project=$wrong" >/dev/null; then fail "project $wrong rendered"; fi
+done
+placed='{"actingPerson":"owner@acme.example","agent":"agenity","environment":"acme-dev","organization":"acme","tier":"developer","ttlSeconds":3600}'
+[ "$(body_of "$(render --set toolIdentity.environment=acme-dev --set toolIdentity.actingPerson=owner@acme.example)")" = "$placed" ] || fail "the request does not name the Environment"
+[ "$(body_of "$(render --set toolIdentity.environment=acme-dev --set toolIdentity.readOnly=true)")" = "$reads" ] || fail "readOnly does not win over environment"
+for wrong in Acme 'acme dev' acme- '*'; do
+  if render --set-string "toolIdentity.environment=$wrong" >/dev/null; then fail "environment '$wrong' rendered"; fi
+done
+if render --set toolIdentity.environment=7 >/dev/null; then fail "environment 7 rendered"; fi
 off="$("$helm" template agenity "$work/chart" --namespace acme -f "$work/owner.yaml" 2>/dev/null)"
 [ "$(body_of "$off")" = '{"agent":"agenity","organization":"acme","tier":"developer","ttlSeconds":3600}' ] || fail "the Organization was read on a cluster without its kind"
 
