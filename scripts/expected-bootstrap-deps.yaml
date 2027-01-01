@@ -839,6 +839,15 @@ slots:
     depends_on: []
     wave: present
 
+  # ---- Slot 55f — bp-cluster-autoscaler-aws. The node autoscaler of the node
+  # pools with bounds, off in a region without one (REGION_NODE_AUTOSCALER).
+  # Only the AWS provider overlay lists the release and its source part. No
+  # dependsOn, for the same reasons as 55d.
+  - slot: 55f
+    name: bp-cluster-autoscaler-aws
+    depends_on: []
+    wave: present
+
   # ---- Slot 60 — bp-vcluster-helmrepo (convergence blocker #2 —
   # per-Organization vCluster source install on Sovereign).
   # Pre-stages the upstream loft-sh vcluster Helm chart source on the

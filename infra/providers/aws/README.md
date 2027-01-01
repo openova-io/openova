@@ -107,6 +107,42 @@ resources and what the provider calls to create, read back and delete them:
   `iam:AddRoleToInstanceProfile`, `iam:RemoveRoleFromInstanceProfile`,
   `iam:DeleteInstanceProfile`.
 
+A node pool with bounds (`day2/nodepool/scaling.tf`, ADR-0068) needs these
+beside them. A Sovereign without such a pool calls two of them, at its wipe:
+`autoscaling:DescribeAutoScalingGroups` and `ec2:DescribeLaunchTemplates`.
+The wipe looks with them for groups and templates that still stand and removes
+them before the machines. An identity without the two ends the wipe not
+verified, and the record stays:
+
+- the scaling group: `autoscaling:CreateAutoScalingGroup`,
+  `autoscaling:UpdateAutoScalingGroup`, `autoscaling:DeleteAutoScalingGroup`,
+  `autoscaling:SetDesiredCapacity`,
+  `autoscaling:CreateOrUpdateTags`, `autoscaling:DeleteTags`,
+  `autoscaling:DescribeAutoScalingGroups`,
+  `autoscaling:DescribeScalingActivities`;
+- its launch template: `ec2:CreateLaunchTemplate`,
+  `ec2:CreateLaunchTemplateVersion`, `ec2:ModifyLaunchTemplate`,
+  `ec2:DeleteLaunchTemplate`, `ec2:DescribeLaunchTemplates`,
+  `ec2:DescribeLaunchTemplateVersions`, `ec2:DescribeImages`, and
+  `ec2:RunInstances`, `ec2:CreateTags` and `iam:PassRole` on what the template
+  names, which the cloud checks when a group takes it;
+- the control plane's role: `iam:GetInstanceProfile`, `iam:PutRolePolicy`,
+  `iam:GetRolePolicy`, `iam:DeleteRolePolicy`: each such pool puts one policy
+  there, `node-group-<pool>`, with the right to change its own group;
+- once in an account that never had a scaling group:
+  `iam:CreateServiceLinkedRole` for `autoscaling.amazonaws.com`.
+
+Such a pool also needs a join token that ends (`join_token` and
+`join_token_expires`, at most 24 hours ahead), and the module refuses bounds
+without it. Nothing makes and renews that token yet, so the API and the console
+refuse bounds too.
+
+Limits of such pools: the policies of one role hold 10,240 characters
+together, which leaves room for about eight pools with bounds in a region; the
+cloud refuses the next one and the pool's Workspace says so. A pool's machines
+are no part of the bootstrap module, so remove every additional pool, with or
+without bounds, before the installation is wiped.
+
 For the replacement of its own key the same identity needs six more rights, on
 itself alone (the resource `arn:aws:iam::<account>:user/${aws:username}`):
 `iam:GetUser`, `iam:ListAccessKeys`, `iam:GetAccessKeyLastUsed`,

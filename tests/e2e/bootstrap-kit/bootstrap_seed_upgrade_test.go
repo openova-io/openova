@@ -204,7 +204,9 @@ func oldBootstrapSecrets() []liveSecret {
 // shared databases (register entry database-backup-bucket), and one for each
 // namespace of a platform database (database-backup-bucket-<namespace>, for
 // gitea git-bundle-bucket). The first boot
-// before SEC-181 wrote none. The
+// before SEC-181 wrote none. On flux-system/ghcr-pull the lists leave out
+// flux-system, where the Secret lives (SOV-737); a cluster that has the Secret
+// keeps its lists, because Flux writes it once (ssa IfNotPresent). The
 // pool-domain manager's login (SOV-331) and the key of the parent's PowerDNS
 // (SOV-311) are not among them: nothing renders them.
 // Last comes flux-system/model-upstream-key (AIP-321), which no first boot
@@ -216,6 +218,8 @@ func upgradedBootstrapSecrets() []liveSecret {
 		switch s.id() {
 		case poolLoginID, formerDNSKeyID:
 			continue
+		case "flux-system/ghcr-pull":
+			s.annotations = reflection("org-services,catalyst,catalyst-system,gitea,harbor,org-.*,(?!(?:flux-system)$)[a-z][a-z0-9-]*")
 		case "flux-system/object-storage":
 			s.annotations = reflection("openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records,ate-system")
 		}
@@ -1083,8 +1087,9 @@ func compareWithOld(want []liveSecret, rendered []renderedSecret) []string {
 }
 
 // (c) The manifests rendered from the seed the builder makes equal the
-// Secrets as they were, with every value, and flux-system/object-storage gains
-// the reflector annotations of SEC-181; a second run changes nothing.
+// Secrets as they were, with every value, flux-system/object-storage gains the
+// reflector annotations of SEC-181 and the lists of flux-system/ghcr-pull leave
+// out its own namespace; a second run changes nothing.
 func TestBootstrapSeedUpgradeKeepsTheOldValues(t *testing.T) {
 	root := repoRoot(t)
 	old := oldBootstrapSecrets()
@@ -1101,15 +1106,17 @@ func TestBootstrapSeedUpgradeKeepsTheOldValues(t *testing.T) {
 	// Against the Secrets as first boot wrote them, the differences are the
 	// pool-domain manager's login (SOV-331) and the key of the parent's
 	// PowerDNS (SOV-311), no longer rendered, the annotations gained by
-	// flux-system/object-storage and the one new Secret,
+	// flux-system/object-storage, the lists of flux-system/ghcr-pull (SOV-737)
+	// and the one new Secret,
 	// flux-system/model-upstream-key (AIP-321): no other value is lost and no
 	// other Secret changes. Two gone and one new make one Secret fewer.
-	if d := compareWithOld(old, rendered); len(d) != 4 ||
+	if d := compareWithOld(old, rendered); len(d) != 5 ||
 		d[0] != fmt.Sprintf("%d Secrets rendered, want %d", len(old)-1, len(old)) ||
 		d[1] != poolLoginID+" is not rendered" ||
 		d[2] != formerDNSKeyID+" is not rendered" ||
-		!strings.HasPrefix(d[3], "flux-system/object-storage reflector annotations ") {
-		t.Errorf("against the Secrets first boot wrote, want one Secret fewer, only %s and %s not rendered and the reflector annotations of flux-system/object-storage gained, got %q", poolLoginID, formerDNSKeyID, d)
+		!strings.HasPrefix(d[3], "flux-system/ghcr-pull reflector annotations ") ||
+		!strings.HasPrefix(d[4], "flux-system/object-storage reflector annotations ") {
+		t.Errorf("against the Secrets first boot wrote, want one Secret fewer, only %s and %s not rendered, the lists of flux-system/ghcr-pull changed and the reflector annotations of flux-system/object-storage gained, got %q", poolLoginID, formerDNSKeyID, d)
 	}
 	oldIDs := map[string]bool{}
 	for _, o := range old {

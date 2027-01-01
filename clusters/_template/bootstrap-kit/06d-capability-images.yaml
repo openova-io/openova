@@ -50,7 +50,7 @@ spec:
     capabilities: "MODEL_PLANE_EMBEDDINGS=${MODEL_PLANE_EMBEDDINGS:=false},MODEL_PLANE_TRANSCRIPTION=${MODEL_PLANE_TRANSCRIPTION:=false}"
     image:
       repository: ghcr.io/openova-io/openova/sovereign-ops
-      tag: "a502bd8"  # sovereign-ops pin
+      tag: "7a4d6dd"  # sovereign-ops pin
   install:
     timeout: 60m
     remediation:

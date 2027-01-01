@@ -7,7 +7,7 @@ package bootstrapkit
 // SecretStore, names the ConfigMap openbao-listener-trust as its caProvider,
 // and Keycloak's birth Job mounts a second one. Each is a pull mirror of
 // openbao/openbao-listener-ca (key ca.crt) through the annotation
-// reflector.v1.k8s.emberstack.com/reflects. Reflector 7.1.288 does not fill a
+// reflector.v1.k8s.emberstack.com/reflects. Reflector 10.0.81 does not fill a
 // pull mirror created before its source: on the add of the mirror it logs that
 // the source "could not be found" and keeps no record of the mirror, and a
 // later event of the source refreshes only the mirrors it keeps

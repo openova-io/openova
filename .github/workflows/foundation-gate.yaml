@@ -245,6 +245,9 @@ on:
   pull_request:
     paths:
       - 'tests/acceptance/sovereign/**'
+      # The suite's removal_wait_test.go reads the times of a removal in these two.
+      - 'core/controllers/organization/internal/controller/agent_snapshots.go'
+      - 'core/controllers/organization/internal/controller/agent_space_reconciler.go'
       - 'scripts/acceptance-sovereign.sh'
       - 'scripts/acceptance-race.sh'
       - 'scripts/acceptance-gate.py'

@@ -186,6 +186,11 @@ networkPolicy:
 
 substrate:
   createNamespace: false
+  # Upstream's two gates for the agent runtime (kagent/helm/README.md). Without
+  # PerTemplateSnapshotLocation the Substrate does not store snapshots at the
+  # location a Harness names, which is the Organization's own path
+  # (templates/harness.yaml). substrate-atelet below takes the same list.
+  preview: [PerTemplateSnapshotLocation, GoldenEgressPolicy]
   image:
     registry: harbor.openova.io
     repository: proxy-ghcr/kagent-dev/substrate
@@ -215,6 +220,9 @@ substrate:
 substrate-atelet:
   # The release of the Substrate, whose plain names the node agent uses.
   substrateReleaseName: substrate
+  # As substrate.preview: the API server, the controller and the node agent
+  # take one list.
+  preview: [PerTemplateSnapshotLocation, GoldenEgressPolicy]
   # The Substrate's object store (rustfs in ate-system), as upstream: the access
   # key is read from the Secret kagent-rustfs-credentials, which the release of
   # the Substrate writes from OpenBao (generatedSecrets below).
@@ -320,7 +328,10 @@ gvisor:
 # Born once in OpenBao by the secrets library (platform/secrets-lib) and written
 # as a Secret, because the object store, its bucket Job and the node agent read
 # the key only from environment variables
-# (scripts/secret-guard-baselines/secret-object-register.yaml). Rendered with
+# (scripts/secret-guard-baselines/secret-object-register.yaml). The mounted copy is
+# for the Job agent-snapshot-key (templates/agent-snapshot-key-job.yaml), which
+# registers the narrower key of the controller that removes snapshots; its
+# ServiceAccount is the release's, <release>-secrets-birth. Rendered with
 # the Substrate (templates/generated-secrets.yaml).
 generatedSecrets:
   kagent-rustfs-credentials:
@@ -330,12 +341,16 @@ generatedSecrets:
     length: 32
     # Each region's Substrate has its own object store.
     sharedAcrossRegions: false
+    mountedCopies:
+      - serviceAccount: substrate-secrets-birth
     template:
       type: Opaque
       labels:
         catalyst.openova.io/blueprint: bp-kagent
         catalyst.openova.io/component: kagent
       data:
+        # What the birth Job of the mounted copy reads.
+        password: "{{ .password }}"
         AWS_ACCESS_KEY_ID: "substrate-store"
         AWS_SECRET_ACCESS_KEY: "{{ .password }}"
 
@@ -347,3 +362,24 @@ global:
   # The stage of OpenBao's listener, which chooses the address the Job dials
   # (secrets-lib, openova.openbao.address); the kit slot passes the Sovereign's.
   openbaoListenerStage: ""
+
+# The admission policy on ate-system (templates/namespace-admission.yaml), in the
+# release that renders the CRDs. What it admits is what this chart installs: the
+# worker by workerPool.image, each part by its own image value above. Here is
+# only what no other value says.
+namespaceAdmission:
+  # The installation's own registry, allowed beside the one of the image values:
+  # an Organization's release takes its images there after the cutover. Empty
+  # adds none.
+  ownRegistryHost: ""
+  # Digests of earlier worker images. When workerPool.image.digest moves, the one
+  # before it is written here until every Organization's release runs the new one:
+  # without it a worker of the old one is not started again. The guard
+  # tools/guards/cmd/worker-image-moves holds it. A digest leaves the list in a
+  # change that does not move the image.
+  previousWorkerDigests: []
+  # The database operator (bp-cnpg): the account that writes the database's Pods
+  # and Jobs, and its image, which their init container runs.
+  databaseOperator:
+    account: system:serviceaccount:cnpg-system:cnpg-cloudnative-pg
+    repository: proxy-ghcr/cloudnative-pg/cloudnative-pg

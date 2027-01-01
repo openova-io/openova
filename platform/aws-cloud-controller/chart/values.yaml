@@ -43,7 +43,8 @@ aws-cloud-controller-manager:
     # type LoadBalancer) is not in this list, so it never starts: the
     # platform's front doors are served directly. The node-lifecycle
     # controller is not in it either: it deletes a Node whose machine it
-    # cannot find. The controller finds its cluster id in the tags of its own
+    # cannot find; slot 55e adds it in a region with a node pool that sizes
+    # itself. The controller finds its cluster id in the tags of its own
     # machine; the pack tags every machine and the public table with it. On a
     # machine without that tag it runs without a cluster id instead of
     # exiting; on a tagged machine this option is not read.
