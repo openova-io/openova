@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,6 +68,11 @@ func appEvent(day int, apply func(*store.Tables, context.Context, string, string
 
 const refused = "install without a broker"
 
+// paidChange is a change order that waits for its outcome.
+func paidChange() *store.PendingOrder {
+	return &store.PendingOrder{OrderID: "o-2", Bought: ordered("o-2"), AskedAt: eventDays}
+}
+
 // operations are all changes that the service makes.
 var operations = []operation{
 	{"edit", func(ctx context.Context, s *store.Tables, id string, _ *store.Tenant) (any, error) {
@@ -89,6 +95,37 @@ var operations = []operation{
 			Edit:     func(o *store.Tenant) error { o.BeginAppRequest("installing", "app-3"); return nil },
 			Announce: func(context.Context, store.Events, *store.Tenant) error { return errNo },
 		}))
+	}},
+	{"offer a paid change", func(ctx context.Context, s *store.Tables, id string, _ *store.Tenant) (any, error) {
+		return answer(s.Change(ctx, id, store.Change{
+			Edit: func(o *store.Tenant) error {
+				if o.OrderID == "o-2" || slices.Contains(o.WithdrawnOrders, "o-2") {
+					return errNo
+				}
+				o.PendingOrder = paidChange()
+				return nil
+			},
+			Announce: func(ctx context.Context, out store.Events, o *store.Tenant) error {
+				return event(ctx, out, "tenant.order_applied", o)
+			},
+		}))
+	}},
+	{"the paid change is in force", func(ctx context.Context, s *store.Tables, id string, _ *store.Tenant) (any, error) {
+		return answer(s.Change(ctx, id, store.Change{Edit: func(o *store.Tenant) error {
+			if !o.OrderEnded("o-2", "", eventDays) {
+				return errNo
+			}
+			return nil
+		}}))
+	}},
+	{"withdraw the paid change", func(ctx context.Context, s *store.Tables, id string, _ *store.Tenant) (any, error) {
+		return answer(s.Change(ctx, id, store.Change{Edit: func(o *store.Tenant) error {
+			if !o.OrderPending("o-2") || !o.PendingOrder.Ended {
+				return errNo
+			}
+			o.WithdrawOrder("o-2")
+			return nil
+		}}))
 	}},
 	{"delete", func(ctx context.Context, s *store.Tables, id string, _ *store.Tenant) (any, error) {
 		return answer(s.Change(ctx, id, store.Change{
@@ -160,12 +197,16 @@ var operations = []operation{
 
 // states are where a pair starts. Between them every operation finds one in
 // which it writes.
-var states = []string{"pending_payment", "not announced", "active", "failed", "deleted"}
+var states = []string{"pending_payment", "not announced", "active", "a paid change failed", "failed", "deleted"}
 
 func startIn(ctx context.Context, s *store.Tables, state string) (string, error) {
 	o := &store.Tenant{Slug: "example", Name: "Example", OwnerID: "owner-1", OwnerEmail: "first@example.com", Status: state, Apps: []string{"app-1"}}
 	if state == "not announced" {
 		o.Status = "pending_payment"
+	}
+	if state == "a paid change failed" {
+		o.Status, o.PendingOrder = "active", paidChange()
+		o.PendingOrder.Ended, o.PendingOrder.Failure = true, "no room"
 	}
 	if err := s.CreateOwned(ctx, o); err != nil {
 		return "", err
