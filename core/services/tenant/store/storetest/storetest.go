@@ -27,6 +27,8 @@ type Subject struct {
 	Sent func(t *testing.T) []string
 	// SetClock gives the store another clock, before its first use.
 	SetClock func(now func() time.Time)
+	// Pause lets the time of the machine go on by some milliseconds.
+	Pause func()
 }
 
 const (
@@ -124,8 +126,12 @@ func edit(t *testing.T, s Subject, id string, with func(*store.Tenant)) *store.T
 	return o
 }
 
-func publish(ctx context.Context, out store.Events, eventType string, o *store.Tenant) error {
-	e, err := events.NewEvent(eventType, "tenant-service", o.ID, map[string]string{"tenant_id": o.ID, "status": o.Status})
+// said is what the events of these tests say about the Organization.
+func said(o *store.Tenant) map[string]string {
+	return map[string]string{"tenant_id": o.ID, "status": o.Status}
+}
+
+func publish(ctx context.Context, out store.Events, e *events.Event, err error) error {
 	if err != nil {
 		return err
 	}
@@ -134,7 +140,10 @@ func publish(ctx context.Context, out store.Events, eventType string, o *store.T
 
 // announce sends the events of a launch as the service does.
 func announce(s Subject) store.Announce {
-	return func(ctx context.Context, o *store.Tenant) error { return publish(ctx, s.Events(), "tenant.created", o) }
+	return func(ctx context.Context, o *store.Tenant) error {
+		e, err := events.NewEvent("tenant.created", "tenant-service", o.ID, said(o))
+		return publish(ctx, s.Events(), e, err)
+	}
 }
 
 func noBroker(context.Context, *store.Tenant) error { return errBroker }
@@ -310,7 +319,8 @@ func theEventsOfAChange(t *testing.T, s Subject) {
 		if written.AppStates[app] != "installing" {
 			t.Errorf("the events are sent for %+v", written)
 		}
-		return publish(ctx, out, "tenant.app_install_requested", written)
+		e, err := events.NewEvent("tenant.app_install_requested", "tenant-service", o.ID, said(written))
+		return publish(ctx, out, e, err)
 	})
 	must(t, err)
 	is(t, "the state", got.AppStates[app], "installing")
@@ -324,7 +334,11 @@ func theEventsOfAChange(t *testing.T, s Subject) {
 	for name, send := range map[string]func(context.Context, store.Events, *store.Tenant) error{
 		"the broker refuses": func(context.Context, store.Events, *store.Tenant) error { return errBroker },
 		"an unknown event": func(ctx context.Context, out store.Events, written *store.Tenant) error {
-			return publish(ctx, out, "tenant.changed", written)
+			e, err := events.NewEvent("tenant.created", "tenant-service", written.ID, said(written))
+			if err == nil {
+				e.Type = "tenant.changed"
+			}
+			return publish(ctx, out, e, err)
 		},
 	} {
 		got, err := install(s, other.ID, send)
@@ -449,7 +463,8 @@ func anOrganizationIsRemoved(t *testing.T, s Subject) {
 	_, err = s.Change(t.Context(), o.ID, store.Change{
 		Edit: func(o *store.Tenant) error { o.Status, o.LaunchGivenUp = deleted, true; return nil },
 		Announce: func(ctx context.Context, out store.Events, written *store.Tenant) error {
-			return publish(ctx, out, "tenant.deleted", written)
+			e, err := events.NewEvent("tenant.deleted", "tenant-service", written.ID, said(written))
+			return publish(ctx, out, e, err)
 		},
 	})
 	must(t, err)
@@ -681,7 +696,7 @@ func aLaunchAgain(t *testing.T, s Subject) {
 		must(t, err)
 		is(t, "ended", ended, true)
 		is(t, "the reason", read(t, s, o.ID).FailureReason, "no room")
-		time.Sleep(2 * time.Millisecond) // the documents take the mark from the clock
+		s.Pause() // the documents take the mark from the clock
 	}
 }
 
@@ -729,7 +744,7 @@ func theOwnerIsCorrected(t *testing.T, s Subject) {
 	stored := read(t, s, o.ID)
 	is(t, "the address after it", stored.OwnerEmail, "second@example.com")
 	is(t, "the status after it", stored.Status, failed)
-	time.Sleep(2 * time.Millisecond)
+	s.Pause()
 
 	got, err = s.CorrectOwner(t.Context(), stored, "third@example.com", purchase("o-1"), statuses, announce(s))
 	must(t, err)
@@ -751,7 +766,7 @@ func slugs(all []store.Tenant) string {
 func theLists(t *testing.T, s Subject) {
 	for _, slug := range []string{"cherry", "apple", "berry"} {
 		create(t, s, slug, active)
-		time.Sleep(3 * time.Millisecond) // the order of the creation is a time
+		s.Pause() // the order of the creation is a time
 	}
 	over := create(t, s, "over", deleted)
 	guest := &store.Tenant{Slug: "guest", Name: "Example guest", OwnerID: "somebody", Status: active}

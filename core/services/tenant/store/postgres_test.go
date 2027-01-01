@@ -93,6 +93,7 @@ func TestTheTablesPassTheTestsOfEveryStore(t *testing.T) {
 		return storetest.Subject{
 			Organizations: s.Organizations(nil),
 			SetClock:      s.SetClock,
+			Pause:         func() { time.Sleep(3 * time.Millisecond) },
 			Sent: func(t *testing.T) []string {
 				var types []string
 				for _, subject := range column(t, db, `SELECT subject FROM event_outbox ORDER BY created_at`) {

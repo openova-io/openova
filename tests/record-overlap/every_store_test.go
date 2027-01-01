@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -34,6 +35,7 @@ func TestTheDocumentsPassTheTestsOfEveryStore(t *testing.T) {
 		return storetest.Subject{
 			Organizations: s.Organizations(broker),
 			SetClock:      s.SetClock,
+			Pause:         func() { time.Sleep(3 * time.Millisecond) },
 			Sent: func(*testing.T) []string {
 				broker.mu.Lock()
 				defer broker.mu.Unlock()
