@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T03:00:03Z` |
+| Last refreshed | `2027-01-01T03:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-01T03:11 | [#12036](https://github.com/openova-io/openova/pull/12036) | #7087 | fix(catalog): the new chart of the capability images is regi |
 | 2027-01-01T02:12 | [#12035](https://github.com/openova-io/openova/pull/12035) | #6867 | fix(chargeback): the contracts page test holds its own day |
 | 2027-01-01T01:52 | [#12030](https://github.com/openova-io/openova/pull/12030) | #11596 | fix(cutover): the images a Sovereign copies, its snapshots a |
 | 2027-01-01T00:19 | [#12029](https://github.com/openova-io/openova/pull/12029) | #11975 | fix(billing): the checkout compares the currency too; the co |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T21:37 | [#11975](https://github.com/openova-io/openova/pull/11975) | #7087 | fix(billing): an order is taken only at the total the custom |
 | 2026-12-31T20:31 | [#11972](https://github.com/openova-io/openova/pull/11972) | #7087 | fix(tenant): the record of an Organization's applications fo |
 | 2026-12-31T17:28 | [#11971](https://github.com/openova-io/openova/pull/11971) | #7087 | test(gate): two tests judge by what happened and not by when |
-| 2026-12-31T20:42 | [#11967](https://github.com/openova-io/openova/pull/11967) | #7087 | fix(auth): a sign-in code opens one session |
 
 ---
 
