@@ -206,8 +206,9 @@ realm is ready, and the chart takes it from there. The release carries the regis
 the bridge of the platform makes the client `<namespace>-<release>` in that realm and hands its secret over as the
 Secret `<release>-oidc`. The platform takes 63 characters for a client: a longer name is cut and ends in a short sum of the whole. It looks every minute, and the pods of `web` and `admin` wait for the Secret, well within the
 15 minutes that the platform gives an installation. If the bridge refuses the registration, an event in the namespace
-says why, the two never start, and the installation fails: it does not come up without its sign-in. An Organization
-whose realm is not ready gets ioGrid without this sign-in, and the sign-in by itself as soon as it is.
+says why, the two never start, and the installation fails: it does not come up without its sign-in. While the
+realm is still being set up, the first installation waits for it (`spec.sso.waitForRealm` of the Blueprint). An
+Organization whose realm is switched off gets ioGrid without this sign-in, and the sign-in by itself once it has a realm.
 
 **By hand** nobody writes that, and a release has five minutes unless one says more. So it takes two steps in the
 values of the chart, and `signIn.issuer` always wins over the platform's:

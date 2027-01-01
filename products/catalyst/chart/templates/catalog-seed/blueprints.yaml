@@ -2731,6 +2731,10 @@ spec:
     url: oci://ghcr.io/openova-io
     chart: bp-iogrid
     version: 0.1.0
+  sso:
+    realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
+    protocolMapper: oidc
+    waitForRealm: true
   topology:
     supported: [singleton]
     defaults:
