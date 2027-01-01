@@ -78,16 +78,21 @@ type resolvedEndpoint struct {
 	Hostname          string `json:"hostname"`
 	Port              int    `json:"port,omitempty"`
 	Protocol          string `json:"protocol,omitempty"`
-	TLS               bool   `json:"tls,omitempty"`
+	TLS               bool   `json:"tls"`
 	Visibility        string `json:"visibility,omitempty"`
 	LaunchDefault     bool   `json:"launchDefault,omitempty"`
-	SSOEnabled        bool   `json:"ssoEnabled,omitempty"`
+	SSOEnabled        bool   `json:"ssoEnabled"`
 	SSOInitPath       string `json:"ssoInitPath,omitempty"`
 	SSOShim           bool   `json:"ssoShim,omitempty"`
 	Status            string `json:"status"`
 	CertificateStatus string `json:"certificateStatus,omitempty"`
 	LaunchURL         string `json:"launchURL,omitempty"`
 }
+
+// endpointStatusUnknown is the status of a declared endpoint whose hostname
+// resolves: nothing here reads its route or its certificate, so whether it
+// answers is not known.
+const endpointStatusUnknown = "Unknown"
 
 // endpointStatusUnresolved — #5389. The Blueprint's hostnameTemplate could
 // not be fully substituted (unknown token, or a token that substituted to the
@@ -1434,10 +1439,9 @@ func blueprintHasUserUIEndpoint(bp *blueprintMeta) bool {
 }
 
 // resolveEndpoints joins Blueprint.spec.endpoints with per-instance
-// hostname template evaluation. Status defaults to Ready (the
-// application-controller's per-cluster Helm reconciler is the actual
-// source of truth; for the first cut we always answer Ready for an
-// existing Application).
+// hostname template evaluation. Status is Unknown: this join reads the
+// declaration, not the route behind it. Only an unresolved template is a
+// finding of its own.
 //
 // With confined the list is the Organization's own: an endpoint whose address
 // is not under orgDomain is the installation's and is left out, and the launch
@@ -1479,7 +1483,7 @@ func (h *Handler) resolveEndpoints(target launchapp.Target, bp *blueprintMeta, o
 			SSOEnabled:       ep.SSOEnabled,
 			SSOInitPath:      ep.SSOInitPath,
 			SSOShim:          ep.SSOShim,
-			Status:           "Ready",
+			Status:           endpointStatusUnknown,
 		}
 		if hostErr != nil {
 			// #5389 fail-loud: an unresolved template must NOT be published

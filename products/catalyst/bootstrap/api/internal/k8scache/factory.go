@@ -150,14 +150,15 @@ type Config struct {
 	// this directory. Empty disables snapshot+hydrate (tests).
 	SnapshotDir string
 
-	// SnapshotInterval — how often each (cluster, kind) Indexer is
-	// serialised to disk. Defaults to 60s. Tests override to a
+	// SnapshotInterval — how often each (cluster, kind) Indexer that
+	// changed is serialised to disk; the file of an unchanged one only
+	// gets a new modification time. Defaults to 60s. Tests override to a
 	// smaller value for deterministic exercise.
 	SnapshotInterval time.Duration
 
-	// SnapshotMaxAge — snapshots older than this are dropped on
-	// startup (i.e. the factory does a full LIST instead of
-	// hydrating). Defaults to 1h per the issue spec.
+	// SnapshotMaxAge — snapshots whose file is older than this (its
+	// modification time) are dropped on startup (i.e. the factory does a
+	// full LIST instead of hydrating). Defaults to 1h per the issue spec.
 	SnapshotMaxAge time.Duration
 
 	// Resync — informer resync period. Defaults to 0 (event-driven
@@ -359,6 +360,10 @@ type clusterState struct {
 	synced          map[string]bool                      // keyed by Kind.Name
 	lastEventAt     map[string]time.Time                 // keyed by Kind.Name
 	lastEventLock   sync.RWMutex
+	// snapshotCurrent holds the Kind.Name of every kind whose snapshot file
+	// holds what the Indexer holds. A missing name means "write it", so a
+	// new clusterState or a new kind writes every file once.
+	snapshotCurrent sync.Map
 
 	// stop — per-cluster shutdown channel passed into
 	// dynamicinformer.Factory.Start. Closing it tears down every
@@ -1763,6 +1768,7 @@ func (f *Factory) runSyncWatcher(ctx context.Context, cs *clusterState, infs map
 // fallback so a slow SSE consumer never wedges the informer
 // goroutine. Metric `informer_event_drops_total` increments on drop.
 func (f *Factory) dispatch(cs *clusterState, k Kind, t EventType, obj any) {
+	cs.markSnapshotChanged(k.Name)
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		f.log.Warn("k8scache: dispatch received non-unstructured obj",

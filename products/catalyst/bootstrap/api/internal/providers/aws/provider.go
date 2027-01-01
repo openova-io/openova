@@ -280,7 +280,7 @@ func (p *Provider) ListServers(context.Context, string, string, providers.Provid
 // service. Status 200 accepts the key; 401 or 403 is the cloud refusing it;
 // any other answer, or none, is an error naming what happened.
 func (p *Provider) ValidateCreds(ctx context.Context, creds providers.ProviderCreds) error {
-	status, body, err := p.callerIdentity(ctx, creds)
+	status, body, _, err := p.callerIdentity(ctx, creds)
 	if err != nil {
 		return err
 	}
@@ -295,27 +295,31 @@ func (p *Provider) ValidateCreds(ctx context.Context, creds providers.ProviderCr
 }
 
 // callerIdentity sends one GetCallerIdentity signed with creds and returns
-// the status and the first 4096 bytes of the answer.
-func (p *Provider) callerIdentity(ctx context.Context, creds providers.ProviderCreds) (status int, body []byte, err error) {
+// the status, the first 4096 bytes and the Date of the answer. at is zero when
+// the answer carries no Date that can be read.
+func (p *Provider) callerIdentity(ctx context.Context, creds providers.ProviderCreds) (status int, body []byte, at time.Time, err error) {
 	c, err := credentialsOf(creds)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, at, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.sts()+"/", nil)
 	if err != nil {
-		return 0, nil, fmt.Errorf("aws: build the identity request: %w", err)
+		return 0, nil, at, fmt.Errorf("aws: build the identity request: %w", err)
 	}
 	req.URL.RawQuery = canonicalQuery(stsQuery)
 	if _, err := sign(req, nil, c, stsRegion, stsService, p.now()); err != nil {
-		return 0, nil, err
+		return 0, nil, at, err
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("aws: the security token service did not answer: %w", err)
+		return 0, nil, at, fmt.Errorf("aws: the security token service did not answer: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return resp.StatusCode, body, nil
+	if d, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+		at = d
+	}
+	return resp.StatusCode, body, at, nil
 }
 
 // snippet returns the first 200 bytes of body on one line, for an error.

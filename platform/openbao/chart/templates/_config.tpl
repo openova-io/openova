@@ -616,7 +616,9 @@ account sovereign-ops, role sovereign-ops): writes and reads the hand-over
 inputs below catalyst/tofu/ and the cloud credentials below catalyst/cloud/ of
 the legacy prefix, reads the hand-over archive and deletes it (its metadata,
 so every version): the index, and the parts below it, which it may list to find
-those of an earlier hand-over (SOV-655). It deletes the metadata, so every
+those of an earlier hand-over (SOV-655). OpenBao judges a list of the folder
+by the rule of the same name without the slash, so the index's own rule holds
+that right (SOV-661). It deletes the metadata, so every
 version, of the four entries below catalyst/cloud/ that hold an ended cloud key
 or a copy of the one in use (ADR-0060, step 11): an entry that is only written
 over stays readable as an older version. No other list, no other value. Not the human group sovereign-ops
@@ -652,7 +654,7 @@ path "{{ .kv }}/data/catalyst/tofu-phase0-archive" {
   capabilities = ["read"]
 }
 path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive" {
-  capabilities = ["read", "delete"]
+  capabilities = ["read", "list", "delete"]
 }
 path "{{ .kv }}/data/catalyst/tofu-phase0-archive/*" {
   capabilities = ["read"]

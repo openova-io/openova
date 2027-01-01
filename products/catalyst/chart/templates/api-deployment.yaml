@@ -31,13 +31,7 @@ notification service sends the sign-in codes for other mailboxes there. One that
 offers a service itself keeps only the address of its own, to register the
 Sovereigns it creates. */}}
 {{- $notification := .Values.catalystApi.notification }}
-{{- $parentNotify := "" }}
-{{- if and $notification.parentURL (eq ($notification.mailMode | default "local") "local") (not $notification.offerDomain) }}
-{{- if not (regexMatch `^https://[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$` $notification.parentURL) }}
-{{- fail (printf "catalystApi.notification.parentURL %q is not https://<host>, without port, path or closing slash" $notification.parentURL) }}
-{{- end }}
-{{- $parentNotify = $notification.parentURL }}
-{{- end }}
+{{- $parentNotify := include "catalyst.parentNotify" . }}
 {{- if $janitor.destructive }}
 {{- if not (trim (toString ($janitor.activeDeploymentIds | default ""))) }}
 {{- fail "catalystApi.janitor.destructive=true requires a non-empty catalystApi.janitor.activeDeploymentIds — arming the janitor's cloud-resource deletes with no explicit protect-list leaves the live Sovereign's survival dependent on status inference alone (#4466). Set activeDeploymentIds to the deployment id(s) that must never be reaped, or leave destructive unset for log-only mode." }}
@@ -2035,6 +2029,12 @@ spec:
             - name: access-disposition
               mountPath: /var/run/secrets/access-disposition
               readOnly: true
+            # vm-migration-token (SEC-639) — this Pod's own service-account
+            # token of audience vm-migration: the Bearer of the machine list
+            # of a migration source (IdentityFile in internal/migration).
+            - name: vm-migration-token
+              mountPath: /var/run/secrets/vm-migration
+              readOnly: true
             # notification-token (ADR-0044) — this Pod's own service-account
             # token of audience notification: the Bearer catalyst-api calls
             # this Sovereign's notification service with
@@ -2143,6 +2143,14 @@ spec:
             sources:
               - serviceAccountToken:
                   audience: access-disposition
+                  expirationSeconds: 3600
+                  path: token
+        # vm-migration-token (SEC-639) — see its volumeMount above.
+        - name: vm-migration-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: vm-migration
                   expirationSeconds: 3600
                   path: token
         # notification-token (ADR-0044) — see its volumeMount above.

@@ -1289,7 +1289,8 @@ catalystApi:
     # local and no offerDomain, catalyst-api sends the sign-in codes for
     # mailboxes outside its own mail server there, with a projected token of the
     # audience <parentURL>/callers/<global.sovereignSelfDeploymentId>
-    # (ADR-0045). "" keeps every code on the own mail server.
+    # (ADR-0045), and auth hands it the storefront's codes (ADR-0056). ""
+    # keeps every code on the own mail server.
     parentURL: ""
     mailMode: local
   # The model gateway this Sovereign offers to the ones it creates (ADR-0055;
@@ -2844,7 +2845,7 @@ intentLock:
     # MachineRun are written by the machine controller and are not locked.
     machine-ops:
       - apiGroup: machines.openova.io
-        resources: [machinesources, maintenancewindows, patchpolicies, scanpolicies, hardeningbaselines, testscopes, machineimages]
+        resources: [machinesources, maintenancewindows, patchpolicies, scanpolicies, hardeningbaselines, testscopes]
     # The composite resources of bp-crossplane-claims that are born in Git.
     # Crossplane writes spec.crossplane of each (the Composition it chose,
     # the resources it composed); policy.yaml admits that writer for that

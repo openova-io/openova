@@ -59,6 +59,10 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller"
 )
 
+// CallerAudience is the audience of the ServiceAccount token the agent-token
+// route takes: a token made for another service gets no agent token (SEC-639).
+const CallerAudience = "catalyst-agent-tokens"
+
 const (
 	// CallersEnv names the workloads that may ask for a token: a JSON list
 	// of Caller. The chart sets it from the value agentTokens.callers.
@@ -428,7 +432,7 @@ func (t *Tokens) HandleIssue(w http.ResponseWriter, r *http.Request) {
 			core = c
 		}
 	}
-	user, err := sacaller.Validate(r.Context(), core, bearer)
+	user, err := sacaller.Validate(r.Context(), core, CallerAudience, bearer)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "token-review-failed", err.Error())
 		return

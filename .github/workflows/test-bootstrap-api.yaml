@@ -78,6 +78,9 @@ name: Test — Bootstrap API (Go)
 # The record of ended sessions that every route of the API asks is a package of
 # the services' shared module (ACC-625):
 #   core/services/shared/**
+# The test of cmd/api that removes a support session's administrator runs
+# against the Keycloak version the chart pins (SEC-638):
+#   platform/keycloak/chart/values.yaml
 on:
   push:
     paths:
@@ -105,6 +108,7 @@ on:
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'docs/contracts/sovereign-parent-access.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
+      - 'platform/keycloak/chart/values.yaml'
       - 'platform/nats-jetstream/chart/values.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
       - 'platform/stalwart-tenant/blueprint.yaml'
@@ -258,5 +262,64 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # TestIntegrationARemovedAdministratorLeavesNoSupportSession FAILS when CI
+      # is set and KEYCLOAK_IT_URL is not. build-organization-controller.yaml
+      # starts Keycloak the same way and explains the network choice; two jobs
+      # may share the host's network, so name and port differ per run.
+      - name: Start the pinned Keycloak
+        run: |
+          set -euo pipefail
+          tag="$(yq -r '.keycloak.image.tag' "$GITHUB_WORKSPACE/platform/keycloak/chart/values.yaml")"
+          version="${tag%%-*}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the Keycloak version cannot be read from the chart's tag '${tag}'"
+            exit 1
+          fi
+          secret="$(openssl rand -hex 24)"
+          echo "::add-mask::${secret}"
+          name="kc-it-api-${GITHUB_RUN_ID}"
+          echo "KC_IT_CONTAINER=${name}" >> "$GITHUB_ENV"
+          # Below the ports the kernel gives to outgoing connections (32768 on).
+          port=$((20000 + GITHUB_RUN_ID % 10000))
+          net=host
+          if docker inspect --type container "$(hostname)" > /dev/null 2>&1; then
+            net="container:$(hostname)"
+          fi
+          kc_fail() {
+            echo "::error::$1 (network ${net}, port ${port})"
+            docker logs --tail 60 "$name" 2>&1 || true
+            exit 1
+          }
+          docker rm -f -v "$name" > /dev/null 2>&1 || true
+          docker run -d --name "$name" --network "$net" \
+            -e KC_BOOTSTRAP_ADMIN_CLIENT_ID=it-admin -e KC_BOOTSTRAP_ADMIN_CLIENT_SECRET="$secret" \
+            "quay.io/keycloak/keycloak:${version}" start-dev --http-port="$port" --http-host=127.0.0.1 > /dev/null ||
+            kc_fail "the Keycloak container does not start"
+          # A loaded runner may need minutes: start-dev builds first.
+          SECONDS=0
+          until curl -fsS -o /dev/null "http://127.0.0.1:${port}/realms/master" 2> /dev/null; do
+            [ "$(docker inspect -f '{{.State.Running}}' "$name" 2> /dev/null)" = true ] ||
+              kc_fail "the Keycloak container ended after ${SECONDS}s, before it answered"
+            [ "$SECONDS" -lt 540 ] || kc_fail "Keycloak did not answer within ${SECONDS}s"
+            sleep 3
+          done
+          echo "Keycloak ${version} answered after ${SECONDS}s"
+          # Its bootstrap admin client must be reachable on loopback only: every
+          # listener (state 0A) on the port is 127.0.0.1, ::1 or ::ffff:127.0.0.1.
+          hex="$(printf '%04X' "$port")"
+          listeners="$({ cat /proc/net/tcp /proc/net/tcp6 2> /dev/null || true; } | awk -v p=":${hex}" '$4 == "0A" && substr($2, length($2) - 4) == p { print substr($2, 1, length($2) - 5) }')"
+          if [ -z "$listeners" ] || grep -qvxE '0100007F|00000000000000000000000001000000|0000000000000000FFFF00000100007F' <<< "$listeners"; then
+            kc_fail "Keycloak must listen on loopback only, not on: ${listeners:-nothing}"
+          fi
+          {
+            echo "KEYCLOAK_IT_URL=http://127.0.0.1:${port}"
+            echo "KEYCLOAK_IT_CLIENT_ID=it-admin"
+            echo "KEYCLOAK_IT_CLIENT_SECRET=${secret}"
+          } >> "$GITHUB_ENV"
+
       - name: Run unit + integration tests
         run: go test -race -count=1 -timeout "$GO_TEST_TIMEOUT" ./...
+
+      - name: Remove the Keycloak
+        if: always()
+        run: docker rm -f -v "${KC_IT_CONTAINER:-none}" > /dev/null 2>&1 || true

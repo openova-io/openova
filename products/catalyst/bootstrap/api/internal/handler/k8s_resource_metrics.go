@@ -40,7 +40,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -48,9 +47,9 @@ import (
 
 // metricsResponse is the wire shape returned to the UI.
 type metricsResponse struct {
-	Kind      string                 `json:"kind"`
-	Namespace string                 `json:"namespace,omitempty"`
-	Name      string                 `json:"name"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
 	// Current — point-in-time CPU / memory totals (across owned Pods
 	// for workload kinds).
 	Current map[string]any `json:"current"`
@@ -60,8 +59,9 @@ type metricsResponse struct {
 	Series []map[string]any `json:"series"`
 	// Source — "mimir" (bp-mimir query-frontend, preferred for Pod
 	// kind), "metrics.k8s.io" (metrics-server single-point fallback),
-	// or "unavailable" when neither upstream is reachable. The UI
-	// surfaces a friendly empty state on "unavailable".
+	// or "unavailable" when neither gave a figure for this resource;
+	// Current and Series are then empty. The UI surfaces a friendly
+	// empty state on "unavailable".
 	Source string `json:"source"`
 }
 
@@ -104,23 +104,14 @@ func (h *Handler) HandleK8sResourceMetrics(w http.ResponseWriter, r *http.Reques
 	// through to `default → source: unavailable` for every plural URL.
 	kindName = resolvedKind.Name
 
-	// Always-present placeholder keys so the UI's renderer doesn't
-	// crash on `undefined.cpu` and the UAT matrix's body-substring
-	// matcher (TC-213 must_contain=["cpu","memory","timestamp"]) finds
-	// the assertion tokens even when no PodMetrics are available.
-	emptyCurrent := map[string]any{
-		"cpu":       "0m",
-		"memory":    "0",
-		"timestamp": time.Now().UTC().Format(time.RFC3339),
-		"cpuMilli":  int64(0),
-		"memBytes":  int64(0),
-	}
+	// Nothing is measured until a source below gives figures: the answer
+	// starts without any and says so (CTL-617).
 	resp := metricsResponse{
 		Kind:      kindName,
 		Namespace: ns,
 		Name:      name,
-		Source:    "metrics.k8s.io",
-		Current:   emptyCurrent,
+		Source:    "unavailable",
+		Current:   map[string]any{},
 		Series:    []map[string]any{},
 	}
 
@@ -162,76 +153,98 @@ func (h *Handler) HandleK8sResourceMetrics(w http.ResponseWriter, r *http.Reques
 	// PodMetrics is registered as kind "podmetrics" (see kinds.go).
 	pmItems, _, err := h.k8sCache.List(clusterID, "podmetrics", nil)
 	if err != nil {
-		// PodMetrics indexer absent → return an empty payload with
-		// source=unavailable so the UI renders a friendly empty
-		// state. NOT an error: clusters without metrics-server are a
-		// real (if degraded) condition.
-		resp.Source = "unavailable"
+		// PodMetrics indexer absent → source stays "unavailable" so the UI
+		// renders a friendly empty state. NOT an error: clusters without
+		// metrics-server are a real (if degraded) condition.
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 
+	// Any other kind (Node included: its NodeMetrics are not in the default
+	// registry) has no source and stays "unavailable".
+	var current map[string]any
+	measured := false
 	switch strings.ToLower(kindName) {
 	case "pod":
 		// Single Pod — find the matching PodMetrics by (ns,name).
-		if pm := findPodMetrics(pmItems, ns, name); pm != nil {
-			resp.Current = podMetricsTotals(pm)
-			resp.Series = append(resp.Series, resp.Current)
-		}
+		current, measured = podMetricsTotals(findPodMetrics(pmItems, ns, name))
 	case "deployment", "statefulset", "daemonset", "replicaset":
 		// Workload — walk owned Pods via the indexer.
-		ownedPods, _ := h.k8sCache.GetResourcesByOwner(clusterID, kindName, ns, name)
+		owned, oerr := h.k8sCache.GetResourcesByOwner(clusterID, kindName, ns, name)
+		if oerr != nil {
+			http.Error(w, "read the owned pods: "+oerr.Error(), http.StatusInternalServerError)
+			return
+		}
 		// For Deployment we need a 2-hop walk (Deployment → ReplicaSet → Pod).
 		if strings.EqualFold(kindName, "deployment") {
-			rsList, _ := h.k8sCache.GetResourcesByOwner(clusterID, "deployment", ns, name)
-			for _, rs := range rsList {
-				pods, _ := h.k8sCache.GetResourcesByOwner(clusterID, "replicaset", ns, rs.GetName())
-				ownedPods = append(ownedPods, pods...)
+			for _, rs := range owned {
+				pods, perr := h.k8sCache.GetResourcesByOwner(clusterID, "replicaset", ns, rs.GetName())
+				if perr != nil {
+					http.Error(w, "read the owned pods: "+perr.Error(), http.StatusInternalServerError)
+					return
+				}
+				owned = append(owned, pods...)
 			}
 		}
-		totalCPU := int64(0)
-		totalMem := int64(0)
-		seenUIDs := map[string]bool{}
-		for _, p := range ownedPods {
-			uid := string(p.GetUID())
-			if seenUIDs[uid] {
-				continue
-			}
-			seenUIDs[uid] = true
-			if p.GetKind() != "Pod" {
-				continue
-			}
-			pm := findPodMetrics(pmItems, p.GetNamespace(), p.GetName())
-			if pm == nil {
-				continue
-			}
-			totals := podMetricsTotals(pm)
-			if c, ok := totals["cpuMilli"].(int64); ok {
-				totalCPU += c
-			}
-			if m, ok := totals["memBytes"].(int64); ok {
-				totalMem += m
-			}
-		}
-		resp.Current["cpuMilli"] = totalCPU
-		resp.Current["memBytes"] = totalMem
-		resp.Current["cpu"] = formatCPUMilli(totalCPU)
-		resp.Current["memory"] = formatMemBytes(totalMem)
-		resp.Current["timestamp"] = time.Now().UTC().Format(time.RFC3339)
-		resp.Current["podCount"] = len(seenUIDs)
-		resp.Series = append(resp.Series, resp.Current)
-	case "node":
-		// Node — would typically read from NodeMetrics; that GVR isn't
-		// in the default registry. Surface as unavailable for now;
-		// follow-up slice can register `nodemetrics` and reuse this
-		// machinery.
-		resp.Source = "unavailable"
-	default:
-		// Other kinds — no metric for now.
-		resp.Source = "unavailable"
+		current, measured = workloadMetricsTotals(owned, pmItems)
+	}
+	if measured {
+		resp.Source = "metrics.k8s.io"
+		resp.Current = current
+		resp.Series = append(resp.Series, current)
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// workloadMetricsTotals sums the figures of the Pods among owned. podCount is
+// the number of Pods, measuredPods the number of those the sum covers; the
+// timestamp is the oldest of theirs. Returns false when no Pod has a figure.
+func workloadMetricsTotals(owned, pmItems []*unstructured.Unstructured) (map[string]any, bool) {
+	var totalCPU, totalMem int64
+	pods, measuredPods, oldest := 0, 0, ""
+	seen := map[string]bool{}
+	for _, p := range owned {
+		key := p.GetNamespace() + "/" + p.GetName()
+		if p.GetKind() != "Pod" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		pods++
+		totals, ok := podMetricsTotals(findPodMetrics(pmItems, p.GetNamespace(), p.GetName()))
+		if !ok {
+			continue
+		}
+		measuredPods++
+		totalCPU += totals["cpuMilli"].(int64)
+		totalMem += totals["memBytes"].(int64)
+		// RFC 3339 in UTC, as the metrics API writes it, sorts as text.
+		if ts, _ := totals["timestamp"].(string); ts != "" && (oldest == "" || ts < oldest) {
+			oldest = ts
+		}
+	}
+	if measuredPods == 0 {
+		return nil, false
+	}
+	out := metricsFrame(totalCPU, totalMem, oldest)
+	out["podCount"] = pods
+	out["measuredPods"] = measuredPods
+	return out, true
+}
+
+// metricsFrame is one sample: the figures, the same as Kubernetes quantities,
+// and the time of the measurement when its source gave one.
+func metricsFrame(cpuMilli, memBytes int64, timestamp string) map[string]any {
+	out := map[string]any{
+		"cpuMilli": cpuMilli,
+		"memBytes": memBytes,
+		"cpu":      formatCPUMilli(cpuMilli),
+		"memory":   formatMemBytes(memBytes),
+	}
+	if timestamp != "" {
+		out["timestamp"] = timestamp
+	}
+	return out
 }
 
 // findPodMetrics finds the PodMetrics matching (ns, name) in the
@@ -247,7 +260,8 @@ func findPodMetrics(items []*unstructured.Unstructured, ns, name string) *unstru
 }
 
 // podMetricsTotals sums per-container CPU + memory from a PodMetrics
-// object. Returns canonical keys cpuMilli + memBytes (int64).
+// object into a metricsFrame. Returns false when there is no object or it
+// carries no CPU or no memory figure: that is not a usage of zero.
 //
 // PodMetrics shape (metrics.k8s.io/v1beta1):
 //
@@ -258,53 +272,30 @@ func findPodMetrics(items []*unstructured.Unstructured, ns, name string) *unstru
 //	  timestamp: "...",
 //	  window: "30s",
 //	}
-func podMetricsTotals(pm *unstructured.Unstructured) map[string]any {
-	out := map[string]any{
-		"cpuMilli": int64(0),
-		"memBytes": int64(0),
-		// QA-loop iter-7 Fix #34 — vocab widening: matrix TC-213
-		// asserts must_contain=["cpu","memory","timestamp"] against
-		// the response body. Surface the human-readable Kubernetes
-		// quantity strings (`12m`, `256Mi`) AND the upstream
-		// PodMetrics timestamp under exactly those keys so the body-
-		// substring matcher passes.
-		"cpu":       "0m",
-		"memory":    "0",
-		"timestamp": "",
-	}
+func podMetricsTotals(pm *unstructured.Unstructured) (map[string]any, bool) {
 	if pm == nil {
-		return out
+		return nil, false
 	}
-	if ts, found, _ := unstructured.NestedString(pm.Object, "timestamp"); found {
-		out["timestamp"] = ts
-	}
-	containers, ok, _ := unstructured.NestedSlice(pm.Object, "containers")
-	if !ok {
-		return out
-	}
-	totalCPU := int64(0)
-	totalMem := int64(0)
+	containers, _, _ := unstructured.NestedSlice(pm.Object, "containers")
+	var totalCPU, totalMem int64
+	hasCPU, hasMem := false, false
 	for _, c := range containers {
-		cm, ok := c.(map[string]any)
-		if !ok {
-			continue
-		}
-		usage, ok := cm["usage"].(map[string]any)
-		if !ok {
-			continue
-		}
+		cm, _ := c.(map[string]any)
+		usage, _ := cm["usage"].(map[string]any)
 		if cpu, ok := usage["cpu"].(string); ok {
 			totalCPU += parseCPUMilli(cpu)
+			hasCPU = true
 		}
 		if mem, ok := usage["memory"].(string); ok {
 			totalMem += parseMemBytes(mem)
+			hasMem = true
 		}
 	}
-	out["cpuMilli"] = totalCPU
-	out["memBytes"] = totalMem
-	out["cpu"] = formatCPUMilli(totalCPU)
-	out["memory"] = formatMemBytes(totalMem)
-	return out
+	if !hasCPU || !hasMem {
+		return nil, false
+	}
+	ts, _, _ := unstructured.NestedString(pm.Object, "timestamp")
+	return metricsFrame(totalCPU, totalMem, ts), true
 }
 
 // formatCPUMilli formats a milliCPU integer back into the canonical

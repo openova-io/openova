@@ -15,8 +15,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
@@ -516,6 +518,61 @@ func TestAKillWhoseMachinesCannotBeReadStopsTheJobsAndTriesAgain(t *testing.T) {
 	run := readRun(t, w, "t1")
 	if run.Status.Phase != v1alpha1.RunKilled || len(run.Status.Targets) != 1 || run.Status.Targets[0].Machine != ns+"/vm-1" || run.Status.Targets[0].Outcome != string(runresult.Killed) {
 		t.Fatalf("the next pass left the run %s with %+v", run.Status.Phase, run.Status.Targets)
+	}
+}
+
+// The kill route writes status.killedAt and nothing else, which changes neither the
+// generation nor the annotations of the scope: the scope controller wakes on it and sets
+// Ready to Killed. Its own writes of the rest of the status do not wake it.
+func TestTheScopeControllerWakesOnAKillInTheStatus(t *testing.T) {
+	w := testWorld(t, nil, nightly("UTC"), testScopeObject(nil, nil), osMachine("vm-1"))
+	r := &TestScopeReconciler{RunReconciler: w.runs}
+	step := func(status metav1.ConditionStatus, reason string) {
+		t.Helper()
+		if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Namespace: ns, Name: "web"}}); err != nil {
+			t.Fatal(err)
+		}
+		if c := meta.FindStatusCondition(w.scope().Status.Conditions, ConditionReady); c == nil || c.Status != status || c.Reason != reason {
+			t.Errorf("the scope's condition is %+v; want %s %s", c, status, reason)
+		}
+	}
+	step(metav1.ConditionTrue, scopeReasons[""])
+
+	old := testScopeObject(nil, nil)
+	changed := func(value interface{}, field string) *unstructured.Unstructured {
+		u := old.DeepCopy()
+		if err := unstructured.SetNestedField(u.Object, value, "status", field); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	first, second := changed(rfc(t0), "killedAt"), changed(rfc(t0.Add(time.Minute)), "killedAt")
+	for _, c := range []struct {
+		name     string
+		from, to *unstructured.Unstructured
+		wakes    bool
+	}{
+		{"a first kill", old, first, true},
+		{"a second kill", first, second, true},
+		{"the same status again", first, first.DeepCopy(), false},
+		{"the resolved targets", old, changed(int64(3), "resolvedTargets"), false},
+	} {
+		if got := scopeChanged.Update(event.UpdateEvent{ObjectOld: c.from, ObjectNew: c.to}); got != c.wakes {
+			t.Errorf("%s wakes the scope controller: %t, want %t", c.name, got, c.wakes)
+		}
+	}
+
+	scope := newObject(v1alpha1.TestScopeKind)
+	if err := w.c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "web"}, scope); err != nil {
+		t.Fatal(err)
+	}
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"status":{"killedAt":"`+rfc(t0)+`"}}`))
+	if err := w.c.Status().Patch(context.Background(), scope, patch); err != nil {
+		t.Fatal(err)
+	}
+	step(metav1.ConditionFalse, "Killed")
+	if s := w.scope(); s.Status.KilledAt == nil || !s.Status.KilledAt.Time.Equal(t0) {
+		t.Errorf("the scope records the kill at %v, want %s", s.Status.KilledAt, rfc(t0))
 	}
 }
 

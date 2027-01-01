@@ -39,6 +39,16 @@ type versionedStore interface {
 	remove(ctx context.Context, path string) error
 }
 
+// listingStore is a store that lists the names below a path and removes a path,
+// what the removal of the used custody bundle needs.
+type listingStore interface {
+	store
+	// list returns the names directly below path, a folder's with a slash at its
+	// end, and none when nothing lies there.
+	list(ctx context.Context, path string) ([]string, error)
+	remove(ctx context.Context, path string) error
+}
+
 // errVersion is a write that another writer got to first.
 var errVersion = errors.New("another writer wrote the path first")
 
@@ -122,6 +132,25 @@ func (b *bao) remove(ctx context.Context, path string) error {
 		return nil
 	}
 	return err
+}
+
+func (b *bao) list(ctx context.Context, path string) ([]string, error) {
+	out, err := b.call(ctx, http.MethodGet, kvMount+"/metadata/"+path+"/?list=true", nil)
+	if errors.Is(err, errNoValue) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var v struct {
+		Data struct {
+			Keys []string `json:"keys"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return nil, fmt.Errorf("OpenBao answered the list of %s/metadata/%s with no list: %w", kvMount, path, err)
+	}
+	return v.Data.Keys, nil
 }
 
 func (b *bao) put(ctx context.Context, path string, data map[string]interface{}) error {

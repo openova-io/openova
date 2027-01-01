@@ -25,15 +25,6 @@ spec:
   template:
     metadata:
       annotations:
-        # Auto-roll when the Sovereign SMTP seed flips empty→populated (#4919).
-        # SMTP_* below are secretKeyRef env, frozen by the kubelet at Pod start.
-        # sovereign_smtp_seed.go seeds the relay (mail.openova.io) asynchronously,
-        # so on a fresh prov this Pod can start BEFORE the seed lands →
-        # org-services-secrets is baked correct on the next reconcile but this Pod
-        # keeps stale-empty SMTP env → POST /auth/magic-link silently no-sends the
-        # anonymous signup PIN. This checksum changes when the seed appears,
-        # forcing Flux to roll auth onto the populated env. See _smtp-helpers.tpl.
-        checksum/smtp-config: {{ include "catalyst.orgSmtpChecksum" . | quote }}
         secrets.openova.io/jwt-refresh-secret: {{ $refreshPath | quote }}
       labels:
         policy.cilium.io/enforced: "true"  # Wave 5.121 #2466
@@ -107,34 +98,6 @@ spec:
                 configMapKeyRef:
                   name: org-services-config
                   key: PUBLIC_API_BASE_URL
-            - name: SMTP_HOST
-              valueFrom:
-                secretKeyRef:
-                  name: org-services-secrets
-                  key: SMTP_HOST
-            - name: SMTP_PORT
-              valueFrom:
-                secretKeyRef:
-                  name: org-services-secrets
-                  key: SMTP_PORT
-            - name: SMTP_FROM
-              valueFrom:
-                secretKeyRef:
-                  name: org-services-secrets
-                  key: SMTP_FROM
-            - name: SMTP_USER
-              valueFrom:
-                secretKeyRef:
-                  name: org-services-secrets
-                  key: SMTP_USER
-            - name: SMTP_PASS
-              valueFrom:
-                secretKeyRef:
-                  name: org-services-secrets
-                  key: SMTP_PASS
-            {{- if include "catalyst.orgMailLoginMounted" . }}
-            {{- include "catalyst.orgMailLoginEnv" . | nindent 12 }}
-            {{- end }}
             - name: CORS_ORIGIN
               valueFrom:
                 configMapKeyRef:
@@ -150,6 +113,12 @@ spec:
                 secretKeyRef:
                   name: org-services-secrets
                   key: ADMIN_PASSWORD
+            # The storefront's sign-in code goes to catalyst-api, the one
+            # sender of sign-in codes; this Pod holds no mail login (ADR-0056).
+            - name: CATALYST_API_URL
+              value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080"
+            - name: CATALYST_API_TOKEN_FILE
+              value: /var/run/secrets/catalyst-api/token
           resources:
             requests:
               cpu: 25m
@@ -177,9 +146,9 @@ spec:
             - name: openova-secrets
               mountPath: /var/run/secrets/openova
               readOnly: true
-            {{- if include "catalyst.orgMailLoginMounted" . }}
-            {{- include "catalyst.orgMailLoginMount" . | nindent 12 }}
-            {{- end }}
+            - name: catalyst-api-token
+              mountPath: /var/run/secrets/catalyst-api
+              readOnly: true
       volumes:
         - name: openova-secrets
           csi:
@@ -187,9 +156,14 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: auth
-        {{- if include "catalyst.orgMailLoginMounted" . }}
-        {{- include "catalyst.orgMailLoginVolume" . | nindent 8 }}
-        {{- end }}
+        - name: catalyst-api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  # The one audience internal/signinrelay of catalyst-api takes.
+                  audience: sign-in-codes
+                  expirationSeconds: 3600
 ---
 apiVersion: v1
 kind: Service

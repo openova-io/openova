@@ -67,7 +67,7 @@ func (f *agentFake) wait(_ context.Context, d time.Duration) error {
 func (f *agentFake) kubectl(_ kube.Region, _ context.Context, _ io.Reader, args ...string) ([]byte, error) {
 	f.tokenArgs = append(f.tokenArgs, strings.Join(args, " "))
 	if f.kubectlFails {
-		return nil, errors.New(`[region-a] kubectl -n catalyst-system create token catalyst-conformance --duration=10m: exit status 1: error: failed to create token: serviceaccounts "catalyst-conformance" not found`)
+		return nil, errors.New(`[region-a] kubectl -n catalyst-system create token catalyst-conformance --audience=catalyst-agent-tokens --duration=10m: exit status 1: error: failed to create token: serviceaccounts "catalyst-conformance" not found`)
 	}
 	return []byte("sa.token.of-the-caller\n"), nil
 }
@@ -236,7 +236,7 @@ func TestAgentTokenCheckPasses(t *testing.T) {
 	if got := strings.Join(ids, " "); got != "AIP-G07.1 AIP-G07.2 AIP-G07.3 AIP-G07.4 AIP-G07.5 AIP-G07.6 AIP-G07.7 AIP-G07.8 AIP-G07.9" {
 		t.Fatalf("steps %q", got)
 	}
-	if got := strings.Join(f.tokenArgs, "|"); got != "-n catalyst-system create token catalyst-conformance --duration=10m" {
+	if got := strings.Join(f.tokenArgs, "|"); got != "-n catalyst-system create token catalyst-conformance --audience=catalyst-agent-tokens --duration=10m" {
 		t.Errorf("kubectl calls %q", got)
 	}
 	if len(f.waited) != 1 || f.waited[0] != 90*time.Second {

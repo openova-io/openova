@@ -35,6 +35,7 @@ func TestProbeKeyAnswers(t *testing.T) {
 		{"200: accepted", 200, `{"vpcs":[]}`, true, true},
 		{"401 APIGW.0301, an unknown key: rejected", 401, `{"error_msg":"Incorrect IAM authentication information: ak AKPROBE not exist","error_code":"APIGW.0301"}`, false, true},
 		{"401 APIGW.0301, a wrong project: rejected", 401, `{"error_msg":"Incorrect IAM authentication information: get token error,status:400","error_code":"APIGW.0301"}`, false, true},
+		{"401 APIGW.0301, a wrong secret half: rejected", 401, `{"error_msg":"Incorrect IAM authentication information: verify aksk signature fail","error_code":"APIGW.0301"}`, false, true},
 		{"401 with another code: not known", 401, `{"error_code":"APIGW.0399"}`, false, false},
 		{"404 APIGW.0101, not published: not known", 404, `{"error_msg":"The API does not exist or has not been published in the environment","error_code":"APIGW.0101"}`, false, false},
 		{"403: not known", 403, `{"error_code":"APIGW.0302"}`, false, false},

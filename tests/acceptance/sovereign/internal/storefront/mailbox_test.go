@@ -75,15 +75,15 @@ func (s *imapServer) mailbox(password string) Mailbox {
 
 func TestMailboxReadsTheNewestCode(t *testing.T) {
 	s := &imapServer{box: map[int][2]string{
-		1: {"gate+a@mail.test", "Your login code: 111111\r\n"},
-		2: {"gate+b@mail.test", "Your login code: 222222\r\n"},
-		3: {"gate+a@mail.test", "Your login code: 333333\r\n"},
+		1: {"gate+a@mail.test", "Your sign-in code: 111111\r\n"},
+		2: {"gate+b@mail.test", "Your sign-in code: 222222\r\n"},
+		3: {"gate+a@mail.test", "Your sign-in code: 333333\r\n"},
 	}}
 	code, err := s.mailbox("pw").Code(context.Background(), "gate+a@mail.test")
 	if err != nil || code != "333333" {
 		t.Fatalf("code %q err %v, want 333333", code, err)
 	}
-	want := []string{`a1 LOGIN "gate" "pw"`, "a2 EXAMINE INBOX", `a3 UID SEARCH TO "gate+a@mail.test" SUBJECT "Your login code"`,
+	want := []string{`a1 LOGIN "gate" "pw"`, "a2 EXAMINE INBOX", `a3 UID SEARCH TO "gate+a@mail.test" SUBJECT "sign-in code"`,
 		"a4 UID FETCH 3 BODY.PEEK[TEXT]", "a5 LOGOUT"}
 	if strings.Join(s.got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("commands:\n%s\nwant (read-only, nothing marked seen):\n%s", strings.Join(s.got, "\n"), strings.Join(want, "\n"))
@@ -146,10 +146,11 @@ func TestMailboxChecksTheCertificateAgainstServerName(t *testing.T) {
 
 func TestCodeFrom(t *testing.T) {
 	for body, want := range map[string]string{
-		"Your login code: 123456\r\n": "123456",
-		"<h2 style=\"font-size:22px;\">Your login code</h2><span style=\"color:#3b82f6;\">=\r\n654321</span>": "654321",
-		"Your login code: 12345\r\n":  "",
-		"color:#123456; nothing else": "",
+		"Your sign-in code: 123456\r\n": "123456",
+		"<h2 style=\"font-size:22px;\">Your sign-in code</h2><span style=\"color:#3b82f6;\">=\r\n654321</span>": "654321",
+		"Your OpenOva sign-in code is:\r\n\r\n  123456\r\n":                                                     "123456",
+		"Your sign-in code: 12345\r\n":                                                                          "",
+		"color:#123456; nothing else":                                                                           "",
 	} {
 		if got := CodeFrom(body); got != want {
 			t.Errorf("CodeFrom(%q) = %q, want %q", body, got, want)

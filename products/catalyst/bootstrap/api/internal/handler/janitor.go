@@ -12,21 +12,14 @@
 //   - Cloud-provider resources (ECS, ELB, EIP, NAT, VPC, SG) when tofu
 //     destroy partially failed
 //
-// The CRITICAL failure mode is the kubeconfig — see hw29 fix-forward
-// session 2026-05-27 for the full RCA. On Huawei the public-EIP pool
-// is small, so a wiped Sovereign's old CP EIP gets reassigned to a new
-// Sovereign's CP within hours. The mothership's helmwatch.Bridge keeps
-// trying every stale kubeconfig on every reconcile, presenting OLD CA-
-// signed client certs to the NEW Sovereign's apiserver. That floods the
-// new Sovereign's k3s with x509 cert-auth errors (2619 in 10 min was
-// observed), starves apiserver request budget, kine watch event
-// delivery lags, controller-runtime cached clients on the Sovereign
-// see stale Get results, CNPG operator (and cert-manager, harbor,
-// etc.) hit "AlreadyExists" on Create-after-Get, the cluster wedges
-// forever. Same shape across every PG-backed bootstrap component.
-//
-// Hetzner doesn't show this — IPs aren't aggressively recycled, so
-// stale kubeconfigs hit dead IPs (connection refused, no auth-flood).
+// The CRITICAL failure mode is the kubeconfig (hw29, 2026-05-27). On Huawei
+// the public-EIP pool is small, so a wiped Sovereign's CP EIP goes to a new
+// Sovereign's CP within hours. helmwatch.Bridge keeps trying every stale
+// kubeconfig, presents OLD client certs to the NEW apiserver and floods it
+// with x509 errors (2619 in 10 min): kine watch events lag, cached clients
+// read stale state, operators hit "AlreadyExists" on Create-after-Get and the
+// cluster wedges forever. Hetzner does not recycle IPs that fast: a stale
+// kubeconfig hits a dead IP there.
 //
 // What this janitor does
 // =======================
@@ -36,20 +29,15 @@
 //   2. For each with Status=failed AND age > JanitorFailedMaxAge
 //      (default 24h): PROBE the deployment's cloud inventory FIRST
 //      (#5327). Only when the infra is verifiably GONE: delete
-//      kubeconfig + tofu workdir + record. While the infra is ALIVE
-//      the record + tofu state (the only destroy capability) are
-//      preserved — log-only by default; with
-//      CATALYST_JANITOR_DESTRUCTIVE=true the janitor runs the
-//      canonical cloud destroy (the same providers.CloudProvider.Wipe
-//      steps the wipe handler dispatches) and reaps only after a
-//      verified-gone re-probe. See gateFailedReap.
+//      kubeconfig + tofu workdir + record. While it is ALIVE the record +
+//      tofu state (the only destroy capability) stay; with
+//      CATALYST_JANITOR_DESTRUCTIVE=true the janitor first runs the wipe
+//      handler's cloud destroy and probes again. See gateFailedReap.
 //   3. For each with Status=wiped AND wipedAt > JanitorWipedMaxAge
-//      (default 1h): cascading delete kubeconfig + tofu workdir +
-//      record. A record whose OpenTofu state still names a managed
-//      resource is preserved: its destroy did not end well, and the
-//      state is what a second wipe needs. See keepsState.
-//   4. Walk kubeconfigsDir + tofuDir for orphan files/dirs whose ID
-//      has no matching record in deployments/ — delete the orphan.
+//      (default 1h): delete kubeconfig + tofu workdir + record, but not
+//      while its OpenTofu state still names a managed resource: a second
+//      wipe needs that state. See keepsState.
+//   4. Delete the files/dirs in kubeconfigsDir + tofuDir without a record.
 //
 // By default we DO NOT call cloud-provider destroy here, and nothing else
 // picks up what a reaped failed record leaves (#5327): a prov that failed in
@@ -62,31 +50,21 @@
 // ==============================
 // It does NOT touch deployments with Status in {ready, phase1-watching,
 // provisioning, tofu-applying, flux-bootstrapping, pending, wiping}.
-// It does NOT touch the live in-memory Deployment struct's WipeMutex
-// section — wipe is single-flight via the existing dep.Status="wiping"
-// guard.
 //
 // Configuration knobs (per docs/INVIOLABLE-PRINCIPLES.md #4)
 // ==========================================================
 //   - CATALYST_JANITOR_INTERVAL: time.Duration, default 1h.
 //   - CATALYST_JANITOR_FAILED_MAX_AGE: time.Duration, default 24h.
 //   - CATALYST_JANITOR_WIPED_MAX_AGE: time.Duration, default 1h.
-//   - CATALYST_JANITOR_ENABLED: "false" disables the janitor (e.g.
-//     during a controlled debug session where the operator is mid-RCA
-//     on a failed deployment and doesn't want the record wiped out
-//     from under them).
+//   - CATALYST_JANITOR_ENABLED: "false" disables the janitor (e.g. while
+//     somebody still reads the record of a failed deployment).
 //   - CATALYST_JANITOR_DESTRUCTIVE: "true" arms the cloud-resource sweeps
-//     (EIPs/keypairs/VPCs/EVS) to ACTUALLY delete. Default FALSE → the
-//     sweeps run LOG-ONLY: each pass logs exactly what it WOULD reap
-//     (prefix, resource, reason) but deletes nothing. #4466 — makes
-//     "deletes prod infra" opt-in, not default. The b9f9590b node
-//     self-reap would have surfaced in this log-only window first.
+//     (EIPs/keypairs/VPCs/EVS) to ACTUALLY delete. Default FALSE → LOG-ONLY:
+//     each pass logs what it WOULD reap (prefix, resource, reason) (#4466).
 //   - CATALYST_JANITOR_ACTIVE_DEPLOYMENT_IDS: comma/space-separated
-//     deployment id(s) (or 8-char prefixes) hard-excluded from EVERY
-//     delete path, independent of status inference. #4466 belt-and-
-//     suspenders over the buildActivePrefixes denylist — set this to the
-//     live Sovereign's dep id so cleanup can never reach it even if status
-//     inference regresses.
+//     deployment id(s) (or 8-char prefixes) hard-excluded from EVERY delete
+//     path, whatever status inference says (#4466): set it to the live
+//     Sovereign's dep id, beside the buildActivePrefixes denylist.
 
 package handler
 
@@ -366,12 +344,29 @@ func (t reapTarget) stands(dep *Deployment) bool {
 	return !dep.wipeInFlight && dep.Status == t.Status && dep.FinishedAt.Equal(t.FinishedAt)
 }
 
-// endHold drops the row under the lock in which a wipe and a retry begin: one that began before
-// keeps the record, one that begins after cannot save (store.ErrNotHeld) and starts nothing.
-func (t reapTarget) endHold(h *Handler, dep *Deployment) bool {
-	dep.mu.Lock()
-	defer dep.mu.Unlock()
-	return t.stands(dep) && h.deployments.CompareAndDelete(t.ID, dep)
+var errMoved = errors.New("a wipe or a retry of this deployment has just begun, or its state changed; read it again")
+
+// endHold begins the removal of t, which then ends, also after a restart (notifycallers.Begin), under the lock in which
+// a wipe and a retry begin: one that began before keeps the record (errMoved), one that begins after cannot save
+// (store.ErrNotHeld) and starts nothing. Another row takes the place of dep until the record goes (removeDeployment):
+// without one its clusters count as this Sovereign's own. dep is nil where there is no row.
+func (t reapTarget) endHold(h *Handler, dep *Deployment) error {
+	removing.Lock()
+	defer removing.Unlock()
+	if dep != nil {
+		dep.mu.Lock()
+		defer dep.mu.Unlock()
+		if !t.stands(dep) || !holdsRecord(h, dep) {
+			return errMoved
+		}
+	}
+	if err := notifyRegistrar(h).Begin(t.ID); err != nil {
+		return fmt.Errorf("the removal could not be noted: %w", err)
+	}
+	if dep != nil {
+		h.deployments.CompareAndSwap(t.ID, dep, fromRecord(dep.toRecord()))
+	}
+	return nil
 }
 
 type janitorStats struct {
@@ -393,21 +388,25 @@ type janitorStats struct {
 // comes here only once its cloud was read and holds nothing (gateFailedReap).
 func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 	id, reason := t.ID, t.Reason
-	release, err := removal.Lock(h.store, id)
+	defer lifecycle.LockRelease(id)() // a release and a reap of one child never overlap
+	var req provisioner.Request
+	v, _ := h.deployments.Load(id)
+	dep, _ := v.(*Deployment)
+	if dep != nil && leftToItsWipe(h, id, dep, reason == "failed-too-long") {
+		return errors.New("nothing was reaped: only a wipe removes this deployment")
+	}
+	release, err := lockRemoval(h, id, dep)
 	if err != nil {
 		return fmt.Errorf("nothing was reaped: %w", err)
 	}
 	defer release()
-	var req provisioner.Request
-	v, _ := h.deployments.Load(id)
-	if dep, ok := v.(*Deployment); ok && dep != nil {
-		errMoved := errors.New("nothing was reaped: a wipe or a retry took the record since it was judged")
+	if dep != nil {
 		dep.mu.Lock()
 		stands, owner := t.stands(dep), dep.OwnerEmail
 		req = dep.Request
 		dep.mu.Unlock()
 		if !stands {
-			return errMoved
+			return fmt.Errorf("nothing was reaped: %w", errMoved)
 		}
 		if modelKeyEnds(dep) {
 			if note := endModelKey(h, dep); note != "" {
@@ -419,9 +418,10 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 				return fmt.Errorf("nothing was reaped: the fingerprint of the cloud key could not be kept: %w", err)
 			}
 		}
-		if !t.endHold(h, dep) {
-			return errMoved
-		}
+	}
+	callers := notifyRegistrar(h)
+	if err := t.endHold(h, dep); err != nil {
+		return fmt.Errorf("nothing was reaped: %w", err)
 	}
 	var firstErr error
 	addErr := func(label string, err error) {
@@ -434,9 +434,6 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 	}
 
 	h.Provisioning.End(id) // no run of it is left when its state goes
-	// Kubeconfigs (primary + multi-region secondaries).
-	addErr("remove kubeconfigs", lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()))
-
 	// Tofu workdir, then the directories of any further provider groups.
 	addErr("remove tofu workdir", os.RemoveAll(filepath.Join(tofuWorkDir, id)))
 	groups := provisioner.ProviderGroups(&req)
@@ -445,20 +442,22 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 		addErr("remove tofu workdir "+filepath.Base(dir), os.RemoveAll(dir))
 	}
 
-	// The hold ended above: a writer that still has the deployment saves nothing after this Delete (saveHeld).
-	if h.store != nil {
-		addErr("store delete", h.store.Delete(id))
+	// The kubeconfigs, the clients of every region (helmwatch.Bridge stops connecting) and, last, the record.
+	var again func() error
+	if _, _, err := removeDeployment(h, id); err != nil {
+		addErr("remove kubeconfigs and record", err)
+		again = finishRemoval(h, id)
 	}
-	h.loops.Wake(id) // its standing loops end now
-	notifyRegistrar(h).Remove(id)
-
-	// Eject the clients of every region from k8scache.Factory so
-	// helmwatch.Bridge stops connecting to a kubeconfig that no longer exists.
-	if h.k8sCache != nil {
-		h.k8sCache.RemoveDeployment(id)
-	}
-
+	callers.End(id, again)
 	return firstErr
+}
+
+// leftToItsWipe: the clean-up never touches the installation this API runs on, nor a failed deployment whose wipe was ordered.
+func leftToItsWipe(h *Handler, id string, dep *Deployment, failed bool) bool {
+	dep.mu.Lock()
+	ordered, req := dep.wipeOrder != nil, dep.Request
+	dep.mu.Unlock()
+	return (failed && ordered) || ownRecord(h, id, req)
 }
 
 // gateFailedReap decides whether a "failed-too-long" reap target may proceed
@@ -468,6 +467,7 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 // (DEBUG-BEFORE-WIPE): ungated it left live servers without an owner.
 //
 // Contract (every ambiguity PROTECTS, mirroring cleanGhostRecords):
+//   - a wipe of its own was ordered, or it is this API's Sovereign → false.
 //   - infra GONE → true: today's reap is correct local cleanup.
 //   - a disk left (store.Record.DisksLeft) or a wipe asked and not ended counts as ALIVE.
 //   - infra ALIVE, log-only (default) → false: ONE loud Warn; the record +
@@ -491,16 +491,14 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 	}
 	dep.mu.Lock()
 	status, wipeInFlight, disksLeft, wipeAsked := dep.Status, dep.wipeInFlight, dep.disksLeft, dep.wipeAskedAt != nil
-	req := dep.Request
 	dep.mu.Unlock()
 	if status != "failed" || wipeInFlight {
 		// Status moved since the Range snapshot (operator retry / wipe took
 		// ownership) — this pass must not touch it; next pass re-evaluates.
 		return false
 	}
-	ids, _ := ownDeployment(h)
-	if own := removal.OwnInstallation(ids...); own.ID(id) || own.Request(req) {
-		h.log.Warn("[JANITOR] the failed record is that of this installation: nothing of it is removed", "id", id)
+	if leftToItsWipe(h, id, dep, true) {
+		h.log.Warn("[JANITOR] failed record left alone: it has a wipe of its own, ask that again, or it is the Sovereign this API runs on", "id", id)
 		return false
 	}
 
@@ -531,7 +529,7 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 		destroy = h.destroyFailedDeploymentInfra
 	}
 	// The probe took its time: a hand-over or a retry may have taken the record.
-	_, end, err := beginRemoval(h, dep, removal.ByCleanUp, func() bool { return dep.Status != "failed" || !holdsRecord(h, dep) })
+	_, end, err := beginRemoval(h, dep, removal.ByCleanUp, nil, func() bool { return dep.Status != "failed" || !holdsRecord(h, dep) })
 	if err != nil {
 		h.log.Warn("[JANITOR] failed record not destroyed: its removal could not begin", "id", id, "err", err)
 		return false

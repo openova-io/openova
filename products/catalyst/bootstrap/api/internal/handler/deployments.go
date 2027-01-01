@@ -51,8 +51,10 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/removal"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/retrycall"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wiperesume"
 
 	// Side-effect import: registers every CloudProvider adapter so
 	// providers.Get(...) returns a live value in this package's tests
@@ -140,7 +142,8 @@ type Deployment struct {
 
 	// wipeAskedAt is the first wipe request (docs/adr/0047); see store.Record.
 	wipeAskedAt *time.Time
-	disksLeft   bool // store.Record.DisksLeft
+	wipeOrder   *store.WipeOrder // store.Record.WipeOrder
+	disksLeft   bool             // store.Record.DisksLeft
 
 	// kubeconfigBearerHash — hex-encoded SHA-256 of the 32-byte bearer
 	// token templated into the new Sovereign's cloud-init (issue #183).
@@ -165,6 +168,7 @@ type Deployment struct {
 	OwnerEmail string
 
 	installation lifecycle.InstallationState // which regions hold the installation document (lifecycle.InstallationLoop)
+	archive      lifecycle.ArchiveState      // whether the installation confirmed the hand-over archive (lifecycle.ArchiveLoop)
 
 	retries retrycall.Log // the retry calls of the deployment, gate check FND-G02 (internal/retrycall)
 
@@ -223,16 +227,22 @@ type Deployment struct {
 	regionGate        *crossregion.Verdict
 	crossRegionLanded crossregion.Signal
 
+	meshTold lifecycle.Told // what the ClusterMesh loop told last, in memory
+
 	// wipeInFlight is true while a goroutine of this process removes what the
 	// deployment made, a wipe or the clean-up; removal says which, also in the
 	// record. beginRemoval sets both, guarded by mu. A loaded record starts
-	// without them: its process ended, so it can be wiped again (#5193).
+	// without them: its process ended, and takeUpWipe goes on with its wipe.
 	removal      *store.Removal
 	wipeInFlight bool
 
 	// custody is the record's custody fields (SOV-430): the account, the
 	// hash of the release token, the release. Guarded by mu.
 	custody store.Custody
+	// releaseToken is the release token of a send the child has not confirmed.
+	// The next round sends the same one, so the record gains one hash per start
+	// of the parent and not one per round. It is on no record.
+	releaseToken string
 
 	// lastWipeReport — the most recent wipeResponse produced by an
 	// async wipe purge (#5193), surfaced via State() so GET
@@ -426,12 +436,14 @@ func (d *Deployment) toRecord() store.Record {
 		AdoptedAt:            d.AdoptedAt,
 		WipeAskedAt:          d.wipeAskedAt,
 		Removal:              d.removal,
+		WipeOrder:            d.wipeOrder,
 		DisksLeft:            d.disksLeft,
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
 		RetryCallsSent:       d.retries.Sent(),
 		Custody:              d.custody,
 		Installation:         d.installation.Get(),
+		Archive:              d.archive.Get(),
 	}
 }
 
@@ -483,12 +495,14 @@ func fromRecord(rec store.Record) *Deployment {
 		kubeconfigBearerHash: bearerHashOf(rec),
 		AdoptedAt:            rec.AdoptedAt,
 		wipeAskedAt:          rec.WipeAskedAt,
+		wipeOrder:            rec.WipeOrder,
 		disksLeft:            rec.DisksLeft,
 		OwnerEmail:           rec.OwnerEmail,
 		custody:              rec.Custody,
 	}
 	dep.retries.Set(rec.RetryCalls, rec.RetryCallsSent)
 	dep.installation.Set(rec.Installation)
+	dep.archive.Set(rec.Archive)
 	// A wipe that stopped halfway before the mark existed left only this text.
 	if dep.wipeAskedAt == nil && strings.HasPrefix(rec.Error, wipeNotComplete) {
 		at := dep.FinishedAt
@@ -671,6 +685,104 @@ func takeUpDelegation(h *Handler, dep *Deployment) {
 	}
 }
 
+// takeUpWipe goes on with the wipe a restart broke off. It takes the removal before it returns, so a request after the
+// start is refused as one during any wipe. While another process still holds the removal it waits for the end of that one,
+// and the deployment says so; what that one left counts then, not the copy of the record from before.
+func takeUpWipe(h *Handler, dep *Deployment) {
+	_, end, err := beginRemoval(h, dep, removal.ByWipe, nil, func() bool { return false })
+	if errors.Is(err, removal.ErrOver) || errors.Is(err, removal.ErrMoved) {
+		// Another process had the wipe since this one read the records: its record stands here now (lockRemoval).
+		if v, _ := h.deployments.Load(dep.ID); v != nil && v != any(dep) && v.(*Deployment).Status == "wiping" {
+			takeUpWipe(h, v.(*Deployment))
+		}
+		return
+	}
+	if !errors.Is(err, removal.ErrRuns) {
+		go goOnWithWipe(h, dep, end, err)
+		return
+	}
+	waits := "the wipe waits: " + err.Error()
+	claim := func(wiping bool, text string) {
+		dep.mu.Lock()
+		defer dep.mu.Unlock()
+		dep.wipeInFlight, dep.Error = wiping, text
+	}
+	claim(true, waits)
+	dep.recordEvent(wiperesume.Event(waits))
+	go func() {
+		release, err := removal.Wait(h.store, dep.ID)
+		if err != nil {
+			h.log.Error("a wipe that a restart broke off cannot go on", "id", dep.ID, "err", err)
+			claim(false, waits+"; and that cannot be told any more: "+err.Error())
+			return
+		}
+		cur := readAgain(h, dep)
+		claim(false, "")
+		if cur == nil || cur.Status != "wiping" {
+			release()
+			return
+		}
+		cur.recordEvent(wiperesume.Event("the wipe goes on; before that, " + waits))
+		_, end, err := markRemoval(h, cur, release, removal.ByWipe, nil, func() bool { return false })
+		goOnWithWipe(h, cur, end, err)
+	}()
+}
+
+// goOnWithWipe goes on with the wipe of dep, whose removal it holds until end, or ends it as failed with the reason
+// (wiperesume.Wipe.TakeUp). began is why the removal could not begin: then nothing is destroyed and nothing saved.
+func goOnWithWipe(h *Handler, dep *Deployment, end func(), began error) {
+	dep.mu.Lock()
+	w := wiperesume.Wipe{ID: dep.ID, Request: dep.Request, Root: h.tofuWorkDir(), Order: dep.wipeOrder}
+	dep.mu.Unlock()
+	w.Own, w.Others = ownRecord(h, w.ID, w.Request), holdersBeside(h, w.ID)
+	calls, report := w.TakeUp(h.log, func(order *store.WipeOrder) error {
+		if began != nil {
+			return began
+		}
+		dep.mu.Lock()
+		dep.wipeOrder, dep.eventsCh = order, make(chan provisioner.Event, 256)
+		dep.mu.Unlock()
+		return saveDeployment(h, dep)
+	})
+	if report == nil {
+		h.runWipePurge(dep, w.ID, calls, "wiping", end)
+		return
+	}
+	dep.mu.Lock()
+	dep.Status, dep.FinishedAt, dep.lastWipeReport = "failed", time.Now().UTC(), report
+	dep.Error = wipeNotComplete + " " + report.NextStep + ": " + strings.Join(report.Errors, "; ")
+	dep.mu.Unlock()
+	if began == nil {
+		end() // saves the record
+	}
+}
+
+// readAgain puts what the store holds in the place of dep, nothing (nil) when the record is gone or cannot be read.
+func readAgain(h *Handler, dep *Deployment) *Deployment {
+	rec, err := h.store.Again(dep.ID)
+	defer h.Loops.Wake(dep.ID) // the standing loops of dep end
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			h.deployments.CompareAndDelete(dep.ID, dep)
+		} else {
+			h.log.Error("the record of a deployment cannot be read again", "id", dep.ID, "err", err)
+		}
+		return nil
+	}
+	cur := fromRecord(rec)
+	if !h.deployments.CompareAndSwap(dep.ID, dep, cur) {
+		return nil
+	}
+	return cur
+}
+
+// ownRecord: id, with the request req, is the installation this program runs on, or one of its regions.
+func ownRecord(h *Handler, id string, req provisioner.Request) bool {
+	ids, _ := ownDeployment(h)
+	own := removal.OwnInstallation(ids...)
+	return own.ID(id) || own.Request(req)
+}
+
 // startDelegation starts the delegation of dep's zone (SOV-310, provisioner.StartDelegation) and keeps the zone it was written into.
 func startDelegation(h *Handler, dep *Deployment, result *provisioner.Result) {
 	dep.mu.Lock()
@@ -741,10 +853,14 @@ func saveDeployment(h *Handler, d *Deployment) error {
 	return saveHeld(h, d, rec)
 }
 
-// saveHeld is the one place that saves rec, a state of d; it saves only while the handler holds d itself (store.SaveHeld).
+// saveHeld is the one place that saves rec, a state of d; it saves only while the handler holds d itself (store.SaveHeld)
+// and no other process removes the deployment: the record is that one's then.
 func saveHeld(h *Handler, d *Deployment, rec store.Record) error {
 	if h.store == nil {
 		return nil
+	}
+	if removal.Elsewhere(h.store, d.ID) {
+		return fmt.Errorf("%w in another process: this copy of the record is not saved", removal.ErrRuns)
 	}
 	return h.store.SaveHeld(rec, func() bool { cur, ok := h.deployments.Load(d.ID); return ok && cur == d })
 }
@@ -759,7 +875,7 @@ func markWipeAsked(h *Handler, dep *Deployment, refuse func() bool) error {
 	dep.mu.Lock()
 	if refuse() {
 		dep.mu.Unlock()
-		return errors.New("the record is no longer there to be destroyed")
+		return fmt.Errorf("%w: its record changed or is gone", removal.ErrOver)
 	}
 	before := dep.wipeAskedAt
 	if before == nil {
@@ -804,12 +920,16 @@ func (h *Handler) restoreFromStore() {
 	for _, rec := range records {
 		dep := fromRecord(rec)
 		h.deployments.Store(dep.ID, dep)
-		if dep.Status == lifecycle.StatusReleased {
-			continue // SOV-430: the parent runs nothing for a released child; its tombstone stays as it is
+		if dep.Status == lifecycle.StatusReleased || notifyRegistrar(h).RemovingRecord(dep.ID) {
+			continue // SOV-430: the parent runs nothing for a released child, whose tombstone stays as it is, or a removed one
 		}
 		h.restored.Go(func() { deliverRetryCalls(h, dep) }) // FND-G02: send the retry calls the Sovereign never confirmed
 		if dep.Status != "wiping" && dep.Status != "wiped" {
 			takeUpDelegation(h, dep)
+		}
+		if dep.Status == "wiping" {
+			h.restored.Do(func() { takeUpWipe(h, dep) })
+			continue // nothing else starts for an installation that is being destroyed
 		}
 		// If the load step rewrote a stuck in-flight status to failed,
 		// re-persist so the on-disk state matches what we serve. This
@@ -891,6 +1011,10 @@ func (h *Handler) restoreFromStore() {
 		if installationDue(h, dep) {
 			h.restored.Go(func() { latehandover.ResumeInstallation(installationLoop(h, dep)) })
 		}
+		// An archive the installation has not confirmed is sent again.
+		if archiveDue(dep) {
+			h.restored.Go(archiveLoop(h, dep).Run)
+		}
 
 		// #4212 — level-triggered spine Application-CR enrollment on startup.
 		// The spine producer (runPostHandoverSpineApplications) is otherwise
@@ -920,7 +1044,7 @@ func (h *Handler) restoreFromStore() {
 
 // startLinkLoop starts the loop that keeps the links between the regions of dep up to
 // date and names the one it started ("" for none). It runs where a record enters the
-// process: at the restore and at the import after the hand-over. h.loops keeps one loop
+// process: at the restore and at the import after the hand-over. h.Loops keeps one loop
 // of a name per record. Without the primary login (#4811) the retry waits for it.
 func startLinkLoop(h *Handler, dep *Deployment) string {
 	if h.shouldStartupClusterMeshReconcile(dep) {
@@ -938,7 +1062,7 @@ func startLinkLoop(h *Handler, dep *Deployment) string {
 // more, a pass under way is cut short (each of its steps is safe to repeat, and the next
 // process starts the loop again). It reports false when ctx ended before the last loop.
 func StopLinkLoops(ctx context.Context, h *Handler) bool {
-	return h.loops.End(ctx, loopClusterMesh, loopClusterMeshStartupRetry)
+	return h.Loops.End(ctx, loopClusterMesh, loopClusterMeshStartupRetry)
 }
 
 // WaitOrphanReleases blocks until every releaseOrphanedReservation goroutine
@@ -1167,9 +1291,9 @@ func (d *Deployment) State() map[string]any {
 		"numEvents":     len(d.eventsBuf),
 		// ownerEmail — the operator who created this deployment (issue #689).
 		// Always emitted so the UI can compare against the current session;
-		// only operators authorised by checkOwnership() ever reach this path,
-		// so the email shown is necessarily either the current user's or
-		// blank (legacy record).
+		// whoever readableHere() admits reaches this path, so on a Sovereign a
+		// viewer reads the address of the person who ordered it (blank on a
+		// legacy record).
 		"ownerEmail": d.OwnerEmail,
 	}
 	// C8-001 (2026-05-17 t143): lift the Sovereign-provisioning request
@@ -1259,6 +1383,9 @@ func (d *Deployment) State() map[string]any {
 	out["retryCalls"] = d.retries.List() // null when the record never recorded them: FND-G02 then fails
 	if s := d.installation.Get(); s != nil {
 		out["installationDelivery"] = s
+	}
+	if s := d.archive.Get(); s != nil {
+		out["archiveDelivery"] = s
 	}
 	if r := d.Result.Clone(); r != nil {
 		out["result"] = r
@@ -1392,7 +1519,7 @@ func (d *Deployment) regionHealthForStateLocked() (regions []provisioner.RegionH
 	if !primaryAttached && !secondariesAttached {
 		// #5600 — prefer the LIVE re-derivation over the frozen Phase-1
 		// snapshot. Result.Regions describes the cluster as it was when
-		// Phase 1 ended; every HelmRelease the 11-step cutover suspended,
+		// Phase 1 ended; every HelmRelease the cutover suspended,
 		// installed or patched afterwards is invisible to it.
 		if len(d.liveRegionCensus) > 0 {
 			return d.liveRegionCensus, d.liveRegionCensusDegraded,
@@ -1440,7 +1567,7 @@ func (d *Deployment) regionHealthForStateLocked() (regions []provisioner.RegionH
 //
 // The Phase-1 snapshot is ALWAYS stale — it is written once at Phase-1
 // termination and never refreshed, so by the time anything reads it the
-// cluster has moved on (once by an entire 11-step cutover). A live-list
+// cluster has moved on (once by an entire cutover). A live-list
 // census goes stale only after liveRegionCensusStaleAfter, which is several
 // refresh TTLs, so one failed refresh does not flap the flag. The watcher
 // path is never stale — it IS the informer cache.
@@ -2012,9 +2139,9 @@ func (h *Handler) GetDeployment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
-	// Issue #689 — ownership check. Returns 404 (not 403) on mismatch so
-	// the existence of someone else's deployment is never leaked.
-	if !h.checkOwnership(w, r, dep) {
+	// Issue #689 — another owner gets 404 (not 403) for a child's record on a
+	// parent. A Sovereign's own record every signed-in viewer reads (CTL-613).
+	if !readableHere(h, w, r, dep) {
 		return
 	}
 	// #5600 — re-derive the per-region HelmRelease census from LIVE cluster
@@ -2086,10 +2213,9 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
-	// Issue #689 — ownership check BEFORE any SSE bytes are written. Once
-	// the response is hijacked into text/event-stream mode the helper's
-	// JSON 404 path can't fire, so this MUST happen before the SSE headers.
-	if !h.checkOwnership(w, r, dep) {
+	// Issue #689 — this MUST happen before the SSE headers: once the response
+	// is in text/event-stream mode the helper's JSON 404 path can't fire.
+	if !readableHere(h, w, r, dep) {
 		return
 	}
 
@@ -2236,7 +2362,7 @@ func (h *Handler) GetDeploymentEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Issue #689 — ownership check (404 on mismatch — never leak existence).
-	if !h.checkOwnership(w, r, dep) {
+	if !readableHere(h, w, r, dep) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

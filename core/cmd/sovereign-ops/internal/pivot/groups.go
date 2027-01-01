@@ -79,8 +79,8 @@ func (g CloudGroup) keyPlanSerial() string  { return g.status("planSerial") }
 func (g CloudGroup) keyPlanKey() string     { return g.status("planKey") }
 func (g CloudGroup) keyPlanSummary() string { return g.status("planSummary") }
 
-// folder is the group's folder in the custody bundle of the deployment id.
-func (g CloudGroup) folder(id string) string { return id + "~" + g.Name + "/" }
+// Folder is the group's folder in the custody bundle of the deployment id.
+func (g CloudGroup) Folder(id string) string { return id + "~" + g.Name + "/" }
 
 // GroupInputsPath is where the variables of the bootstrap run called name
 // (BaseName or UnitName) are kept, in the field variables: the module of a
@@ -91,10 +91,10 @@ func GroupInputsPath(name string) string { return "catalyst/tofu/" + name + "-in
 // targets are the group's base state and the states of its units.
 func (g CloudGroup) targets(id string) []target {
 	key := func(name string) string { return "tofu-state/" + name + "/terraform.tfstate" }
-	ts := []target{{key: key(g.BaseName()), dir: "cloud-" + g.Name, custody: g.folder(id) + "terraform.tfstate", status: g.status("state")}}
+	ts := []target{{key: key(g.BaseName()), dir: "cloud-" + g.Name, custody: g.Folder(id) + "terraform.tfstate", status: g.status("state")}}
 	for _, u := range g.Units {
 		ts = append(ts, target{key: key(g.UnitName(u)), dir: "cloud-" + g.Name + "-" + u,
-			custody: g.folder(id) + "tofu-state/" + u + "/terraform.tfstate", status: g.status("unit." + u + ".state")})
+			custody: g.Folder(id) + "tofu-state/" + u + "/terraform.tfstate", status: g.status("unit." + u + ".state")})
 	}
 	return ts
 }
@@ -204,7 +204,7 @@ func (p *pivot) groupsWithUnits(ctx context.Context) ([]CloudGroup, error) {
 	}
 	known := map[string]bool{}
 	for i, g := range groups {
-		known[g.folder(p.kit.deploymentID)] = true
+		known[g.Folder(p.kit.deploymentID)] = true
 		pack, err := p.groupPack(ctx, g)
 		if err != nil {
 			return nil, err
@@ -335,6 +335,8 @@ func (p *pivot) workingKey(ctx context.Context, g CloudGroup, vars []byte, boot,
 // pack at the running revision, with the variables and on the state of its own
 // run and with its own key. After a plan that passes, the Sovereign keeps what
 // the cloud needs from then on: its key and the variables of each of its runs.
+// Once parent-release has closed the parent's access on the cloud, the
+// variables open nothing for the parent (asClosed).
 //
 // The key gets no mark: the kit says of the first cloud's key only whether
 // something else uses it, so this one counts as shared and nothing ends it.
@@ -343,7 +345,7 @@ func (p *pivot) planGroup(ctx context.Context, g CloudGroup, facts map[string]st
 	if err != nil {
 		return "", err
 	}
-	raw, err := p.custodyFile(ctx, g.folder(p.kit.deploymentID)+varsName)
+	raw, err := p.custodyFile(ctx, g.Folder(p.kit.deploymentID)+varsName)
 	if err != nil {
 		return "", err
 	}
@@ -360,14 +362,21 @@ func (p *pivot) planGroup(ctx context.Context, g CloudGroup, facts map[string]st
 	if err != nil {
 		return "", err
 	}
+	if vars, err = p.asClosed(&g, vars); err != nil {
+		return "", err
+	}
 	inputs := map[string][]byte{g.BaseName(): vars}
 	for _, u := range g.Units {
-		raw, err := p.custodyFile(ctx, g.folder(p.kit.deploymentID)+"tofu-state/"+u+"/"+varsName)
+		raw, err := p.custodyFile(ctx, g.Folder(p.kit.deploymentID)+"tofu-state/"+u+"/"+varsName)
 		if err != nil {
 			return "", fmt.Errorf("the variables of the bootstrap unit %s: %w", u, err)
 		}
 		p.red.add(secretLeaves(raw)...)
-		if inputs[g.UnitName(u)], err = placeKey(ctx, p.groupPlace(g, pack, filepath.Join(pack, "day2", u)), raw, boot, own); err != nil {
+		unit, err := placeKey(ctx, p.groupPlace(g, pack, filepath.Join(pack, "day2", u)), raw, boot, own)
+		if err != nil {
+			return "", err
+		}
+		if inputs[g.UnitName(u)], err = p.asClosed(&g, unit); err != nil {
 			return "", err
 		}
 	}
@@ -450,7 +459,7 @@ func (p *pivot) groupPlansHold(ctx context.Context) (bool, string, error) {
 			return false, "the plan of " + g.String() + " was not made with the key at " + kvMount + "/" + OwnKeyPath(g.Provider), nil
 		}
 		if p.status[ownerwait.KeyRequest] != "" {
-			vars, err := p.custodyFile(ctx, g.folder(p.kit.deploymentID)+varsName)
+			vars, err := p.custodyFile(ctx, g.Folder(p.kit.deploymentID)+varsName)
 			if err != nil {
 				return false, "", err
 			}

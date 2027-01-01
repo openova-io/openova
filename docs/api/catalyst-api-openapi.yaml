@@ -438,7 +438,10 @@ components:
               description: Result of evaluating hostnameTemplate for this Application instance.
             status:
               type: string
-              enum: [Pending, Provisioning, Ready, Degraded, Failed]
+              enum: [Pending, Provisioning, Ready, Degraded, Failed, Unknown, Unresolved]
+              description: |
+                Unknown = no source measured the state of this endpoint.
+                Unresolved = hostnameTemplate could not be evaluated.
             certificateStatus:
               type: string
               enum: [Pending, Issued, Failed]

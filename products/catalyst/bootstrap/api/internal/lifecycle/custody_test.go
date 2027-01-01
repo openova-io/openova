@@ -405,6 +405,12 @@ func TestCustodyScanReadsStoresNotFlags(t *testing.T) {
 		{"the token's hash on disk", func(f *custFixture) {
 			tombWith(f, func(r *store.Record) { r.Custody.ReleaseTokenHash = tokenHash("t") })
 		}, []string{"releaseToken", "deploymentRecord"}},
+		{"the hash of a token not confirmed in memory", func(f *custFixture) {
+			f.st.rec.Custody.UnconfirmedReleaseTokenHashes = []string{tokenHash("t")}
+		}, []string{"releaseToken", "deploymentRecord"}},
+		{"the hash of a token not confirmed on disk", func(f *custFixture) {
+			tombWith(f, func(r *store.Record) { r.Custody.UnconfirmedReleaseTokenHashes = []string{tokenHash("t")} })
+		}, []string{"releaseToken", "deploymentRecord"}},
 		{"the full record in memory", func(f *custFixture) { f.st.rec = custFull(custID, "") }, []string{"deploymentRecord"}},
 		{"the full record on disk", func(f *custFixture) { f.saveDisk(custFull(custID, "")) }, []string{"deploymentRecord"}},
 	}

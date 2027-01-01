@@ -76,7 +76,7 @@ func (c custodyChildren) Child(id string) (lifecycle.Child, bool) {
 		}
 	}
 	dep.mu.Unlock()
-	child.StandingLoops = append(child.StandingLoops, c.h.loops.Standing(id)...)
+	child.StandingLoops = append(child.StandingLoops, c.h.Loops.Standing(id)...)
 	if f := c.h.K8sCache(); f != nil {
 		for _, cl := range f.Clusters() {
 			if cl == id || strings.HasPrefix(cl, id+"-") {
@@ -163,7 +163,7 @@ func (c custodyChildren) Unwatch(id string) {
 				w.Cancel()
 			}
 		}
-		c.h.loops.Wake(id)
+		c.h.Loops.Wake(id)
 	}
 }
 
@@ -177,7 +177,7 @@ func (c custodyChildren) Forget(id string) {
 	if f := c.h.K8sCache(); f != nil {
 		f.RemoveDeployment(id)
 	}
-	c.h.loops.Wake(id) // the way in is gone: a loop that still waits ends now
+	c.h.Loops.Wake(id) // the way in is gone: a loop that still waits ends now
 	dep.mu.Lock()
 	defer dep.mu.Unlock()
 	red := store.Redact(dep.Request)
@@ -192,6 +192,11 @@ func (c custodyChildren) Forget(id string) {
 func (c custodyChildren) Release(id string, tomb store.Record) error {
 	if c.h == nil || c.h.store == nil {
 		return errors.New("the parent has no deployment store to save the tombstone in")
+	}
+	removing.Lock()
+	defer removing.Unlock()
+	if notifyRegistrar(c.h).RemovingRecord(id) {
+		return errors.New("the child is being removed: there is nothing to release")
 	}
 	if err := c.h.store.Save(tomb); err != nil {
 		return err
@@ -387,7 +392,7 @@ func (h *Handler) ReceiveTofuArchive(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tofuArchiveResponse{
 		OK:         true,
 		StoredAt:   storedAt,
-		SecretPath: "secret/catalyst/tofu-phase0-archive",
+		SecretPath: "secret/" + custodybundle.Path,
 	})
 }
 

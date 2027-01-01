@@ -282,14 +282,12 @@ func TestIntentPutEachKind(t *testing.T) {
 		{"scanpolicies", "ScanPolicy", miScan, http.StatusAccepted, ""},
 		{"hardeningbaselines", "HardeningBaseline", miBaseline, http.StatusAccepted, ""},
 		{"machinesources", "MachineSource", miSource, http.StatusAccepted, ""},
-		// No schema of TestScope ships yet: the library refuses what it
-		// cannot validate.
-		{"testscopes", "TestScope", `{"windowRef":{"name":"nightly"}}`, http.StatusUnprocessableEntity, "schema-invalid"},
+		{"testscopes", "TestScope", `{"machineSelector":{"matchLabels":{"a":"b"}},"profiles":["web-passive"],"windowRef":{"name":"nightly"},"expiresAt":"2027-01-01T00:00:00Z","approvers":["approver@example.com"]}`, http.StatusAccepted, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.plural, func(t *testing.T) {
 			w := fleet(t, "")
-			if c.plural == "patchpolicies" { // the window the policy names
+			if c.plural == "patchpolicies" || c.plural == "testscopes" { // the window the object names
 				for _, region := range []string{"alpha", "beta"} {
 					w.Put(FleetRepo, mopsFile(region, "maintenancewindows", "nightly"), miWindowFile("nightly"))
 				}
@@ -836,7 +834,7 @@ func TestRegisterIntent(t *testing.T) {
 }
 
 // committable: the intent library embeds a schema of the kind. A kind it
-// embeds none of (TestScope today) is refused 422 schema-invalid before any
+// embeds none of is refused 422 schema-invalid before any
 // CEL rule runs, so its rules are held when its schema is embedded.
 func committable(kind string) bool {
 	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": IntentAPIVersion, "kind": kind,
@@ -952,6 +950,13 @@ func TestIntentCRDRules(t *testing.T) {
 		{"a cloud-account source with a hypervisor", "machinesources", `{"type":"cloud-account","provider":"p1","cloudRegion":"r1","hypervisor":{"provider":"vc1"}}`, "spec.hypervisor is for a source of type hypervisor only"},
 		{"a hypervisor source without its provider", "machinesources", `{"type":"hypervisor"}`, "a source of type hypervisor needs spec.hypervisor.provider"},
 		{"a hypervisor source whose provider changes", "machinesources", `{"type":"hypervisor","hypervisor":{"provider":"vc2"}}`, "spec.hypervisor.provider is immutable"},
+		{"a test of machines of class node", "testscopes", `{"machineSelector":{"matchLabels":{"machines.openova.io/class":"node"}},"profiles":["web-passive"],"windowRef":{"name":"nightly"},"expiresAt":"2027-01-01T00:00:00Z","approvers":["approver@example.com"]}`, "a TestScope cannot select machines of class node"},
+		{"a test of an empty machine selector", "testscopes", `{"machineSelector":{},"profiles":["web-passive"],"windowRef":{"name":"nightly"},"expiresAt":"2027-01-01T00:00:00Z","approvers":["approver@example.com"]}`, "an empty machineSelector is refused; a TestScope states what it selects"},
+		{"a test of the SSH port", "testscopes", `{"machineSelector":{"matchLabels":{"a":"b"}},"profiles":["web-passive"],"windowRef":{"name":"nightly"},"expiresAt":"2027-01-01T00:00:00Z","approvers":["approver@example.com"],"ports":[443,22]}`, "a TestScope never allows the SSH port 22"},
+		{"a test of the port of the secrets store", "testscopes", `{"machineSelector":{"matchLabels":{"a":"b"}},"profiles":["web-passive"],"windowRef":{"name":"nightly"},"expiresAt":"2027-01-01T00:00:00Z","approvers":["approver@example.com"],"ports":[8200]}`, "a TestScope never allows the port 8200 of the secrets store OpenBao"},
+		{"a test without a time limit", "testscopes", `{"machineSelector":{"matchLabels":{"a":"b"}},"profiles":["web-passive"],"windowRef":{"name":"nightly"},"expiresAt":"2027-01-01T00:00:00Z","approvers":["approver@example.com"],"maxRunDuration":"0s"}`, "maxRunDuration is more than zero and at most 4h"},
+		{"a test longer than 4h", "testscopes", `{"machineSelector":{"matchLabels":{"a":"b"}},"profiles":["web-passive"],"windowRef":{"name":"nightly"},"expiresAt":"2027-01-01T00:00:00Z","approvers":["approver@example.com"],"maxRunDuration":"5h"}`, "maxRunDuration is more than zero and at most 4h"},
+		{"a test profile twice", "testscopes", `{"machineSelector":{"matchLabels":{"a":"b"}},"profiles":["web-passive","web-passive"],"windowRef":{"name":"nightly"},"expiresAt":"2027-01-01T00:00:00Z","approvers":["approver@example.com"]}`, "Duplicate value"},
 	}
 	// The spec of the source lab that the region folder holds before the PUT.
 	held := map[string]string{

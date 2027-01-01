@@ -110,6 +110,7 @@ echo "[own-sign-in] 5. the account and the request"
 mounts="$(yq '[(.spec.template.spec.initContainers[], .spec.template.spec.containers[]) | select(.volumeMounts[]?.name == "tool-identity-account") | .name] | join(" ")' <<<"$sts")"
 [ "$mounts" = "tool-identity-init tool-identity" ] || fail "the account token is mounted by '$mounts'"
 [ "$(yq '.spec.template.spec.volumes[] | select(.name == "tool-identity-account") | .projected.sources[0].serviceAccountToken.expirationSeconds' <<<"$sts")" = 3600 ] || fail "the account token is not projected"
+[ "$(yq '.spec.template.spec.volumes[] | select(.name == "tool-identity-account") | .projected.sources[0].serviceAccountToken.audience' <<<"$sts")" = catalyst-agent-tokens ] || fail "the account token is not made for the token route alone"
 [ "$(body_of "$all")" = '{"agent":"agenity","organization":"acme","tier":"developer","ttlSeconds":3600}' ] || fail "the request is $(body_of "$all")"
 [ "$(yq '.spec.template.spec.containers[] | select(.name == "tool-identity") | .env[] | select(.name == "AGENITY_API_URL") | .value' <<<"$sts")" = https://console.acme.omani.homes ] || fail "the sidecar does not ask the console"
 

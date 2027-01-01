@@ -62,23 +62,24 @@ func sequenceClient(t *testing.T, answers ...answer) (*OrganizationAPI, *sequenc
 
 // TestDay2Install_EachProductIsOneCallToCatalystAPI — per product, a day-2
 // install is a POST of the product to the Organization's Application route
-// with the ServiceAccount token, and an uninstall a DELETE of the product. A
+// with the ServiceAccount token, and an uninstall a DELETE of the product; both
+// carry the id of the Organization's record. A
 // 200 (the Application was already there, or already gone: catalyst-api
 // committed nothing) is success like a 201 or 202.
 func TestDay2Install_EachProductIsOneCallToCatalystAPI(t *testing.T) {
 	for _, product := range []string{"wordpress", "stalwart-mail", "agenity"} {
 		for _, status := range []int{http.StatusCreated, http.StatusOK, http.StatusAccepted} {
 			a, api := sequenceClient(t, answer{status, `{"status":"done"}`})
-			if err := a.changeApplication(context.Background(), "install", "acme", product); err != nil {
+			if err := a.changeApplication(context.Background(), "install", "acme", "t 1", product); err != nil {
 				t.Fatalf("install %s answered %d: %v", product, status, err)
 			}
-			if err := a.changeApplication(context.Background(), "uninstall", "acme", product); err != nil {
+			if err := a.changeApplication(context.Background(), "uninstall", "acme", "t 1", product); err != nil {
 				t.Fatalf("uninstall %s answered %d: %v", product, status, err)
 			}
 			got := api.calls()
 			want := []recordedRequest{
-				{"POST", "/api/v1/internal/organizations/acme/applications", "Bearer provisioning-sa-token", map[string]any{"product": product}},
-				{"DELETE", "/api/v1/internal/organizations/acme/applications/" + product, "Bearer provisioning-sa-token", map[string]any{}},
+				{"POST", "/api/v1/internal/organizations/acme/applications?tenant=t+1", "Bearer provisioning-sa-token", map[string]any{"product": product}},
+				{"DELETE", "/api/v1/internal/organizations/acme/applications/" + product + "?tenant=t+1", "Bearer provisioning-sa-token", map[string]any{}},
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s: requests\n%v\nwant\n%v", product, got, want)
@@ -109,10 +110,11 @@ func TestDay2Install_AnswersOfCatalystAPI(t *testing.T) {
 		{"its own 405", answer{http.StatusMethodNotAllowed, `{"error":"method-not-allowed"}`}, "answered 405 method-not-allowed", false},
 		{"server error", answer{http.StatusInternalServerError, "boom"}, "answered 500 boom", true},
 		{"empty answer", answer{http.StatusBadGateway, ""}, "answered 502 with no reason", true},
+		{"the Organization of another record", answer{http.StatusConflict, `{"error":"organization-of-another-record","detail":"another record made acme"}`}, "answered 409 organization-of-another-record: another record made acme", false},
 		{"conflict", answer{http.StatusConflict, `{"error":"platform-owned"}`}, "answered 409 platform-owned", false},
 	} {
 		a, api := sequenceClient(t, c.answer, answer{http.StatusCreated, `{}`})
-		err := a.changeApplication(context.Background(), "install", "acme", "wordpress")
+		err := a.changeApplication(context.Background(), "install", "acme", "t-1", "wordpress")
 		if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 			t.Errorf("%s: error %v, want %q", c.name, err, c.wantErr)
 		}
@@ -125,11 +127,11 @@ func TestDay2Install_AnswersOfCatalystAPI(t *testing.T) {
 	}
 	down := &OrganizationAPI{URL: "http://127.0.0.1:1", TokenFile: filepath.Join(t.TempDir(), "none")}
 	_ = os.WriteFile(down.TokenFile, []byte("t"), 0o600)
-	if err := down.changeApplication(context.Background(), "install", "acme", "wordpress"); !transientChange(err) {
+	if err := down.changeApplication(context.Background(), "install", "acme", "t-1", "wordpress"); !transientChange(err) {
 		t.Errorf("catalyst-api not reached: error %v, want a transient one", err)
 	}
 	a, api := sequenceClient(t, answer{http.StatusCreated, `{}`})
-	if err := a.changeApplication(context.Background(), "upgrade", "acme", "wordpress"); err == nil || transientChange(err) || len(api.calls()) != 0 {
+	if err := a.changeApplication(context.Background(), "upgrade", "acme", "t-1", "wordpress"); err == nil || transientChange(err) || len(api.calls()) != 0 {
 		t.Errorf("an unknown change: error %v after %d calls, want a final error before any call", err, len(api.calls()))
 	}
 }
@@ -174,12 +176,18 @@ func TestDay2Products(t *testing.T) {
 func TestChangeApplications_StopsAtTheFirstRefusal(t *testing.T) {
 	a, api := sequenceClient(t, answer{http.StatusCreated, `{}`}, answer{http.StatusUnprocessableEntity, `{"error":"blueprint-schema"}`})
 	h := &Handler{OrganizationAPI: a}
-	err := h.changeApplications(context.Background(), appChangeData{TenantSlug: "acme", AppSlug: "wordpress", DeploySlugs: []string{"stalwart-mail", "agenity"}}, "install")
+	err := h.changeApplications(context.Background(), appChangeData{TenantID: "t-1", TenantSlug: "acme", AppSlug: "wordpress", DeploySlugs: []string{"stalwart-mail", "agenity"}}, "install")
 	if err == nil || !strings.Contains(err.Error(), "install agenity in acme: catalyst-api answered 422 blueprint-schema") {
 		t.Fatalf("error %v, want the refusal of agenity", err)
 	}
-	if n := len(api.calls()); n != 2 {
+	calls := api.calls()
+	if n := len(calls); n != 2 {
 		t.Fatalf("%d calls, want 2 (wordpress is not asked after agenity is refused)", n)
+	}
+	for _, c := range calls {
+		if !strings.HasSuffix(c.path, "/organizations/acme/applications?tenant=t-1") {
+			t.Fatalf("%s %s does not carry the id of the caller's record", c.method, c.path)
+		}
 	}
 	if err := (&Handler{}).changeApplications(context.Background(), appChangeData{TenantSlug: "acme", AppSlug: "wordpress"}, "install"); err == nil ||
 		!strings.Contains(err.Error(), "the catalyst-api client is not configured") {

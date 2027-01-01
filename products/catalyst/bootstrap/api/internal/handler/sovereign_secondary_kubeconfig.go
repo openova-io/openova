@@ -288,19 +288,10 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 
 	// Completeness gate — validate BEFORE anything touches the disk.
 	//
-	// Pre-fix, non-empty was the whole contract: a 95-byte credential-less
-	// shell (no contexts, no users, no current-context) was persisted over
-	// region B's slot on dep a0077ba47e3720e5 and only THEN failed to parse at AddCluster,
-	// leaving a 500 response and the unusable file both. See
+	// A document that cannot register (no contexts, no users) must neither
+	// displace a good kubeconfig of an earlier delivery nor cost the dial
+	// timeouts of the #3991 rewrite and the #4000 self-heal below. See
 	// secondary_kubeconfig_completeness.go for the measured record.
-	//
-	// Refusing here has two effects the post-write parse could not have.
-	// First, a good kubeconfig a previous delivery already landed survives
-	// — a later malformed POST can no longer displace it, so the region
-	// stays reachable through whatever bad delivery follows. Second, the
-	// #3991 rewrite and the #4000 self-heal below are skipped for a
-	// document that can never register, which is where the two live
-	// requests each burned 6002ms/6001ms of dial timeouts.
 	if defects := append(secondaryKubeconfigDefects(raw), lifecycle.PeerKubeconfigDefects(body.PeerKubeconfig)...); len(defects) > 0 {
 		h.log.Warn("secondary-kubeconfig: REFUSED — document cannot produce a client; not persisted (region keeps any previously-delivered kubeconfig)",
 			"depId", body.DeploymentID,
@@ -389,11 +380,26 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		return
 	}
 	clusterID := fmt.Sprintf("%s-%s", body.DeploymentID, body.RegionKey)
-	if err := lifecycle.StorePeerKubeconfig(dir, clusterID, body.PeerKubeconfig); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write-failed", "detail": err.Error()})
+	// A child known at the start may be removed by now. Without a record (a Sovereign whose own has not arrived) none is.
+	if val == nil {
+		removing.Lock()
+	} else if !standing(h, w, body.DeploymentID) {
 		return
 	}
-	path, err := persistSecondaryKubeconfig(dir, clusterID, raw)
+	path, err := "", lifecycle.StorePeerKubeconfig(dir, clusterID, body.PeerKubeconfig)
+	if err == nil {
+		path, err = persistSecondaryKubeconfig(dir, clusterID, raw)
+	}
+	// #3991 — keep the private node IP as a sidecar: the handover forward (exportSecondaryKubeconfigsToChild)
+	// replays it to the chroot, which rewrites EIP→private-IP. Best-effort: without it the chroot keeps the EIP.
+	if err == nil && nodeIP != "" {
+		sidecar := lifecycle.NodeIPPath(dir, clusterID)
+		if werr := os.WriteFile(sidecar, []byte(nodeIP), 0o600); werr != nil {
+			h.log.Warn("secondary-kubeconfig: node-ip sidecar write failed (non-fatal)",
+				"path", sidecar, "err", werr)
+		}
+	}
+	removing.Unlock()
 	if err != nil {
 		h.log.Warn("secondary-kubeconfig: write failed", "path", path, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
@@ -408,15 +414,6 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		registerNotifyCaller(h, owner)
 	}
 
-	// #3991 — keep the private node IP as a sidecar: the handover forward (exportSecondaryKubeconfigsToChild)
-	// replays it to the chroot, which rewrites EIP→private-IP. Best-effort: without it the chroot keeps the EIP.
-	if nodeIP != "" {
-		sidecar := lifecycle.NodeIPPath(dir, clusterID)
-		if werr := os.WriteFile(sidecar, []byte(nodeIP), 0o600); werr != nil {
-			h.log.Warn("secondary-kubeconfig: node-ip sidecar write failed (non-fatal)",
-				"path", sidecar, "err", werr)
-		}
-	}
 	if err := h.k8sCache.AddCluster(k8scache.ClusterRef{
 		ID:             clusterID,
 		KubeconfigPath: path,
@@ -429,6 +426,13 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 			"detail": err.Error(),
 		})
 		return
+	}
+	if val != nil { // it may have been removed while AddCluster asked the cluster
+		if !standing(h, w, body.DeploymentID) {
+			h.k8sCache.RemoveDeployment(body.DeploymentID)
+			return
+		}
+		removing.Unlock()
 	}
 	h.log.Info("secondary-kubeconfig: registered",
 		"depId", body.DeploymentID,

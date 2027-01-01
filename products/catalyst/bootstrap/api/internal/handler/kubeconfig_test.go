@@ -85,7 +85,7 @@ func hashTokenForTest(plaintext string) string {
 // plaintext to use in PUT requests.
 func makePutFixture(t *testing.T, status string) (*Handler, string, string, string) {
 	t.Helper()
-	deploymentsDir := t.TempDir()
+	deploymentsDir := storeDirForBackgroundWriters(t)
 	kubeconfigsDir := t.TempDir()
 
 	st, err := store.New(deploymentsDir)

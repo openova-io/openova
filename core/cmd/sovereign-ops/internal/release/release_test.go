@@ -27,6 +27,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
+	"github.com/openova-io/openova/core/controllers/pkg/cloudkey"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 )
@@ -411,14 +412,48 @@ type fakeIdentity struct {
 	log     *[]string
 	drivers func() string
 	refuse  map[string]bool // access keys the cloud never accepts
+	// What a cloud, by its provider, does with the access the creation opened
+	// for the parent: closed once the close was called, unless it is in stays;
+	// the first slow reads after the close still say open. silent names the
+	// verb the cloud gives no answer to.
+	closed, stays map[string]bool
+	slow          map[string]int
+	silent        map[string]string
+	access        map[string][]string // the input of each parent-access call
+	each          []string            // each call as "<verb> <provider>"
+}
+
+// parentAccess answers the two parent-access verbs.
+func (f *fakeIdentity) parentAccess(verb, provider string, stdin []byte) ([]byte, []byte, int, error) {
+	if f.access == nil {
+		f.access, f.closed = map[string][]string{}, map[string]bool{}
+	}
+	f.access[provider] = append(f.access[provider], string(stdin))
+	if verb == "parent-access-close" {
+		f.closed[provider] = true
+		return []byte("{}\n"), nil, 0, nil
+	}
+	if f.closed[provider] && !f.stays[provider] {
+		if f.slow[provider] == 0 {
+			return []byte(`{"open":[]}`), nil, 0, nil
+		}
+		f.slow[provider]--
+	}
+	return []byte(`{"open":["the filter of ` + provider + ` lets 192.0.2.10/32 reach port 6443"]}`), nil, 0, nil
 }
 
 func (f *fakeIdentity) run(_ context.Context, _ string, _ []string, stdin []byte, args ...string) ([]byte, []byte, int, error) {
 	f.calls = append(f.calls, args[0])
+	f.each = append(f.each, args[0]+" "+args[2])
 	if f.log != nil {
 		*f.log = append(*f.log, args[0]+" ("+f.drivers()+")")
 	}
+	if f.silent[args[2]] == args[0] {
+		return nil, []byte("no answer"), 1, nil
+	}
 	switch args[0] {
+	case "parent-access-close", "parent-access-read":
+		return f.parentAccess(args[0], args[2], stdin)
 	case "revoke":
 		var in struct{ KeyID string }
 		if err := json.Unmarshal(stdin, &in); err != nil || in.KeyID != "boot-ak" {
@@ -444,7 +479,7 @@ func (f *fakeIdentity) run(_ context.Context, _ string, _ []string, stdin []byte
 		// The cloud rejects a key it never had (refuse) and, once revoked or
 		// deleted, the bootstrap key; it accepts every other key.
 		boot := in.Credentials["access_key"] == "boot-ak" || in.Credentials["hcloud_token"] == "boot-tok"
-		if !f.refuse[in.Credentials["access_key"]] && (f.accepted || !f.revoked || !boot) {
+		if !f.refuse[in.Credentials["access_key"]] && !f.refuse[in.Credentials["aws_access_key"]] && (f.accepted || !f.revoked || !boot) {
 			return []byte(`{"accepted":true}`), nil, 0, nil
 		}
 		return []byte(`{"accepted":false}`), nil, 3, nil
@@ -557,6 +592,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 	f.store = &fakeStore{data: map[string]map[string]interface{}{
 		"catalyst/cloud/huawei/sovereign":  {"credentials": map[string]interface{}{"access_key": "own-ak", "secret_key": "own-sk"}},
 		"catalyst/cloud/hetzner/sovereign": {"credentials": map[string]interface{}{"hcloud_token": "own-tok"}},
+		"catalyst/cloud/aws/sovereign":     {"credentials": map[string]interface{}{"aws_access_key": "aws-own-ak", "aws_secret_key": "aws-own-sk"}},
 		custodyPath:                        {"deploymentId": "dep-1", "releaseToken": "rel-tok"},
 	}}
 	f.withFiles("terraform.tfstate")
@@ -599,12 +635,23 @@ func (f *fixture) firstCloudVars() string {
 	return base64.StdEncoding.EncodeToString(b)
 }
 
+// peerVars are the variables of each run on the second cloud: the parent's
+// address range and the sovereign-admin's, and a number a rewrite must keep.
+const peerVars = `{"admin_cidrs":["198.51.100.0/24"],"aws_access_key":"aws-own-ak","budget":12345678901234567890,"provisioner_cidrs":["192.0.2.10/32"],"regions":[{"cloud_region":"eu-central-1","code":"r2"}]}`
+
 // withFiles makes the custody bundle hold these files, each a small state, and
-// the variables of the first cloud's run.
+// the variables of the first cloud's run and of the run of each further state.
 func (f *fixture) withFiles(names ...string) {
 	files := map[string]string{varsName: f.firstCloudVars()}
 	for _, n := range names {
 		files[n] = base64.StdEncoding.EncodeToString([]byte(`{"version":4,"serial":3,"lineage":"lin-1"}`))
+		if dir := strings.TrimSuffix(n, stateName); dir != "" && dir != n {
+			vars := unitVars
+			if strings.Contains(dir, "~r1/") {
+				vars = peerVars
+			}
+			files[dir+varsName] = base64.StdEncoding.EncodeToString([]byte(vars))
+		}
 	}
 	b, _ := json.Marshal(files)
 	f.store.data[custodyPath]["files"] = string(b)
@@ -618,6 +665,13 @@ func (f *fixture) tookOver(units ...string) {
 	st := f.status()
 	st[pivot.KeyCloudGroups], st["pivot.state-push"] = string(rec), "done"
 	st["pivot.cloud.r1.stateSerial"], st["pivot.cloud.r1.stateLineage"], st["pivot.cloud.r1.planSerial"] = "3", "lin-1", "3"
+	st["pivot.cloud.r1.planKey"] = cloudkey.Fingerprint("aws", map[string]string{"aws_access_key": "aws-own-ak", "aws_secret_key": "aws-own-sk"})
+	for _, name := range append([]string{""}, units...) {
+		if name != "" {
+			name = "-" + name
+		}
+		f.store.data[pivot.GroupInputsPath("sovereign-base-r1"+name)] = map[string]interface{}{"variables": peerVars, "deploymentId": "dep-1"}
+	}
 	for _, u := range units {
 		st["pivot.cloud.r1.unit."+u+".stateSerial"], st["pivot.cloud.r1.unit."+u+".stateLineage"] = "3", "lin-1"
 	}
@@ -963,6 +1017,12 @@ func TestBundleDeletedOnlyAfterProof(t *testing.T) {
 	r.status[keyDeletionOwed] = custodyPath
 	if ok, _, _ := r.proofHolds(context.Background()); !ok {
 		t.Fatal("the proof does not hold with every fact recorded")
+	}
+	// It goes on holding when the used bundle is removed.
+	delete(r.status, keyDeletionOwed)
+	r.status[pivot.KeyBundleDeletedAt] = "2026-12-31T10:00:00Z"
+	if ok, _, _ := r.proofHolds(context.Background()); !ok {
+		t.Fatal("the proof does not hold once the used custody bundle is removed")
 	}
 }
 
