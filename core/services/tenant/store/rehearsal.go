@@ -6,12 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -50,8 +45,8 @@ const (
 	rehearsalLimit = 10 * time.Minute
 
 	// connects is how often the database is tried, and firstConnectPause the
-	// first pause; each later one is twice as long: about two and a half
-	// minutes in all.
+	// first pause of a rehearsal; each later one is twice as long: about two
+	// and a half minutes in all.
 	connects          = 6
 	firstConnectPause = 5 * time.Second
 )
@@ -71,30 +66,6 @@ var (
 	}
 )
 
-// Database is where the tables are.
-type Database struct {
-	Host, Port, Name string
-	// CredentialDir holds the files username and password.
-	CredentialDir string
-}
-
-// Open opens the database with the login that lies in the files now: it is
-// changed while the service runs. The pool has one connection.
-func (d Database) Open() (*sql.DB, error) {
-	var login [2]string
-	for i, name := range []string{"username", "password"} {
-		content, err := os.ReadFile(filepath.Join(d.CredentialDir, name)) // #nosec G304 -- the folder is the service's own configuration
-		if err != nil {
-			return nil, fmt.Errorf("store: the login of the database: %w", err)
-		}
-		login[i] = strings.TrimSpace(string(content))
-	}
-	address := url.URL{Scheme: "postgres", User: url.UserPassword(login[0], login[1]),
-		Host: net.JoinHostPort(d.Host, d.Port), Path: "/" + d.Name,
-		RawQuery: url.Values{"sslmode": {"require"}, "connect_timeout": {"10"}}.Encode()}
-	return sql.Open("postgres", address.String())
-}
-
 // NewRehearsal is a rehearsal for the documents in the database dbName. open
 // opens the database of the tables; nil says that this installation has none.
 func NewRehearsal(client *mongo.Client, dbName string, open func() (*sql.DB, error)) *Rehearsal {
@@ -105,6 +76,14 @@ func NewRehearsal(client *mongo.Client, dbName string, open func() (*sql.DB, err
 		r.report.Reason = "This installation gives the service no database for the Organizations, so there is nothing to move them into."
 	}
 	return r
+}
+
+// nothingLeft says that the Organizations have moved: the service works on the
+// tables, and there is nothing to rehearse.
+func (r *Rehearsal) nothingLeft() {
+	r.open = nil
+	r.report.StoreInUse, r.report.StoreMarked = StoreTables, StoreTables
+	r.report.Reason = "The Organizations were moved into the tables, and the service works on them. There is nothing left to rehearse."
 }
 
 // Report is the state of the last rehearsal.
@@ -124,7 +103,7 @@ func (r *Rehearsal) show(report RehearsalReport) {
 // the report says how it ended.
 func (r *Rehearsal) Run(ctx context.Context) {
 	if r.open == nil {
-		slog.Info("the move of the organizations is not rehearsed: no database for them is configured")
+		slog.Info("the move of the organizations is not rehearsed", "reason", r.Report().Reason, "store_in_use", r.Report().StoreInUse)
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, rehearsalLimit)
@@ -202,7 +181,7 @@ func (r *Rehearsal) attempt(ctx context.Context, report *RehearsalReport) error 
 	if moved {
 		report.StoreMarked = StoreTables
 		report.Result = RehearsalNotRun
-		report.Reason = "The marker says that the Organizations were moved into the tables. This release still works on the documents."
+		report.Reason = "The Organizations were moved into the tables after this process had chosen the documents. Restart the service: each start takes the store that the marker names."
 		return nil
 	}
 	if err := makeTables(ctx, tx); err != nil {
@@ -222,19 +201,35 @@ func (r *Rehearsal) attempt(ctx context.Context, report *RehearsalReport) error 
 
 // reach opens the database and waits for its first answer. Only this is tried
 // again: the database may come up after the service.
-func (r *Rehearsal) reach(ctx context.Context) (*sql.DB, error) {
-	pause := r.pause
-	for attempt := 1; ; attempt++ {
-		db, err := r.open()
-		if err == nil {
-			db.SetMaxOpenConns(1)
-			if err = db.PingContext(ctx); err == nil {
-				return db, nil
-			}
-			_ = db.Close()
+func (r *Rehearsal) reach(ctx context.Context) (db *sql.DB, err error) {
+	err = tryAgain(ctx, r.pause, func() error {
+		opened, err := r.open()
+		if err != nil {
+			return err
 		}
-		if attempt == connects || ctx.Err() != nil {
-			return nil, fmt.Errorf("%w: %w", errNotReached, err)
+		opened.SetMaxOpenConns(1)
+		if err := opened.PingContext(ctx); err != nil {
+			_ = opened.Close()
+			return err
+		}
+		db = opened
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errNotReached, err)
+	}
+	return db, nil
+}
+
+// tryAgain asks the database until it answers, connects times at most, with a
+// pause that doubles. An answer that would be the same the next time is the
+// last one.
+func tryAgain(ctx context.Context, pause time.Duration, ask func() error) error {
+	for attempt := 1; ; attempt++ {
+		err := ask()
+		settled := errors.Is(err, errUnknownMarker) || errors.Is(err, errTablesGone) || errors.Is(err, errInPart)
+		if err == nil || settled || attempt == connects || ctx.Err() != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -251,18 +246,6 @@ func set(ctx context.Context, tx *sql.Tx, settings map[string]string) error {
 		}
 	}
 	return nil
-}
-
-// isMoved reads the marker. A database without its table has none.
-func isMoved(ctx context.Context, tx *sql.Tx) (bool, error) {
-	var there bool
-	err := tx.QueryRowContext(ctx, `SELECT to_regclass('organizations_moved') IS NOT NULL`).Scan(&there)
-	if err != nil || !there {
-		return false, err
-	}
-	var moved bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM organizations_moved)`).Scan(&moved)
-	return moved, err
 }
 
 var (
@@ -293,6 +276,8 @@ func reasonOf(ctx context.Context, err error) string {
 		return "Another rehearsal was under way."
 	case errors.Is(err, errNotReached):
 		return "The database for the Organizations was not reached" + kind + "."
+	case errors.Is(err, errUnknownMarker):
+		return "The marker of the move is not in the form this release knows."
 	case errors.Is(err, errNoTables):
 		return "The tables could not be made" + kind + "."
 	case errors.Is(err, errCutShort):

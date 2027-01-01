@@ -92,7 +92,8 @@ func TestARefusedEventIsOfferedForThreeDays(t *testing.T) {
 	}
 }
 
-// The chart gives the service either all of the database or nothing.
+// The chart gives the service either all of the database or nothing. A part is a
+// fault and not nothing: the service does not start on it (store.ChooseStore).
 func TestTheDatabaseOfTheMoveComesFromTheEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	for name, content := range map[string]string{"username": "someone\n", "password": "a:b/c?d\n"} {
@@ -106,9 +107,19 @@ func TestTheDatabaseOfTheMoveComesFromTheEnvironment(t *testing.T) {
 			t.Setenv(name, value)
 		}
 		t.Setenv(missing, "")
-		if organizationsDatabase() != nil {
+		open := organizationsDatabase()
+		if open == nil {
+			t.Fatalf("without %s the service takes the installation for one without a database", missing)
+		}
+		if _, err := open(); err == nil {
 			t.Errorf("without %s there is still a database", missing)
 		}
+	}
+	for name := range all {
+		t.Setenv(name, "")
+	}
+	if organizationsDatabase() != nil {
+		t.Error("a database without a word of it in the environment")
 	}
 	for name, value := range all {
 		t.Setenv(name, value)

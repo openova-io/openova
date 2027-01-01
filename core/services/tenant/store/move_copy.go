@@ -36,23 +36,24 @@ func (m *move) run(ctx context.Context) error {
 	for _, part := range []struct {
 		table string
 		from  *mongo.Collection
+		which bson.D // what the service itself reads there as a record
 		sums  *MoveSums
 		copy  func(context.Context, []bson.Raw) error
 	}{
-		{tableOrganizations, m.organizations, &m.report.Organizations, m.copyOrganizations},
-		{tableMembers, m.members, &m.report.Members, m.copyMembers},
+		{tableOrganizations, m.organizations, organizationsOnly, &m.report.Organizations, m.copyOrganizations},
+		{tableMembers, m.members, bson.D{}, &m.report.Members, m.copyMembers},
 	} {
-		before, err := count(ctx, part.from, bson.D{})
+		before, err := count(ctx, part.from, part.which)
 		if err != nil {
 			return err
 		}
-		if err := each(ctx, part.from, func(some []bson.Raw) error {
+		if err := each(ctx, part.from, part.which, func(some []bson.Raw) error {
 			part.sums.Read += int64(len(some))
 			return part.copy(ctx, some)
 		}); err != nil {
 			return err
 		}
-		after, err := count(ctx, part.from, bson.D{})
+		after, err := count(ctx, part.from, part.which)
 		if err != nil {
 			return err
 		}

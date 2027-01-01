@@ -2165,7 +2165,7 @@ tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSche
 
 ### 2.49 Will the move of the Organizations succeed
 
-A later release moves the records of the Organizations and of their members from the document store into a PostgreSQL database of their own ([decision record 0049](adr/0049-organization-records-change-in-one-postgresql-transaction.md)). This release rehearses it: after each start, once it is ready, the Organization service copies every record into that database, compares each copy with its document, and takes all of it back in the same transaction. No record changes, no store is switched, and the service does not wait for it. A rehearsal ends after ten minutes at the latest.
+A later release moves the records of the Organizations and of their members from the document store into a PostgreSQL database of their own ([decision record 0049](adr/0049-organization-records-change-in-one-postgresql-transaction.md)). This release rehearses it: after each start, once it is ready, the Organization service copies every record into that database, compares each copy with its document, and takes all of it back in the same transaction. No record changes, no store is switched, and the service does not wait for it. A rehearsal ends after ten minutes at the latest. Which store the service works on is not the rehearsal's affair: see "Which store holds the Organizations" below.
 
 1. Read the result in the log of the service: one line for each finding, and the end as the last line.
    ```
@@ -2179,10 +2179,10 @@ A later release moves the records of the Organizations and of their members from
    | `would_succeed` | every record was copied and found again as it was | nothing; `duration_seconds` is about how long the move will take |
    | `would_fail` | at least one finding has `stops_the_move: true`, or the tables hold records that no move put there | step 3, before the release that moves |
    | `not_finished` | the database or the documents did not answer, another rehearsal was under way, or the time was over; it says nothing about the move | mend what `reason` names, then step 5 |
-   | `not_run` | the service has no database to rehearse in, or the marker says the move was made | see step 4 for the first |
+   | `not_run` | the service has no database to rehearse in, or the marker says the move was made | see step 4 for the first. For the second nothing, unless `store_in_use` is still `documents`: then step 5 |
    | `running` | it has not ended | read again |
 
-   `store_in_use` is the store this release works on. `store_marked` is what the marker in the new database says: `documents` until the move was made, and empty when it could not be read.
+   `store_in_use` is the store this process chose at its start. `store_marked` is what the marker in the new database says: `documents` until the move was made, and empty when it could not be read.
 3. `findings` names each kind with its full `count` and the first 100 records by their ids. For each table, `read` is `copied` + `left_out` + `failed`.
 
    | `kind` | Stops the move | It means |
@@ -2198,6 +2198,18 @@ A later release moves the records of the Organizations and of their members from
 4. No database: the service gets one on the bundled Cluster, and on the platform's own shared instance (`orgPostgres.cluster.enabled: false` with `orgPostgres.externalHost` in namespace `orgPostgres.sharedNamespace`). A server elsewhere gives it no login, so nothing is rehearsed there.
 5. To rehearse again, restart the service: `kubectl -n org-services rollout restart deploy/organizations`.
 6. Each rehearsal writes the records into the database's log before it takes them back, so they pass through its archive too. They stay there as long as the archive keeps its log.
+
+**Which store holds the Organizations.** The marker of a finished move, the one row of the table `organizations_moved` in the new database, says it. The service reads it once, at each start, before it serves: with the marker it works on PostgreSQL, without it on the documents. Nothing in this release writes the marker, so an installation stays on the documents. Its log says `the store of the organizations is chosen`, with `store_in_use`. A marker that appears while the service runs is taken at the next start.
+
+The service never guesses. Where it has a connection to the new database, it does not start before that database has said which store is true. It asks six times in about two and a half minutes, then ends with `the service does not start`, and the pod begins again. The sentence names the cause:
+
+| The log says | Do |
+|---|---|
+| no connection, no answer, or no login | bring the database of step 4 back; the service then starts by itself |
+| `a move of the organizations is under way` | wait for its end |
+| `is not in the form this release knows` | a later release made this marker. Go back to that release. Never change or delete the table |
+| `the tables are not there` | the marker is there and the records are not. Restore the database; never delete the marker to get the service up, because the documents are an old state from the move on |
+| `is configured in part only` | the environment of the Deployment is not as the chart renders it: reconcile the release |
 
 ## §3 — Blueprint authoring
 
