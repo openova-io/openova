@@ -70,3 +70,18 @@ unpublished:
     version: "0.1.0"
     issue: 7087
     reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"
+  # SVC-366 adds this chart at 0.1.0. A new chart is published by the next cut of
+  # a release candidate; until that cut its seed pin has no tag and this gate is
+  # red. Its seed entry is unlisted, so no Organization can order it. The cut that
+  # publishes it deletes this row in its commit (tools/guards/cmd/release-cut/pinned.go).
+  - chart: bp-valkey-instance
+    version: "0.1.0"
+    issue: 7087
+    reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"
+  # products/ping/chart is a new chart at 0.1.0: no tag stands behind its seed pin until the next cut
+  # publishes it, and that cut deletes this row. Its card is unlisted, and says that its images are
+  # not built.
+  - chart: bp-ping
+    version: "0.1.0"
+    issue: 7087
+    reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"

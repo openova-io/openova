@@ -39,10 +39,10 @@
 // best-effort, absent-as-success teardown helpers each up-path step exposes, so
 // the deletion path is idempotent and leaves no orphan on a repeated reconcile.
 //
-// OUT OF SCOPE (tracked separately): the Keycloak Sovereign-realm GROUP at
-// `/<slug>` and the Gitea Org have no DeleteGroup / DeleteOrg client method
-// today — adding those expands the shared core/controllers/pkg surface and is a
-// follow-up. They are NOT part of this orchestrator.
+// NOT part of this orchestrator: the Keycloak Sovereign-realm GROUP at `/<slug>`
+// and the Gitea Org, which stay (no DeleteGroup / DeleteOrg client method). The
+// people of the Gitea Org and its work repository do not stay:
+// git_members_teardown.go removes them (ACC-639).
 
 package controller
 

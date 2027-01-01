@@ -73,8 +73,9 @@ func (cs CopiedSecret) source() CopiedSecret {
 // templates/admin-secret.yaml, keys username and password).
 var giteaAdmin = CopiedSecret{Namespace: "gitea", Name: "gitea-admin-secret"}
 
-// giteaToken is the token of the primary's Git server that the primary's
-// platform chart mints
+// giteaToken holds the tokens of the primary's Git server that the primary's
+// platform chart mints: the control plane's (key token) and Continuum's own
+// (key continuum-token)
 // (products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml). No
 // copy may take this name in a follower: the chart keeps any token it finds
 // there and mints only when there is none, so a follower that becomes the
@@ -121,17 +122,21 @@ var CopiedSecrets = []CopiedSecret{
 	// secret and the webhook path (a digest of the token) of the primary's
 	// token. The platform chart that births it is suspended in a follower.
 	{Namespace: helmwatch.FluxNamespace, Name: "gitea-webhook-token"},
-	// The token Continuum reads and writes the WRITER region's Git server
-	// with (products/continuum/chart, continuum.git.writerTokenSecretName,
+	// The token of Continuum's own robot on the WRITER region's Git server
+	// (products/continuum/chart, continuum.git.writerTokenSecretName,
 	// mounted where the writer is another region). Continuum
 	// runs in every region; the token is a row of the writer's database, and
 	// the platform chart that mints it runs in no follower. Without the copy
 	// a follower's Continuum can read neither a region file nor a lease: it
 	// takes no part in a move of the Primary, and the writer region waits
 	// for it until the bound of the reboot gate. A name of its own, so that
-	// the region's own token (giteaToken) is never written here, and the key
-	// `token` alone: the source also holds the Git server's admin password.
-	{Namespace: giteaToken.Namespace, Name: "continuum-writer-gitea-token", From: &giteaToken, Key: "token"},
+	// the region's own tokens (giteaToken) are never written here, and the
+	// key continuum-token alone: the source also holds the control plane's
+	// token and the Git server's admin password. The robot can write the
+	// repositories Continuum writes and nothing else (CTL-638), and the copy
+	// replaces the data of the Secret, so an earlier copy of the control
+	// plane's token goes.
+	{Namespace: giteaToken.Namespace, Name: "continuum-writer-gitea-token", From: &giteaToken, Key: "continuum-token"},
 	// Defect 5. platform/harbor/chart/templates/admin-secret.yaml mints a
 	// random admin password per cluster. Harbor's `admin` row lives in the
 	// shared database with the PRIMARY's password, so the follower's own

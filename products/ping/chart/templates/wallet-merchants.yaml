@@ -1,0 +1,19 @@
+{{- /*
+wallet's own list of merchants, from wallet.merchants. It is not made from merchant.shops, on purpose:
+wallet lets nobody pay a receiver that this list does not name, so whoever changes the list, the database
+or the program of the payment gateway turns no payment to another wallet. templates/validate.yaml stops
+the render when the two differ. A ConfigMap of its own, so that a change starts the pods of wallet alone.
+*/ -}}
+{{- if and .Values.wallet.merchants (include "ping.bindings" . | fromJson) }}
+{{- $args := dict "root" . "component" "wallet-merchants" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+data:
+  merchants.json: |-
+    {{- include "ping.walletMerchants" . | nindent 4 }}
+{{- end }}

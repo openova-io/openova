@@ -110,6 +110,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/topology-lib | topology-lib | - | - | - |
 | platform/trivy | bp-trivy | bp-trivy | unlisted | 30 |
 | platform/valkey | bp-valkey | bp-valkey | unlisted | 17 |
+| platform/valkey-instance | bp-valkey-instance | bp-valkey-instance | unlisted | - |
 | platform/vcluster | vcluster | bp-vcluster | unlisted | - |
 | platform/velero | bp-velero | bp-velero | unlisted | 34 |
 | platform/virtual-machine | bp-virtual-machine | bp-virtual-machine | unlisted | - |
@@ -132,4 +133,5 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | products/openova-flow | - | - | - | - |
 | products/openova-mcp | bp-openova-mcp | bp-openova-mcp | unlisted | 13d |
 | products/ops-records | bp-ops-records | bp-ops-records | unlisted | 83 |
+| products/ping | bp-ping | bp-ping | unlisted | - |
 | products/vm-migration | bp-vm-migration | bp-vm-migration | unlisted | - |

@@ -76,7 +76,7 @@ func TestTheControllerRunsTheLossDrill(t *testing.T) {
 	if err := c.Drill(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := git["fsn"].Read(context.Background(), gitwrite.FleetRendered(fqdn), repo, drill.RecordPath(fqdn, "d1", "hel")); err != nil {
+	if _, _, err := git["fsn"].Read(context.Background(), gitwrite.ContinuumFleet(fqdn), repo, drill.RecordPath(fqdn, "d1", "hel")); err != nil {
 		t.Errorf("the declared drill has no numbered write on the writer: %v", err)
 	}
 }
@@ -91,7 +91,10 @@ func TestTheGitTokenIsReadWhenItIsUsed(t *testing.T) {
 	if err := os.WriteFile(path, []byte("written-later\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := tokens.Token(context.Background(), gitwrite.SharedRobot); err != nil || got != "written-later" {
+	if got, err := tokens.Token(context.Background(), gitwrite.ContinuumRobot); err != nil || got != "written-later" {
 		t.Errorf("token = %q, %v; want the one written after the start", got, err)
+	}
+	if _, err := tokens.Token(context.Background(), gitwrite.SharedRobot); err == nil {
+		t.Error("the shared robot gets Continuum's token, want an error")
 	}
 }

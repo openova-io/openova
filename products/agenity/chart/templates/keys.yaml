@@ -1,0 +1,26 @@
+{{- with .Values.keys }}
+{{- /*
+Keys of outside services as files, with no Secret object: the Secrets Store CSI driver
+mounts key value of mounted/data/<Organization>/shared/user-<name>/e1, which catalyst-api
+stores for the Application's credential <name>. One that does not exist fails the whole
+mount, so a name stands here only after its key is stored.
+*/}}
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ include "agenity.fullname" $ }}-keys
+  labels:
+    {{- include "agenity.labels" $ | nindent 4 }}
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ include "openova.openbao.address" $ | quote }}
+    roleName: workload
+    audience: openbao
+    objects: |
+      {{- range . }}
+      - objectName: {{ . | quote }}
+        secretPath: {{ printf "mounted/data/%s/shared/user-%s/e1" $.Release.Namespace . | quote }}
+        secretKey: "value"
+      {{- end }}
+{{- end }}
