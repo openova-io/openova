@@ -91,10 +91,20 @@ func (m *memOutbox) FinishOutgoing(_ context.Context, id, outcome string) error 
 	defer m.mu.Unlock()
 	for i := range m.rows {
 		if m.rows[i].ID == id {
-			m.rows[i].Waiting, m.rows[i].Outcome = false, outcome
+			m.rows[i].Waiting, m.rows[i].Outcome, m.rows[i].FinishedAt = false, outcome, time.Now()
 		}
 	}
 	return nil
+}
+
+func (m *memOutbox) MarkWaiting(context.Context) error { return nil }
+
+func (m *memOutbox) ForgetOutgoing(_ context.Context, before time.Time) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	had := len(m.rows)
+	m.rows = slices.DeleteFunc(m.rows, func(r store.Outgoing) bool { return !r.Waiting && r.FinishedAt.Before(before) })
+	return int64(had - len(m.rows)), nil
 }
 
 // broker accepts an event unless refuse says no.
