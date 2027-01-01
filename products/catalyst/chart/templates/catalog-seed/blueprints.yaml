@@ -304,6 +304,7 @@ spec:
   sso:
     realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
     protocolMapper: oidc
+    waitForRealm: true
   configSchema:
     type: object
     additionalProperties: false

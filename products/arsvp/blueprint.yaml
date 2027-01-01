@@ -53,6 +53,7 @@ spec:
   sso:
     realm: '{{.OrgSlug}}'
     protocolMapper: oidc
+    waitForRealm: true
   # What an Organization may set. The image's registry, the readers' realm and the extensions' ids are left
   # out on purpose: they decide whose image runs and who gets a sign-in client.
   configSchema:
