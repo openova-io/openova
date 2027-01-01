@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+
+	"github.com/openova-io/openova/core/services/shared/events"
+	"github.com/openova-io/openova/core/services/shared/outbox/outboxtest"
 )
 
 // outboxIDArg matches a 26-character Crockford identifier.
@@ -454,6 +457,41 @@ func TestCreditOnlyCheckout_NoVoucherWritesNoWalletEvent(t *testing.T) {
 	metOrFail(t, mock)
 }
 
+// wholeOrderPlaced is the event of the order that
+// TestCreditOnlyCheckout_OrderPlacedCarriesTheWholeOrder pays.
+const wholeOrderPlaced = `{
+	"id": "order-v", "order_id": "order-v", "customer_id": "cust", "tenant_id": "tenant", "plan_id": "xl",
+	"apps": ["blog"], "addons": ["backup"], "topology": "single-region",
+	"amount_omr": 14, "amount_baisa": 13990, "currency": "OMR", "status": "completed",
+	"subdomain": "acme", "app_configs": {"blog": {"title": "Acme"}},
+	"price_source": "offer:7", "offer_version": 7, "package_sku": "plan.xl", "addon_lines": [],
+	"overage_mode": "cap", "grow_ceiling": null, "spend_limit_month": "25.000", "prepaid_amount": "4.490",
+	"change": null
+}`
+
+// The stored example, which the consumers' tests read, has the fields that are
+// sent, no more and no fewer.
+func TestOrderPlacedExampleHasTheFieldsSent(t *testing.T) {
+	fields := func(raw []byte) map[string]bool {
+		var data map[string]any
+		if err := json.Unmarshal(raw, &data); err != nil {
+			t.Fatal(err)
+		}
+		names := map[string]bool{}
+		for name := range data {
+			names[name] = true
+		}
+		return names
+	}
+	var example events.Event
+	if err := json.Unmarshal(outboxtest.Example(t, OrderPlacedSubject), &example); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fields(example.Data), fields([]byte(wholeOrderPlaced)); !reflect.DeepEqual(got, want) {
+		t.Errorf("the example has the fields\n%v, billing sends\n%v", got, want)
+	}
+}
+
 // The paid order's event carries the order as it was stored, the price it was
 // charged at and what the caller read from the tenant service.
 func TestCreditOnlyCheckout_OrderPlacedCarriesTheWholeOrder(t *testing.T) {
@@ -463,15 +501,7 @@ func TestCreditOnlyCheckout_OrderPlacedCarriesTheWholeOrder(t *testing.T) {
 	expectBalance(mock, "cust", 15000000)
 	expectOrderInsert(mock).WillReturnRows(orderRow())
 	expectCheckoutDebit(mock).WillReturnResult(sqlmock.NewResult(0, 1))
-	expectOrderPlaced(mock, "tenant", jsonArg(`{
-		"id": "order-v", "order_id": "order-v", "customer_id": "cust", "tenant_id": "tenant", "plan_id": "xl",
-		"apps": ["blog"], "addons": ["backup"], "topology": "single-region",
-		"amount_omr": 14, "amount_baisa": 13990, "status": "completed",
-		"subdomain": "acme", "app_configs": {"blog": {"title": "Acme"}},
-		"price_source": "offer:7", "offer_version": 7, "package_sku": "plan.xl", "addon_lines": [],
-		"overage_mode": "cap", "grow_ceiling": null, "spend_limit_month": "25.000", "prepaid_amount": "4.490",
-		"change": null
-	}`))
+	expectOrderPlaced(mock, "tenant", jsonArg(wholeOrderPlaced))
 	mock.ExpectCommit()
 
 	order := voucherCheckout()

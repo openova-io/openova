@@ -1531,8 +1531,8 @@ const OrderPlacedSubject = "catalyst.billing.order.placed"
 // (#2042). Both are the tenant service's; the values are empty when it did not
 // give them.
 //
-// Currency is not part of the event: it is the offer's, which the order's
-// amounts are in; empty is CreditCurrency.
+// Currency is the offer's, which every amount of the order is in; empty is
+// CreditCurrency. The event always names it.
 type OrderSetup struct {
 	Currency   string
 	Subdomain  string
@@ -1603,6 +1603,7 @@ func insertOrderPlacedTx(ctx context.Context, tx *sql.Tx, order *Order) error {
 		"topology":     order.Topology,
 		"amount_omr":   order.AmountOMR,
 		"amount_baisa": order.AmountBaisa,
+		"currency":     cmp.Or(order.Setup.Currency, CreditCurrency),
 		"status":       order.Status,
 		"subdomain":    order.Setup.Subdomain,
 		"app_configs":  nil,

@@ -317,6 +317,8 @@ later and the engine settles invoices from credit in OMR alone.
 `orders.amount_baisa` is the exact total. `orders.amount_omr` predates
 sub-OMR prices; an offer total can be fractional (plan M 4.490 + backup
 1.500 = 5.990), so that whole-OMR view is rounded UP (`pricedOrder.WholeOMR`).
+`order.placed` carries both and the order's `currency`. An event without
+`currency` is from a billing that took every order in OMR.
 
 The credit ledger is exact. A row's value is `amount_omr × 1000000 +
 amount_micro_omr` (millionths of one unit); a customer's balance is the sum
