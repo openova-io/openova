@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,5 +74,24 @@ func TestEachConnectionReadsTheLogin(t *testing.T) {
 	}
 	if err := db.PingContext(t.Context()); err == nil || errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "refused") {
 		t.Errorf("with a login nobody is asked: %v", err)
+	}
+}
+
+// A login that may see no schema finds no marker there. That is no "no".
+func TestALoginThatSeesNoSchemaIsNoAnswer(t *testing.T) {
+	base := os.Getenv("ORGANIZATIONS_TEST_PG_URL") // storetest.DatabaseURL
+	if base == "" {
+		t.Skip("ORGANIZATIONS_TEST_PG_URL is not set")
+	}
+	address, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := address.Query()
+	q.Set("search_path", "no_such_schema")
+	address.RawQuery = q.Encode()
+	u, err := choose(t.Context(), noDocuments(t), "tenants", nil, func() (*sql.DB, error) { return sql.Open("postgres", address.String()) }, time.Millisecond)
+	if u != nil || err == nil || !strings.Contains(err.Error(), "does not guess") || !strings.Contains(err.Error(), "sees no schema") {
+		t.Errorf("the choice is %+v, %v", u, err)
 	}
 }
