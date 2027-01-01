@@ -322,14 +322,16 @@ func TestWipe_RunsNoDestroyWhileAMachineCouldStart(t *testing.T) {
 		"groups that cannot be read":         {func(f *liveCloud) { f.refuse = map[string]string{"DescribeAutoScalingGroups": "Throttling"} }, []string{"eu-west-1: scaling groups not verified", "Throttling"}},
 		"a list of groups without an end":    {func(f *liveCloud) { f.pageLoop = true }, []string{"eu-west-1: scaling groups not verified", "page"}},
 		"machines that cannot be read":       {func(f *liveCloud) { f.refuse = map[string]string{"DescribeInstances": "UnauthorizedOperation"} }, []string{"eu-west-1: servers not verified", "UnauthorizedOperation"}},
+		"a machine without an id":            {func(f *liveCloud) { f.machines[1].id = "" }, []string{"eu-west-1: servers not verified", "without an id"}},
 		"groups hidden, their machines seen": {func(f *liveCloud) { f.refuse = map[string]string{"DescribeAutoScalingGroups": "AccessDenied"} }, []string{"i-b1", "i-b2"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := pooledCloud()
 			tc.change(f)
 			res, destroys := wipePools(t, f)
-			if destroys != 0 || res.TofuDestroyed || !res.DisksLeft || len(res.KindsRead) != 0 || !namesError(res, append(tc.says, "tofu destroy not run")...) {
-				t.Errorf("%d destroys, errors %v; want none and %v", destroys, res.Errors, tc.says)
+			if destroys != 0 || res.TofuDestroyed || !res.DisksLeft || len(res.KindsRead) != 0 || !slices.Contains(res.KindsNotRead, sweptKind) ||
+				!slices.Contains(res.KindsNotRead, machineKind) || !namesError(res, append(tc.says, "tofu destroy not run")...) {
+				t.Errorf("%d destroys, kinds not read %v, errors %v; want none, every kind and %v", destroys, res.KindsNotRead, res.Errors, tc.says)
 			}
 		})
 	}
