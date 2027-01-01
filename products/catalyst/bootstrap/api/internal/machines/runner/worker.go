@@ -544,13 +544,20 @@ func leaveWorker(m rootShell, cfg Config, env Env) taskResult {
 		return *notFit(&runresult.Worker{}, ReasonOtherCluster, "the machine does not belong to this worker; nothing was changed on it")
 	}
 	if t := m.steps([]workerStep{
-		// The uninstaller K3s wrote stops the containers and the agent. A join that
-		// was broken off may have none.
-		{name: "Uninstall the agent", command: "if test -x " + workerBinDir + "/k3s-agent-uninstall.sh; then " + workerBinDir + "/k3s-agent-uninstall.sh; else systemctl disable --now k3s-agent 2>/dev/null || true; fi"},
-		// What is still mounted below these folders is a volume: removing the files
-		// would remove the data on it. A restart of the machine ends the mounts.
-		{name: "See that no volume is mounted", command: "test -r /proc/mounts && for d in /var/lib/kubelet /var/lib/rancher/k3s /run/k3s; do " +
-			"if grep -q \" $d/\" /proc/mounts; then echo \"a volume is still mounted below $d; restart the machine\" >&2; exit 1; fi; done"},
+		// The killall script of K3s stops the containers and unmounts what it can; it
+		// removes no path that is still mounted. Its exit code is the one of its last
+		// line, about packet filters, so what it did is read by the steps after it.
+		// Disabled, the agent does not mount again after a restart of the machine.
+		{name: "Stop the agent", command: "systemctl disable --now k3s-agent 2>/dev/null || true; " +
+			"if test -x " + workerBinDir + "/k3s-killall.sh; then " + workerBinDir + "/k3s-killall.sh >/dev/null 2>&1 || true; fi; " +
+			"if systemctl is-active k3s-agent >/dev/null 2>&1; then echo \"the agent still runs\" >&2; exit 1; fi"},
+		// What is still mounted below these folders is a volume, and the uninstaller
+		// removes the kubelet's folder with all that is in it. /proc/mounts has the
+		// path without symbolic links. A restart of the machine ends the mounts.
+		{name: "See that no volume is mounted", command: "test -r /proc/mounts || exit 1; for d in /var/lib/kubelet /var/lib/rancher/k3s /run/k3s; do " +
+			"test -e $d || continue; p=$(readlink -f $d) && m=$(awk -v p=\"$p/\" 'index($2, p) == 1 {print $2; exit}' /proc/mounts) || exit 1; " +
+			"if test -n \"$m\"; then echo \"a volume is still mounted at $m; restart the machine\" >&2; exit 1; fi; done"},
+		{name: "Uninstall the agent", command: "if test -x " + workerBinDir + "/k3s-agent-uninstall.sh; then " + workerBinDir + "/k3s-agent-uninstall.sh; fi"},
 		{name: "Take the cluster network off", command: "for l in cilium_vxlan cilium_geneve cilium_host cilium_net; do ip link delete $l 2>/dev/null || true; done; rm -rf /sys/fs/bpf/cilium /run/cilium"},
 		{name: "Remove the files of the cluster", command: "for l in kubectl crictl ctr; do if test \"$(readlink " + workerBinDir + "/$l)\" = k3s; then rm -f " + workerBinDir + "/$l; fi; done; rm -rf " +
 			strings.Join(workerTraces, " ") + " " + workerSysctl + " && systemctl daemon-reload"},

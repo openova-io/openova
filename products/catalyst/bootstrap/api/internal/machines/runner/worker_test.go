@@ -29,6 +29,7 @@ type standIn struct {
 	t    *testing.T
 	root string
 	bin  string
+	off  string // what is not on the machine's disk: the content of an unmounted file system, the list of busy mounts
 
 	mu       sync.Mutex
 	commands []string // every command as the runner sent it
@@ -40,7 +41,7 @@ var machinePath = regexp.MustCompile(`(^|[\s"'=(])/(etc|var|usr|opt|run|sys|proc
 
 func newStandIn(t *testing.T) *standIn {
 	t.Helper()
-	s := &standIn{t: t, root: t.TempDir(), bin: t.TempDir()}
+	s := &standIn{t: t, root: realDir(t), bin: t.TempDir(), off: t.TempDir()}
 	for path, content := range map[string]string{
 		"etc/os-release":                             "ID=ubuntu\nVERSION_ID=\"24.04\"\n",
 		"etc/machine-id":                             "0123456789abcdef0123456789abcdef\n",
@@ -63,7 +64,14 @@ func newStandIn(t *testing.T) *standIn {
 		"df": "echo Filesystem; echo x 1 1 $(cat " + s.root + "/disk)",
 		"ip": "exit 1", "sysctl": "test -f \"$3\"", "id": "grep -q \"$2\" " + s.root + "/etc/passwd-of-the-stand-in",
 		"userdel":   "rm -f " + s.root + "/etc/passwd-of-the-stand-in",
-		"systemctl": "case \"$1\" in is-active) test -f " + s.root + "/active;; disable) rm -f " + s.root + "/active;; esac",
+		"systemctl": "case \"$1\" in is-active) test -f " + s.root + "/active;; disable) rm -f " + s.root + "/active " + s.root + "/enabled;; esac",
+		// umount refuses what is busy or has a mount below it, and takes the content
+		// of the file system away with it.
+		"umount": `for p in "$@"; do :; done
+m=` + s.root + `/proc/mounts; o=` + s.off + `
+awk -v p="$p" '$2 == p {f = 1} index($2, p "/") == 1 {b = 1} END {exit !f || b}' $m && ! grep -qxF "$p" $o/busy 2>/dev/null || { echo "umount: $p: target is busy." >&2; exit 32; }
+awk -v p="$p" '$2 == p && !d {d = 1; next} {print}' $m > $o/mounts && cat $o/mounts > $m
+mv "$p" "$o/$(echo "$p" | tr / _)" && mkdir "$p"`,
 		// curl answers the addresses that stand in the file reach. The registry
 		// gives its manifest and the installer of K3s, which makes what the real
 		// one leaves on a disk, only for the pull token of its own realm.
@@ -97,11 +105,74 @@ mkdir -p var/lib/rancher/k3s var/lib/kubelet run/k3s var/log/pods var/log/contai
 echo k3s > usr/local/bin/k3s
 ln -sf k3s usr/local/bin/kubectl
 echo unit > etc/systemd/system/k3s-agent.service
-printf '#!/bin/sh\nrm -rf `+s.root+`/var/lib/rancher/k3s `+s.root+`/active `+s.root+`/usr/local/bin/k3s\n' > usr/local/bin/k3s-agent-uninstall.sh
-chmod +x usr/local/bin/k3s-agent-uninstall.sh
-touch active
+cp `+s.off+`/k3s-killall.sh `+s.off+`/k3s-agent-uninstall.sh usr/local/bin/
+touch active enabled
 `)
+	// What the two scripts of K3s v1.35.10+k3s1 do to a disk, in their order.
+	for name, body := range map[string]string{
+		"k3s-killall.sh": `rm -f active
+awk '{print $2}' proc/mounts | grep -E "^$PWD/(run/k3s|var/lib/kubelet/(pods|plugins))" | sort -r | while read -r p; do umount -f "$p" && rm -rf "$p"; done
+exit 2`, // as iptables-restore may end it
+		"k3s-agent-uninstall.sh": `usr/local/bin/k3s-killall.sh
+rm -f etc/systemd/system/k3s-agent.service etc/systemd/system/k3s-agent.service.env usr/local/bin/kubectl
+rm -rf etc/rancher/k3s run/k3s var/lib/rancher/k3s
+rm -rf var/lib/kubelet
+rm -f usr/local/bin/k3s usr/local/bin/k3s-killall.sh usr/local/bin/k3s-agent-uninstall.sh`,
+	} {
+		must(t, os.WriteFile(filepath.Join(s.off, name), []byte("#!/bin/sh\ncd "+s.root+" || exit 1\n"+body+"\n"), 0o750)) //nolint:gosec // G306: a stand-in program
+	}
 	return s
+}
+
+// realDir is a folder of the test with no symbolic link in its path.
+func realDir(t *testing.T) string {
+	t.Helper()
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+	return d
+}
+
+// mount puts a file system with one file at a path of the machine. A busy one
+// stays there until the machine restarts.
+func (s *standIn) mount(path, kind, file, content string, busy bool) {
+	s.t.Helper()
+	s.put(path+"/"+file, content)
+	p, err := filepath.EvalSymlinks(filepath.Join(s.root, path))
+	must(s.t, err)
+	s.add(filepath.Join(s.root, "proc/mounts"), "none "+p+" "+kind+" rw 0 0\n")
+	if busy {
+		s.add(filepath.Join(s.off, "busy"), p+"\n")
+	}
+}
+
+func (s *standIn) add(path, line string) {
+	s.t.Helper()
+	old, err := os.ReadFile(path) //nolint:gosec // G304: a file of the test's own folder
+	if err != nil && !os.IsNotExist(err) {
+		s.t.Fatal(err)
+	}
+	must(s.t, os.WriteFile(path, append(old, line...), 0o600))
+}
+
+// restart ends every mount, and starts the agent when it is still enabled.
+func (s *standIn) restart() {
+	s.t.Helper()
+	must(s.t, os.WriteFile(filepath.Join(s.off, "busy"), nil, 0o600))
+	b, err := os.ReadFile(filepath.Join(s.root, "proc/mounts"))
+	must(s.t, err)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	slices.Reverse(lines)
+	for _, line := range lines {
+		if f := strings.Fields(line); f[0] == "none" {
+			out, err := exec.Command("env", "PATH="+s.bin+":"+os.Getenv("PATH"), "umount", f[1]).CombinedOutput() //nolint:gosec // G204: the stand-in program
+			if err != nil {
+				s.t.Fatalf("%v: %s", err, out)
+			}
+		}
+	}
+	if _, ok := s.files()["enabled"]; ok {
+		s.put("active", "")
+	}
 }
 
 func (s *standIn) put(path, content string) {
@@ -149,6 +220,9 @@ func (s *standIn) exec(command string, stdin io.Reader, stdout io.Writer) uint32
 	cmd := exec.Command("sh", "-c", line) //nolint:gosec // G204: the runner's own commands, below the test's folder
 	cmd.Env = []string{"PATH=" + s.bin + ":" + os.Getenv("PATH")}
 	cmd.Stdin, cmd.Stdout = stdin, stdout
+	if ch, ok := stdout.(ssh.Channel); ok {
+		cmd.Stderr = ch.Stderr()
+	}
 	if err := cmd.Run(); err != nil {
 		return 1
 	}
@@ -354,25 +428,71 @@ func TestWorkerLeavesAndIsForgotten(t *testing.T) {
 	}
 }
 
-// A volume that is still mounted below the kubelet's folder keeps its data: the
-// removal stops before it removes a file, and goes on once the mount is gone.
-func TestWorkerLeaveStopsAtAMountedVolume(t *testing.T) {
+// joinedStandIn is a machine that joined, its disk before the join, and the
+// setup for its removal. A link puts /var/lib on another disk of the machine.
+func joinedStandIn(t *testing.T, link bool) (Config, Env, *standIn, map[string]string) {
+	t.Helper()
 	cfg, env, _, s := workerSetup(t, TaskWorkerJoin)
+	if link {
+		must(t, os.Mkdir(filepath.Join(s.root, "data"), 0o750))
+		must(t, os.Rename(filepath.Join(s.root, "var/lib"), filepath.Join(s.root, "data/lib")))
+		must(t, os.Symlink(filepath.Join(s.root, "data/lib"), filepath.Join(s.root, "var/lib")))
+	}
 	before := s.files()
 	if doc := runFacts(t, cfg, env); doc.Outcome != runresult.Succeeded {
 		t.Fatalf("the join gave %+v", doc)
 	}
-	mounts, volume := before["proc/mounts"], "var/lib/kubelet/pods/p/volumes/data"
-	s.put(volume, "the owner's data")
-	s.put("proc/mounts", mounts+"/dev/sdb1 "+s.root+"/var/lib/kubelet/pods/p/volumes ext4 rw 0 0\n")
 	cfg.Task = TaskWorkerLeave
-	doc := runFacts(t, cfg, env)
-	if doc.Outcome != runresult.Failed || !strings.Contains(doc.Message, "See that no volume is mounted") || s.files()[volume] == "" || s.files()[workerClaim[1:]] == "" {
-		t.Fatalf("with a mounted volume: %+v, files %v", doc, s.files())
+	return cfg, env, s, before
+}
+
+// A volume that is still mounted below the kubelet's folder keeps its data: the
+// removal stops before the uninstaller, which removes that folder, and goes on
+// once the machine restarted.
+func TestWorkerLeaveStopsAtAMountedVolume(t *testing.T) {
+	for name, c := range map[string]struct {
+		link bool
+		lib  string // where /var/lib is
+	}{"plain": {false, "var/lib"}, "behind a symbolic link": {true, "data/lib"}} {
+		t.Run(name, func(t *testing.T) {
+			cfg, env, s, before := joinedStandIn(t, c.link)
+			const volume = "/kubelet/pods/p/volumes/data"
+			s.mount("var/lib"+volume, "ext4", "file", "the owner's data", true)
+			doc := runFacts(t, cfg, env)
+			if doc.Outcome != runresult.Failed || !strings.Contains(doc.Message, "a volume is still mounted at "+s.root+"/"+c.lib+volume) {
+				t.Errorf("with a mounted volume: %+v", doc)
+			}
+			files := s.files()
+			for _, f := range []string{c.lib + volume + "/file", workerClaim[1:], "usr/local/bin/k3s-agent-uninstall.sh", "usr/local/bin/k3s-killall.sh"} {
+				if files[f] == "" {
+					t.Errorf("%s is gone while the volume is mounted", f)
+				}
+			}
+			if t.Failed() {
+				return
+			}
+			s.restart()
+			if _, ok := s.files()["active"]; ok {
+				t.Error("the agent runs again after the restart")
+			}
+			if doc := runFacts(t, cfg, env); doc.Outcome != runresult.Succeeded || !mapsEqual(before, s.files()) {
+				t.Errorf("after the restart: %+v, files %v", doc, s.files())
+			}
+		})
 	}
-	s.put("proc/mounts", mounts)
+}
+
+// A volume that can be unmounted does not hold the removal up, and keeps its data.
+func TestWorkerLeaveUnmountsAVolume(t *testing.T) {
+	cfg, env, s, before := joinedStandIn(t, false)
+	path := "var/lib/kubelet/pods/p/volumes/data"
+	s.mount(path, "ext4", "file", "the owner's data", false)
 	if doc := runFacts(t, cfg, env); doc.Outcome != runresult.Succeeded || !mapsEqual(before, s.files()) {
-		t.Errorf("after the restart: %+v, files %v", doc, s.files())
+		t.Errorf("document %+v, files %v", doc, s.files())
+	}
+	kept, err := os.ReadFile(filepath.Join(s.off, strings.ReplaceAll(s.root+"/"+path, "/", "_"), "file")) //nolint:gosec // G304: a file of the test's own folder
+	if err != nil || string(kept) != "the owner's data" {
+		t.Errorf("the volume has %q (%v)", kept, err)
 	}
 }
 
