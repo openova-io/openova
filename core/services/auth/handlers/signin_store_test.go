@@ -1,11 +1,8 @@
 package handlers
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +14,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/valkey-io/valkey-go"
+
+	"github.com/openova-io/openova/core/services/auth/internal/codecarrier"
 )
 
 // realStore returns the address of the server that REDIS_ADDR names. What a key
@@ -41,52 +40,27 @@ func life(t *testing.T, c valkey.Client, key string) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-// mailbox is a mail server that hands over every code it is sent.
-func mailbox(t *testing.T) (host, port string, codes <-chan string) {
+// mailbox is a catalyst-api that says every code left and hands it over.
+func mailbox(t *testing.T) (carrier *codecarrier.Carrier, codes <-chan string) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
 	got := make(chan string, 100)
-	serve := func(conn net.Conn) {
-		defer func() { _ = conn.Close() }()
-		_, _ = fmt.Fprint(conn, "220 mail\r\n")
-		for in := bufio.NewScanner(conn); in.Scan(); {
-			switch line := in.Text(); {
-			case strings.HasPrefix(line, "DATA"):
-				_, _ = fmt.Fprint(conn, "354 go\r\n")
-				continue
-			case strings.HasPrefix(line, "Your login code: "):
-				got <- strings.TrimPrefix(line, "Your login code: ")
-				continue
-			case strings.HasPrefix(line, "QUIT"):
-				_, _ = fmt.Fprint(conn, "221 bye\r\n")
-				return
-			case line == "." || strings.HasPrefix(line, "EHLO") || strings.HasPrefix(line, "MAIL") || strings.HasPrefix(line, "RCPT"):
-				_, _ = fmt.Fprint(conn, "250 ok\r\n")
-			}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var asked map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+			t.Errorf("the request for catalyst-api: %v", err)
 		}
-	}
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go serve(conn)
-		}
-	}()
-	host, port, _ = net.SplitHostPort(ln.Addr().String())
-	return host, port, got
+		got <- asked["code"]
+		_, _ = w.Write([]byte(`{"outcome":"sent"}`))
+	}))
+	t.Cleanup(api.Close)
+	return codecarrier.New(api.URL, tokenFile(t)), got
 }
 
 // replica is one running copy of the service: its own handler and its own
 // connection to the shared store.
-func replica(t *testing.T, addr, smtpHost, smtpPort string) *Handler {
+func replica(t *testing.T, addr string, carrier *codecarrier.Carrier) *Handler {
 	t.Helper()
-	return &Handler{Valkey: clientOf(t, addr), SMTPHost: smtpHost, SMTPPort: smtpPort, FromEmail: "noreply@example.test"}
+	return &Handler{Valkey: clientOf(t, addr), CodeCarrier: carrier}
 }
 
 func ask(h *Handler, email, caller string) *httptest.ResponseRecorder {
@@ -109,8 +83,8 @@ func otherThan(code string) string {
 // the life of its code whatever is typed, and starts again with a new code.
 func TestTheCountIsSharedOutlivesARestartAndEndsWithItsCode(t *testing.T) {
 	addr := realStore(t)
-	host, port, codes := mailbox(t)
-	a, b := replica(t, addr, host, port), replica(t, addr, host, port)
+	carrier, codes := mailbox(t)
+	a, b := replica(t, addr, carrier), replica(t, addr, carrier)
 	email := uuid.NewString() + "@example.test"
 	newCode := func(h *Handler) string {
 		t.Helper()
@@ -151,7 +125,7 @@ func TestTheCountIsSharedOutlivesARestartAndEndsWithItsCode(t *testing.T) {
 	// Both replicas stop; a new one goes on with the count.
 	a.Valkey.Close()
 	b.Valkey.Close()
-	a, b = replica(t, addr, host, port), replica(t, addr, host, port)
+	a, b = replica(t, addr, carrier), replica(t, addr, carrier)
 	left(a, otherThan(code), 2)
 
 	// A new code while the count stands: five attempts of its own, and the old
@@ -179,7 +153,7 @@ func TestTheCountIsSharedOutlivesARestartAndEndsWithItsCode(t *testing.T) {
 // compared than one code allows.
 func TestTwoReplicasCountTogether(t *testing.T) {
 	addr := realStore(t)
-	both := []*Handler{replica(t, addr, "", ""), replica(t, addr, "", "")}
+	both := []*Handler{replica(t, addr, nil), replica(t, addr, nil)}
 	email := waitingCode(t, both[0].Valkey)
 	bodies := make([]map[string]int, len(both))
 	var wg sync.WaitGroup
@@ -290,8 +264,8 @@ func TestEachCallerHasALimitWithItsTime(t *testing.T) {
 // Asking for codes has its own limit per caller.
 func TestEachCallerHasALimitOfNewCodes(t *testing.T) {
 	onEachStore(t, func(t *testing.T, c valkey.Client) {
-		host, port, _ := mailbox(t)
-		h := &Handler{Valkey: c, SMTPHost: host, SMTPPort: port, FromEmail: "noreply@example.test"}
+		carrier, _ := mailbox(t)
+		h := &Handler{Valkey: c, CodeCarrier: carrier}
 		caller := uuid.NewString()
 		for i := range magicIssueRateMax {
 			if rec := ask(h, uuid.NewString()+"@example.test", caller); rec.Code != http.StatusOK {
