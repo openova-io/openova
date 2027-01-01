@@ -1,0 +1,37 @@
+schema: openova.io/plan-wrong/v1
+id: BSS-108
+ticket_rev: 1
+base_commit: db67a15f5aaef730e0efa964b4d7fa568399f8c3
+stage: scope
+ref: field 15 (stop condition 7)
+command: |
+    git grep -n 'catalog/plans' -- core/services/tenant core/services/provisioning tests/acceptance products/catalyst/bootstrap ':!*_test.go' ':!*.md'
+    git grep -c 'core/services/tenant/catalog/client.go' -- docs/ledger/plan.yaml; echo "exit code: $?"
+expected: |
+    Field 9 (In review): the readers of the found file are fixed or retired by their owners
+    before this change reaches a Sovereign.
+    Field 11: core/services/tenant/catalog/client.go and core/services/tenant/handlers/apps.go,
+    the tenant service's plan lookup; no package owns them yet; listed in the found file.
+    Field 15 forbids core/services/tenant/**, core/services/provisioning/**,
+    products/catalyst/bootstrap/** and tests/acceptance/**.
+actual: |
+    Review of pull request 10412 (wp/BSS-108): merging deletes GET /catalog/plans while live
+    readers on main still need it, and no open package repairs them; the repair needs field 15 paths.
+    Readers on main (first command):
+      core/services/tenant/catalog/client.go:163  GET /catalog/plans; non-200 is an error, so
+        core/services/tenant/handlers/apps.go:127 (h.Catalog.GetPlan) answers 502 on every app install
+        started from core/console/src/lib/api.ts:262
+      core/services/provisioning/handlers/handlers.go:426,545  plan UUID lookup falls back to size s
+      products/catalyst/bootstrap/api/internal/handler/org_commerce.go:43-44  sovereign-admin Plans
+        and Add-ons editors proxy to the deleted routes and get 404
+      products/catalyst/bootstrap/ui/e2e/gate/assurance/funnel.spec.ts:554-555  funnel R15 needs 200
+      tests/acceptance/sovereign/internal/storefront/client.go:165 and suite/bss_org.go:280  onboarding step 2
+      tests/acceptance/sovereign/internal/suite/check_bss_price_list.go:163  gate BSS-G02 (state: required
+        in docs/ledger/gates.yaml) needs 200 from /api/catalog/plans?product=generic
+    Second command: prints nothing, exit code: 1 - no entry of docs/ledger/plan.yaml owns the tenant client.
+    The owners named in field 11 for the other readers (SVC-200, FND-157, FND-165, BSS-030) are done on
+    main, so nothing on the plan repairs them before this change merges.
+    The architect either schedules packages that retire or repoint these readers ahead of BSS-108, or
+    widens field 14 to include them. The test findings of the same review (route tests that could not
+    fail on a re-added route) are repaired on wp/BSS-108, head 07de770b25.
+reported_at: 2026-12-13T12:45:42Z
