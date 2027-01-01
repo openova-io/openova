@@ -100,6 +100,8 @@ on:
       - 'core/cmd/sovereign-ops/internal/firstboot/derive.go'
       - 'core/cmd/sovereign-ops/internal/firstboot/testdata/aws-2-primary/flux-bootstrap.yaml'
       - 'infra/providers/aws/main.tf'
+      - 'infra/providers/aws/day2/nodepool/scaling.tf'
+      - 'platform/cluster-autoscaler-aws/cloud-calls.yaml'
   workflow_dispatch:
   # #4409 — periodic pin-propagation safety-net. The slot-pin auto-bump
   # runs in a SEPARATE async workflow (blueprint-release.yaml, TBD-A6)

@@ -357,6 +357,19 @@ func EditPlacement(w http.ResponseWriter, r *http.Request, deps DepsFunc, e Plac
 	return true
 }
 
+// RefuseChartSeededDelete refuses the deletion of an Application its chart
+// renders, with the 409 managed-by-git, and reports whether app is one: its
+// HelmRelease would render it again, and a file of its own would give it a
+// second writer.
+func RefuseChartSeededDelete(w http.ResponseWriter, app *unstructured.Unstructured) bool {
+	if !ChartSeeded(app) {
+		return false
+	}
+	_, owner := SlotOf(app)
+	refuseManaged(w, app, owner, "it is removed with that release, not by a request")
+	return true
+}
+
 // refuseManaged writes the 409 managed-by-git of convention 4.5 for the
 // chart-seeded Application app that HelmRelease owner renders.
 func refuseManaged(w http.ResponseWriter, app *unstructured.Unstructured, owner, why string) {

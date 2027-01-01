@@ -8,7 +8,9 @@ region that has a node pool with bounds.
    upstream `cluster-autoscaler` chart 9.59.0 (pinned by version in
    `chart/Chart.yaml` and by the archive's sha256 in `chart/values.yaml`) with
    the image v1.35.3, pinned by tag and digest. Take the image line of the
-   cluster's Kubernetes version.
+   cluster's Kubernetes version, and read its cloud calls first
+   ([`cloud-calls.yaml`](cloud-calls.yaml)): a test is red until that list names
+   the image.
 2. **Its role in Catalyst.** Control plane, host cluster only (namespace
    `kube-system`, on the control-plane node). It is the AWS counterpart of
    `bp-cluster-autoscaler-hcloud`. It writes one thing: the number of machines
@@ -32,7 +34,8 @@ region that has a node pool with bounds.
    cloud with that machine's role. The module of each pool with bounds gives the
    role the two writes on that pool's group alone and three reads: the scaling
    groups, their activities and the machine types' sizes
-   (`infra/providers/aws/day2/nodepool/scaling.tf`). Without such a pool the
+   (`infra/providers/aws/day2/nodepool/scaling.tf`). `cloud-calls.yaml` lists
+   every call the pinned version makes and when. Without such a pool the
    role has none of these rights and the autoscaler would end at its first
    call, which is why it is off then.
 6. **Turning it on.** The sovereign console and its API refuse a pool with
@@ -48,6 +51,11 @@ region that has a node pool with bounds.
    | `REGION_NODE_AUTOSCALER` | `"true"` | This release runs. |
    | `REGION_CLOUD_CONTROLLERS` | `"cloud-node,route,cloud-node-lifecycle"` | The cloud controller (slot 55e) also deletes the Node of a machine that is gone. |
 
+   The second key lets the cloud controller judge every node, so all of them
+   must name their machine first: `kubectl get nodes -o
+   custom-columns=NAME:.metadata.name,MACHINE:.spec.providerID` shows none
+   without one. The API refuses the first pool with bounds until then.
+
    Between the commit and the first apply of the pool the autoscaler starts
    again and again: its role has no right yet. It settles once the pool's
    Workspace is applied.
@@ -59,7 +67,19 @@ region that has a node pool with bounds.
    machines is started for a Pod that asks for the pool's labels, but not for
    one that requires `openova.io/region`: that key may not stand in a tag of
    this cloud, so the autoscaler does not know that a new machine will carry
-   it. The same holds for any label of the pool that names the product. Give such a pool a smallest size of 1.
+   it. Give such a pool a smallest size of 1. Any other label or taint of the
+   pool that names the product is refused.
+
+   A smaller `maxReplicas` ends no machine by itself. While more machines stand
+   than it allows, the pool's scaling group keeps the standing number as its
+   largest size and carries two tags that let the autoscaler remove a machine
+   however full it is. It drains one after the other, with the disruption
+   budgets, and each reconcile of the pool's Workspace (about ten minutes)
+   lowers the largest size after them. A machine stays while a Pod of it fits on
+   no other node; a Pod whose volume exists on that machine alone never does. A
+   local volume that no Pod uses is not seen: mark its node with
+   `cluster-autoscaler.kubernetes.io/scale-down-disabled: "true"`. The platform
+   installs no storage class on this cloud that makes local volumes.
 8. **Operations.** One Deployment with one Pod. Its decisions are events of the
    Pods it helps (`TriggeredScaleUp`, `NotTriggerScaleUp`) and the ConfigMap
    `cluster-autoscaler-status` in `kube-system`. Chart test:

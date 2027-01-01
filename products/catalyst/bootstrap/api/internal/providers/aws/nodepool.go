@@ -41,3 +41,7 @@ func (*Provider) NodePoolScaling() (on, off map[string]string) {
 			"REGION_NODE_AUTOSCALER": "false",
 		}
 }
+
+// NodePoolLabel is the label the module puts on every node of a pool, with the
+// pool's name as its value.
+func (*Provider) NodePoolLabel() string { return "plat/pool" }

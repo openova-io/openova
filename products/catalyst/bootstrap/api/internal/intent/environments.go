@@ -200,54 +200,68 @@ func CommitControlPlane(ctx context.Context, d Deps, org, env *unstructured.Unst
 	return commitAbsent(ctx, d, objs, "Commit the control-plane Organization and Environment")
 }
 
-// pathOfIntent is the file of an Organization or an Environment of Sovereign fqdn.
+// pathOfIntent is the file of an Organization, an Environment or a platform
+// Application of Sovereign fqdn.
 func pathOfIntent(fqdn string, obj *unstructured.Unstructured) string {
-	if obj.GetKind() == "Organization" {
+	switch obj.GetKind() {
+	case "Organization":
 		return OrganizationPath(fqdn, obj.GetName())
+	case "Application":
+		return PlatformApplicationPath(fqdn, obj.GetName())
 	}
 	return EnvironmentPath(fqdn, obj.GetName())
 }
 
-// commitAbsent commits, in one commit by the controller with summary, the
-// file of each object of objs whose file is absent, with IfMatch
-// gitwrite.AbsentSHA: a file that exists is left as it is, and one that
-// appears before the commit makes it a conflict, which commits nothing and is
-// not an error. Each object is checked against its schema first: a refusal is
-// a *SchemaError and commits nothing. It returns the names it committed.
+// commitAbsent is writeAbsent of objs that are checked against their schemas
+// first: a refusal is a *SchemaError and commits nothing. It returns the names
+// it committed.
 func commitAbsent(ctx context.Context, d Deps, objs []*unstructured.Unstructured, summary string) ([]string, error) {
-	scope := gitwrite.FleetIntent(d.FQDN)
-	changeID := gitwrite.NewChangeID()
-	change := gitwrite.Change{Scope: scope, Repo: OfferRepo, Summary: summary, ChangeID: changeID, Via: gitwrite.ViaController}
-	var names []string
 	for _, in := range objs {
 		if errs := Validate(in); len(errs) > 0 {
 			return nil, &SchemaError{Kind: in.GetKind(), Name: in.GetName(), Errors: errs}
 		}
+	}
+	names, _, err := writeAbsent(ctx, d, objs, summary)
+	return names, err
+}
+
+// writeAbsent commits, in one commit by the controller with summary, the
+// file of each object of objs whose file is absent, with IfMatch
+// gitwrite.AbsentSHA: a file that exists is left as it is, and one that
+// appears before the commit makes it a conflict, which commits nothing and is
+// not an error. It judges no object. It returns the names it committed and the
+// names whose file it found.
+func writeAbsent(ctx context.Context, d Deps, objs []*unstructured.Unstructured, summary string) (committed, found []string, err error) {
+	scope := gitwrite.FleetIntent(d.FQDN)
+	changeID := gitwrite.NewChangeID()
+	change := gitwrite.Change{Scope: scope, Repo: OfferRepo, Summary: summary, ChangeID: changeID, Via: gitwrite.ViaController}
+	for _, in := range objs {
 		path := pathOfIntent(d.FQDN, in)
 		_, _, err := d.Git.Read(ctx, scope, OfferRepo, path)
 		if err == nil {
+			found = append(found, in.GetName())
 			continue
 		}
 		if !errors.Is(err, gitwrite.ErrNotFound) {
-			return nil, err
+			return nil, nil, err
 		}
 		b, err := intentFile(in, changeID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		change.Files = append(change.Files, gitwrite.FileChange{Path: path, Op: gitwrite.OpUpsert, Content: b, IfMatch: gitwrite.AbsentSHA})
-		names = append(names, in.GetName())
+		committed = append(committed, in.GetName())
 	}
-	if len(names) == 0 {
-		return nil, nil
+	if len(committed) == 0 {
+		return nil, found, nil
 	}
 	if _, err := d.Git.Commit(ctx, change); err != nil {
 		if gitwrite.IsConflict(err) {
-			return nil, nil
+			return nil, found, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	return names, nil
+	return committed, found, nil
 }
 
 // intentFile is the file of obj as a commit by the controller with change
