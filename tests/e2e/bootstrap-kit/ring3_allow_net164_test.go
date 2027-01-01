@@ -339,6 +339,7 @@ var n164Edges = []n164Edge{
 	{from: "chargeback", to: "org-services", port: 8085},
 	{from: "cnpg-system", to: "org-services", port: 8000},
 	{from: "opentelemetry", to: "org-services/cnpg.io/podRole=instance", port: 9187},
+	{from: "opentelemetry", to: "org-services/app=org-provisioning", port: 8084},
 	// The Organizations' own database: its owner, and the database engine that
 	// sets the password of the role (organizations-database.yaml, SEC-628).
 	{from: "org-services/app=org-organizations", to: "org-services/cnpg.io/cluster=org-pg,cnpg.io/podRole=instance", port: 5432},
