@@ -18,6 +18,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/productdoor"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
@@ -158,8 +159,11 @@ func buildRouter(d routeDeps) chi.Router {
 		rg.Use(h.OrgScopeGuard)
 		// An agent token may read and may change nothing outside
 		// agenttoken.MutationsAllowed. Must run AFTER OrgScopeGuard, which
-		// confines the token to its own Organization.
-		rg.Use(agenttoken.Restrict)
+		// confines the token to its own Organization. It reads the role of
+		// the person an agent acts for at every request, and writes the
+		// agent into the audit trail.
+		rg.Use(agenttoken.Restrict(orgroster.InCluster, h.AuditBus(), h.SelfDeploymentID, log))
+		rg.Get(agenttoken.StandingPath, agenttoken.HandleStanding)
 
 		registerSessionWhoami(rg, d)
 		registerSessionSovereigns(rg, d)

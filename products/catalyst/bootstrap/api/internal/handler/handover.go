@@ -202,8 +202,33 @@ func (c custodyChildren) Release(id string, tomb store.Record) error {
 		return err
 	}
 	c.h.deployments.Store(id, fromRecord(tomb))
-	notifyRegistrar(c.h).Released(id, tomb.Custody.MailService)
+	c.EndCaller(id, tomb.Custody.MailService)
 	return nil
+}
+
+// EndCaller ends the notification caller of a child with an own mail service, then strikes it off the note.
+func (c custodyChildren) EndCaller(id, mailService string) {
+	notifyRegistrar(c.h).Released(id, mailService, func() {
+		defer lifecycle.LockRelease(id)() // a scan under way would count the file of this save as a hold
+		if err := c.Strike(id, store.RemoveCaller); err != nil {
+			c.h.log.Warn("the note of the removed notification caller was not struck; the next start removes it again", "id", id, "err", err)
+		}
+	})
+}
+
+// Strike takes done off the note of what is still to be removed of a released child.
+func (c custodyChildren) Strike(id, done string) error {
+	dep, ok := c.dep(id)
+	if !ok || c.h.store == nil {
+		return store.ErrNotHeld
+	}
+	dep.mu.Lock() // two strikes reach the disk and the memory in one order
+	defer dep.mu.Unlock()
+	rec, err := c.h.store.Strike(id, done)
+	if err == nil {
+		dep.custody = rec.Custody
+	}
+	return err
 }
 
 // refuseReleased answers 409 for a released child: a route that acts on its

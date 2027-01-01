@@ -16,8 +16,10 @@
 #       Each pod scrapes its own node only: the kubelet target is the pod's host IP
 #       and the two pod discoveries select the pod's node (O2, O3);
 #   C5  the Service keeps its name and exactly the OTLP ports 4317 and 4318, type
-#       ClusterIP, internalTrafficPolicy Local; no container port binds the node; the
-#       default Instrumentation of slot 19c names this Service (O5);
+#       ClusterIP, internalTrafficPolicy Local; no container port binds the node, and
+#       the values say so with 0: a null is kept as the upstream default by the Helm 4
+#       of Flux, while this test may run with Helm 3; the default Instrumentation of
+#       slot 19c names this Service (O5);
 #   C6  the chart renders no network policy of its own, with cilium.io/v2 or without:
 #       the collector's flows, the kubelet of its node on 10250/TCP among them, are
 #       the allow file of bp-network-policies
@@ -121,6 +123,13 @@ c5() {
   return "$bad"
 }
 
+# c5_values <values.yaml>: the two host ports are the number 0.
+c5_values() {
+  local got
+  got="$(yq '.["opentelemetry-collector"].ports | [.otlp.hostPort, .["otlp-http"].hostPort] | map(tostring) | join(",")' "$1")"
+  [ "$got" = "0,0" ] || { echo "    host ports in the values: '$got'"; return 1; }
+}
+
 c6() {
   local rd="$1" bad=0 got
   got="$(yq ea -N 'select(.kind == "CiliumNetworkPolicy" or .kind == "CiliumClusterwideNetworkPolicy" or .kind == "NetworkPolicy") | .kind + "/" + .metadata.name' "$rd" | tr '\n' ' ')"
@@ -148,6 +157,7 @@ echo "[bp-opentelemetry] C4: the receivers"
 c4 "$tmp/relay.yaml" "$tmp/r.yaml" && pass "OTLP, container logs, kubelet cAdvisor, the API's pods and the database instances of the pod's own node, self-scrape" || fail "C4"
 echo "[bp-opentelemetry] C5: the endpoint for workloads"
 c5 "$tmp/r.yaml" && pass "Service $svc, ClusterIP, Local, OTLP 4317 and 4318 only; no hostPort" || fail "C5"
+c5_values "$chart_dir/values.yaml" && pass "the values name host port 0 for both, never null" || fail "C5, the values"
 inst="$(yq '.defaultInstrumentation.exporterEndpoint' "$repo/platform/opentelemetry-operator/chart/values.yaml")"
 [ "$inst" = "http://$svc.opentelemetry.svc:4317" ] && pass "the default Instrumentation sends to $svc:4317" || fail "the default Instrumentation names '$inst'"
 echo "[bp-opentelemetry] C6: no network policy of its own"
@@ -188,6 +198,8 @@ yq '.receivers["prometheus/cnpg"].config.scrape_configs[0].kubernetes_sd_configs
 if c4 "$tmp/m4b-relay.yaml" "$tmp/r.yaml" >/dev/null; then fail "C4 accepts a scrape that leaves databases out"; else pass "C4 refuses a scrape that leaves databases out"; fi
 render "$tmp/m5.yaml" --set "$k.ports.otlp.hostPort=4317"
 if c5 "$tmp/m5.yaml" >/dev/null; then fail "C5 accepts a hostPort"; else pass "C5 refuses a hostPort"; fi
+yq '.["opentelemetry-collector"].ports.otlp.hostPort = null' "$chart_dir/values.yaml" > "$tmp/m5-values.yaml"
+if c5_values "$tmp/m5-values.yaml" >/dev/null; then fail "C5 accepts a null in the values"; else pass "C5 refuses a null in the values"; fi
 render "$tmp/m6.yaml" --set "$k.networkPolicy.enabled=true"
 if c6 "$tmp/m6.yaml" >/dev/null; then fail "C6 accepts the collector chart's own NetworkPolicy"; else pass "C6 refuses the collector chart's own NetworkPolicy"; fi
 cat > "$tmp/m7-values.yaml" <<'EOF'

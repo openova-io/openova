@@ -36,7 +36,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -382,7 +381,7 @@ func (h *Handler) handleApplyOrDryRun(w http.ResponseWriter, r *http.Request, dr
 	// optimistic concurrency, so the apiserver 400s with
 	//   metadata.resourceVersion: Invalid value: 0x0: must be specified for
 	//   an update
-	// (caught live on hw228, bp-wordpress Validate(dry-run)). The sibling
+	// (caught live, bp-wordpress Validate(dry-run)). The sibling
 	// PUT-apply handler (k8s_resource_put_apply.go) already Gets the live
 	// object and stamps its resourceVersion when the caller omits one; the
 	// dry-run/apply path never did. Mirror that: when parsed omits an RV,
@@ -408,9 +407,9 @@ func (h *Handler) handleApplyOrDryRun(w http.ResponseWriter, r *http.Request, dr
 			}
 			// #4860 — an RBAC denial on the resourceVersion pre-fetch is a
 			// CLIENT/permission error, not a server fault; surface 403 like
-			// the sibling read path (k8s_resource_get.go) does. Before this
+			// the sibling read path (clusterread's Get) does. Before this
 			// case a Forbidden fell through to the 500 below, which is the
-			// exact "Validate(dry-run) → HTTP 500" symptom seen on hw228
+			// exact "Validate(dry-run) → HTTP 500" symptom seen live
 			// when catalyst-api's SA lacked blueprints get/update (later
 			// granted by #4862, but the handler must still classify the
 			// error correctly for any cluster where the grant is absent).
@@ -463,7 +462,7 @@ func (h *Handler) handleApplyOrDryRun(w http.ResponseWriter, r *http.Request, dr
 		// permission (4xx) error, not a server fault. This case was the one
 		// missing from the switch below, so a Forbidden bubbled to the 500
 		// default and the console saw "Validate(dry-run)/Commit → HTTP 500"
-		// (caught live on hw228, bp-wordpress). Match the sibling PUT path
+		// (caught live, bp-wordpress). Match the sibling PUT path
 		// (writeK8sUpdateError) + scale/restart/delete (writeResourceMutationError).
 		if apierrors.IsForbidden(updErr) {
 			writeJSON(w, http.StatusForbidden, map[string]string{
@@ -515,7 +514,7 @@ func (h *Handler) handleApplyOrDryRun(w http.ResponseWriter, r *http.Request, dr
 //	400 "yaml metadata.name='alloy' does not match URL name='bp-alloy'"
 //
 // even though it names the very same CR, blocking every full-CR IaC commit for
-// bp-prefixed blueprints (hw232, UAT rows 145/148/154).
+// bp-prefixed blueprints (UAT rows 145/148/154).
 //
 // When (and only when) the resource is a Blueprint AND the URL name is exactly
 // "bp-"+parsed.name, the two are the SAME identity: we stamp the URL form onto
@@ -539,43 +538,9 @@ func reconcileBlueprintBareName(parsed *unstructured.Unstructured, kindName, url
 
 // ── Internal helpers ────────────────────────────────────────────────
 
-// parseResourceParams extracts the canonical (clusterID, kind, ns, name)
-// tuple from a chi-routed request. Returns (..., false) when any
-// required path-param is missing — caller should early-return.
-//
-// The returned `kind` string is the CANONICAL singular Kind.Name
-// (resolved through k8scache.Registry.Get → byName/byPlural/short
-// alias), NOT the raw URL segment. This is what every downstream
-// helper (isScalableKind, isRestartableKind, resolveResourceClient,
-// flux-managed gating) MUST receive — the matrix and `kubectl` muscle
-// memory both surface plurals (`/k8s/deployments/...`,
-// `/k8s/configmaps/...`) and the helpers were silently rejecting
-// every plural URL with `kind-not-restartable`/`kind-not-scalable`
-// before this canonicalisation step landed (qa-loop iter-7 TC-215,
-// TC-218, TC-243 root cause).
+// parseResourceParams reads (clusterID, canonical kind, ns, name) from the route.
 func (h *Handler) parseResourceParams(w http.ResponseWriter, r *http.Request) (string, string, string, string, bool) {
-	clusterID := chi.URLParam(r, "id")
-	rawKind := chi.URLParam(r, "kind")
-	ns := chi.URLParam(r, "ns")
-	name := chi.URLParam(r, "name")
-	if clusterID == "" || rawKind == "" || name == "" {
-		http.Error(w, "missing path parameters", http.StatusBadRequest)
-		return "", "", "", "", false
-	}
-	if ns == "_" {
-		ns = ""
-	}
-	clusterID = h.resolveChrootClusterID(clusterID)
-	kind, ok := h.k8sCache.Registry().Get(rawKind)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{
-			"error":          "unknown-kind",
-			"kind":           rawKind,
-			"availableKinds": h.k8sCache.Registry().Names(),
-		})
-		return "", "", "", "", false
-	}
-	return clusterID, kind.Name, ns, name, true
+	return h.clusterReads().Params(w, r)
 }
 
 // requireResourceMutationAuth enforces the tier-admin gate. Returns
@@ -602,20 +567,9 @@ func (h *Handler) requireResourceMutationAuth(w http.ResponseWriter, r *http.Req
 	return true
 }
 
-// resolveResourceClient returns the (dynamic.Interface, k8scache.Kind)
-// tuple for the given kind on the given cluster. Wraps DynamicClientFor
-// + Registry lookup so callers don't repeat the boilerplate. The kind
-// is guaranteed-found because parseResourceParams already validated it.
+// resolveResourceClient returns the client and the kind of a parsed route.
 func (h *Handler) resolveResourceClient(clusterID, kindName string) (dynamic.Interface, k8scache.Kind, error) {
-	dyn, err := h.k8sCache.DynamicClientFor(clusterID)
-	if err != nil {
-		return nil, k8scache.Kind{}, err
-	}
-	kind, ok := h.k8sCache.Registry().Get(kindName)
-	if !ok {
-		return nil, k8scache.Kind{}, fmt.Errorf("kind %q not registered", kindName)
-	}
-	return dyn, kind, nil
+	return h.clusterReads().ResourceClient(clusterID, kindName)
 }
 
 // writeResourceMutationError translates an apierror into the canonical

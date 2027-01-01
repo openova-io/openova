@@ -12,7 +12,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +23,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/httpanswer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/infrastructure"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -399,17 +399,7 @@ func (h *Handler) tryDynamicClientLocked(dep *Deployment) dynamic.Interface {
 // decodeMutationBody reads + decodes the body. Returns false (after writing
 // a 400) when decode fails so the caller can early-return.
 func decodeMutationBody(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if r.Body == nil {
-		writeBadRequest(w, "empty-body", "request body is required")
-		return false
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		writeBadRequest(w, "invalid-body", err.Error())
-		return false
-	}
-	return true
+	return httpanswer.DecodeBody(w, r, dst)
 }
 
 // readMutationBody reads the request body for callers that need to do
@@ -439,18 +429,10 @@ func readMutationBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	return body, false
 }
 
-func writeNotFound(w http.ResponseWriter, depID string) {
-	writeJSON(w, http.StatusNotFound, map[string]string{
-		"error":  "deployment-not-found",
-		"detail": "no deployment with id " + depID,
-	})
-}
+func writeNotFound(w http.ResponseWriter, depID string) { httpanswer.DeploymentNotFound(w, depID) }
 
 func writeBadRequest(w http.ResponseWriter, code, detail string) {
-	writeJSON(w, http.StatusBadRequest, map[string]string{
-		"error":  code,
-		"detail": detail,
-	})
+	httpanswer.BadRequest(w, code, detail)
 }
 
 /* ── Legacy helpers (read endpoints) ───────────────────────────── */

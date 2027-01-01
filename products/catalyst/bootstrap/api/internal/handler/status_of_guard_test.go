@@ -13,8 +13,9 @@ import (
 )
 
 // ADR-0015 D7 guard — the object is the status, and statusOf (status_of.go)
-// is the ONLY handler code that turns an object into a status. This test
-// fails the build when non-test handler code
+// is the ONLY handler code that turns an object into a status. Handler code is
+// this folder and the packages that left it (left-packages.txt). This test
+// fails the build when such code, tests apart,
 //
 //   - assigns a string literal to a field or variable named Phase/phase
 //     (`resp.Phase = "Ready"`, `Phase: "Pending"`, `phase := "Healthy"`), or
@@ -83,7 +84,7 @@ func statusDerivationSites(t *testing.T, path string) []string {
 	var out []string
 	add := func(pos token.Pos, what string) {
 		p := fset.Position(pos)
-		out = append(out, filepath.Base(p.Filename)+":"+strconv.Itoa(p.Line)+": "+what)
+		out = append(out, p.Filename+":"+strconv.Itoa(p.Line)+": "+what)
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
@@ -121,24 +122,37 @@ func statusDerivationSites(t *testing.T, path string) []string {
 	return out
 }
 
-func TestStatusOfIsTheOnlyStatusDerivation(t *testing.T) {
-	files, err := filepath.Glob("*.go")
+// statusDerivations returns the offending sites of the request handling code
+// under the folder internal, by file as this folder names it, and the number of
+// files read.
+func statusDerivations(t *testing.T, internal string) (map[string][]string, int) {
+	t.Helper()
+	files, err := requestHandlingFiles(internal)
 	if err != nil {
 		t.Fatal(err)
 	}
 	scanned := 0
 	perFile := map[string][]string{}
 	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") || f == "status_of.go" {
+		name, err := filepath.Rel(filepath.Join(internal, "handler"), f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "status_of.go" {
 			continue
 		}
 		scanned++
 		if sites := statusDerivationSites(t, f); len(sites) > 0 {
-			perFile[f] = sites
+			perFile[filepath.ToSlash(name)] = sites
 		}
 	}
+	return perFile, scanned
+}
+
+func TestStatusOfIsTheOnlyStatusDerivation(t *testing.T) {
+	perFile, scanned := statusDerivations(t, "..")
 	if scanned < 50 {
-		t.Fatalf("scanned only %d handler files — the glob is broken (vacuity guard)", scanned)
+		t.Fatalf("scanned only %d handler files — the walk is broken (vacuity guard)", scanned)
 	}
 	var fails []string
 	for f, sites := range perFile {
@@ -182,5 +196,39 @@ func e() { s := "Healthy"; _ = s }
 	got := statusDerivationSites(t, p)
 	if len(got) != 4 {
 		t.Fatalf("guard detected %d sites, want 4 (overlay, Pending default, Healthy composite, Healthy var): %v", len(got), got)
+	}
+}
+
+// The guard reads every package that left this folder: a derivation planted in
+// each of them is found.
+func TestStatusOfGuard_ReadsThePackagesThatLeft(t *testing.T) {
+	left, err := leftPackages("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := os.ReadFile(leftPackagesFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	internal := t.TempDir()
+	plant := func(path, src string) {
+		path = filepath.Join(internal, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plant("handler/"+leftPackagesFile, string(list))
+	plant("handler/ok.go", "package handler\n")
+	for _, pkg := range left {
+		plant(pkg+"/x.go", "package x\nfunc a() { phase := \"Pending\"; _ = phase }\n")
+	}
+	got, _ := statusDerivations(t, internal)
+	for _, pkg := range left {
+		if len(got["../"+pkg+"/x.go"]) != 1 {
+			t.Errorf("the derivation planted in %s was not found: %v", pkg, got)
+		}
 	}
 }

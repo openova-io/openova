@@ -36,6 +36,7 @@ type removal struct {
 	noted  bool         // the note is on the volume
 	asked  int          // counts the requests: a step begun before the last one settles nothing
 	finish func() error // removes the files and the record; nil while the caller of Begin does it
+	ended  func()       // told after each removal of the right that the service confirmed; nil when nobody asked
 	busy   bool         // a round runs
 	again  bool         // what the round that runs may not have seen: another one follows at once
 	try    int          // the rounds that failed since the last request
@@ -85,8 +86,13 @@ func (r Registrar) RemovingRecord(id string) bool {
 // is repeated until the service has taken it, also after a restart. It replaces
 // a removal of the whole record that has not ended: the wipe that asks for it
 // needs the record.
-func (r Registrar) Remove(id string) {
-	if err := r.open(id, false); err != nil {
+func (r Registrar) Remove(id string) { r.remove(id, nil) }
+
+// remove is Remove that calls ended, outside every lock of this package, once
+// the service holds no caller of the child. A process that ends before that
+// forgets ended: who needs it asks again after a restart.
+func (r Registrar) remove(id string, ended func()) {
+	if err := r.open(id, false, ended); err != nil {
 		r.Log.Error("the note of a removal could not be written; it is tried again with the removal", "id", id, "err", err)
 	}
 }
@@ -94,7 +100,7 @@ func (r Registrar) Remove(id string) {
 // Begin notes that the child is removed as a whole and starts to take its right
 // away. Nothing may be removed when it fails. The caller then removes the files
 // and the record and calls End.
-func (r Registrar) Begin(id string) error { return r.open(id, true) }
+func (r Registrar) Begin(id string) error { return r.open(id, true, nil) }
 
 // End says how the removal of the files and the record went: finish is nil when
 // they are gone, else it is repeated until it succeeds.
@@ -145,8 +151,9 @@ func (r Registrar) Resume() (records []string) {
 	return records
 }
 
-// open notes a removal and begins it, or gives the one that has begun the new request.
-func (r Registrar) open(id string, record bool) error {
+// open notes a removal and begins it, or gives the one that has begun the new
+// request. That one keeps its ended unless the new request brings its own.
+func (r Registrar) open(id string, record bool, ended func()) error {
 	removals.mu.Lock()
 	defer removals.mu.Unlock()
 	n := note{ID: id, Record: record, Right: OwnService() != nil}
@@ -168,6 +175,9 @@ func (r Registrar) open(id string, record bool) error {
 		removals.run[r.notePath(id)] = run
 	}
 	run.note, run.noted, run.finish = n, err == nil, nil
+	if ended != nil {
+		run.ended = ended
+	}
 	run.asked++
 	r.ask(run)
 	return err
@@ -192,12 +202,12 @@ func (r Registrar) ask(run *removal) {
 // settle does one round. Only one that failed sets a timer, for the repeat of
 // its own calls: compareDelay grows it and gives it its jitter.
 func (r Registrar) settle(run *removal) {
-	ended, failed := r.round(run)
+	over, failed := r.round(run)
 	removals.mu.Lock()
 	defer removals.mu.Unlock()
 	run.busy = false
 	switch {
-	case ended:
+	case over:
 	case run.again:
 		run.again = false
 		r.ask(run)
@@ -217,9 +227,9 @@ func (r Registrar) settle(run *removal) {
 }
 
 // round tries what is left of run once.
-func (r Registrar) round(run *removal) (ended, failed bool) {
+func (r Registrar) round(run *removal) (over, failed bool) {
 	removals.mu.Lock()
-	n, finish, asked, try := run.note, run.finish, run.asked, run.try
+	n, finish, ended, asked, try := run.note, run.finish, run.ended, run.asked, run.try
 	removals.mu.Unlock()
 
 	client := OwnService()
@@ -230,6 +240,9 @@ func (r Registrar) round(run *removal) (ended, failed bool) {
 		unlock()
 		if rightErr == nil {
 			r.Log.Info("notification caller removed", "id", n.ID)
+			if ended != nil {
+				ended()
+			}
 		}
 	}
 	if finish != nil {

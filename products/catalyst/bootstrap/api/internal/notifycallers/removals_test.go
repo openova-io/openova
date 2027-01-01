@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 )
 
 // removalFixture is a registrar whose service answers with status, and the count of its calls.
@@ -232,5 +234,29 @@ func TestARequestDuringARoundIsNotLost(t *testing.T) {
 	until(t, "the end", Idle)
 	if exists(r, "child") {
 		t.Error("the note outlives the removal")
+	}
+}
+
+// TestTheEndIsToldOnceTheServiceHasConfirmedIt: a released child strikes its caller off its note then,
+// not while the service refuses, and a later request without a callback does not lose it.
+func TestTheEndIsToldOnceTheServiceHasConfirmedIt(t *testing.T) {
+	var status, told atomic.Int32
+	status.Store(http.StatusServiceUnavailable)
+	r, calls := removalFixture(t, &status)
+	r.Released("child", lifecycle.MailServiceOwn, func() {
+		if !r.Removing("child") {
+			t.Error("the note is gone before the end is told: a stop in between loses it")
+		}
+		told.Add(1)
+	})
+	until(t, "the service refused", func() bool { return calls.Load() > 5 })
+	r.Remove("child")
+	if told.Load() != 0 {
+		t.Error("the end is told while the service still holds the caller")
+	}
+	status.Store(http.StatusNoContent)
+	until(t, "the end", Idle)
+	if told.Load() != 1 {
+		t.Errorf("the end is told %d times, want 1", told.Load())
 	}
 }

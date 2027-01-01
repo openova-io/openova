@@ -329,11 +329,12 @@ func lockCaller(id string) func() {
 // Released ends the registration of a released child that chose its own mail
 // service and keeps it for one that stays with the parent (ADR-0044 N9). A
 // child that did not say keeps it too: its sign-in codes may still go through
-// this parent (ADR-0045).
-func (r Registrar) Released(id, mailService string) {
+// this parent (ADR-0045). It returns at once and calls ended when the caller is
+// removed, however often that failed before, but not without a notification service.
+func (r Registrar) Released(id, mailService string, ended func()) {
 	switch mailService {
 	case lifecycle.MailServiceOwn:
-		r.Remove(id)
+		r.remove(id, ended)
 	case "":
 		r.Log.Warn("the released child did not say which mail service it uses: its notification caller stays; remove it with DELETE /v1/callers/{id} of the notification service when it has its own", "id", id)
 	}

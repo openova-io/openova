@@ -16,7 +16,7 @@
 #   6. the acting person: from the value, else the owner (then an admin) of the
 #      Organization object, else none; the project the tools are limited to:
 #      only when the value names one, never beside readOnly, and a value that
-#      names none stops the render;
+#      names none stops the render; the Environment in the same way;
 #   7. the renewal script, run with a stand-in curl: it writes the bearer and
 #      the key set by rename, never prints the bearer, keeps the old bearer on
 #      a refusal, and waits a third of the life after a pass, 30 s after a
@@ -155,6 +155,13 @@ done
 for wrong in null true 7; do
   if render --set "toolIdentity.project=$wrong" >/dev/null; then fail "project $wrong rendered"; fi
 done
+placed='{"actingPerson":"owner@acme.example","agent":"agenity","environment":"acme-dev","organization":"acme","tier":"developer","ttlSeconds":3600}'
+[ "$(body_of "$(render --set toolIdentity.environment=acme-dev --set toolIdentity.actingPerson=owner@acme.example)")" = "$placed" ] || fail "the request does not name the Environment"
+[ "$(body_of "$(render --set toolIdentity.environment=acme-dev --set toolIdentity.readOnly=true)")" = "$reads" ] || fail "readOnly does not win over environment"
+for wrong in Acme 'acme dev' acme- '*'; do
+  if render --set-string "toolIdentity.environment=$wrong" >/dev/null; then fail "environment '$wrong' rendered"; fi
+done
+if render --set toolIdentity.environment=7 >/dev/null; then fail "environment 7 rendered"; fi
 off="$("$helm" template agenity "$work/chart" --namespace acme -f "$work/owner.yaml" 2>/dev/null)"
 [ "$(body_of "$off")" = '{"agent":"agenity","organization":"acme","tier":"developer","ttlSeconds":3600}' ] || fail "the Organization was read on a cluster without its kind"
 

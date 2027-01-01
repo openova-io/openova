@@ -831,6 +831,17 @@ slots:
     depends_on: []
     wave: present
 
+  # ---- Slot 55f — lvm-localpv (chart bp-lvm-localpv). The OpenEBS LVM
+  # LocalPV driver and the default StorageClass of a Sovereign on a machine of
+  # its own (provider pack given-server). Only that pack's overlay lists the
+  # release and its source part. No dependsOn: the images are public by
+  # digest through the registry mirror, and the driver asks no cloud, so no
+  # credential Secret.
+  - slot: 55f
+    name: lvm-localpv
+    depends_on: []
+    wave: present
+
   # ---- Slot 60 — bp-vcluster-helmrepo (convergence blocker #2 —
   # per-Organization vCluster source install on Sovereign).
   # Pre-stages the upstream loft-sh vcluster Helm chart source on the

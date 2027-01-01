@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -166,8 +167,8 @@ func TestLoadBothPacks(t *testing.T) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	if strings.Join(names, ",") != "aws,hetzner,huawei,local" {
-		t.Fatalf("packs %v, want [aws hetzner huawei local]", names)
+	if strings.Join(names, ",") != "aws,given-server,hetzner,huawei,local" {
+		t.Fatalf("packs %v, want [aws given-server hetzner huawei local]", names)
 	}
 	a := profiles["aws"].Spec
 	if a.Lifecycle != "unproven" || a.RequiresInstallation || len(a.Regions) == 0 || a.Compute.Image == "" ||
@@ -175,6 +176,28 @@ func TestLoadBothPacks(t *testing.T) {
 		!a.Capabilities.MultiRegion || a.Capabilities.MultiCloudRegion || a.Storage.DefaultClass != "gp3" ||
 		a.Credentials.Source != "user" {
 		t.Errorf("aws profile: %+v", a)
+	}
+	// One machine its owner gives: one region, no machine image, the storage
+	// of its own disks, the node content pinned for its control plane.
+	g := profiles["given-server"].Spec
+	if g.Lifecycle != "unproven" || g.RequiresInstallation || len(g.Regions) != 1 || g.Compute.Image != "" ||
+		g.Network.LoadBalancer.Mode != "external-hostport" || g.Bootstrap.UserDataLimitBytes != 0 ||
+		!g.Bootstrap.ControlPlaneNeedsNodeContent || g.Capabilities.MultiRegion || g.Capabilities.MultiCloudRegion ||
+		g.Storage.DefaultClass != "lvm-data" || g.Storage.Driver != "local.csi.openebs.io" || g.Credentials.Source != "user" {
+		t.Errorf("given-server profile: %+v", g)
+	}
+	// The store outside the machine is asked for, never offered.
+	store := 0
+	for _, f := range g.Credentials.Fields {
+		if strings.HasPrefix(f.Key, "object_storage_") {
+			store++
+			if !f.Required {
+				t.Errorf("given-server profile: %s is not required", f.Key)
+			}
+		}
+	}
+	if store != 5 {
+		t.Errorf("given-server profile: %d fields of the object store, want 5", store)
 	}
 	h := profiles["hetzner"].Spec
 	if h.Lifecycle != "unproven" || h.RequiresInstallation || len(h.Regions) == 0 || h.Compute.Image == "" ||
@@ -200,7 +223,7 @@ func TestLoadBothPacks(t *testing.T) {
 			t.Errorf("%s profile: spec.seal.kind %q, want static-node-file", name, got)
 		}
 	}
-	for name, want := range map[string]string{"aws": "supplied", "hetzner": "supplied", "huawei": "supplied", "local": "minted"} {
+	for name, want := range map[string]string{"aws": "supplied", "given-server": "supplied", "hetzner": "supplied", "huawei": "supplied", "local": "minted"} {
 		if got := profiles[name].Spec.Identity.Mode; got != want {
 			t.Errorf("%s profile: spec.identity.mode %q, want %s", name, got, want)
 		}
@@ -210,9 +233,9 @@ func TestLoadBothPacks(t *testing.T) {
 		t.Fatalf("LoadPacks: %v", err)
 	}
 	if len(packs["hetzner"].Spec.TofuProviders) != 3 || len(packs["local"].Spec.TofuProviders) != 2 ||
-		len(packs["aws"].Spec.TofuProviders) != 2 {
-		t.Errorf("tofuProviders: hetzner %v, local %v, aws %v", packs["hetzner"].Spec.TofuProviders,
-			packs["local"].Spec.TofuProviders, packs["aws"].Spec.TofuProviders)
+		len(packs["aws"].Spec.TofuProviders) != 2 || len(packs["given-server"].Spec.TofuProviders) != 1 {
+		t.Errorf("tofuProviders: hetzner %v, local %v, aws %v, given-server %v", packs["hetzner"].Spec.TofuProviders,
+			packs["local"].Spec.TofuProviders, packs["aws"].Spec.TofuProviders, packs["given-server"].Spec.TofuProviders)
 	}
 	// The unit module objectbucket writes its binding to OpenBao (CLD-221).
 	vault := false
@@ -223,6 +246,11 @@ func TestLoadBothPacks(t *testing.T) {
 		t.Errorf("tofuProviders of huawei %v: no registry.opentofu.org/hashicorp/vault", packs["huawei"].Spec.TofuProviders)
 	}
 }
+
+// withoutCloudKey are the packs with no cloud behind them, whose credentials
+// therefore hold no cloud key: local (the cluster of a CI runner) and
+// given-server (one machine its owner gives, reached with an SSH login).
+var withoutCloudKey = map[string]bool{"local": true, "given-server": true}
 
 // TestOwnKeyFields: every pack names which of its credential fields are the
 // cloud key itself, or that it has none.
@@ -236,8 +264,77 @@ func TestOwnKeyFields(t *testing.T) {
 		for _, f := range p.Spec.Credentials.Fields {
 			fields[f.Key] = f.Secret
 		}
-		if _, ok := fields[own.KeyIDField]; !ok || !fields[own.KeySecretField] || own.KeySecretField == "" && (own.KeyIDField != "" || name != "local") {
+		if _, ok := fields[own.KeyIDField]; !ok || !fields[own.KeySecretField] || own.KeySecretField == "" && (own.KeyIDField != "" || !withoutCloudKey[name]) {
 			t.Errorf("%s: spec.identity.ownKey %+v names no secret field of spec.credentials", name, own)
+		}
+	}
+}
+
+// TestOwnKeyMeasured: a measurement stands whole in a profile or not at all, and
+// an answer without the cloud's own code is none.
+func TestOwnKeyMeasured(t *testing.T) {
+	const older = `day: "2026-12-01", caller: true, offAnswer: 403 Off, deletedAnswer: 401 Gone, lastUseDelaySeconds: 14400, lastUseRoundingSeconds: 60`
+	const whole = `version: 2, pack: demo, address: "https://identity.example.test", calls: [identity, machines, storage], ` + older
+	profile := func(measured string) string {
+		return strings.Replace(demoProfile, "identity: {mode: supplied}",
+			"identity: {mode: supplied, ownKey: {api: caller, keysPerIdentity: 2, keyIdField: \"\", keySecretField: token, measured: {"+measured+"}}}", 1)
+	}
+	m := loadDemo(t, profile(whole)).Spec.Identity.OwnKey.Measured
+	want := KeyMeasured{Version: 2, Pack: "demo", Address: "https://identity.example.test", Calls: []string{"identity", "machines", "storage"},
+		Day: "2026-12-01", Caller: true, OffAnswer: "403 Off", DeletedAnswer: "401 Gone", LastUseDelaySeconds: 14400, LastUseRoundingSeconds: 60}
+	if m == nil || !reflect.DeepEqual(*m, want) {
+		t.Fatalf("read as %+v", m)
+	}
+	// The older form stays readable, and tells itself by its missing version.
+	if m := loadDemo(t, profile(older)).Spec.Identity.OwnKey.Measured; m == nil || m.Version != 0 || m.LastUseDelaySeconds != 14400 {
+		t.Fatalf("the older form: read as %+v", m)
+	}
+	if m := loadDemo(t, profile(`version: 2, pack: demo, address: "https://identity.example.test", day: "2026-12-01", caller: false`)).Spec.Identity.OwnKey.Measured; m == nil || m.Caller {
+		t.Fatalf("a cloud without the calls: read as %+v", m)
+	}
+	if m := loadDemo(t, profile(`day: "2026-12-01", caller: false`)).Spec.Identity.OwnKey.Measured; m == nil || m.Caller {
+		t.Fatalf("a cloud without the calls: read as %+v", m)
+	}
+	for name, change := range map[string][2]string{
+		"no day":              {`day: "2026-12-01", `, ""},
+		"no day of the year":  {"2026-12-01", "December"},
+		"no verdict":          {"caller: true, ", ""},
+		"no answer when off":  {"offAnswer: 403 Off, ", ""},
+		"a status alone":      {"403 Off", `"403"`},
+		"an accepting answer": {"401 Gone", "200 OK"},
+		"no delay":            {"lastUseDelaySeconds: 14400, ", ""},
+		"a delay of nothing":  {"14400", "0"},
+		"no rounding":         {", lastUseRoundingSeconds: 60", ""},
+		"another field":       {"caller: true", "caller: true, guessed: true"},
+		"a form not known":    {"version: 2", "version: 3"},
+		"no pack":             {"pack: demo, ", ""},
+		"no address":          {`address: "https://identity.example.test", `, ""},
+		"no https address":    {"https://", "http://"},
+		"a slash at the end":  {"example.test", "example.test/"},
+		"no kinds of call":    {"calls: [identity, machines, storage], ", ""},
+		"a kind is missing":   {"machines, ", ""},
+		"a kind not known":    {"machines", "databases"},
+	} {
+		if _, err := Load(fixtureDir(t, profile(strings.Replace(whole, change[0], change[1], 1)))); err == nil || !strings.Contains(err.Error(), "ownKey.measured") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestObjectStorageKey: the source is one of the four, and an owner's key, and
+// no other, names its two fields.
+func TestObjectStorageKey(t *testing.T) {
+	profile := func(key string) string {
+		return strings.Replace(demoProfile, "identity: {mode: supplied}", "identity: {mode: supplied, objectStorageKey: {"+key+"}}", 1)
+	}
+	for _, key := range []string{"source: installation", "source: cloud-key", "source: none", "source: owner, keyIdField: a, keySecretField: b"} {
+		if got := loadDemo(t, profile(key)).Spec.Identity.ObjectStorageKey; !strings.HasPrefix(key+",", "source: "+got.Source+",") || (got.KeyIDField == "a") != (got.Source == "owner") {
+			t.Errorf("%s: read as %+v", key, got)
+		}
+	}
+	for _, key := range []string{"", "source: guessed", "source: owner", "source: owner, keyIdField: a", "source: cloud-key, keyIdField: a", "source: installation, shared: false"} {
+		if _, err := Load(fixtureDir(t, profile(key))); err == nil || !strings.Contains(err.Error(), "objectStorageKey") {
+			t.Errorf("{%s}: %v", key, err)
 		}
 	}
 }

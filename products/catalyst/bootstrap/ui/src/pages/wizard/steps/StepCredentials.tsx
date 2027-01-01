@@ -4,6 +4,7 @@ import { useWizardStore } from '@/entities/deployment/store'
 import { API_BASE } from '@/shared/config/urls'
 import { useProfile, credentialMap, type CloudProfile } from '@/lib/providers.api'
 import { SharedKeyQuestion } from '@/widgets/sovereignty/SharedKeyQuestion'
+import { PinSignInModal } from '@/widgets/auth/PinSignInModal'
 import { StepShell, useStepNav } from './_shared'
 
 type ValidationState = 'idle' | 'validating' | 'valid' | 'invalid'
@@ -18,6 +19,7 @@ type ValidationState = 'idle' | 'validating' | 'valid' | 'invalid'
  */
 type FailureKind =
   | 'rejected'      // the cloud refused the credentials (200, valid false)
+  | 'signed-out'    // this cloud is tried with a session, and there is none (401)
   | 'invalid-field' // the API names a field that is missing or does not match its pattern (400)
   | 'unreachable'   // the API could not reach the cloud (503)
   | 'network'       // could not reach catalyst-api (CORS, offline, DNS)
@@ -42,6 +44,10 @@ const FAILURE_HINTS: Record<FailureKind, { summary: string; hint: string }> = {
     hint:
       'The credentials reached the cloud but do not have the access provisioning needs. ' +
       'Check that they are current and allow read and write access, then validate again.',
+  },
+  'signed-out': {
+    summary: 'Sign in to validate',
+    hint: 'These credentials name the machine to connect to, so only a signed-in person can try them. Sign in, then validate again.',
   },
   'invalid-field': {
     summary: 'A credential field is missing or malformed',
@@ -85,6 +91,7 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
    */
   const [failure, setFailure] = useState<FailureDetail | null>(null)
   const [shown, setShown] = useState<Record<string, boolean>>({})
+  const [signIn, setSignIn] = useState(false)
   const fields = profile.credentials.fields
   const missing = fields.some((f) => f.required && !(store.credentials[f.key] ?? '').trim())
 
@@ -110,6 +117,7 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
    *   200 + valid=true   → the cloud accepted the credentials
    *   200 + valid=false  → the cloud refused them
    *   400 + field        → a field is missing or does not match its pattern
+   *   401                → this pack is tried with a session only
    *   503                → the cloud is unreachable
    *   anything else      → unhandled
    */
@@ -140,7 +148,7 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
       store.setCredentialValidated(true)
       return
     }
-    const kind: FailureKind = res.status === 503 ? 'unreachable' : res.status === 400 ? 'invalid-field' : res.ok ? 'rejected' : 'http'
+    const kind: FailureKind = res.status === 401 ? 'signed-out' : res.status === 503 ? 'unreachable' : res.status === 400 ? 'invalid-field' : res.ok ? 'rejected' : 'http'
     fail(kind, data.field ? `${data.field}: ${data.message ?? ''}` : data.message, res.status)
   }
 
@@ -241,6 +249,31 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
         )}
         {failure && state === 'invalid' && (
           <ValidationErrorCard id="credentials-validation-err" failure={failure} onRetry={validate} disabled={missing} />
+        )}
+        {failure?.kind === 'signed-out' && (
+          <button
+            type="button"
+            data-testid="credentials-sign-in"
+            onClick={() => setSignIn(true)}
+            style={{
+              alignSelf: 'flex-start', height: 34, padding: '0 14px', borderRadius: 7,
+              border: '1.5px solid var(--wiz-border)', background: 'var(--wiz-bg-input)', color: 'var(--wiz-accent)',
+              fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'Inter, sans-serif',
+            }}
+          >
+            Sign in
+          </button>
+        )}
+        {signIn && (
+          <PinSignInModal
+            open
+            onClose={() => setSignIn(false)}
+            title="Sign in to validate"
+            onAuthenticated={() => {
+              setSignIn(false)
+              void validate()
+            }}
+          />
         )}
       </div>
     </div>

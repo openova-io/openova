@@ -153,6 +153,33 @@ type KeptVariables interface {
 	RegionVariable() string
 }
 
+// KeptVolumes marks an adapter whose cluster stands on a machine that belongs
+// to somebody else: its volumes are that owner's and a wipe leaves them where
+// they are. The engine then deletes nothing inside the cluster before the
+// adapter's Wipe, neither a volume claim nor a Service: the drain is there to
+// make a cloud give back disks, balancers and addresses, and here is none. An
+// adapter without it is drained before its destroy (providergroup.Wipe).
+type KeptVolumes interface {
+	VolumesStay()
+}
+
+// AddressNamer marks an adapter that connects to an address which the caller
+// names in a credential field, and to no API of a cloud. The route that tries
+// credentials asks for a signed-in session before it lets such an adapter
+// connect (providers/tryroute), and the adapter opens every connection through
+// providers/outbound.
+type AddressNamer interface {
+	AddressFields() []string
+}
+
+// MachineNamer marks an adapter whose deployment stands on one given machine.
+// MachineFields are the credential fields that say which one. A call for an
+// existing deployment that gives another value than its record is refused
+// before anything is touched (providergroup.CallCredentials).
+type MachineNamer interface {
+	MachineFields() []string
+}
+
 // ShortNamer gives the short name of the cloud that its error texts and its
 // operators use. The engine puts it in a message that sends a person to that
 // cloud's quotas; without it the message says "the cloud".
@@ -331,6 +358,22 @@ type IdentityOutput struct {
 // InspectOwnKeys. No error text holds a value of a credential.
 type OwnKeyManager interface {
 	KeyProber
+	// IdentityAddress is the address of the identity service that the own-key
+	// calls go to with creds: https, a lower-case host, no slash at the end. The
+	// record of a measurement names it, so that a Sovereign tells whether its own
+	// cloud was measured. It is read from creds and the pack, without a call.
+	IdentityAddress(creds ProviderCreds) (string, error)
+	// AnswerToCall is AnswerToKey with one read-only call of a kind that a
+	// Sovereign's key is used for: CallIdentity, CallMachines or CallStorage. A
+	// cloud may report the use of a key at each of its services after another
+	// time, so the measurement asks for each. Another kind is an error.
+	AnswerToCall(ctx context.Context, creds ProviderCreds, call string) (accepted bool, answer string, err error)
+	// AnswerToKey makes the call of ProbeKey and returns the cloud's answer to
+	// creds in its own words, "<status> <error code>", or the status alone where
+	// the answer holds no code. It judges nothing: which answer means that a key
+	// is refused stands in the pack's profile, as it was measured. No answer is
+	// an error.
+	AnswerToKey(ctx context.Context, creds ProviderCreds) (accepted bool, answer string, err error)
 	// InspectOwnKeys reads whose key signs the call and every key of that
 	// identity. It changes nothing.
 	InspectOwnKeys(ctx context.Context, creds ProviderCreds) (OwnKeys, error)
@@ -346,14 +389,34 @@ type OwnKeyManager interface {
 	DeleteOwnKey(ctx context.Context, creds ProviderCreds, keyID string) error
 }
 
+// The kinds of call of AnswerToCall. CallIdentity is the call of AnswerToKey.
+const (
+	CallIdentity = "identity"
+	CallMachines = "machines"
+	CallStorage  = "storage"
+)
+
 // OwnKeys is the answer of InspectOwnKeys.
 type OwnKeys struct {
 	// User is the cloud's name of the identity.
 	User string
 	Keys []OwnKey
-	// LastUse is what was measured of the times in OwnKey.LastUsedAt.
-	LastUse LastUseAccuracy
 }
+
+// OwnKeyCandidate has the calls of an OwnKeyManager as the vendor documents
+// them, for a cloud on which nobody ran them. Its pack says ownKey.api: none,
+// and only the measurement of the cloud uses them, on two keys made for it.
+type OwnKeyCandidate interface {
+	// OwnKeysPublished asks with one read whether the identity address of the
+	// cloud publishes the calls on a caller's keys. An answer that says neither
+	// is an error.
+	OwnKeysPublished(ctx context.Context, creds ProviderCreds) (published bool, answer string, err error)
+	OwnKeyCandidate() OwnKeyManager
+}
+
+// NoUseReported is OwnKey.LastUsedUnread where the cloud was read and answered
+// that it knows no use of the key. Every other reason is a failed reading.
+const NoUseReported = "the cloud reports no use of the key"
 
 // OwnKey is one key of an identity.
 type OwnKey struct {
@@ -363,19 +426,11 @@ type OwnKey struct {
 	Active    bool
 	CreatedAt time.Time
 	// LastUsedAt is when the cloud last saw a use of the key, as it reports it.
-	// The zero time is no reading, for the reason in LastUsedUnread; it never
-	// means that the key was not used.
+	// How late and how coarsely it does stands in the pack's profile.
+	// The zero time is no reading, for the reason in LastUsedUnread. Only the
+	// reason NoUseReported is the cloud's word that it knows no use of the key.
 	LastUsedAt     time.Time
 	LastUsedUnread string
-}
-
-// LastUseAccuracy says how late a cloud reports a use of a key and how
-// coarsely. Neither is stated by a cloud: both are measured. While Measured is
-// false no caller may take a time of last use for proof that a key is quiet.
-type LastUseAccuracy struct {
-	Measured bool
-	Delay    time.Duration
-	Rounding time.Duration
 }
 
 // OwnKeyErrorKind is what the cloud answered to a call of OwnKeyManager.

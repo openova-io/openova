@@ -286,7 +286,9 @@ harbor:
         memory: 64Mi
         cpu: 50m
       limits:
-        memory: 256Mi
+        # The upstream chart writes `worker_processes auto`: one worker per processor of
+        # the node, about 6 MiB each. 256Mi ended it on a machine with 192.
+        memory: 2Gi
         cpu: 500m
 
   # ─── Component replica counts ──────────────────────────────────────────

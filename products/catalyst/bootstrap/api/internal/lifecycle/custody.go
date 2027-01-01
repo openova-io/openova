@@ -62,6 +62,13 @@
 // custody report names the hold. It is compared in constant time and appears
 // in no log line, no error text and, in clear, on no record.
 //
+// What is left to remove. The tombstone carries a note of what the parent still
+// has to remove (store.Custody.ToRemove): its own holds, until the scan after
+// the tombstone finds none, and the right of a child with an own mail service
+// to send notices here, until the notification service has ended it. Note and
+// tombstone are one save, so a parent that stops after it finds at its start
+// what to finish (Resume, custody_finish.go).
+//
 // Released is final. A released child keeps a tombstone: its id, names, owner,
 // times, name servers and the custody fields. That record (GET
 // /api/v1/deployments/{id}) and the custody report stay readable; every route
@@ -187,7 +194,9 @@ func LockMint(id string) func() { return lockOf(&mintLocks, id) }
 
 // LockRelease is held by a release for its whole run and by a sender from its
 // check that the child is not released to the save of the new hash, so no
-// token is minted for a released child. It returns the unlock.
+// token is minted for a released child. A strike of the note and the scan of a
+// custody report hold it too: a save has a temporary file for a moment, which a
+// scan beside it would report as a hold. It returns the unlock.
 func LockRelease(id string) func() { return lockOf(&releaseLocks, id) }
 
 // CredentialHeld reports whether a request holds the child's cloud
@@ -254,7 +263,7 @@ func Tombstone(rec store.Record, releasedAt time.Time, serial int64, lineage str
 		Custody: store.Custody{CloudAccount: rec.Custody.CloudAccount, ReleasedAt: &at,
 			StateSerial: &serial, StateLineage: lineage, MailService: rec.Custody.MailService,
 			OperatorCredentialSame: rec.Custody.OperatorCredentialSame, CredentialKnownElsewhere: rec.Custody.CredentialKnownElsewhere,
-			CredentialAdopted: rec.Custody.CredentialAdopted},
+			CredentialAdopted: rec.Custody.CredentialAdopted, ToRemove: slices.Clone(rec.Custody.ToRemove)},
 	}
 }
 
@@ -313,9 +322,15 @@ type CustodyStore interface {
 	// redaction marker in place of its credential in memory.
 	Forget(id string)
 	// Release saves tomb as the child's record and holds it in memory in
-	// place of the full record. A child that chose its own mail service
-	// (tomb.Custody.MailService) then loses its right to send notices here.
+	// place of the full record. It then calls EndCaller.
 	Release(id string, tomb store.Record) error
+	// EndCaller starts to end the right of a child with an own mail service to
+	// send notices here, returns at once and strikes store.RemoveCaller when the
+	// right has ended, under LockRelease. Any other child keeps its right.
+	EndCaller(id, mailService string)
+	// Strike takes done off the note of the released child (store.Strike), on
+	// disk and in memory. It never writes a removed record again.
+	Strike(id, done string) error
 }
 
 // Holds says what the parent holds of the child at each place. A pointer is
@@ -359,6 +374,10 @@ type Report struct {
 	// here has it. Absent until the child asked for its release.
 	OperatorCredentialSame   map[string]bool `json:"operatorCredentialSame,omitempty"`
 	CredentialKnownElsewhere map[string]bool `json:"credentialKnownElsewhere,omitempty"`
+
+	// ToRemove is what the parent still has to remove of a released child, as
+	// its note says (store.Custody.ToRemove). Only GET .../custody gives it.
+	ToRemove []string `json:"toRemove,omitempty"`
 
 	NothingHeld bool     `json:"nothingHeld"`
 	Failed      []string `json:"failed,omitempty"`
@@ -729,7 +748,16 @@ func (c *Custody) Report(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusNotFound, "unknown-deployment", "no deployment "+id+" of this session")
 		return
 	}
-	writeJSON(w, http.StatusOK, c.scan(id, child))
+	defer LockRelease(id)()
+	if child, ok = c.child(id); !ok {
+		refuse(w, http.StatusNotFound, "unknown-deployment", "no deployment "+id+" of this session")
+		return
+	}
+	rep := c.scan(id, child)
+	if rep.State == CustodyReleased {
+		rep.ToRemove = child.Record.Custody.Owed()
+	}
+	writeJSON(w, http.StatusOK, rep)
 }
 
 func (c *Custody) child(id string) (Child, bool) {
@@ -752,7 +780,7 @@ const (
 	CredentialParam   = "credential"
 	CredentialAdopted = "adopted"
 	MailServiceParam  = "mailService"
-	MailServiceOwn    = "own"
+	MailServiceOwn    = store.MailServiceOwn
 	MailServiceParent = "parent"
 )
 
@@ -843,7 +871,8 @@ func notHeld(raw []byte, err error, serial int64, lineage string) string {
 //	                     child is NOT released and keeps its token
 //	500 the report       held-after-release: the tombstone is saved, but the
 //	                     scan after it still finds a hold; the custody report
-//	                     names it (the token is used)
+//	                     names it (the token is used), and the next start of
+//	                     the parent purges again (Resume)
 //	200 the report       released: the record is the tombstone, nothing held
 //
 // A repeat after a not-released 500 purges again and converges.
@@ -919,6 +948,7 @@ func (c *Custody) Finalise(w http.ResponseWriter, r *http.Request) {
 	}
 	child.Record.Custody.MailService = mailService
 	child.Record.Custody.CredentialAdopted = r.URL.Query().Get(CredentialParam) == CredentialAdopted
+	child.Record.Custody.ToRemove = store.Custody{MailService: mailService}.Owed() // write-ahead: struck when done
 	tomb := Tombstone(child.Record, c.now(), *body.StateSerial, *body.StateLineage)
 	if err := c.Store.Release(id, tomb); err != nil {
 		c.log().Warn("custody: the release is not complete: the tombstone was not saved", "id", id, "err", err.Error())
@@ -938,6 +968,7 @@ func (c *Custody) Finalise(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, rep)
 		return
 	}
+	c.strikeHolds(id)
 	c.log().Info("custody: the child is released; the parent keeps nothing of it", "id", id,
 		"operatorCredentialSame", rep.OperatorCredentialSame, "credentialAdopted", child.Record.Custody.CredentialAdopted)
 	writeJSON(w, http.StatusOK, rep)

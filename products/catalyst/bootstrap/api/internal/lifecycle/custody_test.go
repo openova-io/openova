@@ -58,7 +58,8 @@ type custStore struct {
 	released     int
 	kubeAtForget int // the child's kubeconfig files on disk when Forget ran
 	compareErr   error
-	compared     int // the comparisons made: one is saved, a later call keeps it
+	callersEnded []string // the calls of EndCaller
+	compared     int      // the comparisons made: one is saved, a later call keeps it
 }
 
 // CompareKeys finds what it compares in the child's variables file, as the
@@ -136,6 +137,27 @@ func (s *custStore) Release(id string, tomb store.Record) error {
 	}
 	s.released++
 	return nil
+}
+
+func (s *custStore) EndCaller(id, mailService string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.callersEnded = append(s.callersEnded, id+" "+mailService)
+}
+
+// Strike strikes the note on disk with the real store.
+func (s *custStore) Strike(id, done string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := store.New(s.places.Records)
+	if err != nil {
+		return err
+	}
+	rec, err := st.Strike(id, done)
+	if err == nil {
+		s.rec = rec
+	}
+	return err
 }
 
 func (s *custStore) state() (released int, status, hash string) {

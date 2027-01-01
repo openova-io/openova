@@ -135,7 +135,6 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverready"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/egresshold"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/registrypivot"
@@ -2299,7 +2298,9 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 		begin[cutoverreconcile.OwnerWaitStepKey] = "" // only a Job that runs says whether it waits
 	}
 	if step.stepName == cutoverStepEgressBlockTest {
-		begin[egresshold.LeftKey] = h.egressHold.Begin(ctx, egressHoldOf(h, deps))
+		if err := h.egressHold.Begin(ctx, egressHoldOf(h, deps), begin); err != nil && attachToExisting == nil {
+			return err
+		}
 	}
 	if err := patchCutoverStatus(ctx, deps, begin); err != nil {
 		return fmt.Errorf("status patch (start): %w", err)
@@ -2345,7 +2346,14 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 				cutoverlogs.Tail(tailCtx, deps.core, deps.ns, ab, step.stepName, jobOrDS)
 			}
 		}()
-		cond, err := watchJobToCompletion(ctx, deps, jobOrDS, cutoverStepDeadline(step))
+		watchJob := func(ctx context.Context) (batchv1.JobConditionType, error) {
+			return watchJobToCompletion(ctx, deps, jobOrDS, cutoverStepDeadline(step))
+		}
+		if step.stepName == cutoverStepEgressBlockTest {
+			remove := func(ctx context.Context) error { return deleteCutoverJobsForStep(ctx, deps, step.stepName) }
+			watchJob = h.egressHold.Follow(deps.core, deps.ns, jobOrDS, remove, watchJob)
+		}
+		cond, err := watchJob(ctx)
 		stopTail()
 		<-tailDone
 		if err != nil {

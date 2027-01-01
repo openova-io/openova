@@ -3,7 +3,7 @@
 // belongs to, and closes and reads the network access the creation opened for
 // the parent, through the adapter of its provider pack.
 //
-// Usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-make|own-key-disable|own-key-enable|own-key-delete|parent-access-close|parent-access-read> --provider <name>
+// Usage: provider-identity <mint|rotate|revoke|probe|own-key-address|own-key-inspect|own-key-answer|own-key-route|own-key-make|own-key-disable|own-key-enable|own-key-delete|storage-key-inspect|storage-key-disable|storage-key-delete|parent-access-close|parent-access-read> --provider <name> [--call <kind>] [--candidate] [--pack <folder>]
 //
 // It reads one JSON object on standard input and writes one on standard
 // output. A credential comes in and goes out only there: never in an
@@ -17,8 +17,10 @@
 //	revoke  {"credentials":{...},"keyId":"..."}                          {}
 //	probe   {"credentials":{...}}                                        {"accepted":true}
 //
-//	own-key-inspect  {"credentials":{...}}                 {"user":"...","keys":[{"keyId":"...","active":true,"createdAt":"...","lastUsedAt":"...","lastUsedUnread":"..."}],
-//	                                                        "lastUse":{"measured":true,"delaySeconds":0,"roundingSeconds":0}}
+//	own-key-address  {"credentials":{...}}                 {"address":"https://..."}
+//	own-key-inspect  {"credentials":{...}}                 {"user":"...","keys":[{"keyId":"...","active":true,"createdAt":"...","lastUsedAt":"...","lastUsedUnread":"...","noUse":true}]}
+//	own-key-answer   {"credentials":{...}}                 {"accepted":false,"answer":"<status> <error code>"}
+//	own-key-route    {"credentials":{...}}                 {"published":true,"answer":"<status> <error code>"}
 //	own-key-make     {"credentials":{...}}                 {"identity":"...","keyId":"...","credentials":{...}}
 //	own-key-disable  {"credentials":{...},"keyId":"..."}   {}; own-key-enable and own-key-delete are alike
 //
@@ -31,7 +33,24 @@
 // an empty list is the cloud's answer that nothing is open.
 //
 // lastUsedAt is there only when the cloud answered a time; without it
-// lastUsedUnread says why, and nothing says that the key was not used.
+// lastUsedUnread says why. noUse is there only when the cloud was read and
+// answered that it knows no use of the key.
+//
+// own-key-address tells, without a call to the cloud, at which address of an
+// identity service the own-key verbs work; the record of a measurement names it.
+//
+// own-key-answer tells what the cloud answers to a call signed with the key and
+// judges nothing. The call is the one of probe; --call takes one of the kinds
+// that a Sovereign's key is used for instead: identity (the call of probe),
+// machines or storage, each read-only. own-key-route asks, on a pack without own-key verbs, whether
+// the cloud's identity address publishes them. With --candidate the own-key
+// verbs run on the calls that such a pack has from the vendor's documentation;
+// only the measurement of a cloud (sovereign-ops measure-cloud-key) uses that.
+//
+// The storage-key verbs read, switch off and end the separate key of the pack's
+// object store. --pack names the folder of the pack, whose profile.yaml says
+// which key that is and what was measured of the cloud. storage_key.go has their
+// input and output.
 //
 // Exit codes, the contract:
 //
@@ -39,6 +58,7 @@
 //	3  probe only: the cloud answered that it does not accept them
 //	4  the pack cannot do the verb (mint, rotate and revoke on a pack that
 //	   cannot mint identities, the own-key verbs on one that has none, the
+//	   storage-key verbs on one whose object store has no such key, the
 //	   parent-access verbs on one that has no such call)
 //	5  own-key verbs: the identity lacks the right for the call
 //	6  own-key-make: the identity holds as many keys as the cloud allows
@@ -46,6 +66,7 @@
 //	8  own-key verbs: the cloud does not accept the key that signs the call
 //	9  own-key-disable, -enable, -delete: the identity holds no such key
 //	10 own-key verbs: any other answer of the cloud that it changed nothing
+//	11 storage-key verbs: refused by the platform's own rules
 //	1  every other failure: wrong usage, an input refused, a pack that is
 //	   not known, the cloud refused the call or did not answer; for probe,
 //	   the state of the key is not known and is neither live nor dead; for
@@ -53,7 +74,8 @@
 //	   own-key-make, a key may have been made, and the call is not repeated;
 //	   for the other own-key verbs, the state is read with own-key-inspect
 //
-// Exit codes 5 to 10 say that the call changed nothing.
+// Exit codes 5 to 11 say that the call changed nothing. The storage-key verbs
+// answer with 5, 7, 8 and 10 as the own-key verbs do.
 //
 // On every exit but 0 and 3 standard output is empty: no part of a key is
 // printed. mint and rotate are idempotent by requestId: a repeat of the same
@@ -110,7 +132,7 @@ const maxInput = 1 << 20
 // redacted replaces a credential value in a line of standard error.
 const redacted = "[redacted]"
 
-const usage = "usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-make|own-key-disable|own-key-enable|own-key-delete|parent-access-close|parent-access-read> --provider <name>"
+const usage = "usage: provider-identity <mint|rotate|revoke|probe|own-key-address|own-key-inspect|own-key-answer|own-key-route|own-key-make|own-key-disable|own-key-enable|own-key-delete|storage-key-inspect|storage-key-disable|storage-key-delete|parent-access-close|parent-access-read> --provider <name> [--call <identity|machines|storage>, own-key-answer only] [--candidate] [--pack <folder>]"
 
 // request is the input of every verb. fields names which keys each verb
 // takes; a key a verb does not take is refused.
@@ -132,7 +154,10 @@ var fields = map[string][]string{
 	"revoke": {"keyId"},
 	"probe":  {},
 
+	"own-key-address": {},
 	"own-key-inspect": {},
+	"own-key-answer":  {},
+	"own-key-route":   {},
 	"own-key-make":    {},
 	"own-key-disable": {"keyId"},
 	"own-key-enable":  {"keyId"},
@@ -140,6 +165,11 @@ var fields = map[string][]string{
 
 	verbAccessClose: {"deploymentId", "sovereignFqdn", "regions", "sources"},
 	verbAccessRead:  {"deploymentId", "sovereignFqdn", "regions", "sources"},
+
+	// storage_key.go reads the input of these.
+	"storage-key-inspect": nil,
+	"storage-key-disable": nil,
+	"storage-key-delete":  nil,
 }
 
 // The verbs of the network access the creation opened for the parent.
@@ -147,6 +177,9 @@ const (
 	verbAccessClose = "parent-access-close"
 	verbAccessRead  = "parent-access-read"
 )
+
+// calls are the kinds of call of own-key-answer; "" is the call of probe.
+var calls = map[string]bool{"": true, providers.CallIdentity: true, providers.CallMachines: true, providers.CallStorage: true}
 
 // The value rules of the input keys. A value that breaks one is refused with
 // the key's name, never with the value.
@@ -189,20 +222,38 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fs := flag.NewFlagSet("provider-identity", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	name := fs.String("provider", "", "the provider pack")
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || strings.TrimSpace(*name) == "" {
+	candidate := fs.Bool("candidate", false, "use the own-key calls that nobody ran on this cloud yet")
+	pack := fs.String("pack", "", "the folder of the pack, for the storage-key verbs")
+	kind := fs.String("call", "", "the kind of call of own-key-answer")
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || strings.TrimSpace(*name) == "" ||
+		!calls[*kind] || *kind != "" && verb != "own-key-answer" {
 		return fail(exitFailed, "%s", usage)
 	}
 	cp, err := get(*name)
 	if err != nil {
 		return fail(exitFailed, "%s: the provider pack %q is not known", verb, *name)
 	}
+	if storage := strings.HasPrefix(verb, "storage-key-"); storage || *pack != "" {
+		if !storage || *pack == "" || *candidate {
+			return fail(exitFailed, "%s", usage)
+		}
+		return storageKey(ctx, cp, verb, *pack, stdin, stdout, &secrets, fail)
+	}
 	prober, canProbe := cp.(providers.KeyProber)
 	manager, canMint := cp.(providers.IdentityManager)
 	owner, canOwn := cp.(providers.OwnKeyManager)
 	access, canClose := cp.(providers.ParentAccess)
+	unproven, isCandidate := cp.(providers.OwnKeyCandidate)
+	if *candidate {
+		if canOwn = isCandidate; isCandidate {
+			owner = unproven.OwnKeyCandidate()
+		}
+	}
 	own := strings.HasPrefix(verb, "own-key-")
 	can := canMint
 	switch {
+	case verb == "own-key-route":
+		can = isCandidate
 	case own:
 		can = canOwn
 	case verb == "probe":
@@ -236,7 +287,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	var answer any
 	if own {
-		a, made, err := ownKey(ctx, owner, verb, in)
+		a, made, err := ownKey(ctx, owner, unproven, verb, *kind, in)
 		secrets = append(secrets, made...)
 		var said *providers.OwnKeyError
 		switch {
@@ -322,10 +373,20 @@ func parentAccess(ctx context.Context, a providers.ParentAccess, verb string, in
 	return map[string][]string{"open": open}, err
 }
 
-// ownKey runs one own-key verb and returns its answer. secrets are the values
+// ownKey runs one own-key verb and returns its answer. call is the kind of call
+// of own-key-answer. secrets are the values
 // of a key the call made, also of one it answers with an error.
-func ownKey(ctx context.Context, m providers.OwnKeyManager, verb string, in providers.IdentityInput) (answer any, secrets []string, err error) {
+func ownKey(ctx context.Context, m providers.OwnKeyManager, route providers.OwnKeyCandidate, verb, call string, in providers.IdentityInput) (answer any, secrets []string, err error) {
 	switch verb {
+	case "own-key-address":
+		address, err := m.IdentityAddress(in.Creds)
+		if err != nil {
+			return nil, nil, err
+		}
+		if address == "" {
+			return nil, nil, errors.New("the pack answered no address")
+		}
+		return map[string]string{"address": address}, nil, nil
 	case "own-key-inspect":
 		got, err := m.InspectOwnKeys(ctx, in.Creds)
 		if err != nil {
@@ -335,6 +396,30 @@ func ownKey(ctx context.Context, m providers.OwnKeyManager, verb string, in prov
 			return nil, nil, errors.New("the pack answered no user")
 		}
 		return inspectAnswer(got), nil, nil
+	case "own-key-answer":
+		ask := m.AnswerToKey
+		if call != "" {
+			ask = func(ctx context.Context, creds providers.ProviderCreds) (bool, string, error) {
+				return m.AnswerToCall(ctx, creds, call)
+			}
+		}
+		ok, said, err := ask(ctx, in.Creds)
+		if err != nil {
+			return nil, nil, err
+		}
+		return struct {
+			Accepted bool   `json:"accepted"`
+			Answer   string `json:"answer"`
+		}{ok, said}, nil, nil
+	case "own-key-route":
+		ok, said, err := route.OwnKeysPublished(ctx, in.Creds)
+		if err != nil {
+			return nil, nil, err
+		}
+		return struct {
+			Published bool   `json:"published"`
+			Answer    string `json:"answer"`
+		}{ok, said}, nil, nil
 	case "own-key-make":
 		out, err := m.MakeOwnKey(ctx, in.Creds)
 		secrets = values(out.Creds.Raw)
@@ -373,6 +458,7 @@ func inspectAnswer(got providers.OwnKeys) any {
 		CreatedAt      string `json:"createdAt,omitempty"`
 		LastUsedAt     string `json:"lastUsedAt,omitempty"`
 		LastUsedUnread string `json:"lastUsedUnread,omitempty"`
+		NoUse          bool   `json:"noUse,omitempty"`
 	}
 	at := func(t time.Time) string {
 		if t.IsZero() {
@@ -383,20 +469,16 @@ func inspectAnswer(got providers.OwnKeys) any {
 	keys := make([]keyLine, 0, len(got.Keys))
 	for _, k := range got.Keys {
 		l := keyLine{KeyID: k.ID, Active: k.Active, CreatedAt: at(k.CreatedAt), LastUsedAt: at(k.LastUsedAt), LastUsedUnread: k.LastUsedUnread}
+		l.NoUse = l.LastUsedAt == "" && l.LastUsedUnread == providers.NoUseReported
 		if l.LastUsedAt == "" && l.LastUsedUnread == "" {
 			l.LastUsedUnread = "the cloud answered no time"
 		}
 		keys = append(keys, l)
 	}
 	return struct {
-		User    string    `json:"user"`
-		Keys    []keyLine `json:"keys"`
-		LastUse any       `json:"lastUse"`
-	}{got.User, keys, struct {
-		Measured        bool  `json:"measured"`
-		DelaySeconds    int64 `json:"delaySeconds"`
-		RoundingSeconds int64 `json:"roundingSeconds"`
-	}{got.LastUse.Measured, int64(got.LastUse.Delay / time.Second), int64(got.LastUse.Rounding / time.Second)}}
+		User string    `json:"user"`
+		Keys []keyLine `json:"keys"`
+	}{got.User, keys}
 }
 
 // readRequest decodes standard input: one JSON object, nothing after it.

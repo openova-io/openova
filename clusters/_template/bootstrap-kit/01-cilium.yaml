@@ -219,6 +219,12 @@ spec:
       # holds this default and every pack's value to local.node_interface_mtu
       # of its provider module.
       MTU: ${CILIUM_MTU:=1500}
+      # The agent's per-processor maps are filled when it starts
+      # (bpf.preallocateMaps), so its memory grows with the processors of the
+      # node. The default is the chart's; a machine with more than about a
+      # hundred processors needs more, and first boot starts the agent with
+      # this same value.
+      resources: {limits: {memory: "${CILIUM_AGENT_MEMORY_LIMIT:=1Gi}"}}
       # The range of pod addresses that Cilium routes natively, without
       # masquerading: the pod supernet of the Sovereign, which the provider
       # module computes and first boot writes as CILIUM_NATIVE_ROUTING_CIDR.

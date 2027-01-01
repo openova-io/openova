@@ -12,9 +12,13 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/agentproject"
@@ -36,6 +40,9 @@ type projectRig struct {
 	bus    *audit.Bus
 	router chi.Router
 	host   string
+	// roster holds the Organizations, by which Restrict reads the role of the
+	// person an agent acts for.
+	roster *dynamicfake.FakeDynamicClient
 	// catalog is what the update handler reads a Blueprint's requires from.
 	catalog *fakeCatalogClient
 	// between, when set, runs after the gate's checks and before the install or
@@ -75,7 +82,7 @@ func newProjectRig(t *testing.T) *projectRig {
 	h.SetTenantIndex(reg)
 	served := newFakeCatalog(sampleWordpressBlueprint())
 	h.SetCatalogClient(served)
-	rig := &projectRig{t: t, sim: sim, catalog: served, bus: audit.NewBus(audit.BusConfig{Publisher: keptEvents{}}), host: "console.acme.example.test"}
+	rig := &projectRig{t: t, roster: dynamicfake.NewSimpleDynamicClient(k8sruntime.NewScheme()), sim: sim, catalog: served, bus: audit.NewBus(audit.BusConfig{Publisher: keptEvents{}}), host: "console.acme.example.test"}
 	own := func(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 		tenant, ok := h.ResolveOrganization(w, r)
 		return tenant.OrganizationNamespace, h.SelfDeploymentID(r), ok
@@ -92,7 +99,9 @@ func newProjectRig(t *testing.T) *projectRig {
 		return bp.Raw, nil
 	}, rig.bus, h.SelfDeploymentID, nil)
 	r := chi.NewRouter()
-	r.Use(agenttoken.Restrict)
+	rig.setRole("acme", "ana@acme.example", "admin")
+	rig.setRole("globex", "ana@globex.example", "admin")
+	r.Use(agenttoken.Restrict(func() (dynamic.Interface, error) { return rig.roster, nil }, rig.bus, h.SelfDeploymentID, nil))
 	r.Post("/api/v1/org/applications", gate.Create(func(w http.ResponseWriter, r *http.Request) {
 		if rig.between != nil {
 			rig.between()
@@ -114,6 +123,26 @@ func newProjectRig(t *testing.T) *projectRig {
 		t.Fatal(err)
 	}
 	return rig
+}
+
+// setRole makes person the one person of Organization org, with role; "" takes
+// the person out.
+func (p *projectRig) setRole(org, person, role string) {
+	p.t.Helper()
+	owners := []any{}
+	if role != "" {
+		owners = append(owners, map[string]any{"email": person, "role": role})
+	}
+	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "orgs.openova.io/v1", "kind": "Organization",
+		"metadata": map[string]any{"name": org}, "spec": map[string]any{"owners": owners}}}
+	orgs := p.roster.Resource(organizationGVR())
+	_, err := orgs.Update(context.Background(), obj, metav1.UpdateOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = orgs.Create(context.Background(), obj, metav1.CreateOptions{})
+	}
+	if err != nil {
+		p.t.Fatal(err)
+	}
 }
 
 // simLister is the cache of a fluxSim that also lists, as catalyst-api's does.
@@ -154,6 +183,7 @@ func agentOf(org, project string) *auth.Claims {
 	return &auth.Claims{
 		Sub: "agent:" + org + "/agenity", Typ: "agent", Tier: "developer", Org: org, Agent: "agenity", Audience: []string{agenttoken.AudienceAPI},
 		ActingPerson: &auth.ActingPerson{Email: "ana@" + org + ".example", Tier: "admin"}, Project: auth.ProjectLimit{Set: true, Name: project},
+		TokenID: "jti-1", Environment: org + "-prod",
 	}
 }
 
@@ -213,6 +243,9 @@ func TestAgentOfAProjectCreatesAndChangesItsApplication(t *testing.T) {
 			if !strings.Contains(ev.Detail, part) {
 				t.Errorf("event %d %q lacks %q", i, ev.Detail, part)
 			}
+		}
+		if want := (audit.Agent{Name: "agent:acme/agenity", ActingPerson: "ana@acme.example", TokenID: "jti-1", Environment: "acme-prod"}); ev.Agent != want {
+			t.Errorf("event %d names the agent %+v, want %+v", i, ev.Agent, want)
 		}
 		if ev.AuditType != "operation-"+agentproject.Operation || ev.Actor != "agent:acme/agenity" || ev.SovereignID != "dep-intent" {
 			t.Errorf("event %d: %+v", i, ev)
@@ -381,8 +414,112 @@ func TestSessionsWithoutALimitStayAsTheyWere(t *testing.T) {
 	if code, out := rig.call(agent, http.MethodPut, orgApps+"/free", `{"version":"1.2.3"}`); code != http.StatusForbidden || out["error"] != "agent-token-forbidden" {
 		t.Errorf("an unlimited agent's update: %d %v, want 403", code, out)
 	}
-	if _, set := rig.sim.fileOf(t, "acme", "free").GetLabels()[agentproject.Label]; set || len(rig.bus.List("", nil, 0)) != 0 {
-		t.Errorf("a mark or an audit event of the gate without a limit")
+	if _, set := rig.sim.fileOf(t, "acme", "free").GetLabels()[agentproject.Label]; set {
+		t.Errorf("a mark without a limit")
+	}
+	events := rig.bus.List("", nil, 0)
+	if len(events) != 2 || events[0].AuditType != "operation-"+agenttoken.Operation || events[0].TokenID != "jti-1" || events[1].TokenID != "jti-1" || events[1].ActingPerson != "ana@acme.example" {
+		t.Errorf("audit events %+v; want an intent and a result of the unlimited agent's install, and none of the person's", events)
+	}
+}
+
+// TestAgentFollowsItsPersonsRole: one token, whose person is an admin when it is
+// issued: from the first request after the role is lowered the agent changes
+// nothing and still reads; from the first after the person has left the
+// Organization it does not read either; the role given back opens both again.
+func TestAgentFollowsItsPersonsRole(t *testing.T) {
+	rig := newProjectRig(t)
+	shop := agentOf("acme", "shop")
+	unlimited := agentOf("acme", "")
+	unlimited.Project = auth.ProjectLimit{}
+	if code, out := rig.call(shop, http.MethodPost, orgApps, installBody("web", "")); code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	const change = `{"parameters":{"domain":"b.acme.com"}}`
+	commits := len(rig.sim.Commits())
+	for _, c := range []struct {
+		role string
+		read int
+	}{{"viewer", http.StatusOK}, {"developer", http.StatusOK}, {"", http.StatusForbidden}} {
+		rig.setRole("acme", "ana@acme.example", c.role)
+		for _, call := range []struct {
+			claims             *auth.Claims
+			method, path, body string
+		}{
+			{shop, http.MethodPut, orgApps + "/web", change},
+			{shop, http.MethodPost, orgApps, installBody("web2", "")},
+			{unlimited, http.MethodPost, orgApps, installBody("web3", "")},
+		} {
+			if code, out := rig.call(call.claims, call.method, call.path, call.body); code != http.StatusForbidden || out["error"] != "acting-person-not-admin" {
+				t.Errorf("role %q: %s %s: %d %v, want 403 acting-person-not-admin", c.role, call.method, call.path, code, out)
+			}
+		}
+		if code, out := rig.call(shop, http.MethodGet, orgApps+"/web", ""); code != c.read {
+			t.Errorf("role %q: a read: %d %v, want %d", c.role, code, out, c.read)
+		}
+	}
+	if n := len(rig.sim.Commits()); n != commits {
+		t.Errorf("%d commits after the role was lowered, want none", n-commits)
+	}
+	rig.setRole("acme", "ana@acme.example", "owner")
+	if code, out := rig.call(shop, http.MethodPut, orgApps+"/web", change); code != http.StatusOK {
+		t.Errorf("the role is back: %d %v", code, out)
+	}
+}
+
+// TestAgentStaysInItsEnvironment: an agent of the same project whose token names
+// another Environment neither changes the Application nor installs into this one,
+// limited to a project or not; a token that names none changes nothing; an
+// install that names none goes to the token's.
+func TestAgentStaysInItsEnvironment(t *testing.T) {
+	rig := newProjectRig(t)
+	shop := agentOf("acme", "shop")
+	if code, out := rig.call(shop, http.MethodPost, orgApps, installBody("web", "")); code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	commits := len(rig.sim.Commits())
+	const change = `{"parameters":{"domain":"b.acme.com"}}`
+	for _, environment := range []string{"acme-dev", ""} {
+		limited, unlimited := agentOf("acme", "shop"), agentOf("acme", "")
+		unlimited.Project = auth.ProjectLimit{}
+		limited.Environment, unlimited.Environment = environment, environment
+		for name, call := range map[string]struct {
+			claims             *auth.Claims
+			method, path, body string
+		}{
+			"a change":                      {limited, http.MethodPut, orgApps + "/web", change},
+			"an install":                    {limited, http.MethodPost, orgApps, installBody("web2", "")},
+			"an unlimited install":          {unlimited, http.MethodPost, orgApps, installBody("web3", "")},
+			"an unlimited one, other case":  {unlimited, http.MethodPost, orgApps, strings.Replace(installBody("web3", ""), "environmentRef", "ENVIRONMENTREF", 1)},
+			"an unlimited one, named twice": {unlimited, http.MethodPost, orgApps, installBody("web3", `,"EnvironmentRef":"`+environment+`"`)},
+		} {
+			if code, out := rig.call(call.claims, call.method, call.path, call.body); code != http.StatusForbidden || out["error"] != "outside-environment" {
+				t.Errorf("token of %q, %s: %d %v, want 403 outside-environment", environment, name, code, out)
+			}
+		}
+	}
+	// Neither the token nor the body names one: the route's own default is not taken.
+	unnamed := strings.Replace(installBody("web3", ""), `"environmentRef":"acme-prod",`, "", 1)
+	for _, project := range []string{"shop", ""} {
+		claims := agentOf("acme", project)
+		claims.Project.Set, claims.Environment = project != "", ""
+		if code, out := rig.call(claims, http.MethodPost, orgApps, unnamed); code != http.StatusForbidden || out["error"] != "outside-environment" {
+			t.Errorf("project %q, no Environment anywhere: %d %v, want 403 outside-environment", project, code, out)
+		}
+	}
+	if n := len(rig.sim.Commits()); n != commits {
+		t.Errorf("%d commits of agents of another Environment, want none", n-commits)
+	}
+	free := agentOf("acme", "")
+	free.Project = auth.ProjectLimit{}
+	for name, claims := range map[string]*auth.Claims{"web4": shop, "web5": free} {
+		if code, out := rig.call(claims, http.MethodPost, orgApps, strings.Replace(installBody(name, ""), `"environmentRef":"acme-prod",`, "", 1)); code != http.StatusCreated {
+			t.Errorf("an install that names no Environment: %d %v", code, out)
+			continue
+		}
+		if got, _, _ := unstructured.NestedString(rig.sim.fileOf(t, "acme", name).Object, "spec", "environmentRef"); got != "acme-prod" {
+			t.Errorf("%s is in %q, want acme-prod", name, got)
+		}
 	}
 }
 
