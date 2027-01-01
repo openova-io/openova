@@ -140,7 +140,7 @@ func notQueued(w http.ResponseWriter) {
 	respond.Error(w, http.StatusServiceUnavailable, "the change is not queued: the event bus did not take it; nothing changed, try again")
 }
 
-// UninstallPreview handles GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview.
+// UninstallPreview handles GET /organizations/{id}/apps/{slug}/uninstall-preview.
 // It returns the classification the console's confirm modal renders: which
 // backing services (databases, caches) would be purged versus retained
 // because other installed apps still depend on them.

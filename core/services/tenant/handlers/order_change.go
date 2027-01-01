@@ -469,21 +469,22 @@ func (h *Handler) changeByOrder(launch launchRequest, bought store.Commerce, kno
 // that is made again after a lost one is run again, so that its outcome
 // carries the number the record waits for.
 func announceChangeOrder(ctx context.Context, out store.Events, t *store.Tenant, at time.Time, plan appChange, apps []string, request int64) error {
-	send := func(kind string, payload any) error {
-		evt, err := events.NewEvent(kind, "tenant-service", t.ID, payload)
+	// Each caller names its event type in the call of NewEvent, where the check
+	// of docs/contracts/C3-event-subjects.yaml reads it.
+	send := func(evt *events.Event, err error) error {
 		if err != nil {
-			return fmt.Errorf("build %s: %w", kind, err)
+			return fmt.Errorf("build an event of the change order: %w", err)
 		}
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		if err := out.Publish(ctx, "org.tenant.events", evt); err != nil {
-			return fmt.Errorf("publish %s: %w", kind, err)
+			return fmt.Errorf("publish %s: %w", evt.Type, err)
 		}
 		return nil
 	}
-	if err := send("tenant.order_applied", events.TenantOrderAppliedPayload{
+	if err := send(events.NewEvent("tenant.order_applied", "tenant-service", t.ID, events.TenantOrderAppliedPayload{
 		TenantCreatedPayload: purchasePayload(t), OrderedAt: at,
-	}); err != nil {
+	})); err != nil {
 		return err
 	}
 	dayTwo := func(what string, app *catalog.App, entry string) map[string]any {
@@ -496,7 +497,7 @@ func announceChangeOrder(ctx context.Context, out store.Events, t *store.Tenant,
 	}
 	for _, rm := range plan.remove {
 		apps = slices.DeleteFunc(slices.Clone(apps), func(e string) bool { return e == rm.entry })
-		if err := send("tenant.app_uninstall_requested", dayTwo("remove", rm.target, rm.entry)); err != nil {
+		if err := send(events.NewEvent("tenant.app_uninstall_requested", "tenant-service", t.ID, dayTwo("remove", rm.target, rm.entry))); err != nil {
 			return err
 		}
 	}
@@ -508,7 +509,7 @@ func announceChangeOrder(ctx context.Context, out store.Events, t *store.Tenant,
 		}
 		payload := dayTwo("install", in.target, in.target.ID)
 		payload["deploy_ids"], payload["deploy_slugs"], payload["parent_domain"] = in.ids, in.slugs, t.ParentDomain
-		if err := send("tenant.app_install_requested", payload); err != nil {
+		if err := send(events.NewEvent("tenant.app_install_requested", "tenant-service", t.ID, payload)); err != nil {
 			return err
 		}
 	}
