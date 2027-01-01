@@ -387,8 +387,11 @@ cmd_recipe() {
 }
 
 # ---------------------------------------------------------------- images
+registry_json() { # $1 tag, $2 Manifest or Image: what the registry holds of it, as JSON; the one place that asks it
+  docker buildx imagetools inspect "$1" --format "{{json .$2}}" 2> /dev/null
+}
 existing_digest() { # $1 tag: prints sha256:<hex> when the tag exists as one manifest
-  docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' 2>/dev/null | python3 -c '
+  registry_json "$1" Manifest | python3 -c '
 import json, sys
 try:
     m = json.load(sys.stdin)
@@ -404,7 +407,7 @@ sys.exit(0 if ok and print(d) is None and d.startswith("sha256:") else 1)'
 # than any run. build_push writes the time into the image; an image without it is as an old one.
 IMAGE_REUSE_DAYS=20 IMAGE_PRUNE_DAYS=30
 young_digest() { # $1 tag: prints its digest when the image was built in the last $IMAGE_REUSE_DAYS days
-  docker buildx imagetools inspect "$1" --format '{{json .Image}}' 2> /dev/null | jq -e --argjson days "$IMAGE_REUSE_DAYS" \
+  registry_json "$1" Image | jq -e --argjson days "$IMAGE_REUSE_DAYS" \
     '.config.Labels["org.opencontainers.image.created"] | fromdateiso8601 > now - $days * 86400' > /dev/null 2>&1 && existing_digest "$1"
 }
 
@@ -3493,9 +3496,9 @@ STUB
   # The Secret is mounted by the init container alone; its own command, run on folders of the test, says what goes where.
   handed() { # handed DIR: unpacks DIR/secret.json as the kubelet does and runs the init container's command of DIR/job.json on it
     local k w
-    mkdir -p "$1/from/..one" "$1/run" "$1/keys"; ln -sfn ..one "$1/from/..data"
+    mkdir -p "$1/from/..one" "$1/run" "$1/keylist"; ln -sfn ..one "$1/from/..data"
     for k in $(jq -r '.data | keys[]' "$1/secret.json"); do jq -r --arg k "$k" '.data[$k]' "$1/secret.json" | base64 -d > "$1/from/..one/$k"; done
-    mapfile -d '' -t w < <(jq -j --arg d "$1" '.spec.template.spec.initContainers[0].command | map({"/run/gate-inputs": "\($d)/from", "/run/gate-secret": "\($d)/run", "/run/gate-cloud-keys": "\($d)/keys"}[.] // .) | .[] + "\u0000"' "$1/job.json")
+    mapfile -d '' -t w < <(jq -j --arg d "$1" '.spec.template.spec.initContainers[0].command | map({"/run/gate-inputs": "\($d)/from", "/run/gate-secret": "\($d)/run", "/run/gate-cloud-keys": "\($d)/keylist"}[.] // .) | .[] + "\u0000"' "$1/job.json")
     timeout -k 5 30 "${w[@]}"
   }
   local mounts='.spec.template.spec | . as $p | {secrets: [.volumes[] | select(.secret) | .name], inputs: [(.initContainers + .containers)[] | select(any(.volumeMounts[]; .name == "inputs")) | .name],
@@ -3504,11 +3507,11 @@ STUB
   mans "$ck/m" live "$PI" "$ck/list.json" && jq -e "$mounts"' == {secrets: ["inputs"], inputs: ["inputs"], keys: ["inputs", "gate"], memory: ["Memory", "Memory"]}' "$ck/m/job.json" > /dev/null || u="$u mounts"
   jq -e '.spec.template.spec.containers[] | select(.name == "gate").volumeMounts[] | select(.name == "cloud-keys") == {name: "cloud-keys", mountPath: "/run/gate-cloud-keys", readOnly: true}' "$ck/m/job.json" > /dev/null || u="$u read-only"
   ! grep -q -e AKIA -e ACCEPT_CLOUD_KEY_LIST "$ck/m/job.json" || u="$u job-object"
-  handed "$ck/m" && [ "$(ls -A "$ck/m/keys")" = cloud-keys.json ] && [ "$(cat "$ck/m/keys/cloud-keys.json")" = "$CK" ] && [ "$(stat -c %A "$ck/m/keys/cloud-keys.json" | cut -c 5-)" = '------' ] || u="$u list"
+  handed "$ck/m" && [ "$(ls -A "$ck/m/keylist")" = cloud-keys.json ] && [ "$(cat "$ck/m/keylist/cloud-keys.json")" = "$CK" ] && [ "$(stat -c %A "$ck/m/keylist/cloud-keys.json" | cut -c 5-)" = '------' ] || u="$u list"
   [ "$(ls -A "$ck/m/run" | LC_ALL=C sort | paste -sd' ' -)" = "$(jq -r '[.data | keys[] | select(. != "cloud-keys.json")] | join(" ")' "$ck/m/secret.json")" ] && [ -s "$ck/m/run/ka" ] && [ -s "$ck/m/run/gate-parent-job.sh" ] || u="$u shared"
   [ -z "$u" ]; ok $? "cloud keys: in the Job the container gate can read the list and the container probe cannot; it lies in the memory of the Pod, and the Job object holds neither the list nor its name$u"
   mans "$ck/none" live "$PI" '' && ! grep -q -e '"cloud-keys' -e ACCEPT_CLOUD_KEY_LIST "$ck/none/job.json" && jq -e '.data | has("cloud-keys.json") | not' "$ck/none/secret.json" > /dev/null \
-    && handed "$ck/none" && [ -z "$(ls -A "$ck/none/keys")" ] && [ -s "$ck/none/run/ka" ] \
+    && handed "$ck/none" && [ -z "$(ls -A "$ck/none/keylist")" ] && [ -s "$ck/none/run/ka" ] \
     && mans "$ck/b" browser "$BI" "$ck/list.json" && ! grep -q -e '"cloud-keys' -e ACCEPT_CLOUD_KEY_LIST -e "$(base64 -w0 < "$ck/list.json")" "$ck/b/job.json" "$ck/b/secret.json" \
     && ! mans "$ck/gone" live "$PI" "$ck/not-there" 2> /dev/null
   ok $? "cloud keys: a live Job without a list is as before, a browser Job never gets one, and a list that is not there stops the run"
