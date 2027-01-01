@@ -1,0 +1,112 @@
+name: release night end
+
+# The end of a night (docs/RUNBOOKS.md 0.10): removes the one installation the night made, and nothing else.
+# `ownci night` dispatches it (scripts/ci-runner/poll.sh); no schedule, and never by hand.
+#
+# What it removes is not an input. The step may asks `ownci night may-remove`, which reads the record of the
+# night and then the mothership: the deployment must have the recorded id and whole name and hold the mark of
+# the night, compared in full. An installation of the configuration's standing ones, a failed one whose
+# first-boot log nobody has read, and a night in any other state are refused there, before the first write.
+# An installation whose cutover ended is its owner's (the parent holds no credential of it): the wipe is then
+# answered `released`, nothing is removed, and the record says that its owner has to do it. The record is closed only
+# by a sweep that listed the cloud and found nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      night:
+        description: 'The night whose installation is removed (ownci night show)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-train
+  cancel-in-progress: false
+
+env:
+  KEYS: /dev/shm/ownci-train
+  RUN: /dev/shm/ownci-train/run
+  NIGHT: ${{ inputs.night }}
+
+jobs:
+  end:
+    name: remove the installation of the night, by its mark
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The run directory, in memory (no key of this run reaches a disk)
+        run: |
+          [ -d "$KEYS" ] || { echo "::error::$KEYS is missing: the keys of a flight live there (scripts/ci-runner/README.md)"; exit 1; }
+          install -d -m 0700 "$RUN" "$RUN/key" "$RUN/flight"
+      - name: Install PyYAML and PyJWT for this run
+        run: |
+          python3 -m pip install --quiet --target "$RUN/py" pyyaml pyjwt cryptography
+          echo "PYTHONPATH=$RUN/py" >> "$GITHUB_ENV"
+      - name: The mothership key, and the owner the flight of the night left in its record (never echoed)
+        env:
+          K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$K" > "$RUN/key/mothership.pem"
+          ownci night owner -night "$NIGHT" | bash scripts/sovereign-lifecycle.sh owner-env
+          # No access to the parent's cluster: the variables document was kept by the flight.
+          { echo "CATALYST_MOTHERSHIP_KEY=$RUN/key/mothership.pem"; echo "FLIGHT_DIR=$RUN/flight"; echo "KUBECONFIG=/dev/null"; } >> "$GITHUB_ENV"
+      - name: Is there an installation this night made, and may it be removed (else nothing is touched)
+        id: may
+        run: |
+          set -euo pipefail
+          ownci night may-remove -night "$NIGHT" -api "$(sed -n 's/^API="\(.*\)"$/\1/p' scripts/sovereign-lifecycle.sh)" > "$RUN/may"
+          cat "$RUN/may" >> "$GITHUB_OUTPUT"
+      - name: Before the removal, the variables document its sweep needs (none, no removal)
+        if: steps.may.outputs.how != 'none'
+        env:
+          ID: ${{ steps.may.outputs.id }}
+          VARS: ${{ steps.may.outputs.vars }}
+        run: bash scripts/sovereign-lifecycle.sh unseal "$VARS" "$FLIGHT_DIR/$ID-vars.json"
+      - name: Before the removal, its first-boot log, sealed, with the records of the nights
+        if: steps.may.outputs.how == 'wipe'
+        env:
+          ID: ${{ steps.may.outputs.id }}
+          LOGS: ${{ steps.may.outputs.logs }}
+        run: bash scripts/sovereign-lifecycle.sh cloudinit-log "$ID" "$LOGS"
+      - name: Remove it
+        id: wipe
+        if: steps.may.outputs.how == 'wipe'
+        env:
+          ID: ${{ steps.may.outputs.id }}
+          FQDN: ${{ steps.may.outputs.fqdn }}
+          # The owner's decommission is never this run's: a released installation is answered with exit 6.
+          SOVEREIGN_OPS: 'false'
+        run: |
+          set -uo pipefail
+          rc=0; bash scripts/sovereign-lifecycle.sh wipe "$ID" "$FQDN" || rc=$?
+          # wipe leaves a clear copy of the first-boot log in the checkout.
+          [ ! -d docs/sessions ] || find docs/sessions -name "$ID-cloudinit.log" -exec shred -fu -- {} +
+          case "$rc" in
+            0|4) bash scripts/sovereign-lifecycle.sh wipe-result "$ID" ;;
+            6) ownci night released -night "$NIGHT" || exit 1; echo "released=true" >> "$GITHUB_OUTPUT"
+               echo "::warning::$NIGHT ended its cutover: the parent holds no credential of its installation. Its owner removes it, and no other night starts before (docs/RUNBOOKS.md 0.10)." ;;
+            *) exit "$rc" ;;
+          esac
+      - name: Nothing of it is left in the cloud, and the night is closed
+        if: steps.may.outputs.how != 'none' && steps.wipe.outputs.released != 'true'
+        env:
+          ID: ${{ steps.may.outputs.id }}
+        run: |
+          set -euo pipefail
+          bash scripts/sovereign-lifecycle.sh sweep "$ID"
+          ownci night removed -night "$NIGHT" -from "$FLIGHT_DIR/$ID-sweep.json"
+      - name: Shred the run directory and the mothership key
+        if: always()
+        run: |
+          rc=0
+          if [ -d "$RUN" ]; then find "$RUN" -type f -exec shred -fu -- {} + || rc=1; rm -rf -- "$RUN" || rc=1; fi
+          [ ! -e "$KEYS/mothership-key" ] || shred -fu -- "$KEYS/mothership-key" || { echo "::error::the mothership key is not shredded"; rc=1; }
+          exit "$rc"
