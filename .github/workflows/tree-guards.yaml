@@ -3,7 +3,7 @@
 # The guards are not listed here. tools/guards/cmd/run-all finds them from the tree, one
 # file per guard: tools/guards/manifests/<name>.json, for a command of that module and for a
 # script. It builds the commands once and runs the steps of all guards at the same time, as
-# many as the machine has processors; its head comment tells the fields of a manifest, the
+# many as the job may use processors; its head comment tells the fields of a manifest, the
 # order and the private copies of the checkout. So a new guard is a new command and its
 # manifest, never a change of this file.
 #
