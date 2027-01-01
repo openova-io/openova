@@ -32,6 +32,11 @@ spec:
     team: iogrid
   manifests:
     chart: bp-iogrid
+  # The chart takes its sign-in from the realm of the Organization, so the first installation waits for that realm.
+  sso:
+    realm: '{{.OrgSlug}}'
+    protocolMapper: oidc
+    waitForRealm: true
   topology:
     supported: [singleton]
     defaults: {single-region: singleton, multi-region: singleton}
