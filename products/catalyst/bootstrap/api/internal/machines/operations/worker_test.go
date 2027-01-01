@@ -534,6 +534,51 @@ func TestWorkerDoesNotJoinWithAnAgedSecret(t *testing.T) {
 	}
 }
 
+// No join secret is made for an order whose Machine is gone or no longer
+// enrolled, and one that waits is taken back; the order says why, and goes on
+// when the machine is there again.
+func TestWorkerWithoutItsMachineHasNoJoinSecret(t *testing.T) {
+	for reason, lose := range map[string]func(w *workerWorld){
+		WorkerReasonMachineNotFound: func(w *workerWorld) { w.delete(givenMachine(nil)) },
+		WorkerReasonNotEnrolled: func(w *workerWorld) {
+			w.delete(givenMachine(nil))
+			w.create(givenMachine(func(s map[string]interface{}) { delete(s, "hostKeys") }))
+		},
+	} {
+		for _, waits := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a secret waits %v", reason, waits), func(t *testing.T) {
+				w := standardWorld(t, nil)
+				w.want(v1alpha1.WorkerChecking, WorkerReasonRunning)
+				w.answer(runner.TaskWorkerCheck, done(fits()))
+				w.look()
+				made := 0
+				if waits {
+					made = 1
+					if _, err := w.m.Reconcile(context.Background(), key("worker-a")); err != nil || len(w.tokens()) != 1 {
+						t.Fatalf("%d join secrets wait (%v)", len(w.tokens()), err)
+					}
+				}
+				lose(w)
+				for range 30 {
+					w.want(v1alpha1.WorkerRefused, reason)
+					w.now = w.now.Add(10 * time.Minute)
+				}
+				if s := w.worker().Status; w.g.made != made || len(w.g.alive)+len(w.tokens()) != 0 || s.Grant != nil || s.JoinRequestedAt != nil || s.JoinStarted {
+					t.Errorf("%d join secrets were made, want %d; %d live; the status is %+v", w.g.made, made, len(w.tokens()), s)
+				}
+				if reason == WorkerReasonNotEnrolled {
+					w.delete(givenMachine(nil))
+				}
+				w.create(givenMachine(nil))
+				w.want(v1alpha1.WorkerJoining, WorkerReasonRunning)
+				if w.g.made != made+1 || len(w.tokens()) != 1 {
+					t.Errorf("the machine is back: %d join secrets were made, %d live", w.g.made, len(w.tokens()))
+				}
+			})
+		}
+	}
+}
+
 // The order is withdrawn while the join secret lives: it ends before anything
 // else happens, and a maker that does not work holds the removal only until the
 // secret's own end.

@@ -107,8 +107,8 @@ func (r Record) Expires() time.Time {
 // makes the first within a minute of the first such pool, the next one when half
 // of the life of the current one is gone, and removes each at its own end. A
 // renewal never takes an earlier token away. It runs on the leader; a second
-// one that runs all the same loses the write of the record before it makes
-// anything.
+// one that runs all the same loses the write of the record before it makes a
+// token, or the write of PoolSecret after, and then takes its token back.
 type Pools struct {
 	Cluster
 	Reader client.Reader // reads from the API server, not from a cache

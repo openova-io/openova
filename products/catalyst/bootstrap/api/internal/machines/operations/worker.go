@@ -242,6 +242,12 @@ func (p *workerPass) join(ctx context.Context) (ctrl.Result, error) {
 // with it once it is there.
 func (p *workerPass) joinWithSecret(ctx context.Context, phase string) (ctrl.Result, error) {
 	s, now := &p.w.Status, p.now()
+	if p.m == nil || !Enrolled(p.m) {
+		// Nobody could join with a secret now: none is asked for, and one that
+		// waits is taken back. The gate of the next check says why.
+		s.JoinRequestedAt = nil
+		return p.start(ctx, phase, runner.TaskWorkerCheck, 0)
+	}
 	switch {
 	case s.JoinRequestedAt == nil && s.Grant != nil:
 		return p.say(ctx, phase, WorkerReasonNoGrant, "the join secret of an earlier run is being taken back", workerLook)

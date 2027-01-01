@@ -821,6 +821,35 @@ func TestAMachineGetsOneTokenAndItIsTakenBack(t *testing.T) {
 	}
 }
 
+// The runbook, section 2.47, ends every token by this label: the one of the
+// pools and the one of a machine carry it. That the section names it is held
+// by tests/e2e/bootstrap-kit/join_token_runbook_cld607_test.go.
+func TestEveryTokenHasTheLabelTheRunbookDeletesBy(t *testing.T) {
+	const runbook = "app.kubernetes.io/managed-by=machine-controller-join-tokens"
+	if got := labelManagedBy + "=" + ManagedBy; got != runbook {
+		t.Errorf("the maker labels its tokens %s, the runbook deletes by %s", got, runbook)
+	}
+	w := newWorld(t, workspace("scaled", PoolSecret), machineWorker(true))
+	w.pass(false)
+	r := &Workers{Cluster: w.cluster(), Vault: &vault{alive: map[int64]string{}}, Events: w.events}
+	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(machineWorker(false))}); err != nil {
+		t.Fatal(err)
+	}
+	_, ofPools, _ := w.given()
+	ofMachine := r.Vault.(*vault).alive[1]
+	if len(w.living()) != 2 || !w.joins(ofPools) || !w.joins(ofMachine) {
+		t.Fatalf("%d tokens live, want the one of the pools and the one of the machine", len(w.living()))
+	}
+	// The first command of the runbook's step.
+	name, value, _ := strings.Cut(runbook, "=")
+	if err := w.c.DeleteAllOf(context.Background(), &corev1.Secret{}, client.InNamespace("kube-system"), client.MatchingLabels{name: value}); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.living()) != 0 || w.joins(ofPools) || w.joins(ofMachine) {
+		t.Errorf("%d tokens live after all were deleted by the label", len(w.living()))
+	}
+}
+
 // Without a store no token is made, and the order says why.
 func TestNoTokenIsMadeThatHasNoPlace(t *testing.T) {
 	w := newWorld(t, machineWorker(true))

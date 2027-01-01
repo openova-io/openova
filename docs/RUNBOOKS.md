@@ -2058,7 +2058,7 @@ Alert `EventOutboxStandsStill`. An event that a service wrote with its own chang
 
 An owner's machine, a bare-metal server of another processor architecture for example, works in the cluster as a `MachineWorker` (`docs/adr/0076-a-given-machine-joins-as-a-worker-with-a-secret-that-ends.md`). The machine is enrolled first: it is a Machine of class `host` or `virtual-machine`, reached over SSH, with the platform's login on it.
 
-The machine joins with a secret made for it alone by the controller `join-tokens`: good for two hours, taken back as soon as its Node is there, and a new one for each try (`docs/adr/0079-each-region-makes-the-tokens-its-machines-join-with.md`). It never gets the lasting secret of the cluster's own agents, and nobody puts one there by hand.
+The machine joins with a secret made for it alone by the controller `join-tokens`: good for two hours, and a new one for each try (`docs/adr/0079-each-region-makes-the-tokens-its-machines-join-with.md`). The cluster does not count how often a secret is used. It serves one join because it is taken back: when the Node of this machine is there, when a run breaks off, when the agent registers no Node within 30 minutes, and when the order goes. Until then, two hours at most, another machine could join with it too. While the state says `NodeOfAnotherMachine` it is not taken back before its own end; section 2.47, step 1, ends it at once, with the id in `status.grant.tokenID` of the `MachineWorker`. It never gets the lasting secret of the cluster's own agents, and nobody puts one there by hand.
 
 **Before the order**
 
@@ -2113,9 +2113,14 @@ The machines of a pool with `minReplicas` and `maxReplicas` join with a token th
 **End a token before its time**, when somebody may have seen it:
 
 1. One token by its id: `kubectl -n kube-system delete secret bootstrap-token-<id>`. From then on it opens nothing. When it was the newest, the pools get another one within a minute.
-2. Every token of the region's pools: `kubectl -n catalyst-infra delete secret k3s-join-pools`. Within a minute all of them are gone and one new one is there.
+2. Every token of the region, in this order:
+   1. `kubectl -n kube-system delete secret -l app.kubernetes.io/managed-by=machine-controller-join-tokens`. This ends the tokens themselves, also when the controller does not run, when its record lost one, and when no pool wants one.
+   2. `kubectl -n catalyst-infra delete secret k3s-join-pools`. The pools get a new token within a minute, when the controller runs and a pool with bounds exists.
+   3. `kubectl -n kube-system get secret -l app.kubernetes.io/managed-by=machine-controller-join-tokens`. None of the earlier tokens is left: whatever is listed is younger than the first command (column `AGE`). If an earlier one is there, do this step again from its first command.
+
+   The label is on the tokens of the pools and on those of single machines (section 2.44). A machine that is joining at that moment fails its join and gets a new token at its next try.
 3. The start data in the cloud gets the new one at the next look of the provider, about ten minutes later. A machine that starts before that does not join; remove it from its group, and the group makes another one.
-4. A token lets its bearer become a node. Compare `kubectl get nodes` with the machines of the cloud, and delete a Node that no machine belongs to.
+4. A token lets its bearer become a node, and the end of the token does not end the certificates that were fetched with it. Compare `kubectl get nodes` with the machines of the cloud and with the `MachineWorker` objects. For a Node that no machine of yours belongs to: first shut that machine out of the network, so that it no longer reaches port 6443 of the servers, then delete the Node. A Node that is only deleted can register again with those certificates.
 
 Never write one of these Secrets by hand, and never give a pool the token of `k3s-join`.
 
