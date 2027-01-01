@@ -296,6 +296,45 @@ func TestTheRosterAheadShutsNobodyOut(t *testing.T) {
 	}
 }
 
+// The new address was entered beside the old one, and the old one is taken out
+// later. In that pass it does not come to light whose the new address's account
+// is. The person's account is not removed on such a reading, and it goes on once
+// the address is changed at the Sovereign.
+func TestAFailedReadRemovesNobody(t *testing.T) {
+	const old, now, second = "old@bank.example", "now@bank.example", "second@bank.example"
+	listed := func(emails ...string) (out []RealmMember) {
+		for _, email := range emails {
+			out = append(out, RealmMember{Email: email, Group: realmGroupAdmins})
+		}
+		return out
+	}
+	for _, tc := range []struct{ name, person, refuse string }{
+		{"every read answered", "", ""},
+		{"the link is not read", "", "GET /users/n/federated-identity"},
+		{"the person is not read", "p3", "GET person p3"},
+	} {
+		s := &simRealm{people: map[string]string{old: "p1", second: "p2", now: "p3"}}
+		s.account("a", old, old, "admins", "p1")
+		s.account("b", second, second, "admins", "p2")
+		s.account("n", now, now, "admins", tc.person)
+		if err := s.pass(t, true, listed(second, old, now)...); err != nil || s.accounts["n"] == nil {
+			t.Fatalf("%s: precondition: refused %v, the new account %+v", tc.name, err, s.accounts["n"])
+		}
+		s.refuse = tc.refuse
+		err := s.pass(t, true, listed(second, now)...)
+		if got := s.whose()["p1"]; got != "a <> off" || s.accounts["n"] == nil {
+			t.Errorf("%s: the person's account is %q, the new one %+v", tc.name, got, s.accounts["n"])
+		}
+		if said := err != nil && strings.HasPrefix(err.Error(), now+": this person's account"); said != (tc.refuse != "") {
+			t.Errorf("%s: refused %v", tc.name, err)
+		}
+		s.refuse, s.people = "", map[string]string{now: "p1", second: "p2"}
+		if err = s.pass(t, true, listed(second, now)...); err != nil || s.whose()["p1"] != "a <"+now+"> admins" {
+			t.Errorf("%s: after the change at the Sovereign: refused %v, the account is %q", tc.name, err, s.whose()["p1"])
+		}
+	}
+}
+
 // A sign-in wrote a person's new address into the account, and the user name is
 // the old one still. Another person gets the old address as theirs.
 func TestAnEarlierUserNameIsFreed(t *testing.T) {

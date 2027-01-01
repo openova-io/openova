@@ -43,6 +43,7 @@ type follower struct {
 	accounts map[string]kcUser // as the pass goes on with them
 	keep     map[string]bool   // no later step parts or removes these
 	nobodys  map[string]bool   // nobody signed in to these, or the person is gone
+	unread   map[string]bool   // whose these are did not come to light in this pass
 	moving   map[string]string // the new address, by the account's id
 }
 
@@ -50,7 +51,7 @@ type follower struct {
 // that no later step of the pass may part from their person or remove: those set
 // aside, and those that could not be read or moved.
 func (p *realmPass) follow(ctx context.Context, want map[string]RealmMember, accounts map[string]kcUser, in map[string]map[string]bool) *follower {
-	f := &follower{p, want, accounts, map[string]bool{}, map[string]bool{}, map[string]string{}}
+	f := &follower{p, want, accounts, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]string{}}
 	ids := slices.Sorted(maps.Keys(accounts))
 	for _, id := range ids {
 		if p.made(accounts[id]) {
@@ -78,11 +79,12 @@ func (p *realmPass) follow(ctx context.Context, want map[string]RealmMember, acc
 // account nobody signed in to, or whose person is gone, has nothing to lose.
 //
 // The unused account counts as none, so that a pass that was cut, or could not
-// write, is made good by the next one.
+// write, is made good by the next one. So does one that could not be read: a
+// failed read is no sign that somebody signed in, and a removal is for good.
 func (f *follower) leaves(ctx context.Context, u kcUser, in map[string]map[string]bool) {
 	used := map[string]bool{}
 	for id, a := range f.accounts {
-		if f.made(a) && !f.nobodys[id] {
+		if f.made(a) && !f.nobodys[id] && !f.unread[id] {
 			used[a.address()] = true
 		}
 	}
@@ -102,6 +104,7 @@ func (f *follower) leaves(ctx context.Context, u kcUser, in map[string]map[strin
 func (f *follower) judge(ctx context.Context, u kcUser) {
 	person, err := f.personOf(ctx, u)
 	if err != nil {
+		f.unread[u.ID] = true
 		f.fails(u, err)
 		return
 	}
