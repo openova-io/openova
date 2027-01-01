@@ -16,7 +16,9 @@ var ErrNotBuilt = errors.New("notification: not built")
 // State is where a notice stands (ADR-0044, the HTTP contract).
 type State string
 
-// The four states. Delivered is set by delivery reports only (story 3).
+// The four states. Delivered is set by delivery reports only. Sent ends the
+// attempts of this service, but not the notice: a report can still turn it into
+// Delivered or Failed, and a mail that comes back turns Delivered into Failed.
 const (
 	Queued    State = "queued"
 	Sent      State = "sent"
@@ -26,6 +28,17 @@ const (
 
 // Final says that no further attempt to send is made.
 func (s State) Final() bool { return s != Queued }
+
+// Delivery says what is known of a notice in the state Sent.
+type Delivery string
+
+// Accepted: the mail server took the notice, and nothing else is known.
+// Waiting: the mail server reported that it could not hand it on yet and tries
+// again.
+const (
+	Accepted Delivery = "accepted"
+	Waiting  Delivery = "waiting"
+)
 
 // Reason says why a notice failed.
 type Reason string
@@ -58,6 +71,7 @@ type Request struct {
 type Status struct {
 	ID        string    `json:"id"`
 	State     State     `json:"state"`
+	Delivery  Delivery  `json:"delivery,omitempty"` // of Sent only
 	Channel   string    `json:"channel,omitempty"`
 	Reason    Reason    `json:"reason,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`

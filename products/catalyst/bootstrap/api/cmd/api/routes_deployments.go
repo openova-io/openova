@@ -81,6 +81,11 @@ func registerSessionDeployments(rg chi.Router, d routeDeps) {
 	// The custody report (SOV-430): what the parent holds of the child now,
 	// found by a scan over every place; readable after the release too.
 	rg.With(d.self.MothershipOnly).Get("/api/v1/deployments/{id}/custody", newCustody(d.log, h).Report)
+	// The report that a released Sovereign is gone (ADR-0060): the parent takes
+	// the fingerprint of its cloud key off the record, so the next Sovereign may
+	// have the key. For the owner of the record and a sovereign-admin; every
+	// call is one audit event, and a repeat changes nothing.
+	rg.With(d.self.MothershipOnly).Post("/api/v1/deployments/{id}/decommissioned", newCustody(d.log, h).Decommissioned)
 	// Kubeconfig endpoint — wizard StepSuccess "Download kubeconfig"
 	// button + Sovereign Admin break-glass download + the source the
 	// internal/helmwatch HelmRelease watcher reads from when the

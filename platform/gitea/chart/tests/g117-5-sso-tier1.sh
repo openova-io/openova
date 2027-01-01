@@ -57,4 +57,13 @@ if ! grep -q 'app.kubernetes.io/name=gitea,app.kubernetes.io/instance=' "${tmpdi
 fi
 echo "  PASS"
 
+# Case 3 (ACC-639): a sign-in never takes over an existing local account
+# without that account's own password.
+echo "[g117-5-sso-tier1] Case 3: account linking asks for the account's password"
+if ! grep -q 'ACCOUNT_LINKING=login' "${tmpdir}/default.yaml"; then
+  echo "FAIL: oauth2_client.ACCOUNT_LINKING is not login." >&2
+  exit 1
+fi
+echo "  PASS"
+
 echo "[bp-gitea G117.5 Tier-1 SSO] All cases PASS"

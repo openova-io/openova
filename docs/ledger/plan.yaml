@@ -55849,6 +55849,7 @@ packages:
   - scripts/expected-unpublished-catalog-seed-pins.yaml
   - scripts/network-guards-exceptions.tsv
   - scripts/service-model-baseline.yaml
+  - tools/guards/cmd/route-after-sign-in/register.json
   resources: []
   flips: []
   implements: []
@@ -55870,7 +55871,7 @@ packages:
     files: 35
     lines: 7804
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: "An Organization installs Ping from the catalog with one chart, one card and one function test, and signs in through the platform. Waits for SVC-366: its cache is an instance of the Valkey Blueprint, not a server of its own. It also needs every image of the product built with a tag and a digest, which is the product's own step."
 - id: PRD-802
@@ -55893,6 +55894,7 @@ packages:
   - scripts/expected-unpublished-catalog-seed-pins.yaml
   - scripts/network-guards-exceptions.tsv
   - scripts/service-model-baseline.yaml
+  - tools/guards/cmd/route-after-sign-in/register.json
   resources: []
   flips: []
   implements: []
@@ -55914,7 +55916,7 @@ packages:
     files: 35
     lines: 3400
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: "An Organization installs TalentMesh from the catalog with one chart, one card and one function test, and signs in through the platform. Waits for PRD-801, whose chart is the pattern, and for SVC-372: its cache and its message broker are instances of their Blueprints. The product's images with tag and digest and its sign-in through the Organization's Keycloak are the product's own steps and come first."
 - id: PRD-803
@@ -55937,6 +55939,7 @@ packages:
   - scripts/expected-unpublished-catalog-seed-pins.yaml
   - scripts/network-guards-exceptions.tsv
   - scripts/service-model-baseline.yaml
+  - tools/guards/cmd/route-after-sign-in/register.json
   resources: []
   flips: []
   implements: []
@@ -55960,7 +55963,7 @@ packages:
     files: 35
     lines: 3400
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: "An Organization installs Cinova from the catalog with one chart, one card and one function test, and signs in through the platform. Decision record 0052 decides that its data lies on PostgreSQL only. It also needs the product's images built with a tag and a digest, which is the product's own step."
 - id: PRD-804
@@ -55987,6 +55990,8 @@ packages:
   - scripts/secret-guard-baselines/secret-object-register.yaml
   - scripts/secret-guard-baselines/check-no-derived-credentials.txt
   - .github/workflows/chart-tests-pr.yaml
+  - tools/guards/cmd/route-after-sign-in/register.json
+  - products/catalyst/bootstrap/api/internal/compliance/secret-object-register.yaml
   resources: []
   flips: []
   implements: []
@@ -56008,7 +56013,7 @@ packages:
     files: 38
     lines: 4400
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 4
   dropped: false
   delivers: "An Organization installs ioGrid from the catalog with one chart, one card and one function test, and signs in through the platform."
 - id: PRD-805
@@ -56031,6 +56036,7 @@ packages:
   - scripts/expected-unpublished-catalog-seed-pins.yaml
   - scripts/network-guards-exceptions.tsv
   - scripts/service-model-baseline.yaml
+  - tools/guards/cmd/route-after-sign-in/register.json
   resources: []
   flips: []
   implements: []
@@ -56052,7 +56058,7 @@ packages:
     files: 35
     lines: 3400
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: "An Organization installs vCard from the catalog with one chart, one card and one function test, and signs in through the platform. Waits for PRD-801, whose chart is the pattern. The product's images with tag and digest and its sign-in through the Organization's Keycloak are the product's own steps and come first."
 - id: PRD-806

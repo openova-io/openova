@@ -67,6 +67,14 @@ func main() {
 	} else {
 		walletReviewer = kr
 	}
+	// The same check for the routes only the organizations service calls; its
+	// token has another audience, so neither token opens the other's route.
+	var internalReviewer tokenreview.TokenReviewer
+	if kr, err := tokenreview.NewInClusterTokenReviewer(handlers.InternalAudience); err != nil {
+		slog.Error("internal routes disabled: no in-cluster token review, every call below "+handlers.InternalPrefix+" answers 401", "error", err)
+	} else {
+		internalReviewer = kr
+	}
 
 	erasureOptional, err := handlers.ParseOptionalServices(getEnv("ERASURE_OPTIONAL_SERVICES", ""))
 	if err != nil {
@@ -145,6 +153,8 @@ func main() {
 		// The debit port's caller check (shared/tokenreview).
 		WalletReviewer: walletReviewer,
 		WalletCaller:   walletCaller,
+		// The caller check of the routes below handlers.InternalPrefix.
+		InternalReviewer: internalReviewer,
 		// Whose answer to an erasure is awaited follows what is installed.
 		ErasureOptional: erasureOptional,
 	}
@@ -300,12 +310,21 @@ func newOutboxRelay(st *store.Store, nc *events.NATSConn, sovereignFQDN string) 
 	return &handlers.OutboxRelay{Store: st, Publisher: nc, Source: source}, nil
 }
 
-// billingHandler serves the billing routes: the public paths and the debit
-// port without the session JWT check, every other path behind it.
+// servedWithoutASession: the public paths, and the paths whose bearer is a
+// service-account token that their own check judges (the debit port, and the
+// routes only the organizations service calls).
+func servedWithoutASession(r *http.Request) bool {
+	return publicBillingPaths[r.URL.Path] ||
+		(r.Method == http.MethodPost && r.URL.Path == debitPortPath) ||
+		strings.HasPrefix(r.URL.Path, handlers.InternalPrefix)
+}
+
+// billingHandler serves the billing routes, every path behind the session JWT
+// check but those of servedWithoutASession.
 func billingHandler(routes http.Handler, jwtAuth func(http.Handler) http.Handler) http.Handler {
 	guarded := jwtAuth(routes)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if publicBillingPaths[r.URL.Path] || (r.Method == http.MethodPost && r.URL.Path == debitPortPath) {
+		if servedWithoutASession(r) {
 			routes.ServeHTTP(w, r)
 			return
 		}

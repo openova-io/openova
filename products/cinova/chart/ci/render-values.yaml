@@ -1,0 +1,27 @@
+# One bound Application with every key switched on: the values the chart is linted and rendered with. The path
+# of the binding names no namespace, so the file holds in each one: the acceptance renders it in org, the
+# guard chart-strict-yaml in default. nodeport-render-values.yaml has the whole path, as the platform writes it.
+global:
+  imageRegistry: registry.example.org
+bindings:
+  db:
+    capability: postgres
+    contract: v1
+    path: shared/binding-db/e1
+    mountPath: /bindings/db
+openova:
+  endpoints:
+    - name: api
+      hostname: cinova.example.org
+      port: 443
+      tls: true
+api:
+  image: {tag: "0000000", digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+ingestion:
+  image: {tag: "0000000", digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+cache: {instance: films-cache-rtz-a}
+modelKey: {enabled: true}
+credentials:
+  tmdb: {enabled: true}
+  youtube: {enabled: true}
+  expo: {enabled: true}

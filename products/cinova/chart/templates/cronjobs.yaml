@@ -1,0 +1,81 @@
+{{- /*
+One CronJob per entry of ingestion.jobs, each one run of the ingestion program in one mode. A job is
+suspended while one of the keys it needs is switched off.
+
+Machines restart for updates at night, so a run that is cut starts again. A pod that is moved off its
+machine costs none of the retries; they are for a store that restarts at the same time. Exit code 3 ends
+the Job at once: the model does not answer.
+*/ -}}
+{{- if include "cinova.ready" . }}
+{{- $secrets := include "cinova.secrets" . | fromJson }}
+{{- $clients := include "cinova.clients" . | fromJson }}
+{{- range $mode, $job := .Values.ingestion.jobs }}
+{{- $run := dict "root" $ "keys" (index $clients $mode).keys }}
+{{- $off := false }}
+{{- range $job.keys }}{{ if not (index $secrets .).on }}{{ $off = true }}{{ end }}{{ end }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $.Release.Name }}-{{ $mode }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "cinova.labels" (dict "root" $ "component" $mode) | nindent 4 }}
+spec:
+  suspend: {{ $off }}
+  schedule: {{ $job.schedule | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "cinova.selector" (dict "root" $ "component" $mode) | nindent 8 }}
+        # The Job is not an object of the release: the policy flux-managed reads this label.
+        app.kubernetes.io/managed-by: flux
+        catalyst.openova.io/blueprint: bp-cinova
+    spec:
+      backoffLimit: 6
+      podFailurePolicy:
+        rules:
+          - action: FailJob
+            onExitCodes: {containerName: ingestion, operator: In, values: [3]}
+          - action: Ignore
+            onPodConditions:
+              - {type: DisruptionTarget, status: "True"}
+      activeDeadlineSeconds: {{ int64 $.Values.ingestion.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "cinova.selector" (dict "root" $ "component" $mode) | nindent 12 }}
+            {{- with include "cinova.cacheLabel" $run | trim }}
+            {{- . | nindent 12 }}
+            {{- end }}
+        spec:
+          {{- include "cinova.pod" $ | nindent 10 }}
+          restartPolicy: Never
+          securityContext:
+            {{- include "cinova.podSecurity" (dict "uid" 65534 "gid" 65534) | nindent 12 }}
+          containers:
+            - name: ingestion
+              image: {{ include "cinova.image" (dict "root" $ "program" "ingestion") }}
+              imagePullPolicy: IfNotPresent
+              # The image has no ENTRYPOINT, only a CMD, and args alone would take its place.
+              command: [/usr/local/bin/ingestion]
+              args:
+                {{- toYaml $job.args | nindent 16 }}
+              envFrom:
+                - configMapRef:
+                    name: {{ $.Release.Name }}-{{ $mode }}
+              resources:
+                {{- toYaml $.Values.ingestion.resources | nindent 16 }}
+              securityContext:
+                {{- include "cinova.containerSecurity" $ | nindent 16 }}
+              volumeMounts:
+                {{- include "cinova.mounts" $run | nindent 16 }}
+          volumes:
+            {{- include "cinova.volumes" $run | trim | nindent 12 }}
+{{- end }}
+{{- end }}

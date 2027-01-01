@@ -183,6 +183,37 @@ func TestParentHop(t *testing.T) {
 	})
 }
 
+func TestStatus(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   notice.Status
+		err    bool
+	}{
+		"accepted":        {200, `{"id":"P1","state":"sent","delivery":"accepted"}`, notice.Status{ID: "P1", State: notice.Sent, Delivery: notice.Accepted}, false},
+		"waiting":         {200, `{"id":"P1","state":"sent","delivery":"waiting"}`, notice.Status{ID: "P1", State: notice.Sent, Delivery: notice.Waiting}, false},
+		"delivered":       {200, `{"id":"P1","state":"delivered"}`, notice.Status{ID: "P1", State: notice.Delivered}, false},
+		"bounced":         {200, `{"id":"P1","state":"failed","reason":"recipient-refused"}`, notice.Status{ID: "P1", State: notice.Failed, Reason: notice.RecipientRefused}, false},
+		"an older parent": {200, `{"id":"P1","state":"sent"}`, notice.Status{ID: "P1", State: notice.Sent}, false},
+		"forgotten":       {404, `{"error":"not-found"}`, notice.Status{}, true},
+		"away":            {503, ``, notice.Status{}, true},
+		"no notice":       {200, `hello`, notice.Status{}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := hop(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/notices/P1" || r.Header.Get("Authorization") != "Bearer first" {
+					t.Errorf("asked %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			if got, err := c.Status(context.Background(), "P1"); got != tc.want || (err != nil) != tc.err {
+				t.Errorf("got %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestProbe(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
