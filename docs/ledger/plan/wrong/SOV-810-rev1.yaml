@@ -1,0 +1,31 @@
+schema: openova.io/plan-wrong/v1
+id: SOV-810
+ticket_rev: 1
+base_commit: 751a2afbfc992a8969c7527a180269dfb58ab143
+stage: scope
+ref: changed paths
+command: |
+    cd products/catalyst/bootstrap/api && grep -rn 'DecideZoneDelegation(\|WriteTfvars(\|OwnVariables = ' --include=*.go . | grep -v _test | grep -v 'func '
+expected: |
+    Field 14: the change stays inside cmd/api/release_wire.go, cmd/api/release_wire_test.go,
+    internal/provisioner/mothership_mode_test.go and internal/provisioner/provisioner.go
+    (plus the chart files), and every reader of the variables document is wired.
+actual: |
+    cmd/tfvars-regenerate/main.go:132:	if err := provisioner.WriteTfvars(*dir, req); err != nil {
+    cmd/tfvars-regenerate/main.go:296:	if err := provisioner.WriteTfvars(tmp, req); err != nil {
+    cmd/api/release_wire.go:31:	provisioner.OwnVariables = ownVariables
+    internal/provisioner/org_names.go:224:	req.ZoneDelegation = DecideZoneDelegation(req)
+    internal/handler/deployments.go:1704:	dep.Request.ZoneDelegation = provisioner.DecideZoneDelegation(dep.Request) // SOV-310: decided once, kept by every retry
+    The review of pull request 10634 refused two defects that need files outside field 14:
+    1. Only cmd/api wires provisioner.OwnVariables. cmd/tfvars-regenerate (WriteTfvars -> childVariables)
+       runs with OwnVariables nil, so it writes the legacy description of the parent and the gate check
+       CLD-G12 (scripts/check-zero-change-plan.sh) sees a change; the fix wires the reader with an
+       in-cluster client in products/catalyst/bootstrap/api/cmd/tfvars-regenerate/main.go.
+    2. DecideZoneDelegation (internal/provisioner/delegation.go line 91) turns a failed read of the
+       document into a kept decision and the create is still admitted (handler/deployments.go line 1704,
+       internal/provisioner/org_names.go line 224); Provision reads the document again
+       (provisioner.go line 3128) and builds the Sovereign, and StartDelegation (delegation.go line 553)
+       reports "not delegated, no certificate" on every retry. The fix refuses the create when the
+       document cannot be read: internal/provisioner/delegation.go and internal/handler/deployments.go
+       (or internal/provisioner/org_names.go), with their tests. The ticket does not say which.
+reported_at: 2026-12-15T00:34:34Z
