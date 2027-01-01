@@ -103,6 +103,11 @@ func (s *Store) LaunchAnnounced(ctx context.Context, id, run string) error {
 	}
 	defer o.Release()
 	filter := append(bson.D{{Key: "_id", Value: id}}, runCondition(run), notAnnounced)
+	if run == "" {
+		// Its workflow gave up meanwhile (GiveUpLaunch): what went out reaches
+		// nobody who waits for it, so it stays to be announced, with a mark.
+		filter = append(filter, bson.E{Key: "launch_given_up", Value: bson.D{{Key: "$exists", Value: false}}})
+	}
 	_, err = o.update(ctx, filter, func(*Tenant) bson.D {
 		return bson.D{{Key: "$unset", Value: bson.D{{Key: "announce_by", Value: ""}, {Key: "launch_given_up", Value: ""}}}}
 	})
@@ -117,6 +122,9 @@ func (s *Store) LaunchAnnounced(ctx context.Context, id, run string) error {
 // the same call, and returns the record as it is after it. nil: no announcement
 // of this tenant is overdue and nothing was written. The first call that finds
 // one missing only notes it: a later one, AnnounceLimit after it, takes it over.
+//
+// A first launch whose workflow gave up before the announcement went out gets a
+// mark here, as LaunchTenant gives it, so that the announcement starts a new one.
 func (s *Store) TakeOverAnnouncement(ctx context.Context, id, launched string, c Commerce) (*Tenant, error) {
 	o, err := s.LockOrganization(ctx, id)
 	if err != nil {
@@ -137,7 +145,11 @@ func (s *Store) TakeOverAnnouncement(ctx context.Context, id, launched string, c
 		return nil, nil
 	}
 	t, err := o.updateAndRead(ctx, withCount(missing, "announce_claim", cur.AnnounceClaim), func(cur *Tenant) bson.D {
-		return toAnnounce(launchUpdate(c, launched, now), cur, now)
+		update := launchUpdate(c, launched, now)
+		if cur.firstRunGivenUp() {
+			update = withLaunchRun(withLaunchRequest(update, c, cur), NewLaunchRun(now))
+		}
+		return toAnnounce(update, cur, now)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("store: take over the announcement of tenant %s: %w", id, err)
@@ -157,7 +169,12 @@ type LaunchStatuses struct {
 // returns the status the tenant has now; "" when it does not wait for that
 // launch and nothing was written.
 //
-// A launched tenant has failed. A tenant that is not launched yet stays as it
+// A launched tenant has failed, but for one case: the workflow of the first
+// launch starts with the order and not with the announcement, so it can give up
+// while the record says that the announcement never went out. That is the end of
+// a wait, not of the creation: the launch goes on, and whoever takes the
+// announcement over gives it a mark (TakeOverAnnouncement). The record decides
+// this and no length of time. A tenant that is not launched yet stays as it
 // is, so that billing's settlement still launches it, and remembers that the
 // workflow of its first launch is gone: LaunchTenant then gives the launch a
 // mark, which starts a new one. Neither says that the order is paid.
@@ -174,6 +191,10 @@ func (s *Store) GiveUpLaunch(ctx context.Context, id, run, reason string, is Lau
 			status = is.Unpaid
 			return withField(endLaunchUpdate(status, reason, now), "$set", "launch_given_up", true)
 		}
+		if run == "" && cur.AnnounceBy != nil {
+			status = is.Launched
+			return withField(endLaunchUpdate(status, "", now), "$set", "launch_given_up", true)
+		}
 		status = is.Failed
 		return withField(withField(endLaunchUpdate(status, reason, now),
 			"$unset", "announce_by", ""), "$unset", "launch_given_up", "")
@@ -186,6 +207,9 @@ func (s *Store) GiveUpLaunch(ctx context.Context, id, run, reason string, is Lau
 	}
 	return status, nil
 }
+
+// firstRunGivenUp: the first launch is written and its workflow is gone.
+func (t *Tenant) firstRunGivenUp() bool { return t.LaunchGivenUp && t.LaunchRun == "" }
 
 // giveUpFilter matches the tenant that still waits for the launch `run`: one
 // that runs, was suspended or deleted, or is on a newer launch is not judged by

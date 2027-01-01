@@ -149,7 +149,9 @@ func (c *ConsumerHandler) onProvisionCompleted(ctx context.Context, s launchStor
 // A paid order whose launch has not arrived here stays at pending_payment:
 // that is the status billing's settlement launches from. The record keeps the
 // reason and that it was given up, which the administrator's list shows and
-// lets him launch, and which gives the launch a workflow of its own.
+// lets him launch, and which gives the launch a workflow of its own. So does a
+// launch that is written and not announced yet: it stays launched, and the next
+// offer of the order announces it (store.GiveUpLaunch).
 func (c *ConsumerHandler) onProvisionFailed(ctx context.Context, s launchStore, event *events.Event) error {
 	if event.TenantID == "" {
 		return nil

@@ -134,6 +134,38 @@ func TestALaunchIsWrittenWithItsMissingAnnouncement(t *testing.T) {
 	}
 }
 
+// The workflow of a first launch gives up before the launch was announced: the
+// launch goes on, and its announcement carries a mark, for a new workflow. The
+// late note of the announcement before changes nothing.
+func TestALaunchThatWasNeverAnnouncedGoesOnAfterItsWorkflowGaveUp(t *testing.T) {
+	ctx := context.Background()
+	s := store.New(client, newDatabase(t))
+	var ahead time.Duration
+	s.SetClock(func() time.Time { return time.Now().Add(ahead) })
+	o := newOrganization(t, s, unpaid)
+	_, err := s.LaunchTenant(ctx, o.ID, unpaid, launched, "", store.Commerce{})
+	must(t, err)
+	status, err := s.GiveUpLaunch(ctx, o.ID, "", "no answer in time",
+		store.LaunchStatuses{Launched: launched, Unpaid: unpaid, Failed: failed})
+	must(t, err)
+	must(t, s.LaunchAnnounced(ctx, o.ID, ""))
+	if o = read(t, s, o.ID); status != launched || o.Status != launched || o.AnnounceBy == nil || !o.LaunchGivenUp {
+		t.Fatalf("given up: %q, status %q, due %v, mark %v, want a launch still to be announced", status, o.Status, o.AnnounceBy, o.LaunchGivenUp)
+	}
+	_, err = s.TakeOverAnnouncement(ctx, o.ID, launched, store.Commerce{})
+	must(t, err)
+	ahead = 48 * time.Hour
+	taken, err := s.TakeOverAnnouncement(ctx, o.ID, launched, store.Commerce{})
+	must(t, err)
+	if taken == nil || taken.LaunchRun == "" {
+		t.Fatalf("taken over: %+v, want a launch with a mark", taken)
+	}
+	must(t, s.LaunchAnnounced(ctx, o.ID, taken.LaunchRun))
+	if o = read(t, s, o.ID); o.Status != launched || o.AnnounceBy != nil || o.LaunchGivenUp {
+		t.Errorf("announced: %q, due %v, mark %v, want a launch that is announced", o.Status, o.AnnounceBy, o.LaunchGivenUp)
+	}
+}
+
 // hangUp is a broker during whose work the caller goes away.
 type hangUp struct {
 	broker
