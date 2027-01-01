@@ -500,11 +500,14 @@ export interface ApplicationPreviewResponse {
   warnings: string[]
 }
 
+/** Refusals whose detail is a sentence for the person who ordered (planstorage.go writes the last two). */
+const WRITTEN_REFUSALS = ['invalid-parameters', 'plan-storage-exceeded', 'plan-storage-unknown']
+
 /** The sentence the API wrote for the person who ordered, when a value was refused. */
 function refusalOf(body: string): string | undefined {
   try {
     const answer = JSON.parse(body) as { error?: string; detail?: string }
-    return answer.error === 'invalid-parameters' && answer.detail ? answer.detail : undefined
+    return WRITTEN_REFUSALS.includes(answer.error ?? '') && answer.detail ? answer.detail : undefined
   } catch {
     return undefined // not the API's JSON: the caller shows the answer as it came
   }
