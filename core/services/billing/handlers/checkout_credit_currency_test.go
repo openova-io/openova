@@ -365,7 +365,7 @@ func TestBalance_EachCurrency(t *testing.T) {
 	if got.Micro != 100_000_000 || fmt.Sprint(got.Credits) != "[{OMR 100000 100000000} {USD 50000 50000000}]" {
 		t.Errorf("balance %s", rec.Body)
 	}
-	if fmt.Sprint(got.Entries) != "[{promo:GRANT-USD USD 50000} {promo:GRANT OMR 100000}]" {
+	if fmt.Sprint(got.Entries) != "[{promo:GRANT-USD USD 50000} {test-credit OMR 100000}]" {
 		t.Errorf("entries %s", rec.Body)
 	}
 }

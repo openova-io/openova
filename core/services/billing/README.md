@@ -165,6 +165,9 @@ orders page of the sovereign-admin console).
   Organization console, and the order with the status `refunded`.
 - **Not paid back:** an order whose Organization was launched and ran, a change
   that is in force, and an order whose ledger holds no full payment. What was charged for usage stays charged.
+- **A change in force whose Organization was deleted** is paid back once, and it
+  stays in force if the Organization is set back: the Sovereign bears that cost,
+  never the customer.
 
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
 surface, `store/` the PostgreSQL store and migrations, `packages/` the
