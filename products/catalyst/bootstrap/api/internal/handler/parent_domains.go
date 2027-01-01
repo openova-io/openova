@@ -420,7 +420,8 @@ func (h *Handler) lookupPrimaryDomain() string {
 //  2. Reject duplicates against the adopted Deployment's persistent
 //     Request.ParentDomains[] (issue #837).
 //  3. Run the steps through provisioner.ProvisionParentDomain (#826):
-//     registrar-flip (on a parent) → powerdns-zone-create → cert-manager-cert.
+//     installation-domain-list-check → registrar-flip (on a parent) →
+//     powerdns-zone-create → cert-manager-cert → installation-domain-list.
 //  4. Append the canonical provisioner.ParentDomain to the active
 //     deployment's persistent record + persist the deployment so a
 //     Pod restart re-reads the pool intact.
@@ -535,12 +536,8 @@ func (h *Handler) AddParentDomain(w http.ResponseWriter, r *http.Request) {
 	if parent {
 		steps = append([]provisioner.ParentDomainStep{&registrarFlipStep{h: h, registrarKind: req.RegistrarKind, registrarToken: req.RegistrarToken, ctx: r.Context()}}, steps...)
 	}
-	// SVC-677: last, so that a domain whose steps fail is neither listed nor recorded.
-	if h.ParentDomainList != nil {
-		steps = append(steps, h.ParentDomainList)
-	}
-
-	if err := provisioner.ProvisionParentDomain(r.Context(), pd, "", steps, nil); err != nil {
+	// SVC-677: the list is checked before the first step and written after the last one.
+	if err := provisioner.ProvisionParentDomain(r.Context(), pd, "", h.ParentDomainList.Around(steps...), nil); err != nil {
 		// Per the file-level Persistence comment + the
 		// FAILURE = WIPE + RESTART rule: failed adds do NOT persist.
 		// The operator retries; nothing lingers in the pool.

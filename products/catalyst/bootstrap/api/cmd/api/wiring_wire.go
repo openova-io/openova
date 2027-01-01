@@ -7,7 +7,6 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // newWiringGit builds the Git writer of the wiring between regions with the
@@ -30,12 +29,12 @@ func newWiringGit(log *slog.Logger, getenv func(string) string) crossregion.GitW
 	return nil
 }
 
-// newParentDomainList builds the step that puts an added parent domain into the
+// newParentDomainList builds the steps that put an added parent domain into the
 // installation's list (SVC-677), with the same commit library. It is nil where
 // there is no Sovereign of its own, whose kit would read a list. A Sovereign
-// without the commit library keeps the step, which then refuses every new
+// without the commit library keeps the steps, which then refuse every new
 // domain: one that no service knows would be open to any product as a sender.
-func newParentDomainList(log *slog.Logger, getenv func(string) string) provisioner.ParentDomainStep {
+func newParentDomainList(log *slog.Logger, getenv func(string) string) *lifecycle.ParentDomainList {
 	fqdn := strings.TrimSpace(getenv("SOVEREIGN_FQDN"))
 	if fqdn == "" {
 		return nil

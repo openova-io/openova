@@ -35,12 +35,12 @@ func TestNewWiringGit(t *testing.T) {
 func TestNewParentDomainList(t *testing.T) {
 	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.invalid:3000", "CATALYST_OPENBAO_ADDR": "http://openbao.invalid:8200", "SOVEREIGN_FQDN": " sov.example.test "}
 	getenv := func(k string) string { return env[k] }
-	l, ok := newParentDomainList(slog.Default(), getenv).(*lifecycle.ParentDomainList)
-	if !ok || l.Git == nil || l.FQDN != "sov.example.test" {
+	l := newParentDomainList(slog.Default(), getenv)
+	if l == nil || l.Git == nil || l.FQDN != "sov.example.test" {
 		t.Fatalf("configured: %+v", l)
 	}
 	delete(env, "CATALYST_OPENBAO_ADDR")
-	if l, ok = newParentDomainList(slog.Default(), getenv).(*lifecycle.ParentDomainList); !ok || l.Git != nil {
+	if l = newParentDomainList(slog.Default(), getenv); l == nil || l.Git != nil {
 		t.Fatalf("without OpenBao: %+v, want the step without a writer", l)
 	}
 	env["SOVEREIGN_FQDN"] = ""

@@ -53,7 +53,7 @@ func ParentDomainName(name string) (string, error) {
 }
 
 // ParentDomainList adds a parent domain to the list of its installation. It is
-// a step of provisioner.ProvisionParentDomain.
+// a step of provisioner.ProvisionParentDomain; Around puts it among the others.
 type ParentDomainList struct {
 	Git  gitwrite.Writer // nil: the commit library is not configured
 	FQDN string          // this Sovereign's FQDN, the folder clusters/<fqdn>/
@@ -62,36 +62,85 @@ type ParentDomainList struct {
 
 var _ provisioner.ParentDomainStep = (*ParentDomainList)(nil)
 
+// Around returns steps, the steps that change something outside the installation
+// (the registrar, DNS), between a check of the list and the commit to it: a
+// domain that cannot be listed is refused while nothing outside is changed, and
+// one whose steps fail is not listed. Without a list (nil) steps stay alone.
+func (l *ParentDomainList) Around(steps ...provisioner.ParentDomainStep) []provisioner.ParentDomainStep {
+	if l == nil {
+		return steps
+	}
+	return append(append([]provisioner.ParentDomainStep{parentDomainCheck{l}}, steps...), l)
+}
+
+// parentDomainCheck is everything ParentDomainList does before its commit.
+type parentDomainCheck struct{ list *ParentDomainList }
+
+func (c parentDomainCheck) Name() string { return "installation-domain-list-check" }
+
+func (c parentDomainCheck) Apply(ctx context.Context, pd provisioner.ParentDomain, _ string) error {
+	ctx, cancel := context.WithTimeout(ctx, parentDomainTimeout)
+	defer cancel()
+	if _, err := c.list.change(ctx, pd); err != nil {
+		return fmt.Errorf("%w (nothing was changed, at the registrar or elsewhere)", err)
+	}
+	return nil
+}
+
 // Name implements provisioner.ParentDomainStep.
 func (l *ParentDomainList) Name() string { return "installation-domain-list" }
 
 // Apply lists the domain in every region, in one commit, or returns an error
 // and lists it in none. A domain that every region lists already makes no commit.
+// When it fails, the steps before it are done and stay: each of them accepts what
+// it finds done, so adding the domain again completes the add.
 func (l *ParentDomainList) Apply(ctx context.Context, pd provisioner.ParentDomain, _ string) error {
-	name, err := ParentDomainName(pd.Name)
-	if err != nil {
-		return err
-	}
-	if l.Git == nil {
-		return errors.New("the commit library is not configured on this API, so the domain cannot be listed for the services of the installation")
-	}
 	ctx, cancel := context.WithTimeout(ctx, parentDomainTimeout)
 	defer cancel()
 	for try := 1; ; try++ {
-		err = l.add(ctx, name, pd.Role)
+		err := l.add(ctx, pd)
+		if err == nil {
+			return nil
+		}
 		if !gitwrite.IsConflict(err) || try == parentDomainTries {
-			return err
+			return fmt.Errorf("%w (the domain is not added; its name servers and its zone may be set already and stay: add it again to complete it)", err)
 		}
 	}
 }
 
-func (l *ParentDomainList) add(ctx context.Context, name, role string) error {
+func (l *ParentDomainList) add(ctx context.Context, pd provisioner.ParentDomain) error {
+	change, err := l.change(ctx, pd)
+	if err != nil {
+		return err
+	}
+	res, err := l.Git.Commit(ctx, change)
+	if err != nil {
+		return fmt.Errorf("commit the list of parent domains: %w", err)
+	}
+	if l.Log != nil {
+		l.Log.Info("parent domain listed by commit", "domain", pd.Name, "files", len(change.Files), "commit", res.Commit, "committed", res.Committed)
+	}
+	return nil
+}
+
+// change reads the document of every region and returns the commit that lists
+// the domain in each of them. It writes nothing; every refusal of the list comes
+// from here.
+func (l *ParentDomainList) change(ctx context.Context, pd provisioner.ParentDomain) (gitwrite.Change, error) {
+	none := gitwrite.Change{}
+	name, err := ParentDomainName(pd.Name)
+	if err != nil {
+		return none, err
+	}
+	if l.Git == nil {
+		return none, errors.New("the commit library is not configured on this API, so the domain cannot be listed for the services of the installation")
+	}
 	regions, err := gitwrite.Regions(ctx, l.Git, FleetRepo, l.FQDN)
 	if err != nil {
-		return fmt.Errorf("list the regions: %w", err)
+		return none, fmt.Errorf("list the regions: %w", err)
 	}
 	if len(regions) == 0 {
-		return fmt.Errorf("the repository holds no region of %s yet: add the domain again once the installation runs from its own repository", l.FQDN)
+		return none, fmt.Errorf("the repository holds no region of %s yet: add the domain again once the installation runs from its own repository", l.FQDN)
 	}
 	change := gitwrite.Change{
 		Scope: gitwrite.RegionPlatform(l.FQDN, []string{"root"}, regions), Repo: FleetRepo,
@@ -101,24 +150,17 @@ func (l *ParentDomainList) add(ctx context.Context, name, role string) error {
 		path := "clusters/" + l.FQDN + "/regions/" + region + "/" + VariablesFile
 		content, sha, err := l.Git.Read(ctx, change.Scope, FleetRepo, path)
 		if errors.Is(err, gitwrite.ErrNotFound) {
-			return fmt.Errorf("region %s: %w: add the domain again once its %s exists", region, errRegionNotSeeded, VariablesFile)
+			return none, fmt.Errorf("region %s: %w: add the domain again once its %s exists", region, errRegionNotSeeded, VariablesFile)
 		} else if err != nil {
-			return fmt.Errorf("read %s: %w", path, err)
+			return none, fmt.Errorf("read %s: %w", path, err)
 		}
-		out, err := l.list(content, name, role, change.ChangeID)
+		out, err := l.list(content, name, pd.Role, change.ChangeID)
 		if err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+			return none, fmt.Errorf("%s: %w", path, err)
 		}
 		change.Files = append(change.Files, gitwrite.FileChange{Path: path, Op: gitwrite.OpUpsert, Content: out, IfMatch: sha})
 	}
-	res, err := l.Git.Commit(ctx, change)
-	if err != nil {
-		return fmt.Errorf("commit the list of parent domains: %w", err)
-	}
-	if l.Log != nil {
-		l.Log.Info("parent domain listed by commit", "domain", name, "regions", regions, "commit", res.Commit, "committed", res.Committed)
-	}
-	return nil
+	return change, nil
 }
 
 // list returns the variables document with the domain in its list and in the
