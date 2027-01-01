@@ -92,6 +92,9 @@ cut-release-candidate.yaml
 # Started only by `run-push.sh -dispatch ... commit=<sha>` (on GitHub a workflow_run after
 # services-build, which the runner does not start): pins the meter image of bp-model-gateway.
 build-bp-model-gateway.yaml
+# The same way: pins the image of bp-notification by digest for a commit that services-build built. A
+# refused cut names it in a "to do" line (tools/guards/cmd/release-cut/todo.go).
+build-bp-notification.yaml
 # Started by a cut with release=true, or by `run-push.sh -dispatch release-train.yaml candidate_id=<id>` (no push trigger): verifies
 # the given candidate, runs the size gate on it, stages its release and signs what it staged; it installs
 # nothing. Without candidate_id the cut refuses before it writes (step-drop.txt; a cut is the dispatch of

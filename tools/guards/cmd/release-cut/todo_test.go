@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -106,6 +109,68 @@ func TestThePinWritersOfThisRepository(t *testing.T) {
 		}
 	}
 	t.Errorf("no workflow builds %s", image)
+}
+
+// A "to do" line names workflows a person starts on the runner (run-push.sh -dispatch). The runner says
+// "not run here" of one without a line in push-run.txt and ends green, and a pin that is moved without the
+// release writer's key in push-secrets.txt is not held: both lines stand for every workflow any pin of this
+// repository can name.
+func TestTheRunnerRunsEveryWorkflowAToDoLineNames(t *testing.T) {
+	lines := func(name string) map[string]bool {
+		raw, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts/ci-runner", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, l := range strings.Split(string(raw), "\n") {
+			if f := strings.Fields(l); len(f) > 0 && !strings.HasPrefix(f[0], "#") {
+				out[f[0]] = true
+				if len(f) > 1 {
+					out[f[0]+" "+f[1]] = true
+				}
+			}
+		}
+		return out
+	}
+	run, secrets := lines("push-run.txt"), lines("push-secrets.txt")
+	j := &imageJudge{g: gitRepo{dir: repoRoot(t)}, commit: "HEAD"}
+	builds, err := j.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[string]string{}
+	for _, b := range builds {
+		for _, image := range b.images {
+			pins, _ := j.imagePins(image)
+			for _, p := range pins {
+				line := j.toDo(b, image, p, pins, "0123456")
+				for _, w := range regexp.MustCompile(`[\w.-]+\.ya?ml\b`).FindAllString(line, -1) {
+					if _, err := os.Stat(filepath.Join(repoRoot(t), workflowDir, w)); err == nil {
+						named[w] = p.at() + ": " + line
+					}
+				}
+			}
+		}
+	}
+	writers := 0
+	for _, b := range j.writers {
+		w := strings.TrimPrefix(b.workflow, workflowDir)
+		if named[w] == "" {
+			continue // it copies another project's image, which no workflow here builds
+		}
+		writers++
+		if !secrets[w+" RELEASE_WRITER_KEY"] {
+			t.Errorf("push-secrets.txt gives %s no RELEASE_WRITER_KEY: %s", w, named[w])
+		}
+	}
+	for w, line := range named {
+		if !run[w] {
+			t.Errorf("push-run.txt has no line for %s: %s", w, line)
+		}
+	}
+	if len(named) < 10 || writers < 2 {
+		t.Errorf("%d workflows are named and %d only move a pin: this test reads the repository wrongly", len(named), writers)
+	}
 }
 
 // A Markdown file is documentation and ages no image, unless the image is told to hold it.
