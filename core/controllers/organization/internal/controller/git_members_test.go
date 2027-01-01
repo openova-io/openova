@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -454,6 +455,78 @@ func TestGitMembers_AFaultIsReportedAndHoldsNoOtherStep(t *testing.T) {
 	}
 	if len(gs.files) == 0 {
 		t.Error("the desired state was not written")
+	}
+}
+
+// TestGitMembers_ARefusedOwnerKeepsNobodyWhoLeft: the group step refuses one
+// owner, and the pass ends there.
+func TestGitMembers_ARefusedOwnerKeepsNobodyWhoLeft(t *testing.T) {
+	stays, unproven, gone := nameOf("stays@x.test"), nameOf("unproven@x.test"), nameOf("gone@x.test")
+	all := map[string]string{stays: "administrators", unproven: "developers", gone: "developers"}
+	for name, c := range map[string]struct {
+		refusal, whole error
+		want           map[string]string
+		reason         string // of the condition; "" is none
+	}{
+		"an address nobody has proven": {
+			refusal: errAddressNotProven, want: map[string]string{stays: "administrators"}, reason: gitMembersIncomplete,
+		},
+		"an account that could not be looked at": {refusal: errors.New("keycloak is down"), want: all},
+		"a group that could not be looked at":    {whole: errors.New("keycloak is down"), want: all},
+	} {
+		t.Run(name, func(t *testing.T) {
+			org := sampleOrg()
+			org.Spec.Owners = []orgapi.OrganizationOwner{
+				owner("stays@x.test", "owner"), owner("unproven@x.test", "developer"), owner("gone@x.test", "developer"),
+			}
+			r, gs, kc := makeReconciler(t, org)
+			req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}
+			if _, err := r.Reconcile(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			wantWhere(t, gs, "acme", maps.Clone(all))
+
+			now := getAcme(t, r)
+			now.Spec.Owners = now.Spec.Owners[:2]
+			if err := r.Update(context.Background(), &now); err != nil {
+				t.Fatal(err)
+			}
+			kc.membersErr = c.whole
+			if c.refusal != nil {
+				kc.refused = map[string]error{"unproven@x.test": c.refusal}
+			}
+			for range 2 { // the second pass changes nothing more
+				if _, err := r.Reconcile(context.Background(), req); err != nil {
+					t.Fatal(err)
+				}
+				wantWhere(t, gs, "acme", maps.Clone(c.want))
+				after := getAcme(t, r)
+				if ready := conditionOf(&after, "Ready"); ready == nil || ready.Reason != "KeycloakGroupMembersFailed" {
+					t.Errorf("Ready = %+v, want the refusal", ready)
+				}
+				reason := ""
+				if cond := conditionOf(&after, GitMembersReadyCondition); cond != nil {
+					reason = cond.Reason
+				}
+				if reason != c.reason {
+					t.Errorf("reason of %s = %q, want %q", GitMembersReadyCondition, reason, c.reason)
+				}
+			}
+		})
+	}
+}
+
+// TestGitMembers_ARefusedOwnerOfANewOrganization: nothing is made or asked at
+// the Git server for an Organization that has no place there yet.
+func TestGitMembers_ARefusedOwnerOfANewOrganization(t *testing.T) {
+	r, gs, kc := makeReconciler(t, sampleOrg())
+	kc.refused = map[string]error{sampleOrg().Spec.Owners[0].Email: errAddressNotProven}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}); err != nil {
+		t.Fatal(err)
+	}
+	after := getAcme(t, r)
+	if cond := conditionOf(&after, GitMembersReadyCondition); cond != nil || gs.createOrgs != 0 || gs.createRepos != 0 {
+		t.Errorf("condition = %+v, organizations made %d, repositories made %d; want nothing", cond, gs.createOrgs, gs.createRepos)
 	}
 }
 

@@ -498,8 +498,8 @@ transitKeys: []
 # +/sa/+/git-grant-* (ACC-640), that is git-client-<declaration>/<person> and
 # git-grant-<declaration>/<person> below the subtree of the declared service
 # account, in every region's OpenBao: with peers its policy mints the identity
-# token of the peers' role git-client, whose policy holds those two patterns, and
-# the ingress admits the peers' controller. false: none of it is rendered. Policy
+# token of the peers' role git-client, whose policy holds those two patterns.
+# false: none of it is rendered. Policy
 # workload lets an account update its own git-grant-* either way; without the
 # switch no such place exists and the account cannot make one. Switch it
 # together with controllers.organization.gitClients.enabled of
@@ -550,8 +550,8 @@ gitClients:
 #                 there with policy workload (ADR-0069). With peers it writes
 #                 the same pattern into every region's OpenBao, as their role
 #                 realm-registrar: a bridge runs in each.
-#                 gitClients.enabled above
-#                 adds two more: the id and secret of each Git client a
+#                 gitClients.enabled above adds two more: the id and
+#                 secret of each Git client a
 #                 product declares (SVC-638), at
 #                 git-client-<declaration>/<person> below the subtree of the
 #                 declared service account, and beside it the empty place

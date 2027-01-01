@@ -92,8 +92,9 @@ type fakeKeycloak struct {
 	profiles          map[string]RealmProfile
 	profileApplyErr   error // when set, ApplyRealmProfile returns it
 
-	readMembersErr error           // when set, GroupMembers returns it
-	unverified     map[string]bool // addresses that are not proven
+	readMembersErr error            // when set, GroupMembers returns it
+	unverified     map[string]bool  // addresses that are not proven
+	refused        map[string]error // addresses EnsureGroupMembers refuses
 }
 
 func (f *fakeKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, emails []string) error {
@@ -106,7 +107,20 @@ func (f *fakeKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, e
 		f.members = map[string][]string{}
 	}
 	f.members[groupID] = emails
-	return nil
+	if f.refused == nil {
+		return nil
+	}
+	// As the live one: everybody else is a member, each refusal is named.
+	var refusals []error
+	f.members[groupID] = nil
+	for _, email := range emails {
+		if err := f.refused[email]; err != nil {
+			refusals = append(refusals, &accountError{Email: email, Err: err})
+			continue
+		}
+		f.members[groupID] = append(f.members[groupID], email)
+	}
+	return errors.Join(refusals...)
 }
 
 // GroupMembers answers the people EnsureGroupMembers was given; the subject

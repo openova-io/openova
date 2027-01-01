@@ -95,10 +95,33 @@ type gitPerson struct {
 // when something is open that no watch announces; err is a failed call, which
 // the caller hands to the work queue after the status is written.
 func (r *Reconciler) gitMembersCondition(ctx context.Context, org *orgapi.Organization, groupID, gitOrg string) (cond orgapi.Condition, waiting bool, err error) {
+	return r.gitPeopleCondition(ctx, org, groupID, gitOrg, r.ensureWorkRepository(ctx, gitOrg))
+}
+
+// gitMembersAfterRefusal keeps the people at the Git server in a pass that ends
+// early because the group step refused an owner: that refusal must not leave a
+// membership to somebody who was taken off the list. It does nothing while the
+// Organization has no place at the Git server yet, and nothing when an owner
+// was refused for anything but an unproven address, or the group was not looked
+// at: that owner stays as he is (rosterAfter), and the next pass decides.
+func (r *Reconciler) gitMembersAfterRefusal(ctx context.Context, org *orgapi.Organization, groupID string, refusal error) []orgapi.Condition {
+	if slices.ContainsFunc(rosterAfter(realmMembers(org), refusal), func(m RealmMember) bool { return m.Held }) {
+		return nil
+	}
+	if _, err := r.GiteaClient.GetOrg(ctx, org.Spec.Slug); errors.Is(err, gitea.ErrOrgNotFound) {
+		return nil
+	}
+	cond, _, _ := r.gitPeopleCondition(ctx, org, groupID, org.Spec.Slug, nil)
+	return []orgapi.Condition{cond}
+}
+
+// gitPeopleCondition is gitMembersCondition after the work repository, whose
+// error repoErr it reports beside its own.
+func (r *Reconciler) gitPeopleCondition(ctx context.Context, org *orgapi.Organization, groupID, gitOrg string, repoErr error) (cond orgapi.Condition, waiting bool, err error) {
 	cond = orgapi.Condition{
 		Type: GitMembersReadyCondition, Status: "False", LastTransitionTime: metav1.NewTime(time.Now()),
 	}
-	err = r.ensureWorkRepository(ctx, gitOrg)
+	err = repoErr
 	if len(ownerEmails(org)) == 0 {
 		cond.Reason = "NoMembersNamed"
 		cond.Message = "the Organization names nobody (spec.owners is empty): nobody was added or removed at the Git server, name at least one owner"

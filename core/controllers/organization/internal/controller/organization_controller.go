@@ -827,8 +827,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// off the roster.
 	var realmOK bool
 	realmStatus, realmOK = r.reconcilePerOrgRealm(ctx, &org, rosterAfter(realmMembers(&org), groupErr))
+	var gitMembersConds []orgapi.Condition
+	if groupErr != nil {
+		gitMembersConds = r.gitMembersAfterRefusal(ctx, &org, kcID, groupErr)
+	}
 	if groupErr != nil && realmOK {
-		return fail(groupReason, groupErr.Error())
+		return fail(groupReason, groupErr.Error(), gitMembersConds...)
 	}
 	if !realmOK {
 		reason, message := "PerOrgRealmFailed", realmStatus.LastError
@@ -838,7 +842,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		// realmStatus keeps a realm Ready that was read so before and could not
 		// be looked at now; the condition says that this look failed, and why.
-		return fail(reason, message, realmFailedCondition(realmStatus))
+		return fail(reason, message, append(gitMembersConds, realmFailedCondition(realmStatus))...)
 	}
 
 	// 1c. The realm profile the Organization's registration asks for

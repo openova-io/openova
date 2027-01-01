@@ -173,7 +173,8 @@ func TestGitClientStore_EachRegionsValueLiesInItsOwnStore(t *testing.T) {
 // grant counts as missing, so the next pass makes it again.
 func TestGitClientStore_AGrantOutlivesItsClientsValue(t *testing.T) {
 	ctx := context.Background()
-	s, store := newTwoStores(t)
+	s, own, hc := newTwoStores(t, GitClientPeerRole)
+	store := NewGitClientStore(own, "region-a", hc)
 	put := func(id string) {
 		t.Helper()
 		if err := store.Put(ctx, "", testGitClient, id, "secret-of-"+id); err != nil {
@@ -201,7 +202,8 @@ func TestGitClientStore_AGrantOutlivesItsClientsValue(t *testing.T) {
 // TestGitClientStore_AGrantWrittenMeanwhileStays: the product writes its grant
 // between the writer's look at the place and the writer's empty value.
 func TestGitClientStore_AGrantWrittenMeanwhileStays(t *testing.T) {
-	s, store := newTwoStores(t)
+	s, own, hc := newTwoStores(t, GitClientPeerRole)
+	store := NewGitClientStore(own, "region-a", hc)
 	s.onLook = func() { s.own[testGrantPlace] = map[string]string{"grant": "of person 1"} }
 	_ = store.Put(context.Background(), "", testGitClient, "id-1", "secret-1")
 	if s.own[testGrantPlace]["grant"] != "of person 1" {

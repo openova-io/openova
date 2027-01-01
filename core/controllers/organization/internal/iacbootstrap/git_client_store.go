@@ -102,7 +102,7 @@ func (s *GitClientStore) Put(ctx context.Context, region string, ref GitClientRe
 		return errors.New("git-client-store.Put: the client id or the secret is empty")
 	}
 	if region == "" {
-		region = s.self
+		region = s.stores.self
 	}
 	body, _ := json.Marshal(map[string]any{"data": map[string]string{"client_id": clientID, "client_secret": clientSecret, "region": region}})
 	if err := s.write(ctx, "Put", region, http.MethodPost, "data", gitClientPlace, ref, body); err != nil {
