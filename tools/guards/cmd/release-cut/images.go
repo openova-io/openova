@@ -44,6 +44,7 @@ import (
 // a pin in a form this file cannot read is never taken for an image nobody uses.
 var outsideTheRelease = map[string]string{
 	"openova-io/openova/cert-manager-dynadot-webhook": "no chart or kit file installs it",
+	"openova-io/openova/ci-job":                       "the tools of the checks of this repository; no file of a release installs it",
 	"openova-io/openova/d31-acceptance":               "a test image, run by hand against an installation",
 	"openova-io/openova/pool-domain-manager":          "it runs beside the parent installation only, never from a release",
 	"openova-io/vm-migration-controller":              "its chart names no image until it is installed: images.controller is empty",

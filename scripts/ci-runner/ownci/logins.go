@@ -27,8 +27,8 @@ var writeLogins = []string{"ghcr-push.token", "ghcr-pull.token", "bastion-harbor
 // readScope is the one right the login of the rounds has.
 const readScope = "read:packages"
 
-// loginsPause is the pause before GitHub is asked again.
-var loginsPause = 3 * time.Second
+// loginsPause is the unit of the pause before GitHub is asked again (retryPause).
+var loginsPause = time.Second
 
 func runLogins(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("logins", flag.ContinueOnError)
@@ -129,7 +129,7 @@ func onlyReads(api, token string) error {
 		if try == 3 {
 			return fmt.Errorf("its rights could not be read: %w", err)
 		}
-		time.Sleep(loginsPause)
+		retryPause(try, loginsPause)
 	}
 	if got := strings.Join(resp.Header.Values("X-OAuth-Scopes"), ","); strings.TrimSpace(got) != readScope {
 		return fmt.Errorf("its rights are %q, not %q alone: this is not the login of a round", got, readScope)

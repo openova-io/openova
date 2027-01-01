@@ -111,16 +111,11 @@ func (s *standing) say(format string, a ...any) {
 
 func (s *standing) stamp() string { return s.now().UTC().Format(time.RFC3339) }
 
-// git reads the runner's bare copy of the repository, which run-push.sh fetches.
+// git reads the runner's bare copy of the repository, which run-push.sh fetches, as the judge of main
+// does; it writes nothing there.
 func (s *standing) git(args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", filepath.Join(s.ci, "repo.git")}, args...)...) //nolint:gosec // G204: git with arguments of this program
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
-	}
-	return string(out), nil
+	out, err := mainJudge{git: filepath.Join(s.ci, "repo.git")}.runGit(args...)
+	return string(out), err
 }
 
 func (s *standing) commitOf(candidate string) (string, error) {
