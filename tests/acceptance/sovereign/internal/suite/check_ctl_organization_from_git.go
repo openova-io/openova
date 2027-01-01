@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -29,6 +30,12 @@ import (
 //     Environment of the Organization (POST /catalyst/v1/apps/instances,
 //     topology singleton, the first region): the answer carries
 //     Catalyst-Change-Id, and the live Application carries it within 120 s.
+//     Before it, the same create with one value the Blueprint's schema does
+//     not name is refused (HTTP 400, code invalid-parameters, the message
+//     names the value). After it, the account the release runs as,
+//     ServiceAccount catalyst-release of the namespace <slug>, may create a
+//     Deployment in <slug>, and may create neither one in catalyst-system nor
+//     a Namespace, a ClusterRoleBinding or an Organization (ADR-0070).
 //  4. It deletes the Application (DELETE /api/v1/sovereigns/{id}/applications/
 //     {name}?namespace=<slug>, 200 or 202) and then the Organization (DELETE
 //     /api/v1/organizations/{id}, 204 or 202); each answer carries a new
@@ -45,6 +52,8 @@ const orgFromGitID = "CTL-G09"
 const (
 	orgFromGitPlan = "s"                         // the smallest plan: the Application is only applied, never awaited Ready
 	orgFleetRepo   = "openova/sovereign-regions" // the fleet repository of contract C4, 2.1
+	orgUnnamed     = "acceptanceUnnamed"         // a value no Blueprint's schema names
+	orgRelease     = "catalyst-release"          // the account an Application's release runs as (ADR-0070)
 )
 
 // orgFromGitWaits are the longest waits of the journey.
@@ -198,6 +207,9 @@ func (r *orgFromGitRun) install(ctx context.Context, ev Evidence) error {
 	body := map[string]any{"blueprint": r.blueprint, "org": r.slug, "environment": r.env, "name": r.app,
 		"topology": "singleton", "placement": map[string]any{"regions": []string{region.ID}}}
 	ev["request"] = body
+	if err := r.refusesUnnamed(ctx, body, ev); err != nil {
+		return err
+	}
 	res, err := r.api.Do(ctx, http.MethodPost, "/catalyst/v1/apps/instances", body)
 	if err != nil {
 		return err
@@ -221,6 +233,69 @@ func (r *orgFromGitRun) install(ctx context.Context, ev Evidence) error {
 		return fmt.Errorf("the Application %s/%s does not carry change %s within %v: %w", r.slug, r.app, id, intentWait, err)
 	}
 	r.changes = append(r.changes, id)
+	return r.releaseAccount(ctx, region, limit, ev)
+}
+
+// refusesUnnamed sends the create with one value the Blueprint's schema does
+// not name and reads the refusal. The Application has the same name as the one
+// the check installs next, so a create that is not refused is deleted with it.
+func (r *orgFromGitRun) refusesUnnamed(ctx context.Context, create map[string]any, ev Evidence) error {
+	body := maps.Clone(create)
+	body["values"] = map[string]any{orgUnnamed: "x"}
+	res, err := r.api.Do(ctx, http.MethodPost, "/catalyst/v1/apps/instances", body)
+	if err != nil {
+		return err
+	}
+	r.appCreated = res.Status >= 200 && res.Status < 300
+	ev["unnamed_value_http"], ev["unnamed_value_answer"] = res.Status, api.Snippet(res.Body)
+	var v struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if res.Status != http.StatusBadRequest {
+		return fmt.Errorf("a create with the value %s, which the schema of %s does not name, answered HTTP %d (want 400): %s", orgUnnamed, r.blueprint, res.Status, api.Snippet(res.Body))
+	}
+	if err := res.JSON(&v); err != nil {
+		return err
+	}
+	if v.Code != "invalid-parameters" || !strings.Contains(v.Message, orgUnnamed) {
+		return fmt.Errorf("the refusal of the value %s has code %q and the message %q: it does not name the value", orgUnnamed, v.Code, v.Message)
+	}
+	return nil
+}
+
+// releaseAccount asks the region's API server what the account of the
+// Organization's releases may create.
+func (r *orgFromGitRun) releaseAccount(ctx context.Context, region kube.Region, limit string, ev Evidence) error {
+	if _, err := r.c.kubectl(region, ctx, nil, "-n", r.slug, "wait", "--for=create", "rolebinding/"+orgRelease, limit); err != nil {
+		return fmt.Errorf("the account %s of the releases of %s is not in region %s within %v: %w", orgRelease, r.slug, region.ID, intentWait, err)
+	}
+	as := "--as=system:serviceaccount:" + r.slug + ":" + orgRelease
+	answers := map[string]string{}
+	ev["release_account_may_create"] = answers
+	for _, q := range []struct{ what, namespace, want string }{
+		{"deployments.apps", r.slug, "yes"},
+		{"deployments.apps", "catalyst-system", "no"},
+		{"namespaces", "", "no"},
+		{"clusterrolebindings.rbac.authorization.k8s.io", "", "no"},
+		{"organizations.orgs.openova.io", "", "no"},
+	} {
+		args := []string{"auth", "can-i", "create", q.what, as}
+		where := "the cluster"
+		if q.namespace != "" {
+			args, where = append(args, "-n", q.namespace), q.namespace
+		}
+		// kubectl answers "no" with exit code 1, so its words are read first.
+		out, err := r.c.kubectl(region, ctx, nil, args...)
+		got, _, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+		answers[q.what+" in "+where] = got
+		if got != "yes" && got != "no" {
+			return fmt.Errorf("ask whether %s may create %s in %s: %q: %w", orgRelease, q.what, where, got, err)
+		}
+		if got != q.want {
+			return fmt.Errorf("the account %s of %s may create %s in %s: %s, want %s", orgRelease, r.slug, q.what, where, got, q.want)
+		}
+	}
 	return nil
 }
 

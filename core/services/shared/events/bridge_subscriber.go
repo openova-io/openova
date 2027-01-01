@@ -312,7 +312,7 @@ func (m *MultiSubscriber) runNATS(ctx context.Context, handler func(*Event) erro
 			return fmt.Errorf("events: create consumer %s on %s: %w", durable, subj, err)
 		}
 		cc, err := cons.Consume(func(msg jetstream.Msg) {
-			handleNATSMsg(ctx, msg, handler, m.group, subj)
+			handleNATSMsg(ctx, msg, handler, m.group, subj, m.maxDeliver)
 		})
 		if err != nil {
 			for _, started := range startedCtxs {
@@ -340,8 +340,9 @@ func (m *MultiSubscriber) runNATS(ctx context.Context, handler func(*Event) erro
 // and dispatches it. Handler errors trigger Nak with a 5-second backoff
 // so transient downstream blips don't hot-loop; success acks. Malformed
 // payloads are ack'd-skipped (logged at ERROR) so the consumer never
-// hot-loops on a poison pill.
-func handleNATSMsg(ctx context.Context, msg jetstream.Msg, handler func(*Event) error, group, subject string) {
+// hot-loops on a poison pill. An error at the last delivery the broker makes
+// (maxDeliver) is one ERROR line that names the event: nothing brings it back.
+func handleNATSMsg(ctx context.Context, msg jetstream.Msg, handler func(*Event) error, group, subject string, maxDeliver int) {
 	var event Event
 	if err := json.Unmarshal(msg.Data(), &event); err != nil {
 		slog.Error("multi-subscriber: malformed NATS envelope — ack to skip",
@@ -356,6 +357,16 @@ func handleNATSMsg(ctx context.Context, msg jetstream.Msg, handler func(*Event) 
 	_ = hctx
 
 	if err := handler(&event); err != nil {
+		if md, mdErr := msg.Metadata(); mdErr == nil && maxDeliver > 0 && md.NumDelivered >= uint64(maxDeliver) {
+			slog.Error("multi-subscriber: the event is given up after its last delivery and does not come again",
+				"group", group, "subject", subject,
+				"event_id", event.ID, "event_type", event.Type, "tenant_id", event.TenantID,
+				"deliveries", md.NumDelivered, "error", err)
+			if termErr := msg.Term(); termErr != nil {
+				slog.Warn("multi-subscriber: term failed", "group", group, "subject", subject, "error", termErr)
+			}
+			return
+		}
 		// #6464 — a FIXED 5s nak is what turns one refusal into a storm.
 		//
 		// MEASURED on the mothership 2026-08-18: Stalwart logged

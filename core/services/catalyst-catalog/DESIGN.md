@@ -75,6 +75,11 @@ use the packages `core/services/shared/sessions` and `endedsessions`:
   request, so a new key needs no restart.
 - the record of ended sessions in the Valkey of catalyst-api
   (`CATALYST_SESSION_STORE_ADDR`), so a sign-out counts here at once.
+- for an agent token that acts for a person: the person's present role. The
+  service asks catalyst-api (`CATALYST_API_URL`) at every request, with the
+  agent's own token (`docs/contracts/model-contract.md` section 2.4), and keeps
+  no answer. A person without the role gets 403 (`acting-person-not-admin`);
+  when nobody answers, 503.
 
 A token that is no session, or whose session has ended, gets 401. When the file,
 the realm's key set or the record cannot be read, the answer is 503

@@ -28,7 +28,7 @@ echo "[catalyst-pin-organization-console] the realm forwards openova_console"
 "$helm" template keycloak "$chart_dir" --namespace keycloak \
   --set sovereignFQDN=sovereign.example.com \
   --show-only templates/configmap-sovereign-realm.yaml >"$tmp/realm.yaml" || fail "the realm does not render"
-yq -r '.data[]' "$tmp/realm.yaml" >"$tmp/realm.json"
+yq -r '.data["sovereign-realm.json"]' "$tmp/realm.yaml" >"$tmp/realm.json"
 forwarded="$(jq -r '.identityProviders[] | select(.alias == "catalyst-pin") | .config.forwardParameters' "$tmp/realm.json")"
 [ "$forwarded" = "openova_console" ] || fail "catalyst-pin forwards '$forwarded', not openova_console"
 

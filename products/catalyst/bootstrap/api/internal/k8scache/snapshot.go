@@ -19,6 +19,10 @@
 // is impossible — either the consumer reads the old snapshot or the
 // fully-written new one.
 //
+// Only a changed kind is written. The informer's events mark a kind as
+// changed; for every other kind the loop only renews the file's
+// modification time, which is the age that hydrate and the cleaner read.
+//
 // Per docs/INVIOLABLE-PRINCIPLES.md #10 (credential hygiene): Secret
 // .data + .stringData are stripped via redactObject BEFORE the
 // snapshot file is written. ConfigMap .data is also stripped. The
@@ -43,10 +47,13 @@ import (
 // incompatible version yields a "missing" hydrate result and a full
 // LIST.
 type snapshotEnvelope struct {
-	Version int                            `json:"version"`
-	Cluster string                         `json:"cluster"`
-	Kind    string                         `json:"kind"`
-	Wrote   time.Time                      `json:"wrote"`
+	Version int    `json:"version"`
+	Cluster string `json:"cluster"`
+	Kind    string `json:"kind"`
+	// Wrote is when the content was written. It is not the file's age: a
+	// kind that does not change keeps its content and only the file's
+	// modification time is renewed.
+	Wrote time.Time `json:"wrote"`
 	// ResourceVersion is the maximum metadata.resourceVersion observed
 	// in the Indexer at write time. Hydrate uses it as the watch's
 	// resume point so the apiserver delivers only the diff since the
@@ -60,7 +67,8 @@ type snapshotEnvelope struct {
 const snapshotEnvelopeVersion = 1
 
 // runSnapshotLoop fires every Config.SnapshotInterval and walks every
-// (cluster × kind), serialising the Indexer to disk via temp+rename.
+// (cluster × kind), serialising each changed Indexer to disk via
+// temp+rename and renewing the file time of every unchanged one.
 //
 // The loop also implements TTL: snapshots older than
 // Config.SnapshotMaxAge are deleted on each pass to bound disk
@@ -90,7 +98,18 @@ func (f *Factory) runSnapshotLoop(ctx context.Context) {
 	}
 }
 
-// snapshotOnce — single pass; serialise every (cluster, kind) Indexer.
+// markSnapshotChanged makes the next pass write the kind's file. The
+// informer updates its store before it raises the event that calls this.
+func (cs *clusterState) markSnapshotChanged(kindName string) {
+	cs.snapshotCurrent.Delete(kindName)
+}
+
+// snapshotOnce — single pass; serialise every (cluster, kind) Indexer that
+// changed since its last write.
+//
+// The mark is cleared BEFORE the Indexer is read: a change that lands
+// during the write marks the kind again and the next pass writes it. An
+// unchanged kind whose file cannot be renewed (it was removed) is written.
 func (f *Factory) snapshotOnce(_ context.Context) {
 	if f.cfg.SnapshotDir == "" {
 		return
@@ -103,6 +122,13 @@ func (f *Factory) snapshotOnce(_ context.Context) {
 	f.mu.RUnlock()
 	for _, cs := range clusters {
 		for kindName, idx := range cs.indexersSnapshot() {
+			path := snapshotPath(f.cfg.SnapshotDir, cs.id, kindName)
+			if _, current := cs.snapshotCurrent.LoadOrStore(kindName, struct{}{}); current {
+				now := time.Now()
+				if err := os.Chtimes(path, now, now); err == nil {
+					continue
+				}
+			}
 			items := idx.List()
 			us := make([]*unstructured.Unstructured, 0, len(items))
 			maxRV := ""
@@ -125,8 +151,8 @@ func (f *Factory) snapshotOnce(_ context.Context) {
 				ResourceVersion: maxRV,
 				Items:           us,
 			}
-			path := snapshotPath(f.cfg.SnapshotDir, cs.id, kindName)
 			if err := writeSnapshotAtomic(path, env); err != nil {
+				cs.markSnapshotChanged(kindName)
 				f.log.Warn("k8scache: snapshot write failed",
 					"cluster", cs.id, "kind", kindName, "path", path, "err", err)
 				continue

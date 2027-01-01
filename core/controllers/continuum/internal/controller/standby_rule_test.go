@@ -115,8 +115,8 @@ func TestStandbyRule_TheGitRegionIsLostWhileTheWriterIsInTheOther(t *testing.T) 
 	}
 }
 
-// The other charts that carry a pair do not declare the rule, and Continuum
-// cannot read their streams: their planned moves run as before, there and
+// A pair whose chart does not declare the rule (two instances, or a chart from
+// before it) is not judged by its streams: its planned moves run as before, there and
 // back, and none of the conditions of the rule ever shows.
 func TestStandbyRule_APairOfAnotherChartMovesAsBefore(t *testing.T) {
 	s := pairOf(t, regionA, regionB)
@@ -185,8 +185,8 @@ func TestStandbyRule_APromotionOfAPeerThatWasBehindStaysOnTheRecord(t *testing.T
 	clock := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	promoted := ""
 	mk := func(region string) *Controller {
-		return &Controller{Dyn: newDyn(), Events: record.NewFakeRecorder(100), Store: s.store, Local: simLocal{s, region}, Peers: simPeers{s}, Region: region, GitRegion: regionA,
-			Now: func() time.Time { return clock }, PromotedFrom: func() string { return promoted }, GitWriterMoves: true}
+		return &Controller{Dyn: newDyn(), Events: record.NewFakeRecorder(100), Store: s.store, Local: simLocal{s, region}, Peers: simPeers{s}, Region: region,
+			Now: func() time.Time { return clock }, PromotedFrom: func() string { return promoted }, GitRegion: "git"}
 	}
 	run := func(c *Controller, d time.Duration) {
 		t.Helper()

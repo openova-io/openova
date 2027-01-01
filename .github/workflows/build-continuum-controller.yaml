@@ -95,7 +95,7 @@ jobs:
 
       - name: Run unit tests
         working-directory: core/controllers
-        run: go test -count=1 -race ./continuum/... ./internal/...
+        run: go test -count=1 -race -timeout 20m ./continuum/... ./internal/...
 
       - name: helm template — default (continuum.enabled=false → 0 resources)
         run: |

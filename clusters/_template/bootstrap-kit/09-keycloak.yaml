@@ -109,7 +109,8 @@ spec:
       # 1.4.3 (issue #129): bumped keycloakConfigCli.availabilityCheck.timeout
       # 120s → 600s + backoffLimit 1 → 5 (fresh-install wedge).
       # 1.4.12 (G117.5 W2.C4 #2744, 2026-06-02): per-Org realm template
-      # configmap-per-org-realms.yaml + new tenantRealms[] values list.
+      # configmap-per-org-realms.yaml + new tenantRealms[] values list
+      # (removed by ADR-0069: the organization-controller makes the realms).
       # Default empty (no-op for existing Sovereigns); populated entries
       # emit one ConfigMap per Org bearing a complete realm-import JSON
       # with sovereign-broker IdP for 2-hop federation into the
@@ -127,7 +128,8 @@ spec:
       # Pattern mirrors Tier-1 1.4.10 fan-out; same realm + same
       # catalyst-pin IDR. Refs #2744.
       # 1.4.14 (G117.5b #2789, 2026-06-02): adds optional
-      # .Values.sso.tier1ClientSecretSalt knob. When non-empty, the
+      # .Values.sso.tier1ClientSecretSalt knob (removed by ADR-0069: the
+      # chart derives no client secret any more). When non-empty, the
       # Tier-1/Tier-2/Tier-3 client-secret derivation helpers append
       # it to the SHA-256 seed, atomically rotating every derived SSO
       # client secret on next helm upgrade. Empty default preserves
@@ -442,10 +444,6 @@ spec:
       selfRegion: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       regions: '${SOVEREIGN_REGIONS_JSON:-}'
       regionRole: ${SOVEREIGN_REGION_ROLE:=primary}
-    # SEC-060: no client secret of the chart is derived from the salt of
-    # valuesFrom below any more (SEC-221, SEC-224, ACC-641).
-    sso:
-      requireSalt: true
     # parentZones (#3374 #3988): the Sovereign's parent-domain pool, the SAME
     # ${PARENT_DOMAINS_YAML} substitute powerdns (slot 11) / external-dns
     # (slot 12) / sovereign-tls-vars (slot 12a) already consume. The sovereign
@@ -546,19 +544,7 @@ spec:
         database: keycloak
         existingSecret: keycloak-database-secret
         existingSecretPasswordKey: password
-  # SEC-060: the salt that derived Keycloak client secrets took. First boot
-  # writes one random salt per Sovereign into the seed Secret
-  # flux-system/bootstrap-seed (key KEYCLOAK_CLIENT_SECRET_SALT,
-  # infra/providers/_shared/cloudinit-control-plane.tftpl). No secret is derived
-  # from it any more (SEC-221, SEC-224, ACC-641). Optional: the seed of a
-  # Sovereign installed before SEC-060 has no such key. The salt is in a Secret
-  # object, never in values or a postBuild substitute.
   valuesFrom:
-    - kind: Secret
-      name: bootstrap-seed
-      valuesKey: KEYCLOAK_CLIENT_SECRET_SALT
-      targetPath: sso.tier1ClientSecretSalt
-      optional: true
     # CTL-174: the placement of the Application this chart seeds, from Git
     # (platform-placement; optional: a follower region has no such ConfigMap).
     - kind: ConfigMap

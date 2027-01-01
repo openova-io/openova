@@ -1,0 +1,10 @@
+# What the pinned node content was built from: the commit of main, and the digest of the artifact
+# that build made. Written by .github/workflows/build-node-content.yaml beside the digest and the
+# version it pins in the parent's chart (provisioner.nodeContentDigest and
+# provisioner.nodeContentVersion of products/catalyst/chart/values.yaml): held on the
+# pending-release branch, applied by the release cut. Never edited by hand.
+#
+# The cut refuses while the digest here is not the pinned one, and while a file the content is
+# built from (what infra/node-content/Containerfile copies, and that file) is not the one of this
+# commit: tools/guards/cmd/release-cut/builtfrom.go. This file is not in the content.
+builtFrom: "a502bd86609d29baa60c028d48e6970116112adb@sha256:2e6772cf7eebdffaa49a28bd932c7062909851976f0574b48f275e9b7341067a"

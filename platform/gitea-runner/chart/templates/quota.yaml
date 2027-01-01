@@ -1,0 +1,28 @@
+{{- /*
+The upper bound of the namespace, always above what runner.capacity can ask for:
+the runner's own Pod, and (capacity + podsAboveCapacity) job Pods, each with the
+requests of the job container and of the counted service containers. The runner
+holds back a job above its capacity; the quota only stops what goes round it. A
+quota on requests also refuses a Pod that states none.
+*/ -}}
+{{- $v := .Values }}
+{{- $jobPods := add (int64 $v.runner.capacity) (int64 $v.quota.podsAboveCapacity) }}
+{{- $total := dict }}
+{{- range $unit := list "cpuMillis" "memoryMiB" "ephemeralStorageMiB" }}
+{{- $perJob := add (int64 (index $v.jobs.requests $unit)) (mul (int64 $v.jobs.services.countedPerJob) (int64 (index $v.jobs.services.requests $unit))) }}
+{{- $_ := set $total $unit (add (int64 (index $v.runner.requests $unit)) (mul $jobPods $perJob)) }}
+{{- end }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: gitea-runner
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitea-runner.labels" . | nindent 4 }}
+spec:
+  hard:
+    pods: {{ add 1 $jobPods | toString | quote }}
+    requests.cpu: {{ printf "%dm" $total.cpuMillis }}
+    requests.memory: {{ printf "%dMi" $total.memoryMiB }}
+    requests.ephemeral-storage: {{ printf "%dMi" $total.ephemeralStorageMiB }}
+    persistentvolumeclaims: "1"

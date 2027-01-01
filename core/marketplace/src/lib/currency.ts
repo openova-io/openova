@@ -8,18 +8,21 @@
 // rounding the plan price to the nearest whole OMR at checkout masked sub-
 // OMR increments from future pricing changes.
 //
-// Every money display in the marketplace SHOULD go through `formatOMR(baisa)`.
+// A figure of a quote goes through `formatMoney(amount, quote.currency)`: the
+// offer states its currency. The customer's credit is in OMR: `formatOMR(baisa)`.
+
+/** The currency billing keeps credit in (store.CreditCurrency, core/services/billing). */
+export const CREDIT_CURRENCY = 'OMR';
+
+/** formatMoney renders thousandths of a currency's unit as "OMR 12.345". */
+export function formatMoney(thousandths: number | null | undefined, currency: string, opts: { signed?: boolean } = {}): string {
+  const n = typeof thousandths === 'number' && isFinite(thousandths) ? thousandths : 0;
+  const formatted = `${currency} ${Math.abs(n / 1000).toFixed(3)}`;
+  if (n < 0) return `-${formatted}`;
+  return opts.signed && n > 0 ? `+${formatted}` : formatted;
+}
 
 /** formatOMR renders a baisa value as "OMR 12.345". See console/lib/currency.ts. */
 export function formatOMR(baisa: number | null | undefined, opts: { signed?: boolean } = {}): string {
-  const n = typeof baisa === 'number' && isFinite(baisa) ? baisa : 0;
-  const omr = n / 1000;
-  const formatted = Math.abs(omr).toFixed(3);
-  if (opts.signed) {
-    if (n > 0) return `+OMR ${formatted}`;
-    if (n < 0) return `-OMR ${formatted}`;
-  } else if (n < 0) {
-    return `-OMR ${formatted}`;
-  }
-  return `OMR ${formatted}`;
+  return formatMoney(baisa, CREDIT_CURRENCY, opts);
 }

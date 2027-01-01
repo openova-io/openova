@@ -1,43 +1,35 @@
-// per_org_realm.go — organization-controller hook that find-or-creates a
-// per-Org Keycloak realm (#3084 Part 2).
+// per_org_realm.go - the step of the Organization's reconcile that keeps the
+// Organization's own Keycloak realm (ADR-0069) and reports it on the status.
 //
-// Context: the controller's Reconcile loop already ensures a Keycloak
-// GROUP at /<slug> in the SOVEREIGN realm (organization_controller.go,
-// EnsureGroup). That group is NOT a per-Org realm — it shares the
-// Sovereign realm's IdP + clients. Tier-3 per-Org SSO needs a realm
-// NAMED after the Org slug so each Org gets its own isolation boundary
-// (its own broker IdP, its own app clients). Before this hook the only
-// path that created per-Org realms was the static `.Values.tenantRealms[]`
-// Helm list consumed by bp-keycloak's configmap-per-org-realms.yaml +
-// the sso-bridge reconciler — an operator-manual-overlay. This hook
-// stitches the Organization CR to a realm via the KC admin API so the
-// realm auto-provisions on Org create.
+// The group /<slug> of the SOVEREIGN realm (EnsureGroup) says who belongs to
+// the Organization at the platform. The realm <slug> is what the applications
+// the Organization bought sign their users in with: the Organization's people
+// have their accounts there, and an application may keep its own users beside
+// them. OrganizationRealms (organization_realm.go) writes the realm piece by
+// piece and reads each piece back; this file decides when it runs, with which
+// people, and what the status says.
 //
-// The hook is idempotent: EnsureRealm is a find-or-create with a 409
-// re-resolve arm (mirrors EnsureGroup), so a steady-state Organization
-// CR makes zero realm writes.
+// Status: Ready only after the whole realm was read back as it should be. A
+// peer region that has not got the registrar's secret (PeerRegionsError) leaves
+// it Ready, since people sign in; lastError names the region, and the
+// Organization is looked at again within ten minutes.
+// An error fails the reconcile, which is tried again: the steps are idempotent,
+// a pass over a realm that is right writes nothing. What the status says then
+// depends on what was read last. A realm that was Ready stays Ready with the
+// error in lastError, because an identity server that does not answer says
+// nothing about the realm, and the applications take their sign-in values from a
+// Ready one; the condition PerOrgRealmProvisioned is False and names the error.
+// Failed is a realm that was never read Ready, one that is another
+// administrator's, and a name of the platform's own.
+// Disabled when PerOrgRealmEnabled is off for this installation
+// (CATALYST_PER_ORG_REALM_ENABLED): applications of a customer's Organization
+// then have no sign-in and say so.
 //
-// Failure semantics mirror iac_bootstrap.go's soft-failure model: a hard
-// failure (KC unreachable, POST /admin/realms rejected) surfaces
-// State=Failed + lastError on status.perOrgRealm and DOES downgrade the
-// Org's Ready condition (the realm is an auth-critical artifact —
-// unlike the iac-bootstrap repo, an Org without its realm cannot ever
-// complete Tier-3 SSO, so the reconcile fails + requeues).
-//
-// Feature flag: PerOrgRealmEnabled gates the path. It defaults to
-// DISABLED — cmd/main.go reads CATALYST_PER_ORG_REALM_ENABLED with
-// envBoolDefaultFalse, the PR #3101 merge-readiness decision (default-on +
-// fatal-on-failure on the Pillar-1 onboarding path, with EnsureRealm never
-// yet run against a live Keycloak). It stays dormant until the Tier-3
-// per-Org SSO walk validates it on a test Sovereign (#5373 exit criteria);
-// an operator enables it per Sovereign via the controller env. When
-// disabled the hook surfaces State=Disabled (parallel to iac-bootstrap's
-// Disabled badge) and the reconcile continues.
-//
-// Finalizer: the controller adds the `orgs.openova.io/per-org-realm`
-// finalizer on first observation (when the feature is enabled) and runs
-// DeleteRealm when the Organization is being deleted. The finalizer is
-// removed last so an interrupted teardown resumes on the next reconcile.
+// Finalizer: `orgs.openova.io/per-org-realm` is added before the realm is made
+// and removed only after DeleteRealm succeeded, so the accounts of an
+// Organization that is deleted are erased before the Organization is gone (the
+// right to erasure). The finalizer alone decides that. PerOrgRealmEnabled does
+// not: it stops the making and the keeping, never the removal.
 
 package controller
 
@@ -59,19 +51,20 @@ import (
 )
 
 // PerOrgRealmFinalizer is the K8s finalizer added to every Organization
-// CR (when the per-Org-realm feature is enabled) so DeleteRealm runs
-// before the CR tombstones. Scoped to the orgs.openova.io API group per
+// CR before its realm is made, so DeleteRealm runs before the CR tombstones,
+// also when PerOrgRealmEnabled was turned off since. Scoped to the
+// orgs.openova.io API group per
 // the finalizer-naming convention, parallel to IacBootstrapFinalizer.
 const PerOrgRealmFinalizer = "orgs.openova.io/per-org-realm"
 
-// reconcilePerOrgRealm find-or-creates the per-Org Keycloak realm and
+// reconcilePerOrgRealm brings the Organization's realm to its desired state and
 // projects the result onto Organization.status.perOrgRealm. Returns the
 // status sub-struct + a bool indicating whether the realm reconcile
 // succeeded (false → the caller should fail the Reconcile so it requeues,
 // since the realm is auth-critical). When the feature is disabled the
 // status is State=Disabled and ok=true (a disabled feature is not a
-// failure).
-func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organization) (orgapi.PerOrgRealmStatus, bool) {
+// failure). members is the roster the realm is kept to (rosterAfter).
+func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organization, members []RealmMember) (orgapi.PerOrgRealmStatus, bool) {
 	if !r.PerOrgRealmEnabled {
 		return orgapi.PerOrgRealmStatus{
 			State:     "Disabled",
@@ -79,15 +72,33 @@ func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organ
 		}, true
 	}
 
-	realmName, err := r.Keycloak.EnsureRealm(ctx, org.Spec.Slug)
-	if err != nil {
+	if r.Realms == nil {
 		return orgapi.PerOrgRealmStatus{
-			// Keep any prior realmName on the CR so the operator console
-			// can still deep-link even when the controller is mid-flight.
-			RealmName: org.Status.PerOrgRealm.RealmName,
 			State:     "Failed",
-			LastError: truncate(err.Error(), 1024),
+			LastError: "the controller has no administrator for the realms of Organizations",
 		}, false
+	}
+	realmName, err := r.Realms.EnsureRealm(ctx, OrganizationRealm{
+		Slug:        org.Spec.Slug,
+		DisplayName: org.Spec.DisplayName,
+		Members:     members,
+		// A realm profile brings its own browser flow (reconcileRealmProfile).
+		OwnSignInFlow: strings.TrimSpace(org.Annotations[RealmProfileAnnotation]) != "",
+	})
+	var peers *PeerRegionsError
+	if errors.As(err, &peers) && realmName != "" {
+		return orgapi.PerOrgRealmStatus{RealmName: realmName, State: "Ready", LastError: truncate(err.Error(), 1024)}, true
+	}
+	if err != nil {
+		// Keep any prior realmName on the CR so the operator console
+		// can still deep-link even when the controller is mid-flight.
+		last := org.Status.PerOrgRealm
+		state := "Failed"
+		if last.State == "Ready" && last.RealmName == org.Spec.Slug &&
+			!errors.Is(err, errRealmNotOurs) && !errors.Is(err, errReservedRealm) {
+			state = "Ready"
+		}
+		return orgapi.PerOrgRealmStatus{RealmName: last.RealmName, State: state, LastError: truncate(err.Error(), 1024)}, false
 	}
 	return orgapi.PerOrgRealmStatus{
 		RealmName: realmName,
@@ -95,21 +106,62 @@ func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organ
 	}, true
 }
 
-// teardownPerOrgRealm runs Keycloak.DeleteRealm when the Organization is
+// rosterAfter is the roster the realm is kept to when the group step before it
+// answered groupErr. Whoever left the Organization's roster is missing here in
+// every case, so a refusal of one person holds nobody else's removal.
+//
+//   - An address the Sovereign's realm has not proven is flagged
+//     (RealmMember.Unproven): whoever typed it in there would otherwise be
+//     linked to this person's account, so the account goes until the address is
+//     settled. The person stays on the roster: an empty roster means that the
+//     Organization names no owner, and nothing else.
+//   - Any other refusal leaves the person as they are (RealmMember.Held). One
+//     that names no person means that nobody was looked at: all are held.
+func rosterAfter(members []RealmMember, groupErr error) []RealmMember {
+	if groupErr == nil {
+		return members
+	}
+	refusals := []error{groupErr}
+	if joined, ok := groupErr.(interface{ Unwrap() []error }); ok {
+		refusals = joined.Unwrap()
+	}
+	all, unproven, held := false, map[string]bool{}, map[string]bool{}
+	for _, err := range refusals {
+		var one *accountError
+		switch {
+		case !errors.As(err, &one):
+			all = true
+		case errors.Is(err, errAddressNotProven):
+			unproven[one.Email] = true
+		default:
+			held[one.Email] = true
+		}
+	}
+	out := make([]RealmMember, 0, len(members))
+	for _, m := range members {
+		m.Unproven = unproven[m.Email]
+		m.Held = !m.Unproven && (all || held[m.Email])
+		out = append(out, m)
+	}
+	return out
+}
+
+// teardownPerOrgRealm runs OrganizationRealms.DeleteRealm when the Organization is
 // being deleted. Returns the error so the finalizer flow can requeue on
 // failure; nil means the finalizer can be removed. Absent-as-success is
-// handled inside the LiveKeycloak.DeleteRealm impl (a 404 returns nil).
+// handled by DeleteRealm itself. It is called for an Organization that carries
+// the finalizer and does not ask PerOrgRealmEnabled: a realm that was made
+// holds people's accounts whatever the switch says today.
 func (r *Reconciler) teardownPerOrgRealm(ctx context.Context, org *orgapi.Organization) error {
-	if !r.PerOrgRealmEnabled {
-		// Nothing to undo if the feature never ran.
-		return nil
-	}
 	if org.Spec.Slug == "" {
 		// Defensive: Reconcile enforces metadata.name == slug, but guard
 		// against a malformed CR tripping the DeleteRealm empty-slug path.
 		return nil
 	}
-	return r.Keycloak.DeleteRealm(ctx, org.Spec.Slug)
+	if r.Realms == nil {
+		return errors.New("the controller has no administrator for the realms of Organizations")
+	}
+	return r.Realms.DeleteRealm(ctx, org.Spec.Slug)
 }
 
 // ensurePerOrgRealmFinalizer adds the finalizer if missing. Returns true
@@ -141,6 +193,13 @@ func removePerOrgRealmFinalizer(org *orgapi.Organization) bool {
 	return removed
 }
 
+// realmFailedCondition is PerOrgRealmProvisioned of a pass whose realm step
+// failed, also where the status keeps the realm Ready.
+func realmFailedCondition(s orgapi.PerOrgRealmStatus) orgapi.Condition {
+	s.State = "Failed"
+	return perOrgRealmCondition(s)
+}
+
 // perOrgRealmCondition renders the per-CR Condition for the realm
 // provisioning. The condition's Type is `PerOrgRealmProvisioned`; Status
 // mirrors the realm state machine. Surfacing it as a Condition (alongside
@@ -151,11 +210,15 @@ func perOrgRealmCondition(s orgapi.PerOrgRealmStatus) orgapi.Condition {
 	now := metav1.NewTime(time.Now())
 	switch s.State {
 	case "Ready":
+		message := "per-Org Keycloak realm provisioned: " + s.RealmName
+		if s.LastError != "" {
+			message += "; " + s.LastError
+		}
 		return orgapi.Condition{
 			Type:               "PerOrgRealmProvisioned",
 			Status:             "True",
 			Reason:             "RealmReady",
-			Message:            "per-Org Keycloak realm provisioned: " + s.RealmName,
+			Message:            message,
 			LastTransitionTime: now,
 		}
 	case "Failed":
@@ -236,7 +299,7 @@ func (r *Reconciler) reconcileRealmProfile(ctx context.Context, org *orgapi.Orga
 		r.Log.Error(err, "realm profile not read", "organization", org.Name, "profile", name)
 		return orgapi.Condition{}, true, realmProfileUnreadable
 	}
-	if err := r.Keycloak.ApplyRealmProfile(ctx, realm, p); err != nil {
+	if err := r.Realms.ApplyRealmProfile(ctx, realm, p); err != nil {
 		r.Log.Error(err, "realm profile not applied", "organization", org.Name, "profile", name, "realm", realm)
 		return orgapi.Condition{}, true, realmProfileRefused
 	}

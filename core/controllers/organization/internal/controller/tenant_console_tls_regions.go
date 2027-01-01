@@ -573,6 +573,12 @@ func (r *Reconciler) mirrorConsoleOrgCertSecret(ctx context.Context, dst client.
 		"catalyst.openova.io/org-subdomain": names.Slug,
 		"catalyst.openova.io/mirrored-from": consoleHostRegionKey,
 	})
+	// The Organization's namespace of this region gets its copy from this one.
+	annotations := map[string]string{}
+	for k, v := range names.copyAnnotations() {
+		annotations[k] = v.(string)
+	}
+	desired.SetAnnotations(annotations)
 
 	current := &corev1.Secret{}
 	switch err := dst.Get(ctx, client.ObjectKey{Namespace: ns, Name: names.CertName}, current); {
@@ -588,9 +594,19 @@ func (r *Reconciler) mirrorConsoleOrgCertSecret(ctx context.Context, dst client.
 		return false, fmt.Errorf("read mirrored TLS Secret %s/%s: %w", ns, names.CertName, err)
 	}
 
-	if secretDataEqual(current.Data, desired.Data) {
+	merged, annotated := current.GetAnnotations(), true
+	if merged == nil {
+		merged = map[string]string{}
+	}
+	for k, v := range annotations {
+		if merged[k] != v {
+			merged[k], annotated = v, false
+		}
+	}
+	if annotated && secretDataEqual(current.Data, desired.Data) {
 		return false, nil
 	}
+	current.SetAnnotations(merged)
 	current.Data = desired.Data
 	current.Type = desired.Type
 	current.SetLabels(desired.GetLabels())

@@ -34,7 +34,7 @@ var cliRoot = filepath.Join("..", "..", "..", "..", "..", "..")
 var cliConfigLines = []string{
 	`provider_installation {`,
 	`oci_mirror {`,
-	`repository_template = "ghcr.io/openova-io/tofu-providers/${namespace}/${type}"`,
+	`repository_template = "ghcr.io/openova-io/tofu-providers-2/${namespace}/${type}"`,
 	`include             = ["registry.opentofu.org/*/*"]`,
 	`}`, `}`,
 	`oci_credentials "ghcr.io" {`,

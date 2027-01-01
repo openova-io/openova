@@ -4,6 +4,8 @@ Status: Accepted
 Date: 2026-12-30
 Supersedes: ADR-0004 in part: for the databases of `bp-postgres` under the topology contract, the standby list `FIRST 1 (<replica>)`, the commit level `remote_apply` and the break-glass `ALTER SYSTEM`. For `bp-cnpg-pair` and `wordpress-tenant` ADR-0004 stays in force whole.
 
+> **Status (2026-12-31) — replaced in one point (ADR body is immutable; note only):** `bp-cnpg-pair` and `wordpress-tenant` now follow the same rule, by [ADR-0054](0054-paired-database-write-confirmation.md). ADR-0004 stays for a pair that does not meet the conditions named there.
+
 At its acceptance the decisions below are built and tested on PostgreSQL servers and in renders. They have not run on an installation of two regions.
 
 ## Context
@@ -33,6 +35,8 @@ With the mark `synchronous_commit` is `on`: both standbys have flushed the write
 - In steady state, once the writer itself has reported for one minute that the peer's member streams and is at most 16 MiB behind. A `Ready` replica `Cluster` is not that proof.
 - At a planned move, in the commit that promotes the new writer. The former writer has handed over every write by then, and no write is to be confirmed in one region only. This commit does not wait for the minute of proof: see the consequences.
 - Never where Continuum could not take it back: the Git server it commits to lies in the peer's region or in no known region, and the commits do not move by themselves (a writer lease with a witness and automatic promotion).
+
+  *Note (CTL-834).* With a writer lease the mark is set wherever the lease is, also when its holder lies beside the standby. The exception for commits that move by themselves is gone, and so is the reason for a writer that does not wait: when only the link between the regions is cut, the holder can promote its own copy while this writer still runs, and both would confirm. So one record per database at the witness says which region may confirm alone. It is taken by compare-and-swap, before the mark is taken back, before a demotion and before a promotion; a region that cannot take it does not move. This is consistency before availability under a partition, and it has a price that is accepted: a region that went on alone and is then lost, or that is cut off from the witness while it goes on alone, is not replaced by itself, because the other one may lack confirmed writes. While no region can be named as the holder the mark is neither set nor taken back. Without a writer lease the point stands as written. `products/continuum/DESIGN.md` has the details.
 
 ### 5. Without the peer: availability again
 

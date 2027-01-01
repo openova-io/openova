@@ -8,10 +8,13 @@
 #   S2  vault-<peer> dials https://openbao-<peer>.openbao.svc.cluster.local:8202
 #       (SEC-330, default listener stage) trusting ConfigMap openbao-listener-peer-ca
 #       and authenticates with jwt mount jwt-peer-<self>, role
-#       openbao-peer-push, token from Secret openbao-peer-push-token;
-#   S3  the token is produced by a VaultDynamicSecret reading
-#       identity/oidc/token/openbao-peer-push from THIS region's OpenBao via
-#       the k8s-auth role openbao-peer-token, refreshed by an ExternalSecret;
+#       openbao-peer-push, token from the Secret openbao-peer-push-token of
+#       the namespace that writes (the store names no namespace);
+#   S3  the token is produced per namespace: a ClusterGenerator reads
+#       identity/oidc/token/openbao-peer-push from THIS region's OpenBao as
+#       the namespace's own eso-reader, and a ClusterExternalSecret keeps it
+#       in every Organization namespace (by label) and in the platform
+#       namespaces of peerStores.pushNamespaces; no central token;
 #   S4  single region / self unset / self not in the registry ⇒ only
 #       vault-region1 (no peer store, no generator);
 #   S5  three regions: two peer stores;
@@ -19,14 +22,25 @@
 #       the peer renders the Service this store dials (owner, with backends),
 #       this region renders the selector-less stub of it, the peer renders a
 #       jwt mount payload named jwt-peer-<self> whose role is the one this
-#       store logs in as, and this region's OpenBao issues tokens for that
-#       role's audience with claim openova_region=<self>.
+#       store logs in as and whose policy opens the token's namespace only,
+#       and this region's OpenBao issues tokens for that role's audience with
+#       the caller's namespace and openova_region=<self>;
+#   S7  the bootstrap kit's namespaces whose chart writes to a peer are
+#       exactly peerStores.pushNamespaces (a missing one would never log in);
+#   S8  in each namespace of peerStores.pushNamespaces the kit renders what the
+#       token is minted with, exactly once: ServiceAccount eso-reader and the
+#       CA mirror openbao-listener-trust. The slots' own values, two regions,
+#       both region roles, before and after the owner logins of the shared
+#       databases retire (ConfigMap bp-postgres-shared-retired).
 #
-# Vacuity: S1 against the single-region render must fail.
+# Vacuity: S1 against the single-region render must fail; S3 with one account
+# for every namespace must fail; S7 with one namespace left out must fail; S8
+# without slot 16a must fail.
 set -euo pipefail
 
 CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 BAO_DIR="$(cd "$CHART_DIR/../../openbao/chart" && pwd)"
+ROOT="$(cd "$CHART_DIR/../../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 if ! ls "$BAO_DIR"/charts/*.tgz >/dev/null 2>&1; then helm dependency build "$BAO_DIR" >/dev/null; fi
@@ -39,7 +53,7 @@ REG3='["'"$A"'","'"$B"'","'"$C"'"]'
 REG1='[{"cloudRegion":"'"$A"'"}]'
 
 vals() {  # $1 file $2 key $3 self $4 regions — the registry as Flux substitutes it (a string)
-  python3 -c 'import json,sys; print(json.dumps({sys.argv[1]: {"selfRegion": sys.argv[2], "regions": sys.argv[3]}}))' "$2" "$3" "$4" > "$1"
+  jq -n --arg k "$2" --arg s "$3" --arg r "$4" '{($k): {selfRegion: $s, regions: $r}}' > "$1"
 }
 stores() {  # $1 out $2 self $3 regions
   vals "$1.v.json" peerStores "$2" "$3"
@@ -59,7 +73,7 @@ bao "$TMP/bao-a.yaml" "$A" "$REG2"
 bao "$TMP/bao-b.yaml" "$B" "$REG2"
 
 cat > "$TMP/check.py" <<'PYEOF'
-import json, sys, yaml
+import json, re, sys, yaml
 mode, path, self_id = sys.argv[1], sys.argv[2], sys.argv[3]
 peers = [p for p in sys.argv[4].split(",") if p]
 load = lambda p: [d for d in yaml.safe_load_all(open(p)) if d]
@@ -82,16 +96,7 @@ if mode in ("peers", "contract"):
         ok(v["server"] == f"https://openbao-{p}.openbao.svc.cluster.local:8202" and v.get("caProvider") == {"type": "ConfigMap", "name": "openbao-listener-peer-ca", "key": "ca.crt", "namespace": "external-secrets-system"}, f"S2 vault-{p} server {v['server']} caProvider {v.get('caProvider')}")
         j = v["auth"].get("jwt", {})
         ok(j.get("path") == f"jwt-peer-{self_id}" and j.get("role") == "openbao-peer-push", f"S2 vault-{p} jwt auth {j}")
-        ok(j.get("secretRef") == {"name": "openbao-peer-push-token", "namespace": "external-secrets-system", "key": "token"}, f"S2 vault-{p} token ref {j.get('secretRef')}")
-    g = get(docs, "VaultDynamicSecret", "openbao-peer-push-token")
-    ok(g is not None, "S3 VaultDynamicSecret missing")
-    if g:
-        ok(g["spec"]["path"] == "identity/oidc/token/openbao-peer-push" and g["spec"]["method"] == "GET", "S3 generator path/method")
-        ok(g["spec"]["provider"]["server"] == "https://openbao.openbao.svc.cluster.local:8202", "S3 generator must read THIS region's OpenBao")
-        ok(g["spec"]["provider"]["auth"]["kubernetes"]["role"] == "openbao-peer-token", "S3 generator role")
-    es = get(docs, "ExternalSecret", "openbao-peer-push-token")
-    ok(es is not None and es["spec"]["target"]["name"] == "openbao-peer-push-token"
-       and es["spec"]["dataFrom"][0]["sourceRef"]["generatorRef"]["kind"] == "VaultDynamicSecret", "S3 token ExternalSecret")
+        ok(j.get("secretRef") == {"name": "openbao-peer-push-token", "key": "token"}, f"S2 vault-{p} token ref {j.get('secretRef')}")
 
 if mode == "contract":     # S6 — argv[5] = this region's bp-openbao, argv[6] = the peer's
     mine, theirs = load(sys.argv[5]), load(sys.argv[6])
@@ -108,16 +113,21 @@ if mode == "contract":     # S6 — argv[5] = this region's bp-openbao, argv[6] 
     ok(f"mount sys/auth/jwt-peer-{self_id}" in d.get("manifest", ""), f"S6 peer {p} has no jwt-peer-{self_id} mount for this store's auth path")
     role = pl(f"auth/jwt-peer-{self_id}/role/openbao-peer-push")
     ok(role.get("bound_claims") == {"openova_region": self_id} and role.get("bound_audiences") == ["openbao-peer-push"], f"S6 peer role binds {role}")
+    ok(role.get("claim_mappings") == {"openova_namespace": "openova_namespace"} and role.get("token_policies") == [f"openbao-peer-push-{self_id}"], f"S6 the peer must take the namespace from the token {role}")
+    pol = pl(f"sys/policies/acl/openbao-peer-push-{self_id}").get("policy", "")
+    name = "{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-%s).metadata.openova_namespace}}" % self_id
+    ok(re.findall(r'path "([^"]+)"', pol) == [f"secret/{t}/openova/apps/{name}/*" for t in ("data", "metadata")], f"S6 the peer must open the namespace of the token only: {pol}")
     ok(pl(f"auth/jwt-peer-{self_id}/config").get("oidc_discovery_url") == f"https://openbao-{self_id}.openbao.svc.cluster.local:8202/v1/identity/oidc", "S6 peer must discover THIS region's issuer")
     md, mpl = desired(mine)
     r = mpl("identity/oidc/role/openbao-peer-push")
-    ok(r.get("client_id") == "openbao-peer-push" and json.loads(r.get("template", "{}")) == {"openova_region": self_id}, f"S6 this region's issuer role {r}")
+    ok(r.get("client_id") == "openbao-peer-push" and r.get("template") == '{"openova_namespace":{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}},"openova_region":"%s"}' % self_id, f"S6 this region's issuer role {r}")
     ok(mpl("identity/oidc/config").get("issuer") == f"https://openbao-{self_id}.openbao.svc.cluster.local:8202", "S6 issuer must be the openbao-<self> Service the peer discovers")
-    tok = mpl("auth/kubernetes/role/openbao-peer-token")
-    ok(tok.get("bound_service_account_names") == ["external-secrets"], f"S6 this region must bind the generator's role openbao-peer-token to ESO: {tok}")
+    tok = mpl("auth/kubernetes/role/eso-ns")
+    ok(tok.get("bound_service_account_names") == ["eso-reader"] and tok.get("bound_service_account_namespaces") == ["*"] and "openbao-peer-token" in tok.get("policies", []), f"S6 the generator's role eso-ns must mint the token for every namespace's eso-reader: {tok}")
 elif mode == "none":
     ok(stores == ["vault-region1"], f"S4 stores {stores}, want only vault-region1")
-    ok(get(docs, "VaultDynamicSecret", "openbao-peer-push-token") is None, "S4 single region renders the token generator")
+    for kind in ("ClusterGenerator", "ClusterExternalSecret", "VaultDynamicSecret", "ExternalSecret"):
+        ok(get(docs, kind, "openbao-peer-push-token") is None, f"S4 single region renders {kind} openbao-peer-push-token")
 elif mode != "peers":
     raise SystemExit("bad mode")
 if errs:
@@ -129,8 +139,8 @@ pass() { echo "  PASS  $1"; }
 must()     { if python3 "$TMP/check.py" "$@"; then pass "$MSG"; else echo "  FAIL  $MSG"; FAIL=1; fi; }
 must_not() { if python3 "$TMP/check.py" "$@" >/dev/null; then echo "  FAIL  $MSG (vacuous)"; FAIL=1; else pass "$MSG"; fi; }
 
-MSG="S1-S3 region A renders vault-B";            must peers "$TMP/a.yaml" "$A" "$B"
-MSG="S1-S3 region B renders vault-A";            must peers "$TMP/b.yaml" "$B" "$A"
+MSG="S1-S2 region A renders vault-B";            must peers "$TMP/a.yaml" "$A" "$B"
+MSG="S1-S2 region B renders vault-A";            must peers "$TMP/b.yaml" "$B" "$A"
 MSG="S5 three regions: C renders vault-A + B";   must peers "$TMP/c3.yaml" "$C" "$A,$B"
 MSG="S4 single region: vault-region1 only";      must none "$TMP/single.yaml" "$A" ""
 MSG="S4 selfRegion unset: vault-region1 only";   must none "$TMP/noself.yaml" "" ""
@@ -139,6 +149,138 @@ MSG="S6 A's vault-B matches B's OpenBao trust";  must contract "$TMP/a.yaml" "$A
 MSG="S6 B's vault-A matches A's OpenBao trust";  must contract "$TMP/b.yaml" "$B" "$A" "$TMP/bao-b.yaml" "$TMP/bao-a.yaml"
 MSG="S1 vacuity: single region has no peer store"; must_not peers "$TMP/single.yaml" "$A" "$B"
 MSG="S6 vacuity: A's store vs A's own OpenBao as the peer"; must_not contract "$TMP/a.yaml" "$A" "$B" "$TMP/bao-b.yaml" "$TMP/bao-a.yaml"
+
+# S3: both objects whole. A field more or less is a finding, above all a
+# namespace in the generator, or a selector that serves a namespace not meant.
+cat > "$TMP/token.want.yaml" <<'YAML'
+kind: VaultDynamicSecret
+generator:
+  vaultDynamicSecretSpec:
+    method: GET
+    path: identity/oidc/token/openbao-peer-push
+    resultType: Data
+    provider:
+      server: https://openbao.openbao.svc.cluster.local:8202
+      caProvider: {type: ConfigMap, name: openbao-listener-trust, key: ca.crt}
+      auth: {kubernetes: {mountPath: kubernetes, role: eso-ns, serviceAccountRef: {name: eso-reader}}}
+---
+externalSecretName: openbao-peer-push-token
+externalSecretMetadata: {annotations: {secrets.openova.io/register-id: peer-region-login}, labels: {catalyst.openova.io/component: external-secrets, catalyst.openova.io/secret-backend: openbao}}
+namespaceSelectors:
+  - matchExpressions: [{key: openova.io/organization, operator: Exists}]
+  - matchExpressions: [{key: kubernetes.io/metadata.name, operator: In, values: [gitea, harbor, keycloak, shared-data]}]
+externalSecretSpec:
+  refreshInterval: 15m
+  target: {name: openbao-peer-push-token, creationPolicy: Owner}
+  dataFrom: [{sourceRef: {generatorRef: {apiVersion: generators.external-secrets.io/v1alpha1, kind: ClusterGenerator, name: openbao-peer-push-token}}}]
+YAML
+yq e -N -o=json -I0 'sort_keys(..)' "$TMP/token.want.yaml" > "$TMP/token.want"
+token() {  # $1 render: exit 0 when its two token objects are the ones above and no central one is there
+  yq e -N 'select(.metadata.name == "openbao-peer-push-token" and .kind != "ClusterGenerator" and .kind != "ClusterExternalSecret") | .kind' "$1" > "$TMP/token.central"
+  yq e -N -o=json -I0 'select(.kind == "ClusterGenerator") | .spec | sort_keys(..)' "$1" > "$TMP/token.got"
+  yq e -N -o=json -I0 'select(.kind == "ClusterExternalSecret") | .spec | sort_keys(..)' "$1" >> "$TMP/token.got"
+  [ ! -s "$TMP/token.central" ] && diff "$TMP/token.want" "$TMP/token.got"
+}
+for r in a b c3; do
+  if token "$TMP/$r.yaml"; then pass "S3 $r: each namespace mints its own token, no central one"; else echo "  FAIL  S3 $r: the token's objects"; FAIL=1; fi
+done
+sed 's/^\( *\)name: eso-reader$/&\n\1namespace: external-secrets-system/' "$TMP/a.yaml" > "$TMP/central.yaml"
+if cmp -s "$TMP/a.yaml" "$TMP/central.yaml" || token "$TMP/central.yaml" > /dev/null; then echo "  FAIL  S3 vacuity: one account for every namespace is not found"; FAIL=1; else pass "S3 vacuity: one account for every namespace is found"; fi
+
+# The kit's slots as Flux substitutes them: the variables in the raw text, then
+# the default of every other one (twice, an inner default first).
+NAMESPACES="$(yq e '.peerStores.pushNamespaces[]' "$CHART_DIR/values.yaml")"
+kit() {  # $1 out dir $2 region role
+  local f
+  mkdir -p "$1"
+  for f in "$ROOT"/clusters/_template/bootstrap-kit/*.yaml; do
+    sed -E -e 's|\$\{SOVEREIGN_REGION_CANONICAL_LABEL(:?[=-][^}]*)?\}|'"$A"'|g' -e 's|\$\{SOVEREIGN_REGIONS_JSON(:?[=-][^}]*)?\}|'"$REG2"'|g' \
+      -e 's|\$\{SOVEREIGN_REGION_ROLE(:?[=-][^}]*)?\}|'"$2"'|g' -e 's|\$\{SOVEREIGN_FQDN(:?[=-][^}]*)?\}|sovereign.example|g' \
+      -e 's|\$\{SOVEREIGN_ENABLE_SHARED_PG(:?[=-][^}]*)?\}|true|g' \
+      -e 's/\$\{[A-Za-z0-9_]+(:?[=-]([^}$]*))?\}/\2/g' -e 's/\$\{[A-Za-z0-9_]+(:?[=-]([^}$]*))?\}/\2/g' "$f" > "$1/$(basename "$f")"
+  done
+}
+kit "$TMP/kit-primary" primary
+kit "$TMP/kit-secondary" secondary
+hr='select(.kind == "HelmRelease" and .metadata.name == strenv(N))'
+
+# S7: the kit's slots whose chart writes to the peers, against pushNamespaces.
+# The database engine's copies cross regions when the chart hands it the
+# regions and the slot names a credential (postgres, cnpg-pair).
+writes() {  # $1 chart $2 file of the slot's HelmRelease
+  local d
+  : > "$TMP/templates"
+  for d in "$ROOT/platform/$1/chart/templates" "$ROOT/products/$1/chart/templates"; do
+    [ ! -d "$d" ] || find "$d" -type f -exec cat {} + | perl -0777 -pe 's/\{\{-? ?\/\*.*?\*\/ ?-?\}\}//gs' >> "$TMP/templates"
+  done
+  if grep -qE '"pushToPeers" true|^kind: PushSecret' "$TMP/templates"; then return 0; fi
+  grep -qE '"openova\.dbBinder".*"regions"' "$TMP/templates" && grep -qE '^ *databaseCredentials:' "$2"
+}
+SLOTS=0
+: > "$TMP/writers"
+for f in "$TMP"/kit-primary/*.yaml; do
+  yq e -N 'select(.kind == "HelmRelease") | .metadata.name + " " + .spec.chart.spec.chart + " " + .spec.targetNamespace' "$f" > "$TMP/releases"
+  while read -r name chart ns; do
+    case "$chart" in bp-*) ;; *) continue ;; esac
+    SLOTS=$((SLOTS + 1))
+    case "$chart" in bp-external-secrets | bp-external-secrets-stores) continue ;; esac
+    N="$name" yq e "$hr" "$f" > "$TMP/hr.yaml"
+    if writes "${chart#bp-}" "$TMP/hr.yaml"; then echo "${ns:-$name-names-no-targetNamespace}" >> "$TMP/writers"; fi
+  done < "$TMP/releases"
+done
+sort -u -o "$TMP/writers" "$TMP/writers"
+if [ "$SLOTS" -ge 20 ] && [ "$(sort <<< "$NAMESPACES")" = "$(cat "$TMP/writers")" ]; then pass "S7 every kit namespace that writes to a peer has its login"
+else echo "  FAIL  S7 $SLOTS slots; the charts that write to a peer install into: $(tr '\n' ' ' < "$TMP/writers"); peerStores.pushNamespaces: $(tr '\n' ' ' <<< "$NAMESPACES")"; FAIL=1; fi
+if [ "$(sort <<< "$NAMESPACES" | grep -vx gitea)" = "$(cat "$TMP/writers")" ]; then echo "  FAIL  S7 vacuity: a namespace left out is not found"; FAIL=1; else pass "S7 vacuity: a namespace left out is found"; fi
+
+# S8: what the ClusterGenerator names in the namespace it serves. The releases
+# are every kit HelmRelease that installs into a listed namespace.
+for c in "$ROOT/platform/gitea/chart" "$ROOT/platform/harbor/chart" "$ROOT/platform/keycloak/chart" "$ROOT/platform/postgres/chart"; do
+  # A chart may carry one dependency in the tree (keycloak) and lack another.
+  case "$(helm dependency list "$c")" in *missing*) bash "$ROOT/scripts/helm-dep.sh" build "$c" > /dev/null ;; esac
+done
+objects() {  # $1 region role $2 owner logins retired: "<release> <namespace> <object>" per line
+  local f name chart ns rel set
+  for f in "$TMP/kit-$1"/*.yaml; do
+    yq e -N 'select(.kind == "HelmRelease") | .metadata.name + " " + .spec.chart.spec.chart + " " + .spec.targetNamespace + " " + .spec.releaseName' "$f" > "$TMP/releases"
+    while read -r name chart ns rel; do
+      grep -qxF -- "${ns:-none}" <<< "$NAMESPACES" || continue
+      N="$name" yq e "$hr | .spec.values" "$f" > "$TMP/values.yaml"
+      set="$(N="$name" yq e "$hr"' | .spec.valuesFrom[] | select(.name == "bp-postgres-shared-retired") | .name' "$f")"
+      if [ "$2" = false ] || [ -z "$set" ]; then set=global.unused=true; else set=rolePasswords.retired=true; fi
+      if ! helm template "$rel" "$ROOT/platform/${chart#bp-}/chart" --namespace "$ns" --api-versions postgresql.cnpg.io/v1 -f "$TMP/values.yaml" --set "$set" > "$TMP/release.yaml" 2> "$TMP/release.err"; then
+        echo "$name $ns does-not-render: $(tail -n 1 "$TMP/release.err")"; continue
+      fi
+      # An upstream chart ends a line with a tab, which Helm takes and a strict reader refuses.
+      sed -i -E 's/[ \t]+$//' "$TMP/release.yaml"
+      N="$name" yq e -N 'select((.kind == "ServiceAccount" and .metadata.name == "eso-reader") or (.kind == "ConfigMap" and .metadata.name == "openbao-listener-trust")) | strenv(N) + " " + .metadata.namespace + " " + .metadata.name' "$TMP/release.yaml"
+      N="$name" yq e -N 'select(.kind == "PushSecret") | strenv(N) + " " + .metadata.namespace + " push:" + .spec.secretStoreRefs[].name' "$TMP/release.yaml"
+    done < "$TMP/releases"
+  done
+}
+judge() {  # $1 file of objects $2 region role: one line per fault
+  local n o c
+  grep -F does-not-render "$1" || true
+  for n in $NAMESPACES; do
+    for o in eso-reader openbao-listener-trust; do
+      c="$(grep -cE "^[^ ]+ $n $o\$" "$1" || true)"
+      [ "$c" = 1 ] || echo "namespace $n: $o is rendered by $c releases, want one"
+    done
+    [ "$2" != primary ] || grep -qxE "[^ ]+ $n push:vault-$B" "$1" || echo "namespace $n: no PushSecret into the peer's store, so the case proves nothing"
+  done
+}
+for role in primary secondary; do
+  for retired in false true; do
+    objects "$role" "$retired" > "$TMP/objects-$role-$retired"
+    faults="$(judge "$TMP/objects-$role-$retired" "$role")"
+    if [ -z "$faults" ]; then pass "S8 $role, owner logins retired=$retired: each pushing namespace holds its reader and the CA once"
+    else echo "  FAIL  S8 $role, owner logins retired=$retired"; echo "    ${faults//$'\n'/$'\n'    }"; FAIL=1; fi
+  done
+done
+grep -v '^bp-postgres-shared ' "$TMP/objects-primary-true" > "$TMP/without" || true
+judge "$TMP/without" primary > "$TMP/without.faults"
+if grep -qxF "namespace shared-data: eso-reader is rendered by 0 releases, want one" "$TMP/without.faults"; then pass "S8 vacuity: shared-data without slot 16a is found"
+else echo "  FAIL  S8 vacuity: shared-data without slot 16a is not found"; FAIL=1; fi
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-external-secrets-stores peer stores"; exit 1; fi
 echo "PASS: bp-external-secrets-stores — one store per peer region, contract-matched with bp-openbao"

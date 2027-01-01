@@ -54,7 +54,7 @@ got="$(yq '.spec.versions[0].schema.openAPIV3Schema.properties.spec | [
 want="binding path string boolean false integer 0 0 255 1 !(self.versioning && self.retentionDays > 0)"
 [ "$got" = "$want" ] || fail "the bounds of spec are '$got', want '$want'"
 got="$(yq '.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.binding.properties.path.pattern' "$TMP/crd.yaml")"
-want='^mounted/data/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/shared/binding-[a-z][a-z0-9-]{0,30}/e[1-9][0-9]*$'
+want='^mounted/data/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/(shared|backup)/binding-[a-z][a-z0-9-]{0,30}/e[1-9][0-9]*$'
 [ "$got" = "$want" ] || fail "the pattern of the binding path is '$got', want '$want'"
 echo "  PASS"
 
@@ -107,8 +107,9 @@ refused "$(rep a 64)" "{\"binding\":{\"path\":\"$P\"}}" "metadata.name: Too long
 refused no-binding '{}' "spec.binding: Required value"
 refused no-path '{"binding":{}}' "spec.binding.path: Required value"
 # The pattern: the mount mounted and its data/, a namespace of DNS-label
-# shape and at most 63, the class shared, binding- and an alias that starts
+# shape and at most 63, the class shared or backup, binding- and an alias that starts
 # with a letter, at most 31, then an epoch from e1.
+bucket of-a-backup '{"binding":{"path":"mounted/data/o1/backup/binding-media/e1"}}' | k create -f -
 refused other-mount '{"binding":{"path":"secret/data/o1/shared/binding-media/e1"}}' "spec.binding.path in body should match"
 refused no-data '{"binding":{"path":"mounted/o1/shared/binding-media/e1"}}' "spec.binding.path in body should match"
 refused bad-namespace '{"binding":{"path":"mounted/data/O1/shared/binding-media/e1"}}' "spec.binding.path in body should match"

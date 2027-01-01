@@ -1,0 +1,101 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-arsvp
+  annotations:
+    # No build publishes the image yet. The commit that ships the build removes this line and makes
+    # the Blueprint `listed`.
+    catalyst.openova.io/image-state: not-built
+spec:
+  version: 0.1.0
+  class: application
+  lifecycle: experimental
+  # Not for sale: no price is set.
+  storefront:
+    sold: false
+  visibility: unlisted
+  card:
+    title: ARSVP
+    summary: Clean pages for the ARSVP reading extension, also where its own clean-up fails.
+    description: >-
+      ARSVP is a browser extension that shows a page as an adaptive reading stream, word for word.
+      This is its helper on the server. When the extension cannot tell the article from the menus and
+      adverts around it, the helper asks a language model which blocks of the page are not the
+      article. It answers with numbers, never with text, so the author's words cannot change. Each
+      reader signs in with an account of the Organization and has a number of pages a day.
+      While the Organization has no sign-in realm, every page is refused.
+    tags: [reading, accessibility, browser-extension]
+    icon: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect x='4' y='4' width='120' height='120' rx='28' fill='%230f1115'/%3E%3Cpath d='M64 26v12M64 90v12' stroke='%23e6e6e6' stroke-width='7' stroke-linecap='round'/%3E%3Crect x='38' y='55' width='64' height='18' rx='9' fill='%237aa7ff'/%3E%3Crect x='17' y='59' width='14' height='10' rx='5' fill='%237aa7ff'/%3E%3C/svg%3E"
+  owner:
+    team: arsvp
+    contact: catalyst@openova.io
+  # One Pod: the daily counts, the kept answers and the limit of running model calls live in its memory.
+  topology:
+    supported: [singleton]
+    defaults:
+      single-region: singleton
+      multi-region: singleton
+  # It answers the model calls behind the platform's model gateway. Every Sovereign has it already.
+  depends:
+    - blueprint: bp-axon
+  manifests:
+    chart: bp-arsvp
+  # The extension calls this address. There is no page behind it for a person to open.
+  endpoints:
+    - name: api
+      hostnameTemplate: '{{.AppName}}.{{.OrgDomain}}'
+      port: 443
+      protocol: https
+      tls: true
+      visibility: public
+      launchDefault: false
+      ssoEnabled: false
+  sso:
+    realm: '{{.OrgSlug}}'
+    protocolMapper: oidc
+    waitForRealm: true
+  # What an Organization may set. The image's registry, the readers' realm and the extensions' ids are left
+  # out on purpose: they decide whose image runs and who gets a sign-in client.
+  configSchema:
+    type: object
+    additionalProperties: false
+    properties:
+      modelKey:
+        type: object
+        title: Key of the model gateway
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            title: The key is stored
+            description: Switch it on after a sovereign-admin issued the key for this Application. Before that the Application would not start. While it is off, no page is sent to a model.
+            default: false
+          name:
+            type: string
+            title: Name of the key
+            description: The name under which a sovereign-admin issued the key. Have a new key issued first, then change the name. The Application starts anew with it, and stays away while the key is not there.
+            pattern: '^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$'
+            default: arsvp
+      model:
+        type: object
+        title: Language model
+        additionalProperties: false
+        properties:
+          alias:
+            type: string
+            title: Model
+            description: The model gateway's name for the model. A small, fast one is enough.
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+            default: agent-fast
+      limits:
+        type: object
+        title: Limits
+        additionalProperties: false
+        properties:
+          pagesPerDay:
+            type: integer
+            title: Pages per reader and day
+            description: Only pages that are sent to the model count.
+            minimum: 0
+            maximum: 100000
+            default: 20

@@ -336,12 +336,12 @@ func TestAttributesEqual(t *testing.T) {
 
 func TestLastSlashIndex(t *testing.T) {
 	cases := map[string]int{
-		"/acme":      0,
-		"/acme/sub":  5,
-		"acme":       -1,
-		"":           -1,
-		"/":          0,
-		"a/b/c":      3,
+		"/acme":     0,
+		"/acme/sub": 5,
+		"acme":      -1,
+		"":          -1,
+		"/":         0,
+		"a/b/c":     3,
 	}
 	for in, want := range cases {
 		if got := lastSlashIndex(in); got != want {

@@ -15,6 +15,8 @@
 #     versioning: false                         context field of object-storage v1
 #     objectLock: false                         own field of this chart, true needs versioning: true
 #     retentionDays: 0                          context field; 0 = objects never expire
+#     bucketOf: <alias>                         own field of this chart: a second key, no bucket
+#     writePrefix: <name>/                      own field of this chart, only with bucketOf
 #
 # objectLock: true makes the bucket with S3 Object Lock, so an object put with a retain-until instant
 # in compliance mode cannot have its version deleted or its retention shortened through S3 before
@@ -24,8 +26,15 @@
 # consumer, so that the consumer's Pods roll to the new bucket's binding and do not go on with the
 # old one until the Secrets Store driver's next hourly read. The Job reads the lock back and fails when
 # the bucket does not hold it; it never locks a bucket it finds, as the objects already in it would
-# hold no lock. The key of the Context needs no further action: Write
-# covers the retention of a put. No default retention is set; the writer sends it with each object.
+# hold no lock. The key of such a Context may also set the retention of its objects (action
+# PutObjectRetention); a key made before gets that action at the next run and stays the same key.
+# No default retention is set; the writer sends it with each object.
+#
+# bucketOf and writePrefix give a second program of the same consumer a key of its own: the Context makes
+# no bucket, its key reads the whole bucket of the consumer's Context with the alias bucketOf and writes
+# only the keys that begin with writePrefix; where that bucket has the lock, the key may set the retention
+# of the objects under writePrefix and of no other. That Context must be in this release; versioning,
+# objectLock and retentionDays belong to it and are refused here.
 buckets: []
 
 # The Organizations' Contexts on this shared instance: <Organization> -> <consumer namespace> ->
@@ -54,7 +63,7 @@ seaweedfs:
   # PEM bundle written as ca.crt; empty while the endpoint is HTTP.
   caBundle: ""
   # The kit's SeaweedFS image: weed shell and curl.
-  image: harbor.openova.io/proxy-dockerhub/chrislusf/seaweedfs:4.22
+  image: harbor.openova.io/proxy-dockerhub/chrislusf/seaweedfs:4.59
 
 openbao:
   # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).

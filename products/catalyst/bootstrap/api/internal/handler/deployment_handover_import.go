@@ -98,7 +98,7 @@ func (h *Handler) HandleDeploymentImport(w http.ResponseWriter, r *http.Request)
 	// The record arrives after the hand-over, where the post-back bearer has
 	// ended (see bearerHashOf).
 	rec.KubeconfigBearerHash = ""
-	rec.Installation = nil // the parent's own bookkeeping
+	rec.Installation, rec.KeysSealed = nil, false // the parent's own bookkeeping
 
 	if err := h.store.Save(rec); err != nil {
 		h.log.Error("deployment-import: store.Save failed",

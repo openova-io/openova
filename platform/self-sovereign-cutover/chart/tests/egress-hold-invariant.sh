@@ -116,7 +116,8 @@ run_apply_block() {
     sh -c "${SHELL_OPTS}
 DEFAULT_DENY_EGRESS=true
 POLICY_APPLIED=\"\"
-$(sed 's|/work/egress-deny.yaml|'"${TMP}"'/work/egress-deny.yaml|g' "${block}")
+$(sed -n '/^ *long() {$/,/^ *}$/p' "${TMP}/render.yaml")
+$(sed 's|/work/|'"${TMP}"'/work/|g' "${block}")
 echo \"POLICY_APPLIED=[\${POLICY_APPLIED}]\"" ) 2>&1
 }
 
@@ -316,6 +317,14 @@ if [ "${PV_RC}" -eq 0 ] && grep -q 'sovereignty proof PASSED' <<<"${PV_OUT}"; th
   pass "mutation control: the PRE-FIX verdict does print PASSED on an empty POLICY_APPLIED — Case 6 can fail"
 else
   fail "mutation control did NOT reproduce the pre-fix false PASS (rc=${PV_RC}) — Case 6 may be untestable: ${PV_OUT}"
+fi
+
+echo "Case: the proof shows catalyst-api a token made for its organization routes"
+if grep -q -- '--token-file /var/run/secrets/catalyst-api/token' "${TMP}/render.yaml" &&
+  grep -c -e '- {name: catalyst-api-token, projected: .*serviceAccountToken: {audience: catalyst-organizations, ' "${TMP}/render.yaml" >/dev/null; then
+  pass "the step reads a projected token of the audience catalyst-organizations"
+else
+  fail "the step does not read a projected token of the audience catalyst-organizations"
 fi
 
 echo

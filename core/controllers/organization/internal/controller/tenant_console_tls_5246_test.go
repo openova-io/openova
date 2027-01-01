@@ -263,7 +263,7 @@ func newMultiRegionFixture(t *testing.T, withMesh, withBridge bool, regionListen
 		}
 	}
 
-	// Peer region: apex pair on 9443/9080 — deliberately DIFFERENT from the
+	// Peer region: apex pair on 443/80 — deliberately DIFFERENT from the
 	// host so the per-Org port must be derived from the region being written.
 	peer := newRegionCluster(t, regionListeners)
 
@@ -397,7 +397,7 @@ func certRefName(t *testing.T, l map[string]any) string {
 func TestConsoleOrgListener_LandsInEverySecondaryRegion_5246(t *testing.T) {
 	// The peer region starts with its apex pair ONLY — the live hw292 region-B
 	// shape for a live Org.
-	f := newMultiRegionFixture(t, true, true, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, true, true, regionGatewayListeners(443, 80))
 
 	if _, err := f.r.reconcileTenantConsoleTLS(context.Background(), f.org); err != nil {
 		t.Fatalf("reconcileTenantConsoleTLS: %v", err)
@@ -414,8 +414,8 @@ func TestConsoleOrgListener_LandsInEverySecondaryRegion_5246(t *testing.T) {
 	}
 	// The port must come from the region being written, not from the host's
 	// apex pair — the two regions run different apex ports in this fixture.
-	if got, _ := listenerPort(https); got != 9443 {
-		t.Errorf("secondary region %s listener port = %d, want 9443 (that region's own apex console-https port; the console ELB forwards to nothing else)", secondaryRegionKey, got)
+	if got, _ := listenerPort(https); got != 443 {
+		t.Errorf("secondary region %s listener port = %d, want 443 (that region's own apex console-https port; the console ELB forwards to nothing else)", secondaryRegionKey, got)
 	}
 	if got := certRefName(t, https); got != f.names.CertName {
 		t.Errorf("secondary region %s listener certificateRef = %q, want %q", secondaryRegionKey, got, f.names.CertName)
@@ -424,8 +424,8 @@ func TestConsoleOrgListener_LandsInEverySecondaryRegion_5246(t *testing.T) {
 	if httpL == nil {
 		t.Fatalf("secondary region %s carries no %s listener", secondaryRegionKey, f.names.HTTPName)
 	}
-	if got, _ := listenerPort(httpL); got != 9080 {
-		t.Errorf("secondary region %s HTTP listener port = %d, want 9080", secondaryRegionKey, got)
+	if got, _ := listenerPort(httpL); got != 80 {
+		t.Errorf("secondary region %s HTTP listener port = %d, want 80", secondaryRegionKey, got)
 	}
 
 	// CONTROL — the same probe against a name that was never written must
@@ -472,13 +472,46 @@ func TestConsoleOrgListener_LandsInEverySecondaryRegion_5246(t *testing.T) {
 	if changed {
 		t.Errorf("second pass reported changed=true on a converged 2-region Sovereign — the fan-out is not idempotent")
 	}
+
+	// The peer region's copy goes on into the Organization's namespace there. A
+	// copy written before that rule gets it without a renewal, and a renewed
+	// certificate reaches the region with it.
+	const auto = "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"
+	key := client.ObjectKey{Namespace: consoleTLSDefaultCertNamespace, Name: f.names.CertName}
+	if got := mirrored.Annotations[auto]; got != f.names.Slug {
+		t.Errorf("mirrored TLS Secret is copied into namespace %q, want %q", got, f.names.Slug)
+	}
+	mirrored.Annotations = nil
+	if err := f.region.Update(context.Background(), mirrored); err != nil {
+		t.Fatalf("take the annotations off: %v", err)
+	}
+	for _, crt := range []string{"CERT-BYTES", "RENEWED-BYTES"} {
+		issued := &corev1.Secret{}
+		if err := f.r.Get(context.Background(), key, issued); err != nil {
+			t.Fatalf("read the issued Secret: %v", err)
+		}
+		issued.Data["tls.crt"] = []byte(crt)
+		if err := f.r.Update(context.Background(), issued); err != nil {
+			t.Fatalf("renew: %v", err)
+		}
+		if _, err := f.r.reconcileTenantConsoleTLS(context.Background(), f.org); err != nil {
+			t.Fatalf("pass with %s: %v", crt, err)
+		}
+		got := &corev1.Secret{}
+		if err := f.region.Get(context.Background(), key, got); err != nil {
+			t.Fatalf("read the copy: %v", err)
+		}
+		if string(got.Data["tls.crt"]) != crt || got.Annotations[auto] != f.names.Slug {
+			t.Errorf("copy holds %q for namespace %q, want %q for %q", got.Data["tls.crt"], got.Annotations[auto], crt, f.names.Slug)
+		}
+	}
 }
 
 // ── 2. an unconverged secondary region holds the Org back ────────────────────
 
 func TestVerifyProvisioned_SecondaryRegionMissingListenerIsNotProvisioned_5246(t *testing.T) {
 	// Peer region carries its apex pair only — the pair for this Org is absent.
-	f := newMultiRegionFixture(t, true, true, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, true, true, regionGatewayListeners(443, 80))
 	// Host region IS converged: write the pair there and publish status.
 	if _, err := f.r.ensureConsoleOrgListener(context.Background(), f.r.Client, f.names); err != nil {
 		t.Fatalf("seed host listener: %v", err)
@@ -516,7 +549,7 @@ func TestVerifyProvisioned_SecondaryRegionMissingListenerIsNotProvisioned_5246(t
 
 func TestConsoleRegionTargets_MeshedRegionWithNoKubeconfigIsUnwired_5246(t *testing.T) {
 	// Mesh declares a remote cluster; nothing is wired to reach it.
-	f := newMultiRegionFixture(t, true, false, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, true, false, regionGatewayListeners(443, 80))
 
 	res := f.r.consoleRegionTargets(context.Background())
 	if len(res.Targets) != 1 || !res.Targets[0].Host {
@@ -539,7 +572,7 @@ func TestConsoleRegionTargets_MeshedRegionWithNoKubeconfigIsUnwired_5246(t *test
 	// CONTROL — a genuine SINGLE-region Sovereign has no ClusterMesh Secret,
 	// declares zero remotes, and must stay completely clean. Without this the
 	// shortfall check would red-flag every single-region install.
-	single := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+	single := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 	sres := single.r.consoleRegionTargets(context.Background())
 	if len(sres.Unwired) != 0 || len(sres.Unreachable) != 0 {
 		t.Fatalf("control failed: a single-region Sovereign reported unwired=%v unreachable=%v", sres.Unwired, sres.Unreachable)
@@ -557,7 +590,7 @@ func TestConsoleRegionTargets_MeshedRegionWithNoKubeconfigIsUnwired_5246(t *test
 // ── 4. teardown strips the pair in every region ──────────────────────────────
 
 func TestTeardownConsoleTLS_StripsListenerInEveryRegion_5246(t *testing.T) {
-	f := newMultiRegionFixture(t, true, true, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, true, true, regionGatewayListeners(443, 80))
 	if _, err := f.r.reconcileTenantConsoleTLS(context.Background(), f.org); err != nil {
 		t.Fatalf("converge: %v", err)
 	}

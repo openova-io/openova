@@ -8,27 +8,27 @@
 // object (HelmRelease, Kustomization, GitRepository, OCIRepository,
 // HelmRepository, HelmChart) — with three capabilities:
 //
-//   GET  /api/v1/deployments/{depId}/reconcilers
-//        → list with live status + last-reconcile + message + revision +
-//          suspended flag + the controller that owns each kind.
+//	GET  /api/v1/deployments/{depId}/reconcilers
+//	     → list with live status + last-reconcile + message + revision +
+//	       suspended flag + the controller that owns each kind.
 //
-//   GET  /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/logs
-//        → page the owning controller's logs (helm-controller /
-//          kustomize-controller / source-controller) FILTERED to this
-//          object, mirroring the GET /actions/executions/{id}/logs shape.
+//	GET  /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/logs
+//	     → page the owning controller's logs (helm-controller /
+//	       kustomize-controller / source-controller) FILTERED to this
+//	       object, mirroring the GET /actions/executions/{id}/logs shape.
 //
-//   POST /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/{action}
-//        action ∈ {reconcile, suspend, resume}:
-//          reconcile → annotate reconcile.fluxcd.io/requestedAt=<RFC3339>,
-//                      plus …/forceAt and …/resetAt with the SAME token on a
-//                      HelmRelease so an exhausted install actually retries
-//                      (#6795 — requestedAt alone is a no-op on Stalled=
-//                      RetriesExceeded)
-//          suspend, resume → 409 managed-by-git: Git owns spec.suspend
-//        reconcile is an operation, audited before and after it, via the
-//        IN-CLUSTER DYNAMIC CLIENT only — NEVER a shell-out
-//        (PRINCIPLES #61). Owner-checked (404 cross-tenant) + RBAC-gated to
-//        operator tier (403 otherwise), the SAME gate jobs_retry.go uses.
+//	POST /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/{action}
+//	     action ∈ {reconcile, suspend, resume}:
+//	       reconcile → annotate reconcile.fluxcd.io/requestedAt=<RFC3339>,
+//	                   plus …/forceAt and …/resetAt with the SAME token on a
+//	                   HelmRelease so an exhausted install actually retries
+//	                   (#6795 — requestedAt alone is a no-op on Stalled=
+//	                   RetriesExceeded)
+//	       suspend, resume → 409 managed-by-git: Git owns spec.suspend
+//	     reconcile is an operation, audited before and after it, via the
+//	     IN-CLUSTER DYNAMIC CLIENT only — NEVER a shell-out
+//	     (PRINCIPLES #61). Owner-checked (404 cross-tenant) + RBAC-gated to
+//	     operator tier (403 otherwise), the SAME gate jobs_retry.go uses.
 package handler
 
 import (
@@ -62,12 +62,12 @@ const (
 	maxReconcilerLogTail     = 5000
 )
 
-// resolveReconcilerDeployment loads + ownership-gates the deployment for a
-// reconciler-management request. Returns the Deployment, or nil after
-// having already written the 404/403 response. Mirrors the RetryJob lookup
-// (chrootEnsureDeployment first so the Sovereign-side catalyst-api serves
-// its imported deployment by id).
-func (h *Handler) resolveReconcilerDeployment(w http.ResponseWriter, r *http.Request, depID string) *Deployment {
+// resolveReconcilerDeployment loads the deployment for a reconciler request
+// and asks admit: readableHere for a read, checkOwnership for an action. Nil
+// means the 404/403 is written. Mirrors the RetryJob lookup: a Sovereign's
+// catalyst-api serves its imported deployment by id (chrootEnsureDeployment).
+func (h *Handler) resolveReconcilerDeployment(w http.ResponseWriter, r *http.Request, depID string,
+	admit func(*Handler, http.ResponseWriter, *http.Request, *Deployment) bool) *Deployment {
 	dep := h.chrootEnsureDeployment(depID)
 	if dep == nil {
 		if val, ok := h.deployments.Load(depID); ok {
@@ -78,7 +78,7 @@ func (h *Handler) resolveReconcilerDeployment(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment not found"})
 		return nil
 	}
-	if !h.checkOwnership(w, r, dep) {
+	if !admit(h, w, r, dep) {
 		return nil // 404 already written
 	}
 	return dep
@@ -96,7 +96,7 @@ func (h *Handler) ListReconcilers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing-depId"})
 		return
 	}
-	dep := h.resolveReconcilerDeployment(w, r, depID)
+	dep := h.resolveReconcilerDeployment(w, r, depID, readableHere)
 	if dep == nil {
 		return
 	}
@@ -170,7 +170,7 @@ func (h *Handler) ReconcilerAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dep := h.resolveReconcilerDeployment(w, r, depID)
+	dep := h.resolveReconcilerDeployment(w, r, depID, (*Handler).checkOwnership)
 	if dep == nil || refuseReleased(w, dep) {
 		return
 	}
@@ -293,7 +293,7 @@ func (h *Handler) GetReconcilerLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dep := h.resolveReconcilerDeployment(w, r, depID)
+	dep := h.resolveReconcilerDeployment(w, r, depID, readableHere)
 	if dep == nil {
 		return
 	}

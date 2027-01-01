@@ -307,10 +307,24 @@ type WipeResult struct {
 	VerifiedZeroOrphans bool
 
 	// DisksLeft is true when the adapter knows of a disk of the deployment
-	// that still stands after its destroy, or could not look for one. Errors
+	// that still stands after its destroy, or of a scaling group or launch
+	// template of its node pools, or could not look for one. Errors
 	// says which. The deployment's record then stays, so that a repeated wipe
 	// can finish. An adapter without a verification sets it all the same.
 	DisksLeft bool
+
+	// NotEmpty is true when the adapter read the account after its destroy and
+	// did not find it empty of the deployment: something still stands, or a kind
+	// could not be listed. The deployment's record then stays as well. An adapter
+	// that does not read the account leaves it false.
+	NotEmpty bool
+
+	// KindsRead are the kinds of resources the adapter listed in the account
+	// after its destroy, each list answered. KindsNotRead are the kinds it makes
+	// and did not list then, or whose list failed. The report of a wipe names
+	// both, and a destroy after which nothing was read closes no record.
+	KindsRead    []string
+	KindsNotRead []string
 
 	// WipedAt — wall-clock timestamp the Wipe call returned.
 	WipedAt time.Time
@@ -348,10 +362,13 @@ type LeftoverLister interface {
 }
 
 // LeftoverSpec names the wiped deployment. Creds is the credential bag of
-// its cloud account; each adapter documents the keys it reads.
+// its cloud account; each adapter documents the keys it reads. CloudRegion is
+// the cloud's own name of the region the deployment ran in, for a cloud whose
+// address does not come with the credentials.
 type LeftoverSpec struct {
 	DeploymentID  string
 	SovereignFQDN string
+	CloudRegion   string
 	Creds         ProviderCreds
 }
 
@@ -360,10 +377,12 @@ type LeftoverSpec struct {
 // wiped deployment left (never nil). NotCounted names, sorted, what looks
 // abandoned but carries no identity of the deployment: it is for a person to
 // read and is no part of LeftoverCount. Note says what the listing could not
-// establish.
+// establish. Limit is the number of the kind that the account may hold, absent
+// when the cloud states none.
 type LeftoverKind struct {
 	Kind       string   `json:"kind"`
 	Used       int      `json:"used"`
+	Limit      *int     `json:"limit,omitempty"`
 	Leftovers  []string `json:"leftovers"`
 	NotCounted []string `json:"notThisDeploymentsNotCounted,omitempty"`
 	Note       string   `json:"note,omitempty"`
@@ -382,6 +401,13 @@ func (r *LeftoverReport) LeftoverCount() int {
 		n += len(k.Leftovers)
 	}
 	return n
+}
+
+// NodeCounter is an OPTIONAL extension: a provider that states which region id
+// and how many machines its module makes of one requested region. The module
+// decides both; a test of the adapter holds the two equal. Pure (no I/O).
+type NodeCounter interface {
+	RegionNodes(code, controlPlaneSize string, workers int) (regionID string, machines int)
 }
 
 // ServerInfo — one cloud-side server in the deployment's inventory.

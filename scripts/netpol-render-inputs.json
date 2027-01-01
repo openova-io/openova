@@ -116,6 +116,13 @@
       "agentPods.image.tag=v0.18.1"
     ]
   },
+  "products/agenity-hub/chart": {
+    "set": [
+      "httpRoute.hostnames[0]=hub.example.com",
+      "relay.publicAddress=203.0.113.10"
+    ],
+    "why": "bp-agenity-hub renders its ServiceAccount alone until a sovereign-admin names the hub's host name and the relay's public address."
+  },
   "products/continuum/chart": {
     "set": [
       "continuum.enabled=true",
@@ -158,5 +165,17 @@
   "platform/notification/chart": {
     "namespace": "notification",
     "why": "A platform chart (unlisted, tier empty: no Organization installs it) whose kit slot 13g comes in a later change; the namespace is the slot's. The change that adds the slot removes this entry."
+  },
+  "platform/nats-jetstream/chart": {
+    "set": [
+      "platformInstance=false",
+      "productInstance.servers=3",
+      "generatedSecrets.nats-client.delivery=mounted",
+      "generatedSecrets.nats-client.epoch=1",
+      "generatedSecrets.nats-client.scope=shared",
+      "generatedSecrets.nats-client.perRelease=true",
+      "generatedSecrets.nats-client.sharedAcrossRegions=false"
+    ],
+    "why": "The chart's network policy belongs to the instance of a product (ADR-0041); the platform's instance, the default form, renders none. Three servers render both of its rules."
   }
 }

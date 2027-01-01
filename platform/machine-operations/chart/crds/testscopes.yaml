@@ -40,9 +40,10 @@ spec:
             until when. Nothing is allowed by leaving a field out: a scope is off until it
             is enabled, it selects nothing with an empty selector, and it allows nothing
             after expiresAt. Each target gets its own Job, whose egress policy reaches only
-            that machine's address on the listed ports. The annotation
-            machines.openova.io/kill-requested-at stops every unfinished run of the scope at
-            once. Fields that are not listed here are dropped.
+            that machine's address on the listed ports. A kill, recorded in
+            status.killedAt, stops every unfinished run of the scope at once; the annotation
+            machines.openova.io/kill-requested-at asks for one too. Fields that are not
+            listed here are dropped.
           required: [spec]
           properties:
             apiVersion: {type: string}
@@ -155,7 +156,7 @@ spec:
                 killedAt:
                   type: string
                   format: date-time
-                  description: When the controller carried out the last kill of the scope.
+                  description: The time of the last kill of the scope, written by the kill route, or by the controller for a kill asked by the annotation.
                 resolvedTargets:
                   type: integer
                   format: int32

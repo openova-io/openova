@@ -246,13 +246,14 @@ render_step08() {
     --show-only templates/08-egress-block-test-job.yaml
 }
 
-# step08_roll <rendered file>: egress-block-test's roll_and_check_workload, verbatim, from its header
-# "<indent>roll_and_check_workload() {" to the first line "<indent>}" after it.
-step08_roll() {
-  awk -v h="roll_and_check_workload() {" '
+# step08_roll <rendered file>: egress-block-test's roll_and_check_workload and the function `long` it
+# waits with, verbatim, each from its header "<indent><name>() {" to the first line "<indent>}" after it.
+step08_roll() { step08_fn "$1" long && step08_fn "$1" roll_and_check_workload; }
+step08_fn() {
+  awk -v h="$2() {" '
     !f { s = $0; sub(/^ +/, "", s); if (s == h) { f = 1; ind = substr($0, 1, length($0) - length(s)) } }
     f { print } f && $0 == ind "}" { e = 1; exit } END { exit !e }' "$1" \
-    || { echo "the rendered step 08 $1 has no function roll_and_check_workload()" >&2; return 1; }
+    || { echo "the rendered step 08 $1 has no function $2()" >&2; return 1; }
 }
 
 # judge_pods <pods json> [<since, RFC 3339>]: one line per Pod that is not Running and Ready

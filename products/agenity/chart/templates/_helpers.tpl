@@ -387,9 +387,10 @@ agenity.toolIdentityRequest — the body the sidecar sends to
 POST /api/v1/internal/agent-tokens (docs/contracts/model-contract.md section
 2.2): the Organization, the agent and tier the default entry of
 agentTokens.callers admits for the account agenity, the life, the acting
-person when there is one, and the project of toolIdentity.project when it is
-set. With toolIdentity.readOnly the tier is viewer and there is no project. A
-project that is no name stops the render: left out, it would be no limit.
+person when there is one, and the project and the Environment of toolIdentity
+when they are set. With toolIdentity.readOnly the tier is viewer and there is
+neither. A project or an Environment that is no name stops the render: left
+out, a project would be no limit.
 */ -}}
 {{- define "agenity.toolIdentityRequest" -}}
 {{- $life := int .Values.toolIdentity.ttlSeconds -}}
@@ -398,6 +399,10 @@ project that is no name stops the render: left out, it would be no limit.
 {{- end -}}
 {{- if not (kindIs "bool" .Values.toolIdentity.readOnly) -}}
 {{- fail "toolIdentity.readOnly is true or false: any other word would leave the tools their writes" -}}
+{{- end -}}
+{{- $environment := .Values.toolIdentity.environment | default "" -}}
+{{- if or (not (kindIs "string" $environment)) (and $environment (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" (toString $environment)))) -}}
+{{- fail "toolIdentity.environment is the name of an Environment in quotes, or \"\" for the Organization's default one" -}}
 {{- end -}}
 {{- $project := .Values.toolIdentity.project -}}
 {{- if not (kindIs "string" $project) -}}
@@ -410,6 +415,7 @@ project that is no name stops the render: left out, it would be no limit.
 {{- $person := include "agenity.actingPerson" . -}}
 {{- if $person -}}{{- $_ := set $body "actingPerson" $person -}}{{- end -}}
 {{- if and $project (not .Values.toolIdentity.readOnly) -}}{{- $_ := set $body "project" $project -}}{{- end -}}
+{{- if and $environment (not .Values.toolIdentity.readOnly) -}}{{- $_ := set $body "environment" $environment -}}{{- end -}}
 {{- $body | toJson -}}
 {{- end -}}
 

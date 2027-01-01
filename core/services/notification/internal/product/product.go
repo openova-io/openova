@@ -62,14 +62,15 @@ func (p *Postgres) Rename(ctx context.Context, c caller.Caller, name string) err
 		return ErrInvalidName
 	}
 	return p.registered(ctx, c, func(tx *sql.Tx, now time.Time) error {
-		_, err := tx.ExecContext(ctx, `UPDATE product_callers SET display_name = $2, updated_at = $3
-			WHERE id = $1 AND display_name <> $2`, c.ID, name, now)
+		_, err := tx.ExecContext(ctx, `UPDATE product_callers SET display_name = $2, named_at = $3,
+			updated_at = CASE WHEN display_name = $2 THEN updated_at ELSE $3 END
+			WHERE id = $1`, c.ID, name, now)
 		return err
 	})
 }
 
-// Put registers a type or its next version. The same definition again changes
-// nothing.
+// Put registers a type or its next version. The same definition again only
+// confirms it, so that the deletion of an older Organization leaves it.
 func (p *Postgres) Put(ctx context.Context, c caller.Caller, name string, definition []byte) error {
 	if _, err := catalogue.NewProduct(c.Organization(), name, definition); err != nil {
 		return err
@@ -78,7 +79,12 @@ func (p *Postgres) Put(ctx context.Context, c caller.Caller, name string, defini
 		var same bool
 		err := tx.QueryRowContext(ctx, `SELECT definition = $3::jsonb FROM notice_types
 			WHERE caller_id = $1 AND name = $2 AND retired_at IS NULL`, c.ID, name, string(definition)).Scan(&same)
-		if same || (err != nil && !errors.Is(err, sql.ErrNoRows)) {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if same {
+			_, err := tx.ExecContext(ctx, `UPDATE notice_types SET confirmed_at = $3
+				WHERE caller_id = $1 AND name = $2 AND retired_at IS NULL`, c.ID, name, now)
 			return err
 		}
 		if err := retire(ctx, tx, c.ID, name, now, nil); err != nil {
@@ -98,8 +104,8 @@ func (p *Postgres) Put(ctx context.Context, c caller.Caller, name string, defini
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO notice_types (id, caller_id, name, definition, created_at)
-			VALUES ($1, $2, $3, $4::jsonb, $5)`, id, c.ID, name, string(definition), now)
+		_, err = tx.ExecContext(ctx, `INSERT INTO notice_types (id, caller_id, name, definition, created_at, confirmed_at)
+			VALUES ($1, $2, $3, $4::jsonb, $5, $5)`, id, c.ID, name, string(definition), now)
 		return err
 	})
 }
@@ -169,9 +175,10 @@ func (p *Postgres) read(ctx context.Context, c caller.Caller, only *string) ([]T
 // registered runs do with the caller's row in place. The lock makes the
 // registrations of one Organization wait for each other, so the limits hold.
 //
-// A caller holds one of the places with a type in use, and for an hour after
-// its last type or its name: without the hour, ever new service accounts would
-// give more quota. A version that only a notice still needs holds no place.
+// A caller holds one of the places with a type in use or a sender domain, and
+// for an hour after its last type or its name: without the hour, ever new
+// service accounts would give more quota. A version that only a notice still
+// needs holds no place.
 func (p *Postgres) registered(ctx context.Context, c caller.Caller, do func(*sql.Tx, time.Time) error) error {
 	organization := c.Organization()
 	if organization == "" {
@@ -194,7 +201,8 @@ func (p *Postgres) registered(ctx context.Context, c caller.Caller, do func(*sql
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE id = $2) > 0, count(*) FILTER (WHERE id = $2 AND holds) > 0,
 				count(*) FILTER (WHERE id <> $2), count(*) FILTER (WHERE id <> $2 AND holds)
 			FROM (SELECT id, updated_at > $3 OR EXISTS (SELECT 1 FROM notice_types
-					WHERE caller_id = p.id AND (retired_at IS NULL OR retired_at > $3)) AS holds
+					WHERE caller_id = p.id AND (retired_at IS NULL OR retired_at > $3))
+				OR EXISTS (SELECT 1 FROM sender_domains WHERE caller_id = p.id) AS holds
 				FROM product_callers p WHERE organization = $1) callers`,
 			organization, c.ID, old).Scan(&known, &holds, &others, &holders); err != nil {
 			return err
@@ -204,13 +212,14 @@ func (p *Postgres) registered(ctx context.Context, c caller.Caller, do func(*sql
 		}
 		if !known && others >= maxCallers {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM product_callers p WHERE organization = $1 AND updated_at <= $2
-				AND NOT EXISTS (SELECT 1 FROM notice_types WHERE caller_id = p.id)`, organization, old); err != nil {
+				AND NOT EXISTS (SELECT 1 FROM notice_types WHERE caller_id = p.id)
+				AND NOT EXISTS (SELECT 1 FROM sender_domains WHERE caller_id = p.id)`, organization, old); err != nil {
 				return err
 			}
 		}
 		if !known {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO product_callers (id, organization, display_name, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, $4)`, c.ID, organization, c.DisplayName, now); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO product_callers (id, organization, display_name, created_at, updated_at, named_at)
+				VALUES ($1, $2, $3, $4, $4, $4)`, c.ID, organization, c.DisplayName, now); err != nil {
 				return err
 			}
 		}

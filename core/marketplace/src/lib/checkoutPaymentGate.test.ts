@@ -7,7 +7,9 @@
 // page itself is mounted in src/components/checkoutPayment.test.ts.
 
 import { describe, it, expect } from 'vitest';
-import { baisaFromMicro, creditCoversOrder, missingBaisa, paymentProblem, voucherNeededMessage, type Voucher } from './checkoutPaymentGate';
+import type { QuoteResponse } from './api';
+import { anotherCreditCurrency } from './checkoutAttempt';
+import { baisaFromMicro, creditCoversOrder, creditCurrencyProblem, missingBaisa, paymentProblem, voucherNeededMessage, type Voucher } from './checkoutPaymentGate';
 
 /** A priced order, in baisa — mirrors the funnel's unit. */
 const ORDER = 4_490;
@@ -106,5 +108,34 @@ describe('the voucher-needed sentence', () => {
     for (const word of ['card', 'stripe', 'apple pay', 'visa', 'mastercard']) {
       expect(msg).not.toContain(word);
     }
+  });
+});
+
+describe('checkout payment gate — credit is kept in one currency', () => {
+  const quote = (currency: string, amount_baisa = ORDER, overage_mode = 'capped') =>
+    ({ currency, amount_baisa, overage_mode }) as QuoteResponse;
+
+  it('an offer in the currency of the credit is no problem, in whatever case its code is written', () => {
+    for (const code of ['OMR', 'omr', ' Omr ']) expect(creditCurrencyProblem(quote(code), 'OMR')).toBeNull();
+    expect(creditCurrencyProblem(null, 'OMR')).toBeNull();
+  });
+
+  it('an offer in another currency: the sentence names both', () => {
+    expect(creditCurrencyProblem(quote('USD'), 'OMR')).toContain('priced in USD, but your credit is kept in OMR');
+  });
+
+  it('an order that costs nothing takes no credit, but the usage of a grow order does', () => {
+    expect(creditCurrencyProblem(quote('USD', 0), 'OMR')).toBeNull();
+    expect(creditCurrencyProblem(quote('USD', 0, 'grow'), 'OMR')).not.toBeNull();
+  });
+
+  it("only billing's own answer says which currency the credit is kept in", () => {
+    const answer = (status: number, body: unknown) => ({ status, body: JSON.stringify(body) });
+    const body = { code: 'credit-currency', credit_currency: 'OMR', quote: quote('USD') };
+    expect(anotherCreditCurrency(answer(409, body))).toEqual({ quote: quote('USD'), creditCurrency: 'OMR' });
+    expect(anotherCreditCurrency(answer(402, body))).toBeNull();
+    expect(anotherCreditCurrency(answer(409, { ...body, code: 'total-changed' }))).toBeNull();
+    expect(anotherCreditCurrency(answer(409, { code: 'credit-currency' }))).toBeNull();
+    expect(anotherCreditCurrency({ status: 409, body: 'no JSON' })).toBeNull();
   });
 });

@@ -47,11 +47,11 @@ import (
 
 // activityEntry is one element of status.activity[] (see file comment).
 type activityEntry struct {
-	ID         string
-	Phase      string
-	Member     string
-	State      string
-	StartedAt  string
+	ID        string
+	Phase     string
+	Member    string
+	State     string
+	StartedAt string
 	// Transition — the transition record id (Continuum), so each move is
 	// its own Jobs group; empty for pre-#7067 entries (one group per object).
 	Transition string

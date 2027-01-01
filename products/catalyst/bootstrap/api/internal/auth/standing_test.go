@@ -26,7 +26,7 @@ func (d *standingDesk) standing() *Standing {
 	st := NewStanding(func(_ context.Context, p Person) (string, error) {
 		d.asked = append(d.asked, p)
 		return d.refusal, d.err
-	})
+	}, nil)
 	st.now = func() time.Time { return d.clock }
 	return st
 }
@@ -161,7 +161,7 @@ func TestStanding_AsksOnceForManyRequests(t *testing.T) {
 	st := NewStanding(func(ctx context.Context, _ Person) (string, error) {
 		asked.Add(1)
 		return "", ctx.Err()
-	})
+	}, nil)
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
 	var wg sync.WaitGroup

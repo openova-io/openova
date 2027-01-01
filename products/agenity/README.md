@@ -25,6 +25,9 @@ Organization / Application / Blueprint canon.
 > own contract — the `chepherd run` CLI, the `CHEPHERD_*` env vars — is passed
 > through unchanged so the overlaid image keeps working. Only the product identity is rebranded.
 
+> **Workspaces in different places.** The meeting point that joins them, with its
+> relay, is a Blueprint of its own: [`products/agenity-hub`](../agenity-hub/).
+
 ## The journey this enables (UAT 218–223)
 
 1. A User, signed into their Org (passwordless 6-digit PIN), opens the
@@ -105,6 +108,7 @@ The rest is set by the platform or by an operator, in `chart/values.yaml`:
 | `toolIdentity.actingPerson` | `""` | The person the agent acts for; empty = the Organization's owner. |
 | `toolIdentity.readOnly` | `false` | `true`: the agents' tools read what the Organization has and change nothing (tier viewer, no acting person). |
 | `toolIdentity.project` | `""` | A project's name: the agents' tools create and change Applications of that project only. Empty = no limit: they create, and change none. `readOnly` wins over it. |
+| `toolIdentity.environment` | `""` | The one Environment the agents' tools change something in. Empty = the Organization's one Environment of its default type; with several of that type, name one. |
 | `agentPods.enabled` | `false` | Agents can have a Pod of their own. Needs a workspace image of Agenity 0.18.1 or later, and `agentPods.image.tag` with that release (`v0.18.1`). An install stops while the platform's admission rule `agent-pods` or its network rule `agent-pod-fence` is missing. |
 | `agentPods.name` | `""` | The program that creates these Pods, and its objects; empty = `<release>-pods`. Its account is `bp-agenity-pods` in every release, the one that the platform's admission rule names. |
 | `agentPods.ask.cpu`, `.memoryMiB` | `""`, `0` | What the cluster keeps for one agent. Empty = what the program asks by itself: `500m` and `1024`. A value needs a release of Agenity after 0.36.0. `500m` at most. |
@@ -247,9 +251,15 @@ Organization, the agent `agenity`, tier developer, a life of at most one hour
   `spec.owners` of the Organization object, read when the chart is installed,
   or `toolIdentity.actingPerson`). catalyst-api writes the claim
   `acting_person` only while that person holds admin or owner in the
-  Organization, read at every issue; only such a token may call
-  `create_application`. Without a person the token stays at developer and the
-  agent can read, not create.
+  Organization; only such a token may call `create_application`. It reads the
+  role again at every call with the token: the changes of the agent are refused
+  from the moment the person holds neither, and its reads too from the moment
+  the person is not in the Organization. Without a person the token stays at
+  developer and the agent can read, not create.
+- **The Environment.** The token names one Environment, and the agent creates
+  and changes Applications there only.
+- **The audit record.** Each change of an agent is in the audit record with the
+  agent, the person, the Environment and the identifier of the token.
 - **The project.** With `toolIdentity.project` the request names a project and
   catalyst-api writes the claim `project` into the token. The agent then
   creates Applications in that project (catalyst-api marks each with the label

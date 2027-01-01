@@ -31,26 +31,33 @@
 #   C7  the first op writes sys/policies/acl/openbao-config-admin with the
 #       policy text the self-initialisation writes; the second is
 #       `secrets-mount sys/mounts/secret` with a kv version 2 payload;
-#   C8  SEC-192 (shell, yq and jq): the default renders exactly seven producer
-#       identities: catalyst-api, whose policy has create + update on its five
+#   C8  SEC-192 (shell, yq and jq): the default renders exactly nine producer
+#       identities: catalyst-api, whose policy has create + update on its seven
 #       patterns and read + delete on their metadata and no read of a value,
 #       and whose role binds the catalyst-api service account with audience
 #       openbao, sso-bridge (SEC-344), the same on +/shared/sso-oidc/e1 for
 #       the bp-sso-bridge reconciler, binding (SVC-270), the same on
-#       +/shared/binding-* for the Jobs of bp-object-bucket (object-bucket of
+#       +/shared/binding-* and +/backup/binding-* (SEC-631, the bucket of a
+#       database's backup) for the Jobs of bp-object-bucket (object-bucket of
 #       seaweedfs), and organization-controller (CTL-126), the same on the
 #       robot tokens catalyst-system/sa/catalyst-api-cutover-driver/
-#       gitea-robot-*, and with gitClients.enabled (SVC-638, default off) a
-#       product's Git client +/sa/+/git-client-*, for
+#       gitea-robot-*, the realm registrars sso-bridge/sa/sso-bridge-reconciler/
+#       realm-registrar-* (ADR-0069), and with gitClients.enabled (SVC-638,
+#       default off) a product's Git client +/sa/+/git-client-*, for
 #       catalyst-organization-controller of
 #       catalyst-system, model-upstream-key (AIP-321), the same on
 #       model-gateway/sa/model-meter/upstream-key/e1 alone, for the Job
 #       model-meter-upstream-key of bp-model-gateway, never for the meter
 #       itself, and provider-opentofu (CLD-221), the same on
-#       +/shared/binding-* for the engine pod of every Workspace
-#       (provider-opentofu of crossplane-system), and release-sync-login
+#       the same two patterns for the engine pod of every Workspace
+#       (provider-opentofu of crossplane-system), release-sync-login
 #       (SOV-520), the same on flux-system/sa/release-sync/registry-login/e1
-#       alone, for the Job release-sync-login of bp-harbor; the simulation
+#       alone, for the Job release-sync-login of bp-harbor,
+#       notification-mail-login (ADR-0044), the same on
+#       notification/sa/notification/mail-login/e1 alone, and
+#       agent-snapshot-key (SEC-660), the same on catalyst-system/sa/
+#       catalyst-organization-controller/agent-snapshots/e1 alone, for the
+#       Job agent-snapshot-key of bp-kagent; the simulation
 #       back end's own policy and
 #       role axon-credential;
 #       an entry of `producers` renders its own pair and replaces the default,
@@ -374,16 +381,20 @@ for f in default nocapi; do
   check "C1 policy external-secrets-read ($f): reads sso/, catalyst/ and the apps prefix, denied the hand-over archive, its index and the parts below it, and catalyst/tofu/" \
     same_policy "$TMP/$f.yaml" external-secrets-read "$TMP/want-es-read.hcl"
 done
-producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'axon/sa/axon/model-credential/*' \
+producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'catalyst-system/sa/catalyst-api-cutover-driver/install-keys-*' \
+  'axon/sa/axon/model-credential/*' \
   'machine-ops/sa/+/enrol-*' 'vm-migration-system/sa/vm-migration-worker/source-*' '+/shared/user-*' '+/shared/model-key-*' > "$TMP/want-capi.hcl"
 producer_text '+/shared/binding-*' 'pack-x/sa/probe/binding-x/e1' > "$TMP/want-binding.hcl"
 producer_text '+/shared/sso-oidc/e1' > "$TMP/want-sso.hcl"
-producer_text '+/shared/binding-*' > "$TMP/want-object-bucket.hcl"
-producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' > "$TMP/want-org.hcl"
-producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' '+/sa/+/git-client-*' > "$TMP/want-org-git.hcl"
+producer_text '+/shared/binding-*' '+/backup/binding-*' > "$TMP/want-object-bucket.hcl"
+producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' \
+  'sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*' > "$TMP/want-org.hcl"
+producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' \
+  'sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*' '+/sa/+/git-client-*' > "$TMP/want-org-git.hcl"
 producer_text 'model-gateway/sa/model-meter/upstream-key/e1' > "$TMP/want-model-upstream.hcl"
 producer_text 'notification/sa/notification/mail-login/e1' > "$TMP/want-notification-mail.hcl"
 producer_text 'flux-system/sa/release-sync/registry-login/e1' > "$TMP/want-release-sync-login.hcl"
+producer_text 'catalyst-system/sa/catalyst-organization-controller/agent-snapshots/e1' > "$TMP/want-agent-snapshot-key.hcl"
 cat > "$TMP/want-axon.hcl" <<'EOF'
 path "mounted/data/axon/sa/axon/model-credential/*" {
   capabilities = ["create", "update", "read"]
@@ -394,7 +405,7 @@ path "mounted/metadata/axon/sa/axon/model-credential/*" {
 EOF
 "${R[@]}" --set-json 'producers=[{"name":"binding","serviceAccount":"binding-producer","namespace":"pack-x","paths":["+/shared/binding-*","pack-x/sa/probe/binding-x/e1"]}]' > "$TMP/binding.yaml"
 "${R[@]}" --set-json 'producers=[]' > "$TMP/noproducer.yaml"
-check "C8 producer-catalyst-api: create + update on its six patterns, read + delete on their metadata, update on their destroy/ (INF-460), no read" \
+check "C8 producer-catalyst-api: create + update on its seven patterns, read + delete on their metadata, update on their destroy/ (INF-460), no read" \
   same_policy "$TMP/default.yaml" producer-catalyst-api "$TMP/want-capi.hcl"
 check "C8 role producer-catalyst-api binds catalyst-api-cutover-driver of catalyst-system, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-catalyst-api '{"audience":"openbao","bound_service_account_names":["catalyst-api-cutover-driver"],"bound_service_account_namespaces":["catalyst-system"],"max_ttl":"1h","policies":["producer-catalyst-api"],"ttl":"15m"}'
@@ -402,15 +413,15 @@ check "C8 axon-credential: create, update and read on its own model-credential p
   same_policy "$TMP/default.yaml" axon-credential "$TMP/want-axon.hcl"
 check "C8 role axon-credential binds axon of axon, audience openbao, 15m / 15m" \
   same_role "$TMP/default.yaml" axon-credential '{"audience":"openbao","bound_service_account_names":["axon"],"bound_service_account_namespaces":["axon"],"max_ttl":"15m","policies":["axon-credential"],"ttl":"15m"}'
-check "C8 the default renders eight producer identities, catalyst-api, sso-bridge, binding, organization-controller, model-upstream-key, provider-opentofu, release-sync-login and notification-mail-login (sso-bridge: create + update on +/shared/sso-oidc/e1; role binds sso-bridge-reconciler of sso-bridge, audience openbao, 15m / 1h)" \
-  test "$(ops_named "$TMP/default.yaml" /producer-)" = "$(printf 'write sys/policies/acl/producer-catalyst-api\nwrite sys/policies/acl/producer-sso-bridge\nwrite sys/policies/acl/producer-binding\nwrite sys/policies/acl/producer-organization-controller\nwrite sys/policies/acl/producer-model-upstream-key\nwrite sys/policies/acl/producer-provider-opentofu\nwrite sys/policies/acl/producer-release-sync-login\nwrite sys/policies/acl/producer-notification-mail-login\nwrite auth/kubernetes/role/producer-catalyst-api\nwrite auth/kubernetes/role/producer-sso-bridge\nwrite auth/kubernetes/role/producer-binding\nwrite auth/kubernetes/role/producer-organization-controller\nwrite auth/kubernetes/role/producer-model-upstream-key\nwrite auth/kubernetes/role/producer-provider-opentofu\nwrite auth/kubernetes/role/producer-release-sync-login\nwrite auth/kubernetes/role/producer-notification-mail-login')" \
+check "C8 the default renders nine producer identities, catalyst-api, sso-bridge, binding, organization-controller, model-upstream-key, provider-opentofu, release-sync-login, notification-mail-login and agent-snapshot-key (sso-bridge: create + update on +/shared/sso-oidc/e1; role binds sso-bridge-reconciler of sso-bridge, audience openbao, 15m / 1h)" \
+  test "$(ops_named "$TMP/default.yaml" /producer-)" = "$(printf 'write sys/policies/acl/producer-catalyst-api\nwrite sys/policies/acl/producer-sso-bridge\nwrite sys/policies/acl/producer-binding\nwrite sys/policies/acl/producer-organization-controller\nwrite sys/policies/acl/producer-model-upstream-key\nwrite sys/policies/acl/producer-provider-opentofu\nwrite sys/policies/acl/producer-release-sync-login\nwrite sys/policies/acl/producer-notification-mail-login\nwrite sys/policies/acl/producer-agent-snapshot-key\nwrite auth/kubernetes/role/producer-catalyst-api\nwrite auth/kubernetes/role/producer-sso-bridge\nwrite auth/kubernetes/role/producer-binding\nwrite auth/kubernetes/role/producer-organization-controller\nwrite auth/kubernetes/role/producer-model-upstream-key\nwrite auth/kubernetes/role/producer-provider-opentofu\nwrite auth/kubernetes/role/producer-release-sync-login\nwrite auth/kubernetes/role/producer-notification-mail-login\nwrite auth/kubernetes/role/producer-agent-snapshot-key')" \
   -a "$(same_policy "$TMP/default.yaml" producer-sso-bridge "$TMP/want-sso.hcl" && echo y)" = y \
   -a "$(same_role "$TMP/default.yaml" producer-sso-bridge '{"audience":"openbao","bound_service_account_names":["sso-bridge-reconciler"],"bound_service_account_namespaces":["sso-bridge"],"max_ttl":"1h","policies":["producer-sso-bridge"],"ttl":"15m"}' && echo y)" = y
-check "C8 default producer-binding (SVC-270): create + update on +/shared/binding-*, read + delete on its metadata, update on its destroy/, no read" \
+check "C8 default producer-binding (SVC-270): create + update on +/shared/binding-* and +/backup/binding-*, read + delete on its metadata, update on its destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-binding "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-binding binds object-bucket of seaweedfs, the Jobs of bp-object-bucket, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-binding '{"audience":"openbao","bound_service_account_names":["object-bucket"],"bound_service_account_namespaces":["seaweedfs"],"max_ttl":"1h","policies":["producer-binding"],"ttl":"15m"}'
-check "C8 default producer-organization-controller (CTL-126): create + update on the robot tokens gitea-robot-* below catalyst-api's subtree, nothing else, read + delete on their metadata, update on their destroy/, no read" \
+check "C8 default producer-organization-controller (CTL-126): create + update on the robot tokens gitea-robot-* below catalyst-api's subtree and the realm registrars realm-registrar-* below the sso-bridge's (ADR-0069), nothing else, read + delete on their metadata, update on their destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-organization-controller "$TMP/want-org.hcl"
 check "C8 default role producer-organization-controller binds catalyst-organization-controller of catalyst-system, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-organization-controller '{"audience":"openbao","bound_service_account_names":["catalyst-organization-controller"],"bound_service_account_namespaces":["catalyst-system"],"max_ttl":"1h","policies":["producer-organization-controller"],"ttl":"15m"}'
@@ -422,7 +433,11 @@ check "C8 default producer-notification-mail-login (ADR-0044): create + update o
   same_policy "$TMP/default.yaml" producer-notification-mail-login "$TMP/want-notification-mail.hcl"
 check "C8 default role producer-notification-mail-login binds bp-stalwart-sovereign-setup of platform, the setup Job of the mail server, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-notification-mail-login '{"audience":"openbao","bound_service_account_names":["bp-stalwart-sovereign-setup"],"bound_service_account_namespaces":["platform"],"max_ttl":"1h","policies":["producer-notification-mail-login"],"ttl":"15m"}'
-check "C8 default producer-provider-opentofu (CLD-221): create + update on +/shared/binding-* and nothing else, read + delete on its metadata, update on its destroy/, no read" \
+check "C8 default producer-agent-snapshot-key (SEC-660): create + update on the key of the agent snapshots catalyst-system/sa/catalyst-organization-controller/agent-snapshots/e1 and nothing else, read + delete on its metadata, update on its destroy/, no read" \
+  same_policy "$TMP/default.yaml" producer-agent-snapshot-key "$TMP/want-agent-snapshot-key.hcl"
+check "C8 default role producer-agent-snapshot-key binds substrate-secrets-birth of ate-system, the Jobs of the agent platform, audience openbao, 15m / 1h" \
+  same_role "$TMP/default.yaml" producer-agent-snapshot-key '{"audience":"openbao","bound_service_account_names":["substrate-secrets-birth"],"bound_service_account_namespaces":["ate-system"],"max_ttl":"1h","policies":["producer-agent-snapshot-key"],"ttl":"15m"}'
+check "C8 default producer-provider-opentofu (CLD-221): create + update on +/shared/binding-* and +/backup/binding-* and nothing else, read + delete on its metadata, update on its destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-provider-opentofu "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-provider-opentofu binds provider-opentofu of crossplane-system, the engine pod of every Workspace, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-provider-opentofu '{"audience":"openbao","bound_service_account_names":["provider-opentofu"],"bound_service_account_namespaces":["crossplane-system"],"max_ttl":"1h","policies":["producer-provider-opentofu"],"ttl":"15m"}'
@@ -477,7 +492,7 @@ path "secret/data/catalyst/tofu-phase0-archive" {
   capabilities = ["read"]
 }
 path "secret/metadata/catalyst/tofu-phase0-archive" {
-  capabilities = ["read", "delete"]
+  capabilities = ["read", "list", "delete"]
 }
 path "secret/data/catalyst/tofu-phase0-archive/*" {
   capabilities = ["read"]
@@ -715,20 +730,42 @@ for p in hw-b hw-c; do
     test "$(desired "$TMP/hr-peers.yaml" "auth.jwt-peer-$p.role.sovereign-ops.json" | jq -c -S .)" \
     = '{"bound_audiences":["openbao-peer-sovereign-ops"],"bound_claims":{"openova_region":"'"$p"'"},"role_type":"jwt","token_max_ttl":"1h","token_policies":["sovereign-ops-peer"],"token_ttl":"15m","user_claim":"sub"}'
 done
+# ADR-0069: the organization-controller writes the registrar of each
+# Organization's realm into every region's OpenBao: its identity token here, a
+# role of that one pattern at each peer, and no peer object without peers.
+MINT_REGISTRAR='path "identity/oidc/token/openbao-peer-realm-registrar" {\n  capabilities = ["read"]\n}\n'
+{ cat "$TMP/want-org.hcl"; printf "$MINT_REGISTRAR"; } > "$TMP/want-org-peers.hcl"
+producer_text 'sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*' > "$TMP/want-registrar.hcl"
+check "C13 realm-registrar without peers: no peer object of it, and no token" \
+  test "$(ops_named "$TMP/default.yaml" realm-registrar)$(grep -c -F 'openbao-peer-realm-registrar' "$TMP/default.yaml")" = 0
+check "C13 realm-registrar with peers: policy producer-organization-controller also mints identity token openbao-peer-realm-registrar" \
+  same_policy "$TMP/hr-peers.yaml" producer-organization-controller "$TMP/want-org-peers.hcl"
+check "C13 realm-registrar with peers: no other policy mints that token" \
+  test "$(grep -c -F 'identity/oidc/token/openbao-peer-realm-registrar' "$TMP/hr-peers.yaml")" = 1
+check "C13 realm-registrar with peers: policy realm-registrar-peer writes the bridge's realm-registrar-* and reads no value" \
+  same_policy "$TMP/hr-peers.yaml" realm-registrar-peer "$TMP/want-registrar.hcl"
+check "C13 realm-registrar with peers: the identity role names this region, 15m, and the key allows its client" \
+  test "$(desired "$TMP/hr-peers.yaml" identity.oidc.role.openbao-peer-realm-registrar.json | jq -c -S .)$(desired "$TMP/hr-peers.yaml" identity.oidc.key.openbao-peer-push.json | jq -r '.allowed_client_ids | index("openbao-peer-realm-registrar") != null')" \
+  = '{"client_id":"openbao-peer-realm-registrar","key":"openbao-peer-push","template":"{\"openova_region\":\"hw-a\"}","ttl":"15m"}true'
+for p in hw-b hw-c; do
+  check "C13 realm-registrar with peers: role realm-registrar on jwt-peer-$p accepts that peer's token for policy realm-registrar-peer alone, 15m / 1h" \
+    test "$(desired "$TMP/hr-peers.yaml" "auth.jwt-peer-$p.role.realm-registrar.json" | jq -c -S .)" \
+    = '{"bound_audiences":["openbao-peer-realm-registrar"],"bound_claims":{"openova_region":"'"$p"'"},"role_type":"jwt","token_max_ttl":"1h","token_policies":["realm-registrar-peer"],"token_ttl":"15m","user_claim":"sub"}'
+done
 # SVC-638: the organization-controller writes a product's Git client into every
 # region's OpenBao: its identity token here, a role of that one pattern at each
 # peer, no peer object without peers, and nothing at all by default.
 "${R[@]}" --set gitClients.enabled=true > "$TMP/git-one.yaml"
 "${R[@]}" -f "$TMP/hr3.json" --set gitClients.enabled=true > "$TMP/git-peers.yaml"
-check "C13 git-client off by default, one region and three: the text git-client is nowhere in the render, and the producer writes the robot tokens alone" \
-  test "$(cat "$TMP/default.yaml" "$TMP/hr-peers.yaml" | grep -c -F git-client)$(same_policy "$TMP/hr-peers.yaml" producer-organization-controller "$TMP/want-org.hcl" && echo y)" = 0y
+check "C13 git-client off by default, one region and three: the text git-client is nowhere in the render, and the producer writes no pattern of it" \
+  test "$(cat "$TMP/default.yaml" "$TMP/hr-peers.yaml" | grep -c -F git-client)$(same_policy "$TMP/hr-peers.yaml" producer-organization-controller "$TMP/want-org-peers.hcl" && echo y)" = 0y
 check "C13 git-client on, one region: the producer also writes +/sa/+/git-client-*" \
   same_policy "$TMP/git-one.yaml" producer-organization-controller "$TMP/want-org-git.hcl"
-{ cat "$TMP/want-org-git.hcl"; printf 'path "identity/oidc/token/openbao-peer-git-client" {\n  capabilities = ["read"]\n}\n'; } > "$TMP/want-org-peers.hcl"
+{ cat "$TMP/want-org-git.hcl"; printf "$MINT_REGISTRAR"; printf 'path "identity/oidc/token/openbao-peer-git-client" {\n  capabilities = ["read"]\n}\n'; } > "$TMP/want-org-git-peers.hcl"
 producer_text '+/sa/+/git-client-*' > "$TMP/want-git-client.hcl"
 check "C13 git-client on without peers: no peer object of it" test -z "$(ops_named "$TMP/git-one.yaml" git-client)"
 check "C13 git-client with peers: policy producer-organization-controller also mints identity token openbao-peer-git-client" \
-  same_policy "$TMP/git-peers.yaml" producer-organization-controller "$TMP/want-org-peers.hcl"
+  same_policy "$TMP/git-peers.yaml" producer-organization-controller "$TMP/want-org-git-peers.hcl"
 check "C13 git-client with peers: no other policy mints that token" \
   test "$(grep -c -F 'identity/oidc/token/openbao-peer-git-client' "$TMP/git-peers.yaml")" = 1
 check "C13 git-client with peers: policy git-client-peer writes +/sa/+/git-client-* and reads no value" \

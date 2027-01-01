@@ -20,6 +20,8 @@
 # expression with a comma breaks. [a-z][a-z0-9-]* is the comma-free form of
 # the signup rule [a-z][a-z0-9-]{2,30}; org-.* stays for the legacy
 # org-<uuid> namespaces. NEVER put a {m,n} quantifier in a reflector list.
+# SOV-737: the general pattern leaves out flux-system, where this Secret lives:
+# a list that names the Secret's own namespace makes it a copy of itself.
 # Refs #3383, #4246, #4293, #4328, #4423.
 # Rendered once (ssa IfNotPresent: Flux creates it from the seed, never writes it back) for its writers after first boot: platform/harbor/chart/templates/pull-robot-job.yaml, scripts/local-pack.sh.
 apiVersion: v1
@@ -30,9 +32,9 @@ metadata:
   annotations:
     kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
     reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
-    reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "org-services,catalyst,catalyst-system,gitea,harbor,flux-system,org-.*,[a-z][a-z0-9-]*"
+    reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "org-services,catalyst,catalyst-system,gitea,harbor,org-.*,(?!(?:flux-system)$)[a-z][a-z0-9-]*"
     reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
-    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "org-services,catalyst,catalyst-system,gitea,harbor,org-.*,[a-z][a-z0-9-]*"
+    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "org-services,catalyst,catalyst-system,gitea,harbor,org-.*,(?!(?:flux-system)$)[a-z][a-z0-9-]*"
 type: kubernetes.io/dockerconfigjson
 data:
   .dockerconfigjson: "${GHCR_PULL_DOCKERCONFIGJSON}"

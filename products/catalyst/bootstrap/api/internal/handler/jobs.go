@@ -435,7 +435,7 @@ func (h *Handler) chrootSeedJobsStoreIfEmpty(ctx context.Context, dep *Deploymen
 	// Cutover EXECUTION projection (issue #3646). The helmwatch seed above
 	// only surfaces the DORMANT bp-self-sovereign-cutover chart install as
 	// an "install-self-sovereign-cutover" leaf — which reads "Succeeded"
-	// the instant the chart lands, regardless of whether the 11-step
+	// the instant the chart lands, regardless of whether the
 	// cutover ever ran. Project the real execution state from the cutover
 	// status ConfigMap into a distinct `Cutover` group so an operator
 	// opening /jobs long after handover (when the engine goroutine is gone)
@@ -447,9 +447,9 @@ func (h *Handler) chrootSeedJobsStoreIfEmpty(ctx context.Context, dep *Deploymen
 // chrootSeedCutoverActivity reads the self-sovereign-cutover-status
 // ConfigMap from the chroot's own cluster and replays its per-step
 // results into the jobs/activity store as the `Cutover` group (issue
-// #3646). No-op when not on a Sovereign (cutover deps unavailable), when
-// the status ConfigMap is absent (cutover never installed), or when the
-// jobs store / activity bridge can't resolve. Best-effort: every failure
+// #3646). No-op for a deployment this process does not run on, when the
+// status ConfigMap is absent (cutover never installed), or when the jobs
+// store / activity bridge can't resolve. Best-effort: every failure
 // path logs at debug/warn and returns — a /jobs read never fails because
 // the cutover projection couldn't run.
 //
@@ -458,7 +458,10 @@ func (h *Handler) chrootSeedJobsStoreIfEmpty(ctx context.Context, dep *Deploymen
 // replays the durable record on demand so the Cutover group is present
 // even on a fresh Pod with no active cutover goroutine.
 func (h *Handler) chrootSeedCutoverActivity(ctx context.Context, dep *Deployment) {
-	if h.jobs == nil {
+	// The ConfigMap read below is this cluster's own. On a Sovereign that is a
+	// parent the page of a child arrives here too, and pinning the bridge to
+	// the child would file the parent's steps under it for the life of the Pod.
+	if h.jobs == nil || !h.chrootServesDeployment(dep) {
 		return
 	}
 	// Pin the activity bridge to THIS deployment id so the projection
@@ -620,7 +623,7 @@ func (h *Handler) chrootSeedApplicationInstalls(ctx context.Context, dep *Deploy
 		return
 	}
 	chrootPrimaryID := "sovereign-" + strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
-	for _, cid := range h.k8sCache.Clusters() {
+	for _, cid := range h.k8sCache.Scope(dep.ID).Clusters() {
 		region := regionFromSecondaryClusterID(cid, dep.ID, chrootPrimaryID)
 		if region == "" {
 			continue
@@ -641,7 +644,7 @@ func (h *Handler) chrootSeedSecondaryRegions(ctx context.Context, dep *Deploymen
 	}
 	primaryID := dep.ID
 	chrootPrimaryID := "sovereign-" + strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
-	for _, cid := range h.k8sCache.Clusters() {
+	for _, cid := range h.k8sCache.Scope(dep.ID).Clusters() {
 		region := regionFromSecondaryClusterID(cid, primaryID, chrootPrimaryID)
 		if region == "" {
 			continue
@@ -959,7 +962,7 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if dep != nil {
-		if !h.checkOwnership(w, r, dep) {
+		if !readableHere(h, w, r, dep) {
 			return
 		}
 		depID = dep.ID // the rows of a region are its Sovereign's
@@ -1043,7 +1046,7 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 // outside this package (jobs.StreamHandler). It writes the error response
 // and returns false, or the id the rows are kept under: 503 jobs-store-unavailable without a store, 404
 // deployment-not-found for an unknown deployment, and the 404 of
-// checkOwnership for the deployment of another owner.
+// readableHere for the deployment of another owner on a parent.
 func (h *Handler) JobsReadAccess(w http.ResponseWriter, r *http.Request, depID string) (*jobs.Store, string, bool) {
 	if h.jobs == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "jobs-store-unavailable"})
@@ -1059,7 +1062,7 @@ func (h *Handler) JobsReadAccess(w http.ResponseWriter, r *http.Request, depID s
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment-not-found"})
 		return nil, "", false
 	}
-	return h.jobs, dep.ID, h.checkOwnership(w, r, dep)
+	return h.jobs, dep.ID, readableHere(h, w, r, dep)
 }
 
 // GetJob handles GET /api/v1/deployments/{depId}/jobs/{jobId}.
@@ -1096,7 +1099,7 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if dep != nil {
-		if !h.checkOwnership(w, r, dep) {
+		if !readableHere(h, w, r, dep) {
 			return
 		}
 		depID = dep.ID // the rows of a region are its Sovereign's

@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
-	"time"
+
+	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
 // Billing's own part in the erasure of a customer (BSS-622). Billing answers
@@ -26,15 +26,27 @@ const erasureOwnAnswer = `ALTER TABLE customer_erasures ADD COLUMN IF NOT EXISTS
 const (
 	erasureLawReason = "The law on invoices asks to keep the records of a purchase."
 
-	erasureUnpaidReason = "An Organization may have been set up from it, and its bill is settled by the order's id. It names the customer only by the row's number."
+	erasureEachReason = " Each goes on its own day, the last one on this day."
 
-	erasureUserIDReason = "By the user id a repeated request finds this report, and a session that is still open cannot write the address again. It names no person by itself." + erasureDigestReason
+	erasureOrderReason = erasureLawReason + erasureEachReason + " A debit that is booked on the order later moves the day."
 
-	erasureUserIDAddressReason = "The user id of this account is a mail address, so it names the person. It stays because by it a repeated request finds this report, and a session that is still open finds the erased account." + erasureDigestReason
+	erasureLedgerReason = erasureLawReason + " The entries go together, so that the balance stays right; an entry booked later moves the day."
+
+	erasureUnpaidReason = "An Organization may have been set up from it, and its bill is settled by the order's id. It names the customer only by the row's number." + erasureEachReason + " A debit that is booked on the order later moves the day."
+
+	erasureRunsReason = "Billing has no report that the Organization was deleted, and a running Organization is billed on its paid order and from its credit account. After that report, and after a payment that is on its way back has arrived, they go once their keeping time is over."
+
+	// erasureRunsSuffix tells a record without an end day from one of the same
+	// kind that has a day.
+	erasureRunsSuffix = " while the Organization runs"
+
+	erasureUserIDReason = "By the user id a repeated request finds this report, and a session that is still open cannot write the address again. The list of accounts in this report holds it too. It names no person by itself." + erasureDigestReason
+
+	erasureUserIDAddressReason = "The user id of this account is a mail address, so it names the person. It stays because by it a repeated request finds this report, and a session that is still open finds the erased account. The list of accounts in this report holds it too." + erasureDigestReason
 
 	erasureDigestReason = " The digest does not show the address, but an address somebody already knows can be compared with it."
 
-	erasureOtherAccountReason = "The same mail address belongs to another account, which this request does not name; erase that account too to remove it."
+	erasureOtherAccountReason = "The same mail address belongs to another account, which this request does not name; the report lists it, erase that account too to remove the address."
 )
 
 // erasureMention is a column of a record that stays but may name the person:
@@ -50,30 +62,57 @@ var erasureMentions = []erasureMention{
 	{"credit_ledger", "reason", false},
 	{"credit_ledger", "metadata", true},
 	{"customer_erasures", "requested_by", false},
+	{"order_pay_backs", "requested_by", false},
+	{"order_pay_backs", "reason", false},
 	{"event_outbox", "ce_subject", false},
 	{"event_outbox", "payload", true},
 	{"event_outbox", "last_error", false},
 }
 
-// erasureRecords are the records of a purchase, which stay for the keeping
-// time of the Sovereign. d is the record and at the date the keeping time
-// counts from. The optional tables are those of the former card checkout:
-// only an older database has them.
-var erasureRecords = []struct {
-	what, table, at, only string
-	optional              bool
-}{
-	{"paid orders", "orders", "d.created_at", " AND d.status = 'completed'", false},
-	{"entries of the credit account", "credit_ledger", "d.created_at", "", false},
-	{"redeemed vouchers", "promo_redemptions", "d.created_at", "", false},
-	{"invoices of the former card checkout", "invoices", "d.created_at", "", true},
-	{"subscriptions of the former card checkout", "subscriptions", "d.updated_at", "", true},
-}
+// erasurePaidOrder selects the orders d that were paid, also one whose payment
+// went back to the wallet since: both are the record of a purchase.
+const erasurePaidOrder = `d.status IN ('completed', '` + OrderPaidBack + `')`
 
-// erasureAddressPattern matches address as a whole address inside a text or
-// the text of a JSON document, never as a part of a longer address.
-func erasureAddressPattern(address string) string {
-	return `(?:(?<=\\[bfnrt])|(?<![A-Za-z0-9._%+\-]))` + regexp.QuoteMeta(address) + `(?![A-Za-z0-9\-]|\.[A-Za-z0-9])`
+// erasureOrderAt is the date the keeping time of an order counts from: the
+// last entry of the credit account that names it, so the order of an
+// Organization that is still debited stays, or the order's own date.
+const erasureOrderAt = `GREATEST(d.created_at, (SELECT max(l.created_at) FROM credit_ledger l
+	WHERE l.customer_id = d.customer_id AND lower(l.order_id) = d.id::text))`
+
+// erasureOrderRuns is true for an order d that a running Organization is billed
+// on: a paid one, or one the credit account names, whose Organization was not
+// reported deleted. It is true as well while the payment of d is on its way back
+// to the credit account, whatever became of the Organization. Such an order has
+// no end day, however old it is.
+const erasureOrderRuns = `(NOT EXISTS (SELECT 1 FROM deleted_organizations g WHERE g.tenant_id = d.tenant_id)
+	AND (` + erasurePaidOrder + ` OR EXISTS (SELECT 1 FROM credit_ledger l
+		WHERE l.customer_id = d.customer_id AND lower(l.order_id) = d.id::text))
+	OR EXISTS (SELECT 1 FROM order_pay_backs b WHERE b.order_id = d.id AND b.paid_at IS NULL))`
+
+// erasureCustomerRuns is true while customer $1 has such an order: the next
+// debit needs the credit too.
+const erasureCustomerRuns = `EXISTS (SELECT 1 FROM orders d WHERE d.customer_id = $1 AND ` + erasureOrderRuns + `)`
+
+// erasureUnpaidOrders is the kind of the orders that led to no payment. The
+// answers given before the daily run existed name no end day for it.
+const erasureUnpaidOrders = "orders without a payment"
+
+// erasureRecords are the records of a purchase, which stay for the keeping
+// time of the Sovereign and then go (erasure_ended.go). d is the record, at the
+// date the keeping time counts from, and runs what holds the record without an
+// end day. A whole kind goes together, when its last record has ended: a part
+// of the credit account would be another balance. The optional tables are those
+// of the former card checkout: only an older database has them.
+var erasureRecords = []struct {
+	what, table, at, only, runs, reason string
+	whole, optional                     bool
+}{
+	{what: "paid orders", table: "orders", at: erasureOrderAt, only: " AND " + erasurePaidOrder, runs: erasureOrderRuns, reason: erasureOrderReason},
+	{what: "entries of the credit account", table: "credit_ledger", at: "d.created_at", runs: erasureCustomerRuns, reason: erasureLedgerReason, whole: true},
+	{what: "redeemed vouchers", table: "promo_redemptions", at: "d.created_at", runs: erasureCustomerRuns, reason: erasureLawReason + erasureEachReason},
+	{what: "invoices of the former card checkout", table: "invoices", at: "d.created_at", runs: "false", reason: erasureLawReason + erasureEachReason, optional: true},
+	{what: "subscriptions of the former card checkout", table: "subscriptions", at: "d.updated_at", runs: "false", reason: erasureLawReason + erasureEachReason, optional: true},
+	{what: erasureUnpaidOrders, table: "orders", at: erasureOrderAt, only: " AND NOT " + erasurePaidOrder, runs: erasureOrderRuns, reason: erasureUnpaidReason},
 }
 
 // EraseCustomer erases the person of a recorded erasure from billing's rows
@@ -123,13 +162,7 @@ func (s *Store) EraseCustomer(ctx context.Context, erasureID string) error {
 			return fmt.Errorf("store: erase: keep answer: %w", err)
 		}
 	}
-	eventID, err := newOutboxID(time.Now())
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO event_outbox (id, subject, payload) VALUES ($1, $2, $3)`,
-		eventID, ErasureAnsweredSubject, answer); err != nil {
+	if _, err := outbox.InsertTx(ctx, tx, ErasureAnsweredSubject, answer); err != nil {
 		return fmt.Errorf("store: erase: write outbox: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -172,7 +205,7 @@ func (e *ownErasure) personalFields(ctx context.Context) error {
 		{"invoices", `UPDATE invoices SET stripe_invoice_id = NULL, pdf_url = NULL
 			WHERE customer_id = $1 AND (stripe_invoice_id IS NOT NULL OR pdf_url IS NOT NULL)`},
 	} {
-		has, err := e.hasTable(ctx, old.table)
+		has, err := hasTable(ctx, e.tx, old.table)
 		if err != nil {
 			return err
 		}
@@ -190,13 +223,19 @@ func (e *ownErasure) personalFields(ctx context.Context) error {
 
 // mentions replaces the address in the records that stay by the pseudonym of
 // the erasure: what was done stays readable, not who did it. Who retired a
-// voucher or requested an erasure may be written as the user id instead.
+// voucher, requested an erasure or paid an order back may be written as the user id instead.
 func (e *ownErasure) mentions(ctx context.Context) error {
+	if _, err := e.tx.ExecContext(ctx, erasureTakesTheGate); err != nil {
+		return fmt.Errorf("store: erase: wait for the writers under way: %w", err)
+	}
 	alias := "erased:" + e.id
 	const what = "mentions in the history, now a pseudonym"
+	// The user id may be the address that another account has now.
+	const otherAccount = ` AND NOT EXISTS (SELECT 1 FROM customers WHERE lower(btrim(email)) = lower(btrim($1)))`
 	for _, query := range []string{
-		`UPDATE promo_codes SET revoked_by = $2 WHERE revoked_by = $1`,
-		`UPDATE customer_erasures SET requested_by = $2 WHERE requested_by = $1`,
+		`UPDATE promo_codes SET revoked_by = $2 WHERE revoked_by = $1` + otherAccount,
+		`UPDATE customer_erasures SET requested_by = $2 WHERE requested_by = $1` + otherAccount,
+		`UPDATE order_pay_backs SET requested_by = $2 WHERE requested_by = $1` + otherAccount,
 	} {
 		if err := e.remove(ctx, what, query, e.userID, alias); err != nil {
 			return err
@@ -205,25 +244,36 @@ func (e *ownErasure) mentions(ctx context.Context) error {
 	if e.address == "" {
 		return nil
 	}
-	pattern := erasureAddressPattern(e.address)
 	for _, m := range erasureMentions {
 		cast := ""
 		if m.json {
 			cast = "::jsonb"
 		}
-		if err := e.remove(ctx, what, `UPDATE `+m.table+` SET `+m.column+` = regexp_replace(`+m.column+`::text, $1, $2, 'gi')`+cast+`
-			WHERE `+m.column+`::text ~* $1`, pattern, alias); err != nil {
+		text := m.column + `::text`
+		clean := fmt.Sprintf(`billing_erase_address(%s, $1, %t, $2)`, text, m.json)
+		if err := e.remove(ctx, what, `UPDATE `+m.table+` SET `+m.column+` = `+clean+cast+`
+			WHERE `+text+fmt.Sprintf(` ~ (SELECT billing_address_pattern($1, %t))`, m.json)+` AND `+clean+` <> `+text,
+			e.address, alias); err != nil {
 			return err
 		}
+	}
+	// Last: with the digest there the triggers judge every column of a row, and
+	// the report counts each mention. The address may be a newer one than the
+	// request was made for.
+	if _, err := e.tx.ExecContext(ctx, `INSERT INTO erased_addresses (erasure_id, address_digest) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+		e.id, ErasureAddressDigest(e.id, e.address)); err != nil {
+		return fmt.Errorf("store: erase: remember the digest: %w", err)
 	}
 	return nil
 }
 
 // records reports the records of a purchase, with the day their keeping ends.
+// What a running Organization still needs stands in a line of its own, without
+// a day.
 func (e *ownErasure) records(ctx context.Context) error {
 	for _, r := range erasureRecords {
 		if r.optional {
-			has, err := e.hasTable(ctx, r.table)
+			has, err := hasTable(ctx, e.tx, r.table)
 			if err != nil {
 				return err
 			}
@@ -231,34 +281,31 @@ func (e *ownErasure) records(ctx context.Context) error {
 				continue
 			}
 		}
-		var n int64
-		var last sql.NullTime
-		if err := e.tx.QueryRowContext(ctx, `SELECT count(*), max(`+r.at+`) FROM `+r.table+` d
-			WHERE d.customer_id = $1`+r.only, e.customerID).Scan(&n, &last); err != nil {
+		var ends, runs int64
+		var until *string
+		if err := e.tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE NOT runs), max(day) FILTER (WHERE NOT runs)::text, count(*) FILTER (WHERE runs)
+			FROM (SELECT `+erasureEndDay(r.at, "$2::int")+` AS day, `+r.runs+` AS runs FROM `+r.table+` d WHERE d.customer_id = $1`+r.only+`) t`,
+			e.customerID, e.keepMonths).Scan(&ends, &until, &runs); err != nil {
 			return fmt.Errorf("store: erase: %s: %w", r.what, err)
 		}
-		if n > 0 {
-			until := last.Time.UTC().AddDate(0, e.keepMonths, 0).Format(time.DateOnly)
-			e.keep(r.what, n, erasureLawReason, &until)
-		}
+		e.keep(r.what, ends, r.reason, until)
+		e.keep(r.what+erasureRunsSuffix, runs, erasureRunsReason, nil)
 	}
-	var unpaid int64
-	if err := e.tx.QueryRowContext(ctx,
-		`SELECT count(*) FROM orders WHERE customer_id = $1 AND status <> 'completed'`, e.customerID).Scan(&unpaid); err != nil {
-		return fmt.Errorf("store: erase: unpaid orders: %w", err)
-	}
-	e.keep("orders without a payment", unpaid, erasureUnpaidReason, nil)
 	return nil
 }
 
 // identifiers reports what still points to the person: the user id, and the
-// address where another account has it too.
+// address where another account has it too. An account that was opened since
+// the request joins the report's list.
 func (e *ownErasure) identifiers(ctx context.Context) error {
+	if err := recordErasureAccounts(ctx, e.tx, e.id, e.userID, e.address); err != nil {
+		return err
+	}
 	reason := erasureUserIDReason
 	if strings.Contains(e.userID, "@") {
 		reason = erasureUserIDAddressReason
 	}
-	e.keep("user id on the customer's row, with the digest of the address in the request of this erasure", 1, reason, nil)
+	e.keep("user id on the customer's row, with the digest of the erased address", 1, reason, nil)
 	if e.address == "" {
 		return nil
 	}
@@ -272,8 +319,8 @@ func (e *ownErasure) identifiers(ctx context.Context) error {
 	return nil
 }
 
-func (e *ownErasure) hasTable(ctx context.Context, table string) (has bool, err error) {
-	if err := e.tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&has); err != nil {
+func hasTable(ctx context.Context, tx *sql.Tx, table string) (has bool, err error) {
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&has); err != nil {
 		return false, fmt.Errorf("store: erase: look for table %s: %w", table, err)
 	}
 	return has, nil

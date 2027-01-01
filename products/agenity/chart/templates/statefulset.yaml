@@ -468,12 +468,13 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
-        # The account's own token, for the TokenReview of the token route;
-        # the kubelet renews it before it expires.
+        # The account's own token, made for the token route of catalyst-api
+        # alone (the audience); the kubelet renews it before it expires.
         - name: tool-identity-account
           projected:
             sources:
               - serviceAccountToken:
+                  audience: catalyst-agent-tokens
                   path: token
                   expirationSeconds: 3600
         {{- end }}

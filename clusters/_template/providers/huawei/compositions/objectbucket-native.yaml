@@ -23,11 +23,11 @@
 # status.bindingPath.
 #
 # Deleting the ObjectBucket deletes the Workspace, which deletes the binding
-# (every version and the metadata), the bucket, the key and the user, in that
-# order. The cloud refuses to delete a bucket that still holds an object: the
+# (every version and the metadata), then the key with its user, and the
+# bucket. The cloud refuses to delete a bucket that still holds an object: the
 # destroy fails with BucketNotEmpty, which the Workspace's condition Synced
-# shows; the binding is gone, the bucket and its objects stay, and the next
-# reconcile after the bucket is emptied finishes the delete.
+# shows; the binding, the key and the user are gone, the bucket and its objects
+# stay, and the next reconcile after the bucket is emptied finishes the delete.
 apiVersion: apiextensions.crossplane.io/v1
 kind: Composition
 metadata:

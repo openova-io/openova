@@ -186,7 +186,7 @@ describe('ReviewStep and CheckoutStep render their totals from the quote (#6971)
     // `problem` (why billing would refuse the order) and the address come last;
     // the rendered behaviour is asserted in components/checkoutPayment.test.ts
     // and components/addressSteps.test.ts.
-    expect(CHECKOUT).toMatch(/disabled=\{checkoutLoading \|\| !cart\.packageSku \|\| cart\.apps\.length === 0 \|\| !quote \|\| creditReading \|\| problem !== null \|\| pool\.state === 'loading' \|\| addressProblem !== null\}/);
+    expect(CHECKOUT).toMatch(/disabled=\{checkoutLoading \|\| !cart\.packageSku \|\| cart\.apps\.length === 0 \|\| !quote \|\| creditReading \|\| problem !== null \|\| pool\.state === 'loading' \|\| purchaseHeld\}/);
   });
 
   it('the checkout POST and the quote share the topology derivation', () => {

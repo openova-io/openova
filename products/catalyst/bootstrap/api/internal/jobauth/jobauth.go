@@ -34,6 +34,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -42,18 +43,19 @@ import (
 	"strings"
 	"sync"
 
-	authnv1 "k8s.io/api/authentication/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller"
 )
 
 const (
 	// Account is the TokenReview user name of the one ServiceAccount that
 	// may call the API with its token.
 	Account = "system:serviceaccount:catalyst-system:catalyst-conformance"
+	// Audience is the audience of the token these requests take (SEC-639).
+	Audience = "catalyst-applications"
 	// Organization is the one Organization whose Applications it may change.
 	Organization = "conformance"
 	// tier is the tier of the claims a request of Account carries. The
@@ -176,26 +178,19 @@ func projected(token string) bool {
 	return ok
 }
 
-// review asks the cluster who the token belongs to. It returns the user
-// name and true when the cluster authenticates the token, false when it
-// does not, and an error when the review could not run.
+// review asks the cluster who the token belongs to and that it was made for
+// Audience. It returns the user name and true when the cluster accepts the
+// token, false when it does not, and an error when the review could not run.
 func review(ctx context.Context, clients Clients, token string) (string, bool, error) {
 	core, err := clients()
 	if err != nil {
 		return "", false, fmt.Errorf("no cluster client to review the token with: %v", err)
 	}
-	if core == nil {
-		return "", false, fmt.Errorf("no cluster client to review the token with")
-	}
-	tr := &authnv1.TokenReview{Spec: authnv1.TokenReviewSpec{Token: token}}
-	resp, err := core.AuthenticationV1().TokenReviews().Create(ctx, tr, metav1.CreateOptions{})
-	if err != nil {
-		return "", false, fmt.Errorf("token review API call failed: %v", err)
-	}
-	if !resp.Status.Authenticated {
+	user, err := sacaller.Validate(ctx, core, Audience, token)
+	if errors.Is(err, sacaller.ErrRejected) {
 		return "", false, nil
 	}
-	return strings.TrimSpace(resp.Status.User.Username), true, nil
+	return user, err == nil, err
 }
 
 // admit returns nil when the request is a row of allowed and names

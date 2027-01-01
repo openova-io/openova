@@ -69,6 +69,8 @@ catalog catalog.yaml --set global.sovereignFQDN=sov.example.test
 is "address" "$entry" "valkey-primary.valkey.svc.cluster.local:6379" catalog.yaml
 is "pod label" '.spec.template.metadata.labels."app.kubernetes.io/name"' "catalyst-catalog" catalog.yaml
 is "file" '.spec.template.spec.containers[0].env[] | select(.name == "CATALOG_SESSION_CHECK_FILE") | .value' "/etc/catalyst/session-check/session-check.json" catalog.yaml
+helm template smoke "$chart_dir" --namespace catalyst-system --show-only templates/services/catalog/deployment.yaml > "$tmp/catalog-api.yaml"
+is "address asked for an agent's person" '.spec.template.spec.containers[0].env[] | select(.name == "CATALYST_API_URL") | .value' "http://catalyst-api.catalyst-system.svc.cluster.local:8080" catalog-api.yaml
 is "mount" '.spec.template.spec.containers[0].volumeMounts | to_json(0)' \
   '[{"name":"session-check","mountPath":"/etc/catalyst/session-check","readOnly":true}]' catalog.yaml
 is "volume" '.spec.template.spec.volumes | to_json(0)' \

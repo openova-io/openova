@@ -1,0 +1,14 @@
+# The container service of a pull request's workflow in a job container, on a machine with OWNCI_JOB_DOCKER=own
+# (job-folder.sh). A workflow whose file names docker, kind or podman gets a service of its own without a line
+# here; any other gets none.
+#
+#   <workflow file> own       it needs one, and only a script or a test it calls says so
+#   <workflow file> machine   it keeps the machine's, for the reason beside it
+#
+# scripts/gate-parent-job.sh and scripts/local-pack.sh start containers:
+foundation-gate-standing.yaml own
+foundation-gate.yaml own
+infra-local-tofu.yaml own
+# It finds the container act started for its services: entry (docker ps, docker exec). That one runs in the
+# machine's service, and a service of the job's own does not have it.
+test-bootstrap-api-integration.yaml machine

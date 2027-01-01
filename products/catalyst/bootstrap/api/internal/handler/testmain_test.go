@@ -127,6 +127,7 @@ func TestMain(m *testing.M) {
 	parentIssuer = func() string { return handoverjwt.ParentIssuerOf(noDocument.Value) }
 	hetzner.Transport = seamRoundTrip(hetznerRefusesTheTestToken)
 	provisioner.SetModelKeyRevoker(noModelKey)
+	provisioner.SetKeyVault(testsVault) // the keys of a create are sealed; main registers OpenBao
 	code := m.Run()
 	if trips := takeSeamTrips(nil); len(trips) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: %d calls reached a network seam of TestMain that their test did not ask for (askSeam):\n", len(trips))
@@ -255,6 +256,8 @@ func TestSeamsOfTestMainNameATestThatDidNotAsk(t *testing.T) {
 		t.Fatalf("trips written down:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
+	// The ask ends with the test: a second run in this process (-count=2) begins unasked.
+	t.Cleanup(func() { seamAsks.Delete(seamOrgCatalog + " " + t.Name()) })
 	askSeam(t, seamOrgCatalog)
 	_, _ = orgCatalog().PublishedBySlug(context.Background())
 	if got := takeSeamTrips(func(line string) bool { return !mine(line) }); len(got) != 0 {

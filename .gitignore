@@ -9,14 +9,13 @@ products/*/chart/charts/
 products/*/chart/Chart.lock
 
 # Vendored upstream subcharts — exception to the above (issue #340).
-# bp-seaweedfs vendors seaweedfs/seaweedfs 4.22.0 with templates/shared/
-# security-configmap.yaml DELETED because it uses fromToml (Helm 3.13+)
-# which Flux helm-controller's bundled SDK doesn't have. The chart has
+# bp-seaweedfs vendors seaweedfs/seaweedfs 4.59.0 with a few local changes,
+# listed at the end of its Chart.yaml. The chart has
 # annotations.catalyst.openova.io/no-upstream=true to signal this to the
 # blueprint-release workflow's hollow-chart guard.
 !platform/seaweedfs/chart/charts/
 !platform/seaweedfs/chart/charts/**
-# bp-reflector vendors emberstack/reflector 7.1.288 unmodified: the upstream
+# bp-reflector vendors emberstack/reflector 10.0.81 unmodified: the upstream
 # repo index lists relative chart URLs Helm cannot resolve (Refs #7067).
 !platform/reflector/chart/charts/
 !platform/reflector/chart/charts/**

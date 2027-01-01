@@ -1,0 +1,19 @@
+{{- /*
+The namespace of this class of jobs, and of nothing else: the runner may create
+any Pod in it, so no other workload shares it. Two nets refuse privilege in it.
+Pod Security admission enforces the baseline standard, and the label
+openova.io/ci-class puts the namespace under the admission policy
+ci-job-privilege of bp-kyverno-policies.
+*/ -}}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    catalyst.openova.io/blueprint: bp-gitea-runner
+    openova.io/ci-class: plain
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

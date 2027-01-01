@@ -59,6 +59,7 @@ var acts = map[string]act{
 	"reader-held":           {},
 	"still-used":            {},
 	"use-unreadable":        {asksUse: true},
+	"cloud-not-measured":    {},
 	"end-refused":           {endsKey: true},
 	"first-key-still-valid": {endsKey: true},
 }

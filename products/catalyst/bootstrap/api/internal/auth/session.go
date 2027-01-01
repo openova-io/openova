@@ -146,6 +146,14 @@ type Claims struct {
 	// token without the claim. agenttoken.Restrict and package agentproject
 	// read it.
 	Project ProjectLimit `json:"project,omitzero"`
+
+	// Environment is the claim environment of an agent token: the one
+	// Environment it changes something in. Package agentproject reads it.
+	Environment string `json:"environment,omitempty"`
+
+	// TokenID is the claim jti, the identifier of the token.
+	// agenttoken.Restrict writes that of an agent token into the audit trail.
+	TokenID string `json:"jti,omitempty"`
 }
 
 // Initiator is the address of the person who acts in the session: the

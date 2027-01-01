@@ -47,6 +47,13 @@ const (
 	// DefaultParentNSDelegationTTL — parent-zone NS delegations use the
 	// standard 1h TTL; delegation rarely changes after initial setup.
 	DefaultParentNSDelegationTTL = 3600
+	// ZoneNegativeTTL is how long a resolver keeps the answer "no such record"
+	// of a zone made here. RFC 2308 takes the smaller of the SOA record's own
+	// TTL and its last field, so writeValidSOA sets both. A certificate waits
+	// for this time when the challenge record is asked for before it is there;
+	// bp-powerdns gives an installation's own zone the same value
+	// (delegatedZone.negativeTtl, SOV-659).
+	ZoneNegativeTTL = 60
 )
 
 // ZoneKind enumerates the PowerDNS zone kinds we use. We always use
@@ -193,7 +200,7 @@ func (c *Client) CreateZone(ctx context.Context, name string, kind ZoneKind, nam
 // (ns1.openova.io); RNAME is hostmaster.<zone>. Serial is a date-stamp
 // (YYYYMMDD01) so a re-stamp on the same day is idempotent in PowerDNS's
 // REPLACE semantics. Timers match the platform PowerDNS conventions
-// (refresh 10800 / retry 3600 / expire 604800 / minimum 3600). Best-
+// (refresh 10800 / retry 3600 / expire 604800 / minimum ZoneNegativeTTL). Best-
 // effort: a failure here never blocks zone creation — A records still
 // resolve regardless of the SOA primary.
 func (c *Client) writeValidSOA(ctx context.Context, zoneName string, nameservers []string) error {
@@ -205,11 +212,11 @@ func (c *Client) writeValidSOA(ctx context.Context, zoneName string, nameservers
 	}
 	hostmaster := "hostmaster." + zoneName
 	serial := time.Now().UTC().Format("20060102") + "01"
-	soa := fmt.Sprintf("%s %s %s 10800 3600 604800 3600", primary, hostmaster, serial)
+	soa := fmt.Sprintf("%s %s %s 10800 3600 604800 %d", primary, hostmaster, serial, ZoneNegativeTTL)
 	return c.PatchRRSets(ctx, zoneName, []RRSet{{
 		Name:       zoneName,
 		Type:       "SOA",
-		TTL:        3600,
+		TTL:        ZoneNegativeTTL,
 		ChangeType: "REPLACE",
 		Records:    []Record{{Content: soa}},
 	}})
