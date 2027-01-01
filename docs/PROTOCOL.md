@@ -638,12 +638,12 @@ The same two scripts that gave 12.1 are run again on 6 January 2027 and after ev
 | 1 issue first, row by a program | being built; until then a row is added by a plan change | FND-668 |
 | 2 two minutes before a push | in force for ordinary work by the session's own tool; one command in this repository being built | FND-667 |
 | 3 a runner per job, on Kubernetes | being built; until then the earlier runner with one common line (FND-662) | FND-674 to FND-695 |
-| 4 merge at green | in force by a loop that watches one head; the runner's own queue being built | FND-666 |
+| 4 merge at green | the runner's own queue is built (`scripts/ci-runner/README.md`, "The merge"); in force once it is deployed on the check machines, until then a loop that watches one head | FND-666 |
 | 5 second reader | in force | |
 | 6 the merge books | being built; until then one booking pull request a day | FND-665 |
 | 7 built and deployed after the merge | being built; image builds return when the registry's store has moved | FND-669, FND-670 |
 | 8 the walk closes the task | being built | FND-670 |
-| 9 nightly from zero; long tests on main | being built | FND-663, FND-671 |
+| 9 nightly from zero; long tests on main | in the runner, in force from its next deploy: the mesh and registry tests run on main per batch, a red one names its change, and a cut waits for a green run of its commit (FND-663); the revert is made by hand; the nightly installation is being built | FND-663, FND-671 |
 | 10 learning | in force; first cases: FND-664, FND-672, FND-673 | |
 
 ### 12.7 For another repository of the portfolio

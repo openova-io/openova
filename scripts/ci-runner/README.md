@@ -79,8 +79,8 @@ install check: `conformance-local` (the whole local install), `test-mesh-hermeti
 minutes on a machine) and `registry-drain` (about 21). Every chart change selected the mesh test,
 and a machine runs one host workflow at a time, so the host lane carried about five mesh runs in 50
 minutes for the whole repository. An install check gates no single pull request and is judged on
-main after merges (`run-main.sh -install` runs each on main's head and exits 1 when one did not
-pass or selected no job). On a pull request its jobs are written as success "skipped: the install is judged on main
+main after merges (the next section; `run-main.sh -install` runs each on main's head by hand and
+exits 1 when one did not pass or selected no job). On a pull request its jobs are written as success "skipped: the install is judged on main
 after merges" and do not run (`run-pr.sh`; `stop-installs.sh` ends one that runs), with two
 exceptions:
 
@@ -104,6 +104,47 @@ runner, never from the pull request's checkout: a pull request cannot take its o
 change and a deploy can. **A wrong line there costs a check**: every job of that workflow stops running on pull requests,
 `ci-gate` is green without it and names it as "not judged, install", and a fault it would have
 found is seen on main at the earliest.
+
+**The long tests on main (`main-tests.txt`, `ownci main-judge`).** `test-mesh-hermetic` and
+`registry-drain` run by themselves, once per batch of merges. At every poll `poll.sh` asks
+`ownci main-judge`, which keeps what it knows in `/var/lib/ci/main/judge/<test>.json`:
+
+- **The batch.** All commits since the last judged one, up to the one the newest release chain builds
+  (`push/last-main`), get one run, on that commit, when one of them changes a path of the test's own
+  `pull_request` filter; else they are as good as the commit before them. Merges during a run are
+  the next batch. Each test has one run at a time (unit
+  `ownci-main-<test>-<commit>`, output in `main/judge/runs.log`), as a host workflow on the machine
+  where it starts soonest, behind the pull requests' host workflows.
+- **Red, green, no verdict.** Red is a job that failed. A run that was stopped or lost, ran out of
+  time, or failed twice in a setup step (docker.io's rate limit) has no verdict: it is not red and
+  runs again after 30 minutes, then after 60, up to 6 hours.
+- **The change that caused it.** After a red the runs halve the range between the last green commit
+  and the red one until one change is left. That change runs once more: a second red names it, a
+  green clears it. When no change is left, the red commit itself runs again: only its own green takes
+  its red back. While main moves on, a run of the search and one of the new head take turns.
+- **The hold.** `run-push.sh` starts `cut-release-candidate.yaml` only when each test is green on the
+  commit it is cut from (`base=`, else `commit=`, else main's head): a green run of that commit, or of
+  one with no change of the test's paths between the two, and no red one in that stretch that has not
+  passed since. Never run, still running, stopped, out of time, unreadable: held. Main red: held, with
+  the change's name. A cut with `dry_run=true` is not held. A cut that names no commit gets
+  `base=<main's head at that moment>` added: what was judged is what is cut, also after a wait.
+- **To lift a hold.** The only lift that leaves a record is a merged change of `main-tests.txt` (the
+  test's line taken out) and a deploy; a list without any test holds every cut. Taking a state file
+  away lifts nothing: the test must then have a new green run. A test that hangs has no verdict and
+  holds until it is repaired. A commit behind the last green one that never had a run gets none any
+  more: name a later base.
+- **A held cut is no failure.** Its chain says "HELD", goes on, and ends with the line "ENDED WITH A
+  HELD CUT" and exit 3 (`ownci chain-judge`: 1, not green). A cut with
+  `release=true` waits in `push/held-cuts`: its commit runs before newer ones, and the poll starts it
+  once it is green, before the next batch's chain. A cut that starts drops the older ones; a line taken
+  out by hand is not cut.
+
+`ownci main-judge -tests /opt/ownci/src/main-tests.txt -hold -commit <commit>` prints the state at any
+time (exit 1: held). What it does not do: it reverts nothing; a second change that breaks main while it is red
+is searched for only after main was green in between; and a red at the very first run has no green
+commit before it, so it names no change. A repair that touches none of a test's paths starts no
+run of it: then only the state file taken away by hand (`main/judge/<test>.json`) judges anew. `conformance-local` has no path filter and still runs
+on main by hand.
 
 Every run plays its own copy of a
 workflow, named `<name> #<pr> <head> <pid>` (act names its containers after that name), so one
@@ -338,6 +379,50 @@ controller fetches them itself and does not read the machines' registry file.
 
 `host-metrics.sh` samples the machine during an install (network bytes, load and CPU every 10
 seconds; the image events of the pack's clusters every minute) into the run folder.
+
+## The merge
+
+The runner merges, not a person (`docs/PROTOCOL.md` 12.2, step 4). `ownci merge` is the queue. It runs on the
+first machine of `/etc/ownci/machines`, one at a time, after every round that ended and after every poll, and
+writes `/var/lib/ci/merge.log`. It looks at everything anew each time, so a start that is missed costs nothing.
+
+**What merges.** An open pull request of this repository into `main`, from a branch `wp/`, `fix/` or
+`plan/update-`, that is no draft, whose `ci-gate` is `success`, and whose results hold for what lands on `main`. It is a squash merge
+of exactly the head that was tested; the pull request's text becomes the commit's.
+
+**When a result holds.** At its end a round records which workflows were green, and on which main
+(`ownci tested`, `/var/lib/ci/tested/<head>.tsv`). When main is another one now, the queue compares the tree
+that was tested with the tree that would land. A workflow whose `paths` the difference does not touch keeps
+its result. Every other one runs once more, and so does every workflow without a path filter. The files that timers write to main every
+few minutes (`notJudged` in `merge.go`: the tracker, the dashboard and its pictures) do not count: no check
+reads them.
+
+**Why two rounds are enough.** The second round runs on the main the pull request will land on. The queue is
+a train of up to 8: the first member is tested on main, the next on main with the first merged into it, all at
+the same time (`OWNCI_ON`, the file `.again` in the head's folder, started by the next poll), and they land
+in that order. Nobody lands in front of a train. A second round starts over only when a member in front goes red, gets a new
+head or is held, or when something else writes to main: a merge by hand, a release cut. A round that went red behind a
+member that then left without landing is not held against the pull request: it is tested once more without that member.
+
+**To hold one:** the label `hold` (or `hold/<why>`), for example while a second reader is at work. The queue looks
+at it, at the draft flag and at the file below once more right before the merge. The label must exist: a repository
+without it merges nothing (`merge.log` says so). Once, before the first deploy:
+`gh label create hold --description "The runner does not merge this pull request"`, then set it on what is being read. **To hold
+all:** the file `/var/lib/ci/queue/merge.hold`. A release cut holds nothing: it reads one fixed commit of main
+("Push mode" below), and what merges meanwhile is in the next one. `ownci merge -dry`
+prints what would happen, also while that file stands.
+
+**When it does not merge.** A pull request that GitHub refuses three times, or whose second round ended three times
+without a result, is left until it has a new head (`.not-merged` in the head's folder says why; removing the file
+lets the queue try again). A refusal of the login ends the queue with an error; the next start tries again. GitHub guards the head of a merge and
+not its base: a push to main in the second between the queue's last look and the merge is seen right after it and reported
+as an error.
+
+**What the record says counts.** The queue reads the round's own record first: a workflow the round ran and has no
+green result of holds the pull request, also when its status never reached GitHub and `ci-gate` is `success`, and one
+that the change selects and no round ran is run first. The install checks are judged on main after the merge and are
+not part of any of this, with one exception: a check whose own inputs the pull request changes ("The
+install-after-merge rule" above) counts like every other workflow, and runs once more when main moved in those inputs.
 
 ## What one run does
 
@@ -652,7 +737,7 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   the line `end` it is pending, so an attempt that was cut short does not pass.
 - **May a release go on?** `ownci chain-judge -log <log of one chain> -workflow <file.yaml>` reads
   the chain's log and the table of each run it dispatched. Exit 0: green, go on. 1: red (the chain
-  stopped, did not run the workflow, or a job did not pass; the reasons are printed). 2: wrong
+  stopped, held a cut, did not run the workflow, or a job did not pass; the reasons are printed). 2: wrong
   usage, an unreadable file, or more than one chain in the log. 3: the chain has not written its
   last word. 4: ended, but a job has no result. Only 0 lets a release go on. A chain that was
   killed never writes a last word, so its log gives 3 for ever: on 3 the caller asks whether the
@@ -783,23 +868,26 @@ For the release that makes `test-mesh-hermetic` and `registry-drain` install che
    `ownci-install-*` unit end on every machine; then deploy and start the timer again. An old
    `run-pr.sh` in flight reads the new `host-jobs.txt` at its end and would leave a red mesh test or
    drain out of `ci-gate`.
+   The long tests of main (`ownci-main-*`) are runs too: let them end, or stop them; they run again.
 2. **Main must be proven.** `run-main.sh -install` must have ended 0, with all three jobs
    (`conformance-local`, `mesh-hermetic`, `registry-drain`) in its results, on the main that is
-   current at the deploy, and from then on on the exact commit of each release cut. A pass on an older
-   main proves nothing for the newer commits; a red stops the cut.
+   current at the deploy. From then on `ownci main-judge` runs the mesh and the drain after each batch
+   of merges, and a cut waits for a green run of its commit (so the first one after the deploy waits); `conformance-local` is still run by hand on the
+   exact commit of each release cut.
 
 ## What it does not cover
 
 - **Statuses are not check runs.** `ci-gate.yaml` judges the Actions API's check runs, which
   never hold these statuses; it is not run, and `ownci gate` posts `ci-gate` in its place.
 - **merge_group, schedule.** The `pull_request` event is played by the timer, `push` and
-  `workflow_dispatch` by `run-push.sh` by hand; the merge queue's own checks and the scheduled
-  workflows are not.
+  `workflow_dispatch` by `run-push.sh` by hand; the scheduled workflows and GitHub's own merge queue
+  are not (the runner's queue: "The merge" above).
 - **Secrets** other than those of `job-secrets.txt` are absent from pull request runs (the
   release keys and the Harbor robot token are only in push mode): every step that uses
   them is conditioned on another event, except where noted in a workflow's own log.
 - **GitHub does not enforce the statuses.** The live `main` has no branch protection and no
-  active ruleset (`GET rules/branches/main` is empty), so whatever merges must read them.
+  active ruleset (`GET rules/branches/main` is empty), so whatever
+  merges must read them, as `ownci merge` does. A merge by hand is checked by nobody.
 - **`concurrency:`** of a workflow is not applied by act; the timer's superseding takes its
   place for new heads.
 - **Artifacts and step summaries** stay on the machine (`run-*/artifacts/`).

@@ -9,6 +9,8 @@
 //	ownci skip    takes a selected workflow out of a run and records it: the only jobs ci-gate does not wait for (skip.go)
 //	ownci status  posts one commit status
 //	ownci gate    posts ci-gate: success only when every job selected for the head has ended green
+//	ownci tested  records which workflows of a round were green, on which main, and starts the queue (run-pr.sh; tested.go)
+//	ownci merge   the queue: merges what is green on the main it lands on, asks for the second round of the rest (merge.go)
 //	ownci supersede  marks an old head as superseded: its ci-gate becomes error
 //	ownci match   tells whether a path matches a filter pattern of GitHub (for the self-test)
 //	ownci claim   one run of a head at a time across the machines (exit 3: another run holds it)
@@ -23,6 +25,7 @@
 //	ownci flight   the local flight store in /dev/shm: put, get, end, expire (sovereign-lifecycle.sh, run-workflow.sh, poll.sh; flight.go)
 //	ownci chain-judge  may a release go on after this chain of run-push.sh (exit 0: yes; chainjudge.go)
 //	ownci installs  the install checks of host-jobs.txt, or those a pull request changes the own inputs of (installs.go)
+//	ownci main-judge  the long tests on main: which run starts next, which change broke main, is a release held (poll.sh, run-push.sh; mainjudge.go)
 //
 // It uses only the standard library; it reads YAML through yq (yq -o=json).
 package main
@@ -35,7 +38,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|skip|status|gate|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|installs [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|skip|status|gate|tested|merge|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|installs|main-judge [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -62,6 +65,10 @@ func main() {
 		err = runRestate(os.Args[2:])
 	case "results":
 		err = runResults(os.Args[2:])
+	case "tested":
+		err = runTested(os.Args[2:])
+	case "merge":
+		err = runMerge(os.Args[2:])
 	case "supersede":
 		err = runSupersede(os.Args[2:])
 	case "match":
@@ -88,6 +95,8 @@ func main() {
 		os.Exit(runChainJudge(os.Args[2:], os.Stdout, os.Stderr))
 	case "installs":
 		os.Exit(runInstalls(os.Args[2:], os.Stdout, os.Stderr))
+	case "main-judge":
+		os.Exit(runMainJudge(os.Args[2:], os.Stdout, os.Stderr))
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

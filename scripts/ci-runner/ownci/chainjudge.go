@@ -12,7 +12,7 @@ import (
 // lets a release go on.
 const (
 	chainGreen    = 0 // the chain is done and every job of the workflow passed in its latest try
-	chainRed      = 1 // the chain stopped, or did not run the workflow, or a job did not pass
+	chainRed      = 1 // the chain stopped, held a cut, or did not run the workflow, or a job did not pass
 	chainNoAnswer = 2 // wrong usage, or a file that cannot be read
 	chainRunning  = 3 // the chain has not ended: ask again later
 	chainUnjudged = 4 // the chain is done, but a job has no result: neither red nor green
@@ -49,7 +49,9 @@ func judgeChain(logPath, wf string) (int, []string, error) {
 				return chainNoAnswer, nil, fmt.Errorf("%s: a dispatch line without its run folder: %s", logPath, said)
 			}
 			runs = append(runs, said[i+len(", run "):])
-		case strings.HasPrefix(said, "STOPPED "), strings.HasPrefix(said, "REFUSED "), strings.HasPrefix(said, "JUDGED AGAIN "):
+		// The line "HELD, ..." of the moment of the hold is no end: the chain goes on after it.
+		case strings.HasPrefix(said, "STOPPED "), strings.HasPrefix(said, "REFUSED "), strings.HasPrefix(said, "JUDGED AGAIN "),
+			strings.HasPrefix(said, "ENDED WITH A HELD CUT "):
 			stops = append(stops, said)
 			ended = true
 		case strings.HasPrefix(said, "chain done: "):

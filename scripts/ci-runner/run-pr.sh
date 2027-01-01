@@ -108,6 +108,18 @@ git -C "$src" remote set-url origin "https://github.com/$REPO.git"
 git -C "$src" fetch -q "$CI/repo.git" "refs/pull/$pr/head"
 [ "$(git -C "$src" rev-parse FETCH_HEAD)" = "$head_sha" ] || { log "the mirror has another head than the API"; exit 1; }
 git -C "$src" checkout -q --detach "origin/$base_ref"
+# OWNCI_ON, a second round the queue asked for (ownci merge): <commit of main>[+<head>...], the main
+# this head will land on: main with the pull requests in front of it already merged. It is origin/main
+# of this checkout, and the base of the event.
+if [ -n "${OWNCI_ON:-}" ]; then
+  git -C "$src" checkout -q --detach "${OWNCI_ON%%+*}"
+  for h in $(printf '%s' "$OWNCI_ON" | tr '+' ' '); do
+    [ "$h" != "${OWNCI_ON%%+*}" ] || continue
+    git -C "$src" -c user.name=ownci -c user.email=ownci@users.noreply.github.com merge -q --no-ff -m "Merge $h" "$h" \
+      > "$run/merge-front.log" 2>&1 || { log "$h, in front of this head, does not merge: not run"; exit 1; }
+  done
+  git -C "$src" update-ref "refs/remotes/origin/$base_ref" HEAD
+fi
 base_sha="$(git -C "$src" rev-parse HEAD)"
 # GitHub's own merge commit of the pull request (refs/pull/<n>/merge) is tested when it merges
 # this head into main's head as the runner sees it. GitHub computes it again only when it gets
@@ -133,7 +145,7 @@ read_gh_merge() {
   fi
 }
 read_gh_merge
-if [ -n "$gh_merge" ] && [ "$gh_base" != "$main_sha" ]; then
+if [ -n "$gh_merge" ] && [ "$gh_base" != "$main_sha" ] && [ -z "${OWNCI_ON:-}" ]; then
   api "repos/$REPO/pulls/$pr" > /dev/null 2>&1 || true
   waited=0
   while [ "$waited" -lt 60 ] && [ "$gh_base" != "$main_sha" ]; do
@@ -321,6 +333,11 @@ wait "$host_pid" || true
 [ ! -e "$run/stopped" ] || exit 143
 ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
 ownci gate -repo "$REPO" -sha "$head_sha" -select "$run/selection-all.tsv" || log "ci-gate could not be posted"
+# What the round proved, and of which main, goes to the queue that merges (ownci tested, ownci merge):
+# a green head merges now, or gets its second round. A record that does not arrive is no fault of the
+# round: the head then waits for a run again.
+ownci tested -sha "$head_sha" -base "${OWNCI_ON:-$base_sha}" -select "$run/selection.tsv" -results "$run/results.tsv" \
+  || log "what this round tested could not be recorded: the queue does not merge this head"
 
 # 6. The results of this run's workflows.
 log "results (workflow, context, state, seconds, log):"
