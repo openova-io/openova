@@ -33,7 +33,7 @@ func nameServer(t *testing.T, code int, values ...string) *net.Resolver {
 				buffer[12:12+end+5]...)
 			for _, value := range values {
 				answer = append(answer, 0xc0, 12, 0, 16, 0, 1, 0, 0, 0, 60)
-				answer = binary.BigEndian.AppendUint16(answer, uint16(len(value)+1))
+				answer = binary.BigEndian.AppendUint16(answer, uint16(len(value)+1)) //nolint:gosec // a short text of this test
 				answer = append(append(answer, byte(len(value))), value...)
 			}
 			_, _ = server.WriteTo(answer, from)
