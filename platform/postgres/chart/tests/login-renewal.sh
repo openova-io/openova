@@ -95,6 +95,9 @@ same "no right for the whole cluster" "$(yq ea -N '[select(.kind == "ClusterRole
 same "the new Secret is a file of the Job that starts when it is there, of no other, and no variable" \
   "$(yq ea -N 'select(.kind == "Job") | select(.spec.template.spec.volumes[] | .secret.secretName == "pg-app") | .metadata.name + " " + (.spec.template.spec.volumes[] | select(.secret) | .secret.items[].path)' "$TMP/handed.out") $(yq ea -N "[$all | .spec.template.spec | (.initContainers[], .containers[]) | .env[] | select(.valueFrom)] | length" "$TMP/handed.out")" \
   "pg-login-renewal-login pgpass 0"
+same "the client of the server reads the login from that file, which it takes only when nobody else may read it" \
+  "$(yq ea -N "$LOGIN | .spec.template.spec.initContainers[] | select(.name == \"pgpass\") | .command[0] + \" \" + (.args | join(\" \"))" "$TMP/handed.out"); $(yq ea -N "$LOGIN | .spec.template.spec.initContainers[] | select(.name == \"login\") | .env[] | select(.name == \"PGPASSFILE\") | .value" "$TMP/handed.out")" \
+  "install -m 0600 /etc/login/pgpass /work/pgpass; /work/pgpass"
 same "the login goes to the writer, with the names the Cluster was made with" \
   "$(yq ea -N "$LOGIN | .spec.template.spec.initContainers[] | select(.name == \"login\") | [.args[] | select(test(\"^--(host|port|dbname|username)=\"))] | join(\" \")" "$TMP/handed.out")" \
   "--host=pg-rw --port=5432 --dbname=$(yq ea -N 'select(.kind == "Cluster") | .spec.bootstrap.initdb.database' "$TMP/handed.out") --username=$(yq ea -N 'select(.kind == "Cluster") | .spec.bootstrap.initdb.owner' "$TMP/handed.out")"
