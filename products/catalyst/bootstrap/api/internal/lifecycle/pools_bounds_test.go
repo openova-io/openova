@@ -11,12 +11,14 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/jointoken"
 )
 
 func pbCall(t *testing.T, w *fake.Writer, method, name, body string) *httptest.ResponseRecorder {
@@ -216,13 +218,49 @@ func TestPoolListShowsTheBounds(t *testing.T) {
 	}
 }
 
-// Until something makes the join token that ends, no pool gets bounds and none
-// gets new ones; the list says so in the same sentence. A pool with a fixed
-// count is not concerned, and one that has bounds can be emptied and removed.
+// While nothing makes and renews the join token that ends, no pool gets bounds
+// and none gets new ones; the list says so in the same sentence. A pool with a
+// fixed count is not concerned, and one that has bounds can be emptied and
+// removed.
 func TestPoolBoundsNeedAJoinTokenThatEnds(t *testing.T) {
+	stopped := metav1.NewTime(time.Now().Add(-jointoken.RecordFresh - time.Minute))
+	for name, c := range map[string]struct {
+		maker  plCase
+		reason string
+	}{
+		"nothing makes it":     {plCase{noMaker: true}, "this installation does not make one"},
+		"its maker stopped":    {plCase{joinTokens: &jointoken.Record{SeenAt: stopped}}, "last reported at " + stopped.UTC().Format(time.RFC3339)},
+		"its renewals fail":    {plCase{joinTokens: &jointoken.Record{SeenAt: metav1.Now(), Problem: "the API server answered 403"}}, "the API server answered 403"},
+		"its record is no one": {plCase{joinTokens: &jointoken.Record{}}, "it is not renewed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			without := plAws
+			without.noMaker, without.joinTokens = c.maker.noMaker, c.maker.joinTokens
+			poolBoundsRefused(t, without, c.reason)
+		})
+	}
+}
+
+func TestPoolListShowsTheEndOfTheJoinToken(t *testing.T) {
+	c := plAws
+	end := metav1.NewTime(time.Now().Add(time.Hour).Truncate(time.Second))
+	c.joinTokens = &jointoken.Record{SeenAt: metav1.Now(), Tokens: []jointoken.RecordToken{{ID: "aaaaaa"}, {ID: "bbbbbb", ExpiresAt: end}}}
+	rec := plServe(t, plWriter(t), c, kkOwner, http.MethodGet, "/api/v1/sovereign/pools", "")
+	var list struct {
+		Bounds           bool
+		JoinTokenExpires time.Time
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if !list.Bounds || !list.JoinTokenExpires.Equal(end.Time) {
+		t.Errorf("the list is %s", rec.Body)
+	}
+}
+
+func poolBoundsRefused(t *testing.T, without plCase, reason string) {
+	t.Helper()
 	const url = "/api/v1/sovereign/pools"
-	without := plAws
-	without.noJoinToken = true
 	w := plWriter(t)
 	pbAccept(t, w, http.MethodPut, "burst", `{"replicas":1,"flavor":"m7i.xlarge","minReplicas":1,"maxReplicas":2}`)
 	put := func(name, body string) *httptest.ResponseRecorder {
@@ -236,7 +274,7 @@ func TestPoolBoundsNeedAJoinTokenThatEnds(t *testing.T) {
 	if err := json.Unmarshal(plServe(t, w, without, kkOwner, http.MethodGet, url, "").Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
 	}
-	if list.Bounds == nil || *list.Bounds || !strings.Contains(list.BoundsRefused, "a token that ends") {
+	if list.Bounds == nil || *list.Bounds || !strings.Contains(list.BoundsRefused, "a token that ends") || !strings.Contains(list.BoundsRefused, reason) {
 		t.Fatalf("the list offers bounds: %+v", list)
 	}
 

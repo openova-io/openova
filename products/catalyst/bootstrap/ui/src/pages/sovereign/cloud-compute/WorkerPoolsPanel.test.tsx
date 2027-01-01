@@ -242,6 +242,29 @@ describe('WorkerPoolsPanel, pools with bounds', () => {
   })
 })
 
+describe('the join token of the pools with bounds', () => {
+  const why = 'Its machines join with a token that ends, and it is not renewed.'
+  const alert = 'cloud-node-pools-added-join-token'
+
+  it('tells a renewal that fails, and until when machines still join', async () => {
+    listAnswer = { status: 200, body: { ...SCALED, bounds: false, boundsRefused: why, joinTokenExpires: '2027-01-01T19:05:00Z' } }
+    renderPanel()
+    expect((await screen.findByTestId(alert)).textContent).toBe(`The pools with bounds get no new machine after 2027-01-01 19:05 UTC. ${why}`)
+  })
+
+  it('says nothing while it is renewed or no pool has bounds', async () => {
+    listAnswer = { status: 200, body: { ...SCALED, joinTokenExpires: '2027-01-01T19:05:00Z' } }
+    const first = renderPanel()
+    await screen.findByTestId('cloud-node-pools-added-table')
+    expect(screen.queryByTestId(alert)).toBeNull()
+    first.unmount()
+    listAnswer = { status: 200, body: { ...SCALED, pools: [], bounds: false, boundsRefused: why } }
+    renderPanel()
+    await screen.findByTestId('cloud-node-pools-added-empty')
+    expect(screen.queryByTestId(alert)).toBeNull()
+  })
+})
+
 describe('workerPools.api', () => {
   it('words a refusal: not allowed, the route sentence of a caller mistake, else the status', () => {
     expect(refusalSentence(403, 'forbidden', 'x')).toBe('You are not allowed to change the pools of this Sovereign.')
@@ -255,7 +278,7 @@ describe('workerPools.api', () => {
   })
 
   it('reads a list with absent fields at their empty values', () => {
-    expect(readPools({})).toEqual({ pack: '', primary: '', regions: [], flavorRule: '', maxReplicas: 0, flavors: [], bounds: false, boundsRefused: '', pools: [] })
+    expect(readPools({})).toEqual({ pack: '', primary: '', regions: [], flavorRule: '', maxReplicas: 0, flavors: [], bounds: false, boundsRefused: '', joinTokenExpires: '', pools: [] })
   })
 
   it('checks a name and a count as the route does', () => {

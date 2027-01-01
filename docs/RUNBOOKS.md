@@ -2058,7 +2058,7 @@ Alert `EventOutboxStandsStill`. An event that a service wrote with its own chang
 
 An owner's machine, a bare-metal server of another processor architecture for example, works in the cluster as a `MachineWorker` (`docs/adr/0076-a-given-machine-joins-as-a-worker-with-a-secret-that-ends.md`). The machine is enrolled first: it is a Machine of class `host` or `virtual-machine`, reached over SSH, with the platform's login on it.
 
-> **State today:** the machine is read and judged, and its join is refused with the reason `JoinSecretNotAvailable`. A machine gets a join secret made for it alone, which ends within a day, and no part of the platform makes one yet. It never gets the lasting secret of the cluster's own agents, and nobody puts one there by hand.
+The machine joins with a secret made for it alone by the controller `join-tokens`: good for two hours, taken back as soon as its Node is there, and a new one for each try (`docs/adr/0079-each-region-makes-the-tokens-its-machines-join-with.md`). It never gets the lasting secret of the cluster's own agents, and nobody puts one there by hand.
 
 **Before the order**
 
@@ -2083,15 +2083,41 @@ tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSche
 | Refused | `AddressNotAccepted` | The platform checks the address of a given machine before it connects to it. Correct the address of the Machine. |
 | Refused | `MachineTaken`, `NodeNameTaken` | Another worker has this machine, or a Node has this name. Remove one, or choose another name. |
 | Refused | `SystemNotSupported`, `ArchitectureNotSupported`, `ToolsMissing`, `RoomTooSmall`, `BelongsToAnotherCluster`, `ClusterNotReached`, `RegistryNotReached`, `ReleaseNotReached` | The sentence says what was read. Nothing was changed on the machine. It is read again every 30 minutes. |
-| Refused | `RegistryNotLocal`, `JoinSecretNotAvailable` | The Sovereign is not ready to take a machine; nothing on the machine helps. |
+| Refused | `RegistryNotLocal` | The Sovereign is not ready to take a machine; nothing on the machine helps. |
+| Checking, Joining | `JoinSecretNotAvailable` | The join secret is being made, which takes seconds. When it stays: `kubectl -n machine-ops logs deploy/machine-controller-join-tokens` and the events of the `MachineWorker` say why. |
+| Refused | `JoinSecretNotAvailable` | The join secret that was made ends too soon, or not within a day; it was taken back. Compare the clocks of the nodes. It is tried again. |
 | Checking, Joining | `Running`, `RunFailed`, `MachineBusy` | Wait: a run that broke off is finished by the next one, ten minutes later. |
 | Joining, NotReady | `NodeNotRegistered`, `NodeNotReady`, `NodePartsNotReady`, `NodeOfAnotherMachine` | Read the sentence: it names the parts that are missing. On the machine `journalctl -u k3s-agent`. |
 | Removing | `WorkloadsMoving` | A disruption budget holds the named Pods. Give their Application another replica elsewhere; the removal goes on by itself. |
-| Removing | `RunFailed` | The machine does not answer or a step failed. It is asked again until a run on it says that nothing is left. "A volume is still mounted at" a path, or a path below `/run/cilium` "is still mounted": the agent is stopped and does not start again, no file on that path and no file of K3s was removed; restart the machine, the removal goes on by itself. |
+| Removing | `RunFailed` | The machine does not answer or a step failed. It is asked again until a run on it says that nothing is left. "A volume is still mounted at" a path, or a path below `/run/cilium` "is still mounted": the agent is stopped and does not start again, no file on that path and no file of K3s was removed; restart the machine, the removal goes on by itself. "A volume is mounted over another one at" a path: the same, and the containers still run until the restart. |
+| Removing | `JoinSecretNotAvailable` | The join secret is being taken back before anything else. It ends by itself at the hour in the sentence, and the removal then goes on. |
 
 **What a removal does:** the Node takes no new Pods, its Pods are evicted, the agent and every file of the cluster go off the machine, the Node and the join secret are deleted, and last the login of the platform goes. A Pod without a controller is not made again elsewhere, and data on a volume that lives on the machine's own disk goes with it: move it first. Kernel state that only a restart clears, packet-filter rules for example, stays until the machine restarts.
 
 **A machine that never answers again** keeps its `MachineWorker` in Removing; its Node is gone already. When the machine is destroyed, delete its Machine from the source that lists it: the `MachineWorker` then goes, and nothing was read on the machine. When the Machine is deleted while its Node still answers, the Pods move away first, as their disruption budgets allow; then the Node goes, and the files of the cluster and the login of the platform stay on the machine.
+
+**A machine whose Machine was deleted joins again** after its owner ran `/usr/local/bin/k3s-agent-uninstall.sh` on it as root, then removed the folder `/etc/catalyst-worker`, and enrolled it again; until then every order says `BelongsToAnotherCluster`. **When `/var/lib/kubelet` or `/var/lib/rancher/k3s` is itself a link** to another folder, a removal takes the link alone: the owner empties the folder it led to by hand, since the files of the cluster, secrets of Pods among them, are still there.
+
+### 2.47 The join token of the node pools with bounds
+
+The machines of a pool with `minReplicas` and `maxReplicas` join with a token that ends (`docs/adr/0079-each-region-makes-the-tokens-its-machines-join-with.md`). Each region makes its own; run these steps in the cluster of the region. Nothing here touches a machine that runs.
+
+**How it stands:** `kubectl -n catalyst-infra get configmap join-tokens -o jsonpath='{.data.pools\.json}'` shows the id and the end of each living token, when the controller last worked (`seenAt`) and, when something is wrong, `problem`. It holds no token. The page of the worker pools shows the same sentence.
+
+| What you see | What to do |
+|---|---|
+| `problem` is set, or the event `JoinTokenNotRenewed` | The sentence names the step and the answer. The earlier token stays good until its end, so there are up to eleven hours. `403` or `422`: the rights or the admission rule `machine-join-token-scope` of the chart `bp-machine-operations` are not the ones of its release; reconcile the HelmRelease. |
+| `seenAt` is older than 30 minutes | The controller does not run: `kubectl -n machine-ops get pods -l app.kubernetes.io/component=join-tokens`. |
+| New machines of a pool do not join, and no `problem` is set | The cloud's start data is old. `kubectl -n catalyst-infra get workspaces.opentofu.m.upbound.io <pool>`: its condition `Synced` says why the last change did not go in. |
+
+**End a token before its time**, when somebody may have seen it:
+
+1. One token by its id: `kubectl -n kube-system delete secret bootstrap-token-<id>`. From then on it opens nothing. When it was the newest, the pools get another one within a minute.
+2. Every token of the region's pools: `kubectl -n catalyst-infra delete secret k3s-join-pools`. Within a minute all of them are gone and one new one is there.
+3. The start data in the cloud gets the new one at the next look of the provider, about ten minutes later. A machine that starts before that does not join; remove it from its group, and the group makes another one.
+4. A token lets its bearer become a node. Compare `kubectl get nodes` with the machines of the cloud, and delete a Node that no machine belongs to.
+
+Never write one of these Secrets by hand, and never give a pool the token of `k3s-join`.
 
 ## §3 — Blueprint authoring
 

@@ -57,6 +57,11 @@
 # openbao-store-account-scope of the same chart: who acts as a service account
 # of the platform's core namespaces.
 #
+# join_token_scope_test.go (CLD-607) evaluates the admission rule
+# machine-join-token-scope of bp-machine-operations
+# (platform/machine-operations/chart) in the same package: the controller that
+# makes join tokens writes those and no other Secret of kube-system.
+#
 # database_archive_test.go evaluates the admission rule database-archive-name
 # of bp-cnpg (platform/cnpg/chart) in the same package: a running database
 # keeps the name of its archive.

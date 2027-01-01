@@ -4,7 +4,7 @@ Status: Accepted
 Date: 2026-12-31
 Amends: [ADR-0016](0016-cloud-abstraction-contract.md) in part: "Version 1 of `NodePool` has a fixed number of nodes: no autoscaling" (Consequences)
 Amends: [ADR-0017](0017-sovereign-lifecycle.md) in part: decision 9, "Each node pool's node count has one writer: a commit", and the alternative it turned down, an autoscaler on every pool
-Amended by: [ADR-0075](0075-a-pool-with-bounds-drains-its-machines-and-a-wipe-ends-them.md) in part: a smaller `maxReplicas` drains its machines, every commit that adds or removes a pool with bounds writes the switch, a label that names the product is refused, and a wipe ends the pools itself (decisions 2 and 3, Consequences)
+Amended by: [ADR-0075](0075-a-pool-with-bounds-drains-its-machines-and-a-wipe-ends-them.md) in part: a smaller `maxReplicas` drains its machines, every commit that adds or removes a pool with bounds writes the switch, a label that names the product is refused, and a wipe ends the pools itself (decisions 2 and 3, Consequences); [ADR-0079](0079-each-region-makes-the-tokens-its-machines-join-with.md): each region makes and renews the join token that ends
 
 ## Context
 
