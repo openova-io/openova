@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T17:30:09Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2027-01-01T17:45:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,6 +309,8 @@ flowchart LR
 |---|---|---|---|
 | 2027-01-01T17:24 | [#12060](https://github.com/openova-io/openova/pull/12060) | #7087 | fix(kit): the platform slot declares the namespace its relea |
 | 2027-01-01T16:05 | [#12058](https://github.com/openova-io/openova/pull/12058) | #12047 | docs(plan): the ioGrid catalog ticket may update the API's c |
+| 2027-01-01T17:36 | [#12057](https://github.com/openova-io/openova/pull/12057) | #7087 | fix(ci): only the job that starts a Keycloak requires its in |
+| 2027-01-01T17:39 | [#12050](https://github.com/openova-io/openova/pull/12050) | #7087 | feat(ping): an install package for Ping, payments between pe |
 | 2027-01-01T15:08 | [#12048](https://github.com/openova-io/openova/pull/12048) | #7087 | docs(plan): the Valkey catalog item carries its merge commit |
 | 2027-01-01T15:03 | [#12047](https://github.com/openova-io/openova/pull/12047) | #11978 | docs(plan): the three product catalog tickets may add their  |
 | 2027-01-01T17:26 | [#12043](https://github.com/openova-io/openova/pull/12043) | #11554 | fix(organization): an Organization's Git access follows its  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-31T21:16 | [#12012](https://github.com/openova-io/openova/pull/12012) | #7087 | fix(ci-runner): ci-gate waits for every selected job, and a  |
 | 2027-01-01T10:52 | [#12006](https://github.com/openova-io/openova/pull/12006) | #7087 | fix(supply-chain): every platform of an image is signed, lis |
 | 2026-12-31T21:56 | [#12005](https://github.com/openova-io/openova/pull/12005) | #7087 | fix(acceptance): part two of the gate judges its aged checks |
-| 2026-12-31T20:56 | [#12002](https://github.com/openova-io/openova/pull/12002) | #7087 | fix(catalyst-api): a wipe refuses the installation it runs o |
-| 2026-12-31T23:04 | [#12001](https://github.com/openova-io/openova/pull/12001) | #7087 | feat(notification): a product's notices leave from its own s |
 
 ---
 
