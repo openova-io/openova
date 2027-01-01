@@ -230,7 +230,7 @@ func TestCtlLockSamplesValid(t *testing.T) {
 	if err == nil {
 		err = dec.Decode(&schemas)
 	}
-	crds, globErr := filepath.Glob(filepath.Join(root, "products", "catalyst", "chart", "crds", "*.yaml"))
+	crds, globErr := lockCRDs(root)
 	files, sampleErr := fs.Glob(lockSamples, "testdata/*.json")
 	if err = errors.Join(err, globErr, sampleErr); err != nil || len(files) == 0 || len(crds) == 0 {
 		t.Fatalf("the schemas, the CRDs or the samples are not read (%d CRDs, %d samples): %v", len(crds), len(files), err)
@@ -256,6 +256,67 @@ func TestCtlLockSamplesValid(t *testing.T) {
 		mutant := strings.Replace(string(sample), m[0], m[1], 1)
 		if err := lockValid([]byte(mutant), lockPolicies, schemas, crds); mutant == string(sample) || err == nil || !strings.Contains(err.Error(), m[2]) {
 			t.Errorf("the sample with %s: want a refusal with %q, got %v", m[1], m[2], err)
+		}
+	}
+}
+
+// lockCRDs are the CRD files of the two charts that define the locked kinds of
+// the samples. A chart without a CRD file is an error: its folder has moved.
+func lockCRDs(root string) ([]string, error) {
+	var crds []string
+	for _, dir := range []string{"products/catalyst/chart/crds", "platform/machine-operations/chart/crds"} {
+		files, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(dir), "*.yaml"))
+		if err != nil {
+			return nil, err
+		}
+		if len(files) == 0 {
+			return nil, fmt.Errorf("the folder %s has no CRD file", dir)
+		}
+		crds = append(crds, files...)
+	}
+	return crds, nil
+}
+
+// TestCtlLockSamplesOfMachineOps: every kind of the lock stage machine-ops has a
+// CRD in the tree, so the check never waits for a kind no region can serve, and
+// the kinds of which no chart ships an object keep a sample, so the check has an
+// object to try the lock with on a Sovereign that has none.
+func TestCtlLockSamplesOfMachineOps(t *testing.T) {
+	const group = "machines.openova.io"
+	root := filepath.Join("..", "..", "..", "..", "..")
+	values, err := os.ReadFile(filepath.Clean(filepath.Join(root, "products", "catalyst", "chart", "values.yaml")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, stage, found := strings.Cut(string(values), "\n    machine-ops:\n      - apiGroup: "+group+"\n        resources: [")
+	list, _, closed := strings.Cut(stage, "]\n")
+	if !found || !closed || strings.Contains(list, "\n") {
+		t.Fatal("the resources of the lock stage machine-ops are not found in the values of the catalyst chart")
+	}
+	crds, err := lockCRDs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defined strings.Builder
+	for _, file := range crds {
+		b, err := os.ReadFile(filepath.Clean(file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defined.WriteString("\n" + string(b))
+	}
+	kinds := strings.Split(list, ", ")
+	for _, plural := range kinds {
+		if !strings.Contains(defined.String(), "\n  name: "+plural+"."+group+"\n") {
+			t.Errorf("the lock stage machine-ops names %s, but no chart defines that kind", plural)
+		}
+	}
+	for _, plural := range []string{"maintenancewindows", "patchpolicies", "testscopes"} {
+		if !slices.Contains(kinds, plural) {
+			t.Errorf("the lock stage machine-ops does not name %s", plural)
+		}
+		if _, kept, err := lockSample(plural + "." + group); err != nil || !kept {
+			t.Errorf("the suite keeps no sample of %s: %v", plural, err)
 		}
 	}
 }

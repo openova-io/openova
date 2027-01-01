@@ -114,7 +114,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	// read, or an entry without a registered check, stops the run at once.
 	// A discover run certifies nothing and runs no check.
 	var manifest *Manifest
-	var checks []Check
+	var checks, everyCheck []Check
 	if cfg.Manifest != "" && !cfg.ReadOnly {
 		var err error
 		if manifest, err = LoadManifest(cfg.Manifest); err != nil {
@@ -128,6 +128,9 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 			_, _ = fmt.Fprintf(out, "%s runs at expected-fail in the local pack (%s): %s\n", h.ID, PackHoldFile, h.Reason)
 		}
 		if checks, err = SelectPart(manifest, RunIn(cfg.RunIn), cfg.Part); err != nil {
+			return nil, err
+		}
+		if everyCheck, err = SelectChecks(manifest, RunIn(cfg.RunIn)); err != nil {
 			return nil, err
 		}
 	}
@@ -258,7 +261,9 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		case r.run.Result == NotMeasured:
 			_, _ = fmt.Fprintln(out, "not recorded: a NOT-MEASURED run writes no record (reach.go)")
 		case cfg.Part == PartOne:
-			p, err := writePartial(cfg.RecordDir, r.run, r.regions(), r.regionIPs, r.partialFacts(ctx, out))
+			facts := r.partialFacts(ctx, out)
+			facts.PartTwoFrom = partTwoFrom(r.run, everyCheck, out)
+			p, err := writePartial(cfg.RecordDir, r.run, r.regions(), r.regionIPs, facts)
 			if err != nil {
 				return r.run, fmt.Errorf("partial record: %w", err)
 			}

@@ -6,7 +6,8 @@
 // member is refused in the same way, and the state does not know the members:
 // they are set through the API (gateway_elb.go). These steps make the same
 // calls before the destroy, one object at a time, read each back, and touch
-// nothing outside the deployment. A failed read is never "gone".
+// nothing outside the deployment. A failed read is never "gone". The scaling
+// groups of the node pools with bounds go first (FND-683, wipe_scaling_groups.go).
 package huawei
 
 import (
@@ -26,10 +27,11 @@ import (
 
 // The keys of the steps in WipeResult.ProviderPurge, set on every wipe.
 const (
-	beforeDestroyBuckets   = "before_destroy_buckets"
-	beforeDestroyListeners = "before_destroy_listeners"
-	beforeDestroyPools     = "before_destroy_pools"
-	beforeDestroyNATRules  = "before_destroy_nat_rules"
+	beforeDestroyScalingGroups = "before_destroy_scaling_groups"
+	beforeDestroyBuckets       = "before_destroy_buckets"
+	beforeDestroyListeners     = "before_destroy_listeners"
+	beforeDestroyPools         = "before_destroy_pools"
+	beforeDestroyNATRules      = "before_destroy_nat_rules"
 )
 
 // The bounds of the steps. Package variables only so tests run instantly.
@@ -40,6 +42,7 @@ var (
 	beforeDestroyListenerWait = 60 * time.Second  // one listener, until it reads as gone
 	beforeDestroyPoolWait     = 120 * time.Second // one load balancer, until it lists no pool
 	beforeDestroyNATRuleWait  = 120 * time.Second // one gateway, until it lists no rule
+	beforeDestroyScalingWait  = 180 * time.Second // the scaling groups and configurations, until none is listed
 )
 
 type beforeDestroyCloud struct {
@@ -56,6 +59,7 @@ var beforeDestroySteps = []struct {
 	key string
 	run func(ctx context.Context, c beforeDestroyCloud) ([]string, error)
 }{
+	{beforeDestroyScalingGroups, removeScalingGroupsBeforeDestroy}, // before any machine: a group replaces one that is deleted
 	{beforeDestroyBuckets, removeBucketBeforeDestroy},
 	{beforeDestroyListeners, removeListenersBeforeDestroy},
 	{beforeDestroyPools, removePoolsBeforeDestroy}, // after the listeners: a listener's default pool is refused

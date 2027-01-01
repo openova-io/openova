@@ -24,8 +24,8 @@ type MailSender interface {
 type Handler struct {
 	Mailer MailSender
 	// Enricher looks up tenant + owner metadata for events that carry
-	// only tenant_id (e.g. day-2 provision.app_* events from
-	// provisioning). Optional — when nil or unconfigured, day-2 email
+	// only tenant_id (e.g. tenant.app_result.v1 of the
+	// tenant service). Optional — when nil or unconfigured, day-2 email
 	// handlers log and skip instead of erroring so the consumer never
 	// blocks the partition on missing enrichment config.
 	Enricher *Enricher

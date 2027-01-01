@@ -703,7 +703,7 @@ func TestOrgIsolationCheck_Sources(t *testing.T) {
 		{manifests, "          - name: tenant-{{ .Slug }}-kubeconfig", 1},
 		{manifests, "      - key: " + isoManagedBy + "\n        operator: Exists", 3},
 		{mirrors, "  name: tenant-{{ .Slug }}-kubeconfig", 2},
-		{mirrors, "  namespace: flux-system", 1},
+		{mirrors, "  name: tenant-{{ .Slug }}-kubeconfig\n  namespace: flux-system", 1},
 	} {
 		if got := strings.Count(want.text, "\n"+want.line+"\n"); got != want.n {
 			t.Errorf("the controller holds the line %q %d times, want %d", want.line, got, want.n)

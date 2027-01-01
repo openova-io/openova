@@ -11,8 +11,9 @@
 // and the apiserver's TokenReview is the ONLY judge of it — never a
 // hand-parsed JWT, which would skip rotation, audience checking and
 // revocation. Every internal route is authenticated the same way (extract
-// the bearer → TokenReview → allow-list) and differs ONLY in which
-// ServiceAccounts it admits, so the allow-lists live in the one table below:
+// the bearer → TokenReview for the route's audience → allow-list) and differs
+// ONLY in that audience and in which ServiceAccounts it admits, so both live in
+// the one table below:
 // a new caller is a row here, not a copy of the function.
 //
 // Why an allow-list and not "any authenticated ServiceAccount": per
@@ -23,7 +24,6 @@
 package handler
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -34,6 +34,10 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller"
 )
+
+// CutoverTriggerAudience is the audience of the token the cutover trigger takes
+// (SEC-639).
+const CutoverTriggerAudience = "catalyst-cutover-trigger"
 
 // ── The table ─────────────────────────────────────────────────────────────
 
@@ -53,6 +57,8 @@ const (
 type internalSAAllowList struct {
 	// what the route is, for the refusal detail and the log line.
 	what string
+	// audience is the audience a caller's token must be made for.
+	audience string
 	// envSingular / envPlural are the runtime overrides.
 	envSingular, envPlural string
 	// defaults are always accepted.
@@ -64,6 +70,7 @@ type internalSAAllowList struct {
 func cutoverTriggerCallers(cutoverNS string) internalSAAllowList {
 	return internalSAAllowList{
 		what:        "cutover-runner",
+		audience:    CutoverTriggerAudience,
 		envSingular: envInternalCutoverSAUsername,
 		envPlural:   envInternalCutoverSAUsernames,
 		defaults:    []string{serviceAccountUsername(cutoverNS, defaultCutoverRunnerSAName)},
@@ -105,14 +112,6 @@ func (l internalSAAllowList) admits(user string) bool {
 
 // ── The mechanism ─────────────────────────────────────────────────────────
 
-// validateInternalBearer runs a TokenReview against the cluster's
-// authentication chain: sacaller.Validate, which the agent-token route of
-// internal/agenttoken calls too. Returns the resolved username on success
-// or an error describing why the token was rejected.
-func validateInternalBearer(ctx context.Context, core kubernetes.Interface, bearer string) (string, error) {
-	return sacaller.Validate(ctx, core, bearer)
-}
-
 // authenticateInternalCaller is the whole gate for an internal route: it
 // extracts the bearer, reviews it and checks the allow-list, writing the
 // refusal itself. It returns the resolved username and true when the
@@ -132,7 +131,7 @@ func (h *Handler) authenticateInternalCaller(w http.ResponseWriter, r *http.Requ
 		})
 		return "", false
 	}
-	user, err := validateInternalBearer(r.Context(), core, bearer)
+	user, err := sacaller.Validate(r.Context(), core, allow.audience, bearer)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{
 			"error":  "token-review-failed",

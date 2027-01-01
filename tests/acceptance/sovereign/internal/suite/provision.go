@@ -18,17 +18,17 @@ import (
 // region, comes from flags.
 //
 //   - provider: PROVIDER of the bootstrap variables of the first region (see
-//     sovereignVariables). Each region's own value is in the evidence of step
-//     D0.11, providers_reported, and it must be the provider requested for that
-//     region (providerRequested).
+//     sovereignVariables). Each region's own value is in regions, and it must
+//     be the provider requested for that region (providerRequested).
 //   - created_at: the earliest creation of the namespace kube-system in the
 //     regions: the birth of the environment, also after updates in place.
 //   - ready_at: when the hand-over chain ended, from the ConfigMap
 //     catalyst/self-sovereign-cutover-status of the first region:
 //     cutoverFinishedAt when cutoverComplete is "true", else
 //     step.<failedStep>.finishedAt.
-//   - regions: per region its id, the nodes --nodes-requested names (0 when it
-//     names none) and the nodes that are Ready.
+//   - regions: per region its id, the provider it reports (left out when it was
+//     not read), the nodes --nodes-requested names (0 when it names none) and
+//     the nodes that are Ready.
 //   - fresh: true only when the run names a candidate, the environment was
 //     created after that candidate was cut (the time that starts its id), and
 //     check FND-G02 passed at the start and at the end in every region. An
@@ -119,7 +119,7 @@ func (n notRead) Unwrap() []error { return n }
 func measureInstallation(ctx context.Context, regions []kube.Region, requested map[string]int, providers map[string]string,
 	candidateID string, prior []*Step, inst *Installation, ev Evidence) error {
 	problems, sources, reported := notRead{}, []string{}, map[string]string{}
-	var born time.Time
+	var born, youngest time.Time
 	bornRead := true
 	for i, reg := range regions {
 		entry := ProvisionRegion{ID: reg.ID, NodesRequested: requested[reg.ID]}
@@ -131,6 +131,7 @@ func measureInstallation(ctx context.Context, regions []kube.Region, requested m
 			problems = append(problems, fmt.Errorf("provider: the bootstrap variables of region %s (%s) have no PROVIDER", reg.ID, source))
 		default:
 			reported[reg.ID] = vars["PROVIDER"]
+			entry.Provider = reported[reg.ID]
 			if i == 0 {
 				inst.Provider = reported[reg.ID]
 			}
@@ -149,8 +150,13 @@ func measureInstallation(ctx context.Context, regions []kube.Region, requested m
 		if err != nil {
 			bornRead = false
 			problems = append(problems, fmt.Errorf("created_at: %w", err))
-		} else if born.IsZero() || t.Before(born) {
-			born = t
+		} else {
+			if born.IsZero() || t.Before(born) {
+				born = t
+			}
+			if t.After(youngest) {
+				youngest = t
+			}
 		}
 		if nodes, err := reg.GetList(ctx, "nodes", ""); err != nil {
 			problems = append(problems, fmt.Errorf("nodes_ready: %w", err))
@@ -173,7 +179,7 @@ func measureInstallation(ctx context.Context, regions []kube.Region, requested m
 		ev["providers_requested"] = providers
 	}
 	if bornRead {
-		inst.CreatedAt = born
+		inst.CreatedAt, inst.youngest = born, youngest
 	}
 	if at, source, err := handoverEnded(ctx, regions[0]); err != nil {
 		problems = append(problems, fmt.Errorf("ready_at: %w", err))

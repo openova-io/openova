@@ -155,11 +155,6 @@ def _multi_instance(enabled: bool = True, max_per_org: int = 10,
     }
 
 
-def _no_endpoint() -> list:
-    """For internal-only Blueprints (no external endpoint per audit)."""
-    return []
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Per-blueprint declarations (29 App-tier Blueprints in audit order)
 # ─────────────────────────────────────────────────────────────────────────────

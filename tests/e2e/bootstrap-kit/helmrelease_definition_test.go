@@ -34,6 +34,7 @@ const hrdOlder = "testdata/helmrelease-definition-flux-2.4.0.yaml"
 // and exactly the refusals of each, a list index left out. docs/RUNBOOKS.md
 // section 2.7.1 names the same slots and fields; the two change together.
 var hrdNeedsNewerFlux = map[string][]string{
+	"16-cnpg.yaml":                  {"spec.healthCheckExprs: field not declared in schema"},
 	"16a-bp-postgres-shared.yaml":   {"spec.healthCheckExprs: field not declared in schema"},
 	"16c-bp-postgres-shared-b.yaml": {"spec.healthCheckExprs: field not declared in schema"},
 	"16d-bp-postgres-shared-c.yaml": {"spec.healthCheckExprs: field not declared in schema"},

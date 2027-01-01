@@ -20,7 +20,18 @@ import (
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+)
+
+// The labels of the two ways an Organization is born: the console's form
+// (catalyst-api org_tenant_org_cr.go) and a paid storefront order (catalyst-api
+// orgintake). Nothing in the controller may read the source.
+const (
+	orgSourceLabel      = "openova.io/source"
+	orgSourceFunnel     = "org-tenant-funnel"
+	orgSourceStorefront = "tenant-created-event"
+	orgTenantIDLabel    = orgsignin.TenantIDLabel
 )
 
 func funnelOrg(own string, targets ...string) *orgapi.Organization {

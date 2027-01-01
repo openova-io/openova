@@ -149,6 +149,8 @@ if [ "${OWNCI_TOOLS_ONLY:-}" != 1 ]; then
     --build-arg GO_VERSION="$GO_VERSION" --build-arg GO_SHA256="$GO_SHA256" \
     --build-arg GH_VERSION="$GH_VERSION" --build-arg GH_SHA256="$GH_SHA256" \
     -f "$here/image/Containerfile" "$here/image" > /dev/null
+  # Go's build cache does not see a change of the C libraries of the image.
+  sh "$here/go-cache.sh" empty
 fi
 
 install -d -m 0755 /var/lib/ci

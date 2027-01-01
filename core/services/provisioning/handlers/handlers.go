@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
@@ -19,6 +20,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/shared/respond"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
 // Handler holds dependencies for provisioning HTTP handlers.
@@ -47,18 +49,33 @@ type Handler struct {
 
 	// Jobs keeps the day-2 Jobs (jobs.go). nil: Store.
 	Jobs jobStore
+	// after runs f once when d has passed (resumeLater). nil: time.AfterFunc.
+	after func(d time.Duration, f func())
+	// ready waits for the workload of one product of an install. nil:
+	// waitForVclusterApp. say is told the sentence the step shows meanwhile.
+	ready func(ctx context.Context, namespace, appSlug string, timeout time.Duration, say func(string)) error
 	// Provisions keeps the provision records, which the launch writes
 	// (launch.go) and the two provision reads read (provision_reads.go); nil
 	// means Store.
 	Provisions provisionStore
+	// Outbox keeps the events that have to leave (outbox.go); nil means Store.
+	Outbox outboxStore
 
 	// TenantURL is the tenant service, which says who may change an
-	// Organization (caller.go). Empty: DefaultTenantURL.
+	// Organization (caller.go). Empty: orgroutes.DefaultURL.
 	TenantURL string
 
 	// BillingURL is the billing service, which says which order of an
 	// Organization is paid (caller.go). Empty: DefaultBillingURL.
 	BillingURL string
+
+	// InternalReviewer says whose token a call of an internal route carries
+	// (ready_applications.go). nil: each is answered 401.
+	InternalReviewer tokenreview.TokenReviewer
+
+	// ReadCluster reads a path of the Kubernetes API for the internal route.
+	// nil: k8sGet.
+	ReadCluster func(path string) ([]byte, error)
 
 	// day2Cancels tracks in-flight day-2 job wait contexts so tenant.deleted
 	// can preempt them (issue #99). Zero value is ready to use.
@@ -68,6 +85,20 @@ type Handler struct {
 	// workflow did not start because the database failed (launch.go). Zero
 	// value is ready to use.
 	unstarted sync.Map
+
+	// failedDeletions counts the ordered deletions that were not done
+	// (failDeletion); FailedDeletionCount reads it.
+	failedDeletions atomic.Uint64
+	// sending holds one lock per Organization, so that its events leave in their
+	// order (outbox.go). Zero value is ready to use.
+	sending sync.Map
+	// Wake asks RunOutbox for one more look at the outbox. Whoever learns that
+	// the broker or the store is back gives it a notice (main.go).
+	Wake Wake
+	// held says that a waiting event could not be sent (outbox.go).
+	held atomic.Bool
+	// unkept holds the ends the store has not taken yet (outbox.go).
+	unkept unkept
 }
 
 // startRequest is the JSON body of a start: the order the caller has paid.
@@ -571,58 +602,49 @@ func applicationWorkloadPod(labels map[string]string, product string) bool {
 // internal/gitops platform_scope.go and manifests.go).
 const vclusterManagedByLabel = "vcluster.loft.sh/managed-by"
 
-// waitForVclusterApp waits until the workload pod of the product's Application
-// (orgAppPodMatches) is Running and Ready in the Organization's host
-// namespace, or the timeout passes.
-func (h *Handler) waitForVclusterApp(ctx context.Context, namespace, appSlug string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
+// run polls. The time a product waits for the Organization's sign-in is no
+// time of its own install: the install's limit starts again when it ends.
+func (w appWait) run(ctx context.Context, namespace, product string) error {
+	start := time.Now()
+	deadline := start.Add(w.ready)
+	preparing := false
+	var said time.Time
 	for time.Now().Before(deadline) {
-		body, err := h.k8sGet(fmt.Sprintf("/api/v1/namespaces/%s/pods", namespace))
-		if err == nil {
-			var podList struct {
-				Items []struct {
-					Metadata struct {
-						Name   string            `json:"name"`
-						Labels map[string]string `json:"labels"`
-					} `json:"metadata"`
-					Status struct {
-						Phase      string `json:"phase"`
-						Conditions []struct {
-							Type   string `json:"type"`
-							Status string `json:"status"`
-						} `json:"conditions"`
-					} `json:"status"`
-				} `json:"items"`
+		if body, err := w.get(fmt.Sprintf("/api/v1/namespaces/%s/pods", namespace)); err == nil {
+			if pod := readyWorkloadPod(body, product); pod != "" {
+				slog.Info("vcluster app pod ready", "namespace", namespace, "pod", pod)
+				return nil
 			}
-			if jerr := json.Unmarshal(body, &podList); jerr == nil {
-				for _, pod := range podList.Items {
-					name := pod.Metadata.Name
-					if !orgAppPodMatches(name, pod.Metadata.Labels, appSlug) {
-						continue
-					}
-					if pod.Status.Phase != "Running" {
-						continue
-					}
-					for _, c := range pod.Status.Conditions {
-						if c.Type == "Ready" && c.Status == "True" {
-							slog.Info("vcluster app pod ready", "namespace", namespace, "pod", name)
-							return nil
-						}
-					}
-				}
+		}
+		if waits, known := w.preparesSignIn(namespace, product); known && waits != preparing {
+			preparing = waits
+			said = time.Time{}
+			deadline = time.Now().Add(w.ready)
+			if waits {
+				deadline = start.Add(w.signIn)
+			} else if w.say != nil {
+				w.say("")
 			}
+		}
+		if preparing && w.say != nil && time.Since(said) >= w.ready/2 {
+			said = time.Now()
+			w.say(preparingSignInSentence)
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(10 * time.Second):
+		case <-time.After(w.pollEvery):
 		}
 	}
-	return fmt.Errorf("app %s not ready in %s after %s", appSlug, namespace, timeout)
+	if preparing {
+		return fmt.Errorf("the sign-in of your Organization was not ready after %s, so %s is not installed yet; it installs by itself when the sign-in is ready", w.signIn, product)
+	}
+	return fmt.Errorf("app %s not ready in %s after %s", product, namespace, w.ready)
 }
 
-// k8sGet makes a GET request to the in-cluster Kubernetes API. It is the only
-// request this service makes to that API: it reads and never writes (CTL-205).
+// k8sGet makes a GET request to the in-cluster Kubernetes API. Beside the review
+// of an internal caller's token it is the only request this service makes to that
+// API: it reads and never writes (CTL-205).
 // The Organization is created through catalyst-api (organization_api.go).
 func (h *Handler) k8sGet(path string) ([]byte, error) {
 	host := os.Getenv("KUBERNETES_SERVICE_HOST")

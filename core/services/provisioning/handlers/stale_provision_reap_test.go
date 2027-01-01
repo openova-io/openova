@@ -28,8 +28,9 @@ import (
 // longestHealthyStep is the longest time a live runProvisioningWorkflow leaves
 // its row untouched: the step of the vCluster waits for its HelmRelease (10
 // minutes), its DNS (150 seconds) and its kubeconfig, one after the other. The
-// step of an Application waits once, 10 minutes. If a step grows, this value
-// and staleProvisionTimeout must grow with it.
+// step of an Application waits once, 10 minutes; its wait for the sign-in in
+// front of that is longer and refreshes the row (TestSignInWaitRefreshesTheOrder).
+// If a step grows, this value and staleProvisionTimeout must grow with it.
 const longestHealthyStep = 10*time.Minute + 150*time.Second + vclusterKubeconfigWaitTimeout
 
 func TestStaleProvisionTimeout_ExceedsLongestHealthyStep(t *testing.T) {

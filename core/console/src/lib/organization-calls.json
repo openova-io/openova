@@ -1,0 +1,13 @@
+[
+  { "call": "getMyOrgs", "method": "GET", "path": "/organizations" },
+  { "call": "getOrg", "method": "GET", "path": "/organizations/org-a" },
+  { "call": "updateOrg", "method": "PUT", "path": "/organizations/org-a" },
+  { "call": "deleteOrg", "method": "DELETE", "path": "/organizations/org-a" },
+  { "call": "getMembers", "method": "GET", "path": "/organizations/org-a/members" },
+  { "call": "inviteMember", "method": "POST", "path": "/organizations/org-a/members" },
+  { "call": "getUninstallPreview", "method": "GET", "path": "/organizations/org-a/apps/wordpress/uninstall-preview" },
+  { "call": "installApp", "method": "POST", "path": "/organizations/org-a/apps" },
+  { "call": "uninstallApp", "method": "DELETE", "path": "/organizations/org-a/apps/wordpress" },
+  { "call": "getBackingServices", "method": "GET", "path": "/organizations/org-a/backing-services" },
+  { "call": "getAppStatuses", "method": "GET", "path": "/organizations/org-a/app-statuses" }
+]

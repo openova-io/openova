@@ -13,11 +13,12 @@ import (
 const (
 	flightWorkflow = "release-flight.yaml"
 	gateWorkflow   = gateOfAnInstallation
+	nightWorkflow  = "release-night-end.yaml"
 )
 
 // The names that can wipe or reach a Sovereign: the mothership's key and the kubeconfigs of the
 // parent and of the two regions, and the mailbox that gets the owner's sign-in code. Only the
-// flight and the gate of an installation receive them.
+// flight and the gate of an installation receive them, and the removal of a night's installation the key alone.
 var wipeCapable = []string{"ACCEPTANCE_KUBECONFIG_A", "ACCEPTANCE_KUBECONFIG_B", "ACCEPTANCE_OWNER_ADDRESS", "ACCEPTANCE_OWNER_MAILBOX", "ACCEPTANCE_PARENT_KUBECONFIG", "CATALYST_MOTHERSHIP_KEY"}
 
 // What push-secrets.txt hands a dispatch of the flight and of the gate: exactly their named
@@ -25,6 +26,7 @@ var wipeCapable = []string{"ACCEPTANCE_KUBECONFIG_A", "ACCEPTANCE_KUBECONFIG_B",
 var flightAndGateSecrets = map[string]string{
 	flightWorkflow: "ACCEPTANCE_OWNER_ADDRESS ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN CATALYST_MOTHERSHIP_KEY GITHUB_TOKEN OWNCI_REGISTRY_TOKEN",
 	gateWorkflow:   "ACCEPTANCE_KUBECONFIG_A ACCEPTANCE_KUBECONFIG_B ACCEPTANCE_OWNER_MAILBOX ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_WRITER_KEY",
+	nightWorkflow:  "CATALYST_MOTHERSHIP_KEY GITHUB_TOKEN OWNCI_REGISTRY_TOKEN",
 }
 
 func TestTheFlightAndTheGateArePlannedWithTheirNamedSecrets(t *testing.T) {
@@ -53,7 +55,7 @@ func TestAWipeCapableSecretGoesToTheFlightAndTheGateOnly(t *testing.T) {
 		if !held[l.name] {
 			continue
 		}
-		if l.workflow != flightWorkflow && l.workflow != gateWorkflow {
+		if l.workflow != flightWorkflow && l.workflow != gateWorkflow && l.workflow+" "+l.name != nightWorkflow+" CATALYST_MOTHERSHIP_KEY" {
 			t.Errorf("push-secrets.txt gives %s to %q: only %s and %s may receive it", l.name, l.workflow, flightWorkflow, gateWorkflow)
 		}
 		if !strings.HasPrefix(l.file, "/dev/shm/ownci-train/") {
@@ -83,7 +85,7 @@ func TestTheFlightAndTheGateAreRefusedWhenAFileIsMissing(t *testing.T) {
 	}
 	var list []string
 	for _, l := range lines {
-		if l.workflow == "*" || l.workflow == flightWorkflow || l.workflow == gateWorkflow {
+		if l.workflow == "*" || l.workflow == flightWorkflow || l.workflow == gateWorkflow || l.workflow == nightWorkflow {
 			list = append(list, strings.TrimSpace(l.workflow+" "+l.name+" "+local(l.file)+" "+l.mark))
 		}
 	}

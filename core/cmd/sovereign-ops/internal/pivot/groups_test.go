@@ -141,7 +141,14 @@ func TestACloudThatIsNotTakenOverStopsThePivot(t *testing.T) {
 		{"no variables of a unit", func(w *world) {
 			w.addCustody(map[string][]byte{awsFolder + "tofu-state/edge/" + varsName: nil})
 		}, stepPlan, "the bootstrap unit edge"},
-		{"variables without a key", func(w *world) { w.addCustody(map[string][]byte{awsFolder + varsName: []byte(`{"regions":[]}`)}) }, stepPlan, "cloud group r1 (aws): its variables hold no whole cloud key"},
+		{"a key in no place", func(w *world) {
+			keylessArchive(w)
+			delete(w.up[peerID].data[bringUpSecret], "aws-secret-access-key")
+		}, stepPlan, "cloud group r1 (aws): no place holds a whole cloud key of the aws pack"},
+		{"no Secret of the key in the region", func(w *world) {
+			keylessArchive(w)
+			delete(w.up[peerID].data, bringUpSecret)
+		}, stepPlan, "cloud group r1 (aws): its variables hold no whole cloud key: region " + peerID},
 		{"half a key at the Sovereign's path", func(w *world) {
 			w.kv[OwnKeyPath("aws")] = map[string]interface{}{"credentials": map[string]interface{}{"aws_access_key": "x"}}
 		}, stepPlan, "cloud group r1 (aws)"},

@@ -23,3 +23,13 @@ func endRealmSessions(ctx context.Context, email string) error {
 		secret,
 	).EndUserSessions(ctx, email)
 }
+
+// endSupportSessions ends a support user's sessions in the Sovereign's realm,
+// where the support users are.
+func endSupportSessions(ctx context.Context, email string) error {
+	realm, err := realmclient.Sovereign()
+	if err != nil {
+		return err
+	}
+	return realm.EndUserSessions(ctx, email)
+}

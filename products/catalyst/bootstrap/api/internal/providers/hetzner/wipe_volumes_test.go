@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ type volumeCloud struct {
 	refuse   bool   // refuse every change of a disk
 	gone     bool   // a disk is gone when its label is written
 	broken   string // the kind whose lists are refused
+	standing string // the kind of which one of the Sovereign stands whatever is asked
 	destroys int
 	deletes  []string
 }
@@ -65,6 +67,8 @@ func (c *volumeCloud) RoundTrip(r *http.Request) (*http.Response, error) {
 			list = append(list, *v)
 		}
 		return answer(http.StatusOK, map[string]any{kind: list})
+	case r.Method == http.MethodGet && kind == c.standing && want == "t01.omani.works":
+		return answer(http.StatusOK, map[string]any{kind: []any{map[string]any{"id": 21, "name": "left-over"}}})
 	case r.Method == http.MethodGet:
 		return answer(http.StatusOK, map[string]any{kind: []any{}})
 	case kind == "volumes":
@@ -224,5 +228,36 @@ func TestWipe_SaysThatADiskMayBeLeft(t *testing.T) {
 	}
 	if res := wipeVolumes(t, &volumeCloud{broken: "volumes"}); !res.TofuDestroyed || !res.DisksLeft {
 		t.Errorf("disks that cannot be read: %+v", res)
+	}
+}
+
+// The account is read after the destroy: a resource that still stands, and a
+// kind whose list failed, are both an account not found empty, so the record
+// stays. The result names the kinds read and not read; the buckets never are.
+func TestWipe_SaysWhatItReadOfTheAccount(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cloud    volumeCloud
+		notEmpty bool
+		left     map[string][]string
+		says     string
+		read     int
+		notRead  []string
+	}{
+		"nothing stands":            {volumeCloud{}, false, nil, "", 8, []string{"s3_buckets"}},
+		"a network stands":          {volumeCloud{standing: "networks"}, true, map[string][]string{"networks": {"left-over"}}, "1 catalyst-* Hetzner resource(s) survived", 8, []string{"s3_buckets"}},
+		"the networks are not read": {volumeCloud{broken: "networks"}, true, nil, "verify list networks: ", 7, []string{"networks", "s3_buckets"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := wipeVolumes(t, &tc.cloud)
+			if !res.TofuDestroyed || res.NotEmpty != tc.notEmpty || res.DisksLeft {
+				t.Errorf("TofuDestroyed %v, NotEmpty %v, DisksLeft %v; want true, %v, false", res.TofuDestroyed, res.NotEmpty, res.DisksLeft, tc.notEmpty)
+			}
+			if !reflect.DeepEqual(res.ResidualOrphans, tc.left) || !strings.Contains(strings.Join(res.Errors, "\n"), tc.says) {
+				t.Errorf("left %v, errors %q; want %v and %q", res.ResidualOrphans, res.Errors, tc.left, tc.says)
+			}
+			if len(res.KindsRead) != tc.read || !slices.Equal(res.KindsNotRead, tc.notRead) {
+				t.Errorf("read %v, not read %v; want %d kinds and %v", res.KindsRead, res.KindsNotRead, tc.read, tc.notRead)
+			}
+		})
 	}
 }

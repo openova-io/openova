@@ -125,6 +125,7 @@ func newPairFixture(t *testing.T, regions []provisioner.RegionSpec, registry str
 		secondaryKubeconfigPaths: secondaries,
 	}
 	fx.handler = &Handler{log: silentLogger(), kubeconfigsDir: dir}
+	fx.handler.deployments.Store(fx.dep.ID, fx.dep)
 	return fx
 }
 

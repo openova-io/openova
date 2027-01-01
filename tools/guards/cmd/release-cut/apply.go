@@ -117,6 +117,9 @@ func mergeLine(ours, base, theirs string) (string, error) {
 	if masked(ours) != masked(base) || masked(theirs) != masked(base) {
 		return "", refuse("main changed more than a version value of the line release/pending moves: %q (base %q, pending %q)", ours, base, theirs)
 	}
+	if builtFromLine.MatchString(ours) && builtFromLine.MatchString(theirs) {
+		return theirs, nil // a commit and the digest built from it are one value, never half of each
+	}
 	ob, bb, tb := body(ours), body(base), body(theirs)
 	ot, bt, tt := tokens(ob), tokens(bb), tokens(tb)
 	if len(ot) != len(bt) || len(tt) != len(bt) {

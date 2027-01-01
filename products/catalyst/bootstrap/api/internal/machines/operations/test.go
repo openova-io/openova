@@ -19,10 +19,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -776,19 +778,36 @@ func (r *RunReconciler) writeScope(ctx context.Context, s *v1alpha1.TestScope, w
 	return r.Client.Status().Update(ctx, out)
 }
 
-// TestScopeReconciler keeps the status of every TestScope true without a run: it records a
-// kill when the scope has no unfinished run, so the kill holds until the scope is re-armed
-// also once the annotation is removed, and it sets Ready when the scope is enabled, disabled,
-// killed, re-armed, expires, or its window changes.
+// TestScopeReconciler keeps the status of every TestScope true without a run: it sets Ready
+// when the scope is enabled, disabled, killed, re-armed, expires, or its window changes. A
+// kill stands in status.killedAt, written by the kill route; one asked by the annotation is
+// recorded there too, so it holds until the scope is re-armed also once the annotation is
+// removed.
 type TestScopeReconciler struct {
 	*RunReconciler
 }
 
-// SetupWithManager registers the reconciler: scopes, on a change of their spec or their
-// annotations, and the windows they use.
+// scopeChanged wakes the scope controller on a change of a scope's spec, of its annotations
+// or of the time of its kill, which the kill route writes to the status. The controller's own
+// writes of the rest of the status do not wake it.
+var scopeChanged = predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{},
+	predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool { return killedAt(e.ObjectOld) != killedAt(e.ObjectNew) }})
+
+// killedAt is the text of status.killedAt of a watched scope, empty when there is none.
+func killedAt(o client.Object) string {
+	u, ok := o.(*unstructured.Unstructured)
+	if !ok {
+		return ""
+	}
+	at, _, _ := unstructured.NestedString(u.Object, "status", "killedAt")
+	return at
+}
+
+// SetupWithManager registers the reconciler: scopes, on a change of their spec, their
+// annotations or the time of their kill, and the windows they use.
 func (r *TestScopeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("machine-test-scope").
-		For(newObject(v1alpha1.TestScopeKind), builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
+		For(newObject(v1alpha1.TestScopeKind), builder.WithPredicates(scopeChanged)).
 		Watches(newObject(v1alpha1.MaintenanceWindowKind), handler.EnqueueRequestsFromMapFunc(r.windowScopes)).
 		Complete(r)
 }

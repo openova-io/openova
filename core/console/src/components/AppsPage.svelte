@@ -5,9 +5,11 @@
     type User, type Org, type CatalogApp, type Provision, type ProvisionStep,
     type AppRuntimeStatus,
   } from '../lib/api';
+  import { refusedChange } from '../lib/refusedChange';
   import { API_BASE, path } from '../lib/config';
   import { ADDRESS_UNKNOWN, appAddress } from '../lib/orgAddress';
   import { latest, openOrgStream } from '../lib/orgStream';
+  import { signInNote } from '../lib/signIn';
   import { getAppStateStore } from '../lib/stores/appState.svelte';
   import DataInstances from './DataInstances.svelte';
   import { type DataInstance } from '../lib/dataInstances';
@@ -27,6 +29,8 @@
   // *purchased*; this tells us whether it actually serves. Without it the card
   // badges INSTALLED over a 503 and offers an Open button onto a dead endpoint.
   let appStatuses = $state<Record<string, AppRuntimeStatus>>({});
+  // Whether the Organization can sign its users in; 'unknown' makes no claim.
+  let signIn = $state('unknown');
 
   // Add/Remove modal state
   let modal = $state<null | {
@@ -116,7 +120,7 @@
   const statusRead = latest();
   function readStatuses(orgId: string) {
     const current = statusRead();
-    getAppStatuses(orgId).then(m => { if (current()) appStatuses = m; }).catch(() => {});
+    getAppStatuses(orgId).then(m => { if (current()) { appStatuses = m.apps; signIn = m.signIn; } }).catch(() => {});
   }
 
   // Affirmative evidence that a workload is NOT serving. Returns false when we
@@ -302,7 +306,7 @@
   function showToast(text: string, kind: 'ok' | 'info' | 'error' = 'info') {
     const id = ++toastId;
     toasts = [...toasts, { id, text, kind }];
-    setTimeout(() => { toasts = toasts.filter(t => t.id !== id); }, 3500);
+    setTimeout(() => { toasts = toasts.filter(t => t.id !== id); }, kind === 'error' ? 10_000 : 3500);
   }
 
   function requestAdd(app: CatalogApp) {
@@ -361,7 +365,7 @@
         modal.pending = false;
         return;
       }
-      showToast(`Install failed: ${msg}`, 'error');
+      showToast(refusedChange(e, `Install failed: ${msg}`), 'error');
       modal = null;
     }
   }
@@ -384,7 +388,7 @@
         modal.pending = false;
         return;
       }
-      showToast(`Remove failed: ${msg}`, 'error');
+      showToast(refusedChange(e, `Remove failed: ${msg}`), 'error');
       modal = null;
     }
   }
@@ -427,6 +431,10 @@
         </button>
       </div>
 
+      {#if tab === 'installed' && installedApps.length > 0 && signInNote(signIn)}
+        <p class="info-banner" role="status" data-testid="apps-sign-in-note">{signInNote(signIn)}</p>
+      {/if}
+
       <!-- Search -->
       <div class="apps-toolbar">
         <div class="search-wrap">
@@ -458,6 +466,9 @@
                 <span class="app-cat">{app.category}</span>
               </div>
               <p class="app-desc">{app.description || app.tagline}</p>
+              {#if st.state === 'installing' && st.message}
+                <p class="app-waits" role="status">{st.message}</p>
+              {/if}
               <div class="app-chips">
                 <span class="chip chip-free">FREE</span>
                 {#if isService}
@@ -661,7 +672,7 @@
     {/if}
 
     <!-- Toasts -->
-    <div class="toast-container">
+    <div class="toast-container" role="status">
       {#each toasts as t (t.id)}
         <div class="toast {t.kind}">{t.text}</div>
       {/each}
@@ -900,6 +911,7 @@
   .status-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: inline-block; }
   .status-chip .dot-spin { animation: pulse 1.3s ease-in-out infinite; }
   .s-installed { background: color-mix(in srgb, var(--color-success) 16%, transparent); color: var(--color-success); }
+  .app-waits { margin: 0.35rem 0 0; font-size: 0.75rem; color: var(--color-accent); }
   .s-installing { background: color-mix(in srgb, var(--color-accent) 16%, transparent); color: var(--color-accent); }
   .s-pending { background: color-mix(in srgb, var(--color-text-dim) 16%, transparent); color: var(--color-text-dim); }
   .s-failed { background: color-mix(in srgb, var(--color-danger) 16%, transparent); color: var(--color-danger); }

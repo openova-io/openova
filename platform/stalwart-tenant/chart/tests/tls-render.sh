@@ -16,6 +16,15 @@
 #   T4  With stalwart.tls.certificate.enabled=false there is no Certificate and no
 #       Secret stalwart-tls; the StatefulSet still mounts stalwart-tls (the Secret
 #       the sovereign-admin brings).
+#   T6  With domain.mode=free-subdomain (an Organization at <slug>.<parent>) the
+#       chart renders no Certificate: the tls volume reads the copy of the
+#       certificate the Organization already has, under the name the
+#       organization-controller gives it (SOV-665). An own domain
+#       (domain.mode=byo) and a mail host outside the certificate keep the
+#       chart's Certificate, and a Secret the values name wins.
+#   T7  A renewed certificate reaches the mail server: the StatefulSet names the
+#       Secret of its tls volume to bp-reloader, in each of these cases, and
+#       bp-reloader restarts it by that annotation.
 #   T5  No template of the chart calls a key or certificate generator.
 #
 # Usage: tests/tls-render.sh [chart_dir]. CI runs it under the yq of the
@@ -69,6 +78,30 @@ got="$(q "$TLSVOL" "$TMP/t1.yaml") $(q "$CERT | .spec.secretName" "$TMP/t3.yaml"
 echo "[bp-stalwart-tenant] T4: certificate.enabled=false"
 got="$(q "$CERT | .metadata.name" "$TMP/t4.yaml")$(q 'select(.kind == "Secret" and .metadata.name == "stalwart-tls") | .metadata.name' "$TMP/t4.yaml")|$(q "$TLSVOL" "$TMP/t4.yaml")"
 [ "$got" = "|stalwart-tls" ] && pass "T4 no Certificate and no Secret stalwart-tls; the tls volume still reads stalwart-tls" || fail "T4 Certificate+Secret|volume: '$got'"
+
+echo "[bp-stalwart-tenant] T6: one certificate for an Organization with mail"
+CONTROLLER=../../../core/controllers/organization/internal/controller/tenant_console_tls.go
+prefix="$(sed -n 's/^\t\tCertName: *"\(.*\)" + slug + "-" + parentDashed,$/\1/p' "$CONTROLLER")"
+[ -n "$prefix" ] || fail "T6 no CertName of <prefix><slug>-<parent, dashed> in $CONTROLLER"
+case_of() { # <file> <what> <Certificates> <Secret of the tls volume>
+  local certs vol reload
+  certs="$(q "$CERT | .spec.secretName" "$TMP/$1")"
+  vol="$(q "$TLSVOL" "$TMP/$1")"
+  reload="$(q "$RELOAD" "$TMP/$1")"
+  [ "$certs|$vol" = "$3|$4" ] && pass "T6 $2: Certificate writes '$3', the mail server reads $4" || fail "T6 $2: Certificate|volume '$certs|$vol', want '$3|$4'"
+  [ "$reload" = "$4" ] && pass "T7 $2: a change of $4 restarts the mail server" || fail "T7 $2: reload annotation '$reload', want $4"
+}
+RELOAD='select(.kind == "StatefulSet") | .metadata.annotations["secret.reloader.stakater.com/reload"]'
+render --set domain.mode=free-subdomain > "$TMP/t6free.yaml"
+render --set domain.mode=byo > "$TMP/t6byo.yaml"
+render --set domain.mode=free-subdomain --set ingress.webmail.host=mail.other.example.test > "$TMP/t6host.yaml"
+render --set domain.mode=free-subdomain --set stalwart.tls.secretName=acme-mail-tls > "$TMP/t6named.yaml"
+case_of t6free.yaml "free subdomain" "" "${prefix}acme-example-test"
+case_of t6byo.yaml "own domain" "stalwart-tls" "stalwart-tls"
+case_of t6host.yaml "mail host outside the certificate" "stalwart-tls" "stalwart-tls"
+case_of t6named.yaml "named Secret" "acme-mail-tls" "acme-mail-tls"
+got="$(yq e '.reloader.reloader.reloadStrategy' ../../reloader/chart/values.yaml)"
+[ "$got" = "annotations" ] && pass "T7 bp-reloader restarts by annotation" || fail "T7 bp-reloader reloadStrategy '$got'"
 
 echo "[bp-stalwart-tenant] T5: no generator in the templates"
 set +e

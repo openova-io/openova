@@ -170,6 +170,10 @@ func (v Verifier) pass(w http.ResponseWriter, r *http.Request, purpose Purpose, 
 	next.ServeHTTP(w, r)
 }
 
+// CodeReleased is the error of the 401 a Sovereign gives once it refuses its
+// parent. It never takes a call of that parent again.
+const CodeReleased = "released-from-parent"
+
 // open asks whether the parent may still act here and refuses the call when it
 // may not, or when that cannot be known.
 func (v Verifier) open(w http.ResponseWriter, r *http.Request, purpose Purpose) bool {
@@ -182,7 +186,7 @@ func (v Verifier) open(w http.ResponseWriter, r *http.Request, purpose Purpose) 
 	case err == nil:
 		return true
 	case errors.Is(err, released.ErrReleased):
-		v.refuse(w, r, purpose, http.StatusUnauthorized, "released-from-parent",
+		v.refuse(w, r, purpose, http.StatusUnauthorized, CodeReleased,
 			released.ErrReleased.Error(), nil)
 	default:
 		v.refuse(w, r, purpose, http.StatusServiceUnavailable, "release-state-unavailable",

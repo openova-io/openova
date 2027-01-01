@@ -47,25 +47,26 @@ MINT_LINE="$(grep -n 'mint_kc_token || { warn "skipping tick' <<<"$RENDER" | sed
 [ "$CALL_LINE" -lt "$MINT_LINE" ] \
   || fail "refresh_kc_credentials must be called BEFORE mint_kc_token (call=$CALL_LINE mint=$MINT_LINE)"
 
-# 3. SEC-224: the refresh reads the two mounted files each tick, and the
+# 3. SEC-224: the refresh reads the mounted file each tick, and the
 #    script reads no Secret through the API.
 grep -qF 'csec="$(cat "${KC_SA_CREDENTIAL_FILE}"' <<<"$RENDER" \
   || fail "refresh does not read the client secret from \${KC_SA_CREDENTIAL_FILE}"
-grep -qF 'mpass="$(cat "${KC_MASTER_CREDENTIAL_FILE}"' <<<"$RENDER" \
-  || fail "refresh does not read the master password from \${KC_MASTER_CREDENTIAL_FILE}"
 if grep -qiE 'get secrets? ' <<<"$RENDER"; then
   fail "the reconciler still reads a Secret through the API"
 fi
 
-# 4. SEC-224: the Deployment names the file paths, mounts the two Secrets of
+# 3b. ADR-0069: the bridge holds no password of Keycloak's administrator.
+if grep -E 'KC_MASTER|keycloak-admin' <<<"$RENDER" >/dev/null; then
+  fail "the render still names the administrator's credential (KC_MASTER* or keycloak-admin)"
+fi
+
+# 4. SEC-224: the Deployment names the file path, mounts the Secret of
 #    its own namespace there, and carries no secretKeyRef; the ClusterRole
 #    grants no Secret right.
 DEPLOY="$(helm template sso-bridge "$CHART_DIR" --set enabled=true --show-only templates/deployment.yaml)"
 grep -A1 'name: KC_SA_CREDENTIAL_FILE' <<<"$DEPLOY" | grep -F 'value: /var/run/secrets/catalyst-api-server/client-secret' >/dev/null \
   || fail "KC_SA_CREDENTIAL_FILE does not name the mounted catalyst-api-server file"
-grep -A1 'name: KC_MASTER_CREDENTIAL_FILE' <<<"$DEPLOY" | grep -F 'value: /var/run/secrets/keycloak-admin/password' >/dev/null \
-  || fail "KC_MASTER_CREDENTIAL_FILE does not name the mounted keycloak-admin file"
-for s in catalyst-api-server keycloak-admin; do
+for s in catalyst-api-server; do
   # The mount path of the volume made from Secret ${s}, paired by volume name.
   m="$(S="$s" yq '.spec.template.spec as $p | $p.volumes[] | select(.secret.secretName == strenv(S)) | .name as $v | $p.containers[].volumeMounts[] | select(.name == $v) | .mountPath' <<<"$DEPLOY")"
   [ "$m" = "/var/run/secrets/${s}" ] || fail "the volume from the Secret ${s} is mounted at '${m}', not /var/run/secrets/${s}"

@@ -1,0 +1,57 @@
+# The alert on a database whose region may not be lost. A database of an
+# installation with two regions keeps a copy in the peer region, and a write
+# waits for that copy. When the copy stops, the database goes on without waiting:
+# it still answers, and the loss of its region would take the newest writes with
+# it. That state is therefore alerted and not only readable.
+#
+#   RegionLossNotCovered     the writer has not waited for the peer region for 15
+#                            minutes. A restart of the copy is over before that
+#
+# The series continuum_region_loss_uncovered comes from the continuum controller
+# (core/controllers/continuum/internal/controller/regionloss.go) through the
+# receiver prometheus/continuum of the collector. Only the region of the writer
+# reports it, so one database raises one alert. A state the controller cannot read
+# has no series and raises no alert: the condition RegionLossCovered is Unknown
+# then, and the console shows it as not known.
+#
+# What to do on an alert: docs/RUNBOOKS.md, "The loss of a region is not covered".
+#
+# The rules reach the ruler through the rule loader of bp-mimir, and an alert
+# names its entity with entity_kind and entity_name, as the objectives beside
+# this file do. The file is JSON once its comment lines are left out; the test is
+# tests/acceptance/sovereign/internal/suite/check_region_loss_rules_test.go.
+{
+  "apiVersion": "monitoring.coreos.com/v1",
+  "kind": "PrometheusRule",
+  "metadata": {
+    "name": "region-loss",
+    "namespace": "mimir",
+    "labels": {
+      "catalyst.openova.io/component": "region-loss"
+    }
+  },
+  "spec": {
+    "groups": [
+      {
+        "name": "region-loss",
+        "interval": "1m",
+        "rules": [
+          {
+            "alert": "RegionLossNotCovered",
+            "expr": "max by (database_namespace, database) (continuum_region_loss_uncovered) == 1",
+            "for": "15m",
+            "labels": {
+              "severity": "critical",
+              "namespace": "{{ $labels.database_namespace }}",
+              "entity_kind": "Application",
+              "entity_name": "{{ $labels.database }}"
+            },
+            "annotations": {
+              "summary": "The loss of a region is not covered for the database {{ $labels.database_namespace }}/{{ $labels.database }}: for 15 minutes its writes have not waited for the copy in the peer region."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,45 @@
+# The objects of the suite; kyverno-test.yaml says which of them the policy admits.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sign-in-name
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "auth.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name-nobody-states
+  namespace: acme
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sovereign-name
+  namespace: powerdns
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "ns1.acme.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: own-name
+  namespace: beta
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: "mail.beta.orgs.example"
+spec:
+  type: ExternalName
+  externalName: target.example.net

@@ -1,0 +1,20 @@
+{
+  "id": "01JGFJJZ00ABCDEFGHJKMNPQR6",
+  "type": "domain.registered",
+  "source": "domain-service",
+  "timestamp": "2027-01-02T03:04:05.678901Z",
+  "tenant_id": "org-0001",
+  "data": {
+    "id": "domain-0001",
+    "tenant_id": "org-0001",
+    "domain": "shop.example.com",
+    "type": "byod",
+    "tld": "",
+    "subdomain": "",
+    "registrar": "unknown",
+    "dns_status": "pending",
+    "tls_ready": false,
+    "created_at": "2027-01-02T03:04:05.678901Z",
+    "updated_at": "2027-01-02T03:04:05.678901Z"
+  }
+}

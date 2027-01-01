@@ -1,0 +1,9 @@
+# The Compositions of the provider pack given-server (contract C6), each named
+# <contract>-<implementation> as its file. The Flux Kustomization
+# provider-compositions (clusters/_template/root/base-primary) applies this
+# folder once Crossplane's kinds are there (SOV-643). A given machine is one:
+# there is no Composition that makes another.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - waf-coraza.yaml

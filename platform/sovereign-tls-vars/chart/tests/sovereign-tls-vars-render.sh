@@ -25,7 +25,12 @@
 #      Gateway from the Gateway's own namespace alone; an empty list fails
 #      the render (SEC-648).
 #   7. The variables of what stands in front of the shared Gateway hold
-#      every zone, certificate and the HTTP port of its listeners (NET-633).
+#      every zone, certificate and the HTTP port of its listeners (NET-633);
+#      those of the console Gateway its exact hosts and its certificate, on
+#      whatever ports (NET-634).
+#   8. The Kustomizations that bring the firewall render with two inner ports
+#      and not with 443 / 80 (ADR-0050), nor with the console Gateway's
+#      8443 / 8080 (NET-634).
 #
 # Usage: bash tests/sovereign-tls-vars-render.sh [CHART_DIR]
 #
@@ -222,7 +227,7 @@ helm template smoke-sovereign-tls-vars . \
   --set 'parentZones[1].name=omani.homes' \
   --set 'parentZones[1].role=org-pool' \
   --set sharedGateway.httpsPort=8444 \
-  --set sharedGateway.httpPort=8081 \
+  --set sharedGateway.httpPort=8081 --set sharedGateway.frontReady=true \
   > "$TMP/sharedport.yaml" 2> "$TMP/sharedport.err" || {
   echo "FAIL: sharedGateway port-override render errored:" >&2
   cat "$TMP/sharedport.err" >&2
@@ -233,6 +238,16 @@ got=$(shared_ports "$TMP/sharedport.yaml")
 [ "$got" = "$want_moved" ] || {
   echo "FAIL: moved shared listener ports: want 4 x 8444 and 3 x 8081 and no other port, got:" >&2
   echo "$got" >&2
+  exit 1
+}
+# NET-629: the inner ports alone move nothing. Until the front was seen on the
+# public ports the listeners and the redirect keep 443 / 80.
+helm template smoke-sovereign-tls-vars . --set global.sovereignFQDN=t99.omani.works \
+  --set 'parentZones[0].name=omani.works' --set 'parentZones[1].name=omani.homes' --set 'parentZones[1].role=org-pool' \
+  --set sharedGateway.httpsPort=8444 --set sharedGateway.httpPort=8081 > "$TMP/sharedwaits.yaml"
+got="$(shared_ports "$TMP/sharedwaits.yaml") $(grep -c 'SHARED_GATEWAY_HTTP_PORT: "80"' "$TMP/sharedwaits.yaml")"
+[ "$got" = "$(printf '4 \\"port\\":443\n3 \\"port\\":80') 1" ] || {
+  echo "FAIL: the front was not seen yet: want the shared listeners on 443 / 80, got: $got" >&2
   exit 1
 }
 # NET-623: a plain-HTTP listener admits only the Gateway's own namespace, an
@@ -275,6 +290,27 @@ for bad in "sharedGateway.httpsPort=70000" "sharedGateway.httpPort=0x" "sharedGa
     exit 1
   }
 done
+# The two ports move together or not at all: with one of them left on its
+# public port the firewall and the Gateway would both claim it, or nobody
+# would. And neither may lie in the range Kubernetes hands out as node ports.
+refuse_ports() { # refuse_ports <word of the sentence> <values>
+  if helm template smoke-sovereign-tls-vars . --set global.sovereignFQDN=t99.omani.works \
+      --set "$2" > /dev/null 2> "$TMP/sharedpair.err"; then
+    echo "FAIL: $2 rendered; the chart must refuse it." >&2
+    exit 1
+  fi
+  grep -q "sharedGateway ports.*$1" "$TMP/sharedpair.err" || {
+    echo "FAIL: $2 failed without '$1':" >&2
+    cat "$TMP/sharedpair.err" >&2
+    exit 1
+  }
+}
+refuse_ports 'move together' sharedGateway.httpsPort=8444
+refuse_ports 'move together' sharedGateway.httpPort=8081
+refuse_ports 'move together' sharedGateway.httpsPort=8444,sharedGateway.httpPort=80
+refuse_ports 'below 30000' sharedGateway.httpsPort=30443,sharedGateway.httpPort=30080
+refuse_ports 'below 30000' sharedGateway.httpsPort=8444,sharedGateway.httpPort=30000
+refuse_ports 'below 30000' sharedGateway.httpsPort=32767,sharedGateway.httpPort=8081
 helm template smoke-sovereign-tls-vars . \
   --set global.sovereignFQDN=t99.omani.works \
   --set consoleGateway.httpsPort=8443 --set consoleGateway.httpPort=8080 \
@@ -284,6 +320,29 @@ helm template smoke-sovereign-tls-vars . \
   cat "$TMP/sharedhuawei.err" >&2
   exit 1
 }
+# The console Gateway's two ports move together too, off a public pair to two
+# inner ports that nobody else has.
+refuse_console() { # refuse_console <word of the sentence> <https> <http> [values]
+  if helm template smoke-sovereign-tls-vars . --set global.sovereignFQDN=t99.omani.works \
+      --set "consoleGateway.httpsPort=$2,consoleGateway.httpPort=$3${4:+,$4}" > /dev/null 2> "$TMP/consolepair.err"; then
+    echo "FAIL: consoleGateway $2 / $3 ${4:-} rendered; the chart must refuse it." >&2
+    exit 1
+  fi
+  grep -q "Gateway ports.*$1" "$TMP/consolepair.err" || {
+    echo "FAIL: consoleGateway $2 / $3 ${4:-} failed without '$1':" >&2
+    cat "$TMP/consolepair.err" >&2
+    exit 1
+  }
+}
+refuse_console 'move together' 8445 8080
+refuse_console 'move together' 8443 8082
+refuse_console 'move together' 443 8080
+refuse_console 'move together' 8080 8443
+refuse_console 'must be 1-29999' 30443 30080
+refuse_console 'must be 1-29999' -1 8082
+refuse_console 'must differ' 8445 8445
+refuse_console 'must differ' 8444 8082 sharedGateway.httpsPort=8444,sharedGateway.httpPort=8081
+refuse_console 'must differ' 8445 8081 sharedGateway.httpsPort=8444,sharedGateway.httpPort=8081
 echo "  PASS"
 
 # ── Case 6: a host belongs to one owner (SEC-648) ───────────────────
@@ -352,6 +411,84 @@ for f in single multi shareddefault sharedport; do
     exit 1
   fi
 done
+# The console Gateway: each host of its listeners by its exact name, so that the
+# front answers for no host of the shared Gateway, and the one certificate they
+# name. The listeners follow the ports.
+for ports in '443 80' '8443 8080' '8445 8082'; do
+  helm template smoke-sovereign-tls-vars . --set global.sovereignFQDN=t99.omani.works \
+    --set "consoleGateway.httpsPort=${ports% *},consoleGateway.httpPort=${ports#* },consoleGateway.frontReady=true" > "$TMP/consolefront.yaml"
+  got="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "sovereign-tls-vars") | .data | (.CONSOLE_FRONT_SERVER_NAMES, .CONSOLE_FRONT_CERTIFICATES)' "$TMP/consolefront.yaml")"
+  want="$(printf '%s\n' '["console.t99.omani.works","api.t99.omani.works","marketplace.t99.omani.works"]' "[$own]")"
+  [ "$got" = "$want" ] || {
+    echo "FAIL: ports $ports: the names and the certificate of the console's front read:" >&2
+    printf '%s\n' "$got" >&2
+    exit 1
+  }
+  got="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "sovereign-tls-vars") | .data.CONSOLE_LISTENERS_YAML | from_json | .[] | .protocol + " " + (.port | tostring) + " " + .hostname' "$TMP/consolefront.yaml" | sort)"
+  want="$(for h in api console marketplace; do echo "HTTPS ${ports% *} $h.t99.omani.works"; echo "HTTP ${ports#* } $h.t99.omani.works"; done | sort)"
+  [ "$got" = "$want" ] || {
+    echo "FAIL: the console's listeners on ports $ports read:" >&2
+    printf '%s\n' "$got" >&2
+    exit 1
+  }
+done
+# NET-629: without the word of its front they stay on 8443 / 8080.
+got="$(helm template smoke-sovereign-tls-vars . --set global.sovereignFQDN=t99.omani.works \
+  --set consoleGateway.httpsPort=8445,consoleGateway.httpPort=8082,sharedGateway.frontReady=true \
+  | yq 'select(.kind == "ConfigMap" and .metadata.name == "sovereign-tls-vars") | .data.CONSOLE_LISTENERS_YAML | from_json | [.[].port] | unique | sort | join(" ")')"
+[ "$got" = "8080 8443" ] || {
+  echo "FAIL: the console's front was not seen yet: want its listeners on 8443 / 8080, got: $got" >&2
+  exit 1
+}
+echo "  PASS"
+
+# ── Case 8: the Kustomizations that bring the firewall (ADR-0050) ──
+# 443 renders none, two inner ports render the three, in every region the same.
+# The way back to 443 needs a cluster to look into: the Go test
+# tests/e2e/bootstrap-kit/sovereign_firewall_switch_net626_test.go renders it.
+echo "[render] Case 8: the firewall Kustomizations render only at moved ports, each Gateway's own"
+expect_firewall() { # expect_firewall <names> [helm arguments]
+  local want="$1" got
+  shift
+  helm template smoke-sovereign-tls-vars . --set global.sovereignFQDN=t99.omani.works "$@" > "$TMP/fw.yaml"
+  got="$(yq -N 'select(.kind == "Kustomization") | .metadata.name' "$TMP/fw.yaml" | paste -sd ' ')"
+  [ "$got" = "$want" ] || {
+    echo "FAIL: with '$*': want Kustomizations '$want', got '$got'" >&2
+    exit 1
+  }
+}
+expect_firewall ""
+shared_on=(--set sharedGateway.httpsPort=8444 --set sharedGateway.httpPort=8081)
+console_public=(--set consoleGateway.httpsPort=8443 --set consoleGateway.httpPort=8080)
+console_on=(--set consoleGateway.httpsPort=8445 --set consoleGateway.httpPort=8082)
+expect_firewall "" "${console_public[@]}"
+shared_all="sovereign-firewall sovereign-firewall-intent sovereign-firewall-front sovereign-firewall-ports"
+console_all="sovereign-console-firewall sovereign-console-firewall-intent sovereign-console-firewall-front sovereign-console-firewall-ports"
+expect_firewall "sovereign-firewall-gate $shared_all" "${shared_on[@]}" "${console_public[@]}"
+expect_firewall "sovereign-firewall-gate $console_all" "${console_on[@]}"
+expect_firewall "sovereign-firewall-gate $shared_all $console_all" \
+  "${shared_on[@]}" "${console_on[@]}"
+if grep -q 'deletionPolicy' "$TMP/fw.yaml"; then
+  echo "FAIL: a firewall Kustomization that leaves its objects behind cannot be switched off" >&2
+  exit 1
+fi
+# Each Gateway's Kustomizations take the object of that Gateway and no other.
+own_object="$(yq -N 'select(.kind == "Kustomization") | .metadata.name + " " + .spec.path + " " + ([(.spec.patches // [])[] | .target.labelSelector] | join(","))' "$TMP/fw.yaml")"
+want_object="$(printf '%s\n' \
+  'sovereign-firewall-gate ./clusters/_template/sovereign-firewall/gate ' \
+  'sovereign-firewall ./clusters/_template/sovereign-firewall ' \
+  'sovereign-firewall-intent ./clusters/t99.omani.works/intent catalyst.openova.io/gateway-front!=true' \
+  'sovereign-firewall-front ./clusters/_template/sovereign-firewall/front ' \
+  'sovereign-firewall-ports ./clusters/_template/sovereign-firewall/ports ' \
+  'sovereign-console-firewall ./clusters/_template/sovereign-firewall/console ' \
+  'sovereign-console-firewall-intent ./clusters/t99.omani.works/intent catalyst.openova.io/gateway-front!=cilium-gateway-console' \
+  'sovereign-console-firewall-front ./clusters/_template/sovereign-firewall/front ' \
+  'sovereign-console-firewall-ports ./clusters/_template/sovereign-firewall/ports ')"
+[ "$own_object" = "$want_object" ] || {
+  echo "FAIL: the paths and selectors of the firewall Kustomizations read:" >&2
+  printf '%s\n' "$own_object" >&2
+  exit 1
+}
 echo "  PASS"
 
 echo "[render] All bp-sovereign-tls-vars render gates green."

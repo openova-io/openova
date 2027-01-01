@@ -4,7 +4,7 @@ name: bp-reflector
 #   limit 128Mi→512Mi. Region A OOMKilled 508 times in 67d (43.7 MB of
 #   Secrets watched, steady 95Mi against the 128Mi limit), region B 44 times.
 #   ADR-0015 D1 kubeconfig mirroring and the cutover ghcr-pull fan-out now
-#   depend on it. Upstream 7.1.288 offers no watch narrowing (values.yaml).
+#   depend on it. Upstream 7.1.288 offered no watch narrowing (values.yaml).
 version: 1.0.3
 description: |
   Catalyst-curated Blueprint umbrella chart for emberstack/reflector.
@@ -24,13 +24,15 @@ maintainers:
     email: catalyst@openova.io
 
 # Upstream chart pulled in as a Helm subchart so `helm dependency build`
-# bundles it into the OCI artifact. Pinned to reflector 7.1.288 (latest
-# stable as of 2026-05). Per INVIOLABLE-PRINCIPLES.md #4 (never hardcode)
-# the version is operator-bumpable via PR + Blueprint release.
+# bundles it into the OCI artifact. Pinned to reflector 10.0.81. Never below
+# 10.0.41: there a Secret that ends during the pass over a new namespace breaks
+# the pass off, and the list of pull copies grows with every watch session
+# (SOV-662). tests/copier-version.sh holds that floor; tests/copier-live/run.sh
+# shows both on a real API server: run it again when this pin moves.
 dependencies:
   - name: reflector
-    version: "7.1.288"
-    # Vendored copy (charts/reflector, unmodified upstream 7.1.288 bytes),
+    version: "10.0.81"
+    # Vendored copy (charts/reflector, unmodified upstream 10.0.81 bytes),
     # like bp-seaweedfs: the upstream index now lists chart URLs as the
     # relative path `repository/reflector/…`, which Helm misreads as a repo
     # alias ("repo repository not found"), so `helm dependency build` from
@@ -38,5 +40,5 @@ dependencies:
     # (CI helm-lint on PR #7085; Refs #7067).
     repository: "file://charts/reflector"
 annotations:
-  catalyst.openova.io/vendored-subchart: "reflector@7.1.288"
+  catalyst.openova.io/vendored-subchart: "reflector@10.0.81"
   catalyst.openova.io/vendored-reason: "upstream index lists relative chart URLs Helm cannot resolve"

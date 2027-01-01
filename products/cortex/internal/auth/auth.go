@@ -53,10 +53,9 @@ const FetchTimeout = 30 * time.Second
 var Algorithms = []string{"RS256", "PS256", "ES256"}
 
 // MemberGroups are the groups whose people are the members of the Organization in a realm of its
-// own, as the groups claim names them: the three of the realm template
-// platform/keycloak/chart/templates/configmap-per-org-realms.yaml. Not every realm of an
-// Organization has them: one that did not come from that template holds them only once somebody
-// creates them, and until then it has no member here. An account in none of them is no member.
+// own, as the groups claim names them: the three the organization-controller creates in every
+// such realm (realmGroups in core/controllers/organization/internal/controller/organization_realm.go).
+// An account in none of them is no member.
 // In a realm that several Organizations share these names say nothing: see Config.MemberGroups.
 var MemberGroups = []string{"org-admins", "org-ops", "org-viewers"}
 

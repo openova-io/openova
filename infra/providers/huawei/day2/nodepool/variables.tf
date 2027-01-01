@@ -8,7 +8,7 @@
 
 variable "pool_name" {
   type        = string
-  description = "Name of the pool: the name of its Workspace, the value of the label catalyst.openova.io/pool on each of its nodes, and the middle of each node name <name_prefix>-<pool_name>-<index>."
+  description = "Name of the pool: the name of its Workspace, the value of the label catalyst.openova.io/pool on each of its nodes, and the middle of each node name <name_prefix>-<pool_name>-<index> (with bounds: <name_prefix>-<pool_name>-<characters of the cloud>)."
   validation {
     condition     = can(regex("^[a-z]([a-z0-9-]{0,18}[a-z0-9])?$", var.pool_name))
     error_message = "pool_name must be 1 to 20 lower-case letters, digits and dashes, starting with a letter and not ending with a dash."
@@ -36,10 +36,34 @@ variable "flavor" {
 
 variable "replicas" {
   type        = number
-  description = "Number of instances of the pool."
+  description = "Number of instances of the pool. With min_replicas and max_replicas it is the size the pool starts with, and it writes nothing after that."
   validation {
     condition     = var.replicas >= 0 && var.replicas <= 100 && floor(var.replicas) == var.replicas
     error_message = "replicas must be a whole number from 0 to 100."
+  }
+}
+
+# A Composition gives every variable of the pool, so "no bounds" is a value
+# here: -1 for both, which is no size of a pool.
+variable "min_replicas" {
+  type        = number
+  description = "Smallest number of instances of a pool that scales by itself, from 0 to 100; -1 with max_replicas -1 for a pool of a fixed number."
+  default     = -1
+  nullable    = false
+  validation {
+    condition     = var.min_replicas >= -1 && var.min_replicas <= 100 && floor(var.min_replicas) == var.min_replicas
+    error_message = "min_replicas must be a whole number from 0 to 100, or -1 for a pool without bounds."
+  }
+}
+
+variable "max_replicas" {
+  type        = number
+  description = "Largest number of instances of a pool that scales by itself, from 0 to 100; -1 with min_replicas -1 for a pool of exactly replicas instances."
+  default     = -1
+  nullable    = false
+  validation {
+    condition     = var.max_replicas >= -1 && var.max_replicas <= 100 && floor(var.max_replicas) == var.max_replicas
+    error_message = "max_replicas must be a whole number from 0 to 100, or -1 for a pool without bounds."
   }
 }
 
@@ -101,7 +125,7 @@ variable "sovereign_consume" {
 
 variable "k3s_token" {
   type        = string
-  description = "The region's agent token, key token of Secret catalyst-infra/k3s-join, which first boot writes. The nodes of the pool join with it."
+  description = "The region's agent token, key token of Secret catalyst-infra/k3s-join, which first boot writes. The nodes of a pool without bounds join with it. It has no end, so a pool with bounds never holds it: its nodes join with join_token."
   sensitive   = true
   nullable    = false
   validation {
@@ -110,12 +134,36 @@ variable "k3s_token" {
   }
 }
 
+# The start data of a scaling group stands in the cloud as long as the group,
+# so what it holds has to end by itself (scaling.tf refuses anything else).
+variable "join_token" {
+  type        = string
+  description = "The token the machines of a pool with bounds join with: a bootstrap token of the region's cluster, <6 characters>.<16 characters>, also with the prefix K10<hash of the cluster's certificate>::. The cluster removes it at join_token_expires. Read only for a pool with bounds, which is refused without it."
+  sensitive   = true
+  default     = ""
+  nullable    = false
+}
+
+variable "join_token_expires" {
+  type        = string
+  description = "The end of join_token, as the key expiration of its Secret bootstrap-token-<id> holds it (RFC 3339). Read only for a pool with bounds, which is refused when this is past or more than 24 hours ahead: whoever makes the token makes the next one before this time."
+  default     = ""
+  nullable    = false
+}
+
 # ── The facts (ConfigMap catalyst-infra/infrastructure-facts) ─────────────────
 # infra/providers/PROVIDER-INTERFACE.md, section 2.2.
 
 variable "region_code" {
   type        = string
   description = "Code of the region whose cluster runs this Workspace: the pool's region."
+}
+
+variable "network_ids_json" {
+  type        = string
+  description = "JSON object: region code to the identifier of the region's network, which a scaling group names beside its subnet. Read only for a pool with bounds, which is refused without its region's entry; a pool without bounds needs no such fact."
+  default     = "{}"
+  nullable    = false
 }
 
 variable "subnet_ids_json" {

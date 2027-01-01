@@ -403,6 +403,24 @@ func TestHandWrittenFirewallOfTheSameNameIsRefused(t *testing.T) {
 	}
 }
 
+// TestFirewallInFrontIsNotTakenAway: a firewall that holds the public ports is
+// neither removed nor changed to an implementation without a listener.
+func TestFirewallInFrontIsNotTakenAway(t *testing.T) {
+	e := newEnv(t)
+	e.handWAF(gwNS, intent.FirewallName(gwName), gwName)
+	obj := e.cache.Get(testCluster, "webapplicationfirewall", gwNS, intent.FirewallName(gwName))
+	obj.SetLabels(map[string]string{intent.FirewallFrontLabel: "true"})
+	e.cache.set(obj)
+	for m, body := range map[string]any{http.MethodPut: choice("native", "detect", 1), http.MethodDelete: nil} {
+		if s, _, out := e.do(admin, m, gwNS, gwName, body); s != http.StatusConflict || out["error"] != "firewall-in-front" {
+			t.Errorf("%s = %d %v, want 409 firewall-in-front", m, s, out)
+		}
+	}
+	if e.git.commits() != 0 {
+		t.Fatalf("%d commits, want none", e.git.commits())
+	}
+}
+
 func TestNotWiredIsNotInstalled(t *testing.T) {
 	e := newEnv(t)
 	for _, rt := range []*Routes{{}, {Deps: func() (intent.Deps, error) { return intent.Deps{}, nil }, List: e.cache.list}} {

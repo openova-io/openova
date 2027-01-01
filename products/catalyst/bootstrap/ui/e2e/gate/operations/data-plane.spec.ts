@@ -3,7 +3,8 @@
 // host's CloudNativePG operator runs, and the Continuum objects of the DR model. Read from the clusters
 // (regionKubectl, read-only). One test per ledger row; the title is the row id and its clause.
 import { test, expect } from '../fixtures.ts'
-import { REGIONS, arr, cnpgClusters, cnpgHealthy, cond, execIn, field, helmReleases, kube, list, orgNamespaces, ready, str, vclusterNamespaces, type Obj } from './lib.ts'
+import { continuumFaults, isGovernedContinuum, releasesOf } from './judge.ts'
+import { REGIONS, arr, cnpgClusters, cnpgHealthy, execIn, field, helmReleases, kube, list, orgNamespaces, ready, str, vclusterNamespaces, type Obj } from './lib.ts'
 
 /** A Running instance Pod of a CloudNativePG Cluster, the primary when asked for. */
 async function instancePod(region: 'a' | 'b', c: Obj, primary: boolean): Promise<string> {
@@ -67,9 +68,12 @@ test('238 Per-Org postgres-in-vCluster → host-side CNPG Ready — a per-Org Po
     expect(cnpgHealthy(c), `${where}: healthy (${str(c, 'status.phase')})`).toBe(true)
     const pods = (await list('a', 'pods', c.metadata.namespace)).filter((p) => p.metadata.labels?.['cnpg.io/cluster'] === c.metadata.name)
     expect(pods.length, `${where}: its Pods`).toBeGreaterThan(0)
+    // Guaranteed is what bp-postgres promises (platform/postgres/chart/values.yaml, requests == limits). A database that
+    // another Blueprint brings may ask for less than its limit (platform/wordpress-tenant/chart/values.yaml, database).
+    const guaranteed = c.metadata.labels?.['app.kubernetes.io/name'] === 'bp-postgres'
     for (const p of pods) {
       expect(str(p, 'status.phase'), `${p.metadata.name}: Running`).toBe('Running')
-      expect(str(p, 'status.qosClass'), `${p.metadata.name}: Guaranteed QoS`).toBe('Guaranteed')
+      if (guaranteed) expect(str(p, 'status.qosClass'), `${p.metadata.name}: Guaranteed QoS`).toBe('Guaranteed')
     }
     const hrs = (await helmReleases('a')).filter((h) => h.metadata.namespace === c.metadata.namespace)
     expect(hrs.length, `${c.metadata.namespace}: the per-Org releases`).toBeGreaterThan(0)
@@ -77,15 +81,26 @@ test('238 Per-Org postgres-in-vCluster → host-side CNPG Ready — a per-Org Po
   }
 })
 
-test('G3 On a two-region Sovereign every continuums.dr.openova.io CR declares a standby and every cnpgPair-backed one proves it reachable: spec.hotStandbyRegions is non-empty on ALL of them, and StandbyAvailable=True on every Continuum that carries a spec.cnpgPair binding. VACUITY GUARD: ZERO Continuum CRs on the Sovereign is a FAIL, not a pass.', async () => {
-  const all: Array<{ region: string; c: Obj }> = []
-  for (const r of REGIONS) for (const c of await list(r, 'continuums.dr.openova.io')) all.push({ region: r, c })
-  expect(all.length, 'Continuum CRs of the group dr.openova.io on the candidate').toBeGreaterThan(0)
-  for (const { region, c } of all) {
-    const where = `region ${region}: ${c.metadata.namespace}/${c.metadata.name}`
-    expect(arr(c, 'spec.hotStandbyRegions').length, `${where}: spec.hotStandbyRegions`).toBeGreaterThan(0)
-    if (field(c, 'spec.cnpgPair') !== undefined && field(c, 'spec.cnpgPair') !== null) {
-      expect(cond(c, 'StandbyAvailable'), `${where}: StandbyAvailable`).toBe('True')
+test('G3 On a two-region Sovereign every continuums.dr.openova.io CR delivered from Git declares a standby and proves it: spec.regions names a second region beside the desired primary, the Continuum is Healthy and converged, and the platform databases it governs run a healthy cluster in BOTH regions. VACUITY GUARD: ZERO such Continuum CRs in a region is a FAIL, not a pass.', async () => {
+  const clusters = new Map(await Promise.all(REGIONS.map(async (r) => [r, await cnpgClusters(r)] as const)))
+  const releases = new Map(await Promise.all(REGIONS.map(async (r) => [r, await helmReleases(r)] as const)))
+  for (const region of REGIONS) {
+    // A Continuum without spec.transition.repo is reported as NotGitDelivered and never acted on
+    // (products/continuum/chart/crds/continuum.yaml), so it promises no standby.
+    const governed = (await list(region, 'continuums.dr.openova.io')).filter(isGovernedContinuum)
+    expect(governed.length, `region ${region}: Continuum CRs delivered from Git`).toBeGreaterThan(0)
+    for (const c of governed) {
+      const where = `region ${region}: ${c.metadata.namespace}/${c.metadata.name}`
+      expect(continuumFaults(c), where).toEqual([])
+      if (field(c, 'spec.transition.stateful') !== true || str(c, 'spec.transition.helmRelease.name') === '') continue
+      // The release names the database cluster in each region (platform_region_files.go, livePrimary).
+      const app: Obj = { metadata: { name: str(c, 'spec.transition.app'), namespace: str(c, 'spec.applicationRef').split('/')[0] }, spec: { helmRelease: field(c, 'spec.transition.helmRelease') } }
+      for (const r of REGIONS) {
+        const homes = releasesOf(app, releases.get(r) ?? [])
+        const own = (clusters.get(r) ?? []).filter((d) => homes.some((h) => d.metadata.namespace === h.namespace && d.metadata.labels?.['app.kubernetes.io/instance'] === h.release))
+        expect(own.length, `${where}: its database cluster in region ${r}`).toBeGreaterThan(0)
+        expect(own.filter((d) => !cnpgHealthy(d)).map((d) => `${d.metadata.name}: ${str(d, 'status.phase')}`), `${where}: its database in region ${r} is healthy`).toEqual([])
+      }
     }
   }
 })

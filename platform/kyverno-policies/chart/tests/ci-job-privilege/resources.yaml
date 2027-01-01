@@ -1,0 +1,224 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: job
+  namespace: ci-plain
+  labels: {app.kubernetes.io/managed-by: gitea-runner}
+spec:
+  hostUsers: false
+  nodeSelector: {openova.io/ci-pool: ci}
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+      securityContext: {allowPrivilegeEscalation: false}
+    - name: postgres
+      image: registry.example.test/proxy-dockerhub/library/postgres:16
+  volumes:
+    - name: workspace
+      emptyDir: {}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: job-with-a-default-capability
+  namespace: ci-plain
+  labels: {app.kubernetes.io/managed-by: gitea-runner}
+spec:
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+      securityContext: {privileged: false, capabilities: {add: [CHOWN]}}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: privileged-job
+  namespace: ci-plain
+  labels: {app.kubernetes.io/managed-by: gitea-runner}
+spec:
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+      securityContext: {privileged: true}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: privileged-service
+  namespace: ci-plain
+  labels: {app.kubernetes.io/managed-by: gitea-runner}
+spec:
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+    - name: docker
+      image: registry.example.test/proxy-dockerhub/library/docker:29-dind
+      securityContext: {privileged: true}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: privileged-init
+  namespace: ci-plain
+  labels: {app.kubernetes.io/managed-by: gitea-runner}
+spec:
+  initContainers:
+    - name: docker
+      image: registry.example.test/proxy-dockerhub/library/docker:29-dind
+      restartPolicy: Always
+      securityContext: {privileged: true}
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+---
+# The node group alone does not admit it: the namespace is of the class plain.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: privileged-on-the-nested-pool
+  namespace: ci-plain
+  labels: {app.kubernetes.io/managed-by: gitea-runner}
+spec:
+  nodeSelector: {openova.io/ci-pool: ci-nested}
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+      securityContext: {privileged: true}
+---
+# The namespace is judged, also for a Pod without the runner's label.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: unlabelled-privileged
+  namespace: ci-plain
+spec:
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+      securityContext: {privileged: true}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-network
+  namespace: ci-plain
+spec:
+  hostNetwork: true
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-pid
+  namespace: ci-plain
+spec:
+  hostPID: true
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-ipc
+  namespace: ci-plain
+spec:
+  hostIPC: true
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-path
+  namespace: ci-plain
+spec:
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+  volumes:
+    - name: workspace
+      emptyDir: {}
+    - name: socket
+      hostPath: {path: /run}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: added-capability
+  namespace: ci-plain
+spec:
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+      securityContext: {capabilities: {add: [CHOWN, SYS_ADMIN]}}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: privileged-on-the-nested-pool
+  namespace: ci-nested
+  labels: {app.kubernetes.io/managed-by: gitea-runner}
+spec:
+  nodeSelector: {openova.io/ci-pool: ci-nested}
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+    - name: docker
+      image: registry.example.test/proxy-dockerhub/library/docker:29-dind
+      securityContext: {privileged: true}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: privileged-on-another-pool
+  namespace: ci-nested
+  labels: {app.kubernetes.io/managed-by: gitea-runner}
+spec:
+  nodeSelector: {openova.io/ci-pool: ci}
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+      securityContext: {privileged: true}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-path-on-the-nested-pool
+  namespace: ci-nested
+spec:
+  nodeSelector: {openova.io/ci-pool: ci-nested}
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+  volumes:
+    - name: socket
+      hostPath: {path: /run}
+---
+# The runner's Pod in a namespace that carries no class gets no privilege.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: job-of-the-runner-privileged
+  namespace: unlabelled
+  labels: {app.kubernetes.io/managed-by: gitea-runner}
+spec:
+  nodeSelector: {openova.io/ci-pool: ci-nested}
+  containers:
+    - name: job
+      image: registry.example.test/proxy-dockerhub/gitea/runner-images:1
+      securityContext: {privileged: true}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: not-of-the-pipeline-privileged
+  namespace: unlabelled
+spec:
+  containers:
+    - name: agent
+      image: registry.example.test/proxy-dockerhub/library/agent:1
+      securityContext: {privileged: true}

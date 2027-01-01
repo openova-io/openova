@@ -5,9 +5,11 @@
 #  - get/list/watch + status patch on Organization CRs
 #  - get/list/watch + create/update/patch on UserAccess CRs
 #    (so the per-owner UserAccesses can be (re)written)
-#  - get on Secrets in the Keycloak SA + Gitea SA Secret namespaces
-#    (the deployment mounts these directly via env-from-secret-ref;
-#     get is sufficient — no list/watch since we don't subscribe)
+#  - no Secrets: the deployment takes the Keycloak and Gitea credentials
+#    from env-from-secret-ref, and the Secrets that the reconciler gets by
+#    name are granted per namespace by the chart
+#    (products/catalyst/chart/templates/controllers/
+#    organization-controller-secrets-role.yaml)
 #
 # Per ADR-0001 §2.7 the controller does NOT touch Namespace, Pod,
 # Deployment, or any other workload resource — those are reconciled by
@@ -74,12 +76,6 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # Slice F2 (#1098): read the OIDC client secret referenced by
-  # spec.identity.federationConfig.clientSecretRef. Plaintext values
-  # stay in memory only long enough to be PUT/POSTed onto Keycloak.
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -31,26 +31,47 @@ var erasureColumns = map[string]map[string]string{
 		"amount_omr": noPerson, "amount_baisa": noPerson, "status": noPerson, "stripe_session_id": erased, "created_at": noPerson,
 		"promo_code": noPerson, "topology": noPerson, "price_source": noPerson, "package_sku": noPerson, "addon_lines": noPerson,
 		"offer_version": noPerson, "overage_mode": noPerson, "grow_ceiling": noPerson, "spend_limit_month": noPerson,
-		"prepaid_baisa": noPerson, "same_purchase_judged": noPerson},
+		"prepaid_baisa": noPerson, "same_purchase_judged": noPerson,
+		// One of billing's own words and two times of billing's clock
+		// (awaiting_launch.go): nothing a person typed. They stay as long as their
+		// order: launch_started_at decides whether a payment may go back.
+		"launch_state": noPerson, "launch_tried_at": noPerson, "launch_started_at": noPerson},
 	"settings": {"id": noPerson, "stripe_public_key": noPerson, "updated_at": noPerson, "purchase_records_keep_months": noPerson},
 	"promo_codes": {"code": noPerson, "credit_omr": noPerson, "description": pseudonym, "active": noPerson, "max_redemptions": noPerson,
 		"times_redeemed": noPerson, "created_at": noPerson, "deleted_at": noPerson, "revoked_by": pseudonym, "plan_tier": noPerson},
 	"credit_ledger": {"id": noPerson, "customer_id": noPerson, "amount_omr": noPerson, "reason": pseudonym, "order_id": noPerson,
 		"created_at": noPerson, "status": noPerson, "amount_micro_omr": noPerson, "external_ref": noPerson, "metadata": pseudonym},
 	"promo_redemptions": {"customer_id": noPerson, "code": noPerson, "created_at": noPerson},
+	// The former card checkout: only an older database has these (erasureOlderTables).
+	"subscriptions": {"id": noPerson, "customer_id": noPerson, "tenant_id": noPerson, "stripe_subscription_id": erased, "plan_id": noPerson,
+		"status": noPerson, "current_period_start": noPerson, "current_period_end": noPerson, "created_at": noPerson, "updated_at": noPerson},
+	"invoices": {"id": noPerson, "customer_id": noPerson, "tenant_id": noPerson, "stripe_invoice_id": erased, "amount_omr": noPerson,
+		"amount_baisa": noPerson, "currency": noPerson, "status": noPerson, "period_start": noPerson, "period_end": noPerson,
+		"pdf_url": erased, "created_at": noPerson},
+	"stripe_webhook_events": {"event_id": noPerson, "event_type": noPerson, "processed_at": noPerson, "status": noPerson},
 	"event_outbox": {"id": noPerson, "subject": noPerson, "ce_subject": pseudonym, "payload": pseudonym, "created_at": noPerson,
 		"published_at": noPerson, "attempts": noPerson, "last_error": pseudonym},
 	"checkout_keys": {"customer_id": erased, "tenant_id": erased, "key": erased, "fingerprint": erased, "order_id": erased,
 		"answer": erased, "created_at": erased, "expires_at": erased},
 	"deleted_organizations": {"tenant_id": noPerson, "deleted_at": noPerson},
-	"customer_erasures": {"id": noPerson, "user_id": keptUser, "address_digest": keptUser, "keep_months": noPerson,
+	"customer_erasures": {"id": noPerson, "user_id": keptUser, "address_digest": keptUser, "phone_digests": keptUser, "name_digests": keptUser, "keep_months": noPerson,
 		"requested_by": pseudonym, "requested_at": noPerson, "completed_at": noPerson, "billing_answer": noPerson},
-	"customer_erasure_results": {"erasure_id": noPerson, "service": noPerson, "removed": noPerson, "kept": noPerson, "answered_at": noPerson},
+	"erased_addresses":          {"erasure_id": noPerson, "address_digest": keptUser},
+	"customer_erasure_results":  {"erasure_id": noPerson, "service": noPerson, "removed": noPerson, "kept": noPerson, "answered_at": noPerson},
+	"customer_erasure_ended":    {"erasure_id": noPerson, "what": noPerson, "deleted_on": noPerson, "count": noPerson},
+	"customer_erasure_accounts": {"erasure_id": noPerson, "user_id": keptUser},
+	// Who paid the order back and his words: text a person typed. The rest is of
+	// the order and stays with it.
+	"order_pay_backs": {"order_id": noPerson, "requested_by": pseudonym, "reason": pseudonym, "requested_at": noPerson, "attempts": noPerson,
+		"paid_at": noPerson, "amount_micro_omr": noPerson, "voucher_code": noPerson, "voucher_micro_omr": noPerson},
 }
 
 func TestEraseCustomer_EveryColumnOfTheDatabaseIsJudged(t *testing.T) {
 	_, db, cleanup := freshSchema(t)
 	defer cleanup()
+	for _, table := range erasureOlderTables {
+		mustExec(t, db, table)
+	}
 	rows, err := db.Query(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema()`)
 	if err != nil {
 		t.Fatal(err)
@@ -156,17 +177,9 @@ func seedPerson(t *testing.T, s *Store, db *sql.DB) *ErasureReport {
 	t.Helper()
 	ctx := context.Background()
 	c1, c2 := mkCustomer(t, s, "c1"), mkCustomer(t, s, "c2")
-	// The two tables as the former card checkout created them.
-	mustExec(t, db, `CREATE TABLE subscriptions (
-		id UUID PRIMARY KEY DEFAULT gen_random_uuid(), customer_id UUID NOT NULL REFERENCES customers(id), tenant_id TEXT NOT NULL,
-		stripe_subscription_id TEXT UNIQUE, plan_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
-		current_period_start TIMESTAMPTZ, current_period_end TIMESTAMPTZ,
-		created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`)
-	mustExec(t, db, `CREATE TABLE invoices (
-		id UUID PRIMARY KEY DEFAULT gen_random_uuid(), customer_id UUID NOT NULL REFERENCES customers(id), tenant_id TEXT NOT NULL,
-		stripe_invoice_id TEXT UNIQUE, amount_omr INT NOT NULL, amount_baisa BIGINT NOT NULL DEFAULT 0,
-		currency TEXT NOT NULL DEFAULT 'omr', status TEXT NOT NULL DEFAULT 'draft',
-		period_start TIMESTAMPTZ, period_end TIMESTAMPTZ, pdf_url TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`)
+	for _, table := range erasureOlderTables {
+		mustExec(t, db, table)
+	}
 	mustExec(t, db, `UPDATE customers SET stripe_customer_id = 'cus_' || user_id`)
 	mustExec(t, db, `INSERT INTO promo_codes (code, credit_omr, description, revoked_by) VALUES
 		('A', 5, 'for C1@Example.com, thanks', 'c1@example.com'), ('B', 5, 'for xc1@example.com', 'user-c1'),
@@ -177,6 +190,8 @@ func seedPerson(t *testing.T, s *Store, db *sql.DB) *ErasureReport {
 			VALUES ($1, 'org-' || $2, 'm', 7, 7000, 'completed', 'cs_' || $2, '2026-01-31T10:00:00Z') RETURNING id`, c.ID, c.UserID).Scan(&order); err != nil {
 			t.Fatal(err)
 		}
+		// Both pay-backs are c1's, once as the address and once as the user id.
+		mustExec(t, db, `INSERT INTO order_pay_backs (order_id, requested_by, reason, paid_at) VALUES ($1, 'user-c1', 'as asked', now())`, order)
 		mustExec(t, db, `INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, status, created_at)
 			VALUES ($1, 'org-' || $2, 'm', 7, 'pending', '2026-03-01T10:00:00Z')`, c.ID, c.UserID)
 		mustExec(t, db, `INSERT INTO checkout_keys (customer_id, tenant_id, key, fingerprint, order_id, answer, expires_at)
@@ -205,12 +220,15 @@ func seedPerson(t *testing.T, s *Store, db *sql.DB) *ErasureReport {
 		case "credit_ledger":
 			where = fmt.Sprintf(" WHERE customer_id = '%s' AND amount_omr > 0", c1.ID)
 		}
+		if m.table == "order_pay_backs" {
+			where = fmt.Sprintf(" WHERE order_id IN (SELECT id FROM orders WHERE customer_id = '%s')", c1.ID)
+		}
 		mustExec(t, db, `UPDATE `+m.table+` SET `+m.column+` = `+value+where)
 	}
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 84); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.RequestErasure(ctx, "user-c1", "admin")
+	rep, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,6 +252,10 @@ func TestEraseCustomer_LeavesNoAddressAndSaysWhatItKept(t *testing.T) {
 		}
 		return micro
 	}
+	// One of the two Organizations runs on; c1's is reported deleted.
+	if err := s.MarkOrganizationDeleted(ctx, "org-user-c1"); err != nil {
+		t.Fatal(err)
+	}
 	before := balance("user-c1")
 	if err := s.EraseCustomer(ctx, rep.ID); err != nil {
 		t.Fatal(err)
@@ -246,7 +268,7 @@ func TestEraseCustomer_LeavesNoAddressAndSaysWhatItKept(t *testing.T) {
 				t.Errorf("%s still holds %s:\n%s", table, gone, text)
 			}
 		}
-		if strings.Contains(low, "user-c1") && !slices.Contains([]string{"customers", "customer_erasures", "event_outbox", "orders"}, table) {
+		if strings.Contains(low, "user-c1") && !slices.Contains([]string{"customers", "customer_erasures", "customer_erasure_accounts", "event_outbox", "orders", "deleted_organizations"}, table) {
 			t.Errorf("%s holds the user id, which the report does not say:\n%s", table, text)
 		}
 		for _, stays := range map[string][]string{
@@ -303,15 +325,16 @@ func TestEraseCustomer_LeavesNoAddressAndSaysWhatItKept(t *testing.T) {
 		"- stored keys of purchases: 2",
 		"- identifiers and invoice links at the former card processor: 4",
 		// two vouchers by who retired them, one by its text, the ledger's two
-		// columns, two erasures by who requested them and the outbox's three
-		"- mentions in the history, now a pseudonym: 10",
+		// columns, two erasures and two pay-backs by who requested them, one
+		// pay-back by its reason, and the outbox's three
+		"- mentions in the history, now a pseudonym: 13",
 		"+ paid orders: 1, 2033-01-31",
 		"+ entries of the credit account: 2, 2033-02-10",
 		"+ redeemed vouchers: 1, 2033-02-10",
 		"+ invoices of the former card checkout: 1, 2032-06-30",
 		"+ subscriptions of the former card checkout: 1, 2032-06-30",
-		"+ orders without a payment: 1, no end",
-		"+ user id on the customer's row, with the digest of the address in the request of this erasure: 1, no end",
+		"+ orders without a payment: 1, 2033-03-01",
+		"+ user id on the customer's row, with the digest of the erased address: 1, no end",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("answer:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -385,7 +408,7 @@ func TestEraseCustomer_AnotherAccountWithTheAddressIsReported(t *testing.T) {
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 12); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.RequestErasure(ctx, "user-c1", "admin")
+	rep, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +434,7 @@ func TestEraseCustomer_WaitsForACheckoutUnderWay(t *testing.T) {
 	if err := s.SetPurchaseRecordsKeepMonths(ctx, 12); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.RequestErasure(ctx, "user-c1", "admin")
+	rep, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +482,7 @@ func TestEraseCustomer_AUserIDThatIsAnAddressIsReported(t *testing.T) {
 		if err := s.SetPurchaseRecordsKeepMonths(ctx, 12); err != nil {
 			t.Fatal(err)
 		}
-		rep, err := s.RequestErasure(ctx, user, user)
+		rep, err := s.RequestErasure(ctx, user, user, ErasureDetails{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -470,7 +493,7 @@ func TestEraseCustomer_AUserIDThatIsAnAddressIsReported(t *testing.T) {
 			t.Errorf("user id %s: answers = %v; want %q", user, sent, want)
 		}
 		for table, text := range contents(t, db) {
-			if strings.Contains(text, address) && (user != address || (table != "customers" && table != "customer_erasures")) {
+			if strings.Contains(text, address) && (user != address || !slices.Contains([]string{"customers", "customer_erasures", "customer_erasure_accounts"}, table)) {
 				t.Errorf("user id %s: %s still holds the address:\n%s", user, table, text)
 			}
 		}
@@ -527,4 +550,96 @@ func TestEraseCustomer_MoneyStaysAndALateDebitFindsItsOrder(t *testing.T) {
 	if c, err := s.GetCustomerByUserID(ctx, "user-c1"); err != nil || c == nil || c.Email != "" {
 		t.Fatalf("the open session brought the address back: %+v, %v", c, err)
 	}
+}
+
+// What billing knows of a launch names no person and stays with its order, so an
+// Organization that is deleted after the erasure is judged as before it: paid
+// back when no launch was taken, and never when one was. An order that was paid
+// back is the record of a purchase and is kept until the same day.
+func TestEraseCustomer_WhatIsKnownOfALaunchStaysWithItsOrder(t *testing.T) {
+	s, db, cleanup := freshSchema(t)
+	defer cleanup()
+	ctx := context.Background()
+	c := mkCustomer(t, s, "c1")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, reason) VALUES ($1, 100, 'grant')`, c.ID)
+	paid := func(org string) (id string) {
+		t.Helper()
+		must(db.QueryRow(`INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, amount_baisa, status, launch_state, created_at)
+			VALUES ($1, $2, 'm', 7, 7000, 'completed', 'waits', '2026-01-31T10:00:00Z') RETURNING id`, c.ID, org).Scan(&id))
+		mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)
+			VALUES ($1, 0, -7000000, 'order-payment', $2)`, c.ID, id)
+		return id
+	}
+	taken, waiting, back := paid("org-taken"), paid("org-waiting"), paid("org-back")
+	must(s.NoteLaunch(ctx, "org-taken", LaunchStarts, true))
+	must(s.NoteLaunch(ctx, "org-waiting", LaunchWaits, false))
+	if ok, err := s.CloseDeletedOrder(ctx, back, false); err != nil || !ok {
+		t.Fatalf("before the erasure: paid back %v, %v", ok, err)
+	}
+	balance := func(when string, want int64) {
+		t.Helper()
+		if got, err := s.GetCreditBalanceMicroOMR(ctx, c.ID); err != nil || got != want*MicroPerOMR {
+			t.Errorf("%s: credit %d (%v), want %d", when, got, err, want*MicroPerOMR)
+		}
+	}
+	balance("before the erasure", 86)
+
+	columns := []string{"launch_state", "launch_tried_at", "launch_started_at"}
+	read := func(column string) (value string) {
+		t.Helper()
+		must(db.QueryRow(`SELECT string_agg(COALESCE(` + column + `::text, 'none'), ',' ORDER BY tenant_id) FROM orders`).Scan(&value))
+		return value
+	}
+	before := map[string]string{}
+	for _, column := range columns {
+		if before[column] = read(column); before[column] == "none,none,none" || before[column] == ",," {
+			t.Fatalf("%s is not filled", column)
+		}
+	}
+	must(s.SetPurchaseRecordsKeepMonths(ctx, 84))
+	rep, err := s.RequestErasure(ctx, "user-c1", "admin", ErasureDetails{})
+	must(err)
+	must(s.EraseCustomer(ctx, rep.ID))
+	for _, column := range columns {
+		t.Run(column, func(t *testing.T) {
+			if after := read(column); after != before[column] {
+				t.Errorf("after the erasure %q, before %q", after, before[column])
+			}
+		})
+	}
+
+	sent := answersSent(t, db)
+	if len(sent) != 1 {
+		t.Fatalf("%d answers in the outbox, want 1", len(sent))
+	}
+	var a ErasureAnswer
+	must(json.Unmarshal([]byte(sent[0]), &a))
+	orders := map[string]string{}
+	for _, k := range a.Kept {
+		if strings.Contains(k.What, "orders") && k.Until != nil {
+			orders[k.What] = fmt.Sprintf("%d until %s", k.Count, *k.Until)
+		} else if strings.Contains(k.What, "orders") {
+			orders[k.What] = fmt.Sprintf("%d without an end", k.Count)
+		}
+	}
+	// The one that was paid back counts with the others, and none has an end day:
+	// nobody reported an Organization deleted.
+	if want := map[string]string{"paid orders" + erasureRunsSuffix: "3 without an end"}; !maps.Equal(orders, want) {
+		t.Errorf("the report says %v of the orders, want %v", orders, want)
+	}
+
+	if ok, err := s.CloseDeletedOrder(ctx, taken, false); err != nil || ok {
+		t.Errorf("deleted after its launch was taken: paid back %v, %v", ok, err)
+	}
+	balance("deleted after its launch was taken", 86)
+	if ok, err := s.CloseDeletedOrder(ctx, waiting, false); err != nil || !ok {
+		t.Errorf("deleted before any launch: paid back %v, %v", ok, err)
+	}
+	balance("deleted before any launch", 93)
 }

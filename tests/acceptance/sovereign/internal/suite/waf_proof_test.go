@@ -32,6 +32,7 @@ type proofFirewall struct {
 	// created is the creationTimestamp of a front of waf-coraza; "" is a
 	// firewall of the cloud's own (native), of which many stand side by side.
 	created string
+	gateway string // spec.gatewayRef.name; "": gw
 	// faults
 	noGateway, noHosts, wildcard, patchFails bool
 }
@@ -76,6 +77,8 @@ type proofFake struct {
 	patches    map[string]map[string]any // the status patched, by namespace
 	requests   map[string]int            // requests by host
 	markers    map[string]bool
+	nodes      []obj                 // the edge nodes; nil: edge-1 at 10.0.0.1
+	fronts     map[string]*edgeFront // their fronts by address; nil: every front refuses the attack
 }
 
 func (f *proofFake) kubectl(region kube.Region, _ context.Context, _ io.Reader, args ...string) ([]byte, error) {
@@ -93,15 +96,19 @@ func (f *proofFake) kubectl(region kube.Region, _ context.Context, _ io.Reader, 
 		for _, w := range f.firewalls {
 			items = append(items, obj{"apiVersion": "compose.openova.io/v1alpha1", "kind": "WebApplicationFirewall",
 				"metadata": obj{"name": "edge", "namespace": w.ns, "creationTimestamp": nonEmpty(w.created, "2026-11-01T00:00:00Z")}, "status": w.status(),
-				"spec": obj{"gatewayRef": obj{"name": "gw"}, "mode": nonEmpty(w.mode, "block"), "level": 1}})
+				"spec": obj{"gatewayRef": obj{"name": nonEmpty(w.gateway, "gw")}, "mode": nonEmpty(w.mode, "block"), "level": 1}})
 		}
 		return []byte(kubeList(items...)), nil
+	case q == "get nodes -l catalyst.openova.io/node-role=edge -o json" && f.nodes == nil:
+		return []byte(kubeList(wafEdgeNode("edge-1", "10.0.0.1", 2))), nil
+	case q == "get nodes -l catalyst.openova.io/node-role=edge -o json":
+		return []byte(kubeList(f.nodes...)), nil
 	case strings.HasPrefix(q, "get gateways.gateway.networking.k8s.io -n "):
 		ns := args[3]
 		if f.firewall(ns).noGateway {
 			return nil, errors.New(`Error from server (Forbidden): gateways.gateway.networking.k8s.io is forbidden`)
 		}
-		return []byte(kubeList(obj{"metadata": obj{"name": "gw", "namespace": ns}, "spec": obj{"listeners": []any{obj{"port": 8443}}}})), nil
+		return []byte(kubeList(obj{"metadata": obj{"name": nonEmpty(f.firewall(ns).gateway, "gw"), "namespace": ns}, "spec": obj{"listeners": []any{obj{"port": 8443}}}})), nil
 	case q == "get httproutes.gateway.networking.k8s.io -A -o json":
 		var routes []obj
 		for _, w := range f.firewalls {
@@ -110,7 +117,7 @@ func (f *proofFake) kubectl(region kube.Region, _ context.Context, _ io.Reader, 
 				hostnames = []any{"*." + w.ns + ".example"}
 			}
 			if !w.noHosts {
-				routes = append(routes, obj{"metadata": obj{"namespace": w.ns}, "spec": obj{"parentRefs": []any{obj{"name": "gw"}},
+				routes = append(routes, obj{"metadata": obj{"namespace": w.ns}, "spec": obj{"parentRefs": []any{obj{"name": nonEmpty(w.gateway, "gw")}},
 					"hostnames": hostnames}})
 			}
 		}
@@ -164,6 +171,18 @@ func (f *proofFake) RoundTrip(r *http.Request) (*http.Response, error) {
 	return w.Result(), nil
 }
 
+// via is the way to the front at addr.
+func (f *proofFake) via(addr string) http.RoundTripper {
+	front := f.fronts[addr]
+	if front == nil && f.fronts != nil {
+		f.t.Errorf("a request went to %s, where no front stands", addr)
+	}
+	if front == nil {
+		front = &edgeFront{t: f.t}
+	}
+	return front
+}
+
 var proofNow = time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 
 // prove runs ProveWAFs, the entry point of the subcommand waf-proof, for
@@ -173,7 +192,7 @@ func (f *proofFake) prove(t *testing.T) (string, error) {
 	f.t, f.patches, f.requests, f.markers = t, map[string]map[string]any{}, map[string]int{}, map[string]bool{}
 	defer func(saved func() wafCheck) { proofCheck = saved }(proofCheck)
 	proofCheck = func() wafCheck {
-		return wafCheck{kubectl: f.kubectl, scheme: "http", transport: f, now: func() time.Time { return proofNow }}
+		return wafCheck{kubectl: f.kubectl, scheme: "http", transport: f, now: func() time.Time { return proofNow }, via: f.via}
 	}
 	var out bytes.Buffer
 	err := ProveWAFs(context.Background(), "region-a", &out)
@@ -184,10 +203,10 @@ func (f *proofFake) prove(t *testing.T) (string, error) {
 // the status subresource, and only there.
 func TestWAFProof(t *testing.T) {
 	at := proofNow.Format(time.RFC3339)
-	pass := map[string]any{"ready": true, "reason": nil, "lastProofAt": at}
-	failed := map[string]any{"ready": false, "reason": "ProofFailed", "lastProofAt": at}
-	unreachable := map[string]any{"ready": false, "reason": "Unreachable", "lastProofAt": at}
-	notComposed := map[string]any{"ready": false, "reason": "NotComposed"}
+	pass := map[string]any{"ready": true, "reason": nil, "lastProofAt": at, "nodes": nil}
+	failed := map[string]any{"ready": false, "reason": "ProofFailed", "lastProofAt": at, "nodes": nil}
+	unreachable := map[string]any{"ready": false, "reason": "Unreachable", "lastProofAt": at, "nodes": nil}
+	notComposed := map[string]any{"ready": false, "reason": "NotComposed", "nodes": nil}
 	f := &proofFake{
 		firewalls: []proofFirewall{
 			{ns: "pass", composed: true, prior: obj{"ready": false, "reason": "ProofFailed", "lastProofAt": "2026-11-19T09:00:00Z"}},
@@ -256,15 +275,17 @@ func TestWAFProof(t *testing.T) {
 	}
 }
 
-// TestWAFProofPortsInUse: of the fronts of waf-coraza, which all take the ports
-// 443 and 80 of the same nodes, the oldest composed one is proven; every other
+// TestWAFProofPortsInUse: of the fronts of waf-coraza that take the same ports
+// of the same nodes, the oldest composed one is proven; every other
 // is written PortsInUse, and no request is sent for it. One that is not composed
 // and one of the cloud's own neither hold the ports nor want them.
 func TestWAFProofPortsInUse(t *testing.T) {
 	at := proofNow.Format(time.RFC3339)
-	pass := map[string]any{"ready": true, "reason": nil, "lastProofAt": at}
-	inUse := map[string]any{"ready": false, "reason": "PortsInUse"}
-	notComposed := map[string]any{"ready": false, "reason": "NotComposed"}
+	pass := map[string]any{"ready": true, "reason": nil, "lastProofAt": at, "nodes": nil}
+	cloud, running := pass, any([]any{map[string]any{"name": "edge-1", "state": "Running", "traffic": "Judged"}})
+	pass = map[string]any{"ready": true, "reason": nil, "lastProofAt": at, "nodes": running} // of a front of waf-coraza
+	inUse := map[string]any{"ready": false, "reason": "PortsInUse", "nodes": nil}
+	notComposed := map[string]any{"ready": false, "reason": "NotComposed", "nodes": nil}
 	const day1, day2, day3 = "2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z", "2026-11-03T00:00:00Z"
 	for name, c := range map[string]struct {
 		firewalls []proofFirewall
@@ -281,9 +302,16 @@ func TestWAFProofPortsInUse(t *testing.T) {
 		"an older one that is not composed holds nothing": {
 			[]proofFirewall{{ns: "old", composed: false, created: day1}, {ns: "new", composed: true, created: day2}},
 			map[string]map[string]any{"old": notComposed, "new": pass}},
+		"the console's own Gateway has other ports": {
+			[]proofFirewall{{ns: "shared", composed: true, created: day1}, {ns: "console", gateway: wafConsoleGateway, composed: true, created: day2}},
+			map[string]map[string]any{"shared": pass, "console": pass}},
+		"two for the console's own Gateway": {
+			[]proofFirewall{{ns: "shared", composed: true, created: day1}, {ns: "newer", gateway: wafConsoleGateway, composed: true, created: day3},
+				{ns: "older", gateway: wafConsoleGateway, composed: true, created: day2}},
+			map[string]map[string]any{"shared": pass, "newer": inUse, "older": pass}},
 		"one of the cloud's own beside a front": {
 			[]proofFirewall{{ns: "cloud", composed: true}, {ns: "front", composed: true, created: day2}},
-			map[string]map[string]any{"cloud": pass, "front": pass}},
+			map[string]map[string]any{"cloud": cloud, "front": pass}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &proofFake{firewalls: c.firewalls}
@@ -301,6 +329,9 @@ func TestWAFProofPortsInUse(t *testing.T) {
 			}
 			if name == "the same second: the first by namespace" && !strings.Contains(out, "the older firewall a/edge holds the ports 443 and 80") {
 				t.Errorf("the log does not name the firewall that holds the ports:\n%s", out)
+			}
+			if name == "two for the console's own Gateway" && !strings.Contains(out, "the older firewall older/edge holds the ports 8443 and 8080") {
+				t.Errorf("the log does not name the console's ports:\n%s", out)
 			}
 		})
 	}

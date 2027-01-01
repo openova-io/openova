@@ -1,0 +1,39 @@
+# The age of the oldest event that has not left the outbox of a service
+# (table event_outbox, core/services/shared/outbox), read by the metrics
+# exporter of the database instance and collected with its other metrics as
+# cnpg_outbox_oldest_unsent_age_seconds. Zero, without a subject, when every
+# event has left. The relay sends in the order of created_at and id, so this
+# is the event that holds back all later ones.
+#
+# The exporter reads as pg_monitor, which the table's own definition lets read
+# these four columns and no other: neither payload nor the text of an error.
+# Until the table and that right are there the predicate is not true and
+# nothing is read.
+#
+# platform/postgres/chart/files/ and products/catalyst/chart/files/ hold the
+# same file: either chart can carry the database of the services. The template
+# adds target_databases, the databases that hold an outbox.
+outbox_oldest_unsent:
+  primary: true
+  predicate_query: |
+    SELECT bool_and(has_column_privilege(to_regclass('event_outbox'), c, 'SELECT'))
+    FROM unnest(ARRAY['id', 'subject', 'created_at', 'published_at']) AS c
+  query: |
+    SELECT current_database() AS datname,
+           COALESCE(head.subject, '') AS subject,
+           GREATEST(COALESCE(EXTRACT(EPOCH FROM now() - head.created_at), 0), 0)::float8 AS age_seconds
+    FROM (SELECT 1) AS always
+    LEFT JOIN (
+      SELECT subject, created_at FROM event_outbox
+      WHERE published_at IS NULL ORDER BY created_at, id LIMIT 1
+    ) AS head ON true
+  metrics:
+    - datname:
+        usage: "LABEL"
+        description: "Database that holds the outbox"
+    - subject:
+        usage: "LABEL"
+        description: "Subject of the oldest event that has not left, empty when all have"
+    - age_seconds:
+        usage: "GAUGE"
+        description: "Age in seconds of the oldest event that has not left the outbox"

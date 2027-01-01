@@ -306,7 +306,8 @@ func (d *Dispatcher) typeOf(n *store.New) (func([]channel.Channel, notice.Recipi
 
 // message opens the sealed values; they live only as long as the attempt.
 func (d *Dispatcher) message(w store.Work) (channel.Message, error) {
-	m := channel.Message{NoticeID: w.NoticeID, CallerName: w.Notice.Caller.DisplayName, Request: w.Notice.Request}
+	m := channel.Message{NoticeID: w.NoticeID, CallerID: w.Notice.Caller.ID, CallerName: w.Notice.Caller.DisplayName,
+		Request: w.Notice.Request}
 	if w.Notice.Sealed == nil {
 		return m, nil
 	}

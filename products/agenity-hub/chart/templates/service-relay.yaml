@@ -1,0 +1,40 @@
+{{- /*
+The relay speaks UDP, which the platform's gateway does not carry, so it has a
+load balancer of its own: never a port on the nodes, so
+allocateLoadBalancerNodePorts is false and each port states nodePort 0, which
+also gives back one that an earlier object may hold.
+
+externalTrafficPolicy Local keeps the caller's address: the relay lets a packet
+through by the address it comes from.
+*/ -}}
+{{- if include "agenity-hub.on" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agenity-hub.fullname" . }}-relay
+  labels:
+    {{- include "agenity-hub.labels" . | nindent 4 }}
+  {{- with .Values.relay.serviceAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
+  externalTrafficPolicy: Local
+  selector:
+    {{- include "agenity-hub.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: relay
+      port: 3478
+      targetPort: 3478
+      protocol: UDP
+      nodePort: 0
+    {{- range untilStep (int .Values.relay.minPort) (int (add1 (int .Values.relay.maxPort))) 1 }}
+    - name: place-{{ . }}
+      port: {{ . }}
+      targetPort: {{ . }}
+      protocol: UDP
+      nodePort: 0
+    {{- end }}
+{{- end }}

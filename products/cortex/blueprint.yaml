@@ -38,6 +38,7 @@ spec:
   sso:
     realm: '{{.OrgSlug}}'
     protocolMapper: oidc
+    waitForRealm: true
   # The parameters of an Application of bp-cortex. A source takes documents by upload, from a
   # Git repository (connector.type git) or from web pages (connector.type web), which a sandboxed
   # fetch Job reads when a manager starts a sync or at each time of the source's connector.schedule.

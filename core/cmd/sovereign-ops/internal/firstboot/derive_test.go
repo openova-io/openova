@@ -150,6 +150,9 @@ func TestK3sArgsFromTheirSources(t *testing.T) {
 	if got := k3sArgs(v); !strings.Contains(got, "zone=r1-b ") {
 		t.Errorf("zone not taken from k3s_node_zone: %s", got)
 	}
+	if got, want := k3sArgs(Values{"node_roles": []any{"edge"}, "k3s_max_pods": "500"}), "--node-label=catalyst.openova.io/node-role=edge --kubelet-arg=max-pods=500 --kube-controller-manager-arg=node-cidr-mask-size=22"; got != want {
+		t.Errorf("more Pods than the constant:\n got %s\nwant %s", got, want)
+	}
 	if got := k3sArgs(Values{}); got != "" {
 		t.Errorf("no sources gave %q", got)
 	}

@@ -14,7 +14,11 @@
 // drops a canonical class, fails CI here.
 package handler
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
+)
 
 // canonicalPlacementVocabulary is the single literal this surface pins
 // to. It must stay byte-equal to placement.CanonicalModes() (Go),
@@ -81,10 +85,10 @@ func TestPlacementForTopology_EmitsOnlyCanonicalTokens(t *testing.T) {
 	// Specific foldings that pin the one-vocabulary contract.
 	cases := map[string]string{
 		"single-region":     "singleton",
-		"active-hotstandby":  "active-hot-standby",
-		"active-passive":     "active-passive",
-		"":                   "singleton",
-		"multi-region":       "singleton", // a Sovereign posture, never an instance mode
+		"active-hotstandby": "active-hot-standby",
+		"active-passive":    "active-passive",
+		"":                  "singleton",
+		"multi-region":      "singleton", // a Sovereign posture, never an instance mode
 	}
 	for in, want := range cases {
 		if got := placementForTopology(in); got != want {
@@ -107,7 +111,7 @@ func TestApplicationWireValidation_AcceptsCanonicalVocabulary(t *testing.T) {
 	// catch.
 	base := func(mode string) applicationInstallRequest {
 		regions := []string{"hz-fsn-rtz-prod"}
-		if placementModeRequiresMultipleRegions(canonicalizeTopology(mode)) {
+		if placementmode.SeveralRegions(canonicalizeTopology(mode)) {
 			regions = append(regions, "hz-hel-rtz-prod")
 		}
 		return applicationInstallRequest{

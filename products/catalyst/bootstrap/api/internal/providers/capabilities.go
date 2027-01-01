@@ -10,6 +10,8 @@ package providers
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -93,6 +95,23 @@ type RegionLabeler interface {
 	RegionLabel(code, cloudRegion string) string
 }
 
+// MachineTyper names the resource types of the provider's modules that are, or
+// create, machines.
+type MachineTyper interface {
+	MachineTypes() []string
+}
+
+// MachineTypes are the machine resource types of every registered adapter.
+func MachineTypes() []string {
+	var out []string
+	for _, name := range Names() {
+		if t, ok, _ := As[MachineTyper](name); ok {
+			out = append(out, t.MachineTypes()...)
+		}
+	}
+	return out
+}
+
 // RegionLabelOf is the label <prefix>-<word>-rtz-prod, "" for an empty word.
 func RegionLabelOf(prefix, word string) string {
 	if strings.TrimSpace(word) == "" {
@@ -112,12 +131,60 @@ type SweepInput struct {
 	Creds        ProviderCreds
 	CloudRegion  string
 	ProtectedIDs map[string]struct{}
-	Destructive  bool
-	Progress     func(msg string)
+	// Ended are the installations of this provider whose record says that they
+	// were wiped. An adapter whose mark names one installation removes only what
+	// carries the mark of one of these.
+	Ended       []EndedInstallation
+	Destructive bool
+	Progress    func(msg string)
+}
+
+// EndedInstallation is an installation that no longer exists.
+type EndedInstallation struct {
+	ID   string
+	FQDN string
+	// FQDNIsOwn is false when an installation that has not ended has the same
+	// domain, or could have it. An adapter whose mark is the domain then reports
+	// what it finds and removes nothing.
+	FQDNIsOwn bool
+	// EndedAt is when the wipe ended, zero when that is not known. A later
+	// installation may have the same domain, also one that no record names: an
+	// adapter whose mark is the domain removes only what was made before it.
+	EndedAt      time.Time
+	CloudRegions []string
 }
 
 // SweepResult is the result of OrphanSweeper.SweepOrphans.
-type SweepResult struct{ Deleted map[string]int } // kind -> count
+type SweepResult struct {
+	// Deleted is the count of each kind; without SweepInput.Destructive the
+	// count of what would have been deleted.
+	Deleted map[string]int
+	// Remaining is what is still there of each installation of
+	// SweepInput.Ended: its id -> the items.
+	Remaining map[string][]string
+	// NotSearched is why nobody looked for an installation of SweepInput.Ended:
+	// its id -> the reason. An adapter names here each one it passes over.
+	NotSearched map[string]string
+}
+
+// namedPerLine is the most items one progress line of a sweep names.
+const namedPerLine = 20
+
+// NotTouched is the progress line of a sweep for the items of one kind that it
+// leaves alone: their count, why, and at most namedPerLine of them.
+func NotTouched(kind, why string, items []string) string {
+	named, more := slices.Sorted(slices.Values(items)), ""
+	if len(named) > namedPerLine {
+		named, more = named[:namedPerLine], fmt.Sprintf(" and %d more", len(items)-namedPerLine)
+	}
+	return fmt.Sprintf("%d %s %s, not touched: %s%s", len(items), kind, why, strings.Join(named, ", "), more)
+}
+
+// WithoutMark is the why of NotTouched for what no installation marked.
+const WithoutMark = "without the mark of an installation"
+
+// OfAnother is the why of NotTouched for what another installation marked.
+const OfAnother = "of an installation that has not ended or is not known here"
 
 // LivenessProber replaces HasServersByNamePrefix and the janitor's
 // provider-name branch. It answers "does this deployment still own cloud
@@ -134,6 +201,33 @@ type LivenessProber interface {
 // means that no file is kept.
 type KeptVariables interface {
 	RegionVariable() string
+}
+
+// KeptVolumes marks an adapter whose cluster stands on a machine that belongs
+// to somebody else: its volumes are that owner's and a wipe leaves them where
+// they are. The engine then deletes nothing inside the cluster before the
+// adapter's Wipe, neither a volume claim nor a Service: the drain is there to
+// make a cloud give back disks, balancers and addresses, and here is none. An
+// adapter without it is drained before its destroy (providergroup.Wipe).
+type KeptVolumes interface {
+	VolumesStay()
+}
+
+// AddressNamer marks an adapter that connects to an address which the caller
+// names in a credential field, and to no API of a cloud. The route that tries
+// credentials asks for a signed-in session before it lets such an adapter
+// connect (providers/tryroute), and the adapter opens every connection through
+// providers/outbound.
+type AddressNamer interface {
+	AddressFields() []string
+}
+
+// MachineNamer marks an adapter whose deployment stands on one given machine.
+// MachineFields are the credential fields that say which one. A call for an
+// existing deployment that gives another value than its record is refused
+// before anything is touched (providergroup.CallCredentials).
+type MachineNamer interface {
+	MachineFields() []string
 }
 
 // ShortNamer gives the short name of the cloud that its error texts and its
@@ -211,6 +305,48 @@ type KeyProber interface {
 	ProbeKey(ctx context.Context, creds ProviderCreds) (accepted bool, err error)
 }
 
+// AccountMatcher compares the account that a credential opens with the one an
+// installation was made in. Every adapter implements it (the conformance test
+// holds them to it); package providergroup asks it before a wipe or the janitor
+// removes anything.
+type AccountMatcher interface {
+	// MatchAccount only reads. nil: creds open the account that made names. A
+	// *FieldError: they do not, or the records do not tell; Field is the
+	// credential's own key and Message what does not fit. Any other error: the
+	// cloud did not tell, and the caller goes on with nothing. No text holds a
+	// value of creds, of made.Access or an account's id.
+	MatchAccount(ctx context.Context, creds ProviderCreds, made Made) error
+}
+
+// Made is what the platform kept of the making of one provider group.
+type Made struct {
+	// Resources are the managed resources of the group's OpenTofu state, or,
+	// when a destroy emptied it, of the state before that destroy.
+	Resources []MadeResource
+	// Access holds the credentials of the group's variables file: those of its
+	// create, or of the last wipe that was accepted.
+	Access map[string]string
+}
+
+// MadeResource is one instance of a managed resource.
+type MadeResource struct {
+	Type       string
+	Attributes map[string]any
+}
+
+// Attribute returns the text attribute name of r, or "".
+func (r MadeResource) Attribute(name string) string {
+	s, _ := r.Attributes[name].(string)
+	return strings.TrimSpace(s)
+}
+
+// SameAccess reports whether creds hold the kept value of credential key. A key
+// that was not kept is never the same.
+func (m Made) SameAccess(creds ProviderCreds, key string) bool {
+	kept := strings.TrimSpace(m.Access[key])
+	return kept != "" && kept == strings.TrimSpace(creds.Get(key))
+}
+
 // IdentityManager mints and retires the cloud identity of one Sovereign and
 // the keys of that identity. It backs the verbs mint, rotate and revoke of
 // the command provider-identity. An adapter whose cloud cannot mint
@@ -272,6 +408,22 @@ type IdentityOutput struct {
 // InspectOwnKeys. No error text holds a value of a credential.
 type OwnKeyManager interface {
 	KeyProber
+	// IdentityAddress is the address of the identity service that the own-key
+	// calls go to with creds: https, a lower-case host, no slash at the end. The
+	// record of a measurement names it, so that a Sovereign tells whether its own
+	// cloud was measured. It is read from creds and the pack, without a call.
+	IdentityAddress(creds ProviderCreds) (string, error)
+	// AnswerToCall is AnswerToKey with one read-only call of a kind that a
+	// Sovereign's key is used for: CallIdentity, CallMachines or CallStorage. A
+	// cloud may report the use of a key at each of its services after another
+	// time, so the measurement asks for each. Another kind is an error.
+	AnswerToCall(ctx context.Context, creds ProviderCreds, call string) (accepted bool, answer string, err error)
+	// AnswerToKey makes the call of ProbeKey and returns the cloud's answer to
+	// creds in its own words, "<status> <error code>", or the status alone where
+	// the answer holds no code. It judges nothing: which answer means that a key
+	// is refused stands in the pack's profile, as it was measured. No answer is
+	// an error.
+	AnswerToKey(ctx context.Context, creds ProviderCreds) (accepted bool, answer string, err error)
 	// InspectOwnKeys reads whose key signs the call and every key of that
 	// identity. It changes nothing.
 	InspectOwnKeys(ctx context.Context, creds ProviderCreds) (OwnKeys, error)
@@ -287,14 +439,34 @@ type OwnKeyManager interface {
 	DeleteOwnKey(ctx context.Context, creds ProviderCreds, keyID string) error
 }
 
+// The kinds of call of AnswerToCall. CallIdentity is the call of AnswerToKey.
+const (
+	CallIdentity = "identity"
+	CallMachines = "machines"
+	CallStorage  = "storage"
+)
+
 // OwnKeys is the answer of InspectOwnKeys.
 type OwnKeys struct {
 	// User is the cloud's name of the identity.
 	User string
 	Keys []OwnKey
-	// LastUse is what was measured of the times in OwnKey.LastUsedAt.
-	LastUse LastUseAccuracy
 }
+
+// OwnKeyCandidate has the calls of an OwnKeyManager as the vendor documents
+// them, for a cloud on which nobody ran them. Its pack says ownKey.api: none,
+// and only the measurement of the cloud uses them, on two keys made for it.
+type OwnKeyCandidate interface {
+	// OwnKeysPublished asks with one read whether the identity address of the
+	// cloud publishes the calls on a caller's keys. An answer that says neither
+	// is an error.
+	OwnKeysPublished(ctx context.Context, creds ProviderCreds) (published bool, answer string, err error)
+	OwnKeyCandidate() OwnKeyManager
+}
+
+// NoUseReported is OwnKey.LastUsedUnread where the cloud was read and answered
+// that it knows no use of the key. Every other reason is a failed reading.
+const NoUseReported = "the cloud reports no use of the key"
 
 // OwnKey is one key of an identity.
 type OwnKey struct {
@@ -304,19 +476,11 @@ type OwnKey struct {
 	Active    bool
 	CreatedAt time.Time
 	// LastUsedAt is when the cloud last saw a use of the key, as it reports it.
-	// The zero time is no reading, for the reason in LastUsedUnread; it never
-	// means that the key was not used.
+	// How late and how coarsely it does stands in the pack's profile.
+	// The zero time is no reading, for the reason in LastUsedUnread. Only the
+	// reason NoUseReported is the cloud's word that it knows no use of the key.
 	LastUsedAt     time.Time
 	LastUsedUnread string
-}
-
-// LastUseAccuracy says how late a cloud reports a use of a key and how
-// coarsely. Neither is stated by a cloud: both are measured. While Measured is
-// false no caller may take a time of last use for proof that a key is quiet.
-type LastUseAccuracy struct {
-	Measured bool
-	Delay    time.Duration
-	Rounding time.Duration
 }
 
 // OwnKeyErrorKind is what the cloud answered to a call of OwnKeyManager.
