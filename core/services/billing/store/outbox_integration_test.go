@@ -170,3 +170,57 @@ func TestIntegrationCreditOnlyCheckout_CreditAndEventCommitTogether(t *testing.T
 	}
 	assertWalletInvariant(t, s, db, cust.ID, "TENOFF")
 }
+
+// The paid order and its event commit together or not at all: a checkout whose
+// event the database refuses keeps neither the order nor the debit, and the
+// same checkout once the event is accepted writes one of each.
+func TestIntegrationCreditOnlyCheckout_OrderAndEventCommitTogether(t *testing.T) {
+	// integration: real Postgres via BILLING_TEST_PG_URL
+	s, db, cleanup := freshSchema(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	cust := mkCustomer(t, s, "nu")
+	grantCredit(t, db, cust.ID, 14)
+	checkout := func() (*Order, error) {
+		order := &Order{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "xl",
+			AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0", Setup: OrderSetup{Subdomain: "nu"}}
+		_, err := s.CreditOnlyCheckout(ctx, order, nil)
+		return order, err
+	}
+	written := func(when string, want int, balance int64) {
+		t.Helper()
+		if n := countRows(t, db, `SELECT COUNT(*) FROM event_outbox WHERE subject = $1`, OrderPlacedSubject); n != want {
+			t.Errorf("%s: %d order.placed rows, want %d", when, n, want)
+		}
+		if n := countRows(t, db, `SELECT COUNT(*) FROM orders WHERE customer_id = $1`, cust.ID); n != want {
+			t.Errorf("%s: %d orders, want %d", when, n, want)
+		}
+		if bal, err := s.GetCreditBalanceMicroOMR(ctx, cust.ID); err != nil || bal != balance {
+			t.Errorf("%s: balance %d, %v; want %d", when, bal, err, balance)
+		}
+	}
+
+	if _, err := db.ExecContext(ctx,
+		`ALTER TABLE event_outbox ADD CONSTRAINT refuse_order_placed CHECK (subject <> 'catalyst.billing.order.placed')`); err != nil {
+		t.Fatalf("add constraint: %v", err)
+	}
+	if _, err := checkout(); err == nil {
+		t.Fatal("want an error when the event row is refused")
+	}
+	written("event refused", 0, 14000000)
+
+	if _, err := db.ExecContext(ctx, `ALTER TABLE event_outbox DROP CONSTRAINT refuse_order_placed`); err != nil {
+		t.Fatalf("drop constraint: %v", err)
+	}
+	order, err := checkout()
+	if err != nil {
+		t.Fatalf("checkout with the event accepted: %v", err)
+	}
+	written("event accepted", 1, 10000)
+	if n := countRows(t, db,
+		`SELECT COUNT(*) FROM event_outbox WHERE ce_subject = $1 AND payload->>'id' = $2 AND payload->>'subdomain' = 'nu'`,
+		cust.TenantID, order.ID); n != 1 {
+		t.Errorf("the event does not name the Organization and its order")
+	}
+}
