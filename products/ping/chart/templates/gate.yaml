@@ -106,7 +106,6 @@ spec:
             - {{ printf "--oidc-issuer-url=%s" $issuer | quote }}
             - {{ printf "--client-id=%s" $clientId | quote }}
             - --client-secret-file=/run/secrets/ping/gate-client
-            - --code-challenge-method=S256
             - --cookie-secret-file=/run/secrets/ping/gate-cookie
             - {{ printf "--redirect-url=https://%s/oauth2/callback" $host | quote }}
             {{- range $g.upstreams }}
@@ -131,6 +130,10 @@ spec:
             - --skip-provider-button=true
             - --reverse-proxy=true
             - {{ printf "--whitelist-domain=%s" $host | quote }}
+          env:
+            # PKCE, which the registration of the client asks for as well.
+            - name: OAUTH2_PROXY_CODE_CHALLENGE_METHOD
+              value: S256
           ports:
             - name: http
               containerPort: 4180
