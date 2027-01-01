@@ -9,6 +9,7 @@
  *   /machine-operations/baselines       Hardening baselines  the benchmark a scan judges a machine by
  *   /machine-operations/runs            Runs                 every patch and scan run and how it ended
  *   /machine-operations/sources         Sources              where the machines come from
+ *   /machine-operations/workers         Workers              the machines the Sovereign did not create that work in its cluster
  *   /machine-operations/test-scopes     Test scopes          what an agent may test, the runs asked for, approve and kill
  *
  * A change is a commit into the folder of every region; each region applies it

@@ -6,6 +6,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regions"
 )
@@ -26,6 +27,7 @@ func newPoolsRoute(log *slog.Logger, getenv func(string) string) *lifecycle.Pool
 			r, ok := regions.Primary()
 			return r.ID, ok
 		},
+		Clients: jobauth.InCluster,
 	}
 	cfg, err := intentGitConfig(getenv)
 	var client *gitwrite.Client
