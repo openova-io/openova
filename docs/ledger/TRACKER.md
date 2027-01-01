@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T00:30:11Z` |
+| Last refreshed | `2027-01-01T00:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2027-01-01T00:19 | [#12029](https://github.com/openova-io/openova/pull/12029) | #11975 | fix(billing): the checkout compares the currency too; the co |
+| 2027-01-01T00:31 | [#12028](https://github.com/openova-io/openova/pull/12028) | #7087 | feat(infra): a recipe for the image of a bare-metal server t |
 | 2026-12-31T22:51 | [#12026](https://github.com/openova-io/openova/pull/12026) | #7087 | fix(catalyst-api): a wipe is refused for another account tha |
 | 2026-12-31T21:57 | [#12025](https://github.com/openova-io/openova/pull/12025) | #7087 | docs(protocol): the work is cut by area, read once and joine |
 | 2027-01-01T00:18 | [#12024](https://github.com/openova-io/openova/pull/12024) | #7087 | fix(catalyst-api): the leftover sweep reads every list whole |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T15:58 | [#11966](https://github.com/openova-io/openova/pull/11966) | #7087 | docs(plan): the merged tasks BSS-623 and SVC-612 carry their |
 | 2026-12-31T16:00 | [#11965](https://github.com/openova-io/openova/pull/11965) | #7087 | docs(plan): 11 new tasks from the evening's second readers,  |
 | 2026-12-31T20:18 | [#11964](https://github.com/openova-io/openova/pull/11964) | #7087 | fix(ci-runner): a check job of a pull request compiles only  |
-| 2026-12-31T20:08 | [#11963](https://github.com/openova-io/openova/pull/11963) | #7087 | fix(acceptance): the end of the first cloud key is judged wh |
 
 ---
 
