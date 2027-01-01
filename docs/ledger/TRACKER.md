@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T16:00:03Z` |
+| Last refreshed | `2027-01-01T16:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-01T16:05 | [#12058](https://github.com/openova-io/openova/pull/12058) | #12047 | docs(plan): the ioGrid catalog ticket may update the API's c |
 | 2027-01-01T15:08 | [#12048](https://github.com/openova-io/openova/pull/12048) | #7087 | docs(plan): the Valkey catalog item carries its merge commit |
 | 2027-01-01T15:03 | [#12047](https://github.com/openova-io/openova/pull/12047) | #11978 | docs(plan): the three product catalog tickets may add their  |
 | 2027-01-01T14:01 | [#12042](https://github.com/openova-io/openova/pull/12042) | #11932 | docs(plan): 11 tasks whose work is on main carry their merge |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T23:04 | [#12001](https://github.com/openova-io/openova/pull/12001) | #7087 | feat(notification): a product's notices leave from its own s |
 | 2026-12-31T19:54 | [#12000](https://github.com/openova-io/openova/pull/12000) | #7087 | fix(billing): an erased address is found in every form and w |
 | 2026-12-31T20:11 | [#11997](https://github.com/openova-io/openova/pull/11997) | #7087 | style(catalyst-api): 68 Go files take the form of gofmt |
-| 2026-12-31T19:02 | [#11996](https://github.com/openova-io/openova/pull/11996) | #7087 | docs(plan): 31 new tasks from the night's second readers, an |
 
 ---
 
