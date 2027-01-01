@@ -10,9 +10,9 @@
 // people, and what the status says.
 //
 // Status: Ready only after the whole realm was read back as it should be. A
-// peer region that has not got the registrar's secret (PeerRegionsError) leaves
-// it Ready, since people sign in; lastError names the region, and the
-// Organization is looked at again within ten minutes.
+// peer region that has not got the registrar's secret and an account that waits
+// for a person (RealmOpenError) leave it Ready, since people sign in; lastError
+// names them, and the Organization is looked at again within ten minutes.
 // An error fails the reconcile, which is tried again: the steps are idempotent,
 // a pass over a realm that is right writes nothing. What the status says then
 // depends on what was read last. A realm that was Ready stays Ready with the
@@ -41,6 +41,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -56,6 +57,52 @@ import (
 // orgs.openova.io API group per
 // the finalizer-naming convention, parallel to IacBootstrapFinalizer.
 const PerOrgRealmFinalizer = "orgs.openova.io/per-org-realm"
+
+// realmMessageMax holds a refusal by name for some ten people beside the accounts
+// that wait.
+const realmMessageMax = 4096
+
+// realmMessage is what the status says of err, a sentence to a line. said is the
+// message of the pass before: what it says of the accounts that wait for a person
+// stands until a pass has counted them again. Those sentences come before any
+// other where there is not room for all, and a sentence is never cut: how many are
+// missing is said.
+func realmMessage(err error, said string) string {
+	waits := func(line string) bool {
+		return strings.Contains(line, switchedOffAttribute) || strings.Contains(line, setAsideAttribute)
+	}
+	lines := strings.Split(err.Error(), "\n")
+	if errors.As(err, &uncountedError{}) {
+		for _, line := range strings.Split(said, "\n") {
+			if waits(line) {
+				lines = append(lines, line)
+			}
+		}
+	}
+	for i, line := range lines {
+		lines[i] = truncate(line, 1024) // no sentence of this controller is as long
+	}
+	const more = "and %d more, which show when those above are settled"
+	room := realmMessageMax - len(more)
+	shown := make([]bool, len(lines))
+	for _, first := range []bool{true, false} {
+		for i, line := range lines {
+			if size := utf8.RuneCountInString(line) + 1; waits(line) == first && size <= room {
+				shown[i], room = true, room-size
+			}
+		}
+	}
+	var out []string
+	for i, line := range lines {
+		if shown[i] {
+			out = append(out, line)
+		}
+	}
+	if missing := len(lines) - len(out); missing > 0 {
+		out = append(out, fmt.Sprintf(more, missing))
+	}
+	return strings.Join(out, "\n")
+}
 
 // reconcilePerOrgRealm brings the Organization's realm to its desired state and
 // projects the result onto Organization.status.perOrgRealm. Returns the
@@ -85,9 +132,9 @@ func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organ
 		// A realm profile brings its own browser flow (reconcileRealmProfile).
 		OwnSignInFlow: strings.TrimSpace(org.Annotations[RealmProfileAnnotation]) != "",
 	})
-	var peers *PeerRegionsError
-	if errors.As(err, &peers) && realmName != "" {
-		return orgapi.PerOrgRealmStatus{RealmName: realmName, State: "Ready", LastError: truncate(err.Error(), 1024)}, true
+	var open *RealmOpenError
+	if errors.As(err, &open) && realmName != "" {
+		return orgapi.PerOrgRealmStatus{RealmName: realmName, State: "Ready", LastError: realmMessage(err, "")}, true
 	}
 	if err != nil {
 		// Keep any prior realmName on the CR so the operator console
@@ -98,7 +145,7 @@ func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organ
 			!errors.Is(err, errRealmNotOurs) && !errors.Is(err, errReservedRealm) {
 			state = "Ready"
 		}
-		return orgapi.PerOrgRealmStatus{RealmName: last.RealmName, State: state, LastError: truncate(err.Error(), 1024)}, false
+		return orgapi.PerOrgRealmStatus{RealmName: last.RealmName, State: state, LastError: realmMessage(err, last.LastError)}, false
 	}
 	return orgapi.PerOrgRealmStatus{
 		RealmName: realmName,
