@@ -1,0 +1,31 @@
+schema: openova.io/plan-wrong/v1
+id: MIG-102
+ticket_rev: 1
+base_commit: a4355d39a12a8dd8629587bf7756dd5664a0e1a7
+stage: budget
+ref: fence run
+command: |
+    python3 scripts/plan.py check-pr --base origin/main --head 8aa008bf2231a83eeb16854ba7ebc418e1418369 --body-file /home/openova/.cache/ns-scratch/mig102-body.md; echo "exit code: $?"
+expected: |
+    Field 9: at most 20 files added or modified and 3,000 changed lines (size S).
+    Fence run: the last line is exit code: 0; a change over the budget is stop condition 5.
+actual: |
+    rule 6: 23 files added or modified and 2897 changed lines; the budget of MIG-102 is 20 files and 3000 lines (not counted: 85 changed lines of 4 files that a registered generator writes)
+    exit code: 1
+    Head 8aa008bf22 of pull request 10436 (wp/MIG-102). Each of the 23 counted files is one the ticket
+    asks for: the workflow and scripts/upstream-literals-baseline.txt (field 5), the five *_types.go
+    (print columns, field 5 and step 3), the five chart/crds files (step 4, A2), go.mod and go.sum
+    (step 2), Chart.yaml, values.yaml, templates/_helpers.tpl, ci/test-values.yaml and
+    ci/nodeport-render-values.yaml (field 2, field 3 item 5, step 5), blueprint.yaml (step 6),
+    examples_test.go and testdata/examples.yaml (A1), docs/generated/custom-resources.md (A4).
+    No file can be dropped without leaving a field of the ticket undone. Field 20 measured the same
+    23 files against the budget of 20 and still kept size S.
+    The review https://github.com/openova-io/openova/pull/10436#issuecomment-7673679115 proposes
+    dropping the print columns (18 files). The architect either widens the budget or removes the
+    print columns from field 5. Points of the same review for the amended ticket: the Cutover column
+    as type string (a date column shows <invalid> while the cutover is in the future), an Age column
+    while print columns stay, bound cases on the accepted side as well, in a test apart from
+    TestRulesAcceptAndRefuse (A1 pins it at 117), a defaults test that does not pass on a value the
+    fixture already holds (spec.vms.0.group app), and a reader of _helpers.tpl and values.yaml or
+    fewer declared keys.
+reported_at: 2026-12-13T14:07:25Z
