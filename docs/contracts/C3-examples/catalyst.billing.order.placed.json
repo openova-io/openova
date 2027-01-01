@@ -6,6 +6,7 @@
   "tenant_id": "org-0001",
   "data": {
     "id": "order-0001",
+    "order_id": "order-0001",
     "customer_id": "customer-0001",
     "tenant_id": "org-0001",
     "plan_id": "plan-m",

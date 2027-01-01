@@ -1551,6 +1551,9 @@ func insertWalletCreditedTx(ctx context.Context, tx *sql.Tx, customerID string, 
 // every earlier event of the same Organization.
 func insertOrderPlacedTx(ctx context.Context, tx *sql.Tx, order *Order) error {
 	data := map[string]any{
+		// The order's number under the name every event about an order uses.
+		// id is the same number for a reader that is older than order_id.
+		"order_id":     order.ID,
 		"id":           order.ID,
 		"customer_id":  order.CustomerID,
 		"tenant_id":    order.TenantID,

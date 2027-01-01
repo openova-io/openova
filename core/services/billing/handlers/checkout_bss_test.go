@@ -366,6 +366,9 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 		t.Fatalf("unexpected store interactions: %v", err)
 	}
 	p := placed.decode(t)
+	if p["order_id"] != "order-bss" || p["id"] != "order-bss" {
+		t.Errorf("order.placed names the order %v and %v, want order-bss under both names", p["order_id"], p["id"])
+	}
 	if p["offer_version"] != 7.0 || p["price_source"] != "offer:7" || p["package_sku"] != "plan.m" {
 		t.Errorf("order.placed provenance = %v / %v / %v, want 7 / offer:7 / plan.m",
 			p["offer_version"], p["price_source"], p["package_sku"])
