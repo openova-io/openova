@@ -1,0 +1,33 @@
+schema: openova.io/plan-wrong/v1
+id: CTL-801
+ticket_rev: 4
+base_commit: 7738c608900454d80ca87b820d5a3d1e8c0851c8
+stage: scope
+ref: changed paths
+command: |
+    grep -n -e 'password: ${pat}' -e 'kubectl --kubeconfig "${skc}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f /tmp/git-auth-secret.yaml' -e 'sec_url_chain="${SECONDARY_INCLUSTER_GITEA_URL:-}"' -e 'GitRepository did not CONVERGE' platform/self-sovereign-cutover/chart/templates/05-flux-gitrepository-patch-job.yaml | cut -c1-160
+    grep -n -e 'patSourceSecretName:' -e 'patSourceKey:' platform/self-sovereign-cutover/chart/values.yaml
+    grep -n 'replicaRegion:' clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml
+    sed -n '254,311p' docs/ledger/plan/tickets/CTL-801.md | grep -c -F '05-flux-gitrepository-patch-job.yaml'
+expected: |
+    Done means: "the follower's Flux sources log in with it [the admin credential] instead of a token of the writer's database".
+    Field 2: "Every Git access across regions authenticates with a credential that exists in the database of the region it reaches".
+    Field 14 lists every file the work needs; field 15 forbids platform/self-sovereign-cutover/** outside field 14.
+actual: |
+    172:              password: ${pat}
+    255:            sec_url_chain="${SECONDARY_INCLUSTER_GITEA_URL:-}"
+    293:              kubectl --kubeconfig "${skc}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f /tmp/git-auth-secret.yaml
+    378:                echo "[flux-gitrepository-patch] FATAL: secondary region ${region} GitRepository did not CONVERGE (observedGeneration==generation with Ready
+    363:  patSourceSecretName: "catalyst-gitea-token"
+    364:  patSourceKey: "token"
+    1329:      replicaRegion: '${SOVEREIGN_REPLICA_REGION:-}'
+    0
+    Run on the head of pull request 9383 (47d1de8a57). On a Sovereign of two regions the follower leg of step 05
+    applies flux-system/cutover-gitea-git-auth into the follower with the writer's catalyst-gitea-token PAT as its
+    password (lines 158-172, 293) and points the follower's flux-system/openova GitRepository at the follower's own
+    gitea-http, the only candidate (line 255). With the change the follower's Gitea runs on its own gitea-pg, which holds
+    no copy of that PAT: source-controller gets 401, step 05 exits 1 at line 378, and step 06 never runs. The file is not
+    in field 14 (count 0). It cannot be repaired inside field 14: gitRepositorySecretRef.patSource* of values.yaml is
+    also read as a token by steps 01, 03, 10, 11 and 12 in the writer. The field-14 test step6490-secondary-gitea-mirror.sh
+    line 503 still asserts that step 05 applies the PAT Secret to the follower.
+reported_at: 2026-12-01T15:30:13Z
