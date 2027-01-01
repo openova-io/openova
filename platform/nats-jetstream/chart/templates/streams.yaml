@@ -1,5 +1,5 @@
 {{/*
-The one JetStream Stream of the platform: CATALYST_ORG, subjects
+The one JetStream Stream of the platform's events: CATALYST_ORG, subjects
 `catalyst.>`, the stream of contract C3 (docs/contracts/C3-event-subjects.yaml,
 key `stream`). The JetStream controller of the nack subchart creates it from
 this object. No Go code creates a stream: core/services/shared/events binds to
@@ -24,4 +24,45 @@ spec:
   maxAge: "336h"
   replicas: 1
   discard: old
+{{- end }}
+{{- /*
+The stream and the reader of the function test (tests/function-test.yaml), on the
+platform's bus. The account of the test may make neither: a stream can copy its
+messages to other subjects, and a reader can deliver them there. So both are
+objects, made by the JetStream controller. The stream keeps one message for an
+hour at most; the reader sends it to the inbox of the test's account alone. Its
+name holds no filter, because the right of the controller's account names the
+reader alone. preventDelete: the controller's account may delete nothing.
+*/}}
+{{- if not (include "catalyst-nats.product" .) }}
+---
+apiVersion: jetstream.nats.io/v1beta2
+kind: Stream
+metadata:
+  name: function-test
+  labels: {{- include "catalyst-nats.labels" . | nindent 4 }}
+spec:
+  name: FUNCTION_TEST
+  account: stream-controller
+  subjects: ["function-test.probe"]
+  storage: file
+  maxMsgs: 1
+  maxAge: "1h"
+  replicas: 1
+  discard: old
+  preventDelete: true
+---
+apiVersion: jetstream.nats.io/v1beta2
+kind: Consumer
+metadata:
+  name: function-test-reader
+  labels: {{- include "catalyst-nats.labels" . | nindent 4 }}
+spec:
+  streamName: FUNCTION_TEST
+  durableName: reader
+  account: stream-controller
+  deliverSubject: _INBOX_function-test.probe
+  deliverPolicy: all
+  ackPolicy: none
+  preventDelete: true
 {{- end }}

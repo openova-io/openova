@@ -128,6 +128,9 @@ func TestRefusals(t *testing.T) {
 		"a platform account with a subject of the register": {func(_ *register, a *accounts, _ map[string]bool) {
 			a.PlatformAccounts = []account{{Name: "tool", Namespace: "bus", ServiceAccount: "tool", Epoch: 1, Reason: "r", Publish: []string{"catalyst.order.placed"}}}
 		}, "reaches subjects of the register"},
+		"a platform account with a wildcard": {func(_ *register, a *accounts, _ map[string]bool) {
+			a.PlatformAccounts = []account{{Name: "tool", Namespace: "bus", ServiceAccount: "tool", Epoch: 1, Reason: "r", Publish: []string{"$JS.API.STREAM.*.SCRATCH"}}}
+		}, "or holds a wildcard"},
 		"a service with the inbox of every client": {func(_ *register, a *accounts, _ map[string]bool) {
 			a.Accounts[1].Inbox = "_INBOX"
 		}, "account mail: inbox is only for platformAccounts"},

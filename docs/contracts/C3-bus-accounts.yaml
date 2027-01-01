@@ -163,8 +163,9 @@ accounts:
 platformAccounts:
   - name: stream-controller
     reason: >-
-      The JetStream controller makes the stream from its object and keeps it so; it never reads a message. Its
-      program has no setting for the prefix of its inbox.
+      The JetStream controller makes the platform's stream, and the stream and the reader of the bus's own test,
+      from their objects and keeps them so; it never reads a message. Its program has no setting for the prefix of
+      its inbox.
     namespace: nats-system
     serviceAccount: jetstream-controller
     epoch: 1
@@ -174,17 +175,18 @@ platformAccounts:
       - $JS.API.STREAM.INFO.CATALYST_ORG
       - $JS.API.STREAM.CREATE.CATALYST_ORG
       - $JS.API.STREAM.UPDATE.CATALYST_ORG
+      - $JS.API.STREAM.INFO.FUNCTION_TEST
+      - $JS.API.STREAM.CREATE.FUNCTION_TEST
+      - $JS.API.STREAM.UPDATE.FUNCTION_TEST
+      - $JS.API.CONSUMER.INFO.FUNCTION_TEST.reader
+      - $JS.API.CONSUMER.CREATE.FUNCTION_TEST.reader
   - name: function-test
-    reason: The installation's test of the bus makes a stream of its own, writes and reads one message and removes it.
+    reason: >-
+      The installation's test of the bus writes one message to the stream FUNCTION_TEST, whose reader sends it back to
+      the inbox of this account. It has no right to make or change a stream or a reader, nor to ask for a message: each
+      of them could put a text of the test's choice on a subject of the register.
     namespace: nats-system
     serviceAccount: nats-function-test
     epoch: 1
     publish:
       - function-test.probe
-      - $JS.API.INFO
-      - $JS.API.STREAM.*.FUNCTION_TEST
-      - $JS.API.STREAM.MSG.GET.FUNCTION_TEST
-      - $JS.API.CONSUMER.*.FUNCTION_TEST.>
-      - $JS.API.CONSUMER.DURABLE.CREATE.FUNCTION_TEST.reader
-      - $JS.API.CONSUMER.MSG.NEXT.FUNCTION_TEST.reader
-      - $JS.ACK.FUNCTION_TEST.>

@@ -655,18 +655,16 @@ stream-controller:
     - "$JS.API.STREAM.INFO.CATALYST_ORG"
     - "$JS.API.STREAM.CREATE.CATALYST_ORG"
     - "$JS.API.STREAM.UPDATE.CATALYST_ORG"
+    - "$JS.API.STREAM.INFO.FUNCTION_TEST"
+    - "$JS.API.STREAM.CREATE.FUNCTION_TEST"
+    - "$JS.API.STREAM.UPDATE.FUNCTION_TEST"
+    - "$JS.API.CONSUMER.INFO.FUNCTION_TEST.reader"
+    - "$JS.API.CONSUMER.CREATE.FUNCTION_TEST.reader"
   subscribe:
     - "_INBOX.>"
 function-test:
   publish:
     - "function-test.probe"
-    - "$JS.API.INFO"
-    - "$JS.API.STREAM.*.FUNCTION_TEST"
-    - "$JS.API.STREAM.MSG.GET.FUNCTION_TEST"
-    - "$JS.API.CONSUMER.*.FUNCTION_TEST.>"
-    - "$JS.API.CONSUMER.DURABLE.CREATE.FUNCTION_TEST.reader"
-    - "$JS.API.CONSUMER.MSG.NEXT.FUNCTION_TEST.reader"
-    - "$JS.ACK.FUNCTION_TEST.>"
   subscribe:
     - "_INBOX_function-test.>"
 {{- end -}}

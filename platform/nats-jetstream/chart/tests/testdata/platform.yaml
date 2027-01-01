@@ -431,7 +431,7 @@ data:
         {
           user: "function-test"
           password: $BUS_PASSWORD_FUNCTION_TEST
-          permissions: {"publish":{"allow":["function-test.probe","$JS.API.INFO","$JS.API.STREAM.*.FUNCTION_TEST","$JS.API.STREAM.MSG.GET.FUNCTION_TEST","$JS.API.CONSUMER.*.FUNCTION_TEST.>","$JS.API.CONSUMER.DURABLE.CREATE.FUNCTION_TEST.reader","$JS.API.CONSUMER.MSG.NEXT.FUNCTION_TEST.reader","$JS.ACK.FUNCTION_TEST.>"]},"subscribe":{"allow":["_INBOX_function-test.>"]}}
+          permissions: {"publish":{"allow":["function-test.probe"]},"subscribe":{"allow":["_INBOX_function-test.>"]}}
         }
         {
           user: "machine-controller"
@@ -471,7 +471,7 @@ data:
         {
           user: "stream-controller"
           password: $BUS_PASSWORD_STREAM_CONTROLLER
-          permissions: {"publish":{"allow":["$JS.API.INFO","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.STREAM.CREATE.CATALYST_ORG","$JS.API.STREAM.UPDATE.CATALYST_ORG"]},"subscribe":{"allow":["_INBOX.>"]}}
+          permissions: {"publish":{"allow":["$JS.API.INFO","$JS.API.STREAM.INFO.CATALYST_ORG","$JS.API.STREAM.CREATE.CATALYST_ORG","$JS.API.STREAM.UPDATE.CATALYST_ORG","$JS.API.STREAM.INFO.FUNCTION_TEST","$JS.API.STREAM.CREATE.FUNCTION_TEST","$JS.API.STREAM.UPDATE.FUNCTION_TEST","$JS.API.CONSUMER.INFO.FUNCTION_TEST.reader","$JS.API.CONSUMER.CREATE.FUNCTION_TEST.reader"]},"subscribe":{"allow":["_INBOX.>"]}}
         }
         {
           user: "vm-migration-controller"
@@ -786,7 +786,7 @@ spec:
   template:
     metadata:
       annotations:
-        catalyst.openova.io/bus-accounts: c11a0514db3d6ea07fe8aeab9d93a5667343c2e27b72c4f6c92bbe39ec76661b
+        catalyst.openova.io/bus-accounts: 18ffb605c8b13a19cc179bb76310b2d17c9a4ff43023b60096b83ef95aa274ba
         checksum/config: 4ca49b89f1aa66cf98c21c2c5c0a6d511eff83b7044cbd522a2bb38209d63598
       labels:
         app.kubernetes.io/component: nats
@@ -1113,6 +1113,28 @@ spec:
     user: username
     password: password
 ---
+# Source: bp-nats-jetstream/templates/streams.yaml
+apiVersion: jetstream.nats.io/v1beta2
+kind: Consumer
+metadata:
+  name: function-test-reader
+  labels:
+    app.kubernetes.io/name: nats-jetstream
+    app.kubernetes.io/instance: nats-jetstream
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: messaging
+    app.kubernetes.io/part-of: catalyst
+    catalyst.openova.io/blueprint: bp-nats-jetstream
+    catalyst.openova.io/blueprint-version: "-"
+spec:
+  streamName: FUNCTION_TEST
+  durableName: reader
+  account: stream-controller
+  deliverSubject: _INBOX_function-test.probe
+  deliverPolicy: all
+  ackPolicy: none
+  preventDelete: true
+---
 # Source: bp-nats-jetstream/templates/bus-accounts.yaml
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
@@ -1326,6 +1348,30 @@ spec:
   replicas: 1
   discard: old
 ---
+# Source: bp-nats-jetstream/templates/streams.yaml
+apiVersion: jetstream.nats.io/v1beta2
+kind: Stream
+metadata:
+  name: function-test
+  labels:
+    app.kubernetes.io/name: nats-jetstream
+    app.kubernetes.io/instance: nats-jetstream
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: messaging
+    app.kubernetes.io/part-of: catalyst
+    catalyst.openova.io/blueprint: bp-nats-jetstream
+    catalyst.openova.io/blueprint-version: "-"
+spec:
+  name: FUNCTION_TEST
+  account: stream-controller
+  subjects: ["function-test.probe"]
+  storage: file
+  maxMsgs: 1
+  maxAge: "1h"
+  replicas: 1
+  discard: old
+  preventDelete: true
+---
 # Source: bp-nats-jetstream/charts/nats/templates/tests/request-reply.yaml
 apiVersion: v1
 kind: Pod
@@ -1463,38 +1509,31 @@ spec:
               # The nats tool reads both variables; the password is on no command line.
               NATS_PASSWORD="$(cat "${NATS_SIGNIN_FILE}")" || fail "the password of the account ${NATS_USER} is not mounted"
               export NATS_PASSWORD
-              # The account reads its own inbox only.
-              nats() { command nats --inbox-prefix "_INBOX_${NATS_USER}" "$@"; }
               start="$(date +%s)"
               id="${start}_$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
+              body="function test message ${id}"
               stream="FUNCTION_TEST"
               subject="function-test.probe"
-              body="function test message ${id}"
-              # The stream of a run that ended before its last step.
-              nats --server "${NATS_URL}" stream rm "${stream}" -f >/dev/null 2>&1
-              until out="$(nats --server "${NATS_URL}" stream add "${stream}" --subjects "${subject}" --storage file --replicas 1 --defaults 2>&1)"; do
-                [ "$(( $(date +%s) - start ))" -lt 240 ] || fail "stream add on ${NATS_URL} failed for 240 seconds: $(oneline "${out}")"
+              inbox="_INBOX_${NATS_USER}"
+              undo() { fail "$1"; }
+              # The stream acknowledges the message: {"stream":"<name>","seq":<n>}. Until the controller has made it, nobody answers.
+              until out="$(nats --inbox-prefix "${inbox}" --server "${NATS_URL}" request "${subject}" "${body}" --raw 2>&1)" \
+                && case "${out}" in *"\"stream\":\"${stream}\""*) true ;; *) false ;; esac; do
+                [ "$(( $(date +%s) - start ))" -lt 240 ] || fail "no stream ${stream} acknowledged a message on ${NATS_URL} for 240 seconds: $(oneline "${out}")"
                 sleep 5
               done
-              # From here every failure deletes the scratch stream, then fails.
-              undo() { nats --server "${NATS_URL}" stream rm "${stream}" -f >/dev/null 2>&1; fail "$1"; }
               # The same request without the credential: the server must refuse the connection.
               out="$( (unset NATS_USER NATS_PASSWORD; command nats --server "${NATS_URL}" request "${subject}" "${body}" --raw) 2>&1)" && undo "a client without the credential was served: $(oneline "${out}")"
               case "$(printf '%s' "${out}" | tr 'A-Z' 'a-z')" in
                 *"authorization violation"*) ;;
                 *) undo "a client without the credential was not refused by the server: $(oneline "${out}")" ;;
               esac
-              # A request to a stream subject is answered by JetStream with its acknowledgement: {"stream":"<name>","seq":<n>}.
-              out="$(nats --server "${NATS_URL}" request "${subject}" "${body}" --raw 2>&1)" || undo "publish failed: $(oneline "${out}")"
-              case "${out}" in
-                *"\"stream\":\"${stream}\""*) ;;
-                *) undo "the publish was not acknowledged by stream ${stream}: $(oneline "${out}")" ;;
-              esac
-              out="$(nats --server "${NATS_URL}" consumer add "${stream}" reader --pull --deliver all --ack explicit --defaults 2>&1)" || undo "consumer add failed: $(oneline "${out}")"
-              out="$(nats --server "${NATS_URL}" consumer next "${stream}" reader --count 1 --raw 2>/tmp/error)" || undo "consumer next failed: $(oneline "$(cat /tmp/error)")"
-              [ "${out}" = "${body}" ] || undo "the pull consumer returned '$(oneline "${out}")', not the message published"
-              out="$(nats --server "${NATS_URL}" stream rm "${stream}" -f 2>&1)" || fail "stream rm ${stream} failed: $(oneline "${out}")"
-              echo "FUNCTION-TEST pass bp-nats-jetstream stream ${stream} on ${NATS_URL} acknowledged one message, a pull consumer read it back, and the stream was deleted; a client without the credential was refused"
+              # The reader sends the message once somebody listens. It may send one of an earlier run first.
+              until out="$(timeout 10 nats --server "${NATS_URL}" sub "${inbox}.probe" --count 1 --raw 2>/dev/null)"; [ "${out}" = "${body}" ]; do
+                [ "$(( $(date +%s) - start ))" -lt 270 ] || fail "the reader of ${stream} did not send the message back; the last answer was '$(oneline "${out}")'"
+                sleep 1
+              done
+              echo "FUNCTION-TEST pass bp-nats-jetstream stream ${stream} on ${NATS_URL} acknowledged one message, and its reader sent it back; a client without the credential was refused"
       volumes:
         - name: bus-password
           csi:

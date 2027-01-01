@@ -240,9 +240,8 @@ func judge(reg register, acc accounts, source func(string) (string, error), used
 			inboxOf = a.Name
 		}
 		for _, p := range a.Publish {
-			if strings.HasPrefix(p, "catalyst.") || strings.HasPrefix(p, ">") || strings.HasPrefix(p, "*") ||
-				(strings.HasSuffix(p, ">") && !strings.Contains(p, "FUNCTION_TEST")) {
-				bad("platform account %s: right %q reaches subjects of the register or has no end", a.Name, p)
+			if strings.HasPrefix(p, "catalyst.") || strings.ContainsAny(p, "*>") {
+				bad("platform account %s: right %q reaches subjects of the register or holds a wildcard", a.Name, p)
 			}
 		}
 	}
