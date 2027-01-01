@@ -41,4 +41,4 @@ configMapGenerator:
 images:
     # Written by build-sovereign-ops.yaml: exactly one newTag line in this file.
     - name: ghcr.io/openova-io/openova/sovereign-ops
-      newTag: 7a4d6dd
+      newTag: 4bca66f
