@@ -43,8 +43,10 @@ type InUse struct {
 // a choice: after the move the documents are an old state, and a service that
 // fell back to them would take changes that nobody finds again.
 //
-// The choice holds as long as the process. The marker is written by a start of
-// the service, and every later start reads it.
+// The choice holds as long as the process. The marker is written by the move
+// (move.go), before a start of the service, and every later start reads it. A
+// process that chose the documents before is refused its next write and ends
+// (WhenMoved).
 func ChooseStore(ctx context.Context, client *mongo.Client, dbName string, out Events, open func() (*sql.DB, error)) (*InUse, error) {
 	return choose(ctx, client, dbName, out, open, firstChoicePause)
 }
@@ -213,6 +215,8 @@ type Database struct {
 	Host, Port, Name string
 	// CredentialDir holds the files username and password.
 	CredentialDir string
+	// SSLMode is that of the connection; "" is require.
+	SSLMode string
 }
 
 // Open opens the database. Each new connection takes the login that lies in the
@@ -234,9 +238,13 @@ func (d Database) Connect(ctx context.Context) (driver.Conn, error) {
 		}
 		login[i] = strings.TrimSpace(string(content))
 	}
+	mode := d.SSLMode
+	if mode == "" {
+		mode = "require"
+	}
 	address := url.URL{Scheme: "postgres", User: url.UserPassword(login[0], login[1]),
 		Host: net.JoinHostPort(d.Host, d.Port), Path: "/" + d.Name,
-		RawQuery: url.Values{"sslmode": {"require"}, "connect_timeout": {"10"}}.Encode()}
+		RawQuery: url.Values{"sslmode": {mode}, "connect_timeout": {"10"}}.Encode()}
 	connector, err := pq.NewConnector(address.String())
 	if err != nil {
 		return nil, errors.New("store: the address or the login of the database is not in a form that can be used")

@@ -25,7 +25,7 @@ func (s *stage) order(u *store.InUse, slug string) (inDocuments, inTables bool) 
 	return there != nil, s.number(relations) > 0 && s.number(`SELECT count(*) FROM organizations WHERE slug = '`+slug+`'`) == 1
 }
 
-// Without a marker this release switches no store: not without a database, not
+// Without a marker the service switches no store: not without a database, not
 // with an empty one, and not with the tables made.
 func TestWithoutAMarkerTheServiceStaysOnTheDocuments(t *testing.T) {
 	for name, prepare := range map[string]func(s *stage) func() (*sql.DB, error){

@@ -122,13 +122,17 @@ func (r *Rehearsal) Run(ctx context.Context) {
 		}
 		report.EndedAt = stamp(time.Now())
 		r.show(report)
-		report.log()
+		level := slog.LevelInfo
+		if report.Result != RehearsalWouldSucceed {
+			level = slog.LevelWarn
+		}
+		report.log("the rehearsal of the move of the organizations", level)
 	}()
 
 	err := r.attempt(ctx, &report)
 	switch {
 	case err != nil:
-		report.Result, report.Reason = RehearsalNotFinished, reasonOf(ctx, err)
+		report.Result, report.Reason = RehearsalNotFinished, reasonOf(ctx, "rehearsal", err)
 	case report.Result != RehearsalRunning: // it says itself why there was nothing to rehearse
 	case report.stops():
 		report.Result, report.Reason = RehearsalWouldFail, "The findings that stop the move must be settled before it."
@@ -144,7 +148,7 @@ func stamp(t time.Time) *time.Time {
 
 // attempt reaches the database and runs the transaction.
 func (r *Rehearsal) attempt(ctx context.Context, report *RehearsalReport) error {
-	db, err := r.reach(ctx)
+	db, err := reach(ctx, r.pause, r.open)
 	if err != nil {
 		return err
 	}
@@ -161,11 +165,15 @@ func (r *Rehearsal) attempt(ctx context.Context, report *RehearsalReport) error 
 	if err := set(ctx, tx, limits); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, oneAtATime); err != nil {
-		if code(err) == "55P03" {
-			return errAnother
+	// The second lock is the one that the move holds alone: neither begins
+	// while the other runs. A start shares it and is not held back.
+	for _, lock := range []string{oneAtATime, theChoice} {
+		if _, err := tx.ExecContext(ctx, lock); err != nil {
+			if code(err) == "55P03" {
+				return errAnother
+			}
+			return err
 		}
-		return err
 	}
 	if err := set(ctx, tx, limitsAfterwards); err != nil {
 		return err
@@ -187,8 +195,8 @@ func (r *Rehearsal) attempt(ctx context.Context, report *RehearsalReport) error 
 	if err := makeTables(ctx, tx); err != nil {
 		return fmt.Errorf("%w: %w", errNoTables, err)
 	}
-	var filled bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM organizations) OR EXISTS (SELECT 1 FROM organization_members)`).Scan(&filled); err != nil {
+	filled, err := hasRows(ctx, tx)
+	if err != nil {
 		return err
 	}
 	if filled {
@@ -201,9 +209,9 @@ func (r *Rehearsal) attempt(ctx context.Context, report *RehearsalReport) error 
 
 // reach opens the database and waits for its first answer. Only this is tried
 // again: the database may come up after the service.
-func (r *Rehearsal) reach(ctx context.Context) (db *sql.DB, err error) {
-	err = tryAgain(ctx, r.pause, func() error {
-		opened, err := r.open()
+func reach(ctx context.Context, pause time.Duration, open func() (*sql.DB, error)) (db *sql.DB, err error) {
+	err = tryAgain(ctx, pause, func() error {
+		opened, err := open()
 		if err != nil {
 			return err
 		}
@@ -249,7 +257,7 @@ func set(ctx context.Context, tx *sql.Tx, settings map[string]string) error {
 }
 
 var (
-	errAnother    = errors.New("store: another rehearsal or the making of the tables is under way")
+	errAnother    = errors.New("store: another rehearsal, a move or the making of the tables is under way")
 	errNotReached = errors.New("store: the database of the organizations was not reached")
 	errNoTables   = errors.New("store: the tables of the organizations were not made")
 )
@@ -264,16 +272,20 @@ func code(err error) pq.ErrorCode {
 
 // reasonOf puts an error into words that quote nothing of it but the name that
 // the database has for its kind: its text can hold a value of a record.
-func reasonOf(ctx context.Context, err error) string {
+func reasonOf(ctx context.Context, what string, err error) string {
 	kind := ""
 	if c := code(err); c != "" {
 		kind = " (" + string(c) + " " + c.Name() + ")"
 	}
 	switch {
 	case ctx.Err() != nil:
-		return "The time for the rehearsal was over before its end."
+		return "The time for the " + what + " was over before its end."
 	case errors.Is(err, errAnother):
-		return "Another rehearsal was under way."
+		return "Another rehearsal or move was under way."
+	case errors.Is(err, errFindings):
+		return "The findings that stop the move must be settled before it."
+	case errors.Is(err, errRowsThere):
+		return "The tables hold records already, and no marker says that a move put them there."
 	case errors.Is(err, errNotReached):
 		return "The database for the Organizations was not reached" + kind + "."
 	case errors.Is(err, errUnknownMarker):
@@ -283,25 +295,21 @@ func reasonOf(ctx context.Context, err error) string {
 	case errors.Is(err, errCutShort):
 		return "The documents were not read to their end."
 	case kind != "":
-		return "The database for the Organizations ended the rehearsal" + kind + "."
+		return "A database ended the " + what + kind + "."
 	}
 	return "The documents or the database for the Organizations stopped answering."
 }
 
 // log writes each finding with its ids as a line, and the end as the last one.
-func (r *RehearsalReport) log() {
+func (r *RehearsalReport) log(what string, level slog.Level) {
 	found := make([]string, 0, len(r.Findings))
 	for _, f := range r.Findings {
 		found = append(found, fmt.Sprintf("%s.%s=%d", f.Table, f.Kind, f.Count))
-		slog.Info("the rehearsal of the move of the organizations found", "kind", f.Kind, "table", f.Table,
+		slog.Info(what+" found", "kind", f.Kind, "table", f.Table,
 			"stops_the_move", f.StopsTheMove, "means", f.Means, "count", f.Count, "records", f.Records)
 	}
 	slices.Sort(found)
-	level := slog.LevelInfo
-	if r.Result != RehearsalWouldSucceed {
-		level = slog.LevelWarn
-	}
-	slog.Log(context.Background(), level, "the rehearsal of the move of the organizations ended; nothing was changed",
+	slog.Log(context.Background(), level, what+" ended",
 		"result", r.Result, "reason", r.Reason, "store_in_use", r.StoreInUse, "store_marked", r.StoreMarked,
 		"duration_seconds", r.DurationSeconds, "organizations", r.Organizations, "members", r.Members, "findings", found)
 }

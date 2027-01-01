@@ -13,9 +13,9 @@ import (
 // Tables keeps the Organizations, their members and their waiting events in
 // PostgreSQL (docs/adr/0049, step 4). It is the second store behind
 // Organizations. The service works on it once the marker says that the records
-// were moved here (store_in_use.go), which a later release does. Until then only
-// the rehearsal of that move writes into the tables, and it takes back what it
-// wrote (rehearsal.go).
+// were moved here (store_in_use.go, move.go). Until then only the rehearsal of
+// that move writes into the tables, and it takes back what it wrote
+// (rehearsal.go).
 //
 // Its one rule: a change locks the row of its Organization (SELECT ... FOR
 // UPDATE), reads the record under that lock, decides on it, and commits the
@@ -95,8 +95,8 @@ var schema = []string{
 	`CREATE UNIQUE INDEX IF NOT EXISTS organization_members_person_key
 	   ON organization_members (organization_id, user_id) WHERE user_id <> ''`,
 	// The marker of a finished move: with its one row the tables are the store,
-	// without it the documents are (ChooseStore). Nothing in this release writes
-	// it. Its columns are its form: a service refuses to start on a marker with
+	// without it the documents are (ChooseStore). The move alone writes it
+	// (move.go). Its columns are its form: a service refuses to start on a marker with
 	// others, because it cannot know what they say.
 	`CREATE TABLE IF NOT EXISTS organizations_moved (
 		only_row BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (only_row),
@@ -104,7 +104,8 @@ var schema = []string{
 	)`,
 }
 
-// oneAtATime is the lock of whoever makes the tables or rehearses the move.
+// oneAtATime is the lock of whoever makes the tables, rehearses the move or
+// makes it.
 const oneAtATime = `SELECT pg_advisory_xact_lock(hashtextextended('organizations schema ' || current_schema(), 0))`
 
 // makeTables creates what is missing of the tables.
