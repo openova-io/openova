@@ -116,3 +116,30 @@ func TestCheckout_ADeletedOrganizationNamesTheOrderThatLives(t *testing.T) {
 	}
 	s.paid(1)
 }
+
+// The record of the Organization has waited too long for its payment. Billing
+// holds the order as paid: the customer reads that, never that he shall order
+// again. An order that was not paid is late, and when the orders cannot be read
+// nobody tells him either.
+func TestCheckout_AnOrderThatWaitedTooLong(t *testing.T) {
+	late := answers(http.StatusOK, `{"id":"o","subdomain":"acme","status":"pending_payment","payment_refusal":"This order waited too long for its payment. Please place it again."}`)
+	s := newKeyShop(t)
+	s.status["org-a"] = late
+	if rec := s.post("k1", xlFor("org-a")); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "waited too long for its payment. Please place it again. Nothing was charged now.") {
+		t.Errorf("not paid: %d %s", rec.Code, rec.Body)
+	}
+	s.paid(0)
+	s.status["org-a"] = answers(http.StatusOK, `{"id":"o","subdomain":"acme","status":"pending_payment"}`)
+	s.post("k2", xlFor("org-a"))
+	s.paid(1)
+	s.status["org-a"] = late
+	if rec := s.post("k3", xlFor("org-a")); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), orderAlreadyPaid+nothingChargedNow) {
+		t.Errorf("paid: %d %s", rec.Code, rec.Body)
+	}
+	s.paid(1)
+	s.exec(`ALTER TABLE orders RENAME TO orders_away`)
+	if refusal := s.h.lateRefusal(t.Context(), "org-a", "late"); refusal.status != http.StatusServiceUnavailable || refusal.code != orderUnchecked {
+		t.Errorf("the orders cannot be read: %+v; want 503", refusal)
+	}
+	s.exec(`ALTER TABLE orders_away RENAME TO orders`)
+}

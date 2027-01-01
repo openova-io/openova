@@ -80,8 +80,9 @@ const (
 	// measured in a minute or two, not an hour.
 	DefaultSettlementLaunchInterval = 2 * time.Minute
 
-	// DefaultSettlementLaunchBatch caps one sweep so a large backlog cannot
-	// turn a recovery into a thundering herd against the tenant service.
+	// DefaultSettlementLaunchBatch is how many orders a pass reads at once. A
+	// pass offers every open order, one after the other, and holds no more than
+	// one such page and the id of each Organization it offered.
 	DefaultSettlementLaunchBatch = 100
 )
 
@@ -177,20 +178,40 @@ func (r *SettlementLaunchReconciler) Sweep(ctx context.Context) int {
 	if r.PayBacks != nil {
 		r.PayBacks.resumePayBacks(ctx, r.batch())
 	}
-	orders, err := r.Store.ListOrdersAwaitingLaunch(ctx, r.batch())
-	if err != nil {
-		slog.Error("settlement-launch sweep: could not read settled orders — a stranded paid Org stays stranded this pass (#6242)",
-			"error", err)
-		return 0
+	// An offered order goes behind those that were not offered yet, so the next
+	// page begins with them. The pass ends with a page that is not full or holds
+	// no other Organization, and with one of which the tenant service answered
+	// for none: it is away, and the next pass begins with the rest.
+	seen := map[string]bool{}
+	read, delivered := 0, 0
+	for ctx.Err() == nil {
+		orders, err := r.Store.ListOrdersAwaitingLaunch(ctx, r.batch())
+		if err != nil {
+			slog.Error("settlement-launch sweep: could not read settled orders — a stranded paid Org stays stranded this pass (#6242)",
+				"error", err)
+			break
+		}
+		read += len(orders)
+		answered := r.offer(ctx, orders, seen)
+		delivered += answered
+		if len(orders) < r.batch() || answered == 0 {
+			break
+		}
 	}
-	if len(orders) == 0 {
-		return 0
+	if read > 0 {
+		slog.Info("settlement-launch sweep complete (#6242)",
+			"orders_read", read, "distinct_tenants", len(seen), "delivered", delivered)
 	}
+	return delivered
+}
 
-	// De-duplicate by tenant: CreditOnlyCheckout lets one order of a tenant be
-	// paid, but orders from before that rule can share one. The newest is
-	// offered, and once: more calls would have no extra effect.
-	seen := make(map[string]bool, len(orders))
+// offer offers the launch of each Organization of orders that is not in seen,
+// and returns for how many the tenant service answered.
+//
+// De-duplicated by tenant: CreditOnlyCheckout lets one order of a tenant be
+// paid, but orders from before that rule can share one. The newest is offered,
+// and once: more calls would have no extra effect.
+func (r *SettlementLaunchReconciler) offer(ctx context.Context, orders []store.Order, seen map[string]bool) int {
 	delivered := 0
 	for _, o := range orders {
 		if ctx.Err() != nil {
@@ -209,7 +230,5 @@ func (r *SettlementLaunchReconciler) Sweep(ctx context.Context) int {
 			delivered++
 		}
 	}
-	slog.Info("settlement-launch sweep complete (#6242)",
-		"settled_orders", len(orders), "distinct_tenants", len(seen), "delivered", delivered)
 	return delivered
 }

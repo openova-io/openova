@@ -423,7 +423,7 @@
       t = await createTenantFor(slug, parentDomain, name, order);
     } catch (e: any) {
       const msg = String(e?.message || '');
-      if (msg.startsWith('409') && msg.includes('slug is already taken')) {
+      if (msg.startsWith('409') && (msg.includes('slug is already taken') || isAlreadyPaid(e))) {
         // The name may be taken by this very purchase, paid in another tab
         // since it was asked for: then billing's answer names that order.
         await refuseWhenOrdered(content);

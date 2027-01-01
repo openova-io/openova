@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
@@ -253,4 +255,122 @@ func TestName_AnEndedOrderThatWasNotRemovedStillCounts(t *testing.T) {
 	if rows := f.db.all("tenants"); len(rows) != 1 || rows[0]["_id"] != other.ID {
 		t.Errorf("the records are %v; want the other order's alone", rows)
 	}
+}
+
+// afterAWhile answers as next does, after d or when the caller has gone.
+func afterAWhile(d time.Duration, next func(http.ResponseWriter, *http.Request, string)) func(http.ResponseWriter, *http.Request, string) {
+	return func(w http.ResponseWriter, r *http.Request, id string) {
+		select {
+		case <-time.After(d):
+			next(w, r, id)
+		case <-r.Context().Done():
+		}
+	}
+}
+
+// Billing has two seconds. An answer within them counts; a later one, also
+// "not paid", gives no name away. The times are written out here: another
+// paymentWait fails this test.
+func TestName_BillingHasTwoSeconds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		after time.Duration
+		want  int
+	}{
+		"in time":  {1700 * time.Millisecond, http.StatusCreated},
+		"too late": {2300 * time.Millisecond, http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newStorefront(t, 200, platformFree)
+			_, id := f.order(t, "payer")
+			f.wait(id, nameHeldFor+time.Minute)
+			f.billing.answer = afterAWhile(tc.after, saysPaid(false))
+			if code, _ := f.order(t, "stranger"); code != tc.want {
+				t.Errorf("the stranger's order: %d; want %d", code, tc.want)
+			}
+			if tc.want != http.StatusCreated {
+				f.wantKept(t, id)
+			}
+		})
+	}
+}
+
+// list is what user reads in his own list of Organizations.
+func (f *storefront) list(t *testing.T, user string) []map[string]any {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/organizations", nil)
+	req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": user}))
+	rec := httptest.NewRecorder()
+	f.h.ListOrgs(rec, req)
+	var list []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("the list: %d %s", rec.Code, rec.Body)
+	}
+	return list
+}
+
+// The customer comes back to an order that is paid and not installed: his list
+// says so and his next order is answered with it, whether its launch arrived or
+// not. A stranger hears of a name in use, and an Organization that runs is taken.
+func TestName_ThePayerReadsThatItIsPaid(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare func(f *storefront, id string)
+		payer   string
+		listed  any
+	}{
+		"its launch has not arrived, and its domain is another": {func(f *storefront, id string) {
+			f.billing.answer = saysPaid(true)
+			f.db.set("tenants", id, "parent_domain", "gone.example")
+		}, slugPaid, true},
+		"being installed": {func(f *storefront, id string) { f.launch(t, id) }, slugPaid, true},
+		"its installation failed": {func(f *storefront, id string) {
+			f.launch(t, id)
+			f.db.set("tenants", id, "status", statusFailed)
+		}, slugPaid, true},
+		"installed": {func(f *storefront, id string) {
+			f.launch(t, id)
+			f.db.set("tenants", id, "status", statusActive)
+		}, slugTaken, nil},
+		"not paid, under another domain": {func(f *storefront, id string) { f.db.set("tenants", id, "parent_domain", "gone.example") },
+			`You already hold "acme" from an order that is not paid yet, under a domain that is no longer offered. Choose another name.`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newStorefront(t, 200, platformFree)
+			_, id := f.order(t, "payer")
+			tc.prepare(f, id)
+			rec := f.place("payer", true)
+			answer := decode(t, rec)
+			if rec.Code != http.StatusConflict || answer["error"] != tc.payer || (answer["code"] == orderPaid) != (tc.payer == slugPaid) {
+				t.Errorf("the payer's order: %d %v; want 409 %q", rec.Code, answer, tc.payer)
+			}
+			if list := f.list(t, "payer"); len(list) != 1 || list[0]["paid_not_installed"] != tc.listed {
+				t.Errorf("his list: %v; want paid_not_installed %v", list, tc.listed)
+			}
+			if answer := decode(t, f.place("stranger", true)); answer["error"] != slugTaken {
+				t.Errorf("the stranger reads %v; want %q", answer, slugTaken)
+			}
+			f.wantKept(t, id)
+		})
+	}
+}
+
+// Without an answer of billing nobody tells the payer that his order is not
+// paid, and his list still comes, within billing's two seconds.
+func TestName_ThePayerWhenBillingDoesNotSay(t *testing.T) {
+	f := newStorefront(t, 200, platformFree)
+	_, id := f.order(t, "payer")
+	f.db.set("tenants", id, "parent_domain", "gone.example")
+	f.billing.answer = afterAWhile(time.Minute, saysPaid(true))
+	rec := f.place("payer", true)
+	if answer := decode(t, rec); rec.Code != http.StatusServiceUnavailable || answer["error"] != nameNotChecked {
+		t.Errorf("the payer's order: %d %v; want 503 %q", rec.Code, answer, nameNotChecked)
+	}
+	began := time.Now()
+	if list := f.list(t, "payer"); len(list) != 1 || list[0]["paid_not_installed"] != nil {
+		t.Errorf("his list: %v; want the order without a word on its payment", list)
+	}
+	if took := time.Since(began); took > 4*time.Second {
+		t.Errorf("his list took %s", took)
+	}
+	f.wantKept(t, id)
 }
