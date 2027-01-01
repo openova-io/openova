@@ -66,6 +66,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/litmus | bp-litmus | bp-litmus | unlisted | - |
 | platform/livekit | bp-livekit | bp-livekit | listed | - |
 | platform/loki | bp-loki | bp-loki | unlisted | 22 |
+| platform/lvm-localpv | bp-lvm-localpv | bp-lvm-localpv | unlisted | 55f |
 | platform/machine-operations | bp-machine-operations | bp-machine-operations | unlisted | 64 |
 | platform/matrix | bp-matrix | bp-matrix | listed | - |
 | platform/mimir | bp-mimir | bp-mimir | unlisted | 23 |
@@ -115,6 +116,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/vpa | bp-vpa | bp-vpa | unlisted | 29 |
 | platform/wordpress-tenant | bp-wordpress-tenant | bp-wordpress-tenant | listed | - |
 | products/agenity | bp-agenity | bp-agenity | listed | - |
+| products/agenity-hub | bp-agenity-hub | bp-agenity-hub | unlisted | - |
 | products/agents-service-management | bp-agents-service-management | bp-agents-service-management | unlisted | - |
 | products/axon | bp-axon | bp-axon | unlisted | 82 |
 | products/catalyst | bp-catalyst-platform | bp-catalyst-platform | unlisted | 13 |

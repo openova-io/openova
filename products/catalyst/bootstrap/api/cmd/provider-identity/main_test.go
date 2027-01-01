@@ -16,6 +16,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/outbound/outboundtest"
 )
 
 // The secrets of the tests: inSecret is the secret of the input,
@@ -115,6 +116,21 @@ func (m manager) RevokeKey(_ context.Context, in providers.IdentityInput) error 
 		return nil
 	}
 	return m.fail(in.Creds)
+}
+
+// The parent's access of the fake pack "mints": one rule is open.
+func (m manager) CloseParentAccess(_ context.Context, in providers.ParentAccessInput) error {
+	if m.outcome == done && len(in.Sources) == 1 && in.Regions[0].CloudRegion == "region-1" {
+		return nil
+	}
+	return m.fail(in.Creds)
+}
+
+func (m manager) OpenParentAccess(_ context.Context, in providers.ParentAccessInput) ([]string, error) {
+	if m.outcome == done {
+		return []string{in.Sources[0] + " of " + in.DeploymentID}, nil
+	}
+	return nil, m.fail(in.Creds)
 }
 
 // packs resolves the fake packs: "mints" plays outcome with every verb,
@@ -332,6 +348,65 @@ func TestInputRefused(t *testing.T) {
 	}
 }
 
+// accessInput is a valid input of the parent-access verbs with the given
+// regions and sources.
+func accessInput(regions, sources string) string {
+	return `{"credentials":{"secret_key":` + jsonString(inSecret) + `},"deploymentId":"dep-1","sovereignFqdn":"t1.omani.works","regions":` + regions + `,"sources":` + sources + `}`
+}
+
+// TestParentAccess: the two verbs answer what the pack answers, a failure is
+// never an empty list, and no line holds the secret.
+func TestParentAccess(t *testing.T) {
+	const regions, sources = `[{"code":"r1","cloudRegion":"region-1"}]`, `["192.0.2.10/32"]`
+	valid := accessInput(regions, sources)
+	for _, c := range []struct {
+		pack, outcome, verb string
+		code                int
+		stdout              string
+	}{
+		{"mints", done, verbAccessClose, 0, "{}\n"},
+		{"mints", done, verbAccessRead, 0, `{"open":["192.0.2.10/32 of dep-1"]}` + "\n"},
+		{"local", done, verbAccessRead, 0, `{"open":[]}` + "\n"},
+		{"mints", cloudRefused, verbAccessClose, 1, ""},
+		{"mints", noAnswer, verbAccessRead, 1, ""},
+		{"mints", panics, verbAccessRead, 1, ""},
+		{"mints", notSupported, verbAccessRead, 4, ""},
+		{"mints", notSupported, verbAccessClose, 4, ""},
+		{"probes", done, verbAccessClose, 4, ""},
+		{"bare", done, verbAccessRead, 4, ""},
+	} {
+		t.Run(c.pack+" "+c.verb+" "+c.outcome, func(t *testing.T) {
+			get := packs(c.outcome)
+			if c.pack == "local" {
+				get = providers.Get
+			}
+			r := runWith(get, valid, c.verb, "--provider", c.pack)
+			if r.code != c.code || r.stdout != c.stdout || (r.stderr == "") != (c.code == 0) {
+				t.Fatalf("exit %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
+			}
+			noSecretIn(t, r.stderr)
+		})
+	}
+	for name, stdin := range map[string]string{
+		"no regions":               accessInput(`[]`, sources),
+		"a region without a code":  accessInput(`[{"cloudRegion":"region-1"}]`, sources),
+		"a region that is no name": accessInput(`[{"code":"r1","cloudRegion":"../x"}]`, sources),
+		"no sources":               accessInput(regions, `[]`),
+		"the whole internet":       accessInput(regions, `["0.0.0.0/0"]`),
+		"a host in a range":        accessInput(regions, `["192.0.2.10/24"]`),
+		"an IPv6 range":            accessInput(regions, `["2001:db8::/32"]`),
+		"no source at all":         inputs["probe"],
+	} {
+		for _, verb := range []string{verbAccessClose, verbAccessRead} {
+			r := runWith(packs(done), stdin, verb, "--provider", "mints")
+			if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, "standard input") {
+				t.Errorf("%s, %s: exit %d, stdout %q, stderr %q", verb, name, r.code, r.stdout, r.stderr)
+			}
+			noSecretIn(t, r.stderr)
+		}
+	}
+}
+
 // TestUsage: the arguments are the verb and the pack, nothing else; a
 // credential is never taken from an argument.
 func TestUsage(t *testing.T) {
@@ -408,6 +483,7 @@ func TestLocalPackThroughTheCommand(t *testing.T) {
 	srv := httptest.NewServer(d)
 	defer srv.Close()
 	socket := "tcp://" + strings.TrimPrefix(srv.URL, "http://")
+	outboundtest.StandIns(t)
 	cmd := func(stdin string, args ...string) result { return runWith(providers.Get, stdin, args...) }
 	type key struct {
 		Identity    string            `json:"identity"`

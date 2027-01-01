@@ -24,9 +24,10 @@ import (
 // Applications. While anything of it stands the answer is 503
 // "organization-removing" with what stands, so the caller asks again and
 // reports the tenant removed, which frees the name for an order, only once
-// nothing does: 200. An Organization with neither a file nor an object, or
-// one of the name that belongs to another tenant than the query's, is 200
-// "absent" and nothing of it is removed. A delete without the tenant is 422
+// nothing does: 200. An Organization with neither a file nor an object is 200
+// "absent". One of the name that another record than the query's made is 409
+// "organization-of-another-record" and nothing of it is removed: nothing of
+// the caller's record stands either. A delete without the tenant is 422
 // "tenant-required": it could remove a later Organization of the name. A
 // commit path that is not ready answers 503.
 func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +60,10 @@ func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
 		refused(w, err)
 		return
 	}
+	if out.Another {
+		refuseAnotherRecord(w, slug)
+		return
+	}
 	if len(out.Standing) > 0 {
 		refuse(w, http.StatusServiceUnavailable, binding.OrganizationRemoving,
 			fmt.Sprintf("Organization %s is being removed; still there: %s; send the same delete again", slug, strings.Join(out.Standing, "; ")))
@@ -69,4 +74,11 @@ func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
 		status = "absent"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": status, "organization": slug})
+}
+
+// refuseAnotherRecord answers a change of Organization slug that names another
+// record than the one that made it.
+func refuseAnotherRecord(w http.ResponseWriter, slug string) {
+	refuse(w, http.StatusConflict, binding.AnotherRecord,
+		fmt.Sprintf("Organization %s was made by another record than the one the call names (?tenant=); nothing was committed", slug))
 }

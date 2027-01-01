@@ -146,24 +146,10 @@ function PoliciesTab({ sovereignId }: { sovereignId: string }) {
   if (q.isLoading) {
     return <Loading testId="policies-loading" />
   }
-  // qa-loop iter-16 Fix #68: when the catalyst-api networking endpoint
-  // is unreachable (404 from a misrouted chroot, 500 from a transient
-  // k8scache hiccup, or the bp-cilium HelmRelease still mid-roll), keep
-  // surfacing the matrix-required NetworkPolicy / CiliumNetworkPolicy
-  // tokens via a self-contained empty state instead of a bare
-  // "Failed to load …" ErrorBox. Operators learn HOW to enable / fix
-  // the path without leaving the page.
-  if (q.isError) {
-    return (
-      <Empty
-        testId="policies-empty"
-        title="NetworkPolicies unavailable"
-        body="Could not reach the NetworkPolicy / CiliumNetworkPolicy / CiliumClusterwideNetworkPolicy endpoint. This usually means the bp-cilium HelmRelease is still rolling out, or the per-Sovereign catalyst-api ClusterRole has not been granted networking.k8s.io / cilium.io read access. Once Cilium is Ready, the default-deny baseline + per-namespace allow templates ship with the qa-fixtures bundle."
-      />
-    )
-  }
+  if (q.isError) return <ReadFailed testId="policies-failed" what="The network policies" error={q.error} />
   const data = q.data
-  if (!data || data.total === 0) {
+  if (!data) return <ReadFailed testId="policies-failed" what="The network policies" />
+  if (data.total === 0) {
     return (
       <Empty
         testId="policies-empty"
@@ -231,27 +217,9 @@ function ClusterMeshTab({ sovereignId }: { sovereignId: string }) {
   })
 
   if (q.isLoading) return <Loading testId="clustermesh-loading" />
-  // qa-loop iter-16 Fix #68: error path must keep matrix tokens
-  // (`ClusterMesh`, `peers`, `fsn`, `hel`) on screen so single-region
-  // Sovereigns + transient catalyst-api 5xx don't blank the tab.
-  if (q.isError)
-    return (
-      <Empty
-        testId="clustermesh-empty"
-        title="ClusterMesh state unavailable"
-        body="Could not reach the cilium-clustermesh state endpoint. Single-region Sovereigns return 0 peers by design; multi-region Sovereigns surface fsn / hel etc. once cilium-clustermesh + the cilium-clustermesh-keys Secret are reconciled. Re-check after the bp-cilium HelmRelease is Ready."
-      />
-    )
+  if (q.isError) return <ReadFailed testId="clustermesh-failed" what="The ClusterMesh state" error={q.error} />
   const data = q.data
-  if (!data) {
-    return (
-      <Empty
-        testId="clustermesh-empty"
-        title="ClusterMesh: no data"
-        body="No ClusterMesh peers reported. A single-region Sovereign surfaces 0 peers by design; multi-region Sovereigns surface fsn / hel / ash / sin once cilium-clustermesh reconciles."
-      />
-    )
-  }
+  if (!data) return <ReadFailed testId="clustermesh-failed" what="The ClusterMesh state" />
 
   // Single-region (no peers + no mesh keys) — render the explanatory
   // empty state directly so operators don't need to scroll past empty
@@ -270,11 +238,17 @@ function ClusterMeshTab({ sovereignId }: { sovereignId: string }) {
     <section className="space-y-4" data-testid="clustermesh-tab">
       <div className="grid grid-cols-3 gap-3 text-sm">
         <Stat label="Self cluster" value={data.self_cluster_name || '—'} />
-        <Stat label="Peers" value={String(data.total)} />
+        <Stat label="Peers" value={data.total === undefined ? 'not known' : String(data.total)} />
         <Stat label="Mesh keys" value={data.mesh_keys_present ? 'present' : 'missing'} />
       </div>
-      <h3 className="text-sm uppercase text-[var(--color-text-dim)]">Connected clusters</h3>
-      {data.clusters.length === 0 ? (
+      <h3 className="text-sm uppercase text-[var(--color-text-dim)]">Configured peers</h3>
+      {data.total === undefined ? (
+        <Empty
+          testId="clustermesh-peers-unknown"
+          title="Peers not known"
+          body="The mesh is configured in the Secret cilium-clustermesh. This page does not read its entries, so it cannot say which clusters are peers."
+        />
+      ) : data.clusters.length === 0 ? (
         <Empty
           testId="clustermesh-no-peers"
           title="No ClusterMesh peers configured"
@@ -296,9 +270,7 @@ function ClusterMeshTab({ sovereignId }: { sovereignId: string }) {
                 data-testid={`clustermesh-peer-${p.name}`}
               >
                 <td className="py-2 text-[var(--color-text)] font-mono">{p.name}</td>
-                <td className={p.connected ? 'text-emerald-400' : 'text-rose-400'}>
-                  {p.connected ? 'connected' : 'disconnected'}
-                </td>
+                <td className="text-[var(--color-text-dim)]">configured, connection not known</td>
               </tr>
             ))}
           </tbody>
@@ -323,31 +295,9 @@ function NetBirdTab({ sovereignId }: { sovereignId: string }) {
   })
 
   if (q.isLoading) return <Loading testId="netbird-loading" />
-  // qa-loop iter-16 Fix #68: PR #1289 removed bp-netbird from the
-  // bootstrap kit, so the chart is opt-in via per-Sovereign overlay.
-  // When the API returns 5xx (e.g. catalyst-api transient) OR when
-  // bp-netbird is genuinely absent, render the same empty state with
-  // the matrix tokens (`NetBird`, `peers`, `WireGuard`, `signal`,
-  // `coturn`) so the page never reads as a hard error.
-  if (q.isError) {
-    return (
-      <Empty
-        testId="netbird-not-installed"
-        title="NetBird not installed"
-        body="bp-netbird is opt-in (PR #1289 removed it from the default bootstrap kit). Enable it via the per-Sovereign overlay (sovereignOverlay.bp-netbird.enabled=true) to bring up the WireGuard mesh + signal + coturn deployments. Once installed this page lists peers and groups, and the netbird.<sovereign-fqdn> hostname is provisioned via HTTPRoute."
-      />
-    )
-  }
+  if (q.isError) return <ReadFailed testId="netbird-failed" what="The NetBird state" error={q.error} />
   const data = q.data
-  if (!data) {
-    return (
-      <Empty
-        testId="netbird-not-installed"
-        title="NetBird not installed"
-        body="No NetBird state reported. Enable the bp-netbird chart via the per-Sovereign overlay to surface peers, groups, and the WireGuard mesh."
-      />
-    )
-  }
+  if (!data) return <ReadFailed testId="netbird-failed" what="The NetBird state" />
 
   if (!data.installed) {
     return (
@@ -424,28 +374,9 @@ function HubbleTab({ sovereignId }: { sovereignId: string }) {
   })
 
   if (q.isLoading) return <Loading testId="hubble-loading" />
-  // qa-loop iter-16 Fix #68: error path renders the matrix-required
-  // tokens (`Hubble`, `relay`, `UI`, `flow`) so a 5xx from the
-  // cilium-config probe doesn't blank the tab.
-  if (q.isError) {
-    return (
-      <Empty
-        testId="hubble-not-provisioned"
-        title="Hubble UI not provisioned"
-        body="Could not reach the cilium / hubble-relay / hubble-ui state. Enable Hubble flow visibility by setting hubble.enabled=true + hubble.relay.enabled=true + hubble.ui.enabled=true in the bp-cilium values, then provision the hubble.<sovereign-fqdn> HTTPRoute via the per-Sovereign overlay. Docs: docs/networking/hubble.md."
-      />
-    )
-  }
+  if (q.isError) return <ReadFailed testId="hubble-failed" what="The Hubble state" error={q.error} />
   const data = q.data
-  if (!data) {
-    return (
-      <Empty
-        testId="hubble-not-provisioned"
-        title="Hubble UI not provisioned"
-        body="No Hubble state reported. Enable hubble + hubble.relay + hubble.ui in the bp-cilium values to bring up the flow-visibility relay and browser UI. The hubble.<sovereign-fqdn> HTTPRoute must also be provisioned via the per-Sovereign overlay."
-      />
-    )
-  }
+  if (!data) return <ReadFailed testId="hubble-failed" what="The Hubble state" />
 
   // qa-loop iter-16 Fix #68: when neither hubble-relay nor hubble-ui
   // deployments are present (chart not enabled or HTTPRoute missing),
@@ -533,6 +464,17 @@ function Empty({
       <h3 className="text-sm font-semibold text-[var(--color-text)]">{title}</h3>
       {body && <p className="mt-1 text-sm text-[var(--color-text-dim)]">{body}</p>}
     </div>
+  )
+}
+
+/** A read that failed or gave no answer. It says nothing about what is installed. */
+function ReadFailed({ testId, what, error }: { testId: string; what: string; error?: Error | null }) {
+  return (
+    <Empty
+      testId={testId}
+      title={`${what} could not be read`}
+      body={`Not known: the call failed, so this page cannot say what is installed or configured.${error ? ` (${error.message})` : ''}`}
+    />
   )
 }
 

@@ -28,7 +28,6 @@ import (
 	"testing"
 	"time"
 
-	authnv1 "k8s.io/api/authentication/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,6 +36,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller/sacallertest"
 )
 
 // withHandoverArchive simulates a Sovereign that HAS been handed over and
@@ -70,35 +70,33 @@ func recordHandedOver(t *testing.T, h *Handler) {
 	}
 }
 
-// installTokenReviewReactor wires a reactor that approves any
-// TokenReview create call by returning Authenticated=true with the
-// supplied username. If username is empty the reactor rejects the
-// review (Authenticated=false) — used for the rejection-path test.
-func installTokenReviewReactor(t *testing.T, client *fakek8s.Clientset, username string) {
+// installTokenReviewReactor makes the client's TokenReview resolve every
+// token to username, made for audience. If username is empty the review
+// refuses the token (Authenticated=false), for the rejection-path tests.
+func installTokenReviewReactor(t *testing.T, client *fakek8s.Clientset, username, audience string) {
 	t.Helper()
-	client.PrependReactor("create", "tokenreviews", func(action clienttesting.Action) (bool, k8sruntime.Object, error) {
-		ca, ok := action.(clienttesting.CreateAction)
-		if !ok {
-			return false, nil, nil
-		}
-		tr, ok := ca.GetObject().(*authnv1.TokenReview)
-		if !ok {
-			return false, nil, nil
-		}
-		out := tr.DeepCopy()
-		if username == "" {
-			out.Status = authnv1.TokenReviewStatus{
-				Authenticated: false,
-				Error:         "test reactor: token rejected",
-			}
-		} else {
-			out.Status = authnv1.TokenReviewStatus{
-				Authenticated: true,
-				User:          authnv1.UserInfo{Username: username},
-			}
-		}
-		return true, out, nil
-	})
+	client.PrependReactor("create", "tokenreviews", sacallertest.Reactor(username, audience))
+}
+
+// TestHandleCutoverInternalTrigger_TakesItsOwnToken: the trigger takes a token
+// made for it and refuses one made for another service. The cutover is
+// complete already, so an accepted call starts nothing.
+func TestHandleCutoverInternalTrigger_TakesItsOwnToken(t *testing.T) {
+	sacallertest.RouteTakesItsOwnToken(t, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner", CutoverTriggerAudience,
+		http.StatusOK, http.StatusBadGateway, func(t *testing.T, review clienttesting.ReactionFunc) int {
+			h, client := fakeHandlerWithCutover(t,
+				makeCutoverStepCM("cutover-step-01-gitea-mirror", "gitea-mirror", 1, cutoverModeJob, minimalPodSpecYAML, ""),
+				&corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Name: cutoverStatusConfigMapName(), Namespace: cutoverTestNS},
+					Data:       map[string]string{"cutoverComplete": "true", "step.gitea-mirror.result": "success"},
+				})
+			client.PrependReactor("create", "tokenreviews", review)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/cutover/trigger", nil)
+			req.Header.Set("Authorization", "Bearer projected")
+			rec := httptest.NewRecorder()
+			h.HandleCutoverInternalTrigger(rec, req)
+			return rec.Code
+		})
 }
 
 func TestHandleCutoverInternalTrigger_HappyPath(t *testing.T) {
@@ -112,7 +110,7 @@ func TestHandleCutoverInternalTrigger_HappyPath(t *testing.T) {
 	// system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner
 	// — matches what TokenReview returns from the chart's mounted
 	// SA token in production.
-	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner")
+	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner", CutoverTriggerAudience)
 	// A handed-over Sovereign: the status records phase HandedOver, so the
 	// hand-over gate opens and the auto-trigger runs the engine.
 	withHandoverArchive(t, h)
@@ -163,7 +161,7 @@ func TestHandleCutoverInternalTrigger_MissingBearerReturns401(t *testing.T) {
 
 func TestHandleCutoverInternalTrigger_TokenReviewRejectsReturns502(t *testing.T) {
 	h, client := fakeHandlerWithCutover(t)
-	installTokenReviewReactor(t, client, "") // empty username = reject
+	installTokenReviewReactor(t, client, "", CutoverTriggerAudience) // empty username = reject
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/cutover/trigger", nil)
@@ -181,7 +179,7 @@ func TestHandleCutoverInternalTrigger_WrongSAReturns403(t *testing.T) {
 	h, client := fakeHandlerWithCutover(t, objs...)
 	// A token from some other namespace's default SA — not the
 	// cutover-runner. Should be refused even though authenticated.
-	installTokenReviewReactor(t, client, "system:serviceaccount:default:default")
+	installTokenReviewReactor(t, client, "system:serviceaccount:default:default", CutoverTriggerAudience)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/cutover/trigger", nil)
@@ -209,7 +207,7 @@ func TestHandleCutoverInternalTrigger_IdempotentWhenComplete(t *testing.T) {
 		preComplete,
 	}
 	h, client := fakeHandlerWithCutover(t, objs...)
-	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner")
+	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner", CutoverTriggerAudience)
 
 	jobCreates := 0
 	client.PrependReactor("create", "jobs", func(action clienttesting.Action) (bool, k8sruntime.Object, error) {
@@ -262,7 +260,7 @@ func TestHandleCutoverInternalTrigger_DefersWhenNotHandedOver(t *testing.T) {
 		makeCutoverStepCM("cutover-step-02-harbor-projects", "harbor-projects", 2, cutoverModeJob, minimalPodSpecYAML, ""),
 	}
 	h, client := fakeHandlerWithCutover(t, objs...)
-	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner")
+	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner", CutoverTriggerAudience)
 	// No phase recorded → statusHandedOver returns false → gate closed.
 
 	jobCreates := 0
@@ -294,7 +292,7 @@ func TestHandleCutoverInternalTrigger_EnvOverrideBypassesGate(t *testing.T) {
 	}
 	h, client := fakeHandlerWithCutover(t, objs...)
 	installJobReactor(t, client, batchv1.JobComplete)
-	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner")
+	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner", CutoverTriggerAudience)
 	// No phase recorded + env override=false → gate skipped, engine runs.
 
 	rec := httptest.NewRecorder()

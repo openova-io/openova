@@ -2,11 +2,10 @@
 # bp-catalyst-platform: the umbrella's services reach their neighbours on a new
 # installation.
 #
-#   Mail. The storefront's sign-in code and the notices go out through the
-#   installation's own mail server. Its login (Secret
-#   sovereign-smtp-credentials) is written after this chart has rendered, so
-#   auth and notification mount it as an optional volume and read it on every
-#   send. The parent's mail Service name exists on the parent alone: a render
+#   Mail. The notices go out through the installation's own mail server. Its
+#   login (Secret sovereign-smtp-credentials) is written after this chart has
+#   rendered, so notification mounts it as an optional volume and reads it on
+#   every send; auth sends no mail and has no such login. The parent's mail Service name exists on the parent alone: a render
 #   for a Sovereign that holds it fails here.
 #
 #   Egress. catalyst-api passes /ops through to ops-records on 8081 and the
@@ -85,17 +84,20 @@ for r in sovereign relay; do
     'smtp | .[0] == "" and .[2] != $sender and .[3] != $sender'
 done
 
-for name in auth notification; do
-  check sovereign "sovereign: $name reads the mail login from its mounted directory" \
-    "dir(\"$name\") == [\$mount] and (mounts(\"$name\") | length == 1 and .[0].readOnly == true)"
-  check sovereign "sovereign: $name starts before the mail login exists (optional volume)" \
-    "login(\"$name\") | length == 1 and .[0].optional == true"
-  check sovereign "sovereign: $name mounts the five keys of the mail login" \
-    "login(\"$name\")[0].items | map(.key) | sort == [\"smtp-from\", \"smtp-host\", \"smtp-pass\", \"smtp-port\", \"smtp-user\"]"
-  for r in relay parent; do
-    check "$r" "$r: $name mounts no such login" \
-      "(dir(\"$name\") - [\"\"]) == [] and mounts(\"$name\") == [] and login(\"$name\") == []"
-  done
+name=notification
+check sovereign "sovereign: $name reads the mail login from its mounted directory" \
+  "dir(\"$name\") == [\$mount] and (mounts(\"$name\") | length == 1 and .[0].readOnly == true)"
+check sovereign "sovereign: $name starts before the mail login exists (optional volume)" \
+  "login(\"$name\") | length == 1 and .[0].optional == true"
+check sovereign "sovereign: $name mounts the five keys of the mail login" \
+  "login(\"$name\")[0].items | map(.key) | sort == [\"smtp-from\", \"smtp-host\", \"smtp-pass\", \"smtp-port\", \"smtp-user\"]"
+for r in relay parent; do
+  check "$r" "$r: $name mounts no such login" \
+    "(dir(\"$name\") - [\"\"]) == [] and mounts(\"$name\") == [] and login(\"$name\") == []"
+done
+for r in sovereign relay parent; do
+  check "$r" "$r: auth mounts no mail login" \
+    'dir("auth") == [] and mounts("auth") == [] and login("auth") == []'
 done
 
 check parent "parent: org-services-secrets keeps the parent's mail server, sender and user" \

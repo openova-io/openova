@@ -419,7 +419,8 @@ write_files:
       podAnnotations: {A_/cilium-agent: &u unconfined,A_/config: *u,A_/mount-cgroup: *u,A_/apply-sysctl-overwrites: *u,A_/mount-bpf-fs: *u,A_/clean-cilium-state: *u,A_/install-cni-binaries: *u}
       hubble: {metrics: {enabled: [dns,drop,flow,policy]},redact: {enabled: true,http: {urlQuery: true,userInfo: true}}}
       operator: {replicas: 1,rollOutPods: true}
-      resources: {requests: {cpu: 100m,memory: 384Mi},limits: {memory: 1Gi}}
+      # The substitute CILIUM_AGENT_MEMORY_LIMIT, else the default of slot 01.
+      resources: {requests: {cpu: 100m,memory: 384Mi},limits: {memory: ${try(yamldecode(provider_substitutes_yaml).CILIUM_AGENT_MEMORY_LIMIT, "1Gi")}}}
 
   # ── Variables document (contract C5) ──────────────────────────────────
   # SOV-134: the template input `variables`, the variables document of

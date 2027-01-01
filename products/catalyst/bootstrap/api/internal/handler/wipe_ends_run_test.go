@@ -92,7 +92,9 @@ func s5Ops() []string {
 	defer s5Mu.Unlock()
 	ops := make([]string, 0, len(s5Seen))
 	for _, c := range s5Seen {
-		ops = append(ops, c.Op)
+		if c.Op != "variables" { // composed on this side, no call of the cloud
+			ops = append(ops, c.Op)
+		}
 	}
 	return ops
 }
@@ -163,17 +165,14 @@ func TestWipe_EndsTheRunThatWaitsForAnAddress(t *testing.T) {
 	}
 }
 
-// CLD-605: a removal of a record ends its run before it removes any file. The
-// row leaves the memory first, on purpose: the run's last save then writes
-// nothing. The kubeconfig, the working folder and the stored record go only
-// after the run has returned.
+// CLD-605: a removal of a record ends its run before it removes any file. The row
+// and the record stand, with the note of the removal, until the run has returned:
+// its last save lands in a record that goes after it. The kubeconfig, the working
+// folder and the stored record go only then.
 func TestRemovalOfARecord_EndsItsRunFirst(t *testing.T) {
-	for name, tc := range map[string]struct {
-		remove  func(h *Handler, id, root string) bool
-		workdir bool // left by a record-only delete
-	}{
-		"delete": {func(h *Handler, id, _ string) bool { return deleteAnswer(h, id).Code == http.StatusOK }, true},
-		"reap":   {func(h *Handler, id, root string) bool { return reapNow(h, id, "test", root) == nil }, false},
+	for name, remove := range map[string]func(h *Handler, id, root string) bool{
+		"delete": func(h *Handler, id, _ string) bool { return deleteAnswer(h, id).Code == http.StatusOK },
+		"reap":   func(h *Handler, id, root string) bool { return reapNow(h, id, "test", root) == nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, dep, st, root, kubeconfig := diskLeftRecord(t, "0a1b2c3d4e5f6b05")
@@ -190,7 +189,7 @@ func TestRemovalOfARecord_EndsItsRunFirst(t *testing.T) {
 				h.persistDeployment(dep) // the run's last write
 				returned = true
 			})
-			removed := tc.remove(h, dep.ID, root)
+			removed := remove(h, dep.ID, root)
 			joined := !h.Provisioning.End(dep.ID)
 			if !removed {
 				t.Error("the record was not removed")
@@ -201,10 +200,10 @@ func TestRemovalOfARecord_EndsItsRunFirst(t *testing.T) {
 			if !ended {
 				t.Error("the removal did not end the run")
 			}
-			if want := [4]bool{false, true, true, true}; during != want {
+			if want := keptWhole; during != want {
 				t.Errorf("while the run still ran: in memory, record, kubeconfig, working directory: %v, want %v", during, want)
 			}
-			if got, want := kept(h, st, dep.ID, root, kubeconfig), [4]bool{false, false, false, tc.workdir}; got != want {
+			if got, want := kept(h, st, dep.ID, root, kubeconfig), [4]bool{}; got != want {
 				t.Errorf("after the removal: in memory, record, kubeconfig, working directory: %v, want %v", got, want)
 			}
 		})

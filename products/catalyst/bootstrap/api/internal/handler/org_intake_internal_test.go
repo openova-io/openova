@@ -17,6 +17,7 @@ import (
 	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"sort"
@@ -32,12 +33,14 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller/sacallertest"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -120,7 +123,7 @@ func newIntakeFixture(t *testing.T) *intakeFixture {
 		t.Fatal(err)
 	}
 	f.app = d.Git.(*fluxSim)
-	installTokenReviewReactor(t, f.core, orgintake.ProvisioningServiceAccount)
+	installTokenReviewReactor(t, f.core, orgintake.ProvisioningServiceAccount, orgintake.Audience)
 	orgs := func(ctx context.Context) (intent.Deps, error) {
 		d, err := f.org.deps(ctx)
 		d.Git = intakeGit{sectionsSim: sectionsSim{orgFluxSim: f.org}, app: f.app}
@@ -198,6 +201,36 @@ func intakeJSON(t *testing.T, v any) []byte {
 }
 
 const provisioningBearer = "Bearer provisioning-token"
+
+// TestInternalOrganizationRoutes_TakeTheirOwnToken: each storefront route
+// takes a token made for these routes and refuses one made for another
+// service. An accepted caller with an empty order or name gets the route's
+// next refusal.
+func TestInternalOrganizationRoutes_TakeTheirOwnToken(t *testing.T) {
+	for _, route := range []struct {
+		name, method string
+		handle       func(*orgintake.Route) http.HandlerFunc
+	}{
+		{"create", http.MethodPost, func(r *orgintake.Route) http.HandlerFunc { return r.HandleCreate }},
+		{"applications", http.MethodPost, func(r *orgintake.Route) http.HandlerFunc { return r.HandleApplications }},
+		{"uninstall", http.MethodDelete, func(r *orgintake.Route) http.HandlerFunc { return r.HandleApplications }},
+		{"delete", http.MethodDelete, func(r *orgintake.Route) http.HandlerFunc { return r.HandleDelete }},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			sacallertest.RouteTakesItsOwnToken(t, orgintake.ProvisioningServiceAccount, orgintake.Audience,
+				http.StatusUnprocessableEntity, http.StatusBadGateway, func(t *testing.T, review clienttesting.ReactionFunc) int {
+					f := newIntakeFixture(t)
+					f.core = fakek8s.NewSimpleClientset()
+					f.core.PrependReactor("create", "tokenreviews", review)
+					req := httptest.NewRequest(route.method, "/api/v1/internal/organizations", strings.NewReader("{}"))
+					req.Header.Set("Authorization", provisioningBearer)
+					rec := httptest.NewRecorder()
+					route.handle(f.rt)(rec, req)
+					return rec.Code
+				})
+		})
+	}
+}
 
 // TestInternalOrgCreate_AnOrderIsAcceptedOnce — the one table of the order
 // cases, each a sequence of calls through the real handler: the status of
@@ -427,7 +460,7 @@ func TestInternalOrgCreate_OnlyTheProvisioningServiceMayCall(t *testing.T) {
 			f := newIntakeFixture(t)
 			f.controllerRan(t, "zeta")
 			f.core = fakek8s.NewSimpleClientset()
-			installTokenReviewReactor(t, f.core, tc.reviewed)
+			installTokenReviewReactor(t, f.core, tc.reviewed, orgintake.Audience)
 			code, ans := f.call(t, tc.auth, intakeJSON(t, body), tc.cookie)
 			if code != tc.want || (tc.code != "" && ans["error"] != tc.code) {
 				t.Fatalf("%d %v, want %d %s", code, ans, tc.want, tc.code)
@@ -441,7 +474,7 @@ func TestInternalOrgCreate_OnlyTheProvisioningServiceMayCall(t *testing.T) {
 	f := newIntakeFixture(t)
 	f.controllerRan(t, "zeta")
 	f.core = fakek8s.NewSimpleClientset()
-	installTokenReviewReactor(t, f.core, "system:serviceaccount:org-services:provisioning-next")
+	installTokenReviewReactor(t, f.core, "system:serviceaccount:org-services:provisioning-next", orgintake.Audience)
 	f.env[orgintake.CallersEnv] = " system:serviceaccount:org-services:provisioning-next ,"
 	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, body), false); code != http.StatusCreated {
 		t.Fatalf("a caller CallersEnv names: %d %v", code, ans)
@@ -545,6 +578,12 @@ func TestInternalOrgCreate_EveryProductOfTheCatalogueIsInTheTable(t *testing.T) 
 // routes as cmd/api registers them.
 func (f *intakeFixture) day2(t *testing.T, method, slug, product, auth string, body []byte) (int, map[string]any) {
 	t.Helper()
+	return f.day2Of(t, method, slug, product, "", auth, body)
+}
+
+// day2Of is day2 with the id of the caller's record, when tenant names one.
+func (f *intakeFixture) day2Of(t *testing.T, method, slug, product, tenant, auth string, body []byte) (int, map[string]any) {
+	t.Helper()
 	r := chi.NewRouter()
 	r.Post("/api/v1/internal/organizations/{id}/applications", f.rt.HandleApplications)
 	r.Put("/api/v1/internal/organizations/{id}/applications", f.rt.HandleApplications)
@@ -554,6 +593,9 @@ func (f *intakeFixture) day2(t *testing.T, method, slug, product, auth string, b
 		path += "/" + product
 	} else if body == nil {
 		body = intakeJSON(t, map[string]any{"product": product})
+	}
+	if tenant != "" {
+		path += "?tenant=" + url.QueryEscape(tenant)
 	}
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
 	if auth != "" {
@@ -611,6 +653,37 @@ func TestInternalOrgApplications_OneApplicationPerProduct(t *testing.T) {
 				n += got
 			}
 		})
+	}
+}
+
+// TestInternalOrgApplications_AnotherRecordsOrganizationStays — an install and
+// an uninstall that name the id of another record than the one that made the
+// Organization are 409 and commit nothing; with the id of its own record both
+// do their work.
+func TestInternalOrgApplications_AnotherRecordsOrganizationStays(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.controllerRan(t, "zeta")
+	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-1", "m")), false); code != http.StatusCreated {
+		t.Fatalf("the order: %d %v", code, ans)
+	}
+	n := f.appCommits("zeta")
+	for _, s := range []struct {
+		method, tenant string
+		code           int
+		refusal        string
+		commits        int
+	}{
+		{http.MethodDelete, "tenant-before", http.StatusConflict, "organization-of-another-record", 0},
+		{http.MethodDelete, "tenant-zeta", http.StatusAccepted, "", 1},
+		{http.MethodPost, "tenant-before", http.StatusConflict, "organization-of-another-record", 0},
+		{http.MethodPost, "tenant-zeta", http.StatusCreated, "", 1},
+	} {
+		code, ans := f.day2Of(t, s.method, "zeta", "wordpress", s.tenant, provisioningBearer, nil)
+		got, _ := ans["error"].(string)
+		if commits := f.appCommits("zeta") - n; code != s.code || got != s.refusal || commits != s.commits {
+			t.Fatalf("%s with the id %s: %d %v, %d commits; want %d %q and %d", s.method, s.tenant, code, ans, commits, s.code, s.refusal, s.commits)
+		}
+		n += s.commits
 	}
 }
 

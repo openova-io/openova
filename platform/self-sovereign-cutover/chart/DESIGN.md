@@ -141,7 +141,7 @@ must be addressable.
 
 ## The chain of steps (SOV-260)
 
-The cutover has six steps by design. Five are built and rendered by this chart,
+The cutover has six steps, all rendered by this chart and
 run in the order of their `bp.openova.io/cutover-order` label:
 
 | Order | Step | Template |
@@ -150,11 +150,10 @@ run in the order of their `bp.openova.io/cutover-order` label:
 | 2 | registry-pivot | `04-registry-pivot-daemonset.yaml` |
 | 3 | upstream-flip | `05-upstream-flip-job.yaml` |
 | 4 | ownership-pivot | `03x-ownership-pivot-job.yaml` |
-| 5 | egress-block-test | `08-egress-block-test-job.yaml` |
+| 5 | parent-release | `07-parent-release-job.yaml` |
+| 6 | egress-block-test | `08-egress-block-test-job.yaml` |
 
-The sixth step of the design, parent-release, belongs to another story and is
-not built yet; nothing in this chart renders it, and
-`09-cutover-status-configmap.yaml` seeds `totalSteps: "5"`.
+`09-cutover-status-configmap.yaml` seeds `totalSteps: "6"`.
 
 Step 4 runs `sovereign-ops ownership-pivot` under its own ServiceAccount
 `sovereign-ops` (end of `rbac.yaml`), which may read only the status
@@ -176,7 +175,13 @@ cloud, `state-push` and `plan-gate` do for every further cloud what they do for
 the first one: its states go to `sovereign-base-r<n>` in the same bucket, its
 base is planned with its own key by the same gate, and its key and variables
 are then kept in the store. A cloud that is not taken over stops the step with
-the name of its group, and `parent-release` does not call the parent. The last
+the name of its group, and `parent-release` does not call the parent. On such a
+Sovereign `parent-release` also asks every cloud two questions through
+`provider-identity` before that call: `parent-access-close` and
+`parent-access-read` remove what the creation opened for the parent and read it
+back, and `probe` says whether the cloud accepts the Sovereign's key. A cloud
+that stays open, refuses the key or gives no answer holds the step with its
+name. The last
 two sub-steps hand the base over: `base-inputs` writes the hand-over inputs once to the store, at
 `openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1`, and copies
 each cloud value named by the provider pack's `workspaces/cloud-values.yaml`

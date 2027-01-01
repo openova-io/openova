@@ -156,7 +156,8 @@ func pick(cond bool, yes, no string) string {
 func renderCilium(v Values) (string, error) {
 	host := pick(v.Bool("gateway_host_network"), "true", "false")
 	var subs struct {
-		MTU json.Number `json:"CILIUM_MTU"`
+		MTU         json.Number `json:"CILIUM_MTU"`
+		MemoryLimit string      `json:"CILIUM_AGENT_MEMORY_LIMIT"`
 	}
 	if err := yaml.Unmarshal([]byte(v.Str("provider_substitutes_yaml")), &subs); err != nil {
 		return "", fmt.Errorf("provider_substitutes_yaml: %w", err)
@@ -186,7 +187,7 @@ tolerations: *t
 podAnnotations: {A_/cilium-agent: &u unconfined,A_/config: *u,A_/mount-cgroup: *u,A_/apply-sysctl-overwrites: *u,A_/mount-bpf-fs: *u,A_/clean-cilium-state: *u,A_/install-cni-binaries: *u}
 hubble: {metrics: {enabled: [dns,drop,flow,policy]},redact: {enabled: true,http: {urlQuery: true,userInfo: true}}}
 operator: {replicas: 1,rollOutPods: true}
-resources: {requests: {cpu: 100m,memory: 384Mi},limits: {memory: 1Gi}}
+resources: {requests: {cpu: 100m,memory: 384Mi},limits: {memory: ` + coalesce(subs.MemoryLimit, "1Gi") + `}}
 `, nil
 }
 

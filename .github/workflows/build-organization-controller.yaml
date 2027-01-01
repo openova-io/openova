@@ -74,6 +74,8 @@ on:
       - 'products/agenity/chart/templates/oidc-gate.yaml'
       - 'products/agenity/chart/templates/statefulset.yaml'
       - 'products/agenity/chart/values.yaml'
+      # The internal paths that the console route of an Organization must close.
+      - 'products/catalyst/bootstrap/api/cmd/api/testdata/internal-routes.txt'
       - 'products/catalyst/bootstrap/api/internal/handler/organization_funnel_apps.go'
       - 'products/catalyst/bootstrap/api/internal/handler/organization_gitops.go'
       - 'products/catalyst/bootstrap/api/internal/handler/organization_purchase_sizing.go'

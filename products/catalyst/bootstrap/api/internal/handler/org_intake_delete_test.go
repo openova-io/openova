@@ -60,7 +60,8 @@ func applicationFiles(t *testing.T, sim *fluxSim, org string) []string {
 
 // TestInternalOrgDelete — without the provisioning service's token 401 and
 // nothing committed; an Organization that does not exist 200 "absent" and
-// nothing committed; an ordered Organization goes with its file, and while its
+// nothing committed; one another record made 409 and nothing committed; an
+// ordered Organization goes with its file, and while its
 // controller holds it the answer is 503 "organization-removing", which the
 // provisioning service repeats, then 200.
 func TestInternalOrgDelete(t *testing.T) {
@@ -80,8 +81,8 @@ func TestInternalOrgDelete(t *testing.T) {
 	if code, ans := f.deleteOrg(t, "nobody", "tenant-nobody", provisioningBearer); code != http.StatusOK || ans["status"] != "absent" || f.orgCommits() != n {
 		t.Fatalf("an Organization that does not exist: %d %v, %d commits; want 200 absent and none", code, ans, f.orgCommits()-n)
 	}
-	if code, ans := f.deleteOrg(t, "zeta", "tenant-before", provisioningBearer); code != http.StatusOK || ans["status"] != "absent" || f.orgCommits() != n {
-		t.Fatalf("the Organization of another tenant: %d %v, %d commits; want 200 absent and none", code, ans, f.orgCommits()-n)
+	if code, ans := f.deleteOrg(t, "zeta", "tenant-before", provisioningBearer); code != http.StatusConflict || ans["error"] != "organization-of-another-record" || f.orgCommits() != n {
+		t.Fatalf("the Organization of another record: %d %v, %d commits; want 409 organization-of-another-record and none", code, ans, f.orgCommits()-n)
 	}
 	f.org.hold = true
 	code, ans := f.deleteOrg(t, "zeta", "tenant-zeta", provisioningBearer)

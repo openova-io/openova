@@ -89,6 +89,7 @@ func init() {
 var (
 	_ providers.CloudProvider  = (*Provider)(nil)
 	_ providers.LivenessProber = (*Provider)(nil)
+	_ providers.AddressNamer   = (*Provider)(nil)
 )
 
 // Name returns the pack name.
@@ -153,8 +154,12 @@ func (p *Provider) Normalize(spec *providers.ProvisionSpec, profile *cloudprofil
 			return &providers.FieldError{Field: fmt.Sprintf("regions[%d].workerSize", i), Message: fmt.Sprintf("%q is not a %s flavor of the cloud profile %q", r.WorkerSize, roleWorker, profile.Metadata.Name)}
 		}
 	}
-	return nil
+	return checkSocket(context.Background(), runnerSocket(spec.Creds))
 }
+
+// AddressFields: the caller names the machine driver that this adapter
+// connects to.
+func (p *Provider) AddressFields() []string { return []string{credRunnerSocket} }
 
 // profileRegion returns the region of regions whose code is code.
 func profileRegion(regions []cloudprofile.Region, code string) (cloudprofile.Region, bool) {
@@ -338,6 +343,10 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		return nil, err
 	}
 	addr := runnerSocket(spec.Creds)
+	// `tofu destroy` connects before this package does.
+	if err := checkSocket(ctx, addr); err != nil {
+		return nil, err
+	}
 	out := &providers.WipeResult{
 		DeploymentID:  spec.DeploymentID,
 		SovereignFQDN: spec.SovereignFQDN,

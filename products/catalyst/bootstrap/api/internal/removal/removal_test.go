@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -170,6 +171,138 @@ func TestOver(t *testing.T) {
 	}
 }
 
+// Another process had a wipe of the deployment since this one read its record.
+func TestOver_ACopyFromBeforeAWipe(t *testing.T) {
+	dir := t.TempDir()
+	one, two := open(t, dir), open(t, dir)
+	if err := one.Save(store.Record{ID: "a1", Status: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := two.Again("a1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := one.Save(store.Record{ID: "a1", Status: "failed", Error: "of the other"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Over(two, "a1", "failed"); err != nil {
+		t.Errorf("no wipe was ordered: %v", err)
+	}
+	if err := one.Save(store.Record{ID: "a1", Status: "failed", WipeOrder: &store.WipeOrder{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Over(one, "a1", "failed"); err != nil {
+		t.Errorf("the process that had the wipe: %v", err)
+	}
+	if err := Over(two, "a1", "failed"); !errors.Is(err, ErrMoved) {
+		t.Errorf("a copy from before the wipe: %v, want ErrMoved", err)
+	}
+	if _, err := two.Again("a1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Over(two, "a1", "failed"); err != nil {
+		t.Errorf("after the record was read again: %v", err)
+	}
+}
+
+// Wait returns when the holder gave the lock back; Elsewhere tells its own lock
+// from that of another process.
+func TestWait_AndElsewhere(t *testing.T) {
+	dir := t.TempDir()
+	one, two := open(t, dir), open(t, dir)
+	if Elsewhere(one, "a1") || Elsewhere(nil, "a1") {
+		t.Error("nobody removes it")
+	}
+	release, err := Lock(one, "a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Elsewhere(one, "a1") || !Elsewhere(two, "a1") {
+		t.Errorf("held by one: Elsewhere says %v to it and %v to the other", Elsewhere(one, "a1"), Elsewhere(two, "a1"))
+	}
+	var given atomic.Bool
+	took := make(chan error, 1)
+	go func() {
+		again, err := Wait(two, "a1")
+		if err == nil && !given.Load() {
+			err = errors.New("it did not wait")
+		}
+		if err == nil {
+			again()
+		}
+		took <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	given.Store(true)
+	release()
+	select {
+	case err := <-took:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("it still waits")
+	}
+	if Elsewhere(two, "a1") {
+		t.Error("nobody removes it any more")
+	}
+}
+
+// A look at the lock (each save of a record asks for one) is no removal: it never
+// makes a removal wait or refuses it, and this process never takes a lock of its
+// own for another's.
+func TestElsewhere_IsOnlyALook(t *testing.T) {
+	dir, id := t.TempDir(), "looked-at"
+	one, two := open(t, dir), open(t, dir)
+	stop := make(chan struct{})
+	var looks sync.WaitGroup
+	for range 4 {
+		looks.Add(1)
+		go func() {
+			defer looks.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				Elsewhere(two, id)
+				if Elsewhere(one, id) {
+					t.Error("a removal of this process is taken for another's")
+					return
+				}
+			}
+		}()
+	}
+	for range 5000 {
+		release, err := Lock(one, id)
+		if err != nil {
+			t.Errorf("a look keeps a removal out: %v", err)
+			break
+		}
+		release()
+	}
+	close(stop)
+	looks.Wait()
+}
+
+// A look of another process holds the file shared for a moment: a removal waits it out and is not refused.
+func TestLock_WaitsOutALookOfAnotherProcess(t *testing.T) {
+	dir, id := t.TempDir(), "looked-at"
+	look, err := os.Create(filepath.Clean(filepath.Join(dir, "."+id+".removal")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := flock(look, syscall.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { _ = look.Close() })
+	release, err := Lock(open(t, dir), id)
+	if err != nil {
+		t.Fatalf("a look keeps a removal out: %v", err)
+	}
+	release()
+}
+
 func TestRefuse_SaysWhy(t *testing.T) {
 	for _, c := range []struct {
 		err  error
@@ -178,6 +311,7 @@ func TestRefuse_SaysWhy(t *testing.T) {
 	}{
 		{ErrRuns, http.StatusConflict, "already in progress"},
 		{ErrOver, http.StatusConflict, "nothing was destroyed"},
+		{ErrMoved, http.StatusConflict, "nothing was destroyed"},
 		{errors.New("disk full"), http.StatusInternalServerError, "nothing was destroyed"},
 	} {
 		w := httptest.NewRecorder()

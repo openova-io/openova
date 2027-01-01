@@ -71,8 +71,6 @@ func (f *poolCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch action {
-	case "DescribeVolumes":
-		_, _ = fmt.Fprint(w, "<DescribeVolumesResponse><volumeSet/></DescribeVolumesResponse>")
 	case "DescribeAutoScalingGroups":
 		f.reads++
 		if q.Get("Filters.member.1.Name") != "tag:"+volumeDeploymentTag || q.Get("Filters.member.1.Values.member.1") != sweptDeployment {
@@ -106,8 +104,12 @@ func (f *poolCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.remove(w, groupKind, region, q.Get("AutoScalingGroupName"))
 	case "DeleteLaunchTemplate":
 		f.remove(w, templateKind, region, q.Get("LaunchTemplateId"))
-	default:
-		f.t.Errorf("unexpected action %q", action)
+	default: // the looks for every other kind, of which the cloud holds none
+		body := emptyAnswer(region, action)
+		if body == "" {
+			f.t.Errorf("unexpected action %q", action)
+		}
+		_, _ = fmt.Fprint(w, body)
 	}
 }
 
@@ -151,17 +153,28 @@ func (f *poolCloud) pool(region, name, deployment string) (*fakePart, *fakePart)
 	return g, l
 }
 
+// poolProvider is an adapter whose every call goes to srv.
+func poolProvider(t *testing.T, srv *httptest.Server) *Provider {
+	t.Helper()
+	kept := leftoverEndpoint
+	t.Cleanup(func() { leftoverEndpoint = kept })
+	leftoverEndpoint = func(service, _ string) string { return srv.URL + "/" + service }
+	p := New()
+	p.client = onlyLocal(srv.Client())
+	p.ec2 = func(region string) string { return srv.URL + "/" + region }
+	p.iam = func() string { return srv.URL + "/iam" }
+	p.autoscaling = func(region string) string { return srv.URL + "/scaling/" + region }
+	p.wait = func(context.Context, time.Duration) error { return nil }
+	return p
+}
+
 // wipe runs a wipe over the cloud of f; during runs at the destroy.
 func (f *poolCloud) wipe(t *testing.T, during func() error, regions ...string) (*providers.WipeResult, []string) {
 	t.Helper()
 	f.t = t
 	srv := httptest.NewServer(f)
 	defer srv.Close()
-	p := New()
-	p.client = srv.Client()
-	p.ec2 = func(region string) string { return srv.URL + "/" + region }
-	p.autoscaling = func(region string) string { return srv.URL + "/scaling/" + region }
-	p.wait = func(context.Context, time.Duration) error { return nil }
+	p := poolProvider(t, srv)
 	p.destroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error {
 		f.log = append(f.log, "destroy")
 		if during != nil {
@@ -178,8 +191,8 @@ func (f *poolCloud) wipe(t *testing.T, during func() error, regions ...string) (
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.VerifiedZeroOrphans {
-		t.Error("the adapter does not read every kind and still verified the wipe")
+	if clean := res.TofuDestroyed && len(res.Errors) == 0 && len(res.ResidualOrphans) == 0; res.VerifiedZeroOrphans != clean {
+		t.Errorf("verified %t with the errors %v and the remains %v", res.VerifiedZeroOrphans, res.Errors, res.ResidualOrphans)
 	}
 	return res, progress
 }
@@ -187,8 +200,8 @@ func (f *poolCloud) wipe(t *testing.T, during func() error, regions ...string) (
 // notVerified fails the test unless the result keeps the record and says why.
 func notVerified(t *testing.T, res *providers.WipeResult, parts ...string) {
 	t.Helper()
-	if !res.DisksLeft {
-		t.Error("the record of the installation is not kept")
+	if !res.DisksLeft || res.VerifiedZeroOrphans || res.TofuDestroyed && !res.NotEmpty {
+		t.Errorf("the record of the installation is not kept: %+v", res)
 	}
 	if !namesError(res, append(parts, "not verified")...) {
 		t.Errorf("no error says %v: %v", parts, res.Errors)
@@ -212,7 +225,7 @@ func TestWipe_RemovesTheScalingGroupsBeforeTheMachines(t *testing.T) {
 	if got := res.ProviderPurge; !slices.Equal(got[groupKind], []string{"b", "a", "c"}) || !slices.Equal(got[templateKind], []string{"lt-a", "lt-b", "lt-c"}) {
 		t.Errorf("reported as deleted: %v", got)
 	}
-	if res.DisksLeft || len(res.ResidualOrphans) != 0 || len(f.parts) != 2 {
+	if res.DisksLeft || !res.VerifiedZeroOrphans || len(res.ResidualOrphans) != 0 || len(f.parts) != 2 {
 		t.Errorf("result %+v, the cloud holds %d objects", res, len(f.parts))
 	}
 }
@@ -245,11 +258,7 @@ func TestWipe_AGroupThatKeepsComingBackIsNotVerified(t *testing.T) {
 	f := &poolCloud{t: t}
 	srv := httptest.NewServer(returning{f})
 	defer srv.Close()
-	p := New()
-	p.client = srv.Client()
-	p.ec2 = func(region string) string { return srv.URL + "/" + region }
-	p.autoscaling = func(region string) string { return srv.URL + "/scaling/" + region }
-	p.wait = func(context.Context, time.Duration) error { return nil }
+	p := poolProvider(t, srv)
 	p.destroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error {
 		f.pool("eu-west-1", "again", sweptDeployment)
 		return nil

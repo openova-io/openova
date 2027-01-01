@@ -27,6 +27,7 @@ This file consolidates five prior runbook documents (`BLUEPRINT-AUTHORING.md`, `
 - [§13 — Rules of engagement for light testing](#13--rules-of-engagement-for-light-testing)
 - [§14 — Trust-root migration of an existing cluster](#14--trust-root-migration-of-an-existing-cluster)
 - [§15 — Virtual-machine migration](#15--virtual-machine-migration)
+- [§16 — One server that exists already](#16--one-server-that-exists-already)
 - [§17 — An image for a bare-metal server](#17--an-image-for-a-bare-metal-server)
 
 ---
@@ -109,9 +110,10 @@ Then, against the target Sovereign:
 # 1. Mint the runner-SA token (namespace catalyst)
 TOK=$(kubectl -n catalyst create token bp-self-sovereign-cutover-runner)
 
-# 2. Fire the internal trigger (re-POST resumes a partial chain; 409 = already in flight)
-curl -s -X POST "https://api.<sovereign-fqdn>/api/v1/internal/cutover/trigger" \
-  -H "Authorization: Bearer ${TOK}"
+# 2. Fire the internal trigger inside the API's own pod: no public host forwards this path
+#    (re-POST resumes a partial chain; 409 = already in flight). The token goes in over standard input.
+printf 'Authorization: Bearer %s' "${TOK}" | kubectl -n catalyst-system exec -i deploy/catalyst-api -- \
+  curl -s -X POST -H @- http://localhost:8080/api/v1/internal/cutover/trigger
 
 # 3. Poll the step Jobs + status ConfigMap (the Harbor prewarm step takes ~16 min — normal)
 kubectl -n catalyst get jobs -l app.kubernetes.io/part-of=self-sovereign-cutover
@@ -147,6 +149,10 @@ curl -s -H "Cookie: catalyst_session=${COOK}" \
 On kom4dc the pushed cloud-init log is the **ONLY** Phase-1 forensic (no sshd, no console-output API). Auto-wiping a failed env before reading the log destroys the fire's entire diagnostic value — the exact mistake the founder called out. A 404 from this endpoint on a failed prov is itself a P0 defect, not a shrug.
 
 Wipe via the canonical endpoint only — `POST https://console.openova.io/sovereign/api/v1/deployments/{id}/wipe` — and **never wipe a converged env while it retains verification value**: walk everything walkable and commit the evidence before any wipe (§0.5 gate (b) applies to wipes too).
+
+A restart of the API during a wipe needs no new request: the start takes the wipe up again, and a second request meanwhile is answered 409. The record keeps no credential, so the wipe goes on with the access that the installation's record or the variables file of its work folder still holds, and with the parent's own mounted access only for a cloud whose wipe a sovereign-admin started with it. Where the access to a cloud was sent with the request or the create and is kept nowhere, the deployment ends `failed`; its `error` names the cloud and the missing field. The record and the work folders stay: ask for the wipe again and send that field. The same request is taken up at most five times.
+
+Only one program removes an installation at a time. It holds a lock on the file `.<id>.removal` beside the deployment records for as long as it works, and the kernel gives the lock back when the program ends, however it ends: after a restart there is no time to wait. A start that finds the wipe of another program that still runs waits for its end: the deployment's `error` then begins `the wipe waits:` and names what runs, and the history says later that the wipe waited. What the other program left counts then; a wipe that it ended stays ended. A wipe or a delete that meets the removal of another program, or a record that such a removal has changed, is answered 409: read the deployment and ask again. Never delete a `.removal` file by hand: it is what keeps two removals apart. The timed clean-up leaves a `failed` deployment alone once a wipe was ordered for it, whatever `CATALYST_JANITOR_DESTRUCTIVE` says: ask for the wipe again.
 
 ### 0.7 Flight checklist — wipe, sweep, fire
 
@@ -675,7 +681,9 @@ capability is switched on after the cutover, the release `capability-images`
 capability's own release starts. A candidate that is gone from the origin stops the step
 before it copies anything: move the environment to a promoted release first.
 When a Workspace reports that it cannot find the tag, read
-the log of the last Job of that CronJob.
+the log of the last Job of that CronJob. On a pack without a module for a
+Workspace (given servers) the CronJob is suspended by the pack's constant
+`PACK_PUSH_SUSPEND`, and the repository stays empty: nothing there reads it.
 
 ### 2.11 Per-instance verification ledger
 
@@ -1071,7 +1079,7 @@ sovereign-ops restore-drill --key-backup tofu-state.backup --bucket <bucket> --e
 
    *Every cloud can be destroyed.* Step 5 destroys every cloud of the Sovereign, the further ones first. On a Sovereign on more than one cloud, release what its controllers made in each further cloud, as the commands below do in its own regions. Then run `sovereign-ops decommission-check` with the flags of step 5: it makes every check of the decommission and destroys nothing. Go on only when it ends with `success`; its evidence names every state step 5 will destroy, `sovereign-base-r<n>` for each further cloud included. It refuses while the state of any cloud is missing or cannot be read, while the variables of a state with resources are missing, and for a provider the release does not know.
 
-   A bucket without the state `sovereign-base-r<n>` is that of a Sovereign whose further cloud was never taken over. Run ownership-pivot again (2.28), or, when it can no longer run, destroy that cloud by hand before this step. The only copy of its files is then the custody bundle in the Sovereign's OpenBao: `secret/catalyst/tofu-phase0-archive` holds the number of `parts` and the `sha256`; each part is `secret/catalyst/tofu-phase0-archive/<sha256>/<000, 001, ...>` with the field `data`. The parts, decoded from base64 and joined in their order, are one JSON object of file name to base64 content; check its `sha256`. An older parent left the bundle in one entry: `secret/catalyst/tofu-phase0-archive` then has no `parts`, and its field `files` is that JSON object. The files of the group have names that begin with `<deployment id>~r<n>/`. In a copy of `infra/providers` of the release, put `terraform.tfstate` and `tofu.auto.tfvars.json` of the group into the folder of its provider, and run `tofu init` and `tofu destroy`; where the group has files below `tofu-state/<unit>/`, destroy the unit `day2/<unit>` of the pack with its own state first. Put each state file the destroy left into the folder of the var-files, as `sovereign-base-r<n>.tfstate`, and as `sovereign-base-r<n>-<unit>.tfstate` for every bootstrap unit of that provider's pack: `decommission-check` takes such a state as the proof when it has a lineage and holds no resource. It does not compare the file with the bundle, so compare them yourself: the lineage must be that of the state file you took from the bundle and the serial higher, or the proof is of another state.
+   A bucket without the state `sovereign-base-r<n>` is that of a Sovereign whose further cloud was never taken over. Run ownership-pivot again (2.28), or, when it can no longer run, destroy that cloud by hand before this step. The only copy of its files is then the custody bundle in the Sovereign's OpenBao, which the Sovereign keeps while a cloud is not taken over and removes with all its parts once every cloud is (`custodyBundleDeletedAt` in the cutover status): `secret/catalyst/tofu-phase0-archive` holds the number of `parts` and the `sha256`; each part is `secret/catalyst/tofu-phase0-archive/<sha256>/<000, 001, ...>` with the field `data`. The parts, decoded from base64 and joined in their order, are one JSON object of file name to base64 content; check its `sha256`. An older parent left the bundle in one entry: `secret/catalyst/tofu-phase0-archive` then has no `parts`, and its field `files` is that JSON object. The files of the group have names that begin with `<deployment id>~r<n>/`. In a copy of `infra/providers` of the release, put `terraform.tfstate` and `tofu.auto.tfvars.json` of the group into the folder of its provider, and run `tofu init` and `tofu destroy`; where the group has files below `tofu-state/<unit>/`, destroy the unit `day2/<unit>` of the pack with its own state first. Put each state file the destroy left into the folder of the var-files, as `sovereign-base-r<n>.tfstate`, and as `sovereign-base-r<n>-<unit>.tfstate` for every bootstrap unit of that provider's pack: `decommission-check` takes such a state as the proof when it has a lineage and holds no resource. It does not compare the file with the bundle, so compare them yourself: the lineage must be that of the state file you took from the bundle and the serial higher, or the proof is of another state.
 
    *The offline backup opens the state.* Run `sovereign-ops restore-drill` (above) and see it open the state from the offline backup: this step deletes the claim of the Sovereign's OpenBao, which holds the key the state is sealed with. While the Sovereign still runs, release what its own controllers made in the cloud: the storage driver one disk `pvc-<uuid>` per PVC, which holds the Sovereign's data, and the cloud controller one balancer with its EIP per Service of type LoadBalancer. They are in no OpenTofu state, so the command does not destroy them and they stay in the cloud, billed; the parent's wipe drains them before its destroy for the same reason. Delete the VolumeSnapshots before the scale-down and wait until no `volumesnapshotcontents` remain, as the first line does, or the cloud snapshots stay billed. Scale `flux-system` first and the other namespaces after it, as the next two lines do, because in name order Flux restores what was scaled before it. Scale to zero every workload outside `kube-system` (the cloud controller), the storage driver's namespace (`huawei-evs-csi` or `hcloud-csi`) and `kyverno` (its webhooks answer the deletes); this stops Flux and the database and other controllers, so nothing makes a Pod or a claim again. Then set every PV to be deleted with its claim, delete the Pods that still mount a claim and the PVCs, wait until no PV is left (`no matching resources found`), delete the Gateways and the Services of type LoadBalancer, and check that the last line prints `0`:
    ```sh
@@ -1413,11 +1421,22 @@ A Sovereign that an earlier release took over on its first cloud only needs no a
 
 That needs the newer image of the API too, because an older one does not read `pivotOwed`. With an older API nothing is erased at the parent: *parent-release* fails with the name of the group, and after three repetitions the engine halts. Update the API image. The update alone does not start a halted cutover: press **Resume cutover** on the cutover card, or call `POST /api/v1/sovereign/cutover/start` as the sovereign-admin. The steps that ended well are not run again, except ownership-pivot, which takes over the missing cloud.
 
+**What parent-release asks every cloud.** On a Sovereign on more than one cloud it asks each of them two questions before the parent erases anything. The answer comes from the cloud, and no answer holds the release as "no" does. The error names the cloud: `cloud group r<n> (<provider>)`, or `the first cloud (<provider>)`.
+
+| Question | When | How the step ends when the answer is not yes |
+|---|---|---|
+| Does the cloud accept the Sovereign's key? | *credential-revoke* asks each further cloud before it touches a key; *release-call* asks every cloud right before it calls the parent | "refuses the Sovereign's own key": `ownerKeyRequest` names that provider, and the key goes the way described above. "does not say whether it accepts": the step is repeated. "holds another key than the one the plan of ownership-pivot passed with": `pivotOwed` is set and the next run plans with it |
+| Is what the creation opened for the parent closed? | *access-revoke* removes the parent's address ranges (`provisioner_cidrs` without those of `admin_cidrs`) from port 6443 on every cloud and reads each back; *session-key-renew* and *custody-proof* read them again | "is still open for the parent" names each rule that is left: look at that rule in the cloud, for something writes it again. "whether the parent's access is closed is not known": the cloud did not answer, and the step is repeated |
+
+A cloud read as closed gets `pivot.cloud.r<n>.accessClosed: "true"` in the status ConfigMap (the first one `pivot.accessClosed`), and the variables kept at `secret/catalyst/tofu/sovereign-base-r<n>-inputs` list no range of the parent from then on, so a later plan does not open the port again. The evidence of *access-revoke* and *custody-proof* names each cloud with "is read as closed", or "had nothing open" when the creation opened nothing. A Sovereign on one cloud is asked nothing new: its unit `provisioner-access` closes the access through Git.
+
 **What a question about a key needs.** A cloud whose API address belongs to one installation is asked with that address, the region and the TLS setting beside the key. The steps read them where the Sovereign already holds them: *ownership-pivot* and *parent-release* in `tofu.auto.tfvars.json` of the custody bundle (a further cloud's in the folder of its group), *rotate-credential* in the ConfigMap `catalyst-infra/sovereign-base-inputs`. They are no part of the key, and no step stores them with it.
 
 **The variables handed over may hold no cloud key.** The file `tofu.auto.tfvars.json` of the custody bundle may hold the cloud key or none, and *ownership-pivot* gives the same result with both. It puts the Sovereign's own key into each variable that carries a cloud key, by the name of the variable (`<provider>_<field>` or `<field>`, with the credential fields of the pack's `profile.yaml`). It never looks for the key by its value. The first key of the first cloud is the one in the Secret `flux-system/cloud-credentials`. The first key of a further cloud is taken from its variables when they hold one, and otherwise from the same Secret in the first region of that cloud, so the API of that region must answer. A key is whole only when it has every field that the pack's `profile.yaml` requires. When the variables of any run hold one part of a key and not the other, the cutover stops before its first sub-step, and the message names the file and the missing part: hand over again from the parent, with the whole key in that file or with none. A file that holds only a project or a region holds no key. When a unit ran in another project than the installation's own, it gets the own one, and the evidence of the step names the unit and the variable. A module that takes a key pair for its object storage gets the one of `flux-system/object-storage` when the file holds none. When the step says that no place holds a whole cloud key, no one of the three places the message names holds the whole key, and the message ends with the parts that are missing. When it says that the variables hold a bootstrap credential in another variable, a value of the first key stands in a variable that is not named for it, and the step plans nothing.
 
-The step compares each state in the bucket with the one it was handed. Where the bucket holds the same lineage and serial with other resources, the step stops and pushes nothing over it. No normal run makes such a state. Keep the object, find out who wrote it, and compare it with the file of the custody bundle before anything is removed.
+The step compares each state in the bucket with the one it was handed. Where the bucket holds the same lineage and serial with other resources, the step stops and pushes nothing over it. No normal run makes such a state. Keep the object, find out who wrote it, and compare it with the file of the custody bundle before anything is removed. The bundle is there as long as the cutover is not complete.
+
+**The archive on its way.** The parent sends the archive at the hand-over and again, with growing pauses, until the Sovereign confirms it, also after a restart of the parent. `archiveDelivery` in the parent's answer for the deployment says how it stands: `waiting` holds the Sovereign's last answer, `confirmedAt` the end. `releasedFromParent: true` ends it as well: the Sovereign refuses its parent for good (from *access-revoke* on) and needs no archive any more. A send that is not confirmed replaces no release token, so the one the Sovereign holds stays valid for its *release-call*. Nobody starts the sending by hand. After the cutover the CronJob `cloud-key-replacement` removes the used bundle and writes `custodyBundleDeletedAt` in place of `custodyBundleDeletionOwed`.
 
 **An older parent.** A new Sovereign still sends `cloudCredentialRevoked: true` in the body of the release call, because an older parent refuses the call without it, and adds `credential=adopted` to the address. An older parent ignores the address part and logs the release with that field, which is not true: the key was kept. A parent that knows it writes `credentialAdopted: true` on the record. An older parent also reports no comparison, so the key counts as shared.
 
@@ -1464,6 +1483,7 @@ Then run the hand-over again: the step goes on from where it stopped and sets `r
 - the link to the access key page of the cloud, the numbered steps and the form for the new key, where a new key settles it;
 - "You can delete the old key now", with the last four characters of its id, only after every reader runs on the new key (`cloudKey.replacedAt`) and never for a key that is marked as shared, at the moment the page is read. It comes only where the cloud did not let the Sovereign end the key. Delete nothing at the cloud before this line is there;
 - "Nothing else uses the old key: end it for me", for the reason `use-unreadable`: the cloud does not tell when the old key was last used, so the Sovereign asks. After the click it goes on by itself: it switches the key off once its other checks are met and deletes it after at least seven days. Nobody goes to the cloud for it;
+- for the reason `cloud-not-measured` only the sentence that the old key stays valid for now and that nothing is asked (section 2.37, "A cloud that was not measured");
 - "Check now", which starts one run of the CronJob `catalyst/cloud-key-replacement`. It also runs by itself every ten minutes.
 
 *The question.* The create form and the form for a new key ask "Is this key used by anything else?". Only "No" lets the Sovereign replace that key by itself and end it. With "Yes" or "I do not know" it never ends the key. If a key turns out to be used elsewhere, the owner says so under Settings; for that key this cannot be taken back.
@@ -1648,7 +1668,16 @@ A create request may ask that the Sovereign stands complete for some hours befor
 
 **When the status was emptied after *parent-release* had ended,** the engine writes `custodyHolder: self` again from the ended Job, repeats neither that step nor *ownership-pivot*, and goes on with *egress-block-test*. The console names the Sovereign as the holder of its custody as before. The other facts of the two steps (`pivot.*`, `release.*`) do not come back. One of them is needed later: a rotation of the cloud key stops with "the status holds no pivot.bootstrapSecretKeys". It holds names and no secret: a JSON object from each credential field of the provider pack to its key in the Secret `flux-system/cloud-credentials`, as the pack's `main.tf` writes them. Write it back by hand before the rotation.
 
-**When *egress-block-test* was killed while it held the network closed,** the engine opens every region itself, each with its own attempts, and goes on after a restart until each is read back as open. The key `egressHoldRegionsLeft` of the status ConfigMap names the regions that are left (`primary` is the engine's own); it is empty once all are open. While the step runs it names every region of the proof. A region that stays in it after the step has ended does not answer: look at that region's API server, the reason of each attempt is in the log of catalyst-api.
+**When *egress-block-test* was killed while it held the network closed,** the engine opens every region itself, each with its own attempts, and goes on after a restart until each is read back as open. Two keys of the status ConfigMap, which `GET /api/v1/sovereign/cutover/status` returns under `raw`, say how far it is, at the latest one minute after the step's end:
+
+| Key | What it says |
+|---|---|
+| `egressHoldRegionsLeft` | The regions that are left; `primary` is the engine's own. Empty once all are open. While the step runs it names every region of the proof |
+| `egressHoldRegionsLeftWhy` | For each region that is left, what the last attempt failed with, for example `<region>: ... connection refused`. Empty while the step runs and once all are open |
+
+A region that stays there does not let the engine in: put right what the second key names, the engine goes on by itself. `further-regions-not-measured` in place of a region means that the list of the further regions could not be read. It stands in the Secret `cutover-secondary-kubeconfigs`, from which the step has its access to them too, and the reason says what is wrong with it; once it can be read, the regions in it are opened. A list that cannot be read is never taken for an empty one: no new proof begins then, and in the proof a region whose HelmReleases or Kustomizations cannot be read counts as failed.
+
+**When the Pod of the step was ended and the next one cannot start,** for example because no node has room for it, the engine waits three minutes for that Pod, not for the end of the step's time. Then it removes the step's Job, opens the regions, and the step fails; `lastError` names the Pod and why it did not start. Put that right and start the cutover again (`POST /api/v1/sovereign/cutover/start`).
 
 ### 2.32 The gate's own mailbox, and part two of a judgment
 
@@ -1792,9 +1821,41 @@ Read its state in the ConfigMap `catalyst/self-sovereign-cutover-status`:
 | `cloudKey.nextAttemptAt`, `cloudKey.attempts` | When it tries again; the pause doubles from ten minutes to six hours |
 | `cloudKey.replacedAt`, `.firstKeyDisabledAt`, `.firstKeyEndedAt` | When every reader was on the new key, and when the old one was switched off and deleted |
 
-**The two waits.** The old key is switched off after `CLOUD_KEY_QUIET_HOURS` (24 or more) without a use that the cloud reports, and after every region has a whole backup made with the new key. It is deleted after `CLOUD_KEY_DISABLED_DAYS` (7 or more) in which it was switched off and every reader ran. Both are settings of the variables document; a lower value is refused. On a pack whose delay in reporting the last use was not measured yet, the old key is not switched off at all, and the notice says `use-unreadable` when that has lasted long.
+**The two waits.** The old key is switched off after `CLOUD_KEY_QUIET_HOURS` (24 or more) without a use that the cloud reports, and after every region has a whole backup made with the new key. It is deleted after `CLOUD_KEY_DISABLED_DAYS` (7 or more) in which it was switched off and every reader ran. Both are settings of the variables document; a lower value is refused. The delay with which the cloud reports a use is added to the first; it stands in the pack's profile.
 
-**When something stops while the old key is switched off**, start one run with `kubectl -n catalyst create job cloud-key-replacement-manual-$(date -u +%s) --from=cronjob/cloud-key-replacement`. It looks at every reader and switches the old key on again when one misses it. The runs that follow do the same without a hand.
+**A cloud that was not measured.** The old key is switched off only by a record of a measurement of this very cloud: `spec.identity.ownKey.measured` in `infra/providers/<pack>/profile.yaml`. The record counts when it is whole and names
+
+- this pack (`pack`),
+- the address of the identity service that this Sovereign's own key works with (`address`),
+- the three kinds of call with which the last use was measured (`calls`: `identity`, `machines`, `storage`), and
+- the form that the release knows (`version: 2`).
+
+A record of another pack or of another address is refused. So is one without `version`, the older form: it names no cloud, and the cloud is to be measured again. Then every reader still moves to the first new key, the old key stays valid, and `cloudKey.notice` says `cloud-not-measured` with what is missing. A key that was already switched off is switched on again. The monthly change rests: it makes no new key, because the one before could not be ended. The owner has nothing to do and cannot lift it, and nothing promises that such a record will come: a measurement may also find that the cloud does not allow it (`caller: false`).
+
+**Measure a cloud.** This is done once for each identity address, outside any installation. It takes about two days: for each of the three kinds of call it uses a key for 40 minutes and then leaves it alone for at least six hours, twice.
+
+1. In an account that carries no installation make a user that nothing else uses, with two keys, both made now and for this. One signs the calls and is never changed; the other one is used, switched off and deleted. The user needs the rights for its own keys and one read of each kind (for `aws` see `infra/providers/aws/README.md`). Never take the key of an installation, of a person, or one that is shared.
+2. Put both keys into a file that only you can read. The mark says what the key is used by and names it by its id; the command refuses a key without a mark, with another use, or with the id of another key, before it calls the cloud:
+
+   ```json
+   {"signer":   {"credentials": {}, "mark": {"usedBy": "measurement", "keyId": "<its id>"}},
+    "measured": {"credentials": {}, "mark": {"usedBy": "measurement", "keyId": "<its id>"}}}
+   ```
+
+   `credentials` holds the pack's credential fields: for `aws` `aws_access_key` and `aws_secret_key`; for `huawei` `access_key`, `secret_key`, `project_id`, `region`, where the installation needs them `cloud_api_domain` and `cloud_api_insecure_tls`, and `cloud_auth_url`, the identity address of the cloud.
+3. At the root of the repository build the two programs, `(cd core/cmd/sovereign-ops && go build -o "$OUT/sovereign-ops" .)` and `(cd products/catalyst/bootstrap/api && go build -o "$OUT/provider-identity" ./cmd/provider-identity)`, and run it first with `--dry-run`:
+
+   ```bash
+   "$OUT/sovereign-ops" measure-cloud-key --provider <pack> --pack infra/providers/<pack> \
+     --provider-identity "$OUT/provider-identity" --dry-run < "$KEY_FILE"
+   ```
+
+   It changes nothing and does not use the second key. It reads that the user holds exactly the two keys and that the cloud reports no use of the second one, makes one call of each kind with the first one, and says what a measurement would do. When it ends with exit 0, run the same command without `--dry-run`.
+4. Exit 0: the last line begins with `measured:`. Put it as it is into `spec.identity.ownKey` of the pack's profile, in a pull request of its own. `caller: false` means that the cloud's identity address does not publish the calls. For a pack with `ownKey.api: none` whose address does publish them, the output names the two changes that belong into the same pull request. An address that belongs to one installation is not published: such a record goes into the pack in that installation's own Git and not into this repository.
+5. Any other exit: nothing is recorded. The key that signs is unchanged. The measured key, where it still exists, is switched on again and stays, and a key that the command made is deleted; the output says which. Stop the command with an interrupt, never harder, so that it can do this. If an error names a key that is left, its last four characters are there; look at that key at the cloud before the next run, which needs a new second key.
+6. Delete the user and the file.
+
+**When something stops while the old key is switched off**, start one run with `kubectl -n catalyst create job cloud-key-replacement-manual-$(date -u +%s) --from=cronjob/cloud-key-replacement`. It looks at every reader and switches the old key on again when one misses it, and also when it cannot read what the pack says about this cloud. The runs that follow do the same without a hand.
 
 **A run that waits for one node.** `cloudKey.notice` with the reason `reader-held` names it. Repair what the detail says; the next run goes on. Do not end a key at the cloud by hand while `cloudKey.replacedAt` is empty.
 
@@ -4113,8 +4174,8 @@ The controller tests only a Machine of class virtual machine or host, in phase `
 
 ### 13.5 Kill and re-arm
 
-- A sovereign-admin of tier admin or owner kills a scope with `POST /api/v1/sovereigns/{id}/test-scopes/{namespace}/{name}/kill`. The route records the request in the audit stream, then writes its time to the annotation `machines.openova.io/kill-requested-at`. The controller deletes the Jobs and egress policies of every unfinished run of the scope, the runs end `Killed`, and `status.killedAt` holds the time. A run made while the scope is killed ends `Killed` without a Job.
-- The kill holds until a Git commit sets `spec.rearmAfter` to a time later than the kill and that time has passed. The annotation is the only field the route writes, and Git never sets it: Flux would replace the route's value with the Git value at the next reconcile.
+- A sovereign-admin of tier admin or owner kills a scope with `POST /api/v1/sovereigns/{id}/test-scopes/{namespace}/{name}/kill`. The route records the request in the audit stream, then writes its time to `status.killedAt` of the scope. The controller deletes the Jobs and egress policies of every unfinished run of the scope, and the runs end `Killed`. A run made while the scope is killed ends `Killed` without a Job.
+- The kill holds until a Git commit sets `spec.rearmAfter` to a time later than the kill and that time has passed. `status.killedAt` is the only field the route writes, through the status subresource, and Flux never writes it, so no reconcile takes a kill back. A recorded time later than the request is kept.
 - One test run is cancelled by setting `spec.cancelRequested` of the MachineRun. The kill route is the only route that stops test runs: the cancellation route of the run routes serves patch runs only.
 
 ### 13.6 Proof and known limits
@@ -4282,6 +4343,313 @@ The order is fixed: the target is stopped (`StoppingTarget`), the source gets it
 - **After the end.** The landed server is not taken over into the machines that the Sovereign manages (MIG-G08), nothing removes the source, and no route deletes a `Migration`, so its plan, maps and source object cannot be deleted through the API.
 
 **No measured run**, from [`docs/ledger/gates.yaml`](ledger/gates.yaml): MIG-G01, MIG-G02, MIG-G09 and MIG-G10 have a test and are `expected-fail`; MIG-G03 to MIG-G08 and MIG-G11 are `not-built`. No copy speed, no downtime and no rollback time has been measured, so promise none to an Organization.
+
+---
+
+## §16 — One server that exists already
+
+A machine its owner has already, for example one strong server, can carry a
+whole Sovereign: control plane, worker and every part of the kit. No cloud is
+asked for anything. The provider pack `given-server` does it: its module plans the
+first-boot document and makes no resource (`infra/providers/given-server`), its
+adapter reaches the machine over SSH, and the first-boot program does every
+change on it (`core/cmd/sovereign-ops/internal/firstboot/machine.go`, contract
+`core/cmd/sovereign-ops/internal/firstboot/given-machine.schema.json`).
+
+**What works today:** the actions on the machine (16.3) and the pack with tests
+against a stand-in machine. No real server has been installed with it. One thing
+is missing before the console can: the engine does not yet hand the planned
+document to the adapter, so an installation ends before anything on the server is
+changed. On an arm64 server the installation ends at the first
+look until the node content is built for arm64.
+
+### 16.1 What one machine means
+
+- **When the machine is lost, the installation is lost up to its last backup.**
+  The same is true when a data disk without a mirror is lost. There is no second
+  machine that takes over. Keep the backups outside the machine.
+- **An object store outside the machine is required.** The backups, the archives
+  of every database, the snapshots of the cluster's state and the images of the
+  registry lie there. The console and the API refuse an installation without one.
+  The kit's own store lies on the same disks and has no key per purpose yet, so
+  it serves none of them. Make a bucket and a key that reaches only this bucket.
+- Two named disks are not a mirror: the first holds the control plane's store
+  and the images, the second the Pods' files and the volumes. Losing either one
+  is a loss. For a mirror let the disk controller make one and name its disk.
+- The volumes of the Applications are logical volumes in the LVM volume group
+  `kube-data`. The storage driver of the pack makes, grows and removes them; it
+  does not make the group, and `machine-prepare` does not make it yet either:
+  the partition it mounts for the volumes stays empty. Make the group on a disk
+  of its own before the first boot
+  (`vgcreate kube-data /dev/disk/by-id/<the empty disk>`); without it every claim
+  stays Pending. A disk joins it later with `vgextend`, while the volumes are in
+  use.
+- A restart of the machine is an outage of the whole installation.
+- Some kernels have no WireGuard. One machine sends nothing to another one, so
+  this is stated and not refused. A second machine cannot join while it is so.
+- The machine's own firewall must be off, because it removes the rules of the
+  cluster's network. **The network in front of the machine is then the only
+  guard:** admit 80 and 443, port 53 (TCP and UDP) only when the installation
+  answers for its own DNS zone, and SSH from your own addresses. Close the rest;
+  6443 above all.
+
+### 16.2 The plan
+
+The pack writes the plan from the owner's answers (16.5). By hand it is:
+
+```json
+{
+  "installation": "0123456789abcdef",
+  "architecture": "arm64",
+  "nodeIP": "192.0.2.10",
+  "clusterCIDR": "10.42.0.0/16",
+  "serviceCIDR": "10.96.0.0/16",
+  "disks": ["/dev/disk/by-id/nvme-EXAMPLE"],
+  "nameServers": ["192.0.2.53"],
+  "selinuxPermissive": false,
+  "minimum": {"cpus": 16, "memoryMiB": 65536, "rootGiB": 60, "disksGiB": 500}
+}
+```
+
+`installation` is the id of the deployment: a machine that carries another one is
+refused, so two installations are never laid over each other. The numbers of
+`minimum` are an example. Name each disk as
+`ls -l /dev/disk/by-id` shows it: a name like `/dev/sdb` can mean another disk
+after a restart and is refused. A name of `/dev/disk/by-path` is taken too, but
+it names the slot and not the disk: use it only for a disk without an
+identifier. `clusterCIDR` and `serviceCIDR` must not meet each other nor any
+network the machine reaches. The plan holds no secret.
+
+### 16.3 Look, prepare, remove
+
+Put only the program on the machine first (`/usr/local/bin/sovereign-ops`), not
+the node content: its files would count as an earlier cluster. Run as root:
+
+```bash
+sovereign-ops firstboot machine-check --plan plan.json
+sovereign-ops firstboot machine-prepare --plan plan.json
+sovereign-ops firstboot machine-content --want <version> --layer-sha256 <sum> < layer.tar.gz
+sovereign-ops firstboot run --document-file=- < document
+sovereign-ops firstboot machine-remove --installation=<id>
+sovereign-ops firstboot machine-remove --installation=<id> --erase-data
+```
+
+`<id>` is the `installation` of the plan.
+
+**`machine-check` changes nothing.** It names every reason at once, each with
+the act that repairs it:
+
+| Looked at | Refused when |
+|---|---|
+| Earlier cluster | Another cluster, or what is left of one, is on the machine; or a file of yours lies where the installation puts its own, for example your own `helm` |
+| Places | `/var`, `/var/lib`, `/opt` or a data folder is a link |
+| Architecture | It is not the plan's, or the memory pages are not 4096 bytes |
+| Control groups | Version 1, and the boot menu is not understood: the entry that starts by default must start the kernel and the kernel line that run now; a controller is switched off |
+| Kernel modules | One the network or the container runtime needs is missing |
+| Security module | SELinux enforces, and the plan does not allow `selinuxPermissive` |
+| Firewall | `firewalld`, `ufw` or `nftables` runs, or would after a restart |
+| Programs, time | A program is missing; no time service keeps the clock |
+| Name and address | The host name cannot name a node; the address is not the machine's |
+| Networks | A network of the cluster meets an address or a route of the machine, perhaps the one you come in by; the refusal names two that are free |
+| Mount table | `/etc/fstab` or the list of mounts cannot be read. Or something of yours is mounted at a data folder or below it (`/var/lib/rancher`, `/var/lib/kubelet`, `/opt/local-path-provisioner`), or would be at the next start: a mount, a line of `/etc/fstab`, a mount or automount unit of systemd. The installation puts its own disks there. Take yours out, or give it another folder |
+| Name servers | None is usable, one does not answer, or one lies in the cluster's networks |
+| Room, ports | Less than `minimum`; another program listens on a port of the cluster |
+| Disks | Not named by a lasting name, not whole, in use, with partitions, not empty, under 100 GiB |
+| Record | It is that of another machine; a removal has begun here and has not ended |
+
+"Empty" is read, not assumed: the first and the last 64 MiB and 64 places
+between them must all be zero. It is no proof that no byte is anywhere on the
+disk. Name only a disk you do not need.
+
+Where NetworkManager runs, the check says under `network-cards` that it will be
+told to leave every card alone whose name begins with `cilium` or `lxc`, also one
+of yours such as `lxcbr0`. The cards it leaves alone already stay so.
+
+**`machine-prepare` looks again** and changes something only when nothing is
+refused. It writes each change into `/var/lib/catalyst/firstboot/machine.json`
+before it makes it. When a run breaks off, run it again: it goes on where it
+stopped. Two runs at once are not possible, the first boot (`run`) counts as one:
+the second one is refused. The last line is one of two:
+
+- `restart-needed`: the machine ran control groups version 1. Restart it once,
+  then run the same command again. The new boot menu was taken only because the
+  entry that starts by default differs from the running kernel line in the one
+  added word. If it differs in another word, the run is refused before anything
+  is changed and names the word: write it into `GRUB_CMDLINE_LINUX` in
+  `/etc/default/grub`.
+- `ready`: the first boot can run. It refuses a machine that is not ready.
+
+**`machine-content`** lays the k3s program, its images and the tools of the node
+content onto a prepared machine. The version is marked last and only when the
+whole layer had the sum. While the cluster runs it changes nothing, and it
+refuses another version. **`run`** is the first boot. Started again it skips the
+steps that ended.
+
+**One refusal comes only after the cluster is up**, from the Plan
+`node-ssh-trust` and not from `machine-check`: "the node's owner has a setting of
+his own for signing in with certificates". The machine's SSH server has a
+`TrustedUserCAKeys` or an `AuthorizedPrincipalsFile` of yours, and the platform's
+would take its place and could lock out everybody who signs in by it. Nothing of
+SSH was changed; the refusal names the file, the line and the value. Give these
+people another way in first, for example the authority as a line
+`cert-authority <its public key>` in the `authorized_keys` of each login, try it,
+and then take the setting out. A setting that stands only on the command line of
+the SSH server is not seen.
+
+The old boot menu and the old `/etc/fstab` stay beside the new ones, with the
+ending `.before-kube` (`.before-kube-2` when that name was taken). A machine that
+does not start is repaired from its console with them. A removal deletes them.
+
+If a data disk is missing at a start, the machine still starts and k3s does not:
+it never writes into the empty folder on the system disk instead.
+
+### 16.4 What a removal leaves
+
+`machine-remove` stops the cluster and ends its containers, takes every mount
+away before it deletes anything, deletes what the cluster made, puts the owner's
+files and settings back and looks once more. It fails and names what is left when
+anything is. Run it again after a run that broke off.
+
+- **Name the installation: `--installation=<id>`.** The pack always does. What the
+  program answers when the name is missing or wrong, and nothing is removed then:
+
+  | Call | Answer |
+  |---|---|
+  | `--erase-data` without `--installation` | `the machine carries the installation "<id>" and the call names none, so nothing was removed`. The finding `installation` holds the call that erases it: use it only when that is the installation you mean |
+  | `--installation` with nothing in it, for example a variable that is not set | `--installation is empty, so nothing was removed: name the installation that may be removed` |
+  | The id of another installation | `the machine carries the installation "<id>", not "<the one you named>", so nothing was removed` |
+
+  Without `--erase-data` the name may be missing: the program then removes the
+  installation it finds, says which one, and keeps the data. A record of an older
+  program can hold no installation; `machine-remove --erase-data` is then the call.
+- **Without `--erase-data`** the volumes of the Applications stay on their disk,
+  untouched (file system `kube-volumes`). The record stays too, and names the
+  disk and what proves it. **The key of the secret store stays in `/var/lib/catalyst/seal`: save it
+  with the data, without it nobody can open that store.** The control plane's store and the images are deleted. A new installation
+  is refused while kept data is there.
+- **With `--erase-data`** the installation's own disks are written with zeros and
+  are empty again, and the key of the secret store is deleted. This cannot be undone and can take hours on a large disk.
+  Before the first write the program proves that the disk is the one it prepared:
+  the machine's identity, what the disk itself says it is, the identifier of the
+  partition table and those of the file systems must be the ones in the record. A
+  disk that differs in one of them is not touched, also when it is empty; the
+  answer says what differs and what you can do, for example the command with which
+  you erase it yourself. The same holds for each partition. It may hold the file
+  system the record names, or zeros. Everything else is yours, and nothing on that
+  disk is written: another file system, data that has no name (an encrypted volume
+  without a header, a raw store), a partition that cannot be read, and a file
+  system of this program that was mounted before the record says it is made. A
+  large partition is not read whole: the program looks at the first and the last
+  64 MiB and at 64 places of 1 MiB between. Once the erase of a disk has begun,
+  it looks only at the first 16 MiB of each partition of that disk whose file system
+  it had made, also of one the zeros have not reached yet, because the
+  installation's own data can still lie behind them.
+  **Data that has no name and lies only between these places is not seen, and is
+  lost.** A repeated `machine-prepare` looks in the same way before it formats.
+  The program can also refuse a state it left itself: after a power cut or a disk
+  error inside a step of the erase, or when `machine-prepare` was ended inside a
+  format. Nothing is written then. When nothing on the disk is needed, unmount
+  its partitions, erase it yourself with `blkdiscard --zeroout <disk>` and do what
+  the refusal says next. At a terminal `blkdiscard` refuses a disk that still has a
+  partition table (measured on a real disk): add `--force` then; never do that
+  when it says that the disk is in use, because `--force` switches that check off too.
+  **`--erase-data` erases every disk of the installation, not only the one the
+  refusal names.** When another disk holds data you need, run `machine-remove`
+  without `--erase-data` after the erase by hand: that keeps the other disk's data.
+  A disk without an identity of its own (no serial number, no WWID) cannot be told,
+  empty, from another one. When `machine-remove` refuses such a disk while it still
+  removes the cluster, an erase by hand does not help: take the disk out of the
+  machine and run `machine-remove` again. The program has no other way on there.
+  It writes the zeros over the whole of each given disk, which took about 24
+  minutes for 500 GB on a test machine. It does so in steps of at most 1 GiB, and
+  keeps the disk open for itself alone from the proof to the last step: a disk that
+  is mounted, is swap or carries another device (a volume group, an array) is
+  refused, and nobody can mount it or a partition of it meanwhile. A program that
+  has the raw disk open without claiming it, for example `dd` or a virtual machine
+  that was given the disk, is not seen: end it first.
+  `machine-prepare` does not hold the disk: `sfdisk` and `mkfs.ext4` open it by its
+  name right after the look, so do not change or use the disk while it runs.
+  Before each step it proves the disk again: which one it is, its table, what is on
+  its partitions, and that nobody uses it in one of these ways. When one of these changed it writes
+  nothing more and says how far it came; what was written until then is gone. When the run
+  is ended (Ctrl-C, `kill`, or the end of its terminal unless it was started with
+  `nohup`), the step that has begun is ended, about three seconds on that machine,
+  and nothing is written after it. An SSH command without a terminal is not ended
+  with its connection: use `ssh -t`. The next run looks at the disk again and
+  starts the zeros from the beginning, on the same disk and on no other. The
+  tokens and values of the first boot are deleted before the first zero is written.
+  The removal takes the program's own file away too, so a later preparation needs
+  the program laid onto the machine again.
+- **No removal erases the volume group `kube-data`, also not with `--erase-data`.** You
+  made it by hand on a disk that is not in the plan (16.1), so the program neither
+  looks at that disk nor names it. The volumes the storage driver made for the
+  Applications are still on it. When nothing on it is needed any more, take the group
+  away yourself: `vgremove kube-data`, then `pvremove` for each of its disks. That
+  does not write zeros over the data.
+- The last line says "nothing of the cluster is left" only when that is so. A
+  finding `left` names what this program did not take away or put back: your own
+  files in root's home and the SSH trust (both below), a disk
+  that is gone, a boot menu that could not be written (the machine then starts as
+  it runs), or `/etc/apt/apt.conf.d/20auto-upgrades` on a machine that an older
+  program prepared. The cluster switches the machine's own updates off in that
+  file, and the removal puts back what was there before.
+- A removal that has begun has to end: until its last line begins with `removed`
+  no preparation and no first boot is accepted.
+- Kernel modules, kernel settings and the network's policy routes (`ip rule`)
+  stay until the next restart. When the machine has no program `tc`, the
+  network's filters on its card stay until then as well. When the kernel line was
+  changed, the old one is used again only after a restart.
+- The two scripts of k3s (`k3s-killall.sh`, `k3s-uninstall.sh`) are deleted and
+  never run, because they also delete what is yours: network namespaces named
+  `cni-...`, packet rules named `CNI-...`, the routes a Tailscale client
+  announces. Do not run them yourself either.
+- **Your files in root's home stay** (`/root/.kube`, helm's folders). Only what the
+  first boot is known to have made there is deleted. What stays is named under
+  `left`; nothing has to be done about it.
+- **The trust for the platform's SSH keys stays**, because it may be the way you
+  come in at this moment. A finding `left` names its files, the line in
+  `/etc/ssh/sshd_config` and the logins. Make sure of another way in first, then
+  take them out as the finding says, run `sshd -t`, and reload the SSH server only
+  when it names no fault.
+- `/var/log/cloud-init-output.log` stays when the machine had one before, with
+  the lines of the first boot in it.
+- A machine without a record is left alone: this program changed nothing there.
+
+### 16.5 From the console: what the owner gives
+
+| Field | What to give |
+|---|---|
+| Address | The IPv4 address the parent reaches; `:port` when SSH does not listen on 22 |
+| Host key | On the server's own console: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, the part `SHA256:...`. Another key ends the run: nothing is accepted at first sight |
+| User, key | `root`, or a user with `sudo` without a password. A key made for this only, without a passphrase. Take it off the server after the installation |
+| Disks | One or two empty ones, `ls -l /dev/disk/by-id` |
+| Object store | Required: address, region, bucket and keys of a store **outside** the server, for the backups, the database archives and the images (16.1) |
+
+- **The key is written nowhere.** It stays in the memory of the parent's API until
+  the installation is handed over or the API restarts, because a retry needs it.
+  After that a removal asks for it again. A janitor that was switched to delete
+  (`CATALYST_JANITOR_DESTRUCTIVE=true`) can use it meanwhile to take a failed
+  installation off the server. The keys of
+  the object store are kept as every pack keeps a cloud's keys: in the variables
+  and the state of the deployment at the parent.
+- **When the run says that the server needs a restart:** restart it, wait until it
+  answers, then `POST /api/v1/deployments/{id}/phases/tofu-apply/retry`. The same
+  call finishes a run that broke off. It takes no new key: when the parent's API
+  was restarted in between, end the deployment and create it again.
+- **A wipe keeps the data.** It takes the cluster off and leaves the volumes and
+  the key of the secret store. The last lines name them. To erase them, bring the
+  program onto the server and run
+  `sovereign-ops firstboot machine-remove --installation=<id> --erase-data` with the
+  id of the deployment; the last lines hold the call. Until then the server takes
+  no new installation.
+- **A wipe that cannot finish forgets nothing.** When the server does not answer,
+  the key is missing or something is left, the parent keeps the deployment's
+  record, state and name: repair the cause and ask for the wipe again. It needs
+  the server's key and, after a restart of the parent, the object store's two
+  keys as well. Another address or host key than the recorded one is refused.
+- **Encryption between nodes** is off only when the machine's kernel has no
+  WireGuard: the first boot writes that one word for the one node. Every other
+  installation keeps it on.
 
 ---
 

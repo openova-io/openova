@@ -32,7 +32,7 @@
 #       policy text the self-initialisation writes; the second is
 #       `secrets-mount sys/mounts/secret` with a kv version 2 payload;
 #   C8  SEC-192 (shell, yq and jq): the default renders exactly nine producer
-#       identities: catalyst-api, whose policy has create + update on its five
+#       identities: catalyst-api, whose policy has create + update on its seven
 #       patterns and read + delete on their metadata and no read of a value,
 #       and whose role binds the catalyst-api service account with audience
 #       openbao, sso-bridge (SEC-344), the same on +/shared/sso-oidc/e1 for
@@ -379,7 +379,8 @@ for f in default nocapi; do
   check "C1 policy external-secrets-read ($f): reads sso/, catalyst/ and the apps prefix, denied the hand-over archive, its index and the parts below it, and catalyst/tofu/" \
     same_policy "$TMP/$f.yaml" external-secrets-read "$TMP/want-es-read.hcl"
 done
-producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'axon/sa/axon/model-credential/*' \
+producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'catalyst-system/sa/catalyst-api-cutover-driver/install-keys-*' \
+  'axon/sa/axon/model-credential/*' \
   'machine-ops/sa/+/enrol-*' 'vm-migration-system/sa/vm-migration-worker/source-*' '+/shared/user-*' '+/shared/model-key-*' > "$TMP/want-capi.hcl"
 producer_text '+/shared/binding-*' 'pack-x/sa/probe/binding-x/e1' > "$TMP/want-binding.hcl"
 producer_text '+/shared/sso-oidc/e1' > "$TMP/want-sso.hcl"
@@ -400,7 +401,7 @@ path "mounted/metadata/axon/sa/axon/model-credential/*" {
 EOF
 "${R[@]}" --set-json 'producers=[{"name":"binding","serviceAccount":"binding-producer","namespace":"pack-x","paths":["+/shared/binding-*","pack-x/sa/probe/binding-x/e1"]}]' > "$TMP/binding.yaml"
 "${R[@]}" --set-json 'producers=[]' > "$TMP/noproducer.yaml"
-check "C8 producer-catalyst-api: create + update on its six patterns, read + delete on their metadata, update on their destroy/ (INF-460), no read" \
+check "C8 producer-catalyst-api: create + update on its seven patterns, read + delete on their metadata, update on their destroy/ (INF-460), no read" \
   same_policy "$TMP/default.yaml" producer-catalyst-api "$TMP/want-capi.hcl"
 check "C8 role producer-catalyst-api binds catalyst-api-cutover-driver of catalyst-system, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-catalyst-api '{"audience":"openbao","bound_service_account_names":["catalyst-api-cutover-driver"],"bound_service_account_namespaces":["catalyst-system"],"max_ttl":"1h","policies":["producer-catalyst-api"],"ttl":"15m"}'
@@ -487,7 +488,7 @@ path "secret/data/catalyst/tofu-phase0-archive" {
   capabilities = ["read"]
 }
 path "secret/metadata/catalyst/tofu-phase0-archive" {
-  capabilities = ["read", "delete"]
+  capabilities = ["read", "list", "delete"]
 }
 path "secret/data/catalyst/tofu-phase0-archive/*" {
   capabilities = ["read"]

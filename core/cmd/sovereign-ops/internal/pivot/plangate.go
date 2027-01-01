@@ -124,6 +124,10 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 	if err != nil {
 		return "", nil, err
 	}
+	vars, err = p.asClosed(nil, vars)
+	if err != nil {
+		return "", nil, err
+	}
 	if err := p.initPack(ctx, dir, vars); err != nil {
 		return "", nil, err
 	}

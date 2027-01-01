@@ -67,6 +67,9 @@ type boot struct {
 	sealOpened bool
 
 	nodeIP, nodeExternalIP string
+
+	// docBody reads the document from a file or the standard input.
+	docBody func() ([]byte, error)
 }
 
 type step struct {
@@ -407,7 +410,12 @@ func (b *boot) k3s(ctx context.Context) error {
 		" --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h" +
 		" --tls-san=" + v("sovereign_fqdn") + " --tls-san=" + ip + " --tls-san=" + ext + " --node-label catalyst.openova.io/role=control-plane --node-label openova.io/region=" + v("region_canonical_label") +
 		" --agent-token=" + v("k3s_agent_token") + " " + k3sArgs(b.v) + " " + gates + "--write-kubeconfig-mode=0600"
-	env := []string{"INSTALL_K3S_VERSION=" + v("k3s_version"), "K3S_TOKEN=" + v("k3s_server_token"), "INSTALL_K3S_EXEC=" + exec}
+	// The installer's own step for the package k3s-selinux ends the boot on a
+	// distribution of the RPM family whose container-selinux is older than the
+	// package asks for. No machine of a Sovereign enforces SELinux: a cloud's
+	// Ubuntu has none, and machine-prepare refuses an enforcing machine or makes
+	// it permissive by its owner's word. So the policy package is never needed.
+	env := []string{"INSTALL_K3S_VERSION=" + v("k3s_version"), "K3S_TOKEN=" + v("k3s_server_token"), "INSTALL_K3S_EXEC=" + exec, "INSTALL_K3S_SKIP_SELINUX_RPM=true"}
 	err := b.retry(ctx, 5, func(i int) time.Duration { return time.Duration(i*10) * time.Second }, func() error {
 		if err := b.fetch(ctx, "k3s-install", strings.ReplaceAll(v("k3s_version"), "+", "-"), catalystDir+"/k3s-install.sh", "https://get.k3s.io"); err != nil {
 			return err
@@ -526,7 +534,15 @@ func (b *boot) cilium(ctx context.Context) error {
 		return func() error { _, err := b.r.Run(ctx, c); return err }
 	}
 	try := func(f func() error) error { return b.retry(ctx, 5, every(10*time.Second), f) }
-	err := try(func() error {
+	install := []string{"upgrade", "--install", "cilium", "cilium/cilium", "--version", "1.20.4", "-n", "kube-system", "-f", b.path(catalystDir + "/cilium-values.yaml")}
+	plain, err := b.withoutEncryption(ctx)
+	if err != nil {
+		return b.fail(ctx, "cilium-bootstrap-FAILED", err)
+	}
+	if plain {
+		install = append(install, "--set", "encryption.enabled=false")
+	}
+	err = try(func() error {
 		script, err := b.r.Run(ctx, Cmd{Name: "curl", Args: []string{"-sSL", "https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3"}, Capture: true})
 		if err != nil {
 			return err
@@ -536,7 +552,7 @@ func (b *boot) cilium(ctx context.Context) error {
 	})
 	for _, c := range []Cmd{
 		{Name: "helm", Args: []string{"repo", "add", "cilium", "https://helm.cilium.io/"}, Env: env},
-		{Name: "helm", Args: []string{"upgrade", "--install", "cilium", "cilium/cilium", "--version", "1.20.4", "-n", "kube-system", "-f", b.path(catalystDir + "/cilium-values.yaml")}, Env: env},
+		{Name: "helm", Args: install, Env: env},
 		{Name: "kubectl", Args: []string{"--kubeconfig=" + b.path(k3sKubeconfig), "-n", "kube-system", "rollout", "status", "ds/cilium", "--timeout=240s"}},
 	} {
 		if err == nil {
@@ -547,6 +563,41 @@ func (b *boot) cilium(ctx context.Context) error {
 		return b.fail(ctx, "cilium-bootstrap-FAILED", err)
 	}
 	return nil
+}
+
+// ciliumMachineValues is the ConfigMap the kit's release bp-cilium reads its
+// optional values from. The pack of a given machine leaves it out of Git,
+// because its one value is a fact of the machine's kernel, as the entries of
+// sovereign-variables are facts of the installation.
+const ciliumMachineValues = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cilium-mesh-values
+  namespace: flux-system
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  values.yaml: |
+    cilium:
+      encryption:
+        enabled: false
+`
+
+// withoutEncryption tells whether the network agent must run without the
+// encryption between nodes: only on a machine its owner gave whose kernel has
+// no module for it. That machine is the whole cluster, so no traffic between
+// nodes exists. On every other node the agent keeps it, and a kernel without
+// the module fails there as before.
+func (b *boot) withoutEncryption(ctx context.Context) (bool, error) {
+	given, err := b.givenMachine()
+	if err != nil || !given {
+		return false, err
+	}
+	if _, err := b.r.Run(ctx, Cmd{Name: "modprobe", Args: []string{"-n", "-q", "wireguard"}}); err == nil {
+		return false, nil
+	}
+	b.logf("[cilium] this kernel has no wireguard module: one machine, no traffic between nodes, encryption off")
+	return true, nil
 }
 
 // providerID runs the pack's provider-ID items; like today they are best effort.
@@ -649,6 +700,15 @@ func (b *boot) variables(ctx context.Context) error {
 	if err == nil {
 		err = b.apply(ctx, "-n", "flux-system", "create", "secret", "generic", "release-signing-key", "--from-file=cosign.pub="+keyFile)
 	}
+	// Before Flux knows its source, so that the first installation of the kit's
+	// network release already finds it.
+	plain := false
+	if err == nil {
+		plain, err = b.withoutEncryption(ctx)
+	}
+	if err == nil && plain {
+		_, err = b.kubectl(ctx, []byte(ciliumMachineValues), false, "apply", "-f", "-")
+	}
 	if err == nil {
 		_, err = b.kubectl(ctx, nil, false, "apply", "-f", filepath.Join(dir, "flux-bootstrap.yaml"))
 	}
@@ -696,6 +756,11 @@ func (b *boot) snapshotTimer(ctx context.Context) error {
 // cloudShred removes the user data cloud-init keeps, as today's
 // `find /var/lib/cloud -maxdepth 3` does, and switches cloud-init off.
 func (b *boot) cloudShred(_ context.Context) error {
+	// A machine its owner gave got nothing from cloud-init for this boot: its
+	// user data and its cloud-init are the owner's.
+	if given, err := b.givenMachine(); err != nil || given {
+		return err
+	}
 	base := b.path("/var/lib/cloud")
 	err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {

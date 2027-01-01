@@ -377,8 +377,8 @@ func newRegistryFixture(t *testing.T) (*gateFixture, func(region string) bool) {
 	primary, follower := factsRegion(t, "t99-a", "1"), factsRegion(t, "t99-b", "2")
 	fx.h.k8sCache = newK8sCacheWithClusters(t, map[string]*dynamicfake.FakeDynamicClient{id: primary, id + "-" + gateFollowerRegion: follower})
 	fx.h.suppressPostHandoverHooks = false
-	fx.h.clusterMeshAttemptTimeout = time.Millisecond // each pass of the mesh loop ends at once: never meshed
-	t.Cleanup(func() { stopLinkLoops(t, fx.h) })
+	fx.h.clusterMeshRetryInitialBackoff = time.Hour // the mesh loop makes one attempt: never meshed
+	endLoopsWithTest(t, fx.h)
 
 	// The primary region's own releases wait for what the registry brings, so
 	// it never becomes ready here and the gate behind its watch is not reached.

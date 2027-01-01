@@ -47,6 +47,8 @@ data:
   CLOUD_CREDENTIAL_ROTATION_SCHEDULE: '0 2 1 * *'
   CLOUD_CREDENTIAL_ROTATION_NONCE: ''
   GITOPS_REPO_URL: http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack
+  BACKUP_HR_SUSPEND: kit-value
+  CILIUM_AGENT_MEMORY_LIMIT: kit-value
   CILIUM_CLUSTERMESH_PROXY_ENABLED: kit-value
   CILIUM_CLUSTERMESH_PROXY_PORT: kit-value
   CILIUM_GATEWAY_HOSTNETWORK_ENABLED: kit-value
@@ -90,6 +92,7 @@ data:
   REGION_CLOUD_ROUTES: kit-value
   REGION_NODE_AUTOSCALER: kit-value
   REGION_POD_CIDR: kit-value
+  SEAWEEDFS_LOGIN_SECRET: kit-value
   SECONDARY_EDGE_SUSPEND: kit-value
   SECONDARY_HR_SUSPEND: kit-value
   SOVEREIGN_BCP_TOPOLOGY: kit-value

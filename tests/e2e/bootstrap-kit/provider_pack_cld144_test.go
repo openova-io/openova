@@ -205,10 +205,11 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	tree := ppRead(t)
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
-		"aws":     {"ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-aws-ebs-csi", "HelmRelease flux-system/bp-cluster-autoscaler-aws", "HelmRepository flux-system/bp-aws-ebs-csi", "HelmRepository flux-system/bp-cluster-autoscaler-aws"},
-		"hetzner": {"ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi", "HelmRepository flux-system/bp-hcloud-ccm", "HelmRepository flux-system/bp-hcloud-csi"},
-		"huawei":  {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi", "HelmRepository flux-system/bp-huawei-cloud-controller", "HelmRepository flux-system/bp-huawei-evs-csi"},
-		"local":   {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-vm-migration"},
+		"aws":          {"ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-aws-ebs-csi", "HelmRelease flux-system/bp-cluster-autoscaler-aws", "HelmRepository flux-system/bp-aws-ebs-csi", "HelmRepository flux-system/bp-cluster-autoscaler-aws"},
+		"given-server": {"HelmRelease flux-system/lvm-localpv", "HelmRepository flux-system/bp-lvm-localpv"},
+		"hetzner":      {"ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi", "HelmRepository flux-system/bp-hcloud-ccm", "HelmRepository flux-system/bp-hcloud-csi"},
+		"huawei":       {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi", "HelmRepository flux-system/bp-huawei-cloud-controller", "HelmRepository flux-system/bp-huawei-evs-csi"},
+		"local":        {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-vm-migration"},
 	}
 	for pack, ids := range want {
 		docs, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsNone)
@@ -257,7 +258,7 @@ func TestProviderPack_FailsClosed(t *testing.T) {
 			t.Errorf("%s: %d objects, err %v; want no object and an error naming %q", name, len(docs), err, c.want)
 		}
 	}
-	for _, pack := range []string{"hetzner", "huawei", "local"} {
+	for _, pack := range []string{"given-server", "hetzner", "huawei", "local"} {
 		if _, err := ppFluxBuild(ppMem(t, tree), ppKeyPath(t, spec, "./"+ppProviders+"/"+pack), components, types.LoadRestrictionsNone); err != nil {
 			t.Errorf("the overlay %s: %v", pack, err)
 		}
@@ -622,7 +623,7 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 	if p := ppOverlayProblems(tree); len(p) != 0 {
 		t.Errorf("the overlays of this repository: %q", p)
 	}
-	for _, f := range []string{"55a-bp-hcloud-csi.yaml", "55b-bp-huawei-evs-csi.yaml", "55d-bp-aws-ebs-csi.yaml"} {
+	for _, f := range []string{"55a-bp-hcloud-csi.yaml", "55b-bp-huawei-evs-csi.yaml", "55d-bp-aws-ebs-csi.yaml", "55f-bp-lvm-localpv.yaml"} {
 		docs, err := ppReadDocs(tree, ppKit+"/"+f)
 		if err != nil || len(docs) != 1 {
 			t.Fatalf("%s: %v", f, err)
@@ -847,7 +848,7 @@ func TestProviderPack_OverlaySubstitution(t *testing.T) {
 			vars[k] = v
 		}
 	}
-	for _, pack := range []string{"hetzner", "huawei", "local"} {
+	for _, pack := range []string{"given-server", "hetzner", "huawei", "local"} {
 		docs, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsNone)
 		if err != nil {
 			t.Fatalf("%s: %v", pack, err)

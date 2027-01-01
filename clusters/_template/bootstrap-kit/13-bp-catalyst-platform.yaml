@@ -1980,7 +1980,7 @@ spec:
       useStaging: ${WILDCARD_CERT_USE_STAGING:-false}
     # ─── Self-Sovereignty cutover auto-fire (North Star — decouple from QA) ──
     # fireCutoverOnHandover — when true, the Sovereign's child catalyst-api
-    # auto-fires the 8-step self-sovereignty cutover engine the instant
+    # auto-fires the self-sovereignty cutover engine the instant
     # handover seals the tofu-phase0-archive (CATALYST_FIRE_CUTOVER_ON_HANDOVER,
     # #4061). Default-OFF (production posture — the cutover is a DELIBERATE
     # BSS-menu "Achieve True Sovereignty" action). Flipped to true via the
@@ -2016,15 +2016,17 @@ spec:
       # #4971 — keep catalyst-api OFF the driverless control-plane node on every
       # fresh Sovereign. catalyst-api mounts two RWO Huawei-EVS PVCs whose CSI
       # node-plugin (evs.csi.huaweicloud.com) runs ONLY on workers; with
-      # strategy: Recreate a roll (e.g. cutover step-07's catalyst-api-env-patch)
+      # strategy: Recreate a roll (e.g. the one the cutover's upstream-flip causes)
       # could otherwise place the replacement Pod on the control-plane node,
       # where the EVS volumes can never attach ("CSINode <cp1> does not contain
-      # driver evs.csi.huaweicloud.com") → ContainerCreating deadlock → step-07
-      # times out → cutover wedges (live on a test Sovereign, 2026-07-10). Setting this true
+      # driver evs.csi.huaweicloud.com") → ContainerCreating deadlock → the
+      # step times out → cutover wedges (live on a test Sovereign, 2026-07-10). Setting this true
       # makes the chart emit a hard worker-only nodeAffinity. Sovereign-only:
       # values.yaml defaults it false so mothership / catalyst-zero on contabo is
-      # unaffected.
-      avoidControlPlane: true
+      # unaffected. A pack whose storage driver runs on the control-plane node
+      # too sets the key to "false" in its provider-variables: where that node
+      # is the only one, the API would otherwise be placed nowhere.
+      avoidControlPlane: ${CATALYST_API_AVOID_CONTROL_PLANE:=true}
       # SVC-620: the processor request of the API, by default the chart's (its
       # values.yaml says why it is modest). A pack whose machines cannot spare
       # it sets the key in its provider-variables.

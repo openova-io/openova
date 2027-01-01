@@ -20,6 +20,7 @@ One row for each pack, in the order of the folder names.
 | Pack | Cloud | Lifecycle | Installation document | Regions | Flavors | Module | Overlay | Adapter |
 |---|---|---|---|---|---|---|---|---|
 | aws | Amazon Web Services | `unproven` | not required | 4 | 10 | `infra/providers/aws` | `clusters/_template/providers/aws` | `products/catalyst/bootstrap/api/internal/providers/aws` |
+| given-server | One server of your own | `unproven` | not required | 1 | 1 | `infra/providers/given-server` | `clusters/_template/providers/given-server` | `products/catalyst/bootstrap/api/internal/providers/given-server` |
 | hetzner | Hetzner Cloud | `unproven` | not required | 5 | 20 | `infra/providers/hetzner` | `clusters/_template/providers/hetzner` | `products/catalyst/bootstrap/api/internal/providers/hetzner` |
 | huawei | Huawei Cloud Stack | `unproven` | required | from the installation | from the installation | `infra/providers/huawei` | `clusters/_template/providers/huawei` | `products/catalyst/bootstrap/api/internal/providers/huawei` |
 | local | Local machines | `unproven` | not required | 1 | 2 | `infra/providers/local` | `clusters/_template/providers/local` | `products/catalyst/bootstrap/api/internal/providers/local` |
@@ -50,6 +51,32 @@ One row for each pack, in the order of the folder names.
 | profile.yaml | spec.capabilities.multiCloudRegion | `false` |
 | profile.yaml | spec.day2.contracts | - |
 
+## Pack given-server
+
+| File | Field | Value |
+|---|---|---|
+| pack.yaml | spec.contractVersion | `1` |
+| pack.yaml | spec.charts | `lvm-localpv` |
+| pack.yaml | spec.tofuProviders | `registry.opentofu.org/hashicorp/random` |
+| pack.yaml | spec.leakTokens | `given-server` |
+| profile.yaml | spec.contractVersion | `1` |
+| profile.yaml | spec.requiresInstallation | not set |
+| profile.yaml | spec.credentials.source | `user` |
+| profile.yaml | spec.credentials.fields | `server_address` (not secret, required), `server_host_key` (not secret, required), `server_user` (not secret, optional), `server_key` (secret, required), `server_disks` (not secret, required), `server_node_ip` (not secret, optional), `server_name_servers` (not secret, optional), `server_selinux_permissive` (not secret, optional), `server_pod_cidr` (not secret, optional), `server_service_cidr` (not secret, optional), `object_storage_endpoint` (not secret, required), `object_storage_region` (not secret, required), `object_storage_bucket` (not secret, required), `object_storage_access_key` (secret, required), `object_storage_secret_key` (secret, required) |
+| profile.yaml | spec.compute.image | - |
+| profile.yaml | spec.compute.defaults | control plane `whole-server`, worker `whole-server` |
+| profile.yaml | spec.compute.minWorkerCount | `0` |
+| profile.yaml | spec.compute.minimumFlavor | not set |
+| profile.yaml | spec.storage.defaultClass | `lvm-data` |
+| profile.yaml | spec.storage.driver | `local.csi.openebs.io` |
+| profile.yaml | spec.objectStorage.checksumAlgorithm | - |
+| profile.yaml | spec.network.loadBalancer.mode | `external-hostport` |
+| profile.yaml | spec.seal.kind | `static-node-file` |
+| profile.yaml | spec.bootstrap.userDataLimitBytes | `0` |
+| profile.yaml | spec.capabilities.multiRegion | `false` |
+| profile.yaml | spec.capabilities.multiCloudRegion | `false` |
+| profile.yaml | spec.day2.contracts | - |
+
 ## Pack hetzner
 
 | File | Field | Value |
@@ -69,7 +96,7 @@ One row for each pack, in the order of the folder names.
 | profile.yaml | spec.storage.defaultClass | `hcloud-volumes` |
 | profile.yaml | spec.storage.driver | `csi.hetzner.cloud` |
 | profile.yaml | spec.objectStorage.checksumAlgorithm | `CRC32` |
-| profile.yaml | spec.network.loadBalancer.mode | `controller` |
+| profile.yaml | spec.network.loadBalancer.mode | `external-hostport` |
 | profile.yaml | spec.seal.kind | `static-node-file` |
 | profile.yaml | spec.bootstrap.userDataLimitBytes | `32768` |
 | profile.yaml | spec.capabilities.multiRegion | `false` |
@@ -139,6 +166,7 @@ A pack whose profile lists no region has no row here; see the column Regions of 
 | aws | `eu-central-1` | Europe (Frankfurt) | Frankfurt, Germany | `eu-central-1a`, `eu-central-1b`, `eu-central-1c` | `eu-central-1a` |
 | aws | `eu-west-1` | Europe (Ireland) | Dublin, Ireland | `eu-west-1a`, `eu-west-1b`, `eu-west-1c` | `eu-west-1a` |
 | aws | `me-central-1` | Middle East (UAE) | United Arab Emirates | `me-central-1a`, `me-central-1b`, `me-central-1c` | `me-central-1a` |
+| given-server | `site-1` | Where the server stands | Where the server stands | `site-1a` | `site-1a` |
 | hetzner | `fsn1` | FSN1 | Falkenstein, Germany | `fsn1` | `fsn1` |
 | hetzner | `nbg1` | NBG1 | Nuremberg, Germany | `nbg1` | `nbg1` |
 | hetzner | `hel1` | HEL1 | Helsinki, Finland | `hel1` | `hel1` |
@@ -165,6 +193,7 @@ Price: for display only; the billing engine keeps the price book.
 | aws | `r6i.2xlarge` | 8 | 64 | `control-plane`, `worker` | every region | 0.504 USD per hour |
 | aws | `m7i-flex.large` | 2 | 8 | `control-plane`, `worker` | every region | 0.09576 USD per hour |
 | aws | `c7i-flex.large` | 2 | 4 | `worker` | every region | 0.08479 USD per hour |
+| given-server | `whole-server` | 16 | 64 | `control-plane`, `worker` | every region | - |
 | hetzner | `cx23` | 2 | 4 | `control-plane`, `worker` | every region | 3.99 EUR per month |
 | hetzner | `cx33` | 4 | 8 | `control-plane`, `worker` | every region | 6.49 EUR per month |
 | hetzner | `cx43` | 8 | 16 | `control-plane`, `worker` | every region | 11.99 EUR per month |

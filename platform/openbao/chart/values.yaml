@@ -516,7 +516,10 @@ gitClients:
 # An area that needs a producer adds its entry in its own package.
 #   catalyst-api  the service account of the catalyst-api Deployment
 #                 (products/catalyst/chart): the robot tokens it reads back
-#                 under its own subtree (policy workload), the simulation back
+#                 under its own subtree (policy workload), there too the keys
+#                 given for an installation or a wipe until that work has ended
+#                 (SEC-654; a parent whose catalyst-api runs in another
+#                 namespace names that namespace here), the simulation back
 #                 end's model credential, the enrolment credential of a
 #                 machine in the subtree of the runner account of its
 #                 namespace, machine-ops/sa/mr-<namespace>/ (INF-460), migration
@@ -576,6 +579,7 @@ producers:
     namespace: catalyst-system
     paths:
       - "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"
+      - "catalyst-system/sa/catalyst-api-cutover-driver/install-keys-*"
       - "axon/sa/axon/model-credential/*"
       - "machine-ops/sa/+/enrol-*"
       - "vm-migration-system/sa/vm-migration-worker/source-*"

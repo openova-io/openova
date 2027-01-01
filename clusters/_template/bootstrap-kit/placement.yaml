@@ -154,6 +154,8 @@ spec:
        namespace: kube-system, justification: "HOST-MINIMUM — AWS cloud controller; the provider ID, addresses and zone of the nodes, no Service controller"}
     - {file: 55f-bp-cluster-autoscaler-aws.yaml, hr: bp-cluster-autoscaler-aws, vcluster: host, target: host,
        namespace: kube-system, justification: "HOST-MINIMUM — AWS node autoscaler; it reads the host's Pods and Nodes and sizes the node pools with bounds"}
+    - {file: 55f-bp-lvm-localpv.yaml, hr: lvm-localpv, vcluster: host, target: host,
+       namespace: kube-system, justification: "HOST-MINIMUM §4 — LVM LocalPV block storage on the machine's own disks; the default StorageClass where a pack's region is one machine it was given"}
     - {file: 60-bp-vcluster-helmrepo.yaml, hr: bp-vcluster-helmrepo, vcluster: host, target: host,
        namespace: flux-system, justification: "HOST-MINIMUM §4 — vCluster chart source (org-controller per-Organization vClusters)"}
     - {file: 62-bp-continuum.yaml, hr: bp-continuum, vcluster: host, target: host,

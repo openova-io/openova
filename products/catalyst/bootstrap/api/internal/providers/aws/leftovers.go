@@ -80,8 +80,30 @@ type sweep struct {
 type resource struct {
 	id, name string
 	tags     map[string]string
+	arn      string // of an item of the load balancing
+	network  string // the network that an internet gateway is attached to
+	busy     string // why a sweep must not ask for its deletion yet
 
 	free bool
+}
+
+// deploymentTagKey is the key of the tag that holds the deployment id.
+func deploymentTagKey(creds providers.ProviderCreds) string {
+	return cmp.Or(creds.Get("tag_key_prefix"), defaultNaming) + "/deployment"
+}
+
+// deploymentNamePrefix is what the names of a deployment's items begin with.
+func deploymentNamePrefix(creds providers.ProviderCreds, fqdn, id string) string {
+	return cmp.Or(creds.Get("resource_name_prefix"), defaultNaming) + "-" + strings.ReplaceAll(fqdn, ".", "-") + "-" + shortID(id)
+}
+
+// label is the id with the name, where the id does not end in it.
+func (r resource) label() string {
+	name := cmp.Or(r.name, r.tags["Name"])
+	if name == "" || strings.HasSuffix(r.id, name) {
+		return r.id
+	}
+	return r.id + " (" + name + ")"
 }
 
 // ListLeftovers implements providers.LeftoverLister.
@@ -93,12 +115,10 @@ func (p *Provider) ListLeftovers(ctx context.Context, spec providers.LeftoverSpe
 	if err != nil {
 		return nil, fmt.Errorf("aws leftovers: %w", err)
 	}
-	naming := func(key string) string { return cmp.Or(spec.Creds.Get(key), defaultNaming) }
 	s := sweep{
 		p: p, creds: c, region: spec.CloudRegion, deploymentID: spec.DeploymentID,
-		tagKey: naming("tag_key_prefix") + "/deployment",
-		namePrefix: naming("resource_name_prefix") + "-" + strings.ReplaceAll(spec.SovereignFQDN, ".", "-") +
-			"-" + spec.DeploymentID[:8],
+		tagKey:     deploymentTagKey(spec.Creds),
+		namePrefix: deploymentNamePrefix(spec.Creds, spec.SovereignFQDN, spec.DeploymentID),
 	}
 	kinds := []struct {
 		name  string
@@ -110,8 +130,8 @@ func (p *Provider) ListLeftovers(ctx context.Context, spec providers.LeftoverSpe
 		{name: "volumes", list: s.volumes, note: "disks that are in no use and name no deployment"},
 		{name: "snapshots", list: s.ec2("DescribeSnapshots", "snapshotSet/item", "snapshotId", "", "", "", "Owner.1=self")},
 		{name: "addresses", list: s.addresses, quota: [2]string{"ec2", "L-0263D0A3"}, note: "addresses that are in no use and carry no deployment tag"},
-		{name: "load_balancers", list: s.balancing(elbVersion, "DescribeLoadBalancers", "LoadBalancers", "LoadBalancerName", "LoadBalancerArn", "ResourceArn")},
-		{name: "target_groups", list: s.balancing(elbVersion, "DescribeTargetGroups", "TargetGroups", "TargetGroupName", "TargetGroupArn", "ResourceArn")},
+		{name: "load_balancers", list: s.loadBalancers},
+		{name: "target_groups", list: s.targetGroups},
 		{name: "classic_load_balancers", list: s.balancing(classicVersion, "DescribeLoadBalancers", "LoadBalancerDescriptions", "LoadBalancerName", "LoadBalancerName", "LoadBalancerName")},
 		{name: "networks", list: s.ec2("DescribeVpcs", "vpcSet/item", "vpcId", "", "", "", ""), quota: [2]string{"vpc", "L-F678F1CE"}},
 		{name: "security_groups", list: s.ec2("DescribeSecurityGroups", "securityGroupInfo/item", "groupId", "groupName", "", "", "")},
@@ -161,15 +181,11 @@ func (s sweep) judge(kind string, found []resource) (providers.LeftoverKind, err
 			return k, fmt.Errorf("aws leftovers: list %s: the answer names the item %q twice or without an id", kind, r.id)
 		}
 		seen[r.id] = true
-		label, name := r.id, cmp.Or(r.name, r.tags["Name"])
-		if name != "" && !strings.HasSuffix(r.id, name) {
-			label += " (" + name + ")"
-		}
 		switch {
-		case r.tags[s.tagKey] == s.deploymentID || s.ownsName(name):
-			k.Leftovers = append(k.Leftovers, label)
+		case r.tags[s.tagKey] == s.deploymentID || s.ownsName(cmp.Or(r.name, r.tags["Name"])):
+			k.Leftovers = append(k.Leftovers, r.label())
 		case r.free:
-			k.NotCounted = append(k.NotCounted, label)
+			k.NotCounted = append(k.NotCounted, r.label())
 		}
 	}
 	sort.Strings(k.Leftovers)
@@ -177,8 +193,9 @@ func (s sweep) judge(kind string, found []resource) (providers.LeftoverKind, err
 	return k, nil
 }
 
+// ownsName says whether name is the deployment's. Without a prefix none is.
 func (s sweep) ownsName(name string) bool {
-	return name == s.namePrefix || strings.HasPrefix(name, s.namePrefix+"-")
+	return s.namePrefix != "" && (name == s.namePrefix || strings.HasPrefix(name, s.namePrefix+"-"))
 }
 
 // join lists several calls as one kind.
@@ -201,7 +218,7 @@ const onePage = "one page"
 
 // ec2 lists one kind of the compute service. items is the path of the items in
 // the answer; id, name and state are paths in an item (empty: none); an item
-// in the state gone no longer exists. extra is a further parameter or onePage.
+// in the state gone (several: "a|b") no longer exists. extra is a further parameter or onePage.
 func (s sweep) ec2(action, items, id, name, state, gone, extra string) func(context.Context) ([]resource, error) {
 	return func(ctx context.Context) ([]resource, error) {
 		found, err := s.ec2Items(ctx, action, items, extra)
@@ -210,10 +227,10 @@ func (s sweep) ec2(action, items, id, name, state, gone, extra string) func(cont
 		}
 		var out []resource
 		for _, it := range found {
-			if gone != "" && it.text(state) == gone {
+			if gone != "" && slices.Contains(strings.Split(gone, "|"), it.text(state)) {
 				continue
 			}
-			out = append(out, resource{id: it.text(id), name: it.text(name), tags: it.tags("tagSet/item", "key", "value")})
+			out = append(out, resource{id: it.text(id), name: it.text(name), tags: it.tags("tagSet/item", "key", "value"), network: it.text("attachmentSet/item/vpcId")})
 		}
 		return out, nil
 	}
@@ -241,7 +258,12 @@ func (s sweep) volumes(ctx context.Context) ([]resource, error) {
 	for _, it := range found {
 		tags := it.tags("tagSet/item", "key", "value")
 		tags[s.tagKey] = cmp.Or(tags[s.tagKey], tags[volumeDeploymentTag])
-		out = append(out, resource{id: it.text("volumeId"), tags: tags, free: tags[s.tagKey] == "" && it.text("status") == "available"})
+		r := resource{id: it.text("volumeId"), tags: tags}
+		if state := it.text("status"); state != volumeFree {
+			r.busy = "its state is " + state
+		}
+		r.free = tags[s.tagKey] == "" && r.busy == ""
+		out = append(out, r)
 	}
 	return out, nil
 }
@@ -256,6 +278,15 @@ func (s sweep) addresses(ctx context.Context) ([]resource, error) {
 		out = append(out, resource{id: it.text("allocationId"), tags: it.tags("tagSet/item", "key", "value"), free: it.text("associationId") == ""})
 	}
 	return out, nil
+}
+
+func (s sweep) loadBalancers(ctx context.Context) ([]resource, error) {
+	return s.balancing(elbVersion, "DescribeLoadBalancers", "LoadBalancers", "LoadBalancerName", "LoadBalancerArn", "ResourceArn")(ctx)
+}
+
+// targetGroups lists what the load balancers send to.
+func (s sweep) targetGroups(ctx context.Context) ([]resource, error) {
+	return s.balancing(elbVersion, "DescribeTargetGroups", "TargetGroups", "TargetGroupName", "TargetGroupArn", "ResourceArn")(ctx)
 }
 
 // balancing lists one kind of the load balancers' service with its tags. list is
@@ -290,7 +321,7 @@ func (s sweep) balancing(version, action, list, name, key, tagged string) func(c
 				if !ok {
 					return nil, fmt.Errorf("%s: the answer lacks the tags of %q", c, it.text(key))
 				}
-				out = append(out, resource{id: it.text(name), tags: t})
+				out = append(out, resource{id: it.text(name), arn: it.text(key), tags: t})
 			}
 		}
 		return out, nil
@@ -372,13 +403,7 @@ func (s sweep) buckets(ctx context.Context) ([]resource, error) {
 // s3 sends one signed read of the object storage. none is true when the cloud
 // answers with the error code absent, which says that there is nothing to read.
 func (s sweep) s3(ctx context.Context, action, path string, q url.Values, root, absent string) (answer node, none bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, leftoverEndpoint(s3Service, s.region)+path, nil)
-	if err != nil {
-		return node{}, false, fmt.Errorf("s3:%s: %w", action, err)
-	}
-	req.URL.RawQuery = canonicalQuery(q.Encode())
-	req.Header.Set("X-Amz-Content-Sha256", hexSHA256(nil))
-	status, body, err := s.send(req, nil, s3Service, s.region)
+	status, body, err := s.s3Send(ctx, http.MethodGet, path, q, nil)
 	if err != nil {
 		return node{}, false, fmt.Errorf("s3:%s: %w", action, err)
 	}
@@ -393,6 +418,20 @@ func (s sweep) s3(ctx context.Context, action, path string, q url.Values, root, 
 		return node{}, false, fmt.Errorf("s3:%s: %w", action, err)
 	}
 	return answer, false, nil
+}
+
+// s3Send sends one signed call to the object storage.
+func (s sweep) s3Send(ctx context.Context, method, path string, q url.Values, body []byte) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, leftoverEndpoint(s3Service, s.region)+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.URL.RawQuery = canonicalQuery(q.Encode())
+	req.Header.Set("X-Amz-Content-Sha256", hexSHA256(body))
+	if body != nil {
+		req.Header.Set("X-Amz-Checksum-Sha256", checksum(body))
+	}
+	return s.send(req, body, s3Service, s.region)
 }
 
 // quota reads the number that the account may hold of one kind.
