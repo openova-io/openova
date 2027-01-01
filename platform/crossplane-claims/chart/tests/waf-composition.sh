@@ -234,7 +234,7 @@ if [ -n "$twice" ]; then
   exit 1
 fi
 # One entry, one directive: with several in one entry the filter's memory was
-# damaged at some starts (docs/ledger/plan/spikes/NET-626.md).
+# damaged at some starts (platform/crossplane-claims/firewall-filter-measurements.md).
 several="$(yq '[.. | select(has("directives_map")) | .directives_map.default[] | select(test("\n"))] | length' "$CORAZA")"
 if [ "$several" != 0 ]; then
   echo "FAIL: $several entries of the directive list hold more than one directive" >&2

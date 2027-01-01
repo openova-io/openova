@@ -75,7 +75,7 @@ func stats(t *testing.T, admin int) string {
 // answers nobody, with failureMode closed and open, and the proxy says so in
 // words the check looks for. The start is made to fail by a rule the filter
 // cannot read. The crash of the filter in one worker, which NET-626 saw
-// (docs/ledger/plan/spikes/NET-626.md), did not come back with any list tried
+// (platform/crossplane-claims/firewall-filter-measurements.md), did not come back with any list tried
 // here; what a client then gets is in waf_nodes_test.go of the check.
 func TestAFailedStartIsSeen(t *testing.T) {
 	for _, mode := range []string{"closed", "open"} {

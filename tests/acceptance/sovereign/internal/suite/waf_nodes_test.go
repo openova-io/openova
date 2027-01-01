@@ -198,7 +198,7 @@ func TestWAFProofNodesOfNow(t *testing.T) {
 }
 
 // wafStartLine is what Envoy wrote when a worker's copy of the filter did not
-// start (docs/ledger/plan/spikes/NET-626.md; the call that fails is the one of
+// start (platform/crossplane-claims/firewall-filter-measurements.md; the call that fails is the one of
 // tests/waf/front/starts_test.go).
 const wafStartLine = "[critical][wasm] wasm log coraza-filter: proxy_on_configure failed: Uncaught RuntimeError: memory access out of bounds"
 

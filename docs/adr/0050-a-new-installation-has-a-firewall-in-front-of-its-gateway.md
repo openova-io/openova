@@ -126,7 +126,7 @@ What it promises, a setting for each host or path, the contract already gives: `
    A chain of their own that fails open was measured in step 1 and not built: Envoy chooses a chain by the TLS name alone, so it needs a second guard for the `Host`, and it costs 27 to 53 MiB on
    each edge node. The price is stated here: while the filter is crashed on a node, that node's port 443 refuses image pulls too, the pull of a repaired filter included. Step 9 decides with a measurement whether that is acceptable.
    **Fail open would not cover a missing or damaged filter file either:** Envoy refuses the
-   whole listener then ([NET-626](../ledger/plan/spikes/NET-626.md)). So the file is on the edge nodes before the front:
+   whole listener then ([NET-626](../../platform/crossplane-claims/firewall-filter-measurements.md)). So the file is on the edge nodes before the front:
    the kit creates the object only once the DaemonSet that places and checks the file is ready. A listener that already runs keeps running when the file disappears.
 5. **The hosts that take uploads never lose a request to the size limit.** The kit's object gives `requestBody: pass` to the registry, Git, OpenBao, Grafana, the published models and the agents' tools:
    a body of any size passes unread, and the address and the headers are judged. On every other host, watched or blocking, a body over the limit is refused with 413. A sovereign-admin adds a host with one entry.
@@ -219,7 +219,7 @@ console Gateway stays a separate path, with a front of its own. Fail closed at t
 
 ## What step 1 answered, and what stays open
 
-The report is [NET-626](../ledger/plan/spikes/NET-626.md), measured on a build host with the Envoy and the filter the platform pins.
+The report is [NET-626](../../platform/crossplane-claims/firewall-filter-measurements.md), measured on a build host with the Envoy and the filter the platform pins.
 
 - `failureMode: open` passes requests after a crash of the filter, not when its file is missing. Point 4 says so now.
 - A body above the limit was refused in `detect` too, and body reading can be turned off for a host. Point 5 is built on that.
