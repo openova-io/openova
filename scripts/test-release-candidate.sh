@@ -372,7 +372,7 @@ BATCH=1
 (cd "$(dirname "$(readlink -f "$TOOL")")/../tools/guards/cmd/release-cut" && go build -o "$W/release-cut" .) || bad "batch: release-cut does not build"
 pending() { # pending <line>: the image writer holds deploy/pins.yaml = <line> in release/pending
   printf '%s\n' "$1" > "$W/seed/deploy/pins.yaml"
-  "$W/release-cut" hold -repo "$W/seed" -message "deploy: $1 [skip ci]" -- deploy/pins.yaml > /dev/null || bad "batch: the hold failed"
+  "$W/release-cut" hold -workflow .github/workflows/build-app.yaml -source HEAD -repo "$W/seed" -message "deploy: $1 [skip ci]" -- deploy/pins.yaml > /dev/null || bad "batch: the hold failed"
   git -C "$W/seed" checkout -q -- deploy/pins.yaml
 }
 ref() { git -C "$W/work" ls-remote origin "refs/heads/$1" | cut -f1; }

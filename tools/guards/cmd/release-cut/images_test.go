@@ -89,7 +89,7 @@ func TestImagesCountsAPinHeldUntilTheCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, work, imageValues, strings.Replace(string(text), first[:7], later[:7], 1))
-	if code, _, errs := runBuf("hold", "-repo", work, "-message", "deploy: app", "-time", "2026-12-18T02:00:00Z", "--", imageValues); code != 0 {
+	if code, _, errs := runBuf("hold", "-workflow", testWorkflow, "-source", "HEAD", "-repo", work, "-message", "deploy: app", "-time", "2026-12-18T02:00:00Z", "--", imageValues); code != 0 {
 		t.Fatalf("hold: exit %d\n%s", code, errs)
 	}
 	mustGit(t, work, "reset", "--quiet", "--hard")
@@ -107,7 +107,7 @@ func TestImagesReadsTheSourceOfADigest(t *testing.T) {
 	hold := func(digest, at string) {
 		t.Helper()
 		writeFile(t, work, imageValues, "image:\n  repository: ghcr.io/openova-io/openova/app\n  digest: "+digest+"\n")
-		if code, _, errs := runBuf("hold", "-repo", work, "-message", "deploy: app "+digest, "-time", at, "--", imageValues); code != 0 {
+		if code, _, errs := runBuf("hold", "-workflow", testWorkflow, "-source", "HEAD", "-repo", work, "-message", "deploy: app "+digest, "-time", at, "--", imageValues); code != 0 {
 			t.Fatalf("hold: exit %d\n%s", code, errs)
 		}
 		mustGit(t, work, "fetch", "--quiet", "origin")
@@ -156,7 +156,7 @@ func TestImagesReadsTheBuiltCommitNotTheCheckoutOfThePinJob(t *testing.T) {
 				t.Fatalf("the job checked out %s, want %s", head, later)
 			}
 			writeFile(t, job, imageValues, "image:\n  repository: ghcr.io/openova-io/openova/app\n  digest: "+now+"\n")
-			args := append([]string{"hold", "-repo", job, "-message", strings.ReplaceAll(c.message, "%s", built[:7]), "-time", "2026-12-18T02:00:00Z"}, c.source(built)...)
+			args := append([]string{"hold", "-workflow", testWorkflow, "-source", "HEAD", "-repo", job, "-message", strings.ReplaceAll(c.message, "%s", built[:7]), "-time", "2026-12-18T02:00:00Z"}, c.source(built)...)
 			if code, _, errs := runBuf(append(args, "--", imageValues)...); code != 0 {
 				t.Fatalf("hold: exit %d\n%s", code, errs)
 			}
@@ -173,7 +173,7 @@ func TestImagesDoesNotJudgeABuiltCommitItLacks(t *testing.T) {
 	now := "sha256:" + strings.Repeat("b", 64)
 	work, _ := imageRepo(t, "digest: sha256:"+strings.Repeat("a", 64))
 	writeFile(t, work, imageValues, "image:\n  repository: ghcr.io/openova-io/openova/app\n  digest: "+now+"\n")
-	if code, _, errs := runBuf("hold", "-repo", work, "-message", "deploy: bump app image of bp-app to 0000000 [skip ci]", "-time", "2026-12-18T02:00:00Z", "--", imageValues); code != 0 {
+	if code, _, errs := runBuf("hold", "-workflow", testWorkflow, "-source", "HEAD", "-repo", work, "-message", "deploy: bump app image of bp-app to 0000000 [skip ci]", "-time", "2026-12-18T02:00:00Z", "--", imageValues); code != 0 {
 		t.Fatalf("hold: exit %d\n%s", code, errs)
 	}
 	mustGit(t, work, "reset", "--quiet", "--hard")
