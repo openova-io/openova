@@ -14,7 +14,7 @@ import (
 // THE DEFECT IT CLOSES. Both write doors — POST /applications
 // (validateApplicationInstallRequest) and PUT /applications/{name}
 // (validateApplicationUpdateRequest) — checked only `len(regions) >= 1`, for
-// EVERY mode. So `{"mode":"active-hot-standby","regions":["me-east-215-a"]}`
+// EVERY mode. So `{"mode":"active-hot-standby","regions":["region-a"]}`
 // was accepted, persisted, and reported back as a hot-standby Application.
 // Nothing downstream can make that true:
 //
@@ -31,7 +31,7 @@ import (
 // The result was a DR promise that reported success at every layer: HTTP 201,
 // `phase: Ready`, `spec.placement.mode: active-hot-standby` — over one region,
 // with `status.perCluster[0].role: singleton` sitting next to it and no
-// standby anywhere (#6033, measured on hw293). Refs #6033.
+// standby anywhere (#6033). Refs #6033.
 //
 // So the rule fails CLOSED here, where it can still be named, rather than
 // resolving into a silent single-region install. This is NOT a new rule — it
