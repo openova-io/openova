@@ -72,6 +72,13 @@ func TestAFailedChangeStaysOpenAndGoesOutAgain(t *testing.T) {
 		t.Errorf("%d events directly after the failure, want a pause", n)
 	}
 
+	// Meanwhile the owner put wordpress back and took ghost off.
+	if _, err := h.organizations().Change(t.Context(), "t-1", store.Change{Edit: func(o *store.Tenant) error {
+		o.Apps, o.AppStates = []string{"app-wp", "app-my"}, nil
+		return nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	wentOut(t, h, orderRetryAfter)
 	offered(t, h, "failed") // marked for a person until it is in force
 	if got := eventTypes(sent)[3:]; !reflect.DeepEqual(got, []string{"tenant.order_applied"}) {
@@ -143,7 +150,7 @@ func TestAnotherOrderWaitsForThePendingOne(t *testing.T) {
 // proof that the change is in force: the order stays open, and the owner cannot
 // buy the next one.
 func TestAStartDoesNotCloseAPendingChange(t *testing.T) {
-	h, db, _ := changeService(t, ownersOrg())
+	h, db, sent := changeService(t, ownersOrg())
 	offered(t, h, "applying")
 	if _, err := h.organizations().Change(t.Context(), "t-1", store.Change{Edit: func(o *store.Tenant) error {
 		o.ApplyPurchase(o.PendingOrder.Bought) // what LaunchTenant writes
@@ -155,6 +162,12 @@ func TestAStartDoesNotCloseAPendingChange(t *testing.T) {
 	rec := as(t, h, "u-1", "member", http.MethodPost, "/tenant/orgs/t-1/order-check", `{"package_sku":"plan.open","change":{}}`)
 	if rec.Code != http.StatusConflict || decode(t, rec)["error"] != "order-pending" {
 		t.Errorf("the next order = %d %s, want 409 order-pending", rec.Code, rec.Body)
+	}
+	orderEnds(t, h, "ord-2", "the reason")
+	wentOut(t, h, orderRetryAfter)
+	offered(t, h, "failed")
+	if n := len(sent.published); n != 4 {
+		t.Errorf("%d events, want the purchase once more", n)
 	}
 	orderEnds(t, h, "ord-2", "")
 	offered(t, h, "")
