@@ -93,6 +93,32 @@ func TestBeforePublishJudgesTheWholeRelease(t *testing.T) {
 	}
 }
 
+// TestBeforePublishReadsAChartAtItsOwnCommit: a chart is judged at the commit its
+// line names, not at the commit the release is built from: an image that does not
+// exist, named only in the later commit, refuses nothing.
+func TestBeforePublishReadsAChartAtItsOwnCommit(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	repo, named := cutRepo(t, "ghcr.io/fixture/gamma:0.3.0")
+	lib := filepath.Join(repo, "platform", "gamma-lib", "templates", "_pod.tpl")
+	later := strings.Replace(string(readFile(lib)), "fixture/gamma:0.3.0", "fixture/gone:9", 1)
+	if err := os.WriteFile(lib, []byte(later), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	head := repoOf(t, repo)
+	if head == named {
+		t.Fatal("the later commit was not made")
+	}
+	for _, c := range []struct{ name, at, refused string }{{"the named commit", named, ""}, {"the later commit", head, "ghcr.io/fixture/gone:9"}} {
+		reg := registry()
+		delete(reg, "ghcr.io/openova-io/bp-gamma:0.3.0")
+		_, err := mainWith(context.Background(), []string{"--repo", repo, "--commit", head, "--version", "0.0.0", "--before-publish", "bp-gamma 0.3.0 platform/gamma/chart " + c.at},
+			io.Discard, testDeps(reg, filepath.Join(fixture, "charts")))
+		if c.refused == "" && err != nil || c.refused != "" && (err == nil || !strings.Contains(err.Error(), c.refused)) {
+			t.Errorf("%s: got %v, want a refusal that says %q", c.name, err, c.refused)
+		}
+	}
+}
+
 // TestBeforePublishArguments: a line that is no chart of a cut, an output
 // folder and a second mode are refused.
 func TestBeforePublishArguments(t *testing.T) {

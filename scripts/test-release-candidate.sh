@@ -383,6 +383,10 @@ if [ "$(git -C "$W/seed" ls-tree --name-only -r "$P1")" = "pins.jsonl" ]; then o
 RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000000Z run 1 "batch: a cut without a registry refuses to start" cut
 says "batch: names what the cut misses" "missing"
 if [ "$(ref main)" = "$M0" ] && [ "$(rcount)" = "$N0" ] && [ "$(ref release/pending)" = "$P1" ]; then ok "batch: a cut refused at its start writes nothing"; else bad "batch: a refused cut moved main, rc or pending"; fi
+# A guard of the cut reads the held pins from the fetched ref: the tool fetches it, in a clone that lacks it too.
+git -C "$W/work" update-ref -d refs/remotes/origin/release/pending
+RC_COHERENCE_CMD=true RC_CUT_GUARDS="[ \"\$(git rev-parse --verify --quiet refs/remotes/origin/release/pending)\" = $P1 ]" \
+  run 0 "batch: the guards of a cut find the held pins fetched" cut --dry-run --commit "$M0"
 RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000000Z run 0 "batch: a dry run makes and judges the cut's commit" cut --dry-run
 says "batch: a dry run says the pins of the unpushed commit are not measured" "dry run: the commit of the cut is not pushed"
 if [ "$(ref main)" = "$M0" ] && [ "$(ref release/pending)" = "$P1" ]; then ok "batch: a dry run pushes nothing"; else bad "batch: a dry run moved main or pending"; fi
