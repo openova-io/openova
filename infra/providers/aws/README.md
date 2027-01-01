@@ -110,13 +110,13 @@ resources and what the provider calls to create, read back and delete them:
 A node pool with bounds (`day2/nodepool/scaling.tf`, ADR-0068) needs these
 beside them. A Sovereign without such a pool calls two of them, at its wipe:
 `autoscaling:DescribeAutoScalingGroups` and `ec2:DescribeLaunchTemplates`.
-The wipe looks with them for groups and templates that still stand and removes
-them before the machines. An identity without the two ends the wipe not
+The wipe looks with them for groups and templates that still stand, before the
+module's destroy and after it. An identity without the two ends the wipe not
 verified, and the record stays:
 
 - the scaling group: `autoscaling:CreateAutoScalingGroup`,
   `autoscaling:UpdateAutoScalingGroup`, `autoscaling:DeleteAutoScalingGroup`,
-  `autoscaling:SetDesiredCapacity`,
+  `autoscaling:SetDesiredCapacity`, `autoscaling:SetInstanceProtection`,
   `autoscaling:CreateOrUpdateTags`, `autoscaling:DeleteTags`,
   `autoscaling:DescribeAutoScalingGroups`,
   `autoscaling:DescribeScalingActivities`;
@@ -127,7 +127,8 @@ verified, and the record stays:
   `ec2:RunInstances`, `ec2:CreateTags` and `iam:PassRole` on what the template
   names, which the cloud checks when a group takes it;
 - the control plane's role: `iam:GetInstanceProfile`, `iam:PutRolePolicy`,
-  `iam:GetRolePolicy`, `iam:DeleteRolePolicy`: each such pool puts one policy
+  `iam:GetRolePolicy`, `iam:DeleteRolePolicy`, and for the wipe `iam:ListRoles`,
+  `iam:ListRoleTags` and `iam:ListRolePolicies`: each such pool puts one policy
   there, `node-group-<pool>`, with the right to change its own group;
 - once in an account that never had a scaling group:
   `iam:CreateServiceLinkedRole` for `autoscaling.amazonaws.com`.
@@ -140,8 +141,14 @@ refuse bounds too.
 Limits of such pools: the policies of one role hold 10,240 characters
 together, which leaves room for about eight pools with bounds in a region; the
 cloud refuses the next one and the pool's Workspace says so. A pool's machines
-are no part of the bootstrap module, so remove every additional pool, with or
-without bounds, before the installation is wiped.
+are no part of the bootstrap module, so the wipe ends them itself before the
+module's destroy: it takes the policies `node-group-<pool>` from the control
+plane's role, ends the machines and the scaling groups that carry the
+installation's id, and looks again until none is left. It uses the rights listed
+here and no other. When a machine or a group is left, or cannot be read, the
+destroy does not run and the wipe says which; run it again. A key that may not
+read scaling groups does not stop the destroy when no machine is left, but the
+record stays.
 
 For the replacement of its own key the same identity needs six more rights, on
 itself alone (the resource `arn:aws:iam::<account>:user/${aws:username}`):

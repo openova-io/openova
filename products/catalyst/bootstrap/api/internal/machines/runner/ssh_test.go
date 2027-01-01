@@ -48,6 +48,10 @@ type fakeBao struct {
 	enrolAt string
 	query   string
 	roles   []string // the roles logged in at, in order
+	// join is the version joinAt of the join secret of acme/ledger-db-1.
+	join      map[string]string
+	joinAt    string
+	joinReads int
 }
 
 func newFakeBao(t *testing.T) *fakeBao {
@@ -137,6 +141,16 @@ func (b *fakeBao) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out, _ := json.Marshal(map[string]any{"data": map[string]any{"data": data}})
+		_, _ = w.Write(out)
+	case "/v1/mounted/data/machine-ops/sa/mr-acme/enrol-ledger-db-1/j1":
+		b.mu.Lock()
+		b.joinReads++
+		b.mu.Unlock()
+		if r.Header.Get("X-Vault-Token") != "read-token" || r.URL.Query().Get("version") != b.joinAt {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		out, _ := json.Marshal(map[string]any{"data": map[string]any{"data": b.join}})
 		_, _ = w.Write(out)
 	case "/v1/ssh/public_key":
 		_, _ = w.Write(ssh.MarshalAuthorizedKey(b.ca.PublicKey()))

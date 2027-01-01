@@ -46,10 +46,10 @@ var scaleByCommitSteps = [...]string{
 	4:  "the route refuses to remove a pool that still counts replicas: 409 pool-not-empty, the pool's file unchanged",
 	5:  "the route scales the pool to zero replicas: the NodePool and its Workspace stay Synced and Ready, with no node",
 	6:  "the route removes the pool's file with a commit: the NodePool, its Workspace and every node of the pool are gone, and the route lists the pool no more",
-	7:  "where the pack's pools take bounds, the route adds a pool of one replica with the bounds 1 and 2 with one commit: one Ready node",
-	8:  "a load of two Pods that do not fit on one node of the pool takes the pool to two Ready nodes, with no commit",
-	9:  "the load deleted, the pool goes back to one Ready node, with no commit",
-	10: "the namespace of the load is deleted, the route sets the bounds to zero and removes the pool's file: the NodePool, its Workspace and every node of the pool are gone",
+	7:  "where the pack's pools take bounds, the route adds a pool of no replica with the bounds 0 and 2 with one commit: the NodePool and its Workspace Synced and Ready, with no node",
+	8:  "a load of one Pod takes the pool from no node to one Ready node, and a second Pod that refuses the first one's node takes it to two, with no commit",
+	9:  "the load deleted, the pool goes back to no node, with no commit",
+	10: "the namespace of the load is deleted, the route sets the bounds to zero and, once the pool has no node, removes its file: the NodePool, its Workspace and every node of the pool are gone",
 }
 
 type scaleByCommitCheck struct {
@@ -383,9 +383,11 @@ func (w *scaleByCommitWalk) empty(ctx context.Context, ev Evidence) error {
 
 // remove is step 6: the pool's count set to zero when it is not, the file
 // removed through the route, and the wait until the pool is gone. The calls
-// of the route run on past the end of the run's context, for a while.
+// of the route run on past the end of the run's context, for a while. The route
+// refuses to remove a pool whose nodes are still there, so the removal is asked
+// for again until they are drained.
 func (w *scaleByCommitWalk) remove(ctx context.Context, ev Evidence) error {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cldG04Cleanup)
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.g.wait+cldG04Cleanup)
 	defer cancel()
 	p, err := w.listed(cleanup)
 	if err != nil {
@@ -398,13 +400,23 @@ func (w *scaleByCommitWalk) remove(ctx context.Context, ev Evidence) error {
 				return err
 			}
 		}
-		res, err := w.api.Do(cleanup, http.MethodDelete, w.path(), nil)
-		if err != nil {
+		if _, err := poll(cleanup, w.g.wait, w.g.interval, func() (bool, string, error) {
+			res, err := w.api.Do(cleanup, http.MethodDelete, w.path(), nil)
+			if err != nil {
+				return false, "", err
+			}
+			ev["status"] = res.Status
+			said := fmt.Sprintf("DELETE %s answered HTTP %d %s; want 202", w.path(), res.Status, api.Snippet(res.Body))
+			var refusal struct{ Error, Field string }
+			if res.Status == http.StatusConflict && res.JSON(&refusal) == nil && refusal.Error == "pool-not-empty" && refusal.Field == "name" {
+				return false, said, nil
+			}
+			if res.Status != http.StatusAccepted {
+				return false, "", errors.New(said)
+			}
+			return true, "", nil
+		}); err != nil {
 			return err
-		}
-		ev["status"] = res.Status
-		if res.Status != http.StatusAccepted {
-			return fmt.Errorf("DELETE %s answered HTTP %d %s; want 202", w.path(), res.Status, api.Snippet(res.Body))
 		}
 	}
 	if _, err := w.g.await(ctx, w.region, w.pool, 0, "", ev); err != nil {
