@@ -1,5 +1,5 @@
 {
-  "holds": "Every release the kit applies renders at the three value sets of a fresh install; the guards of the rendered kit read this render in $RUNNER_TEMP/kit-render, and its chart dependencies stay in the tree charts",
+  "holds": "Every release the kit applies renders at the value sets of one region, of each of two regions with the database pair on, and of the capabilities a creation may switch on; the guards of the rendered kit read this render in $RUNNER_TEMP/kit-render, and its chart dependencies stay in the tree charts",
   "steps": [
     {
       "name": "the kit at its value sets",
