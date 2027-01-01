@@ -2747,7 +2747,7 @@ if [ "$(printf '%s\n' $c97_seen | sort | paste -sd' ' -)" != "ownership-pivot pa
 fi
 echo "  PASS (ownership-pivot, upstream-flip and parent-release each pass --kubeconfig-dir and mount the optional Secret cutover-secondary-kubeconfigs read-only; CONTROL proves a missing mount is caught)"
 
-echo "[cutover-contract] Case 98: the plan gate of ownership-pivot, and of the rotation of the cloud key, has room for the providers and takes them from the Sovereign's mirror alone"
+echo "[cutover-contract] Case 98: ownership-pivot, the rotation of the cloud key and parent-release's read of the states have room for the providers and take them from the Sovereign's mirror alone"
 # The plan installs the pack's providers: 814 MiB unpacked for the largest pack
 # (DESIGN.md, step 4). In the work volume, in memory, they do not fit, and
 # without a CLI configuration OpenTofu asks the public provider registry. So
@@ -2776,10 +2776,17 @@ c98_rot="$CHART_DIR/../../../clusters/_template/infrastructure/base/credential-r
 printf '%s\n' "$c96_spec" >"$TMP/c98-step.yaml"
 yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec' "$c98_rot" | grep -vx -- --- >"$TMP/c98-cronjob.yaml"
 yq 'select(.kind == "Job") | .spec.template.spec' "$c98_rot" | grep -vx -- --- >"$TMP/c98-job.yaml"
-for c98_what in step cronjob job; do
+# parent-release reads every state in the Sovereign's bucket right before it asks
+# the parent to erase its copy: OpenTofu installs the providers a state names.
+printf '%s\n' "$c96_pr_spec" >"$TMP/c98-release.yaml"
+c98_bucket="--bucket-credentials-secret=flux-system/$(yq '.ownershipPivot.objectStorageSecretName' "$CHART_DIR/values.yaml")"
+for c98_what in step release; do
+  yq '.containers[0].args[]' "$TMP/c98-$c98_what.yaml" | grep_q -xF -- "$c98_bucket" || { echo "FAIL: the $c98_what lacks the argument $c98_bucket: it cannot read the Sovereign's bucket" >&2; exit 1; }
+done
+for c98_what in step cronjob job release; do
   c98_lacks="$(c98_gap "$TMP/c98-$c98_what.yaml")"
   if [ -n "$c98_lacks" ]; then
-    echo "FAIL: the plan gate of the $c98_what lacks $(paste -sd';' - <<<"$c98_lacks")" >&2
+    echo "FAIL: the OpenTofu run of the $c98_what lacks $(paste -sd';' - <<<"$c98_lacks")" >&2
     exit 1
   fi
 done
@@ -2788,6 +2795,8 @@ for c98_ctl in '(.volumes[] | select(.name == "tree") | .emptyDir.medium) = "Mem
   '(.volumes[] | select(.name == "tree") | .emptyDir.sizeLimit) = "512Mi"' 'del(.containers[0].args[] | select(test("tofu-cli-config")))'; do
   yq "$c98_ctl" "$TMP/c98-step.yaml" >"$TMP/c98-ctl.yaml"
   [ -n "$(c98_gap "$TMP/c98-ctl.yaml")" ] || { echo "FAIL: CONTROL — the change $c98_ctl was not caught" >&2; exit 1; }
+  yq "$c98_ctl" "$TMP/c98-release.yaml" >"$TMP/c98-ctl.yaml"
+  [ -n "$(c98_gap "$TMP/c98-ctl.yaml")" ] || { echo "FAIL: CONTROL — the change $c98_ctl of parent-release was not caught" >&2; exit 1; }
 done
 # The configurations are the kit's opentofu-cli-config: the rotation's word for
 # word, the step's with the host of the Sovereign's registry and the contract's
@@ -2803,7 +2812,7 @@ if ! diff -B "$TMP/c98-want" "$TMP/c98-tofurc" >&2 || ! diff -B "$TMP/c98-kit" "
   echo "FAIL: the CLI configuration of the step (first) or of the rotation (second) is not the kit's opentofu-cli-config" >&2
   exit 1
 fi
-echo "  PASS (the step, the CronJob and the Job of the rotation keep the tree on a disk with room for the providers and the secrets in memory; their OpenTofu CLI configuration is the kit's, with the Sovereign's registry alone; CONTROLs prove each part)"
+echo "  PASS (the step, parent-release, the CronJob and the Job of the rotation keep the tree on a disk with room for the providers and the secrets in memory; their OpenTofu CLI configuration is the kit's, with the Sovereign's registry alone; CONTROLs prove each part)"
 
 echo "[cutover-contract] Case 99: parent-release reaches the console API that renews the key of the sessions, and restarts the reader of the published keys alone"
 c99_gap() { # $1 = a render; prints what the step lacks

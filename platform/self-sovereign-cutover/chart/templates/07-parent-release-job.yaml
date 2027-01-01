@@ -17,8 +17,10 @@ records in the cutover's status ConfigMap (release.<name>: done):
                      before is refused in every region.
   release-call       one call to the parent's finalise endpoint with the custody
                      bundle's release token, once every cloud's state is planned
-                     in the own bucket; the custody report is stored in OpenBao
-                     and a key the parent goes on knowing is marked as shared.
+                     and, read again right before the call, in the own bucket
+                     and not older than the bundle's; else ownership-pivot runs
+                     again first. The custody report is stored in OpenBao and a
+                     key the parent goes on knowing is marked as shared.
   custody-proof      the bootstrap key is rejected (mode minted), no account of
                      the parent is left in any region, its report holds nothing
                      and no Secret carries a parent credential. Only then is
@@ -29,7 +31,8 @@ records in the cutover's status ConfigMap (release.<name>: done):
 A failure before release-call leaves the hand-over where it was, and a repeat run continues from the first sub-step that
 does not hold. The step reads the bootstrap cloud key through the API server into memory (the Secret is in flux-system)
 and the peer regions' kubeconfigs from the optional Secret of secondaryRegions.kubeconfigSecretName; every other value
-comes from OpenBao, logged in with the token of audience openbao of the sovereign-ops ServiceAccount (rbac.yaml). Its
+comes from OpenBao, logged in with the token of audience openbao of the sovereign-ops ServiceAccount (rbac.yaml).
+OpenTofu reads the states, as in ownership-pivot, so the bucket's key pair, the volumes and the sizes are that step's. Its
 last line is the result line {"command","result","evidence","error"}; exit 75 means a transient failure.
 */ -}}
 {{- $deadline := add (int .Values.stepTimeouts.parentReleaseSeconds) (int .Values.stepTimeouts.parentReleasePropagateSeconds) }}
@@ -65,9 +68,12 @@ data:
           - parent-release
           - --status-configmap={{ .Values.status.configMapName }}
           - --workdir=/work
+          - --tree-dir=/tree
+          - --tofu-cli-config=/etc/opentofu/cli/.tofurc
           - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr | default (include "ssc.openbao.address" $) }}
           - --openbao-role={{ .Values.ownershipPivot.serviceAccountName }}
           - --openbao-jwt=/var/run/secrets/openbao/token
+          - --bucket-credentials-secret=flux-system/{{ .Values.ownershipPivot.objectStorageSecretName }}
           - --bootstrap-credentials-secret=flux-system/{{ .Values.ownershipPivot.cloudCredentialsSecretName }}
           - --kubeconfig-dir=/secondary-kubeconfigs
           - --peer-kubeconfigs-secret={{ .Values.secondaryRegions.kubeconfigSecretName }}
@@ -75,12 +81,15 @@ data:
           - --propagate-deadline={{ int .Values.stepTimeouts.parentReleasePropagateSeconds }}s
         volumeMounts:
           - {name: work, mountPath: /work}
+          - {name: tree, mountPath: /tree}
+          - {name: tofu-cli, mountPath: /etc/opentofu/cli, readOnly: true}
+          - {name: tofu-oci-login, mountPath: /etc/opentofu/oci, readOnly: true}
           - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
           - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
           - {name: openbao-listener-ca, mountPath: /etc/openbao-listener-ca, readOnly: true}
         resources:
-          requests: { cpu: 50m, memory: 64Mi }
-          limits:   { memory: 256Mi }
+          requests: { cpu: 100m, memory: 512Mi, ephemeral-storage: 1Gi }
+          limits:   { memory: 2Gi }
         securityContext:
           runAsNonRoot: true
           allowPrivilegeEscalation: false
@@ -89,7 +98,10 @@ data:
             drop: ["ALL"]
     volumes:
       - name: work
-        emptyDir: {medium: Memory, sizeLimit: 16Mi}
+        emptyDir: {medium: Memory, sizeLimit: 512Mi}
+      - {name: tree, emptyDir: {sizeLimit: 2Gi}}
+      - {name: tofu-cli, configMap: {name: cutover-step-03x-ownership-pivot, items: [{key: .tofurc, path: .tofurc}]}}
+      - {name: tofu-oci-login, secret: {secretName: {{ (first (.Values.imagePullSecrets | default (list (dict "name" "ghcr-pull")))).name }}, optional: true, items: [{key: .dockerconfigjson, path: config.json}]}}
       - name: openbao-token
         projected:
           sources:
