@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"net"
@@ -98,9 +99,11 @@ func main() {
 		os.Exit(1)
 	}
 	catalogClient := catalog.New(catalogURL)
+	rehearsal := store.NewRehearsal(client, mongoDBName, organizationsDatabase())
 
 	h := &handlers.Handler{
 		Store:           tenantStore,
+		Rehearsal:       rehearsal,
 		JWTSecret:       jwtSecret,
 		Producer:        producer,
 		Catalog:         catalogClient,
@@ -175,11 +178,36 @@ func main() {
 		"nats_enabled", natsConn != nil,
 		"group", "tenant-members-cleanup")
 
+	s.beside(rehearsal.Run)
+
 	if err := <-s.served; err != nil {
 		slog.Error("server error", "error", err)
 		os.Exit(1)
 	}
 }
+
+// organizationsDatabase opens the database that the Organizations move into, nil
+// when the chart gives the service none (chart: organization.yaml volume
+// organizations-db).
+func organizationsDatabase() func() (*sql.DB, error) {
+	d := store.Database{
+		Host:          os.Getenv("ORGANIZATIONS_DB_HOST"),
+		Port:          getEnv("ORGANIZATIONS_DB_PORT", "5432"),
+		Name:          os.Getenv("ORGANIZATIONS_DB_NAME"),
+		CredentialDir: os.Getenv("ORGANIZATIONS_DB_CREDENTIAL_DIR"),
+	}
+	if d.Host == "" || d.Name == "" || d.CredentialDir == "" {
+		return nil
+	}
+	return d.Open
+}
+
+// redeliverFor is how long the broker offers an event again that this service
+// does not take. An image older than the move of the Organizations refuses
+// their events once the records lie in the tables, and it can return at any
+// time; the events must outlast it (docs/adr/0049, "The move of existing
+// records"). The broker itself keeps an event for 14 days.
+const redeliverFor = 72 * time.Hour
 
 // routes is the service's handler: /healthz, the tenant routes and the
 // Organization routes, in the global middleware chain.
@@ -244,6 +272,11 @@ type startup struct {
 	prov, members *events.MultiSubscriber
 }
 
+// beside runs what the service does not wait for: the move of its records is
+// rehearsed once it is ready, and it works on the documents whatever becomes of
+// the rehearsal.
+func (*startup) beside(run func(context.Context)) { go run(context.Background()) }
+
 // start serves handler on ln at once, then binds the provision-events and
 // members-cleanup subscribers to the Organization stream, each waiting on w
 // while the stream is briefly unavailable (as after a node restart), and
@@ -278,6 +311,7 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 			"provision.tenant_failed",
 			"provision.order_ended",
 		},
+		RedeliverFor: redeliverFor,
 	}, w)
 	if err != nil {
 		return s, fmt.Errorf("provision subscriber: %w", err)
@@ -287,9 +321,10 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 	// controller reports the deletion. Separate consumer group so offsets don't contend
 	// with the provision-events subscriber above. See issue #96.
 	s.members, err = events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
-		NATS:       natsConn,
-		Group:      "tenant-members-cleanup",
-		EventTypes: []string{"tenant.deleted"},
+		NATS:         natsConn,
+		Group:        "tenant-members-cleanup",
+		EventTypes:   []string{"tenant.deleted"},
+		RedeliverFor: redeliverFor,
 	}, w)
 	if err != nil {
 		s.prov.Close()

@@ -1,7 +1,8 @@
 {{- /*
-The Organizations' own database on the bundled Cluster org-pg (decision record
-0049, step 1). Nothing uses it yet: the Organization service still keeps its
-records in the document store.
+The Organizations' own database on the bundled Cluster org-pg, and the login of
+the Organization service at it (decision record 0049, step 1). The service keeps
+its records in the document store; at each start it rehearses their move into
+this database in a transaction that it takes back (docs/RUNBOOKS.md 2.49).
 
 A CNPG `Database`, as in platform/postgres/chart/templates/database.yaml, and
 not an entry of orgPostgres.cluster.additionalDatabases: that list is SQL of
@@ -9,11 +10,19 @@ initdb, which runs once, when the Cluster is first created, so an installation
 that already runs would never get the database. The operator applies a
 `Database` on a new and on a running Cluster alike.
 
-It renders under the same conditions as the Cluster itself (cnpg-cluster.yaml).
-Without the bundled Cluster (orgPostgres.cluster.enabled=false) there is none,
-and the service is given no connection.
+The Database renders under the same conditions as the Cluster itself
+(cnpg-cluster.yaml). Without the bundled Cluster (orgPostgres.cluster.enabled
+false) there are two cases:
+- orgPostgres.externalHost is a shared instance of the platform, in namespace
+  orgPostgres.sharedNamespace. The release of that instance declares the same
+  database and a static role for the service (kit slot 16d), as it does for its
+  other databases; here only the SecretProviderClass renders, and it reads the
+  copy of that login that the instance's binder keeps for this ServiceAccount.
+- any other server. Nobody there gives the service a login, and a pod that waits
+  for a missing one never starts: the service gets no connection, and its
+  rehearsal says that no database is configured.
 
-The database has a login of its own (SEC-628): the role
+On the bundled Cluster the database has a login of its own (SEC-628): the role
 orgPostgres.organizationsRole owns it and nothing else on the server.
 cnpg-cluster.yaml creates the role (spec.managed.roles) and lets it log in to
 this database only (spec.postgresql.pg_hba); the operator applies both, and a
@@ -34,6 +43,19 @@ ServiceAccount organizations as files. No Kubernetes Secret holds it.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- /* The database's name where the service gets a connection to it, otherwise nothing. */ -}}
+{{- define "catalyst.organizationsConnection" -}}
+{{- $own := include "catalyst.organizationsDatabase" . -}}
+{{- $marketplace := ((.Values.ingress | default dict).marketplace | default dict).enabled -}}
+{{- $host := splitList "." (.Values.orgPostgres.externalHost | default "") -}}
+{{- if $own -}}
+{{- $own -}}
+{{- else if and $marketplace (eq (toString .Values.orgPostgres.cluster.enabled) "false") (gt (len $host) 1) -}}
+{{- if eq (index $host 1) .Values.orgPostgres.sharedNamespace -}}
+{{- .Values.orgPostgres.organizationsDatabase | default "org_organizations" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- /* The role that owns it. The Cluster's shared owner is refused: it owns the other services' databases. */ -}}
 {{- define "catalyst.organizationsRole" -}}
 {{- $role := .Values.orgPostgres.organizationsRole | default "org_organizations" -}}
@@ -46,8 +68,6 @@ ServiceAccount organizations as files. No Kubernetes Secret holds it.
 {{- $cluster := $.Values.orgPostgres.cluster.name | default "org-pg" }}
 {{- $namespace := $.Values.orgPostgres.cluster.namespace | default "org-services" }}
 {{- $role := include "catalyst.organizationsRole" $ }}
-{{- $baoAddr := (($.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" $) }}
-{{- $login := printf "db/static-creds/org-services.organizations.%s" . }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Database
 metadata:
@@ -65,6 +85,14 @@ spec:
   owner: {{ $role | quote }}
   # Removing this object never drops the data.
   databaseReclaimPolicy: retain
+{{ include "openova.dbBinder" (dict "ctx" $ "cluster" $cluster "namespace" $namespace "static" (list (dict "serviceAccount" "organizations" "database" . "role" $role "namespace" "org-services"))) }}
+{{- end }}
+{{- with include "catalyst.organizationsConnection" . }}
+{{- $baoAddr := (($.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" $) }}
+{{- $login := printf "db/static-creds/org-services.organizations.%s" . }}
+{{- if not (include "catalyst.organizationsDatabase" $) }}
+{{- $login = include "openova.dbCopyPath" (dict "dbNamespace" $.Values.orgPostgres.sharedNamespace "namespace" "org-services" "serviceAccount" "organizations" "database" .) }}
+{{- end }}
 ---
 # The driver logs in to OpenBao as role workload with the token of the pod's own
 # ServiceAccount (audience openbao), which may read this one login.
@@ -90,5 +118,4 @@ spec:
       - objectName: password
         secretPath: {{ $login }}
         secretKey: password
-{{ include "openova.dbBinder" (dict "ctx" $ "cluster" $cluster "namespace" $namespace "static" (list (dict "serviceAccount" "organizations" "database" . "role" $role "namespace" "org-services"))) }}
 {{- end }}

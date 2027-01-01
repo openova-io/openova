@@ -80,14 +80,14 @@ func rowOf(doc bson.D) (row, error) {
 	text := func(name string, to *string) {
 		value, ok := take(name).(string)
 		if !ok {
-			wrong = append(wrong, fmt.Errorf("the field %s is no text", name))
+			wrong = append(wrong, &wrongField{name, "is no text"})
 		}
 		*to = value
 	}
 	moment := func(name string, to *time.Time) {
 		value, ok := take(name).(bson.DateTime)
 		if !ok {
-			wrong = append(wrong, fmt.Errorf("the field %s is no time", name))
+			wrong = append(wrong, &wrongField{name, "is no time"})
 		}
 		*to = value.Time().UTC()
 	}
@@ -100,11 +100,11 @@ func rowOf(doc bson.D) (row, error) {
 	if value := take("launch_run"); value != nil {
 		mark, ok := value.(string)
 		if !ok {
-			wrong = append(wrong, errors.New("the field launch_run is no text"))
+			wrong = append(wrong, &wrongField{"launch_run", "is no text"})
 		}
 		n, err := launchNumber(mark)
 		if err != nil {
-			wrong = append(wrong, err)
+			wrong = append(wrong, fmt.Errorf("%w: %w", &wrongField{"launch_run", "is no number"}, err))
 		}
 		r.launch = n
 	}
@@ -167,10 +167,15 @@ func recordOf(doc bson.D) (*record, error) {
 // scan reads one row of columns.
 func scan(from interface{ Scan(...any) error }) (*record, error) {
 	var r row
-	if err := from.Scan(&r.id, &r.slug, &r.owner, &r.status, &r.launch, &r.created, &r.updated, &r.data); err != nil {
+	if err := from.Scan(r.fields()...); err != nil {
 		return nil, err
 	}
 	return r.record()
+}
+
+// fields are where the columns are read into.
+func (r *row) fields() []any {
+	return []any{&r.id, &r.slug, &r.owner, &r.status, &r.launch, &r.created, &r.updated, &r.data}
 }
 
 // hold locks the row of the Organization until the transaction ends and returns

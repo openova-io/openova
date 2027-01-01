@@ -32,7 +32,9 @@ const (
 
 var (
 	client *mongo.Client // nil without the variable
-	dbSeq  atomic.Int64
+	// documentsURI is the address of the document database.
+	documentsURI string
+	dbSeq        atomic.Int64
 )
 
 // onUpdate and onInsert are keys of a func() in a caller's context: it is called
@@ -69,6 +71,9 @@ func tellTheCaller(ctx context.Context, e *event.CommandStartedEvent) {
 }
 
 func TestMain(m *testing.M) {
+	if order := os.Getenv(childVariable); order != "" {
+		os.Exit(rehearseAsAProcess(order))
+	}
 	dsn := os.Getenv(dsnVariable)
 	if dsn == "" {
 		os.Exit(m.Run()) // every test skips
@@ -88,7 +93,8 @@ func TestMain(m *testing.M) {
 		defer close(ended)
 		_ = f.Run(ctx)
 	}()
-	if client, err = mongo.Connect(options.Client().ApplyURI(f.MongoDBURI()).
+	documentsURI = f.MongoDBURI()
+	if client, err = mongo.Connect(options.Client().ApplyURI(documentsURI).
 		SetMonitor(&event.CommandMonitor{Started: tellTheCaller})); err != nil {
 		fmt.Println("no connection to the document database:", err)
 		os.Exit(1)

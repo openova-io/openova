@@ -100,6 +100,8 @@ type Handler struct {
 	// (owner_correction.go). Empty: nothing is proven, and no address changes.
 	JWTSecret []byte
 	Store     records
+	// Rehearsal holds the report that AdminMoveRehearsal shows.
+	Rehearsal RehearsalReporter
 	// InternalReviewer judges the bearer of the internal routes with a
 	// TokenReview (internal_caller.go). A nil reviewer refuses every token.
 	InternalReviewer tokenreview.TokenReviewer

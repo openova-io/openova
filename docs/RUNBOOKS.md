@@ -2054,6 +2054,42 @@ Alert `EventOutboxStandsStill`. An event that a service wrote with its own chang
 4. Never delete the row and never set `published_at` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign.
 5. The proof: the query of step 1 returns no row, and the alert ends by itself.
 
+### 2.49 Will the move of the Organizations succeed
+
+A later release moves the records of the Organizations and of their members from the document store into a PostgreSQL database of their own ([decision record 0049](adr/0049-organization-records-change-in-one-postgresql-transaction.md)). This release rehearses it: after each start, once it is ready, the Organization service copies every record into that database, compares each copy with its document, and takes all of it back in the same transaction. No record changes, no store is switched, and the service does not wait for it. A rehearsal ends after ten minutes at the latest.
+
+1. Read the result in the log of the service: one line for each finding, and the end as the last line.
+   ```
+   kubectl -n org-services logs deploy/organizations --tail=-1 | grep "rehearsal of the move"
+   ```
+   The same report is the answer of `GET /api/tenant/admin/move-rehearsal` on the marketplace's host, for a request with the token of a sovereign-admin, as the back office there sends it. Both hold ids, names of fields and sums, never a mail address or a name.
+2. `result` is the answer, and `reason` says more:
+
+   | `result` | It means | Do |
+   |---|---|---|
+   | `would_succeed` | every record was copied and found again as it was | nothing; `duration_seconds` is about how long the move will take |
+   | `would_fail` | at least one finding has `stops_the_move: true`, or the tables hold records that no move put there | step 3, before the release that moves |
+   | `not_finished` | the database or the documents did not answer, another rehearsal was under way, or the time was over; it says nothing about the move | mend what `reason` names, then step 5 |
+   | `not_run` | the service has no database to rehearse in, or the marker says the move was made | see step 4 for the first |
+   | `running` | it has not ended | read again |
+
+   `store_in_use` is the store this release works on. `store_marked` is what the marker in the new database says: `documents` until the move was made, and empty when it could not be read.
+3. `findings` names each kind with its full `count` and the first 100 records by their ids. For each table, `read` is `copied` + `left_out` + `failed`.
+
+   | `kind` | Stops the move | It means |
+   |---|---|---|
+   | `second_row_of_a_person` | yes | a person is a member of one Organization twice. `id` is the row that does not fit, `other_id` the one that was copied. Nothing chooses between them for you: compare their roles |
+   | `refused` | yes | the tables do not take the record as it is; `fields` names what is wrong with it, where that is known |
+   | `organization_not_copied` | yes | a member of an Organization that is itself among the findings; settle that one |
+   | `different`, `lost`, `rows_too_many` | yes | the copy is not the document. This is a fault of the program or of the database, not of the record: report it with the ids |
+   | `without_organization` | no | the Organization of this member does not exist; the move leaves the member out |
+   | `came_while_it_ran` | no | created while the rehearsal ran |
+   | `owner_added` | no | nobody was the owner of this Organization; the move adds the person who created it |
+   | `owner_has_another_role` | no | nobody is the owner, and the person who created it has another role; the move leaves it so |
+4. No database: the service gets one on the bundled Cluster, and on the platform's own shared instance (`orgPostgres.cluster.enabled: false` with `orgPostgres.externalHost` in namespace `orgPostgres.sharedNamespace`). A server elsewhere gives it no login, so nothing is rehearsed there.
+5. To rehearse again, restart the service: `kubectl -n org-services rollout restart deploy/organizations`.
+6. Each rehearsal writes the records into the database's log before it takes them back, so they pass through its archive too. They stay there as long as the archive keeps its log.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
