@@ -3,9 +3,9 @@ kind: Blueprint
 metadata:
   name: bp-iogrid
   annotations:
-    # No build of the platform publishes the twelve images yet, so the item is no member of a release
-    # and nobody can order it. The change that adds the build removes this line. The card becomes listed only
-    # after the release that publishes its chart.
+    # No build of the platform publishes the twelve images yet, so the item is no member of a release. An
+    # order is not refused, but it never becomes ready. The change that adds the build removes this line.
+    # The card becomes listed only after the release that publishes its chart.
     catalyst.openova.io/image-state: not-built
 spec:
   version: 0.1.0

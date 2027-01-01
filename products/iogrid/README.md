@@ -7,9 +7,10 @@ phones and customers call. The machines run elsewhere and connect to it.
 - **Role:** Application Blueprint. It is not part of the platform.
 - **Model:** Application Blueprints, section 7 of [the architecture](../../docs/ARCHITECTURE.md), and section 3 of
   [the runbooks](../../docs/RUNBOOKS.md), which says how one is made.
-- **State:** the twelve images are not built by the platform yet, so nobody can order it
-  (`catalyst.openova.io/image-state: not-built` in [blueprint.yaml](blueprint.yaml)). What they must be
-  able to do before that line goes: [Needed from the images](#needed-from-the-images).
+- **State:** the twelve images are not built by the platform yet, so do not order it
+  (`catalyst.openova.io/image-state: not-built` in [blueprint.yaml](blueprint.yaml)). The card is unlisted, but the
+  platform does not refuse such an order: it never becomes ready, and its databases may be made all the same. What the images
+  must be able to do before that line goes: [Needed from the images](#needed-from-the-images).
 
 | Workload | Does | Runs |
 |---|---|---|

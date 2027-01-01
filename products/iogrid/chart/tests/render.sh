@@ -234,6 +234,8 @@ rules() { # <name of the render> <json file>
   none "$n: no Secret, NodePort, LoadBalancer or role" "$f" '.[]
     | select((.kind | test("^(Secret|ExternalSecret|PushSecret|Role|RoleBinding|ClusterRole|ClusterRoleBinding)$")) or (.kind == "Service" and .spec.type != "ClusterIP"))
     | "\(.kind) \(.metadata.name)"'
+  none "$n: no pod takes a port or the network of its node" "$f" "$PODS"'(pods | select(.spec.hostNetwork == true) | "\(.name): hostNetwork"),
+    (pods | .name as $p | (.spec.initContainers // [])[], .spec.containers[] | .ports[]? | select(.hostPort) | "\($p): hostPort \(.hostPort)")'
   # The expression of the platform's policy secret-not-in-env, for the pods of others and init containers too:
   # no variable with such a name has a value. The one exception is a setting of proxy-gateway, which is a path
   # and nothing else, and which that service takes in no other way.
