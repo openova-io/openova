@@ -3473,6 +3473,17 @@ First read the condition's message: it names the step and what it waits for. To 
 
 **A region is lost during the upgrade.** A surviving region that still runs the earlier version does not promote a group that carries the mark, also when the policy allows it. Upgrade Continuum in the surviving region: it then reads the lease branch and acts by the group's policy. Do not delete the mark for this while any region runs the newer version.
 
+**A lost region answers again while the group moves away from it.** Nothing is to be done by hand. An Application whose database is not promoted yet moves on as in a planned move: Continuum demotes the database in the returned region and promotes the new one with that demotion's token. `status.transition.lossMode` is then false. The step waits until Flux in the returned region has applied the region file; the condition's message says "answers again" and names the region. If it waits longer than the phase timeout, read that region's Flux first.
+
+A region counts as lost only when it has been silent for the whole of `regionLossSeconds` without a break, measured again at each promotion. One missed answer after its return is no loss, and a region that answers once and falls silent again is waited for from the start. When Continuum itself restarts during such a move, it counts from its own start: the next promotion without a token comes at most `regionLossSeconds` later. That is on purpose. Waiting costs time; a promotion too early costs what the other region has written.
+
+Two limits remain, and in both writes of the returned region can be lost:
+
+1. *The promotion is already committed.* A promotion committed while the region was lost stands, also when the region answers before Flux has applied that commit. The database in the returned region becomes a replica, and writes that region had not sent before the loss are not in the new primary.
+2. *The returned region accepts writes until its own Flux applies its region file.* Nothing stops its old primary before that. What users write there in that time is lost for each Application whose database was already promoted in the other region. For an Application that was not promoted yet nothing is lost: its database is demoted first, and the new primary waits for its last write.
+
+To keep the time of the second limit short, read Flux in the returned region first: `flux get kustomizations -A` there shows whether it has applied the newest commit.
+
 **Blocked, "region files disagree on the primary".** Continuum promotes nothing, because the files do not say where the writer is; the message names the recorded move that does not explain them. One cause is a lease branch put back to an older state. What ends it is one commit that names the right region. The wrong region is promoted without a demotion token, and writes are lost, so read the databases first, not the files and not the console.
 
 *Read.* In every region of the placement, with that region's own access, for the database of each Application of the group:

@@ -13,7 +13,11 @@ import (
 // writer is in begin. plain: the chart has no peer rule.
 func groupOf(t *testing.T, plain bool, begin string, regions ...string) (*world, Group) {
 	t.Helper()
-	members := []Member{wp(regions...), db(regions...)}
+	return groupWith(t, plain, begin, []Member{wp(regions...), db(regions...)}, regions...)
+}
+
+func groupWith(t *testing.T, plain bool, begin string, members []Member, regions ...string) (*world, Group) {
+	t.Helper()
 	gs, errs := Groups(members)
 	if len(errs) > 0 || len(gs) != 1 {
 		t.Fatal(gs, errs)
@@ -119,11 +123,8 @@ func TestReplaced_ALossMoveIsReplacedInARegionThatIsNotReady(t *testing.T) {
 	delete(w.down, "a")
 	s.ticks(w, g, p, 300)
 	res := Plan(g, s.rec, w.view(), p)
-	// wp is promoted in b without the token of a's demotion: that is the move
-	// away from a lost region (CTL-639), not judged here.
-	t.Logf("not judged: %v", w.untokened)
-	if bad := writersIn(w, g, "a"); len(bad) > 0 || res.Outcome != OutcomeConverged {
-		t.Errorf("%v; %s: %s; %s", bad, res.Outcome, res.Message, commitsString(w.commits))
+	if bad := writersIn(w, g, "a"); len(bad) > 0 || res.Outcome != OutcomeConverged || len(w.untokened) > 0 {
+		t.Errorf("%v %v; %s: %s; %s", bad, w.untokened, res.Outcome, res.Message, commitsString(w.commits))
 	}
 }
 
@@ -150,11 +151,9 @@ func TestReplaced_TheTargetIsLostHalfWay(t *testing.T) {
 	delete(w.down, "c")
 	s.ticks(w, g, p, 240)
 	res := Plan(g, s.rec, w.view(), p)
-	// wp is promoted in b without the token of its demotion in a, which the move
-	// knew: the move goes on as the loss of c (CTL-639), not judged here.
-	t.Logf("not judged: %v", w.untokened)
-	if bad := writersIn(w, g, "b"); len(bad) > 0 || res.Outcome != OutcomeConverged {
-		t.Errorf("%v; %s: %s; %s", bad, res.Outcome, res.Message, commitsString(w.commits))
+	// wp was never promoted in c: b gets the token of its demotion in a.
+	if bad := writersIn(w, g, "b"); len(bad) > 0 || res.Outcome != OutcomeConverged || len(w.untokened) > 0 {
+		t.Errorf("%v %v; %s: %s; %s", bad, w.untokened, res.Outcome, res.Message, commitsString(w.commits))
 	}
 	for _, m := range g.Members {
 		for _, r := range m.Regions {
@@ -176,53 +175,74 @@ type event struct {
 }
 
 // order is one sequence of events for a group of two databases whose writer
-// is in a; moved: it moved there from b before.
+// is in a; moved: it moved there from b before; three: a third database depends
+// on wp; reboot: each region reports its reboot agent, and holds it for the move
+// one tick after it answers and a move wants it held.
 type order struct {
 	regions []string
 	plain   bool
 	moved   bool
+	three   bool
+	reboot  bool
 	evs     []event
 }
 
 func (o order) String() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%v plain=%t moved=%t", o.regions, o.plain, o.moved)
+	fmt.Fprintf(&b, "%v plain=%t moved=%t three=%t reboot=%t", o.regions, o.plain, o.moved, o.three, o.reboot)
 	for _, e := range o.evs {
 		fmt.Fprintf(&b, " %d:%s-%s", e.at, e.kind, e.region)
 	}
 	return b.String()
 }
 
-// seen counts what an order does that is not judged here.
+// seen counts what an order does.
 type seen struct {
-	// beside: commits of a move away from a lost region that name a primary
-	// while another region that answers runs one; untokened: promotions without
-	// the token of the last writer, whose region answers. Such a move does both
-	// (CTL-639). two: ticks after which two regions that answer run a primary of
-	// one member: nothing fences the database of a region that comes back until
-	// its Flux applies the files.
-	beside, untokened, two int
+	// unsafe: commits of a promotion beside a primary that answers, or without
+	// the token of a last writer that answered less than RegionLoss ago. They are
+	// judged.
+	unsafe int
+	// silent: promotions committed without a token while the region of the last
+	// writer had been silent for longer than that. two: ticks after which two regions that answer run a
+	// primary of one member: nothing fences the database of a region that comes
+	// back until its Flux applies the files. Neither is judged.
+	silent, two int
 }
 
 // run plays the order with automatic promotion on the loss of a region. It says
 // which member does not end with exactly one writer, in the region named last;
 // which one lost the writes of another region (that writer was never demoted
-// after the other one wrote); and which planned move named a primary beside a
-// running one.
+// after the other one wrote); and which promotion was committed beside a running
+// primary, or without the token of a last writer that is not lost by then.
 func (o order) run(t *testing.T) (bad []string, n seen) {
 	begin := "a"
 	if o.moved {
 		begin = "b"
 	}
-	w, g := groupOf(t, o.plain, begin, o.regions...)
+	members := []Member{wp(o.regions...), db(o.regions...)}
+	if o.three {
+		members = append(members, Member{Name: "dr-crm", Namespace: "acme", App: "crm", Stateful: true, Regions: o.regions, DependsOn: []string{"dr-wp"}})
+	}
+	w, g := groupWith(t, o.plain, begin, members, o.regions...)
 	p := policy
 	p.AutoPromoteOnRegionLoss = true
 	s := &gapRun{}
+	holds := func(outcome string) {
+		for _, r := range o.regions {
+			if !o.reboot || !w.down[r].IsZero() {
+				continue
+			}
+			w.reboot[r] = &RebootStatus{Agent: true, Holdable: true}
+			if h := HoldOf(outcome, s.rec, r, DefaultRebootWait, w.now); h != nil && h.Held {
+				w.reboot[r] = held("continuum-" + r)
+			}
+		}
+	}
 	w.setDesired("a")
 	if o.moved {
 		s.ticks(w, g, p, 60)
 	}
-	w.lossRace = true
+	w.collect = true
 	late := map[string]map[string]FileView{}
 	desired := "a"
 	tick := func() {
@@ -231,25 +251,14 @@ func (o order) run(t *testing.T) (bad []string, n seen) {
 		if res.Record != nil {
 			s.rec = res.Record
 		}
+		holds(res.Outcome)
 		s.gaps, s.promotions, _ = NextGaps(s.gaps, s.promotions, g, s.rec, v, res.Commit)
 		if c := res.Commit; c != nil {
-			w.lossMove = s.rec != nil && s.rec.LossMode
-			if c.Fields.Primary == c.Region {
-				for r, ms := range w.live[c.Member] {
-					if r == c.Region || !ms.DB.Primary || !w.down[r].IsZero() {
-						continue
-					}
-					if w.lossMove {
-						n.beside++
-						continue
-					}
-					bad = append(bad, fmt.Sprintf("a planned move names %s the primary of %s while %s runs one", c.Region, c.App, r))
-				}
-			}
-			byLoss := w.lossMove
-			w.lossMove = true // judged above, not fatal
+			promotes := c.Fields.Primary == c.Region && w.files[c.Member][c.Region].Fields.Primary != c.Region
 			w.commit(*c)
-			w.byLoss[c.Member] = byLoss && c.Fields.Primary == c.Region || w.byLoss[c.Member] && c.Fields.Primary != c.Region
+			if promotes && w.silent[c.Member] {
+				n.silent++
+			}
 		}
 		// Flux is late in a region: it applies the files it had then.
 		now := map[string]map[string]FileView{}
@@ -307,7 +316,8 @@ func (o order) run(t *testing.T) (bad []string, n seen) {
 	for range 250 {
 		tick()
 	}
-	bad = append(bad, writersIn(w, g, desired)...)
+	n.unsafe = len(w.unsafe)
+	bad = append(append(bad, w.unsafe...), writersIn(w, g, desired)...)
 	for _, m := range g.Members {
 		if w.stale[m.Key()][desired] {
 			bad = append(bad, fmt.Sprintf("%s writes in %s, which was never demoted: the writes of the other region are lost", m.App, desired))
@@ -317,7 +327,6 @@ func (o order) run(t *testing.T) (bad []string, n seen) {
 		res := Plan(g, s.rec, w.view(), p)
 		bad = append(bad, fmt.Sprintf("%s: %s", res.Outcome, res.Message), commitsString(w.commits))
 	}
-	n.untokened = len(w.untokened)
 	return bad, n
 }
 
@@ -328,18 +337,32 @@ func orders(t *testing.T, all []order) {
 	var sum seen
 	for _, o := range all {
 		x, n := o.run(t)
-		sum.beside, sum.untokened, sum.two = sum.beside+n.beside, sum.untokened+n.untokened, sum.two+n.two
+		sum.unsafe, sum.silent, sum.two = sum.unsafe+n.unsafe, sum.silent+n.silent, sum.two+n.two
 		if len(x) > 0 {
 			if bad++; first == "" {
 				first = o.String() + "\n" + strings.Join(x, "\n")
 			}
 		}
 	}
-	t.Logf("%d of %d orders fail; not judged: %d commits of a loss move beside a running primary, %d promotions without the token, %d ticks with two writers",
-		bad, len(all), sum.beside, sum.untokened, sum.two)
+	t.Logf("%d of %d orders fail; %d promotions beside a primary that answers; not judged: %d promotions while the last writer was lost, %d ticks with two writers",
+		bad, len(all), sum.unsafe, sum.silent, sum.two)
 	if bad > 0 {
 		t.Error(first)
 	}
+}
+
+// some is every nth order of a grid, and all of them in the long run. n and the
+// steps of the innermost loop have no common factor, so each value of each loop
+// is still among them.
+func some(all []order, n int) []order {
+	if long {
+		return all
+	}
+	var part []order
+	for i := 0; i < len(all); i += n {
+		part = append(part, all[i])
+	}
+	return part
 }
 
 // b holds the demotion token of an earlier move. The writer's region a is lost,
@@ -355,6 +378,7 @@ func TestReplaced_ALossPromotionNotAppliedYet(t *testing.T) {
 		to      string
 	}{{[]string{"a", "b"}, true, "a"}, {[]string{"a", "b"}, false, "a"}, {[]string{"a", "b", "c"}, true, "c"}, {[]string{"a", "b", "c"}, false, "c"}} {
 		t.Run(fmt.Sprintf("%v without the peer rule %t, to %s", tc.regions, tc.plain, tc.to), func(t *testing.T) {
+			t.Parallel()
 			var all []order
 			for n := 12; n <= 24; n++ {
 				for lateFrom := 8; lateFrom <= n; lateFrom++ {
@@ -364,7 +388,7 @@ func TestReplaced_ALossPromotionNotAppliedYet(t *testing.T) {
 					}
 				}
 			}
-			orders(t, all)
+			orders(t, some(all, 5))
 		})
 	}
 }
@@ -377,6 +401,7 @@ func TestReplaced_ALossPromotionNotAppliedYet(t *testing.T) {
 func TestReplaced_ReplacedTwiceBeforeItPromotes(t *testing.T) {
 	for _, plain := range []bool{true, false} {
 		t.Run(fmt.Sprintf("without the peer rule %t", plain), func(t *testing.T) {
+			t.Parallel()
 			var all []order
 			for back := 36; back <= 50; back += 2 {
 				for to := back + 1; to <= back+16; to++ {
@@ -386,7 +411,7 @@ func TestReplaced_ReplacedTwiceBeforeItPromotes(t *testing.T) {
 					}
 				}
 			}
-			orders(t, all)
+			orders(t, some(all, 3))
 		})
 	}
 }
@@ -491,6 +516,7 @@ func TestReplaced_ADemotionIsInterruptedInARegionThatIsNotReady(t *testing.T) {
 func TestReplaced_TheReturnedRegionIsDemotedFirst(t *testing.T) {
 	for _, plain := range []bool{true, false} {
 		t.Run(fmt.Sprintf("without the peer rule %t", plain), func(t *testing.T) {
+			t.Parallel()
 			var all []order
 			for _, up := range []int{16, 18, 20, 60} {
 				for _, lateFor := range []int{1, 2, 3, 4, 5, 6, 8, 12, 20, 60} {
@@ -510,6 +536,7 @@ func TestReplaced_FluxIsLateInBothRegions(t *testing.T) {
 	for _, plain := range []bool{true, false} {
 		for _, moved := range []bool{true, false} {
 			t.Run(fmt.Sprintf("without the peer rule %t, moved before %t", plain, moved), func(t *testing.T) {
+				t.Parallel()
 				var all []order
 				for up := 14; up <= 26; up += 2 {
 					for lateFrom := 8; lateFrom < up; lateFrom += 2 {
@@ -525,7 +552,7 @@ func TestReplaced_FluxIsLateInBothRegions(t *testing.T) {
 						}
 					}
 				}
-				orders(t, all)
+				orders(t, some(all, 3))
 			})
 		}
 	}
@@ -536,6 +563,7 @@ func TestReplaced_FluxIsLateInBothRegions(t *testing.T) {
 func TestReplaced_SentOnToAThirdRegion(t *testing.T) {
 	for _, plain := range []bool{true, false} {
 		t.Run(fmt.Sprintf("without the peer rule %t", plain), func(t *testing.T) {
+			t.Parallel()
 			var all []order
 			for up := 14; up <= 60; up += 4 {
 				for on := 1; on <= 15; on += 2 {
@@ -556,6 +584,7 @@ func TestReplaced_SentOnToAThirdRegion(t *testing.T) {
 func TestReplaced_SentToAThirdRegionThenHome(t *testing.T) {
 	for _, plain := range []bool{true, false} {
 		t.Run(fmt.Sprintf("without the peer rule %t", plain), func(t *testing.T) {
+			t.Parallel()
 			var all []order
 			for back := 61; back <= 68; back++ {
 				for on := 1; on <= 10; on += 3 {

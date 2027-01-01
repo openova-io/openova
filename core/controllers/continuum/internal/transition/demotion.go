@@ -49,29 +49,30 @@ func (e evaluator) reissued(m Member, from string, d Demotion) *Interruption {
 		m.App, from, d.Attempts, ReissueAttempts)}
 }
 
-// demotionPending is traffic-off's wait for the demotion token of a stateful
-// member: it waits, or it issues the demotion again.
-func (e evaluator) demotionPending(m Member, from string, ms MemberStatus, d Demotion) evalResult {
+// demotionPending is the wait for the demotion token of a stateful member in
+// region from: it waits, or it issues the demotion again. save keeps d on the
+// record: traffic-off's own, or the one of a last writer (tokenOf).
+func (e evaluator) demotionPending(m Member, from string, ms MemberStatus, d Demotion, save func(Demotion)) evalResult {
 	db := ms.DB
 	wait := evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s has not published status.demotionToken (phase %q)", db.Cluster, from, db.Phase)}
 	lostNow := !db.Primary && !db.Switching && db.RunningPrimary == False
 	if !lostNow {
 		if d.LostSince != "" || d.Exhausted {
 			d.LostSince, d.Exhausted = "", false
-			e.setDemotion(m, d)
+			save(d)
 		}
 		return wait
 	}
 	if d.LostSince == "" {
 		d.LostSince = ts(e.v.Now)
-		e.setDemotion(m, d)
+		save(d)
 	}
 	if d.Attempts >= ReissueAttempts {
 		if !d.Exhausted {
 			// Nothing more is re-issued: the move no longer holds the reboot
 			// agent (HoldOf).
 			d.Exhausted = true
-			e.setDemotion(m, d)
+			save(d)
 		}
 		wait.interruption = &Interruption{Reason: ReasonDemotionReissueExhausted, Message: fmt.Sprintf(
 			"%s: the demotion in %s did not complete after it was issued %d more times; nothing more is re-issued and the phase fails at its deadline (%s)",
@@ -88,8 +89,17 @@ func (e evaluator) demotionPending(m Member, from string, ms MemberStatus, d Dem
 	}
 	d.Attempts++
 	d.Restoring, d.LostSince = true, ""
-	e.setDemotion(m, d)
-	r := e.commit(m, from, regionfile.TransitionFields{Primary: from}, fmt.Sprintf("restore the old primary, so that CNPG can demote a running primary (the demotion is issued again, attempt %d of %d)", d.Attempts, ReissueAttempts))
+	save(d)
+	r := e.nameAgain(m, from, d)
 	r.interruption = e.reissued(m, from, d)
 	return r
+}
+
+// nameAgain names region from the primary of m again, so that its demotion can
+// be issued again, once no other region runs a primary.
+func (e evaluator) nameAgain(m Member, from string, d Demotion) evalResult {
+	if r := e.primaryBeside(m, from); r != "" {
+		return evalResult{msg: fmt.Sprintf("waiting: the database of %s in %s still runs as a primary; it is restored in %s only when that has ended", m.App, r, from)}
+	}
+	return e.commit(m, from, regionfile.TransitionFields{Primary: from}, fmt.Sprintf("restore the old primary, so that CNPG can demote a running primary (the demotion is issued again, attempt %d of %d)", d.Attempts, ReissueAttempts))
 }

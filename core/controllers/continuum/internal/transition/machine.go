@@ -118,6 +118,9 @@ func outdated(g Group, rec *Record, v View) string {
 			if r == rec.To || !f.Exists {
 				continue
 			}
+			if o := rec.LastWriters[m.Key()]; o.Region == r && o.Demotion.Attempts > 0 {
+				continue // this move named it again itself, to demote it once more (tokenOf)
+			}
 			if p := f.Fields.Primary; p == r || r == rec.From && p != rec.To {
 				return fmt.Sprintf("it had moved %s off %s, but the file of %s names %q as the primary", m.App, rec.From, r, p)
 			}
@@ -320,7 +323,12 @@ func plan(g Group, rec *Record, v View, p Policy) Result {
 				res.Message = fmt.Sprintf("primary region %s lost and no other region of the placement is reachable", desired)
 				return res
 			}
-			rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", desired, survivor, v.Now.Unix()), From: desired, To: survivor, StartedAt: ts(v.Now), LossMode: true}
+			// What the move before it still owed goes with it: the lost region
+			// may not have promoted every member yet.
+			old := rec
+			rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", desired, survivor, v.Now.Unix()), From: desired, To: survivor, StartedAt: ts(v.Now), LossMode: true,
+				HandOver: handOver(g, old, desired, v)}
+			rec.Demotions, rec.LastWriters = unpromoted(g, old, desired, v)
 		} else {
 			res.Outcome, res.Message, res.Record = OutcomeConverged, "every region file names "+desired, paused(rec, v, p)
 			if res.Commit = askStanding(g, desired, v, p); res.Commit != nil {
@@ -372,10 +380,15 @@ func plan(g Group, rec *Record, v View, p Policy) Result {
 		// from == desired (re-targeted back to where the writer still is):
 		// traffic-off is a no-op and the remaining cells re-commit every
 		// file to it.
+		old := rec
 		rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", from, desired, v.Now.Unix()), From: from, To: desired, StartedAt: ts(v.Now),
-			HandOver: handOver(g, rec, from, v), Demotions: unpromoted(g, rec, from, v)}
+			HandOver: handOver(g, rec, from, v)}
+		rec.Demotions, rec.LastWriters = unpromoted(g, old, from, v)
 	}
 	rec = rec.clone()
+	if rec.To == desired && rec.goesOnPlanned(g, v) {
+		rec.LossMode = false
+	}
 	res.Record = rec
 
 	// 4. Walk the cells in order.
@@ -528,6 +541,9 @@ func handOver(g Group, old *Record, from string, v View) map[string]string {
 	var out map[string]string
 	for _, m := range g.Members {
 		tok, f := tokens[m.Key()], v.Files[m.Key()][from].Fields
+		if tok == "" {
+			tok = old.HandOver[m.Key()] // never promoted where old left from
+		}
 		if !m.Stateful || tok == "" || f.Primary == from && f.PromotionToken != tok {
 			continue
 		}
@@ -542,39 +558,44 @@ func handOver(g Group, old *Record, from string, v View) map[string]string {
 // unpromoted are the members that old, a move to region from because the other
 // one was lost, had not promoted there when it was replaced: its file in from may
 // name from already while Flux there has not applied it. They are promoted in
-// from first, as old would have done, with a token only where old knew one
+// from first, as old would have done, with the token where old knew one
 // (handOver): a demotion token in their Cluster's status is of an earlier move.
-// When old, a planned move out of from too, is replaced before it promoted those
-// in from, they are promoted there first still.
-func unpromoted(g Group, old *Record, from string, v View) map[string]Demotion {
+// Where old knew none the region that wrote them last goes with them, and is
+// asked again before that promotion (tokenOf). When old, a move out of from too,
+// is replaced before it promoted those in from, they are promoted there first
+// still.
+func unpromoted(g Group, old *Record, from string, v View) (map[string]Demotion, map[string]LastWriter) {
 	if old == nil {
-		return nil
+		return nil, nil
 	}
-	var out map[string]Demotion
-	add := func(m Member) {
-		if out == nil {
-			out = map[string]Demotion{}
-		}
-		out[m.Key()] = Demotion{Restoring: true}
-	}
-	if !old.LossMode && old.From == from {
-		for _, m := range g.Members {
-			if old.Demotions[m.Key()].Restoring {
-				add(m)
-			}
-		}
-		return out
-	}
-	if !old.LossMode || old.To != from {
-		return nil
-	}
+	out, last := map[string]Demotion{}, map[string]LastWriter{}
 	for _, m := range g.Members {
-		if f := v.Files[m.Key()][from]; !m.Stateful || !f.Exists || f.Fields.Primary == from && old.did(PhaseDataPrimary, m) {
+		k := m.Key()
+		f := v.Files[k][from]
+		if !m.Stateful || !f.Exists {
 			continue
 		}
-		add(m)
+		o, owed := owes(m, old, from, v)
+		switch {
+		case old.From == from:
+			if !owed && (!old.Demotions[k].Restoring || old.LossMode) {
+				continue
+			}
+		case old.To != from || f.Fields.Primary == from && old.did(PhaseDataPrimary, m) || !owed && !old.LossMode:
+			continue
+		}
+		out[k] = Demotion{Restoring: true}
+		if owed {
+			last[k] = o
+		}
 	}
-	return out
+	if len(out) == 0 {
+		out = nil
+	}
+	if len(last) == 0 {
+		last = nil
+	}
+	return out, last
 }
 
 // did says whether the step phase of m has succeeded in r.
@@ -590,7 +611,7 @@ func (r *Record) did(phase string, m Member) bool {
 
 func (r *Record) clone() *Record {
 	c := *r
-	c.HandOver = maps.Clone(r.HandOver)
+	c.HandOver, c.LastWriters = maps.Clone(r.HandOver), maps.Clone(r.LastWriters)
 	c.Activity = append([]Activity(nil), r.Activity...)
 	if r.GateHeld != nil {
 		c.GateHeld = map[string]int64{}
@@ -666,7 +687,11 @@ func (e evaluator) eval(s step) evalResult {
 		// CNPG keeps it until the Cluster is primary again, and promotes with
 		// the newest one only.
 		d, last := e.rec.Demotions[m.Key()], e.rec.HandOver[m.Key()]
-		restoring := !e.rec.LossMode && (d.Restoring || last != "")
+		o, owed := e.rec.LastWriters[m.Key()]
+		if last == "" {
+			last = o.Token
+		}
+		restoring := !e.rec.LossMode && (d.Restoring || last != "" || owed)
 		fields, why := regionfile.TransitionFields{Primary: to}, "stop traffic and demote in the old primary"
 		var note *Interruption
 		switch {
@@ -693,9 +718,18 @@ func (e evaluator) eval(s step) evalResult {
 		// A region that does not answer is never named the primary.
 		if f.Fields.Primary != want && (!restoring || rv.Reachable) {
 			if want == to {
-				delete(e.rec.HandOver, m.Key()) // it may have promoted with it
-			} else if r := otherPrimary(m, from, e.v); r != "" {
-				return evalResult{msg: fmt.Sprintf("waiting: the database of %s in %s still runs as a primary; it is promoted in %s only when that has ended", m.App, r, from), interruption: note}
+				e.lostHere(m, from, f)
+			} else {
+				if d.Attempts == 0 && last == "" {
+					tok, ok, wait := e.tokenOf(m, from)
+					if !ok {
+						return wait
+					}
+					fields.PromotionToken = tok
+				}
+				if why := e.notYet(m, from, fields.PromotionToken); why != "" {
+					return evalResult{msg: why, interruption: note}
+				}
 			}
 			r := e.commit(m, from, fields, why)
 			r.interruption = note
@@ -716,11 +750,7 @@ func (e evaluator) eval(s step) evalResult {
 						// promoted), its files would disagree when it is
 						// back, and the group would stand Blocked without a
 						// writer. Name the new primary there first.
-						if d.Restoring {
-							d.Restoring = false
-							e.setDemotion(m, d)
-						}
-						delete(e.rec.HandOver, m.Key()) // it may have promoted with it
+						e.lostHere(m, from, f)
 						return e.commit(m, from, regionfile.TransitionFields{Primary: to}, "the old primary's region was lost before its demotion; its file names the new primary again before the promotion")
 					}
 					return evalResult{done: true, msg: fmt.Sprintf("region %s unreachable for %s — promoting without a demotion token (autoPromoteOnRegionLoss, or the writer promoted away from it)", from, dur.Round(time.Second))}
@@ -751,6 +781,7 @@ func (e evaluator) eval(s step) evalResult {
 				e.setDemotion(m, d)
 			}
 			delete(e.rec.HandOver, m.Key()) // handed over
+			delete(e.rec.LastWriters, m.Key())
 			why := "stop traffic and demote in the old primary"
 			if d.Attempts > 0 {
 				why += fmt.Sprintf(" (issued again, attempt %d of %d)", d.Attempts, ReissueAttempts)
@@ -764,7 +795,7 @@ func (e evaluator) eval(s step) evalResult {
 				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster of %s not found in %s", m.App, from)}
 			}
 			if ms.DB.DemotionToken == "" {
-				return e.demotionPending(m, from, ms, d)
+				return e.demotionPending(m, from, ms, d, func(d Demotion) { e.setDemotion(m, d) })
 			}
 			e.rec.Tokens[m.Key()] = ms.DB.DemotionToken
 			msg := fmt.Sprintf("CNPG Cluster %s demoted in %s; demotion token published", ms.DB.Cluster, from)
@@ -787,15 +818,35 @@ func (e evaluator) eval(s step) evalResult {
 		if !f.Exists {
 			return evalResult{msg: fmt.Sprintf("waiting: no region file for %s in %s (the application-controller commits it from placement)", m.App, to)}
 		}
-		tok := ""
-		if m.Stateful && !e.rec.LossMode && from != to {
-			tok = e.rec.Tokens[m.Key()]
-			if tok == "" {
-				return evalResult{msg: "waiting: no demotion token recorded for " + m.App}
+		tok, named := "", f.Fields.Primary == to
+		if m.Stateful {
+			if from != to {
+				if !named && e.tokenOutdated(m) {
+					delete(e.rec.Tokens, m.Key())
+					e.rec.setLastWriter(m, LastWriter{Region: from})
+				}
+				tok = e.rec.Tokens[m.Key()]
 			}
-		}
-		if from == to {
-			tok = e.rec.HandOver[m.Key()]
+			if tok == "" {
+				tok = e.rec.HandOver[m.Key()]
+			}
+			switch {
+			case named && tok == "":
+				// Named without a token while the last writer did not answer:
+				// that stands, also when it answers now.
+				tok = e.rec.LastWriters[m.Key()].Token
+			case !named:
+				if tok == "" {
+					t, ok, wait := e.tokenOf(m, to)
+					if !ok {
+						return wait
+					}
+					tok = t
+				}
+				if why := e.notYet(m, to, tok); why != "" {
+					return evalResult{msg: why}
+				}
+			}
 		}
 		// A writer promoted because its peer region is lost must not wait for
 		// a standby there: that is part of the promotion's own commit. The
@@ -830,6 +881,7 @@ func (e evaluator) eval(s step) evalResult {
 		if !ms.ReleaseReady {
 			return evalResult{msg: fmt.Sprintf("waiting: HelmRelease in %s not Ready: %s", to, ms.ReleaseMessage)}
 		}
+		e.rec.promoted(m)
 		return evalResult{done: true, msg: "primary in " + to}
 
 	case PhasePeers:

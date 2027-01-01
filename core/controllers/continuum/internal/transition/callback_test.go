@@ -119,7 +119,7 @@ func (c callBack) run(t *testing.T) bool {
 		}
 		if c.gone != "" {
 			s.ticks(w, g, p, c.goneAfter)
-			w.down[c.gone], w.lossRace = w.now, c.goneFor < 40
+			w.down[c.gone] = w.now
 			s.ticks(w, g, p, c.goneFor)
 			delete(w.down, c.gone)
 			if c.turned {
@@ -134,8 +134,7 @@ func (c callBack) run(t *testing.T) bool {
 		ok = false
 		t.Errorf("%+v: %s\n%s: %s\n%s", c, fmt.Sprintf(format, args...), res.Outcome, res.Message, commitsString(w.commits))
 	}
-	// A move away from a lost region promotes without a token.
-	if len(w.untokened) > 0 && c.at+len(c.flips) > 0 && !c.turned {
+	if len(w.untokened) > 0 {
 		bad("promoted %v", w.untokened)
 	}
 	for _, m := range members {
@@ -159,13 +158,17 @@ func (c callBack) run(t *testing.T) bool {
 // called back, and at which that is itself taken back or not. The group ends
 // with a writer in the region named last, with its wait for the peer, and nothing
 // is said to be missing: what was promoted was promoted with the token of the
-// old writer's demotion.
+// old writer's demotion. A pull request runs every third again of each point, from
+// another one at the next point, so that each is run at some; the long run runs all.
 func everyCallBack(t *testing.T, change func(c *callBack)) {
 	t.Helper()
 	bad := 0
-	for _, home := range []string{"a", "b"} {
+	for i, home := range []string{"a", "b"} {
 		for at := 1; at <= 4; at++ {
 			for again := -1; again <= 14; again++ {
+				if !long && (again+at+i+1)%3 != 0 {
+					continue
+				}
 				c := callBack{home: home, at: at, early: true, again: again}
 				change(&c)
 				if !c.run(t) {
@@ -194,7 +197,10 @@ func TestCallBack(t *testing.T) {
 			c.regions, c.moved, c.onward, c.again = []string{"a", "b", "c"}, c.again%2 == 0, "c", -1
 		},
 	} {
-		t.Run(name, func(t *testing.T) { everyCallBack(t, change) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			everyCallBack(t, change)
+		})
 	}
 }
 
@@ -205,6 +211,7 @@ func TestCallBack_ACommitDoesNotReachGit(t *testing.T) {
 	for _, moved := range []bool{false, true} {
 		for n := 1; n <= 6; n++ {
 			t.Run(fmt.Sprintf("moved before %t, commit %d", moved, n), func(t *testing.T) {
+				t.Parallel()
 				everyCallBack(t, func(c *callBack) { c.moved, c.lose = moved, n })
 			})
 		}
@@ -216,6 +223,7 @@ func TestCallBack_ARegionIsLost(t *testing.T) {
 	for _, gone := range []string{"a", "b"} {
 		for _, auto := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, automatic %t", gone, auto), func(t *testing.T) {
+				t.Parallel()
 				everyCallBack(t, func(c *callBack) {
 					c.goneAfter, c.again, c.moved = (c.again+1)*3/2, -1, c.again%2 == 0
 					c.gone, c.goneFor, c.auto = gone, 40, auto
@@ -236,6 +244,7 @@ func TestCallBack_ALostRegionIsBackSoon(t *testing.T) {
 		for n := 11; n <= 18; n++ {
 			for after := 0; after <= 8; after++ {
 				t.Run(fmt.Sprintf("sent there %t, lost after %d ticks for %d", turned, after, n), func(t *testing.T) {
+					t.Parallel()
 					for i := 0; i < 16; i++ {
 						home, gone := "a", "b"
 						if i%2 == 1 {
@@ -321,7 +330,9 @@ func TestCallBack_ALossMoveHandsOverTheTokenItKnows(t *testing.T) {
 	w := newWorld(t, []string{"a", "b"}, members, "a")
 	gs, _ := Groups(members)
 	app, base := members[0].Key(), members[1].Key()
-	w.live[app]["a"].DB.Primary, w.live[app]["b"].DB.Primary = false, false
+	for _, r := range []string{"a", "b"} {
+		w.live[app][r].DB.Primary, w.live[app][r].DB.RunningPrimary = false, False
+	}
 	w.writer[app], w.newest[app] = "b", "tok-b"
 	w.files[app]["a"] = FileView{Exists: true, Fields: regionfile.TransitionFields{Primary: "b"}}
 	w.setDesired("b")
@@ -379,6 +390,7 @@ func TestCallBack_AMoveAwayFromALostRegionIsReplaced(t *testing.T) {
 func TestCallBack_ManyChangesOfMind(t *testing.T) {
 	for _, moved := range []bool{false, true} {
 		t.Run(fmt.Sprintf("moved before %t", moved), func(t *testing.T) {
+			t.Parallel()
 			rnd := rand.New(rand.NewSource(624)) //nolint:gosec // a fixed list of test cases, no secret
 			for i, bad := 0, 0; i < 400 && bad < 3; i++ {
 				c := callBack{home: "a", moved: moved}

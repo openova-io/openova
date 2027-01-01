@@ -2,6 +2,8 @@ package transition
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -222,6 +224,13 @@ func HoldOf(outcome string, r *Record, region string, wait time.Duration, now ti
 			return &RebootHold{Reason: ReasonReleasedReissueExhausted, Message: fmt.Sprintf(
 				"%s: the demotion of %s in %s was issued again %d times without a demotion token and is re-issued no more; the reboot agent of region %s is released",
 				move, k, r.From, d.Attempts, region)}
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(r.LastWriters)) {
+		if o := r.LastWriters[k]; o.Demotion.Exhausted {
+			return &RebootHold{Reason: ReasonReleasedReissueExhausted, Message: fmt.Sprintf(
+				"%s: the demotion of %s in %s was issued again %d times without a demotion token and is re-issued no more; the reboot agent of region %s is released",
+				move, k, o.Region, o.Demotion.Attempts, region)}
 		}
 	}
 	if r.Outcome == OutcomeFailed {
