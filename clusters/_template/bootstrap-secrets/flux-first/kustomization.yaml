@@ -1,0 +1,18 @@
+# The step that brings Flux forward before the kit (CTL-833, SEC-656), applied by
+# the Flux Kustomization of ../flux-first.yaml, which pins the image. The Job
+# reads the release's bp-flux slot from the ConfigMap generated below, so the kit
+# stays the one place that names the version.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - rbac.yaml
+  - job.yaml
+configMapGenerator:
+  - name: flux-first-release
+    namespace: flux-system
+    files:
+      - ../../bootstrap-kit/03-flux.yaml
+    options:
+      annotations:
+        # The text goes to the Job as it is; it holds references of its own.
+        kustomize.toolkit.fluxcd.io/substitute: disabled
