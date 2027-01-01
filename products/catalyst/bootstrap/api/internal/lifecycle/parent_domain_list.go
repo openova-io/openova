@@ -26,10 +26,9 @@ import (
 )
 
 const (
-	// The kit keys that follow the list, as first boot derives them.
+	// The list, and the filter that first boot derives from it.
 	keyParentDomains       = "PARENT_DOMAINS_YAML"
 	keyParentDomainsFilter = "PARENT_DOMAINS_FILTER"
-	keyTenantParentDomain  = "TENANT_PARENT_DOMAIN"
 
 	// parentDomainTimeout bounds one Apply, parentDomainTries its attempts
 	// when another writer changes a document between the read and the commit.
@@ -122,9 +121,11 @@ func (l *ParentDomainList) add(ctx context.Context, name, role string) error {
 	return nil
 }
 
-// list returns the variables document with the domain in its list and the keys
-// that follow from the list. What the list holds already stays as it is; a
-// list that cannot be read is an error, never replaced by a shorter one.
+// list returns the variables document with the domain in its list and in the
+// filter that follows from the list. What the list holds already stays as it is;
+// a list that cannot be read is an error, never replaced by a shorter one. The
+// key TENANT_PARENT_DOMAIN, the domain under which new Organizations get their
+// names, is not touched: reserving a domain does not choose it for them.
 func (l *ParentDomainList) list(content []byte, name, role, changeID string) ([]byte, error) {
 	var doc struct {
 		Data map[string]string `json:"data"`
@@ -141,14 +142,11 @@ func (l *ParentDomainList) list(content []byte, name, role, changeID string) ([]
 		// With a second domain in the list it has to stand there itself.
 		domains = []map[string]any{{"name": l.FQDN, "role": provisioner.ParentDomainRolePrimary}}
 	}
-	known, names, seen, pool := false, []string{}, map[string]bool{}, ""
-	note := func(n string, r any) {
+	known, names, seen := false, []string{}, map[string]bool{}
+	note := func(n string) {
 		if !seen[n] {
 			seen[n] = true
 			names = append(names, n)
-		}
-		if r == provisioner.ParentDomainRoleOrgPool && pool == "" {
-			pool = n
 		}
 	}
 	for i, d := range domains {
@@ -159,12 +157,12 @@ func (l *ParentDomainList) list(content []byte, name, role, changeID string) ([]
 		if strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(n), "."), name) {
 			known = true
 		}
-		note(n, d["role"])
+		note(n)
 	}
 	values := [][2]string{}
 	if !known {
 		domains = append(domains, map[string]any{"name": name, "role": role})
-		note(name, role)
+		note(name)
 		value, err := json.Marshal(domains)
 		if err != nil {
 			return nil, err
@@ -177,9 +175,6 @@ func (l *ParentDomainList) list(content []byte, name, role, changeID string) ([]
 			return nil, err
 		}
 		values = append(values, [2]string{keyParentDomainsFilter, string(value)})
-	}
-	if pool != "" && doc.Data[keyTenantParentDomain] == "" {
-		values = append(values, [2]string{keyTenantParentDomain, pool})
 	}
 	var err error
 	for _, kv := range values {

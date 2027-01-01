@@ -67,9 +67,28 @@ func TestParentDomainIsListedInEveryRegion(t *testing.T) {
 		if got, want := data["PARENT_DOMAINS_FILTER"], `["`+kkFQDN+`","pool.example","second.example"]`; got != want {
 			t.Errorf("%s PARENT_DOMAINS_FILTER %s, want %s", region, got, want)
 		}
-		if data["TENANT_PARENT_DOMAIN"] != "pool.example" || data["MODEL_X"] != "false" || change == "seed" {
+		if data["MODEL_X"] != "false" || change == "seed" {
 			t.Errorf("%s data %v, change %s", region, data, change)
 		}
+	}
+}
+
+// An added domain is reserved, it does not become the domain under which new
+// Organizations get their names: a Sovereign that gives them names under its own
+// zone keeps doing so, and one that chose a pool domain keeps that one.
+func TestParentDomainLeavesThePoolOfOrganizationNames(t *testing.T) {
+	w := pdlWriter(t) // alpha has no such key
+	w.Put(FleetRepo, kkPath("beta"), append(pdlSeed("beta", ""), []byte("  TENANT_PARENT_DOMAIN: first.example\n")...))
+	if err := pdlAdd(w, "pool.example"); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := kkData(t, w, "alpha"); data["PARENT_DOMAINS_YAML"] == "" {
+		t.Fatal("the domain was not listed")
+	} else if v, set := data["TENANT_PARENT_DOMAIN"]; set {
+		t.Errorf("alpha: the pool of Organization names became %q, want it unset as before", v)
+	}
+	if data, _ := kkData(t, w, "beta"); data["TENANT_PARENT_DOMAIN"] != "first.example" {
+		t.Errorf("beta: the pool of Organization names became %q, want first.example as before", data["TENANT_PARENT_DOMAIN"])
 	}
 }
 
