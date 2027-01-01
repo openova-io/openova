@@ -356,11 +356,7 @@ func (n *nights) ended(r *nightRecord) (*nightRecord, error) {
 			return r, n.save(r)
 		}
 		return fail("the removal did not end")
-	case nightPaused:
-		if why := n.pause(r); why != "" {
-			return fail(why)
-		}
-	case nightJudging, nightJudgingTwo:
+	case nightJudging, nightJudgingTwo, nightPaused: // paused: a person may have sent part two
 		rec, err := n.gateRecord(r)
 		if err != nil {
 			return nil, err

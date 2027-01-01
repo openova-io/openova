@@ -256,3 +256,47 @@ func TestTheLoginsOfAnOlderNightRecordEndEarlierNeverLater(t *testing.T) {
 		t.Errorf("without a hand-over: %s", got)
 	}
 }
+
+// A person may send part two by hand while the night is paused. Its record on main is the night's result, whether
+// the store is still there or that run has ended it, and no second part two starts beside it.
+func TestAPausedNightTakesTheRecordOfAPartTwoSentByHand(t *testing.T) {
+	for _, store := range []bool{true, false} {
+		for result, state := range map[string]string{"PASS": nightJudged, "FAIL": nightJudged} {
+			l := newNightLab(t).seeded()
+			l.pausing()
+			l.ok(l.poll())
+			l.sealed("2027-01-03T09:00:00Z", "none")
+			l.ok(l.poll())
+			l.clock = time.Date(2027, 1, 3, 12, 0, 0, 0, time.UTC)
+			l.answered(result)
+			if !store {
+				l.ok(os.RemoveAll(filepath.Join(l.keys, "flight")))
+			}
+			l.ok(l.poll())
+			r, err := l.current()
+			l.ok(err)
+			if r.Verdict != result || r.HasFailed || result == "FAIL" && r.State != state || l.lastStart() == lineTwo {
+				t.Errorf("store %v, %s: %s (%s), verdict %q, started %v", store, result, r.State, r.Why, r.Verdict, l.started)
+			}
+		}
+	}
+}
+
+// A request that part one sealed with a broken value fails its own night and nothing after it: once its log is
+// read and it is removed, the next night starts.
+func TestOneNightsBrokenValueDoesNotStopTheNextNight(t *testing.T) {
+	l := newNightLab(t).seeded()
+	r := l.pausing()
+	l.ok(l.poll())
+	l.sealed("soon", "none")
+	l.ok(l.poll())
+	if got, _ := l.current(); got.State != nightFailed {
+		t.Fatalf("the night is %s", got.State)
+	}
+	l.ok(l.end(r, nightRemoved, ""))
+	l.clock = l.clock.AddDate(0, 0, 1)
+	l.ok(l.poll())
+	if got, _ := l.current(); got == nil || got.ID == r.ID || got.State != nightStarted {
+		t.Fatalf("the next night: %+v, said %q", got, l.log)
+	}
+}
