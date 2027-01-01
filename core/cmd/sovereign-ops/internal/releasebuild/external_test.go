@@ -1,11 +1,22 @@
 package releasebuild
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -272,27 +283,138 @@ func TestExternalChartOfAnotherDigestIsRefused(t *testing.T) {
 	}
 }
 
-// TestHelmPullsByDigest: a reference with a digest is pulled by it, and no
-// version is asked for.
-func TestHelmPullsByDigest(t *testing.T) {
-	log := filepath.Join(t.TempDir(), "log")
+// standInHelm is a program that logs how it is started and leaves in the folder
+// of --untardir what the real helm does (TestHelmPullOfTheRealHelm): the chart,
+// and for a pull by digest an empty folder named after the last part of the
+// reference. extra runs after that, with the folder as $dst.
+func standInHelm(t *testing.T, log, extra string) string {
+	t.Helper()
 	helm := filepath.Join(t.TempDir(), "helm")
-	if err := os.WriteFile(helm, []byte("#!/bin/sh\necho \"$*\" >>"+log+"\nmkdir \"$5/bp-example\"\n"), 0o600); err != nil {
+	script := "#!/bin/sh\necho \"$*\" >>" + log + "\nfor dst; do :; done\nmkdir \"$dst/bp-example\"\n" +
+		"case $2 in *@*) mkdir \"$dst/${2##*/}\" ;; esac\n" + extra + "\n"
+	if err := os.WriteFile(helm, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	err := os.Chmod(helm, 0o700) // #nosec G302 -- the stand-in program must be executable
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := parseRef(exampleChart + "@" + dg("e"))
-	if err != nil {
+	return helm
+}
+
+// TestHelmPullsByDigest: a reference with a digest is pulled by it, and no
+// version is asked for; one without is pulled by its version. Both give the
+// chart's folder. Anything beside it but the empty folder of the digest stops
+// the pull.
+func TestHelmPullsByDigest(t *testing.T) {
+	byDigest := "pull oci://" + exampleChart + "@" + dg("e") + " --untar --untardir "
+	for _, c := range []struct{ name, ref, extra, ran, says string }{
+		{"by digest", exampleChart + "@" + dg("e"), "", byDigest, ""},
+		{"by version", exampleChart + ":1.4.2", "", "pull oci://" + exampleChart + " --version 1.4.2 --untar --untardir ", ""},
+		{"a digest folder that is not empty", exampleChart + "@" + dg("e"), `mkdir "$dst/${2##*/}/templates"`, byDigest, "did not write one chart folder"},
+		{"the folder of another digest", exampleChart + "@" + dg("e"), `mkdir "$dst/bp-example@` + dg("9") + `"`, byDigest, "did not write one chart folder"},
+		{"a second chart", exampleChart + "@" + dg("e"), `mkdir "$dst/bp-other"`, byDigest, "did not write one chart folder"},
+		{"no chart", exampleChart + "@" + dg("e"), `rmdir "$dst/bp-example"`, byDigest, "did not write one chart folder"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, err := parseRef(c.ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			log, dst := filepath.Join(t.TempDir(), "log"), t.TempDir()
+			dir, err := helmPull(standInHelm(t, log, c.extra))(context.Background(), r, dst)
+			if c.says != "" {
+				wantSaid(t, err, c.says)
+			} else if err != nil || dir != filepath.Join(dst, "bp-example") {
+				t.Errorf("got %q, %v", dir, err)
+			}
+			if got, want := string(readFile(log)), c.ran+dst+"\n"; got != want {
+				t.Errorf("helm ran with %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestHelmPullOfTheRealHelm: the program helm, at a server of this test that
+// answers with the three parts of one chart, leaves what standInHelm leaves, and
+// helmPull gives the chart's folder.
+func TestHelmPullOfTheRealHelm(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Fatal("helm must be on PATH")
+	}
+	for _, v := range []string{"HELM_CONFIG_HOME", "HELM_CACHE_HOME", "HELM_DATA_HOME"} {
+		t.Setenv(v, t.TempDir())
+	}
+	t.Setenv("HELM_REGISTRY_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+	var layer bytes.Buffer
+	zw := gzip.NewWriter(&layer)
+	tw := tar.NewWriter(zw)
+	chart := "apiVersion: v2\nname: bp-example\nversion: 1.4.2\n"
+	if err := tw.WriteHeader(&tar.Header{Name: "bp-example/Chart.yaml", Mode: 0o600, Size: int64(len(chart))}); err != nil {
 		t.Fatal(err)
 	}
-	dst := t.TempDir()
-	if dir, err := helmPull(helm)(context.Background(), r, dst); err != nil || filepath.Base(dir) != "bp-example" {
-		t.Errorf("got %q, %v", dir, err)
+	if _, err := tw.Write([]byte(chart)); err != nil {
+		t.Fatal(err)
 	}
-	if got, want := string(readFile(log)), "pull oci://"+exampleChart+"@"+dg("e")+" --untar --untardir "+dst+"\n"; got != want {
-		t.Errorf("helm ran with %q, want %q", got, want)
+	if err := errors.Join(tw.Close(), zw.Close()); err != nil {
+		t.Fatal(err)
+	}
+	const manifestType = "application/vnd.oci.image.manifest.v1+json"
+	parts := map[string][]byte{} // by digest
+	part := func(mediaType string, b []byte) string {
+		d := fmt.Sprintf("sha256:%x", sha256.Sum256(b))
+		parts[d] = b
+		return fmt.Sprintf(`{"mediaType":%q,"digest":%q,"size":%d}`, mediaType, d, len(b))
+	}
+	manifest := []byte(`{"schemaVersion":2,"mediaType":"` + manifestType + `","config":` +
+		part("application/vnd.cncf.helm.config.v1+json", []byte(`{"name":"bp-example","version":"1.4.2","apiVersion":"v2"}`)) +
+		`,"layers":[` + part("application/vnd.cncf.helm.chart.content.v1.tar+gzip", layer.Bytes()) + `]}`)
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(manifest))
+	parts[digest], parts["1.4.2"] = manifest, manifest
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, ok := parts[path.Base(r.URL.Path)]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		if strings.Contains(r.URL.Path, "/manifests/") {
+			w.Header().Set("Content-Type", manifestType)
+			w.Header().Set("Docker-Content-Digest", digest)
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+		_, _ = w.Write(b)
+	}))
+	defer s.Close()
+
+	at := ref{Host: strings.TrimPrefix(s.URL, "http://"), Repo: "example-app/charts/bp-example"}
+	for _, c := range []struct {
+		version, digest string
+		leaves          []string
+	}{
+		{"1.4.2", "", []string{"bp-example"}},
+		{"", digest, []string{"bp-example", "bp-example@" + digest}},
+	} {
+		r := at
+		r.Tag, r.Digest = c.version, c.digest
+		// What helm itself leaves, by a program in its place that looks before helmPull does.
+		seen := filepath.Join(t.TempDir(), "seen")
+		watch := filepath.Join(t.TempDir(), "helm")
+		err := os.WriteFile(watch, []byte("#!/bin/sh\nhelm \"$@\" || exit\nfor dst; do :; done\nls \"$dst\" >"+seen+"\n"), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = os.Chmod(watch, 0o700) // #nosec G302 -- the stand-in program must be executable
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := t.TempDir()
+		dir, err := helmPull(watch)(context.Background(), r, dst)
+		if err != nil || dir != filepath.Join(dst, "bp-example") || string(readFile(filepath.Join(dir, "Chart.yaml"))) != chart {
+			t.Errorf("%s: got %q, %v", r, dir, err)
+		}
+		if got := strings.Fields(string(readFile(seen))); !slices.Equal(got, c.leaves) {
+			t.Errorf("%s: helm left %q, want %q", r, got, c.leaves)
+		}
 	}
 }
