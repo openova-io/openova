@@ -102,7 +102,7 @@ func TestUpdateAndItsPreviewRefuseStorageThePlanDoesNotHave(t *testing.T) {
 
 func TestCreateInstanceRefusesStorageThePlanDoesNotHave(t *testing.T) {
 	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress-tenant"))
-	h.SetCatalogClient(newFakeCatalog(fakeBlueprintInCatalog("bp-wordpress-tenant", []map[string]interface{}{}, true, []string{"singleton"}).byKey["bp-wordpress-tenant@1.0.0"]))
+	h.SetCatalogClient(newFakeCatalog(taking(fakeBlueprintInCatalog("bp-wordpress-tenant", []map[string]interface{}{}, true, []string{"singleton"}).byKey["bp-wordpress-tenant@1.0.0"], "database")))
 	planHasLeft(t, dyn)
 	create := func(size string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/catalyst/v1/apps/instances", bytes.NewReader([]byte(
