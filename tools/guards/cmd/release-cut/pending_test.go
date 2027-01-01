@@ -63,7 +63,7 @@ func TestPendingReadersWithABadLine(t *testing.T) {
 				t.Errorf("pending-pins warning %q, want one naming %q only when a line is bad", errs, c.bad)
 			}
 
-			code, _, errs = runBuf("hold", "-repo", f.work, "-message", "deploy: app", "-time", "2026-12-18T02:00:00Z", "--", site)
+			code, _, errs = runBuf("hold", "-workflow", testWorkflow, "-source", "HEAD", "-repo", f.work, "-message", "deploy: app", "-time", "2026-12-18T02:00:00Z", "--", site)
 			if code != 0 {
 				t.Fatalf("hold exit %d beside the bad line, want 0 (the writer appends its own line)\n%s", code, errs)
 			}

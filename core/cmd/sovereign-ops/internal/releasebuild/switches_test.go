@@ -341,7 +341,7 @@ func judgeSlot(t *testing.T, s *slot, folders map[string]string, sets int, flips
 		t.Fatalf("no chart folder of this tree holds %s", s.chart)
 	}
 	chart := chartWithDependencies(t, folder)
-	d := deps{fetch: func(context.Context, ref, string) (string, error) { return chart, nil }, render: helmTemplate("helm")}
+	d := deps{fetch: func(context.Context, ref, string) (string, error) { return chart, nil }, render: helmTemplate("helm"), kube: realKube(t)}
 	seen := map[string]bool{}
 	images := func(from, to int) ([]found, bool, error) {
 		values, err := renderings(s, from, to, seen)

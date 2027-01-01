@@ -216,6 +216,10 @@ on:
       flight_run:
         type: string
         default: ''
+      # The caller runs on a machine that outlives the job (foundation-gate-standing.yaml): the logins lie in its memory.
+      standing_run:
+        type: boolean
+        default: false
       # The bound of the job live, in minutes. A caller whose runner kills the whole run at a limit (release-gate.yaml:
       # 12 hours) passes less than the default, so that its own last job still runs.
       live_minutes:
@@ -580,7 +584,7 @@ jobs:
         id: images
         if: steps.mode.outputs.execution == 'parent'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }} # the images' login alone: this step calls no API
           COMMIT: ${{ needs.candidate.outputs.commit || github.sha }}
         run: |
           set -euo pipefail
@@ -589,18 +593,22 @@ jobs:
           cat "$RUNNER_TEMP/images" >> "$GITHUB_OUTPUT"
           { echo '### Images of the Job'; echo; echo '```'; cat "$RUNNER_TEMP/images"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           bash scripts/gate-parent-job.sh prune-images "$COMMIT"
-      # In a flight the logins lie in the memory of the check machine, in a folder that ownci flight expire and the end of
-      # release-gate.yaml empty too: a run that is killed leaves none on the disk. Elsewhere the machine ends with the job.
+      # In a flight and in a run of the standing installation the logins lie in the memory of the check machine, in a
+      # folder of each that ownci flight expire empties too (the flight's: also the end of release-gate.yaml; the other:
+      # ownci standing): a run that is killed leaves none on the disk. Elsewhere the machine ends with the job.
       - name: Choose the folder of the logins
         id: logins
         env:
           FLIGHT_RUN: ${{ inputs.flight_run }}
+          STANDING_RUN: ${{ inputs.standing_run }}
           KEYS: /dev/shm/ownci-train
         run: |
           set -euo pipefail
-          if [ -n "$FLIGHT_RUN" ]; then
-            if [ ! -d "$KEYS" ]; then echo "::error::There is no $KEYS on this machine: a flight's logins are written nowhere else."; exit 1; fi
-            d="$KEYS/run/gate"; install -d -m 0700 "$KEYS/run" "$d"
+          if [ -n "$FLIGHT_RUN" ] || [ "${STANDING_RUN:-}" = true ]; then
+            if [ ! -d "$KEYS" ]; then echo "::error::There is no $KEYS on this machine: the logins of the installation are written nowhere else."; exit 1; fi
+            d="$KEYS/standing-run"
+            if [ -n "$FLIGHT_RUN" ]; then d="$KEYS/run/gate"; install -d -m 0700 "$KEYS/run"; fi
+            install -d -m 0700 "$d"
             find "$d" -type f -exec shred -fu -- {} + # of a run that was killed
           else
             d="$RUNNER_TEMP/logins"; install -d -m 0700 "$d"
@@ -623,7 +631,7 @@ jobs:
           KB: ${{ secrets.ACCEPTANCE_KUBECONFIG_B }}
           EXECUTION: ${{ steps.mode.outputs.execution }}
           JOB_IMAGE: ${{ steps.images.outputs.job }}
-          GH_TOKEN: ${{ github.token }}
+          PULL_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}
           GATE_RESOURCES: ${{ vars.GATE_PARENT_RESOURCES }} # empty: the defaults of scripts/gate-parent-job.sh
           ENV_LABEL: ${{ env.GATE_ENV }}
         run: |
@@ -638,7 +646,7 @@ jobs:
             targets="$(GATE_KUBECONFIG_A="$l/a.yaml" GATE_KUBECONFIG_B="$l/b.yaml" bash scripts/gate-parent-job.sh targets --env "$ENV_LABEL")"
             echo "Addresses the Job may reach on TCP 6443, 443, 80, 8080 to 8082 and 8443 to 8445 and port 53: $targets" >> "$GITHUB_STEP_SUMMARY"
             GATE_PARENT_KUBECONFIG="$l/parent.yaml" GATE_KUBECONFIG_A="$l/a.yaml" GATE_KUBECONFIG_B="$l/b.yaml" \
-              GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" GATE_RUN="$GITHUB_RUN_ID" \
+              GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$PULL_TOKEN" GATE_RUN="$GITHUB_RUN_ID" \
               bash scripts/gate-parent-job.sh run --mode addresses --out "$o" --targets "$targets" --job-image "$JOB_IMAGE"
             grep -qx 'rc=0' "$o/outputs" || { echo "::error::The Job on the parent could not read the addresses."; exit 1; }
           else
@@ -758,18 +766,22 @@ jobs:
           e="$(bash scripts/gate-parent-job.sh execution "$EXECUTION")"
           echo "execution=$e" >> "$GITHUB_OUTPUT"
           echo "Execution: $e" >> "$GITHUB_STEP_SUMMARY"
-      # In a flight the logins lie in the memory of the check machine, in a folder that ownci flight expire and the end of
-      # release-gate.yaml empty too: a run that is killed leaves none on the disk. Elsewhere the machine ends with the job.
+      # In a flight and in a run of the standing installation the logins lie in the memory of the check machine, in a
+      # folder of each that ownci flight expire empties too (the flight's: also the end of release-gate.yaml; the other:
+      # ownci standing): a run that is killed leaves none on the disk. Elsewhere the machine ends with the job.
       - name: Choose the folder of the logins
         id: logins
         env:
           FLIGHT_RUN: ${{ inputs.flight_run }}
+          STANDING_RUN: ${{ inputs.standing_run }}
           KEYS: /dev/shm/ownci-train
         run: |
           set -euo pipefail
-          if [ -n "$FLIGHT_RUN" ]; then
-            if [ ! -d "$KEYS" ]; then echo "::error::There is no $KEYS on this machine: a flight's logins are written nowhere else."; exit 1; fi
-            d="$KEYS/run/gate"; install -d -m 0700 "$KEYS/run" "$d"
+          if [ -n "$FLIGHT_RUN" ] || [ "${STANDING_RUN:-}" = true ]; then
+            if [ ! -d "$KEYS" ]; then echo "::error::There is no $KEYS on this machine: the logins of the installation are written nowhere else."; exit 1; fi
+            d="$KEYS/standing-run"
+            if [ -n "$FLIGHT_RUN" ]; then d="$KEYS/run/gate"; install -d -m 0700 "$KEYS/run"; fi
+            install -d -m 0700 "$d"
             find "$d" -type f -exec shred -fu -- {} + # of a run that was killed
           else
             d="$RUNNER_TEMP/logins"; install -d -m 0700 "$d"
@@ -878,6 +890,7 @@ jobs:
           PROBE_IMAGE: ${{ needs.addresses.outputs.probe_image }}
           CONTROL_PLANE: ${{ needs.addresses.outputs.list }}
           GH_TOKEN: ${{ github.token }}
+          PULL_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}
           GATE_RUN: ${{ github.run_id }}
           HOSTED_CHAIN: ${{ steps.born.outputs.chain }}
           HOSTED_CHAIN_STATE: ${{ steps.born.outputs.chain_state }}
@@ -916,7 +929,7 @@ jobs:
               || { echo "::error::The addresses of the install could not be read; no Job was created."; exit 1; }
             echo "Addresses the Job may reach on TCP 6443, 443, 80, 8080 to 8082 and 8443 to 8445 and port 53: $targets,$CONTROL_PLANE" >> "$GITHUB_STEP_SUMMARY"
             GATE_PARENT_KUBECONFIG="$GATE_LOGIN_DIR/parent.yaml" GATE_KUBECONFIG_A="$ACCEPT_KUBECONFIG_A" \
-              GATE_KUBECONFIG_B="$ACCEPT_KUBECONFIG_B" GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" \
+              GATE_KUBECONFIG_B="$ACCEPT_KUBECONFIG_B" GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$PULL_TOKEN" \
               CANDIDATE_COMMIT="$GITHUB_SHA" \
               bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" run --mode live --out "$o" --targets "$targets,$CONTROL_PLANE" \
                 --job-image "$JOB_IMAGE" --probe-image "$PROBE_IMAGE"
@@ -1301,7 +1314,7 @@ jobs:
           JOB_IMAGE: ${{ needs.addresses.outputs.job_image }}
           BROWSER_IMAGE: ${{ needs.addresses.outputs.browser_image }}
           CONTROL_PLANE: ${{ needs.addresses.outputs.list }}
-          GH_TOKEN: ${{ github.token }}
+          PULL_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}
           GATE_RUN: ${{ github.run_id }}
           GATE_RESOURCES: ${{ vars.GATE_PARENT_RESOURCES }}
         run: |
@@ -1321,7 +1334,7 @@ jobs:
           rc=0
           GATE_PARENT_KUBECONFIG="$GATE_LOGIN_DIR/parent.yaml" \
             GATE_KUBECONFIG_A="$GATE_LOGIN_DIR/a.yaml" GATE_KUBECONFIG_B="$GATE_LOGIN_DIR/b.yaml" \
-            GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" CANDIDATE_COMMIT="$GITHUB_SHA" \
+            GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$PULL_TOKEN" CANDIDATE_COMMIT="$GITHUB_SHA" \
             GATE_BROWSER_CHECKS="$(paste -sd ' ' "$d/checks")" \
             bash scripts/gate-parent-job.sh run --mode browser --out "$o" --targets "$targets,$CONTROL_PLANE" \
               --job-image "$JOB_IMAGE" --browser-image "$BROWSER_IMAGE" || rc=$?

@@ -663,6 +663,33 @@ func TestSyncOrganizationAbsentCommerceLeavesHandSetAddons(t *testing.T) {
 	}
 }
 
+// TestSyncOrganizationLaterOrderGivesUpTheLastAddon: a later order says the
+// whole purchase, so its empty list takes the add-ons off, once.
+func TestSyncOrganizationLaterOrderGivesUpTheLastAddon(t *testing.T) {
+	repo := commerceRepo(t)
+	s := &OrgSync{Repo: repo, Metrics: metrics.New()}
+	ctx := context.Background()
+	org := func(addons ...any) *unstructured.Unstructured {
+		return orgUnstructured("acme", func(spec map[string]any) { spec["planSlug"] = "m"; withCommerce("plan.m", addons, nil)(spec) })
+	}
+	if err := s.SyncOrganization(ctx, org("addon.backup")); err != nil {
+		t.Fatal(err)
+	}
+	if got := orgSourceOf(t, repo, "acme").Addons; len(got) != 1 {
+		t.Fatalf("addons = %v, want backup", got)
+	}
+	later := org()
+	later.SetAnnotations(map[string]string{orderedAtAnnotation: "2026-12-16T00:00:00Z"})
+	for range 2 {
+		if err := s.SyncOrganization(ctx, later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := orgSourceOf(t, repo, "acme").Addons; len(got) != 0 || repo.addonWrites != 2 {
+		t.Errorf("addons = %v after %d writes, want none after 2", got, repo.addonWrites)
+	}
+}
+
 // TestSyncOrganizationPackageSKUMismatchWarnsAndKeepsPlanSlug: spec.planSlug
 // is the plan; a packageSKU that names another package is said once per sync
 // and changes nothing.

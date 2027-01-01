@@ -3,8 +3,9 @@ name: foundation-gate-standing
 # The gate against the standing environment: it updates the environment in place to a candidate
 # through the product's release route, then gates it twice. It wipes and installs nothing. Inputs:
 # candidate_id, env, execution (as in foundation-gate.yaml: hosted, the default, or parent; it
-# selects where the job regions works, and the job update always works on the parent). Every job
-# runs on ubuntu-latest.
+# selects where the job regions works, and the job update always works on the parent). Its runs are
+# dispatched on the repository's own runner, on the machine itself (scripts/ci-runner/host-jobs.txt),
+# so what a job writes stays on that machine: the logins lie in memory alone and each job shreds them.
 #   test       scripts/standing-gate.py --self-test and scripts/standing-update.sh --self-test (also
 #              on pull requests that change them).
 #   candidate  scripts/release-candidate.sh verify: the candidate's commit.
@@ -25,6 +26,10 @@ name: foundation-gate-standing
 #              after the images of the Job are built or found.
 #   gate-1     the first run of foundation-gate.yaml; records-1: one valid record of this run on main.
 #   gate-2     the second run, only when records-1 passed; records-2: two valid records of this run.
+# The input step cuts the run where the repository's own runner needs it, which gives one run 12 hours
+# (scripts/ci-runner/push-run.txt): update ends after the job regions; gate is gate-1 and records-1
+# alone, with the job live bound to 540 minutes, and foundation-gate.yaml verifies the candidate itself.
+# `ownci standing follow` sends update, then gate twice, and goes on only after a green one.
 # A record of this run has producer.run_id equal to this run's id (a called workflow runs under the
 # caller's run). Start a new run instead of re-running jobs: a re-run adds records.
 
@@ -42,6 +47,11 @@ on:
         type: choice
         options: [hosted, parent]
         default: hosted
+      step:
+        description: "all: the update, then two gate runs; update: the update and the check of both regions; gate: one gate run on what the installation carries"
+        type: choice
+        options: [all, update, gate]
+        default: all
   pull_request:
     paths:
       - 'scripts/standing-gate.py'
@@ -72,7 +82,7 @@ jobs:
   candidate:
     name: verify the candidate
     needs: test
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.step != 'gate'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -94,8 +104,14 @@ jobs:
         run: |
           set -e
           pip install --quiet pyyaml
-          sudo wget -q https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_amd64 -O /usr/local/bin/yq
-          sudo chmod +x /usr/local/bin/yq
+          # Never written in place on a machine whose other workflows start it: renamed into place.
+          if ! yq --version 2> /dev/null | grep -E ' v4\.45\.1$' > /dev/null; then
+            d="$RUNNER_TEMP/yq-tool"
+            mkdir -p "$d"
+            wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_amd64
+            sudo install -m 0755 "$d/yq" "/usr/local/bin/.yq.$$"
+            sudo mv -f "/usr/local/bin/.yq.$$" /usr/local/bin/yq
+          fi
           yq --version
           helm version --short
       # verify runs the coherence check, whose check 5 reads the origin's hosted project as the
@@ -105,6 +121,10 @@ jobs:
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
+          # Check 5 also reads first-party images at ghcr.io: on the own runner GH_TOKEN is the API
+          # token, which cannot read a package, so the read has the registry's own login.
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}
           ORIGIN_USER: 'robot$openova-warmup'
           ORIGIN_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
           CANDIDATE_ID: ${{ inputs.candidate_id }}
@@ -118,7 +138,7 @@ jobs:
   update:
     name: update the regions through the release route
     needs: candidate
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.step != 'gate'
     runs-on: ubuntu-latest
     environment: gate
     timeout-minutes: 350
@@ -147,7 +167,7 @@ jobs:
       - name: The images of the Job, by digest
         id: images
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }} # the images' login alone: this step calls no API
           COMMIT: ${{ needs.candidate.outputs.commit }}
         run: |
           set -euo pipefail
@@ -155,14 +175,25 @@ jobs:
           bash scripts/gate-parent-job.sh image --candidate candidate --commit "$COMMIT" --output "$RUNNER_TEMP/images"
           cat "$RUNNER_TEMP/images" >> "$GITHUB_OUTPUT"
           { echo '### Images of the Job'; echo; echo '```'; cat "$RUNNER_TEMP/images"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # The run's own copies of the three logins lie in the memory of the machine, in the folder that `ownci standing`
+      # and `ownci flight expire` empty too: also a run that is killed leaves none on the disk.
+      - name: Choose the folder of the logins
+        env:
+          KEYS: /dev/shm/ownci-train
+        run: |
+          set -euo pipefail
+          if [ ! -d "$KEYS" ]; then echo "::error::There is no $KEYS on this machine: the logins of the installation are written nowhere else."; exit 1; fi
+          d="$KEYS/standing-run"; install -d -m 0700 "$d"
+          find "$d" -type f -exec shred -fu -- {} + # of a run that was killed
+          echo "GATE_LOGIN_DIR=$d" >> "$GITHUB_ENV"
       - name: The parent kubeconfig (never echoed)
         env:
           KP: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
         run: |
           set -euo pipefail
           if [ -z "$KP" ]; then echo "::error::the secret ACCEPTANCE_PARENT_KUBECONFIG of the environment gate is not set"; exit 2; fi
-          umask 077; mkdir -p "$RUNNER_TEMP/parent"
-          printf '%s' "$KP" | base64 -d > "$RUNNER_TEMP/parent/parent.yaml"
+          umask 077
+          printf '%s' "$KP" | base64 -d > "$GATE_LOGIN_DIR/parent.yaml"
       - name: Write kubeconfigs (never echoed)
         env:
           KA: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
@@ -170,25 +201,25 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KA" ] || [ -z "$KB" ]; then echo "::error::ACCEPTANCE_KUBECONFIG_A/B secrets are not set"; exit 2; fi
-          umask 077; mkdir -p "$RUNNER_TEMP/kube"
-          printf '%s' "$KA" | base64 -d > "$RUNNER_TEMP/kube/a.yaml"
-          printf '%s' "$KB" | base64 -d > "$RUNNER_TEMP/kube/b.yaml"
+          umask 077
+          printf '%s' "$KA" | base64 -d > "$GATE_LOGIN_DIR/a.yaml"
+          printf '%s' "$KB" | base64 -d > "$GATE_LOGIN_DIR/b.yaml"
       - name: Deliver the candidate through the release route, in a Job on the parent
         env:
           COMMIT: ${{ needs.candidate.outputs.commit }}
           CANDIDATE_ID: ${{ inputs.candidate_id }}
           ENV_LABEL: ${{ inputs.env }}
           JOB_IMAGE: ${{ steps.images.outputs.job }}
-          GH_TOKEN: ${{ github.token }}
+          PULL_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}
           GATE_RESOURCES: ${{ vars.GATE_PARENT_RESOURCES }} # empty: the defaults of scripts/gate-parent-job.sh
         run: |
           set -euo pipefail
           o="$RUNNER_TEMP/parent-update"
           # The install's addresses, read here (kubeconfigs and DNS): the Job's Pods may reach these only.
-          targets="$(GATE_KUBECONFIG_A="$RUNNER_TEMP/kube/a.yaml" GATE_KUBECONFIG_B="$RUNNER_TEMP/kube/b.yaml" \
+          targets="$(GATE_KUBECONFIG_A="$GATE_LOGIN_DIR/a.yaml" GATE_KUBECONFIG_B="$GATE_LOGIN_DIR/b.yaml" \
             bash scripts/gate-parent-job.sh targets --env "$ENV_LABEL")"
-          GATE_PARENT_KUBECONFIG="$RUNNER_TEMP/parent/parent.yaml" GATE_KUBECONFIG_A="$RUNNER_TEMP/kube/a.yaml" \
-            GATE_KUBECONFIG_B="$RUNNER_TEMP/kube/b.yaml" GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" \
+          GATE_PARENT_KUBECONFIG="$GATE_LOGIN_DIR/parent.yaml" GATE_KUBECONFIG_A="$GATE_LOGIN_DIR/a.yaml" \
+            GATE_KUBECONFIG_B="$GATE_LOGIN_DIR/b.yaml" GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$PULL_TOKEN" \
             GATE_RUN="$GITHUB_RUN_ID" CANDIDATE_COMMIT="$COMMIT" CANDIDATE_ID="$CANDIDATE_ID" ENV_LABEL="$ENV_LABEL" \
             bash scripts/gate-parent-job.sh run --mode update --out "$o" --targets "$targets" --job-image "$JOB_IMAGE"
           grep -qx 'rc=0' "$o/outputs" || { echo "::error::The update of the standing environment failed; the Job's log above names the step."; exit 1; }
@@ -196,17 +227,21 @@ jobs:
         if: always()
         run: |
           set -uo pipefail
-          p="$RUNNER_TEMP/parent/parent.yaml"
+          p="${GATE_LOGIN_DIR:-}/parent.yaml"
           if [ -r "$p" ]; then
             GATE_PARENT_KUBECONFIG="$p" bash scripts/gate-parent-job.sh cleanup --out "$RUNNER_TEMP/parent-update" \
               || echo "::warning::The Job of this run or its Secrets could not be deleted; the Job deletes itself an hour after it ended."
           fi
-          rm -f "$p"
+      - name: Shred the logins of this job
+        if: always()
+        run: |
+          d="${GATE_LOGIN_DIR:-}"
+          [ ! -d "$d" ] || find "$d" -type f -exec shred -fu -- {} + || echo "::warning::$d is not shredded"
 
   regions:
     name: the regions carry the candidate and have converged
     needs: [candidate, update]
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.step != 'gate'
     runs-on: ubuntu-latest
     environment: gate
     timeout-minutes: 190
@@ -247,7 +282,7 @@ jobs:
         id: images
         if: steps.mode.outputs.execution == 'parent'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }} # the images' login alone: this step calls no API
           COMMIT: ${{ needs.candidate.outputs.commit }}
         run: |
           set -euo pipefail
@@ -255,6 +290,17 @@ jobs:
           bash scripts/gate-parent-job.sh image --candidate candidate --commit "$COMMIT" --output "$RUNNER_TEMP/images"
           cat "$RUNNER_TEMP/images" >> "$GITHUB_OUTPUT"
           { echo '### Images of the Job'; echo; echo '```'; cat "$RUNNER_TEMP/images"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # The run's own copies of the three logins lie in the memory of the machine, in the folder that `ownci standing`
+      # and `ownci flight expire` empty too: also a run that is killed leaves none on the disk.
+      - name: Choose the folder of the logins
+        env:
+          KEYS: /dev/shm/ownci-train
+        run: |
+          set -euo pipefail
+          if [ ! -d "$KEYS" ]; then echo "::error::There is no $KEYS on this machine: the logins of the installation are written nowhere else."; exit 1; fi
+          d="$KEYS/standing-run"; install -d -m 0700 "$d"
+          find "$d" -type f -exec shred -fu -- {} + # of a run that was killed
+          echo "GATE_LOGIN_DIR=$d" >> "$GITHUB_ENV"
       - name: "Parent execution: the parent kubeconfig (never echoed)"
         if: steps.mode.outputs.execution == 'parent'
         env:
@@ -262,8 +308,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KP" ]; then echo "::error::the secret ACCEPTANCE_PARENT_KUBECONFIG of the environment gate is not set"; exit 2; fi
-          umask 077; mkdir -p "$RUNNER_TEMP/parent"
-          printf '%s' "$KP" | base64 -d > "$RUNNER_TEMP/parent/parent.yaml"
+          umask 077
+          printf '%s' "$KP" | base64 -d > "$GATE_LOGIN_DIR/parent.yaml"
       - name: Write kubeconfigs (never echoed)
         env:
           KA: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
@@ -271,9 +317,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KA" ] || [ -z "$KB" ]; then echo "::error::ACCEPTANCE_KUBECONFIG_A/B secrets are not set"; exit 2; fi
-          umask 077; mkdir -p "$RUNNER_TEMP/kube"
-          printf '%s' "$KA" | base64 -d > "$RUNNER_TEMP/kube/a.yaml"
-          printf '%s' "$KB" | base64 -d > "$RUNNER_TEMP/kube/b.yaml"
+          umask 077
+          printf '%s' "$KA" | base64 -d > "$GATE_LOGIN_DIR/a.yaml"
+          printf '%s' "$KB" | base64 -d > "$GATE_LOGIN_DIR/b.yaml"
       - name: Flux of each region applied the candidate commit or a descendant
         if: steps.mode.outputs.execution == 'hosted'
         env:
@@ -281,31 +327,31 @@ jobs:
         run: |
           set -euo pipefail
           for r in b a; do
-            python3 scripts/standing-gate.py source --kubeconfig "$RUNNER_TEMP/kube/$r.yaml" --region "$r" --candidate "$COMMIT"
+            python3 scripts/standing-gate.py source --kubeconfig "$GATE_LOGIN_DIR/$r.yaml" --region "$r" --candidate "$COMMIT"
           done
       - name: Every HelmRelease of each region is Ready
         if: steps.mode.outputs.execution == 'hosted'
         run: |
           set -euo pipefail
           for r in b a; do
-            python3 scripts/standing-gate.py converge --kubeconfig "$RUNNER_TEMP/kube/$r.yaml" --region "$r" --minutes 60 --interval 30
+            python3 scripts/standing-gate.py converge --kubeconfig "$GATE_LOGIN_DIR/$r.yaml" --region "$r" --minutes 60 --interval 30
           done
       - name: "Parent execution: the regions carry the candidate and have converged, read in a Job on the parent"
         if: steps.mode.outputs.execution == 'parent'
         env:
           COMMIT: ${{ needs.candidate.outputs.commit }}
           JOB_IMAGE: ${{ steps.images.outputs.job }}
-          GH_TOKEN: ${{ github.token }}
+          PULL_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}
           GATE_RESOURCES: ${{ vars.GATE_PARENT_RESOURCES }} # empty: the defaults of scripts/gate-parent-job.sh
           ENV_LABEL: ${{ inputs.env }}
         run: |
           set -euo pipefail
           o="$RUNNER_TEMP/parent-regions"
           # The install's addresses, read here (kubeconfigs and DNS): the Job's Pods may reach these only.
-          targets="$(GATE_KUBECONFIG_A="$RUNNER_TEMP/kube/a.yaml" GATE_KUBECONFIG_B="$RUNNER_TEMP/kube/b.yaml" \
+          targets="$(GATE_KUBECONFIG_A="$GATE_LOGIN_DIR/a.yaml" GATE_KUBECONFIG_B="$GATE_LOGIN_DIR/b.yaml" \
             bash scripts/gate-parent-job.sh targets --env "$ENV_LABEL")"
-          GATE_PARENT_KUBECONFIG="$RUNNER_TEMP/parent/parent.yaml" GATE_KUBECONFIG_A="$RUNNER_TEMP/kube/a.yaml" \
-            GATE_KUBECONFIG_B="$RUNNER_TEMP/kube/b.yaml" GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" \
+          GATE_PARENT_KUBECONFIG="$GATE_LOGIN_DIR/parent.yaml" GATE_KUBECONFIG_A="$GATE_LOGIN_DIR/a.yaml" \
+            GATE_KUBECONFIG_B="$GATE_LOGIN_DIR/b.yaml" GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$PULL_TOKEN" \
             GATE_RUN="$GITHUB_RUN_ID" CANDIDATE_COMMIT="$COMMIT" \
             bash scripts/gate-parent-job.sh run --mode regions --out "$o" --targets "$targets" --job-image "$JOB_IMAGE"
           grep -qx 'rc=0' "$o/outputs" || { echo "::error::The regions do not carry the candidate or have not converged; the Job's log is above."; exit 1; }
@@ -313,16 +359,24 @@ jobs:
         if: always() && steps.mode.outputs.execution == 'parent'
         run: |
           set -uo pipefail
-          p="$RUNNER_TEMP/parent/parent.yaml"
+          p="${GATE_LOGIN_DIR:-}/parent.yaml"
           if [ -r "$p" ]; then
             GATE_PARENT_KUBECONFIG="$p" bash scripts/gate-parent-job.sh cleanup --out "$RUNNER_TEMP/parent-regions" \
               || echo "::warning::The Job of this run or its Secrets could not be deleted; the Job deletes itself an hour after it ended."
           fi
-          rm -f "$p"
+      - name: Shred the logins of this job
+        if: always()
+        run: |
+          d="${GATE_LOGIN_DIR:-}"
+          [ ! -d "$d" ] || find "$d" -type f -exec shred -fu -- {} + || echo "::warning::$d is not shredded"
 
   gate-1:
     name: gate run 1
-    needs: regions
+    needs: [test, regions]
+    # After a green job regions, or alone when the step is gate.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.step != 'update' &&
+      needs.test.result == 'success' && !(needs.regions.result != 'success' && inputs.step != 'gate') }}
     permissions:
       actions: read
       contents: read
@@ -333,12 +387,22 @@ jobs:
       env: ${{ inputs.env }}
       candidate_id: ${{ inputs.candidate_id }}
       execution: ${{ inputs.execution }}
-    secrets: inherit
+      standing_run: true # its logins lie in the memory of the machine
+      live_minutes: ${{ inputs.step == 'gate' && 540 || 1080 }} # 1080: the default of foundation-gate.yaml
+    # By name, never inherited: the runner gives only what push-secrets.txt names for this workflow.
+    secrets:
+      ACCEPTANCE_KUBECONFIG_A: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
+      ACCEPTANCE_KUBECONFIG_B: ${{ secrets.ACCEPTANCE_KUBECONFIG_B }}
+      ACCEPTANCE_PARENT_KUBECONFIG: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
+      ACCEPTANCE_CATALYST_SESSION: ${{ secrets.ACCEPTANCE_CATALYST_SESSION }}
+      RELEASE_WRITER_KEY: ${{ secrets.RELEASE_WRITER_KEY }}
+      BASTION_HARBOR_ROBOT_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}
 
   records-1:
     name: gate run 1 wrote a valid record
-    needs: [regions, gate-1]
-    if: ${{ !cancelled() && needs.regions.result == 'success' }}
+    needs: [gate-1]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.step != 'update' && needs.gate-1.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -361,7 +425,7 @@ jobs:
   gate-2:
     name: gate run 2
     needs: [records-1]
-    if: ${{ !cancelled() && needs.records-1.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.step != 'gate' && needs.records-1.result == 'success' }}
     permissions:
       actions: read
       contents: read
@@ -372,12 +436,20 @@ jobs:
       env: ${{ inputs.env }}
       candidate_id: ${{ inputs.candidate_id }}
       execution: ${{ inputs.execution }}
-    secrets: inherit
+      standing_run: true # its logins lie in the memory of the machine
+    secrets:
+      ACCEPTANCE_KUBECONFIG_A: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
+      ACCEPTANCE_KUBECONFIG_B: ${{ secrets.ACCEPTANCE_KUBECONFIG_B }}
+      ACCEPTANCE_PARENT_KUBECONFIG: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
+      ACCEPTANCE_CATALYST_SESSION: ${{ secrets.ACCEPTANCE_CATALYST_SESSION }}
+      RELEASE_WRITER_KEY: ${{ secrets.RELEASE_WRITER_KEY }}
+      BASTION_HARBOR_ROBOT_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}
 
   records-2:
     name: both gate runs wrote a valid record
     needs: [records-1, gate-2]
-    if: ${{ !cancelled() && needs.records-1.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.step != 'gate' && needs.records-1.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -320,10 +320,10 @@ func nbpCanBind(t *testing.T, dir string, r *nbpRelease) bool {
 	return found
 }
 
-// nbpTemplate runs helm template of the release's chart.
-func nbpTemplate(helmBin, dir, valuesFile string, r *nbpRelease) ([]byte, error) {
+// nbpTemplate runs helm template of the release's chart for the Kubernetes version kube.
+func nbpTemplate(helmBin, kube, dir, valuesFile string, r *nbpRelease) ([]byte, error) {
 	cmd := exec.Command(helmBin, "template", r.release, dir, "--namespace", r.ns, "-f", valuesFile, "--skip-schema-validation", //nolint:gosec // G204: the helm of the job, the chart of the tree
-		"--kube-version", "v1.35.10", "--api-versions", "postgresql.cnpg.io/v1", "--api-versions", "cilium.io/v2",
+		"--kube-version", kube, "--api-versions", "postgresql.cnpg.io/v1", "--api-versions", "cilium.io/v2",
 		"--api-versions", "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,"+
 			"gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy")
 	var stderr bytes.Buffer
@@ -388,6 +388,7 @@ func TestNodeBoundPodsMayPreempt(t *testing.T) {
 	if t.Failed() {
 		return
 	}
+	kube := kubeVersion(t)
 	var wg sync.WaitGroup
 	for i, dir := range rendered {
 		r := rels[i]
@@ -404,7 +405,7 @@ func TestNodeBoundPodsMayPreempt(t *testing.T) {
 			defer wg.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			results[i].out, results[i].err = nbpTemplate(helmBin, dir, file, r)
+			results[i].out, results[i].err = nbpTemplate(helmBin, kube, dir, file, r)
 		}()
 	}
 	wg.Wait()

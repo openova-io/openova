@@ -17,6 +17,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
+	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/handlers"
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
@@ -54,12 +55,22 @@ func shop(t *testing.T, s *store.Store, paid ...string) *handlers.Handler {
 	token := filepath.Join(t.TempDir(), "token")
 	must(t, os.WriteFile(token, []byte("organizations"), 0o600))
 	return &handlers.Handler{Pool: orgpool.New("homes.example"), Store: s, Producer: &broker{created: map[string]int{}}, ProvisioningURL: platform.URL,
-		BillingURL: billing.URL, BillingTokenFile: token}
+		BillingURL: billing.URL, BillingTokenFile: token, Offer: soldOffer(t)}
+}
+
+// soldOffer is billing's offer with one plan, s: an order names a plan of it.
+func soldOffer(t *testing.T) *catalog.Offer {
+	t.Helper()
+	billing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"packages":[{"sku":"plan.s"}]}`)
+	}))
+	t.Cleanup(billing.Close)
+	return catalog.NewOffer(billing.URL)
 }
 
 // place is the storefront's order of the name acme.
 func place(h *handlers.Handler, user string) (int, string) {
-	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"slug":"acme","name":"Acme","defer_launch":true}`))
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"slug":"acme","name":"Acme","plan_id":"s","defer_launch":true}`))
 	w := httptest.NewRecorder()
 	h.CreateOrg(w, r.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": user})))
 	var b struct {

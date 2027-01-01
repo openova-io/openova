@@ -14,7 +14,7 @@ import {
 import { getOrders } from '@/lib/bss.api'
 import { OrdersPage } from './OrdersPage'
 
-const order = (id: string, status: string, marks: Record<string, boolean> = {}) => ({
+const order = (id: string, status: string, marks: Record<string, boolean | string> = {}) => ({
   id,
   tenantOrg: `org-${id}`,
   product: 'm',
@@ -33,15 +33,21 @@ afterEach(() => {
 
 describe('OrdersPage: a paid order that needs a look', () => {
   it.each([
-    ['launchWaits', 'bss-orders-launch-waits-marked', 'Paid, not launched'],
-    ['deletedAfterLaunch', 'bss-orders-deleted-after-launch-marked', 'Paid, Organization deleted'],
-  ])('%s: is marked and stands above every other order', async (field, testId, words) => {
+    [{ launchWaits: true }, 'bss-orders-launch-waits-marked', 'Paid, not launched', 'if the Organization is deleted'],
+    [
+      { launchWaits: true, changeFailure: 'the plan is unknown' },
+      'bss-orders-launch-waits-marked',
+      'Paid, change not in force',
+      'The change is not in force: the plan is unknown. It is tried again by itself.',
+    ],
+    [{ deletedAfterLaunch: true }, 'bss-orders-deleted-after-launch-marked', 'Paid, Organization deleted', 'a person decides'],
+  ])('%j: is marked and stands above every other order', async (marks, testId, words, why) => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
         new Response(
           JSON.stringify({
-            orders: [order('pending', 'pending'), order('launched', 'completed'), order('marked', 'completed', { [field]: true })],
+            orders: [order('pending', 'pending'), order('launched', 'completed'), order('marked', 'completed', marks)],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         ),
@@ -60,6 +66,8 @@ describe('OrdersPage: a paid order that needs a look', () => {
     )
     const mark = await screen.findByTestId(testId)
     expect(mark.textContent).toContain(words)
+    expect(mark.title).toContain(why)
+    if ('changeFailure' in marks) expect(mark.title).not.toContain('deleted')
     expect(screen.getAllByText(words)).toHaveLength(1)
     const firstRow = document.querySelector('tbody tr')
     expect(firstRow?.contains(mark)).toBe(true)

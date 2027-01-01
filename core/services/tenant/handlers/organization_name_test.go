@@ -109,11 +109,11 @@ func TestCreateOrg_ANameAnotherOrganizationHoldsIsRefused(t *testing.T) {
 func createAcme(t *testing.T, provisioningURL string) (*httptest.ResponseRecorder, int32) {
 	t.Helper()
 	s, inserts := emptyStore(t)
-	req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(`{"slug":"acme","name":"Acme","defer_launch":true}`))
+	req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(`{"slug":"acme","name":"Acme","plan_id":"s","defer_launch":true}`))
 	req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "u-1"}))
 	req.Header.Set("Authorization", "Bearer the-caller")
 	rec := httptest.NewRecorder()
-	(&Handler{Pool: testPool, Store: s, ProvisioningURL: provisioningURL}).CreateOrg(rec, req)
+	(&Handler{Pool: testPool, Store: s, ProvisioningURL: provisioningURL, Offer: soldOffer(t)}).CreateOrg(rec, req)
 	return rec, inserts.Load()
 }
 

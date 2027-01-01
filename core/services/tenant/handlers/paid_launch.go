@@ -132,21 +132,7 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 	// store.Tenant record: on the deferred path LaunchTenant wrote the paid
 	// order into it. Legacy records carry none → `omitempty` keeps the wire
 	// bytes identical to before.
-	payload := events.NewTenantCreatedPayload(
-		t.ID, t.Slug, t.Name, t.OwnerID, t.OwnerEmail,
-		t.PlanID, "", "", t.ParentDomain).
-		WithCommerce(events.TenantCommerce{
-			PackageSKU:  t.PackageSKU,
-			Addons:      t.AddOns,
-			PriceSource: t.PriceSource,
-			OrderID:     t.OrderID,
-			// Overage (founder model 2026-10-10) — same rule: legacy records
-			// carry none, so the wire bytes stay as before.
-			OverageMode:     t.OverageMode,
-			GrowCeiling:     t.GrowCeiling,
-			SpendLimitMonth: t.SpendLimitMonth,
-			PrepaidAmount:   t.PrepaidAmount,
-		})
+	payload := purchasePayload(t)
 	if run != "" {
 		payload.LaunchRun, payload.Apps = run, t.Apps
 	}
@@ -168,6 +154,26 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 		return fmt.Errorf("%w for %s: %w", errCartNotSent, t.ID, err)
 	}
 	return nil
+}
+
+// purchasePayload is the Organization with everything its record says was
+// bought, in the fields of tenant.created.
+func purchasePayload(t *store.Tenant) events.TenantCreatedPayload {
+	return events.NewTenantCreatedPayload(
+		t.ID, t.Slug, t.Name, t.OwnerID, t.OwnerEmail,
+		t.PlanID, "", "", t.ParentDomain).
+		WithCommerce(events.TenantCommerce{
+			PackageSKU:  t.PackageSKU,
+			Addons:      t.AddOns,
+			PriceSource: t.PriceSource,
+			OrderID:     t.OrderID,
+			// Overage (founder model 2026-10-10) — same rule: legacy records
+			// carry none, so the wire bytes stay as before.
+			OverageMode:     t.OverageMode,
+			GrowCeiling:     t.GrowCeiling,
+			SpendLimitMonth: t.SpendLimitMonth,
+			PrepaidAmount:   t.PrepaidAmount,
+		})
 }
 
 // errCartNotSent: the broker took tenant.created and not every install of the cart.
@@ -204,6 +210,10 @@ func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	launch := decodeLaunchRequest(r.Body, id)
+	if launch.Change != nil {
+		h.launchChange(w, r, id, launch)
+		return
+	}
 
 	orgs := h.organizations()
 	h.over(orgs.Events()).launchPaid(w, r, orgs.Launches(), id, launch)
@@ -283,6 +293,11 @@ type launchRequest struct {
 	// Cart is everything the order bought. Absent from a billing service of
 	// an earlier release.
 	Cart *launchCart `json:"cart"`
+	// OrderedAt is when the order was paid; of two orders the later one counts.
+	OrderedAt *time.Time `json:"ordered_at"`
+	// Change says that the order changes an Organization that runs
+	// (order_change.go). Nil on every other order.
+	Change *orderChange `json:"change"`
 }
 
 // launchCart is the cart of the paid order. Addons is the whole list: catalog
@@ -332,6 +347,7 @@ func launchCommerce(req launchRequest) store.Commerce {
 		OrderID:       strings.TrimSpace(req.OrderID),
 		PrepaidAmount: strings.TrimSpace(req.PrepaidAmount),
 		Addons:        events.BSSAddonSKUs(req.Addons),
+		OrderedAt:     req.OrderedAt,
 	}
 	if strings.HasPrefix(c.PackageSKU, catalog.PlanPrefix) {
 		c.PlanID = planSlug(c.PackageSKU)

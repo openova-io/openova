@@ -73,7 +73,7 @@ func TestCreateOrg_GoesOnWithAServedDomain(t *testing.T) {
 			t.Fatal("the order did not reach the store: a served domain was refused")
 		}
 	}()
-	rec := createOrgWith(t, &Handler{Pool: testPool}, `{"slug":"acme","name":"Acme","parent_domain":".rest.example"}`)
+	rec := createOrgWith(t, &Handler{Pool: testPool, Offer: soldOffer(t)}, `{"slug":"acme","name":"Acme","plan_id":"s","parent_domain":".rest.example"}`)
 	t.Logf("answer %d: %s", rec.Code, rec.Body.String())
 }
 
