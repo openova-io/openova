@@ -851,6 +851,40 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-cinova",
+    "slug": "cinova",
+    "title": "Cinova",
+    "summary": "The service behind a mobile app for discovering films and series, with search in plain language.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "cinova",
+      "films",
+      "series",
+      "discovery",
+      "mobile"
+    ],
+    "visibility": "unlisted",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-valkey-instance",
+      "bp-axon"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-cluster-autoscaler-aws",
     "slug": "cluster-autoscaler-aws",
     "title": "AWS node autoscaler",
@@ -1938,6 +1972,53 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       }
     },
     "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-iogrid",
+    "slug": "iogrid",
+    "title": "ioGrid",
+    "summary": "A network of home machines that share bandwidth and compute, with a website for providers and customers. Removing it also deletes its databases when they are on the server that the cloud runs (bp-postgres-managed).",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "vpn",
+      "proxy",
+      "compute",
+      "network"
+    ],
+    "visibility": "unlisted",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-valkey-instance",
+      "bp-nats-jetstream"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": true
   },
   {
     "id": "bp-k8s-ws-proxy",
@@ -3308,6 +3389,50 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-ping",
+    "slug": "ping",
+    "title": "Ping",
+    "summary": "Peer-to-peer money transfer settled in USDC on Solana, claimed by a link. Installs on the test network.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "payments",
+      "money-transfer",
+      "usdc",
+      "solana"
+    ],
+    "visibility": "unlisted",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": true
+  },
+  {
     "id": "bp-plane-isolation",
     "slug": "plane-isolation",
     "title": "Plane isolation (per-component default-deny)",
@@ -4313,7 +4438,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-valkey",
     "slug": "valkey",
     "title": "Valkey",
-    "summary": "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. Replication via REPLICAOF (per-Application choice — see docs/SRE.md §2.5). ",
+    "summary": "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. One server in one region, without a replica and without failover: while it restarts, the cache does not answer.",
     "icon": "valkey.svg",
     "tagline": null,
     "tags": [],
@@ -4800,6 +4925,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/chargeback/blueprint.yaml",
   "platform/cilium-policies/blueprint.yaml",
   "platform/cilium/blueprint.yaml",
+  "platform/cinova/blueprint.yaml",
   "platform/cluster-autoscaler-aws/blueprint.yaml",
   "platform/cluster-autoscaler-hcloud/blueprint.yaml",
   "platform/cnpg-pair/blueprint.yaml",
@@ -4826,6 +4952,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/hcloud-csi/blueprint.yaml",
   "platform/huawei-cloud-controller/blueprint.yaml",
   "platform/huawei-evs-csi/blueprint.yaml",
+  "platform/iogrid/blueprint.yaml",
   "platform/k8s-ws-proxy/blueprint.yaml",
   "platform/kagent/blueprint.yaml",
   "platform/keycloak/blueprint.yaml",
@@ -4857,6 +4984,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/opentelemetry-operator/blueprint.yaml",
   "platform/opentelemetry/blueprint.yaml",
   "platform/ops-records/blueprint.yaml",
+  "platform/ping/blueprint.yaml",
   "platform/plane-isolation/blueprint.yaml",
   "platform/postgres-managed/blueprint.yaml",
   "platform/postgres/blueprint.yaml",

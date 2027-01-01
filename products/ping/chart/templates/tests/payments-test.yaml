@@ -1,0 +1,149 @@
+{{- /*
+Proves on the cluster that wallet and the payment gateway can check each other's tokens, with two Pods
+of `helm test`. wallet-way-test carries the labels and the account of wallet and asks the gateway at
+port 8081; merchant-way-test carries those of the gateway and asks wallet. Each asks, in this order:
+- its own tokens, how long they live. Ten minutes were asked for. In a vCluster they live ten years
+  whatever is asked, so a stolen one would be good for as long, and this way must not be built there. A
+  pod cannot see it by its label: vCluster gives that another name before it answers the pod;
+- the same tokens, who made them: it has to be the issuer that both programs are told, or they refuse
+  every token;
+- the API of the cluster for its public keys, with a token of its own account and the certificate of the
+  cluster. That a product may read them from its namespace had not been tried before;
+- the other side, without a token and with one that is made for nobody. Both are refused with 401. The
+  second 401 comes only from a program that could read the keys: without them it answers 503.
+No Pod here has a token that the other side would accept, so nothing is started and no list is needed.
+That the right token passes is shown by the first payment, and by `[MERCHANT-REFUSES-US]` in the log of
+wallet when it does not. The answer 404 comes from an image older than these calls.
+
+With networkPolicy.testTarget it runs beside fence-test.yaml: together they show that port 8081 opens
+for wallet and for nobody else. No Pod is ever ready, so no Service sends it anybody. No token is
+printed, and curl reads it from the file, so it stands on no command line.
+*/ -}}
+{{- if and (include "ping.fenceTest" .) (include "ping.payments" .) }}
+{{- $merchant := include "ping.name" (dict "root" . "component" "merchant") }}
+{{- $pods := list
+  (dict "name" "wallet" "component" "wallet" "account" .Release.Name "other" (printf "http://%s-internal:8081/internal/v1/payments" $merchant))
+  (dict "name" "merchant" "component" "merchant" "account" $merchant "other" (printf "%s/internal/v1/payer-checks" (include "ping.serviceURL" (dict "root" . "name" "wallet")))) }}
+{{- range $pod := $pods }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $.Release.Name }}-{{ $pod.name }}-way-test
+  namespace: {{ $.Release.Namespace | quote }}
+  labels:
+    {{- include "ping.podLabels" (dict "root" $ "component" $pod.component) | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 240
+  serviceAccountName: {{ $pod.account | quote }}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  {{- with $.Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- include "ping.podSecurity" (dict "user" $.Values.jobs.runAsUser "group" $.Values.jobs.runAsGroup) | nindent 4 }}
+  containers:
+    - name: {{ $pod.name }}-way-test
+      image: {{ include "ping.proxied" (dict "root" $ "image" $.Values.jobs.image) | quote }}
+      imagePullPolicy: {{ $.Values.imagePullPolicy }}
+      env:
+        - name: KEYS
+          value: {{ include "ping.clusterKeys" $ }}
+        - name: ISSUER
+          value: {{ include "ping.clusterIssuer" $ | quote }}
+        - name: LIFE
+          value: {{ include "ping.tokenLife" $ | quote }}
+        - name: OTHER
+          value: {{ $pod.other | quote }}
+        - name: CLUSTER
+          value: {{ include "ping.clusterDir" $ }}
+        - name: NOBODY
+          value: /run/nobody/token
+        - name: MESSAGE
+          value: /dev/termination-log
+      command: [/bin/sh, -c]
+      args:
+        - |
+          set -u
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          # verdict <pass or fail> <why>: the last line, and the same as the termination message.
+          verdict() {
+            line="PAYMENTS-TEST $1 {{ $.Chart.Name }} {{ $pod.name }}-way-test: $2 (revision {{ $.Release.Revision }}, $started)"
+            echo "$line"
+            echo "$line" > "$MESSAGE"
+            sleep 2
+          }
+          fail() { verdict fail "$1"; exit 1; }
+          # ask <arguments of curl>: the code of the answer stays in $code, the answer in $body, and how curl ended in $ended.
+          ask() {
+            answer=$(curl --silent --show-error --connect-timeout 5 --max-time 10 --write-out '%{http_code}' "$@")
+            ended=$?; body=${answer%???}; code=${answer#"$body"}
+          }
+          # as <file of a token> <arguments of curl>
+          as() { file=$1; shift; ask --variable "token@$file" --expand-header {{ "'Authorization: Bearer {{token:trim}}'" }} "$@"; }
+          {{- include "ping.says" $ | nindent 10 }}
+          for file in "$CLUSTER/token" "$NOBODY"; do
+            from=$(says "$file" iat); to=$(says "$file" exp)
+            case "$from.$to" in .*|*.|*[!0-9.]*) fail "the token $file does not say how long it lives" ;; esac
+            life=$(( to - from ))
+            echo "life of $file: $life seconds"
+            [ "$life" -le "$LIFE" ] || fail "the token $file lives $life seconds, and $LIFE were asked for. So it is with pods that carry the label vcluster.loft.sh/managed-by: there nobody can pay from the app, and a new customer gets no record. Go back to the version before and tell the platform: its own service has to check the tokens then"
+            issuer=$(says "$file" iss)
+            [ "$issuer" = "$ISSUER" ] || fail "the tokens of this cluster are made by $issuer, both programs expect $ISSUER: set clusterIssuer"
+          done
+          echo "issuer: $issuer"
+          # A new pod is unknown to the other machines for a moment, so the first question of each kind waits.
+          end=$(( $(date +%s) + 60 ))
+          until as "$CLUSTER/token" --cacert "$CLUSTER/ca.crt" "$KEYS"; [ "$ended" = 0 ]; do
+            [ "$(date +%s)" -lt "$end" ] || fail "no answer from $KEYS within 60 seconds: curl ended with $ended"
+            sleep 2
+          done
+          echo "keys of the cluster: $code"
+          [ "$code" = 200 ] || fail "$KEYS answered $code, not 200"
+          case "$body" in *'"kid":'*) ;; *) fail "$KEYS answered without a key" ;; esac
+          end=$(( $(date +%s) + 60 ))
+          until ask --header 'Content-Type: application/json' --data '{}' "$OTHER"; [ "$ended" = 0 ]; do
+            [ "$(date +%s)" -lt "$end" ] || fail "no answer from $OTHER within 60 seconds: curl ended with $ended"
+            sleep 2
+          done
+          # refuses <question>: the last answer must be 401.
+          refuses() {
+            echo "$1: $code"
+            case "$code" in
+              401) ;;
+              404) fail "$OTHER, $1: 404, its image does not know these calls" ;;
+              503) fail "$OTHER, $1: 503, it cannot check a token: no keys, or a setting is missing" ;;
+              *) fail "$OTHER, $1: $code, not 401" ;;
+            esac
+          }
+          refuses 'without a token'
+          as "$NOBODY" --header 'Content-Type: application/json' --data '{}' "$OTHER"
+          refuses 'with a token for nobody'
+          verdict pass "tokens of $life seconds, issuer $issuer, keys of the cluster 200, $OTHER without a token 401, with a token for nobody 401"
+      terminationMessagePath: /dev/termination-log
+      # Never ready: a Service that selects these labels sends nothing here.
+      readinessProbe:
+        exec: {command: ['false']}
+        periodSeconds: 60
+      resources:
+        {{- toYaml $.Values.jobs.resources | nindent 8 }}
+      securityContext:
+        {{- include "ping.containerSecurity" (dict "readOnly" true) | nindent 8 }}
+      volumeMounts:
+        - name: cluster
+          mountPath: {{ include "ping.clusterDir" $ }}
+          readOnly: true
+        - name: nobody
+          mountPath: /run/nobody
+          readOnly: true
+  volumes:
+    {{- include "ping.tokenVolume" (dict "volume" "cluster") | nindent 4 }}
+    {{- include "ping.tokenVolume" (dict "volume" "nobody" "audience" (printf "%s-nobody" $.Release.Name)) | nindent 4 }}
+{{- end }}
+{{- end }}

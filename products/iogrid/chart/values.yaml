@@ -1,0 +1,246 @@
+# Values of bp-iogrid. Every setting of the first part is in configSchema of ../blueprint.yaml with
+# the same default (tests/render.sh compares them). ../README.md explains how they work together.
+
+# ── Settings of an Application ──────────────────────────────────────────────
+
+# Written by the platform: one entry for each database of spec.requires. While it is empty nothing is
+# rendered.
+bindings: {}
+
+# Address ranges of the database server, when it runs outside the cluster: a managed one of the cloud has
+# a private address of the region's network, for example 10.20.0.0/16. The network policies open port 5432
+# to them; the platform passes no address of its own. Prefixes from /8 to /32.
+databaseRanges: []
+
+global:
+  # Empty: every image comes from where `images` names it. A cluster that pulls through a registry of its own names
+  # that registry here, and finds each image under its path there (_helpers.tpl, iogrid.image).
+  imageRegistry: ""
+
+# The people who may use the administrators' console, by e-mail address. Empty: nobody.
+admins:
+  emails: []
+
+# The mail server that sends the sign-in links. Without a host no mail is sent and nobody signs in by mail.
+mail:
+  host: ""
+  # A port with STARTTLS. 465, which is encrypted from the first byte, does not work.
+  port: 587
+  # Address in the From line. Empty: no-reply@<host of the website>.
+  sender: ""
+  # true: encrypt the connection. A server that offers no encryption is refused only with a username;
+  # without one the mail, and the link in it, then goes out unencrypted. web and admin do not know this
+  # setting and always act as with true. false is refused together with a username.
+  tls: true
+  # Login at the mail server, and the name under which its password is stored in the Organization.
+  # Both or neither.
+  username: ""
+  credential: ""
+  # Only for a mail server in the cluster: its namespace (empty: the own one) and the labels of its pods.
+  namespace: ""
+  podLabels: {}
+
+# Who gets a mail about each new alarm, something that a person has to look at. Empty: nobody. Then an alarm only
+# stands on the first page of the administrators' console until somebody closes it there. Needs mail.host.
+alarms:
+  email: ""
+
+# Sign-in with Google: the client id, and the name under which its secret is stored. Both or neither.
+google:
+  clientId: ""
+  credential: ""
+
+# true: the website shows that ioGrid is in private beta wherever people would sign in. It hides the pages
+# and is no lock: whoever knows the address of a sign-in can still use it.
+privateBeta: false
+
+# Domains that customers' traffic may not reach, for example "*.example.org".
+blockedDomains: []
+
+# The cache: request limits and short-lived sign-in challenges. It may be lost at any time. A Valkey server that you
+# order first; the item does not bring one (README.md, "Order it").
+cache:
+  host: ""
+  port: 6379
+  # Its password, from one of two places. An instance of the catalog makes its password itself and comes with a
+  # SecretProviderClass that mounts it as the file `password`: the name of that class. Any other server: the name
+  # under which you stored its password.
+  passwordClass: ""
+  credential: ""
+  # The labels of its pods, which the network policies need, and its namespace; empty for the own one. A class
+  # works in the own one alone.
+  namespace: ""
+  podLabels: {}
+  # Labels that the server wants to see on the pods that may reach it.
+  clientLabels: {}
+
+# Events: every metering record for 14 days, and the record of the abuse checks for 90 days, which is nowhere else.
+# A NATS server with JetStream, for this Application alone and with a volume. The settings are those of the cache;
+# username is the user whose password it is. A NATS credentials file, which holds its user itself, is not taken.
+events:
+  host: ""
+  port: 4222
+  username: ""
+  passwordClass: ""
+  credential: ""
+  namespace: ""
+  podLabels: {}
+
+# A Job makes the product's own passwords and signing keys in OpenBao, each once.
+secretsBirth:
+  # Raise the number of a value to replace it, for example {service-token: 2}. Missing: 1. The names:
+  # service-token, identity-internal, dispatch-token, jwt-signing, web-session, admin-session, and
+  # build-secrets-key with builds.
+  epochs: {}
+
+# iOS builds on Macs of the network. Needs a database and a bucket of its own (README.md). While they are off their
+# address answers that they are not switched on.
+builds:
+  enabled: false
+  # Name under which the address of its database is stored, postgres://…, while the platform cannot
+  # bind a ninth one. A binding with the alias `build` is taken first.
+  databaseCredential: ""
+  # The bucket for the files of builds: https://<host>, its name, and the names under which the id and
+  # the secret of a key for this bucket alone are stored. Path style: https://<host>/<bucket>/.
+  storageAddress: ""
+  storageRegion: ""
+  storageBucket: ""
+  storagePathStyle: true
+  storageKeyIdCredential: ""
+  storageKeyCredential: ""
+  # What all builds together may keep there. Below the quota of the bucket.
+  storageMegabytes: 5000
+  # The one API key it accepts: the name under which it is stored, and whose builds they are.
+  apiKeyCredential: ""
+  workspace: ""
+  user: ""
+
+# The credit that workspaces pay iOS builds from: what one API key may have built in a day in minutes, have open at
+# once and submit in an hour, what one workspace may have open, and what the administrators may give at once and in
+# 24 hours, in whole GRID.
+credit:
+  minutesPerDay: 1200
+  openBuilds: 10
+  buildsPerHour: 100
+  workspaceOpenBuilds: 20
+  grantMax: 1000
+  grantsPerDay: 10000
+
+# Public addresses and ranges behind which a carrier puts many homes. Without them three owners under one
+# address are taken for a mistake, and their homes offer neither proxy nor VPN.
+carrierNatAddresses: []
+
+# The proxy for customers' connections. Needs a public TLS address of its own (README.md).
+proxy:
+  enabled: false
+  # <host>:<port> that customers are told while the proxy is on.
+  address: ""
+  # Names under which the certificate chain and its key are stored, both PEM.
+  certificateCredential: ""
+  keyCredential: ""
+
+# The services send traces to the platform's collector (telemetryAddress). They do not wait for it.
+telemetry:
+  enabled: true
+
+# ── Not settings of an Application ──────────────────────────────────────────
+
+# Sign-in at the platform's Keycloak (OpenID Connect), for an installation by hand. An order needs nothing here:
+# the platform writes the realm of the Organization into openova.identity, and the chart takes it when `issuer`
+# is empty. Not in configSchema: whoever names the issuer decides who owns an e-mail address, also the one of an
+# administrator. ../README.md, "Sign-in at the platform", has the two steps.
+signIn:
+  # https://<host>/realms/<realm>. Set, the release registers itself there, and the platform makes the
+  # Secret <release>-oidc.
+  issuer: ""
+  # The whole text on the button, for example "Sign in with Acme". Empty for an order: "Sign in with your organization".
+  name: ""
+  # Puts the button on the sign-in pages. Only once that Secret exists: without it web and admin do not start.
+  enabled: false
+
+# Empty tag: appVersion of Chart.yaml. Set digest (sha256:…) as well once an image is published. secrets-birth is
+# the image of the Job that makes the passwords; the platform's library brings its program.
+images:
+  identity-svc: {repository: ghcr.io/openova-io/openova/iogrid-identity-svc, tag: "", digest: ""}
+  providers-svc: {repository: ghcr.io/openova-io/openova/iogrid-providers-svc, tag: "", digest: ""}
+  workloads-svc: {repository: ghcr.io/openova-io/openova/iogrid-workloads-svc, tag: "", digest: ""}
+  antiabuse-svc: {repository: ghcr.io/openova-io/openova/iogrid-antiabuse-svc, tag: "", digest: ""}
+  billing-svc: {repository: ghcr.io/openova-io/openova/iogrid-billing-svc, tag: "", digest: ""}
+  gateway-bff: {repository: ghcr.io/openova-io/openova/iogrid-gateway-bff, tag: "", digest: ""}
+  vpn-svc: {repository: ghcr.io/openova-io/openova/iogrid-vpn-svc, tag: "", digest: ""}
+  vpn-gateway: {repository: ghcr.io/openova-io/openova/iogrid-vpn-gateway, tag: "", digest: ""}
+  build-gateway: {repository: ghcr.io/openova-io/openova/iogrid-build-gateway, tag: "", digest: ""}
+  proxy-gateway: {repository: ghcr.io/openova-io/openova/iogrid-proxy-gateway, tag: "", digest: ""}
+  web: {repository: ghcr.io/openova-io/openova/iogrid-web, tag: "", digest: ""}
+  admin: {repository: ghcr.io/openova-io/openova/iogrid-admin, tag: "", digest: ""}
+  secrets-birth: {repository: docker.io/curlimages/curl, tag: 8.10.1, digest: "sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b"}
+
+# The platform puts this Secret into every namespace.
+imagePullSecrets:
+  - name: ghcr-pull
+
+route:
+  # A name here wins over the one the platform passes in openova.endpoints. build: empty for
+  # build-<host of the website>.
+  hosts: {web: "", api: "", admin: "", build: ""}
+  parentRef:
+    name: cilium-gateway-console
+    namespace: kube-system
+    # The HTTPS listener. Empty: console-https-<Organization>, the listener the platform makes for each
+    # Organization. Never a listener for plain HTTP: API keys and sign-in links would cross the network
+    # unencrypted.
+    sectionName: ""
+
+# Where the mounted files come from. address: empty for the platform's own OpenBao.
+openbao:
+  address: ""
+  role: workload
+
+# Countries a VPN customer can choose.
+vpnCountries: [US, CA, MX, BR, AR, GB, IE, DE, FR, NL, BE, ES, IT, PT, CH, AT, DK, SE, "NO", FI, PL, CZ, RO, JP, KR, SG, HK, TW, AU, NZ]
+
+# debug, info, warn or error.
+logLevel: info
+
+telemetryAddress: http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4317
+
+networkPolicy:
+  # Port 443 and the mail server's port of the internet, without private and link-local addresses.
+  internet:
+    cidr: 0.0.0.0/0
+    except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, 127.0.0.0/8]
+  # The API server, from which five services read the keys of the cluster (../README.md, "Which service calls").
+  # Cilium knows it by itself. For any other cluster no label names it, so the way is open to every address on this
+  # port: put its own here, which `kubectl -n default get endpoints kubernetes` shows.
+  kubernetesApi:
+    port: 6443
+    ranges: [0.0.0.0/0]
+  # Takes back what the Organization's own rules open between all pods of the namespace, where the
+  # cluster runs Cilium. Without it a neighbour in the namespace reaches every service of ioGrid.
+  denyOthers: true
+
+resources:
+  identity-svc: &service
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 192Mi}
+  providers-svc: *service
+  # Files of up to 500 MB pass through this service and build-gateway: see GOMEMLIMIT in _env.tpl.
+  workloads-svc: &files
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {cpu: "1", memory: 512Mi}
+  antiabuse-svc: *service
+  billing-svc: *service
+  gateway-bff: *service
+  vpn-svc: *service
+  vpn-gateway: *service
+  build-gateway: *files
+  proxy-gateway:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: "1", memory: 512Mi}
+  web: &app
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 384Mi}
+  admin: *app
+  function-test:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 192Mi}
