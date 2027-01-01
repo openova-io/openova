@@ -20,6 +20,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -45,7 +46,6 @@ const (
 
 	idLength     = 6
 	secretLength = 16
-	alphabet     = "abcdefghijklmnopqrstuvwxyz0123456789"
 )
 
 // Cluster makes and removes bootstrap tokens.
@@ -69,28 +69,14 @@ type token struct {
 	end        time.Time
 }
 
-func newToken(end time.Time) (token, error) {
-	id, err := random(idLength)
-	if err != nil {
-		return token{}, err
-	}
-	secret, err := random(secretLength)
-	return token{id: id, secret: secret, end: end.UTC().Truncate(time.Second)}, err
+func newToken(end time.Time) token {
+	return token{id: random(idLength), secret: random(secretLength), end: end.UTC().Truncate(time.Second)}
 }
 
-// random gives n characters of the alphabet, each as likely as the other: a
-// byte beyond the last whole multiple of the alphabet is drawn again.
-func random(n int) (string, error) {
-	out, b := make([]byte, 0, n), make([]byte, 1)
-	for len(out) < n {
-		if _, err := rand.Read(b); err != nil {
-			return "", fmt.Errorf("draw a join token: %w", err)
-		}
-		if int(b[0]) < 256/len(alphabet)*len(alphabet) {
-			out = append(out, alphabet[int(b[0])%len(alphabet)])
-		}
-	}
-	return string(out), nil
+// random gives n characters, at most 26, of a to z and 2 to 7, each as likely
+// as the other: five bits a character.
+func random(n int) string {
+	return strings.ToLower(rand.Text())[:n]
 }
 
 // object is the Secret the API server knows the token by.

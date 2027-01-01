@@ -331,10 +331,7 @@ func (s *poolPass) drop(ctx context.Context, which func(i int) bool) error {
 // pools get it with its end in one write, and the earlier one stays good until
 // its own end.
 func (s *poolPass) renew(ctx context.Context, secret *corev1.Secret) error {
-	t, err := newToken(s.now().Add(PoolLife))
-	if err != nil {
-		return err
-	}
+	t := newToken(s.now().Add(PoolLife))
 	full, err := s.full(t)
 	if err != nil {
 		return err

@@ -80,10 +80,7 @@ func (r *Workers) make(ctx context.Context, u *unstructured.Unstructured, w *v1a
 	if r.Vault == nil {
 		return errors.New("no address of OpenBao is configured, where a machine gets its join secret from")
 	}
-	t, err := newToken(r.now().Add(WorkerLife))
-	if err != nil {
-		return err
-	}
+	t := newToken(r.now().Add(WorkerLife))
 	full, err := r.full(t)
 	if err != nil {
 		return err
