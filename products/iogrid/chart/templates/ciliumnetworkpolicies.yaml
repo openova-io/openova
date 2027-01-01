@@ -1,0 +1,123 @@
+{{- /*
+Only where the cluster serves Cilium's kind of policy. Three things no NetworkPolicy can say:
+
+1. The public gateway, a reserved identity, may reach the public workloads.
+2. The services that read the keys of the cluster may reach the API server, another reserved identity.
+3. What the Organization's own rules open is taken back: they let every pod of the namespace reach every
+   other one, and every pod the API server and the platform's services. billing-svc and others trust
+   whoever reaches them. A deny wins over every allow.
+
+enableDefaultDeny is false, so these policies never close anything they do not name. Every selector of a
+deny carries io.cilium.k8s.policy.cluster Exists: it then holds in every cluster of a mesh and leaves the
+reserved identities (the gateway, the node with its probes) alone. NotIn also matches a pod without the
+label. The function test may reach what it tests; its pods exist only while it runs.
+networkPolicy.denyOthers: false leaves the first two parts only.
+*/ -}}
+{{- if and (include "iogrid.bound" .) (.Capabilities.APIVersions.Has "cilium.io/v2") }}
+{{- $root := . }}
+{{- $ns := .Release.Namespace }}
+{{- $table := include "iogrid.workloads" . | fromYaml }}
+{{- range $name, $n := include "iogrid.network" . | fromJson }}
+{{- $w := get $table $name }}
+{{- $signsIn := include "iogrid.signsIn" (dict "root" $root "name" $name) }}
+{{- $reads := include "iogrid.reads" (dict "root" $root "name" $name) }}
+{{- if or $w.public $signsIn $reads $root.Values.networkPolicy.denyOthers }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $root.Release.Name }}-{{ $name }}
+  namespace: {{ $ns }}
+  labels: {{- include "iogrid.labels" (dict "root" $root "name" $name) | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels: {{- include "iogrid.selector" (dict "root" $root "name" $name) | nindent 6 }}
+  enableDefaultDeny: {ingress: false, egress: false}
+  {{- if $w.public }}
+  ingress:
+    - fromEntities: [ingress, remote-node]
+      toPorts:
+        - ports: [{port: {{ $w.port | default 8080 | int | quote }}, protocol: TCP}]
+  {{- end }}
+  {{- if or $signsIn $reads }}
+  egress:
+    {{- if $reads }}
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]
+    {{- end }}
+    {{- if $signsIn }}
+    # The issuer, by its name and nothing else of the internet. Cilium learns the addresses of the name from the
+    # answers of the DNS server, so it has to see them. When the issuer sits behind the gateway of this same
+    # cluster, Cilium sees the gateway and not an address: that is the entity ingress.
+    - toFQDNs: [{matchName: {{ (urlParse (include "iogrid.signIn" $root | fromJson).issuer).host | quote }}}]
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}]
+    - toEntities: [ingress]
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}]
+    - toEndpoints:
+        - matchLabels: {k8s:io.kubernetes.pod.namespace: kube-system, k8s:k8s-app: kube-dns}
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+          rules: {dns: [{matchPattern: "*"}]}
+    {{- end }}
+  {{- end }}
+  {{- if $root.Values.networkPolicy.denyOthers }}
+  {{- $callers := list "function-test" }}
+  {{- range $n.in }}{{ $callers = concat $callers . }}{{ end }}
+  {{- $callees := list $name }}
+  {{- range $n.out }}{{ $callees = concat $callees . }}{{ end }}
+  {{- $spaces := list $ns "kube-system" }}
+  {{- $keep := list }}
+  {{- range $n.allow }}
+  {{- if ne .namespace $ns }}{{ $spaces = append $spaces .namespace }}
+  {{- else }}{{ range $k, $value := .labels }}{{ $keep = append $keep (dict "key" (printf "k8s:%s" $k) "operator" "NotIn" "values" (list $value)) }}{{ end }}
+  {{- end }}
+  {{- end }}
+  ingressDeny:
+    - fromEndpoints:
+        - matchLabels: {k8s:io.kubernetes.pod.namespace: {{ $ns }}}
+          matchExpressions:
+            - {key: k8s:app.kubernetes.io/instance, operator: NotIn, values: [{{ $root.Release.Name | quote }}]}
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+        - matchLabels: {k8s:io.kubernetes.pod.namespace: {{ $ns }}}
+          matchExpressions:
+            - {key: k8s:app.kubernetes.io/component, operator: NotIn, values: {{ $callers | uniq | sortAlpha | toJson }}}
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+        - matchExpressions:
+            - {key: k8s:io.kubernetes.pod.namespace, operator: NotIn, values: [{{ $ns | quote }}]}
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+    {{- if not $w.public }}
+    - fromEntities: [ingress, remote-node]
+    {{- end }}
+  egressDeny:
+    {{- if not $reads }}
+    - toEntities: [kube-apiserver]
+    {{- end }}
+    - toEndpoints:
+        - matchLabels: {k8s:io.kubernetes.pod.namespace: {{ $ns }}}
+          matchExpressions:
+            - {key: k8s:app.kubernetes.io/instance, operator: NotIn, values: [{{ $root.Release.Name | quote }}]}
+            {{- range $keep }}
+            - {{ toJson . }}
+            {{- end }}
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $ns }}
+            k8s:app.kubernetes.io/instance: {{ $root.Release.Name }}
+          matchExpressions:
+            - {key: k8s:app.kubernetes.io/component, operator: NotIn, values: {{ $callees | uniq | sortAlpha | toJson }}}
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+        - matchExpressions:
+            - {key: k8s:io.kubernetes.pod.namespace, operator: NotIn, values: {{ $spaces | uniq | toJson }}}
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+          matchExpressions:
+            - {key: k8s:k8s-app, operator: NotIn, values: [kube-dns]}
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

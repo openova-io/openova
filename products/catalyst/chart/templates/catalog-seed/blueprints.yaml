@@ -2706,6 +2706,503 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-iogrid
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  class: application
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: ioGrid
+    summary: A network of home machines that share bandwidth and compute, with a website for providers and customers. Removing it also deletes its databases when they are on the server that the cloud runs (bp-postgres-managed).
+    description: The control plane of ioGrid. Owners of home machines share idle bandwidth and compute and see every byte that passes; customers use it for a consumer VPN, and later for a residential proxy and for iOS builds. The item brings the website, the console of the administrators, the public API that machines and customers call, accounts, metering and abuse checks. The machines themselves run elsewhere and connect to it. Removing it also deletes its databases, at once, when they are on the server that the cloud runs (bp-postgres-managed).
+    tags: [vpn, proxy, compute, network]
+  manifests:
+    chart: bp-iogrid
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-iogrid
+    version: 0.1.0
+  topology:
+    supported: [singleton]
+    defaults:
+      single-region: singleton
+      multi-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A]
+          roles:
+            A: singleton
+  depends:
+  - blueprint: bp-valkey-instance
+  - blueprint: bp-nats-jetstream
+  requires:
+  - capability: postgres
+    contract: v1
+    alias: identity
+  - capability: postgres
+    contract: v1
+    alias: providers
+  - capability: postgres
+    contract: v1
+    alias: workloads
+  - capability: postgres
+    contract: v1
+    alias: antiabuse
+  - capability: postgres
+    contract: v1
+    alias: billing
+  - capability: postgres
+    contract: v1
+    alias: vpn
+  - capability: postgres
+    contract: v1
+    alias: web
+  - capability: postgres
+    contract: v1
+    alias: admin
+  endpoints:
+  - name: web
+    hostnameTemplate: "{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}"
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+    launchDefault: true
+  - name: api
+    hostnameTemplate: api-{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+  - name: admin
+    hostnameTemplate: admin-{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+  - name: build
+    hostnameTemplate: build-{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+  configSchema:
+    type: object
+    additionalProperties: false
+    required: [cache, events]
+    properties:
+      admins:
+        type: object
+        title: Administrators
+        additionalProperties: false
+        properties:
+          emails:
+            type: array
+            default: []
+            maxItems: 50
+            uniqueItems: true
+            description: E-mail addresses of the people who may use the console of the administrators. Empty means nobody.
+            items:
+              type: string
+              pattern: ^[^@\s,]+@[^@\s,]+$
+              maxLength: 254
+      mail:
+        type: object
+        title: Mail server
+        description: Sends the links people sign in with. While none is set nobody can sign in by mail.
+        additionalProperties: false
+        properties:
+          host:
+            type: string
+            default: ""
+            pattern: ^([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)?$
+            maxLength: 253
+            description: Name of the mail server.
+          port:
+            type: integer
+            default: 587
+            minimum: 1
+            maximum: 65535
+            description: Its port for sending, with STARTTLS. Port 465 does not work.
+          sender:
+            type: string
+            default: ""
+            pattern: ^([^@\s]+@[^@\s]+)?$
+            maxLength: 254
+            description: Address in the From line. Empty means no-reply at the host of the website.
+          tls:
+            type: boolean
+            default: true
+            description: Encrypt the connection. With a user name a server without encryption is refused; without one the mail then goes out unencrypted.
+          username:
+            type: string
+            default: ""
+            maxLength: 254
+            description: User name at the mail server.
+          credential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the password of that user in your Organization, never the password itself.
+          namespace:
+            type: string
+            default: ""
+            maxLength: 63
+            description: Namespace of a mail server inside the cluster; empty is the own one.
+            x-catalyst-ui-hint: hidden
+          podLabels:
+            type: object
+            default: {}
+            additionalProperties:
+              type: string
+            description: Labels of the pods of a mail server inside the cluster.
+            x-catalyst-ui-hint: hidden
+      alarms:
+        type: object
+        title: Alarms
+        additionalProperties: false
+        properties:
+          email:
+            type: string
+            default: ""
+            pattern: ^([^@\s,<>]+@[^@\s,<>]+)?$
+            maxLength: 254
+            description: "Gets a mail about each new alarm; needs the mail server. Empty means nobody: an alarm then only stands on the first page of the console of the administrators."
+      google:
+        type: object
+        title: Sign-in with Google
+        additionalProperties: false
+        properties:
+          clientId:
+            type: string
+            default: ""
+            maxLength: 254
+            description: Client id from your Google Cloud project. Empty means that nobody signs in with Google.
+          credential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the secret of that client in your Organization, never the secret itself.
+      privateBeta:
+        type: boolean
+        title: Private beta
+        default: false
+        description: The website shows that ioGrid is in private beta wherever people would sign in. It hides the pages and is no lock.
+      blockedDomains:
+        type: array
+        title: Blocked domains
+        default: []
+        maxItems: 1000
+        uniqueItems: true
+        description: Domains that the traffic of customers may not reach; a star stands for any name, as in *.example.org.
+        items:
+          type: string
+          pattern: ^[A-Za-z0-9*]([A-Za-z0-9.*-]*[A-Za-z0-9*])?$
+          maxLength: 253
+      bindings:
+        type: object
+        default: {}
+        description: Written by the platform from the bound databases.
+        x-catalyst-ui-hint: hidden
+      databaseRanges:
+        type: array
+        default: []
+        maxItems: 8
+        description: Address ranges of the database server, when it runs outside the cluster.
+        x-catalyst-ui-hint: hidden
+        items:
+          type: string
+          pattern: ^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/([89]|[12][0-9]|3[0-2])$
+      cache:
+        type: object
+        title: Cache
+        description: A Valkey server for this Application, which you order first. The README of ioGrid says which one, and what its address, class and labels are.
+        additionalProperties: false
+        required: [host, podLabels]
+        properties:
+          host:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$
+            description: Needed. Its address inside the cluster, without the port.
+          port:
+            type: integer
+            default: 6379
+            minimum: 1
+            maximum: 65535
+            description: Its port.
+          passwordClass:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$
+            description: "Needed unless you stored its password: the SecretProviderClass that comes with an instance of the catalog and holds the password in the file named password."
+          credential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: "Needed unless there is a class: the name under which you stored its password, never the password itself."
+          podLabels:
+            type: object
+            minProperties: 1
+            additionalProperties:
+              type: string
+            description: "Needed. Labels of its pods, for the network policies: app.kubernetes.io/instance with the name of its release is enough."
+          clientLabels:
+            type: object
+            default: {}
+            additionalProperties:
+              type: string
+            description: Labels that it wants to see on the pods that may reach it.
+          namespace:
+            type: string
+            default: ""
+            maxLength: 63
+            description: Its namespace; empty is the own one. A class works in the own one alone.
+      events:
+        type: object
+        title: Event server
+        description: A NATS server with JetStream and a volume, for this Application alone, which you order first. It keeps the record of the abuse checks for 90 days.
+        additionalProperties: false
+        required: [host, username, podLabels]
+        properties:
+          host:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$
+            description: Needed. Its address inside the cluster, without the port.
+          port:
+            type: integer
+            default: 4222
+            minimum: 1
+            maximum: 65535
+            description: Its port.
+          username:
+            type: string
+            minLength: 1
+            maxLength: 254
+            pattern: ^[A-Za-z0-9._-]+$
+            description: Needed. The user whose password it is; an instance of the catalog calls him product. A NATS credentials file is not taken.
+          passwordClass:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$
+            description: "Needed unless you stored that password: the SecretProviderClass that comes with an instance of the catalog and holds it in the file named password."
+          credential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: "Needed unless there is a class: the name under which you stored that password, never the password itself."
+          podLabels:
+            type: object
+            minProperties: 1
+            additionalProperties:
+              type: string
+            description: "Needed. Labels of its pods, for the network policies: app.kubernetes.io/instance with the name of its release is enough."
+          namespace:
+            type: string
+            default: ""
+            maxLength: 63
+            description: Its namespace; empty is the own one. A class works in the own one alone.
+      secretsBirth:
+        type: object
+        additionalProperties: false
+        x-catalyst-ui-hint: hidden
+        properties:
+          epochs:
+            type: object
+            default: {}
+            description: Raise the number of a password to replace it.
+            additionalProperties: false
+            properties:
+              service-token:
+                type: integer
+                minimum: 1
+              identity-internal:
+                type: integer
+                minimum: 1
+              dispatch-token:
+                type: integer
+                minimum: 1
+              jwt-signing:
+                type: integer
+                minimum: 1
+              web-session:
+                type: integer
+                minimum: 1
+              admin-session:
+                type: integer
+                minimum: 1
+              build-secrets-key:
+                type: integer
+                minimum: 1
+      carrierNatAddresses:
+        type: array
+        maxItems: 64
+        default: []
+        x-catalyst-ui-hint: hidden
+        description: Public addresses and ranges behind which a carrier puts many homes.
+        items:
+          type: string
+          pattern: ^[0-9.]+(/[0-9]{1,2})?$
+      builds:
+        type: object
+        title: iOS builds
+        description: Needs a database, a bucket and an API key of its own, and a Mac in the network. While it is off, its address answers that builds are not switched on.
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            default: false
+            title: Take iOS builds
+          databaseCredential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the address of its database, postgres://…
+          storageAddress:
+            type: string
+            default: ""
+            pattern: ^(https://[^\s?#]+)?$
+            maxLength: 253
+            description: Address of the S3 store for sources and finished apps, https://<host>, reached over the internet.
+          storageRegion:
+            type: string
+            default: ""
+            pattern: ^[a-z0-9-]*$
+            maxLength: 63
+            description: Region of that store. Empty where it has none.
+          storageBucket:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])?$
+            description: A bucket for nothing else.
+          storagePathStyle:
+            type: boolean
+            default: true
+            description: "On: https://<host>/<bucket>/. Off: https://<bucket>.<host>/."
+          storageKeyIdCredential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the id of a key for this bucket alone.
+          storageKeyCredential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the secret of that key.
+          storageMegabytes:
+            type: integer
+            default: 5000
+            minimum: 500
+            description: What all builds together may keep, below the quota of the bucket.
+          apiKeyCredential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the one API key that it accepts.
+          workspace:
+            type: string
+            default: ""
+            pattern: ^([0-9a-f-]{36})?$
+            description: Id of the workspace whose builds those are.
+          user:
+            type: string
+            default: ""
+            pattern: ^([0-9a-f-]{36})?$
+            description: Id of the person whose builds those are.
+      credit:
+        type: object
+        additionalProperties: false
+        x-catalyst-ui-hint: hidden
+        properties:
+          minutesPerDay:
+            type: integer
+            default: 1200
+            minimum: 1
+            maximum: 1000000000
+            description: Minutes of iOS builds that one API key may use in a day.
+          openBuilds:
+            type: integer
+            default: 10
+            minimum: 1
+            maximum: 1000000000
+            description: Builds that one API key may have open.
+          buildsPerHour:
+            type: integer
+            default: 100
+            minimum: 1
+            maximum: 1000000000
+            description: Builds that one API key may submit in an hour.
+          workspaceOpenBuilds:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 1000000000
+            description: Builds that one workspace may have open.
+          grantMax:
+            type: integer
+            default: 1000
+            minimum: 1
+            maximum: 1000000000
+            description: Whole GRID that an administrator may give at once.
+          grantsPerDay:
+            type: integer
+            default: 10000
+            minimum: 1
+            maximum: 1000000000
+            description: Whole GRID that all administrators may give in 24 hours.
+      proxy:
+        type: object
+        title: Proxy
+        description: Needs a public address of its own that hands TLS through untouched, and a certificate for it. While it is off the website offers no proxy.
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            default: false
+            title: Run the proxy for the connections of customers
+          address:
+            type: string
+            default: ""
+            pattern: ^([A-Za-z0-9.-]+:[0-9]{1,5})?$
+            maxLength: 259
+            description: That address, host and port, as customers are told it.
+          certificateCredential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the certificate with its chain, PEM.
+          keyCredential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored its key, PEM.
+      telemetry:
+        type: object
+        additionalProperties: false
+        x-catalyst-ui-hint: hidden
+        properties:
+          enabled:
+            type: boolean
+            default: true
+            description: Send traces to the collector of the platform.
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-k8s-ws-proxy
   labels:
     catalyst.openova.io/managed-by: catalog-seed
