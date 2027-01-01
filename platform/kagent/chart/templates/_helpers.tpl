@@ -289,6 +289,14 @@ ate-system (the Substrate's own); every value of its part is checked below.
 {{- end }}
 
 {{/*
+kagent.apiAddress: where the container api-without-secrets serves the Kubernetes
+API to the controller, in the Pod only.
+*/}}
+{{- define "kagent.apiAddress" -}}
+127.0.0.1:8001
+{{- end }}
+
+{{/*
 kagent.image: the reference of one image of the Organization release, by digest
 or else by tag, on global.imageRegistry when that names a host. Argument: a dict
 of image {repository, digest or tag} and ctx.

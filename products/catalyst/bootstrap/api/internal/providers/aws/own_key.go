@@ -1,5 +1,5 @@
 // own_key.go: providers.OwnKeyManager of this adapter, the access keys of the
-// user a supplied key belongs to. Every call is one signed POST to the identity
+// user a supplied key belongs to. Every call on a key is one signed POST to the identity
 // service and names no user, so the service itself takes the user of the key
 // that signs: a key of another user is answered with NoSuchEntity.
 //
@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -32,16 +33,100 @@ const (
 	iamVersion  = "2010-05-08"
 )
 
+// The object storage answers the list of a user's buckets at its global endpoint,
+// signed for the region that endpoint stands in (stsRegion).
+const s3Endpoint = "https://s3.amazonaws.com"
+
 // The two states of an access key.
 const (
 	keyActive   = "Active"
 	keyInactive = "Inactive"
 )
 
-// lastUseAccuracy is how late and how coarsely this cloud reports the last use
-// of an access key. The vendor states neither. It stays unmeasured until both
-// were measured against the cloud, and until then no key counts as quiet.
-var lastUseAccuracy = providers.LastUseAccuracy{}
+// answerCode is an error code that may stand in an answer to a caller.
+var answerCode = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// IdentityAddress implements providers.OwnKeyManager: the one address of the
+// identity service, for every key.
+func (p *Provider) IdentityAddress(creds providers.ProviderCreds) (string, error) {
+	if _, err := credentialsOf(creds); err != nil {
+		return "", err
+	}
+	return iamEndpoint, nil
+}
+
+// AnswerToCall implements providers.OwnKeyManager. The machines are the list of
+// the regions at the compute service, the storage is the list of the buckets.
+func (p *Provider) AnswerToCall(ctx context.Context, creds providers.ProviderCreds, call string) (bool, string, error) {
+	var base, service string
+	switch call {
+	case providers.CallIdentity:
+		return p.AnswerToKey(ctx, creds)
+	case providers.CallMachines:
+		base, service = p.ec2(stsRegion)+"/", ec2Service
+	case providers.CallStorage:
+		base, service = p.s3()+"/", s3Service
+	default:
+		return false, "", fmt.Errorf("aws: %q is no kind of call", call)
+	}
+	c, err := credentialsOf(creds)
+	if err != nil {
+		return false, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base, nil)
+	if err != nil {
+		return false, "", fmt.Errorf("aws: build the call of the kind %s: %w", call, err)
+	}
+	if service == ec2Service {
+		req.URL.RawQuery = canonicalQuery(url.Values{"Action": {"DescribeRegions"}, "Version": {ec2Version}}.Encode())
+	} else {
+		// The storage takes only a request that names the hash of its body.
+		req.Header.Set("X-Amz-Content-Sha256", hexSHA256(nil))
+	}
+	if _, err := sign(req, nil, c, stsRegion, service, p.now()); err != nil {
+		return false, "", err
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return false, "", fmt.Errorf("aws: the call of the kind %s was not answered: %w", call, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
+	if err != nil {
+		return false, "", fmt.Errorf("aws: the answer to the call of the kind %s cannot be read: %w", call, err)
+	}
+	return resp.StatusCode == http.StatusOK, answerOf(resp.StatusCode, body), nil
+}
+
+// answerOf is the answer in the cloud's own words: the status, and the code of an
+// error, which each of the services puts at a place of its own.
+func answerOf(status int, body []byte) string {
+	answer := fmt.Sprint(status)
+	if status == http.StatusOK {
+		return answer
+	}
+	var fault struct {
+		Identity string `xml:"Error>Code"`
+		Machines string `xml:"Errors>Error>Code"`
+		Storage  string `xml:"Code"`
+	}
+	if xml.Unmarshal(body, &fault) != nil {
+		return answer
+	}
+	if code := fault.Identity + fault.Machines + fault.Storage; answerCode.MatchString(code) {
+		answer += " " + code
+	}
+	return answer
+}
+
+// AnswerToKey implements providers.OwnKeyManager with the request of ProbeKey.
+func (p *Provider) AnswerToKey(ctx context.Context, creds providers.ProviderCreds) (bool, string, error) {
+	status, body, _, err := p.callerIdentity(ctx, creds)
+	if err != nil {
+		return false, "", err
+	}
+	return status == http.StatusOK, answerOf(status, body), nil
+}
 
 // InspectOwnKeys implements providers.OwnKeyManager.
 func (p *Provider) InspectOwnKeys(ctx context.Context, creds providers.ProviderCreds) (providers.OwnKeys, error) {
@@ -49,13 +134,29 @@ func (p *Provider) InspectOwnKeys(ctx context.Context, creds providers.ProviderC
 	if err != nil {
 		return providers.OwnKeys{}, err
 	}
-	got := providers.OwnKeys{User: user, LastUse: lastUseAccuracy}
+	keys, err := p.listKeys(ctx, creds, nil)
+	if err != nil {
+		return providers.OwnKeys{}, err
+	}
+	if len(keys) == 0 {
+		return providers.OwnKeys{}, errors.New("aws: ListAccessKeys answered no key, though a key of the user signed the call")
+	}
+	return providers.OwnKeys{User: user, Keys: keys}, nil
+}
+
+// listKeys lists the keys of the user that args names, or of the user that
+// signs, each with its last use.
+func (p *Provider) listKeys(ctx context.Context, creds providers.ProviderCreds, args url.Values) ([]providers.OwnKey, error) {
+	var got []providers.OwnKey
 	marker := ""
 	for page := 0; ; page++ {
 		if page == maxPages {
-			return providers.OwnKeys{}, fmt.Errorf("aws: the list of access keys has more than %d pages", maxPages)
+			return nil, fmt.Errorf("aws: the list of access keys has more than %d pages", maxPages)
 		}
 		q := url.Values{}
+		for k, v := range args {
+			q[k] = v
+		}
 		if marker != "" {
 			q.Set("Marker", marker)
 		}
@@ -70,27 +171,24 @@ func (p *Provider) InspectOwnKeys(ctx context.Context, creds providers.ProviderC
 			Marker    string `xml:"ListAccessKeysResult>Marker"`
 		}
 		if err := p.iamCall(ctx, creds, "ListAccessKeys", q, &list); err != nil {
-			return providers.OwnKeys{}, err
+			return nil, err
 		}
 		for _, k := range list.Keys {
 			if k.ID == "" || (k.Status != keyActive && k.Status != keyInactive) {
-				return providers.OwnKeys{}, fmt.Errorf("aws: ListAccessKeys answered a key with the state %q, which is not known", k.Status)
+				return nil, fmt.Errorf("aws: ListAccessKeys answered a key with the state %q, which is not known", k.Status)
 			}
 			created, _ := time.Parse(time.RFC3339, k.Created)
 			own := providers.OwnKey{ID: k.ID, Active: k.Status == keyActive, CreatedAt: created}
 			own.LastUsedAt, own.LastUsedUnread = p.lastUse(ctx, creds, k.ID)
-			got.Keys = append(got.Keys, own)
+			got = append(got, own)
 		}
 		if !list.Truncated {
 			break
 		}
 		if list.Marker == "" || list.Marker == marker {
-			return providers.OwnKeys{}, errors.New("aws: ListAccessKeys answered a list that is cut off without the place where it goes on")
+			return nil, errors.New("aws: ListAccessKeys answered a list that is cut off without the place where it goes on")
 		}
 		marker = list.Marker
-	}
-	if len(got.Keys) == 0 {
-		return providers.OwnKeys{}, errors.New("aws: ListAccessKeys answered no key, though a key of the user signed the call")
 	}
 	return got, nil
 }
@@ -98,7 +196,7 @@ func (p *Provider) InspectOwnKeys(ctx context.Context, creds providers.ProviderC
 // callerUser is the user that signs with creds. Neither the root of the account
 // nor a session has access keys that this adapter may work on.
 func (p *Provider) callerUser(ctx context.Context, creds providers.ProviderCreds) (string, error) {
-	status, body, err := p.callerIdentity(ctx, creds)
+	status, body, _, err := p.callerIdentity(ctx, creds)
 	if err != nil {
 		return "", err
 	}
@@ -131,15 +229,20 @@ func (p *Provider) callerUser(ctx context.Context, creds providers.ProviderCreds
 func (p *Provider) lastUse(ctx context.Context, creds providers.ProviderCreds, id string) (time.Time, string) {
 	var used struct {
 		XMLName xml.Name `xml:"GetAccessKeyLastUsedResponse"`
-		At      string   `xml:"GetAccessKeyLastUsedResult>AccessKeyLastUsed>LastUsedDate"`
+		Use     *struct {
+			At string `xml:"LastUsedDate"`
+		} `xml:"GetAccessKeyLastUsedResult>AccessKeyLastUsed"`
 	}
 	if err := p.iamCall(ctx, creds, "GetAccessKeyLastUsed", url.Values{"AccessKeyId": {id}}, &used); err != nil {
 		return time.Time{}, err.Error()
 	}
-	if used.At == "" {
-		return time.Time{}, "the cloud reports no use of the key"
+	if used.Use == nil {
+		return time.Time{}, "the cloud's answer about the last use cannot be read"
 	}
-	at, err := time.Parse(time.RFC3339, used.At)
+	if used.Use.At == "" {
+		return time.Time{}, providers.NoUseReported
+	}
+	at, err := time.Parse(time.RFC3339, used.Use.At)
 	if err != nil || at.IsZero() {
 		return time.Time{}, "the cloud's time of last use cannot be read"
 	}

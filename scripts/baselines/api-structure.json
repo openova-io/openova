@@ -57,7 +57,6 @@
       "products/catalyst/bootstrap/api/internal/handler/endpoint_handler.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/endpoint_org_domain.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/fleet.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/fleet_treemap.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/flow_snapshot_local.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/handler.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/handover.go": 1,
@@ -77,16 +76,9 @@
       "products/catalyst/bootstrap/api/internal/handler/jobs_retry.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/jobs_retry_cutover_step.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/k8s.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/k8s_events.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/k8s_exec_ws.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/k8s_logs.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/k8s_resource_actions.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/k8s_resource_get.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/k8s_resource_metrics.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/k8s_resource_metrics_mimir.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/k8s_resource_put_apply.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/k8s_resource_tree.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/k8s_search.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/keycloak_proxy.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/kubeconfig.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/marketplace_settings.go": 1,
@@ -152,10 +144,10 @@
       "products/catalyst/bootstrap/api/internal/handler/wipe_drain.go": 1
     },
     "handler_lines": {
-      "products/catalyst/bootstrap/api/internal/handler": 78060
+      "products/catalyst/bootstrap/api/internal/handler": 71496
     },
     "handler_methods": {
-      "products/catalyst/bootstrap/api/internal/handler": 540
+      "products/catalyst/bootstrap/api/internal/handler": 536
     },
     "main_lines": {
       "products/catalyst/bootstrap/api/cmd/api/main.go": 721

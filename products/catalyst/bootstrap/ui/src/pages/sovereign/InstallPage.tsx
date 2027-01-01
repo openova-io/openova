@@ -624,6 +624,7 @@ export function InstallPage({ preselectedBlueprint }: InstallPageProps = {}) {
           {installError ? (
             <div
               className="mt-3 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400"
+              role="alert"
               data-testid="install-page-error"
             >
               {installError}

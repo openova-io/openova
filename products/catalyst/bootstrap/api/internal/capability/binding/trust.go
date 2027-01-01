@@ -32,7 +32,8 @@ type Refused struct {
 // refuses, both in the order of bs. A key (<consumer namespace>/<name>/<alias>) has one holder, and so has a
 // binding path where the chart gives one path one consumer (OneBindingPerStem): of the claimants the OLDER record
 // keeps it (older: the lower epoch of its binding path, epochs are never reused) and every other is refused, so
-// the order of the repository's files never decides.
+// the order of the repository's files never decides. A second key whose bucket none of the accepted Contexts makes
+// is refused too: it would stop the whole section.
 func Trusted(org string, bs []SharedBinding) ([]SharedBinding, []Refused) {
 	reason := make([]string, len(bs))
 	var rank []int
@@ -61,6 +62,17 @@ func Trusted(org string, bs []SharedBinding) ([]SharedBinding, []Refused) {
 			continue
 		}
 		keys[b.Implementation+" "+key], stems[b.Implementation+" "+stem] = b, b
+	}
+	for _, i := range rank {
+		b := bs[i]
+		if reason[i] != "" || !secondKey(b) {
+			continue
+		}
+		of := bucketKey(b.Context)
+		if maker, ok := keys[b.Implementation+" "+of]; !ok || secondKey(maker) {
+			key, _ := contextKey(b.Context)
+			reason[i] = fmt.Sprintf("the Context %s: no Context %s makes a bucket in this Organization", key, of)
+		}
 	}
 	var ok []SharedBinding
 	var refused []Refused
@@ -101,6 +113,12 @@ func epochOf(b SharedBinding) uint64 {
 func oneBindingPerStem(implementation string) bool {
 	p, _, ok, err := contextRule(implementation)
 	return err == nil && ok && p.Contexts.OneBindingPerStem
+}
+
+// secondKey reports whether b asks for a second key of another Context's bucket (isSecondKey).
+func secondKey(b SharedBinding) bool {
+	p, _, ok, err := contextRule(b.Implementation)
+	return err == nil && ok && isSecondKey(*p.Contexts, b.Context)
 }
 
 // Write answers r with the JSON body of the handlers' refusals.

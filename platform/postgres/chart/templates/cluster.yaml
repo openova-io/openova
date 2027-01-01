@@ -68,7 +68,13 @@ metadata:
     openova.io/region: {{ include "bp-postgres.primaryRegion" . | quote }}
     catalyst.openova.io/cnpg-pair: {{ include "bp-postgres.instanceName" . | quote }}
     {{- end }}
-  {{- with (include "bp-postgres.topologyAnnotations" . | trim) }}
+  {{- $marks := include "bp-postgres.topologyAnnotations" . | trim }}
+  {{- /* A login handed on by an earlier version is renewed: login-renewal.yaml takes this off,
+       and keeps a record of its own beside it, which a rollback leaves in place. */}}
+  {{- with include "bp-postgres.loginRenewal" . }}
+  {{- $marks = printf "%s\nopenova.io/login-renewal: %s" $marks (quote .) | trim }}
+  {{- end }}
+  {{- with $marks }}
   annotations:
     {{- . | nindent 4 }}
   {{- end }}
@@ -88,7 +94,7 @@ spec:
   {{- if eq (int (.Values.topology.haInstances | default 3)) 1 }}
   enablePDB: false
   {{- end }}
-  primaryUpdateMethod: switchover
+  primaryUpdateMethod: {{ include "bp-postgres.primaryUpdateMethod" . }}
   imageName: {{ include "bp-postgres.imageRef" . | quote }}
   affinity:
     nodeAffinity:
@@ -551,4 +557,9 @@ spec:
 
   monitoring:
     enablePodMonitor: {{ (default (dict) .Values.instance.monitoring).enablePodMonitor | default false }}
+    {{- if (default (dict) .Values.instance.monitoring).eventOutboxDatabases }}
+    customQueriesConfigMap:
+      - name: {{ include "bp-postgres.eventOutboxQueries" . }}
+        key: queries
+    {{- end }}
 {{- end }}

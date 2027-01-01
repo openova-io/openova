@@ -51,7 +51,9 @@ jobs:
   cut:
     name: the candidate and its cloud-init size
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # 15 of them for the whole release builder, which the cut runs before its first publish
+    # (cut-release-candidate.yaml has the measurement).
+    timeout-minutes: 105
     # A flight without a candidate given cuts one, and the cut is the release writer: it publishes and
     # signs the charts of its commit (packages: write, and id-token: write for the keyless signature),
     # as cut-release-candidate.yaml does.

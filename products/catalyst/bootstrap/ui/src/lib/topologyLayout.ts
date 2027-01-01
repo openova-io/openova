@@ -214,7 +214,7 @@ export function topologyLayout(
       id: cluster.id,
       kind: 'cluster',
       label: cluster.name,
-      sublabel: `${cluster.version} · ${cluster.nodeCount} nodes`,
+      sublabel: [cluster.version, `${cluster.nodeCount} nodes`].filter(Boolean).join(' · '),
       status: cluster.status,
       depth: 2,
       parentId: region.id,

@@ -197,7 +197,7 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
   // the install minutes earlier and the wizard store still holds the
   // selection), the apiApp stayed undefined → `apiApp?.targetNamespace`
   // resolved to undefined → `appTargetNamespace` fell through to
-  // `appNamespace` which defaults to `"default"` → ResourcesTab queried
+  // `appNamespace` which then defaulted to `"default"` → ResourcesTab queried
   // `?namespace=default` and got 0 items (the workload lives in
   // `harbor`/`alloy`/`cert-manager`/…). Founder proof:
   // `?namespace=default` → 163 bytes empty; `?namespace=harbor` → 66kB
@@ -254,8 +254,9 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
   // Surface the underlying namespace, blueprint name, and live phase
   // from the API response (or fall back to the wizard event-stream
   // payload when running inside a wizard provision flow). These three
-  // fields are matrix-asserted on the Overview tab (TC-068).
-  const appNamespace = apiApp?.namespace ?? compState?.namespace ?? 'default'
+  // fields are matrix-asserted on the Overview tab (TC-068). An empty
+  // namespace is not known, and is shown so.
+  const appNamespace = apiApp?.namespace || compState?.namespace || ''
   const appBlueprint = apiApp?.blueprint ?? wizardApp?.id ?? ''
   const appBlueprintVersion = apiApp?.version ?? ''
   // #3370 — shareability from the build-time catalog declaration (the
@@ -275,15 +276,18 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
   const appDependsOn = apiApp?.dependsOn ?? []
   const appRegions = apiApp?.regions ?? []
   const appLastReconciled = apiApp?.lastReconciledAt ?? ''
-  const appPrimaryRegion = apiApp?.primaryRegion ?? appRegions[0] ?? ''
+  // Only what the API reports: the first of several regions is not the primary.
+  const appPrimaryRegion = apiApp?.primaryRegion ?? ''
+  // The detail call failed and no earlier answer is held: what only that call
+  // reports (status, regions, contexts, dependencies) is not known.
+  const appDetailFailed = apiAppQuery.isError && !apiApp
   // Family B (2026-05-17 t10 C4-005/007): the namespace the workload
   // actually lives in (HR spec.targetNamespace), and the label that
   // identifies its pods/services/etc. For bootstrap-kit apps the HR
   // is in `flux-system` but the install lands in e.g. `alloy/` with
   // `app.kubernetes.io/name=alloy`. For wizard-installed Application
-  // CRs both default to instance=<name>. We prefer targetNamespace
-  // but never let it fall back to "default" silently — empty falls
-  // back to appNamespace.
+  // CRs both default to instance=<name>. We prefer targetNamespace;
+  // empty falls back to appNamespace, and empty there is not known.
   const appTargetNamespace =
     apiApp?.targetNamespace?.trim() || apiApp?.namespace?.trim() || appNamespace
   const appInstallLabelSelector =
@@ -440,11 +444,14 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
         </PortalShell>
       )
     }
+    // The API answers 404 for an unknown Application (data is null then); an
+    // error says nothing about whether the Application exists.
+    const loadFailed = needsApiFallback && appDetailFailed
     return (
       <PortalShell
         deploymentId={deploymentId}
         sovereignFQDN={sovereignFQDN}
-        pageTitle="App not found"
+        pageTitle={loadFailed ? 'App not read' : 'App not found'}
         headerSlotLeft={
           <Link
             to={`/dashboard` as never}
@@ -457,10 +464,20 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
       >
         <style>{APP_DETAIL_CSS}</style>
         <div className="detail-page">
-          <div className="not-found" data-testid="sov-app-not-found">
-            <h1>App not found</h1>
-            <p>The component {componentId} is not part of this deployment.</p>
-          </div>
+          {loadFailed ? (
+            <div className="not-found" data-testid="sov-app-load-failed">
+              <h1>App could not be read</h1>
+              <p>
+                Whether {componentId} is part of this deployment is not known:{' '}
+                {errorText(apiAppQuery.error)}
+              </p>
+            </div>
+          ) : (
+            <div className="not-found" data-testid="sov-app-not-found">
+              <h1>App not found</h1>
+              <p>The component {componentId} is not part of this deployment.</p>
+            </div>
+          )}
         </div>
       </PortalShell>
     )
@@ -516,7 +533,7 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
                 </span>
               ) : null}
               <span className="chip chip-ns" data-testid="app-detail-namespace">
-                {appNamespace}
+                {appNamespace || 'namespace not known'}
               </span>
               {appBlueprint ? (
                 <span className="chip chip-bp" data-testid="app-detail-blueprint">
@@ -577,15 +594,17 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
               <span
                 className="chip chip-bp"
                 data-testid="app-detail-source"
-                data-source={appIsBootstrap ? 'helmrelease' : 'application-cr'}
+                data-source={!apiApp ? 'unknown' : appIsBootstrap ? 'helmrelease' : 'application-cr'}
                 title={
-                  appIsBootstrap
+                  !apiApp
+                    ? 'No status of this Application was read'
+                    : appIsBootstrap
                     ? 'Status read from the HelmRelease Ready condition (no Application CR)'
                     : 'Status read from the Application CR conditions'
                 }
                 style={{ fontWeight: 500 }}
               >
-                source: {appIsBootstrap ? 'HelmRelease' : 'Application CR'}
+                source: {!apiApp ? 'not known' : appIsBootstrap ? 'HelmRelease' : 'Application CR'}
               </span>
             </div>
           </div>
@@ -696,6 +715,13 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
           />
         </div>
 
+        {appDetailFailed ? (
+          <p className="section-hint" role="alert" data-testid="sov-app-detail-failed">
+            The state of this Application could not be read, so its status, regions, contexts and
+            dependencies are not known: {errorText(apiAppQuery.error)}
+          </p>
+        ) : null}
+
         {/* Tab panels */}
         {appTab === 'overview' ? (
           <div role="tabpanel" data-testid="app-tab-overview-panel" className="app-tabpanel">
@@ -743,7 +769,7 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
           </div>
         ) : appTab === 'contexts' ? (
           <div role="tabpanel" data-testid="app-tab-contexts-panel" className="app-tabpanel">
-            <ContextsTab contexts={appContexts} />
+            {appDetailFailed ? null : <ContextsTab contexts={appContexts} />}
           </div>
         ) : appTab === 'topology' ? (
           <div role="tabpanel" data-testid="app-tab-topology-panel" className="app-tabpanel">
@@ -758,12 +784,18 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
           </div>
         ) : appTab === 'resources' ? (
           <div role="tabpanel" data-testid="app-tab-resources-panel" className="app-tabpanel">
-            <ResourcesTab
-              applicationName={componentId}
-              sovereignId={deploymentId}
-              namespace={appTargetNamespace}
-              labelSelector={appInstallLabelSelector}
-            />
+            {appTargetNamespace ? (
+              <ResourcesTab
+                applicationName={componentId}
+                sovereignId={deploymentId}
+                namespace={appTargetNamespace}
+                labelSelector={appInstallLabelSelector}
+              />
+            ) : (
+              <p className="section-hint" data-testid="sov-app-namespace-unknown">
+                The namespace of this Application is not known, so its resources cannot be listed.
+              </p>
+            )}
           </div>
         ) : appTab === 'compliance' ? (
           <div role="tabpanel" data-testid="app-tab-compliance-panel" className="app-tabpanel">
@@ -775,13 +807,19 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
           </div>
         ) : appTab === 'logs' ? (
           <div role="tabpanel" data-testid="app-tab-logs-panel" className="app-tabpanel">
-            <LogsTab
-              applicationName={componentId}
-              sovereignId={deploymentId}
-              namespace={appTargetNamespace}
-              labelSelector={appInstallLabelSelector}
-              blueprint={appBlueprint}
-            />
+            {appTargetNamespace ? (
+              <LogsTab
+                applicationName={componentId}
+                sovereignId={deploymentId}
+                namespace={appTargetNamespace}
+                labelSelector={appInstallLabelSelector}
+                blueprint={appBlueprint}
+              />
+            ) : (
+              <p className="section-hint" data-testid="sov-app-namespace-unknown">
+                The namespace of this Application is not known, so its Pods cannot be listed.
+              </p>
+            )}
           </div>
         ) : appTab === 'settings' ? (
           <div role="tabpanel" data-testid="app-tab-settings-panel" className="app-tabpanel">
@@ -839,9 +877,11 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
               </ul>
             ) : null}
             {deps.length === 0 && reverseDeps.length === 0 && appDependsOn.length === 0 ? (
-              <p className="section-hint" data-testid="sov-app-dependencies-empty">
-                This component has no recorded dependencies on other Applications.
-              </p>
+              appDetailFailed ? null : (
+                <p className="section-hint" data-testid="sov-app-dependencies-empty">
+                  This component has no recorded dependencies on other Applications.
+                </p>
+              )
             ) : deps.length === 0 && reverseDeps.length === 0 ? null : (
               <>
                 {deps.length > 0 ? (
@@ -1090,6 +1130,11 @@ function TabButton({ id, label, active, onClick, count }: TabButtonProps) {
 
 /* ─── Overview panel ────────────────────────────────────────────── */
 
+/** The reason a failed call gave. */
+function errorText(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : 'the call failed'
+}
+
 interface OverviewPanelProps {
   app: ApplicationDescriptor
   componentId: string
@@ -1289,10 +1334,8 @@ function OverviewPanel({
   // generic across providers, never a provider literal. Each RegionSpec
   // carries `providerRegion` (the cloud code e.g. me-east-215-a / fsn1)
   // and `clusters[].name` (the catalyst cluster id e.g. hz-fsn-rtz-prod).
-  // Fall back to the app's own placement regions when the topology call
-  // hasn't resolved (or the BE returned none) so we never show a wrong
-  // hardcoded list — at worst we show the live placement, at best the
-  // full Sovereign region inventory.
+  // Without an answer the list is empty and the section says that the
+  // regions are not known: the app's own regions are not the inventory.
   const availableRegions = useMemo<string[]>(() => {
     const regions = infraQ.data?.topology?.regions ?? []
     const out: string[] = []
@@ -1307,9 +1350,8 @@ function OverviewPanel({
         out.push(code ? `${cluster.name} (${code})` : cluster.name)
       }
     }
-    if (out.length === 0) return [...appRegions]
     return Array.from(new Set(out)).sort()
-  }, [infraQ.data, appRegions])
+  }, [infraQ.data])
 
   return (
     <>
@@ -1331,7 +1373,7 @@ function OverviewPanel({
           </div>
           <div className="overview-row">
             <dt>Namespace</dt>
-            <dd data-testid="app-detail-overview-namespace">{appNamespace}</dd>
+            <dd data-testid="app-detail-overview-namespace">{appNamespace || 'not known'}</dd>
           </div>
           {appBlueprint ? (
             <div className="overview-row">
@@ -1508,7 +1550,7 @@ function OverviewPanel({
             <div className="conn-row">
               <dt>Namespace</dt>
               <dd>
-                <code>{appNamespace}</code>
+                {appNamespace ? <code>{appNamespace}</code> : 'not known'}
               </dd>
             </div>
             {compState?.chartVersion ? (
@@ -1636,7 +1678,11 @@ function OverviewPanel({
             data-testid="app-detail-regions-empty"
             style={{ color: 'var(--color-text-dim)', fontSize: '0.85rem' }}
           >
-            Region inventory unavailable.
+            {infraQ.isPending
+              ? 'Loading the regions of this Sovereign…'
+              : infraQ.isError
+                ? `The regions of this Sovereign are not known: ${errorText(infraQ.error)}`
+                : 'The regions of this Sovereign are not known: its topology reports none.'}
           </p>
         )}
       </section>

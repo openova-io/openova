@@ -18,6 +18,10 @@
 //     claim acting_person, written only when the person holds tier admin
 //     in the Organization at the time of issue, a tier read from the
 //     Organization object and never from the request.
+//     An entry or a request may name a project: the token then carries the
+//     claim project and changes only the Applications of that project
+//     (package agentproject). The entry's project holds whatever the request
+//     says; the request can only add a limit, never lift one.
 //   - GET /api/v1/auth/signers.jwks (HandleJWKS). The public key of the
 //     signer of this pod, with its key identifier. No authentication.
 //   - Restrict, the middleware of the session route group after the
@@ -51,9 +55,14 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgenvironment"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller"
 )
+
+// CallerAudience is the audience of the ServiceAccount token the agent-token
+// route takes: a token made for another service gets no agent token (SEC-639).
+const CallerAudience = "catalyst-agent-tokens"
 
 const (
 	// CallersEnv names the workloads that may ask for a token: a JSON list
@@ -112,7 +121,7 @@ var (
 	orgSlug = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	// tierRank orders the two tiers an agent token may carry.
 	tierRank = map[string]int{"viewer": 1, "developer": 2}
-	// callerKeys are the keys of an entry of CallersEnv, all required.
+	// callerKeys are the required keys of an entry of CallersEnv.
 	callerKeys = []string{"agents", "caller", "maxTier", "organizations"}
 	// personEmail is the form of the email address of an acting person.
 	personEmail = regexp.MustCompile(`^[^@\s]{1,64}@[^@\s]{1,189}$`)
@@ -134,15 +143,19 @@ type Caller struct {
 	MaxTier string `json:"maxTier"`
 	// Agents it may ask for: names, or ["*"].
 	Agents []string `json:"agents"`
+	// Project, optional, limits every token of this caller to the
+	// Applications of one project, whatever the request says.
+	Project string `json:"project"`
 	// account is the ServiceAccount name of an entry of the
 	// own-Organization form, and "" for an entry that names its caller.
 	account string
 }
 
 // ParseCallers reads the value of CallersEnv. Every entry has exactly the
-// four keys of Caller, a caller that no other entry names, at least one
-// Organization and one agent, each "*" or of the right form, and a maxTier
-// of viewer or developer. OwnOrganization appears only in an entry of the
+// four required keys of Caller and, optionally, project; a caller that no
+// other entry names, at least one Organization and one agent, each "*" or of
+// the right form, and a maxTier of viewer or developer. A project that is
+// there names a project. OwnOrganization appears only in an entry of the
 // own-Organization form (ownAccount). Anything else is an error, and the
 // issue route then refuses every request.
 func ParseCallers(value string) ([]Caller, error) {
@@ -157,11 +170,14 @@ func ParseCallers(value string) ([]Caller, error) {
 	seen := map[string]bool{}
 	for i, fields := range raw {
 		keys := make([]string, 0, len(fields))
+		_, limited := fields["project"]
 		for k := range fields {
-			keys = append(keys, k)
+			if k != "project" {
+				keys = append(keys, k)
+			}
 		}
 		if !sameKeys(keys, callerKeys) {
-			return nil, fmt.Errorf("%s entry %d: the keys must be exactly %s", CallersEnv, i, strings.Join(callerKeys, ", "))
+			return nil, fmt.Errorf("%s entry %d: the keys must be exactly %s, and optionally project", CallersEnv, i, strings.Join(callerKeys, ", "))
 		}
 		var c Caller
 		data, _ := json.Marshal(fields)
@@ -182,6 +198,8 @@ func ParseCallers(value string) ([]Caller, error) {
 			return nil, fmt.Errorf("%s entry %d: organizations must be [\"*\"] or a list of slugs", CallersEnv, i)
 		case !validList(c.Agents, agentName):
 			return nil, fmt.Errorf("%s entry %d: agents must be [\"*\"] or a list of agent names", CallersEnv, i)
+		case limited && !auth.IsProjectName(c.Project):
+			return nil, fmt.Errorf("%s entry %d: project %q is not the name of a project; leave the key out for no limit", CallersEnv, i, c.Project)
 		}
 		seen[c.Caller] = true
 		c.account = account
@@ -267,6 +285,20 @@ func (c Caller) permits(own, org, agent, tier string) error {
 	return nil
 }
 
+// limit returns the project the token is limited to, or "" for none. The
+// entry's own project always holds: a request that names none is limited to
+// it, and one that names another project is refused. For an entry without a
+// project the limit is the one the request names.
+func (c Caller) limit(asked string) (string, error) {
+	if c.Project == "" || c.Project == asked {
+		return asked, nil
+	}
+	if asked != "" {
+		return "", fmt.Errorf("the entry of %s is limited to project %s, not %s", c.Caller, c.Project, asked)
+	}
+	return c.Project, nil
+}
+
 // RealmAccess is the claim realm_access of a token.
 type RealmAccess struct {
 	Roles []string `json:"roles"`
@@ -274,8 +306,10 @@ type RealmAccess struct {
 
 // Claims is the claim set of an agent token, exactly section 2.1 of
 // docs/contracts/model-contract.md: iss, sub, aud, exp, iat and jti from
-// RegisteredClaims (NotBefore stays unset), the ten below, and
-// acting_person only on a token issued for an acting person.
+// RegisteredClaims (NotBefore stays unset), the ten below,
+// acting_person only on a token issued for an acting person, project
+// only on a token limited to a project, and environment only on a token that
+// names the Environment it works in.
 type Claims struct {
 	jwt.RegisteredClaims
 	Typ           string             `json:"typ"`
@@ -289,13 +323,15 @@ type Claims struct {
 	EmailVerified bool               `json:"email_verified"`
 	Caller        string             `json:"caller"`
 	ActingPerson  *auth.ActingPerson `json:"acting_person,omitempty"`
+	Project       string             `json:"project,omitempty"`
+	Environment   string             `json:"environment,omitempty"`
 }
 
 // Clients returns the cluster client that the TokenReview runs with.
 type Clients func() (kubernetes.Interface, error)
 
 // Organizations returns the client that reads Organization objects, where
-// the tier of an acting person is read.
+// the tier of an acting person is read, and their Environments.
 type Organizations func() (dynamic.Interface, error)
 
 // Tokens serves the issue route and the key set route.
@@ -343,6 +379,12 @@ type issueRequest struct {
 	// ActingPerson is the email address of the person the agent acts for;
 	// optional. It names the person and never the person's tier.
 	ActingPerson string `json:"actingPerson"`
+	// Project is the one project whose Applications the agent may create
+	// and change; optional. A field that is there names a project.
+	Project auth.ProjectLimit `json:"project"`
+	// Environment is the one Environment of the Organization the agent may
+	// change something in; optional.
+	Environment string `json:"environment"`
 }
 
 // HandleIssue serves POST /api/v1/internal/agent-tokens.
@@ -355,14 +397,19 @@ type issueRequest struct {
 //   - 403 unauthorized-sa: the caller is in no entry, or its entry is of
 //     the own-Organization form and its namespace is not a namespace of an
 //     Organization.
-//   - 422 invalid-request: the body is not the request of the contract.
+//   - 422 invalid-request: the body is not the request of the contract; a
+//     project that is there and names none (empty, null, malformed) too.
 //   - 403 caller-not-allowed: the Organization, the agent or the tier is
 //     outside the caller's entry; for the own-Organization form, any
-//     Organization but that of the caller's namespace.
+//     Organization but that of the caller's namespace; for an entry with a
+//     project, any other project.
 //   - 403 acting-person-not-admin: the request names an acting person who
 //     holds neither admin nor owner in spec.owners of the Organization,
 //     or the Organization does not exist.
-//   - 502 organization-read-failed: the Organization could not be read.
+//   - 422 environment-not-found: the Organization has no Environment of the
+//     name that the request asks for.
+//   - 502 organization-read-failed: the Organization or its Environments
+//     could not be read.
 //   - 200 {"token": "<jwt>", "expiresAt": "<RFC 3339 time>"}.
 func (t *Tokens) HandleIssue(w http.ResponseWriter, r *http.Request) {
 	value, set := os.LookupEnv(CallersEnv)
@@ -394,7 +441,7 @@ func (t *Tokens) HandleIssue(w http.ResponseWriter, r *http.Request) {
 			core = c
 		}
 	}
-	user, err := sacaller.Validate(r.Context(), core, bearer)
+	user, err := sacaller.Validate(r.Context(), core, CallerAudience, bearer)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "token-review-failed", err.Error())
 		return
@@ -410,14 +457,18 @@ func (t *Tokens) HandleIssue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid-request", err.Error())
 		return
 	}
-	if err := entry.permits(own, req.Organization, req.Agent, req.Tier); err != nil {
+	project, err := entry.limit(req.Project.Name)
+	if err == nil {
+		err = entry.permits(own, req.Organization, req.Agent, req.Tier)
+	}
+	if err != nil {
 		t.log.Info("agent token: refused a request", "caller", user, "why", err.Error())
 		writeError(w, http.StatusForbidden, "caller-not-allowed", err.Error())
 		return
 	}
 	var acting *auth.ActingPerson
 	if req.ActingPerson != "" {
-		role, err := t.roleIn(r.Context(), req.Organization, req.ActingPerson)
+		role, err := roleIn(r.Context(), t.orgs, req.Organization, req.ActingPerson)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "organization-read-failed", err.Error())
 			return
@@ -429,7 +480,21 @@ func (t *Tokens) HandleIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		acting = &auth.ActingPerson{Email: req.ActingPerson, Tier: ActingTier}
 	}
-	token, claims, err := t.mint(iss, user, req.Organization, req.Agent, req.Tier, ttl, acting)
+	environment := ""
+	if acting != nil || req.Environment != "" {
+		if environment, err = t.environmentIn(r.Context(), req.Organization, req.Environment); err != nil {
+			writeError(w, http.StatusBadGateway, "organization-read-failed", err.Error())
+			return
+		}
+		if environment == "" && req.Environment != "" {
+			writeError(w, http.StatusUnprocessableEntity, "environment-not-found", fmt.Sprintf("Organization %s has no Environment %q", req.Organization, req.Environment))
+			return
+		}
+		if environment == "" {
+			t.log.Warn("agent token: the Organization has no single Environment of its default type and the request names none, so the token changes no Application", "caller", user, "organization", req.Organization)
+		}
+	}
+	token, claims, err := t.mint(iss, user, req.Organization, req.Agent, req.Tier, ttl, acting, project, environment)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "signer-unavailable", err.Error())
 		return
@@ -439,12 +504,19 @@ func (t *Tokens) HandleIssue(w http.ResponseWriter, r *http.Request) {
 		if acting != nil {
 			detail += " acting_person=" + acting.Email
 		}
+		if environment != "" {
+			detail += " environment=" + environment
+		}
+		if project != "" {
+			detail += " project=" + project
+		}
 		t.audit.Publish(r.Context(), audit.Event{
 			AuditType:  AuditType,
 			Actor:      user,
 			TargetUser: claims.Subject,
 			Tier:       req.Tier,
 			Detail:     detail,
+			Agent:      audit.Agent{Name: claims.Subject, ActingPerson: req.ActingPerson, TokenID: claims.ID, Environment: environment},
 		})
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -507,19 +579,42 @@ func organizationOf(ctx context.Context, core kubernetes.Interface, ns string) (
 // Organization object named org, in lower case, or "" when the Organization
 // does not exist or does not list the person. An error means the
 // Organization could not be read.
-func (t *Tokens) roleIn(ctx context.Context, org, email string) (string, error) {
-	if t.orgs == nil {
-		return "", errors.New("no client reads Organization objects")
-	}
-	dyn, err := t.orgs()
+func roleIn(ctx context.Context, orgs Organizations, org, email string) (string, error) {
+	dyn, err := orgs.client()
 	if err != nil {
-		return "", fmt.Errorf("the client of Organization objects: %v", err)
+		return "", err
 	}
 	role, err := orgroster.RoleIn(ctx, dyn, org, email)
 	if errors.Is(err, orgroster.ErrNotFound) {
 		return "", nil
 	}
 	return role, err
+}
+
+// client returns the client, or an error where there is none.
+func (o Organizations) client() (dynamic.Interface, error) {
+	if o == nil {
+		return nil, errors.New("no client reads Organization objects")
+	}
+	dyn, err := o()
+	if err != nil {
+		return nil, fmt.Errorf("the client of Organization objects: %v", err)
+	}
+	return dyn, nil
+}
+
+// environmentIn returns the Environment asked when the Organization org has
+// it, its default one when asked is "", and "" when there is none.
+func (t *Tokens) environmentIn(ctx context.Context, org, asked string) (string, error) {
+	dyn, err := t.orgs.client()
+	if err != nil {
+		return "", err
+	}
+	name, err := orgenvironment.Named(ctx, dyn, org, asked)
+	if err != nil {
+		return "", fmt.Errorf("the Environments of Organization %s could not be read: %v", org, err)
+	}
+	return name, nil
 }
 
 // readRequest decodes and checks the body of the issue route.
@@ -547,6 +642,10 @@ func readRequest(w http.ResponseWriter, r *http.Request) (issueRequest, time.Dur
 		return req, 0, errors.New("agent must match ^[a-z][a-z0-9-]{1,62}$")
 	case tierRank[req.Tier] == 0:
 		return req, 0, errors.New("tier must be viewer or developer")
+	case req.Project.Set && !req.Project.Valid():
+		return req, 0, errors.New("project must be a name of 1 to 63 small letters, digits and dashes; leave it out for no limit")
+	case req.Environment != "" && !auth.IsProjectName(req.Environment): // both are the name of an object
+		return req, 0, errors.New("environment must be a name of 1 to 63 small letters, digits and dashes")
 	case ttl < MinTTL || ttl > MaxTTL:
 		return req, 0, errors.New("ttlSeconds must be an integer from 60 to 3600")
 	}
@@ -554,8 +653,10 @@ func readRequest(w http.ResponseWriter, r *http.Request) (issueRequest, time.Dur
 }
 
 // mint signs the token of section 2.1 of the contract. acting is the claim
-// acting_person, nil for a token that acts for no person.
-func (t *Tokens) mint(iss, caller, org, agent, tier string, ttl time.Duration, acting *auth.ActingPerson) (string, Claims, error) {
+// acting_person, nil for a token that acts for no person; project is the
+// claim project, "" for a token limited to none; environment is the claim
+// environment, "" for a token that names none.
+func (t *Tokens) mint(iss, caller, org, agent, tier string, ttl time.Duration, acting *auth.ActingPerson, project, environment string) (string, Claims, error) {
 	jti, err := uuid.NewRandom()
 	if err != nil {
 		return "", Claims{}, fmt.Errorf("generate jti: %w", err)
@@ -581,6 +682,8 @@ func (t *Tokens) mint(iss, caller, org, agent, tier string, ttl time.Duration, a
 		EmailVerified: false,
 		Caller:        caller,
 		ActingPerson:  acting,
+		Project:       project,
+		Environment:   environment,
 	}
 	token, err := t.signer.SignCustomClaimsWithKeyID(claims)
 	if err != nil {

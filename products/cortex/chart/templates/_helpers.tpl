@@ -95,6 +95,28 @@ controller writes, which is the Organization's own; the realm sovereign names no
 {{- end }}
 
 {{- /*
+cortex.sharedRealm: "true" when the issuer is the realm sovereign, which the Sovereign's own
+Organizations share. Its groups are not one Organization's, so the query process then gets
+--member-groups with cortex.memberGroup alone.
+*/ -}}
+{{- define "cortex.sharedRealm" -}}
+{{- if regexMatch "/realms/sovereign/?$" (include "cortex.issuer" .) }}true{{ end -}}
+{{- end }}
+
+{{- /*
+cortex.memberGroup: the Organization's own group in the shared realm, which the application
+controller writes; empty when it wrote none: then nobody is a member. Never a value of the
+installation's own (agentTokens.organization): that could name another Organization's group.
+*/ -}}
+{{- define "cortex.memberGroup" -}}
+{{- $group := toString (dig "openova" "identity" "memberGroup" "" (.Values | toJson | fromJson)) -}}
+{{- if and $group (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $group)) }}
+{{- fail (printf "bp-cortex: openova.identity.memberGroup %q is not a slug" $group) }}
+{{- end -}}
+{{- $group -}}
+{{- end }}
+
+{{- /*
 cortex.publicHost: route.host, else the hostname of the launch endpoint of openova.endpoints, else
 the first endpoint with a hostname, else empty (the route and the sign-on client do not render).
 */ -}}

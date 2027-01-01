@@ -538,6 +538,27 @@ compliancePolicies:
       - powerdns
       - powerdns-admin
 
+  # ci-job-privilege (K29, ADR-0064): the Pod of a pipeline job gets no
+  # privilege of its node; a privileged container is admitted only in a
+  # namespace of the class nested, on the nested node group. The action is a
+  # fixed Deny (the template reads no action), and it has no exception list.
+  ciJobPrivilege:
+    enabled: true
+
+  # SEC-659 — templates/baseline/29-dns-name-ownership.yaml admits a Service or
+  # an HTTPRoute that states names for the DNS publisher (platform/external-dns)
+  # only when its namespace owns each name. The owner is read as in
+  # routeHostOwnership above, with the same gatewayNamespace and
+  # platformNamespaces. The action is a fixed Deny (the template reads none).
+  # furtherPlatformNamespaces: the namespaces of the kit that publish a name of
+  # the platform and own no route, so they stay out of platformNamespaces.
+  # `platform` is the one of the Sovereign's own mail Service (bootstrap-kit
+  # 95-bp-stalwart-sovereign.yaml); no Organization can take that name.
+  dnsNameOwnership:
+    enabled: true
+    furtherPlatformNamespaces:
+      - platform
+
   # G98 (Refs #2644, 2026-06-01) — MUTATE policy that auto-stamps
   # `catalyst.openova.io/application` label on Pods cluster-wide.
   # Without this label, the Compliance scorecard's per-Application

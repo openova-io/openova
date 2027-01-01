@@ -197,8 +197,22 @@ type Inputs struct {
 	// (agentPodModelProviderTemplate).
 	AgentPodModelProvider bool
 
+	// PlatformStandbys (SVC-672) is what the volumes of the database copies
+	// hold that the platform adds to this Organization's websites on a
+	// Sovereign of more than one region, read by the controller from the live
+	// databases. StandbysUnknown: it could not read them yet; plan-storage then
+	// never falls below LivePlanStorageHard, its hard cap on the cluster.
+	PlatformStandbys    resource.Quantity
+	StandbysUnknown     bool
+	LivePlanStorageHard map[string]string
+
+	// PairedRegions is true on a Sovereign of more than one region. The
+	// website's database then runs its local standbys (ADR-0054), and the
+	// plan-quota credits them (includedCreditIn).
+	PairedRegions bool
+
 	// OrgTenant (CTL-208) is the per-Organization Keycloak and own-domain
-	// Certificate of a signup-funnel Organization (org_tenant.go); nil
+	// Certificate of an Organization with a sign-in of its own (org_tenant.go); nil
 	// renders neither.
 	OrgTenant *OrgTenantInputs
 
@@ -839,9 +853,8 @@ func (o ControlPlaneOverhead) String() string {
 // unconsumed slack" in a quota shared with the customer — and on hw307 the
 // customer took that slack and the keycloak hook was refused for 14h+, which
 // wedged every release that depends on bp-keycloak. In its own scope the
-// headroom is reserved for exactly those pods. Storage is not counted: the
-// host quotas render no storage cap (the customer's application storage is
-// capped inside the vCluster — appStorageQuotaTemplate).
+// headroom is reserved for exactly those pods. The volumes of the stack are
+// counted by the namespace's third quota, plan-storage (plan_storage.go).
 
 // platformStackWorkload is one long-running pod the per-Organization platform
 // stack keeps in the host namespace, with the requests/limits of every
@@ -865,6 +878,9 @@ type platformStackWorkload struct {
 	// platform-quota's transient headroom must hold (transientHeadroomOf).
 	// StatefulSets and the CNPG instance replace in place and do not surge.
 	Surge bool
+	// Volumes are the sizes of the claims the workload holds in the host
+	// namespace, counted by plan-storage (plan_storage.go).
+	Volumes []string
 }
 
 // platformStack is the stack rendered today. Change a figure at its Source
@@ -881,7 +897,9 @@ var platformStack = []platformStackWorkload{
 	},
 	{
 		Name: OrgTenantKeycloakRelease + "-postgresql-0", Release: OrgTenantKeycloakRelease,
-		Source:     "org_tenant.go orgTenantKeycloakTemplate spec.values.keycloak.postgresql.primary.resources",
+		Source: "org_tenant.go orgTenantKeycloakTemplate spec.values.keycloak.postgresql.primary.resources; " +
+			"volume: the default of the bundled PostgreSQL chart (platform/keycloak/chart/charts), primary.persistence.size",
+		Volumes:    []string{"8Gi"},
 		Containers: []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
 	},
 	{
@@ -892,7 +910,8 @@ var platformStack = []platformStackWorkload{
 			{RequestsCPU: "1", RequestsMemory: "2Gi", LimitsCPU: "1", LimitsMemory: "2Gi"},       // chepherd
 			{RequestsCPU: "10m", RequestsMemory: "32Mi", LimitsCPU: "10m", LimitsMemory: "32Mi"}, // tool-identity (AIP-155)
 		},
-		Inits: []containerShape{{}, {}}, // workspace-home, tool-identity-init → LimitRange defaults of the plan
+		Volumes: []string{"5Gi", "10Gi"},  // persistence.state.size, persistence.repo.size
+		Inits:   []containerShape{{}, {}}, // workspace-home, tool-identity-init → LimitRange defaults of the plan
 	},
 	{
 		Name: "oidc-gate-agenity-<slug>", Release: "bp-agenity",
@@ -1353,10 +1372,8 @@ const resourceQuotaTemplate = `# The customer's quota. Scoped to every pod that 
 #   overage mode: {{ .EffectiveOverageMode }}
 {{- if .GrowCeilingText }}
 #   grow ceiling (limits, in place of the headline): {{ .GrowCeilingText }}
-#   usage above the headline is billed in arrears by BSS; no storage cap
-#   here (the platform stack's own volumes share this namespace) - the
-#   customer's application storage is capped inside the vCluster
-#   (apps/storagequota.yaml)
+#   usage above the headline is billed in arrears by BSS; the namespace's
+#   storage is counted by {{ .PlanStorageQuotaName }}
 {{- end }}
 {{- if .OverageStoppedUntil }}
 #   grow held at the headline until {{ .OverageStoppedUntil }}: the BSS spend
@@ -1412,15 +1429,11 @@ spec:
 // Catalyst Application install targets. The vCluster's own apiserver enforces
 // requests.storage at PVC admission there.
 //
-// Why inside the vCluster and not on the host plan-quota: the
-// per-Organization platform stack - bp-keycloak and its postgresql,
-// bp-agenity - and the vCluster's own
-// data-vcluster-0 volume are HOST objects in the host `<slug>` namespace,
-// using the same default StorageClass as the customer's synced PVCs. A host
-// requests.storage (or a per-StorageClass) cap could not tell them apart and
-// would refuse the Organization's own databases. Inside the vCluster only the
-// customer's Applications exist, so the cap is exactly theirs; the host
-// plan-quota keeps NO storage term (pinned by TestRender_AppStorageQuota*).
+// Why inside the vCluster too, beside the host's plan-storage: only the
+// customer's Applications exist there, so a claim above the plan's disk is
+// refused where the Application that made it runs. The host namespace also
+// holds the volumes of the platform and of what every Organization is given;
+// plan-storage counts those beside the plan (plan_storage.go).
 //
 // The figure: capped -> the package disk of the committed offer (default
 // offer: S 25Gi, M 50Gi, L 100Gi, XL 250Gi); grow -> the disk ceiling
@@ -1432,8 +1445,8 @@ spec:
 //
 // Known limit, stated plainly: the quota covers the Applications namespace. A
 // customer on a package with kube-API access could create a second namespace
-// inside its vCluster, which this quota does not cover; the disk above the
-// package there is still metered by BSS from the PVC meter.
+// inside its vCluster, which this quota does not cover; its claims are synced
+// to the host namespace, where plan-storage counts them.
 const appStorageQuotaTemplate = `apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -1444,7 +1457,7 @@ metadata:
     openova.io/plan: {{ .PlanSlug | labelValue }}
     openova.io/managed-by: catalyst
   annotations:
-    openova.io/quota-formula: "the customer's application storage only; the platform stack's volumes live on the host namespace and are not counted"
+    openova.io/quota-formula: "the customer's application storage only; the host namespace as a whole is counted by {{ .PlanStorageQuotaName }}"
     openova.io/plan-disk: {{ .Quota.DiskLimit | quote }}
     openova.io/overage-mode: {{ .EffectiveOverageMode | quote }}
 {{- if .RetiredPlan }}
@@ -2625,12 +2638,12 @@ rules:
     resources: ["kustomizations"]
     verbs: ["get", "list", "watch", "patch", "delete"]
   - apiGroups: [""]
-    # Read only. The funnel writes no Secret through the API: it only waits
-    # for tenant-<slug>-kubeconfig (written by the vCluster, region_local.go,
-    # its only producer). The funnel's own copy of this Role (provisioning
-    # gitops.go) grants the same verbs.
+    # The one Secret the funnel reads here: it waits, by get, until the
+    # vCluster has written its kubeconfig (region_local.go, its only
+    # producer). It writes no Secret through the API.
     resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
+    resourceNames: ["tenant-{{ .Slug }}-kubeconfig"]
+    verbs: ["get"]
   - apiGroups: [""]
     # delete: waitForVclusterDNSOrKick bounces vcluster-0 when the syncer's
     # initial DNS reconciliation doesn't publish kube-dns-x-kube-system-x-vcluster.
@@ -2667,7 +2680,7 @@ subjects:
 // esoStoresDoc is the host-apps-tree filename of the Organization namespace's
 // External Secrets reader (SEC-205). It holds the same three objects the library
 // chart secrets-lib renders for a platform namespace
-// (platform/secrets-lib/chart/templates/_secret-stores.tpl):
+// (platform/secrets-lib/chart/templates/_secret-stores.tpl), and one more store:
 //
 //   - ServiceAccount eso-reader, with no token mount. OpenBao role eso-ns binds
 //     it in every namespace (platform/openbao/chart/templates/_config.tpl).
@@ -2679,11 +2692,16 @@ subjects:
 //     openbao/openbao-listener-ca; its ca.crt is the CA the store reads. The
 //     listener's issuer signs for the store's own namespace only, so the
 //     Organization holds a copy of the public CA, never a certificate.
+//   - SecretStore openbao-backup: mount mounted/ through the same login. The
+//     policy lets it read <namespace>/backup/* alone, the keys of the buckets
+//     that keep the backups of the Organization's databases; the database
+//     operator takes a Secret reference only (docs/adr/0053).
 //
-// There is no store for mount mounted/: a tier B value is written only by a
+// No other value of mounted/ is read through a store: a workload reads it as a
+// file under its own service account, and a tier B value is written only by a
 // birth Job, never by External Secrets (SEC-140 step 2). An Organization
 // namespace never gets the cluster-wide store (ADR-0018 S10). The file is in
-// the host-apps tree because all three objects belong in the host `<slug>`
+// the host-apps tree because all four objects belong in the host `<slug>`
 // namespace, where External Secrets runs; inside the vCluster there is none.
 const esoStoresDoc = "eso-stores.yaml"
 
@@ -2734,6 +2752,31 @@ metadata:
     app.kubernetes.io/component: openbao-listener-trust
   annotations:
     reflector.v1.k8s.emberstack.com/reflects: openbao/openbao-listener-ca
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: openbao-backup
+  namespace: {{ .Slug }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+spec:
+  provider:
+    vault:
+      server: "{{ .OpenBaoAddr }}"
+      caProvider:
+        type: ConfigMap
+        name: openbao-listener-trust
+        key: ca.crt
+      path: mounted
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: eso-ns
+          serviceAccountRef:
+            name: eso-reader
 `
 
 // appsNamespaceTemplate creates the vcluster-INTERNAL target namespace for the
@@ -2883,6 +2926,12 @@ type renderView struct {
 	// GrowDiskText the same figure when it is the grow ceiling, else empty.
 	StorageHard  string
 	GrowDiskText string
+	// PlanStorageHard is requests.storage of the host quota plan-storage and
+	// PlanStorageText its terms (planStorageHard); empty where StorageHard is.
+	PlanStorageHard string
+	PlanStorageText string
+	// PlanStorageQuotaName carries PlanStorageQuotaName into the template.
+	PlanStorageQuotaName string
 	// AppStorageQuotaName carries AppStorageQuotaName into the template.
 	AppStorageQuotaName string
 	// RetiredPlan is the slug the CR carried when EffectivePlan mapped it
@@ -3112,16 +3161,19 @@ func Render(in Inputs) (map[string][]byte, error) {
 	view := renderView{
 		AppStorageQuotaName: AppStorageQuotaName,
 		Inputs:              in,
-		OpenBaoPorts:        openBaoPorts,
-		Quota:               quota,
-		ControlPlane:        vclusterControlPlane,
-		OverheadText:        vclusterControlPlaneOverhead.String(),
-		OvercommitCPU:       planOvercommitCPU,
-		OvercommitMemory:    planOvercommitMemory,
-		Defaults:            limitRangeDefaults(quota),
-		AppNamespace:        "apps",
-		ResourceQuotaName:   BoundaryResourceQuotaName,
-		LimitRangeName:      BoundaryLimitRangeName,
+
+		PlanStorageQuotaName: PlanStorageQuotaName,
+
+		OpenBaoPorts:      openBaoPorts,
+		Quota:             quota,
+		ControlPlane:      vclusterControlPlane,
+		OverheadText:      vclusterControlPlaneOverhead.String(),
+		OvercommitCPU:     planOvercommitCPU,
+		OvercommitMemory:  planOvercommitMemory,
+		Defaults:          limitRangeDefaults(quota),
+		AppNamespace:      "apps",
+		ResourceQuotaName: BoundaryResourceQuotaName,
+		LimitRangeName:    BoundaryLimitRangeName,
 
 		PlatformPriorityClass: OrgPlatformPriorityClassName,
 		PlatformPriorityValue: orgPlatformPriorityValue,
@@ -3170,16 +3222,12 @@ func Render(in Inputs) (map[string][]byte, error) {
 		// the LimitRange defaults, which stay headline-derived in both
 		// modes).
 		//
-		// Storage: NO requests.storage on THIS host quota in either mode,
-		// deliberately. The per-Organization platform stack's PVCs (the
-		// keycloak postgresql volume) share the host namespace
-		// with the customer's synced claims and are not sized in this
-		// controller, so a host storage cap would refuse the Organization's
-		// own databases (see "Storage is not counted" above
-		// platformStackWorkload). The customer's application storage is
-		// capped INSIDE the vCluster instead (appStorageQuotaTemplate,
-		// quotaDiskFor: the package disk in capped, the disk ceiling in
-		// grow). Bandwidth renders no cap; growCeiling.bandwidthMbps is BSS's.
+		// Storage: none on THIS quota, which is scoped to pods. The
+		// namespace's storage is counted by the unscoped plan-storage
+		// (plan_storage.go) and an Application's claims by app-storage inside
+		// the vCluster (appStorageQuotaTemplate), both from quotaDiskFor: the
+		// package disk in capped, the disk ceiling in grow. Bandwidth renders
+		// no cap; growCeiling.bandwidthMbps is BSS's.
 		limCPU, limMem, grow := quotaLimitsFor(in.Offer, quota, in.OverageMode, in.GrowCeilingCPU, in.GrowCeilingMemory)
 		limitsQuota := quota
 		limitsQuota.CPULimit, limitsQuota.MemLimit = limCPU, limMem
@@ -3187,7 +3235,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		// term + the synced coredns; platform-quota carries vcluster-0 + the
 		// stack + the transient headroom (platform_scope.go).
 		view.Hard, view.CreditText = planQuotaHardWithCredit(limitsQuota, in)
-		view.IncludedText = includedCreditFor(quota).String()
+		view.IncludedText = includedCreditIn(quota, in.PairedRegions).String()
 		view.PlatformHard = platformQuotaHardFor(quota, in)
 		view.TransientText = overheadText(th)
 		view.EffectiveOverageMode = OverageModeCapped
@@ -3202,6 +3250,9 @@ func Render(in Inputs) (map[string][]byte, error) {
 		view.StorageHard = disk
 		if growDisk {
 			view.GrowDiskText = disk
+		}
+		if disk != "" {
+			view.PlanStorageHard, view.PlanStorageText = planStorageHard(disk, in)
 		}
 	}
 
@@ -3231,6 +3282,14 @@ func Render(in Inputs) (map[string][]byte, error) {
 		files["vcluster/"+platformScopePolicyDoc] = platformScopePolicyTemplate
 		files["vcluster/"+platformScopeRBACDoc] = platformScopeRBACTemplate
 		res = append(res, platformQuotaDoc, priorityClassDoc, platformScopePolicyDoc, platformScopeRBACDoc)
+		if in.PairedRegions {
+			files["vcluster/"+databasesRBACDoc] = databasesRBACTemplate
+			res = append(res, databasesRBACDoc)
+		}
+	}
+	if view.PlanStorageHard != "" {
+		files["vcluster/"+planStorageQuotaDoc] = planStorageQuotaTemplate
+		res = append(res, planStorageQuotaDoc)
 	}
 	files["vcluster/vcluster.yaml"] = vclusterTemplate
 	res = append(res, "vcluster.yaml")

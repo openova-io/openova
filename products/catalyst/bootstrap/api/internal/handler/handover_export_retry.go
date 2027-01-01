@@ -1,42 +1,14 @@
 // handover_export_retry.go — shared retry policy for the mother→child
 // handover exports (#3747).
 //
-// ROOT CAUSE (walked live on an installation, 2026-06-17):
-// Each handover export (tofu-archive, deployment-record, jobs,
-// secondary-kubeconfig) was a one-shot fire-and-forget goroutine with a
-// FIXED 5-minute total retry budget. fireHandover (phase1_watch.go) spawns
-// them exactly once when Phase-1 reaches status=ready, and is guarded
-// against re-running by dep.Result.HandoverFiredAt != nil — so once the
-// budget expires the exports give up PERMANENTLY and nothing re-attempts
-// them (the steady-state heal loop only re-reconciles ClusterMesh).
+// When Phase-1 reports ready, the Sovereign's `api.<fqdn>` can still be warming
+// up: the gateway's routes, the certificate, the Pod, the load balancer's health
+// check. A connection error or a 5xx is that signature and is tried again up to
+// a generous cap (default 20m). A 4xx is a defect that the same request meets
+// again, so this call gives up at once. The receivers are idempotent.
 //
-// But at the instant Phase-1 reports ready (all HRs Installed on the
-// PRIMARY CP), the Sovereign's `api.<fqdn>` data path — cilium-gateway
-// HTTPRoute programming + the LE wildcard cert's DNS-01 challenge + the
-// catalyst-api Pod becoming Ready + the LoadBalancer health-checking its
-// backend — can still be warming up. During that window the exports hit
-// `connection reset by peer` (LB answers, backend not yet ready). If the
-// warm-up runs longer than 5 minutes the exports exhaust the budget and
-// give up. The tofu-archive export is the one that seals
-// secret/catalyst/tofu-phase0-archive on the child, which is the gate that
-// ARMS the Self-Sovereignty Cutover (ReceiveTofuArchive →
-// fireCutoverEngine, handover.go). So a lost export race => cutover never
-// arms => NS5 / Pillar-5 can never be walked zero-touch on a fresh prov.
-//
-// There the symptom was exactly this: handoverFiredAt=03:38:08 but
-// cutoverStartedAt empty + cutoverComplete=false hours later; a manual
-// POST /mint-handover-token (which re-fires the exports) sealed the archive
-// on attempt 1 and fired the cutover the moment the backend was reachable.
-//
-// THE FIX: distinguish the warm-up signature (a connection-level error or a
-// 5xx from the child — the backend is still coming up) from a genuine 4xx
-// (a real defect in the payload/auth that retrying can never fix). A 4xx
-// still gives up immediately. A connection-error / 5xx keeps retrying up to
-// a GENEROUS absolute cap (default 20m, configurable) instead of the old
-// 5m, so the export survives an `api.<fqdn>` backend that takes longer than
-// 5 minutes to become reachable. The child's receivers are all idempotent
-// (PutKVv2 overwrite / record upsert / AddCluster no-op), so a longer retry
-// is safe.
+// The tofu archive does not end with this call: lifecycle.ArchiveLoop makes the
+// call again, with growing pauses, until the child confirms the archive.
 //
 // Per docs/PRINCIPLES.md #4 the cap + backoff ceiling are runtime knobs:
 //
@@ -100,7 +72,7 @@ const (
 	// help (genuine payload/auth defect). Caller logs an error.
 	handoverExportGaveUp4xx
 	// handoverExportGaveUpBudget — the budget expired while the backend was
-	// still unreachable / 5xx. Caller logs an error; an operator re-mint
+	// still unreachable / 5xx. Caller logs an error; a re-mint
 	// (POST /mint-handover-token) re-fires the export.
 	handoverExportGaveUpBudget
 	// handoverExportFatal — building the request itself failed (never

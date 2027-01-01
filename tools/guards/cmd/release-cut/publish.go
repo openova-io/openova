@@ -58,6 +58,24 @@ func (p *plan) release(j job) (replaced string) {
 	return replaced
 }
 
+// publishes are the charts the cut pushes, one a line: `<name> <version> <chart dir> <commit>`, the
+// commit being the one the chart is packaged from (commit is this cut's). A version that is only
+// signed is in the registry already and is not named.
+func (p *plan) publishes(commit string) string {
+	var lines []string
+	for _, j := range p.jobs {
+		if j.signOnly {
+			continue
+		}
+		at := commit
+		if j.at != "" {
+			at = j.at
+		}
+		lines = append(lines, j.name+" "+j.version+" "+j.dir+" "+at)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // publish does the jobs in their order. w is left at the commit of the last chart packaged.
 func (p *plan) publish(o cutOptions, w gitRepo, commit string) error {
 	on := ""

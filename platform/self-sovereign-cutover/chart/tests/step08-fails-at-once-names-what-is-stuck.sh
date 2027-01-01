@@ -25,7 +25,8 @@
 #   2 rolls that finish pass and roll every workload
 #   3 a registry that never answers fails the self-heal after the stated rounds, across
 #     images, with the registry message and the registry Pod, and copies nothing
-#   4 a registry that answers is copied into as before
+#   4 a registry that answers is copied into as before; the check is told the switches of
+#     the capabilities, whose images step 03 left out, and none when none is set
 # On origin/main the render has no block step-record: the test fails (and there the
 # roll record names no Pod and the sweep goes on; the self-heal copies without asking).
 #
@@ -41,7 +42,7 @@ FAILURES=0
 fail() { echo "  FAIL — $*"; FAILURES=$((FAILURES + 1)); }
 pass() { echo "  ok   — $*"; }
 
-helm template ssc "${CHART_DIR}" --set closureCopy.version=1.2.3 --set sovereign.fqdn="${FQDN}" --set sovereign.harborPublicURL="https://registry.${FQDN}" \
+helm template ssc "${CHART_DIR}" --set closureCopy.version=1.2.3 --set closureCopy.capabilities=SPEECH=false --set sovereign.fqdn="${FQDN}" --set sovereign.harborPublicURL="https://registry.${FQDN}" \
   >"${TMP}/render.yaml" 2>"${TMP}/render.err" || { echo "helm template failed:"; cat "${TMP}/render.err"; exit 1; }
 yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-08-egress-block-test") | .data["podSpec"]' "${TMP}/render.yaml" >"${TMP}/s08.yaml"
 yq '.containers[0].args[0]' "${TMP}/s08.yaml" >"${TMP}/s08.sh"
@@ -50,7 +51,7 @@ block() { awk -v b="# $2 BEGIN" -v e="# $2 END" '$0 == b {f = 1} f {print} $0 ==
 fn() { awk -v n="$2() {" '$0 == n {f = 1} f {print} f && $0 == "}" {f = 0}' "$1"; }
 block "${TMP}/s08.sh" step-record >"${TMP}/record.sh"
 block "${TMP}/s08.sh" closure-check >"${TMP}/closure.sh"
-{ for f in roll_failed roll_and_check_workload workload_rwo_evs_reason run_fresh_pull_proof run_fresh_pull_all; do fn "${TMP}/s08.sh" "${f}"; done
+{ for f in long roll_failed roll_and_check_workload workload_rwo_evs_reason run_fresh_pull_proof run_fresh_pull_all; do fn "${TMP}/s08.sh" "${f}"; done
   block "${TMP}/s08.sh" fresh-pull-run; } >"${TMP}/roll.sh"
 for f in status_record step_fail workload_pod_states; do
   grep -q "^${f}() {$" "${TMP}/record.sh" || { echo "[step08-at-once] step 08 of the render has no block step-record with ${f}: nothing to run"; exit 1; }
@@ -92,7 +93,7 @@ kubectl() {
     "get nodes -o jsonpath="*) echo me-east-215-a ;;
     "get deployment "*" -o jsonpath={range .spec.template.spec.volumes"*) ;;
     "patch deployment/"*) ;;
-    "rollout status deployment/"*) ! grep -qxF "${3#deployment/}" "${D}/stuck" ;;
+    "rollout status deployment/"*) [ ! -f "${D}/slow" ] || exec sleep 40; ! grep -qxF "${3#deployment/}" "${D}/stuck" ;;
     "get deployment harbor-registry -n harbor -o json") echo '{"spec": {"selector": {"matchLabels": {"app": "harbor", "component": "registry"}}}}' ;;
     "get pods -n harbor -l app=harbor,component=registry -o jsonpath="*) echo "ImagePullBackOff ImagePullBackOff " ;;
     "get pods -n harbor -l app=harbor,component=registry -o json") cat "${D}/../pods.json" ;;
@@ -172,6 +173,14 @@ if [ "$(cat "${TMP}/4/rc")" = 0 ] && has 4 "closure check PASS" && has 4 "STEP W
     && [ "$(grep -c . "${TMP}/4/copies")" = 1 ] && ! grep -q 'lastError' "${TMP}/4/patches"; then
   pass "one verify, PASS, no failure recorded"
 else fail "case 4"; show 4; fi
+grep -q -- " --capabilities SPEECH=false" "${TMP}/4/copies" && pass "the verify leaves out what step 03 left out" \
+  || { fail "case 4: the verify is not told the switches"; cat "${TMP}/4/copies"; }
+mkdir -p "${TMP}/4w"; echo 0 >"${TMP}/4w/ops_rc"
+sed -i "s/^export RELEASE_CAPABILITIES=.*/export RELEASE_CAPABILITIES=''/" "${TMP}/env.sh"
+run 4w closure
+if [ "$(cat "${TMP}/4w/rc")" = 0 ] && grep -q -- --verify-only "${TMP}/4w/copies" && ! grep -q -- --capabilities "${TMP}/4w/copies"; then
+  pass "no switch set: the whole release is verified"
+else fail "case 4, no switch"; show 4w; fi
 
 mkdir -p "${TMP}/4v"; echo 0 >"${TMP}/4v/ops_rc"
 sed -i "s/^export RELEASE_VERSION=.*/export RELEASE_VERSION=''/" "${TMP}/env.sh"
@@ -187,6 +196,17 @@ KEY="" run 5 closure
 if [ "$(cat "${TMP}/5/rc")" != 0 ] && ! has 5 "STEP WENT ON" && has 5 "no release public key" && [ ! -s "${TMP}/5/copies" ]; then
   pass "no key: no verify, the step fails"
 else fail "case 5"; show 5; fi
+
+echo "── Case 6: the Pod is ended during a roll: the network opens at once, no further workload is rolled (SOV-694) ──"
+mkdir -p "${TMP}/6"; cp "${TMP}/1/workloads" "${TMP}/6/workloads"; : >"${TMP}/6/slow"; : >"${TMP}/6/kubectl.log"
+{ echo 'echo $$ >"${D}/pid"; hold_release() { echo RELEASED; }'; block "${TMP}/s08.sh" hold-guard; cat "${TMP}/roll.sh"; } >"${TMP}/ended.sh"
+run 6 ended &
+for _ in $(seq 100); do grep -q 'rollout status' "${TMP}/6/kubectl.log" && break; sleep 0.1; done
+began=${SECONDS}; kill -TERM "$(cat "${TMP}/6/pid")"; wait
+if [ "$(cat "${TMP}/6/rc")" = 143 ] && [ $((SECONDS - began)) -lt 10 ] && [ "$(grep -c RELEASED "${TMP}/6/out")" = 2 ] \
+    && ! grep -q 'deployment/harbor-portal' "${TMP}/6/kubectl.log"; then
+  pass "the step ends within the roll and releases the hold"
+else fail "case 6, after $((SECONDS - began)) s"; show 6; fi
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then echo "[step08-at-once] ${FAILURES} case(s) FAILED"; exit 1; fi

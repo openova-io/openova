@@ -75,6 +75,11 @@ func TestCheckoutKey_FingerprintIsTheContent(t *testing.T) {
 			body[tag] = []string{"other"}
 		case reflect.Bool:
 			body[tag] = true
+		case reflect.Pointer:
+			body[tag] = map[string]any{}
+			if fields.Field(i).Type.Elem().Kind() == reflect.Int64 {
+				body[tag] = 13990
+			}
 		default:
 			body[tag] = map[string]any{}
 		}
@@ -86,8 +91,9 @@ func TestCheckoutKey_FingerprintIsTheContent(t *testing.T) {
 		if err := json.Unmarshal(raw, &changed); err != nil {
 			t.Fatalf("%s: %v", tag, err)
 		}
-		if of(changed) == of(base) {
-			t.Errorf("another %s is the same content", tag)
+		// The agreed price is a condition of the order, not a part of it.
+		if same := of(changed) == of(base); same != strings.HasPrefix(tag, "expected_") {
+			t.Errorf("another %s is the same content: %v", tag, same)
 		}
 	}
 }
@@ -164,7 +170,7 @@ func (s *keyShop) exec(q string, args ...any) {
 // request builds a checkout of the user as the owner of the Organization.
 func (s *keyShop) request(key, user string, req checkoutRequest) *http.Request {
 	s.Helper()
-	body, err := json.Marshal(req)
+	body, err := json.Marshal(atShownTotal(s.h, req))
 	if err != nil {
 		s.Fatal(err)
 	}
@@ -497,6 +503,46 @@ func TestCheckoutKey_QuestionOfANewCustomer(t *testing.T) {
 	s.paid(0)
 }
 
+// Nobody checked that the caller of a question owns the Organization it names,
+// so that Organization does not get onto the caller's customer row: its deletion
+// would mark the caller's ledger. The caller's first order names one.
+func TestCheckoutKey_QuestionNamesNoOrganizationOnTheCustomer(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	send := func(key string, req checkoutRequest) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.h.Checkout(rec, s.request(key, s.stranger, req))
+		return rec
+	}
+	organization := func() (org string) {
+		s.scan(&org, `SELECT tenant_id FROM customers WHERE user_id = $1`, s.stranger)
+		return org
+	}
+	ofAnother := question()
+	ofAnother.TenantID = "org-b"
+	s.saysNotPlaced(send("attempt-1", ofAnother))
+	if org := organization(); org != "" {
+		t.Errorf("after a question about another customer's Organization the row names %q, want none", org)
+	}
+
+	s.exec(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason)
+		SELECT id, 100, 100000000, 'grant' FROM customers WHERE user_id = $1`, s.stranger)
+	if n, err := s.h.Store.MarkCreditLedgerTenantDeleted(context.Background(), "org-b"); err != nil || n != 0 {
+		t.Errorf("the deletion of that Organization marked %d of the caller's ledger entries (%v), want 0", n, err)
+	}
+
+	if rec := send("attempt-2", xlFor("org-a")); rec.Code != http.StatusOK {
+		t.Fatalf("the caller's own order: %d (%s), want 200", rec.Code, rec.Body)
+	}
+	if org := organization(); org != "org-a" {
+		t.Errorf("after the caller's order the row names %q, want org-a", org)
+	}
+	s.saysNotPlaced(send("attempt-3", ofAnother))
+	if org := organization(); org != "org-a" {
+		t.Errorf("after a later question the row names %q, want org-a", org)
+	}
+}
+
 // A question asks nothing of the offer: it is answered when that is gone.
 func TestCheckoutKey_QuestionNeedsNoOffer(t *testing.T) {
 	s := newKeyShop(t)
@@ -689,8 +735,8 @@ func TestCheckoutKey_VoucherIsRedeemedOnce(t *testing.T) {
 }
 
 // A key finds an answer only for the customer and the Organization it was
-// used for: the same key is a new order for another of either, here one more
-// besides the first.
+// used for: the same key is a new order for another Organization, here one more
+// besides the first, and another of its people gets no kept answer.
 func TestCheckoutKey_IsScopedToCallerAndOrganization(t *testing.T) {
 	s := newKeyShop(t)
 	first := s.post("shared", xlFor("org-a"))
@@ -702,12 +748,13 @@ func TestCheckoutKey_IsScopedToCallerAndOrganization(t *testing.T) {
 	}
 	s.paid(2)
 
-	// Another caller's request for the paid Organization gets the refusal of a
-	// paid Organization, never the first caller's kept answer.
+	// Another caller's request for the paid Organization is told that it is
+	// ordered, and never gets the first caller's kept answer.
 	rec := httptest.NewRecorder()
 	s.h.Checkout(rec, s.request("shared", s.stranger, xlFor("org-a")))
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already paid") || strings.Contains(rec.Body.String(), "order_id") {
-		t.Fatalf("another caller: %d %s, want his own 409 for the paid Organization", rec.Code, rec.Body)
+	s.saysOrdered(rec, "org-a")
+	if strings.Contains(rec.Body.String(), "paid_by_credit") {
+		t.Fatalf("another caller got the kept answer: %s", rec.Body)
 	}
 	s.paid(2)
 }

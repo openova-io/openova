@@ -77,6 +77,11 @@ spec:
   interval: 15m
   releaseName: sovereign-tls-vars
   targetNamespace: flux-system
+  # NET-629: the word that a firewall's front stands on the public ports. There
+  # only while a firewall is switched on (clusters/_template/sovereign-firewall/ports).
+  valuesFrom:
+    - {kind: ConfigMap, name: sovereign-firewall-ports, optional: true}
+    - {kind: ConfigMap, name: sovereign-console-firewall-ports, optional: true}
   # NO suspend / region-role gate — this HR MUST install identically on
   # every region (primary AND secondary). That is the entire fix for
   # #5187: re-adding a suspend gate here reopens the exact gap this slot
@@ -89,7 +94,9 @@ spec:
     # parent zone.
     parentZones: ${PARENT_DOMAINS_YAML}
     # Same #4706 console-gateway port wiring as slot 13 (Huawei
-    # hostNetwork flips these to 8443/8080; Hetzner leaves 443/80).
+    # hostNetwork flips these to 8443/8080; Hetzner leaves 443/80). With
+    # 8445/8082 instead of 8443/8080 this Gateway goes behind a firewall of its
+    # own, which then holds 8443/8080 (ADR-0050, point 12).
     consoleGateway:
       httpsPort: ${CONSOLE_GATEWAY_HTTPS_PORT:=443}
       httpPort: ${CONSOLE_GATEWAY_HTTP_PORT:=80}

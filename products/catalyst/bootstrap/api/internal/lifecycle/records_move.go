@@ -264,7 +264,8 @@ func (m *RecordsMove) Export(w http.ResponseWriter, r *http.Request) {
 // console's redirect), and releasedAt and the state serial (the shape of a
 // tombstone, IsTombstone, which the import checks). The names, the
 // Organization's e-mail, its pool domains, the cloud account, the lineage,
-// the times and the name servers stay on the old parent.
+// the times and the name servers stay on the old parent, and so does the note of
+// what that parent still has to remove.
 func MovedRecord(tomb store.Record) store.Record {
 	c := tomb.Custody
 	return Tombstone(store.Record{ID: tomb.ID, AdoptedAt: tomb.AdoptedAt, OwnerEmail: tomb.OwnerEmail,
@@ -279,16 +280,12 @@ func (m *RecordsMove) records() ([]store.Record, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("the parent's record directory is not configured")
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("read the record directory: %w", err)
+	ids, err := recordIDs(dir)
+	if err != nil {
+		return nil, err
 	}
 	var out []store.Record
-	for _, e := range entries {
-		id, isRecord := strings.CutSuffix(e.Name(), ".json")
-		if e.IsDir() || !isRecord || strings.HasPrefix(e.Name(), ".") || !deploymentID.MatchString(id) {
-			continue
-		}
+	for _, id := range ids {
 		if c, ok := m.Store.Child(id); ok {
 			out = append(out, c.Record)
 			continue
@@ -417,6 +414,7 @@ func (m *RecordsMove) Import(w http.ResponseWriter, r *http.Request) {
 			fresh = append(fresh, rec)
 			continue
 		}
+		held.Record.Custody.ToRemove, rec.Custody.ToRemove = nil, nil // each parent's own note, no content of the record
 		a, errA := json.Marshal(held.Record)
 		c, errC := json.Marshal(rec)
 		if errA != nil || errC != nil || !bytes.Equal(a, c) {

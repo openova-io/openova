@@ -1,0 +1,4 @@
+# The root disk has 180 seconds. Without rd.timeout systemd waits for it without an end, and
+# dracut counts turns of a loop and not time. No open shell on the console when the start-up fails:
+# the report is written, once more after five minutes, and the machine starts itself again.
+rd.timeout=180 rd.shell=0 rd.emergency=reboot

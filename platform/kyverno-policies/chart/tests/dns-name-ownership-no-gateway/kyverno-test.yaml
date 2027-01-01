@@ -1,0 +1,35 @@
+# Suite of the policy dns-name-ownership (SEC-659) on a cluster that has no
+# Gateway yet: the owner of a name is not known, so an Organization states none;
+# the platform's names and every object without a name are admitted.
+#
+# The policy is the copy of the suite dns-name-ownership.
+# Run: kyverno test platform/kyverno-policies/chart/tests/dns-name-ownership-no-gateway
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: dns-name-ownership-no-gateway-test
+clusterResources:
+  - cluster-resources.yaml
+policies:
+  - ../dns-name-ownership/policy.yaml
+resources:
+  - resources.yaml
+results:
+  - policy: dns-name-ownership
+    isValidatingPolicy: true
+    kind: Service
+    resources:
+      - acme/own-name
+    result: fail
+  - policy: dns-name-ownership
+    isValidatingPolicy: true
+    kind: Service
+    resources:
+      - powerdns/platform-name
+    result: pass
+  - policy: dns-name-ownership
+    isValidatingPolicy: true
+    kind: Service
+    resources:
+      - acme/no-name
+    result: skip

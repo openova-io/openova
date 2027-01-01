@@ -92,7 +92,7 @@ func (f *fixture) cutAt(t *testing.T, at string) string {
 // Q1: release/pending is one data file that image writers append to by compare and swap; two
 // writers at once both land, neither by merge nor by force.
 func TestHoldTwoWritersBothLand(t *testing.T) {
-	setGitEnv(t)
+	t.Parallel()
 	origin, work := scratchRemote(t)
 	a, b := "services/a/values.yaml", "services/b/values.yaml"
 	writeFile(t, work, a, "tag: 1.0.0\n")
@@ -167,7 +167,7 @@ func TestHoldTwoWritersBothLand(t *testing.T) {
 // A re-run of an image workflow finds its value held already and leaves release/pending where it
 // was: no second entry, no new commit.
 func TestHoldRerunLeavesPendingUnmoved(t *testing.T) {
-	setGitEnv(t)
+	t.Parallel()
 	origin, work := scratchRemote(t)
 	site := "services/a/values.yaml"
 	writeFile(t, work, site, "tag: 1.0.0\n")
@@ -218,6 +218,7 @@ func TestHoldUnheldReadsTheNewestEntry(t *testing.T) {
 // Q1: hold moves only a value of a line. A new or removed file, a changed number of lines, or a
 // change beyond the value is refused (exit 1), and release/pending is not written.
 func TestHoldRefusesMoreThanAValue(t *testing.T) {
+	t.Parallel()
 	const site = "services/a/values.yaml"
 	for _, c := range []struct {
 		name, path string
@@ -235,7 +236,6 @@ func TestHoldRefusesMoreThanAValue(t *testing.T) {
 		{"more than a value", site, func(t *testing.T, work string) { writeFile(t, work, site, "tag: 1.0.1\nname: b\n") }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			setGitEnv(t)
 			origin, work := scratchRemote(t)
 			writeFile(t, work, site, "tag: 1.0.0\nname: a\n")
 			commitAll(t, work, "a service")
@@ -282,6 +282,7 @@ func TestCutReportsALineMainNoLongerHoldsOnce(t *testing.T) {
 // Q1: a file main added after the last cut gets its held pin at the next cut: nothing is held as
 // a file, so there is no file of release/pending that main's new file is missing from.
 func TestCutAppliesAHeldPinToAFileAddedOnMain(t *testing.T) {
+	t.Parallel()
 	f := afterACut(t)
 	const site = "services/newsvc/values.yaml"
 	f.onMain(t, "feat: a new service", map[string]string{site: "image:\n  tag: 1.0.0\n"})
@@ -297,6 +298,7 @@ func TestCutAppliesAHeldPinToAFileAddedOnMain(t *testing.T) {
 // Q1: a held pin whose file main deleted is reported in the cut's message and skipped; the cut
 // applies the other pins and release/pending is empty after it.
 func TestCutReportsADeletedSite(t *testing.T) {
+	t.Parallel()
 	f := afterACut(t)
 	a, b := "services/a/values.yaml", "services/b/values.yaml"
 	f.onMain(t, "feat: two services", map[string]string{a: "tag: 1.0.0\n", b: "tag: 1.0.0\n"})
@@ -325,6 +327,7 @@ func TestCutReportsADeletedSite(t *testing.T) {
 // failed. Now release/pending holds only pins.jsonl: the check passes, and the cut keeps main's
 // line and applies the newest tag.
 func TestHoldNeverCarriesMainsContent(t *testing.T) {
+	t.Parallel()
 	f := afterACut(t)
 	const site = "services/api/values.yaml"
 	values := func(repo, tag string) string { return "api:\n  repository: " + repo + "\n  tag: " + tag + "\n" }

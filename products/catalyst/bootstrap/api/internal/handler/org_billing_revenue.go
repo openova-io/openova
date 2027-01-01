@@ -43,6 +43,8 @@ import (
 	"net/http"
 	"sort"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orderstatus"
 )
 
 // orgRevenueKpi mirrors the FE RevenueKpi shape in bss.api.ts.
@@ -165,6 +167,9 @@ func composeRevenue(orders []billingOrder, now time.Time) orgRevenueResponse {
 	var last30d int64
 	seq := 0
 	for _, o := range orders {
+		if o.Status == orderstatus.PaidBack { // the customer has the amount back: no revenue
+			continue
+		}
 		baisa := orderTotalCents(o)
 
 		// Per-plan rollup (all-time).

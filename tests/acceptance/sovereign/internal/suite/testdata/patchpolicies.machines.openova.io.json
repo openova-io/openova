@@ -1,0 +1,1 @@
+{"apiVersion": "machines.openova.io/v1alpha1", "kind": "PatchPolicy", "metadata": {"namespace": "catalyst-infra"}, "spec": {"machineSelector": {"matchLabels": {"machines.openova.io/class": "virtual-machine"}}, "windowRef": {"name": "sample"}, "rings": [{"name": "first", "matchLabels": {"ring": "first"}}]}}

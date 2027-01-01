@@ -21,9 +21,10 @@
 # namespace is the one spec.binding.path names. The names state-canary and
 # sovereign-base, and the name of any Workspace of the namespace, are not a
 # bucket's. The module writes the binding of object-storage v1 to
-# spec.binding.path. Deleting it deletes the binding, then the bucket, its key
-# and its user; the cloud refuses to delete a bucket that holds an object
-# (BucketNotEmpty), and the Workspace stays until the bucket is emptied.
+# spec.binding.path. Deleting it deletes the binding, the key with its user,
+# and the bucket; the cloud refuses to delete a bucket that holds an object
+# (BucketNotEmpty): the key has ended all the same, and the bucket and the
+# Workspace stay until the bucket is emptied.
 apiVersion: compose.openova.io/v1alpha1
 kind: ObjectBucket
 metadata:

@@ -401,6 +401,8 @@ func TestSourceOfAnArtifact(t *testing.T) {
 		"another's image on ghcr.io":  {"ghcr.io", "", art("image", "proxy-ghcr/team/x", ""), "https://ghcr.io/team/x"},
 		"no source":                   {"ghcr.io", "", art("image", "nvidia/x", ""), ""},
 		"parent, first-party":         {"parent.example.org", "", art("image", "openova-io/openova/api", ""), "https://parent.example.org/openova-io/openova/api"},
+		"tofu provider, next path":    {"ghcr.io", "", art("tofu-provider", "openova-io/tofu-providers-2/hashicorp/random", ""), "https://ghcr.io/openova-io/tofu-providers/hashicorp/random"},
+		"parent, tofu next path":      {"parent.example.org", "", art("tofu-provider", "openova-io/tofu-providers-2/hashicorp/random", ""), "https://parent.example.org/openova-io/tofu-providers-2/hashicorp/random"},
 		"parent, tofu provider":       {"parent.example.org", "", art("tofu-provider", "openova-io/tofu-providers/hashicorp/random", ""), "https://parent.example.org/openova-io/tofu-providers/hashicorp/random"},
 		"parent, former path":         {"parent.example.org", "", art("tofu-provider", "tofu-providers/hashicorp/random", ""), "https://parent.example.org/tofu-providers/hashicorp/random"},
 		"parent, recorded source":     {"parent.example.org", "", art("image", "nvidia/x", "nvcr.io"), "https://nvcr.io/nvidia/x"},

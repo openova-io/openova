@@ -18,10 +18,12 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/productdoor"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinrelay"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sovself"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/usercredential"
 )
@@ -61,6 +63,9 @@ type routeDeps struct {
 	// door serves the two internal routes through which a product takes part
 	// in a release (internal/productdoor, SEC-635). buildRouter makes it.
 	door *productdoor.Door
+	// signInRelay sends the codes of the storefront's sign-in service
+	// (internal/signinrelay, ADR-0056). buildRouter makes it.
+	signInRelay *signinrelay.Route
 }
 
 // buildRouter builds the router of catalyst-api: the middleware of every
@@ -84,6 +89,7 @@ func buildRouter(d routeDeps) chi.Router {
 	d.orgStream = orgstream.New(log, jobauth.InCluster, orgIntakeIntent.deps, streamBus, os.Getenv)
 	d.door = productdoor.New(log, jobauth.InCluster, os.Getenv, h.AuditBus(),
 		usercredential.New(log, os.Getenv("CATALYST_OPENBAO_ADDR")).Put, h.HandleCreateInstance)
+	d.signInRelay = signinrelay.New(log, jobauth.InCluster)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -153,8 +159,11 @@ func buildRouter(d routeDeps) chi.Router {
 		rg.Use(h.OrgScopeGuard)
 		// An agent token may read and may change nothing outside
 		// agenttoken.MutationsAllowed. Must run AFTER OrgScopeGuard, which
-		// confines the token to its own Organization.
-		rg.Use(agenttoken.Restrict)
+		// confines the token to its own Organization. It reads the role of
+		// the person an agent acts for at every request, and writes the
+		// agent into the audit trail.
+		rg.Use(agenttoken.Restrict(orgroster.InCluster, h.AuditBus(), h.SelfDeploymentID, log))
+		rg.Get(agenttoken.StandingPath, agenttoken.HandleStanding)
 
 		registerSessionWhoami(rg, d)
 		registerSessionSovereigns(rg, d)

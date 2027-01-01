@@ -3,17 +3,17 @@
 // The per-app Topology DR panel rendered for NO app due to two
 // data-binding gaps. This file locks the backend half of both fixes:
 //
-//   GAP 2 (Continuum resolution by applicationRef): the frontend computes
-//   the Continuum name as `dr-<app>`, which 404s for a CR named differently
-//   (e.g. `cnpg-pair-bp-cnpg-pair-continuum` with spec.applicationRef:<app>)
-//   → the old code fell to the synthesized Hetzner/2s shape. The handler
-//   must now resolve by applicationRef (and, failing that, derive live off
-//   the cnpg-pair) so it returns source:"live" with the real lag.
+//	GAP 2 (Continuum resolution by applicationRef): the frontend computes
+//	the Continuum name as `dr-<app>`, which 404s for a CR named differently
+//	(e.g. `cnpg-pair-bp-cnpg-pair-continuum` with spec.applicationRef:<app>)
+//	→ the old code fell to the synthesized Hetzner/2s shape. The handler
+//	must now resolve by applicationRef (and, failing that, derive live off
+//	the cnpg-pair) so it returns source:"live" with the real lag.
 //
-//   GAP 1 helper (Placement-Standby discovery): augmentWithCNPGStandby must
-//   surface the region-b cnpg replica as a Standby·Hot target so the panel's
-//   hasStandby render gate is satisfied for cross-namespace / differently-
-//   named CNPG pairs.
+//	GAP 1 helper (Placement-Standby discovery): augmentWithCNPGStandby must
+//	surface the region-b cnpg replica as a Standby·Hot target so the panel's
+//	hasStandby render gate is satisfied for cross-namespace / differently-
+//	named CNPG pairs.
 package handler
 
 import (
@@ -73,7 +73,6 @@ func TestReplicationStatus_ResolvesByApplicationRef(t *testing.T) {
 		t.Errorf("primaryRegion: got %q want hz-fsn-rtz-prod", resp.PrimaryRegion)
 	}
 }
-
 
 // A single-region pair (both halves same region) must NOT be passed off as
 // live cross-region DR — the HONEST pending fallback stands. #4923: that
@@ -176,8 +175,6 @@ func TestReplicationStatus_PendingFallbackDerivesRegionsFromDeployment(t *testin
 		t.Errorf("pending fallback must not fabricate lag; got %v/%d", resp.WALLagSeconds, resp.WALLagBytes)
 	}
 }
-
-
 
 // #4886 — the Continuum controller records the ACTIVE region as
 // `status.leaseHolder` and the lag as `status.replicationLagSeconds` (NOT the

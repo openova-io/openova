@@ -42,7 +42,8 @@ the windows below). The measurements behind the choice are in
   node: `k3s etcd-snapshot` reads the file at each call, and a systemd timer on
   the node (`etcd-snapshot-key.timer`, half an hour after the schedule of k3s)
   uploads a snapshot with the new pair for as long as the running k3s still
-  holds the old one.
+  holds the old one. The same timer removes the snapshots of a server that is
+  gone (ADR-0071, amended).
   Two annotations of the Node tell the state. `catalyst.openova.io/etcd-snapshot-key`
   is the fingerprint of the pair in the file, proved by an upload, or `changing`
   while no pair is proved; `catalyst.openova.io/etcd-snapshot-key-loaded` is the

@@ -16,6 +16,10 @@
 //
 // A Sovereign handed over before this form holds the whole bundle in the index
 // entry itself, in the field "files"; Files reads that form as well.
+//
+// Remove takes the bundle away once the Sovereign has used it: the index first,
+// so that what a cut removal leaves is no bundle, and then every part below
+// Path, also one of an earlier hand-over that no index names any more.
 package custodybundle
 
 import (
@@ -24,8 +28,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // Path is the index entry, below the key-value mount.
@@ -153,6 +159,58 @@ func Files(ctx context.Context, index map[string]any, get func(context.Context, 
 		return nil, fmt.Errorf("the %d parts of the custody bundle are not the %d bytes its index names", n, size)
 	}
 	return decode(raw)
+}
+
+// Remover is a key-value engine that lists and removes entries.
+type Remover interface {
+	// List returns the names directly below path, a folder's with a slash at
+	// its end. Nothing below path is no error.
+	List(ctx context.Context, path string) ([]string, error)
+	// Remove deletes an entry with every older version of it. An entry that
+	// does not exist is removed.
+	Remove(ctx context.Context, path string) error
+}
+
+// Remove removes the bundle with all its parts, those of earlier hand-overs
+// too. nil means that a last list found nothing below Path. A repeat after an
+// error removes what is left.
+func Remove(ctx context.Context, s Remover) error {
+	if err := s.Remove(ctx, Path); err != nil {
+		return fmt.Errorf("remove the index of the custody bundle: %w", err)
+	}
+	if err := removeBelow(ctx, s, Path); err != nil {
+		return err
+	}
+	left, err := s.List(ctx, Path)
+	if err != nil {
+		return fmt.Errorf("list what is left of the custody bundle: %w", err)
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("the custody bundle still has %d entries after its removal", len(left))
+	}
+	return nil
+}
+
+func removeBelow(ctx context.Context, s Remover, folder string) error {
+	names, err := s.List(ctx, folder)
+	if err != nil {
+		return fmt.Errorf("list the parts of the custody bundle: %w", err)
+	}
+	for _, name := range names {
+		sub, isFolder := strings.CutSuffix(name, "/")
+		if sub == "" {
+			return errors.New("the list of the parts of the custody bundle holds an entry without a name")
+		}
+		if isFolder {
+			err = removeBelow(ctx, s, folder+"/"+sub)
+		} else if err = s.Remove(ctx, folder+"/"+sub); err != nil {
+			err = fmt.Errorf("remove a part of the custody bundle: %w", err)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func partPath(digest string, i int) string { return fmt.Sprintf("%s/%s/%03d", Path, digest, i) }

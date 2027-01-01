@@ -109,6 +109,22 @@ func TestACallerFailsWhenAJobItCallsFails(t *testing.T) {
 	}
 	wantStates(t, dir, map[string]string{"build": "success", "copy": "failure build | copy the images",
 		"the second call": "success", "after": "error needs copy which failed"})
+
+	// The table holds one row for each of the two calls, with a log of its own.
+	rows, err := latestResults(filepath.Join(dir, "results.tsv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	states, logs := map[string][]string{}, map[string]bool{}
+	for _, r := range rows {
+		if r.Job == "copy" || r.Job == "copy-again" {
+			states[r.Job] = append(states[r.Job], r.State)
+			logs[r.Log] = true
+		}
+	}
+	if want := map[string][]string{"copy": {"failure"}, "copy-again": {"success"}}; !reflect.DeepEqual(states, want) || len(logs) != 2 {
+		t.Errorf("the two calls in the table: %v in %d logs, want %v in 2", states, len(logs), want)
+	}
 }
 
 func TestACallerThatFailedInASetupStepRunsOnceMore(t *testing.T) {
@@ -227,7 +243,7 @@ func TestTheSecondAttemptFindsNoContainerOfTheFirst(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}
-	want := "docker ps -aq --filter label=ownci.run=r-w\ndocker rm -f c1\n" +
+	want := "docker ps -aq --filter label=ownci.run=r-w\ndocker rm -f -v c1\n" +
 		"docker volume rm act-copy-called-build\ndocker volume rm act-copy-called-build-env\nplay\n"
 	if got := slurp(t, said); got != want {
 		t.Errorf("before the second attempt:\n%s\nwant\n%s", got, want)

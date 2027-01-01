@@ -100,6 +100,15 @@ spec:
                   items:
                     - key: ca.crt
                       path: ca.crt
+        # What the provisioning service's internal route admits (BSS-629,
+        # provisioning-tokenreview-rbac.yaml).
+        - name: provisioning-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: provisioning-internal
+                  path: token
+                  expirationSeconds: 3600
         {{- if include "catalyst.organizationsDatabase" . }}
         # The login of the database's own role, not the one billing, auth and FerretDB share
         # (organizations-database.yaml). The kubelet waits with the pod until OpenBao holds it;
@@ -122,6 +131,9 @@ spec:
           volumeMounts:
             - name: kube-api-access
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            - name: provisioning-token
+              mountPath: /var/run/secrets/openova.io/provisioning
               readOnly: true
             {{- if include "catalyst.organizationsDatabase" . }}
             - name: organizations-db
@@ -176,19 +188,13 @@ spec:
             # returned/persisted/emitted host matches the pool the org-controller
             # provisions the per-Org DNS/TLS/HTTPRoute under (apps pool WINS over the
             # funnel-selected TLD, the #4421 invariant). Sourced from the same
-            # `.Values.orgServices.provisioning.tenantParentDomain` so the tenant +
-            # provisioning services can NEVER drift. Empty preserves the legacy
-            # behaviour (honour the funnel pick verbatim).
-            # SOV-330: without an org-pool entry, the first pool domain this Sovereign serves;
-            # a local Sovereign given none takes its own zone (global.sovereignFQDN), which its PowerDNS serves.
-            - name: TENANT_PARENT_DOMAIN
-              value: {{ .Values.orgServices.provisioning.tenantParentDomain | default (.Values.global.orgPoolDomains | default "" | splitList "," | first) | default (eq (.Values.global.orgDNS | default "central") "local" | ternary (.Values.global.sovereignFQDN | default "") "") | quote }}
+            # `catalyst.orgPoolDomains` (_org-pool-helpers.tpl) so the tenant +
+            # provisioning services can NEVER drift. Empty: no address can be made
+            # here, and an order is refused with that sentence.
+            {{- include "catalyst.orgPoolDomainsEnv" . }}
             # SEC-648: the Sovereign's own name, which no new Organization's zone is or holds.
             - name: SOVEREIGN_FQDN
               value: {{ .Values.global.sovereignFQDN | default "" | quote }}
-            # SOV-330: the pool domains this Sovereign serves (global.orgPoolDomains), the only funnel picks honoured.
-            - name: TENANT_POOL_DOMAINS
-              value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary "" .Values.orgServices.provisioning.seededPoolDomains) | quote }}
             # The name of this Sovereign's own sign-in realm, which no Organization may take
             # (the value catalyst-api reads, api-deployment.yaml).
             - name: CATALYST_KC_REALM

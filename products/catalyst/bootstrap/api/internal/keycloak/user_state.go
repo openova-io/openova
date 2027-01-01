@@ -37,7 +37,7 @@ func (c *Client) UserIDByEmail(ctx context.Context, email string) (string, error
 	if err != nil {
 		return "", fmt.Errorf("keycloak.UserIDByEmail: service account token: %w", err)
 	}
-	userID, err := c.findUserByEmail(ctx, saToken, strings.ToLower(strings.TrimSpace(email)))
+	userID, _, err := c.findUserByEmail(ctx, saToken, strings.ToLower(strings.TrimSpace(email)))
 	if err != nil {
 		return "", fmt.Errorf("keycloak.UserIDByEmail: %w", err)
 	}
@@ -50,7 +50,7 @@ func (c *Client) UserStateByEmail(ctx context.Context, email string) (UserState,
 	if err != nil {
 		return UserUnknown, fmt.Errorf("keycloak.UserStateByEmail: service account token: %w", err)
 	}
-	userID, err := c.findUserByEmail(ctx, saToken, strings.ToLower(strings.TrimSpace(email)))
+	userID, _, err := c.findUserByEmail(ctx, saToken, strings.ToLower(strings.TrimSpace(email)))
 	if err != nil {
 		return UserUnknown, fmt.Errorf("keycloak.UserStateByEmail: %w", err)
 	}

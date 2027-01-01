@@ -152,11 +152,13 @@ func KeyID(key *rsa.PublicKey) string {
 
 // Verifier accepts agent tokens: RS256, signed by a key of the key set named by the token's
 // kid, typ "agent", aud containing Audience, iss equal to Issuer, not expired, with an
-// Organization, an agent name and a tier.
+// Organization, an agent name and a tier. A token that acts for a person is accepted only when
+// Standing, asked at every call, says that it still stands; without Standing it is refused.
 type Verifier struct {
-	Keys   *KeySet
-	Issuer string
-	Now    func() time.Time // nil means time.Now
+	Keys     *KeySet
+	Issuer   string
+	Standing Standing
+	Now      func() time.Time // nil means time.Now
 }
 
 // audience reads aud as one string or a list of strings.
@@ -185,7 +187,26 @@ type claims struct {
 	Tier  string   `json:"tier"`
 	Exp   *float64 `json:"exp"`
 	Nbf   *float64 `json:"nbf"`
+	// Acting is the person the agent acts for. Any value but a missing one or null is a person:
+	// catalyst-api, which issued the token, judges who he is.
+	Acting any `json:"acting_person"`
 }
+
+// TokenID returns the identifier (jti) of a compact token, read WITHOUT any check, for the log
+// line of a refusal only; "" when it does not parse.
+func TokenID(bearer string) string {
+	var c struct {
+		ID string `json:"jti"`
+	}
+	if parts := strings.Split(bearer, "."); len(parts) == 3 && decodePart(parts[1], &c) == nil {
+		return c.ID
+	}
+	return ""
+}
+
+// errStanding is the refusal of a token whose person does not hold his role now, or of whom that
+// cannot be read.
+var errStanding = errors.New("the person this agent acts for is not confirmed as an admin of the Organization now")
 
 // Verify returns the identity of an agent token, or why it is refused.
 func (v *Verifier) Verify(ctx context.Context, bearer string) (Identity, error) {
@@ -243,6 +264,14 @@ func (v *Verifier) Verify(ctx context.Context, bearer string) (Identity, error) 
 		tier = TierDeveloper
 	default:
 		return Identity{}, fmt.Errorf("the tier %q is not on the ladder", c.Tier)
+	}
+	if c.Acting != nil {
+		if v.Standing == nil {
+			return Identity{}, errors.New("nothing says whether the person of this token still holds a role")
+		}
+		if err := v.Standing(ctx, bearer); err != nil {
+			return Identity{}, fmt.Errorf("%w: %w", errStanding, err)
+		}
 	}
 	return Identity{Organization: c.OrgID, Agent: c.Agent, Tier: tier}, nil
 }

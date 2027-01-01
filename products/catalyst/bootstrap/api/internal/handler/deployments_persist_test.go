@@ -83,12 +83,12 @@ func TestPersistence_CreateDeploymentWritesRowImmediately(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]any{
 		"orgName":                "Acme",
-		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
+		"bcpTopology":            "single-region", // #4706 — implicit 1-region is rejected
 		"orgEmail":               "ops@acme.io",
 		"sovereignFQDN":          "k8s.acme.io",
 		"sovereignDomainMode":    "byo",
 		"sovereignSubdomain":     "k8s",
-		"provider": "hetzner",
+		"provider":               "hetzner",
 		"credentials":            map[string]string{"hcloud_token": "hcloud-secret-token-DO-NOT-LEAK", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"sshPublicKey":           "ssh-ed25519 AAAA test",
@@ -340,13 +340,13 @@ func TestPersistence_OnDiskJSONIsRedacted(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]any{
 		"orgName":                "Omantel",
-		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
+		"bcpTopology":            "single-region", // #4706 — implicit 1-region is rejected
 		"orgEmail":               "ops@omantel.om",
 		"sovereignFQDN":          "omantel.omani.works",
 		"sovereignDomainMode":    "pool",
 		"sovereignPoolDomain":    "omani.works",
 		"sovereignSubdomain":     "omantel",
-		"provider": "hetzner",
+		"provider":               "hetzner",
 		"credentials":            map[string]string{"hcloud_token": "HCLOUD-TOKEN-DO-NOT-LEAK", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"sshPublicKey":           "ssh-ed25519 AAAA test",
@@ -492,12 +492,12 @@ func TestPersistence_DockerStyleRoundTrip(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]any{
 		"orgName":                "RestartTest",
-		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
+		"bcpTopology":            "single-region", // #4706 — implicit 1-region is rejected
 		"orgEmail":               "ops@example.io",
 		"sovereignFQDN":          "k8s.example.io",
 		"sovereignDomainMode":    "byo",
 		"sovereignSubdomain":     "k8s",
-		"provider": "hetzner",
+		"provider":               "hetzner",
 		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"sshPublicKey":           "ssh-ed25519 AAAA test",
@@ -615,4 +615,3 @@ func TestPersistence_CorruptFileSkippedAtStartup(t *testing.T) {
 		t.Error("good-after-corrupt missing after restart; corrupt sibling broke load")
 	}
 }
-

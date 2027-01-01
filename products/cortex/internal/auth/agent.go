@@ -15,6 +15,8 @@ package auth
 //	organization org_id is the Organization cortex serves
 //	agent        agent is a name of 2 to 63 lower-case letters, digits and hyphens
 //	acting       acting_person, when present, names an email and the tier admin
+//	standing     of a token with acting_person: catalyst-api, asked at every call (URLStanding),
+//	             says that the person still holds a role such a token is issued for
 //
 // The principals of an accepted token: an agent that acts for a person reads what that person
 // reads as a member, user:<email in lower case> and org:members; any other agent is the
@@ -25,6 +27,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -48,13 +51,15 @@ type AgentConfig struct {
 	Issuer       string           // catalyst-api's agent token issuer, an https address
 	Organization string           // the slug of the Organization cortex serves
 	Keys         KeySource        // catalyst-api's key set
+	Standing     Standing         // asked at every call of a token that acts for a person
 	Now          func() time.Time // nil: time.Now
 }
 
 // AgentChecker checks agent tokens. It is safe for concurrent use.
 type AgentChecker struct {
-	c   *Checker
-	org string
+	c        *Checker
+	org      string
+	standing Standing
 }
 
 // NewAgent checks the configuration and returns an AgentChecker.
@@ -62,11 +67,14 @@ func NewAgent(cfg AgentConfig) (*AgentChecker, error) {
 	if !slug.MatchString(cfg.Organization) {
 		return nil, fmt.Errorf("auth: Organization %q is not a slug", cfg.Organization)
 	}
+	if cfg.Standing == nil {
+		return nil, errors.New("auth: nothing says whether the person of an agent token still holds a role")
+	}
 	c, err := New(Config{Issuer: cfg.Issuer, Keys: cfg.Keys, Now: cfg.Now})
 	if err != nil {
 		return nil, err
 	}
-	return &AgentChecker{c: c, org: cfg.Organization}, nil
+	return &AgentChecker{c: c, org: cfg.Organization, standing: cfg.Standing}, nil
 }
 
 // URLKeySource reads the key set at address.
@@ -121,6 +129,9 @@ func (a *AgentChecker) Check(ctx context.Context, compact string) (Caller, error
 	}
 	if claim(raw, "acting_person", &person) != nil || !personEmail.MatchString(person.Email) || person.Tier != "admin" {
 		return Caller{}, fail("acting", "acting_person must name an email and the tier admin")
+	}
+	if err := a.standing(ctx, compact); err != nil {
+		return Caller{}, fail("standing", "the token does not stand now: %v", err)
 	}
 	return Caller{Subject: subject, Principals: []string{"user:" + strings.ToLower(person.Email), "org:members"}}, nil
 }
