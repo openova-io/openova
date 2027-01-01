@@ -88,7 +88,7 @@ func TestAddParentDomain_NeedsASovereignAdmin(t *testing.T) {
 		"developer":                 {Tier: "developer"},
 		"operator":                  {Tier: "operator"},
 		"operator realm role":       {RealmAccess: auth.RealmAccess{Roles: []string{"catalyst-operator"}}},
-		"owner of one Organization": {Tier: "owner", OrgID: "acme"},
+		"owner of one Organization": {Tier: auth.OrgScopedTier, RealmAccess: auth.RealmAccess{Roles: []string{"catalyst-owner"}}},
 	} {
 		if code := add(claims); code != http.StatusForbidden {
 			t.Errorf("%s: status %d, want 403", name, code)
