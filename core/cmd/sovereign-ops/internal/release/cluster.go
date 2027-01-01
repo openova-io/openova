@@ -76,6 +76,31 @@ type apiServer struct {
 	maxBody int64
 }
 
+// apiTokenFileEnv names the file with the token made for the console API's two
+// routes of this step (audience catalyst-parent-release). An environment
+// variable and not a flag: an image older than the chart ignores it and goes on
+// with the ordinary token.
+const apiTokenFileEnv = "CATALYST_API_TOKEN_FILE"
+
+// apiToken is the token the step shows the console API: the one of
+// apiTokenFileEnv, or ordinary where the chart names no file. A named file that
+// cannot be read or is empty is an error, never a reason for the other token.
+func apiToken(ordinary string) (string, error) {
+	path := os.Getenv(apiTokenFileEnv)
+	if path == "" {
+		return ordinary, nil
+	}
+	raw, err := os.ReadFile(path) // #nosec G304 G703 -- the projected token the Job mounts
+	if err != nil {
+		return "", fmt.Errorf("the token for the console API cannot be read: %w", err)
+	}
+	token := strings.TrimSpace(string(raw))
+	if token == "" {
+		return "", fmt.Errorf("the token for the console API, %s, is empty", path)
+	}
+	return token, nil
+}
+
 func inCluster() (*apiServer, string, error) {
 	host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
 	token, terr := os.ReadFile(serviceAccount + "/token")

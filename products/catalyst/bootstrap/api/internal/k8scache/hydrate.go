@@ -8,12 +8,13 @@
 //     per cluster, registers EventHandlers (no-op until Start).
 //  2. Factory.Start() — BEFORE calling cs.factory.Start(stop) — calls
 //     hydrateAll. For each (cluster, kind) snapshot file on disk:
-//     a. If the file is older than SnapshotMaxAge, drop it; the
-//        informer's normal LIST will populate the cache.
+//     a. If the file's modification time is older than SnapshotMaxAge,
+//     drop it; the informer's normal LIST will populate the cache.
+//     The snapshot loop renews that time while a kind is unchanged.
 //     b. Decode the envelope. Push every item into the Indexer via
-//        cache.Indexer.Add with metadata.resourceVersion preserved.
-//        The informer's controller picks up the seeded objects on
-//        the same LIST→WATCH path it would otherwise use.
+//     cache.Indexer.Add with metadata.resourceVersion preserved.
+//     The informer's controller picks up the seeded objects on
+//     the same LIST→WATCH path it would otherwise use.
 //  3. cs.factory.Start(stop) — informers begin LIST+WATCH. The LIST
 //     reconciles the seeded set against the apiserver (so deletes
 //     since the snapshot show up via the cache.Replace path); the
@@ -82,6 +83,11 @@ func (f *Factory) hydrateOne(cs *clusterState, kindName string, idx hydrateIndex
 		}
 		return "failed", 0, fmt.Errorf("read snapshot: %w", err)
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "failed", 0, fmt.Errorf("stat snapshot: %w", err)
+	}
+	current := info.ModTime()
 
 	var env snapshotEnvelope
 	if err := json.Unmarshal(body, &env); err != nil {
@@ -94,8 +100,7 @@ func (f *Factory) hydrateOne(cs *clusterState, kindName string, idx hydrateIndex
 		return "failed", 0, fmt.Errorf("snapshot mismatch: file=%q/%q expected=%q/%q",
 			env.Cluster, env.Kind, cs.id, kindName)
 	}
-	age := time.Since(env.Wrote)
-	if age > f.cfg.SnapshotMaxAge {
+	if time.Since(current) > f.cfg.SnapshotMaxAge {
 		return "expired", 0, nil
 	}
 
@@ -117,9 +122,9 @@ func (f *Factory) hydrateOne(cs *clusterState, kindName string, idx hydrateIndex
 		// while the watch reconnect lands. The first WATCH event
 		// will overwrite this with a precise timestamp.
 		cs.lastEventLock.Lock()
-		cs.lastEventAt[kindName] = env.Wrote
+		cs.lastEventAt[kindName] = current
 		cs.lastEventLock.Unlock()
-		metricLastEvent.WithLabelValues(cs.id, kindName).Set(float64(env.Wrote.Unix()))
+		metricLastEvent.WithLabelValues(cs.id, kindName).Set(float64(current.Unix()))
 	}
 	metricCacheSize.WithLabelValues(cs.id, kindName).Set(float64(count))
 	return "hydrated", count, nil
@@ -139,6 +144,10 @@ func LoadSnapshotForTest(path, cluster, kind string, maxAge time.Duration) ([]*u
 	if err != nil {
 		return nil, time.Time{}, err
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
 	var env snapshotEnvelope
 	if err := json.Unmarshal(body, &env); err != nil {
 		return nil, time.Time{}, err
@@ -146,7 +155,7 @@ func LoadSnapshotForTest(path, cluster, kind string, maxAge time.Duration) ([]*u
 	if env.Cluster != cluster || env.Kind != kind {
 		return nil, time.Time{}, errors.New("snapshot cluster/kind mismatch")
 	}
-	if maxAge > 0 && time.Since(env.Wrote) > maxAge {
+	if maxAge > 0 && time.Since(info.ModTime()) > maxAge {
 		return nil, env.Wrote, errors.New("snapshot expired")
 	}
 	return env.Items, env.Wrote, nil

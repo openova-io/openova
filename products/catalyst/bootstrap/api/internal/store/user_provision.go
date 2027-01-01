@@ -42,24 +42,24 @@ import (
 type UserProvisionState string
 
 const (
-	UPSPending        UserProvisionState = "pending"
-	UPSKCCreated      UserProvisionState = "kc_created"
-	UPSNewAPICreated  UserProvisionState = "newapi_created"
-	UPSSecretApplied  UserProvisionState = "secret_applied"
-	UPSDone           UserProvisionState = "done"
-	UPSFailed         UserProvisionState = "failed"
-	UPSDeleted        UserProvisionState = "deleted"
+	UPSPending       UserProvisionState = "pending"
+	UPSKCCreated     UserProvisionState = "kc_created"
+	UPSNewAPICreated UserProvisionState = "newapi_created"
+	UPSSecretApplied UserProvisionState = "secret_applied"
+	UPSDone          UserProvisionState = "done"
+	UPSFailed        UserProvisionState = "failed"
+	UPSDeleted       UserProvisionState = "deleted"
 )
 
 // UserProvisionRecord is the per-user state row described in
 // ADR-0003 §3.4.
 type UserProvisionRecord struct {
-	OrgUserUUID  string             `json:"org_user_uuid"`
-	OrganizationID  string             `json:"org_tenant_id"`
-	Email        string             `json:"email"`
-	State        UserProvisionState `json:"state"`
-	KCUserID     string             `json:"kc_user_id,omitempty"`
-	NewAPIUserID string             `json:"newapi_user_id,omitempty"`
+	OrgUserUUID    string             `json:"org_user_uuid"`
+	OrganizationID string             `json:"org_tenant_id"`
+	Email          string             `json:"email"`
+	State          UserProvisionState `json:"state"`
+	KCUserID       string             `json:"kc_user_id,omitempty"`
+	NewAPIUserID   string             `json:"newapi_user_id,omitempty"`
 	// SecretName is the name of the K8s Secret created in step 3
 	// (ADR-0003 §3.3 — name pattern `newapi-key-<org_user_uuid>`).
 	SecretName string    `json:"secret_name,omitempty"`

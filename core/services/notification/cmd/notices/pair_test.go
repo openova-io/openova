@@ -338,8 +338,9 @@ func TestChildSendsThroughItsParent(t *testing.T) {
 		Channels: newChannels(config{Mode: modeOwn, Mail: mail.Config{
 			Host: "127.0.0.1", Port: box.port, From: netmail.Address{Address: "no-reply@example.org"}, BounceDomain: "example.org",
 			UserFile: filepath.Join(login, "user"), PasswordFile: filepath.Join(login, "password"),
-		}}, texts, system),
-		Events: testEvents{}, Signals: signalsOf(parentDSN), Clock: system,
+		}}, texts, nil, system),
+		Domains: testDomains(parentDB, noDNS{}),
+		Events:  testEvents{}, Signals: signalsOf(parentDSN), Clock: system,
 	})
 	start(t, parentService, tls.NewListener(inner, &tls.Config{
 		MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pairCertificate},
@@ -352,7 +353,8 @@ func TestChildSendsThroughItsParent(t *testing.T) {
 	newChild := func(database *sql.DB, dsn string) *service {
 		return newService(database, parts{
 			Callers: testCallers{}, Registry: caller.NewPostgres(database, system), Quota: openQuota{}, Catalogue: texts, Vault: vault,
-			Channels: newChannels(config{Mode: modeParent, Parent: parent.Config{BaseURL: parentURL, TokenFile: tokenFile}}, texts, system),
+			Channels: newChannels(config{Mode: modeParent, Parent: parent.Config{BaseURL: parentURL, TokenFile: tokenFile}}, texts, nil, system),
+			Domains:  testDomains(database, noDNS{}),
 			Events:   testEvents{}, Signals: signalsOf(dsn), Clock: system,
 		})
 	}

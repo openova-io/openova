@@ -44,7 +44,10 @@ type Provision struct {
 	LaunchKey string `bson:"launch_key,omitempty" json:"-"`
 	// Refused is set when the Organization of this launch was refused, so
 	// nothing is left to watch for it.
-	Refused   bool      `bson:"refused,omitempty" json:"refused,omitempty"`
+	Refused bool `bson:"refused,omitempty" json:"refused,omitempty"`
+	// EndedBy is the id of the event that tells this end (outbox.go). Empty for
+	// an end that is nobody's news.
+	EndedBy   string    `bson:"ended_by,omitempty" json:"-"`
 	CreatedAt time.Time `bson:"created_at" json:"created_at"`
 	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
 }
@@ -411,8 +414,15 @@ type Job struct {
 	Progress         int       `bson:"progress" json:"progress"`
 	PurgedServices   []string  `bson:"purged_services,omitempty" json:"purged_services,omitempty"`
 	RetainedServices []string  `bson:"retained_services,omitempty" json:"retained_services,omitempty"`
-	CreatedAt        time.Time `bson:"created_at" json:"created_at"`
-	UpdatedAt        time.Time `bson:"updated_at" json:"updated_at"`
+	// What the wait of the change needs, for the process that takes it over
+	// (TakeAbandonedJob). AppRequest is the tenant service's number of the
+	// request.
+	DeployIDs   []string `bson:"deploy_ids,omitempty" json:"-"`
+	DeploySlugs []string `bson:"deploy_slugs,omitempty" json:"-"`
+	AppRequest  int64    `bson:"app_request,omitempty" json:"-"`
+
+	CreatedAt time.Time `bson:"created_at" json:"created_at"`
+	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
 }
 
 func (s *Store) jobs() *mongo.Collection { return s.db.Collection("jobs") }
@@ -518,27 +528,21 @@ func (s *Store) GetJob(ctx context.Context, id string) (*Job, error) {
 	return &j, nil
 }
 
-// UpdateJob replaces the Job document by ID.
+// UpdateJob replaces the Job document by ID. A Job that has ended stays as it
+// ended: a later write changes nothing, and that is no error (job_claims.go).
 func (s *Store) UpdateJob(ctx context.Context, id string, j *Job) error {
-	j.UpdatedAt = time.Now().UTC()
-	res, err := s.jobs().UpdateOne(ctx,
-		bson.D{{Key: "_id", Value: id}},
-		bson.D{{Key: "$set", Value: j}},
-	)
-	if err != nil {
-		return fmt.Errorf("store: update job %s: %w", id, err)
+	if ended(j) {
+		return s.endJob(ctx, id, j)
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: job %s not found", id)
-	}
-	return nil
+	return s.writeOpenJob(ctx, id, j)
 }
 
-// UpdateJobStep updates a single step within a Job record by index.
+// UpdateJobStep updates a single step within an open Job by index; a Job that
+// has ended keeps its steps.
 func (s *Store) UpdateJobStep(ctx context.Context, jobID string, stepIndex int, step JobStep) error {
 	stepKey := fmt.Sprintf("steps.%d", stepIndex)
 	res, err := s.jobs().UpdateOne(ctx,
-		bson.D{{Key: "_id", Value: jobID}},
+		openJobFilter(jobID),
 		bson.D{{Key: "$set", Value: bson.D{
 			{Key: stepKey, Value: step},
 			{Key: "updated_at", Value: time.Now().UTC()},
@@ -548,30 +552,33 @@ func (s *Store) UpdateJobStep(ctx context.Context, jobID string, stepIndex int, 
 		return fmt.Errorf("store: update job step %d for %s: %w", stepIndex, jobID, err)
 	}
 	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: job %s not found", jobID)
+		return s.jobIsThere(ctx, jobID)
 	}
 	return nil
 }
 
-// ClaimJob takes an open Job for one attempt: it moves updated_at to now and
-// sets its first step running, in one write, only when updated_at is still
-// seen, the value the caller read. true: this caller holds the attempt;
-// false: another delivery moved the Job first.
-func (s *Store) ClaimJob(ctx context.Context, id string, seen time.Time) (bool, error) {
-	now := time.Now().UTC()
-	res, err := s.jobs().UpdateOne(ctx,
-		bson.D{{Key: "_id", Value: id}, {Key: "updated_at", Value: seen}},
-		bson.D{{Key: "$set", Value: bson.D{
-			{Key: "updated_at", Value: now},
-			{Key: "status", Value: "running"},
-			{Key: "steps.0.status", Value: "running"},
-			{Key: "steps.0.started_at", Value: now},
-		}}},
-	)
+// JobsBesideAppRequest returns the Jobs of the Organization that the request
+// has to know of before it changes anything: all later ones, and the earlier
+// ones whose first step runs.
+func (s *Store) JobsBesideAppRequest(ctx context.Context, tenantID string, request int64) ([]Job, error) {
+	cursor, err := s.jobs().Find(ctx, bson.D{
+		{Key: "tenant_id", Value: tenantID},
+		{Key: "$or", Value: bson.A{
+			bson.D{{Key: "app_request", Value: bson.D{{Key: "$gt", Value: request}}}},
+			bson.D{
+				{Key: "app_request", Value: bson.D{{Key: "$gt", Value: 0}, {Key: "$lt", Value: request}}},
+				{Key: "steps.0.status", Value: "running"},
+			},
+		}},
+	})
 	if err != nil {
-		return false, fmt.Errorf("store: claim job %s: %w", id, err)
+		return nil, fmt.Errorf("store: jobs beside an app request: %w", err)
 	}
-	return res.ModifiedCount == 1, nil
+	var jobs []Job
+	if err := cursor.All(ctx, &jobs); err != nil {
+		return nil, fmt.Errorf("store: decode jobs beside an app request: %w", err)
+	}
+	return jobs, nil
 }
 
 // ListJobsByTenant returns Jobs for a tenant, newest first. limit defaults to 50.

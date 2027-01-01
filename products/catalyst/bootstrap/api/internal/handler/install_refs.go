@@ -33,6 +33,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/core/controllers/pkg/regionlocal"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgenvironment"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regionpin"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regions"
@@ -221,23 +222,9 @@ func validateInstallRefs(ctx context.Context, client dynamic.Interface, in insta
 // defaultEnvironmentFor resolves an omitted Environment from objects: the
 // Organization's single Environment of its declared default envType.
 func defaultEnvironmentFor(ctx context.Context, client dynamic.Interface, org *unstructured.Unstructured) (string, *refError) {
-	wantType, _, _ := unstructured.NestedString(org.Object, "spec", "defaultEnvironmentType")
-	list, err := client.Resource(EnvironmentGVR()).List(ctx, metav1.ListOptions{})
+	candidates, wantType, err := orgenvironment.Candidates(ctx, client, org)
 	if err != nil {
 		return "", refLookupFailed("Environment list for Organization", org.GetName(), err)
-	}
-	var candidates []string
-	for i := range list.Items {
-		e := &list.Items[i]
-		ref, _, _ := unstructured.NestedString(e.Object, "spec", "organizationRef")
-		if ref != org.GetName() {
-			continue
-		}
-		envType, _, _ := unstructured.NestedString(e.Object, "spec", "envType")
-		if wantType != "" && envType != wantType {
-			continue
-		}
-		candidates = append(candidates, e.GetName())
 	}
 	if len(candidates) != 1 {
 		return "", unprocessable("environment-required", "environment",

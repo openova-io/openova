@@ -1,0 +1,17 @@
+{{- if include "agenity-hub.on" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agenity-hub.fullname" . }}
+  labels:
+    {{- include "agenity-hub.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "agenity-hub.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8443
+      targetPort: http
+      protocol: TCP
+{{- end }}

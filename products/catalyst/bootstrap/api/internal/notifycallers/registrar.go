@@ -22,9 +22,6 @@ import (
 // region goes by its own name.
 const PrimaryCluster = "primary"
 
-// RemoveTries bounds the tries to remove a caller.
-const RemoveTries = 5
-
 const (
 	registerTimeout = time.Minute
 	// registerTries is how often, over about two hours, a registration is tried
@@ -120,9 +117,12 @@ var OwnService = func() *Client {
 // reads them with the kubeconfig each region sends once, and puts them.
 //
 // The state is the stored kubeconfigs, so after a restart the same registration
-// is put again.
+// is put again. A removal has its own note (removals.go).
 type Registrar struct {
 	Log *slog.Logger
+	// Records is the directory of the deployment records. Without one a removal
+	// is remembered by this process only.
+	Records string
 	// Keys reads the published signing keys (/openid/v1/jwks) of the cluster
 	// behind a kubeconfig file.
 	Keys func(ctx context.Context, path string) ([]byte, error)
@@ -175,11 +175,13 @@ func (r *runs) next(id string) (Child, <-chan struct{}, bool) {
 	return running.child, running.wake, true
 }
 
-// Idle reports whether no registration runs.
+// Idle reports whether no registration and no removal runs.
 func Idle() bool {
 	registrations.mu.Lock()
 	defer registrations.mu.Unlock()
-	return len(registrations.run) == 0
+	removals.mu.Lock()
+	defer removals.mu.Unlock()
+	return len(registrations.run) == 0 && len(removals.run) == 0
 }
 
 // Register starts the registration of the child and returns at once: it never
@@ -251,7 +253,7 @@ func (r Registrar) Put(ctx context.Context, child Child) (State, error) {
 	if client == nil {
 		return state, fmt.Errorf("this Sovereign runs no notification service (%s)", EnvURL)
 	}
-	if child.Gone() {
+	if child.Gone() || r.Removing(child.ID) {
 		return state, ErrGone
 	}
 	ctx, cancel := context.WithTimeout(ctx, registerTimeout)
@@ -303,7 +305,7 @@ func (r Registrar) Put(ctx context.Context, child Child) (State, error) {
 	// The child may have gone while its keys were read. Its removal waits for
 	// this PUT, or this PUT is not made.
 	defer lockCaller(child.ID)()
-	if child.Gone() {
+	if child.Gone() || r.Removing(child.ID) {
 		return state, ErrGone
 	}
 	if err := client.Put(ctx, child.ID, reg); err != nil {
@@ -324,43 +326,15 @@ func lockCaller(id string) func() {
 	return mu.(*sync.Mutex).Unlock
 }
 
-// Remove takes the child's right to send away and returns at once. The child
-// is gone (Child.Gone) before the call, so no registration writes after it. A
-// failure is logged with the call that removes the caller by hand; it never
-// stops what ended the child.
-func (r Registrar) Remove(id string) {
-	client := OwnService()
-	if client == nil {
-		return
-	}
-	go func() {
-		ctx := context.Background()
-		for try := 0; ; try++ {
-			unlock := lockCaller(id)
-			err := client.Remove(ctx, id)
-			unlock()
-			if err == nil {
-				r.Log.Info("notification caller removed", "id", id)
-				return
-			}
-			if try+1 >= RemoveTries {
-				r.Log.Error("notification caller not removed; remove it with DELETE /v1/callers/{id} of the notification service",
-					"id", id, "tries", try+1, "err", err)
-				return
-			}
-			Pause(ctx, try)
-		}
-	}()
-}
-
 // Released ends the registration of a released child that chose its own mail
 // service and keeps it for one that stays with the parent (ADR-0044 N9). A
 // child that did not say keeps it too: its sign-in codes may still go through
-// this parent (ADR-0045).
-func (r Registrar) Released(id, mailService string) {
+// this parent (ADR-0045). It returns at once and calls ended when the caller is
+// removed, however often that failed before, but not without a notification service.
+func (r Registrar) Released(id, mailService string, ended func()) {
 	switch mailService {
 	case lifecycle.MailServiceOwn:
-		r.Remove(id)
+		r.remove(id, ended)
 	case "":
 		r.Log.Warn("the released child did not say which mail service it uses: its notification caller stays; remove it with DELETE /v1/callers/{id} of the notification service when it has its own", "id", id)
 	}

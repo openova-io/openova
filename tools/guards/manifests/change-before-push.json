@@ -1,0 +1,15 @@
+{
+  "holds": "The check of a change before its push (scripts/before-push.sh) is red for each fault it looks for, gives no verdict when a tool or the guard against names did not finish, and ends at its limit",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "bash scripts/tests/test-before-push.sh"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    }
+  ]
+}

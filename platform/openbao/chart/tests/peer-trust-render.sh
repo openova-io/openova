@@ -11,13 +11,15 @@
 #       selector-less stub openbao-<B> (global, shared=false); B mirrors it;
 #   P2  A's declarative desired state (ConfigMap openbao-config-desired):
 #       issuer = https://openbao-<A>…:8202, identity role aud =
-#       openbao-peer-push + claim openova_region=<A>; per PEER a jwt mount +
+#       openbao-peer-push + claims openova_region=<A> and openova_namespace =
+#       the caller's own namespace; per PEER a jwt mount +
 #       config whose oidc_discovery_url is the PEER's issuer (and probes it)
 #       and a role binding openova_region=<peer> — never self;
-#   P3  the push policy grants create/update/read on secret/{data,metadata}/
-#       openova/apps/* only — no delete, nothing wider;
-#   P4  desired state binds role openbao-peer-token to the ESO SA (policy
-#       openbao-peer-token only) and the main external-secrets role keeps
+#   P3  the push policy of each peer grants create/update/read on
+#       secret/{data,metadata}/openova/apps/<the token's namespace>/* only: no
+#       delete, nothing wider; the former region-wide policy is refused;
+#   P4  each namespace's eso-reader mints its own token (role eso-ns), no
+#       central account does, and the main external-secrets role keeps
 #       exactly read + push; the openbao-config Deployment applies it;
 #   P5  ingress CNP admits ESO + peer OpenBao from any ClusterMesh cluster on
 #       8202 only; egress CNP lets OpenBao reach peers' OpenBao on 8202;
@@ -46,9 +48,9 @@
 #   P14 the ingress admits the cutover's ownership-pivot step (namespace
 #       catalyst AND pod label cutover.openova.io/step=ownership-pivot) from
 #       any ClusterMesh cluster on 8202, and no catalyst Pod without it;
-#   P15 (SVC-638) with gitClients.enabled the ingress admits the
-#       organization-controller of any ClusterMesh cluster, and no other Pod of
-#       catalyst-system; by default no Pod of catalyst-system at all.
+#   P15 (ADR-0069, SVC-638) the ingress admits the organization-controller of
+#       any ClusterMesh cluster, and no other Pod of catalyst-system, with
+#       gitClients.enabled on or off.
 #
 # Vacuity: P1's assertions run against the single-region render must fail.
 set -euo pipefail
@@ -117,7 +119,7 @@ if mode == "peers":
         ok(pl("identity/oidc/config").get("issuer") == f"https://{host(self_id)}:8202", "P2 issuer must be this region's openbao-<self>")
         role = pl("identity/oidc/role/openbao-peer-push")
         ok(role.get("client_id") == "openbao-peer-push" and role.get("key") == "openbao-peer-push", "P2 identity role aud/key")
-        ok(json.loads(role.get("template", "{}")) == {"openova_region": self_id}, "P2 identity token must claim openova_region=<self>")
+        ok(role.get("template") == '{"openova_namespace":{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}},"openova_region":"%s"}' % self_id, "P2 identity token must claim the caller's namespace and openova_region=<self>")
         ok("openbao-peer-push" in pl("identity/oidc/key/openbao-peer-push").get("allowed_client_ids", []), "P2 key must allow the audience")
         mounts = sorted(o[1] for o in man if o[0] == "mount")
         ok(mounts == sorted(f"sys/auth/jwt-peer-{p}" for p in peers), f"P2/P8 jwt mounts {mounts} != peers {peers}")
@@ -127,21 +129,19 @@ if mode == "peers":
             c = pl(f"auth/jwt-peer-{p}/config")
             ok(c.get("oidc_discovery_url") == disc, f"P2 jwt-peer-{p} must discover the PEER issuer, got {c}")
             ops = [o for o in man if f"jwt-peer-{p}" in o[1]]
-            ok(len(ops) == 6 and all(len(o) == 3 and o[2] == disc + "/.well-known/openid-configuration" for o in ops), f"P2 jwt-peer-{p} ops must wait on the peer's discovery URL: {ops}")
+            ok(len(ops) == 7 and all(len(o) == 3 and o[2] == disc + "/.well-known/openid-configuration" for o in ops), f"P2 jwt-peer-{p} ops must wait on the peer's discovery URL: {ops}")
             r = pl(f"auth/jwt-peer-{p}/role/openbao-peer-push")
             ok(r.get("bound_claims") == {"openova_region": p}, f"P2 jwt-peer-{p} role must bind openova_region={p}")
-            ok(r.get("bound_audiences") == ["openbao-peer-push"] and r.get("token_policies") == ["openbao-peer-push"], f"P2 jwt-peer-{p} role aud/policy")
+            ok(r.get("bound_audiences") == ["openbao-peer-push"] and r.get("token_policies") == [f"openbao-peer-push-{p}"] and r.get("claim_mappings") == {"openova_namespace": "openova_namespace"}, f"P2 jwt-peer-{p} role aud/policy/claim {r}")
         pol = pl("sys/policies/acl/openbao-peer-push").get("policy", "")
         paths = dict(re.findall(r'path "([^"]+)" \{\s*capabilities = \[([^\]]*)\]', pol))
         ok(set(paths) == {"secret/data/openova/apps/*", "secret/metadata/openova/apps/*"}, f"P3 push policy paths {sorted(paths)}")
-        ok(all("delete" not in v and "sudo" not in v for v in paths.values()), "P3 push policy must not grant delete/sudo")
-        ok("create" in paths.get("secret/data/openova/apps/*", ""), "P3 push policy must grant create")
-        tok = pl("auth/kubernetes/role/openbao-peer-token")
-        ok(tok.get("bound_service_account_names") == ["external-secrets"] and tok.get("policies") == ["openbao-peer-token"], f"P4 openbao-peer-token role {tok}")
+        ok(all(v == '"deny"' for v in paths.values()), f"P3 the region-wide push policy must be refused: {paths}")
+        ok(not pl("auth/kubernetes/role/openbao-peer-token"), "P4 no central account may mint the push token")
+        tok = pl("auth/kubernetes/role/eso-ns")
+        ok(tok.get("bound_service_account_names") == ["eso-reader"] and tok.get("policies") == ["eso-ns", "openbao-peer-token"], f"P4 eso-ns role {tok}")
         eso = pl("auth/kubernetes/role/external-secrets")
         ok(eso.get("policies") == ["external-secrets-read", "external-secrets-push"], f"P4 main ESO role policies {eso.get('policies')}")
-        order = [o[1] for o in man]
-        ok(order.index("sys/policies/acl/openbao-peer-push") < order.index(f"auth/jwt-peer-{peers[0]}/role/openbao-peer-push") if peers and f"auth/jwt-peer-{peers[0]}/role/openbao-peer-push" in order else False, "P4 the push policy must be written before the roles naming it")
     dep = get("Deployment", "openbao-config")
     ok(dep is not None, "P4 openbao-config Deployment missing")
 
@@ -213,6 +213,20 @@ rbn() {  # $1 out, $2 self, $3 regions, $4 birthNamespaces (JSON list)
 }
 pl() { grep -E "^  $(printf '%s' "$2" | tr '/' '.' | sed 's/\./\\./g')\\.json: " "$1" | sed -n 1p | sed 's/^[^:]*: //' | jq -r . ; }
 man() { awk '/^  manifest: \|/ { on = 1; next } on && /^  [^ ]/ { exit } on { sub(/^    /, ""); if ($0 != "") print $2 }' "$1"; }
+# P3 and P4 per peer (SEC-640): the push policy opens the namespace the token
+# names in the apps prefix and nothing else, and it is written after the mount
+# whose accessor it names and before the role that names it.
+push_from() {  # $1 render, $2 peer
+  local me mount policy role
+  me="openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-$2).metadata.openova_namespace}}/*"
+  [ "$(pl "$1" "sys/policies/acl/openbao-peer-push-$2" | jq -r .policy)" = "$(printf 'path "secret/data/%s" {\n  capabilities = ["create", "update", "read"]\n}\npath "secret/metadata/%s" {\n  capabilities = ["create", "update", "read"]\n}' "$me" "$me")" ] || { echo "policy"; return; }
+  at() { man "$1" | grep -n -x -F "$2" | cut -d: -f1; }
+  mount="$(at "$1" "sys/auth/jwt-peer-$2")"; policy="$(at "$1" "sys/policies/acl/openbao-peer-push-$2")"; role="$(at "$1" "auth/jwt-peer-$2/role/openbao-peer-push")"
+  [ -n "$mount" ] && [ -n "$policy" ] && [ -n "$role" ] && [ "$mount" -lt "$policy" ] && [ "$policy" -lt "$role" ] || echo "order"
+}
+p3="$(push_from "$TMP/a.yaml" "$B")$(push_from "$TMP/b.yaml" "$A")$(push_from "$TMP/c3.yaml" "$A")$(push_from "$TMP/c3.yaml" "$B")"
+[ -z "$p3" ] && pass "P3 each peer's push policy opens the token's namespace only, after its mount and before its role" || { echo "  FAIL  P3 the push policy of a peer: $p3"; FAIL=1; }
+[ -n "$(push_from "$TMP/a.yaml" "$A")" ] && pass "P3 vacuity: A has no push policy for itself" || { echo "  FAIL  P3 (vacuous)"; FAIL=1; }
 rbn "$TMP/ba.yaml" "$A" "$REG2" '["acme","kube-x","acme"]'
 rbn "$TMP/bs.yaml" "$A" "$REG1" '["acme"]'
 p10=""
@@ -224,7 +238,7 @@ want='{"bound_audiences":["openbao-peer-birth-acme"],"bound_claims":{"openova_na
 pos() { man "$TMP/ba.yaml" | grep -n -x -F "$1" | cut -d: -f1; }
 [ "$(pos sys/policies/acl/secrets-birth-peer-kube-x)" -lt "$(pos "auth/jwt-peer-$B/role/secrets-birth-kube-x")" ] || p10="$p10 order"
 [ "$(pl "$TMP/ba.yaml" identity/oidc/role/openbao-peer-birth-acme | jq -cS .)" = '{"client_id":"openbao-peer-birth-acme","key":"openbao-peer-push","template":"{\"openova_namespace\":\"acme\",\"openova_region\":\"'"$A"'\"}","ttl":"15m"}' ] || p10="$p10 identity-role"
-[ "$(pl "$TMP/ba.yaml" identity/oidc/key/openbao-peer-push | jq -c .allowed_client_ids)" = '["openbao-peer-push","openbao-peer-birth-acme","openbao-peer-birth-kube-x","openbao-peer-org-birth","openbao-peer-sovereign-ops","openbao-peer-transit-keys"]' ] || p10="$p10 key-clients"
+[ "$(pl "$TMP/ba.yaml" identity/oidc/key/openbao-peer-push | jq -c .allowed_client_ids)" = '["openbao-peer-push","openbao-peer-birth-acme","openbao-peer-birth-kube-x","openbao-peer-org-birth","openbao-peer-realm-registrar","openbao-peer-sovereign-ops","openbao-peer-transit-keys"]' ] || p10="$p10 key-clients"
 [ "$(pl "$TMP/ba.yaml" sys/policies/acl/secrets-birth | jq -r .policy | grep -c -F 'identity/oidc/token/openbao-peer-birth-{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}')" = 1 ] || p10="$p10 local-mint"
 [ -z "$p10" ] && pass "P10 per namespace and peer a create-only role (claims region + namespace), its policy first; the identity token carries the namespace" || { echo "  FAIL  P10:$p10"; FAIL=1; }
 awk '/^kind: CiliumNetworkPolicy/ { on = 1 } on && /^  name: openbao-allow-peer-region-ingress/ { take = 1 } /^---/ { on = 0; take = 0 } take' "$TMP/ba.yaml" > "$TMP/ing.yaml"
@@ -253,15 +267,16 @@ p14=""
 [ "$(bare "$TMP/ing.yaml")" = 0 ] || p14="$p14 bare-catalyst-admitted"
 [ "$(bare "$TMP/ing-nolabel.yaml")" = 1 ] || p14="$p14 vacuous"
 [ -z "$p14" ] && pass "P14 the ingress admits the ownership-pivot step (namespace catalyst + cutover.openova.io/step=ownership-pivot) of any ClusterMesh cluster on 8202, and no catalyst Pod without the label" || { echo "  FAIL  P14:$p14"; FAIL=1; }
-# P15 (SVC-638): by default no entry names namespace catalyst-system; with the
-# Git clients on exactly one does, with the organization-controller's own label.
+# P15 (ADR-0069, SVC-638): exactly one entry names namespace catalyst-system,
+# with the organization-controller's own label, with the Git clients on or off.
 helm template openbao . --namespace openbao -f "$TMP/ba.yaml.values.json" --set gitClients.enabled=true > "$TMP/git.yaml"
 awk '/^kind: CiliumNetworkPolicy/ { on = 1 } on && /^  name: openbao-allow-peer-region-ingress/ { take = 1 } /^---/ { on = 0; take = 0 } take' "$TMP/git.yaml" > "$TMP/ing-git.yaml"
-if [ "$(entries "$TMP/ing.yaml" | grep -c -F 'k8s:io.kubernetes.pod.namespace: catalyst-system')" = 0 ] \
-   && [ "$(entries "$TMP/ing-git.yaml" | grep -c -F 'k8s:io.kubernetes.pod.namespace: catalyst-system')" = 1 ] \
-   && [ "$(entries "$TMP/ing-git.yaml" | grep -c -x -F 'm|k8s:io.kubernetes.pod.namespace: catalyst-system|k8s:app.kubernetes.io/name: organization-controller|matchExpressions:|- key: io.cilium.k8s.policy.cluster|operator: Exists')" = 1 ]; then
-  pass "P15 the ingress admits no Pod of catalyst-system by default; with the Git clients on the organization-controller of any ClusterMesh cluster and no other Pod of catalyst-system"
-else echo "  FAIL  P15 the ingress entry of the organization-controller"; FAIL=1; fi
+p15=""
+for f in ing ing-git; do
+  [ "$(entries "$TMP/$f.yaml" | grep -c -F 'k8s:io.kubernetes.pod.namespace: catalyst-system')" = 1 ] || p15="$p15 $f-entries"
+  [ "$(entries "$TMP/$f.yaml" | grep -c -x -F 'm|k8s:io.kubernetes.pod.namespace: catalyst-system|k8s:app.kubernetes.io/name: organization-controller|matchExpressions:|- key: io.cilium.k8s.policy.cluster|operator: Exists')" = 1 ] || p15="$p15 $f-selector"
+done
+[ -z "$p15" ] && pass "P15 the ingress admits the organization-controller of any ClusterMesh cluster and no other Pod of catalyst-system, with the Git clients on or off" || { echo "  FAIL  P15:$p15"; FAIL=1; }
 p12=""
 man "$TMP/bs.yaml" | grep 'secrets-birth-peer\|openbao-peer-birth' >/dev/null && p12="$p12 peer-ops"
 [ "$(pl "$TMP/bs.yaml" sys/policies/acl/secrets-birth | jq -r .policy)" = "$(printf 'path "mounted/data/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["create"]\n}\npath "mounted/metadata/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["read"]\n}\npath "secret/data/openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["create"]\n}\npath "secret/metadata/openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["read"]\n}')" ] || p12="$p12 local-policy"

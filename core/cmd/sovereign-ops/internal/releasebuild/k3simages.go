@@ -52,7 +52,7 @@ func k3sImages(tree string) (images []found, problems []string, err error) {
 		n := len(images)
 		for _, line := range strings.Split(string(text), "\n") {
 			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
-				images = append(images, found{line, list})
+				images = append(images, found{value: line, where: list})
 			}
 		}
 		if len(images) == n {

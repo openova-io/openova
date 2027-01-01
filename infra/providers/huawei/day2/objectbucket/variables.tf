@@ -21,10 +21,10 @@ variable "bucket_name" {
 
 variable "binding_path" {
   type        = string
-  description = "The OpenBao path the binding is written to, mounted/data/<namespace>/shared/binding-<alias>/e<epoch>: <namespace> is the consumer's."
+  description = "The OpenBao path the binding is written to, mounted/data/<namespace>/shared/binding-<alias>/e<epoch>, or /backup/ in place of /shared/ for the bucket of a database's backup: <namespace> is the consumer's."
   validation {
-    condition     = can(regex("^mounted/data/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/shared/binding-[a-z][a-z0-9-]{0,30}/e[1-9][0-9]*$", var.binding_path))
-    error_message = "binding_path must be mounted/data/<namespace>/shared/binding-<alias>/e<epoch>: a DNS label, an alias of a lower-case letter then at most 30 lower-case letters, digits and dashes, and an epoch of 1 or more."
+    condition     = can(regex("^mounted/data/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/(shared|backup)/binding-[a-z][a-z0-9-]{0,30}/e[1-9][0-9]*$", var.binding_path))
+    error_message = "binding_path must be mounted/data/<namespace>/<shared or backup>/binding-<alias>/e<epoch>: a DNS label, an alias of a lower-case letter then at most 30 lower-case letters, digits and dashes, and an epoch of 1 or more."
   }
 }
 

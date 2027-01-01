@@ -103,8 +103,9 @@ func fakeBlueprintInCatalogWithCap(name string, endpoints []map[string]interface
 		Version: "1.0.0",
 		Raw: map[string]interface{}{
 			"spec": map[string]interface{}{
-				"version":   "1.0.0",
-				"endpoints": endpoints,
+				"version":    "1.0.0",
+				"visibility": "listed",
+				"endpoints":  endpoints,
 				"sso": map[string]interface{}{
 					"realm":       "sovereign",
 					"silentLogin": true,
@@ -121,6 +122,16 @@ func fakeBlueprintInCatalogWithCap(name string, endpoints []map[string]interface
 		},
 	}
 	return newFakeCatalog(bp)
+}
+
+// taking gives bp a schema that names the parameters, each with any value.
+func taking(bp *CatalogBlueprint, names ...string) *CatalogBlueprint {
+	named := map[string]interface{}{}
+	for _, n := range names {
+		named[n] = map[string]interface{}{}
+	}
+	bp.Raw["spec"].(map[string]interface{})["configSchema"] = map[string]interface{}{"type": "object", "properties": named}
+	return bp
 }
 
 // newTestHandler returns a Handler with the endpoint deps prewired.
@@ -184,6 +195,39 @@ func TestListAppEndpoints_HappyPath(t *testing.T) {
 	}
 	if resp.Items[0].LaunchURL == "" || !strings.Contains(resp.Items[0].LaunchURL, "prompt=none") {
 		t.Fatalf("expected silent-SSO LaunchURL, got %q", resp.Items[0].LaunchURL)
+	}
+}
+
+// Nothing measures the route of an endpoint: the list says that its state is
+// not known, and says a declared `tls: false` instead of dropping it.
+func TestListAppEndpoints_StateIsNotMeasured(t *testing.T) {
+	app := seedApp("uid-001", "wp-prod", "acme", "wordpress")
+	h, _ := newTestHandlerWithEndpoint(t, app)
+	h.SetCatalogClient(fakeBlueprintInCatalog("wordpress",
+		[]map[string]interface{}{
+			{"name": "ui", "hostnameTemplate": "{AppName}.{OrgSlug}.{SovereignFQDN}", "port": 80, "protocol": "http", "tls": false},
+		}, false, []string{"singleton"}))
+	rec := httptest.NewRecorder()
+	newTestRouter(h).ServeHTTP(rec, httptest.NewRequest("GET", "/catalyst/v1/apps/uid-001/endpoints", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (body=%s)", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Items) != 1 {
+		t.Fatalf("expected 1 endpoint, got %d", len(resp.Items))
+	}
+	if got := resp.Items[0]["status"]; got != "Unknown" {
+		t.Errorf("status = %v, want Unknown: nothing measured it", got)
+	}
+	for _, key := range []string{"tls", "ssoEnabled"} {
+		if got, ok := resp.Items[0][key]; !ok || got != false {
+			t.Errorf("%s = %v (sent %v), want false on the wire", key, got, ok)
+		}
 	}
 }
 

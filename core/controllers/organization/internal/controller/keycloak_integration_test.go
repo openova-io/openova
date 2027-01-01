@@ -51,10 +51,7 @@ func TestIntegrationPartnerClient(t *testing.T) {
 	defer cancel()
 	k := NewLiveKeycloak(addr, "master", os.Getenv("KEYCLOAK_IT_CLIENT_ID"), os.Getenv("KEYCLOAK_IT_CLIENT_SECRET"))
 	realm := fmt.Sprintf("it-%d", time.Now().UnixNano())
-	if _, err := k.EnsureRealm(ctx, realm); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = k.DeleteRealm(context.Background(), realm) })
+	itRealm(ctx, t, k, realm)
 	a := itAdmin{t: t, k: k, ctx: ctx, realm: realm}
 
 	// The realm's own principals: an ordinary user and a console client with a service account.

@@ -4,15 +4,23 @@
 # OpenBao at binding_path.
 #
 # The order is the safety of the two edges:
-# - make: user, key, bucket with its policy, binding. A consumer finds the
-#   binding only once the bucket and its key exist, never the other way round.
-#   The binding is written only where no binding is (cas 0), and a new
-#   binding path is written before the old one is deleted.
-# - delete: binding, bucket, key, user. force_destroy is off, so the cloud
+# - make: user, key and bucket, the bucket's policy, binding. A consumer finds
+#   the binding only once the bucket, its key and the key's grant exist, never
+#   the other way round. The binding is written only where no binding is
+#   (cas 0), and a new binding path is written before the old one is deleted:
+#   the key stays the same.
+# - delete: binding; policy, key and user; and, whatever becomes of those, the
+#   bucket. The bucket depends on neither the key nor the user, so a bucket the
+#   cloud keeps holds neither of them back. force_destroy is off, so the cloud
 #   refuses to delete a bucket that still holds an object (BucketNotEmpty) and
-#   the run fails with that word: the binding is gone, the bucket, its objects,
-#   the key and the user stay, and the next run after the bucket is emptied
-#   finishes the delete.
+#   the run fails with that word: the key ended, the bucket and its objects
+#   stay, every further run finds only the bucket and ends the same, and the
+#   first run after the bucket is emptied finishes the delete.
+#
+# The delete names the user and the access key by the identifiers the state
+# recorded when this module made them. The module looks no key up and imports
+# none, so the key of another order, or the cloud credential the engine itself
+# runs with, is never what it ends.
 #
 # The secret key is never an output. It lives in the Workspace's state, which
 # the engine encrypts, and in the binding, which only the readers of the
@@ -79,24 +87,6 @@ resource "huaweicloud_obs_bucket" "this" {
   force_destroy = false
   versioning    = var.versioning
 
-  # The policy is part of the bucket resource: the provider sets it right after
-  # it makes the bucket, in the same apply, and it goes with the bucket. The
-  # bucket is private (acl) until the policy is set.
-  policy_format = "obs"
-  policy = jsonencode({
-    Statement = [{
-      Sid       = "BindingKey"
-      Effect    = "Allow"
-      Principal = { ID = ["domain/${data.huaweicloud_account.this.id}:user/${huaweicloud_identity_user.this.id}"] }
-      Action = [
-        "GetObject", "PutObject", "DeleteObject", "GetObjectVersion", "DeleteObjectVersion",
-        "ListBucket", "ListBucketVersions", "ListBucketMultipartUploads", "ListMultipartUploadParts",
-        "AbortMultipartUpload", "GetBucketLocation",
-      ]
-      Resource = [local.bucket, "${local.bucket}/*"]
-    }]
-  })
-
   dynamic "lifecycle_rule" {
     for_each = var.retention_days > 0 ? [var.retention_days] : []
     content {
@@ -107,10 +97,6 @@ resource "huaweicloud_obs_bucket" "this" {
       }
     }
   }
-
-  # The key exists before the bucket, so the delete removes the bucket first:
-  # a bucket the cloud refuses to delete keeps its key.
-  depends_on = [huaweicloud_identity_access_key.this]
 
   lifecycle {
     precondition {
@@ -126,6 +112,28 @@ resource "huaweicloud_obs_bucket" "this" {
       error_message = "The bucket name ${local.bucket} is refused by the cloud: only lowercase letters, digits, dots and dashes, starting and ending with a letter or a digit."
     }
   }
+}
+
+# The grant of the key's user, a resource of its own: were it an attribute of
+# the bucket, the bucket would depend on the user, and a bucket the cloud
+# refuses to delete would keep the user and its key. The bucket is private
+# (acl) until the policy is set.
+resource "huaweicloud_obs_bucket_policy" "this" {
+  bucket        = huaweicloud_obs_bucket.this.bucket
+  policy_format = "obs"
+  policy = jsonencode({
+    Statement = [{
+      Sid       = "BindingKey"
+      Effect    = "Allow"
+      Principal = { ID = ["domain/${data.huaweicloud_account.this.id}:user/${huaweicloud_identity_user.this.id}"] }
+      Action = [
+        "GetObject", "PutObject", "DeleteObject", "GetObjectVersion", "DeleteObjectVersion",
+        "ListBucket", "ListBucketVersions", "ListBucketMultipartUploads", "ListMultipartUploadParts",
+        "AbortMultipartUpload", "GetBucketLocation",
+      ]
+      Resource = [local.bucket, "${local.bucket}/*"]
+    }]
+  })
 }
 
 # The binding, written as the producer provider-opentofu. It is never read
@@ -144,6 +152,9 @@ resource "vault_kv_secret_v2" "binding" {
   disable_read        = true
   delete_all_versions = true
   options             = { cas = "0" }
+
+  # Written once the key's grant stands, deleted before the grant and the key.
+  depends_on = [huaweicloud_obs_bucket_policy.this]
 
   lifecycle {
     create_before_destroy = true

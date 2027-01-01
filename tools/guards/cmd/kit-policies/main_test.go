@@ -274,6 +274,7 @@ spec:
           readinessProbe: {tcpSocket: {port: 81}}
           {{- end }}
 `,
+	readersFile: secretList(""),
 	"clusters/_template/bootstrap-kit/kustomization.yaml": "resources:\n  - 01-engine.yaml\n  - 02-policies.yaml\n  - 03-app.yaml\n",
 }
 
@@ -396,6 +397,7 @@ func TestMissingLibraries(t *testing.T) {
 }
 
 func TestKit(t *testing.T) {
+	t.Parallel()
 	needTools(t)
 	type check struct {
 		name  string
@@ -513,6 +515,7 @@ func TestKit(t *testing.T) {
 	marked := regexp.MustCompile(`^kit-policies: (REFUSED|KNOWN|GAP ROW|PERMISSION|DUPLICATE KEY|SWITCHED OFF|VALUE TYPE|STAMPED LATER) `)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel() // each case renders and judges a kit of its own
 			k := baseKit()
 			if c.edit != nil {
 				c.edit(&k)

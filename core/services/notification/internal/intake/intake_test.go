@@ -270,6 +270,26 @@ func TestAcceptedAndRead(t *testing.T) {
 	}
 }
 
+// The header names a share of the caller's limit, from a closed set: a name the
+// service does not know must not give a caller one more bucket.
+func TestTheAllowanceIsOfAClosedSet(t *testing.T) {
+	f := newFixture(t)
+	for i, c := range []struct{ header, want string }{
+		{"", ""}, {"storefront", "storefront"}, {"made-up-1", ""}, {"Storefront", ""}, {"storefront,console", ""},
+	} {
+		headers := []string{"Idempotency-Key", f.key(t)}
+		if c.header != "" {
+			headers = append(headers, "Notice-Allowance", c.header)
+		}
+		if got := call(t, f.deps, "POST", "/v1/notices", "child-a", f.body(nil), headers...); got.status != http.StatusAccepted {
+			t.Fatalf("header %q: POST = %d %+v", c.header, got.status, got.problem)
+		}
+		if ask := f.quota.asks[i]; ask.Allowance != c.want || ask.CallerID != "child-a" {
+			t.Errorf("header %q: quota was asked %+v, want the allowance %q", c.header, ask, c.want)
+		}
+	}
+}
+
 func TestSameKeySameRequest(t *testing.T) {
 	f := newFixture(t)
 	key, body := f.key(t), f.body(nil)

@@ -46,8 +46,6 @@ func TestHandleApplicationStatus_ReachesTheSynthesisedFallback(t *testing.T) {
 	}
 }
 
-
-
 // The wire shape this path must not break: `conditions` is never JSON `null`.
 //
 // My first cut asserted the key is always PRESENT. That was wrong and the

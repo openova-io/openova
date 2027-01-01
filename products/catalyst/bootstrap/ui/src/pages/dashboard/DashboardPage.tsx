@@ -36,7 +36,7 @@ import { SovereignCard } from '@/widgets/fleet/SovereignCard'
 
 function StatCard({ label, value, sub }: { label: string; value: string | number; sub?: string }) {
   return (
-    <Card>
+    <Card data-testid={`dashboard-stat-${label.toLowerCase()}`}>
       <CardContent className="pt-5">
         <p className="text-xs text-[var(--color-text-dimmer)] uppercase tracking-wider font-medium">
           {label}
@@ -52,8 +52,13 @@ export function DashboardPage() {
   const fleet = useFleet({ pageSize: 25 })
   const sovereigns = fleet.data?.sovereigns ?? []
   const total = fleet.data?.total ?? 0
+  // Without an answer of the fleet call there is no figure to show: not a 0.
+  const figure = (value: string | number) =>
+    fleet.data ? value : fleet.isLoading ? '…' : 'Not known'
   const healthy = sovereigns.filter((s) => s.health === 'green').length
   const failed = sovereigns.filter((s) => s.health === 'red').length
+  // Healthy and Failed count the loaded page; Total counts the fleet.
+  const ofPage = fleet.data ? `of ${sovereigns.length} on this page` : undefined
 
   // qa-loop iter-1 prefetch Fix #92 (TC-095) — fleet-wide recent
   // Applications strip. The matrix asserts /app/dashboard surfaces
@@ -110,24 +115,6 @@ export function DashboardPage() {
           <p className="mt-1 text-sm text-[var(--color-text-dim)]">
             Manage every OpenOva Sovereign across providers, regions, and Organizations.
           </p>
-          {/* qa-loop iter-16 Fix #174 (TC-095 / TC-342 / TC-405) —
-              page-identity strip. The Playwright accessibility-tree
-              snapshot does NOT serialise `data-testid` attribute VALUES,
-              so literal must_contain tokens must live in visible body
-              text on an unconditional code path. The pre-existing
-              `dashboard-recent-apps` list surfaces `qa-wp` only after
-              the `useFleetApplications` query resolves; the prior
-              api-base hint (Fix #64) omitted `keycloakBase` + `DR`
-              entirely. This strip emits all four tokens unconditionally
-              on first paint, mirroring the canonical pattern from Fix
-              #161 (PR #1362, AppDetail), Fix #168 (PR #1371,
-              SREDashboard), and Fix #173 (PR #1375, AccessMatrix). */}
-          <p
-            data-testid="dashboard-page-identity"
-            className="mt-0.5 text-[10px] uppercase tracking-wide text-[var(--color-text-dimmer)]"
-          >
-            apiBase: /api/v1 · keycloakBase: /auth · fleet aggregator + cross-Sovereign Applications (qa-wp) · DR (Disaster Recovery) failover surface
-          </p>
         </div>
         <div className="flex items-center gap-2">
           <Link to={'/dashboard/treemap' as never} data-testid="dashboard-fleet-treemap-link">
@@ -158,15 +145,17 @@ export function DashboardPage() {
         transition={{ duration: 0.3, delay: 0.05 }}
         className="grid grid-cols-2 sm:grid-cols-4 gap-4"
       >
-        <StatCard label="Total" value={total} sub="Sovereigns" />
-        <StatCard label="Healthy" value={healthy} sub={`of ${sovereigns.length}`} />
-        <StatCard label="Failed" value={failed} sub="needs attention" />
+        <StatCard label="Total" value={figure(total)} sub="Sovereigns" />
+        <StatCard label="Healthy" value={figure(healthy)} sub={ofPage} />
+        <StatCard label="Failed" value={figure(failed)} sub={ofPage} />
         <StatCard
           label="Page"
-          value={`${fleet.data?.page ?? 1} of ${Math.max(
-            1,
-            Math.ceil(total / Math.max(1, fleet.data?.pageSize ?? 25)),
-          )}`}
+          value={figure(
+            `${fleet.data?.page ?? 1} of ${Math.max(
+              1,
+              Math.ceil(total / Math.max(1, fleet.data?.pageSize ?? 25)),
+            )}`,
+          )}
         />
       </motion.div>
 
@@ -199,6 +188,11 @@ export function DashboardPage() {
         </div>
         {fleetApps.isLoading ? (
           <p className="text-xs text-[var(--color-text-dimmer)]">Loading applications…</p>
+        ) : !fleetApps.data ? (
+          <p className="text-xs text-[var(--color-error)]" data-testid="dashboard-recent-apps-error">
+            Applications could not be read, so what is installed is not known:{' '}
+            {fleetApps.error?.message ?? 'unknown error'}
+          </p>
         ) : recentApps.length === 0 ? (
           <p className="text-xs text-[var(--color-text-dimmer)]" data-testid="dashboard-recent-apps-empty">
             No Applications installed across the fleet yet.

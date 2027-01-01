@@ -1,9 +1,16 @@
-# The OpenTofu provider packages of this pack (SOV-342), one line each: the source,
-# the version .terraform.lock.hcl pins, and the digest of the package's OCI index
-# as `go run ./cmd/tofu-providers pack` (tools/guards) builds it from the
-# linux/amd64 zip registry.opentofu.org serves. The workflow mirror-tofu-providers
-# publishes each at ghcr.io/openova-io/tofu-providers/<namespace>/<type>:<version>;
+# The OpenTofu provider packages of this pack (SOV-342): for each a line with the source,
+# the version .terraform.lock.hcl pins, and the digest of the package's OCI index, and
+# below it one line per platform of a Sovereign's machines with the size and the SHA-256
+# of the zip its authors publish, as registry.opentofu.org gives them. Where they publish
+# none, the platform's line says `none` and the reason; the release names it.
+# `go run ./cmd/tofu-providers check` (tools/guards) holds the digest against the zips.
+# The workflow mirror-tofu-providers publishes each package for both platforms at
+# ghcr.io/openova-io/tofu-providers-2/<namespace>/<type>:<version>;
 # bash tools/guards/cmd/tofu-providers/write-list.sh writes the union of every
 # pack's list into the ConfigMap crossplane-system/opentofu-providers.
-registry.opentofu.org/hashicorp/random 3.9.1 sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e
-registry.opentofu.org/kreuzwerker/docker 3.9.0 sha256:fad9a407716f3c117724ffd61fd8d0a26d9b82350aaae77ac8bebf26ed2e72a2
+registry.opentofu.org/hashicorp/random 3.9.1 sha256:4950624ed16c35479163f47c5765c4e6ad28016356e28c39edff03ce81099a88
+  linux/amd64 6528875 sha256:624fb6ed552abc34a5aaac41e76a373da65ac08e524b09b672f29c60e6ac896a
+  linux/arm64 5922309 sha256:09aaf19b0d22726d2378e0e89fbbefc183494d7bd585759d6c4e69ba50951a2f
+registry.opentofu.org/kreuzwerker/docker 3.9.0 sha256:6eb224668f4c9f4d41e6f5880423234189a4d152965786358749009939a784e6
+  linux/amd64 20488109 sha256:9d372bac0d4479868b34485fb4966ba7bb525938f818b6a625f4977004ea83f9
+  linux/arm64 18596822 sha256:693dce278524ad8a6d6c9dd7a01bcd63bb85189639198f8d0b044ab0e5099401

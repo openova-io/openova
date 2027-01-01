@@ -5,8 +5,7 @@
 # of the kit; the kit lists neither, so the first and second cloud never
 # render it.
 #
-# The node controller and the route controller run (--controllers=
-# cloud-node,route); the service controller never starts, so no cloud load
+# The node controller and the route controller run; the service controller never starts, so no cloud load
 # balancer is created for a Service. The route controller writes each node's
 # pod range into the region's public route table (the pack tags it
 # kubernetes.io/cluster/<id>), so the control plane reaches pods on workers in
@@ -25,6 +24,14 @@
 # controller runs as before. --allow-untagged-cloud=true keeps that node
 # controller running on machines without the cluster tag; on a tagged machine
 # the controller takes its cluster id from the tag and the option is not read.
+#
+# REGION_CLOUD_CONTROLLERS is the list of controllers, unset the two above. The
+# commit that adds a node pool with bounds writes cloud-node-lifecycle behind
+# them: the autoscaler ends machines, and that controller deletes the Node of a
+# machine that is gone (its Pods are then placed again, its route is removed).
+# It is not on everywhere because it judges a Node by its provider ID, which
+# machines of an earlier release got only from the node controller; the module
+# of such a pool gives every machine the ID at its join.
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -61,6 +68,6 @@ spec:
         - --v=2
         - --cloud-provider=aws
         - --allow-untagged-cloud=true
-        - --controllers=cloud-node,route
+        - --controllers=${REGION_CLOUD_CONTROLLERS:=cloud-node,route}
         - --configure-cloud-routes=${REGION_CLOUD_ROUTES:=false}
         - --cluster-cidr=${REGION_POD_CIDR:=}

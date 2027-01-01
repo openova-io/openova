@@ -110,6 +110,12 @@ slots:
     # Its bundled mysql and redis bind volumes: storage-ready.
     depends_on: [bp-cilium, storage-ready]
     wave: present
+  - slot: 06d
+    name: capability-images
+    # The image gate of the capabilities (SOV-627): a Helm hook that fetches
+    # what the region's own registry lacks. Renders nothing before the cutover.
+    depends_on: [bp-flux]
+    wave: W2.K1
   - slot: 7
     name: bp-nats-jetstream
     # G92.2 #2661 (2026-06-01): MGMT vCluster placement. HR carries
@@ -649,7 +655,9 @@ slots:
   # release itself binds no volume. It keeps no database, so not bp-cnpg.
   - slot: 42
     name: bp-bge
-    depends_on: [storage-ready]
+    # capability-images dep (SOV-627): the images of a capability that is
+    # switched on after the cutover come first. No cycle: it names bp-flux only.
+    depends_on: [storage-ready, capability-images]
     wave: present
   - slot: 43
     name: bp-nemo-guardrails
@@ -831,6 +839,26 @@ slots:
     depends_on: []
     wave: present
 
+  # ---- Slot 55f — bp-cluster-autoscaler-aws. The node autoscaler of the node
+  # pools with bounds, off in a region without one (REGION_NODE_AUTOSCALER).
+  # Only the AWS provider overlay lists the release and its source part. No
+  # dependsOn, for the same reasons as 55d.
+  - slot: 55f
+    name: bp-cluster-autoscaler-aws
+    depends_on: []
+    wave: present
+
+  # ---- Slot 55f — lvm-localpv (chart bp-lvm-localpv). The OpenEBS LVM
+  # LocalPV driver and the default StorageClass of a Sovereign on a machine of
+  # its own (provider pack given-server). Only that pack's overlay lists the
+  # release and its source part. No dependsOn: the images are public by
+  # digest through the registry mirror, and the driver asks no cloud, so no
+  # credential Secret.
+  - slot: 55f
+    name: lvm-localpv
+    depends_on: []
+    wave: present
+
   # ---- Slot 60 — bp-vcluster-helmrepo (convergence blocker #2 —
   # per-Organization vCluster source install on Sovereign).
   # Pre-stages the upstream loft-sh vcluster Helm chart source on the
@@ -986,7 +1014,7 @@ slots:
   # foundation. The release itself binds no volume.
   - slot: 85
     name: bp-speech
-    depends_on: [bp-bge, storage-ready]
+    depends_on: [bp-bge, storage-ready, capability-images]
     wave: present
 
   # ---- Slot 86 — bp-kagent, the agent platform's cluster mode (AIP-204), in

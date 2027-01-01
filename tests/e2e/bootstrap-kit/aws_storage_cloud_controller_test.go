@@ -1,9 +1,9 @@
 package bootstrapkit
 
-// The storage driver and the cloud controller of the third cloud (AWS): the
-// render of each Blueprint holds what a region of that cloud needs and
-// nothing a front door must never get. Slots 55d (bp-aws-ebs-csi) and 55e
-// (bp-aws-cloud-controller) are listed by the AWS overlay only; that is held
+// The storage driver, the cloud controller and the node autoscaler of the third
+// cloud (AWS): the render of each Blueprint holds what a region of that cloud
+// needs and nothing a front door must never get. Slots 55d (bp-aws-ebs-csi),
+// 55e (bp-aws-cloud-controller) and 55f (bp-cluster-autoscaler-aws) are listed by the AWS overlay only; that is held
 // by provider_pack_cld144_test.go.
 
 import (
@@ -12,13 +12,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 )
 
-// awsChart is one of the two Blueprints, with the upstream chart it wraps.
+// awsChart is one of the Blueprints, with the upstream chart it wraps.
 type awsChart struct {
 	dir      string
 	release  string
@@ -28,6 +29,7 @@ type awsChart struct {
 var awsCharts = []awsChart{
 	{dir: "platform/aws-ebs-csi/chart", release: "aws-ebs-csi", upstream: "aws-ebs-csi-driver-2.69.1.tgz"},
 	{dir: "platform/aws-cloud-controller/chart", release: "aws-cloud-controller", upstream: "aws-cloud-controller-manager-0.0.12.tgz"},
+	{dir: "platform/cluster-autoscaler-aws/chart", release: "cluster-autoscaler", upstream: "cluster-autoscaler-9.59.0.tgz"},
 }
 
 // awsRender renders one Blueprint with the values its slot sets (enabled).
@@ -74,8 +76,8 @@ func awsContainers(docs []map[string]any) []map[string]any {
 	return out
 }
 
-// TestAwsBlueprintsUpstreamByDigestImagesByDigestNoFrontDoor holds, for both
-// Blueprints: the upstream chart archive is the one whose digest the values
+// TestAwsBlueprintsUpstreamByDigestImagesByDigestNoFrontDoor holds, for each
+// Blueprint: the upstream chart archive is the one whose digest the values
 // pin, every image is by digest, and no Service of type NodePort or
 // LoadBalancer is rendered.
 func TestAwsBlueprintsUpstreamByDigestImagesByDigestNoFrontDoor(t *testing.T) {
@@ -161,8 +163,14 @@ func TestAwsEbsCsiDefaultClassEncryptedWaitsForConsumer(t *testing.T) {
 // values file of the region's first boot lacks is unset.
 func awsKitRender(t *testing.T, vars map[string]string) []map[string]any {
 	t.Helper()
+	return awsSlotRender(t, "55e-bp-aws-cloud-controller.yaml", awsCharts[1], vars)
+}
+
+// awsSlotRender renders a chart with the substituted values of its slot file.
+func awsSlotRender(t *testing.T, slot string, c awsChart, vars map[string]string) []map[string]any {
+	t.Helper()
 	root := repoRoot(t)
-	raw, err := os.ReadFile("../../../clusters/_template/bootstrap-kit/55e-bp-aws-cloud-controller.yaml")
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(root, "clusters/_template/bootstrap-kit", slot)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +186,7 @@ func awsKitRender(t *testing.T, vars map[string]string) []map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	valuesFile := filepath.Join(t.TempDir(), "slot-55e-values.yaml")
+	valuesFile := filepath.Join(t.TempDir(), "slot-values.yaml")
 	if err := os.WriteFile(valuesFile, vals, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -186,11 +194,11 @@ func awsKitRender(t *testing.T, vars map[string]string) []map[string]any {
 	if helmBin == "" {
 		helmBin = "helm"
 	}
-	dir := filepath.Join(root, awsCharts[1].dir)
+	dir := filepath.Join(root, c.dir)
 	ensureChartDeps(t, helmBin, dir)
-	docs, err := n184Render(helmBin, dir, awsCharts[1].release, "kube-system", valuesFile)
+	docs, err := n184Render(helmBin, dir, c.release, "kube-system", valuesFile)
 	if err != nil {
-		t.Fatalf("%s: helm template with the values of slot 55e: %v", awsCharts[1].dir, err)
+		t.Fatalf("%s: helm template with the values of %s: %v", c.dir, slot, err)
 	}
 	return docs
 }
@@ -236,6 +244,97 @@ func TestAwsCloudControllerNodeOnlyNoServiceController(t *testing.T) {
 func TestAwsCloudControllerWithoutPodRangeRunsTheNodeController(t *testing.T) {
 	docs := awsKitRender(t, map[string]string{})
 	awsCloudControllerArgs(t, docs, []string{"--controllers=cloud-node,route", "--configure-cloud-routes=false", "--cluster-cidr=", "--allow-untagged-cloud=true"})
+}
+
+// awsScalingVars are the keys the commit of a node pool with bounds writes into
+// the region's variables document, as the AWS adapter states them
+// (products/catalyst/bootstrap/api/internal/providers/aws/nodepool.go).
+func awsScalingVars(t *testing.T) map[string]string {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join(repoRoot(t), "products/catalyst/bootstrap/api/internal/providers/aws/nodepool.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]string{"SOVEREIGN_DEPLOYMENT_ID": "0123abcd0123abcd", "REGION_POD_CIDR": "10.43.0.0/16", "REGION_CLOUD_ROUTES": "true"}
+	for _, key := range []string{"REGION_NODE_AUTOSCALER", "REGION_CLOUD_CONTROLLERS"} {
+		m := regexp.MustCompile(`"` + key + `":\s*"([^"]+)"`).FindSubmatch(src) // the first is the switch-on value
+		if m == nil {
+			t.Fatalf("the AWS adapter does not write %s", key)
+		}
+		vars[key] = string(m[1])
+	}
+	return vars
+}
+
+// TestAwsRegionWithAPoolWithBoundsForgetsGoneMachines holds that the commit of
+// a pool with bounds makes the cloud controller delete the node of a machine
+// the autoscaler ended, with the right to do so, and changes nothing else of it.
+func TestAwsRegionWithAPoolWithBoundsForgetsGoneMachines(t *testing.T) {
+	docs := awsKitRender(t, awsScalingVars(t))
+	awsCloudControllerArgs(t, docs, []string{"--controllers=cloud-node,route,cloud-node-lifecycle", "--configure-cloud-routes=true", "--cluster-cidr=10.43.0.0/16", "--allow-untagged-cloud=true"})
+	may := false
+	for _, d := range docs {
+		if d["kind"] != "ClusterRole" {
+			continue
+		}
+		for _, r := range asSlice(d["rules"]) {
+			rule, _ := r.(map[string]any)
+			for _, res := range asSlice(rule["resources"]) {
+				for _, verb := range asSlice(rule["verbs"]) {
+					may = may || res == "nodes" && (verb == "*" || verb == "delete")
+				}
+			}
+		}
+	}
+	if !may {
+		t.Error("the cloud controller may not delete a node")
+	}
+}
+
+// TestAwsAutoscalerRunsOnlyWithAPoolWithBounds holds slot 55f: nothing is
+// rendered in a region without a pool with bounds, and with one the autoscaler
+// finds the groups by the installation's id, on the control plane's host
+// network, whose machine alone holds the right to change them.
+func TestAwsAutoscalerRunsOnlyWithAPoolWithBounds(t *testing.T) {
+	const slot = "55f-bp-cluster-autoscaler-aws.yaml"
+	if docs := awsSlotRender(t, slot, awsCharts[2], map[string]string{"SOVEREIGN_DEPLOYMENT_ID": "0123abcd0123abcd"}); len(docs) != 0 {
+		t.Errorf("a region without a pool with bounds renders %d objects of the autoscaler, the first %v", len(docs), docs[0]["kind"])
+	}
+	docs := awsSlotRender(t, slot, awsCharts[2], awsScalingVars(t))
+	deployments := 0
+	for _, d := range docs {
+		if d["kind"] == "Secret" || d["kind"] == "Service" {
+			t.Errorf("the autoscaler renders a %v", d["kind"])
+		}
+		if d["kind"] != "Deployment" {
+			continue
+		}
+		deployments++
+		pod := asMap(ppGet(d, "spec", "template", "spec"))
+		if pod["hostNetwork"] != true || ppGet(pod, "nodeSelector", "node-role.kubernetes.io/control-plane") != "true" {
+			t.Errorf("the autoscaler does not run on the control plane's host network: hostNetwork %v, nodeSelector %v", pod["hostNetwork"], pod["nodeSelector"])
+		}
+		args := map[string]bool{}
+		for _, ct := range awsContainers([]map[string]any{d}) {
+			for _, a := range append(asSlice(ct["command"]), asSlice(ct["args"])...) {
+				args[fmt.Sprint(a)] = true
+			}
+		}
+		for _, want := range []string{
+			"--cloud-provider=aws",
+			"--node-group-auto-discovery=asg:tag=k8s.io/cluster-autoscaler/enabled,k8s.io/cluster-autoscaler/0123abcd0123abcd",
+			"--scale-down-unneeded-time=10m",
+			"--skip-nodes-with-local-storage=false",
+			"--skip-nodes-with-system-pods=false",
+		} {
+			if !args[want] {
+				t.Errorf("the autoscaler lacks %s: %v", want, args)
+			}
+		}
+	}
+	if deployments != 1 {
+		t.Errorf("%d Deployments, want 1", deployments)
+	}
 }
 
 // awsRoutesListedSince is, per minor version 1.x of the upstream controller,

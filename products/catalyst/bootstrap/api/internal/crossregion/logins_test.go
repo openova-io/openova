@@ -23,6 +23,8 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller/sacallertest"
 )
 
 const stepAccount = "system:serviceaccount:catalyst:sovereign-ops"
@@ -150,6 +152,19 @@ func TestNoKubeconfigChangesUntilEveryRegionIsReached(t *testing.T) {
 	if len(f.stored) != 0 || f.published != 0 || f.token(t, "r2") != "former-login" || f.token(t, "r3") != "former-login" {
 		t.Fatalf("stored %v, published %d times", f.stored, f.published)
 	}
+}
+
+// TestTheRouteTakesItsOwnToken: a token made for another service is refused.
+func TestTheRouteTakesItsOwnToken(t *testing.T) {
+	sacallertest.RouteTakesItsOwnToken(t, stepAccount, released.CallerAudience, http.StatusOK, http.StatusBadGateway,
+		func(t *testing.T, review clienttesting.ReactionFunc) int {
+			f := newLoginFixture(t, stepAccount)
+			core := fakek8s.NewClientset()
+			core.PrependReactor("create", "tokenreviews", review)
+			f.route.Clients = func() (kubernetes.Interface, error) { return core, nil }
+			code, _ := f.call(t, "step", bothLogins)
+			return code
+		})
 }
 
 // TestWhatTheLoginRouteRefuses: each refusal leaves every kubeconfig as it is.

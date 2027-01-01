@@ -131,6 +131,16 @@ spec:
                     blueprint-deprecated); it must be unlisted.
                   enum: [experimental, supported, deprecated]
                   default: experimental
+                agentInstallable:
+                  type: boolean
+                  description: |
+                    An AI agent that is limited to one project of an
+                    Organization may install this Blueprint; without it, or
+                    unlisted, such an agent is refused. Only for a chart that
+                    renders nothing but objects of the release's own namespace
+                    that are called after the Application: chart/tests/
+                    agent-installable.sh of the chart proves it with
+                    scripts/check-agent-installable.sh.
                 shareable:
                   type: boolean
                   description: |
@@ -241,6 +251,20 @@ spec:
                           kind refuses it.
                         maxLength: 63
                         pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
+                      backupOf:
+                        type: string
+                        description: |
+                          The database of the Application (the name of the
+                          CNPG Cluster its chart brings) whose backup this
+                          bucket holds. The key of the bucket then lies under
+                          a path no service account of a Pod reads, and one
+                          Secret carries it to the database operator. The
+                          chart takes its backup block at .Values.backup, in
+                          the shape of bp-postgres. Offered for the capability
+                          object-storage; every other kind refuses it, and a
+                          Blueprint names one.
+                        maxLength: 50
+                        pattern: '^[a-z]([-a-z0-9]{0,48}[a-z0-9])?$'
                 owner:
                   type: object
                   properties:
@@ -922,6 +946,14 @@ spec:
                         type: string
                     silentLogin:
                       type: boolean
+                    waitForRealm:
+                      type: boolean
+                      description: |
+                        True when the chart signs its users in at the realm
+                        the platform passes as openova.identity and cannot
+                        start without it. The first install of such an
+                        Application waits until the Organization's realm is
+                        ready.
                     adminGroup:
                       type: string
                       description: |

@@ -61,7 +61,7 @@ func (f *prdMCPFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, 
 			f.sa = string(b)
 		}
 		return []byte("serviceaccount/agenity created\n"), nil
-	case "-n gate-prd-g09 create token agenity --duration=10m":
+	case "-n gate-prd-g09 create token agenity --audience=catalyst-agent-tokens --duration=10m":
 		switch {
 		case !strings.Contains(f.sa, "kind: ServiceAccount\nmetadata:\n  name: agenity\n  namespace: gate-prd-g09\n"):
 			return nil, errors.New(`error: failed to create token: serviceaccounts "agenity" not found`)

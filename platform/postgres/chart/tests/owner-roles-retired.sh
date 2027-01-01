@@ -24,6 +24,13 @@
 #       binder's copies of it, into vault-region1 and into vault-<peer> for each
 #       peer of secretRegions on the primary side; none on a pre-flip
 #       secondary; vault-region1 only with one region id or none.
+#   R4  kit slots 16a, 16c and 16d x side x retired x regions: which slot
+#       renders ServiceAccount eso-reader and ConfigMap openbao-listener-trust,
+#       with which the namespace's login to a peer region is minted (SEC-640).
+#       With a peer slot 16a renders both, retired or not, on both sides, and
+#       never two slots; in the primary region the slots still push to the
+#       peer once retired, so the login is needed then. Without a peer the
+#       retired slots render neither.
 #
 # Usage: bash tests/owner-roles-retired.sh [CHART_DIR] (after the chart's
 # dependencies are built). Needs: helm, yq v4 (plain selections, one document
@@ -147,6 +154,34 @@ primary ["r1","r2"]|$c-r2>vault-r2 $c>vault-region1
 replica ["r1","r2"]|-
 primary ["r1"]|$c>vault-region1
 primary none|$c>vault-region1
+ROWS
+
+echo "[bp-postgres] R4: the reader of the namespace, kit slots, side x retired x regions"
+# side retired regions | slots that render eso-reader | slots that render the
+# CA mirror | a PushSecret into the peer's store renders (yes, no)
+while IFS='|' read -r row want; do
+  read -r side ret regions <<< "$row"
+  readers=""; trusts=""; pushes=no
+  for s in 16a-bp-postgres-shared 16c-bp-postgres-shared-b 16d-bp-postgres-shared-c; do
+    n="${s#*-}"
+    rel="$(N="$n" yq e 'select(.kind == "HelmRelease" and .metadata.name == strenv(N)) | .spec.releaseName' "$kit/$s.yaml")"
+    if ! helm template "$rel" "$chart_dir" --namespace shared-data --api-versions postgresql.cnpg.io/v1 -f "$tmp/$n.values.yaml" \
+      --set "topology.side=$side" --set "rolePasswords.retired=$ret" --set-json "secretRegions={\"selfRegion\":\"r1\",\"regions\":$regions}" > "$tmp/w.yaml" 2> "$tmp/w.err"; then
+      fail "$row: $s does not render: $(tail -n 1 "$tmp/w.err")"; continue
+    fi
+    [ -z "$(one "$tmp/w.yaml" 'select(.kind == "ServiceAccount" and .metadata.name == "eso-reader" and .metadata.namespace == "shared-data") | .metadata.name')" ] || readers="$readers${s%%-*} "
+    [ -z "$(one "$tmp/w.yaml" 'select(.kind == "ConfigMap" and .metadata.name == "openbao-listener-trust" and .metadata.namespace == "shared-data") | .metadata.name')" ] || trusts="$trusts${s%%-*} "
+    [ -z "$(one "$tmp/w.yaml" 'select(.kind == "PushSecret") | .spec.secretStoreRefs[].name' | grep -x vault-r2 || true)" ] || pushes=yes
+  done
+  got="$(echo "${readers:-- }|${trusts:-- }|$pushes" | sed 's/ |/|/g')"
+  [ "$got" = "$want" ] && pass "$row: eso-reader|CA mirror|pushes to the peer = $want" || fail "$row: eso-reader|CA mirror|pushes to the peer = '$got', want '$want'"
+done <<'ROWS'
+primary false ["r1","r2"]|16a|16a|yes
+primary true ["r1","r2"]|16a|16a|yes
+replica false ["r1","r2"]|16a|16a|no
+replica true ["r1","r2"]|16a|16a|no
+primary false ["r1"]|16a|16a|no
+primary true ["r1"]|-|-|no
 ROWS
 
 [ "$FAIL" -eq 0 ] || { echo "[bp-postgres] owner-roles-retired: FAILED"; exit 1; }

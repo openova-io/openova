@@ -220,6 +220,42 @@ func TestTofuArchive_OfTwoProvidersIsStoredAndReadBackWhole(t *testing.T) {
 	}
 }
 
+// The hand-over goes the same way with an archive whose variables hold the key
+// of the cloud and with one whose variables hold none: the parent builds it, the
+// child stores it whole, is marked handed over and starts the engine.
+func TestTofuArchive_WithAndWithoutTheKeyOfTheCloud(t *testing.T) {
+	for name, vars := range map[string]string{
+		"with the key": `{"huawei_access_key":"fixture-ak","huawei_secret_key":"fixture-sk","regions":[]}`,
+		"without":      `{"regions":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for file, body := range map[string]string{"tofu.auto.tfvars.json": vars, "terraform.tfstate": `{"version":4,"lineage":"dep-two"}`} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			archive, err := buildTofuArchive(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bao := &fakeBaoKV{}
+			h, marked, starts := handedOverChild(t, bao)
+			if rec := sendArchive(t, h, archive); rec.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+			}
+			if got, _ := base64.StdEncoding.DecodeString(bao.files(t)["tofu.auto.tfvars.json"]); string(got) != vars || !marked() {
+				t.Fatalf("the child holds other variables than the parent sent, or is not marked handed over (%v)", marked())
+			}
+			select {
+			case <-starts:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the engine did not start")
+			}
+		})
+	}
+}
+
 func TestTofuArchive_AFailedWriteIsAnErrorAndNoHandOver(t *testing.T) {
 	archive := twoProviderArchive(t)
 	parts := 0

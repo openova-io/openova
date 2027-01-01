@@ -31,7 +31,7 @@ spec:
   ingress:
     - fromEndpoints:
         - matchLabels:
-            k8s:io.kubernetes.pod.namespace: catalyst-system
+            k8s:io.kubernetes.pod.namespace: {{ .Values.api.namespace }}
             k8s:app.kubernetes.io/name: catalyst-api
           matchExpressions:
             - key: k8s:io.cilium.k8s.policy.cluster

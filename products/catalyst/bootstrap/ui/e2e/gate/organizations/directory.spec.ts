@@ -3,7 +3,8 @@
 // title is the row id and its clause. Nothing here writes to the Sovereign.
 import { test, expect, consoleURL } from '../fixtures.ts'
 import type { Page } from '@playwright/test'
-import { BANNED_WORDS, REGIONS, cond, getObj, listCluster, orgCRs, orgItems, slugOf, str, type Obj } from './lib.ts'
+import { orgNamespaceFaults, showsBannedWord } from './judge.ts'
+import { BANNED_WORDS, cond, getObj, listCluster, orgCRs, orgItems, slugOf, str, type Obj } from './lib.ts'
 
 async function openDirectory(page: Page): Promise<void> {
   await page.goto(consoleURL('/organizations'))
@@ -40,23 +41,14 @@ test('R14 console Organizations directory reads the live Organization CRs (not a
   await expect(page.locator('[data-testid^="organizations-row-"][data-parent="false"]'), 'one directory row per row of the feed').toHaveCount(items.length)
 })
 
-test('106 Every Organization owns EXACTLY ONE host namespace labelled openova.io/organization=<slug> — org-labelled namespace count equals the count of Organization CRs, at every tier; no orphan namespace, no missing one.', async () => {
-  let measured = 0
-  for (const r of REGIONS) {
-    const crs = (await listCluster(r, 'organizations.orgs.openova.io')).filter((o) => !o.metadata.deletionTimestamp)
-    const labelled = (await listCluster(r, 'namespaces')).filter((n) => n.metadata.labels?.['openova.io/organization'])
-    if (crs.length === 0) {
-      expect(labelled.map((n) => n.metadata.name), `region ${r} holds no Organization, so no Organization namespace`).toEqual([])
-      continue
-    }
-    measured += crs.length
-    // Counted by the one label the clause names, as `labelled` is.
-    for (const o of crs) expect(labelled.filter((n) => n.metadata.labels?.['openova.io/organization'] === slugOf(o)).length, `region ${r}: the namespaces of ${slugOf(o)} (tier ${str(o, 'spec.tier')})`).toBe(1)
-    const slugs = new Set(crs.map(slugOf))
-    for (const n of labelled) expect(slugs.has(n.metadata.labels?.['openova.io/organization'] ?? ''), `region ${r}: the namespace ${n.metadata.name} belongs to an Organization`).toBe(true)
-    expect(labelled.length, `region ${r}: Organization namespaces against Organizations`).toBe(crs.length)
-  }
-  expect(measured, 'the candidate has Organizations').toBeGreaterThan(0)
+test('106 Every Organization owns EXACTLY ONE host namespace labelled openova.io/organization=<slug> in the writer region and at most one in the other — at every tier; no orphan namespace, no missing one.', async () => {
+  // The kind Organization comes with the control plane of the writer region; the other region has only the namespaces
+  // the region files give it, so it is not asked for Organizations.
+  const crs = (await orgCRs()).filter((o) => !o.metadata.deletionTimestamp)
+  expect(crs.length, 'the candidate has Organizations').toBeGreaterThan(0)
+  const labelled = async (r: 'a' | 'b') => (await listCluster(r, 'namespaces')).filter((n) => n.metadata.labels?.['openova.io/organization'])
+    .map((n) => ({ name: n.metadata.name, organization: n.metadata.labels?.['openova.io/organization'] ?? '' }))
+  expect(orgNamespaceFaults(crs.map(slugOf), await labelled('a'), await labelled('b')), 'Organization namespaces against Organizations').toEqual([])
 })
 
 test('116 Organizations directory: the page title / heading reads "Organizations", never "Tenants"/"SME Tenants".', async ({ page }) => {
@@ -102,8 +94,7 @@ test('214 No SME/tenant banned-term leak in the console bundle (org-rename compl
     for (const m of js.matchAll(/"((?:[^"\\\n]|\\.){1,400})"|'((?:[^'\\\n]|\\.){1,400})'|`((?:[^`\\]|\\.){1,400})`/g)) {
       const s = m[1] ?? m[2] ?? m[3] ?? ''
       if (/\bOrganization/.test(s)) organization++
-      // A lower-case identifier (an API field, a chart name, the legacy /bss/tenants alias) is not text a User reads.
-      if (BANNED_WORDS.test(s) && !/^[a-z0-9_./:#?=&-]+$/.test(s)) display.push(s)
+      if (showsBannedWord(s, BANNED_WORDS)) display.push(s)
     }
   }
   expect(display.slice(0, 10), 'display strings of the bundle with a banned word').toEqual([])

@@ -89,6 +89,7 @@ func init() {
 var (
 	_ providers.CloudProvider  = (*Provider)(nil)
 	_ providers.LivenessProber = (*Provider)(nil)
+	_ providers.AddressNamer   = (*Provider)(nil)
 )
 
 // Name returns the pack name.
@@ -153,8 +154,12 @@ func (p *Provider) Normalize(spec *providers.ProvisionSpec, profile *cloudprofil
 			return &providers.FieldError{Field: fmt.Sprintf("regions[%d].workerSize", i), Message: fmt.Sprintf("%q is not a %s flavor of the cloud profile %q", r.WorkerSize, roleWorker, profile.Metadata.Name)}
 		}
 	}
-	return nil
+	return checkSocket(context.Background(), runnerSocket(spec.Creds))
 }
+
+// AddressFields: the caller names the machine driver that this adapter
+// connects to.
+func (p *Provider) AddressFields() []string { return []string{credRunnerSocket} }
 
 // profileRegion returns the region of regions whose code is code.
 func profileRegion(regions []cloudprofile.Region, code string) (cloudprofile.Region, bool) {
@@ -338,6 +343,10 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		return nil, err
 	}
 	addr := runnerSocket(spec.Creds)
+	// `tofu destroy` connects before this package does.
+	if err := checkSocket(ctx, addr); err != nil {
+		return nil, err
+	}
 	out := &providers.WipeResult{
 		DeploymentID:  spec.DeploymentID,
 		SovereignFQDN: spec.SovereignFQDN,
@@ -371,6 +380,8 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	e, err := p.engine(addr)
 	if err != nil {
 		out.Errors = append(out.Errors, "sweep and verification not run: "+err.Error())
+		out.NotEmpty = true
+		out.KindsNotRead = append(leftovers{}.kinds(), "images")
 		out.WipedAt = time.Now().UTC()
 		return out, nil
 	}
@@ -394,7 +405,9 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 
 	// Step 3: the verification.
 	left, err = e.leftovers(ctx, prefix)
+	out.KindsRead, out.KindsNotRead = leftovers{}.kinds(), []string{"images"}
 	if err != nil {
+		out.KindsRead, out.KindsNotRead = nil, append(leftovers{}.kinds(), "images")
 		out.Errors = append(out.Errors, "verify the wipe of "+prefix+": "+err.Error())
 	} else if left.count() == 0 {
 		out.VerifiedZeroOrphans = true
@@ -402,6 +415,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		out.ResidualOrphans = left.names()
 		out.Errors = append(out.Errors, fmt.Sprintf("%d object(s) of %s are still on the machine driver at %s after the wipe; see ResidualOrphans", left.count(), prefix, addr))
 	}
+	out.NotEmpty = !out.VerifiedZeroOrphans
 	out.WipedAt = time.Now().UTC()
 	return out, nil
 }

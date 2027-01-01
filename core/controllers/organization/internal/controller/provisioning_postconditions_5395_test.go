@@ -82,13 +82,13 @@ func consoleGateway(perOrgListenerNames ...string) *unstructured.Unstructured {
 	listeners := []any{
 		map[string]any{
 			"name": "console-https", "hostname": "*.omantel.omani.works",
-			"port": int64(31443), "protocol": "HTTPS",
+			"port": int64(8443), "protocol": "HTTPS",
 		},
 	}
 	for _, n := range perOrgListenerNames {
 		listeners = append(listeners, map[string]any{
 			"name": n, "hostname": "*.acme.omani.homes",
-			"port": int64(31443), "protocol": "HTTPS",
+			"port": int64(8443), "protocol": "HTTPS",
 		})
 	}
 	gw := &unstructured.Unstructured{}

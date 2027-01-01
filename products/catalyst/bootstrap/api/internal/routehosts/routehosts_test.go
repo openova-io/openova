@@ -1,6 +1,7 @@
 package routehosts
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -43,6 +44,37 @@ func TestRefusal(t *testing.T) {
 		got := Refusal(c.params, Owners{ConsoleHost: c.console})
 		if (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q, want a message with %q", name, got, c.want)
+		}
+	}
+}
+
+// The mail chart hears "free-subdomain" only for a zone <slug>.<parent> of a
+// registered parent, and never over what the caller typed.
+func TestStateMailDomain(t *testing.T) {
+	type m = map[string]interface{}
+	free := m{"mode": "free-subdomain"}
+	for _, c := range []struct {
+		what, console string
+		in, want      m
+	}{
+		{"pool parent", "console.acme.homes.example", nil, m{"domain": free}},
+		{"the installation as parent", "console.acme.cloud.example", m{"x": 1}, m{"x": 1, "domain": free}},
+		{"other domain values stay", "console.acme.homes.example", m{"domain": m{"dkimSelector": "s"}}, m{"domain": m{"dkimSelector": "s", "mode": "free-subdomain"}}},
+		{"own domain", "console.acme.example", nil, nil},
+		{"own domain below a name", "console.mail.acme.example", nil, nil},
+		{"the installation itself", "console.cloud.example", nil, nil},
+		{"two labels below the parent", "console.a.b.homes.example", nil, nil},
+		{"no console", "", nil, nil},
+		{"typed domain", "console.acme.homes.example", m{"domain": m{"primary": "acme.example"}}, m{"domain": m{"primary": "acme.example"}}},
+		{"typed mode", "console.acme.homes.example", m{"domain": m{"mode": "byo"}}, m{"domain": m{"mode": "byo"}}},
+		{"typed string", "console.acme.homes.example", m{"domain": "acme.example"}, m{"domain": "acme.example"}},
+	} {
+		o := Owners{Installation: "cloud.example", Parents: []string{"homes.example"}, ConsoleHost: c.console}
+		if got := o.StateMailDomain("bp-stalwart-tenant", c.in); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.what, got, c.want)
+		}
+		if got := o.StateMailDomain("bp-wordpress-tenant", c.in); !reflect.DeepEqual(got, c.in) {
+			t.Errorf("%s: another Blueprint's parameters became %v", c.what, got)
 		}
 	}
 }

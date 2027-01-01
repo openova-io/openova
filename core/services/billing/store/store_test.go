@@ -188,7 +188,7 @@ func TestRedeemPromoCode_SoftDeletedRejected(t *testing.T) {
 	defer db.Close()
 	s := New(db)
 
-	mock.ExpectBegin()
+	expectRedeemBegins(mock, "cust-id")
 	deletedAt := time.Now().Add(-time.Hour)
 	mock.ExpectQuery(regexp.QuoteMeta(
 		`SELECT credit_omr, active, max_redemptions, times_redeemed, deleted_at

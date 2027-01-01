@@ -33,8 +33,8 @@ values.clusterSecretStore.name does not. A chart that does not know the regions
 names them that way (bp-keycloak in an Organization's namespace). The store's
 spec.conditions (clustersecretstore-vault-region1.yaml) serve the same
 namespaces, through the helper externalSecretsStores.storeNamespaces below. The
-peer stores vault-<peer> serve every namespace and have no such condition; the
-first validation keeps each namespace under its own prefix there.
+peer stores vault-<peer> have no such condition: a namespace logs in to them as
+itself, and the peer's OpenBao opens its own prefix alone (SEC-640).
 
 The policy has no parameter. Helm writes values.legacyKeyMap into the
 variable legacyMap as a CEL map literal, keys in sorted order. An earlier
@@ -47,9 +47,8 @@ Every namespace is judged, a namespace of an Organization too (SEC-632). An
 Organization namespace is created at run time and stands in no list, so it has
 its own prefix and no other, and it uses its own SecretStore openbao. The
 OpenBao policy of that store (eso-ns) covers the caller's own prefix alone, so
-there this rule refuses the same references earlier, with a message. The peer
-stores sign in with one identity for all namespaces, so there this rule sets
-the limit per namespace.
+there this rule refuses the same references earlier, with a message. The same
+holds for the peer stores (SEC-640).
 
 An update that leaves the spec as it is passes unjudged. So an object from
 before the rule can still be labelled, and its finalizer can be removed.

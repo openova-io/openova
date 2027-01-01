@@ -80,7 +80,8 @@ const AnnotationTopologyPrimary = "openova.io/topology-primary"
 
 // AnnotationPeerStandbyRule is stamped ("true") by a chart that renders the
 // synchronous standby in the peer region from database.topology.peerStandby
-// (bp-postgres). A Cluster without it is planned as if there were no such rule.
+// (bp-postgres, bp-cnpg-pair, bp-wordpress-tenant). A Cluster without it is
+// planned as if there were no such rule.
 const AnnotationPeerStandbyRule = "openova.io/peer-standby-rule"
 
 // Key matches transition.Member.Key().

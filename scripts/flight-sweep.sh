@@ -2,28 +2,32 @@
 # flight-sweep.sh - list what a wiped deployment left in its cloud account, and
 # the DNS names of it that the authoritative servers of its parent domain still
 # answer (kind dns_records). It only reads.
-# Usage: scripts/flight-sweep.sh <variables document> | --self-test
-# The document is the wiped deployment's tofu.auto.tfvars.json (a destroy keeps
-# it). The script builds products/catalyst/bootstrap/api/cmd/flight-sweep and
-# runs it on the document; the JSON report goes to standard output.
+# Usage: scripts/flight-sweep.sh <variables document>... | --self-test
+#        scripts/flight-sweep.sh -headroom <report> | -value <report> -log <log> -at <time> | -nodes <body>
+# The documents are the wiped deployment's tofu.auto.tfvars.json, one per cloud it
+# ran in (a destroy keeps them). The script builds
+# products/catalyst/bootstrap/api/cmd/flight-sweep and runs it on the documents, or
+# with the flags given; the answer goes to standard output.
 # Exit codes: 0 nothing was left; 1 leftovers were found; 2 usage error, or the
 # document cannot be read or lacks a key; 3 not measured (the program does not
-# build, the provider has no lister, a listing failed, a DNS name could not be
-# asked, any other exit code).
+# build, a cloud of the deployment's record has no document here, the provider has
+# no lister, a listing failed or could not be read to its last page, a DNS name
+# could not be asked, any other exit code).
 set -uo pipefail
 
 api="$(cd "$(dirname "$0")/.." && pwd)/products/catalyst/bootstrap/api"
 
 code_of() { case "$1" in 0|1|2|3) echo "$1" ;; *) echo 3 ;; esac; }
 
-sweep() { # sweep <variables document>
-  local bin rc
+sweep() { # sweep <variables document>... | <flags of the program>
+  local bin rc doc args=()
+  case "$1" in -*) args=("$@") ;; *) for doc in "$@"; do args+=(-vars "$doc"); done ;; esac
   bin="$(mktemp -d)" || return 3
   if ! (cd "$api" && go build -o "$bin/flight-sweep" ./cmd/flight-sweep) >&2; then
     echo "flight-sweep: not measured: the program does not build" >&2
     rm -rf "$bin"; return 3
   fi
-  "$bin/flight-sweep" -vars "$1"; rc=$?
+  "$bin/flight-sweep" "${args[@]}"; rc=$?
   rm -rf "$bin"
   return "$(code_of "$rc")"
 }
@@ -53,6 +57,6 @@ self_test() {
 
 case "$#:${1:-}" in
   1:--self-test) self_test ;;
-  1:*) sweep "$1" ;;
-  *) echo "usage: $0 <variables document> | --self-test" >&2; exit 2 ;;
+  0:*) echo "usage: $0 <variables document>... | <flags of cmd/flight-sweep> | --self-test" >&2; exit 2 ;;
+  *) sweep "$@" ;;
 esac

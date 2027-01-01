@@ -62,7 +62,7 @@ func (s *InstallationState) Settled() bool { return s.Get().Settled() }
 // look too many is harmless and a restart begins with a look. The record keeps
 // the last look (State, Save) and is the one source of what is owed.
 //
-// It is the one standing loop that goes on after the hand-over (SEC-613): the
+// It goes on after the hand-over (SEC-613), as ArchiveLoop does: the
 // hand-over promised the document to every region, and a region may be out of
 // reach at that hour. It ends when nothing is owed any more, when a wipe is
 // asked for, or when the installation releases the parent.
