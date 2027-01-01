@@ -19,6 +19,7 @@ var mothershipOnly = []string{
 	"GET /api/v1/deployments/{id}/custody",
 	"GET /api/v1/deployments/{id}/kubeconfig",
 	"POST /api/v1/deployments",
+	"POST /api/v1/deployments/{id}/decommissioned",
 	"POST /api/v1/deployments/{id}/mint-handover-token",
 	"POST /api/v1/deployments/{id}/network-registry",
 	"POST /api/v1/deployments/{id}/notification-caller",

@@ -20,7 +20,7 @@ import (
 	"strings"
 )
 
-// tokenAlphabet is the alphabet of the generated k3s tokens and the Keycloak salt: the
+// tokenAlphabet is the alphabet of the generated k3s tokens: the
 // letters and digits of random_password with special = false.
 const tokenAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 

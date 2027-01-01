@@ -199,6 +199,8 @@ on:
       - 'products/chargeback/cmd/chargeback/database.go'
       - 'products/ops-records/internal/judge/fixer.go'
       - 'products/ops-records/internal/judge/token.go'
+      - 'products/ping/README.md'
+      - 'products/ping/blueprint.yaml'
       - 'scripts/chart-tests-pr-matrix.sh'
       - 'scripts/check-agent-installable.sh'
       - 'scripts/check-kube-access-rendered.sh'

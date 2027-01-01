@@ -51,6 +51,8 @@ func NameFree(ctx context.Context, d intent.Deps, idx capability.Index, storefro
 func heldByAnOrder(ctx context.Context, gateway, name string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, nameCheckBudget)
 	defer cancel()
+	// naming-guard: alias — the gateway serves the public name check only at
+	// its legacy path (one-release deprecation); this call moves with it.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		gateway+"/api/tenant/check-slug/"+url.PathEscape(name), nil)
 	if err != nil {

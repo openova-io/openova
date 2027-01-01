@@ -851,6 +851,40 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-cinova",
+    "slug": "cinova",
+    "title": "Cinova",
+    "summary": "The service behind a mobile app for discovering films and series, with search in plain language.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "cinova",
+      "films",
+      "series",
+      "discovery",
+      "mobile"
+    ],
+    "visibility": "unlisted",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-valkey-instance",
+      "bp-axon"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-cluster-autoscaler-aws",
     "slug": "cluster-autoscaler-aws",
     "title": "AWS node autoscaler",
@@ -3308,6 +3342,50 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-ping",
+    "slug": "ping",
+    "title": "Ping",
+    "summary": "Peer-to-peer money transfer settled in USDC on Solana, claimed by a link. Installs on the test network.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "payments",
+      "money-transfer",
+      "usdc",
+      "solana"
+    ],
+    "visibility": "unlisted",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": true
+  },
+  {
     "id": "bp-plane-isolation",
     "slug": "plane-isolation",
     "title": "Plane isolation (per-component default-deny)",
@@ -4800,6 +4878,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/chargeback/blueprint.yaml",
   "platform/cilium-policies/blueprint.yaml",
   "platform/cilium/blueprint.yaml",
+  "platform/cinova/blueprint.yaml",
   "platform/cluster-autoscaler-aws/blueprint.yaml",
   "platform/cluster-autoscaler-hcloud/blueprint.yaml",
   "platform/cnpg-pair/blueprint.yaml",
@@ -4857,6 +4936,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/opentelemetry-operator/blueprint.yaml",
   "platform/opentelemetry/blueprint.yaml",
   "platform/ops-records/blueprint.yaml",
+  "platform/ping/blueprint.yaml",
   "platform/plane-isolation/blueprint.yaml",
   "platform/postgres-managed/blueprint.yaml",
   "platform/postgres/blueprint.yaml",
