@@ -117,7 +117,7 @@ func TestThePinWritersOfThisRepository(t *testing.T) {
 // repository can name.
 func TestTheRunnerRunsEveryWorkflowAToDoLineNames(t *testing.T) {
 	lines := func(name string) map[string]bool {
-		raw, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts/ci-runner", name))
+		raw, err := os.ReadFile(filepath.Clean(filepath.Join(repoRoot(t), "scripts/ci-runner", name)))
 		if err != nil {
 			t.Fatal(err)
 		}
