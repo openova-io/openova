@@ -34,8 +34,10 @@ package handlers
 //     events again (sentAgain).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -55,6 +57,8 @@ type outboxStore interface {
 	WaitingOutgoing(ctx context.Context, organization string) ([]store.Outgoing, error)
 	OrganizationsWaiting(ctx context.Context, cause string) ([]string, error)
 	FinishOutgoing(ctx context.Context, id, outcome string) error
+	MarkWaiting(ctx context.Context) error
+	ForgetOutgoing(ctx context.Context, before time.Time) (int64, error)
 }
 
 // Wake asks RunOutbox to look at the outbox. It holds one notice: a notice that
@@ -313,10 +317,17 @@ func (h *Handler) sentAgain() {
 
 // writeEnd writes the end a row carries to the Job or the provision it ends. It
 // answers false when the end is nobody's news: the launch was refused, or a
-// newer one took its place, and its owner already has the reason.
+// newer one took its place, and its owner already has the reason. A Job that has
+// no record any more has no place for its end: the end is told, and the later
+// events of its Organization do not wait for a record that never comes back.
 func (h *Handler) writeEnd(ctx context.Context, row *store.Outgoing) (bool, error) {
 	if row.Job != nil {
-		return true, h.jobs().UpdateJob(ctx, row.Job.ID, row.Job)
+		err := h.jobs().UpdateJob(ctx, row.Job.ID, row.Job)
+		if errors.Is(err, store.ErrNoJob) {
+			slog.Warn("a job ended and has no record any more: its end is told all the same", "job_id", row.Job.ID, "tenant_id", row.Organization)
+			err = nil
+		}
+		return true, err
 	}
 	if row.Provision == nil {
 		return true, nil
@@ -346,8 +357,10 @@ func (h *Handler) writeEnd(ctx context.Context, row *store.Outgoing) (bool, erro
 }
 
 // RunOutbox sends what waits in the outbox, at once and then at every notice of
-// Wake, until ctx ends. The first look finds what an earlier process left.
+// Wake, until ctx ends. The first look finds what an earlier process left. What
+// is finished long ago is removed beside it (forgetDaily).
 func (h *Handler) RunOutbox(ctx context.Context) {
+	h.forgetDaily(ctx, cmp.Or(h.forgetAfter, forgetFirst))
 	for {
 		for _, k := range h.unkept.take() {
 			h.keep(k)

@@ -1,0 +1,112 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+// addFinished stores finished Jobs and their finished events.
+func addFinished(t *testing.T, s *Store, from, to int) {
+	t.Helper()
+	const batch = 2000
+	now := time.Now().UTC()
+	for ; from < to; from += batch {
+		var jobs []Job
+		var rows []Outgoing
+		for i := from; i < min(from+batch, to); i++ {
+			id := fmt.Sprintf("job-%d", i)
+			jobs = append(jobs, Job{ID: id, TenantID: "org-z", IdempotencyKey: id, Status: "succeeded", CreatedAt: now, UpdatedAt: now})
+			rows = append(rows, Outgoing{ID: "event-" + id, Organization: "org-z", Seq: int64(i), Outcome: OutgoingSent, CreatedAt: now, FinishedAt: now})
+		}
+		_, jobsErr := s.jobs().InsertMany(context.Background(), jobs)
+		_, rowsErr := s.outgoing().InsertMany(context.Background(), rows)
+		if err := errors.Join(jobsErr, rowsErr); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Listing the events that wait takes the same short time among few finished jobs
+// and among many. The two are measured in turn, so that a busy machine slows
+// both, and the fastest list of each counts.
+func TestOutgoing_TheListIsAsFastAmongManyFinishedJobs(t *testing.T) {
+	const few, many = 200, 40000
+	ctx := context.Background()
+	var stores [2]*Store
+	for i, finished := range []int{few, many} {
+		stores[i], _ = newDocuments(t)
+		if err := stores[i].AddOutgoing(ctx, &Outgoing{ID: "waits", Organization: "org-a", Cause: "c"}); err != nil {
+			t.Fatal(err)
+		}
+		addFinished(t, stores[i], 0, finished)
+	}
+	best := [2]time.Duration{time.Hour, time.Hour}
+	for range 40 {
+		for i, s := range stores {
+			start := time.Now()
+			everyone, err := s.OrganizationsWaiting(ctx, "")
+			answers, causeErr := s.OrganizationsWaiting(ctx, "c")
+			rows, rowsErr := s.WaitingOutgoing(ctx, "org-a")
+			best[i] = min(best[i], time.Since(start))
+			if err := errors.Join(err, causeErr, rowsErr); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"org-a"}; !slices.Equal(everyone, want) || !slices.Equal(answers, want) || len(rows) != 1 {
+				t.Fatalf("%v and %v wait with %d events, want org-a with one", everyone, answers, len(rows))
+			}
+		}
+	}
+	t.Logf("the lists take %v among %d finished jobs and %v among %d", best[0], few, best[1], many)
+	if best[1] > 3*best[0]+3*time.Millisecond {
+		t.Errorf("the lists take %v among %d finished jobs and %v among %d: they grow with the finished ones", best[0], few, best[1], many)
+	}
+}
+
+// A row that an earlier version left waiting has no mark. The start finds it.
+func TestOutgoing_ARowOfAnEarlierVersionIsFound(t *testing.T) {
+	s, _ := newDocuments(t)
+	ctx := context.Background()
+	body, err := bson.Marshal(OutgoingBody{Event: []byte("{}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.outgoing().InsertOne(ctx, bson.D{{Key: "_id", Value: "old"}, {Key: "organization", Value: "org-a"},
+		{Key: "seq", Value: int64(1)}, {Key: "waiting", Value: true}, {Key: "body", Value: body}, {Key: "created_at", Value: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureOutboxIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.WaitingOutgoing(ctx, "org-a"); err != nil || len(rows) != 1 {
+		t.Fatalf("%d rows wait (%v), want the old one", len(rows), err)
+	}
+	if err := s.FinishOutgoing(ctx, "old", OutgoingSent); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkWaiting(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := s.OrganizationsWaiting(ctx, ""); err != nil || len(left) != 0 {
+		t.Errorf("%v wait (%v) after the event was sent", left, err)
+	}
+}
+
+// The end of a Job without a record says so each time and leaves no claim.
+func TestUpdateJob_WithoutARecord(t *testing.T) {
+	s, _ := newDocuments(t)
+	ctx := context.Background()
+	for range 2 {
+		if err := s.UpdateJob(ctx, "gone", &Job{ID: "gone", Status: "failed"}); !errors.Is(err, ErrNoJob) {
+			t.Errorf("the end of a job without a record: %v, want ErrNoJob", err)
+		}
+	}
+	if n, err := s.jobClaims().CountDocuments(ctx, bson.D{}); err != nil || n != 0 {
+		t.Errorf("%d claims stay (%v), want none", n, err)
+	}
+}

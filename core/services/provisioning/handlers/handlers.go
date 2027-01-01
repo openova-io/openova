@@ -97,6 +97,9 @@ type Handler struct {
 	Wake Wake
 	// held says that a waiting event could not be sent (outbox.go).
 	held atomic.Bool
+	// forgetAfter is when RunOutbox removes finished records for the first time
+	// (forget.go). Zero: forgetFirst.
+	forgetAfter time.Duration
 	// unkept holds the ends the store has not taken yet (outbox.go).
 	unkept unkept
 }

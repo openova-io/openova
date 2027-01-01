@@ -45,11 +45,14 @@ func openJobFilter(id string) bson.D {
 	}
 }
 
+// ErrNoJob says that a Job has no record (any more).
+var ErrNoJob = errors.New("the job has no record")
+
 // jobIsThere is nil when the Job exists: a write that did not match found it ended.
 func (s *Store) jobIsThere(ctx context.Context, id string) error {
 	j, err := s.GetJob(ctx, id)
 	if err == nil && j == nil {
-		err = fmt.Errorf("store: job %s not found", id)
+		err = fmt.Errorf("store: job %s: %w", id, ErrNoJob)
 	}
 	return err
 }
@@ -67,7 +70,8 @@ func (s *Store) writeOpenJob(ctx context.Context, id string, j *Job) error {
 }
 
 // endJob writes the first end of a Job. The claim holds that end, so a second
-// one that meets it writes the first one too, also when its owner is gone.
+// one that meets it writes the first one too, also when its owner is gone. A Job
+// without a record keeps no claim.
 func (s *Store) endJob(ctx context.Context, id string, j *Job) error {
 	turn := id + "|end"
 	_, err := s.jobClaims().InsertOne(ctx, jobClaim{ID: turn, Turn: turn, At: time.Now().UTC(), Job: j})
@@ -82,10 +86,37 @@ func (s *Store) endJob(ctx context.Context, id string, j *Job) error {
 	if err != nil {
 		return fmt.Errorf("store: end job %s: %w", id, err)
 	}
-	if err := s.writeOpenJob(ctx, id, j); err != nil {
+	written := s.writeOpenJob(ctx, id, j)
+	if written != nil && !errors.Is(written, ErrNoJob) {
+		return written
+	}
+	if err := s.dropClaims(ctx, turn); err != nil {
 		return err
 	}
-	return s.dropClaims(ctx, turn)
+	return written
+}
+
+// RefusedJobPrefix begins the IdempotencyKey of a Job that says a product was
+// refused for good. It is read for as long as its Organization lives
+// (handlers.refusedAtSignup).
+const RefusedJobPrefix = "order-refused-"
+
+// ForgetJobs removes the Jobs that ended before the given time, and says how
+// many. The Jobs named in keep stay, and so does each refusal for good.
+func (s *Store) ForgetJobs(ctx context.Context, before time.Time, keep []string) (int64, error) {
+	if keep == nil {
+		keep = []string{}
+	}
+	res, err := s.jobs().DeleteMany(ctx, bson.D{
+		{Key: "status", Value: bson.D{{Key: "$in", Value: bson.A{"succeeded", "failed"}}}},
+		{Key: "updated_at", Value: bson.D{{Key: "$lt", Value: before}}},
+		{Key: "_id", Value: bson.D{{Key: "$nin", Value: keep}}},
+		{Key: "idempotency_key", Value: bson.D{{Key: "$not", Value: bson.Regex{Pattern: "^" + RefusedJobPrefix}}}},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("store: remove the finished jobs: %w", err)
+	}
+	return res.DeletedCount, nil
 }
 
 // ClaimJob takes an open Job for one attempt: it moves updated_at to now and

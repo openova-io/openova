@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -39,8 +40,10 @@ type Outgoing struct {
 	// Cause is the id of the received event that this one answers, if any. The
 	// received one is acknowledged once no answer to it waits.
 	Cause string `bson:"cause,omitempty"`
-	// Waiting is there until the event was sent, or withdrawn (Outcome).
+	// Waiting is there until the event was sent, or withdrawn (Outcome). Mark is
+	// there as long, and the waiting rows are found by it (waits).
 	Waiting bool   `bson:"waiting,omitempty"`
+	Mark    int64  `bson:"mark,omitempty"`
 	Outcome string `bson:"outcome,omitempty"`
 	// Body is the event and the end it tells. It goes when the row is finished:
 	// what stays is the proof that this was said, without anybody's data.
@@ -65,11 +68,38 @@ const (
 	OutgoingWithdrawn = "withdrawn" // the end it tells was not the end: refused or replaced
 )
 
+// waits is the Mark of a waiting row. FerretDB on PostgreSQL answers a condition
+// from an index only when it is an equality with a whole number above 2^53, and
+// reads the whole collection for every other one, true and a text among them. So
+// the waiting rows are found as fast among a million finished ones as among ten.
+const waits int64 = math.MaxInt64
+
 func (s *Store) outgoing() *mongo.Collection { return s.db.Collection("outgoing_events") }
 
-// EnsureOutboxIndexes creates the index that gives each order number of an
-// Organization once. Safe to call at every start: index creation is idempotent.
+// MarkWaiting gives the waiting rows of an earlier version their Mark.
+func (s *Store) MarkWaiting(ctx context.Context) error {
+	_, err := s.outgoing().UpdateMany(ctx,
+		bson.D{{Key: "waiting", Value: true}, {Key: "mark", Value: bson.D{{Key: "$exists", Value: false}}}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "mark", Value: waits}}}})
+	if err != nil {
+		return fmt.Errorf("store: mark the waiting events: %w", err)
+	}
+	return nil
+}
+
+// EnsureOutboxIndexes creates the index the waiting rows are found by, and the
+// one that gives each order number of an Organization once. Safe to call at
+// every start: index creation is idempotent.
 func (s *Store) EnsureOutboxIndexes(ctx context.Context) error {
+	if _, err := s.outgoing().Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys:    bson.D{{Key: "mark", Value: 1}},
+		Options: options.Index().SetName("waiting_mark"),
+	}); err != nil {
+		return fmt.Errorf("store: ensure outbox indexes: %w", err)
+	}
+	if err := s.MarkWaiting(ctx); err != nil {
+		return err
+	}
 	numbers := mongo.IndexModel{
 		Keys:    bson.D{{Key: "organization", Value: 1}, {Key: "seq", Value: 1}},
 		Options: options.Index().SetName("uniq_organization_seq").SetUnique(true),
@@ -142,7 +172,7 @@ func (s *Store) AddOutgoing(ctx context.Context, o *Outgoing) error {
 	if err != nil {
 		return fmt.Errorf("store: encode the event %s: %w", o.ID, err)
 	}
-	o.Body, o.Waiting, o.CreatedAt = body, true, time.Now().UTC()
+	o.Body, o.Waiting, o.Mark, o.CreatedAt = body, true, waits, time.Now().UTC()
 	for {
 		o.Seq = nextSeq()
 		_, err := s.outgoing().InsertOne(ctx, o)
@@ -174,7 +204,7 @@ func (s *Store) HasOutgoing(ctx context.Context, id string) (bool, error) {
 // WaitingOutgoing returns the waiting events of one Organization in their order.
 func (s *Store) WaitingOutgoing(ctx context.Context, organization string) ([]Outgoing, error) {
 	cursor, err := s.outgoing().Find(ctx,
-		bson.D{{Key: "waiting", Value: true}, {Key: "organization", Value: organization}},
+		bson.D{{Key: "mark", Value: waits}, {Key: "organization", Value: organization}},
 		options.Find().SetSort(bson.D{{Key: "seq", Value: 1}}))
 	if err != nil {
 		return nil, fmt.Errorf("store: list the waiting events of %s: %w", organization, err)
@@ -194,7 +224,7 @@ func (s *Store) WaitingOutgoing(ctx context.Context, organization string) ([]Out
 // OrganizationsWaiting names the Organizations that have a waiting event, each
 // once. With a cause only the answers to that received event count.
 func (s *Store) OrganizationsWaiting(ctx context.Context, cause string) ([]string, error) {
-	filter := bson.D{{Key: "waiting", Value: true}}
+	filter := bson.D{{Key: "mark", Value: waits}}
 	if cause != "" {
 		filter = append(filter, bson.E{Key: "cause", Value: cause})
 	}
@@ -222,10 +252,25 @@ func (s *Store) OrganizationsWaiting(ctx context.Context, cause string) ([]strin
 func (s *Store) FinishOutgoing(ctx context.Context, id, outcome string) error {
 	_, err := s.outgoing().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, bson.D{
 		{Key: "$set", Value: bson.D{{Key: "outcome", Value: outcome}, {Key: "finished_at", Value: time.Now().UTC()}}},
-		{Key: "$unset", Value: bson.D{{Key: "waiting", Value: ""}, {Key: "body", Value: ""}}},
+		{Key: "$unset", Value: bson.D{{Key: "waiting", Value: ""}, {Key: "mark", Value: ""}, {Key: "body", Value: ""}}},
 	})
 	if err != nil {
 		return fmt.Errorf("store: finish the event %s: %w", id, err)
 	}
 	return nil
+}
+
+// ForgetOutgoing removes the events that were finished before the given time and
+// says how many. A waiting one stays, however old it is. Until then a finished
+// row is the proof that its event was told, for a repeated delivery of its
+// cause: before must be older than the broker keeps an event.
+func (s *Store) ForgetOutgoing(ctx context.Context, before time.Time) (int64, error) {
+	res, err := s.outgoing().DeleteMany(ctx, bson.D{
+		{Key: "finished_at", Value: bson.D{{Key: "$lt", Value: before}}},
+		{Key: "waiting", Value: bson.D{{Key: "$ne", Value: true}}},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("store: remove the finished events: %w", err)
+	}
+	return res.DeletedCount, nil
 }
