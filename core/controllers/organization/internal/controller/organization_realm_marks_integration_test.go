@@ -299,7 +299,11 @@ func TestIntegrationNobodyIsLockedOut(t *testing.T) {
 		t.Errorf("the last owner has another account: %s, was %s", got.ID, owner.ID)
 	}
 	next.Members[0].Email = itLeaver
-	e.ensure(next)
+	// The customer's account is off still, and the pass names it.
+	var open *RealmOpenError
+	if _, err := e.realms.EnsureRealm(e.ctx, next); !errors.As(err, &open) || !strings.Contains(err.Error(), switchedOffAttribute) {
+		t.Errorf("EnsureRealm with an owner who gets in: %v, want the account that waits", err)
+	}
 	if got, members := e.groupsOf(slug), map[string]string{itLeaver: realmGroupAdmins}; !maps.Equal(got, members) {
 		t.Errorf("the member groups hold %v, want %v", got, members)
 	}
