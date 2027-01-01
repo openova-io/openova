@@ -85,7 +85,7 @@ func (p *Promoter) log() *slog.Logger {
 	return slog.Default()
 }
 
-func (p *Promoter) scope() gitwrite.Scope { return gitwrite.FleetRendered(p.FQDN) }
+func (p *Promoter) scope() gitwrite.Scope { return gitwrite.ContinuumFleet(p.FQDN) }
 
 // git is the Git server of a region of the Sovereign; a region outside it
 // (a mistyped value, a stale lease holder) has none.

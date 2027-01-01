@@ -19,8 +19,9 @@
 #      reflection annotations that name its namespace (by name, by expression,
 #      by an empty list) case 1 finds it; with another namespace it does not;
 #   3. where the live catalyst-gitea-token exists, no render holds that Secret,
-#      so Helm never deletes it. A current one needs no Job; one without its
-#      token, or with a missing or old key, gets the Job that patches it.
+#      so Helm never deletes it. A current one needs no Job; one without one
+#      of its two tokens, or with a missing or old key, gets the Job that
+#      patches it.
 #
 # helm template has no cluster, so the lookups of gitea/gitea-admin-secret and of
 # the live token are answered by a fake, as in gitea-admin-secret-reader-only.sh.
@@ -118,11 +119,12 @@ expect() { # <what> <expected> [data of the live token]
 url="$(yq e -N 'select(.kind == "Secret" and .metadata.name == "catalyst-gitea-token") | .data.url' "$tmp/r.yaml")"
 admin="admin-username: $user, admin-password: $password"
 expect "no live token" "Job Secret"
-expect "a current live token" "" "data: {url: $url, token: bGl2ZQ==, $admin}"
-expect "a live token without the admin keys" "Job" "data: {url: $url, token: bGl2ZQ==}"
-expect "a live token with an old admin password" "Job" "data: {url: $url, token: bGl2ZQ==, admin-username: $user, admin-password: b2xk}"
-expect "a live token with an old url" "Job" "data: {url: b2xk, token: bGl2ZQ==, $admin}"
-expect "a live Secret with an empty token" "Job" "data: {url: $url, token: \"\", $admin}"
+expect "a current live token" "" "data: {url: $url, token: bGl2ZQ==, continuum-token: cm9ib3Q=, $admin}"
+expect "a live token without the admin keys" "Job" "data: {url: $url, token: bGl2ZQ==, continuum-token: cm9ib3Q=}"
+expect "a live token with an old admin password" "Job" "data: {url: $url, token: bGl2ZQ==, continuum-token: cm9ib3Q=, admin-username: $user, admin-password: b2xk}"
+expect "a live token with an old url" "Job" "data: {url: b2xk, token: bGl2ZQ==, continuum-token: cm9ib3Q=, $admin}"
+expect "a live Secret with an empty token" "Job" "data: {url: $url, token: \"\", continuum-token: cm9ib3Q=, $admin}"
+expect "a live Secret without Continuum's token" "Job" "data: {url: $url, token: bGl2ZQ==, $admin}"
 expect "a live Secret without data" "Job" "metadata: {name: catalyst-gitea-token}"
 
 echo "[hook-secret-not-its-own-copy] PASS"

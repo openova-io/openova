@@ -4926,8 +4926,8 @@ spec:
   version: 1.1.15
   card:
     title: Valkey
-    summary: "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. Replication via REPLICAOF (per-Application choice — see docs/SRE.md §2.5). "
-    description: "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. Replication via REPLICAOF (per-Application choice — see docs/SRE.md §2.5). "
+    summary: "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. One server in one region, without a replica and without failover: while it restarts, the cache does not answer."
+    description: "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. One server in one region, without a replica and without failover: while it restarts, the cache does not answer."
     icon: valkey.svg
   visibility: unlisted
   class: data-service
@@ -4970,6 +4970,79 @@ spec:
     visibility: private
     launchDefault: false
     ssoEnabled: false
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-valkey-instance
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  card:
+    title: Valkey
+    summary: A Valkey server of your own, for caches, sessions, queues and rate limits. It speaks the Redis protocol and is reached only from your own namespace, with a password.
+    description: "One Valkey server with one address. Profile cache keeps data in memory only and evicts the least recently used keys when it is full. Profile durable writes an append-only file each second to a volume and refuses writes when it is full. There is no replica and no failover: when the server's machine is lost, profile cache starts empty, and profile durable starts again from its volume, which a storage class that is local to a machine keeps on that machine."
+    icon: valkey.svg
+    license: BSD-3-Clause
+    tags: [valkey, redis, cache, data]
+    docs: https://valkey.io/docs/
+  visibility: unlisted
+  class: data-service
+  lifecycle: experimental
+  configSchema:
+    type: object
+    properties:
+      profile:
+        type: string
+        enum: [cache, durable]
+        default: cache
+        description: "cache = in memory only, the least recently used keys are evicted when\nit is full. durable = an append-only file on a volume, writes are\nrefused when it is full. Choose it at the order: it cannot be changed\nlater.\n"
+      maxmemoryMiB:
+        type: integer
+        minimum: 0
+        default: 0
+        description: "How much data the server holds, in MiB. 0 takes the default of the\nprofile: 192 for cache, 1024 for durable. The smallest other value\nis 48.\n"
+      volume:
+        type: object
+        properties:
+          size:
+            type: string
+            default: 5Gi
+            description: "Size of the volume of profile durable. Give it at least three\ntimes the memory: the append-only file grows before it is\nrewritten.\n"
+  placementSchema:
+    modes: [singleton]
+    default: singleton
+  manifests:
+    chart: bp-valkey-instance
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-valkey-instance
+    version: 0.1.0
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A]
+          roles:
+            A: singleton
+  multiInstance:
+    enabled: true
+    maxPerOrg: 0
+    namingTemplate: "{{ "{{" }}.AppName{{ "}}" }}-{{ "{{" }}.InstanceID{{ "}}" }}"
+    isolationLevel: namespace
+  endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
