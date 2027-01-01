@@ -58,10 +58,12 @@ type Deps struct {
 	// virtual-machine). Nil refuses the create of a virtual machine and an edit that changes its flavor,
 	// with 503 intent-not-configured; an edit that keeps the flavor reads no profile.
 	MachineFlavors func(ctx context.Context) ([]string, error)
-	// EndSessions ends every session a person holds (email address or the sign-in server's subject). The
-	// committed change or revoke of a grant calls it. It has no error to give: the grant is changed by
-	// then, so it tries again by itself. Nil ends none.
-	EndSessions func(ctx context.Context, person string)
+	// EndSessions begins to end every session a person holds (email address or the sign-in server's
+	// subject), before a change or revoke of the person's grant is committed. An error refuses the
+	// change: nothing would end the sessions. settle says how the commit went: made ends the sessions,
+	// else they stay. Without settle they end too, for nobody can say that the right still stands. Nil
+	// ends none.
+	EndSessions func(ctx context.Context, person string) (settle func(ctx context.Context, made bool), err error)
 	// Committed, when set, is called once for a change that Submit committed:
 	// straight after the commit and before the wait for the cluster, so that
 	// a record of the change does not depend on that wait. It is not called
