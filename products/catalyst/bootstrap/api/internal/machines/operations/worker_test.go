@@ -272,7 +272,7 @@ func TestWorkerJoinsAndIsReadyOnlyFromWhatWasRead(t *testing.T) {
 		t.Fatalf("%d Jobs and %d join secrets while the machine is checked, want 1 and 0", n, w.g.made)
 	}
 	args := strings.Join(w.job(runner.TaskWorkerCheck).Spec.Template.Spec.Containers[0].Args, "\n")
-	for _, want := range []string{`"node":"worker-a"`, `"servers":["10.0.0.1:6443"]`, `"k3sVersion":"` + strings.ReplaceAll(workerK3s, "+", `+`) + `"`, `"registryHost":"registry.alpha.example.org"`, `"uid":"uid-worker-a"`} {
+	for _, want := range []string{`"node":"worker-a"`, `"servers":["10.0.0.1:6443"]`, `"k3sVersion":"` + strings.ReplaceAll(workerK3s, "+", `+`) + `"`, `"registryHost":"registry.alpha.example.org"`, `"nodeArtifacts":"node-artifacts"`, `"uid":"uid-worker-a"`} {
 		if !strings.Contains(args, want) {
 			t.Errorf("the check has no %s in its arguments:\n%s", want, args)
 		}

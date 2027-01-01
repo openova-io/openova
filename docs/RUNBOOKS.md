@@ -2063,7 +2063,7 @@ An owner's machine, a bare-metal server of another processor architecture for ex
 **Before the order**
 
 - Ubuntu 22.04 or 24.04 with systemd and cgroup v2, `x86_64` or `aarch64`, at least 2 processors, 3500 MiB of memory and 30 GiB free under `/var/lib`, and never a node of another cluster.
-- The machine reaches a server of the cluster on port 6443, the Sovereign's registry and the release of K3s on `github.com`; the nodes and the machine reach each other on the ports of the cluster's network. The platform opens no firewall for it.
+- The machine reaches a server of the cluster on port 6443, the Sovereign's registry, which gives it the installer of K3s as it does to every node, and the release of K3s on `github.com`, which has the program; the nodes and the machine reach each other on the ports of the cluster's network. The platform opens no firewall for it.
 - In a Sovereign of two regions the order stands in the folder of both. Each region has its own SSH authority, and the machine trusts the one of the region it shall work in; the other region says that it cannot log in. A machine that trusts both works in the region that claims it first, and the other says `BelongsToAnotherCluster`.
 
 **Order and remove.** In the console, **Machine operations**, tab **Workers**: add a worker with the name its Node gets and the machine in `machineRef`. The file goes into Git and Flux makes the object. **Remove** there takes the machine out again. Do not delete the object or the Node by hand.

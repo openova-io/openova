@@ -75,6 +75,9 @@ type WorkerPlan struct {
 	// file /etc/rancher/k3s/registries.yaml of every node.
 	RegistryHost string `json:"registryHost,omitempty"`
 	Registries   []byte `json:"registries,omitempty"`
+	// NodeArtifacts is the path of the node artifacts in that registry; the
+	// installer of K3s is one of them (installer).
+	NodeArtifacts string `json:"nodeArtifacts,omitempty"`
 	// SecretVersion is the version of the entry WorkerSecret names (worker-join).
 	SecretVersion int64 `json:"secretVersion,omitempty"`
 }
@@ -84,6 +87,7 @@ var (
 	uidRE       = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 	k3sRE       = regexp.MustCompile(`^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\+k3s[0-9]{1,3}$`)
 	hostRE      = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*(:[0-9]{1,5})?$`)
+	pathRE      = regexp.MustCompile(`^[a-z0-9]([-._a-z0-9]*[a-z0-9])?(/[a-z0-9]([-._a-z0-9]*[a-z0-9])?)*$`)
 	// joinSecretRE is a bootstrap token behind the hash of the cluster's CA. A
 	// token of any other form, the lasting token of the cluster's own agents
 	// among them, is never written to a machine.
@@ -137,6 +141,9 @@ func parseWorker(c *Config, plan string, bad func(string, ...any)) {
 	if !hostRE.MatchString(p.RegistryHost) {
 		bad("--worker: registryHost must be a host")
 	}
+	if !pathRE.MatchString(p.NodeArtifacts) {
+		bad("--worker: nodeArtifacts must be a path in the registry")
+	}
 	if len(p.Registries) == 0 {
 		bad("--worker: registries is empty")
 	}
@@ -157,7 +164,6 @@ const (
 	workerBinDir   = "/usr/local/bin"
 	workerUnit     = "/etc/systemd/system/k3s-agent.service"
 	releaseAddress = "https://github.com/k3s-io/k3s/releases/download/"
-	sourceAddress  = "https://raw.githubusercontent.com/k3s-io/k3s/"
 )
 
 // workerTraces are what K3s, a kubelet and the cluster network leave on a disk.
@@ -413,7 +419,27 @@ func reachWorker(m rootShell, p WorkerPlan, facts *runresult.Worker) (*runresult
 	if code("-L", releaseAddress+url.PathEscape(p.K3sVersion)+"/sha256sum-"+facts.Architecture+".txt") != "200" {
 		return nil, notFit(facts, ReasonNoRelease, "the machine does not reach the release %s of K3s, which every node installs from", p.K3sVersion)
 	}
+	if _, err := m.run(installer(p), ""); err != nil {
+		return nil, notFit(facts, ReasonNoRelease, "the machine does not read the installer of K3s %s in the Sovereign's registry %s", p.K3sVersion, p.RegistryHost)
+	}
 	return facts, nil
+}
+
+// installer is the command that reads the installer of K3s in the Sovereign's
+// own registry, as a node of a pool does at its first boot: with the anonymous
+// pull token when the registry asks for one. It leaves the address in $u, the
+// SHA-256 of the one layer in $d and the options of curl in get, writes nothing
+// and ends with an error when there is no such artifact.
+func installer(p WorkerPlan) string {
+	repository := p.NodeArtifacts + "/k3s-install"
+	return "u=" + shellWord("https://"+p.RegistryHost+"/v2/"+repository) + " r=" + shellWord(repository) +
+		" t=" + shellWord(strings.ReplaceAll(p.K3sVersion, "+", "-")) + `
+a=$(curl -sS -m 30 -I "$u/manifests/$t" | sed -n 's/.*realm="\([^"]*\)",service="\([^"]*\)".*/\1?service=\2/p')
+k=
+if test -n "$a"; then k=$(curl -fsS -m 30 "$a&scope=repository:$r:pull" | sed -n 's/.*"token": *"\([^"]*\).*/\1/p'); fi
+get() { curl -fsSL -m 120 ${k:+-H} ${k:+"Authorization: Bearer $k"} "$@"; }
+d=$(get -H 'Accept: application/vnd.oci.image.manifest.v1+json' "$u/manifests/$t" | grep -o 'sha256:[0-9a-f]*' | tail -n 1 | cut -c8-)
+test -n "$d"`
 }
 
 // joinWorker checks the machine again and makes it an agent of the cluster. The
@@ -445,8 +471,8 @@ func joinWorker(ctx context.Context, m rootShell, cfg Config, env Env) taskResul
 		write("Write the registry settings of every node", workerK3sDir+"/registries.yaml", "0644", string(cfg.Worker.Registries)),
 		write("Write the settings of the agent", workerK3sDir+"/config.yaml", "0600", settings),
 		write("Write the join secret", workerSecret, "0600", secret+"\n"),
-		{name: "Fetch the installer of the release", command: "curl -fsSL -m 120 -o " + workerInstall + " " +
-			shellWord(sourceAddress+url.PathEscape(cfg.Worker.K3sVersion)+"/install.sh")},
+		{name: "Fetch the installer of the release", command: installer(cfg.Worker) + " && get -o " + workerInstall +
+			" \"$u/blobs/sha256:$d\" && echo \"$d  " + workerInstall + "\" | sha256sum -c - >/dev/null"},
 		// The installer fetches the binary and compares it with the checksum of its release.
 		{name: "Install and start the agent", command: "INSTALL_K3S_VERSION=" + shellWord(cfg.Worker.K3sVersion) +
 			" INSTALL_K3S_FORCE_RESTART=true INSTALL_K3S_EXEC=agent sh " + workerInstall},

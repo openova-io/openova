@@ -379,7 +379,7 @@ func (p *workerPass) plan(ctx context.Context) (plan runner.WorkerPlan, reason, 
 	if v.Consume != "local" {
 		return plan, WorkerReasonRegistry, "the nodes of the Sovereign do not take their images from its own registry yet; a machine joins after they do", nil
 	}
-	plan.RegistryHost = v.LocalRegistryHost
+	plan.RegistryHost, plan.NodeArtifacts = v.LocalRegistryHost, v.PathNodeArtifacts
 	if plan.Registries, err = v.RegistriesYAML("", p.HostedRewrites); err != nil {
 		return plan, "", "", fmt.Errorf("make the registry settings of a node: %w", err)
 	}

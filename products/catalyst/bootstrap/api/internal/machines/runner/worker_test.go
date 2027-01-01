@@ -64,10 +64,23 @@ func newStandIn(t *testing.T) *standIn {
 		"ip": "exit 1", "sysctl": "test -f \"$3\"", "id": "grep -q \"$2\" " + s.root + "/etc/passwd-of-the-stand-in",
 		"userdel":   "rm -f " + s.root + "/etc/passwd-of-the-stand-in",
 		"systemctl": "case \"$1\" in is-active) test -f " + s.root + "/active;; disable) rm -f " + s.root + "/active;; esac",
-		// curl answers the addresses that stand in the file reach, and writes the
-		// installer of K3s, which makes what the real one leaves on a disk.
+		// curl answers the addresses that stand in the file reach. The registry
+		// gives its manifest and the installer of K3s, which makes what the real
+		// one leaves on a disk, only for the pull token of its own realm.
 		"curl": `out=; code=0; for a in "$@"; do case "$last" in -o) out=$a;; esac; last=$a; done
-if test "$out" != /dev/null; then cp ` + s.root + `/installer "$out"; exit; fi
+case "$last" in
+https://harbor.t99.omani.works/token\?service=harbor-registry\&scope=repository:node-artifacts/k3s-install:pull) echo '{"token":"anonymous-pull"}'; exit;;
+https://harbor.t99.omani.works/v2/node-artifacts/k3s-install/*)
+  case "$*" in *"Authorization: Bearer anonymous-pull"*) ;; *)
+    echo 'www-authenticate: Bearer realm="https://harbor.t99.omani.works/token",service="harbor-registry"'
+    case "$*" in *-I*) exit;; *) exit 22;; esac;; esac
+  sum=$(sha256sum ` + s.root + `/installer | cut -d' ' -f1)
+  case "$last" in
+  */manifests/v1.35.10-k3s1) test -s ` + s.root + `/installer || exit 22
+    echo "{\"config\":{\"digest\":\"sha256:0000\"},\"layers\":[{\"digest\":\"sha256:$sum\"}]}"; exit;;
+  */blobs/sha256:$sum) cat ` + s.root + `/installer ` + s.root + `/added > "$out" 2>/dev/null; exit 0;;
+  esac; exit 22;;
+esac
 grep -qxF "$last" ` + s.root + `/reach && printf 200 || { printf 000; exit 7; }`,
 	} {
 		must(t, os.WriteFile(filepath.Join(s.bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o750)) //nolint:gosec // G306: a stand-in program
@@ -153,7 +166,7 @@ func workerSetup(t *testing.T, task string) (Config, Env, *fakeBao, *standIn) {
 	cfg, env, _, bao, m := factsSetup(t)
 	cfg.Task, cfg.PinnedHostKeys = task, []runresult.HostKey{m.pin()}
 	cfg.Worker = WorkerPlan{UID: testUID, Node: "arm-1", Servers: []string{"10.0.0.10:6443", "10.0.0.11:6443"},
-		K3sVersion: "v1.35.10+k3s1", RegistryHost: "harbor.t99.omani.works", Registries: []byte("mirrors: {}\n"), SecretVersion: 3}
+		K3sVersion: "v1.35.10+k3s1", RegistryHost: "harbor.t99.omani.works", NodeArtifacts: "node-artifacts", Registries: []byte("mirrors: {}\n"), SecretVersion: 3}
 	bao.join, bao.joinAt = map[string]string{"token": testSecret}, "3"
 	s := newStandIn(t)
 	m.handle(s.exec)
@@ -191,6 +204,7 @@ func TestWorkerThatDoesNotFitIsRefusedWithNothingChanged(t *testing.T) {
 		{"no way to the cluster", "reach", "https://harbor.t99.omani.works/v2/\n", ReasonNoWay},
 		{"no way to the registry", "reach", "https://10.0.0.10:6443/cacerts\n", ReasonNoRegistry},
 		{"no way to the release", "reach", "https://10.0.0.10:6443/cacerts\nhttps://harbor.t99.omani.works/v2/\n", ReasonNoRelease},
+		{"no installer in the registry", "installer", "", ReasonNoRelease},
 	} {
 		for _, task := range []string{TaskWorkerCheck, TaskWorkerJoin} {
 			t.Run(c.name+"/"+task, func(t *testing.T) {
@@ -235,6 +249,19 @@ func TestWorkerJoinsWithTheSettingsOfEveryNodeAndShowsNoSecret(t *testing.T) {
 	must(t, err)
 	if secret := testSecret[len(testSecret)-23:]; strings.Contains(s.sent(), secret) || strings.Contains(string(out), secret) {
 		t.Error("the join secret stands on a command line or in the result document")
+	}
+}
+
+// An installer that is not the one the registry's manifest names never runs.
+func TestWorkerJoinRunsOnlyTheInstallerOfTheRegistry(t *testing.T) {
+	cfg, env, _, s := workerSetup(t, TaskWorkerJoin)
+	s.put("added", "echo changed on the way\n")
+	doc := runFacts(t, cfg, env)
+	if doc.Outcome == runresult.Succeeded || !strings.Contains(doc.Message, "Fetch the installer") {
+		t.Fatalf("document %+v", doc)
+	}
+	if strings.Contains(s.sent(), "INSTALL_K3S_EXEC") {
+		t.Error("an installer with another checksum ran")
 	}
 }
 
@@ -376,7 +403,7 @@ func TestWorkerNeedsAPinnedHostKeyAndTheMachineOfTheInventory(t *testing.T) {
 
 func TestWorkerArguments(t *testing.T) {
 	plan := WorkerPlan{UID: testUID, Node: "arm-1", Servers: []string{"10.0.0.11:6443"}, K3sVersion: "v1.35.10+k3s1",
-		RegistryHost: "harbor.t99.omani.works", Registries: []byte("x"), SecretVersion: 1}
+		RegistryHost: "harbor.t99.omani.works", NodeArtifacts: "node-artifacts", Registries: []byte("x"), SecretVersion: 1}
 	args := func(task string, change func(*WorkerPlan)) []string {
 		p := plan
 		p.Servers = slices.Clone(plan.Servers)
@@ -398,6 +425,7 @@ func TestWorkerArguments(t *testing.T) {
 		"uid": func(p *WorkerPlan) { p.UID = "x" }, "node": func(p *WorkerPlan) { p.Node = "a;b" },
 		"server": func(p *WorkerPlan) { p.Servers[0] = "api.example.test:6443" }, "no server": func(p *WorkerPlan) { p.Servers = nil },
 		"version": func(p *WorkerPlan) { p.K3sVersion = "latest" }, "registry": func(p *WorkerPlan) { p.RegistryHost = "a b" },
+		"artifacts":  func(p *WorkerPlan) { p.NodeArtifacts = "a b" },
 		"registries": func(p *WorkerPlan) { p.Registries = nil }, "secret": func(p *WorkerPlan) { p.SecretVersion = 0 },
 	} {
 		if _, err := ParseArgs(args(TaskWorkerJoin, change)); err == nil {
