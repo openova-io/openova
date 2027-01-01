@@ -30,7 +30,8 @@ func TestMatchAccount(t *testing.T) {
 		{"the own account", 200, own, providers.Made{Resources: arn("111122223333")}, "fits"},
 		{"another account, also with the kept key", 200, own, providers.Made{Resources: arn("444455556666"), Access: same}, "refused"},
 		{"no arn, the kept key", 200, own, providers.Made{Access: same}, "fits"},
-		{"no arn, another key", 200, own, providers.Made{}, "refused"},
+		{"no arn, another key", 200, own, providers.Made{Access: map[string]string{credAccessKey: "KEPT"}}, "refused"},
+		{"no arn and no key kept", 200, own, providers.Made{}, "untold"},
 		{"a key the cloud refuses", 403, "", providers.Made{Resources: arn("111122223333")}, "refused"},
 		{"no account named", 200, "<x/>", providers.Made{Resources: arn("111122223333")}, "unknown"},
 		{"5xx", 503, "", providers.Made{Resources: arn("111122223333")}, "unknown"},
@@ -47,7 +48,9 @@ func TestMatchAccount(t *testing.T) {
 			err := p.MatchAccount(context.Background(), fixtureCreds(), tc.made)
 			var fe *providers.FieldError
 			got := "fits"
-			if errors.As(err, &fe) {
+			if errors.Is(err, providers.ErrAccountNotRecorded) {
+				got = "untold"
+			} else if errors.As(err, &fe) {
 				got = "refused"
 			} else if err != nil {
 				got = "unknown"

@@ -42,12 +42,19 @@ func noEnd() error { return nil }
 func preflightOn(t *testing.T, c *natCloud) (addresses []string, msgs []string, err error) {
 	t.Helper()
 	serveNAT(t, c)
+	return preflightAgain(t, context.Background())
+}
+
+// preflightAgain runs the pre-flight under ctx on the fake already served: a
+// second try of the same installation, with the same learned blocklist.
+func preflightAgain(t *testing.T, ctx context.Context) (addresses []string, msgs []string, err error) {
+	t.Helper()
 	origQuota := vpcQuota
 	t.Cleanup(func() { vpcQuota = origQuota })
 	vpcQuota = func(*Provider, context.Context, hwCreds, string) (int, int, error) { return 0, 5, nil }
 	in := preflightInput(nil, 0, func(m string) { msgs = append(msgs, m) })
 	in.Spec = natSpec
-	res, err := New().Preflight(context.Background(), in)
+	res, err := New().Preflight(ctx, in)
 	for _, i := range res.Imports {
 		addresses = append(addresses, i.Address+"="+i.Label)
 	}
@@ -100,7 +107,8 @@ func TestPreflight_WaitsForTheFourthAddressAndKeepsTheFirstThree(t *testing.T) {
 }
 
 // CLD-605: an address that never comes ends the installation after the stated
-// number of tries with the cloud's own words, and leaves no address behind.
+// number of tries with the cloud's own words. CLD-608: the three it has stay
+// with it, and a second try goes on with them.
 func TestPreflight_AnAddressThatNeverComesEndsWithTheCloudsWords(t *testing.T) {
 	c := newNATCloud(t, "203.0.113.24", "203.0.113.25", "203.0.113.26")
 	c.refuse = func(i int) (int, string) {
@@ -117,8 +125,13 @@ func TestPreflight_AnAddressThatNeverComesEndsWithTheCloudsWords(t *testing.T) {
 	if len(c.asked) != 3+provisioner.MaxTries || len(*pauses) != provisioner.MaxTries-1 {
 		t.Errorf("%d requests, %d pauses; want %d and %d", len(c.asked), len(*pauses), 3+provisioner.MaxTries, provisioner.MaxTries-1)
 	}
-	if len(c.eips) != 1 {
-		t.Errorf("%d EIPs left; want only the bastion's", len(c.eips))
+	if len(c.eips) != 4 || len(c.released) != 0 {
+		t.Errorf("%d EIPs left, released %q; want the bastion's and the three chosen", len(c.eips), c.released)
+	}
+	c.refuse, c.pool = nil, []string{"203.0.113.27"}
+	got, msgs, err = preflightAgain(t, context.Background())
+	if err != nil || len(got) != 4 || len(c.eips) != 5 || len(c.released) != 0 {
+		t.Errorf("second try: imports %q, %v, %d EIPs, released %q; want the three and one new (progress %q)", got, err, len(c.eips), c.released, msgs)
 	}
 }
 
@@ -292,5 +305,133 @@ func TestPreflight_ARunThatEndedAsksForNothingMore(t *testing.T) {
 	}
 	if len(c.asked) != 4 || len(c.released) != 3 || len(c.eips) != 1 {
 		t.Errorf("%d requests, released %q, %d EIPs left; want 4, the three chosen and the bastion's", len(c.asked), c.released, len(c.eips))
+	}
+}
+
+// soldOutFrom refuses every request from number i on with the sold-out answer.
+func soldOutFrom(i int) func(int) (int, string) {
+	return func(n int) (int, string) {
+		if n >= i {
+			return http.StatusConflict, soldOutAnswer
+		}
+		return 0, ""
+	}
+}
+
+// CLD-608: while the cloud's pool is empty a refused address stays with the
+// installation, through the wait and through a wait that ends without one. The
+// second try holds it from the start, imports it nowhere, gives the next EIP a
+// number of its own, and releases it once every EIP has a better one.
+func TestPreflight_AnEmptyPoolKeepsTheRefusedAddressForTheSecondTry(t *testing.T) {
+	const bad = "203.0.113.48"
+	c := newNATCloud(t, bad, "203.0.113.24")
+	c.refuse = soldOutFrom(3)
+	serveNAT(t, c)
+	t.Setenv("CATALYST_HUAWEI_NAT_EIP_BLOCKLIST", bad)
+	recordPauses(t, func() error {
+		if len(c.released) != 0 {
+			t.Errorf("released %q during the wait; want nothing", c.released)
+		}
+		return nil
+	})
+	got, msgs, err := preflightAgain(t, context.Background())
+	if err == nil || len(got) != 0 || len(c.released) != 0 || len(c.eips) != 3 {
+		t.Fatalf("imports %q, %v, released %q, %d EIPs; want the cloud's answer and both addresses kept", got, err, c.released, len(c.eips))
+	}
+	if last := msgs[len(msgs)-1]; !strings.Contains(last, "the 2 public addresses this installation holds stay with it") {
+		t.Errorf("last line %q does not say what stays", last)
+	}
+
+	// The list knows the address by what the first try learned.
+	t.Setenv("CATALYST_HUAWEI_NAT_EIP_BLOCKLIST", "")
+	c.refuse, c.asked = nil, nil
+	c.pool = []string{"203.0.113.25", "203.0.113.26", "203.0.113.27"}
+	got, msgs, err = preflightAgain(t, context.Background())
+	if err != nil || len(got) != 4 || strings.Contains(strings.Join(got, " "), bad) {
+		t.Fatalf("second try: imports %q, %v; want four and not %s (progress %q)", got, err, bad, msgs)
+	}
+	if !reflect.DeepEqual(c.released, []string{bad}) || len(c.eips) != 5 {
+		t.Errorf("second try: released %q, %d EIPs left; want the refused one alone released", c.released, len(c.eips))
+	}
+	for _, name := range c.asked {
+		if name == natPrefix+"-"+natSpec.Regions[0].Code+"-cp1-preflight-1" {
+			t.Errorf("a new EIP was asked for under the name of the one held: %q", c.asked)
+		}
+	}
+}
+
+// The second try finds the pool still empty: the leftover that must not be used
+// again is neither used nor released.
+func TestPreflight_ALeftoverOnTheListIsKeptWhileThePoolIsEmpty(t *testing.T) {
+	const bad = "203.0.113.48"
+	c := newNATCloud(t)
+	name := natPrefix + "-" + natSpec.Regions[0].Code + "-cp1-preflight-1"
+	c.eips["left"] = rawPublicIP{ID: "left", Address: bad, Status: "DOWN", BandwidthName: name}
+	c.order = append(c.order, "left")
+	c.refuse = soldOutFrom(1)
+	recordPauses(t, noEnd)
+	serveNAT(t, c)
+	t.Setenv("CATALYST_HUAWEI_NAT_EIP_BLOCKLIST", bad)
+	got, _, err := preflightAgain(t, context.Background())
+	if err == nil || len(got) != 0 || len(c.released) != 0 || len(c.eips) != 2 {
+		t.Errorf("imports %q, %v, released %q, %d EIPs; want the leftover kept and unused", got, err, c.released, len(c.eips))
+	}
+	// A failure that is no want of an address leaves it where it was too.
+	c.asked, c.pool = nil, []string{"203.0.113.24"}
+	c.refuse = func(i int) (int, string) {
+		if i >= 2 {
+			return http.StatusForbidden, `{"code":"VPC.0010"}`
+		}
+		return 0, ""
+	}
+	got, _, err = preflightAgain(t, context.Background())
+	if err != nil || len(got) != 0 || !reflect.DeepEqual(c.released, []string{"203.0.113.24"}) {
+		t.Errorf("imports %q, %v, released %q; want what this try drew released and the leftover kept", got, err, c.released)
+	}
+}
+
+// Another failure after the pool was empty gives nothing back to the pool:
+// OpenTofu goes on with the chosen ones.
+func TestPreflight_AFailureAfterAnEmptyPoolKeepsTheChosen(t *testing.T) {
+	c := newNATCloud(t, "203.0.113.24")
+	c.refuse = func(i int) (int, string) {
+		switch i {
+		case 1:
+			return 0, ""
+		case 2:
+			return http.StatusConflict, soldOutAnswer
+		}
+		return http.StatusForbidden, `{"code":"VPC.0010"}`
+	}
+	recordPauses(t, noEnd)
+	got, msgs, err := preflightOn(t, c)
+	if err != nil || len(got) != 1 || len(c.released) != 0 {
+		t.Errorf("imports %q, %v, released %q; want the one chosen (progress %q)", got, err, c.released, msgs)
+	}
+}
+
+// A run with a budget of nothing asks once and keeps what it has; a run whose
+// time ends during the wait keeps it too, where a wipe's end releases it
+// (TestPreflight_ARunThatEndedAsksForNothingMore).
+func TestPreflight_ARunOutOfTimeKeepsItsAddresses(t *testing.T) {
+	now := time.Now()
+	short, cancel := context.WithDeadline(context.Background(), now.Add(2*time.Minute))
+	defer cancel()
+	c := newNATCloud(t, "203.0.113.24")
+	c.refuse = soldOutFrom(2)
+	pauses := recordPauses(t, noEnd)
+	serveNAT(t, c)
+	got, _, err := preflightAgain(t, provisioner.WithWaitBudget(short, now))
+	if err == nil || !strings.Contains(err.Error(), "VPC.0532") || len(got) != 0 || len(*pauses) != 0 || len(c.asked) != 2 || len(c.eips) != 2 || len(c.released) != 0 {
+		t.Errorf("no budget: imports %q, %v, pauses %v, %d requests, %d EIPs, released %q; want the cloud's words at once and the one kept", got, err, *pauses, len(c.asked), len(c.eips), c.released)
+	}
+
+	c = newNATCloud(t, "203.0.113.24")
+	c.refuse = soldOutFrom(2)
+	serveNAT(t, c)
+	recordPauses(t, func() error { return context.DeadlineExceeded })
+	_, _, err = preflightAgain(t, context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) || len(c.eips) != 2 || len(c.released) != 0 {
+		t.Errorf("the time ended: %v, %d EIPs, released %q; want the one kept", err, len(c.eips), c.released)
 	}
 }

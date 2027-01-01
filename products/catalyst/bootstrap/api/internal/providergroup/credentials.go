@@ -23,6 +23,10 @@ func IsSetting(key string) bool {
 	return false
 }
 
+// OpensNothing reports whether key, a setting or the region of the object
+// store, opens no account: it says nothing about whose an access is.
+func OpensNothing(key string) bool { return IsSetting(key) || key == "object_storage_region" }
+
 // Credentials resolves the credentials of an existing deployment of
 // provider name (a wipe, the janitor), key by key, the first non-blank value
 // winning:
@@ -31,9 +35,14 @@ func IsSetting(key string) bool {
 //  2. the record, depReq.Credential: everything until a Pod roll, then
 //     only the keys the profile marks not secret;
 //  3. the variables file the adapter wrote into workdir (#5135,
-//     provisioner.WorkdirCredentials);
+//     provisioner.WorkdirCredentials): what is no key of the cloud (ADR-0080);
 //  4. the operator's configuration (#5193): the files cloud-credential.<provider>.<key>
 //     of --cloud-credentials-dir (CLD-106); one that cannot be read fills nothing.
+//
+// An installation whose record names an account of the parent (CLD-603) takes
+// the files of that account and never those of another, also not when it is no
+// longer mounted; its secrets come before the record and the variables file,
+// which may hold a key that the account has replaced since.
 //
 // The keys are those of the cloud profile, the server-only keys, and every
 // key of the body or the record. No value is defaulted: the settings of the
@@ -46,7 +55,8 @@ func Credentials(cp providers.CloudProvider, name string, body map[string]string
 // credentials is Credentials; with useOperator false the operator's
 // configuration gives its settings only (IsSetting), and a credential of the
 // record or of the variables file that IS the operator's is left out: an
-// earlier create may have filled it in.
+// earlier create may have filled it in. With a named account every one of them
+// is the parent's, whether its files are still there to compare or not.
 func credentials(cp providers.CloudProvider, name string, body map[string]string, depReq provisioner.Request, workdir string, useOperator bool) map[string]string {
 	creds := make(map[string]string, len(body))
 	for k, v := range body {
@@ -68,14 +78,23 @@ func credentials(cp providers.CloudProvider, name string, body map[string]string
 		keys[k] = true
 	}
 	sorted := slices.Sorted(maps.Keys(keys))
-	operator, _ := provisioner.OperatorCredentials(name)
+	account := depReq.CloudAccount(name)
+	operator, _ := provisioner.OperatorAccess(name, account)
+	plain := provisioner.StoredCredentialKeys(name)
+	if account != "" && useOperator {
+		for _, k := range sorted {
+			if creds[k] == "" && !OpensNothing(k) {
+				creds[k] = operator[k]
+			}
+		}
+	}
 	fill := func(get func(string) string) {
 		for _, k := range sorted {
 			if creds[k] != "" {
 				continue
 			}
 			v := strings.TrimSpace(get(k))
-			if v == "" || (!useOperator && !IsSetting(k) && v == operator[k]) {
+			if v == "" || (!useOperator && !IsSetting(k) && (v == operator[k] || account != "" && !plain[k] && !OpensNothing(k))) {
 				continue
 			}
 			creds[k] = v
@@ -93,8 +112,8 @@ func credentials(cp providers.CloudProvider, name string, body map[string]string
 // CallCredentials is Credentials stamped with the settings of the cloud calls
 // of the deployment's installation, or the error that says why it has none
 // (provisioner.StampRecordCloudCall, CLD-162); a body that names a setting is
-// refused and nothing is resolved, and so is one that names another machine
-// than the record. It is a Resolve.
+// refused and nothing is resolved, and so is one that names another machine or
+// another region than the record. It is a Resolve.
 func CallCredentials(cp providers.CloudProvider, name string, body map[string]string, depReq provisioner.Request, workdir string) (map[string]string, *providers.FieldError) {
 	return callCredentials(cp, name, body, depReq, workdir, true)
 }
@@ -113,8 +132,36 @@ func callCredentials(cp providers.CloudProvider, name string, body map[string]st
 	if fe := anotherMachine(cp, body, depReq); fe != nil {
 		return nil, fe
 	}
+	if fe := anotherRegion(cp, body, depReq, workdir); fe != nil {
+		return nil, fe
+	}
+	if useOperator {
+		if fe := anotherAccess(name, body, depReq); fe != nil {
+			return nil, fe
+		}
+	}
 	creds := credentials(cp, name, body, depReq, workdir, useOperator)
-	return creds, provisioner.StampRecordCloudCall(context.Background(), name, depReq.Installation, creds)
+	return creds, provisioner.StampRecordCloudCall(context.Background(), name, depReq.CloudAccount(name), depReq.Installation, creds)
+}
+
+// anotherAccess refuses a credential beside the named account that the record
+// says the installation was made in, while the parent holds that account. Once
+// it holds it no longer, a credential of the caller is the way that is left.
+func anotherAccess(name string, body map[string]string, depReq provisioner.Request) *providers.FieldError {
+	account := depReq.CloudAccount(name)
+	if account == "" {
+		return nil
+	}
+	access, _ := provisioner.OperatorAccess(name, account)
+	if access == nil {
+		return nil
+	}
+	for _, k := range slices.Sorted(maps.Keys(body)) {
+		if v := strings.TrimSpace(body[k]); v != "" && !OpensNothing(k) && v != access[k] {
+			return &providers.FieldError{Field: k, Message: "this installation was made in the parent's account " + strconv.Quote(account) + " of the cloud " + strconv.Quote(name) + ", and only the access of that account is used for it: nothing was done. Leave the field out"}
+		}
+	}
+	return nil
 }
 
 // anotherMachine refuses a body that names another machine than the record
@@ -213,12 +260,12 @@ func NoAccess(k int, c Call, ownOnly bool) *providers.FieldError {
 		return nil
 	}
 	field := CredentialField(k, p, missing.Field)
-	mounted := "the parent's own access (the mounted file cloud-credential." + p + "." + missing.Field + ")"
+	mounted := "the parent's own access (the mounted file " + provisioner.CredentialFileName(p, c.Request.CloudAccount(p), missing.Field) + ")"
 	if ownOnly {
 		mounted = "nowhere else: only a sovereign-admin may use the parent's own access"
 	}
 	return &providers.FieldError{Field: field, Message: "the wipe has no access to the cloud " + strconv.Quote(p) + ": " + missing.Message +
-		". Looked for in the request (" + field + "), the installation's record, the variables file of its work folder and " + mounted +
+		". Looked for in the request (" + field + "), the installation's record, the keys kept while it was made or removed and " + mounted +
 		". " + nothingRemoved + "; send the field, or have the parent's own access mounted, and ask for the wipe again"}
 }
 

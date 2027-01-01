@@ -145,10 +145,11 @@ func TestPreflight_ReturnsTheNATImportsAndAFailedChoiceDoesNotFailTheProv(t *tes
 	var gotSpec providers.ProvisionSpec
 	var gotInState map[string]bool
 	fail := false
+	var kept []providers.StateImport
 	chooseNAT = func(_ context.Context, spec providers.ProvisionSpec, inState map[string]bool, _ func(string)) ([]providers.StateImport, error) {
 		gotSpec, gotInState = spec, inState
 		if fail {
-			return want, errors.New("list publicips: status 503")
+			return kept, errors.New("list publicips: status 503")
 		}
 		return want, nil
 	}
@@ -170,6 +171,13 @@ func TestPreflight_ReturnsTheNATImportsAndAFailedChoiceDoesNotFailTheProv(t *tes
 	}
 	if len(msgs) != 2 || !strings.HasPrefix(msgs[1], "NAT EIP pre-flight failed (non-fatal") {
 		t.Errorf("progress = %q; want the quota line and the non-fatal failure line", msgs)
+	}
+	// Addresses chosen before the cloud's pool was empty stay with the
+	// installation, so the engine's run takes them over (CLD-608).
+	kept = want
+	res, err = New().Preflight(context.Background(), in)
+	if err != nil || !reflect.DeepEqual(res.Imports, want) {
+		t.Fatalf("Preflight after an empty pool = %+v, %v; want the chosen imports %+v", res, err, want)
 	}
 }
 

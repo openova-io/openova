@@ -34,7 +34,8 @@ var (
 // region, the NAT's and the primary control plane's (chooseNATAddresses, Wave
 // 5.93 #2445), returned as imports for the engine. When the cloud has no public
 // address to give up to the end of the wait, the prov ends with the cloud's own
-// answer (CLD-605), and a run that ended (a wipe) ends here too. Any other failed
+// answer (CLD-605) and keeps the addresses it holds (CLD-608), and a run that
+// ended (a wipe) ends here too. Any other failed
 // choice is reported and does not fail the prov: OpenTofu then allocates those
 // EIPs itself, as it did before the choice existed.
 func (p *Provider) Preflight(ctx context.Context, in providers.PreflightInput) (providers.PreflightResult, error) {
@@ -52,7 +53,7 @@ func (p *Provider) Preflight(ctx context.Context, in providers.PreflightInput) (
 	}
 	if err != nil {
 		progress("NAT EIP pre-flight failed (non-fatal — OpenTofu allocates the NAT and control-plane EIPs; cloudinit may stall on harbor.openova.io if one is blocklisted): " + err.Error())
-		return providers.PreflightResult{}, nil
+		return providers.PreflightResult{Imports: imports}, nil // those chosen before an empty pool (CLD-608)
 	}
 	return providers.PreflightResult{Imports: imports}, nil
 }

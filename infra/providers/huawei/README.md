@@ -53,9 +53,11 @@ The substitutes `CLOUD_API_DOMAIN`, `CLOUD_AUTH_URL`, `CLOUD_REGION`,
 ## Credentials
 
 Operator-supplied via the wizard's StepCredentials Huawei block. The
-catalyst-api stores per-deployment AK/SK + project_id in
+catalyst-api gives the AK/SK to each OpenTofu command by its environment
+(`TF_VAR_huawei_access_key`, `TF_VAR_huawei_secret_key`); no file of the
+work folder holds them (ADR-0080). The project_id is in
 `/var/lib/catalyst/tofu/<dep-id>/tofu.auto.tfvars.json` on the
-`catalyst-api-deployments` PVC (mode 0600; wiped on `tofu destroy`).
+`catalyst-api-deployments` PVC (mode 0600).
 NOTHING is hardcoded into module defaults.
 
 | Variable | Source | Notes |

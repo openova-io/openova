@@ -33,6 +33,7 @@ var (
 	ErrNothingSealed = errors.New("nothing was written to the secret store")
 	// ErrKeysInUse: the deployment moved since the caller of EndIf judged it.
 	ErrKeysInUse  = errors.New("a wipe or a retry took the deployment since it was judged; its keys stay")
+	errUnreadable = errors.New("the entry of the secret store cannot be read")
 	errKeysStay   = errors.New("the secret store did not confirm that the keys kept for it are removed; it is tried again")
 	errNoKeyVault = fmt.Errorf("%w: this process has no secret store", ErrNothingSealed)
 )
@@ -224,10 +225,28 @@ func (k *KeptKeys) Open(o KeyOwner) error {
 	}
 	var g givenKeys
 	if json.Unmarshal(sealed, &g) != nil { // its error could quote a part of the entry
-		return errors.New("the entry of the secret store cannot be read")
+		return errUnreadable
 	}
 	o.Fill(func(req *Request) { g.into(req, o.ID) })
 	k.filled.Store(true)
+	return nil
+}
+
+// OpenKeptKeys puts the keys that the store keeps for the deployment of req into
+// req, for a process that does not follow the deployment (KeptKeys does).
+// ErrNoKeptKeys when it holds none; on an error req is as it was.
+func OpenKeptKeys(ctx context.Context, req *Request) error {
+	ctx, cancel := context.WithTimeout(ctx, keptKeysBounds.Load().Call)
+	defer cancel()
+	sealed, err := theKeyVault().Open(ctx, req.DeploymentID)
+	if err != nil {
+		return err
+	}
+	var g givenKeys
+	if json.Unmarshal(sealed, &g) != nil { // its error could quote a part of the entry
+		return errUnreadable
+	}
+	g.into(req, req.DeploymentID)
 	return nil
 }
 

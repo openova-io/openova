@@ -174,7 +174,7 @@ func noRefusal(h *Handler, w http.ResponseWriter, r *http.Request, ref *parentad
 		return true
 	}
 	if h.log != nil {
-		h.log.Info("parent credentials refused: the caller is not a sovereign-admin", "path", r.URL.Path, "missing", ref.Missing)
+		h.log.Info("the parent's credentials were refused to the request", "path", r.URL.Path, "missing", ref.Missing)
 	}
 	writeJSON(w, ref.Status, ref.Body)
 	return false

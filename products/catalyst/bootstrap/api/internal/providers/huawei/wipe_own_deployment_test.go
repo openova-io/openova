@@ -114,6 +114,9 @@ func (c *owCloud) touch(w http.ResponseWriter, kind, id, call string) {
 func (c *owCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if emptyLastList(w, r) {
+		return
+	}
 	p, m := r.URL.Path, r.Method
 	seg := strings.Split(strings.Trim(p, "/"), "/")
 	last := seg[len(seg)-1]
@@ -128,6 +131,8 @@ func (c *owCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case m == http.MethodGet && (last == "scaling_group" || last == "scaling_configuration"): // none: wipe_scaling_groups_test.go has them
 		bdAnswer(w, 200, map[string]any{last + "s": []any{}, "total_number": 0})
+	case m == http.MethodGet && strings.HasSuffix(p, "/cloudvolumes/detail"): // none: wipe_disks_left_test.go has them
+		bdAnswer(w, 200, map[string]any{"volumes": []any{}})
 	case m == http.MethodPost && last == "action": // the server listing by tag: tags are off on HCS
 		bdAnswer(w, 200, map[string]any{"resources": []any{}})
 	case m == http.MethodGet && strings.HasSuffix(p, "/cloudservers/detail"):
@@ -250,7 +255,7 @@ func (c *owCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // that holds A's bucket, keeps the released addresses' cooldown store in
 // the test's folder.
 func owServe(t *testing.T, cloud *owCloud) {
-	owServeBucket(t, cloud, &obsFakeS3{bucket: owPA, exists: true})
+	owServeBucket(t, cloud, &obsFakeS3{bucket: owPA, exists: true, listed: true})
 }
 
 func owServeBucket(t *testing.T, cloud *owCloud, s3 *obsFakeS3) {
@@ -294,7 +299,7 @@ func TestWipe_TouchesOnlyItsOwnDeployment(t *testing.T) {
 	tofuDestroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error { return nil }
 	t.Cleanup(func() { tofuDestroy = orig })
 
-	out, err := New().Wipe(context.Background(), providers.WipeSpec{DeploymentID: owA, SovereignFQDN: owFQDN,
+	out, err := New().Wipe(context.Background(), providers.WipeSpec{DeploymentID: owA, SovereignFQDN: owFQDN, ProtectedIDs: map[string]struct{}{owA[:8]: {}},
 		Creds: providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})}}, nil)
 	if err != nil {
 		t.Fatalf("Wipe: %v", err)
@@ -308,7 +313,7 @@ func TestWipe_TouchesOnlyItsOwnDeployment(t *testing.T) {
 		}
 	}
 	if !out.VerifiedZeroOrphans || len(out.ResidualOrphans) != 0 {
-		t.Errorf("VerifiedZeroOrphans %v, residuals %v; want true and none: the objects of B, C and nobody are not A's orphans", out.VerifiedZeroOrphans, out.ResidualOrphans)
+		t.Errorf("VerifiedZeroOrphans %v, residuals %v; want true and none: the objects of B, C and nobody are not A's orphans; errors %q", out.VerifiedZeroOrphans, out.ResidualOrphans, out.Errors)
 	}
 }
 

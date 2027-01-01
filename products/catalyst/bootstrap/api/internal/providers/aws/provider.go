@@ -255,7 +255,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	if err := p.endPools(ctx, spec, out, progress); err != nil {
 		out.Errors = append(out.Errors, "tofu destroy not run, because a machine of the installation could start again: "+err.Error())
 		out.DisksLeft = true
-		out.KindsNotRead = append(p.SweepKinds(), sweptKind)
+		out.KindsNotRead = append(append(p.SweepKinds(), sweptKind), poolKinds...)
 		out.WipedAt = time.Now().UTC()
 		return out, nil
 	}
@@ -284,7 +284,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	poolsGone := p.removeScaling(ctx, spec, out, progress)
 	if derr != nil {
 		out.Errors = append(out.Errors, "tofu destroy: "+derr.Error(), "sweep and verification not run: the destroy did not end well")
-		out.KindsNotRead = append(p.SweepKinds(), sweptKind)
+		out.KindsNotRead = append(append(out.KindsNotRead, p.SweepKinds()...), sweptKind)
 	} else {
 		out.TofuDestroyed = true
 		disksGone := p.sweepVolumes(ctx, spec, out, progress)
