@@ -3,7 +3,8 @@
 `org-billing` is the Organization service behind `POST /billing/checkout`
 (and its `/billing/purchase` alias): it prices the cart, redeems a voucher,
 settles the order from credit or opens a Stripe Checkout Session, records
-the order row and the subscription, and emits `order.placed`. It also owns
+the order row and the subscription, and emits `order.placed`, written to the
+event outbox in the order's own transaction. It also owns
 vouchers (`/billing/vouchers/*`), the credit balance, Stripe webhooks, the
 billing engine's debit port and the settlement-launch reconciler (#6242).
 
@@ -321,6 +322,17 @@ Organization has paid: its id and what was bought. It answers the customer who
 paid and a superadmin, everybody else and an Organization without a paid order
 get 404. Provisioning asks here before it launches an order on a customer's
 request, the tenant service before an administrator launches one.
+
+`GET /billing/internal/organizations/{id}/paid` answers the organizations
+service alone: 200 `{"organization_id", "paid": true|false}`, and nothing else
+about the order. It asks before it gives the name of an order away that waited
+too long for its payment; without this answer it keeps the name. An order that is
+being paid back is `"paid": true` until the money is back, because its pay-back
+closes the record of the Organization first. The caller is
+judged as on the debit port below, by a TokenReview, with the audience
+`billing-internal` and the one account
+`system:serviceaccount:org-services:organizations`; no session token opens the
+route, and the gateway serves no path below `/billing/internal/` from outside.
 
 ### The debit port — `POST /billing/metering/record` (BSS-124)
 

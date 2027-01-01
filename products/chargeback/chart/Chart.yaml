@@ -252,7 +252,10 @@ version: 0.1.105
 # 0.1.98: a mail greets the receiving server with the domain of its sender, its
 # subject is encoded (RFC 2047), and a mail server that offers no STARTTLS gets
 # nothing. No migration and no chart template changed.
-appVersion: 0.1.98
+# 0.1.99 (BSS-638): what the platform runs for an Organization is told from the
+# customer's workloads by the platform's own releases, no longer by labels.
+# templates/rbac.yaml lets the adapter read them. No migration.
+appVersion: 0.1.99
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

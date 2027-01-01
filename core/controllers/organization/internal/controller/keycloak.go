@@ -63,6 +63,10 @@ type KeycloakClient interface {
 	// back joined, each an *accountError.
 	EnsureGroupMembers(ctx context.Context, groupID string, emails []string) error
 
+	// GroupMembers returns every member of the group with the subject of
+	// the person's sign-in.
+	GroupMembers(ctx context.Context, groupID string) ([]GroupMember, error)
+
 	// EnsureIdentityProvider find-or-creates a realm IdP, replacing
 	// the representation when drift is detected. Idempotent on
 	// re-runs of equal desired state.

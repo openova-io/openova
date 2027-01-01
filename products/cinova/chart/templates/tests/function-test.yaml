@@ -1,0 +1,83 @@
+{{- /*
+The function test (docs/RUNBOOKS.md, function tests of a chart): it waits until /readyz answers 200,
+which the API does only while PostgreSQL and the cache answer, asks /healthz, the one public address that
+needs no sign-in, signs in as an anonymous device, sees that a token nobody was given is refused, and
+renews its own sign-in. The sign-in writes a session and a token to PostgreSQL, the renewal is answered
+only when that token is found there again. The device is always the same one, so repeated tests leave
+one session. The answers hold tokens and are never printed.
+
+T is functionTest.timeoutSeconds, the test timeout of the release; without it T is 300. The wait for
+/readyz ends 60 seconds before T.
+*/ -}}
+{{- if include "cinova.ready" . }}
+{{- $wait := sub (int (.Values.functionTest.timeoutSeconds | default 300)) 60 }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+  labels:
+    {{- include "cinova.labels" (dict "root" . "component" "function-test") | nindent 4 }}
+    catalyst.openova.io/function-test: "true"
+spec:
+  # The Job runs the test until it passes: a component that comes up late is tested then, without a hand.
+  # Flux waits for it at most the test timeout of the release and goes on; seven days end a test that
+  # never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        {{- include "cinova.labels" (dict "root" . "component" "function-test") | nindent 8 }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      {{- include "cinova.pod" . | nindent 6 }}
+      securityContext:
+        {{- include "cinova.podSecurity" (dict "uid" 65534 "gid" 65534) | nindent 8 }}
+      containers:
+        - name: function-test
+          image: {{ include "cinova.image" (dict "root" . "program" "api") }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-uc"]
+          args:
+            - |
+              api=http://{{ .Release.Name }}:8080
+              end=$(($(date +%s) + {{ $wait }}))
+              until wget -q -T 5 -O /dev/null "$api/readyz"; do
+                if [ "$(date +%s)" -ge "$end" ]; then
+                  echo "FUNCTION-TEST fail {{ .Chart.Name }} /readyz did not answer 200 within {{ $wait }} seconds"
+                  exit 1
+                fi
+                sleep 5
+              done
+              if ! wget -q -T 5 -O /dev/null "$api/healthz"; then
+                echo "FUNCTION-TEST fail {{ .Chart.Name }} /healthz did not answer 200"
+                exit 1
+              fi
+              sign_in() {
+                wget -q -T 20 -O - --header 'Content-Type: application/json' --post-data "$2" "$api/api/v1/auth/$1" |
+                  sed -n 's/.*"refresh_token":"\([^"]*\)".*/\1/p'
+              }
+              token=$(sign_in anonymous '{"device_id":"function-test"}')
+              if [ -z "$token" ]; then
+                echo "FUNCTION-TEST fail {{ .Chart.Name }} the anonymous sign-in gave no token"
+                exit 1
+              fi
+              if [ -n "$(sign_in refresh '{"refresh_token":"nobody-was-given-this"}')" ]; then
+                echo "FUNCTION-TEST fail {{ .Chart.Name }} a token that nobody was given was taken as a sign-in"
+                exit 1
+              fi
+              if [ -z "$(sign_in refresh "{\"refresh_token\":\"$token\"}")" ]; then
+                echo "FUNCTION-TEST fail {{ .Chart.Name }} the stored sign-in was not found again"
+                exit 1
+              fi
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} the stores answer, a sign-in was written and read back, and an unknown one was refused"
+          resources:
+            {{- toYaml .Values.functionTest.resources | nindent 12 }}
+          securityContext:
+            {{- include "cinova.containerSecurity" . | nindent 12 }}
+{{- end }}

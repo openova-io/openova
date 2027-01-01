@@ -53,9 +53,13 @@ func (f *fluxSim) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Resul
 	if err != nil || !res.Committed || f.off {
 		return res, err
 	}
-	apps := f.cluster().Resource(ApplicationGVR()).Namespace(c.Repo.Owner)
 	for _, fc := range c.Files {
-		if !strings.HasPrefix(fc.Path, "intent/") || !strings.HasSuffix(fc.Path, ".yaml") {
+		ns := c.Repo.Owner
+		if strings.Contains(fc.Path, "/intent/platform/applications/") {
+			ns = "catalyst" // the platform's own (CTL-650)
+		}
+		apps := f.cluster().Resource(ApplicationGVR()).Namespace(ns)
+		if ns != "catalyst" && !strings.HasPrefix(fc.Path, "intent/") || !strings.HasSuffix(fc.Path, ".yaml") {
 			continue // the earlier pipeline's files (vcluster/...) and the epoch mark (Flux applies only YAML) are not Applications
 		}
 		name := strings.TrimSuffix(path.Base(fc.Path), ".yaml")
@@ -369,10 +373,11 @@ func TestApplicationUpdateCommitsTheEditAndHonoursIfMatch(t *testing.T) {
 // A chart-seeded Application runs with no file and keeps its name: an install
 // of that name is 409 application-exists, as AlreadyExists was, and a PUT of a
 // field its chart renders is 409 managed-by-git (CTL-174; its placement is
-// committed to the platform placement, platform_placement_update_test.go). A
-// spine Application of namespace catalyst (spine label, spec.bootstrap, no
-// bootstrap-owned label) is the platform's too: PUT and DELETE write it in the
-// cluster, and no Organization catalyst is asked for or adopted.
+// committed to the platform placement, platform_placement_update_test.go). Its
+// DELETE is 409 managed-by-git too and deletes nothing. A spine Application of
+// namespace catalyst (spine label, spec.bootstrap, no bootstrap-owned label) is
+// the platform's as well, with a file of its own (CTL-650): PUT and DELETE each
+// commit that file, and no Organization catalyst is asked for or adopted.
 func TestApplicationRoutesLeaveAChartSeededApplicationInTheCluster(t *testing.T) {
 	h, client, sim, base := intentFixture(t, true)
 	var asked []string
@@ -391,20 +396,32 @@ func TestApplicationRoutesLeaveAChartSeededApplicationInTheCluster(t *testing.T)
 	if _, err := client.Resource(ApplicationGVR()).Namespace("catalyst").Create(context.Background(), spine, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	file := []string{intent.PlatformApplicationPath("omantel.omani.works", "spine-gitea")}
 	for _, c := range []struct {
 		ns, name, want string
-		code           int
-	}{{"acme", "wp-prod", "", http.StatusConflict}, {"catalyst", "spine-gitea", "Shop", http.StatusOK}} {
+		code, commits  int
+	}{{"acme", "wp-prod", "", http.StatusConflict, 0}, {"catalyst", "spine-gitea", "Shop", http.StatusOK, 1}} {
 		rec := intentRequest(h, http.MethodPut, base+"/"+c.name+"?namespace="+c.ns, applicationUpdateRequest{DisplayName: "Shop"}, nil)
 		live, _ := client.Resource(ApplicationGVR()).Namespace(c.ns).Get(context.Background(), c.name, metav1.GetOptions{})
-		if dn, _, _ := unstructured.NestedString(live.Object, "spec", "displayName"); rec.Code != c.code || dn != c.want || len(sim.Commits()) != 0 {
-			t.Fatalf("update of %s/%s: %d %s, live displayName %q, %d commits; want %d, %q and no commit", c.ns, c.name, rec.Code, rec.Body.String(), dn, len(sim.Commits()), c.code, c.want)
+		if dn, _, _ := unstructured.NestedString(live.Object, "spec", "displayName"); rec.Code != c.code || dn != c.want || len(sim.Commits()) != c.commits {
+			t.Fatalf("update of %s/%s: %d %s, live displayName %q, %d commits; want %d, %q and %d", c.ns, c.name, rec.Code, rec.Body.String(), dn, len(sim.Commits()), c.code, c.want, c.commits)
 		}
 	}
-	rec := intentRequest(h, http.MethodDelete, base+"/spine-gitea?namespace=catalyst", nil, nil)
-	_, err := client.Resource(ApplicationGVR()).Namespace("catalyst").Get(context.Background(), "spine-gitea", metav1.GetOptions{})
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"deleted"`) || err == nil || len(sim.Commits()) != 0 || slices.Contains(asked, "catalyst") {
-		t.Fatalf("delete of catalyst/spine-gitea: %d %s, get %v, %d commits, asked %v; want 200 deleted in the cluster, no commit, catalyst never asked", rec.Code, rec.Body.String(), err, len(sim.Commits()), asked)
+	rec := intentRequest(h, http.MethodDelete, base+"/wp-prod?namespace=acme", nil, nil)
+	_, err := client.Resource(ApplicationGVR()).Namespace("acme").Get(context.Background(), "wp-prod", metav1.GetOptions{})
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"error":"managed-by-git"`) || err != nil || len(sim.Commits()) != 1 {
+		t.Fatalf("delete of acme/wp-prod: %d %s, get %v, %d commits; want 409 managed-by-git, the object still there and no commit", rec.Code, rec.Body.String(), err, len(sim.Commits()))
+	}
+	rec = intentRequest(h, http.MethodDelete, base+"/spine-gitea?namespace=catalyst", nil, nil)
+	_, err = client.Resource(ApplicationGVR()).Namespace("catalyst").Get(context.Background(), "spine-gitea", metav1.GetOptions{})
+	commits := sim.Commits()
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"deleted"`) || err == nil || len(commits) != 2 || slices.Contains(asked, "catalyst") {
+		t.Fatalf("delete of catalyst/spine-gitea: %d %s, get %v, %d commits, asked %v; want 200 deleted, one more commit, catalyst never asked", rec.Code, rec.Body.String(), err, len(commits), asked)
+	}
+	for _, c := range commits {
+		if !reflect.DeepEqual(c.Paths, file) {
+			t.Fatalf("a commit wrote %v; want %v", c.Paths, file)
+		}
 	}
 }
 

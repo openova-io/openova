@@ -105,8 +105,8 @@ c4() {
   [ "$got" = 'https /metrics/cadvisor ${env:OTEL_K8S_NODE_IP}:10250' ] || { echo "    kubelet scrape: '$got'"; bad=1; }
   got="$(yq '.receivers["prometheus/catalyst-api"].config.scrape_configs[0] | (.kubernetes_sd_configs[0].namespaces.names | join(",")) + " " + .kubernetes_sd_configs[0].selectors[0].field + " " + .kubernetes_sd_configs[0].selectors[0].label + " " + .relabel_configs[0].action + ":" + .relabel_configs[0].regex' "$r")"
   [ "$got" = 'catalyst-system spec.nodeName=${env:OTEL_K8S_NODE_NAME} app.kubernetes.io/name=catalyst-api keep:8080' ] || { echo "    API scrape: '$got'"; bad=1; }
-  got="$(yq '.receivers["prometheus/continuum"].config.scrape_configs[0] | (.kubernetes_sd_configs[0].namespaces.names | join(",")) + " " + .kubernetes_sd_configs[0].selectors[0].field + " " + .kubernetes_sd_configs[0].selectors[0].label + " " + .relabel_configs[0].action + ":" + .relabel_configs[0].regex + " " + .metric_relabel_configs[0].regex' "$r")"
-  [ "$got" = 'catalyst-system spec.nodeName=${env:OTEL_K8S_NODE_NAME} app.kubernetes.io/name=continuum-controller keep:9090 continuum_region_loss_uncovered' ] || { echo "    continuum scrape: '$got'"; bad=1; }
+  got="$(yq '.receivers["prometheus/continuum"].config.scrape_configs[0] | (.kubernetes_sd_configs[0].namespaces.names | join(",")) + " " + .kubernetes_sd_configs[0].selectors[0].field + " " + .kubernetes_sd_configs[0].selectors[0].label + " " + .relabel_configs[0].action + ":" + .relabel_configs[0].regex + " " + .metric_relabel_configs[0].action + ":" + .metric_relabel_configs[0].regex' "$r")"
+  [ "$got" = 'catalyst-system spec.nodeName=${env:OTEL_K8S_NODE_NAME} app.kubernetes.io/name=continuum-controller keep:9090 keep:continuum_region_loss_uncovered|continuum_lease_commits_today|continuum_lease_renewals_today|continuum_lease_commits_bound' ] || { echo "    continuum scrape: '$got'"; bad=1; }
   got="$(yq '.receivers["prometheus/cnpg"].config.scrape_configs[0] | (.kubernetes_sd_configs[0].namespaces.names | join(",")) + " " + .kubernetes_sd_configs[0].selectors[0].field + " " + .kubernetes_sd_configs[0].selectors[0].label + " " + .relabel_configs[0].action + ":" + .relabel_configs[0].regex' "$r")"
   [ "$got" = 'ate-system,chargeback,cnpg,gitea,harbor,newapi,notification,ops-records,org-services,powerdns,powerdns-admin,shared-data spec.nodeName=${env:OTEL_K8S_NODE_NAME} cnpg.io/podRole=instance keep:9187' ] || { echo "    database scrape: '$got'"; bad=1; }
   got="$(yq '.receivers["prometheus/cnpg"].config.scrape_configs[0].relabel_configs | map(select(has("target_label")) | .target_label) | join(",")' "$r")"
@@ -198,6 +198,12 @@ relay "$tmp/m4.yaml" "$tmp/m4-relay.yaml"
 if c4 "$tmp/m4-relay.yaml" "$tmp/m4.yaml" >/dev/null; then fail "C4 accepts a kubelet that is not the pod's node"; else pass "C4 refuses a kubelet that is not the pod's node"; fi
 yq '.receivers["prometheus/cnpg"].config.scrape_configs[0].kubernetes_sd_configs[0].namespaces.names = ["shared-data"]' "$tmp/relay.yaml" > "$tmp/m4b-relay.yaml"
 if c4 "$tmp/m4b-relay.yaml" "$tmp/r.yaml" >/dev/null; then fail "C4 accepts a scrape that leaves databases out"; else pass "C4 refuses a scrape that leaves databases out"; fi
+for name in continuum_lease_commits_today continuum_lease_renewals_today; do
+  name="$name" yq '(.receivers["prometheus/continuum"].config.scrape_configs[0].metric_relabel_configs[0].regex) |= (split("|") | map(select(. != strenv(name))) | join("|"))' "$tmp/relay.yaml" > "$tmp/m4c-relay.yaml"
+  if c4 "$tmp/m4c-relay.yaml" "$tmp/r.yaml" > "$tmp/m4c.out"; then fail "C4 accepts a collector that drops $name"
+  elif [ "$(wc -l < "$tmp/m4c.out")" = 1 ] && grep -q '^    continuum scrape: ' "$tmp/m4c.out"; then pass "C4 refuses a collector that drops $name"
+  else fail "C4 refuses a collector that drops $name for another reason: $(cat "$tmp/m4c.out")"; fi
+done
 render "$tmp/m5.yaml" --set "$k.ports.otlp.hostPort=4317"
 if c5 "$tmp/m5.yaml" >/dev/null; then fail "C5 accepts a hostPort"; else pass "C5 refuses a hostPort"; fi
 yq '.["opentelemetry-collector"].ports.otlp.hostPort = null' "$chart_dir/values.yaml" > "$tmp/m5-values.yaml"

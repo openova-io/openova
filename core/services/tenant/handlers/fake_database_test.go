@@ -26,12 +26,25 @@ import (
 // fakeDatabase holds documents, so that a request can be driven through the
 // real routes and the real store. It knows the commands and operators the store
 // uses on one Organization, and answers any other with an error: a write it did
-// not understand is never one that seemed to change nothing.
+// not understand is never one that seemed to change nothing. A second document
+// with an _id is refused, as the real one does: the claim of a change rests on it.
 type fakeDatabase struct {
 	mu   sync.Mutex
 	docs map[string][]bson.M
 	// ahead is how far the store's clock runs before the machine's.
 	ahead atomic.Int64
+	// onInsert, when set, is told each insert after it was stored.
+	onInsert func(collection string)
+	// onFind, when set, is told each find after its answer was read and before
+	// it is sent.
+	onFind func(collection string, filter bson.M)
+}
+
+// newStore is the real store over an empty fakeDatabase.
+func newStore(t *testing.T) (*store.Store, *fakeDatabase) {
+	t.Helper()
+	db := &fakeDatabase{}
+	return storeOver(t, db), db
 }
 
 // storeOver is the real store over db.
@@ -80,6 +93,37 @@ func (db *fakeDatabase) put(t *testing.T, collection string, v any) {
 		db.docs = map[string][]bson.M{}
 	}
 	db.docs[collection] = append(db.docs[collection], doc)
+}
+
+// all returns copies of the documents of a collection.
+func (db *fakeDatabase) all(collection string) []bson.M {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	var out []bson.M
+	for _, doc := range db.docs[collection] {
+		out = append(out, maps.Clone(doc))
+	}
+	return out
+}
+
+// set changes one field of the document id.
+func (db *fakeDatabase) set(collection, id, field string, value any) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	for _, doc := range db.docs[collection] {
+		if doc["_id"] == id {
+			doc[field] = value
+			return
+		}
+	}
+	panic("the fake database has no " + id + " in " + collection)
+}
+
+// tell calls a hook without the lock, so that it may use the database.
+func (db *fakeDatabase) tell(hook func()) {
+	db.mu.Unlock()
+	defer db.mu.Lock()
+	hook()
 }
 
 // statuses are the statuses of the stored Organizations.
@@ -198,13 +242,24 @@ func (db *fakeDatabase) answer(command string, body bson.M) (bson.M, error) {
 		return nil, nil
 	case "insert":
 		docs := body["documents"].(bson.A)
-		for _, d := range docs {
-			db.docs[name] = append(db.docs[name], asMap(d))
+		for i, d := range docs {
+			doc := asMap(d)
+			if slices.ContainsFunc(db.docs[name], func(have bson.M) bool { return order(have["_id"], doc["_id"]) == 0 }) {
+				return bson.M{"n": i, "writeErrors": bson.A{bson.M{"index": i, "code": 11000, "errmsg": "E11000 duplicate key error"}}}, nil
+			}
+			db.docs[name] = append(db.docs[name], doc)
+		}
+		if told := db.onInsert; told != nil {
+			db.tell(func() { told(name) })
 		}
 		return bson.M{"n": len(docs)}, nil
 	case "find":
 		found, err := db.find(name, body["filter"])
-		return bson.M{"cursor": cursorOf(found)}, err
+		answer := bson.M{"cursor": cursorOf(found)}
+		if told := db.onFind; told != nil {
+			db.tell(func() { told(name, asMap(body["filter"])) })
+		}
+		return answer, err
 	case "aggregate": // the driver's count
 		first := asMap(body["pipeline"].(bson.A)[0])
 		found, err := db.find(name, first["$match"])

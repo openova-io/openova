@@ -39,6 +39,8 @@ name: Test — Provisioning Service (Go)
 #   core/controllers/organization/internal/gitops/{manifests,region_local}.go
 #     this service's right to Secrets, which handlers/secret_reads_test.go runs
 #     the service's reads against
+#   platform/nats-jetstream/chart/values.yaml  the version of the broker that
+#     the outbox tests run (the step that builds it below)
 on:
   push:
     paths:
@@ -48,6 +50,7 @@ on:
       - 'products/catalyst/chart/templates/org-services/provisioning.yaml'
       - 'core/controllers/organization/internal/gitops/manifests.go'
       - 'core/controllers/organization/internal/gitops/region_local.go'
+      - 'platform/nats-jetstream/chart/values.yaml'
       - '.github/workflows/test-provisioning-service.yaml'
     branches: [main]
   pull_request:
@@ -59,6 +62,7 @@ on:
       - 'products/catalyst/chart/templates/org-services/provisioning.yaml'
       - 'core/controllers/organization/internal/gitops/manifests.go'
       - 'core/controllers/organization/internal/gitops/region_local.go'
+      - 'platform/nats-jetstream/chart/values.yaml'
       - '.github/workflows/test-provisioning-service.yaml'
   workflow_dispatch:
 
@@ -84,6 +88,84 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      # No `|| true`, no `|| echo WARN` — a red test must fail the job.
-      - name: Run unit tests
-        run: go test -race -count=1 ./...
+      # The document store an installation runs (products/catalyst/chart,
+      # FerretDB 1.24 on PostgreSQL 16; 2.x needs another database), from the
+      # upstream images by digest. It lives for this job only. FerretDB joins
+      # the database's network and docker chooses the published port: a machine
+      # runs several jobs at once.
+      - name: Start the document store (FerretDB on PostgreSQL)
+        env:
+          PG_IMAGE: ghcr.io/cloudnative-pg/postgresql@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a
+          FERRETDB_IMAGE: ghcr.io/ferretdb/ferretdb:1.24@sha256:78497e6209865382781ff4d113ae61353f34c5cf2b49359dbd960748437c9c46
+        run: |
+          set -euo pipefail
+          pg="provisioning-pg-${GITHUB_RUN_ID}"
+          ferretdb="provisioning-ferretdb-${GITHUB_RUN_ID}"
+          docker run -d --name "$pg" -p 127.0.0.1::27017 --entrypoint bash "$PG_IMAGE" -c \
+            'set -e; PATH="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1):$PATH"
+             initdb -D /tmp/pgdata -U postgres --auth=trust --encoding=UTF8 --no-locale >/dev/null
+             echo "CREATE DATABASE org_documents" | postgres --single -D /tmp/pgdata postgres >/dev/null
+             exec postgres -D /tmp/pgdata -c listen_addresses=127.0.0.1 -c unix_socket_directories=/tmp -c fsync=off'
+          for _ in $(seq 1 60); do
+            docker exec "$pg" bash -c '"$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/pg_isready" -q -h 127.0.0.1' && break
+            sleep 1
+          done
+          docker run -d --name "$ferretdb" --network "container:$pg" \
+            -e FERRETDB_POSTGRESQL_URL='postgres://postgres@127.0.0.1:5432/org_documents?sslmode=disable' \
+            -e FERRETDB_TELEMETRY=disable "$FERRETDB_IMAGE"
+          port="$(docker port "$pg" 27017/tcp | sed -n 1p)"
+          echo "PROVISIONING_TEST_MONGO_URI=mongodb://127.0.0.1:${port##*:}/" >> "$GITHUB_ENV"
+
+      # Ready is the store that keeps a row and gives it back, on the address the
+      # tests use. An open port is not enough (docker's own proxy opens it), and
+      # neither is `ferretdb ping`: without a set-up database it asks nothing.
+      - name: Wait until the document store answers
+        run: |
+          set -euo pipefail
+          said="$(mktemp)"
+          for _ in $(seq 1 40); do
+            if go test -count=1 -run '^TestDocuments_Answer$' ./store/ > "$said" 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$said"
+          docker logs "provisioning-pg-${GITHUB_RUN_ID}" 2>&1 | tail -30 || true
+          docker logs "provisioning-ferretdb-${GITHUB_RUN_ID}" 2>&1 | tail -30 || true
+          echo "::error::the document store did not become ready"
+          exit 1
+
+      # The outbox tests kill and start a broker of their own: the program in
+      # the version the platform's chart runs, checked by Go's module checksums.
+      - name: Build the broker (nats-server)
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^ *tag: "?([0-9]+\.[0-9]+\.[0-9]+)-alpine@sha256:.*/\1/p' ../../../platform/nats-jetstream/chart/values.yaml | sed -n 1p)"
+          [ -n "$version" ] || { echo "::error::the chart of the broker names no version"; exit 1; }
+          bin="$(mktemp -d -p "$RUNNER_TEMP")"
+          GOBIN="$bin" go install "github.com/nats-io/nats-server/v2@v${version}"
+          echo "PROVISIONING_TEST_NATS_SERVER=$bin/nats-server" >> "$GITHUB_ENV"
+
+      # No `|| true`, no `|| echo WARN` — a red test must fail the job, and so
+      # must a skipped one: a document-store test that does not run says nothing.
+      - name: Run unit tests, on the document store too, none skipped
+        run: |
+          set -euo pipefail
+          out="$(mktemp)"
+          rc=0
+          go test -race -count=1 -v ./... > "$out" 2>&1 || rc=$?
+          cat "$out"
+          [ "$rc" -eq 0 ] || exit "$rc"
+          if grep -e '--- SKIP: ' "$out"; then
+            echo "::error::a test was skipped"
+            exit 1
+          fi
+          ran="$(grep -cE -e '--- PASS: [^ ]+/documents \(' "$out" || true)"
+          echo "tests that ran on the document store: $ran"
+          [ "$ran" -gt 0 ] || { echo "::error::no test ran on the document store"; exit 1; }
+
+      - name: Remove the document store
+        if: always()
+        run: docker rm -f -v "provisioning-ferretdb-${GITHUB_RUN_ID}" "provisioning-pg-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true

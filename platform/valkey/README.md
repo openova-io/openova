@@ -4,7 +4,7 @@ Redis-compatible in-memory cache. **Application Blueprint** (see [`docs/ARCHITEC
 
 > **Important: Valkey is NOT a Catalyst control-plane component.** The Catalyst control plane uses NATS JetStream KV for its own pub/sub + KV needs (see [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) §5 and [`docs/GLOSSARY.md`](../../docs/GLOSSARY.md) — `event-spine`). Valkey is purely an Application-tier cache for Apps that want Redis-compatible caching. The same upstream technology can serve in multiple categories (per [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) §3 — Tech stack by layer) — Valkey is on the Application side of that split.
 
-Replication via REPLICAOF (per Application's choice; see [`docs/SRE.md`](../../docs/SRE.md) §2.5).
+**What this Blueprint runs:** one server in one region, without a replica and without failover. The sections below on more than one server, on several regions and on REPLICAOF describe what Valkey itself can do (see [`docs/SRE.md`](../../docs/SRE.md) §2.5); the chart sets up none of it.
 
 **Status:** Accepted | **Updated:** 2026-04-27
 
