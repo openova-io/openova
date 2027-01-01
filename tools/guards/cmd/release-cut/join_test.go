@@ -67,6 +67,7 @@ func (f *fixture) joined(t *testing.T, sha, base, now string) (main string) {
 // never starts the cut again: the guards run once, each chart is published once, from the base, and
 // main ends with both sides.
 func TestMainMergesWhileACutRuns(t *testing.T) {
+	t.Parallel()
 	template := appDir + "/templates/app.yaml"
 	for _, step := range []string{"guards", "push"} {
 		for name, files := range map[string]map[string]string{
@@ -119,6 +120,7 @@ func TestMainMergesWhileACutRuns(t *testing.T) {
 
 // What main merged behind a cut is released by the next one, and only that.
 func TestTheNextCutReleasesWhatMainMergedBehindTheLast(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	f.moveAt(t, &o, "guards", map[string]string{appDir + "/templates/app.yaml": "kind: ConfigMap\nmetadata: {name: two}\n"})
@@ -139,6 +141,7 @@ func TestTheNextCutReleasesWhatMainMergedBehindTheLast(t *testing.T) {
 
 // A line both the cut and main changed: main's file stays, with the cut's value set in it.
 func TestJoinSetsTheCutsValuesInAFileMainChangedToo(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	f.moveAt(t, &o, "guards", map[string]string{
@@ -159,6 +162,7 @@ func TestJoinSetsTheCutsValuesInAFileMainChangedToo(t *testing.T) {
 
 // A file main deleted while the cut ran stays deleted, and the cut lands.
 func TestJoinLeavesOutAFileMainDeleted(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	o := f.options(t)
 	o.fail = func(step string) error {
@@ -180,6 +184,7 @@ func TestJoinLeavesOutAFileMainDeleted(t *testing.T) {
 // Merges that each land in the seconds before a push are joined one after another, a bounded number
 // of times.
 func TestJoinIsRepeatedWhenMainOutrunsThePush(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		moves, pushes int
 		lands         bool
@@ -209,6 +214,7 @@ func TestJoinIsRepeatedWhenMainOutrunsThePush(t *testing.T) {
 
 // Two cuts never land from bases that do not know each other.
 func TestJoinRefusesWhenAnotherCutLanded(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	f.writer(t)
 	o := f.signed(t)
@@ -226,6 +232,7 @@ func TestJoinRefusesWhenAnotherCutLanded(t *testing.T) {
 
 // The push check (P4) passes the join of a signed cut, and only that.
 func TestPushCheckJudgesAJoin(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	f.writer(t)
 	o := f.signed(t)
@@ -286,6 +293,7 @@ func (f *fixture) directPinned(t *testing.T, tag, source string) string {
 // A cut with a base holds the batch that was built and not what main merged after it; a direct pin
 // of the batch, which its build wrote to main behind that merge, is in the cut.
 func TestCutIsMadeFromTheGivenBase(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	f.writer(t)
 	f.onMain(t, "a manifest of the kit", map[string]string{kitSync: directManifest("1.0.0")})
@@ -314,6 +322,7 @@ func TestCutIsMadeFromTheGivenBase(t *testing.T) {
 // A base that is not on main, or that does not hold the newest candidate or cut, is refused before
 // anything is written.
 func TestCutRefusesABaseThatForgetsARelease(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	f.writer(t)
 	aside := mustGit(t, f.work, "commit-tree", f.p+"^{tree}", "-p", f.c0, "-m", "never merged")
@@ -344,6 +353,7 @@ func TestCutRefusesABaseThatForgetsARelease(t *testing.T) {
 // batch 1 repeated by hand after batch 2 was built would publish the charts of the first with the
 // images of the second. The same pins are cut from a base that holds their commit.
 func TestCutRefusesAnImageBuiltAfterItsBase(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		pin  func(t *testing.T, f *fixture, batch2 string)
@@ -383,6 +393,7 @@ func TestCutRefusesAnImageBuiltAfterItsBase(t *testing.T) {
 
 // A pin that cannot name its source on main is refused as well, unless a newer one of its line does.
 func TestCutRefusesAnImageOfNoKnownCommit(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	g := gitRepo{dir: f.work}
 	at := func(source, when string) pin {

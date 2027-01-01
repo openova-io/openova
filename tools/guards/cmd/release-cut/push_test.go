@@ -169,7 +169,6 @@ func verdictLines(t *testing.T, file string) []string {
 // pushFixture: main at base, then one commit after it made by commit.
 func pushFixture(t *testing.T, commit func(work string) string) (work, before, after string) {
 	t.Helper()
-	setGitEnv(t)
 	fakeGitHub(t, nil)
 	_, work = scratchRemote(t)
 	writeFile(t, work, pinFile, pinValues("abc1234"))
@@ -194,7 +193,6 @@ type writers struct {
 
 func writerFixture(t *testing.T) *writers {
 	t.Helper()
-	setGitEnv(t)
 	_, work := scratchRemote(t)
 	other := signingKey(t, work)
 	otherKey := mustGit(t, work, "config", "user.signingkey")
@@ -588,7 +586,6 @@ func TestPushCheckReportsEveryCommitOfThePush(t *testing.T) {
 // change), and a pull request branched from main that changes another file.
 func pendingFixture(t *testing.T, withPending bool) (pr string) {
 	t.Helper()
-	setGitEnv(t)
 	origin, work := scratchRemote(t)
 	writeFile(t, work, pinFile, "image:\n  tag: abc1234\n  pullPolicy: IfNotPresent\n")
 	writeFile(t, work, "platform/x/chart/values.yaml", "tag: 1111111\n")
@@ -620,6 +617,7 @@ func readPin(t *testing.T, dir string) string {
 // C4 (decided as C1): for an image the pull request did not build, its pack and install use the
 // pin held on release/pending, never main's older one; a file the pull request deletes is left out.
 func TestPendingPinsTestsThePullRequestAgainstThePendingImages(t *testing.T) {
+	t.Parallel()
 	pr := pendingFixture(t, true)
 	out, code := runT(t, "pending-pins", "-repo", pr, "-depth", "5")
 	if code != 0 || out != pinFile+"\n" {
@@ -634,6 +632,7 @@ func TestPendingPinsTestsThePullRequestAgainstThePendingImages(t *testing.T) {
 }
 
 func TestPendingPinsWithoutPendingKeepsMainsPins(t *testing.T) {
+	t.Parallel()
 	pr := pendingFixture(t, false)
 	out, code := runT(t, "pending-pins", "-repo", pr)
 	if code != 0 || out != "" || readPin(t, pr) != "image:\n  tag: abc1234\n  pullPolicy: IfNotPresent\n" {

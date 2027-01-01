@@ -18,6 +18,8 @@ import (
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
+	"github.com/openova-io/openova/core/services/shared/orgroutes"
+	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
 func main() {
@@ -31,7 +33,7 @@ func main() {
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8086")
 	cnameTarget := getEnv("CNAME_TARGET", "openova.io")
-	tenantURL := getEnv("TENANT_URL", "http://organization.org-services.svc.cluster.local:8083")
+	tenantURL := getEnv("TENANT_URL", orgroutes.DefaultURL)
 
 	// Connect to MongoDB (FerretDB).
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -53,35 +55,36 @@ func main() {
 	}()
 	slog.Info("connected to FerretDB", "uri", mongoURI, "db", mongoDBName)
 
-	// Wire NATS, the only event bus. Without NATS_URL the
-	// MultiPublisher refuses to construct and the service exits.
-	var natsConn *events.NATSConn
-	if natsURL != "" {
-		nc, err := events.ConnectNATS(natsURL)
-		if err != nil {
-			slog.Error("failed to connect to NATS", "url", natsURL, "error", err)
-			os.Exit(1)
-		}
-		natsConn = nc
-		slog.Info("connected to NATS JetStream", "url", natsURL)
-	}
-	publisher, err := events.NewMultiPublisher(natsConn)
-	if err != nil {
-		slog.Error("event bus misconfigured — NATS_URL is not set", "error", err)
+	// Wire NATS, the only event bus. Without NATS_URL the service exits.
+	if natsURL == "" {
+		slog.Error("event bus misconfigured — NATS_URL is not set")
 		os.Exit(1)
 	}
-	defer publisher.Close()
+	natsConn, err := events.ConnectNATS(natsURL)
+	if err != nil {
+		slog.Error("failed to connect to NATS", "url", natsURL, "error", err)
+		os.Exit(1)
+	}
+	defer natsConn.Close()
+	slog.Info("connected to NATS JetStream", "url", natsURL)
 
 	// Initialize store and handler.
 	domainStore := store.New(client, mongoDBName)
 	h := &handlers.Handler{
 		Store:       domainStore,
-		Producer:    publisher,
 		CNAMETarget: cnameTarget,
 		// The domains a free subdomain can be registered under.
 		Pool:      orgpool.FromEnv(),
 		TenantURL: tenantURL,
 	}
+
+	// The outbox relay sends the event of every registered domain on the bus,
+	// and sends it later when the bus is away.
+	go (&outbox.Relay{
+		Store:     domainStore,
+		Publisher: natsConn,
+		Source:    "domain-service",
+	}).Run(context.Background())
 
 	// Start the tenant-events consumer so tenant.deleted cascades remove
 	// domain records (subdomains + BYOD). See issue #95. Listens on the
@@ -104,7 +107,6 @@ func main() {
 	}()
 	slog.Info("domain tenant-events consumer started",
 		"nats_subject", "catalyst.tenant.deleted",
-		"nats_enabled", natsConn != nil,
 		"group", "domain-tenant-events")
 
 	// Build the main mux.

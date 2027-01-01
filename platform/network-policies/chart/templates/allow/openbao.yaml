@@ -54,7 +54,9 @@ namespace org-services: the login of the Organizations' own database
 (products/catalyst/chart/templates/org-services/organizations-database.yaml,
 SEC-628); the region's object storage (the snapshot of
 backup-snapshot.yaml line 49 and the drill of restore-drill.yaml line 103;
-no pod of the namespace must find it closed). The server pods (labels
+no pod of the namespace must find it closed), or, where that is the S3
+gateway of SeaweedFS, the pods of these two Jobs to it on 8333, which
+allow-seaweedfs admits by the same labels. The server pods (labels
 app.kubernetes.io/name=openbao, component=server) read the discovery
 document of the realm at auth.<sovereign FQDN> through the gateway (the
 issuer the sign-on bridge writes, platform/sso-bridge/chart/templates/
@@ -109,5 +111,11 @@ pods:
       - toFQDNs: [{matchPattern: {{ printf "*.%s" . | quote }}}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       {{- end }}
+  {{- range list "openbao-backup" "openbao-restore-drill" }}
+  - matchLabels: {app.kubernetes.io/name: {{ . }}}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
+  {{- end }}
 {{- end }}
 {{- include "network-policies.allow" . }}

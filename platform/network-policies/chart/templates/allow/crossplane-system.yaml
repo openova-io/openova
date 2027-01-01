@@ -14,7 +14,8 @@ OpenBao on 8200 (the key provider of TF_ENCRYPTION, provider-opentofu.yaml
 line 145); the region's object storage, the s3 state backend of the
 ClusterProviderConfig cloud (clusters/_template/infrastructure/base/
 provider-config-cloud.yaml line 56; no pod of the namespace must find it
-closed). The Crossplane pod (label app=crossplane) pulls the packages from
+closed), or, where that is the S3 gateway of SeaweedFS, the provider pod to it
+on 8333, which allow-seaweedfs admits by the same label. The Crossplane pod (label app=crossplane) pulls the packages from
 xpkg.upbound.io (provider-opentofu.yaml line 73, function-patch-and-
 transform.yaml line 22); those lines do not read the variables of step
 upstream-flip of the cutover yet, so no step moves them to
@@ -79,6 +80,8 @@ pods:
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}]
         toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
       - toFQDNs: [{matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       - toEntities: [ingress, host, remote-node]

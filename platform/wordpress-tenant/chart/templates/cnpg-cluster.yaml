@@ -31,11 +31,14 @@ shape is read from the shared contract `openova.topology` (topology-lib):
       (topology-lib `openova.topology.nameFor`; override per region with
       `database.topology.clusterNames`).
 
-      ADR-0004 kept: the PRIMARY member renders `synchronous_commit:
-      remote_apply` + `synchronous{method:first, dataDurability:required,
-      standbyNamesPre:[<declared peers' Clusters>], maxStandbyNamesFromCluster:0}`.
-      A standby name is rendered ONLY for a peer in `peers[]`; replicas carry
-      no fence (it moves with the role).
+      The PRIMARY member's fence is ADR-0054's: at the first start, and while
+      the peer region is recorded as lost, a write waits for one instance of
+      this region; once Continuum has seen the peer follow
+      (`database.topology.peerStandby`) it waits for the peer AND for one local
+      instance. With promotion `manual` it always waits for both. Where the
+      rule does not hold (two instances, numSync other than 1, more than one
+      peer) the fence names the declared peers' Clusters alone (ADR-0004).
+      Replicas carry no fence (it moves with the role).
 
 MOVING THE PRIMARY (planned, lossless — CNPG ≥1.24 demotion/promotion token):
   1. Commit `openova.topology.primary: <new>` to the CURRENT primary region's
@@ -62,7 +65,12 @@ template until the CRD is registered (cold install ordering).
 {{- $topo := .Values.database.topology | default dict -}}
 {{- $overrides := $topo.clusterNames | default dict -}}
 {{- $repl := $topo.replication | default dict -}}
-{{- $sync := and $multi $t.isPrimary (eq ($repl.mode | default "sync") "sync") -}}
+{{- $instances := int (include "bp-wordpress-tenant.dbInstances" .) -}}
+{{- $rule := eq (include "bp-wordpress-tenant.peerRule" .) "true" -}}
+{{- $marked := eq (include "bp-wordpress-tenant.peerStandby" .) "true" -}}
+{{- /* One instance under the rule has no standby but the peer's; CNPG refuses a
+       fence without a standby. */ -}}
+{{- $sync := and $multi $t.isPrimary (eq ($repl.mode | default "sync") "sync") (not (and $rule (not $marked) (eq $instances 1))) -}}
 {{- $mesh := $topo.clusterMesh | default dict -}}
 {{- if $multi }}
 {{- include "bp-wordpress-tenant.validatePromotion" . }}
@@ -84,18 +92,21 @@ metadata:
     catalyst.openova.io/cnpg-pair-role: {{ include "openova.topology.role" . | quote }}
     catalyst.openova.io/cnpg-pair-name: {{ (include "bp-wordpress-tenant.cnpgBase" .) | quote }}
     catalyst.openova.io/topology-primary: {{ $n.primary | quote }}
+    {{- if $rule }}
+    openova.io/peer-standby-rule: "true"
+    {{- end }}
     {{- if not $t.isPrimary }}
     # #5623 — WHAT WILL PROMOTE THIS STANDBY, answerable from the live object.
     catalyst.openova.io/dr-promotion-mechanism: {{ include "bp-wordpress-tenant.drPromotionMechanism" . | quote }}
     {{- end }}
   {{- end }}
 spec:
-  instances: {{ .Values.database.cluster.instances }}
+  instances: {{ $instances }}
   {{- /* #7922: CNPG gives a Cluster the budget <name>-primary, minAvailable 1 on its primary.
        With one instance that is the only Pod, no switchover is possible, and no drain of its
        node can finish. One instance carries no budget; two or more keep CNPG's budgets and
        its switchover ahead of a drain (CNPG 1.29, Kubernetes upgrade and maintenance). */}}
-  {{- if eq (int (.Values.database.cluster.instances | default 1)) 1 }}
+  {{- if eq $instances 1 }}
   enablePDB: false
   {{- end }}
   imageName: {{ .Values.database.cluster.imageName | default "harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql" }}:{{ .Values.database.cluster.pgVersion }}
@@ -147,6 +158,13 @@ spec:
   # Secret it generates (`<cluster>-app`, `<cluster>-superuser`, etc.).
   # See bp-gitea cnpg-cluster.yaml for the canonical rationale (#584).
   inheritedMetadata:
+    {{- if gt $instances (int (.Values.database.cluster.instances | default 1)) }}
+    # The local standbys the platform adds (database.topology.haInstances) are
+    # not the customer's usage: the metering reads this label on the instances
+    # and their volumes and counts the primary alone (ADR-0054).
+    labels:
+      openova.io/platform-standbys: "true"
+    {{- end }}
     annotations:
       reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
       reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: {{ include "bp-wordpress-tenant.cnpgNamespace" . | quote }}
@@ -173,21 +191,31 @@ spec:
       {{- if $sync }}
       # ADR-0004 — settable GUC, stays a raw parameter. The standby list is
       # NOT (CNPG fixed parameter, #4139) — see `synchronous` below.
-      synchronous_commit: {{ dig "sync" "commit" "remote_apply" $repl | quote }}
+      # `on` while the write waits for the peer too: on the disk of each
+      # synchronous standby is enough, a promoted member replays it first.
+      synchronous_commit: {{ ternary "on" (dig "sync" "commit" "remote_apply" $repl) $marked | quote }}
       {{- end }}
     {{- if $sync }}
-    # ── Synchronous replication — CNPG-native (ADR-0004, #3740) ────────
-    # FIRST n over the DECLARED peers' Clusters only; local HA pods excluded
-    # (maxStandbyNamesFromCluster: 0) so a COMMIT is acked cross-region.
+    # ── Synchronous replication — CNPG-native (ADR-0054, #3740) ────────
+    # Marked: the peer's Cluster and one local instance, exactly two names (with
+    # a third, two local instances could confirm without the peer region).
+    # failoverQuorum keeps CNPG from promoting a local instance that may lack a
+    # confirmed write. Unmarked under the rule: one local instance. No rule: the
+    # declared peers alone.
     synchronous:
       method: first
-      number: {{ int (dig "sync" "numSync" 1 $repl) }}
+      number: {{ if and $marked (gt $instances 1) }}2{{ else }}{{ int (dig "sync" "numSync" 1 $repl) }}{{ end }}
       dataDurability: required
-      maxStandbyNamesFromCluster: 0
+      {{- if and $marked (gt $instances 1) }}
+      failoverQuorum: true
+      {{- end }}
+      {{- if or $marked (not $rule) }}
+      maxStandbyNamesFromCluster: {{ if and $marked (gt $instances 1) }}1{{ else }}0{{ end }}
       standbyNamesPre:
         {{- range (include "openova.topology.cnpg.syncStandbyNames" (dict "ctx" . "base" (include "bp-wordpress-tenant.cnpgBase" .) "overrides" $overrides) | fromJsonArray) }}
         - {{ . | quote }}
         {{- end }}
+      {{- end }}
     {{- end }}
 
   resources:

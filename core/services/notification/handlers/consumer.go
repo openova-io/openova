@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/openova-io/openova/core/services/notification/templates"
@@ -56,13 +57,11 @@ func (h *Handler) dispatch(ctx context.Context, event *events.Event) error {
 	case "provision.failed", "provision.org_create_failed":
 		return h.handleProvisionFailed(ctx, event)
 
-	// Day-2 app lifecycle (#74 — add the three missing emails).
-	case "provision.app_ready":
-		return h.handleAppReady(ctx, event)
-	case "provision.app_removed":
-		return h.handleAppRemoved(ctx, event)
-	case "provision.app_failed":
-		return h.handleAppFailed(ctx, event)
+	// What became of an install or uninstall (#74), as the Organization's
+	// record says it: one event per request. provision.app_* are not read here:
+	// they come twice, late and against each other.
+	case "tenant.app_result.v1":
+		return h.handleAppResult(ctx, event)
 
 	// Domain events (#70 — domain-service publishes these; nobody
 	// consumed them before).
@@ -245,69 +244,36 @@ func (h *Handler) handleProvisionFailed(ctx context.Context, event *events.Event
 // provisioning (day-2) — #74
 // ---------------------------------------------------------------------------
 
-// appChangePayload mirrors the map[string]any published by provisioning
-// on day-2 install/uninstall completion. See
-// services/provisioning/handlers/consumer.go for the producer.
-type appChangePayload struct {
-	AppSlug   string   `json:"app_slug"`
-	AppID     string   `json:"app_id"`
-	DeployIDs []string `json:"deploy_ids"`
-	Action    string   `json:"action"`
-	Error     string   `json:"error,omitempty"`
-}
-
-func (h *Handler) handleAppReady(ctx context.Context, event *events.Event) error {
-	var data appChangePayload
+func (h *Handler) handleAppResult(ctx context.Context, event *events.Event) error {
+	var data events.AppResultPayload
 	if err := json.Unmarshal(event.Data, &data); err != nil {
 		return err
 	}
-	info, err := h.enrichOrSkip(ctx, event, "provision.app_ready")
+	info, err := h.enrichOrSkip(ctx, event, event.Type)
 	if err != nil {
 		return err
 	}
 	if info == nil {
 		return nil
 	}
-	subject := data.AppSlug + " is ready on " + info.OrgName
-	body := templates.AppReadyEmail(info.OrgName, data.AppSlug, info.WorkspaceURL)
-	return h.Mailer.Send(info.OwnerEmail, subject, body)
-}
-
-func (h *Handler) handleAppRemoved(ctx context.Context, event *events.Event) error {
-	var data appChangePayload
-	if err := json.Unmarshal(event.Data, &data); err != nil {
-		return err
+	var subject, body string
+	switch data.Outcome {
+	case "ready":
+		subject = data.AppSlug + " is ready on " + info.OrgName
+		body = templates.AppReadyEmail(info.OrgName, data.AppSlug, info.WorkspaceURL)
+	case "removed":
+		subject = data.AppSlug + " uninstalled from " + info.OrgName
+		body = templates.AppRemovedEmail(info.OrgName, data.AppSlug)
+	case "failed":
+		action := data.Action
+		if action == "" {
+			action = "change"
+		}
+		subject = data.AppSlug + " " + action + " failed on " + info.OrgName
+		body = templates.AppFailedEmail(info.OrgName, data.AppSlug, action, data.Error)
+	default:
+		return fmt.Errorf("tenant.app_result.v1 with the unknown outcome %q", data.Outcome)
 	}
-	info, err := h.enrichOrSkip(ctx, event, "provision.app_removed")
-	if err != nil {
-		return err
-	}
-	if info == nil {
-		return nil
-	}
-	subject := data.AppSlug + " uninstalled from " + info.OrgName
-	body := templates.AppRemovedEmail(info.OrgName, data.AppSlug)
-	return h.Mailer.Send(info.OwnerEmail, subject, body)
-}
-
-func (h *Handler) handleAppFailed(ctx context.Context, event *events.Event) error {
-	var data appChangePayload
-	if err := json.Unmarshal(event.Data, &data); err != nil {
-		return err
-	}
-	info, err := h.enrichOrSkip(ctx, event, "provision.app_failed")
-	if err != nil {
-		return err
-	}
-	if info == nil {
-		return nil
-	}
-	action := data.Action
-	if action == "" {
-		action = "change"
-	}
-	subject := data.AppSlug + " " + action + " failed on " + info.OrgName
-	body := templates.AppFailedEmail(info.OrgName, data.AppSlug, action, data.Error)
 	return h.Mailer.Send(info.OwnerEmail, subject, body)
 }
 

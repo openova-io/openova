@@ -36,9 +36,13 @@ type Store interface {
 	// List gives, for each key under prefix, its oldest version that is not
 	// a delete marker, sorted by key.
 	List(ctx context.Context, prefix string) ([]Object, error)
-	// Get reads one version and its metadata, the names in lower case.
+	// Get reads one version and its metadata, the names in lower case. An
+	// empty versionID reads the newest; ErrNoObject says there is none.
 	Get(ctx context.Context, key, versionID string) (io.ReadCloser, map[string]string, error)
 }
+
+// ErrNoObject says that no object has the key.
+var ErrNoObject = errors.New("no object has the key")
 
 // S3 is the bucket of the capability binding. Its files are mounted from
 // OpenBao (never a Secret) and read at each call, so a rotated key is taken
@@ -222,6 +226,9 @@ func (s S3) Get(ctx context.Context, key, versionID string) (io.ReadCloser, map[
 		return nil, nil, err
 	}
 	info, err := o.Stat()
+	if minio.ToErrorResponse(err).Code == "NoSuchKey" {
+		err = fmt.Errorf("%w %s: %w", ErrNoObject, key, err)
+	}
 	if err != nil {
 		return nil, nil, errors.Join(err, o.Close())
 	}

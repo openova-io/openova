@@ -1147,9 +1147,12 @@ spec:
       # an object, which the chart writes back as JSON.
       proxyProjectsJSON: '${REGISTRY_PROXY_PROJECTS_JSON:=}'
       xpkgPath: "${REGISTRY_PATH_XPKG:=proxy-xpkg}"
+      # The images of a capability that is off are not copied; slot 06d fetches them
+      # when it is switched on. The same text as in slots 06c and 06d (SOV-627).
+      capabilities: "MODEL_PLANE_EMBEDDINGS=${MODEL_PLANE_EMBEDDINGS:=false},MODEL_PLANE_TRANSCRIPTION=${MODEL_PLANE_TRANSCRIPTION:=false}"
     # The path of the provider mirror, where step 3 copies the release's packages.
     tofuProviders:
-      localPath: "${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers}"
+      localPath: "${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers-2}"
     sovereign:
       fqdn: ${SOVEREIGN_FQDN}
       harborInternalURL: http://harbor-core.harbor.svc.cluster.local
@@ -1179,7 +1182,7 @@ spec:
     # Secret are gone. bp-harbor mints the
     # plain `harbor-admin` Secret in ns `harbor` and reflects it to the HOST
     # `catalyst` ns (reflector `reflectionAllowedNamespaces: catalyst`,
-    # admin-secret.yaml) — where step-02 (harbor-projects) runs. Point the Job's
+    # admin-secret.yaml) — where the cutover's step Jobs run. Point the Job's
     # same-namespace secretKeyRef at the host-native name. (HARBOR_ADMIN_USERNAME
     # stays optional → the Job defaults `admin`, matching upstream Harbor's
     # hardcoded admin user.) Refs #3379 #3926.

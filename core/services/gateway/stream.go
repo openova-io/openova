@@ -220,7 +220,7 @@ func userToken(r *http.Request) string {
 }
 
 // organization asks the tenant service for the Organization id with the
-// User's token (GET /tenant/orgs/{id}: its top-level mux serves only /tenant/),
+// User's token (GET /tenant/orgs/{id}),
 // and returns its slug; a User who is not a member gets its 403 passed on.
 func (s *StreamHandler) organization(ctx context.Context, id, token string) (string, int, string) {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)

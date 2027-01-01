@@ -160,6 +160,25 @@ describe('FirewallsPage', () => {
     expect(screen.getByTestId(`fw-ready-${NS}-shop`).textContent).toBe('not ready(the kit opens no listener native needs)')
   })
 
+  it('names each edge node with its state at the last proof, and what happens to the requests there', async () => {
+    const nodes = [
+      { name: 'edge-1', state: 'Running', traffic: 'Judged' },
+      { name: 'edge-2', state: 'NotRunning', traffic: 'Passed', detail: '9 of 34 connections let an attack through unjudged' },
+      { name: 'edge-3', state: 'NoAnswer', traffic: 'Refused' },
+    ]
+    wafs = [waf('shop', 'coraza', 'block', 2, 'c0', { implementation: 'coraza', ready: false, reason: 'ProofFailed', lastProofAt: PROOF, nodes }), apiWAF()]
+    renderPage()
+    const list = await screen.findByTestId(`fw-nodes-${NS}-shop`)
+    expect(within(list).getAllByRole('listitem').map((l) => l.textContent)).toEqual([
+      'edge-1: filter runs',
+      'edge-2: filter does not run, requests pass unjudged',
+      'edge-3: does not answer, requests are refused',
+    ])
+    expect(within(list).getAllByRole('listitem')[1].title).toContain('9 of 34 connections')
+    // A firewall without measured nodes shows none, never a state of its own.
+    expect(screen.queryByTestId(`fw-nodes-${NS}-api`)).toBeNull()
+  })
+
   it('bases a second write after a 202 on the committed document while the live read lags', async () => {
     // The live read holds the old firewall of `pending` and keeps holding it after the commit.
     wafs = [shopWAF(), apiWAF(), waf('pending', 'native', 'detect', 1, 'c0', { implementation: 'native', ready: true, lastProofAt: PROOF })]

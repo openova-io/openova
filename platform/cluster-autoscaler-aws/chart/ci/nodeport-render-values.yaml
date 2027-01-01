@@ -1,0 +1,7 @@
+# Render values of scripts/check-no-nodeports.sh: the chart is off by
+# default, so the check renders it on, as slot 55f does in a region with a node
+# pool that has bounds. It renders no Service.
+enabled: true
+cluster-autoscaler:
+  autoDiscovery:
+    clusterName: 0123abcd0123abcd

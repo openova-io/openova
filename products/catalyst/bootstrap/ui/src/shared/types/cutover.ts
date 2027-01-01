@@ -31,10 +31,10 @@
  *   • `tethered`  — soft-tethered to mothership Harbor + GitHub for
  *                   container pulls + GitOps source. The default state
  *                   for a freshly-handed-over Sovereign.
- *   • `sovereign` — hard-independent: gitea-mirror complete, Harbor
- *                   proxy projects warmed, registries.yaml + Flux
- *                   GitRepository + 38 HelmRepositories all repointed
- *                   to local. Egress-block self-test passed.
+ *   • `sovereign` — hard-independent: the local Harbor holds every image,
+ *                   chart and package of the release, the nodes and
+ *                   Flux read only the local Harbor and Gitea, and the
+ *                   parent is released. Egress-block self-test passed.
  *
  * No third value is legal on the wire. The catalyst-api emits exactly
  * one of these two; the UI MUST refuse to render any other value rather
@@ -327,7 +327,7 @@ export interface CutoverStatus {
   finishedAt?: string
   /** Per-step records — sparse: only steps we have a record for appear. */
   steps: readonly CutoverStepStatusRecord[]
-  /** SHA mirrored into local Gitea — populated after gitea-mirror done. */
+  /** SHA mirrored into local Gitea — only a chart with a mirror step reports it. */
   mirroredCommitSHA?: string
   /** Number of steps of the running chain (`totalSteps` on the wire). */
   totalSteps?: number

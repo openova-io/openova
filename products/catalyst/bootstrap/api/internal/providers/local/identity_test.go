@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/outbound/outboundtest"
 )
 
 // testIdentity is the identity of testFQDN and testID.
@@ -121,6 +122,7 @@ func (d *keyDriver) keys(identity string) []string {
 // startKeyDriver serves d over TCP and returns the operator credential.
 func startKeyDriver(t *testing.T, d *keyDriver) providers.ProviderCreds {
 	t.Helper()
+	outboundtest.StandIns(t)
 	srv := httptest.NewServer(d)
 	t.Cleanup(srv.Close)
 	u, _ := url.Parse(srv.URL)
@@ -232,9 +234,9 @@ func TestIdentityFailurePoints(t *testing.T) {
 		fail            string         // the call of the machine driver that fails once
 		before          func(e *idEnv) // runs before the call
 		call            func(e *idEnv) (providers.IdentityOutput, error)
-		lost            bool // the call succeeds and its answer is lost
-		after, final    int  // keys after the call, and after its repeat
-		k1Live          bool // the key k1 is live after the call
+		lost            bool   // the call succeeds and its answer is lost
+		after, final    int    // keys after the call, and after its repeat
+		k1Live          bool   // the key k1 is live after the call
 		refused         bool   // the repeat is refused too
 		says            string // the refusal says
 	}{

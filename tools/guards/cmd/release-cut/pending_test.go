@@ -34,6 +34,7 @@ func runBuf(args ...string) (int, string, string) {
 // warns; the writer (an image build) appends its own line and reports; the cut refuses and names
 // the exact repair, which heals it.
 func TestPendingReadersWithABadLine(t *testing.T) {
+	t.Parallel()
 	site := appDir + "/values.yaml"
 	half := "{\"path\":\"" + site
 	for _, c := range []struct {
@@ -108,6 +109,7 @@ func TestPendingReadersWithABadLine(t *testing.T) {
 // hash of its text as the cut's report prints them, only when the checkout's key is the release
 // writer's; it says why it will not.
 func TestPendingDropLineRefusals(t *testing.T) {
+	t.Parallel()
 	bad := lineHash("{not json")
 	for _, c := range []struct {
 		name   string
@@ -152,6 +154,7 @@ func TestPendingDropLineRefusals(t *testing.T) {
 // V4: the drop that passes is the release writer's: its commit on release/pending is signed by the
 // key the allowed signers of main name, and only the bad line is gone.
 func TestPendingDropLineIsTheWritersSignedCommit(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	f.writer(t)
 	f.asFound(t, func(g []string) string { return g[0] + "\n{not json\n" + g[1] + "\n" })
@@ -180,6 +183,7 @@ func TestPendingDropLineIsTheWritersSignedCommit(t *testing.T) {
 // T4c: a push that fails for another cause than a moved ref names the full ref and the cause,
 // never "another writer moved".
 func TestPushErrorNamesTheRefAndTheCause(t *testing.T) {
+	t.Parallel()
 	f := cutFixture(t, appPR, "1.0.0")
 	origin := mustGit(t, f.work, "remote", "get-url", "origin")
 	// The hook is the system's `false`: it refuses every push, and git names the refusal.

@@ -1,0 +1,3 @@
+# Not part of the published chart. The leading slash keeps templates/tests/ in it.
+/ci/
+/tests/

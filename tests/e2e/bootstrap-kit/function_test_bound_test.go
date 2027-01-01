@@ -59,6 +59,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -522,31 +523,48 @@ func ftbCopy(v map[string]any) map[string]any {
 
 // ftbWithStandIns returns a copy of values in which every target path that
 // values does not set holds ftbStandIn. Flux merges spec.values over
-// valuesFrom, so a value the release sets wins. A path that is not a plain
-// dotted one (an index or an escape of Helm's --set syntax) is refused.
+// valuesFrom, so a value the release sets wins. A key may name the first entry
+// of a list, "list[0]". A path that is not a plain dotted one otherwise (another
+// index or an escape of Helm's --set syntax) is refused.
 func ftbWithStandIns(values map[string]any, paths []string) (map[string]any, error) {
 	out := ftbCopy(values)
 	for _, p := range paths {
 		keys := strings.Split(p, ".")
 		for _, k := range keys {
-			if k == "" || strings.ContainsAny(k, `[]\=,`) {
+			if k = strings.TrimSuffix(k, "[0]"); k == "" || strings.ContainsAny(k, `[]\=,`) {
 				return nil, fmt.Errorf("B5 the valuesFrom targetPath %q is not a plain dotted path: the render cannot give it a stand-in value", p)
 			}
 		}
 		m := out
-		for _, k := range keys[:len(keys)-1] {
-			next, ok := m[k].(map[string]any)
-			if !ok {
-				if m[k] != nil {
-					return nil, fmt.Errorf("B5 the valuesFrom targetPath %q: %s is set in spec.values and is not a map", p, k)
+		for i, k := range keys {
+			name, first := strings.CutSuffix(k, "[0]")
+			at, set := m[name], func(v any) { m[name] = v }
+			if first {
+				list, ok := at.([]any)
+				if !ok && at != nil {
+					return nil, fmt.Errorf("B5 the valuesFrom targetPath %q: %s is set in spec.values and is not a list", p, name)
 				}
-				next = map[string]any{}
-				m[k] = next
+				if list = slices.Clone(list); len(list) == 0 {
+					list = []any{nil}
+				}
+				m[name] = list
+				at, set = list[0], func(v any) { list[0] = v }
+			}
+			if i == len(keys)-1 {
+				if at == nil {
+					set(ftbStandIn)
+				}
+				break
+			}
+			next, ok := at.(map[string]any)
+			if !ok && at != nil {
+				return nil, fmt.Errorf("B5 the valuesFrom targetPath %q: %s is set in spec.values and is not a map", p, k)
+			}
+			if first || !ok {
+				next = ftbCopy(next)
+				set(next)
 			}
 			m = next
-		}
-		if last := keys[len(keys)-1]; m[last] == nil {
-			m[last] = ftbStandIn
 		}
 	}
 	return out, nil
@@ -946,8 +964,9 @@ spec:
 	if len(from) != 2 || len(from[0].StandIns) != 1 || from[0].StandIns[0] != "seal.stanza" {
 		t.Fatalf("B5 the valuesFrom targetPath of bp-a is not read: %+v", from)
 	}
-	vals := map[string]any{"functionTest": map[string]any{"timeoutSeconds": 900}, "a": map[string]any{"b": "kept"}}
-	got, err := ftbWithStandIns(vals, []string{"seal.stanza", "a.b", "a.c"})
+	vals := map[string]any{"functionTest": map[string]any{"timeoutSeconds": 900}, "a": map[string]any{"b": "kept"},
+		"list": []any{map[string]any{"b": "kept"}, "second"}}
+	got, err := ftbWithStandIns(vals, []string{"seal.stanza", "a.b", "a.c", "list[0].b", "list[0].c", "a.new[0].name"})
 	switch {
 	case err != nil:
 		t.Errorf("B5 stand-ins: %v", err)
@@ -955,10 +974,14 @@ spec:
 		t.Errorf("B5 an unset valuesFrom target gets no stand-in: %v", got)
 	case ftbDig(got, "a", "b") != "kept" || ftbDig(got, "functionTest", "timeoutSeconds") != 900:
 		t.Errorf("B5 the stand-in replaces a value the release sets: %v", got)
-	case ftbDig(vals, "a", "c") != nil || ftbDig(vals, "seal") != nil:
+	case ftbDig(vals, "a", "c") != nil || ftbDig(vals, "seal") != nil || ftbDig(vals, "a", "new") != nil ||
+		!reflect.DeepEqual(vals["list"], []any{map[string]any{"b": "kept"}, "second"}):
 		t.Errorf("B5 the stand-ins change the release's own values: %v", vals)
+	case !reflect.DeepEqual(got["list"], []any{map[string]any{"b": "kept", "c": ftbStandIn}, "second"}) ||
+		!reflect.DeepEqual(ftbDig(got, "a", "new"), []any{map[string]any{"name": ftbStandIn}}):
+		t.Errorf("B5 the first entry of a list gets no stand-in: %v", got)
 	}
-	for _, bad := range []string{"list[0].x", "a\\.b", "a..b", "a.b.c"} {
+	for _, bad := range []string{"list[1].b", "[0].b", "a[0].b", "list[0].b.c", "a\\.b", "a..b", "a.b.c"} {
 		if _, err := ftbWithStandIns(vals, []string{bad}); err == nil || !strings.HasPrefix(err.Error(), "B5 ") {
 			t.Errorf("B5 the targetPath %q is not refused: %v", bad, err)
 		}

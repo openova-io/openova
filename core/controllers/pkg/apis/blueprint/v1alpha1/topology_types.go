@@ -293,6 +293,12 @@ type SSOSpec struct {
 	// per-Org realm federation is verified.
 	SilentLogin *bool `json:"silentLogin,omitempty"`
 
+	// WaitForRealm — true when the chart signs its users in at the realm the
+	// platform passes as openova.identity (ADR-0069) and cannot start without
+	// it. The application-controller holds the first install of such an
+	// Application until the Organization's realm is ready.
+	WaitForRealm bool `json:"waitForRealm,omitempty"`
+
 	// AdminGroup — the Sovereign-realm GROUP whose members are elevated
 	// to the application's admin role. This is the STANDARD, app-agnostic
 	// admin-bootstrap declaration (#3648): every Blueprint that needs a

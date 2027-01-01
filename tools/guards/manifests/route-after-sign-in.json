@@ -1,0 +1,11 @@
+{
+  "holds": "Every installable Blueprint with a public route names the test that proves it is closed until it is installed and its sign-in is set (tools/guards/cmd/route-after-sign-in/register.json)",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "route-after-sign-in"
+      ]
+    }
+  ]
+}

@@ -86,6 +86,7 @@ describe('each reason', () => {
     ['reader-held', {}, {}, /next restart of that node/, ''],
     ['still-used', REPLACED, {}, /Something still calls aws/, ''],
     ['use-unreadable', REPLACED, ENDED_FOR_ME, /could not prove that the old key whose ID ends in WXYZ is unused/, 'confirm'],
+    ['cloud-not-measured', REPLACED, {}, /does not end the old key whose ID ends in WXYZ yet.*Nothing is asked of you/, ''],
     ['end-refused', REPLACED, ENDS, /did not let it end the old one/, 'delete'],
     ['first-key-still-valid', REPLACED, ENDS, /still accepts the old one/, 'delete'],
     ['a-later-reason', {}, {}, /could not finish the replacement/, ''],
@@ -103,6 +104,16 @@ describe('each reason', () => {
     expect(screen.queryByTestId('cloud-key-steps') !== null).toBe(act === 'form' || act === 'delete')
     if (act === 'confirm') expect(screen.queryByTestId('cloud-key-link'), 'nobody is sent to the cloud').toBeNull()
     expect(screen.getByTestId('cloud-key-check')).toBeTruthy()
+  })
+
+  it('promises no end of a key for which there is no measurement', async () => {
+    serve(viewOf({ ...REPLACED, notice: notice('cloud-not-measured') }))
+    draw(<><CloudKeyNotice /><CloudKeyReminder /></>)
+    for (const id of ['cloud-key-notice', 'cloud-key-reminder']) {
+      const said = (await screen.findByTestId(id)).textContent
+      expect(said).toMatch(/only by such a measurement, and there may never be one/)
+      expect(said).not.toMatch(/upgrade|release|will end|then ends|by itself/i)
+    }
   })
 
   it('tells of a cutover that stopped and does not say that nothing waits', async () => {

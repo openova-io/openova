@@ -284,11 +284,15 @@ func openStream(ctx context.Context, c *api.Client, path string) (<-chan string,
 	}
 	res, err := c.Stream(ctx, client, path) // an answer HTTP 401 renews the session once
 	if err != nil {
-		return nil, err
+		return nil, unread{err}
 	}
 	if kind := res.Header.Get("Content-Type"); res.StatusCode != http.StatusOK || !strings.HasPrefix(kind, "text/event-stream") {
 		_ = res.Body.Close()
-		return nil, fmt.Errorf("GET %s: HTTP %d with content type %q, want 200 and text/event-stream", path, res.StatusCode, kind)
+		err := fmt.Errorf("GET %s: HTTP %d with content type %q, want 200 and text/event-stream", path, res.StatusCode, kind)
+		if tryLater(res.StatusCode) {
+			return nil, unread{err}
+		}
+		return nil, err
 	}
 	frames := make(chan string, 1024)
 	go func() {
@@ -317,7 +321,7 @@ func onFrames(frames <-chan string, wait time.Duration, first bool, done func(fr
 			select {
 			case data, open := <-frames:
 				if !open {
-					return n, fmt.Errorf("the stream ended after %d frames: %s", n, last)
+					return n, unread{fmt.Errorf("the stream ended after %d frames: %s", n, last)}
 				}
 				n, frame = n+1, data
 			case <-timer.C:

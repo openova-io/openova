@@ -167,13 +167,8 @@ func (s *Store) GiveUpLaunch(ctx context.Context, id, run, reason string, is Lau
 		return "", err
 	}
 	defer o.Release()
-	filter := bson.D{
-		{Key: "_id", Value: id},
-		{Key: "status", Value: bson.D{{Key: "$in", Value: bson.A{is.Launched, is.Unpaid}}}},
-		runCondition(run),
-	}
 	status := ""
-	done, err := o.update(ctx, filter, func(cur *Tenant) bson.D {
+	done, err := o.update(ctx, giveUpFilter(id, run, is), func(cur *Tenant) bson.D {
 		now := time.Now().UTC()
 		if cur.Status == is.Unpaid {
 			status = is.Unpaid
@@ -190,6 +185,17 @@ func (s *Store) GiveUpLaunch(ctx context.Context, id, run, reason string, is Lau
 		return "", nil
 	}
 	return status, nil
+}
+
+// giveUpFilter matches the tenant that still waits for the launch `run`: one
+// that runs, was suspended or deleted, or is on a newer launch is not judged by
+// the end of an older one.
+func giveUpFilter(id, run string, is LaunchStatuses) bson.D {
+	return bson.D{
+		{Key: "_id", Value: id},
+		{Key: "status", Value: bson.D{{Key: "$in", Value: bson.A{is.Launched, is.Unpaid}}}},
+		runCondition(run),
+	}
 }
 
 // update is a change that writes the update which `with` makes from the record

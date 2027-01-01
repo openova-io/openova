@@ -58,6 +58,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
+import { unreadableText } from '@/shared/lib/refusedRead'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { sovereignPathOrDeployments } from '@/shared/lib/sovereignPaths'
 import { useWizardStore } from '@/entities/deployment/store'
@@ -164,7 +165,7 @@ export function JobsPage({
   // of the deployment pushes its changes, CTL-360).
   const isSovereignMode = DETECTED_MODE.mode === 'sovereign'
   const inFlight = streamStatus !== 'completed' && streamStatus !== 'failed'
-  const { liveJobs, isLoading: jobsLoading } = useLiveJobsBackfill({
+  const { liveJobs, isLoading: jobsLoading, error: jobsError } = useLiveJobsBackfill({
     deploymentId,
     enabled: !disableJobsBackfill,
     disablePolling: disableJobsBackfill || (!inFlight && !isSovereignMode),
@@ -189,6 +190,12 @@ export function JobsPage({
   const showJobsLoading =
     (isSovereignMode ? liveJobs.length === 0 : flatJobs.length === 0) &&
     jobsLoading
+
+  // A read that failed is not an empty list. On the Sovereign the provisional
+  // rows are no answer either: they would show every component as pending.
+  const jobsUnreadable =
+    jobsError !== null &&
+    (isSovereignMode ? liveJobs.length === 0 : flatJobs.length === 0)
 
   // Gap D — auto-redirect to the Sovereign Console after handover.
   const handoverActive = handoverReady !== null && !isSovereignMode
@@ -422,6 +429,10 @@ export function JobsPage({
             <div className="jobs-loading" data-testid="jobs-loading" role="status" aria-live="polite">
               <span className="jobs-loading-spin" aria-hidden />
               <span>Loading jobs…</span>
+            </div>
+          ) : jobsUnreadable ? (
+            <div className="jobs-loading" data-testid="jobs-unreadable" role="status">
+              {unreadableText(jobsError, 'jobs')}
             </div>
           ) : (
             <JobsTable jobs={filteredByKind} deploymentId={deploymentId} kindScope={activeKind} />

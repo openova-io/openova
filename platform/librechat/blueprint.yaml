@@ -139,6 +139,7 @@ spec:
     rolesFromGroup:
       sovereign-admins: admin
     silentLogin: true
+    waitForRealm: true
   multiInstance:
     enabled: true
     maxPerOrg: 5

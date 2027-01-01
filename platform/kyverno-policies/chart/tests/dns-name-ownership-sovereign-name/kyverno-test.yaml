@@ -1,0 +1,32 @@
+# Suite of the policy dns-name-ownership (SEC-659) on a Sovereign
+# acme.orgs.example that also has an Organization acme: the Sovereign's own name,
+# and every name below it, belongs to the platform's namespaces alone.
+#
+# The policy and the Gateways are the ones of the suites dns-name-ownership and
+# route-host-ownership-sovereign-name.
+# Run: kyverno test platform/kyverno-policies/chart/tests/dns-name-ownership-sovereign-name
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: dns-name-ownership-sovereign-name-test
+clusterResources:
+  - ../route-host-ownership-sovereign-name/cluster-resources.yaml
+policies:
+  - ../dns-name-ownership/policy.yaml
+resources:
+  - resources.yaml
+results:
+  - policy: dns-name-ownership
+    isValidatingPolicy: true
+    kind: Service
+    resources:
+      - acme/sign-in-name
+      - acme/name-nobody-states
+    result: fail
+  - policy: dns-name-ownership
+    isValidatingPolicy: true
+    kind: Service
+    resources:
+      - powerdns/sovereign-name
+      - beta/own-name
+    result: pass

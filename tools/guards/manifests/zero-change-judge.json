@@ -1,3 +1,9 @@
 {
-  "elsewhere": "scripts/check-zero-change-plan.sh runs it on the transcript of a run"
+  "elsewhere": "scripts/check-zero-change-plan.sh runs it on the transcript of a run",
+  "test": {
+    "env": {
+      "OPENTOFU_RUNTIME_TOOLS": "required",
+      "PATH": "$RUNNER_TEMP/opentofu:$PATH"
+    }
+  }
 }

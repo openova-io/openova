@@ -49,6 +49,19 @@
 # strict and run once, after the write is readable: a wrong key, a wrong type
 # or a tampered entry fails at once and is never tried again.
 #
+# An image for more than one platform (INF-637). The pushed digest is then an
+# index that names one image per platform, and a signature or a bill of
+# materials of the index says nothing about the image a node runs. So the
+# action reads the index by its digest and does the whole work for every
+# platform it names: signature, bill of materials, attestation and their
+# verification, each on the digest of that platform's image. Then it signs the
+# index, which is what a deployment names, and attests every platform's bill
+# there too, because the copy to a Sovereign carries what lies beside the
+# index. Last it scans every platform's image for known faults with Trivy and
+# prints what it found; a finding does not fail the build, a platform that was
+# not scanned does. An entry of the index for unknown/unknown is a build record
+# and no image. An image for one platform is signed and attested as before.
+#
 # Inputs:
 #   ref     the image name without tag and without digest, for example
 #           ghcr.io/openova-io/openova/catalyst-api
@@ -59,6 +72,9 @@
 #           default: the pushed image, registry:<ref>@<digest>. Syft cannot read
 #           a Helm chart from the registry, so the chart release passes the
 #           packaged chart it pushed: file:<path of the .tgz>.
+#   platforms
+#           optional. The platforms the build was told to publish, for example
+#           linux/amd64,linux/arm64. The action fails when the image lacks one.
 #   release-key
 #           ${{ secrets.RELEASE_COSIGN_KEY }}, the private half of the release
 #           key pair.
@@ -91,6 +107,12 @@ inputs:
     description: |
       Optional. Empty: Syft reads the pushed image from the registry. For a
       Helm chart: file:<path of the packaged .tgz that was pushed>.
+    required: false
+    default: ""
+  platforms:
+    description: |
+      Optional. The platforms the build publishes, separated by commas, for
+      example linux/amd64,linux/arm64. An image that lacks one is refused.
     required: false
     default: ""
   release-key:
@@ -144,11 +166,13 @@ runs:
         syft-version: v1.43.0
 
     - name: Sign, attest and verify
+      id: sign
       shell: bash
       env:
         REF: ${{ inputs.ref }}
         DIGEST: ${{ inputs.digest }}
         SBOM_SOURCE: ${{ inputs.sbom-source }}
+        PLATFORMS: ${{ inputs.platforms }}
         SYFT: ${{ steps.syft.outputs.cmd }}
         ISSUER: https://token.actions.githubusercontent.com
         RELEASE_KEY: ${{ inputs.release-key }}
@@ -158,7 +182,6 @@ runs:
         set -euo pipefail
         image="${REF}@${DIGEST}"
         identity="^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/"
-        sbom="${RUNNER_TEMP}/sbom-${DIGEST#sha256:}.spdx.json"
 
         if [ -z "$SYFT" ]; then
           echo "::error::sign-and-attest: the step Install Syft gave no command"
@@ -201,19 +224,20 @@ runs:
           echo "::notice::sign-and-attest: no Actions identity token: ${image} is signed and attested with the release key only"
         fi
 
-        # served <what> <signature|attestation> <mark>: return when the registry serves the entry
+        # served <what> <signature|attestation> <mark> [<count>]: return when the registry serves the entry
         # this step has just written. cosign keeps the entries under a tag beside the image and
         # reads "not found" there as "no entries", so a verify that comes before the registry
         # serves the tag fails like one without a signature, and a second cosign sign would
         # replace the first signature instead of adding to it. cosign download prints the
         # entries and verifies nothing; the mark is the text only an entry of this kind has.
+        # An entry is one line; count is how many must be there, 1 when it is not given.
         # Only the answer "nothing there (yet)" is waited for; every other error ends the step.
         served() {
-          local what="$1" kind="$2" mark="$3" total=0 pause
+          local what="$1" kind="$2" mark="$3" count="${4:-1}" total=0 pause
           local got="${RUNNER_TEMP}/served-${DIGEST#sha256:}.out" said="${RUNNER_TEMP}/served-${DIGEST#sha256:}.err"
           for pause in 1 2 4 8 15 30 end; do
             if cosign download "$kind" "$image" > "$got" 2> "$said"; then
-              if grep -qF -e "$mark" "$got"; then
+              if [ "$(grep -cF -e "$mark" "$got")" -ge "$count" ]; then
                 echo "sign-and-attest: the registry serves ${what} (waited ${total} seconds)"
                 return 0
               fi
@@ -231,50 +255,148 @@ runs:
           return 1
         }
 
-        if [ "$keyless" = yes ]; then
-          echo "sign-and-attest: signing ${image}"
-          cosign sign --yes "$image"
-          served "the keyless signature" signature '"Cert":{'
-        fi
-
-        if [ "$with_key" = yes ]; then
-          echo "sign-and-attest: signing ${image} with the release key, without a transparency-log upload"
-          COSIGN_PASSWORD="$RELEASE_KEY_PASSWORD" cosign sign --yes --key env://RELEASE_KEY --tlog-upload=false "$image"
-          served "the release-key signature" signature '"Cert":null'
-        fi
-
-        sbom_from="${SBOM_SOURCE:-registry:${image}}"
-        echo "sign-and-attest: writing the SPDX bill of materials of ${image} from ${sbom_from}"
-        "$SYFT" "$sbom_from" -o "spdx-json=${sbom}"
-        if [ ! -s "$sbom" ]; then
-          echo "::error::sign-and-attest: Syft wrote no bill of materials"
-          exit 1
-        fi
-
-        echo "sign-and-attest: attesting the bill of materials"
-        if [ "$keyless" = yes ]; then
-          cosign attest --yes --type spdxjson --predicate "$sbom" "$image"
-        else
-          COSIGN_PASSWORD="$RELEASE_KEY_PASSWORD" cosign attest --yes --key env://RELEASE_KEY --tlog-upload=false --type spdxjson --predicate "$sbom" "$image"
-        fi
-        served "the attestation" attestation '"payloadType"'
-
-        if [ "$keyless" = yes ]; then
-          echo "sign-and-attest: verifying the signature"
-          cosign verify --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$ISSUER" "$image" > /dev/null
-
-          echo "sign-and-attest: verifying the attestation"
-          cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$ISSUER" "$image" > /dev/null
-        fi
-
-        if [ "$with_key" = yes ]; then
-          echo "sign-and-attest: verifying the release-key signature against keys/release-cosign.pub"
-          cosign verify --key "$RELEASE_PUBLIC_KEY" --insecure-ignore-tlog=true "$image" > /dev/null
-          if [ "$keyless" = no ]; then
-            echo "sign-and-attest: verifying the release-key attestation against keys/release-cosign.pub"
-            cosign verify-attestation --key "$RELEASE_PUBLIC_KEY" --insecure-ignore-tlog=true --type spdxjson "$image" > /dev/null
+        # The three parts of the work, each on $image.
+        sign_image() {
+          if [ "$keyless" = yes ]; then
+            echo "sign-and-attest: signing ${image}"
+            cosign sign --yes "$image"
+            served "the keyless signature" signature '"Cert":{'
           fi
-          echo "sign-and-attest: ${image} is signed, attested and verified, and carries the release-key signature"
-        else
-          echo "sign-and-attest: ${image} is signed, attested and verified, without the release-key signature"
+          if [ "$with_key" = yes ]; then
+            echo "sign-and-attest: signing ${image} with the release key, without a transparency-log upload"
+            COSIGN_PASSWORD="$RELEASE_KEY_PASSWORD" cosign sign --yes --key env://RELEASE_KEY --tlog-upload=false "$image"
+            served "the release-key signature" signature '"Cert":null'
+          fi
+        }
+
+        # write_bill <source>: leaves the bill of materials of $image in $sbom.
+        write_bill() {
+          sbom="${RUNNER_TEMP}/sbom-${image##*@sha256:}.spdx.json"
+          echo "sign-and-attest: writing the SPDX bill of materials of ${image} from $1"
+          "$SYFT" "$1" -o "spdx-json=${sbom}"
+          if [ ! -s "$sbom" ]; then
+            echo "::error::sign-and-attest: Syft wrote no bill of materials of ${image}"
+            exit 1
+          fi
+        }
+
+        # attest_bill <file> <count>: count is how many attestations $image has after this one.
+        attest_bill() {
+          echo "sign-and-attest: attesting the bill of materials"
+          local with=()
+          if [ "$keyless" = no ]; then with=(--key env://RELEASE_KEY --tlog-upload=false); fi
+          COSIGN_PASSWORD="$RELEASE_KEY_PASSWORD" cosign attest --yes "${with[@]}" --type spdxjson --predicate "$1" "$image"
+          served "the attestation" attestation '"payloadType"' "$2"
+        }
+
+        verify_image() {
+          if [ "$keyless" = yes ]; then
+            echo "sign-and-attest: verifying the signature"
+            cosign verify --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$ISSUER" "$image" > /dev/null
+
+            echo "sign-and-attest: verifying the attestation"
+            cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$ISSUER" "$image" > /dev/null
+          fi
+          if [ "$with_key" = yes ]; then
+            echo "sign-and-attest: verifying the release-key signature against keys/release-cosign.pub"
+            cosign verify --key "$RELEASE_PUBLIC_KEY" --insecure-ignore-tlog=true "$image" > /dev/null
+            if [ "$keyless" = no ]; then
+              echo "sign-and-attest: verifying the release-key attestation against keys/release-cosign.pub"
+              cosign verify-attestation --key "$RELEASE_PUBLIC_KEY" --insecure-ignore-tlog=true --type spdxjson "$image" > /dev/null
+            fi
+            echo "sign-and-attest: ${image} is signed, attested and verified, and carries the release-key signature"
+          else
+            echo "sign-and-attest: ${image} is signed, attested and verified, without the release-key signature"
+          fi
+        }
+
+        # The platforms of the pushed image, one line "<platform> <digest>" each; no line when it
+        # is one image and no index. A file (a chart) has no platforms.
+        list="${RUNNER_TEMP}/platforms-${DIGEST#sha256:}.txt"
+        : > "$list"
+        if [ -z "$SBOM_SOURCE" ]; then
+          raw="${RUNNER_TEMP}/manifest-${DIGEST#sha256:}.json"
+          docker buildx imagetools inspect --raw "$image" > "$raw"
+          if [ "sha256:$(sha256sum < "$raw" | cut -d' ' -f1)" != "$DIGEST" ]; then
+            echo "::error::sign-and-attest: the registry did not serve the manifest of ${image}: its bytes have another digest"
+            exit 1
+          fi
+          jq -r '.manifests[]? | (.platform // {} | [.os, .architecture, .variant] | map(select(. != null and . != "")) | join("/")) as $p
+            | select($p != "unknown/unknown") | "\(if $p == "" then "unnamed" else $p end) \(.digest)"' "$raw" > "$list"
+          if jq -e 'has("manifests")' "$raw" > /dev/null && [ ! -s "$list" ]; then
+            echo "::error::sign-and-attest: ${image} is an index without an image for any platform"
+            exit 1
+          fi
+          for platform in ${PLATFORMS//,/ }; do
+            if ! grep -qF -e "${platform} sha256:" "$list"; then
+              echo "::error::sign-and-attest: ${image} has no image for ${platform}, which this build publishes; it has: $(cut -d' ' -f1 "$list" | tr '\n' ' ')"
+              exit 1
+            fi
+          done
         fi
+
+        if [ "$(wc -l < "$list")" -le 1 ]; then
+          sign_image
+          write_bill "${SBOM_SOURCE:-registry:${image}}"
+          attest_bill "$sbom" 1
+          verify_image
+          exit 0
+        fi
+
+        # The index comes last: it is signed only when every platform's image is done.
+        bills=()
+        while read -r platform child <&3; do
+          echo "sign-and-attest: ${platform} of ${image} is ${child}"
+          image="${REF}@${child}"
+          sign_image
+          write_bill "registry:${image}"
+          attest_bill "$sbom" 1
+          verify_image
+          bills+=("$sbom")
+          image="${REF}@${DIGEST}"
+        done 3< "$list"
+        sign_image
+        for at in "${!bills[@]}"; do
+          attest_bill "${bills[$at]}" $((at + 1))
+        done
+        verify_image
+        echo "platforms=${list}" >> "$GITHUB_OUTPUT"
+
+    # The version and the checksum are those of .github/workflows/security-scan.yaml.
+    - name: Install Trivy
+      if: steps.sign.outputs.platforms != ''
+      shell: bash
+      env:
+        TRIVY_VERSION: 0.76.1
+        TRIVY_TARBALL_SHA256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/trivy-bin"
+        curl -sSfL --retry 3 -o "$RUNNER_TEMP/trivy.tar.gz" \
+          "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+        echo "${TRIVY_TARBALL_SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP/trivy-bin" trivy
+
+    - name: Scan every platform
+      if: steps.sign.outputs.platforms != ''
+      shell: bash
+      env:
+        REF: ${{ inputs.ref }}
+        LIST: ${{ steps.sign.outputs.platforms }}
+        TRIVY_NO_PROGRESS: 'true'
+        TRIVY_DISABLE_TELEMETRY: 'true'
+        TRIVY_SKIP_VERSION_CHECK: 'true'
+      run: |
+        set -euo pipefail
+        while read -r platform child <&3; do
+          report="${RUNNER_TEMP}/scan-${child#sha256:}.json"
+          if ! "$RUNNER_TEMP/trivy-bin/trivy" image --image-src remote --platform "$platform" --cache-dir "$RUNNER_TEMP/trivy-cache" \
+              --scanners vuln --format json --timeout 20m --output "$report" "${REF}@${child}" \
+            || ! jq -e --arg child "$child" '.SchemaVersion and (.ArtifactName | endswith($child))' "$report" > /dev/null; then
+            echo "::error::sign-and-attest: ${platform} of ${REF} (${child}) was not scanned"
+            exit 1
+          fi
+          jq -r --arg at "$platform" '[.Results[]? | .Vulnerabilities[]?]
+            | "sign-and-attest: scanned \($at): \(length) known faults",
+              (group_by([.PkgName, .InstalledVersion, .Severity])[] | "  \($at) \(.[0].PkgName) \(.[0].InstalledVersion) \(.[0].Severity) \(length)")' "$report"
+        done 3< "$LIST"

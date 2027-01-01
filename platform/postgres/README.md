@@ -45,7 +45,7 @@ by `dependency-graph-audit`).
 | `topology.replication.mode` | `sync` | `sync` (Pillar-3) / `async` (forensic). |
 | `databases[]` | `[]` | The bindings — one entry per consumer. |
 | `rolePasswords.{registerId,epoch}` | `shared-pg-role-passwords`, `1` | The role passwords born in OpenBao (SEC-231); `epoch` names their store paths, and raising it keeps every password (the seed copies the role Secret): no rotation. |
-| `rolePasswords.namespaceStores` | `true` | Render the namespace's External Secrets reader; `false` on every other release in the same namespace (kit slots 16c, 16d). |
+| `rolePasswords.namespaceStores` | `true` | Render the namespace's External Secrets reader; `false` on every other release in the same namespace (kit slots 16c, 16d). With a peer region it stays after the owner logins retire, because the namespace's login to that region is minted with it. |
 | `secretRegions.{selfRegion,regions}` | `""` | The regions of the role passwords: the primary births and pushes them, a replica reads them. Two or more ids without `selfRegion`, or ids with an empty `selfRegion`, fail the render. |
 
 Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
@@ -83,10 +83,14 @@ rules stand at `databases` in `chart/values.yaml` (SEC-622).
   suspended or failed upgrade). That is so:
   - on a first install, until the peer has its copy;
   - while the peer's region is the one that holds the Git server Continuum
-    commits to (the writer was moved away from it), or where that server lies in
-    a region the Sovereign's registry does not know: with the region lost
-    nobody could commit the release, and writes would stop with no end. Only a
-    writer lease with a witness AND automatic promotion lifts this;
+    commits to, or where that server lies in a region the Sovereign's registry
+    does not know: with that region lost nobody could commit the release, and
+    writes would stop. With a writer lease the value is set there too. If the
+    standby's region is then lost or cut off, writes wait until this region holds
+    the lease; they are never confirmed here alone while the other region could
+    still promote its copy;
+  - while the region cannot tell who holds the writer lease (the witness does not
+    answer). A value that stands stays then;
   - for `topology.haInstances: 2`, whose only local standby would stop every
     write each time it restarts, and for a `sync.numSync` other than 1. The
     chart then does not declare the rule (annotation
@@ -180,6 +184,16 @@ rules stand at `databases` in `chart/values.yaml` (SEC-622).
   the role and hub Secrets are written by ExternalSecrets from the owners'
   passwords in OpenBao, which outlive the release (SEC-231). Destructive teardown
   is an explicit operator action.
+- **A login that was handed on.** A server without `databases[]` is logged in to
+  with its own `<instance>-app`. Where an earlier version had that Secret copied,
+  the next upgrade takes the copies away, renews the login once and restarts the
+  workloads of the namespace that name the Secret
+  (`templates/login-renewal.yaml`, SEC-644). The annotation
+  `openova.io/login-renewal` on the Cluster says that a renewal is still due;
+  `openova.io/login-renewal-record` says the same and outlives a rollback of the
+  release. The next upgrade finishes such a renewal and takes both off. A
+  workload that keeps its own copy of the password, or runs in another
+  namespace, must take the new one itself.
 - **Cold-install ordering.** The Cluster + Database templates are gated on the
   `postgresql.cnpg.io/v1` Capabilities check, so a misordered overlay surfaces
   as "no Cluster yet" rather than a hard install failure. The Flux `dependsOn

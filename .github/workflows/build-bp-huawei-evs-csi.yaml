@@ -45,7 +45,7 @@ env:
   # keep the upstream-version prefix in lockstep with the manifest version the
   # driver-src was forked from. Must match
   # platform/huawei-evs-csi/chart/values.yaml image.driver.tag.
-  DRIVER_TAG: v0.1.11-idc.1
+  DRIVER_TAG: v0.1.11-idc.2
 
 jobs:
   build:
@@ -78,9 +78,9 @@ jobs:
         working-directory: platform/huawei-evs-csi/driver-src
         run: CGO_ENABLED=0 GOOS=linux go build -o /tmp/evs-csi-plugin ./cmd/evs-csi-plugin
 
-      # On pull_request runs we stop here — image push requires `packages: write`
-      # against the openova-io org which only main-branch authors hold via
-      # GITHUB_TOKEN. Same PR-CI shape as every build-* workflow.
+      # A pull request builds the image for both platforms and pushes nothing: the
+      # push requires `packages: write` against the openova-io org, which only a
+      # run on main holds.
       - name: Login to GHCR
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
@@ -89,21 +89,31 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The stages that run a command of the image itself (apk, apt-get, a program's
+      # version) run under emulation for the platform this machine is not. Go is
+      # compiled on the machine's own.
+      - name: Set up the emulation of the other platform
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v8.1.5
+          platforms: arm64
+          cache-image: false
+
       - name: Set up Docker Buildx
-        if: github.event_name != 'pull_request'
         uses: docker/setup-buildx-action@v3
 
-      - name: Build and push image
+      # One digest for both platforms: a DaemonSet runs this image on every node.
+      - name: Build the image, and push it on main
         id: build
-        if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v6
         with:
           context: platform/huawei-evs-csi/driver-src
           file: platform/huawei-evs-csi/driver-src/Dockerfile
-          push: true
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
           # Pushed by digest, with no tag. DRIVER_TAG is published after the
           # signing step, through the shared check that never moves it.
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
           labels: |
             org.opencontainers.image.source=https://github.com/openova-io/openova
             org.opencontainers.image.revision=${{ github.sha }}
@@ -121,6 +131,7 @@ jobs:
         with:
           ref: ${{ env.IMAGE }}
           digest: ${{ steps.build.outputs.digest }}
+          platforms: linux/amd64,linux/arm64
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
 

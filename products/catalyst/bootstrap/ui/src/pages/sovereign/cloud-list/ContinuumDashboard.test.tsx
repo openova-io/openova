@@ -117,3 +117,52 @@ describe('ContinuumDashboard — ADR-0015 D8', () => {
     expect(screen.getByTestId('continuum-dashboard-empty').textContent).toContain('No Continuum objects')
   })
 })
+
+/** The two region copies of one database's Continuum, each with its own RegionLossCovered (null = not reported). */
+function database(app: string, a: [string, string, string] | null, b: [string, string, string] | null): Array<[string, K8sObject]> {
+  return ([[A, a], [B, b]] as const).map(([cluster, cover]) => {
+    const entry = continuum(`dr-${app}`, app, cluster, 'True', 'Healthy', [])
+    const o = entry[1] as unknown as { spec: Record<string, unknown>; status: { conditions: unknown[]; transition: unknown } }
+    o.spec = { ...o.spec, regions: [A, B], transition: { stateful: true } }
+    if (cover) o.status.conditions.push({ type: 'RegionLossCovered', status: cover[0], lastTransitionTime: cover[1], message: cover[2] })
+    return entry
+  })
+}
+
+describe('ContinuumDashboard — is the loss of a region covered (CTL-831)', () => {
+  const T1 = '2026-11-08T09:00:00Z'
+  const T2 = '2026-11-08T10:00:00Z'
+  const ok: [string, string, string] = ['True', T1, 'every write waits for the peer region']
+  const stopped: [string, string, string] = ['False', T2, 'the copy in the peer region does not stream']
+  const text = (id: string) => screen.getByTestId(id).textContent
+
+  it('shows a database whose copy stopped with since when and why, and the installation with it, until the copy runs again', () => {
+    // The uncovered answer of one region survives the fold, whichever copy wins it.
+    const { unmount } = renderDashboard([...database('db', ok, stopped), ...database('files', ok, ok)])
+    expect(text('continuum-member-acme-dr-db-region-loss-state')).toBe('Not covered')
+    expect(text('continuum-member-acme-dr-db-region-loss-since')).toBe(`since ${T2}`)
+    expect(text('continuum-member-acme-dr-db-region-loss-why')).toBe(stopped[2])
+    expect(text('continuum-member-acme-dr-files-region-loss-state')).toBe('Covered')
+    expect(text('continuum-region-loss-state')).toBe('Not covered')
+    expect(text('continuum-region-loss-since')).toBe(`since ${T2}`)
+    expect(text('continuum-region-loss-why')).toBe('1 of 2 databases not covered: acme/db')
+    unmount()
+
+    renderDashboard([...database('db', ok, ok), ...database('files', ok, ok)])
+    expect(text('continuum-member-acme-dr-db-region-loss-state')).toBe('Covered')
+    expect(text('continuum-region-loss-state')).toBe('Covered')
+  })
+
+  it('never shows as covered what was not reported', () => {
+    renderDashboard([...database('db', null, ok), ...database('files', ok, ok)])
+    expect(text('continuum-member-acme-dr-db-region-loss-state')).toBe('Not known')
+    expect(text('continuum-region-loss-state')).toBe('Not known')
+    expect(text('continuum-region-loss-why')).toBe('1 of 2 databases not known: acme/db')
+  })
+
+  it('says nothing about the loss of a region where no database is protected', () => {
+    renderDashboard(fixture())
+    expect(text('continuum-member-acme-dr-wordpress-region-loss')).toBe('—')
+    expect(screen.queryByTestId('continuum-region-loss')).toBeNull()
+  })
+})

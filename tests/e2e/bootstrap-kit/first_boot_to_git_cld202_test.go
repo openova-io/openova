@@ -33,11 +33,49 @@ import (
 // names the release that brings its default StorageClass (SOV-642) and the
 // addresses of its cloud's API, which the cutover's hold leaves open (SOV-679).
 var cld202Values = map[string]map[string]string{
-	"hetzner": {"POWERDNS_DNSDIST_HOSTPORT": "true", "STORAGE_DRIVER_RELEASE": "bp-hcloud-csi",
-		"PROVIDER_API_ENDPOINTS_YAML": `["https://api.hetzner.cloud","http://169.254.169.254"]`},
-	"huawei": cld202HostPortPack("bp-huawei-evs-csi", `["https://*.${OBJECT_STORAGE_REGION}.${CLOUD_API_DOMAIN:=${HUAWEI_CLOUD_DOMAIN}}","${CLOUD_AUTH_URL:=${HUAWEI_AUTH_URL}}"]`),
-	"local":  cld202LocalPack,
-	"aws":    cld202AWSPack,
+	"hetzner": cld202HetznerPack,
+	"huawei":  cld202HostPortPack("bp-huawei-evs-csi", `["https://*.${OBJECT_STORAGE_REGION}.${CLOUD_API_DOMAIN:=${HUAWEI_CLOUD_DOMAIN}}","${CLOUD_AUTH_URL:=${HUAWEI_AUTH_URL}}"]`),
+	"local":   cld202LocalPack,
+	"aws":     cld202AWSPack,
+
+	"given-server": cld202GivenServerPack,
+}
+
+// cld202GivenServerPack: a machine that was given to the platform, without a
+// cloud around it. It has the host-port front door too, no cloud API to leave
+// open, and its one machine is a control-plane machine that the API must run on.
+var cld202GivenServerPack = map[string]string{
+	"CILIUM_CLUSTERMESH_PROXY_ENABLED":   "true",
+	"POWERDNS_DNSDIST_HOSTPORT":          "true",
+	"POWERDNS_DNSDIST_EDGE_ONLY":         "true",
+	"CILIUM_GATEWAY_HOSTNETWORK_ENABLED": "true",
+	"CONSOLE_GATEWAY_HTTPS_PORT":         "8443",
+	"CONSOLE_GATEWAY_HTTP_PORT":          "8080",
+	"SOVEREIGN_GATEWAY_HTTPS_PORT":       "443",
+	"SOVEREIGN_GATEWAY_HTTP_PORT":        "80",
+	"CLOUD_API_DOMAIN":                   "no-cloud.invalid",
+	"STORAGE_DRIVER_RELEASE":             "lvm-localpv",
+	"PROVIDER_API_ENDPOINTS_YAML":        "[]",
+	"CATALYST_API_AVOID_CONTROL_PLANE":   "false",
+	"SEAWEEDFS_VOLUME_SERVERS":           "1",
+	"SEAWEEDFS_VOLUMES_PER_SERVER":       "30",
+	"BACKUP_HR_SUSPEND":                  "true",
+	"PACK_PUSH_SUSPEND":                  "true",
+}
+
+// cld202HetznerPack is the hostPort:53 switch first boot wrote before CLD-202
+// and the keys of the host-port front doors of CLD-184. The pack runs no
+// clustermesh proxy, so that key is absent.
+var cld202HetznerPack = map[string]string{
+	"POWERDNS_DNSDIST_HOSTPORT":          "true",
+	"POWERDNS_DNSDIST_EDGE_ONLY":         "true",
+	"CILIUM_GATEWAY_HOSTNETWORK_ENABLED": "true",
+	"CONSOLE_GATEWAY_HTTPS_PORT":         "8443",
+	"CONSOLE_GATEWAY_HTTP_PORT":          "8080",
+	"SOVEREIGN_GATEWAY_HTTPS_PORT":       "443",
+	"SOVEREIGN_GATEWAY_HTTP_PORT":        "80",
+	"STORAGE_DRIVER_RELEASE":             "bp-hcloud-csi",
+	"PROVIDER_API_ENDPOINTS_YAML":        `["https://api.hetzner.cloud","http://169.254.169.254"]`,
 }
 
 var cld202AWSPack = map[string]string{

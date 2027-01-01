@@ -139,7 +139,7 @@ func TestDecisionByCommitPassesWhenBothDecisionsAreCommitsThatParkAndReleaseTheO
 		}
 	}
 	kc := joined(k.calls)
-	for _, want := range []string{"region-a: -n chargeback create token chargeback --duration=10m",
+	for _, want := range []string{"region-a: -n chargeback create token chargeback --audience=catalyst-organizations --duration=10m",
 		"/api/v1/repos/openova/sovereign-regions/git/commits/" + decisionSHAs[0], "/api/v1/repos/openova/sovereign-regions/git/commits/" + decisionSHAs[1],
 		"region-a: -n flux-system get kustomizations -l openova.io/organization=acme"} {
 		if !strings.Contains(kc, want) {

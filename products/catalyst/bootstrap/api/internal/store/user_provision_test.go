@@ -12,10 +12,10 @@ func TestUserProvisionStore_PutGetList(t *testing.T) {
 	}
 
 	rec := UserProvisionRecord{
-		OrgUserUUID: "uuid-alice",
+		OrgUserUUID:    "uuid-alice",
 		OrganizationID: "tenant-acme",
-		Email:       "alice@acme.example",
-		State:       UPSPending,
+		Email:          "alice@acme.example",
+		State:          UPSPending,
 	}
 	if err := s.Put(rec); err != nil {
 		t.Fatalf("Put: %v", err)
@@ -93,9 +93,9 @@ func TestUserProvisionStore_RejectsBadInput(t *testing.T) {
 func TestUserProvisionStore_PathTraversalSafe(t *testing.T) {
 	s, _ := NewUserProvisionStore(t.TempDir())
 	rec := UserProvisionRecord{
-		OrgUserUUID: "../../etc/passwd",
+		OrgUserUUID:    "../../etc/passwd",
 		OrganizationID: "../../etc/shadow",
-		Email:       "evil@example",
+		Email:          "evil@example",
 	}
 	if err := s.Put(rec); err != nil {
 		t.Fatalf("Put: %v", err)

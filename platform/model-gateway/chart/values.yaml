@@ -29,6 +29,9 @@ auth:
   audience: model-gateway
   # The signer key set of catalyst-api. The controller fetches it through a
   # reference to this Service; the form is http://<service>.<namespace>.svc.cluster.local:<port>/<path>.
+  # The gateway's proxy asks the same Service whether the person behind a token
+  # still holds the role the token was issued for, at each request of such a
+  # token (GET /api/v1/org/self/agent-standing, templates/policies.yaml).
   jwksURL: http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks
 
 # The back ends, a closed list of keys: the chat back ends simulation,

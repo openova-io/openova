@@ -20,6 +20,8 @@
   function entryLabel(reason: string): string {
     if (reason.startsWith('promo:')) return `Promo · ${reason.slice(6)}`;
     if (reason === 'order-payment') return 'Order payment';
+    if (reason === 'order-paid-back') return 'Order payment returned';
+    if (reason === 'voucher-returned') return 'Voucher credit returned to the voucher';
     return reason;
   }
 </script>

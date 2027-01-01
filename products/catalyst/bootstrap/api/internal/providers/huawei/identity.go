@@ -22,9 +22,7 @@ package huawei
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
@@ -37,37 +35,31 @@ const codeRejected = "APIGW.0301"
 
 // ProbeKey implements providers.KeyProber.
 func (p *Provider) ProbeKey(ctx context.Context, creds providers.ProviderCreds) (bool, error) {
-	hw, err := credsFromProviderCreds(creds)
+	status, body, err := probe(ctx, creds)
 	if err != nil {
 		return false, err
+	}
+	code := errorCode(body)
+	switch {
+	case status == http.StatusOK:
+		return true, nil
+	case status == http.StatusUnauthorized && code == codeRejected:
+		return false, nil
+	default:
+		return false, fmt.Errorf("huawei: probe: the answer status %d, error code %q, says nothing about the key", status, code)
+	}
+}
+
+// probe sends the read of one network, signed with creds.
+func probe(ctx context.Context, creds providers.ProviderCreds) (int, []byte, error) {
+	hw, err := credsFromProviderCreds(creds)
+	if err != nil {
+		return 0, nil, err
 	}
 	url := fmt.Sprintf("%s/v1/%s/vpcs?limit=1", endpointFor("vpc", hw.Region, hw.Domain), hw.ProjectID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return false, fmt.Errorf("huawei: probe: build the request: %w", err)
+		return 0, nil, fmt.Errorf("huawei: probe: build the request: %w", err)
 	}
-	if _, err := signRequest(req, hw, nil); err != nil {
-		return false, fmt.Errorf("huawei: probe: sign the request: %w", err)
-	}
-	resp, err := httpClientFor(hw).Do(req)
-	if err != nil {
-		return false, fmt.Errorf("huawei: probe: no answer: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if err != nil {
-		return false, fmt.Errorf("huawei: probe: read the answer of status %d: %w", resp.StatusCode, err)
-	}
-	var e struct {
-		Code string `json:"error_code"`
-	}
-	_ = json.Unmarshal(body, &e)
-	switch {
-	case resp.StatusCode == http.StatusOK:
-		return true, nil
-	case resp.StatusCode == http.StatusUnauthorized && e.Code == codeRejected:
-		return false, nil
-	default:
-		return false, fmt.Errorf("huawei: probe: the answer status %d, error code %q, says nothing about the key", resp.StatusCode, e.Code)
-	}
+	return send(req, hw, nil)
 }

@@ -677,13 +677,13 @@ func TestTheTimerIsOnTheNodeBeforeTheFileChanges(t *testing.T) {
 	if enabled < 0 || changing < enabled {
 		t.Fatalf("order:\n%s", strings.Join(n.events, "\n"))
 	}
-	for p, want := range map[string]string{program: "this program", timerUnit: timerText, serviceUnit: fmt.Sprintf(serviceText, "cp-1")} {
+	for p, want := range map[string]string{program: "this program", timerUnit: timerText, serviceUnit: fmt.Sprintf(serviceText, program, "cp-1")} {
 		if b, err := os.ReadFile(n.path(p)); err != nil || string(b) != want {
 			t.Errorf("%s holds %q, %v", p, b, err)
 		}
 	}
 	// The unit's own arguments are ones the subcommand takes.
-	_, line, _ := strings.Cut(fmt.Sprintf(serviceText, "cp-1"), "ExecStart=")
+	_, line, _ := strings.Cut(fmt.Sprintf(serviceText, program, "cp-1"), "ExecStart=")
 	args := strings.Fields(strings.SplitN(line, "\n", 2)[0])
 	if o, err := parse(args[2:], io.Discard); err != nil || !o.timer || o.node != "cp-1" || args[1] != "etcd-snapshot-key" {
 		t.Fatalf("%v: %+v, %v", args, o, err)

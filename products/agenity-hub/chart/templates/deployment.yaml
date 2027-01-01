@@ -1,0 +1,133 @@
+{{- /*
+One Pod and Recreate: the hub holds its rooms and the relay's places in memory,
+so two of them would be two hubs that do not know each other. After a restart
+the workspaces connect again.
+
+The mount of the relay's secret is required (no optional field exists for a CSI
+volume): while the store has no value the kubelet does not start the Pod, and
+the shim ends with 78 when the file is absent. Without that the program would
+run, healthy, with no relay.
+*/ -}}
+{{- if include "agenity-hub.on" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agenity-hub.fullname" . }}
+  labels:
+    {{- include "agenity-hub.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "agenity-hub.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "agenity-hub.labels" . | nindent 8 }}
+        # The platform's network encryption covers this Pod.
+        policy.cilium.io/enforced: "true"
+      annotations:
+        # A new epoch of the secret starts a new Pod.
+        catalyst.openova.io/secret-path: {{ include "agenity-hub.secretPath" . }}
+    spec:
+      serviceAccountName: {{ include "agenity-hub.fullname" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # sh and cat for the shim below; the hub's image has neither.
+        - name: shell
+          image: {{ include "agenity-hub.imageRef" (dict "root" . "image" .Values.shellImage) }}
+          imagePullPolicy: IfNotPresent
+          command: [/bin/cp, /bin/sh, /bin/cat, /shell/]
+          resources:
+            {{- toYaml .Values.resources.shell | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: shell
+              mountPath: /shell
+      containers:
+        - name: hub
+          image: {{ include "agenity-hub.imageRef" (dict "root" . "image" (printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion))) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "openova.envFromFiles" (dict "map" (dict "CHEPHERD_HUB_TURN_SECRET" "turn-secret") "exec" (list "/chepherd-hub")) | nindent 10 }}
+          env:
+            # Plain HTTP: the gateway holds the certificate.
+            - name: CHEPHERD_HUB_LISTEN
+              value: ":8443"
+            - name: CHEPHERD_HUB_TURN_LISTEN
+              value: ":3478"
+            - name: CHEPHERD_HUB_TURN_REALM
+              value: {{ first .Values.httpRoute.hostnames | quote }}
+            - name: CHEPHERD_HUB_TURN_RELAY_IP
+              value: {{ .Values.relay.publicAddress | quote }}
+            - name: CHEPHERD_HUB_TURN_PUBLIC_HOST
+              value: {{ printf "%s:3478" .Values.relay.publicAddress | quote }}
+            - name: CHEPHERD_HUB_TURN_RELAY_MIN
+              value: {{ int .Values.relay.minPort | quote }}
+            - name: CHEPHERD_HUB_TURN_RELAY_MAX
+              value: {{ int .Values.relay.maxPort | quote }}
+            {{- if .Values.forwardedAddress.enabled }}
+            - name: CHEPHERD_HUB_ADDRESS_FROM
+              value: X-Forwarded-For
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8443
+              protocol: TCP
+            - name: relay
+              containerPort: 3478
+              protocol: UDP
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.resources.hub | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: shell
+              mountPath: /bin
+              readOnly: true
+            - name: secrets
+              mountPath: /var/run/secrets/openova
+              readOnly: true
+      volumes:
+        - name: shell
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Mi
+        - name: secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "agenity-hub.fullname" . }}
+{{- end }}

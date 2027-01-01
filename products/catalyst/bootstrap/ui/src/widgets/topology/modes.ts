@@ -46,7 +46,7 @@ export type TopologyMode = (typeof ALL_MODES)[number]
  * (`NewInstanceDialog` in pages/sovereign/AppDetail/InstancesSection — where
  * this set was defined and from where it moved), the install page
  * (pages/sovereign/InstallPage), and the catalyst-api's Go mirror
- * `placementModeRequiresMultipleRegions`. Membership is tested on the
+ * `placementmode.SeveralRegions`. Membership is tested on the
  * CANONICAL token, so callers must canonicalizeMode first — requiresMultipleRegions
  * does that for them.
  */

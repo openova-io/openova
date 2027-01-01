@@ -44,11 +44,11 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   request with the customer's paid orders (`store/same_purchase.go`). The same
   plan, package, applications, add-ons, topology and overage answer is the same
   purchase, whatever the Organization, the order of the lists or the voucher;
-  and a customer orders one Organization once. This comparison is
-  per customer. A second owner who orders an Organization that is already paid
-  is refused by the rule of one payment for each Organization
-  (`refuseSecondPaymentTx`): 409 "This order is already paid", and he pays
-  nothing. The answer to a repeat of the customer's own is 409 with the code
+  and one Organization is ordered once, whoever of its people orders: checkouts for
+  one Organization wait for each other, and the second member is shown the first
+  one's order. Nothing else that person bought is read or named. Once the tenant
+  service has the order as paid, its own refusal comes first: 409 "This order is
+  already paid", to every member. Otherwise the answer is 409 with the code
   `already-ordered`, `order_id` and `tenant_id` of the newest such order the
   customer still has, and nothing is written. An order whose Organization is
   deleted (event `tenant.deleted`, table `deleted_organizations`) is not one he
@@ -89,7 +89,8 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   code is a bearer value, and sends a question instead.
 - **Scope:** a key belongs to one customer and one Organization; the ownership
   check runs first, also for a repeat. The comparison of purchases covers all
-  orders of the customer and holds for a checkout without a key too.
+  orders of the customer and every order of the Organization, and holds for a
+  checkout without a key too.
 - **What a row holds:** the customer id, the Organization id, the key, the
   fingerprint, the order id and the answer (the priced purchase and the credit
   left). No mail address and no voucher code.
@@ -101,6 +102,59 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   at once sends two keys.
 
 A repeat counts against the checkout rate limit like any other request.
+
+### An order that cannot be launched is paid back
+
+A sovereign-admin pays an order back whose launch failed for good:
+`POST /billing/admin/orders/{id}/pay-back` with
+`{"reason": "...", "organization": "<its name>"}`
+(`handlers/pay_back.go`, `store/pay_back.go`; the action "Pay back" on the
+orders page of the sovereign-admin console).
+
+- **It deletes the Organization for good, and says so first.** `GET` on the same
+  path reads at that moment what a pay-back would do: the Organization's name,
+  whether it and its data are deleted, when a launch was first taken, or why the
+  order is not paid back. The request carries the name the sovereign-admin typed;
+  billing compares it with the name of that moment (400 when it differs).
+- **An Organization in use is kept.** A setup is marked failed when it does not
+  end in its time, and an Application may come up later. So the organizations
+  service asks the cluster, through the provisioning service, before the
+  confirmation and again at the closure: one ready Application is enough to
+  refuse (409, with its name). A cluster that cannot be read is no answer: 503,
+  and nothing begins.
+- **The money goes back the way it came.** An order is paid from the credit
+  account only, so the whole payment goes back there (`order-paid-back`). The
+  credit of a voucher redeemed with the order goes back to the voucher
+  (`voucher-returned`), which can be redeemed again. Both amounts are those of
+  the ledger entries of the purchase, which the new entries name in their
+  metadata (`{"reverses": [ids]}`): a price or a voucher that was changed since
+  changes nothing. A voucher that is
+  retired or stopped, or whose credit is partly spent on something else,
+  stays redeemed, and the customer keeps the credit.
+- **The Organization is closed first, then the money moves.** Billing asks the
+  organizations service (`POST /tenant/internal/tenants/{id}/close-unlaunched`),
+  which decides in one write on its own record. **A launch wins** while the
+  Organization is active, being set up or suspended, or has a ready
+  Application: it is kept, the request
+  is answered 409 and the order stays paid. **After the closure the pay-back
+  wins:** the Organization is deleted, what a cut setup installed is
+  removed, and nothing launches or restores it. An order is paid back whole
+  or not at all.
+- **Once per order.** The order is the key. A repeat gets the first record and
+  moves no money. 202 = begun; the sweep that offers the launches
+  (`SettlementLaunchReconciler`) goes on with it, also after a crash. The order
+  is offered to no launch meanwhile, and is marked "Being paid back".
+- **One lock order**, the one of the checkout: the customer's row, the
+  Organization's id (advisory), the voucher's row. The record is written and
+  withdrawn under the customer's row, and a voucher is redeemed under it.
+- **The record** is the table `order_pay_backs`, one row per order: who asked
+  (the user id, or `billing` for an Organization deleted before any launch), why,
+  when, when the money moved, how much, and which voucher got what. A request
+  that the organizations service refused leaves no row, only a line in the log.
+- **The customer** sees the returned payment in the credit account of the
+  Organization console, and the order with the status `refunded`.
+- **Not paid back:** an order whose Organization was launched and ran, and one
+  whose ledger holds no full payment. What was charged for usage stays charged.
 
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
 surface, `store/` the PostgreSQL store and migrations, `packages/` the
@@ -186,6 +240,10 @@ order is charged.
 | no `package_sku`, and a `plan_id` that is not a plan of the offer | 409 | `{"error": "this plan is not in the published offer; choose a package", "code": "offer_package_required"}` |
 | no `plan_id` and no `package_sku` | 400 | `{"error": "plan_id or package_sku is required"}` |
 | overage fields break a rule (see "Overage mode" below) | 400 | `{"error": "<sentence>"}` |
+| checkout: `expected_total_baisa` in `expected_currency` is not the total billing works out now | 409 | `{"error": "<sentence>", "code": "total-changed", "quote": <the quote of this order now>}` |
+| checkout in grow mode: the total is the same, `expected_offer_version` is not the version of the offer now | 409 | the same with the code `offer-changed` |
+| checkout: no `expected_total_baisa` or no `expected_currency`; in grow mode also no `expected_offer_version` | 409 | the same with the code `total-required` |
+| checkout: the quote is not in the currency credit is kept in, and the order needs credit | 409 | `{"error": "<sentence>", "code": "credit-currency", "credit_currency": "OMR", "quote": <the quote of this order now>}` |
 
 A copy past its 60 s is never used, so an offer that cannot be read is
 visible within a minute. Pricing runs BEFORE the voucher is redeemed and
@@ -200,6 +258,39 @@ marketplace `/review` page renders its total before the customer signs in.
 `/review` and `/checkout` take every figure from this answer
 (`core/marketplace/src/lib/quote.ts`) and sum no money themselves — the
 table, the review, the checkout and the receipt therefore show one number.
+
+### An order is taken only at the total the customer saw
+
+`POST /billing/checkout` carries three values of the quote the page showed when
+the customer pressed: `expected_total_baisa` (its `amount_baisa`),
+`expected_currency` (its `currency`) and `expected_offer_version` (its
+`offer_version`). Billing works the price out itself and only compares. Amount
+and currency are one value: the same number in another currency is another
+total. The case of the code does not matter (`omr` is `OMR`). The offer version
+counts for an order in grow mode only: its usage is billed later at the rates of
+the offer, which are in no total, so another version is asked again also at the
+same total. When they differ, because the offer changed
+after the quote, the answer is the 409 above and nothing is written: no
+customer row, no order, no debit, and the voucher is not redeemed. The page
+shows the total of the `quote` in the answer and the customer orders again, or
+not (`core/marketplace/src/components/CheckoutStep.svelte`).
+
+A request that names no total or no currency, or in grow mode no version, is
+refused as well: what its customer saw is not known. The three fields are not
+part of the content an `Idempotency-Key` stands for, and
+the key is looked up first, so a repeat of a paid order gets the first answer
+also after the price changed.
+
+### Credit pays only an offer in its own currency
+
+The credit ledger is kept in one currency, `store.CreditCurrency` (OMR), and the
+offer states its own. The platform holds no exchange rate, so when the two
+differ the number of the total is no amount of that credit: billing answers 409
+`credit-currency`, also when the customer agreed to exactly that total, and
+nothing is written. The question comes after the look at the key and after the
+comparison above. An order with the total 0 takes no credit and passes, but not
+in grow mode, whose usage is taken from the same credit later. The checkout page
+names both currencies and offers no button that orders.
 
 ### Amounts on the row
 
@@ -350,17 +441,73 @@ A sovereign-admin erases a customer with `POST /billing/admin/erasures`
 bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
 (`store/erasure_own_rows.go`) runs on the same event as the others:
 
+- **More than the address:** the body takes, beside `user_id`, `phones` (E.164)
+  and `names`, at most 10 of each. They leave as digests, and the notification
+  service then finds what was sent to a number alone and the values of notices
+  to others that name the person. A number or a name that becomes known later
+  is added by the same call while the erasure is open; that service then owes
+  its answer anew. A finished erasure answers 409.
+- **Who owes an answer:** `auth`, `billing` and `organization` always;
+  `chargeback` and `notification` while their Service exists in the cluster
+  (`handlers/erasure_installed.go`). It is read at each request. Where the DNS
+  gives no certain answer the service is awaited. An answer of a service that
+  is not on the list is recorded all the same.
 - **Goes:** the mail address, the stored keys of purchases, the identifiers and
   invoice links at the former card processor. A mention of the address in a
-  voucher, the credit ledger, the outbox or as the one who requested an earlier
-  erasure becomes `erased:<erasure id>`.
-- **Stays, and the report says so:** orders, ledger entries, redeemed
-  vouchers and the invoices of the former card checkout (amount, period, date),
-  each with the day on which the keeping time of this Sovereign ends; the user
-  id, also where it is itself a mail address; the address of another account
-  that has the same one. No job removes the records on the named day yet.
+  voucher, the credit ledger, the outbox, the reason of a pay-back or as the one
+  who requested an earlier erasure or a pay-back becomes `erased:<erasure id>`.
+- **Stays, and the report says so:** orders, paid or not, ledger entries,
+  redeemed vouchers and the invoices of the former card checkout (amount,
+  period, date), each kind with the day on which the keeping time of this
+  Sovereign ends for its last record; the user id, also where it is itself a mail address; the address of
+  another account that has the same one. An order keeps what billing knows of its
+  launch (`launch_state`, `launch_tried_at`, `launch_started_at`: a word and two
+  times, nothing of a person), because it decides whether a payment goes back. An
+  order that was paid back counts as a paid one.
+- **Goes on its end day:** `store/erasure_ended.go` deletes the records whose
+  keeping time is over. The platform chart's CronJob `billing-erase-ended` runs
+  it once a day for the whole installation, as `billing erase-ended`
+  (`erase_ended.go`): the same image and database login, no server. An order counts from the last ledger entry that names it,
+  and the ledger goes as a whole with its newest entry, so a later debit moves
+  the day. "Today" is the UTC date of the database's clock, read in the
+  transaction that deletes, and a record goes at the start of its day. Each
+  customer is one transaction under the lock of its row: a second
+  run changes nothing. The report counts what went under `ended`, and the log
+  names the erasure, the kind and the count, never the person. A
+  failed run is a failed Job. The next run takes everything that ended before
+  it, so a missed or failed day is made up.
+- **Has no end day while the Organization runs:** a paid order, and an unpaid one
+  that a ledger entry names, until billing has the event that its Organization was
+  deleted (`deleted_organizations`). While such an order stands, the credit
+  account and the redeemed vouchers of its customer stay too, because the next
+  debit needs them. The report names these records in lines of their own. An
+  order whose payment is on its way back (`order_pay_backs` without `paid_at`)
+  holds the same records, also after that event; the finished record of a
+  pay-back goes with its order. An
+  unpaid order whose report was given without an end day keeps that promise.
+- **Accounts:** the report lists under `accounts` every account that held the
+  person's address, and says for each whether it is erased. A request erases the
+  one account it names.
 - **Repeated or cut:** the rows, the answer and its event are one transaction. A
   repeated request sends the first answer again and changes nothing.
+- **How the address is found:** in upper and lower case, with a plus part of its
+  own, percent-encoded, inside JSON, and beside an apostrophe, a full stop or a
+  dash. A longer address that only contains it stays. Two texts cannot be told
+  from a longer address and stay as they are: a word in lower case right after
+  the full stop (`p1@example.com.thanks`), and a word joined by a full stop in
+  front (`Thanks.p1@example.com`).
+- **Afterwards:** triggers in the database (`store/erasure_after.go`) judge each
+  text that is written to those columns, whichever replica or release writes
+  it, and put the same pseudonym there. They compare with `erased_addresses`,
+  billing's own table: the erasure id and the digest of the address with that id
+  as salt. It holds no address and no secret key, so who can read it can test an
+  address he already knows; nothing deletes its rows.
+- **Another account is never rewritten:** an address that a customer row holds
+  now stays, also where it contains the erased one. `ann+shop@example.com` is
+  read as the mailbox of the erased `ann@example.com` unless an account has it;
+  the erased `ann+shop@` never touches `ann@`.
+- **A late checkout:** a checkout of an erased customer is refused
+  with 409 and writes nothing; a debit for an order paid before still counts.
 
 A new table or column is judged in `erasureColumns`
 (`store/erasure_own_rows_integration_test.go`); without it the test is red.
@@ -370,6 +517,7 @@ A new table or column is judged in `erasureColumns`
 | Env | Default | Source |
 |---|---|---|
 | `COMMERCE_OFFER_URL` | `http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/commerce/offer` — catalyst-api's public offer route | set in `billing.yaml`; empty means the default |
+| `ERASURE_OPTIONAL_SERVICES` | empty: every service is awaited | set in `billing.yaml`: `<service>=<host of its Service>,...` |
 | `WALLET_CALLER` | `system:serviceaccount:chargeback:chargeback` — the engine, bootstrap-kit slot 13f | unset in the chart: the default is the engine |
 | `TENANT_TOKEN_FILE` | `/var/run/secrets/openova.io/organizations/token` | unset in the chart: it mounts the token at the default |
 

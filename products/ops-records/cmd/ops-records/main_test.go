@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,10 +14,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/openova-io/openova/products/ops-records/internal/ids"
+	"github.com/openova-io/openova/products/ops-records/internal/mcp"
 	"github.com/openova-io/openova/products/ops-records/internal/mcp/mcptest"
 	"github.com/openova-io/openova/products/ops-records/internal/store"
 )
@@ -267,7 +270,17 @@ func call(t *testing.T, method, url string, headers map[string]string, body stri
 
 func TestServe(t *testing.T) {
 	signer := mcptest.NewSigner(t)
-	catalyst := httptest.NewServer(http.HandlerFunc(signer.KeySet))
+	var lowered atomic.Bool
+	catalyst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path != mcp.StandingPath:
+			signer.KeySet(w, r)
+		case lowered.Load():
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			_, _ = io.WriteString(w, `{"stands":true}`)
+		}
+	}))
 	defer catalyst.Close()
 	db := &fakeDB{Memory: store.NewMemory()}
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
@@ -338,6 +351,16 @@ func TestServe(t *testing.T) {
 	}
 	if status, _ = call(t, http.MethodPost, base+"/mcp", nil, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); status != http.StatusUnauthorized {
 		t.Fatalf("POST /mcp without a token: %d", status)
+	}
+	// An agent that acts for a person works until that person loses his role, then no longer.
+	acting := mcptest.Claims("acme", "correlator")
+	acting["acting_person"] = map[string]string{"email": "ana@acme.test", "tier": "admin"}
+	ana := map[string]string{"Authorization": "Bearer " + signer.Token(t, signer.Kid, acting)}
+	for _, want := range []int{http.StatusOK, http.StatusUnauthorized} {
+		if status, body = call(t, http.MethodPost, base+"/mcp", ana, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); status != want {
+			t.Fatalf("POST /mcp for a person, role lowered %v: %d %v, want %d", lowered.Load(), status, body, want)
+		}
+		lowered.Store(true)
 	}
 	// The console routes listen on their own address, and only there.
 	person := map[string]string{"x-openova-organization": "acme", "x-openova-user": "ops@acme.test", "x-openova-tier": "operator"}

@@ -37,7 +37,9 @@
 #       16* names that copy. The Organization services, on the shared instance
 #       by the substitutes of slot 13 alone, are named: with their own Cluster
 #       (the default) they are skipped, with the host set or the own Cluster
-#       off the gate checks all three and fails on each.
+#       off the gate checks all four and fails on each. One of them is a
+#       CronJob (billing's daily delete, BSS-639): read by name in batch, its
+#       Job template judged as a pod template, no Job of it running.
 #
 # Usage: bash tests/retire-gate.sh [CHART_DIR] (after the chart's dependencies
 # are built). Needs: helm, yq v4, jq. No cluster.
@@ -213,6 +215,8 @@ base() { # the fixtures of a region where everything is ready, the gate as rende
   rm -rf "$tmp/fix"; mkdir -p "$tmp/fix"; cp "$tmp/gate.rendered" "$tmp/gate.sh"
   while read -r cns kind name _ static; do
     jq -n --arg s "$static" --arg k "$kind" --arg c "$cns" '{metadata: {generation: 4}, spec: {replicas: 2, template: {metadata: {annotations: {"secrets.openova.io/db-login": $s}}, spec: {containers: [{name: "c", env: [{name: "A", valueFrom: {secretKeyRef: {name: "another", key: "k"}}}], envFrom: [{secretRef: {name: "another"}}]}], volumes: [{name: "v", secret: {secretName: "another"}}, {name: "p", projected: {sources: [{secret: {name: "another"}}]}}]}}}, status: {observedGeneration: 4, replicas: 2, updatedReplicas: 2, readyReplicas: 2, availableReplicas: 2}} | if $k == "statefulsets" then .status.currentRevision = "r-1" | .status.updateRevision = "r-1" else . end | if $c == "grafana" then .spec.template.spec.containers[0].envFrom += [{configMapRef: {name: "grafana-database-settings", optional: false}}] else . end' > "$tmp/fix/$cns.$kind.$name.json"
+    # A CronJob: the same pod template inside its Job template, no rollout.
+    [ "$kind" != cronjobs ] || edit "$tmp/fix/$cns.$kind.$name.json" '{metadata, spec: {jobTemplate: {spec: {template: .spec.template}}}, status: {lastScheduleTime: "2030-01-01T02:23:00Z"}}'
   done < "$tmp/consumers"
   echo "shared-pg shared-pg-b shared-pg-c" > "$tmp/fix/clusters"
   for c in shared-pg shared-pg-b shared-pg-c; do echo "$c-1" > "$tmp/fix/primary.$c"; : > "$tmp/fix/psql.$c-1"; done
@@ -342,6 +346,7 @@ orgvalues() {
 }
 ORG_WANT='org-services deployments auth org-database-secret org_app
 org-services deployments billing org-database-secret org_app
+org-services cronjobs billing-erase-ended org-database-secret org_app
 org-services deployments ferretdb org-database-secret org_app'
 HOST=shared-pg-c-rw.shared-data.svc.cluster.local
 cp "$tmp/consumers" "$tmp/default.consumers"
@@ -372,6 +377,23 @@ for w in auth billing ferretdb; do
   row "$w still on its owner Secret" 1 "deployments org-services/$w still requires Secret org-database-secret" \
     edit "$tmp/fix/org-services.deployments.$w.json" '.spec.template.spec.containers[0].env += [{name: "PG_PASSWORD", valueFrom: {secretKeyRef: {name: "org-database-secret", key: "password"}}}]'
 done
+r="$(doc "$tmp/org.out" Role org-services "$G0" .rules)"
+w='[{"apiGroups":["apps"],"resourceNames":["auth","billing","ferretdb"],"resources":["deployments"],"verbs":["get"]},{"apiGroups":["batch"],"resourceNames":["billing-erase-ended"],"resources":["cronjobs"],"verbs":["get"]}]'
+[ "$r" = "$w" ] && pass "Role org-services/$G0 gets the three Deployments and the CronJob alone" || fail "Role org-services/$G0 rules are $r, not $w"
+E="$tmp/fix/org-services.cronjobs.billing-erase-ended.json"
+if grep -q "^org-services cronjobs billing-erase-ended " "$tmp/consumers"; then
+  row "every user on its static role, the CronJob among them" 0 "every consumer runs on its static role" nothing
+  row "the CronJob on the shared instance as the owner" 1 "the pod template of cronjobs org-services/billing-erase-ended does not name its static login org_app" \
+    edit "$E" 'del(.spec.jobTemplate.spec.template.metadata.annotations)'
+  # As the chart renders it: the owner's Secret as a volume.
+  row "the CronJob still on its owner Secret" 1 "cronjobs org-services/billing-erase-ended still requires Secret org-database-secret" \
+    edit "$E" '.spec.jobTemplate.spec.template.spec.volumes += [{name: "database-login", secret: {secretName: "org-database-secret"}}]'
+  row "a Job of the CronJob running" 1 "cronjobs org-services/billing-erase-ended has 1 Job(s) running" \
+    edit "$E" '.status.active = [{kind: "Job", name: "billing-erase-ended-1"}]'
+  row "the CronJob not in this region" 0 "cronjobs org-services/billing-erase-ended does not run in this region" rm "$E"
+else
+  fail "the gate has no line for CronJob org-services/billing-erase-ended: its rows judge nothing"
+fi
 cp "$tmp/default.consumers" "$tmp/consumers"
 # <copy> <namespace> of each Secret the retirement removes (the copies for a
 # vCluster repeat one of these under a mangled name).
