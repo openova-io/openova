@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -474,18 +472,22 @@ const wholeOrderPlaced = `{
 // The stored example, which the consumers' tests read, has the fields that are
 // sent, no more and no fewer.
 func TestOrderPlacedExampleHasTheFieldsSent(t *testing.T) {
-	fields := func(raw []byte) []string {
+	fields := func(raw []byte) map[string]bool {
 		var data map[string]any
 		if err := json.Unmarshal(raw, &data); err != nil {
 			t.Fatal(err)
 		}
-		return slices.Sorted(maps.Keys(data))
+		names := map[string]bool{}
+		for name := range data {
+			names[name] = true
+		}
+		return names
 	}
 	var example events.Event
 	if err := json.Unmarshal(outboxtest.Example(t, OrderPlacedSubject), &example); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := fields(example.Data), fields([]byte(wholeOrderPlaced)); !slices.Equal(got, want) {
+	if got, want := fields(example.Data), fields([]byte(wholeOrderPlaced)); !reflect.DeepEqual(got, want) {
 		t.Errorf("the example has the fields\n%v, billing sends\n%v", got, want)
 	}
 }
