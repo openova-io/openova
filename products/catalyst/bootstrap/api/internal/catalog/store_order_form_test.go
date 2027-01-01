@@ -9,12 +9,15 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/validate"
 )
 
-const storeDir = "../../../../../../platform/valkey-instance/"
+const (
+	storeBlueprint = "../../../../../../platform/valkey-instance/blueprint.yaml"
+	storeValues    = "../../../../../../platform/valkey-instance/chart/values.yaml"
+)
 
 // The order form of the key-value store takes what its chart can install and
 // says for every other order which setting is wrong.
 func TestStoreOrderForm(t *testing.T) {
-	spec, _ := readYAML(t, storeDir+"blueprint.yaml")["spec"].(map[string]any)
+	spec, _ := readYAML(t, storeBlueprint)["spec"].(map[string]any)
 	schema, _ := spec["configSchema"].(map[string]any)
 	const size = "Size of the volume does not take this value. Only for profile durable"
 	const class = "Storage class of the volume does not take this value. Only for profile durable"
@@ -86,7 +89,7 @@ func TestStoreOrderForm(t *testing.T) {
 // Every field of the order form is a value of the chart with the same default,
 // and carries the title and the description a refusal is made of.
 func TestStoreOrderFormIsTheChart(t *testing.T) {
-	spec, _ := readYAML(t, storeDir+"blueprint.yaml")["spec"].(map[string]any)
+	spec, _ := readYAML(t, storeBlueprint)["spec"].(map[string]any)
 	schema, _ := spec["configSchema"].(map[string]any)
 	form := map[string]map[string]any{}
 	shown(schema, "", form)
@@ -97,7 +100,7 @@ func TestStoreOrderFormIsTheChart(t *testing.T) {
 		if field["title"] == nil || field["description"] == nil || field["default"] == nil {
 			t.Errorf("%s: no title, no description or no default", path)
 		}
-		var chart any = readYAML(t, storeDir+"chart/values.yaml")
+		var chart any = readYAML(t, storeValues)
 		for _, key := range strings.Split(path, ".") {
 			object, _ := chart.(map[string]any)
 			chart = object[key]
