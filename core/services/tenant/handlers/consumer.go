@@ -106,6 +106,8 @@ func (c *ConsumerHandler) Start(ctx context.Context, consumer events.BrokerSubsc
 			return c.onTenantRemoved(ctx, event)
 		case "provision.tenant_failed":
 			return c.onTenantFailed(ctx, event)
+		case "provision.order_ended":
+			return c.onOrderEnded(ctx, event)
 		default:
 			return nil
 		}
@@ -225,6 +227,9 @@ type applyApp func(ctx context.Context, tenantID, appID string, at time.Time, te
 
 // errNothingNew leaves the record as it is.
 var errNothingNew = errors.New("the outcome changes nothing on the record")
+
+// errNotHandedOver: nobody knows yet whether everything of the order went out.
+var errNotHandedOver = errors.New("the order is not handed over as a whole yet")
 
 // endAppRequest writes the outcome of a request on the record and tells it, once.
 //
@@ -487,6 +492,44 @@ func (c *ConsumerHandler) onTenantFailed(ctx context.Context, event *events.Even
 		return err
 	}
 	slog.Warn("tenant deletion failed", "tenant_id", event.TenantID, "record_changed", changed, "reason", p.Error)
+	return nil
+}
+
+// onOrderEnded writes what became of a paid change of the Organization. With a
+// success the record takes the purchase and names the order, on which billing
+// closes it. A failure stays on the record with its reason: the order is open,
+// and applyChangeOrder sends it again at one of billing's next offers.
+//
+// An order whose hand-over is not written down may have left without its
+// installs and removals, when the process ended in between. The word about it
+// comes again until they went out.
+func (c *ConsumerHandler) onOrderEnded(ctx context.Context, event *events.Event) error {
+	var p events.ProvisionOrderEndedPayload
+	if event.TenantID == "" || !c.unmarshalPayload(event, "provision.order_ended", &p) {
+		return nil
+	}
+	_, err := c.organizations().Change(ctx, event.TenantID, store.Change{Edit: func(t *store.Tenant) error {
+		if t.OrderPending(p.OrderID) && t.PendingOrder.SentAt == nil {
+			return errNotHandedOver
+		}
+		if !t.OrderEnded(p.OrderID, p.Error, p.AskedAt) {
+			return errNothingNew
+		}
+		return nil
+	}})
+	switch {
+	case errors.Is(err, store.ErrTenantNotFound), errors.Is(err, errNothingNew):
+		logWithoutEffect(event, event.TenantID, "")
+		return nil
+	case err != nil:
+		slog.Error("failed to write the end of a paid order", "tenant_id", event.TenantID, "order_id", p.OrderID, "error", err)
+		return err
+	case p.Error != "":
+		slog.Error("a paid order is not in force; it stays open and goes out again",
+			"tenant_id", event.TenantID, "order_id", p.OrderID, "reason", p.Error)
+	default:
+		slog.Info("a paid order is in force", "tenant_id", event.TenantID, "order_id", p.OrderID)
+	}
 	return nil
 }
 

@@ -2,7 +2,8 @@
  * PayBackAction — a sovereign-admin pays an order back whose launch failed for
  * good. The Organization and its data are deleted with it, so the page first
  * reads what the pay-back would do now, names the Organization, and asks for its
- * name and a reason. Billing checks all of it again.
+ * name and a reason. An order that changes a running Organization deletes
+ * nothing: its change is withdrawn. Billing checks all of it again.
  */
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -78,12 +79,13 @@ export function PayBackAction({ orderId }: { orderId: string }) {
       </div>
     )
   }
-  const { refused, deletes, organization, launchStartedAt } = preview.data
+  const { refused, deletes, change, failedFor, organization, launchStartedAt } = preview.data
   if (refused) {
     return (
       <div className="mt-2 flex max-w-md flex-col gap-2">
         <p role="alert" className="text-xs text-[var(--color-text)]" data-testid={`bss-orders-pay-back-refused-${orderId}`}>
           This order cannot be paid back: {refused}.
+          {failedFor ? ` The last try failed: ${failedFor}.` : ''}
         </p>
         <span>
           <button type="button" className={BUTTON} onClick={close}>
@@ -108,6 +110,12 @@ export function PayBackAction({ orderId }: { orderId: string }) {
           {launchStartedAt
             ? `, but its setup was started on ${new Date(launchStartedAt).toLocaleString()}: ask the customer whether anything in it is needed.`
             : ', and it was never set up.'}
+        </p>
+      ) : change && organization?.status !== 'deleted' ? (
+        <p className="text-xs text-[var(--color-text)]" data-testid={`bss-orders-pay-back-withdraws-${orderId}`}>
+          This order changes the Organization <strong>{organization?.name}</strong>, which runs. The change is not in
+          force{failedFor ? `: ${failedFor}` : ''}. Paying back withdraws it for good; the Organization and its data
+          stay as they are.
         </p>
       ) : (
         <p className="text-xs text-[var(--color-text-dim)]">The Organization of this order is already deleted.</p>

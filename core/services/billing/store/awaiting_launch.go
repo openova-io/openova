@@ -44,6 +44,7 @@ var awaitingLaunchMigrations = []string{
 	`ALTER TABLE orders ADD COLUMN IF NOT EXISTS launch_state TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE orders ADD COLUMN IF NOT EXISTS launch_tried_at TIMESTAMPTZ`,
 	`ALTER TABLE orders ADD COLUMN IF NOT EXISTS launch_started_at TIMESTAMPTZ`,
+	`ALTER TABLE orders ADD COLUMN IF NOT EXISTS launch_failure TEXT NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS orders_awaiting_launch_idx ON orders (launch_tried_at)
 	  WHERE status = 'completed' AND launch_state IN ('', 'waits', 'starts')`,
 }
@@ -58,21 +59,37 @@ const offered = awaitingLaunch + ` AND NOT ` + payingBack
 // seenWaiting selects those the sovereign-admin is shown as not launched.
 const seenWaiting = `(o.launch_tried_at IS NOT NULL AND o.launch_state <> 'starts' AND ` + offered + `)`
 
+// changeFailure is Order.ChangeFailure of `orders o`.
+const changeFailure = `CASE WHEN o.org_change IS NULL OR NOT ` + seenWaiting + ` THEN ''
+	WHEN o.launch_failure = '' THEN 'no try of it has ended yet' ELSE o.launch_failure END`
+
 // seenEnded selects those the sovereign-admin is shown as paid for an
 // Organization that was deleted after its launch.
 const seenEnded = `(o.status = 'completed' AND o.launch_state = 'ended' AND NOT ` + payingBack + `)`
 
 // NoteLaunch records an offer of the launch and what came of it (one of the
-// Launch constants) for the Organization's open orders; LaunchDone closes them.
+// Launch constants) for the open orders of its Organization; LaunchDone closes
+// them. orderID is the order that was offered. An order placed after it stays as
+// it is: the answer says nothing about a change that was not part of the offer.
 // taken: the answer shows that a launch was taken, by this offer or before.
 // An order from before the column keeps its empty state until then.
-func (s *Store) NoteLaunch(ctx context.Context, tenantID, state string, taken bool) error {
+func (s *Store) NoteLaunch(ctx context.Context, orderID, state string, taken bool) error {
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE orders o SET launch_tried_at = now(),
 		        launch_started_at = CASE WHEN $3 THEN COALESCE(o.launch_started_at, now()) ELSE o.launch_started_at END,
 		        launch_state = CASE WHEN o.launch_state = '' AND $2 <> 'launched' THEN '' ELSE $2 END
-		  WHERE o.tenant_id = $1 AND `+awaitingLaunch, tenantID, state, taken); err != nil {
-		return fmt.Errorf("store: note the launch of %s: %w", tenantID, err)
+		   FROM orders asked
+		  WHERE asked.id = $1 AND o.tenant_id = asked.tenant_id AND o.created_at <= asked.created_at
+		    AND `+awaitingLaunch, orderID, state, taken); err != nil {
+		return fmt.Errorf("store: note the launch of order %s: %w", orderID, err)
+	}
+	return nil
+}
+
+// NoteChangeFailure records why the last try of a change order failed.
+func (s *Store) NoteChangeFailure(ctx context.Context, orderID, reason string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE orders SET launch_failure = left($2, 500) WHERE id = $1`, orderID, reason); err != nil {
+		return fmt.Errorf("store: note the failure of order %s: %w", orderID, err)
 	}
 	return nil
 }

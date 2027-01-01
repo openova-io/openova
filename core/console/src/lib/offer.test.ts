@@ -2,7 +2,7 @@
 // (Node 22 strips the TypeScript types; offer.ts has no imports.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMinor, planFor, plansFromOffer } from './offer.ts';
+import { orderSettled, parseMinor, planFor, planLabel, plansFromOffer } from './offer.ts';
 
 // The shape billing serves at /api/billing/offer, as the offer contract
 // allows it: plan skus `plan.<id>` in lower case, money as a decimal string
@@ -96,4 +96,16 @@ test('a package sku decides the plan before the plan id, as billing prices an or
   // Without a sku the plan id decides.
   assert.equal(planFor(plans, 'xl', '')?.name, 'XL');
   assert.equal(planFor(plans, 'xl', null)?.name, 'XL');
+});
+
+test('the plan of an Organization is shown once its order is settled', () => {
+  const plans = plansFromOffer(offer);
+  const org = { plan_id: 'm', package_sku: 'plan.m' };
+  assert.equal(planLabel(plans, { ...org, status: 'pending_payment' }), '');
+  assert.equal(orderSettled({ ...org, status: 'pending_payment' }), false);
+  for (const status of ['provisioning', 'active', 'failed', 'suspended']) {
+    assert.equal(planLabel(plans, { ...org, status }), 'Medium');
+  }
+  assert.equal(planLabel([], { ...org, status: 'active' }), 'PLAN.M');
+  assert.equal(planLabel(plans, { status: 'active' }), '');
 });
