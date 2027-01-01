@@ -6,8 +6,10 @@ package handlers
 // other (ACC-630).
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -211,5 +213,27 @@ func TestTeam_TheAnswersTheTeamPageWordsItself(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &got); err != nil || code != c.want || got["code"] != c.code {
 			t.Errorf("the record answered %d: %d %s, want %d with the code %s", c.answer, code, body, c.want, c.code)
 		}
+	}
+}
+
+// The address of an invited person stands in no log line, whatever the record
+// answers to an invitation or a removal.
+func TestTeam_TheAddressIsInNoLogLine(t *testing.T) {
+	var log bytes.Buffer
+	before := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(before) })
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	for _, answer := range []int{http.StatusAccepted, http.StatusServiceUnavailable, http.StatusConflict, http.StatusTeapot} {
+		f := newTeamFixture(t)
+		f.answer, f.body = answer, `{"error":"is-owner","detail":"A sentence."}`
+		f.invite("new@example.test", orgmembers.RoleViewer)
+		f.invite("viewer@example.test", orgmembers.RoleAdmin)
+		f.call(f.bearer("u-owner", "owner@example.test"), "DELETE", "/organizations/org-a/members/u-viewer", "")
+	}
+	if !strings.Contains(log.String(), "organization's record") {
+		t.Fatalf("no failure was logged: %s", log.String())
+	}
+	if lower := strings.ToLower(log.String()); strings.Contains(lower, "new@") || strings.Contains(lower, "viewer@") {
+		t.Errorf("a log line holds the address of a person:\n%s", log.String())
 	}
 }
