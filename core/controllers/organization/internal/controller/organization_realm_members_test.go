@@ -27,6 +27,7 @@ type simAccount struct {
 	off      bool
 	mark     string
 	waits    string // the mark of an account that was switched off
+	aside    string // the mark of one that waits for its person's new address
 	groups   []string
 	links    []string // identity providers
 	person   string   // whom the link to the Sovereign's realm names
@@ -58,6 +59,20 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(out)
 		return
 	}
+	if id, one := strings.CutPrefix(r.URL.Path, "/admin/realms/sovereign/users/"); one {
+		for email, person := range s.people {
+			if s.refuse == "GET person "+id {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if person == id {
+				_ = json.NewEncoder(w).Encode(kcUser{ID: id, Email: email, EmailVerified: email != s.doubted, Enabled: true})
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/admin/realms/bank")
 	if r.Method != http.MethodGet {
 		s.wrote = append(s.wrote, r.Method+" "+path)
@@ -67,6 +82,7 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
+		Username   string         `json:"username"`
 		Email      string         `json:"email"`
 		Enabled    *bool          `json:"enabled"`
 		Groups     []string       `json:"groups"`
@@ -81,6 +97,18 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	mark := one(organizationAttribute)
 	part := strings.Split(strings.Trim(path, "/"), "/")
+	// Keycloak refuses an address or a user name that another account has as
+	// either of the two.
+	if r.Method == http.MethodPost && path == "/users" || r.Method == http.MethodPut && part[0] == "users" && len(part) == 2 {
+		for id, a := range s.accounts {
+			for _, has := range []string{a.name, a.email} {
+				if id != part[len(part)-1] && has != "" && (strings.EqualFold(has, in.Username) || strings.EqualFold(has, in.Email)) {
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+			}
+		}
+	}
 	switch {
 	case path == "" && r.Method == http.MethodPut:
 		s.attributes = map[string]string{}
@@ -89,13 +117,16 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case path == "/users" && r.Method == http.MethodPost:
 		s.created++
-		s.accounts[fmt.Sprintf("created-%d", s.created)] = &simAccount{email: in.Email, mark: mark}
+		s.accounts[fmt.Sprintf("created-%d", s.created)] = &simAccount{name: in.Username, email: in.Email, mark: mark}
 		w.WriteHeader(http.StatusCreated)
 	case path == "/users":
 		q := r.URL.Query()
 		s.list(w, func(a *simAccount) bool {
 			if q.Has("email") {
 				return a.email == q.Get("email")
+			}
+			if q.Has("username") {
+				return strings.EqualFold(a.name, q.Get("username"))
 			}
 			if q.Has("idpUserId") {
 				return slices.Contains(a.links, q.Get("idpAlias")) && a.person == q.Get("idpUserId")
@@ -138,7 +169,7 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Keycloak takes the representation for the whole account, but one
 		// that does not say whether it is on leaves that as it is.
 		a := s.accounts[part[1]]
-		a.email, a.mark, a.waits = in.Email, mark, one(switchedOffAttribute)
+		a.name, a.email, a.mark, a.waits, a.aside = in.Username, in.Email, mark, one(switchedOffAttribute), one(setAsideAttribute)
 		if in.Enabled != nil {
 			a.off = !*in.Enabled
 		}
@@ -180,7 +211,7 @@ func (s *simRealm) signIns(w http.ResponseWriter, method string, a *simAccount, 
 func (s *simRealm) user(id string) kcUser {
 	a := s.accounts[id]
 	u := kcUser{ID: id, Username: a.name, Email: a.email, EmailVerified: !a.unproven, Enabled: !a.off}
-	for name, value := range map[string]string{organizationAttribute: a.mark, switchedOffAttribute: a.waits} {
+	for name, value := range map[string]string{organizationAttribute: a.mark, switchedOffAttribute: a.waits, setAsideAttribute: a.aside} {
 		if value != "" {
 			if u.Attributes == nil {
 				u.Attributes = map[string][]string{}
@@ -487,7 +518,6 @@ func TestALinkFollowsTheAddress(t *testing.T) {
 		"beside the owner's own account":        {accounts: map[string]*simAccount{"c": customer("p1"), "a": member(owner, "admins", ""), "b": member(second, "ops", "")}, parted: []string{"c"}},
 		"a customer who is no owner":            {accounts: map[string]*simAccount{"c": customer("p9"), "a": member(owner, "admins", "p1"), "b": member(second, "ops", "")}},
 		"the address went to another person":    {accounts: map[string]*simAccount{"a": member(owner, "admins", "p9"), "b": member(second, "ops", "p2")}, parted: []string{"a"}},
-		"two owners changed their addresses":    {accounts: map[string]*simAccount{"a": member(owner, "admins", "p2"), "b": member(second, "ops", "p1")}, parted: []string{"a", "b"}},
 		"the Sovereign has not answered for it": {accounts: map[string]*simAccount{"c": customer("p1"), "a": member(owner, "admins", "p9"), "b": member(second, "ops", "")}, held: true},
 		"nobody proved the address there":       {accounts: map[string]*simAccount{"c": customer("p1"), "a": member(owner, "admins", "p9"), "b": member(second, "ops", "")}, doubted: owner},
 	} {
@@ -522,7 +552,7 @@ func TestALinkFollowsTheAddress(t *testing.T) {
 
 // An owner's address changed at the Sovereign and on the roster. The account from
 // before is the only way in until the new one is made: a pass that is refused the
-// new one leaves it whole, and the pass that makes the new one removes it.
+// new one leaves it whole, and the next one that can gives it the new address.
 func TestAnOwnersEarlierAccountStaysWhole(t *testing.T) {
 	const now = "owner@bank.example"
 	earlier := &simAccount{email: "before@bank.example", mark: "bank", groups: []string{"admins"}, links: []string{brokerAlias}, person: "p1", offline: []string{"one"}}
@@ -543,8 +573,8 @@ func TestAnOwnersEarlierAccountStaysWhole(t *testing.T) {
 	if err := s.pass(t, true, owner); err != nil {
 		t.Errorf("refused: %v", err)
 	}
-	if len(s.accounts) != 1 || s.accounts["a"] != nil {
-		t.Errorf("the realm holds %v, want the new account alone", slices.Collect(maps.Keys(s.accounts)))
+	if len(s.accounts) != 1 || s.accounts["a"] != earlier || earlier.email != now {
+		t.Errorf("the realm holds %v, the owner's account is %+v, want it alone with the new address", slices.Collect(maps.Keys(s.accounts)), earlier)
 	}
 }
 

@@ -279,6 +279,7 @@ type realmPass struct {
 	// mark of this Organization is among them.
 	realmAttributes map[string]any
 	marked          bool
+	renames         bool // the realm lets an administrator change a user name
 
 	piece   string
 	wrote   []string
@@ -310,6 +311,7 @@ func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationReal
 	}{
 		{"settings", p.settings},
 		{"user profile", p.userProfile},
+		{"user names", p.userNames},
 		{"groups", p.groups},
 		// As early as it can: whoever left the roster loses the account also
 		// when a later piece fails.
@@ -382,7 +384,6 @@ func realmSettings(want OrganizationRealm) map[string]any {
 		"duplicateEmailsAllowed": false,
 		// The password lives nowhere: a person signs in at the Sovereign.
 		"resetPasswordAllowed":  false,
-		"editUsernameAllowed":   false,
 		"bruteForceProtected":   true,
 		"accessTokenLifespan":   900,
 		"ssoSessionIdleTimeout": 1800,
@@ -415,6 +416,7 @@ func (p *realmPass) settings(ctx context.Context) error {
 		return err
 	}
 	p.realmAttributes, _ = observed["attributes"].(map[string]any)
+	p.renames, _ = observed["editUsernameAllowed"].(bool)
 	switch text(p.realmAttributes[organizationAttribute]) {
 	case p.want.Slug:
 		p.marked = true
@@ -450,12 +452,13 @@ func (p *realmPass) userProfile(ctx context.Context) error {
 	marks := map[string]string{
 		organizationAttribute: "Member of the Organization",
 		switchedOffAttribute:  "Switched off: it held an owner's address",
+		setAsideAttribute:     "Switched off: its person has a new address",
 	}
 	differ := false
 	for _, a := range attributes {
 		attribute, _ := a.(map[string]any)
 		switch attribute["name"] {
-		case organizationAttribute, switchedOffAttribute:
+		case organizationAttribute, switchedOffAttribute, setAsideAttribute:
 			delete(marks, text(attribute["name"]))
 			only := map[string]any{"view": admin, "edit": admin}
 			if !reflect.DeepEqual(attribute["permissions"], only) {
@@ -467,7 +470,7 @@ func (p *realmPass) userProfile(ctx context.Context) error {
 				delete(attribute, "required")
 				differ = true
 			}
-		case "email":
+		case "email", "username":
 			permissions, _ := attribute["permissions"].(map[string]any)
 			if edit, _ := permissions["edit"].([]any); len(edit) == 1 && edit[0] == "admin" {
 				continue
@@ -489,6 +492,16 @@ func (p *realmPass) userProfile(ctx context.Context) error {
 		return nil
 	}
 	return p.write(ctx, http.MethodPut, "/users/profile", profile)
+}
+
+// userNames lets an administrator change a user name: an account goes with its
+// person to another address (follow). It comes after userProfile, which keeps the
+// person from doing it.
+func (p *realmPass) userNames(ctx context.Context) error {
+	if p.renames {
+		return nil
+	}
+	return p.write(ctx, http.MethodPut, "", map[string]any{"editUsernameAllowed": true})
 }
 
 // noDefaultGroup takes the member groups out of those every new account gets: a

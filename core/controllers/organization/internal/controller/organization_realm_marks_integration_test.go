@@ -92,8 +92,13 @@ func (e *orgRealmIT) ownAccount(t *testing.T, realm, email string) (read string,
 		t.Fatalf("%s cannot read the own account: %d %s %v", email, own.StatusCode, body, err)
 	}
 	return string(body), func(attributes map[string]any) int {
+		name := email
+		if other, ok := attributes["username"]; ok {
+			name = text(other)
+			delete(attributes, "username")
+		}
 		code, _ := itCall(e.ctx, t, http.MethodPost, at+"/account", token.AccessToken, map[string]any{
-			"username": email, "email": email, "firstName": "Example", "lastName": "Person", "attributes": attributes,
+			"username": name, "email": email, "firstName": "Example", "lastName": "Person", "attributes": attributes,
 		})
 		return code
 	}
@@ -139,6 +144,10 @@ func TestIntegrationCustomersOfTheRealm(t *testing.T) {
 	t.Logf("a customer writes the mark: %d", write(map[string]any{organizationAttribute: []string{slug}}))
 	if got := e.account(t, slug, itCustomer); len(got.Attributes[organizationAttribute]) > 0 {
 		t.Errorf("a customer gave the own account the mark of a member: %+v", got)
+	}
+	t.Logf("a customer takes another user name: %d", write(map[string]any{"username": itDev}))
+	if got := e.account(t, slug, itCustomer); got.Username != customer.Username {
+		t.Errorf("a customer changed the own user name to %s", got.Username)
 	}
 	owner := e.account(t, slug, itOwner)
 	e.in(slug).edit("users/"+owner.ID, func(u map[string]any) {

@@ -1,0 +1,241 @@
+package controller
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// account is a member's account in which the person signed in, or nobody yet.
+func (s *simRealm) account(id, name, email, group, person string) {
+	a := &simAccount{name: name, email: email, mark: "bank", groups: []string{group}, person: person, offline: []string{"of-" + id}}
+	if person != "" {
+		a.links = []string{brokerAlias}
+	}
+	if s.accounts == nil {
+		s.accounts = map[string]*simAccount{}
+	}
+	s.accounts[id] = a
+}
+
+// whose maps each person to the account the sign-in leads to and its state.
+func (s *simRealm) whose() map[string]string {
+	out := map[string]string{}
+	for id, a := range s.accounts {
+		if slices.Contains(a.links, brokerAlias) {
+			out[a.person] = fmt.Sprintf("%s <%s> %s", id, a.email, strings.Join(a.groups, "+"))
+			if a.off {
+				out[a.person] += "off"
+			}
+		}
+	}
+	return out
+}
+
+// Nobody of the roster, an owner or a member of any role, gets an account that a
+// customer has by the address or by the user name. The refusal says what to do
+// and who can, and the customer's account is not the member's afterwards either.
+func TestNobodyOfTheRosterSharesACustomersAccount(t *testing.T) {
+	const email = "person@bank.example"
+	for _, role := range []string{"owner", "developer", "viewer"} {
+		for what, tc := range map[string]struct {
+			customer simAccount
+			refused  error
+		}{
+			"the address":               {simAccount{name: "customer", email: email}, errAddressTaken},
+			"the user name":             {simAccount{name: email, email: "customer@mail.example"}, errNameTaken},
+			"the user name in capitals": {simAccount{name: "Person@Bank.example", email: "customer@mail.example"}, errNameTaken},
+		} {
+			customer := tc.customer
+			s := &simRealm{accounts: map[string]*simAccount{"c": &customer}, people: map[string]string{email: "p1"}}
+			for range 2 {
+				err := s.pass(t, true, RealmMember{Email: "Person@bank.example", Group: groupOfRole(role)})
+				if !errors.Is(err, tc.refused) || !strings.Contains(err.Error(), email) ||
+					!strings.Contains(err.Error(), "whoever runs the application") || !strings.Contains(err.Error(), "a sovereign-admin") {
+					t.Errorf("%s with %s of a customer: %v", role, what, err)
+				}
+				if len(s.accounts) != 1 || customer.mark != "" || len(customer.groups) > 0 {
+					t.Errorf("%s with %s of a customer: %d accounts, the customer's is %+v", role, what, len(s.accounts), customer)
+				}
+			}
+		}
+	}
+}
+
+// A person keeps the account when the address changes: on both sides at once, by
+// an exchange, or with the roster a pass behind. Whoever has the old address by
+// then gets another account. Each state is left unwritten by the next pass.
+func TestAnAccountGoesWithItsPerson(t *testing.T) {
+	const old, now, second = "old@bank.example", "now@bank.example", "second@bank.example"
+	on := func(emails ...string) (roster []RealmMember) {
+		for _, email := range emails {
+			roster = append(roster, RealmMember{Email: email, Group: realmGroupAdmins})
+		}
+		return roster
+	}
+	type state struct {
+		people map[string]string // what the Sovereign says by then
+		roster []RealmMember
+		want   map[string]string
+		waits  bool
+	}
+	p1now := map[string]string{now: "p1"}
+	for name, tc := range map[string]struct {
+		second   string // the address of the second account, "" for none
+		customer string // the address of a customer's account
+		states   []state
+	}{
+		"both sides changed": {states: []state{
+			{p1now, on(now), map[string]string{"p1": "a <" + now + "> admins"}, false}}},
+		"the roster is behind, then follows": {states: []state{
+			{map[string]string{now: "p1", old: "p2"}, on(old), map[string]string{"p1": "a <> off"}, true},
+			{map[string]string{now: "p1", old: "p2"}, on(old, now), map[string]string{"p1": "a <" + now + "> admins"}, false}}},
+		"the roster drops the old address first": {states: []state{
+			{map[string]string{now: "p1", old: "p2"}, on(old), map[string]string{"p1": "a <> off"}, true},
+			{p1now, on(second), map[string]string{"p1": "a <> off"}, true},
+			{p1now, on(now), map[string]string{"p1": "a <" + now + "> admins"}, false}}},
+		"the address of somebody whose account is named so": {second: second, states: []state{
+			{map[string]string{now: "p1", second: "p2"}, on(now, second), map[string]string{"p1": "a <" + now + "> admins", "p2": "b <" + second + "> admins"}, false},
+			{map[string]string{now: "p1", old: "p2"}, on(now, old), map[string]string{"p1": "a <" + now + "> admins", "p2": "b <" + old + "> admins"}, false}}},
+		"two persons exchange their addresses": {second: second, states: []state{
+			{map[string]string{old: "p2", second: "p1"}, on(old, second), map[string]string{"p1": "a <" + second + "> admins", "p2": "b <" + old + "> admins"}, false}}},
+		"a customer has the new address": {customer: now, states: []state{
+			{p1now, on(now), map[string]string{"p1": "a <" + old + "> admins"}, false}}},
+		"a customer has the new one and the old one goes on": {customer: now, states: []state{
+			{map[string]string{now: "p1", old: "p2"}, on(now, old), map[string]string{"p1": "a <> admins"}, false}}},
+		"the person left": {states: []state{
+			{map[string]string{now: "p1", second: "p2"}, on(second), map[string]string{}, false}}},
+		"the address is on the roster and nobody proved it": {states: []state{
+			{p1now, []RealmMember{{Email: now, Unproven: true}}, map[string]string{"p1": "a <" + old + "> admins"}, false}}},
+		"the Sovereign has not answered for the old one": {states: []state{
+			{p1now, []RealmMember{{Email: old, Held: true}}, map[string]string{"p1": "a <" + old + "> admins"}, false}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &simRealm{}
+			s.account("a", old, old, "admins", "p1")
+			if tc.second != "" {
+				s.account("b", tc.second, tc.second, "admins", "p2")
+			}
+			if tc.customer != "" {
+				s.accounts["c"] = &simAccount{name: "customer", email: tc.customer}
+			}
+			for i, st := range tc.states {
+				s.people = st.people
+				for pass := range 2 {
+					s.wrote = nil
+					err, waiting := s.passAll(t, true, st.roster...)
+					if tc.customer != "" != errors.Is(err, errAddressTaken) || tc.customer == "" && err != nil {
+						t.Errorf("state %d: refused %v", i, err)
+					}
+					if (waiting != nil) != st.waits || waiting != nil && (strings.Contains(waiting.Error(), "@") || !strings.Contains(waiting.Error(), "spec.owners")) {
+						t.Errorf("state %d: waits %v, want %v", i, waiting, st.waits)
+					}
+					if got := s.whose(); !reflect.DeepEqual(got, st.want) {
+						t.Errorf("state %d: the persons' accounts are %v, want %v", i, got, st.want)
+					}
+					if pass == 1 && tc.customer == "" && len(s.wrote) > 0 {
+						t.Errorf("state %d: the second pass wrote %v", i, s.wrote)
+					}
+				}
+				for _, m := range st.roster {
+					var holders []string
+					for id, a := range s.accounts {
+						if a.email == m.Email {
+							holders = append(holders, id)
+						}
+					}
+					if len(holders) != 1 && !m.Held && !m.Unproven {
+						t.Errorf("state %d: %s is the address of %v, want one account", i, m.Email, holders)
+					}
+				}
+			}
+		})
+	}
+}
+
+// An account that somebody else switched off is not switched on by its person's
+// new address, and the sign-in by a new address before the roster has it loses
+// nothing: the account's user name says for whom it was made.
+func TestANewAddressSwitchesNothingOn(t *testing.T) {
+	const old, now = "old@bank.example", "now@bank.example"
+	s := &simRealm{people: map[string]string{now: "p1", old: "p2"}}
+	s.account("a", old, now, "admins", "p1")
+	s.accounts["a"].off = true
+	if _, waiting := s.passAll(t, true, RealmMember{Email: old, Group: realmGroupAdmins}); waiting == nil || s.accounts["a"] == nil {
+		t.Fatalf("the account the roster is behind for: waiting %v, %+v", waiting, s.accounts["a"])
+	}
+
+	s = &simRealm{people: map[string]string{now: "p1"}}
+	s.account("a", old, old, "admins", "p1")
+	s.accounts["a"].off = true
+	if err := s.pass(t, true, RealmMember{Email: now, Group: realmGroupAdmins}); err != nil || !s.accounts["a"].off || s.accounts["a"].email != now {
+		t.Errorf("an account somebody switched off: refused %v, %+v", err, s.accounts["a"])
+	}
+}
+
+// A sign-in wrote a person's new address into the account, and the user name is
+// the old one still. Another person gets the old address as theirs.
+func TestAnEarlierUserNameIsFreed(t *testing.T) {
+	const old, now = "old@bank.example", "now@bank.example"
+	for _, second := range []string{"", "second@bank.example"} {
+		s := &simRealm{people: map[string]string{now: "p1", old: "p2"}}
+		s.account("a", old, now, "admins", "p1")
+		if second != "" {
+			s.account("b", second, second, "admins", "p2")
+		}
+		roster := []RealmMember{{Email: now, Group: realmGroupAdmins}, {Email: old, Group: realmGroupAdmins}}
+		for range 2 {
+			s.wrote = nil
+			if err := s.pass(t, true, roster...); err != nil {
+				t.Errorf("second account %q: refused %v", second, err)
+			}
+		}
+		if a := s.accounts["a"]; len(s.accounts) != 2 || a == nil || a.name != now || a.email != now || a.off || len(s.wrote) > 0 {
+			t.Errorf("second account %q: %+v of %d, the second pass wrote %v", second, a, len(s.accounts), s.wrote)
+		}
+	}
+}
+
+// What cannot be read or written leaves the account with its person, is said and
+// is done by a later pass. An exchange that is cut in the middle too.
+func TestAnAccountThatCannotFollowStays(t *testing.T) {
+	const old, now, second = "old@bank.example", "now@bank.example", "second@bank.example"
+	all := []RealmMember{{Email: now, Group: realmGroupAdmins}, {Email: second, Group: realmGroupAdmins}}
+	for _, refuse := range []string{"GET person p1", "GET /users/a/federated-identity", "GET /users/a", "PUT /users/a"} {
+		s := &simRealm{people: map[string]string{now: "p1", second: "p2"}, refuse: refuse}
+		s.account("a", old, old, "admins", "p1")
+		s.account("b", second, second, "admins", "p2")
+		if err := s.pass(t, true, all...); err == nil || !strings.HasPrefix(err.Error(), old+": this person's account") && !strings.HasPrefix(err.Error(), now+": this person's account") {
+			t.Errorf("refused %q: %v, want the account named", refuse, err)
+		}
+		if a := s.accounts["a"]; a == nil || a.off || !slices.Equal(a.links, []string{brokerAlias}) || len(a.offline) != 1 {
+			t.Errorf("refused %q: the account is %+v", refuse, a)
+		}
+		s.refuse = ""
+		if err := s.pass(t, true, all...); err != nil {
+			t.Errorf("after %q: refused %v", refuse, err)
+		}
+		if got, want := s.whose(), map[string]string{"p1": "a <" + now + "> admins", "p2": "b <" + second + "> admins"}; !reflect.DeepEqual(got, want) || len(s.accounts) != 2 {
+			t.Errorf("after %q: %v, want %v, accounts %v", refuse, got, want, slices.Sorted(maps.Keys(s.accounts)))
+		}
+	}
+
+	s := &simRealm{people: map[string]string{old: "p2", second: "p1"}, refuse: "PUT /users/a"}
+	s.account("a", old, old, "admins", "p1")
+	s.account("b", second, second, "admins", "p2")
+	both := []RealmMember{{Email: old, Group: realmGroupAdmins}, {Email: second, Group: realmGroupAdmins}}
+	if err := s.pass(t, true, both...); err == nil {
+		t.Error("an exchange that was cut is not said")
+	}
+	s.refuse = ""
+	if err := s.pass(t, true, both...); err != nil {
+		t.Errorf("after the cut: refused %v", err)
+	}
+	if got, want := s.whose(), map[string]string{"p1": "a <" + second + "> admins", "p2": "b <" + old + "> admins"}; !reflect.DeepEqual(got, want) || len(s.accounts) != 2 {
+		t.Errorf("after the cut: %v, want %v", got, want)
+	}
+}

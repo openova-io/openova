@@ -1,0 +1,244 @@
+package controller
+
+// A person of the roster whose address changes (ADR-0069).
+//
+// The roster names people by their address; what an application keeps of a
+// person hangs on the id of the account. The link to the Sovereign's realm says
+// whose an account is, whatever address either side has by then. So an account
+// made here goes with its person: it takes the address the person has at the
+// Sovereign as soon as the roster names that one. Until the roster does, the
+// account is set aside: switched off, without an address, named by its id and with
+// the mark setAsideAttribute. Whoever has the old address by then gets an account
+// of their own. Keycloak refuses an address also while another account has it as
+// its user name, so the user name goes with the address.
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+)
+
+// setAsideAttribute marks an account whose person has an address that the roster
+// does not name yet, with the slug of the Organization.
+const setAsideAttribute = "openova.set-aside"
+
+// errOthersAnswer is a read of one account that answered with another one.
+var errOthersAnswer = errors.New("the Sovereign's sign-in answered with another account than the one asked for")
+
+// follower takes the accounts made here after their persons, in one pass.
+type follower struct {
+	*realmPass
+	roster   map[string]RealmMember
+	accounts map[string]kcUser // as the pass goes on with them
+	keep     map[string]bool   // no later step parts or removes these
+	nobodys  map[string]bool   // nobody signed in to these, or the person is gone
+	moving   map[string]string // the new address, by the account's id
+}
+
+// follow returns the ids of the accounts that no later step of the pass may part
+// from their person or remove: those set aside, and those that could not be read
+// or moved. It changes accounts to what it wrote.
+func (p *realmPass) follow(ctx context.Context, want map[string]RealmMember, accounts map[string]kcUser, in map[string]map[string]bool) map[string]bool {
+	f := &follower{p, want, accounts, map[string]bool{}, map[string]bool{}, map[string]string{}}
+	ids := slices.Sorted(maps.Keys(accounts))
+	for _, id := range ids {
+		if p.made(accounts[id]) {
+			f.judge(ctx, accounts[id])
+		}
+	}
+	for _, id := range ids {
+		if to := f.moving[id]; to != "" {
+			f.move(ctx, id, to, in)
+		}
+	}
+	waiting := 0
+	for _, id := range ids {
+		if u := accounts[id]; f.keep[id] && p.setAside(u) {
+			p.leaveGroups(ctx, u, "", in)
+			if f.moving[id] == "" {
+				waiting++
+			}
+		}
+	}
+	if waiting > 0 {
+		p.waiting = append(p.waiting, fmt.Errorf("%d of the members' accounts are switched off, because the person's address changed at the Sovereign and spec.owners does not name the new one: "+
+			"whoever keeps the list of owners enters the new address there, and the account goes on with all that the applications keep under it; if the person left, "+
+			"a sovereign-admin removes the account from the Organization's realm, where it carries the attribute %s (runbook 2.13)", waiting, setAsideAttribute))
+	}
+	return f.keep
+}
+
+// judge says what becomes of one account.
+func (f *follower) judge(ctx context.Context, u kcUser) {
+	person, err := f.personOf(ctx, u)
+	if err != nil {
+		f.fails(u, err)
+		return
+	}
+	now, aside := person.address(), f.setAside(u)
+	moved := now != u.address() || strings.Contains(u.Username, "@") && !strings.EqualFold(u.Username, now)
+	m, listed := f.roster[now]
+	switch {
+	case person.ID == "":
+		f.nobodys[u.ID] = true
+	case now == "" || !person.EmailVerified:
+		f.keep[u.ID] = aside
+	case listed && (m.Held || m.Unproven):
+		f.keep[u.ID] = moved || aside
+	case listed:
+		if moved || aside {
+			f.keep[u.ID], f.moving[u.ID] = true, now
+		}
+	case aside && !u.Enabled:
+		f.keep[u.ID] = true
+	default:
+		// The roster does not name the person. Where it names the address the
+		// account was made for, it may only be behind. A sign-in writes the new
+		// address into the account; the user name stays.
+		old, behind := f.roster[u.address()]
+		if !behind {
+			old, behind = f.roster[strings.ToLower(u.Username)]
+		}
+		if behind && old.Held {
+			f.keep[u.ID] = true
+		} else if behind || aside {
+			f.putAside(ctx, u)
+		}
+	}
+}
+
+// putAside switches the account off and frees its address. The sessions go
+// first: no later pass looks for those of an account that carries the mark.
+func (f *follower) putAside(ctx context.Context, u kcUser) {
+	f.keep[u.ID] = true
+	if err := f.endSessions(ctx, "/users/"+url.PathEscape(u.ID)); err != nil {
+		f.fails(u, err)
+		return
+	}
+	u.Username, u.Email, u.EmailVerified, u.Enabled = u.ID, "", false, false
+	f.edit(ctx, u, true)
+}
+
+// move gives the account the address its person has by now. Two persons can have
+// changed theirs for each other's, so an address is freed first where another
+// account made here has it.
+func (f *follower) move(ctx context.Context, id, to string, in map[string]map[string]bool) {
+	u := f.accounts[id]
+	for _, other := range slices.Sorted(maps.Keys(f.accounts)) {
+		h := f.accounts[other]
+		if other == id || !f.made(h) || h.address() != to && !strings.EqualFold(h.Username, to) {
+			continue
+		}
+		switch {
+		case h.address() != to:
+			h.Username = h.ID
+			f.edit(ctx, h, f.setAside(h))
+		case f.nobodys[other]:
+			// Made for the new address before this account could follow.
+			if f.remove(ctx, h, in) {
+				delete(f.accounts, other)
+			}
+		case f.moving[other] != "":
+			h.Username, h.Email, h.EmailVerified = h.ID, "", false
+			f.edit(ctx, h, f.setAside(h))
+		case !f.keep[other]:
+			f.putAside(ctx, h)
+		}
+	}
+	holder, err := f.accountOf(ctx, to)
+	if err == nil && (holder == nil || holder.ID == id) {
+		holder, err = f.named(ctx, to)
+	}
+	switch {
+	case err != nil:
+		f.fails(u, err)
+		return
+	case holder != nil && holder.ID != id:
+		// An application's user has it: addMember refuses the address and says
+		// what to do. The person goes on with this account until then, and the
+		// old address is free for whoever the roster names with it.
+		if _, listed := f.roster[u.address()]; listed && u.address() != to {
+			u.Username, u.Email, u.EmailVerified = u.ID, "", false
+			if !f.edit(ctx, u, f.setAside(u)) {
+				return
+			}
+		}
+		if !f.setAside(u) {
+			f.place(ctx, u, f.roster[to].Group, in)
+		}
+		return
+	}
+	// A user name that Keycloak gave at a first sign-in stays.
+	if strings.Contains(u.Username, "@") || u.Username == u.ID {
+		u.Username = to
+	}
+	// Only what was switched off here is switched on here.
+	u.Email, u.EmailVerified, u.Enabled = to, true, u.Enabled || f.setAside(u)
+	if f.edit(ctx, u, false) {
+		delete(f.keep, id)
+	}
+}
+
+// edit writes the names of an account, whether it is on, and the mark, in one
+// request. It reports whether that was done.
+func (f *follower) edit(ctx context.Context, u kcUser, aside bool) bool {
+	path := "/users/" + url.PathEscape(u.ID)
+	var account map[string]any
+	if err := f.get(ctx, path, &account); err != nil {
+		f.fails(u, err)
+		return false
+	}
+	attributes, _ := account["attributes"].(map[string]any)
+	attributes = overlay(attributes, map[string]any{setAsideAttribute: []string{f.want.Slug}})
+	u.Attributes = maps.Clone(u.Attributes)
+	if aside {
+		u.Attributes[setAsideAttribute] = []string{f.want.Slug}
+	} else {
+		delete(attributes, setAsideAttribute)
+		delete(u.Attributes, setAsideAttribute)
+	}
+	account["attributes"] = attributes
+	account["username"], account["email"], account["emailVerified"], account["enabled"] = u.Username, u.Email, u.EmailVerified, u.Enabled
+	if err := f.write(ctx, http.MethodPut, path, account); err != nil {
+		f.fails(u, err)
+		return false
+	}
+	f.accounts[u.ID] = u
+	return true
+}
+
+// fails notes an account that stays as it is until a later pass.
+func (f *follower) fails(u kcUser, err error) {
+	f.keep[u.ID] = true
+	f.refuse(cmp.Or(u.address(), u.Username), fmt.Errorf("this person's account could not be brought to the address the person has at the Sovereign, every pass tries again: %w", err))
+}
+
+func (p *realmPass) setAside(u kcUser) bool {
+	return slices.Equal(u.Attributes[setAsideAttribute], []string{p.want.Slug})
+}
+
+// personOf reads the person of the Sovereign's realm the account is linked to.
+// The answer is empty when there is none, or none any more.
+func (p *realmPass) personOf(ctx context.Context, u kcUser) (kcUser, error) {
+	id, err := p.linkedTo(ctx, "/users/"+url.PathEscape(u.ID))
+	if err != nil || id == "" {
+		return kcUser{}, err
+	}
+	var person kcUser
+	err = p.sovereign.adminGet(ctx, p.sovereignTok, url.PathEscape(p.sovereign.realm)+"/users/"+url.PathEscape(id), &person)
+	switch {
+	case hasStatus(err, http.StatusNotFound):
+		return kcUser{}, nil
+	case err != nil:
+		return kcUser{}, err
+	case person.ID != id:
+		return kcUser{}, errOthersAnswer
+	}
+	return person, nil
+}

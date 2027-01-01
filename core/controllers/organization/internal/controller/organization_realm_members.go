@@ -22,6 +22,9 @@ package controller
 // kind (switchedOffAttribute), until it is on again. It tells it from an account
 // that somebody else switched off, also after the address has left the roster.
 //
+// A member's account goes with its person when the address changes
+// (organization_realm_address.go).
+//
 // The realm carries the first mark too. In a realm without it an account without the
 // mark may be anybody's, a former member's too. There the controller removes
 // nobody, touches no account but those it made, and is not done until a
@@ -45,13 +48,13 @@ var (
 	// already holds in a marked realm: that account is not this controller's to
 	// take over, and a realm holds one account per address. switchOff adds what
 	// became of the account and what the Organization does next.
-	errAddressTaken = errors.New("an account that an application of the Organization made already holds this address in the Organization's realm, and this owner gets no access")
+	errAddressTaken = errors.New("an account that an application of the Organization made already holds this address in the Organization's realm, and this person gets no access")
 
 	// errNameTaken refuses a member whose address another account carries as its
 	// user name: a realm holds one account per user name, and that account is
 	// another person's.
 	errNameTaken = errors.New("another account in the Organization's realm has this address as its user name: " +
-		"it is left as it is and this owner gets no access until the Organization removes that account; its application makes it again under another user name")
+		"it is left as it is and this person gets no access until whoever runs the application that made it, or a sovereign-admin in that realm, gives it another user name or removes it")
 
 	// errNoOwners refuses an empty roster: it is a mistake in the Organization's
 	// object far more often than a wish, and the accounts it would remove do not
@@ -105,7 +108,8 @@ func (p *realmPass) memberAccounts(ctx context.Context) (accounts map[string]kcU
 // A member's account whose address is not verified is replaced by a new one,
 // linked again at the person's next sign-in. An application that knows people
 // by the account's id takes the new one for a new person, so an account is
-// removed only for a reason the roster or the address gives.
+// removed only for a reason the roster or the address gives, and never because
+// its person's address changed (follow).
 //
 // Whoever left the roster goes first, but the last account goes only once
 // another owner has one: a roster that is wrong as a whole shuts nobody out.
@@ -124,8 +128,10 @@ func (p *realmPass) members(ctx context.Context) error {
 		return err
 	}
 
+	var keep map[string]bool
 	if p.marked {
-		p.links(ctx, want, accounts)
+		keep = p.follow(ctx, want, accounts, in)
+		p.links(ctx, want, accounts, keep)
 	}
 	settled := map[string]bool{} // the addresses that need no new account
 	var stay, left []kcUser
@@ -133,6 +139,8 @@ func (p *realmPass) members(ctx context.Context) error {
 		u := accounts[id]
 		m, known := want[u.address()]
 		switch {
+		case keep[id]:
+			settled[u.address()] = true
 		case !p.made(u):
 			if p.marked {
 				p.leaveGroups(ctx, u, "", in)
@@ -191,13 +199,12 @@ func (p *realmPass) members(ctx context.Context) error {
 // An account parted here is left on: it does not hold the owner's address, or it
 // is the owner's. One that holds it and is a customer's is addMember's to judge.
 //
-// An owner whose address changed has an earlier account, made here and with an
-// address that is no longer on the roster. It keeps its link: members removes it
-// once an owner has a new one, and until then it can be the only way in.
-func (p *realmPass) links(ctx context.Context, want map[string]RealmMember, accounts map[string]kcUser) {
+// An account made here whose address is not on the roster keeps its link, and so
+// do the accounts of keep (follow): the link says whose it is.
+func (p *realmPass) links(ctx context.Context, want map[string]RealmMember, accounts map[string]kcUser, keep map[string]bool) {
 	own := map[string]kcUser{}
-	for _, u := range accounts {
-		if p.made(u) {
+	for id, u := range accounts {
+		if p.made(u) && !keep[id] {
 			own[u.address()] = u
 		}
 	}
@@ -205,7 +212,7 @@ func (p *realmPass) links(ctx context.Context, want map[string]RealmMember, acco
 		if m := want[email]; m.Held || m.Unproven {
 			continue
 		}
-		if err := p.linksOf(ctx, want, email, own[email]); err != nil {
+		if err := p.linksOf(ctx, want, email, own[email], keep); err != nil {
 			p.refuse(email, fmt.Errorf("the links to the Sovereign's sign-in could not be compared with this owner's address, every pass tries again: %w", err))
 		}
 	}
@@ -213,7 +220,7 @@ func (p *realmPass) links(ctx context.Context, want map[string]RealmMember, acco
 
 // linksOf does it for one owner. own is the owner's account, empty when there is
 // none yet.
-func (p *realmPass) linksOf(ctx context.Context, want map[string]RealmMember, email string, own kcUser) error {
+func (p *realmPass) linksOf(ctx context.Context, want map[string]RealmMember, email string, own kcUser, keep map[string]bool) error {
 	person, err := p.sovereign.userIDByEmail(ctx, p.sovereignTok, url.PathEscape(p.sovereign.realm), email)
 	if errors.Is(err, errAddressNotProven) || errors.Is(err, errProgramsAddress) {
 		// Whose address it is nobody has shown, so there is nothing to compare
@@ -229,7 +236,7 @@ func (p *realmPass) linksOf(ctx context.Context, want map[string]RealmMember, em
 		}
 		look = slices.DeleteFunc(look, func(u kcUser) bool {
 			_, listed := want[u.address()]
-			return u.address() == email || p.made(u) && !listed
+			return keep[u.ID] || u.address() == email || p.made(u) && !listed
 		})
 	}
 	if own.ID != "" {
@@ -417,8 +424,8 @@ func (p *realmPass) switchOff(ctx context.Context, u kcUser) error {
 		return fmt.Errorf("%w: that account is switched off, but its link to the Sovereign's sign-in or its sessions are there still, "+
 			"every pass tries again and it stays off until then: %w", errAddressTaken, err)
 	}
-	return fmt.Errorf("%w: that account is switched off until the Organization gives it another address and switches it on again, or removes it; "+
-		"one that has the address as its user name too has to be removed", errAddressTaken)
+	return fmt.Errorf("%w: that account is switched off until whoever runs the application, or a sovereign-admin in that realm, gives it another address, "+
+		"and another user name where that is the address too, and switches it on again, or removes it", errAddressTaken)
 }
 
 // switchedOffAttribute marks an account that switchOff switched off, with the
@@ -537,23 +544,38 @@ func (p *realmPass) endOffline(ctx context.Context, path string) error {
 	return nil
 }
 
-// freeName makes sure that no account has the address as its user name. One this
-// controller made is the member's own with an address changed since: it goes, the
-// member's new account follows at once. Any other account is left alone.
+// freeName makes sure that no account has the address as its user name. One made
+// here has it from before its person's address changed: it is named by its id
+// from now on. Any other account is left alone.
 func (p *realmPass) freeName(ctx context.Context, email string) error {
-	var users []kcUser
-	if err := p.get(ctx, "/users?exact=true&username="+url.QueryEscape(email), &users); err != nil {
+	u, err := p.named(ctx, email)
+	if err != nil || u == nil {
 		return err
 	}
+	if !p.marked || !p.made(*u) {
+		return errNameTaken
+	}
+	path := "/users/" + url.PathEscape(u.ID)
+	var account map[string]any
+	if err := p.get(ctx, path, &account); err != nil {
+		return err
+	}
+	account["username"] = u.ID
+	return p.write(ctx, http.MethodPut, path, account)
+}
+
+// named returns the realm's account with this user name, or nil.
+func (p *realmPass) named(ctx context.Context, name string) (*kcUser, error) {
+	var users []kcUser
+	if err := p.get(ctx, "/users?exact=true&username="+url.QueryEscape(name), &users); err != nil {
+		return nil, err
+	}
 	for _, u := range users {
-		if !p.marked || !p.made(u) {
-			return errNameTaken
-		}
-		if err := p.write(ctx, http.MethodDelete, "/users/"+url.PathEscape(u.ID), nil); err != nil && !hasStatus(err, http.StatusNotFound) {
-			return err
+		if strings.EqualFold(u.Username, name) {
+			return &u, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // accountOf returns the realm's account with exactly this address, or nil.
