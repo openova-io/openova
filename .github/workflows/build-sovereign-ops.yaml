@@ -89,6 +89,7 @@ on:
       - 'platform/kagent/chart/values.yaml'
       - 'platform/openbao/chart/templates/listener-ca.yaml'
       - 'platform/postgres/chart/templates/retire-gate.yaml'
+      - 'platform/sovereign-tls-vars/chart/templates/firewall-kustomizations.yaml'
       - 'platform/self-sovereign-cutover/**'
       - 'scripts/helm-dep.sh'
       - 'scripts/release-tool'

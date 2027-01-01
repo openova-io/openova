@@ -51,6 +51,7 @@ on:
       - 'docs/RUNBOOKS.md'
       - 'docs/adr/0033-access-plane.md'
       - 'core/cmd/sovereign-ops/internal/firstboot/testdata/*-2-primary/flux-bootstrap.yaml'
+      - 'infra/node-content/manifest.yaml'
       - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
       - 'infra/providers/*/day2/objectbucket/variables.tf'
       - 'infra/providers/*/day2/objectbucket/versions.tf'
