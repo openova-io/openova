@@ -342,7 +342,10 @@ export interface BillingSettingsInput {
 }
 export interface PromoCode {
   code: string;
+  /** Whole units of `currency`, whichever that is. */
   credit_omr: number;
+  /** None from a billing that is older than it: CREDIT_CURRENCY. */
+  currency?: string;
   description: string;
   active: boolean;
   max_redemptions: number;

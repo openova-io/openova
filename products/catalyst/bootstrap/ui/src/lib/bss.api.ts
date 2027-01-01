@@ -287,8 +287,10 @@ export async function getRevenue(): Promise<BssRevenue> {
 export interface Voucher {
   /** Canonical uppercase voucher code (BE normalises on upsert). */
   code: string
-  /** Credit amount in OMR (integer; BE stores OMR not cents). */
+  /** Credit amount in whole units of `currency`, whichever that is. */
   credit_omr: number
+  /** None from a billing that is older than it: OMR. */
+  currency?: string
   description: string
   /** Catalog plan slug this voucher targets (s/m/l/xl — BE lowercases;
    *  #5223 UAT row 72). Omitted/empty = credit-only voucher (any plan). */
@@ -331,7 +333,7 @@ export interface IssueVoucherRequest {
    *  ~60 bits; UAT row 74). A supplied code must clear the server's
    *  strength minimum (>=12 chars, >=6 distinct — row 73). */
   code?: string
-  /** Credit amount in OMR (integer). */
+  /** Credit amount (integer) in the currency a code that exists has, else OMR. */
   credit_omr: number
   description?: string
   /** Catalog plan slug the voucher targets (#5223 UAT row 72). Omitted =

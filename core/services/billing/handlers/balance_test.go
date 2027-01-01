@@ -50,11 +50,11 @@ func TestGetBalance_ExactMicroAndRoundedDownViews(t *testing.T) {
 			)).WithArgs("cust-bal").
 				WillReturnRows(sqlmock.NewRows([]string{"currency", "balance"}).AddRow("OMR", c.micro).AddRow("USD", int64(7000000)))
 			mock.ExpectQuery(regexp.QuoteMeta(
-				"SELECT id, amount_omr, amount_micro_omr, reason, COALESCE(order_id, ''), created_at",
-			)).WithArgs("cust-bal", 20, "OMR").
-				WillReturnRows(sqlmock.NewRows([]string{"id", "amount_omr", "amount_micro_omr", "reason", "order_id", "created_at"}).
-					AddRow("row-debit", 0, int64(-10500000), "order-payment", "order-m", time.Now()).
-					AddRow("row-grant", 11, int64(0), "promo:ELEVEN", "", time.Now()))
+				"SELECT id, amount_omr, amount_micro_omr, currency, reason, COALESCE(order_id, ''), created_at",
+			)).WithArgs("cust-bal", 20).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "amount_omr", "amount_micro_omr", "currency", "reason", "order_id", "created_at"}).
+					AddRow("row-debit", 0, int64(-10500000), "OMR", "order-payment", "order-m", time.Now()).
+					AddRow("row-grant", 11, int64(0), "OMR", "promo:ELEVEN", "", time.Now()))
 
 			r := withCustomerClaims(httptest.NewRequest(http.MethodGet, "/billing/balance", nil), "user-bal", "ops@t99.omani.works")
 			rec := httptest.NewRecorder()

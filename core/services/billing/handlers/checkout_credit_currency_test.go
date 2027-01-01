@@ -338,7 +338,8 @@ func TestCheckoutCredit_TwoOrdersAtOnce(t *testing.T) {
 	}
 }
 
-// The balance names every currency; the amounts beside it stay the OMR ones.
+// The balance names every currency, and so does each entry; the amounts beside
+// them stay the OMR ones.
 func TestBalance_EachCurrency(t *testing.T) {
 	s := newKeyShop(t)
 	s.credited(50, "USD")
@@ -352,7 +353,11 @@ func TestBalance_EachCurrency(t *testing.T) {
 			Baisa    int64  `json:"credit_baisa"`
 			Micro    int64  `json:"credit_micro"`
 		} `json:"credits"`
-		Entries []struct{ Reason string } `json:"entries"`
+		Entries []struct {
+			Reason   string `json:"reason"`
+			Currency string `json:"currency"`
+			Baisa    int64  `json:"amount_baisa"`
+		} `json:"entries"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("%d %s (%v)", rec.Code, rec.Body, err)
@@ -360,10 +365,8 @@ func TestBalance_EachCurrency(t *testing.T) {
 	if got.Micro != 100_000_000 || fmt.Sprint(got.Credits) != "[{OMR 100000 100000000} {USD 50000 50000000}]" {
 		t.Errorf("balance %s", rec.Body)
 	}
-	for _, e := range got.Entries {
-		if e.Reason == "promo:GRANT-USD" {
-			t.Errorf("an entry in USD among those in OMR: %s", rec.Body)
-		}
+	if fmt.Sprint(got.Entries) != "[{promo:GRANT-USD USD 50000} {promo:GRANT OMR 100000}]" {
+		t.Errorf("entries %s", rec.Body)
 	}
 }
 

@@ -1,8 +1,8 @@
-// orderCurrency.test.ts — a person reads the amount of an order in the order's
-// own currency and with that currency's decimals, on every page that shows one:
-// the admin page's orders and revenue, the Organization console's plan change,
-// and the storefront's add-ons and review steps. Billing counts thousandths of
-// the unit in every currency.
+// orderCurrency.test.ts — a person reads the amount of an order, a voucher or
+// credit in its own currency and with that currency's decimals, on every page
+// that shows one: the admin page's orders, revenue and vouchers, the Organization
+// console's plan change and billing page, and the storefront's add-ons and review
+// steps. Billing counts thousandths of the unit in every currency.
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,8 +10,10 @@ import { join } from 'node:path';
 import { flushSync, mount, unmount, type Component } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import VouchersPage from '../../../admin/src/components/BillingPage.svelte';
 import OrdersPage from '../../../admin/src/components/OrdersPage.svelte';
 import RevenuePage from '../../../admin/src/components/RevenuePage.svelte';
+import CreditPage from '../../../console/src/components/BillingPage.svelte';
 import PlanChange from '../../../console/src/components/PlanChange.svelte';
 import { plansFromOffer } from '../../../console/src/lib/offer';
 import AddonsStep from './AddonsStep.svelte';
@@ -50,6 +52,7 @@ afterEach(() => {
   component = null;
   vi.unstubAllGlobals();
   localStorage.clear();
+  sessionStorage.clear();
   document.body.innerHTML = '';
 });
 
@@ -86,6 +89,49 @@ it('the recent orders of the admin revenue page name their currency, the revenue
   await show(RevenuePage);
   expect(amounts()).toEqual(SHOWN);
   expect(text()).toContain('Monthly Recurring Revenue OMR 13.490');
+});
+
+it('the admin page lists the credit of each voucher in its currency, and the form names the one it changes', async () => {
+  const voucher = (code: string, credit_omr: number, currency?: string) =>
+    ({ code, credit_omr, currency, description: '', active: true, max_redemptions: 0, times_redeemed: 0, created_at: '2026-06-20T10:00:00Z' });
+  answers = {
+    '/api/auth/me': [200, { user: { id: 'u', email: 'a@b.example', name: 'A', role: 'sovereign-admin' } }],
+    '/api/billing/admin/promos': [200, [voucher('DOLLARS2027ABCDE', 25, 'USD'), voucher('RIALS2027ABCDEFG', 5, 'OMR'), voucher('OLDER2027ABCDEFG', 7)]],
+  };
+  await show(VouchersPage);
+  expect(amounts()).toEqual(['USD 25.00', 'OMR 5.000', 'OMR 7.000']);
+  expect(text()).toContain('Credit (OMR)');
+  const code = document.querySelector<HTMLInputElement>('form input[type="text"]')!;
+  code.value = 'dollars2027abcde';
+  code.dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+  expect(text()).toContain('Credit (USD)');
+});
+
+const signedIn = () => sessionStorage.setItem('org-session-cache-v1', JSON.stringify({ user: { id: 'u', email: 'a@b.example', name: 'A', role: 'member' }, orgs: [] }));
+const entry = (id: string, amount_baisa: number, currency?: string) => ({ id, amount_baisa, currency, reason: 'promo:' + id, created_at: '2026-06-20T10:00:00Z' });
+
+it('the billing page of the Organization console shows the credit and each movement in its currency', async () => {
+  signedIn();
+  answers = { '/api/billing/balance': [200, {
+    credit_baisa: 4490,
+    credits: [{ currency: 'OMR', credit_baisa: 4490 }, { currency: 'USD', credit_baisa: 13990 }],
+    entries: [entry('a', 13990, 'USD'), entry('b', -13995, 'USD'), entry('c', 4490, 'OMR')],
+  }] };
+  await show(CreditPage);
+  expect(text()).toContain('OMR 4.490 USD 13.99 available');
+  const moved = Array.from(document.querySelectorAll('.divide-y span')).map((e) => e.textContent?.trim());
+  expect(moved).toEqual(['+USD 13.99', '-USD 13.995', '+OMR 4.490']);
+});
+
+it.each([
+  ['nobody credited', { credit_baisa: 0, credits: [], entries: [] }, 'OMR 0.000 available'],
+  ['a billing that names no currency', { credit_baisa: 9000, entries: [entry('a', 9000)] }, 'OMR 9.000 available'],
+])('the billing page of the Organization console: %s', async (_name, balance, shown) => {
+  signedIn();
+  answers = { '/api/billing/balance': [200, balance] };
+  await show(CreditPage);
+  expect(text()).toContain(shown);
 });
 
 // The offer with two decimals, as the engine publishes one in USD.

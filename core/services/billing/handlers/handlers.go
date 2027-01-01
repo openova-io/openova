@@ -616,8 +616,8 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusInternalServerError, "failed to get balance")
 		return
 	}
-	// credits has every currency; the fields beside it and the entries are the
-	// ones in store.CreditCurrency alone, which their readers print with them.
+	// credits has every currency, and each entry names its own; the fields beside
+	// them are the ones in store.CreditCurrency alone.
 	type creditView struct {
 		Currency string `json:"currency"`
 		Baisa    int64  `json:"credit_baisa"`
@@ -639,11 +639,12 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 	// #85 — emit per-entry amount_baisa alongside the legacy amount_omr so UI
 	// clients can normalize to the canonical unit. A row's value is its whole
 	// units plus its exact micro-OMR amount (a checkout debit carries only the
-	// latter); both views are that value rounded down.
+	// latter); both views are that value rounded down, in the row's currency.
 	type legacyEntry struct {
 		ID          string    `json:"id"`
 		AmountOMR   int64     `json:"amount_omr"`
 		AmountBaisa int64     `json:"amount_baisa"`
+		Currency    string    `json:"currency"`
 		Reason      string    `json:"reason"`
 		OrderID     string    `json:"order_id,omitempty"`
 		CreatedAt   time.Time `json:"created_at"`
@@ -654,6 +655,7 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 			ID:          e.ID,
 			AmountOMR:   store.FloorDiv(e.Micro(), store.MicroPerOMR),
 			AmountBaisa: store.FloorDiv(e.Micro(), store.MicroPerBaisa),
+			Currency:    e.Currency,
 			Reason:      e.Reason,
 			OrderID:     e.OrderID,
 			CreatedAt:   e.CreatedAt,

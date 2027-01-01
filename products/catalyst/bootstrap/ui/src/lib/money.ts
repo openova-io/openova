@@ -1,3 +1,6 @@
+/** The currency of credit that names none (store.CreditCurrency, core/services/billing). */
+export const CREDIT_CURRENCY = 'OMR'
+
 /**
  * formatMoney: an amount with its currency's code and that currency's number
  * of decimals ("OMR 9.000", "USD 13.99").

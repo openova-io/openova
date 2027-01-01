@@ -606,12 +606,13 @@ export const getQuote = async (data: QuoteRequest): Promise<QuoteResponse> => {
 export type CreditEntry = {
   id: string;
   amount_baisa: number;
+  currency: string;
   reason: string;
   created_at: string;
 };
 /**
- * `credits` is the credit in each currency. `entries` are those in
- * CREDIT_CURRENCY. A billing that does not name the currencies has that one only.
+ * `credits` is the credit in each currency, and each of the `entries` is in its
+ * own. A billing that does not name the currencies has CREDIT_CURRENCY only.
  */
 export type CreditBalance = { credits: Credits; entries: CreditEntry[] };
 
@@ -620,7 +621,7 @@ export const getCreditBalance = async (): Promise<CreditBalance> => {
     credit_baisa?: number;
     credit_omr?: number;
     credits?: Array<{ currency: string; credit_baisa: number }>;
-    entries?: Array<{ id: string; amount_baisa?: number; amount_omr?: number; reason: string; created_at: string }>;
+    entries?: Array<{ id: string; amount_baisa?: number; amount_omr?: number; currency?: string; reason: string; created_at: string }>;
   }>('/billing/balance');
   const credit_baisa = typeof raw.credit_baisa === 'number'
     ? raw.credit_baisa
@@ -630,6 +631,7 @@ export const getCreditBalance = async (): Promise<CreditBalance> => {
     : { [CREDIT_CURRENCY]: credit_baisa };
   const entries: CreditEntry[] = (raw.entries ?? []).map(e => ({
     id: e.id,
+    currency: currencyCode(e.currency || CREDIT_CURRENCY),
     reason: e.reason,
     created_at: e.created_at,
     amount_baisa: typeof e.amount_baisa === 'number' ? e.amount_baisa : Math.round((e.amount_omr ?? 0) * 1000),
@@ -641,7 +643,7 @@ export const getCreditBalance = async (): Promise<CreditBalance> => {
 // commits inside /billing/checkout), so checkout can count it before the order is
 // sent. `usable` carries the code as billing stores it: the preview looks a code
 // up in upper case, /billing/checkout exactly as sent, so the order must send
-// this one. credit_omr is whole OMR; normalised to baisa per #85.
+// this one. credit_omr is whole units of its currency; normalised to baisa per #85.
 //
 // 404 (unknown or retired) and 410 (inactive, or its redemption limit reached)
 // are billing's answer that the code cannot be used: `refused`, with the reason.

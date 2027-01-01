@@ -1085,27 +1085,28 @@ type CreditEntry struct {
 	ID             string    `json:"id"`
 	AmountOMR      int       `json:"amount_omr"`
 	AmountMicroOMR int64     `json:"amount_micro_omr"`
+	Currency       string    `json:"currency"` // of both amounts, whatever their names say
 	Reason         string    `json:"reason"`
 	OrderID        string    `json:"order_id,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
-// Micro is the exact value of the row in micro-OMR.
+// Micro is the exact value of the row in millionths of its currency.
 func (e CreditEntry) Micro() int64 {
 	return int64(e.AmountOMR)*MicroPerOMR + e.AmountMicroOMR
 }
 
-// ListCreditEntries returns the most recent credit ledger entries of a customer
-// in CreditCurrency, the history of GetCreditBalanceMicroOMR.
+// ListCreditEntries returns the most recent credit ledger entries of a customer,
+// each in its own currency, the history of CreditBalances.
 func (s *Store) ListCreditEntries(ctx context.Context, customerID string, limit int) ([]CreditEntry, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, amount_omr, amount_micro_omr, reason, COALESCE(order_id, ''), created_at
-		 FROM credit_ledger WHERE customer_id = $1 AND currency = $3
+		`SELECT id, amount_omr, amount_micro_omr, currency, reason, COALESCE(order_id, ''), created_at
+		 FROM credit_ledger WHERE customer_id = $1
 		 ORDER BY created_at DESC LIMIT $2`,
-		customerID, limit, CreditCurrency,
+		customerID, limit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: list credit entries: %w", err)
@@ -1115,7 +1116,7 @@ func (s *Store) ListCreditEntries(ctx context.Context, customerID string, limit 
 	entries := []CreditEntry{}
 	for rows.Next() {
 		var e CreditEntry
-		if err := rows.Scan(&e.ID, &e.AmountOMR, &e.AmountMicroOMR, &e.Reason, &e.OrderID, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.AmountOMR, &e.AmountMicroOMR, &e.Currency, &e.Reason, &e.OrderID, &e.CreatedAt); err != nil {
 			return nil, fmt.Errorf("store: scan credit entry: %w", err)
 		}
 		entries = append(entries, e)

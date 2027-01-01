@@ -328,10 +328,11 @@ checkout never takes the balance below zero. Rows written before this rule
 
 `GET /billing/balance` returns under `credits` what the customer holds in each
 currency: `{"currency", "credit_baisa", "credit_micro"}`. The fields beside it
-and the `entries` are the ones in OMR alone. They are `credit_micro` (the exact balance, an
+are the ones in OMR alone: `credit_micro` (the exact balance, an
 integer), `credit_baisa` (it divided by 1000, rounded down) and `credit_omr`
-(it divided by 1000000, rounded down); each entry's `amount_baisa` and
-`amount_omr` are the row's value rounded down the same way. The checkout
+(it divided by 1000000, rounded down). The `entries` are the latest ones in every
+currency; each names its `currency`, and its `amount_baisa` and `amount_omr` are
+the row's value in that currency, rounded down the same way. The checkout
 response's `credit_balance` is the whole-OMR view of what is left, rounded
 down.
 
