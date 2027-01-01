@@ -27,7 +27,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'products/catalyst/bootstrap/api/internal/handler/**'
+      - 'products/catalyst/bootstrap/api/internal/**'
       - 'products/catalyst/bootstrap/ui/src/**'
       - 'scripts/check-*.sh'
       - 'scripts/chart-tests-pr-matrix.sh'
@@ -40,7 +40,7 @@ on:
       - '.github/workflows/**'
   pull_request:
     paths:
-      - 'products/catalyst/bootstrap/api/internal/handler/**'
+      - 'products/catalyst/bootstrap/api/internal/**'
       - 'products/catalyst/bootstrap/ui/src/**'
       - 'scripts/check-*.sh'
       - 'scripts/chart-tests-pr-matrix.sh'

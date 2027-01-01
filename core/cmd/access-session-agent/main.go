@@ -282,7 +282,13 @@ func run(ctx context.Context, o options) int {
 	srv.Wait()
 	closing, cancel := context.WithTimeout(work, 15*time.Second)
 	defer cancel()
-	if err := client.Closed(closing, reason, accessor); err != nil {
+	var recorded []shipper.Stream
+	if cfg.Recording() {
+		if recorded = rec.Recorded(); recorded == nil {
+			o.log.Error("the recording is not whole; closed says nothing of its end")
+		}
+	}
+	if err := client.Closed(closing, reason, accessor, recorded); err != nil {
 		o.log.Error("closed was not delivered", "reason", reason, "error", err)
 		return 1
 	}

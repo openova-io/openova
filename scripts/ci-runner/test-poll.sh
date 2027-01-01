@@ -12,6 +12,8 @@
 #   7. OWNCI_POLL_DRY=1 stops, starts, marks and writes nothing.
 #   8. GitHub's budget of the login is spent at the first read: the poll ends 0 with one line that names the
 #      reset, and stops, starts and marks nothing; any other 403 is a fault.
+#   9. a batch of merges starts its release chain, which cuts the release.
+#  10. the next step of the night is asked for once a poll, never in a dry one, and its fault stops no run.
 # Prints each case; exits 1 on any failure. Takes a few seconds (it needs flock, jq and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -75,6 +77,7 @@ EOF
 # ownci supersede -repo <r> -sha <old> -by <new>; with $LAB/end the poll that asks is ended there.
 cat > "$LAB/bin/ownci" << 'EOF'
 #!/bin/sh
+if [ "$1" = night ]; then echo "$*" >> "$LAB/nights"; [ ! -e "$LAB/night-red" ]; exit; fi
 [ "$1" = supersede ] || exit 0
 if [ -e "$LAB/end" ]; then
   rm "$LAB/end"
@@ -244,6 +247,23 @@ printf '%040d\n' 9 > "$LAB/ci/push/built-to"
 poll
 [ "$(cat "$LAB/ci/push/built-to")" = "$(printf '%040d' 9)" ] && [ "$(cat "$LAB/ci/push/last-main")" = "$(printf '%040d' 2)" ]
 verdict "9 ... and a gap that an earlier chain left is not forgotten" $?
+
+# 10: the poll starts the next step of the night, and a night that cannot go on stops no pull request.
+two
+: > "$LAB/nights"
+poll
+[ "$(cat "$LAB/nights")" = "night poll -ci $LAB/ci -dir $LAB/ci/night -runner $LAB/src" ]
+verdict "10 a poll asks for the next step of the night, once" $?
+two
+touch "$LAB/night-red"
+poll && [ "$(grep -c '^start' "$LAB/list")" -eq 2 ] && grep -q "the night could not go on" "$LAB/out"
+verdict "10 ... a night that cannot go on is said, and the runs still start" $?
+rm "$LAB/night-red"
+two
+: > "$LAB/nights"
+poll OWNCI_POLL_DRY=1
+[ ! -s "$LAB/nights" ]
+verdict "10 ... and a dry poll asks nothing" $?
 
 [ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
 exit "$rc"

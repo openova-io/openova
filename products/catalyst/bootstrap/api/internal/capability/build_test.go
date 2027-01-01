@@ -242,6 +242,44 @@ func TestKeepsAccountBindings(t *testing.T) {
 	}
 }
 
+// TestKeepsBackupBindings — SEC-631: the last released managed bucket refuses a backup's binding, a later one writes it.
+func TestKeepsBackupBindings(t *testing.T) {
+	for version, want := range map[string]bool{"0.1.2": true, "0.2.0": true, "1.0.0": true, "0.1.1": false, "0.0.9": false, "": false, "latest": false} {
+		if got := KeepsBackupBindings(version); got != want {
+			t.Errorf("KeepsBackupBindings(%q) = %v, want %v", version, got, want)
+		}
+	}
+}
+
+// TestBuildBackupOf — SEC-631: only a bucket holds a backup, its database is a name, and a Blueprint orders one.
+func TestBuildBackupOf(t *testing.T) {
+	const entry = "    - {capability: object-storage, contract: v1, alias: backup, backupOf: shop-db}\n"
+	for name, tc := range map[string]struct{ requires, want string }{
+		"one backup":     {entry, ""},
+		"beside its own": {entry + "    - {capability: object-storage, contract: v1, alias: objects}\n", ""},
+		"two backups":    {entry + "    - {capability: object-storage, contract: v1, alias: other, backupOf: other-db}\n", "both hold a backup"},
+	} {
+		tree := goodTree()
+		tree["products/shop/blueprint.yaml"] = blueprint("bp-shop", "  requires:\n"+tc.requires)
+		_, errs := Build(writeTree(t, tree), realSchema(t, SchemaPath))
+		if (tc.want == "") != (len(errs) == 0) || !strings.Contains(strings.Join(errs, "\n"), tc.want) {
+			t.Errorf("%s: %q, want %q", name, errs, tc.want)
+		}
+	}
+	for _, tc := range []struct{ capability, database, want string }{
+		{"postgres", "", ""},
+		{"postgres", "shop-db", "holds no backup"},
+		{"object-storage", "Shop", "is not the name of a database"},
+		{"object-storage", "shop/../other", "is not the name of a database"},
+		{"object-storage", "s" + strings.Repeat("a", 50), "is not the name of a database"},
+	} {
+		err := Requirement{Capability: tc.capability, Contract: "v1", Alias: "backup", BackupOf: tc.database}.CheckBackupOf()
+		if (tc.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
+
 // TestCheckServiceAccount — SEC-622: only bp-postgres keeps a binding for one service account; every other kind is
 // refused with a message that says what to choose, and an entry without an account is never touched.
 func TestCheckServiceAccount(t *testing.T) {

@@ -1,0 +1,19 @@
+{{- if and .Values.ingress .Values.ingress.marketplace .Values.ingress.marketplace.enabled -}}
+# The caller check of the provisioning service's internal route (BSS-629).
+# /provisioning/internal/ admits only the organizations service, which asks it
+# whether an Organization is used before it closes it for good: the service posts
+# the caller's projected token to the TokenReview API and accepts the account
+# organizations. Creating a TokenReview needs system:auth-delegator.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: org-services-provisioning-tokenreview
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: provisioning
+    namespace: org-services
+{{- end }}

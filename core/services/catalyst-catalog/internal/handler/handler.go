@@ -73,8 +73,8 @@ func writeError(w http.ResponseWriter, code int, errCode, msg string) {
 
 // authenticate returns the claims of the caller's session. Without a session
 // it returns (nil, true) when AnonymousReads is on. Otherwise it writes the
-// refusal and returns (nil, false): 401 for a token that is no session, 503
-// when that cannot be told.
+// refusal and returns (nil, false): 401 for a token that is no session, 403
+// for an agent whose person lost the role, 503 when that cannot be told.
 func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (*auth.Claims, bool) {
 	tok, err := auth.ExtractFromRequest(r, h.Cfg.SessionCookieName)
 	if errors.Is(err, auth.ErrNoSession) {
@@ -89,8 +89,17 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (*auth.Cl
 		return nil, false
 	}
 	c, err := h.Sessions.Session(r.Context(), tok)
+	tokenID := ""
+	if c != nil {
+		tokenID = c.ID
+	}
+	if errors.Is(err, auth.ErrPersonRefused) {
+		h.Logger.Warn("an agent token was refused", "err", err, "tokenId", tokenID)
+		writeError(w, http.StatusForbidden, "acting-person-not-admin", "the person this agent acts for no longer has the role")
+		return nil, false
+	}
 	if errors.Is(err, auth.ErrCheckUnavailable) {
-		h.Logger.Error("the session check is not available", "err", err)
+		h.Logger.Error("the session check is not available", "err", err, "tokenId", tokenID)
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusServiceUnavailable, "session-check-unavailable", "sign-in cannot be checked at the moment; try again")
 		return nil, false

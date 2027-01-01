@@ -1,6 +1,7 @@
 package changeproposal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -461,5 +462,65 @@ func TestOneLine(t *testing.T) {
 		if got := oneLine(in); got != want {
 			t.Errorf("oneLine(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestAnAgentProposesForItsOwnEnvironmentOnly: the token of an agent without a
+// person that names an Environment proposes changes of that Environment's
+// Applications only, as the file says it, as main holds it and as it runs. Each
+// refusal leaves Git without a commit and one line in the log with the token's
+// identifier. A token that names none proposes as before; a person merges it.
+func TestAnAgentProposesForItsOwnEnvironmentOnly(t *testing.T) {
+	in := func(environment string) *auth.Claims {
+		cl := agent("developer")
+		cl.Environment, cl.TokenID = environment, "jti-7"
+		return cl
+	}
+	elsewhere := strings.Replace(appDoc("site", "acme", 1), "environmentRef: acme-prod", "environmentRef: acme-dev", 1)
+	mainElsewhere := func(r *rig) {
+		r.git.Put(intent.TenantRepo("acme"), "intent/applications/site.yaml", []byte(elsewhere))
+	}
+	for _, c := range []struct {
+		name   string
+		claims *auth.Claims
+		body   string
+		setup  func(r *rig)
+		status int
+	}{
+		{"its own", in("acme-prod"), reqBody("Raise", "", site(3)), nil, 202},
+		{"no Environment named", in(""), reqBody("Raise", "", site(3)), nil, 202},
+		{"another in the file", in("acme-dev"), reqBody("Raise", "", site(3)), nil, 403},
+		{"none in the file", in("acme-prod"), reqBody("Raise", "", File{Path: "intent/applications/site.yaml", Content: strings.Replace(appDoc("site", "acme", 3), "  environmentRef: acme-prod\n", "", 1)}), nil, 403},
+		{"another in the second file", in("acme-prod"), reqBody("Two", "", site(3), File{Path: "intent/applications/web.yaml", Content: strings.Replace(appDoc("web", "acme", 1), "acme-prod", "acme-dev", 1)}), nil, 403},
+		{"another in main: the file would move it", in("acme-prod"), reqBody("Raise", "", site(3)), mainElsewhere, 403},
+		{"another in main, no Environment named", in(""), reqBody("Raise", "", site(3)), mainElsewhere, 202},
+		{"another where it runs", in("acme-prod"), reqBody("Raise", "", site(3)), func(r *rig) {
+			r.cache.objects[testCluster+"|application|acme|site"] = object(elsewhere)
+		}, 403},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			var lines bytes.Buffer
+			r.route.log = slog.New(slog.NewTextHandler(&lines, nil))
+			if c.setup != nil {
+				c.setup(r)
+			}
+			rec := call(r.route, c.claims, c.body)
+			if rec.Code != c.status {
+				t.Fatalf("status %d, want %d; body %s", rec.Code, c.status, rec.Body.String())
+			}
+			if c.status != 403 {
+				return
+			}
+			if m := decodeMap(t, rec); m["error"] != "outside-environment" || m["message"] == "" {
+				t.Fatalf("body %s, want outside-environment", rec.Body.String())
+			}
+			if n := len(r.git.Commits()); n != 0 {
+				t.Fatalf("%d commits after a refusal, want 0", n)
+			}
+			if strings.Count(lines.String(), "\n") != 1 || !strings.Contains(lines.String(), "tokenId=jti-7") {
+				t.Fatalf("the log %q, want one line with the token's identifier", lines.String())
+			}
+		})
 	}
 }

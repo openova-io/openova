@@ -75,12 +75,13 @@ func TestRunPrSkipsOnlyTheInstallsWhoseOwnInputsStayed(t *testing.T) {
 	if !strings.Contains(block, "/var/lib/ci/queue/install-prs") {
 		t.Fatalf("run-pr.sh: the skip does not read install-prs:\n%s", block)
 	}
+	tool := toolHere(t)
 	for _, listed := range []bool{false, true} {
 		dir := t.TempDir()
 		bin := filepath.Join(dir, "bin")
-		// ownci installs answers as the tool would for a change of own.yaml's own input; every other
-		// call is written down.
-		put(t, filepath.Join(bin, "ownci"), "#!/bin/sh\n[ \"$1\" = installs ] && { echo own.yaml; exit 0; }\necho \"$*\" >> \"$OWNCI_CALLS\"\n", 0o700)
+		// ownci installs answers as the tool would for a change of own.yaml's own input, skip is the tool;
+		// every other call is written down.
+		put(t, filepath.Join(bin, "ownci"), "#!/bin/sh\n[ \"$1\" = installs ] && { echo own.yaml; exit 0; }\n[ \"$1\" = skip ] && exec '"+tool+"' \"$@\"\necho \"$*\" >> \"$OWNCI_CALLS\"\n", 0o700)
 		put(t, filepath.Join(dir, "host-jobs.txt"), "in.yaml up install\nown.yaml mesh install tests/x/**\nhost.yaml h\n", 0o600)
 		put(t, filepath.Join(dir, "changed.txt"), "tests/x/a.sh\n", 0o600)
 		sel := "run\tin.yaml\tup\thost\tinstall it\n" +
@@ -92,14 +93,14 @@ func TestRunPrSkipsOnlyTheInstallsWhoseOwnInputsStayed(t *testing.T) {
 		if listed {
 			put(t, prs, "7\n", 0o600)
 		}
-		script := "set -eu; here=\"$D\"; run=\"$D\"; pr=7; REPO=o/r; head_sha=abc; log() { :; }\n" +
+		script := "set -eu; here=\"$D\"; run=\"$D\"; tmp=\"$D\"; pr=7; REPO=o/r; head_sha=abc; log() { :; }\n" +
 			strings.ReplaceAll(block, "/var/lib/ci/queue/install-prs", prs)
 		out, code := runScript(script, bin, "D="+dir, "OWNCI_CALLS="+filepath.Join(dir, "calls"))
 		if code != 0 {
 			t.Fatalf("listed %v: exit %d: %s", listed, code, out)
 		}
-		if own := slurp(t, filepath.Join(dir, "install-own.txt")); own != "own.yaml\n# end\n" {
-			t.Errorf("listed %v: install-own.txt is %q, want the list and its end", listed, own)
+		if own := slurp(t, filepath.Join(dir, "install-own.txt")); own != "own.yaml\n" {
+			t.Errorf("listed %v: install-own.txt is %q", listed, own)
 		}
 		got := slurp(t, filepath.Join(dir, "selection.tsv"))
 		calls := ""
@@ -117,32 +118,6 @@ func TestRunPrSkipsOnlyTheInstallsWhoseOwnInputsStayed(t *testing.T) {
 		}
 		if !strings.Contains(calls, "-context install it -state success") || strings.Contains(calls, "-context mesh") || strings.Count(calls, "\n") != 1 {
 			t.Errorf("not listed: the statuses written are %q", calls)
-		}
-	}
-}
-
-// poll.sh settles an old wait with no install check left out when the run's install-own.txt is
-// missing (a run of an older release), empty or cut short (a run that died while it wrote it).
-func TestPollLeavesNoInstallCheckOutWithoutAWholeOwnList(t *testing.T) {
-	text := slurp(t, filepath.Join("..", "poll.sh"))
-	_, rest, _ := strings.Cut(text, "  [ -n \"$sel\" ] || continue\n")
-	block, _, ok := strings.Cut(rest, "  ownci settle ")
-	if !ok {
-		t.Fatal("poll.sh: no lines between the newest selection and ownci settle")
-	}
-	dir := t.TempDir()
-	put(t, filepath.Join(dir, "host-jobs.txt"), "in.yaml up install\n", 0o600)
-	put(t, filepath.Join(dir, "selection-all.tsv"), "run\tin.yaml\tup\thost\tinstall it\n", 0o600)
-	for _, c := range []struct {
-		name, own string
-		out       bool
-	}{{"missing", "", false}, {"empty", "", false}, {"cut short", "other.yaml\n", false}, {"whole", "# end\n", true}} {
-		if c.name != "missing" {
-			put(t, filepath.Join(dir, "install-own.txt"), c.own, 0o600)
-		}
-		got, code := runScript("set -eu; here=\"$D\"; sel=\"$D/selection-all.tsv\"\n"+block+"echo \"$excl\"", dir, "D="+dir)
-		if code != 0 || strings.Contains(got, "install it") != c.out {
-			t.Errorf("%s: exit %d, left out %q, want the install check left out: %v", c.name, code, got, c.out)
 		}
 	}
 }

@@ -1,0 +1,179 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+// The outbox: an event this service owes others is a row of its own until the
+// broker has accepted it (handlers/outbox.go sends it).
+//
+// What is atomic: the INSERT of the row, and nothing else. The document store
+// has no transaction over two documents, and a change of a row is a read and a
+// write of the whole row, which a second writer can undo. An insert cannot be
+// undone that way, and the id refuses a second one. So the end of a Job or of a
+// provision travels INSIDE the row of the event that tells it: both are kept, or
+// neither. The write of that end to its own row follows from the outbox row and
+// is repeated until it is done; so is the publish, and so is the mark that the
+// event was sent.
+
+// Outgoing is one event on its way out.
+type Outgoing struct {
+	// ID is the id of the event. It is made from what the event tells
+	// (handlers.ending), so a second try to record the same thing changes nothing,
+	// and the broker and the receivers know a copy by it.
+	ID string `bson:"_id"`
+	// Organization is the ordering boundary: its events leave in the order of Seq
+	// and wait for each other, not for those of another Organization.
+	Organization string `bson:"organization"`
+	Seq          int64  `bson:"seq"`
+	// Cause is the id of the received event that this one answers, if any. The
+	// received one is acknowledged once no answer to it waits.
+	Cause string `bson:"cause,omitempty"`
+	// Waiting is there until the event was sent, or withdrawn (Outcome).
+	Waiting bool   `bson:"waiting,omitempty"`
+	Outcome string `bson:"outcome,omitempty"`
+	// Body is the event and the end it tells. It goes when the row is finished:
+	// what stays is the proof that this was said, without anybody's data.
+	Body []byte `bson:"body,omitempty"`
+
+	CreatedAt  time.Time `bson:"created_at"`
+	FinishedAt time.Time `bson:"finished_at,omitempty"`
+
+	OutgoingBody `bson:"-"`
+}
+
+// OutgoingBody is what Body holds.
+type OutgoingBody struct {
+	Event     []byte     `bson:"event"`               // the envelope, as JSON
+	Job       *Job       `bson:"job,omitempty"`       // the Job as it ended
+	Provision *Provision `bson:"provision,omitempty"` // the provision as it ended
+}
+
+// How an outbox row ends.
+const (
+	OutgoingSent      = "sent"      // the broker accepted the event
+	OutgoingWithdrawn = "withdrawn" // the end it tells was not the end: refused or replaced
+)
+
+func (s *Store) outgoing() *mongo.Collection { return s.db.Collection("outgoing_events") }
+
+// EnsureOutboxIndexes creates the index the waiting rows are found by. Safe to
+// call at every start: index creation is idempotent.
+func (s *Store) EnsureOutboxIndexes(ctx context.Context) error {
+	_, err := s.outgoing().Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys:    bson.D{{Key: "waiting", Value: 1}, {Key: "organization", Value: 1}, {Key: "seq", Value: 1}},
+		Options: options.Index().SetName("waiting_events"),
+	})
+	if err != nil {
+		return fmt.Errorf("store: ensure outbox indexes: %w", err)
+	}
+	return nil
+}
+
+var lastSeq atomic.Int64
+
+// nextSeq is the order number of a new row: the time, and always more than the
+// number before it in this process. Two processes order their rows by their
+// clocks.
+func nextSeq() int64 {
+	for {
+		last := lastSeq.Load()
+		next := max(time.Now().UnixNano(), last+1)
+		if lastSeq.CompareAndSwap(last, next) {
+			return next
+		}
+	}
+}
+
+// AddOutgoing records an event to send. An event that is recorded already stays
+// as it is, sent or not, and that is no error.
+func (s *Store) AddOutgoing(ctx context.Context, o *Outgoing) error {
+	body, err := bson.Marshal(o.OutgoingBody)
+	if err != nil {
+		return fmt.Errorf("store: encode the event %s: %w", o.ID, err)
+	}
+	o.Body, o.Waiting, o.Seq, o.CreatedAt = body, true, nextSeq(), time.Now().UTC()
+	if _, err := s.outgoing().InsertOne(ctx, o); err != nil && !mongo.IsDuplicateKeyError(err) {
+		return fmt.Errorf("store: record the event %s: %w", o.ID, err)
+	}
+	return nil
+}
+
+// HasOutgoing says whether the event was recorded, sent or not.
+func (s *Store) HasOutgoing(ctx context.Context, id string) (bool, error) {
+	err := s.outgoing().FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Err()
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: look for the event %s: %w", id, err)
+	}
+	return true, nil
+}
+
+// WaitingOutgoing returns the waiting events of one Organization in their order.
+func (s *Store) WaitingOutgoing(ctx context.Context, organization string) ([]Outgoing, error) {
+	cursor, err := s.outgoing().Find(ctx,
+		bson.D{{Key: "waiting", Value: true}, {Key: "organization", Value: organization}},
+		options.Find().SetSort(bson.D{{Key: "seq", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("store: list the waiting events of %s: %w", organization, err)
+	}
+	var rows []Outgoing
+	if err := cursor.All(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("store: read the waiting events of %s: %w", organization, err)
+	}
+	for i := range rows {
+		if err := bson.Unmarshal(rows[i].Body, &rows[i].OutgoingBody); err != nil {
+			return nil, fmt.Errorf("store: decode the event %s: %w", rows[i].ID, err)
+		}
+	}
+	return rows, nil
+}
+
+// OrganizationsWaiting names the Organizations that have a waiting event, each
+// once. With a cause only the answers to that received event count.
+func (s *Store) OrganizationsWaiting(ctx context.Context, cause string) ([]string, error) {
+	filter := bson.D{{Key: "waiting", Value: true}}
+	if cause != "" {
+		filter = append(filter, bson.E{Key: "cause", Value: cause})
+	}
+	cursor, err := s.outgoing().Find(ctx, filter,
+		options.Find().SetProjection(bson.D{{Key: "organization", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("store: list who waits for an event: %w", err)
+	}
+	var rows []Outgoing
+	if err := cursor.All(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("store: read who waits for an event: %w", err)
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range rows {
+		if !seen[r.Organization] {
+			seen[r.Organization] = true
+			out = append(out, r.Organization)
+		}
+	}
+	return out, nil
+}
+
+// FinishOutgoing marks an event as sent or withdrawn. Twice is as good as once.
+func (s *Store) FinishOutgoing(ctx context.Context, id, outcome string) error {
+	_, err := s.outgoing().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, bson.D{
+		{Key: "$set", Value: bson.D{{Key: "outcome", Value: outcome}, {Key: "finished_at", Value: time.Now().UTC()}}},
+		{Key: "$unset", Value: bson.D{{Key: "waiting", Value: ""}, {Key: "body", Value: ""}}},
+	})
+	if err != nil {
+		return fmt.Errorf("store: finish the event %s: %w", id, err)
+	}
+	return nil
+}

@@ -107,6 +107,42 @@ resources and what the provider calls to create, read back and delete them:
   `iam:AddRoleToInstanceProfile`, `iam:RemoveRoleFromInstanceProfile`,
   `iam:DeleteInstanceProfile`.
 
+A node pool with bounds (`day2/nodepool/scaling.tf`, ADR-0068) needs these
+beside them. A Sovereign without such a pool calls two of them, at its wipe:
+`autoscaling:DescribeAutoScalingGroups` and `ec2:DescribeLaunchTemplates`.
+The wipe looks with them for groups and templates that still stand and removes
+them before the machines. An identity without the two ends the wipe not
+verified, and the record stays:
+
+- the scaling group: `autoscaling:CreateAutoScalingGroup`,
+  `autoscaling:UpdateAutoScalingGroup`, `autoscaling:DeleteAutoScalingGroup`,
+  `autoscaling:SetDesiredCapacity`,
+  `autoscaling:CreateOrUpdateTags`, `autoscaling:DeleteTags`,
+  `autoscaling:DescribeAutoScalingGroups`,
+  `autoscaling:DescribeScalingActivities`;
+- its launch template: `ec2:CreateLaunchTemplate`,
+  `ec2:CreateLaunchTemplateVersion`, `ec2:ModifyLaunchTemplate`,
+  `ec2:DeleteLaunchTemplate`, `ec2:DescribeLaunchTemplates`,
+  `ec2:DescribeLaunchTemplateVersions`, `ec2:DescribeImages`, and
+  `ec2:RunInstances`, `ec2:CreateTags` and `iam:PassRole` on what the template
+  names, which the cloud checks when a group takes it;
+- the control plane's role: `iam:GetInstanceProfile`, `iam:PutRolePolicy`,
+  `iam:GetRolePolicy`, `iam:DeleteRolePolicy`: each such pool puts one policy
+  there, `node-group-<pool>`, with the right to change its own group;
+- once in an account that never had a scaling group:
+  `iam:CreateServiceLinkedRole` for `autoscaling.amazonaws.com`.
+
+Such a pool also needs a join token that ends (`join_token` and
+`join_token_expires`, at most 24 hours ahead), and the module refuses bounds
+without it. Nothing makes and renews that token yet, so the API and the console
+refuse bounds too.
+
+Limits of such pools: the policies of one role hold 10,240 characters
+together, which leaves room for about eight pools with bounds in a region; the
+cloud refuses the next one and the pool's Workspace says so. A pool's machines
+are no part of the bootstrap module, so remove every additional pool, with or
+without bounds, before the installation is wiped.
+
 For the replacement of its own key the same identity needs six more rights, on
 itself alone (the resource `arn:aws:iam::<account>:user/${aws:username}`):
 `iam:GetUser`, `iam:ListAccessKeys`, `iam:GetAccessKeyLastUsed`,
@@ -114,8 +150,13 @@ itself alone (the resource `arn:aws:iam::<account>:user/${aws:username}`):
 them, and with a key that is said to serve this Sovereign alone, the Sovereign
 replaces the key it was created with after its cutover: it makes a second key of
 the same user, moves every reader to it, waits until the first one is no longer
-used, switches it off, and deletes it after seven days. It needs a user with one
-key: the cloud lets a user hold two. Without the rights, with the account's root
+used, switches it off, and deletes it after seven days. The last two come only
+when `spec.identity.ownKey.measured` of `profile.yaml` records how this cloud
+behaves with a key that is ended (`docs/RUNBOOKS.md` 2.37); until then the first
+key stays valid and the console says why. The user of a measurement needs the six
+rights too, and two that only read, one for each other kind of call:
+`ec2:DescribeRegions` and `s3:ListAllMyBuckets`. The replacement needs a user with one key: the
+cloud lets a user hold two. Without the rights, with the account's root
 or with a role's session nothing is changed, and the console asks the owner for a
 new key.
 
@@ -151,7 +192,9 @@ generation after the first can only be made beside an older one
 The module does not refuse the way back from `[2]` to `[1]`, which are the
 defaults: it makes a new first key and ends the second. Whoever replaces a key
 stores the two inputs with the installation before step 1, so that no later
-apply runs without them.
+apply runs without them. The console's retry of a phase is such an apply: it
+writes the variables from the deployment's record, which has no field for the two
+inputs. With the inputs kept, an apply that runs again ends neither key.
 
 A new key is in the module's state, as `aws_iam_access_key.obj["2"]`. The module
 has no output for it, so no plan, log or status shows it.
@@ -163,11 +206,49 @@ replaced with it, or it starts with a key that has ended.
 An installation whose state is older than the generations has its key taken over
 as generation 1. Its first plan says "has moved to" for that one address, with 0
 to add, 0 to change and 0 to destroy; the next apply records it, and no plan
-after that names it.
+after that names it. A move alone is no change of the cloud:
+`scripts/check-zero-change-plan.sh` passes such a plan and names the address, and
+one change beside the move is a FAIL.
+
+**The way back to a pack without the generations needs the opposite `moved`
+block.** An installation that has applied the generations holds its key as
+`aws_iam_access_key.obj["1"]`. The pack before them knows only
+`aws_iam_access_key.obj`, so a plain revert plans "1 to add, 1 to destroy": a new
+key is made and the key in use ends for good, while every reader still has it.
+The commit that takes the generations out therefore puts this block beside the
+key:
+
+```hcl
+moved {
+  from = aws_iam_access_key.obj["1"]
+  to   = aws_iam_access_key.obj
+}
+```
+
+The number is the generation in use: after a replacement it is `["2"]`, and with
+`["1"]` the plan would end the key in use. A second key that is kept beside it
+ends with the way back. The plan says "has moved to" for the key; one that makes
+a key, or ends the one in use, is not applied. On an installation that never
+applied the generations the block does nothing. Both ways are planned by
+OpenTofu in `tools/guards/cmd/zero-change-judge/key_generations_test.go`, which
+reads this block from here.
 
 The identity that applies the pack needs `iam:CreateAccessKey`,
 `iam:ListAccessKeys` and `iam:DeleteAccessKey` on the user of the object storage
 (`*-obj`). It already uses them to make and to destroy an installation.
+
+The object store has a key of its own: the module makes a user for it
+(`aws_iam_user.obj`, its name ends in `-obj`), and `profile.yaml` says so with
+`spec.identity.objectStorageKey.source: installation`. That user may use its
+buckets alone, so the cloud key signs the calls on its keys. To read, switch off
+and end one (`provider-identity storage-key-inspect`, `storage-key-disable`,
+`storage-key-delete`) the cloud key's identity needs `iam:ListAccessKeys`,
+`iam:GetAccessKeyLastUsed`, `iam:UpdateAccessKey` and `iam:DeleteAccessKey` on
+that user. A key that carries no mark as this installation's alone is never
+switched off, and none is ended before it was switched off for seven days; both
+need `spec.identity.ownKey.measured`. The key is a resource of the module: an
+apply that still lists it switches it on or makes it again, so whoever ends a
+key takes it out of the module's inputs too.
 
 The pinned node content reaches the pack as two inputs of the
 provider contract, `node_content_digest` and `node_content_version`, which the

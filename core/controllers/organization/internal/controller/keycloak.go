@@ -31,8 +31,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"os"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -56,23 +59,9 @@ type KeycloakClient interface {
 
 	// EnsureGroupMembers makes the members of the group exactly the people
 	// with these e-mail addresses, creating an account where there is none.
+	// Every account is judged, also after one was refused: the refusals come
+	// back joined, each an *accountError.
 	EnsureGroupMembers(ctx context.Context, groupID string, emails []string) error
-
-	// EnsureRealm find-or-creates a per-Org realm named after the Org
-	// slug (#3084 Part 2). Returns the realm name (== slug on success).
-	// Idempotent: a pre-existing realm short-circuits the create. The
-	// realm is created `enabled: true` with displayName set to the Org
-	// slug; per-Org IdP federation + app clients land on later
-	// reconciles (the sso-bridge reconciler / EnsureIdentityProvider
-	// path), not here — this method only guarantees the realm EXISTS so
-	// downstream wiring has a target.
-	EnsureRealm(ctx context.Context, slug string) (realmName string, err error)
-
-	// DeleteRealm removes the per-Org realm by name (== slug). The
-	// reconciler calls this from the finalizer teardown when the
-	// Organization is being deleted. Absent-as-success is the contract
-	// (a 404 returns nil), mirroring DeleteIdentityProvider.
-	DeleteRealm(ctx context.Context, slug string) error
 
 	// EnsureIdentityProvider find-or-creates a realm IdP, replacing
 	// the representation when drift is detected. Idempotent on
@@ -109,12 +98,6 @@ type KeycloakClient interface {
 	// is deleted so dead callbacks do not accumulate on the shared client.
 	// Absent-as-success (a missing callback / absent client returns nil).
 	DeregisterOrgConsoleRedirectURI(ctx context.Context, slug, poolTLD string) error
-
-	// ApplyRealmProfile gives the realm the client profiles, the client
-	// policies and the browser flow of a realm profile, and binds that flow as
-	// the realm's browser flow. A realm that already holds them takes no write;
-	// one that differs is corrected (per_org_realm.go reads the profile).
-	ApplyRealmProfile(ctx context.Context, realm string, p RealmProfile) error
 }
 
 // catalystUIClientID is the OIDC clientId of the public PKCE SPA client the
@@ -137,25 +120,25 @@ func orgConsoleRedirectURI(slug, poolTLD string) (redirect, origin string) {
 // (products/catalyst/bootstrap/api/internal/keycloak/admin_idp.go).
 // The duplication is intentional — see file-level doc above.
 type KCIdentityProvider struct {
-	Alias                     string
-	DisplayName               string
-	ProviderID                string
-	Enabled                   bool
-	StoreToken                bool
-	AddReadTokenRoleOnCreate  bool
-	LinkOnly                  bool
-	FirstBrokerLoginFlowAlias string
-	Config                    map[string]string
+	Alias                     string            `json:"alias"`
+	DisplayName               string            `json:"displayName,omitempty"`
+	ProviderID                string            `json:"providerId"`
+	Enabled                   bool              `json:"enabled"`
+	StoreToken                bool              `json:"storeToken"`
+	AddReadTokenRoleOnCreate  bool              `json:"addReadTokenRoleOnCreate"`
+	LinkOnly                  bool              `json:"linkOnly"`
+	FirstBrokerLoginFlowAlias string            `json:"firstBrokerLoginFlowAlias,omitempty"`
+	Config                    map[string]string `json:"config,omitempty"`
 }
 
 // KCIdentityProviderMapper mirrors the F1 catalyst-api
 // IdentityProviderMapper type.
 type KCIdentityProviderMapper struct {
-	ID                     string
-	Name                   string
-	IdentityProviderAlias  string
-	IdentityProviderMapper string
-	Config                 map[string]string
+	ID                     string            `json:"id,omitempty"`
+	Name                   string            `json:"name"`
+	IdentityProviderAlias  string            `json:"identityProviderAlias"`
+	IdentityProviderMapper string            `json:"identityProviderMapper"`
+	Config                 map[string]string `json:"config,omitempty"`
 }
 
 // LiveKeycloak is the production KeycloakClient — wraps the Keycloak
@@ -165,7 +148,10 @@ type LiveKeycloak struct {
 	realm string
 	saID  string
 	saSec string
-	http  *http.Client
+	// secretFile, when set, holds the client secret instead of saSec. It is read
+	// at each sign-in, so a rotated secret is taken up without a restart.
+	secretFile string
+	http       *http.Client
 }
 
 // NewLiveKeycloak constructs a LiveKeycloak.
@@ -206,10 +192,20 @@ type kcGroup struct {
 // Keycloak's rate-limit budget. Slice D1c's higher-volume callers in
 // catalyst-api cache the token.
 func (k *LiveKeycloak) serviceAccountToken(ctx context.Context) (string, error) {
+	secret := k.saSec
+	if k.secretFile != "" {
+		raw, err := os.ReadFile(k.secretFile)
+		if err != nil {
+			return "", fmt.Errorf("keycloak: the client secret of %s: %w", k.saID, err)
+		}
+		if secret = strings.TrimSpace(string(raw)); secret == "" {
+			return "", fmt.Errorf("keycloak: the client secret of %s: %s is empty", k.saID, k.secretFile)
+		}
+	}
 	form := url.Values{}
 	form.Set("grant_type", "client_credentials")
 	form.Set("client_id", k.saID)
-	form.Set("client_secret", k.saSec)
+	form.Set("client_secret", secret)
 
 	u := fmt.Sprintf("%s/realms/%s/protocol/openid-connect/token", k.addr, k.realm)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(form.Encode()))
@@ -303,150 +299,6 @@ func (k *LiveKeycloak) EnsureGroup(ctx context.Context, path string, attrs map[s
 		return uuid, path, k.realm, nil
 	}
 	return created.ID, created.Path, k.realm, nil
-}
-
-// ── Per-Org realm CRUD (#3084 Part 2) ────────────────────────────────
-//
-// EnsureRealm mirrors EnsureGroup's idempotency exactly: GET the realm,
-// short-circuit if it exists, otherwise POST and treat a 409 as
-// already-exists (re-GET to confirm). The realm name IS the Org slug —
-// there is no separate UUID handle the way groups have, so the return is
-// just the slug on success.
-
-// errRealmAlreadyExists is the internal sentinel for the EnsureRealm
-// 409 race path (mirrors errGroupAlreadyExists).
-var errRealmAlreadyExists = errors.New("keycloak: realm already exists")
-
-// kcRealm is the slice of RealmRepresentation fields we set on create.
-// Keycloak ignores unknown keys on import, so this minimal shape is
-// sufficient to materialize the realm; per-Org IdP + clients are layered
-// on later by other reconcile paths.
-type kcRealm struct {
-	Realm       string `json:"realm"`
-	DisplayName string `json:"displayName,omitempty"`
-	Enabled     bool   `json:"enabled"`
-}
-
-// EnsureRealm find-or-creates the per-Org realm named after the slug.
-func (k *LiveKeycloak) EnsureRealm(ctx context.Context, slug string) (string, error) {
-	if slug == "" {
-		return "", errors.New("keycloak.EnsureRealm: empty slug")
-	}
-	tok, err := k.serviceAccountToken(ctx)
-	if err != nil {
-		return "", fmt.Errorf("keycloak.EnsureRealm: %w", err)
-	}
-
-	exists, err := k.findRealm(ctx, tok, slug)
-	if err != nil {
-		return "", fmt.Errorf("keycloak.EnsureRealm: find: %w", err)
-	}
-	if exists {
-		return slug, nil
-	}
-
-	cerr := k.createRealm(ctx, tok, kcRealm{Realm: slug, DisplayName: slug, Enabled: true})
-	if errors.Is(cerr, errRealmAlreadyExists) {
-		again, ferr := k.findRealm(ctx, tok, slug)
-		if ferr != nil {
-			return "", fmt.Errorf("keycloak.EnsureRealm: re-find after 409: %w", ferr)
-		}
-		if !again {
-			return "", errors.New("keycloak.EnsureRealm: 409 but realm-resolve empty")
-		}
-		return slug, nil
-	}
-	if cerr != nil {
-		return "", fmt.Errorf("keycloak.EnsureRealm: create: %w", cerr)
-	}
-	return slug, nil
-}
-
-// DeleteRealm removes the per-Org realm by name. Returns nil on 204, also
-// nil on 404 (absent-as-success — finalizer teardown contract, mirrors
-// DeleteIdentityProvider).
-func (k *LiveKeycloak) DeleteRealm(ctx context.Context, slug string) error {
-	if slug == "" {
-		return errors.New("keycloak.DeleteRealm: empty slug")
-	}
-	tok, err := k.serviceAccountToken(ctx)
-	if err != nil {
-		return fmt.Errorf("keycloak.DeleteRealm: %w", err)
-	}
-	u := fmt.Sprintf("%s/admin/realms/%s", k.addr, url.PathEscape(slug))
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := k.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("keycloak: DELETE realm: %w", err)
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
-	switch resp.StatusCode {
-	case http.StatusNoContent, http.StatusOK, http.StatusNotFound:
-		return nil
-	default:
-		return fmt.Errorf("keycloak: DELETE realm %d: %s", resp.StatusCode, respBody)
-	}
-}
-
-// findRealm reports whether the named realm exists. A 200 → true, a 404
-// → false; anything else is an error. The realm-info endpoint
-// (/admin/realms/{realm}) is the canonical existence probe.
-func (k *LiveKeycloak) findRealm(ctx context.Context, tok, slug string) (bool, error) {
-	u := fmt.Sprintf("%s/admin/realms/%s", k.addr, url.PathEscape(slug))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return false, err
-	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := k.http.Do(req)
-	if err != nil {
-		return false, fmt.Errorf("keycloak: GET realm: %w", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	switch resp.StatusCode {
-	case http.StatusOK:
-		return true, nil
-	case http.StatusNotFound:
-		return false, nil
-	default:
-		return false, fmt.Errorf("keycloak: GET realm %d: %s", resp.StatusCode, body)
-	}
-}
-
-// createRealm POSTs a new realm. Returns errRealmAlreadyExists on 409 so
-// the EnsureRealm caller can re-resolve (mirrors createGroup).
-func (k *LiveKeycloak) createRealm(ctx context.Context, tok string, realm kcRealm) error {
-	body, err := json.Marshal(realm)
-	if err != nil {
-		return err
-	}
-	u := fmt.Sprintf("%s/admin/realms", k.addr)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := k.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("keycloak: POST realm: %w", err)
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
-	switch resp.StatusCode {
-	case http.StatusCreated, http.StatusNoContent, http.StatusOK:
-		return nil
-	case http.StatusConflict:
-		return errRealmAlreadyExists
-	default:
-		return fmt.Errorf("keycloak: POST realm %d: %s", resp.StatusCode, respBody)
-	}
 }
 
 func (k *LiveKeycloak) findGroupByPath(ctx context.Context, tok, path string) (kcGroup, error) {
@@ -1181,6 +1033,8 @@ type KCFlowStep struct {
 	Authenticator string       `json:"authenticator,omitempty"`
 	Requirement   string       `json:"requirement"`
 	Steps         []KCFlowStep `json:"steps,omitempty"`
+	// Config is the authenticator's configuration. A realm profile has none.
+	Config map[string]string `json:"-"`
 }
 
 // ApplyRealmProfile gives the realm the profile's client profiles, then its
@@ -1202,11 +1056,30 @@ func (k *LiveKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p Re
 	if err := k.syncPolicyList(ctx, tok, base+"/client-policies/policies", "policies", p.ClientPolicies); err != nil {
 		return err
 	}
-	return k.syncBrowserFlow(ctx, tok, base, p.BrowserFlow)
+	_, err = k.syncBrowserFlow(ctx, tok, base, p.BrowserFlow)
+	return err
+}
+
+// adminError is an Admin REST answer outside 2xx.
+type adminError struct {
+	Method, Path string
+	Status       int
+	Body         string
+}
+
+func (e *adminError) Error() string {
+	return fmt.Sprintf("keycloak: %s %s: HTTP %d: %s", e.Method, e.Path, e.Status, e.Body)
+}
+
+// hasStatus reports whether err is an Admin REST answer with this status.
+func hasStatus(err error, status int) bool {
+	var answer *adminError
+	return errors.As(err, &answer) && answer.Status == status
 }
 
 // adminDo sends one Admin REST request to /admin/realms/<path> with the JSON
-// of in as its body (nil sends none) and returns the answer's body. An answer
+// of in as its body (nil sends none; the empty path is the list of realms) and
+// returns the answer's body. An answer
 // outside 2xx is an error naming the method, the path and the status.
 func (k *LiveKeycloak) adminDo(ctx context.Context, tok, method, path string, in any) ([]byte, error) {
 	var payload io.Reader
@@ -1217,7 +1090,7 @@ func (k *LiveKeycloak) adminDo(ctx context.Context, tok, method, path string, in
 		}
 		payload = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, k.addr+"/admin/realms/"+path, payload)
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(k.addr+"/admin/realms/"+path, "/"), payload)
 	if err != nil {
 		return nil, err
 	}
@@ -1232,7 +1105,7 @@ func (k *LiveKeycloak) adminDo(ctx context.Context, tok, method, path string, in
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("keycloak: %s %s: HTTP %d: %s", method, path, resp.StatusCode, truncate(string(body), 256))
+		return nil, &adminError{Method: method, Path: path, Status: resp.StatusCode, Body: truncate(string(body), 256)}
 	}
 	return body, nil
 }
@@ -1313,6 +1186,7 @@ type flowEntry struct {
 	name        string
 	flow        bool
 	requirement string
+	config      map[string]string
 }
 
 // flattenFlow lists the steps depth first, a sub-flow before its own steps.
@@ -1323,7 +1197,7 @@ func flattenFlow(steps []KCFlowStep, level int, out []flowEntry) []flowEntry {
 			out = flattenFlow(s.Steps, level+1, out)
 			continue
 		}
-		out = append(out, flowEntry{level: level, name: s.Authenticator, requirement: s.Requirement})
+		out = append(out, flowEntry{level: level, name: s.Authenticator, requirement: s.Requirement, config: s.Config})
 	}
 	return out
 }
@@ -1346,8 +1220,7 @@ func observedFlow(execs []map[string]any) []flowEntry {
 	return out
 }
 
-// flowSlots are the two names the profile's browser flow can stand under: as
-// the profile declares it, and with every flow alias followed by " 2" (the
+// flowSlots are the two names a flow can stand under: as it is declared, and with every flow alias followed by " 2" (the
 // top-level flow's and each sub-flow's, since Keycloak keeps a flow alias
 // unique in the realm). A flow is replaced by building its successor in the
 // other slot, so the flow in force stays whole until the switch.
@@ -1369,8 +1242,25 @@ func renameSubFlows(steps []KCFlowStep, suffix string) []KCFlowStep {
 	return out
 }
 
-// syncBrowserFlow binds as the realm's browser flow a flow that holds exactly
-// the desired steps, and never leaves the realm bound to a flow that lacks
+// syncBrowserFlow binds f as the realm's browser flow and reports whether it
+// wrote anything.
+func (k *LiveKeycloak) syncBrowserFlow(ctx context.Context, tok, base string, f KCFlow) (bool, error) {
+	var realm struct {
+		BrowserFlow string `json:"browserFlow"`
+	}
+	if err := k.adminGet(ctx, tok, base, &realm); err != nil {
+		return false, err
+	}
+	_, changed, err := k.syncBoundFlow(ctx, tok, base, f, realm.BrowserFlow, func(alias string) error {
+		_, err := k.adminDo(ctx, tok, http.MethodPut, base, map[string]string{"browserFlow": alias})
+		return err
+	})
+	return changed, err
+}
+
+// syncBoundFlow binds, with bind, a flow that holds exactly the desired steps
+// and returns its alias and whether anything was written. boundTo is the alias
+// in force now. It never leaves the realm bound to a flow that lacks
 // them while one that holds them exists. The flow in force is not changed in
 // place: its replacement is built complete in the other slot and read back,
 // the realm is switched to it in one call, and only then is the old flow
@@ -1378,32 +1268,23 @@ func renameSubFlows(steps []KCFlowStep, suffix string) []KCFlowStep {
 // failure before the switch leaves the flow in force bound, the built-in
 // flow on a realm that never held the profile; a failure after it leaves the
 // replacement bound and the old flow to the next reconcile.
-func (k *LiveKeycloak) syncBrowserFlow(ctx context.Context, tok, base string, f KCFlow) error {
+func (k *LiveKeycloak) syncBoundFlow(ctx context.Context, tok, base string, f KCFlow, boundTo string, bind func(alias string) error) (string, bool, error) {
 	flows := base + "/authentication/flows"
 	slots := flowSlots(f)
 	ids, err := k.topLevelFlowIDs(ctx, tok, flows)
 	if err != nil {
-		return err
+		return "", false, err
 	}
-	body, err := k.adminDo(ctx, tok, http.MethodGet, base, nil)
-	if err != nil {
-		return err
-	}
-	var realm struct {
-		BrowserFlow string `json:"browserFlow"`
-	}
-	if err := json.Unmarshal(body, &realm); err != nil {
-		return fmt.Errorf("keycloak: decode realm %s: %w", base, err)
-	}
-	bound := slices.IndexFunc(slots[:], func(s KCFlow) bool { return s.Alias == realm.BrowserFlow })
+	bound := slices.IndexFunc(slots[:], func(s KCFlow) bool { return s.Alias == boundTo })
 	if bound >= 0 && ids[slots[bound].Alias] != "" {
 		whole, err := k.flowHolds(ctx, tok, flows, slots[bound])
 		if err != nil {
-			return err
+			return "", false, err
 		}
 		if whole {
 			// The other slot is left from a switch whose delete failed.
-			return k.deleteFlowID(ctx, tok, flows, ids[slots[1-bound].Alias])
+			left := ids[slots[1-bound].Alias]
+			return boundTo, left != "", k.deleteFlowID(ctx, tok, flows, left)
 		}
 	}
 	// The slot not bound is rebuilt unless one already holds the flow whole.
@@ -1418,7 +1299,7 @@ func (k *LiveKeycloak) syncBrowserFlow(ctx context.Context, tok, base string, f 
 		}
 		whole, err := k.flowHolds(ctx, tok, flows, s)
 		if err != nil {
-			return err
+			return "", false, err
 		}
 		if whole {
 			target, reuse = i, true
@@ -1428,16 +1309,16 @@ func (k *LiveKeycloak) syncBrowserFlow(ctx context.Context, tok, base string, f 
 	if !reuse {
 		// Not bound: a flow left half built, or an older profile's.
 		if err := k.deleteFlowID(ctx, tok, flows, ids[slots[target].Alias]); err != nil {
-			return err
+			return "", true, err
 		}
 		if err := k.createFlow(ctx, tok, flows, slots[target]); err != nil {
-			return err
+			return "", true, err
 		}
 	}
-	if _, err := k.adminDo(ctx, tok, http.MethodPut, base, map[string]string{"browserFlow": slots[target].Alias}); err != nil {
-		return err
+	if err := bind(slots[target].Alias); err != nil {
+		return "", true, err
 	}
-	return k.deleteFlowID(ctx, tok, flows, ids[slots[1-target].Alias])
+	return slots[target].Alias, true, k.deleteFlowID(ctx, tok, flows, ids[slots[1-target].Alias])
 }
 
 // topLevelFlowIDs returns the ids of the realm's top-level flows by alias.
@@ -1472,13 +1353,42 @@ func (k *LiveKeycloak) deleteFlowID(ctx context.Context, tok, flows, id string) 
 }
 
 // flowHolds reports whether the top-level flow f.Alias holds exactly f's
-// steps: each at its level, a sub-flow as a sub-flow, with its requirement.
+// steps: each at its level, a sub-flow as a sub-flow, with its requirement and
+// the configuration the step names.
 func (k *LiveKeycloak) flowHolds(ctx context.Context, tok, flows string, f KCFlow) (bool, error) {
 	execs, err := k.flowExecutions(ctx, tok, flows+"/"+url.PathEscape(f.Alias)+"/executions")
 	if err != nil {
 		return false, err
 	}
-	return slices.Equal(observedFlow(execs), flattenFlow(f.Steps, 0, nil)), nil
+	want := flattenFlow(f.Steps, 0, nil)
+	if !slices.EqualFunc(observedFlow(execs), want, sameStep) {
+		return false, nil
+	}
+	for i, w := range want {
+		if len(w.config) == 0 {
+			continue
+		}
+		id := text(execs[i]["authenticationConfig"])
+		if id == "" {
+			return false, nil
+		}
+		var observed struct {
+			Config map[string]string `json:"config"`
+		}
+		if err := k.adminGet(ctx, tok, path.Dir(flows)+"/config/"+url.PathEscape(id), &observed); err != nil {
+			return false, err
+		}
+		if !maps.Equal(observed.Config, w.config) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// sameStep compares two steps without their configuration, which Keycloak
+// answers apart from the step.
+func sameStep(a, b flowEntry) bool {
+	return a.level == b.level && a.name == b.name && a.flow == b.flow && a.requirement == b.requirement
 }
 
 // flowExecutions returns a flow's executions as Keycloak answers them, each
@@ -1518,6 +1428,14 @@ func (k *LiveKeycloak) createFlow(ctx context.Context, tok, flows string, f KCFl
 		return fmt.Errorf("keycloak: flow %q holds %d steps after it was built, the profile has %d", f.Alias, len(execs), len(want))
 	}
 	for i, e := range execs {
+		if len(want[i].config) > 0 {
+			// The name is the realm's to keep unique, so it carries the flow's.
+			config := map[string]any{"alias": f.Alias + " " + want[i].name, "config": want[i].config}
+			target := path.Dir(flows) + "/executions/" + url.PathEscape(text(e["id"])) + "/config"
+			if _, err := k.adminDo(ctx, tok, http.MethodPost, target, config); err != nil {
+				return err
+			}
+		}
 		if e["requirement"] == want[i].requirement {
 			continue
 		}

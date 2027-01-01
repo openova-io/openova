@@ -1,0 +1,13 @@
+# The OpenTofu provider packages of this pack (SOV-342): for each a line with the source,
+# the version .terraform.lock.hcl pins, and the digest of the package's OCI index, and
+# below it one line per platform of a Sovereign's machines with the size and the SHA-256
+# of the zip its authors publish, as registry.opentofu.org gives them. Where they publish
+# none, the platform's line says `none` and the reason; the release names it.
+# `go run ./cmd/tofu-providers check` (tools/guards) holds the digest against the zips.
+# The workflow mirror-tofu-providers publishes each package for both platforms at
+# ghcr.io/openova-io/tofu-providers-2/<namespace>/<type>:<version>;
+# bash tools/guards/cmd/tofu-providers/write-list.sh writes the union of every
+# pack's list into the ConfigMap crossplane-system/opentofu-providers.
+registry.opentofu.org/hashicorp/random 3.9.1 sha256:4950624ed16c35479163f47c5765c4e6ad28016356e28c39edff03ce81099a88
+  linux/amd64 6528875 sha256:624fb6ed552abc34a5aaac41e76a373da65ac08e524b09b672f29c60e6ac896a
+  linux/arm64 5922309 sha256:09aaf19b0d22726d2378e0e89fbbefc183494d7bd585759d6c4e69ba50951a2f

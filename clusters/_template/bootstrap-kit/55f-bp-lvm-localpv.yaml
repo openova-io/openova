@@ -1,0 +1,65 @@
+# Slot 55f: the storage of a Sovereign on a machine of its own
+# (bp-lvm-localpv, the upstream OpenEBS LVM LocalPV driver) and the cluster's
+# default StorageClass. The overlay of the provider pack given-server
+# (clusters/_template/providers/given-server/kustomization.yaml) applies this
+# release and its source part 55f-bp-lvm-localpv-source.yaml; the kit lists
+# neither, so no cloud's render holds it.
+#
+# k3s runs there with --disable=local-storage and the machine has no cloud to
+# ask for a volume. The class is named by the cloud profile: the module of the
+# pack writes SOVEREIGN_CNPG_STORAGE_CLASS from profile.yaml
+# storage.defaultClass (lvm-data), the name every database cluster and
+# 15b-storage-ready ask for. A volume is a thin logical volume in the LVM
+# volume group kube-data of the machine, made when the first consumer lands.
+# 15b-storage-ready waits for this release: the pack names it in
+# STORAGE_DRIVER_RELEASE.
+#
+# The release keeps the name lvm-localpv (not bp-, as storage-ready of slot
+# 15b): it is the name under which a Sovereign of the pack runs the driver
+# already, so this release upgrades that one in place. Another name would make
+# Flux remove the old release first, and with it the driver under every
+# volume. The driver runs in kube-system, as the disk driver of another pack
+# does (slot 55d): its Pods carry no probes, and the policies that ask for them
+# leave that namespace alone.
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: lvm-localpv
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "55f"
+    catalyst.openova.io/ring: provider
+spec:
+  interval: 15m
+  releaseName: lvm-localpv
+  targetNamespace: kube-system
+  install:
+    timeout: 15m
+    remediation:
+      retries: -1
+  upgrade:
+    timeout: 15m
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: bp-lvm-localpv
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-lvm-localpv
+        namespace: flux-system
+  values:
+    enabled: true
+    defaultStorageClass: true
+    catalystStorageClasses:
+      - name: ${SOVEREIGN_CNPG_STORAGE_CLASS}
+        reclaimPolicy: Delete
+        volumeBindingMode: WaitForFirstConsumer
+        allowVolumeExpansion: true
+        parameters:
+          storage: lvm
+          volgroup: kube-data
+          fsType: ext4
+          thinProvision: "yes"

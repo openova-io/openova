@@ -41,8 +41,9 @@ import (
 //     storage was cleared do not know the key of the first sending. 409 with the
 //     code already-ordered, the newest order whose Organization is not deleted
 //     and that Organization, and the older ones; nothing written. A customer who
-//     wants one more sends besides_order with the order named here. Whether an
-//     Organization that was reported as deleted still is, the tenant service
+//     wants one more sends besides_order with the order named here. The same
+//     answer when another of its people already ordered the Organization. Whether
+//     an Organization that was reported as deleted still is, the tenant service
 //     says (goneOrganizations); while it cannot, 502 and nothing written. The
 //     answer names in living the reported ones that exist after all, so that a
 //     client whose own list misses one does not take it for deleted
@@ -83,11 +84,14 @@ func sentCheckoutKey(r *http.Request) (string, error) {
 }
 
 // checkoutKey is the key this request is paid under. The fingerprint covers
-// every field of the body, with an absent list equal to an empty one and the
-// topology in its canonical form. The prefix keeps a key a client sends apart
-// from one made here.
+// every field of the body that says what is ordered, with an absent list equal
+// to an empty one and the topology in its canonical form. The price the customer
+// agreed to (total, currency, offer version) is a condition of the order and
+// not a part of it: a release that does not know the fields gives the same
+// fingerprint. The prefix keeps a key a client sends apart from one made here.
 func (req checkoutRequest) checkoutKey(sent, topology string) (*store.CheckoutKey, error) {
 	req.Topology = topology
+	req.ExpectedTotalBaisa, req.ExpectedCurrency, req.ExpectedOfferVersion = nil, "", nil
 	if req.Apps == nil {
 		req.Apps = []string{}
 	}
@@ -130,10 +134,16 @@ func answerRepeatedCheckout(w http.ResponseWriter, err error, living ...string) 
 			"error": "the order under this Idempotency-Key was not placed; nothing was paid",
 			"code":  "order-not-placed",
 		})
+	case store.IsCustomerErased(err):
+		slog.Info("checkout: refused, the customer is erased")
+		respond.JSON(w, http.StatusConflict, map[string]string{
+			"error": "this account was erased; nothing was ordered and nothing was paid",
+			"code":  "order-not-placed",
+		})
 	case errors.As(err, &ordered):
 		slog.Info("checkout: purchase already ordered", "order_id", ordered.OrderID)
 		body := map[string]any{
-			"error":     "you already ordered this; nothing was paid again",
+			"error":     "this is already ordered; nothing was paid again",
 			"code":      "already-ordered",
 			"order_id":  ordered.OrderID,
 			"tenant_id": ordered.TenantID,
@@ -164,13 +174,16 @@ func writeCheckoutAnswer(w http.ResponseWriter, answer []byte) {
 // answerQuestion says for good what became of the caller's own key, and orders
 // and starts nothing. It comes before the owner check: keys are looked up per
 // customer, so it tells nobody anything about another one's, and an order whose
-// Organization was deleted meanwhile would else never get an answer.
+// Organization was deleted meanwhile would else never get an answer. For the
+// same reason the customer row it may have to make names no Organization: the
+// deletion of an Organization marks the ledger of the customers that name it
+// (store.MarkCreditLedgerTenantDeleted).
 func (h *Handler) answerQuestion(w http.ResponseWriter, r *http.Request, req checkoutRequest, userID, sentKey string) {
 	ctx := r.Context()
 	key, err := req.checkoutKey(sentKey, "")
 	if err == nil {
 		var cust *store.Customer
-		if cust, err = h.checkoutCustomer(ctx, userID, req.TenantID); err == nil {
+		if cust, err = h.checkoutCustomer(ctx, userID, ""); err == nil {
 			err = h.Store.CloseCheckout(ctx, cust.ID, req.TenantID, key)
 		}
 	}

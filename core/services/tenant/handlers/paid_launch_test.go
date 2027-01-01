@@ -128,6 +128,26 @@ func (s *oneTenantStore) UpdateTenant(_ context.Context, _ string, edit func(*st
 	return &t, nil
 }
 
+func (s *oneTenantStore) CorrectOwner(ctx context.Context, id, from, refused, address, to, run string, c store.Commerce) (*store.Tenant, error) {
+	if s.t.OwnerEmail != refused {
+		return nil, nil
+	}
+	if run == "" {
+		if s.t.ID != id || s.t.Status != from {
+			return nil, nil
+		}
+		s.t.OwnerEmail = address
+		after := s.t
+		return &after, nil
+	}
+	launched, err := s.LaunchTenant(ctx, id, from, to, run, c)
+	if err != nil || launched == nil {
+		return nil, err
+	}
+	s.t.OwnerEmail, launched.OwnerEmail = address, address
+	return launched, nil
+}
+
 func (s *oneTenantStore) GetTenant(context.Context, string) (*store.Tenant, error) {
 	t := s.t
 	return &t, nil
@@ -231,6 +251,36 @@ func TestLaunchFrom_NotAnnouncedCanBeLaunchedAgain(t *testing.T) {
 	if n := len(eventsByType(prod.published, "tenant.created")); n != 1 {
 		t.Errorf("tenant.created %d times, want 1", n)
 	}
+}
+
+// The broker takes the Organization and one application of two: the launch stays,
+// the caller is told, and the other application was sent all the same.
+func TestLaunchFrom_ACartThatIsNotSentKeepsTheLaunchDue(t *testing.T) {
+	prod := &oneCartEventLost{}
+	h := &Handler{Producer: prod}
+	s := parkedOrder()
+	if _, err := h.launchFrom(context.Background(), s, "t-1", statusPendingPayment, anOrder); !errors.Is(err, errCartNotSent) {
+		t.Fatalf("err = %v, want errCartNotSent", err)
+	}
+	if s.t.Status != statusProvisioning || s.t.AnnounceBy == nil {
+		t.Errorf("status %q, due %v, want the launch, still to be announced", s.t.Status, s.t.AnnounceBy)
+	}
+	if slugs, _ := cartSlugs(t, prod.published); len(slugs) != 1 {
+		t.Errorf("sent %v, want the other application", slugs)
+	}
+}
+
+type oneCartEventLost struct {
+	recordingProducer
+	lost bool
+}
+
+func (p *oneCartEventLost) Publish(ctx context.Context, topic string, e *events.Event) error {
+	if e.Type == "tenant.app_install_requested" && !p.lost {
+		p.lost = true
+		return errors.New("not taken")
+	}
+	return p.recordingProducer.Publish(ctx, topic, e)
 }
 
 // Provisioning refused a paid Organization: the tenant says failed and why,

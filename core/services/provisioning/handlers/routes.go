@@ -40,5 +40,9 @@ func (h *Handler) Routes() http.Handler {
 	// it (gateway notServed).
 	mux.HandleFunc("GET /provisioning/backing-services", h.GetTenantBackingServices)
 
+	// Internal: what of an Organization is ready at this moment; only the
+	// organizations service's projected token is admitted (ready_applications.go).
+	mux.HandleFunc(readyApplicationsPath, h.internalOnly(h.InternalReadyApplications))
+
 	return mux
 }

@@ -27,7 +27,7 @@ func (r *Reconciler) watchImageRegistry(mgr manager.Manager, b *builder.Builder)
 	if r.Registry != nil {
 		return b, nil
 	}
-	src, watch, err := upstreamwatch.Watch(mgr, r.VClusterImageRegistry, r.everyOrganization, r.Log)
+	src, watch, err := upstreamwatch.Watch(mgr, "organization-controller", r.VClusterImageRegistry, r.everyOrganization, r.Log)
 	if err != nil {
 		return nil, err
 	}

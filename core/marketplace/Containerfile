@@ -9,9 +9,13 @@ FROM nginx:1-alpine
 RUN addgroup -g 1001 -S appgroup && adduser -u 1001 -S appuser -G appgroup
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
+# Two workers: the base image starts one per processor of the NODE, and on a machine with many of them the workers alone
+# pass this Pod's memory limit (192 processors: killed at 64 MiB again and again).
 RUN chown -R 1001:1001 /usr/share/nginx/html /var/cache/nginx /var/log/nginx /var/run /run && \
     sed -i 's/^user  nginx;/# user nginx;/' /etc/nginx/nginx.conf && \
-    sed -i 's|pid.*nginx\.pid;|pid /tmp/nginx.pid;|' /etc/nginx/nginx.conf
+    sed -i 's|pid.*nginx\.pid;|pid /tmp/nginx.pid;|' /etc/nginx/nginx.conf && \
+    sed -i 's/^worker_processes .*/worker_processes 2;/' /etc/nginx/nginx.conf && \
+    grep -q '^worker_processes 2;' /etc/nginx/nginx.conf
 EXPOSE 8080
 USER 1001
 CMD ["nginx", "-g", "daemon off;"]

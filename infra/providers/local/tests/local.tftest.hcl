@@ -121,6 +121,11 @@ run "control_plane_user_data_holds_the_kit_and_the_substitutes" {
   }
 
   assert {
+    condition     = alltrue([for k, s in local.pack_substitutes : s.CNPG_OPERATORS == "2"]) && alltrue([for k, m in docker_container.control_plane : strcontains(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      CNPG_OPERATORS: \"2\"\n")])
+    error_message = "CTL-827: a region of two machines must give the database operator two replicas."
+  }
+
+  assert {
     condition     = alltrue([for k, m in docker_container.control_plane : strcontains(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      POWERDNS_DNSDIST_HOSTPORT: \"true\"\n")])
     error_message = "the DNS server must bind port 53 on the machine's own address."
   }

@@ -1,23 +1,24 @@
 name: Build bp-notification
 
-# Pins the image of the notice service's chart by digest and releases the chart
+# Pins the image of the notice service's chart by digest BY HAND
 # (platform/notification, kit slot 13g, ADR-0044).
 #
 # The service is the command /notices of the image of
 # core/services/notification, which "Build & Deploy Catalyst Backend Services"
 # (services-build.yaml) builds, signs and pushes from main as
-# ghcr.io/openova-io/openova/services-notification:<short commit SHA>. When that
-# run completes on main with success, this job reads the digest of the image of
-# the run's commit from the registry, writes it into
-# platform/notification/chart/values.yaml (image.digest, the only line it
-# changes) in a deploy commit, and dispatches blueprint-release.yaml, which
-# publishes bp-notification with that digest. A digest equal to the one pinned
-# writes nothing. A run of services-build that failed pins nothing.
+# ghcr.io/openova-io/openova/services-notification:<short commit SHA>. After
+# each build the job pin-notification of that same workflow writes the digest
+# into platform/notification/chart/values.yaml: it is the writer of the pin,
+# and nothing here follows a build (FND-612). This workflow is for one case: to
+# pin the image of a chosen commit, for example to go back to an earlier build.
+# It changes the same one line (image.digest) in a deploy commit held on
+# release/pending, which the next cut applies to main (FND-143). A digest equal
+# to the one pinned on main writes nothing.
 #
 # The other command of the image, /notification, keeps its own pin by tag in the
 # chart of the Organization services: services-build.yaml writes that one.
 #
-# By hand (workflow_dispatch) the input commit names the commit of main whose
+# The input commit names the commit of main whose
 # image is pinned: the full SHA of a commit services-build built an image for
 # (its run's head SHA). The head of main is not taken, because a commit that
 # changed no source of the service has no image. A commit with no image stops
@@ -26,13 +27,9 @@ name: Build bp-notification
 # A change of the chart itself needs nothing from this workflow: its merge
 # starts blueprint-release.yaml (platform/*/chart/**).
 #
-# Event-driven only: no schedule. The job contacts no cluster.
+# Started by hand only: no event, no schedule. The job contacts no cluster.
 
 on:
-  workflow_run:
-    workflows: ["Build & Deploy Catalyst Backend Services"]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
     inputs:
       commit:
@@ -45,7 +42,6 @@ permissions:
 
 jobs:
   pin-image:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     permissions:
       # The deploy commit of the digest.
@@ -57,8 +53,8 @@ jobs:
     env:
       IMAGE: ghcr.io/openova-io/openova/services-notification
       VALUES: platform/notification/chart/values.yaml
-      # The commit services-build built: the run's commit, or the input commit when dispatched by hand.
-      BUILT_SHA: ${{ github.event.workflow_run.head_sha || inputs.commit }}
+      # The commit whose image services-build built.
+      BUILT_SHA: ${{ inputs.commit }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

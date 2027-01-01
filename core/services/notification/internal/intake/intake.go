@@ -55,15 +55,16 @@ type Problem struct {
 
 // Deps are the ports intake needs.
 type Deps struct {
-	Callers   caller.Authenticator
-	Quota     quota.Limiter
-	Catalogue catalogue.Catalogue
-	Products  Products
-	Channels  []channel.Channel
-	Vault     credential.Vault
-	Store     store.Store
-	Signals   store.Signals
-	Clock     clock.Clock
+	Callers       caller.Authenticator
+	Quota         quota.Limiter
+	Catalogue     catalogue.Catalogue
+	Products      Products
+	SenderDomains SenderDomains
+	Channels      []channel.Channel
+	Vault         credential.Vault
+	Store         store.Store
+	Signals       store.Signals
+	Clock         clock.Clock
 }
 
 // failure is an answer that is not 2xx.
@@ -91,6 +92,9 @@ func Routes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("PUT /v1/notice-types/{name}", serve(h, http.StatusNoContent, h.putType))
 	mux.HandleFunc("DELETE /v1/notice-types/{name}", serve(h, http.StatusNoContent, h.removeType))
 	mux.HandleFunc("PUT /v1/caller", serve(h, http.StatusNoContent, h.rename))
+	mux.HandleFunc("GET /v1/sender-domain", serve(h, http.StatusOK, h.domain))
+	mux.HandleFunc("PUT /v1/sender-domain", serve(h, http.StatusOK, h.putDomain))
+	mux.HandleFunc("DELETE /v1/sender-domain", serve(h, http.StatusNoContent, h.removeDomain))
 	mux.HandleFunc("GET /v1/quota", serve(h, http.StatusOK, h.quota))
 }
 
@@ -179,7 +183,7 @@ func (h handler) post(w http.ResponseWriter, r *http.Request, who caller.Caller)
 		return notice.Status{}, invalid("invalid-values", "The body is not a notice.")
 	}
 
-	status, err := h.take(r.Context(), who, key, req, canonical)
+	status, err := h.take(r.Context(), who, key, allowance(r.Header.Get("Notice-Allowance")), req, canonical)
 	if err != nil {
 		return status, err
 	}
@@ -207,10 +211,20 @@ func read(w http.ResponseWriter, r *http.Request) (notice.Request, error) {
 	return req, nil
 }
 
+// allowance is the share of the caller's limit that a request counts against. The
+// set is closed: each name is one more bucket, so a caller that could make names
+// up would have no limit. Any other value counts against the common share.
+func allowance(header string) string {
+	if header == "storefront" {
+		return header
+	}
+	return ""
+}
+
 // take answers with the notice of the key: the first one when the key was used,
 // else a new one. The repeat comes first: a child Sovereign repeats its request
 // until the expiry, which must neither cost quota nor fail on the clock.
-func (h handler) take(ctx context.Context, who caller.Caller, key string, req notice.Request, canonical []byte) (notice.Status, error) {
+func (h handler) take(ctx context.Context, who caller.Caller, key, share string, req notice.Request, canonical []byte) (notice.Status, error) {
 	first, err := h.Store.Find(ctx, who.ID, key)
 	if err == nil {
 		return h.repeat(who, first, canonical)
@@ -229,7 +243,7 @@ func (h handler) take(ctx context.Context, who caller.Caller, key string, req no
 		return notice.Status{}, err
 	}
 	allowed, err := h.Quota.Take(ctx, quota.Ask{
-		CallerID: who.ID, Channel: channels[0].Name(), Credential: typ.Credential, RecipientHash: hash,
+		CallerID: who.ID, Channel: channels[0].Name(), Credential: typ.Credential, Allowance: share, RecipientHash: hash,
 	})
 	if err != nil {
 		return notice.Status{}, err

@@ -93,10 +93,15 @@ func (r *AgentSpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if !containsFinalizer(org.Finalizers, AgentSpaceFinalizer) {
 			return ctrl.Result{}, nil
 		}
-		// A failed teardown is retried by the manager's back-off; the
+		// A teardown that failed, or that waits for the snapshot store, is not
+		// done: it is an error, retried by the controller's back-off, and the
 		// finalizer holds the Organization until it is done.
-		if err := r.Spaces.Teardown(ctx, &org); err != nil {
+		wait, err := r.Spaces.Teardown(ctx, &org)
+		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("agent-space teardown: %w", err)
+		}
+		if wait > 0 {
+			return ctrl.Result{}, fmt.Errorf("agent-space teardown: the snapshots are removed and are read again in %s, before the Organization goes", wait.Round(time.Second))
 		}
 		if _, err := patchFinalizers(ctx, r.Client, &org, removeAgentSpaceFinalizer); err != nil {
 			return ctrl.Result{}, fmt.Errorf("remove agent-space finalizer: %w", err)

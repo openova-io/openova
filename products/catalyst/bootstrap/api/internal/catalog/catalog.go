@@ -19,7 +19,7 @@
 //
 // On a freshly-handed-over Sovereign the local Console can therefore
 // render the FULL marketplace card grid the operator expects without
-// waiting for the gitea-mirror cutover step to land. After cutover,
+// waiting for the cutover to run. After cutover,
 // the same catalog continues to serve from the same in-binary copy —
 // the Sovereign catalog and the mothership catalog stay byte-identical
 // because they are SHA-pinned to the same Catalyst-API image build.

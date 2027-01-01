@@ -147,7 +147,7 @@ func TestWipePurge_PartialDestroy_RetainsWorkdir(t *testing.T) {
 			// tofu destroy returned clean but the post-wipe verify found a
 			// survivor (e.g. a stuck SG / leaked EIP) — still not converged.
 			name:   "destroyed but orphans survived",
-			result: &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: false, ProviderPurge: map[string][]string{}, ResidualOrphans: map[string][]string{"firewalls": {"catalyst-x-sg"}}},
+			result: &providers.WipeResult{TofuDestroyed: true, KindsRead: []string{"servers"}, VerifiedZeroOrphans: false, ProviderPurge: map[string][]string{}, ResidualOrphans: map[string][]string{"firewalls": {"catalyst-x-sg"}}},
 		},
 	}
 	for _, tc := range cases {
@@ -172,6 +172,7 @@ func TestWipePurge_PartialDestroy_RetainsWorkdir(t *testing.T) {
 // leak state on the happy path.
 func TestWipePurge_VerifiedComplete_RemovesWorkdir(t *testing.T) {
 	depWorkDir := runStub5193Wipe(t, "dep-5193-clean", &providers.WipeResult{
+		KindsRead:           []string{"servers"},
 		TofuDestroyed:       true,
 		VerifiedZeroOrphans: true,
 		ProviderPurge:       map[string][]string{},

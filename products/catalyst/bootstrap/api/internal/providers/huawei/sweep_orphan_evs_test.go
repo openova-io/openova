@@ -48,7 +48,7 @@ func fakeHCSEVS(t *testing.T, listBody string, deleted *[]string) func() {
 			w.WriteHeader(http.StatusAccepted)
 		default:
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{}`))
+			_, _ = w.Write([]byte(emptyLists))
 		}
 	}))
 	host := strings.TrimPrefix(srv.URL, "https://")
@@ -78,7 +78,7 @@ func TestSweepOrphanEVS_LogOnlyReapsNothing(t *testing.T) {
 
 	p := New()
 	n, err := p.SweepOrphanEVS(context.Background(), testHW, "me-east-215",
-		map[string]struct{}{}, false /*destructive*/, nil)
+		reclaim{anyEnded: true}, false /*destructive*/, nil)
 	if err != nil {
 		t.Fatalf("SweepOrphanEVS: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestSweepOrphanEVS_DestructiveReapsOrphanOnly(t *testing.T) {
 
 	p := New()
 	n, err := p.SweepOrphanEVS(context.Background(), testHW, "me-east-215",
-		map[string]struct{}{}, true /*destructive*/, nil)
+		reclaim{anyEnded: true}, true /*destructive*/, nil)
 	if err != nil {
 		t.Fatalf("SweepOrphanEVS: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestSweepOrphanEVS_ActiveDepNeverReaped(t *testing.T) {
 
 	p := New()
 	n, err := p.SweepOrphanEVS(context.Background(), testHW, "me-east-215",
-		map[string]struct{}{"5b413990": {}}, true /*destructive*/, nil)
+		reclaim{protected: map[string]struct{}{"5b413990": {}}, anyEnded: true}, true /*destructive*/, nil)
 	if err != nil {
 		t.Fatalf("SweepOrphanEVS: %v", err)
 	}
@@ -281,7 +281,7 @@ func fakeHCS429EVS(t *testing.T, fail429 int, attempts *int32) func() {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{}`))
+		_, _ = w.Write([]byte(emptyLists))
 	}))
 	host := strings.TrimPrefix(srv.URL, "https://")
 	orig := endpointFor
@@ -324,7 +324,7 @@ func TestDeleteEVSVolume_429Backoff(t *testing.T) {
 			defer restore()
 
 			client := httpClientFor(testHW)
-			status, err := deleteEVSVolume(context.Background(), client,
+			status, _, err := deleteEVSVolume(context.Background(), client,
 				hwCreds{AccessKey: "ak", SecretKey: "sk", ProjectID: "proj"}, "me-east-215", "proj", "vol-x")
 			if err != nil {
 				t.Fatalf("deleteEVSVolume: %v", err)
@@ -364,7 +364,7 @@ func TestSweepOrphanEVS_ThrottlesConsecutiveDeletes(t *testing.T) {
 	p := New()
 	start := time.Now()
 	n, err := p.SweepOrphanEVS(context.Background(), testHW, "me-east-215",
-		map[string]struct{}{}, true /*destructive*/, nil)
+		reclaim{anyEnded: true}, true /*destructive*/, nil)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("SweepOrphanEVS: %v", err)
@@ -398,7 +398,7 @@ func TestSweepOrphanEVS_ThrottleRespectsContext(t *testing.T) {
 
 	p := New()
 	_, err := p.SweepOrphanEVS(ctx, testHW, "me-east-215",
-		map[string]struct{}{}, true /*destructive*/, nil)
+		reclaim{anyEnded: true}, true /*destructive*/, nil)
 	if err == nil {
 		t.Fatal("expected ctx.Err() from the throttle wait, got nil")
 	}

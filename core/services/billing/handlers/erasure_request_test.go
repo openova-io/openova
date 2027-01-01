@@ -22,7 +22,7 @@ func TestErasureRequest_FromTheOutboxToBillingsLineInTheReport(t *testing.T) {
 	if err := h.Store.SetPurchaseRecordsKeepMonths(ctx, 84); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := h.Store.RequestErasure(ctx, userID, "admin-1")
+	rep, err := h.Store.RequestErasure(ctx, userID, "admin-1", store.ErasureDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -70,6 +70,14 @@ var runtimeLayers = map[string]string{
 		"a DaemonSet annotation of kured",
 	"ConfigMap flux-system/bp-postgres-shared-retired": "platform/postgres/chart/templates/retire-gate.yaml (HelmRelease bp-postgres-shared-retire of " +
 		"slot 16c), once the consumers of the shared databases run on their static roles: rolePasswords.retired, which turns no image on",
+	"ConfigMap flux-system/sovereign-firewall-ports": "the Flux Kustomization sovereign-firewall-ports " +
+		"(platform/sovereign-tls-vars/chart/templates/firewall-kustomizations.yaml), from clusters/_template/sovereign-firewall/ports/, once the " +
+		"shared Gateway's firewall answers on every edge node, read by slot 12a through an optional valuesFrom: sharedGateway.frontReady, " +
+		"the ports of that Gateway, which turns no image on",
+	"ConfigMap flux-system/sovereign-console-firewall-ports": "the Flux Kustomization sovereign-console-firewall-ports " +
+		"(platform/sovereign-tls-vars/chart/templates/firewall-kustomizations.yaml), from clusters/_template/sovereign-firewall/ports/, once the " +
+		"console Gateway's firewall answers on every edge node, read by slot 12a through an optional valuesFrom: consoleGateway.frontReady, " +
+		"the ports of that Gateway, which turns no image on",
 	// Written at run time by catalyst-api's capability binding (Project) once an Organization binds the shared object storage.
 	"ConfigMap flux-system/bp-object-bucket-organization-contexts": "products/catalyst/bootstrap/api/internal/capability/binding/shared.go " +
 		"(Project, ContextsConfigMap of sharedInstance bp-object-bucket in platform/_capabilities/object-storage.yaml), committed into the " +

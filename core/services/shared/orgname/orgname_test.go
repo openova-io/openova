@@ -1,6 +1,7 @@
 package orgname
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -52,5 +53,31 @@ func TestCheckAddress_AsksForAnotherAddress(t *testing.T) {
 		if got := CheckAddress(address); got != NotAnAddress {
 			t.Errorf("CheckAddress(%q) = %q, want %q", address, got, NotAnAddress)
 		}
+	}
+}
+
+// The list holds the answer of the identity server's own check (Keycloak
+// 26.3.3) for each address. "stricter" is an address the server takes and the
+// platform refuses on purpose: one label only, a quoted part, a stored-value
+// sign.
+func TestCheckAddress_AnswersLikeTheIdentityServer(t *testing.T) {
+	raw, err := os.ReadFile("testdata/addresses.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	judged := map[string]int{}
+	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		answer, address, ok := strings.Cut(line, "\t")
+		want, known := map[string]string{"take": "", "refuse": NotAnAddress, "stricter": NotAnAddress}[answer]
+		if !ok || !known {
+			t.Fatalf("line %q is not an answer, a tab and an address", line)
+		}
+		judged[answer]++
+		if got := CheckAddress(address); got != want {
+			t.Errorf("CheckAddress(%q) = %q, the identity server's answer is %q", address, got, answer)
+		}
+	}
+	if judged["take"] == 0 || judged["refuse"] == 0 {
+		t.Fatalf("the list judges nothing: %v", judged)
 	}
 }

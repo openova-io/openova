@@ -2742,3 +2742,27 @@ for want in \
   [ "$got" = "${want#*|}" ] || fail "${want%%|*}: the bootstrap owner is keyed '$got', want '${want#*|}': the generated <cluster>-app password would open the server"
 done
 echo "  PASS (12 renders: no superuser password; the bootstrap owner takes the consumer's Secret or cannot log in)"
+
+# ── Case 27: the age of an event that does not leave its outbox is measured ──
+# With a database named in instance.monitoring.eventOutboxDatabases the Cluster of
+# either half hands the metrics exporter the query, for that database alone.
+# Without one nothing renders.
+echo "[render] Case 27: the outbox query of the metrics exporter"
+c27() { helm template c27 "$CHART_DIR" --namespace shared-data --api-versions postgresql.cnpg.io/v1 --set instance.name=shared-pg-c "$@"; }
+OUTBOX=(--set 'instance.monitoring.eventOutboxDatabases={org_billing}')
+c27 > "$TMP/c27-off.yaml"
+if grep -qE 'customQueriesConfigMap|event-outbox' "$TMP/c27-off.yaml"; then fail "an instance without an outbox renders the outbox query"; fi
+c27 "${OUTBOX[@]}" > "$TMP/c27-primary.yaml"
+c27 "${OUTBOX[@]}" -f "$TMP/ahs.values.yaml" --set topology.side=secondary > "$TMP/c27-replica.yaml"
+grep -qE '^  name: shared-pg-c-replica$' "$TMP/c27-replica.yaml" || fail "the replica half renders no follower Cluster: nothing was judged"
+for half in primary replica; do
+  f="$TMP/c27-$half.yaml"
+  ref="$(yq ea -N 'select(.kind == "Cluster") | .spec.monitoring.customQueriesConfigMap[] | .name + "/" + .key' "$f")"
+  [ "$ref" = "shared-pg-c-event-outbox/queries" ] || fail "$half: the Cluster takes its queries from '$ref'"
+  yq ea -N 'select(.kind == "ConfigMap" and .metadata.name == "shared-pg-c-event-outbox") | .data.queries' "$f" > "$TMP/c27-queries.yaml"
+  got="$(yq -N '.outbox_oldest_unsent | [.primary, (.target_databases | join(",")), (.metrics | length), (.query | contains("event_outbox")), (.predicate_query | contains("has_column_privilege"))] | join(" ")' "$TMP/c27-queries.yaml")"
+  [ "$got" = "true org_billing 3 true true" ] || fail "$half: the outbox query is '$got'"
+  reload="$(yq ea -N 'select(.kind == "ConfigMap" and .metadata.name == "shared-pg-c-event-outbox") | .metadata.labels."cnpg.io/reload"' "$f")"
+  [ "$reload" = "true" ] || fail "$half: a changed query would wait for a restart of the instance"
+done
+echo "  PASS (none by default; both halves name the query, for the named database alone)"

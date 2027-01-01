@@ -1,0 +1,23 @@
+{{- /*
+The query of the metrics exporter for the age of the oldest event that has not
+left an outbox (files/event-outbox-queries.yaml), for the databases of
+instance.monitoring.eventOutboxDatabases. The Cluster of either half names this
+ConfigMap; the exporter reads on the primary alone, so the peer reports from its
+promotion on.
+*/ -}}
+{{- $databases := (default (dict) .Values.instance.monitoring).eventOutboxDatabases }}
+{{- if and $databases (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "bp-postgres.eventOutboxQueries" . }}
+  namespace: {{ include "bp-postgres.namespace" . }}
+  labels:
+    {{- include "bp-postgres.labels" . | nindent 4 }}
+    cnpg.io/reload: "true"
+data:
+  queries: |
+    {{- .Files.Get "files/event-outbox-queries.yaml" | trim | nindent 4 }}
+      target_databases:
+        {{- toYaml $databases | nindent 8 }}
+{{- end }}

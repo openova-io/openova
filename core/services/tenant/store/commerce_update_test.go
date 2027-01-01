@@ -138,6 +138,8 @@ func TestLaunchRun_FiltersAndUpdate(t *testing.T) {
 	now := time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC)
 	absent := bson.D{{Key: "$exists", Value: false}}
 	id, failed := bson.E{Key: "_id", Value: "t-1"}, bson.E{Key: "status", Value: "failed"}
+	is := LaunchStatuses{Unpaid: "pending_payment", Launched: "provisioning", Failed: "failed"}
+	waits := bson.E{Key: "status", Value: bson.D{{Key: "$in", Value: bson.A{"provisioning", "pending_payment"}}}}
 	for name, tc := range map[string]struct{ got, want bson.D }{
 		"first launch": {launchFilter("t-1", "failed", ""), bson.D{id, failed}},
 		"launch again": {launchFilter("t-1", "failed", "1760000000001"), bson.D{id, failed,
@@ -145,8 +147,10 @@ func TestLaunchRun_FiltersAndUpdate(t *testing.T) {
 				bson.D{{Key: "launch_run", Value: absent}},
 				bson.D{{Key: "launch_run", Value: bson.D{{Key: "$lt", Value: "1760000000001"}}}},
 			}}}},
-		"end of the first": {endLaunchFilter("t-1", "failed", ""), bson.D{id, failed, {Key: "launch_run", Value: absent}}},
-		"end of a later":   {endLaunchFilter("t-1", "failed", "17"), bson.D{id, failed, {Key: "launch_run", Value: "17"}}},
+		"end of the first":      {endLaunchFilter("t-1", "failed", ""), bson.D{id, failed, {Key: "launch_run", Value: absent}}},
+		"end of a later":        {endLaunchFilter("t-1", "failed", "17"), bson.D{id, failed, {Key: "launch_run", Value: "17"}}},
+		"the first is given up": {giveUpFilter("t-1", "", is), bson.D{id, waits, {Key: "launch_run", Value: absent}}},
+		"a later is given up":   {giveUpFilter("t-1", "17", is), bson.D{id, waits, {Key: "launch_run", Value: "17"}}},
 		"update, first": {withLaunchRun(launchUpdate(Commerce{}, "provisioning", now), ""), bson.D{
 			{Key: "$set", Value: bson.D{{Key: "status", Value: "provisioning"}, {Key: "updated_at", Value: now}}},
 			{Key: "$unset", Value: bson.D{{Key: "failure_reason", Value: ""}, {Key: "launch_run", Value: ""}}}}},

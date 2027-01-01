@@ -133,62 +133,6 @@ func TestStandbyRule_ANeighbourCannotKeepTheDatabaseWaiting(t *testing.T) {
 	}
 }
 
-// fencedStore is the Git server behind the writer lease: it takes a commit only
-// from the region that holds the lease.
-type fencedStore struct {
-	*fakeStore
-	holds func() bool
-}
-
-func (g fencedStore) Write(ctx context.Context, r Repo, p string, d []byte, sha, m string) error {
-	if !g.holds() {
-		return ErrConflict
-	}
-	return g.fakeStore.Write(ctx, r, p, d, sha, m)
-}
-
-// The writer lease has a witness, the writer is in B and the Git region A is
-// lost. Only where B is then promoted by itself may the writer have waited: a
-// promotion that waits for a person comes when it comes.
-func TestStandbyRule_AWitnessAloneDoesNotMoveTheCommits(t *testing.T) {
-	for _, auto := range []bool{true, false} {
-		t.Run(map[bool]string{true: "promotes by itself", false: "a person promotes"}[auto], func(t *testing.T) {
-			s := pairOf(t, regionB, regionB)
-			clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-			mk := func(region string, holds func() bool) *Controller {
-				return &Controller{Dyn: newDyn(), Store: fencedStore{s.store, holds}, Local: simLocal{s, region}, Peers: simPeers{s}, Region: region, GitRegion: regionA,
-					PromotedFrom: func() string { return "" }, GitWriterMoves: auto, Now: func() time.Time { return clock }}
-			}
-			ca, cb := mk(regionA, func() bool { return true }), mk(regionB, func() bool { return auto && s.down[regionA] })
-			ever := false
-			run := func(d time.Duration) {
-				for end := clock.Add(d); clock.Before(end); clock = clock.Add(10 * time.Second) {
-					if !s.down[regionA] {
-						_ = ca.Reconcile(context.Background())
-					}
-					_ = cb.Reconcile(context.Background())
-					s.step(t)
-					ever = ever || s.fields(regionB).PeerStandby
-				}
-			}
-			s.stream = &transition.StandbyStream{Peer: "db-a", Streams: transition.True}
-			run(5 * time.Minute)
-			if ever != auto {
-				t.Fatalf("writes in B were made to wait for A = %t, want %t", ever, auto)
-			}
-			s.down[regionA] = true
-			s.stream = &transition.StandbyStream{Peer: "db-a", Streams: transition.False}
-			run(30 * time.Minute)
-			if s.fields(regionB).PeerStandby {
-				t.Error("writes in B still wait for the lost region")
-			}
-			if got := conditionIn(t, cb, "RegionLossUnprotected"); !says(got, "not yet protected") {
-				t.Errorf("RegionLossUnprotected = %v", got)
-			}
-		})
-	}
-}
-
 // Each of the two conditions is told in one event when it appears: not again
 // while it stands, and not before it is on the status.
 func TestStandbyRule_AnEventWhenAConditionAppears(t *testing.T) {

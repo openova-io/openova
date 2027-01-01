@@ -25,10 +25,10 @@ type realmBootstrapState struct {
 
 	// Counters give per-test assertions a clean view of the network
 	// activity without parsing the whole request log.
-	posts            int
-	getsRoles        int
-	getsComposites   int
-	postsComposites  int
+	posts             int
+	getsRoles         int
+	getsComposites    int
+	postsComposites   int
 	roleCreatesByName map[string]int
 
 	// Token-refresh shenanigans. When forceTokenRetryOnce is true, the

@@ -51,14 +51,19 @@ spec:
     nodeRegionLabels: [instance.hetzner.cloud/location, csi.hetzner.cloud/location]
   storage: {defaultClass: hcloud-volumes, driver: csi.hetzner.cloud}
   objectStorage: {checksumAlgorithm: CRC32}
+  # CLD-184: the front door is the host-network Envoy on the edge nodes (the
+  # control-plane machines here) at host ports 443/80 and 8443/8080, behind the
+  # load balancers main.tf declares; no cloud controller makes a load balancer.
   network:
-    loadBalancer: {mode: controller}
+    loadBalancer: {mode: external-hostport}
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 32768}
   identity:
     mode: supplied
     # The key of this cloud is a token of one project; no call makes or ends one.
     ownKey: {api: none, keysPerIdentity: 0, keyIdField: "", keySecretField: hcloud_token}
+    # The owner makes this key in the cloud's console; no call ends it.
+    objectStorageKey: {source: owner, keyIdField: object_storage_access_key, keySecretField: object_storage_secret_key}
     console:
       accessKeysURL: https://console.hetzner.cloud/projects
       signIn: none

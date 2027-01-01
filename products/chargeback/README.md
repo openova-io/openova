@@ -1031,6 +1031,42 @@ address still emits two lines an hour, the traffic meter in place of the
 reservation); the seam at the new measured day is held by the unit test above
 and has not yet been re-measured end to end on hw307.
 
+## What an erasure keeps, and until when
+
+The erasure of a person (`internal/store/erasure.go`) keeps the records of a
+purchase and names in its answer the day on which their keeping ends.
+`internal/store/erasure_ended.go` ends it. The chart's CronJob
+`<fullname>-erase-ended` runs it once a day for the whole installation, as
+`chargeback erase-ended` (`cmd/chargeback/eraseended.go`): the same image and
+database role, no server, no master key. Values: `eraseEnded`.
+
+- **A closed customer of the person:** its invoices, credit notes, payments,
+  payment requests, account entries and the records handed to the finance system
+  are deleted together, on the day the last of them ends, with the name and tax
+  data on the customer's row. The booking and reconciliation lines lose the name
+  and the references; their amounts stay, so a closed period stays balanced. A
+  customer with a draft, or with use that no issued invoice holds, waits for that
+  invoice first: it needs the name and tax data. The turnover of a period that was
+  never closed is computed from the account entries and shrinks with them.
+- **A customer that is still served:** no end day; its records go once it is
+  closed and their keeping time is over, together with its contact, payment
+  methods and access rights. Once somebody else is its contact, the
+  records are no longer the person's and stay.
+- **A document of another customer that names the person:** stays; on its own end
+  day the address in it becomes `erased:<erasure id>`. An electronic invoice is
+  left as it was signed, because another text would not match its hash and
+  signature; the answer names it without an end day and says why.
+
+The run finds the address through the salted digest of the request, which goes
+with its last use. "Today" is the UTC date of the database's clock, read in the
+transaction that deletes. Each erasure is one transaction: a second run, also one at the
+same time, changes nothing, and a run takes everything that ended before it, so a
+missed or failed day is made up. The table `erasure_ended` and the
+log name the erasure, the kind and the count, never the person. A failed run is a
+failed Job. An erasure answered before the migration that adds this has no end day here: its
+records do not go by themselves although its answer names a day, and each run logs
+how many such erasures there are.
+
 ## Operational notes
 
 - The binary is static, runs as uid 65532 with a read-only root filesystem, and

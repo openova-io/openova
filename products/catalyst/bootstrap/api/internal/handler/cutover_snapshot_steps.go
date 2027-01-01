@@ -1,5 +1,6 @@
 // cutover_snapshot_steps.go — #5437: skip-on-success is WRONG for a step whose
 // output is a snapshot of a moving external source.
+// The numbered steps below are of earlier charts (SOV-240 deleted them); without a snapshot step this is a no-op.
 //
 // ── The defect (live, hw290 2026-07-27) ─────────────────────────────────────
 //
@@ -63,12 +64,12 @@ import (
 // state-ensure action.
 //
 // gitea-mirror is the only member, and the audit behind that is deliberate —
-// every other step in the shipped 11-step chain either ensures durable state
+// every other step of the 11-step chain of that time either ensured durable state
 // (02 harbor-projects, 04 registry-pivot, 05 flux-gitrepository-patch, 06
 // helmrepository-patches, 07 catalyst-api-env-patch, 09 gitea-token-mint, 10
 // vcluster-registry-pivot, 11 crossplane-provider-pivot — the last two resolve
 // upstream digests but PIN them immutably, so the resolution cannot decay) or
-// produces a proof nothing downstream consumes (08 egress-block-test).
+// produced a proof nothing downstream consumes (08 egress-block-test).
 //
 // 03 harbor-prewarm is the one near-miss: its success also decays, because the
 // artifact set it pushes is derived from the mirror's bootstrap-kit pins

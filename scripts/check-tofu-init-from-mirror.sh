@@ -7,7 +7,8 @@
 # configuration does. It takes the unit module objectbucket of a provider pack (MODULE, the
 # first folder in path order that matches MODULE_GLOB; the module the Workspace of the
 # Composition objectbucket-native runs; its .tf files joined into one file), builds a stub package of each version the ConfigMap opentofu-providers lists (the command
-# tools/guards/cmd/tofu-providers: stub, then pack), serves them as an OCI registry over TLS
+# tools/guards/cmd/tofu-providers: stub for each platform the pack's list has a zip for, then
+# pack), serves them as an OCI registry over TLS
 # on 127.0.0.1 (tofu-providers serve), points the configuration at it (the origin host
 # replaced by the served address, $$ read as Flux writes it, the credential file replaced by
 # a local one) and runs tofu init with HTTPS_PROXY and HTTP_PROXY set to a closed local port
@@ -26,7 +27,8 @@
 # The lint refuses a configuration without an oci_mirror block, or with a direct,
 # network_mirror, filesystem_mirror or dev_overrides block.
 #
-# Tools: go (builds tools/guards/cmd/tofu-providers), yq, and a linux/amd64 host. OpenTofu
+# Tools: go (builds tools/guards/cmd/tofu-providers), yq, and a linux/amd64 host, or a
+# linux/arm64 host with TOFU set. OpenTofu
 # is TOFU when it is set (1.10 or later: the first release that reads an OCI provider
 # mirror), else release 1.10.8, the one the image of provider-opentofu v1.1.11 installs,
 # fetched once with curl into TOFU_CACHE (default: the folder check-tofu-init-from-mirror
@@ -73,7 +75,7 @@ tofu_bin() {
   if [ -n "${TOFU:-}" ]; then
     TOFU_BIN="$TOFU"
   else
-    [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ] || die "the fetched OpenTofu and the stub packages are linux/amd64; set TOFU on another host"
+    [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ] || die "the fetched OpenTofu is linux/amd64; set TOFU on another host"
     cache="${TOFU_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/check-tofu-init-from-mirror}/tofu-$TOFU_RELEASE"
     TOFU_BIN="$cache/tofu"
     if [ ! -x "$TOFU_BIN" ]; then
@@ -119,7 +121,7 @@ lint() {
 
 # setup builds the tool, reads the list, copies the module and packs every listed version.
 setup() {
-  local line src ver dig ns ty zip mods
+  local src ver dig ns ty of at platform zip zips mods
   need go
   need yq
   tofu_bin
@@ -127,6 +129,7 @@ setup() {
   (cd "$ROOT/tools/guards" && go build -o "$WORK/tofu-providers" ./cmd/tofu-providers) || die "cannot build tools/guards/cmd/tofu-providers"
   BIN="$WORK/tofu-providers"
   yq '.data.providers' "$ROOT/$LIST" > "$WORK/list" || die "cannot read $LIST"
+  "$BIN" zips -root "$ROOT" > "$WORK/zip-lines" || die "cannot read the zips of the packs' lists"
   declare -g -A LISTED=()
   SOURCES=()
   while read -r src ver dig; do
@@ -136,8 +139,13 @@ setup() {
     ty="${BASH_REMATCH[2]}"
     LISTED[$src]="$ver"
     SOURCES+=("$src")
-    zip="$("$BIN" stub -out "$WORK/zips" -source "$src" -version "$ver")" || die "stub $src $ver failed"
-    "$BIN" pack -out "$WORK/layout/$ns/$ty" -version "$ver" "$zip" > /dev/null || die "pack $src $ver failed"
+    zips=()
+    while read -r of at platform _; do
+      [ "$of $at" = "$src $ver" ] || continue
+      zip="$("$BIN" stub -out "$WORK/zips" -source "$src" -version "$ver" -platform "$platform")" || die "stub $src $ver $platform failed"
+      zips+=("$zip")
+    done < "$WORK/zip-lines"
+    "$BIN" pack -out "$WORK/layout/$ns/$ty" -version "$ver" "${zips[@]}" > /dev/null || die "pack $src $ver failed"
   done < "$WORK/list"
   [ "${#SOURCES[@]}" -gt 0 ] || die "$LIST lists no package"
   mods=("$ROOT"/$MODULE_GLOB)

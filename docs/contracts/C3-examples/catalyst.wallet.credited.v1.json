@@ -1,0 +1,14 @@
+{
+  "specversion": "1.0",
+  "id": "01JGFJJZ00ABCDEFGHJKMNPQR5",
+  "type": "io.openova.catalyst.wallet.credited.v1",
+  "source": "billing/sovereign.example",
+  "time": "2027-01-02T03:04:05.678901Z",
+  "datacontenttype": "application/json",
+  "data": {
+    "cause": "voucher",
+    "orderIds": ["order-0001"],
+    "amountMicro": 5000000,
+    "balanceAfterMicro": 7500000
+  }
+}

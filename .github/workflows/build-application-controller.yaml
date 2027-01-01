@@ -51,6 +51,20 @@ on:
       - 'products/chargeback/internal/offerpub/testdata/published-default-offer.json'
       - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
       - 'platform/plane-isolation/chart/values.yaml'
+      # TestReleaseAccountCoversTheCatalog reads what these Blueprints' charts create.
+      - 'platform/bge/**'
+      - 'platform/capability-probe/**'
+      - 'platform/librechat/**'
+      - 'platform/nats-jetstream/**'
+      - 'platform/nemo-guardrails/**'
+      - 'platform/object-bucket/**'
+      - 'platform/object-bucket-managed/**'
+      - 'platform/postgres/**'
+      - 'platform/postgres-managed/**'
+      - 'platform/qa-app/**'
+      - 'platform/valkey/**'
+      - 'platform/virtual-machine/**'
+      - 'products/openova-mcp/**'
   workflow_dispatch:
 
 env:

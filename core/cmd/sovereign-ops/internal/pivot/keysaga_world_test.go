@@ -13,12 +13,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bucket"
@@ -41,19 +43,19 @@ type ckCloudKey struct {
 // ckCloud is a cloud whose users make and end their own keys. It fails the
 // test on a call that a verb may not have, and counts who signed what.
 type ckCloud struct {
-	w        *ckWorld
-	keys     map[string]*ckCloudKey
-	names    map[string]string // access key: the name the log gives it
-	log      []string
-	exit     map[string]int  // verb: the exit code instead of an answer, nothing done
-	lost     map[string]bool // verb: done, but the answer is lost
-	idle     map[string]bool // verb: answered as done, and nothing done
-	slowEnd  bool            // a deleted key is still accepted
-	gone     map[string]bool // the deleted keys
-	badMake  bool            // the answer of make names credentials of another key
-	delay    int64
-	measured bool
-	before   func(verb string) // runs before a call is answered
+	w       *ckWorld
+	keys    map[string]*ckCloudKey
+	names   map[string]string // access key: the name the log gives it
+	log     []string
+	exit    map[string]int    // verb: the exit code instead of an answer, nothing done
+	lost    map[string]bool   // verb: done, but the answer is lost
+	idle    map[string]bool   // verb: answered as done, and nothing done
+	slowEnd bool              // a deleted key is still accepted
+	answer  string            // what the cloud answers to an ended key instead
+	gone    map[string]bool   // the deleted keys
+	badMake bool              // the answer of make names credentials of another key
+	before  func(verb string) // runs before a call is answered
+	address string            // the address of the identity service; none: it cannot be read
 }
 
 func (f *ckCloud) name(ak string) string {
@@ -84,6 +86,12 @@ func (f *ckCloud) run(_ context.Context, _ string, env []string, stdin []byte, a
 	if in.KeyID != "" {
 		entry = verb + " " + f.name(in.KeyID) + " by " + f.name(ak)
 	}
+	if verb == "address" { // No call to the cloud, so no use of the key either.
+		if f.address == "" {
+			return nil, []byte("the credentials hold no identity address"), 1, nil
+		}
+		return []byte(fmt.Sprintf(`{"address":%q}`, f.address)), nil, 0, nil
+	}
 	f.log = append(f.log, entry)
 	if c := f.exit[verb]; c != 0 {
 		return nil, []byte("no answer for " + in.Credentials["secret_key"]), c, nil
@@ -98,6 +106,15 @@ func (f *ckCloud) run(_ context.Context, _ string, env []string, stdin []byte, a
 			return []byte(`{"accepted":false}`), nil, 3, nil
 		}
 		return []byte(`{"accepted":true}`), nil, 0, nil
+	}
+	if verb == "answer" {
+		answer, ok := "200", taken || f.slowEnd && f.gone[ak]
+		if !ok && f.answer != "" {
+			answer = f.answer
+		} else if !ok {
+			answer = map[bool]string{true: "401 Gone", false: "403 Off"}[k == nil]
+		}
+		return []byte(fmt.Sprintf(`{"accepted":%v,"answer":%q}`, ok, answer)), nil, 0, nil
 	}
 	if !taken {
 		return nil, []byte("the signature is refused"), codeSigner, nil
@@ -124,8 +141,7 @@ func (f *ckCloud) run(_ context.Context, _ string, env []string, stdin []byte, a
 			}
 			ks = append(ks, j)
 		}
-		out = map[string]interface{}{"user": k.user, "keys": ks,
-			"lastUse": map[string]interface{}{"measured": f.measured, "delaySeconds": f.delay, "roundingSeconds": 60}}
+		out = map[string]interface{}{"user": k.user, "keys": ks}
 	case "make":
 		n := 0
 		for _, o := range f.keys {
@@ -202,7 +218,7 @@ func (f *ckCloud) has() string {
 func (f *ckCloud) changes() string {
 	var out []string
 	for _, l := range f.log {
-		if !strings.HasPrefix(l, "inspect") && !strings.HasPrefix(l, "probe") {
+		if !strings.HasPrefix(l, "inspect") && !strings.HasPrefix(l, "probe") && !strings.HasPrefix(l, "answer") {
 			out = append(out, l)
 		}
 	}
@@ -259,7 +275,7 @@ func newCkWorld(t *testing.T) *ckWorld {
 	t.Helper()
 	w, _, _ := newRotWorld(t, "supplied")
 	c := &ckWorld{world: w, termDir: t.TempDir(), now: ckStart, lf: &leaseFake{t: t}, stuck: map[string]bool{}, held: map[string]bool{}, versionsHad: map[string]bool{}}
-	c.cloud = &ckCloud{w: c, measured: true, delay: 4 * 3600, exit: map[string]int{}, lost: map[string]bool{}, idle: map[string]bool{}, gone: map[string]bool{},
+	c.cloud = &ckCloud{w: c, address: ckAddress, exit: map[string]int{}, lost: map[string]bool{}, idle: map[string]bool{}, gone: map[string]bool{},
 		names: map[string]string{ownKeyFix["access_key"]: "first", bootKey["access_key"]: "boot"},
 		keys:  map[string]*ckCloudKey{ownKeyFix["access_key"]: {creds: ownKeyFix, user: "u", made: ckStart.Add(-90 * 24 * time.Hour)}}}
 	c.opts = ckSeams{rand: func() float64 { return 0 }, bucket: c.openBucket, roll: func(_ context.Context, args []string) (int, string, error) {
@@ -285,17 +301,75 @@ func newCkWorld(t *testing.T) *ckWorld {
 	return c
 }
 
-var commentLine = regexp.MustCompile(`(?m)^ *#.*\n`)
+// ckPackFiles are the parts of the pack a replacement reads: the credential's
+// fields and the identity of its profile, and the lines of its module about the
+// object storage. Every run reads them several times.
+type ckPackFiles struct{ profile, storage string }
+
+var huaweiPackOnce = sync.OnceValues(func() (ckPackFiles, error) {
+	dir := filepath.Join("..", "..", "..", "..", "..", "infra", "providers", "huawei")
+	b, err := os.ReadFile(filepath.Join(dir, "profile.yaml")) // #nosec G304 -- a file of the repository
+	if err != nil {
+		return ckPackFiles{}, err
+	}
+	var prof struct {
+		Spec struct {
+			Credentials interface{} `json:"credentials"`
+			Identity    struct {
+				OwnKey map[string]interface{} `json:"ownKey"`
+			} `json:"identity"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(b, &prof); err != nil {
+		return ckPackFiles{}, err
+	}
+	if own := prof.Spec.Identity.OwnKey; own["api"] != "none" || own["measured"] != nil {
+		return ckPackFiles{}, errors.New("the pack's ownKey changed")
+	}
+	prof.Spec.Identity.OwnKey["api"] = ckAPIPlace
+	short, err := json.Marshal(prof)
+	if err != nil {
+		return ckPackFiles{}, err
+	}
+	b, err = os.ReadFile(filepath.Join(dir, "main.tf")) // #nosec G304 -- a file of the repository
+	if err != nil {
+		return ckPackFiles{}, err
+	}
+	var storage strings.Builder
+	for line := range strings.Lines(string(b)) {
+		if strings.Contains(line, "object_storage_") {
+			storage.WriteString(line)
+		}
+	}
+	return ckPackFiles{profile: string(short), storage: storage.String()}, nil
+})
+
+const ckAPIPlace = "the api of the test"
+
+func huaweiPack(t *testing.T) ckPackFiles {
+	t.Helper()
+	p, err := huaweiPackOnce()
+	must(t, err)
+	return p
+}
+
+// ckAddress is the identity address of the cloud of the tests.
+const ckAddress = "https://identity.example.test"
+
+// ckRecord is a measurement as a profile records it; the cloud of the tests
+// reports a use to the minute.
+const ckRecord = `, measured: {version: 2, pack: "huawei", address: "` + ckAddress + `", day: "2026-12-01", caller: true, calls: [identity, machines, storage], offAnswer: "403 Off", deletedAnswer: "401 Gone", lastUseDelaySeconds: 14400, lastUseRoundingSeconds: 60}`
 
 // api makes the pack say that a key replaces itself, or not.
-func (c *ckWorld) api(api string) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "infra", "providers", "huawei", "profile.yaml"))
-	must(c.t, err)
-	if !bytes.Contains(b, []byte("ownKey: {api: none,")) {
-		c.t.Fatal("the pack's ownKey line changed")
-	}
-	b = commentLine.ReplaceAll(b, nil) // every run reads the pack several times
-	c.packs = map[string]map[string]string{"huawei": {"profile.yaml": strings.Replace(string(b), "ownKey: {api: none,", "ownKey: {api: "+api+",", 1)}}
+func (c *ckWorld) api(api string) { c.pack(api, ckRecord) }
+
+// unmeasured takes the measurement out of the pack.
+func (c *ckWorld) unmeasured() { c.pack("caller", "") }
+
+// pack writes the pack's profile with this api and this record of a measurement.
+func (c *ckWorld) pack(api, record string) {
+	p := huaweiPack(c.t)
+	c.packs = map[string]map[string]string{"huawei": {"profile.yaml": strings.Replace(p.profile, ckAPIPlace+`"`, api+`"`+record, 1), "main.tf": p.storage}}
 }
 
 // mark writes the mark of a key into the Sovereign's variables.
@@ -528,13 +602,13 @@ func (b ckBucket) Open(_ context.Context, key string) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(body)), nil
 }
 
-func wholeEtcd() []byte {
+var wholeEtcd = sync.OnceValue(func() []byte {
 	b := bytes.Repeat([]byte{7}, 1024)
 	s := sha256.Sum256(b)
 	return append(b, s[:]...)
-}
+})
 
-func wholeStore() []byte {
+var wholeStore = sync.OnceValue(func() []byte {
 	var out bytes.Buffer
 	z := gzip.NewWriter(&out)
 	t := tar.NewWriter(z)
@@ -551,7 +625,7 @@ func wholeStore() []byte {
 	add("SHA256SUMS", sums)
 	_, _ = t.Close(), z.Close()
 	return out.Bytes()
-}
+})
 
 // One run.
 

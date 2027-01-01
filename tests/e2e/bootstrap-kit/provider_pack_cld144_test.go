@@ -3,7 +3,7 @@ package bootstrapkit
 // CLD-144: the overlays of the provider packs and the Flux Kustomization
 // provider-pack. The slots of one cloud only are each split in the kit folder:
 // the source part <slot>-source.yaml, listed by the kit (slot 50) or by the
-// folder sources/ of the pack's overlay (slots 55 to 55e), and the release part
+// folder sources/ of the pack's overlay (slots 55 to 55f), and the release part
 // <slot>.yaml, listed only by the overlay of its pack as
 // ../../bootstrap-kit/<slot>.yaml. CLD-175: a pack also holds its
 // Compositions (contract C6), each compositions/<name>.yaml with one
@@ -192,6 +192,11 @@ func ppGet(d map[string]any, keys ...string) any {
 	return cur
 }
 
+// ppSwitched are the releases of an overlay that a commit of the Sovereign
+// turns on: the node autoscaler runs only beside a node pool with bounds, and
+// the commit that adds the first one writes its key (ADR-0068).
+var ppSwitched = map[string]any{"55f-bp-cluster-autoscaler-aws.yaml": "${REGION_NODE_AUTOSCALER:=false}"}
+
 // TestProviderPack_OverlaysBuildAsFlux: each overlay builds with the load
 // option and the component of provider-pack into exactly the HelmReleases and
 // values documents of its pack; without the load option an overlay that names a
@@ -200,10 +205,11 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	tree := ppRead(t)
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
-		"aws":     {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-aws-ebs-csi", "HelmRepository flux-system/bp-aws-ebs-csi"},
-		"hetzner": {"ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi", "HelmRepository flux-system/bp-hcloud-ccm", "HelmRepository flux-system/bp-hcloud-csi"},
-		"huawei":  {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi", "HelmRepository flux-system/bp-huawei-cloud-controller", "HelmRepository flux-system/bp-huawei-evs-csi"},
-		"local":   {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-vm-migration"},
+		"aws":          {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-aws-ebs-csi", "HelmRelease flux-system/bp-cluster-autoscaler-aws", "HelmRepository flux-system/bp-aws-ebs-csi", "HelmRepository flux-system/bp-cluster-autoscaler-aws"},
+		"given-server": {"HelmRelease flux-system/lvm-localpv", "HelmRepository flux-system/bp-lvm-localpv"},
+		"hetzner":      {"ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi", "HelmRepository flux-system/bp-hcloud-ccm", "HelmRepository flux-system/bp-hcloud-csi"},
+		"huawei":       {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi", "HelmRepository flux-system/bp-huawei-cloud-controller", "HelmRepository flux-system/bp-huawei-evs-csi"},
+		"local":        {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-vm-migration"},
 	}
 	for pack, ids := range want {
 		docs, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsNone)
@@ -252,7 +258,7 @@ func TestProviderPack_FailsClosed(t *testing.T) {
 			t.Errorf("%s: %d objects, err %v; want no object and an error naming %q", name, len(docs), err, c.want)
 		}
 	}
-	for _, pack := range []string{"hetzner", "huawei", "local"} {
+	for _, pack := range []string{"given-server", "hetzner", "huawei", "local"} {
 		if _, err := ppFluxBuild(ppMem(t, tree), ppKeyPath(t, spec, "./"+ppProviders+"/"+pack), components, types.LoadRestrictionsNone); err != nil {
 			t.Errorf("the overlay %s: %v", pack, err)
 		}
@@ -325,7 +331,7 @@ func ppOverlayProblems(fsys fs.FS) []string {
 			inOverlay[strings.TrimPrefix(e, "../../bootstrap-kit/")] = true
 		}
 		// sources/ lists the source parts of the slots that only this pack
-		// runs and that the kit does not list (the slots 55 to 55e),
+		// runs and that the kit does not list (the slots 55 to 55f),
 		// so no other cloud's render holds them and every bootstrap-kit
 		// entry of the overlay stays a release part.
 		var sources []string
@@ -588,7 +594,7 @@ func ppReleasePart(fsys fs.FS, pack, file string, inKit, inOverlay map[string]bo
 	}
 	for _, key := range []string{"enabled", "defaultStorageClass"} {
 		values, _ := ppGet(hr, "spec", "values").(map[string]any)
-		if v, ok := values[key]; ok && v != true {
+		if v, ok := values[key]; ok && v != true && (key != "enabled" || v != ppSwitched[file]) {
 			bad("spec.values.%s is %v: a release of an overlay is always on", key, v)
 		}
 	}
@@ -617,7 +623,7 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 	if p := ppOverlayProblems(tree); len(p) != 0 {
 		t.Errorf("the overlays of this repository: %q", p)
 	}
-	for _, f := range []string{"55a-bp-hcloud-csi.yaml", "55b-bp-huawei-evs-csi.yaml", "55d-bp-aws-ebs-csi.yaml"} {
+	for _, f := range []string{"55a-bp-hcloud-csi.yaml", "55b-bp-huawei-evs-csi.yaml", "55d-bp-aws-ebs-csi.yaml", "55f-bp-lvm-localpv.yaml"} {
 		docs, err := ppReadDocs(tree, ppKit+"/"+f)
 		if err != nil || len(docs) != 1 {
 			t.Fatalf("%s: %v", f, err)
@@ -842,7 +848,7 @@ func TestProviderPack_OverlaySubstitution(t *testing.T) {
 			vars[k] = v
 		}
 	}
-	for _, pack := range []string{"hetzner", "huawei", "local"} {
+	for _, pack := range []string{"given-server", "hetzner", "huawei", "local"} {
 		docs, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsNone)
 		if err != nil {
 			t.Fatalf("%s: %v", pack, err)
@@ -945,8 +951,8 @@ func ppTokenWiring(files map[string][]byte) []string {
 			paths, _ = m["paths"].([]any)
 		}
 	}
-	if len(producers) != 1 || fmt.Sprint(paths) != "[+/shared/binding-*]" {
-		bad = append(bad, fmt.Sprintf("%s: the producers bound to %s/%s are %q, with the paths %v; want one, that writes +/shared/binding-*", ppBaoValues, ns, sa, producers, paths))
+	if len(producers) != 1 || fmt.Sprint(paths) != "[+/shared/binding-* +/backup/binding-*]" {
+		bad = append(bad, fmt.Sprintf("%s: the producers bound to %s/%s are %q, with the paths %v; want one, that writes +/shared/binding-* and +/backup/binding-*", ppBaoValues, ns, sa, producers, paths))
 		producers = append(producers, "")
 	}
 	if m := ppProducerAud.FindSubmatch(files[ppBaoConfig]); m == nil || string(m[1]) != aud {
