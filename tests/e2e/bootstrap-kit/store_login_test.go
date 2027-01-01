@@ -563,7 +563,7 @@ func spStateSteps(t *testing.T, root string) []string {
 			}
 			return nil
 		}
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) //nolint:gosec // a chart file of this repository
 		if err != nil || !strings.Contains(string(b), "--bucket-credentials-secret") {
 			return err
 		}
