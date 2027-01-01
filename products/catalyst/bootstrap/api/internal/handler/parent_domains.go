@@ -416,16 +416,11 @@ func (h *Handler) lookupPrimaryDomain() string {
 
 // AddParentDomain handles POST /api/v1/sovereign/parent-domains.
 //
-// Pipeline (sequential, so the UI can render a per-step progress bar):
-//  1. Validate the request body (name shape, role enum, creds present).
+//  1. Refuse a caller that is not a sovereign-admin (403), then validate the body.
 //  2. Reject duplicates against the adopted Deployment's persistent
-//     Request.ParentDomains[] (idempotency at the durable boundary,
-//     not just in-memory — issue #837).
-//  3. Run the per-domain step pipeline through
-//     provisioner.ProvisionParentDomain (#826's reusable contract).
-//     Today three steps are wired: registrar-flip → powerdns-zone-create
-//     → cert-manager-cert. Day-1 wizard signup runs the same step list
-//     from inside cloud-init; Day-2 add-domain runs it in-process.
+//     Request.ParentDomains[] (issue #837).
+//  3. Run the steps through provisioner.ProvisionParentDomain (#826):
+//     registrar-flip (on a parent) → powerdns-zone-create → cert-manager-cert.
 //  4. Append the canonical provisioner.ParentDomain to the active
 //     deployment's persistent record + persist the deployment so a
 //     Pod restart re-reads the pool intact.
@@ -433,6 +428,10 @@ func (h *Handler) lookupPrimaryDomain() string {
 // All external calls are bounded by a per-call context with the
 // request context as parent so a client cancel propagates.
 func (h *Handler) AddParentDomain(w http.ResponseWriter, r *http.Request) {
+	if !callerIsSovereignAdmin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden", "detail": "a parent domain is added by a sovereign-admin"})
+		return
+	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<14))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
