@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T18:30:09Z` |
+| Last refreshed | `2027-01-01T18:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -311,8 +311,10 @@ flowchart LR
 | 2027-01-01T16:05 | [#12058](https://github.com/openova-io/openova/pull/12058) | #12047 | docs(plan): the ioGrid catalog ticket may update the API's c |
 | 2027-01-01T17:36 | [#12057](https://github.com/openova-io/openova/pull/12057) | #7087 | fix(ci): only the job that starts a Keycloak requires its in |
 | 2027-01-01T17:39 | [#12050](https://github.com/openova-io/openova/pull/12050) | #7087 | feat(ping): an install package for Ping, payments between pe |
+| 2027-01-01T18:42 | [#12049](https://github.com/openova-io/openova/pull/12049) | #7087 | fix(provisioning): each Organization's events leave in order |
 | 2027-01-01T15:08 | [#12048](https://github.com/openova-io/openova/pull/12048) | #7087 | docs(plan): the Valkey catalog item carries its merge commit |
 | 2027-01-01T15:03 | [#12047](https://github.com/openova-io/openova/pull/12047) | #11978 | docs(plan): the three product catalog tickets may add their  |
+| 2027-01-01T18:37 | [#12046](https://github.com/openova-io/openova/pull/12046) | #11968 | fix(secrets): no provider pack makes the former sign-in seed |
 | 2027-01-01T18:29 | [#12045](https://github.com/openova-io/openova/pull/12045) | #7087 | test(continuum): the bound on lease commits never costs the  |
 | 2027-01-01T17:26 | [#12043](https://github.com/openova-io/openova/pull/12043) | #11554 | fix(organization): an Organization's Git access follows its  |
 | 2027-01-01T14:01 | [#12042](https://github.com/openova-io/openova/pull/12042) | #11932 | docs(plan): 11 tasks whose work is on main carry their merge |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-31T22:44 | [#12022](https://github.com/openova-io/openova/pull/12022) | #7087 | fix(tenant): a person whose change has to wait reads a plain |
 | 2027-01-01T00:25 | [#12015](https://github.com/openova-io/openova/pull/12015) | #7087 | fix(release-cut): a commit that is cut by name is judged by  |
 | 2026-12-31T23:39 | [#12013](https://github.com/openova-io/openova/pull/12013) | #7087 | test(aws): the object-storage key keeps its place on the way |
-| 2026-12-31T21:16 | [#12012](https://github.com/openova-io/openova/pull/12012) | #7087 | fix(ci-runner): ci-gate waits for every selected job, and a  |
-| 2027-01-01T10:52 | [#12006](https://github.com/openova-io/openova/pull/12006) | #7087 | fix(supply-chain): every platform of an image is signed, lis |
 
 ---
 
