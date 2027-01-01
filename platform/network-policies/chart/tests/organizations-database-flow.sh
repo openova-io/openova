@@ -4,8 +4,7 @@
 #
 # The flows stand in allow-org-services by the identity of both ends:
 #   D1  the pods app=org-organizations may dial, on 5432 and on no other port,
-#       exactly the instance pods of the Cluster org-pg; its one other flow is
-#       catalyst-api on 8080, the change of a team (ACC-630);
+#       exactly the instance pods of the Cluster org-pg;
 #   D2  those instance pods admit, on 5432 and on no other port, exactly the
 #       pods app=org-organizations and the OpenBao server pods, whose database
 #       engine changes the password of the service's own role;
@@ -40,14 +39,12 @@ specs='[select(.metadata.name == "allow-org-services") | .specs[]]'
 service='{"app":"org-organizations","io.kubernetes.pod.namespace":"org-services"}'
 instance='{"cnpg.io/cluster":"org-pg","cnpg.io/podRole":"instance","io.kubernetes.pod.namespace":"org-services"}'
 server='{"app.kubernetes.io/name":"openbao","component":"server","io.kubernetes.pod.namespace":"openbao"}'
-api='{"app.kubernetes.io/name":"catalyst-api","io.kubernetes.pod.namespace":"catalyst-system"}'
-api_ports='"toPorts":[{"ports":[{"port":"8080","protocol":"TCP"}]}]'
 ports='"toPorts":[{"ports":[{"port":"5432","protocol":"TCP"}]}]'
 
 echo "[organizations-database-flow]"
-check "D1 the service dials the instances on 5432 only, and catalyst-api on 8080" \
+check "D1 the service dials the instances on 5432 only" \
   "$(q "${specs}"' | [.[] | select(.endpointSelector.matchLabels.app == "org-organizations") | .egress[]] | sort_keys(..)' "${f}")" \
-  "[{\"toEndpoints\":[{\"matchLabels\":${instance}}],${ports}},{\"toEndpoints\":[{\"matchLabels\":${api}}],${api_ports}}]"
+  "[{\"toEndpoints\":[{\"matchLabels\":${instance}}],${ports}}]"
 check "D1 that rule selects the service's pods" \
   "$(q "${specs}"' | [.[] | select(.endpointSelector.matchLabels.app == "org-organizations") | .endpointSelector.matchLabels] | sort_keys(..)' "${f}")" \
   "[${service}]"

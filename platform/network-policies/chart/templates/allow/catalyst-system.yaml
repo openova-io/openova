@@ -34,10 +34,7 @@ the access controller can create a pod with that label
 catalyst-api alone (the list pods), the provisioning service of namespace
 org-services by its label app=org-provisioning: the Organization create, POST
 /api/v1/internal/organizations (CTL-205; the chart's own carve-out
-baseline-allow-provisioning-org-create); the organizations service of
-namespace org-services by its label app=org-organizations: the change of a
-team, POST /api/v1/internal/organizations/{id}/members and .../members/remove
-(ACC-630; the same carve-out); and the Organization gateway of
+baseline-allow-provisioning-org-create); and the Organization gateway of
 namespace org-services by its label app=org-gateway: the state stream of an
 Organization, GET /api/v1/internal/organizations/{id}/stream (CTL-710; the
 chart's own carve-out baseline-allow-gateway-org-stream); and the setup Job of
@@ -188,8 +185,6 @@ pods:
   - matchLabels: {app.kubernetes.io/name: catalyst-api}
     ingress:
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-provisioning}}]
-        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
-      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-organizations}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-gateway}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]

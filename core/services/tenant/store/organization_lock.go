@@ -95,16 +95,6 @@ func (s *Store) LockOrganization(ctx context.Context, id string) (*LockedOrganiz
 	return &LockedOrganization{store: s, id: id, release: release, waited: waited}, nil
 }
 
-// LockTeam waits for the lock of the Organization's team: a change of a team
-// spans the member rows and the Organization's record in Git. It has a key of
-// its own, because the commit may take a while and nobody else's change of the
-// Organization waits for it. The caller releases it exactly once, and may take
-// the lock of the Organization while it holds this one, never the other way.
-func (s *Store) LockTeam(ctx context.Context, id string) (release func(), err error) {
-	release, _, err = s.locks.acquire(ctx, "team/"+id)
-	return release, err
-}
-
 // Release lets the next change of this Organization in. A second call does
 // nothing.
 func (o *LockedOrganization) Release() {

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -269,16 +268,11 @@ func handlerOver(t *testing.T, db *fakeDatabase, settled bool) (*Handler, *start
 		_, _ = io.WriteString(w, answer)
 	}))
 	t.Cleanup(platform.Close)
-	token := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(token, []byte("tenant"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	starts := &startCounter{}
 	h := &Handler{
 		Pool: testPool, Store: storeOver(t, db), Producer: starts, InternalReviewer: billingCalls{},
 		Catalog: catalog.New(platform.URL), Offer: catalog.NewOffer(platform.URL),
 		ProvisioningURL: platform.URL, BillingURL: platform.URL,
-		TeamRecord: TeamRecord{URL: platform.URL, TokenFile: token},
 	}
 	return h, starts
 }

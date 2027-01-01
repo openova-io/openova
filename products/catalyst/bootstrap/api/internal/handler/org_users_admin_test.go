@@ -117,9 +117,7 @@ func TestOrgUsers_OnlyAnAdministratorManages(t *testing.T) {
 			}
 			for _, refused := range []*httptest.ResponseRecorder{add, remove} {
 				wantAnswer(t, refused, http.StatusForbidden, "org-admin-required")
-				if c.claims.Typ == "agent" {
-					wantAnswer(t, refused, http.StatusForbidden, "only an administrator of this Organization may add or remove its users")
-				}
+				wantAnswer(t, refused, http.StatusForbidden, "only an administrator of this Organization may add or remove its users")
 			}
 			if n := len(users.List("tenant-acme")); n != 2 || second.State != store.UPSDone {
 				t.Errorf("a refused request changed the record: %d users, the second is %q", n, second.State)

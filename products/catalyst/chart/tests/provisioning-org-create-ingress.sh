@@ -1,26 +1,21 @@
 #!/usr/bin/env bash
-# bp-catalyst-platform — only the provisioning pods and the organizations pods
-# reach catalyst-api, only on 8080, for the Organization create (CTL-205) and
-# the change of a team (ACC-630).
+# bp-catalyst-platform — only the provisioning pods reach catalyst-api, only on
+# 8080, for the Organization create (CTL-205).
 #
 # The provisioning service (Deployment provisioning of org-services, pod label
 # app=org-provisioning) POSTs /api/v1/internal/organizations on
-# catalyst-api.catalyst-system:8080, and the organizations service (Deployment
-# organizations, pod label app=org-organizations) POSTs the member routes of the
-# same path there. baseline-default-deny selects every pod of
+# catalyst-api.catalyst-system:8080. baseline-default-deny selects every pod of
 # catalyst-system and its ingress list does not name org-services, so the
-# policy baseline-allow-provisioning-org-create carries both flows.
+# policy baseline-allow-provisioning-org-create carries the flow.
 #
 # Cases:
 #   1. the policy selects the catalyst-api pods, by the label the Service and
 #      the Deployment use, and nothing wider
-#   2. it has two ingress rules with one peer each: the pods of namespace
-#      org-services WITH the label app=org-provisioning, and those WITH the
-#      label app=org-organizations, in any cluster of the mesh
-#   3. each rule opens TCP 8080 and nothing else
-#   4. the two Deployments still give their pods these labels
-#   5. the organizations pods hold the projected token that identifies them to
-#      catalyst-api where the service reads it, and no default token
+#   2. it has one ingress rule with one peer: the pods of namespace
+#      org-services WITH the label app=org-provisioning (the label of
+#      templates/org-services/provisioning.yaml), in any cluster of the mesh
+#   3. that rule opens TCP 8080 and nothing else
+#   4. the Deployment still gives its pods that label
 #
 # Each case fails on a render whose rule is widened to the namespace, whose
 # port changed, or that has no such policy. yq v4.44.3, as in CI.
@@ -46,42 +41,19 @@ is "namespace" '.metadata.namespace' "catalyst-system"
 is "endpointSelector" '.spec.endpointSelector | to_json(0)' '{"matchLabels":{"app.kubernetes.io/name":"catalyst-api"}}'
 is "egress rules" '.spec.egress | length' "0"
 
-echo "[provisioning-org-create] Case 2: two peers, the provisioning and the organizations pods of org-services"
-is "ingress rules" '.spec.ingress | length' "2"
-rule=0
-for app in org-provisioning org-organizations; do
-  is "$app: peers" ".spec.ingress[$rule].fromEndpoints | length" "1"
-  is "$app: peer labels" ".spec.ingress[$rule].fromEndpoints[0].matchLabels | to_json(0)" "{\"k8s:io.kubernetes.pod.namespace\":\"org-services\",\"k8s:app\":\"$app\"}"
-  is "$app: peer cluster key" ".spec.ingress[$rule].fromEndpoints[0].matchExpressions | to_json(0)" '[{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}]'
-  is "$app: other peer kinds" ".spec.ingress[$rule] | keys | to_json(0)" '["fromEndpoints","toPorts"]'
-  rule=$((rule + 1))
-done
+echo "[provisioning-org-create] Case 2: one peer, the provisioning pods of org-services"
+is "ingress rules" '.spec.ingress | length' "1"
+is "peers" '.spec.ingress[0].fromEndpoints | length' "1"
+is "peer labels" '.spec.ingress[0].fromEndpoints[0].matchLabels | to_json(0)' '{"k8s:io.kubernetes.pod.namespace":"org-services","k8s:app":"org-provisioning"}'
+is "peer cluster key" '.spec.ingress[0].fromEndpoints[0].matchExpressions | to_json(0)' '[{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}]'
+is "other peer kinds" '.spec.ingress[0] | keys | to_json(0)' '["fromEndpoints","toPorts"]'
 
 echo "[provisioning-org-create] Case 3: TCP 8080 only"
-for rule in 0 1; do
-  is "ports of rule $rule" ".spec.ingress[$rule].toPorts | to_json(0)" '[{"ports":[{"port":"8080","protocol":"TCP"}]}]'
-done
+is "ports" '.spec.ingress[0].toPorts | to_json(0)' '[{"ports":[{"port":"8080","protocol":"TCP"}]}]'
 
-echo "[provisioning-org-create] Case 4: the pods carry the labels"
+echo "[provisioning-org-create] Case 4: the provisioning pods carry the label"
 helm template smoke "$chart_dir" --show-only templates/org-services/provisioning.yaml --set ingress.marketplace.enabled=true > "$tmp/prov.yaml"
 [ "$(yq ea 'select(.kind == "Deployment" and .metadata.name == "provisioning") | .spec.template.metadata.labels.app' "$tmp/prov.yaml")" = "org-provisioning" ] \
   || fail "Deployment provisioning no longer gives its pods app=org-provisioning, the label the policy admits"
-helm template smoke "$chart_dir" --show-only templates/org-services/organization.yaml --set ingress.marketplace.enabled=true > "$tmp/org.yaml"
-org() { yq ea "select(.kind == \"Deployment\" and .metadata.name == \"organizations\") | .spec.template.$1" "$tmp/org.yaml"; }
-[ "$(org metadata.labels.app)" = "org-organizations" ] \
-  || fail "Deployment organizations no longer gives its pods app=org-organizations, the label the policy admits"
 
-echo "[provisioning-org-create] Case 5: the organizations pods identify themselves to catalyst-api"
-[ "$(org spec.serviceAccountName)" = "organizations" ] \
-  || fail "Deployment organizations does not run as the ServiceAccount organizations, the one the member routes admit"
-[ "$(org spec.automountServiceAccountToken)" = "false" ] || fail "Deployment organizations mounts the default ServiceAccount token"
-[ "$(org 'spec.volumes[] | select(.name == "catalyst-api-token") | .projected.sources | to_json(0)')" = '[{"serviceAccountToken":{"path":"token","expirationSeconds":3600}}]' ] \
-  || fail "Deployment organizations has no projected token of its own ServiceAccount"
-[ "$(org 'spec.containers[0].volumeMounts[] | select(.name == "catalyst-api-token") | .mountPath')" = "/var/run/secrets/catalyst-api" ] \
-  || fail "the container organizations does not mount the projected token"
-[ "$(org 'spec.containers[0].env[] | select(.name == "CATALYST_API_TOKEN_FILE") | .value')" = "/var/run/secrets/catalyst-api/token" ] \
-  || fail "CATALYST_API_TOKEN_FILE is not the file of the projected token"
-[ "$(org 'spec.containers[0].env[] | select(.name == "CATALYST_API_URL") | .value')" = "http://catalyst-api.catalyst-system.svc.cluster.local:8080" ] \
-  || fail "CATALYST_API_URL is not the Service the policy admits the pods to"
-
-echo "PASS: only the provisioning and the organizations pods of org-services reach catalyst-api, on TCP 8080 only"
+echo "PASS: only the provisioning pods of org-services reach catalyst-api, on TCP 8080 only"

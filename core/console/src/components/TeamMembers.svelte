@@ -2,9 +2,8 @@
   // The members of one Organization and the form that invites another one.
   // A component of its own, so that an $effect can follow the Organization:
   // PortalShell hands it only to its snippet, and a snippet cannot hold one.
-  import { getMembers, inviteMember, removeMember, type Org, type Member } from '../lib/api';
-  import { mayHaveLanded, refusedChange, refusedInvitation } from '../lib/refusedChange';
-  import { failureText, memberName, memberTitle, withMember, withoutMember } from '../lib/team';
+  import { getMembers, inviteMember, type Org, type Member } from '../lib/api';
+  import { mayHaveLanded, refusedInvitation } from '../lib/refusedChange';
 
   let { org }: { org: Org | null } = $props();
   // The id, not the object: the shell replaces the object when it reads again.
@@ -34,7 +33,6 @@
   $effect(() => {
     if (!orgId) return;
     members = [];
-    removeError = '';
     list = 'loading';
     void loadMembers(orgId);
     return () => { newestRead++; };
@@ -49,30 +47,7 @@
 
   // An owner's row that was restored carries no mail address; the Organization does.
   const addressOf = (m: Member) => m.email || (m.role === 'owner' ? (org?.owner_email ?? '') : '');
-  const isOwner = (email: string) =>
-    members.some((m) => m.role === 'owner' && addressOf(m).toLowerCase() === email.toLowerCase());
-
-  let removing = $state(''); // the id of the row that is being removed
-  let removeError = $state('');
-
-  async function handleRemove(member: Member) {
-    const id = orgId;
-    if (removing || !id) return;
-    if (!confirm(`Remove ${memberName(member)} from this Organization? The person can then no longer sign in to it or to its applications.`)) return;
-    removing = member.id;
-    removeError = '';
-    try {
-      await removeMember(id, member.id);
-      if (id === orgId) members = withoutMember(members, member);
-    } catch (e) {
-      if (id === orgId) {
-        removeError = refusedChange(e, failureText(`${memberTitle(member)} was not removed.`, e));
-        // The answer does not say whether the person was removed: the list does.
-        if (mayHaveLanded(e)) void loadMembers(id);
-      }
-    }
-    removing = '';
-  }
+  const known = (email: string) => members.some((m) => addressOf(m).toLowerCase() === email.toLowerCase());
 
   async function handleInvite() {
     if (sending) return; // the page says that it is being sent
@@ -89,9 +64,7 @@
       inviteError = 'Please enter the mail address of the person.';
       return;
     }
-    // A member who is invited again takes the new role, and an invitation that
-    // was not finished is finished by sending it again. Only the owner is refused.
-    if (isOwner(email)) {
+    if (known(email)) {
       inviteError = `${email} is already a member of this Organization.`;
       return;
     }
@@ -99,8 +72,7 @@
     try {
       const member = await inviteMember(id, email, role);
       // A list that is not there yet, or was not read, is read with the new member in it.
-      if (id !== orgId) { /* another Organization is shown by now */ }
-      else if (list === 'loaded') members = withMember(members, member);
+      if (list === 'loaded') members = [...members, member];
       else void loadMembers(id);
       inviteDone = `${email} is now in your team as ${role}.`;
       if (inviteEmail.trim() === email) inviteEmail = '';
@@ -113,28 +85,15 @@
   }
 </script>
 
-{#snippet row(email: string, role: string, waiting: boolean, member: Member | null)}
+{#snippet row(email: string, role: string, waiting: boolean)}
   <div class="flex items-center justify-between px-5 py-3" class:opacity-60={waiting}>
     <div class="flex items-center gap-3">
       <div aria-hidden="true" class="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--color-accent)]/10 text-xs font-bold text-[var(--color-accent)]">
         {(email[0] ?? '?').toUpperCase()}
       </div>
-      <span class="text-sm text-[var(--color-text)]">{email || (role === 'owner' ? 'The owner' : 'No mail address')}</span>
+      <span class="text-sm text-[var(--color-text)]">{email || 'No mail address'}</span>
     </div>
-    <div class="flex items-center gap-3">
-      <span class="rounded-full bg-[var(--color-bg)] px-3 py-1 text-xs text-[var(--color-text-dim)]">{waiting ? 'Inviting…' : role}</span>
-      {#if member && role !== 'owner'}
-        <button
-          type="button"
-          onclick={() => handleRemove(member)}
-          disabled={removing !== ''}
-          aria-label={`Remove ${memberName(member)}`}
-          class="text-xs font-semibold text-[var(--color-danger)] disabled:opacity-50"
-        >
-          {removing === member.id ? 'Removing...' : 'Remove'}
-        </button>
-      {/if}
-    </div>
+    <span class="rounded-full bg-[var(--color-bg)] px-3 py-1 text-xs text-[var(--color-text-dim)]">{waiting ? 'Inviting…' : role}</span>
   </div>
 {/snippet}
 
@@ -196,15 +155,12 @@
   {#if members.length > 0 || sending}
     <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]" data-testid="members">
       {#each members as member}
-        {@render row(addressOf(member), member.role, false, member)}
+        {@render row(addressOf(member), member.role, false)}
       {/each}
       {#if sending}
-        {@render row(sending.email, sending.role, true, null)}
+        {@render row(sending.email, sending.role, true)}
       {/if}
     </div>
-  {/if}
-  {#if removeError}
-    <p role="alert" class="mt-3 text-sm text-[var(--color-danger)]">{removeError}</p>
   {/if}
   {#if list === 'failed'}
     <div class="mt-2 flex items-center gap-3">

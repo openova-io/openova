@@ -545,11 +545,6 @@ func DeleteAccess(ctx context.Context, d Deps, name string, author gitwrite.Iden
 // person.
 func endSessionsOf(ctx context.Context, d Deps, grant *unstructured.Unstructured, out Outcome, err error) {
 	person, _, _ := unstructured.NestedString(grant.Object, "spec", "user", "keycloakSubject")
-	endSessionsOfPerson(ctx, d, person, out, err)
-}
-
-// endSessionsOfPerson is endSessionsOf for a person given by name.
-func endSessionsOfPerson(ctx context.Context, d Deps, person string, out Outcome, err error) {
 	if err != nil || out.Noop || d.EndSessions == nil || person == "" {
 		return
 	}

@@ -96,6 +96,13 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+describe('the page', () => {
+  it('says that an invitation is not yet a sign-in to the applications', async () => {
+    await open();
+    expect(text()).toContain('An invitation here does not yet give a sign-in to the applications of the Organization');
+  });
+});
+
 describe('the members', () => {
   it('are read once for the Organization, also when the session came from the cache first', async () => {
     sessionStorage.setItem('org-session-cache-v1', JSON.stringify({ user: USER, orgs: [ORG] }));
@@ -167,7 +174,6 @@ describe('an invitation', () => {
   const UNCLEAR = 'The service did not answer. Please look at the members below before you try again.';
   it.each<[string, Answer, string, number]>([
     ['another change runs', { status: 503, body: { code: 'organization-busy', error: 'words of the server' } }, 'Another change of this Organization is still running. Please wait a moment and try again.', 2],
-    ['the applications do not know the person yet', { status: 502, body: { code: 'invitation-unfinished', error: 'words of the server' } }, `${NEW} is not finished: the applications do not know the person or the new role yet. Please send the invitation again in a moment.`, 2],
     ['already a member', { status: 409, body: { error: 'words of the server' } }, `${NEW} is already a member of this Organization.`, 1],
     ['the address is not valid', { status: 400, body: { error: 'words of the server' } }, `The mail address ${NEW} was not accepted. Please check it and try again.`, 1],
     ['the limit of the plan', { status: 409, body: { upgrade_suggestion: 'm' } }, 'Your plan does not include more members. Please upgrade the plan to invite more people.', 1],
@@ -189,25 +195,15 @@ describe('an invitation', () => {
     expect(made(`GET ${MEMBERS}`)).toHaveLength(reads);
   });
 
-  it('that landed although nothing answered shows in the list, and sent again keeps the person there once', async () => {
+  it('that landed although nothing answered shows in the list, and is not sent a second time', async () => {
     await open();
     invitation = 'no answer';
     members = { status: 200, body: [OWNER, person('m-2', NEW, 'member')] };
     await invite();
     expect(list()).toMatch(/new@one\.example\s*member/);
-    invitation = { status: 201, body: person('m-2', NEW, 'viewer') };
-    await invite('New@one.example', 'viewer');
-    expect(made(`POST ${MEMBERS}`)).toHaveLength(2);
-    expect(alerts()).toEqual([]);
-    expect(list()).toMatch(/new@one\.example\s*viewer/);
-    expect(list().match(/new@one\.example/g)).toHaveLength(1);
-  });
-
-  it('of the owner is refused on the page', async () => {
-    await open();
-    await invite('Owner@one.example');
-    expect(made(`POST ${MEMBERS}`)).toHaveLength(0);
-    expect(alerts()).toEqual(['Owner@one.example is already a member of this Organization.']);
+    await invite('New@one.example');
+    expect(made(`POST ${MEMBERS}`)).toHaveLength(1);
+    expect(alerts()).toEqual(['New@one.example is already a member of this Organization.']);
   });
 
   it('waits for the Organization: the page says so, and the button works once it is there', async () => {

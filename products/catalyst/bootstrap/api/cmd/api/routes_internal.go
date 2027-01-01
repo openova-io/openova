@@ -176,10 +176,6 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// CTL-207: the day-2 install and uninstall of one product of an Organization.
 	r.Post("/api/v1/internal/organizations/{id}/applications", d.orgIntake.HandleApplications)
 	r.Delete("/api/v1/internal/organizations/{id}/applications/{product}", d.orgIntake.HandleApplications)
-	// ACC-630: a person of the Team page enters the Organization's record, or
-	// leaves it; for the organizations service alone.
-	r.Post("/api/v1/internal/organizations/{id}/members", d.orgIntake.HandleSetMember)
-	r.Post("/api/v1/internal/organizations/{id}/members/remove", d.orgIntake.HandleRemoveMember)
 	// CTL-207: the deletion of an Organization when its tenant is deleted.
 	r.Delete("/api/v1/internal/organizations/{id}", d.orgIntake.HandleDelete)
 	// ACC-650: whether an Organization already holds a name, asked before a

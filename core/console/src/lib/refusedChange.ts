@@ -37,9 +37,6 @@ export function mayHaveLanded(e: unknown): boolean {
 export function refusedInvitation(e: unknown, email: string): string {
   if (e instanceof Error && e.message === 'Unauthorized') return 'Your session has ended. Please sign in again.';
   const { status, body } = answerOf(e);
-  if (body.code === 'invitation-unfinished') {
-    return `${email} is not finished: the applications do not know the person or the new role yet. Please send the invitation again in a moment.`;
-  }
   // An upgrade_suggestion marks the plan's limit, as it does for an Application.
   if (status === 402 || (status === 409 && 'upgrade_suggestion' in body)) {
     return 'Your plan does not include more members. Please upgrade the plan to invite more people.';

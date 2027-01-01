@@ -364,9 +364,6 @@ var n164Edges = []n164Edge{
 	{from: "org-services/app=org-provisioning", to: "entity:remote-node", port: 443},
 	// CTL-205: the provisioning service creates an Organization on catalyst-api.
 	{from: "org-services/app=org-provisioning", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
-	// ACC-630: the organizations service writes a change of a team into the
-	// Organization's record through catalyst-api.
-	{from: "org-services/app=org-organizations", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
 	// CTL-710: the Organization gateway relays the state stream of an
 	// Organization from catalyst-api.
 	{from: "org-services/app=org-gateway", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
@@ -1541,7 +1538,6 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		{"platform/powerdns/chart/templates/_helpers.tpl", "\ncatalyst.openova.io/component: zone-bootstrap\n", "the pods of the zone-bootstrap Job"},
 		{"platform/powerdns/chart/templates/zone-bootstrap-job.yaml", "      labels:\n        {{- include \"bp-powerdns.zoneJobPodLabels\" . | nindent 8 }}\n", "the pods of the zone-bootstrap Job (the helper of their labels)"},
 		{"products/catalyst/chart/templates/org-services/provisioning.yaml", "        app: org-provisioning", "the pods of the provisioning service"},
-		{"products/catalyst/chart/templates/org-services/organization.yaml", "        app: org-organizations", "the pods of the organizations service"},
 		{"products/catalyst/chart/templates/org-services/gateway.yaml", "        app: org-gateway", "the pods of the Organization gateway"},
 		{"products/catalyst/chart/templates/org-services/billing.yaml", "        app: org-billing", "the pods of the billing service"},
 		{"platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml", "        app.kubernetes.io/component: hubble-ui-oauth2-proxy", "the pods of the Hubble UI's sign-on proxy"},

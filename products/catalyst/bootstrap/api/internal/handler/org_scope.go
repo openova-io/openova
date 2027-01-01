@@ -265,25 +265,19 @@ func answersAdmission(w http.ResponseWriter, status int, code, detail string) bo
 	return false
 }
 
-// memberMayPass is OrgScopeGuard's check of the person on an allowlisted path:
-// the role in the Organization's record says whether they may read or change
-// (orgaccess/roles.go). Without claims there is no session gate either
-// (RequireSession without a configuration). An agent token is bound to its
-// Organization by its signature; agenttoken.Restrict says what it may change.
+// memberMayPass is OrgScopeGuard's check of the person on an allowlisted path.
+// Without claims there is no session gate either (RequireSession without a
+// configuration). An agent token is bound to its Organization by its signature.
 func memberMayPass(h *Handler, w http.ResponseWriter, r *http.Request) bool {
 	claims := auth.ClaimsFromContext(r.Context())
 	if claims == nil || strings.EqualFold(strings.TrimSpace(claims.Typ), "agent") ||
 		orgaccess.IsSovereignAdmin(claims) || orgaccess.IsIdentityPath(r.URL.Path) {
 		return true
 	}
-	records := orgAccess(h)
-	own, ok := h.resolveOrgScope(r)
-	scope := orgaccess.Scope(own)
-	if !ok {
-		scope = records.ScopeOfSession(claims)
+	if scope, ok := h.resolveOrgScope(r); ok {
+		return admitToOrg(h, w, r, orgaccess.Scope(scope), claims.Email)
 	}
-	status, code, detail := records.RefusalOfRequest(r, scope, claims.Email)
-	return answersAdmission(w, status, code, detail)
+	return admitToOrg(h, w, r, orgAccess(h).ScopeOfSession(claims), claims.Email)
 }
 
 // RequireSovereignAdmin guards a route that acts on any Organization.
@@ -331,8 +325,7 @@ func SovereignDepsWith(dyn dynamic.Interface) SovereignDepsFactory {
 // through, a viewer's only to read; a session of one Organization on the host
 // of another gets 403 org-scope-mismatch; any other Org-scoped request outside
 // the allowlist gets 403 org-scoped-forbidden, and inside it 403
-// org-membership-required when the person is not of the Organization, or 403
-// org-admin-required when their role in it may not make this change.
+// org-membership-required when the person is not of the Organization.
 func (h *Handler) OrgScopeGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// OPTIONS pre-flights pass through (CORS).
