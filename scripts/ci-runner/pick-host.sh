@@ -9,7 +9,8 @@
 # that wait there or for it (they go first until the head's host work has waited OWNCI_HOST_MAX_WAIT,
 # queue.sh), and the load. This machine wins when no other is better by more than its load, and is
 # the answer when no other answers within 5 seconds. A machine whose third word is "light", one that
-# is kept free (queue/drain), one that is not installed, one with less than OWNCI_MIN_DISK_GB (40,
+# is kept free (queue/drain), one that holds the login that publishes (/etc/ownci/ghcr-push.token),
+# one that is not installed, one with less than OWNCI_MIN_DISK_GB (40,
 # the floor at which poll.sh clears a disk) of free disk and one whose host.hold does not name the
 # pull request are never the answer (this machine still is, when there is no other).
 #
@@ -35,6 +36,7 @@ if [ "${1:-}" = -probe ]; then
   if [ -f "${OWNCI_MACHINE_ENV:-/etc/ownci/machine.env}" ]; then . "${OWNCI_MACHINE_ENV:-/etc/ownci/machine.env}"; fi
   [ -f "$CI/.installed" ] || exit 0
   [ ! -e "$QD/drain" ] || exit 0
+  [ ! -e "${OWNCI_PUSH_LOGIN:-/etc/ownci/ghcr-push.token}" ] || exit 0
   if [ -f "$QD/host.hold" ] && ! grep -q -x -F "$pr" "$QD/host.hold"; then exit 0; fi
   # An answer that is no number (df failed) is no reason to pass the machine over.
   disk_gb="$(df --output=avail -B1G "$CI" 2> /dev/null | tail -n 1 | tr -d ' ')"

@@ -108,7 +108,6 @@ type keyShop struct {
 	db       *sql.DB
 	user     string
 	stranger string
-	prod     *capturingProducer
 	launches *atomic.Int32
 	// status answers the tenant service's internal route by Organization; the
 	// ones not named are active.
@@ -118,8 +117,8 @@ type keyShop struct {
 func newKeyShop(t *testing.T) *keyShop {
 	t.Helper()
 	_, db, _ := pgWallet(t, 100_000_000)
-	s := &keyShop{T: t, db: db, prod: &capturingProducer{}}
-	s.h = &Handler{Store: store.New(db), Packages: offerClient(t, readOfferTree(t)), Producer: s.prod}
+	s := &keyShop{T: t, db: db}
+	s.h = &Handler{Store: store.New(db), Packages: offerClient(t, readOfferTree(t))}
 	s.scan(&s.user, `SELECT user_id FROM customers`)
 	s.stranger = s.user + "-other"
 	srv, launches := tenantStandIn(t, map[string]map[string]string{
@@ -197,11 +196,7 @@ func (s *keyShop) paid(orders int) {
 	var gotOrders, debits, placed int
 	s.scan(&gotOrders, `SELECT count(*) FROM orders`)
 	s.scan(&debits, `SELECT count(*) FROM credit_ledger WHERE reason = 'order-payment'`)
-	for _, typ := range s.prod.types() {
-		if typ == "order.placed" {
-			placed++
-		}
-	}
+	s.scan(&placed, `SELECT count(*) FROM event_outbox WHERE subject = $1`, store.OrderPlacedSubject)
 	if gotOrders != orders || debits != orders || placed != orders {
 		s.Errorf("orders %d, debits %d, order.placed %d; want %d of each", gotOrders, debits, placed, orders)
 	}
@@ -587,12 +582,13 @@ func (s *keyShop) paidByOlderBilling(req checkoutRequest) {
 // release placed none of them: it started and published nothing.
 func (s *keyShop) paidByOlder(orders int) {
 	s.Helper()
-	var gotOrders, debits int
+	var gotOrders, debits, placed int
 	s.scan(&gotOrders, `SELECT count(*) FROM orders`)
 	s.scan(&debits, `SELECT count(*) FROM credit_ledger WHERE reason = 'order-payment'`)
-	if gotOrders != orders || debits != orders || len(s.prod.types()) != 0 || s.launches.Load() != 0 {
-		s.Errorf("orders %d, debits %d, events %v, launches %d; want %d, %d, none, 0",
-			gotOrders, debits, s.prod.types(), s.launches.Load(), orders, orders)
+	s.scan(&placed, `SELECT count(*) FROM event_outbox WHERE subject = $1`, store.OrderPlacedSubject)
+	if gotOrders != orders || debits != orders || placed != 0 || s.launches.Load() != 0 {
+		s.Errorf("orders %d, debits %d, order.placed %d, launches %d; want %d, %d, 0, 0",
+			gotOrders, debits, placed, s.launches.Load(), orders, orders)
 	}
 }
 

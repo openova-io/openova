@@ -22,6 +22,7 @@ on:
       - 'products/**/chart/**'
       - 'clusters/**'
       - 'platform/cluster-classes/**'
+      - 'infra/node-content/manifest.yaml'
       - 'infra/providers/*/cluster-classes/**'
       - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
       - 'infra/providers/**/cloudinit-worker.tftpl'
@@ -39,6 +40,7 @@ on:
       - 'scripts/tests/test-kit-flux-substitution.py'
       - 'scripts/tests/test-sovereign-object-kit.py'
       - 'scripts/tests/test_ring_switch.sh'
+      - 'tests/hermetic/handover/fixtures/kit/**'
       - 'tests/fixtures/variables/today.env'
       # SVC-623: mail_dns_key_svc623_test.go renders the kit's two-region values too and holds the
       # mount against the file catalyst-api reads.
@@ -64,6 +66,7 @@ on:
       - 'products/**/chart/**'
       - 'clusters/**'
       - 'platform/cluster-classes/**'
+      - 'infra/node-content/manifest.yaml'
       - 'infra/providers/*/cluster-classes/**'
       - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
       - 'infra/providers/**/cloudinit-worker.tftpl'
@@ -81,6 +84,7 @@ on:
       - 'scripts/tests/test-kit-flux-substitution.py'
       - 'scripts/tests/test-sovereign-object-kit.py'
       - 'scripts/tests/test_ring_switch.sh'
+      - 'tests/hermetic/handover/fixtures/kit/**'
       - 'tests/fixtures/variables/today.env'
       # SVC-623: mail_dns_key_svc623_test.go renders the kit's two-region values too and holds the
       # mount against the file catalyst-api reads.
@@ -100,6 +104,8 @@ on:
       - 'core/cmd/sovereign-ops/internal/firstboot/derive.go'
       - 'core/cmd/sovereign-ops/internal/firstboot/testdata/aws-2-primary/flux-bootstrap.yaml'
       - 'infra/providers/aws/main.tf'
+      - 'infra/providers/aws/day2/nodepool/scaling.tf'
+      - 'platform/cluster-autoscaler-aws/cloud-calls.yaml'
   workflow_dispatch:
   # #4409 — periodic pin-propagation safety-net. The slot-pin auto-bump
   # runs in a SEPARATE async workflow (blueprint-release.yaml, TBD-A6)

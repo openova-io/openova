@@ -22,7 +22,8 @@ import (
 // target and no mode; any other valid task or mode gives outcome Refused. The task harden
 // is the task hardening with the remediation of the profile applied before the evaluation.
 var (
-	tasks = []string{TaskFacts, TaskEnrol, TaskInventory, TaskHardening, TaskHarden, TaskPatch, TaskTest, TaskMatch}
+	tasks = []string{TaskFacts, TaskEnrol, TaskInventory, TaskHardening, TaskHarden, TaskPatch, TaskTest, TaskMatch,
+		TaskWorkerCheck, TaskWorkerJoin, TaskWorkerLeave, TaskWorkerForget}
 	modes = []string{ModeNode, ModeSSH, ModeWinRM}
 )
 
@@ -36,9 +37,14 @@ const (
 	TaskPatch     = "patch"
 	TaskTest      = "test"
 	TaskMatch     = "match"
-	ModeNode      = "node"
-	ModeSSH       = "ssh"
-	ModeWinRM     = "winrm"
+	// The four tasks of a MachineWorker (worker.go).
+	TaskWorkerCheck  = "worker-check"
+	TaskWorkerJoin   = "worker-join"
+	TaskWorkerLeave  = "worker-leave"
+	TaskWorkerForget = "worker-forget"
+	ModeNode         = "node"
+	ModeSSH          = "ssh"
+	ModeWinRM        = "winrm"
 )
 
 // Ref names an object as <namespace>/<name>.
@@ -94,7 +100,9 @@ type Config struct {
 	// enrol: the version of the one-time credential the run reads, the one its
 	// MachineRun names; the controller destroys that version when the run ends.
 	EnrolVersion int64
-	Evidence     Evidence
+	// Worker is the plan of a worker task.
+	Worker   WorkerPlan
+	Evidence Evidence
 }
 
 // hostKeyRE is the SHA256 fingerprint of a host key, as ssh-keygen prints it.
@@ -139,10 +147,11 @@ func ParseArgs(args []string) (Config, error) {
 	fs := flag.NewFlagSet("machine-runner", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var c Config
-	var machine, run, disabled, sboms, profiles, ports, rate, pins, fingerprint string
+	var machine, run, disabled, sboms, profiles, ports, rate, pins, fingerprint, workerPlan string
 	var classes, reboot, checks, enrolVersion string
 	fs.StringVar(&c.Task, "task", "", "the task: facts, inventory, hardening, patch or test")
 	fs.StringVar(&enrolVersion, "enrol-version", "", "enrol: the version of the one-time credential the run reads, 1 or more")
+	fs.StringVar(&workerPlan, "worker", "", "the worker tasks: the plan of the join, JSON; it holds no secret")
 	fs.StringVar(&classes, "classifications", "", "patch: comma-separated classifications, security, bugfix or all; default security")
 	fs.StringVar(&reboot, "reboot", "", "patch: the reboot policy, IfRequired or Never; default IfRequired")
 	fs.StringVar(&checks, "health-checks", "", `patch: the health checks, JSON [{"type":"tcp","port":22}, {"type":"http","port":80,"path":"/","expectStatus":200,"timeout":"5m"}]`)
@@ -269,7 +278,12 @@ func ParseArgs(args []string) (Config, error) {
 	} else if enrolVersion != "" {
 		bad("--enrol-version belongs to the task enrol")
 	}
-	if c.Task == TaskFacts || c.Task == TaskEnrol || (c.Mode == ModeSSH && (c.Task == TaskInventory || c.Task == TaskHardening || c.Task == TaskHarden || c.Task == TaskPatch)) ||
+	if contains(workerTasks, c.Task) {
+		parseWorker(&c, workerPlan, bad)
+	} else if workerPlan != "" {
+		bad("--worker belongs to the worker tasks")
+	}
+	if c.Task == TaskFacts || c.Task == TaskEnrol || contains(workerTasks, c.Task) || (c.Mode == ModeSSH && (c.Task == TaskInventory || c.Task == TaskHardening || c.Task == TaskHarden || c.Task == TaskPatch)) ||
 		(c.Mode == ModeWinRM && c.Task == TaskPatch) {
 		parseFacts(&c, pins, fingerprint, bad)
 	} else if c.OpenBaoAddress != "" || pins != "" || fingerprint != "" {

@@ -92,63 +92,51 @@ internal Organization entirely, ensures the internal source instead, and
 retires the customer an earlier version created (§4.1). The landlord's
 Huawei project stays a plain customer with cloud sources and nothing else.
 
-**The Organization's vCluster control plane is not the customer's usage.**
-Every Organization's vCluster control plane runs in the Organization's own
-host namespace (#6902): the `vcluster-0` StatefulSet pod (`app=vcluster`), its
-`data-vcluster-0` backing-store PVC, and the vCluster's own coredns, which the
-syncer mirrors down from the virtual `kube-system`
-(`vcluster.loft.sh/managed-by` + `vcluster.loft.sh/namespace: kube-system`).
-The org-controller sizes the namespace ResourceQuota as plan **plus** that
-control plane (520m / 1088Mi requests, 1500m / 1194Mi limits, 5Gi storage) so
-it never eats into what the customer bought, and the platform collector draws
-the same line: `isVClusterControlPlane` keeps those pods and that PVC off a
-customer Organization's `k8s.*` meters (`collector.go`,
-`TestVClusterControlPlaneIsNotMetered`). Customer workloads synced from the
-vCluster carry the managed-by label too but sit in the customer's own virtual
-namespace and are metered as before. The one place the control plane IS
-counted is the platform-overhead line above — the Sovereign pays for it, and
-that line has to reconcile back to the cloud total.
+**What the platform runs for an Organization is not the customer's usage.**
+Beside the Applications the customer ordered, the Organization's own host
+namespace holds what the platform delivers to every Organization: the vCluster
+with its volume, `bp-keycloak` with its database, `bp-agenity` with the gate in
+front of it, the agent runtime `bp-kagent` with its database and, where they
+still run, the retired `bp-newapi` and `bp-openclaw`. The org-controller admits
+them in a quota of their own (`platform_scope.go`), so that they never eat into
+the plan, and the platform collector keeps them off the `k8s.*` meters.
 
-**The per-Organization platform stack is not the customer's usage either.**
-Every Organization is delivered with the same platform HelmReleases in its
-host namespace, none of them chosen from the catalog: `bp-keycloak` (the
-Organization's own Keycloak plus its bundled PostgreSQL), `bp-newapi` (the
-LLM gateway plus its CNPG PostgreSQL), `bp-openclaw` (the workspace
-controller) and `bp-agenity` (the agentic dashboard plus the oidc-gate in
-front of it). Measured on hw307 (Acme Walk, plan S, 2026-09-10): with the
-quota at plan + control plane, `bp-keycloak-0` was refused at admission
-(`requested: limits.cpu=1,limits.memory=2Gi`, `used: limits.cpu=3450m`,
-`limited: limits.cpu=3500m`), so the purchased WordPress and Stalwart waited
-on the keycloak dependency forever. Derived from the sources that size it,
-the stack was 3840m / 6064Mi of requests and 4550m / 7168Mi of limits before a
-single customer application — larger than the S plan by itself.
-The org-controller now admits the stack in its own scope — since #7067
-`platform-quota` (PriorityClass `catalyst-org-platform`) = vcluster-0 +
-**platform stack** + the transient headroom, and the customer's `plan-quota`
-= plan + the synced coredns (`manifests.go` `platformStack`,
-`platform_scope.go`; the stack is requests 3820m / 6016Mi and
-limits 4010m / 6880Mi on every plan since AIP-040 switched the newapi
-metering sidecar off and AIP-155 put agenity's tool-identity sidecar in
-place of creds-resync — under the National Cloud headlines
-(NC-OO-Pricing.xlsx, 2026-06-28: S 1 vCPU / 2 GiB … XL 8 / 16) no plan's
-LimitRange default sizes agenity's unsized init containers above its app
-containers), and the collector draws the same line:
-`isPlatformStack` keeps those pods and their labelled PVCs off a customer
-Organization's `k8s.*` meters, by `app.kubernetes.io/instance` ∈
-{bp-keycloak, bp-newapi, bp-openclaw, bp-agenity}, by the chart-fixed
-`app.kubernetes.io/name` ∈ {bp-newapi, bp-openclaw, bp-agenity, bp-oidc-gate}
-(which also covers the funnel door's `newapi` / `openclaw` / `agenity`
-releases synced from the vCluster) and by `cnpg.io/cluster` ending in
-`-newapi-pg` (`collector.go`, `TestPlatformStackIsNotMetered`). The
-purchased `bp-wordpress-tenant` and `bp-stalwart-tenant`, a customer's own
-CNPG cluster, and any customer workload synced from the vCluster stay
-metered. So does an agent Pod, although the agent workspace starts it under
-the labels of its own release: `app.kubernetes.io/component: agent-pod` makes
-it the customer's usage in the plan's quota and on the bill alike. Both
-programs read that from one text, `core/controllers/pkg/platformscope`, of
-which `internal/adapter/openova/platformscope` is the byte-for-byte copy
-(`TestSharedDefinitionIsOneText`); this module imports nothing of the
-platform's.
+Which side a pod or volume is on is read from the HelmReleases of the
+namespace, the platform's own records, and never from a label or a name on the
+workload (`platform_releases.go`, `TestBillReadsThePlatformsReleases`):
+
+1. An agent pod is the customer's (`app.kubernetes.io/component: agent-pod`),
+   although the agent workspace starts it. The plan's quota and the bill read
+   that from one text, `core/controllers/pkg/platformscope`, of which
+   `internal/adapter/openova/platformscope` is the byte-for-byte copy
+   (`TestSharedDefinitionIsOneText`); this module imports nothing of the
+   platform's.
+2. Everything the vCluster syncer carries down is the customer's, under any
+   name and from any virtual namespace. The one exception is the vCluster's own
+   DNS server: its pod must match image and size the platform wrote into the
+   vCluster's release, and at most two count at one time (it and its successor).
+3. Everything else belongs to the release whose `status.inventory` holds the
+   object that owns it. A release is the platform's by its chart and the source
+   of that chart (`platformCharts`), whatever the release is called. A chart the
+   platform gives as an Application (the agent workspace) counts for one
+   Application of the namespace, the oldest; a second one, and any other chart
+   ordered as an Application (its release carries the Application's name in the
+   label `catalyst.openova.io/app`), is the customer's
+   (`TestEveryReleaseThePlatformGives`, `TestOrderedReleaseIsTheCustomers`).
+4. An inventory holds no Helm hook, nothing made at run time and nothing before
+   the first install ends. For those the owner's name is compared with the
+   names of all releases of the namespace and their objects; the longest wins,
+   an equal length is the customer's.
+5. What no record explains is the customer's.
+
+The collector reads the releases before the first pod. While it cannot, it
+writes no usage and stamps no source, logs an error and counts
+`chargeback_platform_releases_unread_total`; the hours of the wait are metered
+afterwards (up to the 31 days of the backfill). A release that arrives or
+changes later replays its namespace, and a workload that turns out to be the
+platform's leaves the meters. All this decides what becomes a usage record; the
+price waterfall behind it does not know the difference.
+
 One part of the purchased website is the platform's: the local
 standbys it adds to a database over two regions (ADR-0054). The chart marks
 that CNPG cluster with `openova.io/platform-standbys: "true"`, and
@@ -157,8 +145,8 @@ region; when the role moves, the hour splits at the change
 (`TestAddedStandbysAreNotMetered`). The chart caps what it adds at three
 instances per region; a database ordered with three or more carries no such
 label and is metered whole.
-On the platform-overhead line the stack IS counted, exactly like the
-control plane, so that line still reconciles to the cloud total.
+On the platform-overhead line everything IS counted, so that it reconciles to
+the cloud total.
 
 ### 2.0b Allocation is a report, not billing
 
@@ -6131,7 +6119,10 @@ The rule that keeps the console authoritative: **an Organization whose block
 is absent, or whose `addons` is absent or empty, drives nothing — the add-ons
 a sovereign-admin set by hand stay exactly as they are.** Only an explicit,
 non-empty `spec.commerce.addons` replaces the set. An order whose SKUs are all
-unknown applies nothing for the same reason.
+unknown applies nothing for the same reason. The one exception is an order that
+changed the purchase of an Organization that exists (the annotation
+`catalyst.openova.io/ordered-at`): it says the whole purchase, so its empty list
+takes the add-ons off and they are billed no longer.
 
 Nothing here fails the sync; the customer and its Source have already synced
 and the bill must not hinge on an add-on:
@@ -6361,7 +6352,7 @@ prices; the statement issued for period N carries:
 | `plan.<slug>` **in advance** for N+1 — *"M package — November 2026, billed in advance"* | the Source was on a package in the last hour of N, its customer is active when N is rated, the Source is not disabled | 1 `month` × the **flat monthly price** = the book's annual price ÷ 12 (M 53.88 ÷ 12 = 4.490) — never hours × an hourly rate, so a 31-day and a 28-day month both bill M at exactly 4.490 |
 | `plan.<slug>` for N itself, **not paid in advance** — the Source's first period, a period resumed after a suspension, or the first statement of a Source rated before 0.1.65 | each plan span of N | one package for the whole of N: 1 `month` × the flat price, *"M package — October 2026 (not billed in advance)"*; otherwise per span `hour` × (monthly ÷ the hours of N, rounded to 8) |
 | `plan.<slug>` **upgrade** — *"Upgrade M → L — 16 to 31 December 2026, 384 of 744 hours at the 3.500 monthly difference"* | N was paid in advance and the Source moved to a dearer package inside N | the hours on the dearer package × (the monthly **difference** ÷ the hours of N, rounded to 8) |
-| `checkout.credit` — *"Paid at checkout — 4.490 OMR for the M package, credited"* | the Source's FIRST period (no plan-hour before N) and the checkout collected an amount (`spec.commerce.prepaidAmount`) | 1 `period` × −(that amount), at most the package lines above it on the statement, so the package is never charged twice |
+| `checkout.credit` — *"Paid at checkout — 4.490 OMR for the M package, credited"* | a checkout collected an amount: the first order's (`spec.commerce.prepaidAmount`) from the Source's first period on, a later order's (`source_payments`) from the period it was recorded in on, until the amount is used up | 1 `period` × −(what is left of that amount), at most the package and add-on lines of the Source on the statement; the rest is carried to the next statement, so nothing is charged twice and nothing is dropped |
 | the usage above the package for N — `k8s.vcpu`, `k8s.mem_gb`, `k8s.pvc_gb`, `eip.bandwidth_mbps` | grow | in arrears, as below |
 
 The rules, in order: the plan **paid** for N is the advance line an earlier
@@ -6489,7 +6480,33 @@ surcharge, at most the order total) and hands it over as
 `spec.commerce.prepaidAmount` (billing → `order.placed` / the settlement
 launch body `prepaid_amount` → the Organization-record service → provisioning); the adapter records it
 on the platform Source (`cost_sources.prepaid_amount`, `attachPrepaid`, only
-when it differs) and the Source's first statement credits it.
+when it differs) and the Source's first statement credits it. An order that
+changes the purchase of an Organization that exists replaces the block and
+carries the annotation `catalyst.openova.io/ordered-at`; its amount is one row
+of `source_payments` (one per order, written once) and leaves the first order's
+amount alone. The block names the newest order only, so the annotation
+`catalyst.openova.io/order-payments` lists what every order paid, and the
+adapter records each of them: no payment is lost when two orders come while the
+application is away. The invoices stay with the order the Organization was
+created from (`catalyst.openova.io/accepted-order`): who places a change pays
+that change, not the later invoices. The statement of the period the row was written in credits it: the
+period the new package starts in, also when the order was placed in the last
+minutes of the period before.
+
+**A checkout's amount comes back whole.** A checkout collects a full month of
+the plan and its add-ons, also when the month was paid in advance already, so
+one statement can hold less than was collected. `rating.CheckoutCredits`
+credits the payments in the order they were made, against the package lines and
+the add-on lines of the Source after the negotiated terms, never against usage
+above the package. What a statement has no lines for is carried to the next
+one, until the payment is used up. The credited sum is read off the earlier
+statements (a cancelled one credited nothing), so rating a period again gives
+the same credits, and no balance is stored beside them. Example: M is paid in
+advance for November; on 5 November the Organization orders M with the backup
+add-on and pays 5.990. November's statement bills December's M (4.490) and 720
+hours of the add-on (1.479449) and credits 5.969449; the 0.020551 left is
+credited in December. A Source whose first statement was rated before this
+model and credited no checkout is not credited for its first order later.
 
 **The DR topology.** XL includes active-passive (level 1). On S, M and L the
 `dr_topology` cell is **optional and grow-only** at "single region": the
@@ -6589,7 +6606,7 @@ disk). The statement for October:
 |---|---|---|
 | `plan.m` *M package — 10 to 31 October 2026, 528 of 744 hours* | 528 h × (4.490 ÷ 744 = 0.00603495) | 3.186454 |
 | `plan.m` *M package — November 2026, billed in advance* | 1 month × 4.490 | 4.490000 |
-| `checkout.credit` *Paid at checkout — 4.490 OMR for the M package, credited* | −4.490, at most the 7.676454 of package lines | −4.490000 |
+| `checkout.credit` *Paid at checkout — 4.490 OMR for the M package, credited* | −4.490, at most the 7.676454 of package and add-on lines | −4.490000 |
 | `k8s.pvc_gb` | 15,840 gb-h used (30 × 528) − 26,400 allowed (50 × 528) → no excess | 0.000000 |
 | **subtotal** | | **3.186454** |
 
@@ -6643,6 +6660,9 @@ Tests: `internal/rating/commitment_test.go` (the flat monthly price, the
 first statement and its checkout credit, a steady month, an upgrade, up-down-
 up, a downgrade, a cancellation, a suspension and a resumption, a whole
 month not paid in advance in February, an unpriced plan);
+`internal/rating/checkout_credit_test.go` (the credit covers the add-ons and
+carries the rest; over the statements every payment is credited once and
+whole);
 `internal/rating/grow_test.go` (the mode over the cell, grow-only never
 an add-on, the limits above the headline at the package rate to the digit,
 capped billing no compute, a plan change, an unpriced rate, the paid

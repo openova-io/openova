@@ -71,6 +71,37 @@ func expectWalletCredited(mock sqlmock.Sqlmock, custID string, orders []string, 
 		WillReturnResult(sqlmock.NewResult(0, 1))
 }
 
+// expectOrderPlaced programs the two statements of insertOrderPlacedTx: the
+// Organization's order lock and the outbox insert.
+func expectOrderPlaced(mock sqlmock.Sqlmock, tenantID string, payload driver.Value) {
+	expectOrderLock(mock, tenantID).WillReturnResult(sqlmock.NewResult(0, 1))
+	expectOrderPlacedInsert(mock, tenantID, payload).WillReturnResult(sqlmock.NewResult(0, 1))
+}
+
+func expectOrderLock(mock sqlmock.Sqlmock, tenantID string) *sqlmock.ExpectedExec {
+	return mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock(`)).WithArgs(tenantID)
+}
+
+func expectOrderPlacedInsert(mock sqlmock.Sqlmock, tenantID string, payload driver.Value) *sqlmock.ExpectedExec {
+	return mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO event_outbox (id, subject, ce_subject, payload, created_at)`)).
+		WithArgs(outboxIDArg{}, OrderPlacedSubject, tenantID, payload)
+}
+
+// jsonArg matches an encoded payload by its content.
+type jsonArg string
+
+func (a jsonArg) Match(v driver.Value) bool {
+	b, ok := v.([]byte)
+	if !ok {
+		return false
+	}
+	var got, want any
+	if json.Unmarshal(b, &got) != nil || json.Unmarshal([]byte(a), &want) != nil {
+		return false
+	}
+	return reflect.DeepEqual(got, want)
+}
+
 func expectBalance(mock sqlmock.Sqlmock, custID string, micro int64) {
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000`)).
 		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(micro))
@@ -190,6 +221,7 @@ func TestCreditOnlyCheckout_VoucherCovers_WritesWalletCreditedAfterTheOrder(t *t
 	expectWalletCredited(mock, "cust", []string{"order-v"}, WalletCredited{
 		OrderIDs: []string{"order-v"}, AmountMicro: 10000000, BalanceAfterMicro: 1010000, Cause: "voucher",
 	})
+	expectOrderPlaced(mock, "tenant", sqlmock.AnyArg())
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "xl", AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0", PromoCode: "TENOFF"}
@@ -331,6 +363,21 @@ func TestCreditOnlyCheckout_CreditAndEventCommitTogether(t *testing.T) {
 			upToTheDebit(m)
 			expectNewestOrders(m, "cust").WillReturnError(boom)
 		}},
+		{"no paid order without its event: the event write fails", func(m sqlmock.Sqlmock) {
+			upToTheDebit(m)
+			expectWalletCredited(m, "cust", []string{"order-v"}, WalletCredited{
+				OrderIDs: []string{"order-v"}, AmountMicro: 10000000, BalanceAfterMicro: 1010000, Cause: "voucher",
+			})
+			expectOrderLock(m, "tenant").WillReturnResult(sqlmock.NewResult(0, 1))
+			expectOrderPlacedInsert(m, "tenant", sqlmock.AnyArg()).WillReturnError(boom)
+		}},
+		{"no paid order without its event: the order lock fails", func(m sqlmock.Sqlmock) {
+			upToTheDebit(m)
+			expectWalletCredited(m, "cust", []string{"order-v"}, WalletCredited{
+				OrderIDs: []string{"order-v"}, AmountMicro: 10000000, BalanceAfterMicro: 1010000, Cause: "voucher",
+			})
+			expectOrderLock(m, "tenant").WillReturnError(boom)
+		}},
 		{"no event without its credit: the voucher credit fails", func(m sqlmock.Sqlmock) {
 			expectLockCustomer(m)
 			m.ExpectQuery(regexp.QuoteMeta(`SELECT credit_omr, active, max_redemptions, times_redeemed, deleted_at FROM promo_codes WHERE code = $1 FOR UPDATE`)).
@@ -386,15 +433,16 @@ func TestCreditOnlyCheckout_CreditAndEventCommitTogether(t *testing.T) {
 	}
 }
 
-// A checkout without a voucher credits nothing and writes no event: sqlmock
-// refuses the orders read and the outbox insert if either runs.
-func TestCreditOnlyCheckout_NoVoucherWritesNoEvent(t *testing.T) {
+// A checkout without a voucher credits nothing and writes no wallet event, only
+// the paid order's: sqlmock refuses the orders read and any other outbox insert.
+func TestCreditOnlyCheckout_NoVoucherWritesNoWalletEvent(t *testing.T) {
 	s, mock := newMock(t)
 	mock.ExpectBegin()
 	expectLockCustomer(mock)
 	expectBalance(mock, "cust", 15000000)
 	expectOrderInsert(mock).WillReturnRows(orderRow())
 	expectCheckoutDebit(mock).WillReturnResult(sqlmock.NewResult(0, 1))
+	expectOrderPlaced(mock, "tenant", sqlmock.AnyArg())
 	mock.ExpectCommit()
 
 	order := voucherCheckout()
@@ -402,6 +450,38 @@ func TestCreditOnlyCheckout_NoVoucherWritesNoEvent(t *testing.T) {
 	after, err := s.CreditOnlyCheckout(context.Background(), order, nil)
 	if err != nil || after != 1010000 {
 		t.Fatalf("want balance-after 1010000, got %d, %v", after, err)
+	}
+	metOrFail(t, mock)
+}
+
+// The paid order's event carries the order as it was stored, the price it was
+// charged at and what the caller read from the tenant service.
+func TestCreditOnlyCheckout_OrderPlacedCarriesTheWholeOrder(t *testing.T) {
+	s, mock := newMock(t)
+	mock.ExpectBegin()
+	expectLockCustomer(mock)
+	expectBalance(mock, "cust", 15000000)
+	expectOrderInsert(mock).WillReturnRows(orderRow())
+	expectCheckoutDebit(mock).WillReturnResult(sqlmock.NewResult(0, 1))
+	expectOrderPlaced(mock, "tenant", jsonArg(`{
+		"id": "order-v", "customer_id": "cust", "tenant_id": "tenant", "plan_id": "xl",
+		"apps": ["blog"], "addons": ["backup"], "topology": "single-region",
+		"amount_omr": 14, "amount_baisa": 13990, "status": "completed",
+		"subdomain": "acme", "app_configs": {"blog": {"title": "Acme"}},
+		"price_source": "offer:7", "offer_version": 7, "package_sku": "plan.xl", "addon_lines": [],
+		"overage_mode": "cap", "grow_ceiling": null, "spend_limit_month": "25.000", "prepaid_amount": "4.490",
+		"change": null
+	}`))
+	mock.ExpectCommit()
+
+	order := voucherCheckout()
+	order.PromoCode = ""
+	order.Apps, order.Addons, order.Topology = json.RawMessage(`["blog"]`), json.RawMessage(`["backup"]`), "single-region"
+	order.AmountOMR, order.PriceSource, order.OfferVersion, order.PackageSKU = 14, "offer:7", 7, "plan.xl"
+	order.OverageMode, order.SpendLimitMonth, order.PrepaidBaisa = "cap", "25.000", 4490
+	order.Setup = OrderSetup{Subdomain: "acme", AppConfigs: map[string]map[string]any{"blog": {"title": "Acme"}}}
+	if _, err := s.CreditOnlyCheckout(context.Background(), order, nil); err != nil {
+		t.Fatal(err)
 	}
 	metOrFail(t, mock)
 }
@@ -426,6 +506,7 @@ func TestCreditOnlyCheckout_EventKeepsTheNewestFiftyInOrder(t *testing.T) {
 	expectWalletCredited(mock, "cust", newest, WalletCredited{
 		OrderIDs: newest, AmountMicro: 10000000, BalanceAfterMicro: 1010000, Cause: "voucher",
 	})
+	expectOrderPlaced(mock, "tenant", sqlmock.AnyArg())
 	mock.ExpectCommit()
 
 	if _, err := s.CreditOnlyCheckout(context.Background(), voucherCheckout(), nil); err != nil {

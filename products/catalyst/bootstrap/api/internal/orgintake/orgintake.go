@@ -74,8 +74,8 @@ const (
 	// MaxCommerce is the largest commerce block accepted, in bytes.
 	MaxCommerce = 8 << 10
 
-	tenantIDLabel = "openova.io/tenant-id"
-	eventIDLabel  = "openova.io/event-id"
+	tenantIDLabel = intent.TenantIDLabel
+	eventIDLabel  = intent.EventIDLabel
 	sourceLabel   = "openova.io/source"
 	sourceValue   = "tenant-created-event"
 )
@@ -379,30 +379,31 @@ func organization(req request, commerce map[string]any) *unstructured.Unstructur
 	}}
 }
 
-// orderOf is the order an Organization was accepted for: "order <orderID>"
-// of its commerce block, "event <id>" of its label openova.io/event-id for a
-// block without an orderID, or "tenant <id>" of its label when it has no block.
-func orderOf(obj *unstructured.Unstructured) string {
-	if id, ok, _ := unstructured.NestedString(obj.Object, "spec", "commerce", "orderID"); ok {
-		return "order " + id
-	}
-	if _, ok, _ := unstructured.NestedMap(obj.Object, "spec", "commerce"); ok {
-		return "event " + obj.GetLabels()[eventIDLabel]
-	}
-	return "tenant " + obj.GetLabels()[tenantIDLabel]
-}
-
 // sameOrder: obj asks for the Organization that file holds. Every launch of an
 // Organization is an event of its own, so of two launches of one Organization
-// the event ids differ and say nothing; two different orders do.
+// the event ids differ and say nothing; two different orders do. The order that
+// made the Organization counts, also after a later order changed its purchase
+// (holdsOrder).
 func sameOrder(file, obj *unstructured.Unstructured) bool {
-	if orderOf(file) == orderOf(obj) {
+	if holdsOrder(file, obj) {
 		return true
 	}
-	held, _, _ := unstructured.NestedString(file.Object, "spec", "commerce", "orderID")
-	asked, _, _ := unstructured.NestedString(obj.Object, "spec", "commerce", "orderID")
+	held, asked := intent.AcceptedOrder(file), intent.AcceptedOrder(obj)
 	tenant := obj.GetLabels()[tenantIDLabel]
-	return (held == "" || asked == "") && tenant != "" && file.GetLabels()[tenantIDLabel] == tenant
+	return (!strings.HasPrefix(held, "order ") || !strings.HasPrefix(asked, "order ")) &&
+		tenant != "" && file.GetLabels()[tenantIDLabel] == tenant
+}
+
+// holdsOrder: file was accepted for the order of obj, or that order changed its
+// purchase since (intent.ApplyOrder): an Organization that is launched again
+// after a change asks with the order of the change.
+func holdsOrder(file, obj *unstructured.Unstructured) bool {
+	asked := intent.AcceptedOrder(obj)
+	if intent.AcceptedOrder(file) == asked {
+		return true
+	}
+	now, _, _ := unstructured.NestedString(file.Object, "spec", "commerce", "orderID")
+	return now != "" && asked == "order "+now
 }
 
 // accept commits the file of obj once per order. It returns the file as Git
@@ -410,7 +411,7 @@ func sameOrder(file, obj *unstructured.Unstructured) bool {
 func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Deps, obj *unstructured.Unstructured) (*unstructured.Unstructured, Answer, bool) {
 	d.FQDN = strings.TrimSpace(d.FQDN)
 	_ = unstructured.SetNestedField(obj.Object, d.FQDN, "spec", "sovereignRef")
-	slug, order := obj.GetName(), orderOf(obj)
+	slug, order := obj.GetName(), intent.AcceptedOrder(obj)
 	ans := Answer{Organization: slug, Order: order, Path: intent.OrganizationPath(d.FQDN, slug)}
 	for try := 0; try < 2; try++ {
 		file, _, err := intent.ReadOrganization(ctx, d, slug)
@@ -425,13 +426,13 @@ func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Dep
 		}
 		switch {
 		case err == nil && !sameOrder(file, obj):
-			refuse(w, http.StatusConflict, "organization-taken", fmt.Sprintf("Organization %s exists, accepted for %s; %s is not accepted and nothing was committed", slug, orderOf(file), order))
+			refuse(w, http.StatusConflict, "organization-taken", fmt.Sprintf("Organization %s exists, accepted for %s; %s is not accepted and nothing was committed", slug, intent.AcceptedOrder(file), order))
 			return nil, ans, false
 		case err == nil && file.GetLabels()[tenantIDLabel] != obj.GetLabels()[tenantIDLabel]:
 			refuse(w, http.StatusConflict, "not-the-organization", fmt.Sprintf("Organization %s belongs to another id than the one this call names; %s is not accepted and nothing was committed", slug, order))
 			return nil, ans, false
 		case err == nil:
-			ans.Order = orderOf(file)
+			ans.Order = intent.AcceptedOrder(file)
 			ans.Status, ans.ChangeID = "already-accepted", file.GetAnnotations()[intent.ChangeIDAnnotation]
 			return file, ans, true
 		case !errors.Is(err, gitwrite.ErrNotFound):
@@ -468,7 +469,7 @@ func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Dep
 func correctsOrder(file, obj *unstructured.Unstructured) bool {
 	tenant := obj.GetLabels()[tenantIDLabel]
 	return tenant != "" && file.GetLabels()[tenantIDLabel] == tenant &&
-		(orderOf(file) == orderOf(obj) || strings.HasPrefix(orderOf(file), "event "))
+		(holdsOrder(file, obj) || strings.HasPrefix(intent.AcceptedOrder(file), "event "))
 }
 
 // ownerEmail is the address of the first owner of an Organization.

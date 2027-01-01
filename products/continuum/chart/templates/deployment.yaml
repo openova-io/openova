@@ -207,7 +207,7 @@ spec:
         # get its value, after the Pod has started: in the primary region a Job
         # of the platform chart writes the token, in a follower region the
         # Sovereign's API copies it. The kubelet then updates the file, and no
-        # restart is needed. Only the token's key is mounted.
+        # restart is needed. Only the key of Continuum's own token is mounted.
         - name: git-token
           secret:
             secretName: {{ $gitTokenSecret | quote }}

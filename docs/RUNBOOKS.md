@@ -284,6 +284,36 @@ A night whose cutover ends well always ends as `released`. Until its owner has r
 
 **The variables document was not kept.** The flight says so in a warning, and the removal stops before its wipe, because its sweep could not run. Keep it by hand as §0.7 step 1 does, seal it, and hand it over with `ownci night keep-vars -night <id> -from <vars.sealed>`; it is taken while the night is `installing` or `failed`.
 
+### 0.11 The standing installation that follows main
+
+One installation takes each release in place, and the gate's user walks run there. Nothing is wiped or created for it. After a cut, `release-train.yaml` stages and signs the candidate; the next poll of the repository's own runner starts `ownci standing follow` on the machine of the release chains (`scripts/ci-runner/ownci/standing.go`). It dispatches `foundation-gate-standing.yaml` three times, each only after the one before is green:
+
+1. `step=update`: the candidate is verified, the installation's own mirror takes its content, region B is moved and then region A by the upgrade engine, and both regions are checked. A candidate that does not come up is rolled back by the engine.
+2. `step=gate`, twice: the gate with its user walks. Each writes one record to `docs/ledger/acceptance/`.
+
+Only the newest staged candidate is taken; the ones between are contained in it.
+
+**The record.** `ownci standing show` prints `/var/lib/ci/standing/STANDING.md`: the candidate and commit the installation stands on, the state, the reason, and what a person does. After a green round it also says how many merged tasks are not yet deployed there and how many not yet validated. `standing.json` is the same for a program, `history.log` has one line per change, `log/` the log of each step.
+
+| State | Meaning | What a person does |
+|---|---|---|
+| `following` | it takes the next candidate by itself | nothing |
+| `updating`, `gating` | a step runs | nothing; `ownci standing stop -reason <why>` lets that step end and starts none after it |
+| `held` | the next candidate needs a person first: a commit on the way names a step for a person, the candidate does not contain the commit the installation stands on, or that commit is unknown | do the step, then `ownci standing done -commit <sha> -note <what was done>`; the reason names each commit |
+| `stopped` | a step was not green, its run died, or a person stopped it. No later candidate is taken | read the log and the installation, then `ownci standing resume -stands-on <the candidate it runs> -reason <why it may go on>` |
+
+A red gate stops the following as a red update does. The installation then stands on that candidate, and the record says so. So does a set-up step that failed or a disk that was full: other workflows are played again after these, this one never. A record that cannot be written starts nothing (`STOP: the record ... cannot be written` in `follow.log`): make room, then read `show`.
+
+**A change that needs a hand.** A pull request whose change needs a person before or after the upgrade says so in its text, one line per step: `Hand-Step: <what to do>`. In doubt the update is held: the words "hand step" hold it wherever and however they are written (in a list, a checkbox, a table, backticks, a sentence), and so do a text on what to do before or after an upgrade, update, roll-out, release or deployment, manual steps and upgrade notes. A line that says `Hand-Step: none` and nothing else clears such a text, but never a step that is named. A hold costs one look and `ownci standing done`. The text of the pull request and the message of its commit are both read, for every commit between the two candidates. When GitHub does not give the text, nothing starts and the next poll asks again.
+
+**Begin** (once per installation, on the machine of the release chains):
+
+1. The installation has completed its cutover and runs a staged candidate. The parent of the installation runs the Job of the gate (`execution: parent`).
+2. Put its three kubeconfigs, base64, into `/dev/shm/ownci-train/standing/` as `kubeconfig-a`, `kubeconfig-b` and `parent-kubeconfig` (folder 0700, files 0600, root). The parent's is the scoped login of the gate (the ServiceAccount `acceptance-gate/gate`), never an administrator's. These three stay as long as the following lasts, and every job of that machine could read them, as it could any file there: when the following ends for good, `shred -u` them. The copies of a run are in memory too and are shredded after each job. The three are in memory: after a restart of the machine put them there again, otherwise the next step does not start ("is missing") and the following stops.
+3. `ownci standing begin -env <label> -candidate <the candidate it runs>`.
+
+**Before anybody else changes that installation** (a flight that wipes it, an upgrade by hand): `ownci standing stop -reason <why>`, and wait until `show` says `stopped`. A dispatch of `foundation-gate-standing.yaml` by hand is refused until then, and while another run holds the lock. After a new installation: stop, then `begin` with the candidate it was created from.
+
 ## §1 — Fresh provisioning
 
 > **⚠ ALTERNATE-PROVIDER PATH (Hetzner).** The canonical provisioning substrate is **Huawei kom4dc — see [§0](#0--provisioning-on-huawei-kom4dc-canonical-substrate)**, whose protect-list, quota gates, pre-fire sequence, and fire-cadence cap are mandatory for every live fire. This section documents the Hetzner wizard path and is retained for the alternate-provider case only. Do NOT execute these mechanics against the Huawei estate.
@@ -622,7 +652,7 @@ flowchart TD
 
 A fresh install from this tree runs Flux **2.8.8** from the start: cloud-init applies the v2.8.8 `install.yaml` and bp-flux carries the `flux2` chart 2.18.4 (appVersion 2.8.8). Flux 2.8 no longer serves the API versions `v1beta2` and `v2beta2`, so a Sovereign installed on Flux 2.4.0 moves in place **through 2.7, never straight to 2.8** (Flux's upgrade procedure for 2.7 and later). Flux 2.8 needs Kubernetes 1.33 or newer; the 2.10 line needs 1.35 and is not reached from this tree (`docs/ledger/plan/found/CTL-620.md`).
 
-**Move Flux before the Sovereign takes a kit of this tree.** The kit does not move Flux: a Sovereign installed on Flux 2.4.0 keeps that release's HelmRelease definition until a person has done these steps. The definition of Flux 2.4.0 does not declare a field that six slots of the kit use: `spec.healthCheckExprs` (`16`, `16a`, `16c` and `16d`), `spec.install.strategy` and `spec.upgrade.strategy` (`27`), and `readyExpr` in `spec.dependsOn` (`81`). That definition refuses such an object in the server-side apply, and one refused object holds back the whole kit, so the Sovereign takes no change from it until step 5. No other slot needs a field that the definition of Flux 2.4.0 lacks; `tests/e2e/bootstrap-kit/helmrelease_definition_test.go` checks every HelmRelease of the kit against both definitions.
+**Move Flux before the Sovereign takes a kit of this tree.** The kit does not move Flux: a Sovereign installed on Flux 2.4.0 keeps that release's HelmRelease definition until a person has done these steps. The definition of Flux 2.4.0 does not declare a field that seven slots of the kit use: `spec.healthCheckExprs` (`16`, `16a`, `16c` and `16d`), `spec.install.strategy` (`27`) and `spec.upgrade.strategy` (`19` and `27`), and `readyExpr` in `spec.dependsOn` (`81`). That definition refuses such an object in the server-side apply, and one refused object holds back the whole kit, so the Sovereign takes no change from it until step 5. No other slot needs a field that the definition of Flux 2.4.0 lacks; `tests/e2e/bootstrap-kit/helmrelease_definition_test.go` checks every HelmRelease of the kit against both definitions.
 
 1. **Check and record.** `kubectl version` shows a server of 1.33 or newer. No manifest in Git uses a removed version: `git grep -l -E 'toolkit\.fluxcd\.io/v(1beta[12]|2beta[12])' -- clusters platform products ':(exclude,glob)**/tests/**' ':(exclude,glob)**/testdata/**'` lists no manifest (CTL-040 moved them; test fixtures are left out). Record the releases: `helm ls -A -a -o json > /dev/shm/flux-before.json`.
 2. **Hold bp-flux** so helm-controller does not apply the old chart while the controllers move: `flux suspend helmrelease bp-flux -n flux-system`.
@@ -1209,7 +1239,15 @@ The command does nothing unless `--confirm-fqdn` is the `sovereign_fqdn` of the 
 
 It destroys every further cloud first and the first cloud last. In each it destroys the units in the reverse order of `spec.bootstrapUnits` of that pack's `pack.yaml`, then the base, and it prints each `tofu destroy` log on its standard error. It writes one JSON line with `result` and `evidence` on its standard output. It destroys only what the states hold: a disk, balancer or EIP that the Sovereign made at run time stays in the cloud unless step 3 released it. Every resource of the first cloud whose `bucket` is the state bucket (the bucket and its settings) is taken out of the state (`tofu state rm`) and not destroyed. A bucket of the same name in a further cloud is another bucket and is destroyed. The canary's state is not destroyed either: its one `terraform_data` makes nothing in a cloud, and step 2 leaves the canary, which is no day-2 claim. The bucket holds the state of the destroy, and it stays: delete it at the cloud once nothing more is needed from it. The command exits non-zero on a refusal and on a destroy that fails. Run it again after a fix: a destroyed state holds no resources and is skipped.
 
-`scripts/sovereign-lifecycle.sh wipe <deployment id> <fqdn> <decommission flags>` does the same from the lifecycle, and only step 5: do steps 1 to 4 first. It sends the parent's wipe first. On the answer 409 `released`, it runs `sovereign-ops decommission` with the flags that follow the FQDN and `--confirm-fqdn <fqdn>` last; `SOVEREIGN_OPS` names the binary, and the default is the one on the `PATH`. It exits 5 when the decommission destroyed every state, and 6 when it refused or stopped, also when it can neither destroy a further cloud nor see it destroyed. The parent records no wipe of a released Sovereign.
+`scripts/sovereign-lifecycle.sh wipe <deployment id> <fqdn> <decommission flags>` does the same from the lifecycle, and only step 5: do steps 1 to 4 first. It sends the parent's wipe first. On the answer 409 `released`, it reads the parent's record of the deployment and stops with exit 1, before anything is destroyed, when that record is of another Sovereign than `<fqdn>` or cannot be read. Then it runs `sovereign-ops decommission` with the flags that follow the FQDN and `--confirm-fqdn <fqdn>` last; `SOVEREIGN_OPS` names the binary, and the default is the one on the `PATH`. It exits 5 when the decommission destroyed every state and the parent took the report of it, and 6 when it refused or stopped, also when it can neither destroy a further cloud nor see it destroyed. The parent records no wipe of a released Sovereign.
+
+**The report frees the cloud key.** The parent counts the key of a released Sovereign as taken until it is told that the Sovereign is gone; then it takes the key's fingerprint off its record and writes `credentialFreedAt`. The script sends that report itself, only after a decommission that ended well. Exit 7 says that the Sovereign is destroyed but the parent did not take the report. Repeat it alone, and send it by hand also after step 5 without the script, or when the Sovereign was removed in another way:
+
+```sh
+scripts/sovereign-lifecycle.sh decommissioned <deployment id> <fqdn>
+```
+
+Only the owner of the record and a sovereign-admin of the parent may do it (`POST /api/v1/deployments/{id}/decommissioned`; anybody else gets a 404). Send it only when nothing of that Sovereign runs any more: the parent cannot see that, and the next Sovereign that gets the key may replace and end it. A report cannot be taken back. `<fqdn>` is the Sovereign that is gone, sent as the header `X-Confirm-Sovereign-FQDN`: when it is missing or is not the one of the record, the answer is 412 `confirm-fqdn-required` and nothing is freed. Each call is one audit event, a repeat changes nothing, and a Sovereign that is not released answers 409 `not-released`.
 
 ### 2.18 Restore OpenBao
 
@@ -1500,7 +1538,7 @@ Status: the move is not available by these steps yet, because step 2 has no rout
 
 1. *ownership-pivot* writes the first key to `secret/catalyst/cloud/<provider>/sovereign` with `origin: creation`, unless a key is there already. It probes the key and goes on. A key found there that the cloud refuses is set aside at `.../sovereign-set-aside`, the notice `cloudKey.notice` with the reason `new-key-refused` is written, and the first key is taken. When the cloud refuses the first key too, the step fails with the cloud's answer and writes `ownerKeyRequest`: the cutover card then shows the form for a key. The card shows it only while `ownership-pivot` is the step that failed. Enter one that the cloud accepts; that starts the step again. The route answers `not-requested` while no request stands.
 2. *credential-revoke* in mode supplied moves nothing and ends nothing. It proves that the cloud accepts the own key, that the plan gate passed with it, and that the bring-up Secret of every region holds the own key or the first one. When the two differ, `cloudKey.state` reads `replacing`. When the cloud no longer accepts the own key, the step fails and writes `ownerKeyRequest` as well. The card shows no form yet: the engine's next run takes ownership-pivot again, and that step plans with a key that works, or fails itself, and then the form is there. The same happens when a key was written after the plan: *parent-release* stops until ownership-pivot has planned with it.
-3. *release-call* is made only when the custody bundle holds the state file of every cloud of the Sovereign, and ownership-pivot has moved each of them into the Sovereign's own bucket and planned it there. A cloud that is not taken over stops the step with the name of its group, `r<n>`, and sets `pivotOwed` in the status ConfigMap: the engine's next run takes ownership-pivot again by itself, also when it had ended well. When the call is made, `release.clouds` names each cloud the parent let go of. The parent erases nothing and answers 409 `state-not-held` unless the call names each state it has, of every cloud, with the same lineage and a serial that is not lower. A `sovereign-ops` from before this rule names the first cloud's only, so a Sovereign on two clouds needs the newer image first. The parent then compares the key with its own operator credential and with its other deployments, saves the result, and then purges every working directory of the deployment.
+3. *release-call* is made only when the custody bundle holds the state file of every cloud of the Sovereign, and ownership-pivot has moved each of them into the Sovereign's own bucket and planned it there. Right before the call the step reads every state once more from that bucket: each must be there, be of the bundle's lineage and not be older than the bundle's. A cloud that is not taken over stops the step with the name of its group, `r<n>`, a state that is missing or older, or a bundle the parent has sent since, with the name of the state; each sets `pivotOwed` in the status ConfigMap: the engine's next run takes ownership-pivot again by itself, also when it had ended well. When the call is made, `release.clouds` names each cloud the parent let go of. The parent erases nothing and answers 409 `state-not-held` unless the call names each state it has, of every cloud, with the same lineage and a serial that is not lower. A `sovereign-ops` from before this rule names the first cloud's only, so a Sovereign on two clouds needs the newer image first. The parent then compares the key with its own operator credential and with its other deployments, saves the result, and then purges every working directory of the deployment.
 4. *custody-proof* asks for an empty custody report. It no longer asks that the cloud refuses the first key.
 
 A Sovereign that an earlier release left waiting (`ownerWait` in the status ConfigMap `catalyst/self-sovereign-cutover-status`) goes on by itself: the next run of the step removes the wait. The engine looks every few minutes. On a Sovereign whose catalyst-api has `CATALYST_FIRE_CUTOVER_ON_HANDOVER=false`, start it with `POST /api/v1/sovereign/cutover/start`.
@@ -1534,7 +1572,7 @@ The step compares each state in the bucket with the one it was handed. Where the
 
 **The mark of the key.** `cloudCredentialShared` of the create request says whether something else uses the cloud key. Absent means `true`. Only `false`, together with the fingerprint of the same key, lets a later run end the key, so say `false` only for a key made for this one Sovereign. Every request that creates a test installation says `true`. The parent turns `false` into `true` when it uses the key itself or when another deployment has it. `cloudKey.shared` in the status ConfigMap shows the mark. A key once found shared stays on the list `secret/catalyst/cloud/<provider>/sovereign-shared`; nothing removes an entry. A deleted record whose key the parent could not read counts as a possible user of every key of that cloud: from then on this parent turns each `false` for that cloud into `true`, for good, and no command removes such an entry. That is the safe side; its price is that new Sovereigns of this parent on that cloud keep their first key.
 
-**A create that answers 409 `cloud-key-in-use`.** The key was promised to another Sovereign alone, or that Sovereign's record was deleted without a wipe. Use another key. A wipe that ended well frees the key; deleting the record does not, because the Sovereign may still run, and the parent's own clean-up of a record does not either. The decommission of a released Sovereign does not free its key yet.
+**A create that answers 409 `cloud-key-in-use`.** The key was promised to another Sovereign alone, or that Sovereign's record was deleted without a wipe. Use another key. A wipe that ended well frees the key; deleting the record does not, because the Sovereign may still run, and the parent's own clean-up of a record does not either. The key of a released Sovereign is free once its decommission is reported to the parent (section 2.17): `scripts/sovereign-lifecycle.sh wipe` does it, or `scripts/sovereign-lifecycle.sh decommissioned <deployment id> <fqdn>` by hand.
 
 **Mode minted.** Before parent-release revokes the bootstrap key, credential-revoke takes four steps:
 
@@ -2054,6 +2092,186 @@ Alert `EventOutboxStandsStill`. An event that a service wrote with its own chang
 4. Never delete the row and never set `published_at` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign.
 5. The proof: the query of step 1 returns no row, and the alert ends by itself.
 
+### 2.42 Upgrading two regions to the login per namespace
+
+From the release that brings it on, the store of a region takes a shared value from another region only with a token that names the namespace it comes from (`docs/SECURITY.md` section 5.5). A region of an earlier release sends a token without that name. So the order decides whether the shared values keep flowing during the upgrade:
+
+| Which region has the release | What happens to a push of the region that writes |
+|---|---|
+| The writing region alone | It goes on: a store of the earlier release takes the new token |
+| The other region alone | It is refused and External Secrets repeats it. The values that are there stay readable, but a value that changes meanwhile does not arrive |
+| Both | It goes on, each namespace to its own values |
+
+The region that writes first is the primary region: the one whose `SOVEREIGN_REGION_ROLE` is `primary` and whose shared databases take the writes. While a failover stands, those are two regions: end it first (§6).
+
+1. **Upgrade the region that writes first.** Name it in the request: `"region": "primary"` in the candidate form of `PUT /api/v1/sovereign/release`. Without `region` that form moves the other regions first, which is the wrong order here. The version form moves every region in one commit and has no order: the pushes then wait until both regions have the release and go on by themselves.
+2. **Wait until its namespaces have their login.** In that region:
+   ```
+   kubectl -n flux-system get helmreleases bp-openbao bp-external-secrets-stores
+   kubectl get clusterexternalsecrets openbao-peer-push-token -o jsonpath='{.status.conditions}{"\n"}{.status.failedNamespaces}{"\n"}'
+   kubectl get externalsecrets -A --field-selector metadata.name=openbao-peer-push-token
+   ```
+   Both releases are Ready, no namespace is listed as failed, and each line of the last read is Ready.
+3. **Upgrade the other region**, with its name as `region`. Its store applies the new rule within some minutes of its release `bp-openbao` being Ready. Until it has the release, the few entries that this region itself writes into the first one (its `db-region-view`) are refused there; they follow by themselves.
+4. **Read every shared entry.** In both regions:
+   ```
+   kubectl get pushsecrets -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,STORES:.spec.secretStoreRefs[*].name,READY:.status.conditions[?(@.type=="Ready")].status,REFRESHED:.status.refreshTime'
+   kubectl get externalsecrets -A
+   ```
+   An entry is shared when `STORES` names a `vault-<other region>`. Each one is `True` **and** its `REFRESHED` is later than the end of step 3: an entry refreshes once an hour, and until then `True` still speaks of the push before the upgrade. Every ExternalSecret of both regions is Ready.
+
+**No failover until both regions have the release and every shared entry is ready.** Do not start a planned move of a primary between step 1 and the end of step 4: the region that takes over would begin to write with the earlier token into a store that refuses it, and a value that has not arrived yet would be missing there. When the writing region is lost in that time, the other one takes over with the values it holds; bring it to the release before the lost region returns.
+
+**An entry that stays not Ready.** `kubectl -n <namespace> describe pushsecret <name>` gives the store's words. `permission denied` in the hour after the upgrade: the region that writes does not have the release yet, or the login there is from before it; it is renewed every 15 minutes. When the Secret `openbao-peer-push-token` is missing in the namespace, the namespace is neither one of an Organization (label `openova.io/organization`) nor listed in `peerStores.pushNamespaces` of `bp-external-secrets-stores`. An empty list there serves the namespaces of the Organizations alone.
+
+### 2.43 The registry does not come up after its upgrade
+
+Pulls and pushes answer 503 long after an upgrade of Harbor, and `harbor-core` does not get ready. The first new core that starts changes the database one way (from schema 171 to 190 for 2.14 to 2.16). **The older version does not start on the changed database:** its log ends with `no migration found for version 190`. So neither a rollback of the release alone nor a restart brings the old registry back. The way back is the copy of the database that the upgrade took before it changed anything ([the Harbor Blueprint](../platform/harbor/README.md), "Upgrade of an installed registry").
+
+**What the engine does by itself.** A failed try is made again after 10 minutes, without a last one; the HelmRelease says `retrying after 10m0s`. It never puts the older version back. When the backup itself failed, each try leaves one failed Backup, and the old registry runs on: repair what its `status.error` names, and take no way back. A HelmRelease that is Ready does not prove the registry: the release does not wait for the new core.
+
+**Look before you go back.** Read why the new core stops. The old copies of the core may still answer; do not restart them, they would not come up again.
+
+```
+kubectl -n harbor get pods
+kubectl -n harbor logs deployment/harbor-core --tail=50
+```
+
+- The database or the session store is not reached: repair that. The core starts again by itself and finishes the change.
+- `Dirty database version N. Fix and force version.`, or a fault of the new version that you cannot repair: go back as below. Only when the running database still says `171` and `f` (the query of step 4, in its own Pod), nothing was changed: steps 1, 2, 7, 8, the second block of step 9 and step 10 are enough (`DB` is the NAMESPACE of the record, step 3). Do not leave out that block: the next upgrade within 24 hours would use the old copy again.
+
+**What the way back costs.** All that the registry wrote down after the copy is lost: projects, robots, rules, and the record of each image pushed since. Push those images again. Everyone signs in again. An image that a garbage collection removed since is listed again but cannot be pulled. From step 5 to step 7 the registry answers nobody, and after the cutover it is the only source of images: steps 1 to 4 change nothing and run while the rest of it still answers.
+
+Two regions on one shared database go back together: the change was made for both. Do steps 1, 2, 5, 7 and 10 and the second block of step 9 in each region, and use the earlier of the two records, which may lie in the second region; its copy then belongs to `shared-pg-replica`, and steps 3 and 4 run there. Two regions with a registry each go back one by one.
+
+**Each block can be pasted twice.** `ON_ERROR_STOP=1` ends `psql` at the first statement that fails, and `&&` runs the next command only after one that succeeded. What deletes or renames stands behind the proof of what it relies on. Go to the next step only when the last command ended without an error.
+
+1. Hold the release at once, so that the engine does not go forward again. A `kubectl patch` instead is undone by the kit:
+   ```
+   flux suspend helmrelease bp-harbor -n flux-system
+   ```
+2. Find the revision to go back to: the last one with the old APP VERSION. Note its number. Then see that the old images are still on the nodes, because the registry cannot serve its own: on the node of `harbor-redis-0` the old `redis-photon`, and on one node all of `harbor-core`, `harbor-jobservice`, `registry-photon`, `harbor-registryctl`, `harbor-portal` and `nginx-photon` with the old version. Fetch a missing one now, or carry it over (`ctr -n k8s.io images export` and `import`). Cordon the nodes that lack them.
+   ```
+   helm history harbor -n flux-system
+   crictl images | grep goharbor
+   ```
+3. Read the record and put the copy beside the running database, never over it: the shared database holds other applications too. **Without `recoveryTarget` the restore would repeat the change as well.** `AT` is the time the record was made, after the copy and before the first new core.
+   ```
+   kubectl -n harbor get configmap -l catalyst.openova.io/before-harbor --sort-by=.metadata.creationTimestamp -o custom-columns=BACKUP:.data.backup,NAMESPACE:.data.namespace,CLUSTER:.data.cluster,AT:.metadata.creationTimestamp,FROM:.data.harborFrom,TO:.data.harborTo
+   BACKUP=<backup> DB=<namespace> CLUSTER=<cluster> AT=<at>
+   NODE=$(kubectl -n $DB get pod $(kubectl -n $DB get cluster $CLUSTER -o jsonpath='{.status.currentPrimary}') -o jsonpath='{.spec.nodeName}')
+   kubectl -n $DB get cluster $CLUSTER -o json | jq --arg backup "$BACKUP" --arg at "$AT" --arg node "$NODE" '
+     def given: with_entries(select(.value != null));
+     {apiVersion, kind, metadata: {name: "harbor-before", namespace: .metadata.namespace},
+      spec: ((.spec | {imageName, imagePullSecrets, env, resources, storage, walStorage, projectedVolumeTemplate, serviceAccountTemplate} | given)
+        + {instances: 1, enablePDB: false,
+           postgresql: (.spec.postgresql // {} | {parameters, shared_preload_libraries} | given),
+           affinity: ({nodeSelector: {"kubernetes.io/hostname": $node}, tolerations: .spec.affinity.tolerations} | given),
+           bootstrap: {recovery: {backup: {name: $backup}, recoveryTarget: {targetTime: $at}}}})}' > harbor-before.json
+   kubectl create -f harbor-before.json
+   kubectl -n $DB wait cluster/harbor-before --for=condition=Ready --timeout=30m
+   ```
+   - `recovery ended before configured recovery target was reached` in the log of its Pod: the archive does not reach that time yet. Run `select pg_switch_wal()` on the running database, delete `harbor-before` and create it again.
+   - The archive has a gap after the copy: put `{"targetImmediate": true, "backupID": "<status.backupId of the Backup>"}` in the place of `targetTime`.
+4. See that it is the state of before the change: `171` and `f`. If it says more, the record is of a later try: delete `harbor-before` and do step 3 with the record before it. Then take the registry's database out of it, into a file that only you can read. The file gets its name `registry.dump` only after `pg_restore` has read it to its end:
+   ```
+   umask 077
+   kubectl -n $DB exec harbor-before-1 -c postgres -- psql -d registry -Atc 'select version, dirty from schema_migrations'
+   kubectl -n $DB exec harbor-before-1 -c postgres -- pg_dump --format=custom registry > registry.new &&
+     kubectl -n $DB exec -i harbor-before-1 -c postgres -- pg_restore -f /dev/null < registry.new &&
+     mv registry.new registry.dump && ls -l registry.dump
+   ```
+   Without the line of `ls` at the end there is no whole copy: do not go on to step 5. `could not read from input file: end of file` is a file that was cut short; `pg_restore --list` does not see that. The running database needs room for twice the size of the registry's database, for the second copy and the log of its load; a full volume stops every application on it (`df -h /var/lib/postgresql/data` in its Pod; the size: `select pg_size_pretty(pg_database_size('registry'))`): enlarge the volume first when it has not.
+5. Stop what writes, in every region of the shared database. Note the number of copies that the first line prints; the way out needs it. From here on the registry is down:
+   ```
+   kubectl -n harbor get deployment harbor-core harbor-jobservice
+   kubectl -n harbor scale deployment harbor-core harbor-jobservice --replicas=0
+   kubectl -n harbor wait pod -l 'component in (core,jobservice)' --for=delete --timeout=5m
+   ```
+6. Put the changed database aside under another name and load the file, in the Cluster that takes writes (`W` and `CLUSTER` are in the primary region). Nothing is deleted yet: the database put aside is the way out of a way back that fails.
+   ```
+   W=$(kubectl -n $DB get cluster $CLUSTER -o jsonpath='{.status.currentPrimary}')
+   test -s registry.dump &&
+     kubectl -n $DB exec $W -c postgres -- psql -d postgres -v ON_ERROR_STOP=1 -c "select 1 / (1 - count(*)) as nothing_put_aside_yet from pg_database where datname = 'registry_after'" -c 'alter database registry with allow_connections false' -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'registry'" -c 'alter database registry rename to registry_after' &&
+     kubectl -n $DB exec -i $W -c postgres -- pg_restore --exit-on-error --create -d postgres < registry.dump &&
+     kubectl -n $DB exec $W -c postgres -- psql -d registry -Atc 'select version, dirty from schema_migrations'
+   ```
+   `division by zero`: `registry_after` is there already, an earlier try got this far, and nothing was changed now. Did that try print `171` and `f` at its end? Then go on. Otherwise its load did not end, also when the schema reads 171: run the first command of the way out below, then this step again.
+7. Put the old release back, with the revision of step 2. Helm 3 and Helm 4 both do it, and both copies of the core are started again:
+   ```
+   helm rollback harbor <revision> -n flux-system
+   kubectl -n harbor rollout status deployment/harbor-core --timeout=10m
+   kubectl -n harbor rollout status deployment/harbor-jobservice --timeout=10m
+   ```
+8. The proof: an image that was stored before the upgrade can be pulled, by a node that does not have it or with `crane pull` and an ordinary login, and a new one can be pushed. `bash platform/harbor/tests/upgrade-filled-registry.sh back <state dir>` shows more, where `fill` ran before the upgrade (`HARBOR_URL` and `HARBOR_LOGIN_FILE` as its head says).
+9. Only after the proof, remove what is left over, and uncordon the nodes. The database put aside goes first. The command looks into the running `registry` before it drops the other one, and `division by zero` says that it does not hold the old schema: remove nothing then.
+   ```
+   kubectl -n $DB exec $W -c postgres -- psql -d registry -v ON_ERROR_STOP=1 -c 'select 1 / count(*) as old_schema_is_back from schema_migrations where version = 171 and not dirty' -c 'drop database if exists registry_after'
+   ```
+   When that ended without an error, in every region of the shared database:
+   ```
+   kubectl -n $DB delete clusters.postgresql.cnpg.io harbor-before --ignore-not-found
+   kubectl -n $DB label backups.postgresql.cnpg.io -l catalyst.openova.io/before-harbor catalyst.openova.io/before-harbor-
+   kubectl -n harbor delete configmap -l catalyst.openova.io/before-harbor
+   rm -f registry.dump registry.new harbor-before.json
+   ```
+   The label comes off every Backup, not only off the one you used. An upgrade to the same version within 24 hours would otherwise take a labelled one again instead of a new copy, and the copy of a later try holds the new schema. The Backups themselves stay until their retention ends.
+10. Keep the release held until the kit brings a version of `bp-harbor` that repairs the fault: resumed earlier, the engine upgrades to the same version again. Until then no other change of the kit reaches the registry, and a HelmRelease that was not Ready when it was held keeps those waiting that depend on it. Then: `flux resume helmrelease bp-harbor -n flux-system`.
+
+**The way out**, when step 6 or 7 fails: the changed database is still there. Scale both Deployments to 0 as in step 5. The first command opens the database put aside, which fails when there is none; only then it drops the `registry` of the load and gives the other its name back. Then resume, in each region: the engine goes forward to the new version again.
+
+```
+kubectl -n $DB exec $W -c postgres -- psql -d postgres -v ON_ERROR_STOP=1 -c 'alter database registry_after with allow_connections true' -c 'drop database if exists registry' -c 'alter database registry_after rename to registry'
+```
+```
+flux resume helmrelease bp-harbor -n flux-system
+```
+
+`database "registry_after" does not exist`: step 6 stopped before its rename, or the way out is done already. `registry` is the changed database and nothing was dropped; run only `alter database registry with allow_connections true` in the same way, then resume. `is being accessed by other users`: a core still runs; scale it to 0 and run the command again.
+
+After step 7 the release stands on the old version, and resuming it starts a whole upgrade. Before step 7 the release still says the new one: scale the two Deployments back to the copies they had.
+
+**Times.** The copy may take the upgrade up to 10 minutes; one try of the upgrade ends after 15. Steps 4, 6 and 7 and the way out were rehearsed with the published programs of 2.14.6 and 2.16.0 on a PostgreSQL 16, with a database of 138 MB: the dump took 1 second, step 6 took 2, the old core answered 2 seconds after its start. The return of the release (step 7) was tried on an API server with Helm 3.18 and 4.2: every object was as before the upgrade. The steps have not been walked on an installation yet, so the time of the restore in step 3, and how long the registry is down from step 5 to step 7 there, are not measured.
+
+### 2.44 A machine the Sovereign did not create joins as a worker
+
+An owner's machine, a bare-metal server of another processor architecture for example, works in the cluster as a `MachineWorker` (`docs/adr/0076-a-given-machine-joins-as-a-worker-with-a-secret-that-ends.md`). The machine is enrolled first: it is a Machine of class `host` or `virtual-machine`, reached over SSH, with the platform's login on it.
+
+> **State today:** the machine is read and judged, and its join is refused with the reason `JoinSecretNotAvailable`. A machine gets a join secret made for it alone, which ends within a day, and no part of the platform makes one yet. It never gets the lasting secret of the cluster's own agents, and nobody puts one there by hand.
+
+**Before the order**
+
+- Ubuntu 22.04 or 24.04 with systemd and cgroup v2, `x86_64` or `aarch64`, at least 2 processors, 3500 MiB of memory and 30 GiB free under `/var/lib`, and never a node of another cluster.
+- The machine reaches a server of the cluster on port 6443, the Sovereign's registry, which gives it the installer of K3s as it does to every node, and the release of K3s on `github.com`, which has the program; the nodes and the machine reach each other on the ports of the cluster's network. The platform opens no firewall for it.
+- In a Sovereign of two regions the order stands in the folder of both. Each region has its own SSH authority, and the machine trusts the one of the region it shall work in; the other region says that it cannot log in. A machine that trusts both works in the region that claims it first, and the other says `BelongsToAnotherCluster`.
+
+**Order and remove.** In the console, **Machine operations**, tab **Workers**: add a worker with the name its Node gets and the machine in `machineRef`. The file goes into Git and Flux makes the object. **Remove** there takes the machine out again. Do not delete the object or the Node by hand.
+
+**Which workloads run there.** The Node has the taint `machines.openova.io/joined=true:NoSchedule` and the label `machines.openova.io/joined=<name>`. A workload asks for the machine with both:
+
+```yaml
+nodeSelector: {kubernetes.io/arch: arm64, machines.openova.io/joined: <name>}
+tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSchedule}]
+```
+
+**What the state says** (`kubectl -n catalyst-infra get machineworkers`; the sentence is in the condition `Ready`):
+
+| Phase | Reason | What to do |
+|---|---|---|
+| Refused | `MachineNotFound`, `MachineNotEnrolled`, `MachineNotEligible` | Enrol the machine, or release it from its quarantine. |
+| Refused | `AddressNotAccepted` | The platform checks the address of a given machine before it connects to it. Correct the address of the Machine. |
+| Refused | `MachineTaken`, `NodeNameTaken` | Another worker has this machine, or a Node has this name. Remove one, or choose another name. |
+| Refused | `SystemNotSupported`, `ArchitectureNotSupported`, `ToolsMissing`, `RoomTooSmall`, `BelongsToAnotherCluster`, `ClusterNotReached`, `RegistryNotReached`, `ReleaseNotReached` | The sentence says what was read. Nothing was changed on the machine. It is read again every 30 minutes. |
+| Refused | `RegistryNotLocal`, `JoinSecretNotAvailable` | The Sovereign is not ready to take a machine; nothing on the machine helps. |
+| Checking, Joining | `Running`, `RunFailed`, `MachineBusy` | Wait: a run that broke off is finished by the next one, ten minutes later. |
+| Joining, NotReady | `NodeNotRegistered`, `NodeNotReady`, `NodePartsNotReady`, `NodeOfAnotherMachine` | Read the sentence: it names the parts that are missing. On the machine `journalctl -u k3s-agent`. |
+| Removing | `WorkloadsMoving` | A disruption budget holds the named Pods. Give their Application another replica elsewhere; the removal goes on by itself. |
+| Removing | `RunFailed` | The machine does not answer or a step failed. It is asked again until a run on it says that nothing is left. "A volume is still mounted at" a path, or a path below `/run/cilium` "is still mounted": the agent is stopped and does not start again, no file on that path and no file of K3s was removed; restart the machine, the removal goes on by itself. |
+
+**What a removal does:** the Node takes no new Pods, its Pods are evicted, the agent and every file of the cluster go off the machine, the Node and the join secret are deleted, and last the login of the platform goes. A Pod without a controller is not made again elsewhere, and data on a volume that lives on the machine's own disk goes with it: move it first. Kernel state that only a restart clears, packet-filter rules for example, stays until the machine restarts.
+
+**A machine that never answers again** keeps its `MachineWorker` in Removing; its Node is gone already. When the machine is destroyed, delete its Machine from the source that lists it: the `MachineWorker` then goes, and nothing was read on the machine. When the Machine is deleted while its Node still answers, the Pods move away first, as their disruption budgets allow; then the Node goes, and the files of the cluster and the login of the platform stay on the machine.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
@@ -2228,18 +2446,51 @@ data:
 | `name` | What the consent page shows, 1 to 60 letters, digits, spaces, dots and hyphens. The page adds the owner in brackets |
 | `redirectUri` | One exact `https` address, without a wildcard, a fragment or user information. The Git server returns to no other address |
 | `scopes` | One or more of `openid`, `profile`, `email`, `read:user`, `read:organization`, `read:repository`, `write:repository`, `read:issue`, `write:issue`. A declaration of what the product needs, not a limit: see Consent below |
-| `serviceAccount` | The product's own ServiceAccount, never `default`. It alone reads the id and the secret |
+| `serviceAccount` | The product's own ServiceAccount, never `default`. It alone reads the ids, the secrets and what people allowed the product |
 
 The label alone marks the declaration, whatever its value: `"false"` registers too. To withdraw, remove the label or the ConfigMap.
 
 The organization-controller registers the product at the Git server of every region and keeps the registration equal to the declaration:
 
-- **Id and secret.** Each region has its own client. Its values `client_id` and `client_secret` lie in the secret store of the same region at `mounted/data/<namespace>/sa/<serviceAccount>/git-client-<ConfigMap name>/e1`. The product mounts them with a `SecretProviderClass` and `roleName: workload`, as any other Tier B value ([`SECURITY.md`](SECURITY.md) §3). The values appear after the first pass, so the pod waits for them.
-- **Consent.** The product runs the authorization code flow and sends a PKCE challenge (`S256`) with every request; it asks for the scopes it declared and no others.
+- **One client for each person, in each region.** The controller registers the product once for every person of the Organization, because the Git server can end the grants of a registration but not the grant of one person. `<person>` below is the person's id at the sign-in service (the claim `sub`).
+- **Id and secret.** The values `client_id`, `client_secret` and `region` lie in the secret store of the same region at `mounted/data/<namespace>/sa/<serviceAccount>/git-client-<ConfigMap name>/<person>`. The product reads them when that person presses "Connect": it signs in to the store as its ServiceAccount (role `workload`, token audience `openbao`). The place is absent until the first pass after the person became a member, and for a person who is none.
+- **The grant.** Beside it lies `git-grant-<ConfigMap name>/<person>`, empty until the person connects. It is the one place in the store the product may write, and only by replacing its value: it cannot make such a place, remove one or list them. The product keeps there what the Git server gave it for this person, with the `client_id` it was given to.
+- **Consent.** The product runs the authorization code flow with the client of the signed-in person and sends a PKCE challenge (`S256`) and a `state` bound to that person's session with every request; it asks for the scopes it declared and no others. Before it keeps a grant it asks the Git server whose it is, and drops it when that account's sign-in id is not the person's.
+- **Renewal.** The product renews a grant by itself with the refresh token, before the access token ends, and writes the new value to the same place. A refusal of the store or of the Git server means that the grant has ended: the product drops what it holds and shows the person "Connect".
+- **Disconnect.** The product writes the annotation `end-grant.git.openova.io/<person>` on its own ConfigMap, with the `client_id` of that person as value (several with a space between them). The product names the client of the region it runs in, the only one it can read; the controller ends that person's registrations for this declaration in every region, so that no older consent works again after a change of the region. In each region it removes both places of the person from the store and deletes the registration at the Git server, and with it the grant and every token of it; then it registers a new client for a later "Connect". An id is carried out once; the annotation may stay. The product's release gives its ServiceAccount a Role with `get` and `patch` on this one ConfigMap by name and no other right, and its chart leaves these annotations as they are. A Role cannot be limited to a field: with `patch` the product can also change its own `client.json`, and the controller judges that change like any other. A region whose Git server or store does not answer is ended when it answers again; the others do not wait for it. Until then the Git server of the named client lists an application `Disconnected: <namespace>/<ConfigMap name>/<person>`. It has no usable redirect and only keeps the request; the controller removes it when every region has carried the request out, so leave it there. The controller registers nothing new beside a client it could not end.
+- **The end of the membership** does the same for that person, without the product. An Organization whose object is gone has no members: everybody's registrations for its products end. A member list that cannot be read ends nobody.
+- **Another region.** Each region's Git server knows only its own clients and grants. After a change of the region the product finds another `region` and `client_id` than it kept, asks the person to connect again and says why: the product now runs in another region, whose Git server does not know the earlier consent.
 - **What a consent gives.** The person's whole right at the Git server, writing included, whatever scopes the product declared; for an administrator that is the administrator's right. The Git server the platform ships (Gitea 1.22.3) keeps no scopes with a registration and does not enforce those of a request, so the scopes are only a declaration until a Git server version that enforces them is in use. A product tells the person so before it sends them to the consent, never presents a `read:` scope as a limit, and keeps the token as it would keep that person's password.
-- **A changed declaration** changes the registration and gives it a new secret. The product reads the mounted file at each use, or restarts when it changes.
-- **A removed ConfigMap** takes the secret and the registration away in every region, and with the registration the grants people gave. The controller removes nothing while it cannot read the declarations of every region.
-- **A wrong declaration** is refused with an Event `GitClientRefused` on the ConfigMap that names the reason (`kubectl describe configmap <name>`). An earlier correct registration stays. The regions must declare the same client; while they differ, during an upgrade, the reason says so, and a change in either region starts the next pass. A region that cannot be read is not compared: the declaration of the regions that were read then applies in every region, and a difference is refused once that region answers. The cluster drops an Event after its usual time; the controller's log line `git client refused` keeps the reason.
+- **A changed declaration** changes the registrations and gives each a new secret; the grants stay. The product reads the client from the store before each renewal. Another `serviceAccount` is another owner: the registrations end and people connect again.
+- **A removed ConfigMap** takes the secrets, the registrations and the grants people gave away in every region. The controller removes nothing while it cannot read the declarations of every region.
+- **A wrong declaration** is refused with an Event `GitClientRefused` on the ConfigMap that names the reason (`kubectl describe configmap <name>`). The earlier correct registration of a member stays; "Disconnect" and the end of a membership are carried out all the same. The regions must declare the same client; while they differ, during an upgrade, the reason says so, and a change in either region starts the next pass. A region that cannot be read is not compared: the declaration of the regions that were read then applies in every region, and a difference is refused once that region answers. The cluster drops an Event after its usual time; the controller's log line `git client refused` keeps the reason.
+
+### 3.4c The people of an Organization at its Git server
+
+Every person of an Organization (`spec.owners`) is a member at the Git server and finds the repository `work` there. The organization-controller keeps both; there is no step by hand. A person needs no account first: the controller makes it, bound to the person's sign-in, so the first sign-in opens it as a member.
+
+| Role | Team | Code, issues, pull requests of `work` | Releases, wiki, projects of `work` |
+|---|---|---|---|
+| `owner`, `admin` | `administrators` | write | write |
+| `developer` | `developers` | write | read |
+| `viewer` | `viewers` | read | read |
+
+- **What stays closed.** `catalyst-tenant`, the repository of the desired state: people change it through the platform. Nobody gets the administrator's right on a repository, so the settings of `work` (members, protected branches, webhooks) are the platform's.
+- **A changed role** moves the person to the other team. **A person who leaves** the list is out of the Organization at the Git server, and so out of `work`, at the next pass that reaches this step; the change of the list starts one. An owner whose address is not verified, or a fault of the Organization's own realm, does not hold this up. The step otherwise comes after the identity, the desired state and the Flux steps: while the Organization reports another fault in one of them, a person who left still has access. Repair that fault first, or take the person out at the Git server. A person added by hand at the Git server is taken out too. The accounts of the platform itself are never touched. A fork or a clone a person made of `work` stays with that person.
+- **A deleted Organization.** Its people leave the Git server and `work` is deleted, in every region, before the name can be used again. **There is no way back: copy what must be kept before the deletion.** When a region does not answer, the Organization stays in deletion and its condition `Deleting` says `GitAccessNotClosed` with the region and the fault; the controller tries again by itself, at growing intervals.
+- **An empty list** removes nobody, and so does a list that cannot be read: name at least one owner.
+- **Two regions.** People work at the Git server of the region that writes. The repositories are copied to the other region; **issues and pull requests are not** ([ADR-0027](adr/0027-region-loss-contract.md)). When the first region is lost, they are lost with it. The first page of `work` says so.
+
+The condition `GitMembersReady` of the Organization says how it stands (`kubectl describe organization <name>`):
+
+| Reason | Meaning | What to do |
+|---|---|---|
+| `GitMembersSynced` | The members are the member list, and nobody else | Nothing |
+| `GitMembersIncomplete` | The message names each person who is not a member yet, or a region that does not answer | The person verifies the address, or the account that holds it at the Git server is renamed or removed by the administrator (also when the person's identity was made anew and the account is still bound to the old one). The controller looks again within ten minutes |
+| `GitMembersFailed` | A call to the Git server or to the identity service failed; the message is its answer | Repair what the message names; the controller tries again by itself |
+| `NoMembersNamed` | The member list is empty | Name at least one owner |
+
+A message that says the sign-in source is not there yet, long after the installation: compare the id of the source (Site Administration, Authentication Sources) with the chart value `controllers.organization.giteaSignInSourceId`, 1 by default.
 
 ### 3.5 Dependencies
 
@@ -4361,8 +4612,7 @@ A cluster provisioned before the trust-root changes (the mothership, or any kept
 4. new server and agent join values;
 5. the static seal key on the control-plane nodes, OpenBao 2.7 with a seal migration, a new recovery key encrypted to the sovereign-admin's OpenPGP key and proved by OpenBao's verification, the old root token revoked (and the revocation proved) before its Secret goes, and the Secrets of the old trust root deleted;
 6. the new values written into the tofu state (`tofu import` with a placeholder id, then `tofu state pull`, the value set in the pulled state, `tofu state push -` from stdin: no value is an argument; `bcrypt_hash` is set to null), then the local copies shredded;
-7. the Keycloak client-secret salt (with `-final-region`); the salt in force before it stays in `<work dir>/<region>-keycloak-salt-old` until sign-on is verified;
-8. the check of `check-live-trust-root`, and every ExternalSecret synced.
+7. the check of `check-live-trust-root`, and every ExternalSecret synced.
 
 **Before the first run**: k3s v1.33.10 or later on every node (SOV-721); the tofu working directory initialised with the new module; a work directory of mode 0700 on the sovereign-admin's machine; the rendered seal-config ConfigMap of the OpenBao chart as `-policy-file`; the sovereign-admin's OpenPGP public key, binary in base64, as `-recovery-pgp-key`.
 
@@ -4376,7 +4626,7 @@ go run ./cmd/sec-migrate-existing-sovereign -kubeconfig <file> -context <region 
   -policy-file <file> -recovery-pgp-key <file> -dry-run
 ```
 
-Then the same command without `-dry-run`. Exit status 0 is done, 1 a failure (run again after the cause is repaired; finished steps are skipped), 2 a refused command line, 3 a pause that names what the sovereign-admin does next: deliver the new OpenBao chart; decrypt the new recovery key (`jq -r '.keys_base64[0]' <region>-recovery-keys.json | base64 -d | gpg -d > <region>-recovery-key`, mode 0600) and run again, which presents it to OpenBao's verification; or sign on through every Keycloak client and run again with `-sign-on-verified`, or with `-sign-on-failed` to put the salt before the step back without an etcd restore. Run each region in turn without `-final-region`; while one region waits for its recovery key, the other regions may be migrated. `-final-region` goes only to the region that finishes last, after every other region of the cluster has finished: that region writes the salt into the tofu state and then shreds `<work dir>/keycloak-salt`, the salt file the regions share, so a run that carries `-final-region` is refused before it changes anything while another region has not finished (a region that waits for its recovery key has not finished), and the refusal names those regions. A region that never ran has no state in the work directory, so the run cannot refuse on its account: run every other region to its end first. A second run of a finished region changes nothing. A run lost at any point of the recovery-key rotation is run again: OpenBao keeps the recovery key in force until the verification, so the run either verifies the key in custody, starts the rotation again, or proves that the key in custody is the one in force. SIGINT or SIGTERM releases the lock of the work directory and ends the run with exit status 130. No secret value is printed: every value the run reads or makes is redacted from its output and errors.
+Then the same command without `-dry-run`. Exit status 0 is done, 1 a failure (run again after the cause is repaired; finished steps are skipped), 2 a refused command line, 3 a pause that names what the sovereign-admin does next: deliver the new OpenBao chart; or decrypt the new recovery key (`jq -r '.keys_base64[0]' <region>-recovery-keys.json | base64 -d | gpg -d > <region>-recovery-key`, mode 0600) and run again, which presents it to OpenBao's verification. Run each region in turn; while one region waits for its recovery key, the other regions may be migrated. A second run of a finished region changes nothing. A run lost at any point of the recovery-key rotation is run again: OpenBao keeps the recovery key in force until the verification, so the run either verifies the key in custody, starts the rotation again, or proves that the key in custody is the one in force. SIGINT or SIGTERM releases the lock of the work directory and ends the run with exit status 130. No secret value is printed: every value the run reads or makes is redacted from its output and errors.
 
 **Points of no return**, in step order (each one is final once its step is done):
 
@@ -4385,9 +4635,7 @@ Then the same command without `-dry-run`. Exit status 0 is done, 1 a failure (ru
 3. step 5, the seal migration: the old unseal keys no longer unseal; the way back is the raft snapshot of step 1;
 4. step 5, the recovery-key verification: the old recovery key stops at that moment, and `<region>-recovery-keys.json` holds the only copy of the new one;
 5. step 5, the revocation of the old root token: final; a new root token is made from the recovery key through OpenBao's `sys/generate-root`;
-6. step 5, the deletion of the Secrets of the old trust root, and step 6, the shred of the local copies: the values exist only in the snapshots of step 1 and in the tofu state;
-7. step 7, `-sign-on-verified`: the salt before the step is shredded; until then `-sign-on-failed` puts it back;
-8. step 7 of the region that carries `-final-region`, with `-sign-on-verified`: the shared salt file `<work dir>/keycloak-salt` is shredded, and no region can take its salt step after it; that is why the run refuses `-final-region` while another region of the cluster has not finished, one that waits for its recovery key included.
+6. step 5, the deletion of the Secrets of the old trust root, and step 6, the shred of the local copies: the values exist only in the snapshots of step 1 and in the tofu state.
 
 **Check**, at any time, read only: `go run ./cmd/check-live-trust-root [-node-exec "ssh -l root" -node-exec-quote] <kubeconfig> [context ...]` checks the current context, or each context named, and exits 1 while one is not migrated.
 

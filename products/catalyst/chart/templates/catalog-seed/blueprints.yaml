@@ -930,6 +930,187 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-cinova
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  class: application
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: Cinova
+    summary: The service behind a mobile app for discovering films and series, with search in plain language.
+    tags: [cinova, films, series, discovery, mobile]
+  requires:
+  - capability: postgres
+    contract: v1
+    alias: db
+  depends:
+  - blueprint: bp-valkey-instance
+  - blueprint: bp-axon
+  manifests:
+    chart: bp-cinova
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-cinova
+    version: 0.1.0
+  topology:
+    supported: [singleton]
+    defaults:
+      single-region: singleton
+      multi-region: singleton
+  endpoints:
+  - name: api
+    hostnameTemplate: "{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}"
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+  multiInstance:
+    enabled: false
+  configSchema:
+    type: object
+    additionalProperties: false
+    required: [cache]
+    properties:
+      bindings:
+        type: object
+        description: Written by the application controller from the bound capabilities.
+        x-catalyst-ui-hint: hidden
+      cache:
+        type: object
+        additionalProperties: false
+        required: [instance]
+        properties:
+          instance:
+            type: string
+            pattern: ^[a-z0-9]([-a-z0-9]{0,43}[a-z0-9])?$
+            description: "The cache: the release name of a Valkey (bp-valkey-instance, profile cache) that runs in the namespace of this Application, for example films-cache-rtz-a for the Application films-cache. Order it first."
+      modelKey:
+        type: object
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            default: false
+            description: "Use the Organization's key cinova of the model gateway, once it is stored: chat, search in plain language and the job enrich."
+      models:
+        type: object
+        additionalProperties: false
+        properties:
+          chat:
+            type: string
+            minLength: 1
+            default: agent-fast
+            description: Model gateway alias for the chat.
+          search:
+            type: string
+            minLength: 1
+            default: agent-fast
+            description: Model gateway alias that reads a search in plain language.
+          enrichment:
+            type: string
+            minLength: 1
+            default: agent-default
+            description: Model gateway alias for the nightly enrichment.
+          maxConcurrent:
+            type: integer
+            minimum: 1
+            maximum: 4
+            default: 1
+            description: How many calls of a model the API runs at once.
+      credentials:
+        type: object
+        additionalProperties: false
+        properties:
+          tmdb:
+            type: object
+            additionalProperties: false
+            properties:
+              enabled:
+                type: boolean
+                default: false
+                description: "Use the credential tmdb-api-key, once it is stored: the jobs delta and full, and the job notify, which sends the push messages."
+          youtube:
+            type: object
+            additionalProperties: false
+            properties:
+              enabled:
+                type: boolean
+                default: false
+                description: "Use the credential youtube-api-key, once it is stored: the job vertical-trailers, which fills Reels."
+          expo:
+            type: object
+            additionalProperties: false
+            properties:
+              enabled:
+                type: boolean
+                default: false
+                description: Use the credential expo-access-token, once it is stored. The job notify needs it only if the Expo account asks for one.
+      ingestion:
+        type: object
+        additionalProperties: false
+        properties:
+          jobs:
+            type: object
+            additionalProperties: false
+            properties:
+              delta:
+                type: object
+                additionalProperties: false
+                properties:
+                  schedule:
+                    type: string
+                    pattern: ^(\*|[1-5]?[0-9]) (\*|1?[0-9]|2[0-3]) (\*|[1-9]|[12][0-9]|3[01]) (\*|[1-9]|1[0-2]) (\*|[0-6])$
+                    default: 0 2 * * *
+                    description: The nightly load of new and popular titles. Minute, hour, day, month and day of the week in UTC, each a number or *.
+              enrich:
+                type: object
+                additionalProperties: false
+                properties:
+                  schedule:
+                    type: string
+                    pattern: ^(\*|[1-5]?[0-9]) (\*|1?[0-9]|2[0-3]) (\*|[1-9]|[12][0-9]|3[01]) (\*|[1-9]|1[0-2]) (\*|[0-6])$
+                    default: 0 6 * * *
+                    description: The nightly texts by the model. Minute, hour, day, month and day of the week in UTC, each a number or *.
+              full:
+                type: object
+                additionalProperties: false
+                properties:
+                  schedule:
+                    type: string
+                    pattern: ^(\*|[1-5]?[0-9]) (\*|1?[0-9]|2[0-3]) (\*|[1-9]|[12][0-9]|3[01]) (\*|[1-9]|1[0-2]) (\*|[0-6])$
+                    default: 0 5 * * 0
+                    description: The weekly load of every title, which takes hours. Minute, hour, day, month and day of the week in UTC, each a number or *.
+              notify:
+                type: object
+                additionalProperties: false
+                properties:
+                  schedule:
+                    type: string
+                    pattern: ^(\*|[1-5]?[0-9]) (\*|1?[0-9]|2[0-3]) (\*|[1-9]|[12][0-9]|3[01]) (\*|[1-9]|1[0-2]) (\*|[0-6])$
+                    default: 0 17 * * *
+                    description: The daily push messages. Minute, hour, day, month and day of the week in UTC, each a number or *.
+              vertical-trailers:
+                type: object
+                additionalProperties: false
+                properties:
+                  schedule:
+                    type: string
+                    pattern: ^(\*|[1-5]?[0-9]) (\*|1?[0-9]|2[0-3]) (\*|[1-9]|[12][0-9]|3[01]) (\*|[1-9]|1[0-2]) (\*|[0-6])$
+                    default: 30 8 * * *
+                    description: The daily search for portrait trailers. Minute, hour, day, month and day of the week in UTC, each a number or *.
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-cluster-autoscaler-hcloud
   labels:
     catalyst.openova.io/managed-by: catalog-seed
@@ -2525,6 +2706,507 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-iogrid
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  class: application
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: ioGrid
+    summary: A network of home machines that share bandwidth and compute, with a website for providers and customers. Removing it also deletes its databases when they are on the server that the cloud runs (bp-postgres-managed).
+    description: The control plane of ioGrid. Owners of home machines share idle bandwidth and compute and see every byte that passes; customers use it for a consumer VPN, and later for a residential proxy and for iOS builds. The item brings the website, the console of the administrators, the public API that machines and customers call, accounts, metering and abuse checks. The machines themselves run elsewhere and connect to it. Removing it also deletes its databases, at once, when they are on the server that the cloud runs (bp-postgres-managed).
+    tags: [vpn, proxy, compute, network]
+  manifests:
+    chart: bp-iogrid
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-iogrid
+    version: 0.1.0
+  sso:
+    realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
+    protocolMapper: oidc
+    waitForRealm: true
+  topology:
+    supported: [singleton]
+    defaults:
+      single-region: singleton
+      multi-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A]
+          roles:
+            A: singleton
+  depends:
+  - blueprint: bp-valkey-instance
+  - blueprint: bp-nats-jetstream
+  requires:
+  - capability: postgres
+    contract: v1
+    alias: identity
+  - capability: postgres
+    contract: v1
+    alias: providers
+  - capability: postgres
+    contract: v1
+    alias: workloads
+  - capability: postgres
+    contract: v1
+    alias: antiabuse
+  - capability: postgres
+    contract: v1
+    alias: billing
+  - capability: postgres
+    contract: v1
+    alias: vpn
+  - capability: postgres
+    contract: v1
+    alias: web
+  - capability: postgres
+    contract: v1
+    alias: admin
+  endpoints:
+  - name: web
+    hostnameTemplate: "{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}"
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+    launchDefault: true
+  - name: api
+    hostnameTemplate: api-{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+  - name: admin
+    hostnameTemplate: admin-{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+  - name: build
+    hostnameTemplate: build-{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+  configSchema:
+    type: object
+    additionalProperties: false
+    required: [cache, events]
+    properties:
+      admins:
+        type: object
+        title: Administrators
+        additionalProperties: false
+        properties:
+          emails:
+            type: array
+            default: []
+            maxItems: 50
+            uniqueItems: true
+            description: E-mail addresses of the people who may use the console of the administrators. Empty means nobody.
+            items:
+              type: string
+              pattern: ^[^@\s,]+@[^@\s,]+$
+              maxLength: 254
+      mail:
+        type: object
+        title: Mail server
+        description: Sends the links people sign in with. While none is set nobody can sign in by mail.
+        additionalProperties: false
+        properties:
+          host:
+            type: string
+            default: ""
+            pattern: ^([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)?$
+            maxLength: 253
+            description: Name of the mail server.
+          port:
+            type: integer
+            default: 587
+            minimum: 1
+            maximum: 65535
+            description: Its port for sending, with STARTTLS. Port 465 does not work.
+          sender:
+            type: string
+            default: ""
+            pattern: ^([^@\s]+@[^@\s]+)?$
+            maxLength: 254
+            description: Address in the From line. Empty means no-reply at the host of the website.
+          tls:
+            type: boolean
+            default: true
+            description: Encrypt the connection. With a user name a server without encryption is refused; without one the mail then goes out unencrypted.
+          username:
+            type: string
+            default: ""
+            maxLength: 254
+            description: User name at the mail server.
+          credential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the password of that user in your Organization, never the password itself.
+          namespace:
+            type: string
+            default: ""
+            maxLength: 63
+            description: Namespace of a mail server inside the cluster; empty is the own one.
+            x-catalyst-ui-hint: hidden
+          podLabels:
+            type: object
+            default: {}
+            additionalProperties:
+              type: string
+            description: Labels of the pods of a mail server inside the cluster.
+            x-catalyst-ui-hint: hidden
+      alarms:
+        type: object
+        title: Alarms
+        additionalProperties: false
+        properties:
+          email:
+            type: string
+            default: ""
+            pattern: ^([^@\s,<>]+@[^@\s,<>]+)?$
+            maxLength: 254
+            description: "Gets a mail about each new alarm; needs the mail server. Empty means nobody: an alarm then only stands on the first page of the console of the administrators."
+      google:
+        type: object
+        title: Sign-in with Google
+        additionalProperties: false
+        properties:
+          clientId:
+            type: string
+            default: ""
+            maxLength: 254
+            description: Client id from your Google Cloud project. Empty means that nobody signs in with Google.
+          credential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the secret of that client in your Organization, never the secret itself.
+      privateBeta:
+        type: boolean
+        title: Private beta
+        default: false
+        description: The website shows that ioGrid is in private beta wherever people would sign in. It hides the pages and is no lock.
+      blockedDomains:
+        type: array
+        title: Blocked domains
+        default: []
+        maxItems: 1000
+        uniqueItems: true
+        description: Domains that the traffic of customers may not reach; a star stands for any name, as in *.example.org.
+        items:
+          type: string
+          pattern: ^[A-Za-z0-9*]([A-Za-z0-9.*-]*[A-Za-z0-9*])?$
+          maxLength: 253
+      bindings:
+        type: object
+        default: {}
+        description: Written by the platform from the bound databases.
+        x-catalyst-ui-hint: hidden
+      databaseRanges:
+        type: array
+        default: []
+        maxItems: 8
+        description: Address ranges of the database server, when it runs outside the cluster.
+        x-catalyst-ui-hint: hidden
+        items:
+          type: string
+          pattern: ^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/([89]|[12][0-9]|3[0-2])$
+      cache:
+        type: object
+        title: Cache
+        description: A Valkey server for this Application, which you order first. The README of ioGrid says which one, and what its address, class and labels are.
+        additionalProperties: false
+        required: [host, podLabels]
+        properties:
+          host:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$
+            description: Needed. Its address inside the cluster, without the port.
+          port:
+            type: integer
+            default: 6379
+            minimum: 1
+            maximum: 65535
+            description: Its port.
+          passwordClass:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$
+            description: "Needed unless you stored its password: the SecretProviderClass that comes with an instance of the catalog and holds the password in the file named password."
+          credential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: "Needed unless there is a class: the name under which you stored its password, never the password itself."
+          podLabels:
+            type: object
+            minProperties: 1
+            additionalProperties:
+              type: string
+            description: "Needed. Labels of its pods, for the network policies: app.kubernetes.io/instance with the name of its release is enough."
+          clientLabels:
+            type: object
+            default: {}
+            additionalProperties:
+              type: string
+            description: Labels that it wants to see on the pods that may reach it.
+          namespace:
+            type: string
+            default: ""
+            maxLength: 63
+            description: Its namespace; empty is the own one. A class works in the own one alone.
+      events:
+        type: object
+        title: Event server
+        description: A NATS server with JetStream and a volume, for this Application alone, which you order first. It keeps the record of the abuse checks for 90 days.
+        additionalProperties: false
+        required: [host, username, podLabels]
+        properties:
+          host:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$
+            description: Needed. Its address inside the cluster, without the port.
+          port:
+            type: integer
+            default: 4222
+            minimum: 1
+            maximum: 65535
+            description: Its port.
+          username:
+            type: string
+            minLength: 1
+            maxLength: 254
+            pattern: ^[A-Za-z0-9._-]+$
+            description: Needed. The user whose password it is; an instance of the catalog calls him product. A NATS credentials file is not taken.
+          passwordClass:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$
+            description: "Needed unless you stored that password: the SecretProviderClass that comes with an instance of the catalog and holds it in the file named password."
+          credential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: "Needed unless there is a class: the name under which you stored that password, never the password itself."
+          podLabels:
+            type: object
+            minProperties: 1
+            additionalProperties:
+              type: string
+            description: "Needed. Labels of its pods, for the network policies: app.kubernetes.io/instance with the name of its release is enough."
+          namespace:
+            type: string
+            default: ""
+            maxLength: 63
+            description: Its namespace; empty is the own one. A class works in the own one alone.
+      secretsBirth:
+        type: object
+        additionalProperties: false
+        x-catalyst-ui-hint: hidden
+        properties:
+          epochs:
+            type: object
+            default: {}
+            description: Raise the number of a password to replace it.
+            additionalProperties: false
+            properties:
+              service-token:
+                type: integer
+                minimum: 1
+              identity-internal:
+                type: integer
+                minimum: 1
+              dispatch-token:
+                type: integer
+                minimum: 1
+              jwt-signing:
+                type: integer
+                minimum: 1
+              web-session:
+                type: integer
+                minimum: 1
+              admin-session:
+                type: integer
+                minimum: 1
+              build-secrets-key:
+                type: integer
+                minimum: 1
+      carrierNatAddresses:
+        type: array
+        maxItems: 64
+        default: []
+        x-catalyst-ui-hint: hidden
+        description: Public addresses and ranges behind which a carrier puts many homes.
+        items:
+          type: string
+          pattern: ^[0-9.]+(/[0-9]{1,2})?$
+      builds:
+        type: object
+        title: iOS builds
+        description: Needs a database, a bucket and an API key of its own, and a Mac in the network. While it is off, its address answers that builds are not switched on.
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            default: false
+            title: Take iOS builds
+          databaseCredential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the address of its database, postgres://…
+          storageAddress:
+            type: string
+            default: ""
+            pattern: ^(https://[^\s?#]+)?$
+            maxLength: 253
+            description: Address of the S3 store for sources and finished apps, https://<host>, reached over the internet.
+          storageRegion:
+            type: string
+            default: ""
+            pattern: ^[a-z0-9-]*$
+            maxLength: 63
+            description: Region of that store. Empty where it has none.
+          storageBucket:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])?$
+            description: A bucket for nothing else.
+          storagePathStyle:
+            type: boolean
+            default: true
+            description: "On: https://<host>/<bucket>/. Off: https://<bucket>.<host>/."
+          storageKeyIdCredential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the id of a key for this bucket alone.
+          storageKeyCredential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the secret of that key.
+          storageMegabytes:
+            type: integer
+            default: 5000
+            minimum: 500
+            description: What all builds together may keep, below the quota of the bucket.
+          apiKeyCredential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the one API key that it accepts.
+          workspace:
+            type: string
+            default: ""
+            pattern: ^([0-9a-f-]{36})?$
+            description: Id of the workspace whose builds those are.
+          user:
+            type: string
+            default: ""
+            pattern: ^([0-9a-f-]{36})?$
+            description: Id of the person whose builds those are.
+      credit:
+        type: object
+        additionalProperties: false
+        x-catalyst-ui-hint: hidden
+        properties:
+          minutesPerDay:
+            type: integer
+            default: 1200
+            minimum: 1
+            maximum: 1000000000
+            description: Minutes of iOS builds that one API key may use in a day.
+          openBuilds:
+            type: integer
+            default: 10
+            minimum: 1
+            maximum: 1000000000
+            description: Builds that one API key may have open.
+          buildsPerHour:
+            type: integer
+            default: 100
+            minimum: 1
+            maximum: 1000000000
+            description: Builds that one API key may submit in an hour.
+          workspaceOpenBuilds:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 1000000000
+            description: Builds that one workspace may have open.
+          grantMax:
+            type: integer
+            default: 1000
+            minimum: 1
+            maximum: 1000000000
+            description: Whole GRID that an administrator may give at once.
+          grantsPerDay:
+            type: integer
+            default: 10000
+            minimum: 1
+            maximum: 1000000000
+            description: Whole GRID that all administrators may give in 24 hours.
+      proxy:
+        type: object
+        title: Proxy
+        description: Needs a public address of its own that hands TLS through untouched, and a certificate for it. While it is off the website offers no proxy.
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            default: false
+            title: Run the proxy for the connections of customers
+          address:
+            type: string
+            default: ""
+            pattern: ^([A-Za-z0-9.-]+:[0-9]{1,5})?$
+            maxLength: 259
+            description: That address, host and port, as customers are told it.
+          certificateCredential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored the certificate with its chain, PEM.
+          keyCredential:
+            type: string
+            default: ""
+            pattern: ^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$
+            description: Name under which you stored its key, PEM.
+      telemetry:
+        type: object
+        additionalProperties: false
+        x-catalyst-ui-hint: hidden
+        properties:
+          enabled:
+            type: boolean
+            default: true
+            description: Send traces to the collector of the platform.
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-k8s-ws-proxy
   labels:
     catalyst.openova.io/managed-by: catalog-seed
@@ -3825,6 +4507,460 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-ping
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  class: application
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: Ping
+    summary: Peer-to-peer money transfer settled in USDC on Solana, claimed by a link. Installs on the test network.
+    description: The back-end services of Ping, the claim pages, the public site, the back office behind the sign-in gate and the scheduled jobs. Needs four PostgreSQL databases, ordered beside it, two Valkey instances, ordered before it, and a provider of text messages, which carry the sign-in code.
+    tags: [payments, money-transfer, usdc, solana]
+  requires:
+  - capability: postgres
+    contract: v1
+    alias: ledger
+  - capability: postgres
+    contract: v1
+    alias: offramp
+  - capability: postgres
+    contract: v1
+    alias: transfer
+  - capability: postgres
+    contract: v1
+    alias: usersvc
+  manifests:
+    chart: bp-ping
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-ping
+    version: 0.1.0
+  topology:
+    supported: [singleton]
+    defaults:
+      single-region: singleton
+      multi-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A]
+          roles:
+            A: singleton
+  endpoints:
+  - name: app
+    hostnameTemplate: "{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}"
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+    launchDefault: true
+  - name: api
+    hostnameTemplate: "{{ "{{" }}.AppName{{ "}}" }}-api.{{ "{{" }}.OrgDomain{{ "}}" }}"
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+  - name: site
+    hostnameTemplate: "{{ "{{" }}.AppName{{ "}}" }}-site.{{ "{{" }}.OrgDomain{{ "}}" }}"
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+  - name: back-office
+    hostnameTemplate: "{{ "{{" }}.AppName{{ "}}" }}-office.{{ "{{" }}.OrgDomain{{ "}}" }}"
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+    ssoEnabled: true
+  multiInstance:
+    enabled: false
+  configSchema:
+    type: object
+    additionalProperties: false
+    properties:
+      bindings:
+        type: object
+        description: Written by the application controller from the bound capabilities.
+        x-catalyst-ui-hint: hidden
+      cache:
+        type: object
+        additionalProperties: false
+        properties:
+          instance:
+            type: string
+            maxLength: 45
+            pattern: ^([a-z]([a-z0-9-]*[a-z0-9])?)?$
+            default: ""
+            description: The release name of a bp-valkey-instance of the profile durable, for all services but auth. Ping does not run without it; its Application names the instance in spec.dependsOn.
+          authInstance:
+            type: string
+            maxLength: 45
+            pattern: ^([a-z]([a-z0-9-]*[a-z0-9])?)?$
+            default: ""
+            description: "A second one, for auth alone: who is signed in."
+      secretsBirth:
+        type: object
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            default: false
+            description: The Job that makes the random values of Ping in OpenBao. Without them no service starts.
+      functionTest:
+        type: object
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            default: false
+            description: The Pod of helm test.
+      hosts:
+        type: object
+        additionalProperties: false
+        description: Host names of your own per entry point, each directly under the domain of the Organization; without one, the endpoint's host.
+        properties:
+          app:
+            type: array
+            uniqueItems: true
+            items:
+              type: string
+              maxLength: 253
+              pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?$
+            description: The app, the claim pages and the API.
+          api:
+            type: array
+            uniqueItems: true
+            items:
+              type: string
+              maxLength: 253
+              pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?$
+            description: The API alone.
+          site:
+            type: array
+            uniqueItems: true
+            items:
+              type: string
+              maxLength: 253
+              pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?$
+            description: The public site.
+          backOffice:
+            type: array
+            maxItems: 1
+            items:
+              type: string
+              maxLength: 253
+              pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?$
+            description: Staff only, behind the sign-in gate.
+      settings:
+        type: object
+        additionalProperties: false
+        description: What an installation may choose for the services. products/ping/README.md says why each is here and what is refused.
+        properties:
+          LOG_LEVEL:
+            type: string
+            pattern: ^(debug|info|warn|error)$
+            default: info
+          TRUSTED_PROXY_HOPS:
+            type: string
+            pattern: ^0$
+            default: "0"
+            description: No address of a caller is believed. No other value until the gateway passes the real one on.
+          VENDORS_LIVE:
+            type: string
+            pattern: ^(true|false)$
+            default: "false"
+            description: "true: the money is real. Only with SOLANA_CLUSTER mainnet-beta."
+          SOLANA_CLUSTER:
+            type: string
+            pattern: ^(devnet|mainnet-beta)$
+            default: devnet
+            description: devnet is the test network.
+          SOLANA_RPC_URL:
+            type: string
+            pattern: ^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$
+            not:
+              pattern: (^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$
+            default: ""
+            description: "The node of the server's own work. Empty: that of SOLANA_CLUSTER."
+          DEVNET_SOLANA_RPC_URL:
+            type: string
+            pattern: ^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$
+            not:
+              pattern: (^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$
+            default: ""
+            description: "A node of your own, https and a host alone. One with a key in its address is a credential: name it under vendors."
+          MAINNET_SOLANA_RPC_URL:
+            type: string
+            pattern: ^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$
+            not:
+              pattern: (^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$
+            default: ""
+            description: The same for the main network.
+          OFFRAMP_TREASURY_USDC_ADDRESS:
+            type: string
+            pattern: ^([1-9A-HJ-NP-Za-km-z]{32,44})?$
+            default: ""
+            description: Where the money of a payout is collected. Payouts need it.
+          MIN_APP_BUILD_IOS:
+            type: string
+            pattern: ^([1-9][0-9]{0,8})?$
+            default: ""
+            description: The lowest build of the iPhone app that may move money, a whole number. The main network needs it.
+          MIN_APP_BUILD_ANDROID:
+            type: string
+            pattern: ^([1-9][0-9]{0,8})?$
+            default: ""
+            description: The same for the Android app.
+        patternProperties:
+          ^[A-Z]{2,20}_API_BASE_URL$:
+            type: string
+            pattern: ^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$
+            not:
+              pattern: (^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$
+            description: The address of a provider named in vendors, https and a host alone.
+      vendors:
+        type: object
+        description: The outside providers of this installation and every host outside the cluster, each under a name of your choice. products/ping/README.md explains an entry.
+        propertyNames:
+          pattern: ^[a-z][a-z0-9-]{0,29}$
+        additionalProperties:
+          type: object
+          additionalProperties: false
+          required: [services]
+          anyOf:
+          - required: [credentials]
+          - required: [hosts]
+            properties:
+              hosts:
+                minItems: 1
+          properties:
+            enabled:
+              type: boolean
+              default: false
+            services:
+              type: array
+              minItems: 1
+              uniqueItems: true
+              items:
+                enum: [auth, claim, compliance, config, earn-vault, fx, gamification, notify, offramp, wallet, web-claim]
+              description: The services that get the credentials and may call the hosts.
+            hosts:
+              type: array
+              uniqueItems: true
+              items:
+                type: string
+                maxLength: 253
+                pattern: ^((DEVNET_|MAINNET_)?SOLANA_RPC_URL|[A-Z]{2,20}_API_BASE_URL|([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})$
+                not:
+                  pattern: (^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$
+              description: "What those services call on port 443: a host outside the cluster, or the setting that holds its address. A name inside the cluster is refused."
+            credentials:
+              type: object
+              minProperties: 1
+              propertyNames:
+                pattern: ^((DEVNET_|MAINNET_)?SOLANA_RPC_URL|BACK_OFFICE_ADMIN_TOKEN|GITHUB_RELEASE_TOKEN|[A-Z]{2,20}_(ACCESS_TOKEN|ACCOUNT_SID|API_KEY|API_PASSWORD|APP_ID|APP_SECRET|AUTH_TOKEN|FROM_NUMBER|MID|PHONE_NUMBER_ID|PROFILE_ID|SECRET_KEY|SIGNING_SECRET|USERNAME|VERIFY_SID|WEBHOOK_SECRET|WEBHOOK_SECRET_HASH))$
+              additionalProperties:
+                type: string
+                pattern: ^[a-z][a-z0-9-]{0,39}$
+              description: "Variable of the service to the name of an entry of the Organization's credential store, never its value. A closed list: for a provider the first word is free, the rest is not."
+      gate:
+        type: object
+        additionalProperties: false
+        properties:
+          allowedGroups:
+            type: array
+            items:
+              type: string
+              pattern: ^/?[A-Za-z0-9][A-Za-z0-9._/-]*$
+            description: "Groups of the realm whose members may open the back office. Give each a name no other Organization of the realm has: the sign-in carries the short name alone."
+      services:
+        type: object
+        additionalProperties: false
+        properties:
+          back-office:
+            type: object
+            additionalProperties: false
+            properties:
+              enabled:
+                type: boolean
+                default: false
+                description: "The back office behind the sign-in gate. Its image must hold Ping's change 409: an older one sends the staff's token to another installation of Ping. products/ping/README.md, Back office."
+          offramp:
+            type: object
+            additionalProperties: false
+            properties:
+              enabled:
+                type: boolean
+                default: false
+                description: Payouts to banks and wallets. Only with a provider among the vendors and settings.OFFRAMP_TREASURY_USDC_ADDRESS, and not on the main network.
+      jobs:
+        type: object
+        additionalProperties: false
+        properties:
+          items:
+            type: object
+            additionalProperties: false
+            description: Which scheduled jobs run.
+            properties:
+              grid-scan:
+                type: object
+                additionalProperties: false
+                properties:
+                  enabled:
+                    type: boolean
+                    default: false
+              receive-scan:
+                type: object
+                additionalProperties: false
+                properties:
+                  enabled:
+                    type: boolean
+                    default: false
+      testPhones:
+        type: object
+        additionalProperties: false
+        description: "A fixed sign-in code for named test phones, so a back door: only on a test installation."
+        properties:
+          enabled:
+            type: boolean
+            default: false
+          numbers:
+            type: array
+            maxItems: 10
+            items:
+              type: string
+              pattern: ^\+447700900[0-9]{3}$
+            default: []
+            description: Complete numbers from +447700900000 to +447700900999, the range reserved for fiction.
+    allOf:
+    - description: "The back office needs a group: without one the gate would admit the whole realm."
+      if:
+        required: [services]
+        properties:
+          services:
+            required: [back-office]
+            properties:
+              back-office:
+                required: [enabled]
+                properties:
+                  enabled:
+                    const: true
+      then:
+        required: [gate]
+        properties:
+          gate:
+            required: [allowedGroups]
+            properties:
+              allowedGroups:
+                minItems: 1
+    - description: Payouts need the address that collects the money.
+      if:
+        required: [services]
+        properties:
+          services:
+            required: [offramp]
+            properties:
+              offramp:
+                required: [enabled]
+                properties:
+                  enabled:
+                    const: true
+      then:
+        required: [settings]
+        properties:
+          settings:
+            required: [OFFRAMP_TREASURY_USDC_ADDRESS]
+            properties:
+              OFFRAMP_TREASURY_USDC_ADDRESS:
+                minLength: 1
+    - description: "No payouts on the main network: the chart makes no backup of their record."
+      if:
+        required: [services]
+        properties:
+          services:
+            required: [offramp]
+            properties:
+              offramp:
+                required: [enabled]
+                properties:
+                  enabled:
+                    const: true
+      then:
+        properties:
+          settings:
+            properties:
+              SOLANA_CLUSTER:
+                const: devnet
+    - description: Real money is not paid for test money.
+      if:
+        required: [settings]
+        properties:
+          settings:
+            required: [VENDORS_LIVE]
+            properties:
+              VENDORS_LIVE:
+                const: "true"
+      then:
+        properties:
+          settings:
+            required: [SOLANA_CLUSTER]
+            properties:
+              SOLANA_CLUSTER:
+                const: mainnet-beta
+    - description: "On the main network an app that is too old is told to update: the lowest build of each is needed."
+      if:
+        required: [settings]
+        properties:
+          settings:
+            required: [SOLANA_CLUSTER]
+            properties:
+              SOLANA_CLUSTER:
+                const: mainnet-beta
+      then:
+        properties:
+          settings:
+            required: [MIN_APP_BUILD_IOS, MIN_APP_BUILD_ANDROID]
+            properties:
+              MIN_APP_BUILD_IOS:
+                minLength: 1
+              MIN_APP_BUILD_ANDROID:
+                minLength: 1
+    - description: Test phones need a number, and only the test network has them.
+      if:
+        required: [testPhones]
+        properties:
+          testPhones:
+            required: [enabled]
+            properties:
+              enabled:
+                const: true
+      then:
+        properties:
+          testPhones:
+            required: [numbers]
+            properties:
+              numbers:
+                minItems: 1
+          settings:
+            properties:
+              SOLANA_CLUSTER:
+                const: devnet
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-postgres
   labels:
     catalyst.openova.io/managed-by: catalog-seed
@@ -4926,8 +6062,8 @@ spec:
   version: 1.1.15
   card:
     title: Valkey
-    summary: "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. Replication via REPLICAOF (per-Application choice — see docs/SRE.md §2.5). "
-    description: "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. Replication via REPLICAOF (per-Application choice — see docs/SRE.md §2.5). "
+    summary: "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. One server in one region, without a replica and without failover: while it restarts, the cache does not answer."
+    description: "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. One server in one region, without a replica and without failover: while it restarts, the cache does not answer."
     icon: valkey.svg
   visibility: unlisted
   class: data-service
@@ -4970,6 +6106,79 @@ spec:
     visibility: private
     launchDefault: false
     ssoEnabled: false
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-valkey-instance
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  card:
+    title: Valkey
+    summary: A Valkey server of your own, for caches, sessions, queues and rate limits. It speaks the Redis protocol and is reached only from your own namespace, with a password.
+    description: "One Valkey server with one address. Profile cache keeps data in memory only and evicts the least recently used keys when it is full. Profile durable writes an append-only file each second to a volume and refuses writes when it is full. There is no replica and no failover: when the server's machine is lost, profile cache starts empty, and profile durable starts again from its volume, which a storage class that is local to a machine keeps on that machine."
+    icon: valkey.svg
+    license: BSD-3-Clause
+    tags: [valkey, redis, cache, data]
+    docs: https://valkey.io/docs/
+  visibility: unlisted
+  class: data-service
+  lifecycle: experimental
+  configSchema:
+    type: object
+    properties:
+      profile:
+        type: string
+        enum: [cache, durable]
+        default: cache
+        description: "cache = in memory only, the least recently used keys are evicted when\nit is full. durable = an append-only file on a volume, writes are\nrefused when it is full. Choose it at the order: it cannot be changed\nlater.\n"
+      maxmemoryMiB:
+        type: integer
+        minimum: 0
+        default: 0
+        description: "How much data the server holds, in MiB. 0 takes the default of the\nprofile: 192 for cache, 1024 for durable. The smallest other value\nis 48.\n"
+      volume:
+        type: object
+        properties:
+          size:
+            type: string
+            default: 5Gi
+            description: "Size of the volume of profile durable. Give it at least three\ntimes the memory: the append-only file grows before it is\nrewritten.\n"
+  placementSchema:
+    modes: [singleton]
+    default: singleton
+  manifests:
+    chart: bp-valkey-instance
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-valkey-instance
+    version: 0.1.0
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A]
+          roles:
+            A: singleton
+  multiInstance:
+    enabled: true
+    maxPerOrg: 0
+    namingTemplate: "{{ "{{" }}.AppName{{ "}}" }}-{{ "{{" }}.InstanceID{{ "}}" }}"
+    isolationLevel: namespace
+  endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint

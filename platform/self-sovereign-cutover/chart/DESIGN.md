@@ -175,9 +175,17 @@ cloud, `state-push` and `plan-gate` do for every further cloud what they do for
 the first one: its states go to `sovereign-base-r<n>` in the same bucket, its
 base is planned with its own key by the same gate, and its key and variables
 are then kept in the store. A cloud that is not taken over stops the step with
-the name of its group, and `parent-release` does not call the parent. On such a
-Sovereign `parent-release` also asks every cloud two questions through
-`provider-identity` before that call: `parent-access-close` and
+the name of its group, and `parent-release` does not call the parent. A custody
+bundle the parent sends after the take-over is taken over by the next run of the
+step: `state-push` compares the bucket with the bundle as well as with its own
+record, pushes a newer state and has it planned again. The record keeps
+what the parent handed over (`HandedSerial`, `HandedSum`) apart from what the
+bucket held then, so a change of the Sovereign's own stays known as such however
+often the step runs. When the parent and the
+Sovereign both changed a state since, or the bucket lost a change of the
+Sovereign, the run stops and names it before any state is pushed. On a Sovereign
+on more than one cloud `parent-release` also asks every cloud two questions through
+`provider-identity` before it calls the parent: `parent-access-close` and
 `parent-access-read` remove what the creation opened for the parent and read it
 back, and `probe` says whether the cloud accepts the Sovereign's key. A cloud
 that stays open, refuses the key or gives no answer holds the step with its
@@ -207,6 +215,13 @@ large apart from the secret:
 |---|---|---|---|
 | `tree` (`--tree-dir`) | disk | the pack's tree and the unpacked providers, no credential | 2Gi: 814 MiB of providers for the packs huawei and aws together, 945 MiB for every package of the release's list (aws alone 676), and a tree of 4 MiB, measured with `tofu init` |
 | `work` (`--workdir`) | memory | the states in clear, the logins, the variables, the plan file, OpenTofu's temporary files | 512Mi: the provider archives peak at 178 MiB while `init` unpacks them; the unpacked providers of the states of two clouds, 935 MiB when each state had its own, do not fit here |
+
+`parent-release` (`07-parent-release-job.yaml`) has the same volumes, sizes and
+CLI configuration for one read: right before it asks the parent to erase its
+copy, it pulls every state from the Sovereign's own bucket, which nothing else
+proves to be there still. A state that is missing, of another lineage or older
+than the one of the bundle is named, the parent is not called, and `pivotOwed`
+has the engine run `ownership-pivot` again, which puts it there.
 
 The memory limit of 2Gi holds the full `work` volume and the processes of a
 plan: OpenTofu 270 MiB and four providers of at most 307 MiB each, measured

@@ -1,0 +1,101 @@
+{{- /*
+What the pods of the release may reach and who may reach them. Policies add up, and the Organization's
+own one already opens to every pod its whole namespace, DNS, OpenBao, the API server and the model
+gateway. So there these decide about the outside hosts alone: each client reaches its own. The other
+rules hold where the release stands without that policy.
+
+  <release>-<client>  the API, each job and the function test: out to cluster DNS, PostgreSQL and what the
+                      values say this client needs, the function test to the API alone; into the API from
+                      the shared gateway and the function test
+
+They are CiliumNetworkPolicies: only they can name a host (toFQDNs) and the gateway
+(the entity ingress). A host name works only where the lookups pass Cilium's DNS proxy, which rules.dns
+turns on. OpenBao is no destination of these pods: the driver on the node reads it for them.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+{{- $clients := include "cinova.clients" . | fromJson }}
+{{- if .Capabilities.APIVersions.Has "cilium.io/v2" }}
+{{- range $client, $needs := merge (dict "function-test" dict) $clients }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $.Release.Name }}-{{ $client }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "cinova.labels" (dict "root" $ "component" $client) | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "cinova.selector" (dict "root" $ "component" $client) | nindent 6 }}
+  {{- if eq $client "api" }}
+  ingress:
+    - fromEntities: [ingress]
+      toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+    - fromEndpoints:
+        - matchLabels:
+            {{- include "cinova.selector" (dict "root" $ "component" "function-test") | nindent 12 }}
+      toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  {{- end }}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - {port: "53", protocol: UDP}
+            - {port: "53", protocol: TCP}
+          rules:
+            dns:
+              - matchPattern: "*"
+    {{- if eq $client "function-test" }}
+    - toEndpoints:
+        - matchLabels:
+            {{- include "cinova.selector" (dict "root" $ "component" "api") | nindent 12 }}
+      toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+    {{- else }}
+    # The pods of the bound PostgreSQL; the binding's Service forwards to this port.
+    - toEndpoints:
+        - matchExpressions:
+            - {key: cnpg.io/cluster, operator: Exists}
+      toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+    {{- if has "model-key" $needs.keys }}
+    {{- with $.Values.cache.instance }}
+    # The cache: the server of the instance of bp-valkey-instance, in this namespace.
+    - toEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: bp-valkey-instance
+            app.kubernetes.io/instance: {{ . }}
+            app.kubernetes.io/component: server
+      toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
+    {{- end }}
+    # A selector that names no cluster matches this cluster alone; the gateway may answer from another
+    # region.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: model-gateway
+            catalyst.openova.io/model-plane: gateway
+          matchExpressions:
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+      toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+    {{- end }}
+    {{- with include "cinova.collector" $ }}
+    {{- $collector := fromJson . }}
+    # The collector for traces and metrics.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $collector.namespace | quote }}
+      toPorts: [{ports: [{port: {{ $collector.port | quote }}, protocol: TCP}]}]
+    {{- end }}
+    {{- with $needs.hosts }}
+    - toFQDNs:
+        {{- range . }}
+        - {{ ternary "matchPattern" "matchName" (contains "*" .) }}: {{ . | quote }}
+        {{- end }}
+      toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+    {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

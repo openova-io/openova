@@ -62,6 +62,7 @@ var lockedKinds = map[schema.GroupResource]bool{
 	{Group: "machines.openova.io", Resource: "scanpolicies"}:           true,
 	{Group: "machines.openova.io", Resource: "hardeningbaselines"}:     true,
 	{Group: "machines.openova.io", Resource: "testscopes"}:             true,
+	{Group: "machines.openova.io", Resource: "machineworkers"}:         true,
 	{Group: "compose.openova.io", Resource: "nodepools"}:               true,
 	{Group: "compose.openova.io", Resource: "virtualmachines"}:         true,
 }

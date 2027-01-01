@@ -4,7 +4,7 @@
 # that would break a PodDisruptionBudget. A budget that allows no disruption at the size
 # its workload renders (one replica with minAvailable 1 or maxUnavailable 0, or a
 # one-instance CNPG Cluster, whose operator-made budget sits on its only Pod) refuses it
-# for ever. On hw307 (15-16 Nov 2026) that kept one worker per region cordoned without end
+# for ever. On a test Sovereign (15-16 Nov 2026) that kept one worker per region cordoned without end
 # while kured retried the eviction five times a second.
 #
 # scripts/check-budgets-allow-drain.py renders every chart with its defaults and with the
@@ -20,6 +20,7 @@ on:
       - "products/*/chart/**"
       - "products/*/*/chart/**"
       - "clusters/_template/bootstrap-kit/**"
+      - "infra/node-content/manifest.yaml"
       - "tests/fixtures/variables/today.env"
       - "scripts/check-budgets-allow-drain.py"
       - "scripts/helm-dep.sh"
@@ -31,6 +32,7 @@ on:
       - "products/*/chart/**"
       - "products/*/*/chart/**"
       - "clusters/_template/bootstrap-kit/**"
+      - "infra/node-content/manifest.yaml"
       - "tests/fixtures/variables/today.env"
       - "scripts/check-budgets-allow-drain.py"
       - "scripts/helm-dep.sh"

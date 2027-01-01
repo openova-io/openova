@@ -464,10 +464,12 @@ func TestSetK8sCacheStartsTheEnvironmentWriter(t *testing.T) {
 	reg, listKinds := k8scache.NewRegistry(), map[schema.GroupVersionResource]string{}
 	for _, k := range k8scache.DefaultKinds {
 		switch k.Name {
-		case "organization", "environment":
+		case "organization", "environment", "application":
 			listKinds[k.GVR] = strings.ToUpper(k.Name[:1]) + k.Name[1:] + "List"
 		case "useraccess":
 			listKinds[k.GVR] = "UserAccessList"
+		case "helmrelease":
+			listKinds[k.GVR] = "HelmReleaseList"
 		default:
 			continue
 		}
@@ -475,13 +477,17 @@ func TestSetK8sCacheStartsTheEnvironmentWriter(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(listKinds) != 3 {
-		t.Fatalf("the default kinds hold %d of organization, environment and useraccess; want 3", len(listKinds))
+	if len(listKinds) != 5 {
+		t.Fatalf("the default kinds hold %d of organization, environment, application, useraccess and helmrelease; want 5", len(listKinds))
 	}
+	release := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+		"metadata": map[string]interface{}{"name": "bp-gitea", "namespace": "flux-system"},
+	}}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	f, err := k8scache.NewFactory(k8scache.Config{Logger: log, Registry: reg, Clusters: []k8scache.ClusterRef{{
 		ID:            "sovereign-t1.omani.works",
-		DynamicClient: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds),
+		DynamicClient: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, release),
 		CoreClient:    kfake.NewSimpleClientset(),
 	}}})
 	if err != nil {
@@ -492,7 +498,7 @@ func TestSetK8sCacheStartsTheEnvironmentWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	setK8sCache(testServer(t), log, &handler.Handler{}, nil, f, k8scache.NewSARCache(), "")
+	setK8sCache(testServer(t), log, &handler.Handler{}, nil, nil, f, k8scache.NewSARCache(), "")
 
 	path := wireEnvDir + "/t1-omani-works-cp.yaml"
 	deadline := time.Now().Add(10 * time.Second)
@@ -510,6 +516,14 @@ func TestSetK8sCacheStartsTheEnvironmentWriter(t *testing.T) {
 	g.mu.Unlock()
 	if auth != "token fleet-robot-token" {
 		t.Fatalf("the control-plane Environment is committed with Authorization %q; want the fleet robot's token from OpenBao", auth)
+	}
+
+	// The same start registers the Applications of the spine (CTL-650).
+	app := wireAppDir + "/platform-gitea.yaml"
+	for deadline = time.Now().Add(10 * time.Second); g.file(app) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("after 10s no commit holds %s: the registration of the platform Applications is not started", app)
+		}
 	}
 }
 

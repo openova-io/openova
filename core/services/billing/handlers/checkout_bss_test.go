@@ -313,8 +313,7 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 	defer db.Close()
 	offer := shopOffer(t)
 	offer["version"] = json.Number("7")
-	prod := &capturingProducer{}
-	h := &Handler{Store: store.New(db), Packages: offerClient(t, offer), Producer: prod}
+	h := &Handler{Store: store.New(db), Packages: offerClient(t, offer)}
 
 	expectCustomer(mock, "user-bss", "cust-bss", "org-bss")
 	expectLockedBalance(mock, "cust-bss", 6000000)
@@ -328,12 +327,15 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 			"capped", nil, nil, // overage_mode capped, no grow ceiling, no spend limit
 			int64(5990), // prepaid_baisa: M 4.490 + backup 1.500
 			int64(7),    // offer_version
+			nil,         // org_change: no change of a running Organization
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-bss", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-bss", int64(-5990000), "order-payment", "order-bss").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	var placed capturedPayload
+	expectOrderPlaced(mock, "org-bss", &placed)
 	expectKeyKeptAndCommit(mock)
 
 	rec := postCheckout(t, h, checkoutRequest{
@@ -363,23 +365,11 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unexpected store interactions: %v", err)
 	}
-	prod.mu.Lock()
-	defer prod.mu.Unlock()
-	for _, e := range prod.published {
-		if e.Type != "order.placed" {
-			continue
-		}
-		var p map[string]any
-		if err := json.Unmarshal(e.Data, &p); err != nil {
-			t.Fatal(err)
-		}
-		if p["offer_version"] != 7.0 || p["price_source"] != "offer:7" || p["package_sku"] != "plan.m" {
-			t.Errorf("order.placed provenance = %v / %v / %v, want 7 / offer:7 / plan.m",
-				p["offer_version"], p["price_source"], p["package_sku"])
-		}
-		return
+	p := placed.decode(t)
+	if p["offer_version"] != 7.0 || p["price_source"] != "offer:7" || p["package_sku"] != "plan.m" {
+		t.Errorf("order.placed provenance = %v / %v / %v, want 7 / offer:7 / plan.m",
+			p["offer_version"], p["price_source"], p["package_sku"])
 	}
-	t.Fatal("no order.placed published")
 }
 
 // Credit one baisa short of a 5.990 order does NOT cover it: the comparison
@@ -425,6 +415,7 @@ func TestCheckout_ExactBalance_CoversSubOMRTotal(t *testing.T) {
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-exact", int64(-5990000), "order-payment", "order-exact").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectOrderPlaced(mock, "org-exact", sqlmock.AnyArg())
 	expectKeyKeptAndCommit(mock)
 
 	rec := postCheckout(t, h, checkoutRequest{

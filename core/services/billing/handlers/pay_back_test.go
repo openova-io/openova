@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,6 +71,7 @@ func newPayBackShop(t *testing.T, launch, closes http.HandlerFunc) *payBackShop 
 	}))
 	t.Cleanup(srv.Close)
 	s.h.TenantURL = srv.URL
+	s.h.InternalReviewer = fakeReviewer{user: InternalCaller}
 	s.scan(&s.order, `SELECT id FROM orders`)
 	return s
 }
@@ -122,6 +124,15 @@ func (s *payBackShop) paidBackOnce(when string) {
 	s.count(when+": entries that pay back", 1, `SELECT count(*) FROM credit_ledger WHERE reason = 'order-paid-back' AND order_id = '`+s.order+`'`)
 	s.count(when+": records", 1, `SELECT count(*) FROM order_pay_backs WHERE order_id = '`+s.order+`' AND paid_at IS NOT NULL
 		AND amount_micro_omr = 13990000 AND requested_by = 'admin-1' AND reason = 'the setup failed twice'`)
+}
+
+// paid is what the organizations service is told when somebody orders the name.
+func (s *payBackShop) paid(when string, want bool) {
+	s.Helper()
+	code, body := askPaid(s.h, "org-a", "Bearer "+engineToken)
+	if says := fmt.Sprintf(`{"organization_id":"org-a","paid":%v}`, want); code != http.StatusOK || body != says {
+		s.Errorf("%s: %d %s, want %s", when, code, body, says)
+	}
 }
 
 // notPaidBack asserts that no money moved. begun: the pay-back goes on.
@@ -209,7 +220,9 @@ func TestPayBack_AnOrganizationDeletedAfterItsLaunch(t *testing.T) {
 }
 
 // The question to the organizations service has no usable answer: no money
-// moves, nothing launches the order meanwhile, and the sweep ends it.
+// moves, nothing launches the order meanwhile, and the sweep ends it. Until then
+// the order counts as paid where its name is asked for: with the record of the
+// Organization gone, no sweep could end it.
 func TestPayBack_ALostAnswerIsAskedAgain(t *testing.T) {
 	for name, lost := range map[string]http.HandlerFunc{
 		"503":                    answers(http.StatusServiceUnavailable, `{"error":"the removal could not be announced, try again"}`),
@@ -229,6 +242,7 @@ func TestPayBack_ALostAnswerIsAskedAgain(t *testing.T) {
 				t.Fatalf("%d %s, want 202", code, body)
 			}
 			s.notPaidBack("asked", 1)
+			s.paid("asked", true)
 			calls := s.calls
 			s.sweep()
 			if s.calls != calls {
@@ -242,11 +256,57 @@ func TestPayBack_ALostAnswerIsAskedAgain(t *testing.T) {
 				t.Errorf("the list: %+v, %v; want the order as being paid back", orders, err)
 			}
 			s.notPaidBack("swept", 1)
-			s.answerClosures(isClosed)
+			s.paid("swept", true)
+			s.answerClosures(func(w http.ResponseWriter, r *http.Request) {
+				s.paid("while it is closed", true)
+				isClosed(w, r)
+			})
 			s.sweep()
 			s.paidBackOnce("the answer came")
+			s.paid("the answer came", false)
 		})
 	}
+}
+
+// The name is asked for while the pay-back begins, is asked for twice, waits and
+// ends: "not paid" is never said before the Organization is closed for good.
+func TestPayBack_TheNameIsAskedForMeanwhile(t *testing.T) {
+	s := newPayBackShop(t, setupFailed, noBroker)
+	var closed atomic.Bool
+	askName := func() {
+		for range 25 {
+			code, body := askPaid(s.h, "org-a", "Bearer "+engineToken)
+			// Read after the answer: a closure that came first is seen.
+			if code != http.StatusOK || strings.Contains(body, `"paid":false`) && !closed.Load() {
+				t.Errorf("%d %s before the Organization was closed", code, body)
+			}
+		}
+	}
+	atOnce := func(do func()) {
+		var wg sync.WaitGroup
+		for _, f := range []func(){do, askName, do, askName} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				f()
+			}()
+		}
+		wg.Wait()
+	}
+	atOnce(func() {
+		if code, _, body := s.ask(); code != http.StatusAccepted {
+			t.Errorf("%d %s, want 202", code, body)
+		}
+	})
+	s.notPaidBack("begun twice", 1)
+	s.paid("begun twice", true)
+	s.answerClosures(func(w http.ResponseWriter, r *http.Request) {
+		closed.Store(true)
+		isClosed(w, r)
+	})
+	atOnce(s.sweep)
+	s.paidBackOnce("swept twice")
+	s.paid("swept twice", false)
 }
 
 // The question to the organizations service hangs: the person is told in time
@@ -341,7 +401,7 @@ func TestPayBack_ACrashBetweenAnyTwoStepsIsPickedUp(t *testing.T) {
 		"asked": func(s *payBackShop, p *store.PayBack) { _, _, _ = s.h.Store.TryPayBack(ctx, p.OrderID) },
 		"closed": func(s *payBackShop, p *store.PayBack) {
 			_, _, _ = s.h.Store.TryPayBack(ctx, p.OrderID)
-			if err := s.h.closeOrganization(ctx, p.TenantID); err != nil {
+			if err := s.h.closeOrganization(ctx, p.TenantID, p.Change); err != nil {
 				s.Fatal(err)
 			}
 		},

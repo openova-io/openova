@@ -137,7 +137,7 @@ func (t *Tokens) own(ctx context.Context, bearer string) (Caller, error) {
 	if !isAccount || !split || namespace == "" || name == "" {
 		return Caller{}, ErrForbidden
 	}
-	c := Caller{ID: "organization/" + namespace + "/" + name, Kind: Organization, DisplayName: namespace}
+	c := Caller{ID: "organization/" + namespace + "/" + name, Kind: Organization, Account: accountOf(bearer, namespace, name), DisplayName: namespace}
 	if platformNamespaces[namespace] {
 		c = Caller{ID: "service/" + namespace + "/" + name, Kind: Service, DisplayName: name}
 	}
@@ -147,21 +147,44 @@ func (t *Tokens) own(ctx context.Context, bearer string) (Caller, error) {
 	return c, nil
 }
 
+// accountOf reads the identity of the service account from a token that the API
+// server has accepted: it verified the signature over this claim and that the
+// account with this identity still exists. Empty when the claim is missing or
+// speaks of another account than the review named.
+func accountOf(reviewed, namespace, name string) string {
+	var claims struct {
+		Kubernetes struct {
+			Namespace string `json:"namespace"`
+			Account   struct {
+				Name string `json:"name"`
+				UID  string `json:"uid"`
+			} `json:"serviceaccount"`
+		} `json:"kubernetes.io"`
+	}
+	k := &claims.Kubernetes
+	if !payload(reviewed, &claims) || k.Namespace != namespace || k.Account.Name != name {
+		return ""
+	}
+	return k.Account.UID
+}
+
 // unverifiedAudiences reads the audiences of a token that nobody has checked
 // yet. It reports false for a string that is not a signed token.
 func unverifiedAudiences(bearer string) ([]string, bool) {
-	if len(bearer) > maxToken || strings.Count(bearer, ".") != 2 {
-		return nil, false
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(strings.Split(bearer, ".")[1])
-	if err != nil {
-		return nil, false
-	}
 	var claims struct {
 		Audience jwt.ClaimStrings `json:"aud"`
 	}
-	if json.Unmarshal(payload, &claims) != nil {
+	if !payload(bearer, &claims) {
 		return nil, false
 	}
 	return claims.Audience, true
+}
+
+// payload decodes the claims of a token and verifies nothing.
+func payload(bearer string, claims any) bool {
+	if len(bearer) > maxToken || strings.Count(bearer, ".") != 2 {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.Split(bearer, ".")[1])
+	return err == nil && json.Unmarshal(raw, claims) == nil
 }

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -20,7 +19,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/endedsessions/endedsessionstest"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store/supportsessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/userstanding"
 )
 
@@ -31,34 +30,34 @@ import (
 //
 // KEYCLOAK_IT_URL names the Keycloak and KEYCLOAK_IT_CLIENT_ID and
 // KEYCLOAK_IT_CLIENT_SECRET an administrator client of its master realm. The
-// test fails when CI is set and no Keycloak is named; elsewhere it skips.
+// test fails when KEYCLOAK_IT_REQUIRED is set and no Keycloak is named: the job
+// of test-bootstrap-api.yaml, which starts one, sets it. Elsewhere it skips.
 func TestIntegrationARemovedAdministratorLeavesNoSupportSession(t *testing.T) {
 	addr := os.Getenv("KEYCLOAK_IT_URL")
 	if addr == "" {
-		if os.Getenv("CI") != "" {
-			t.Fatal("CI is set and KEYCLOAK_IT_URL is not: the test against the pinned Keycloak must run")
+		if os.Getenv("KEYCLOAK_IT_REQUIRED") != "" {
+			t.Fatal("KEYCLOAK_IT_REQUIRED is set and KEYCLOAK_IT_URL is not: the test against the pinned Keycloak must run")
 		}
 		t.Skip("KEYCLOAK_IT_URL is unset: no Keycloak to run the test against")
 	}
 	k := &liveRealm{t: t, addr: addr, realm: fmt.Sprintf("it-%d", time.Now().UnixNano()), secret: "it-" + rand.Text()}
-	k.create("deleted", "disabled", "without-role", "staying")
+	k.create("deleted", "disabled", "without-role", "without-grant", "staying")
 
 	t.Setenv("CATALYST_KC_ADDR", addr)
 	t.Setenv("CATALYST_KC_REALM", k.realm)
 	t.Setenv("CATALYST_KC_SA_CLIENT_ID", "catalyst-api-server")
 	t.Setenv("SOVEREIGN_FQDN", "site.example")
-	old := secretfile.ServerDir
-	secretfile.ServerDir = t.TempDir()
-	t.Cleanup(func() { secretfile.ServerDir = old })
-	if err := os.WriteFile(filepath.Join(secretfile.ServerDir, secretfile.ClientSecretKey), []byte(k.secret), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeServerSecret(t, k.secret)
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	standing := auth.NewStanding(userstanding.FromEnvironment().Refusal, endSupportSessions)
+	dir := registerFolder(t)
+	start := func() *auth.Standing {
+		return auth.NewStanding(userstanding.FromEnvironment().Refusal, endSupportSessions, realmUsers{}, supportsessions.Directory(dir))
+	}
+	standing := start()
 	record := endedsessions.New(endedsessionstest.NewMemory())
 	request := func(admin string) error {
 		now := time.Now()
@@ -72,7 +71,7 @@ func TestIntegrationARemovedAdministratorLeavesNoSupportSession(t *testing.T) {
 		return auth.CheckStanding(t.Context(), standing, record, raw)
 	}
 
-	for _, admin := range []string{"deleted", "disabled", "without-role", "staying"} {
+	for _, admin := range []string{"deleted", "disabled", "without-role", "without-grant", "staying"} {
 		k.signIn(supportOf(admin))
 		if err := request(admin); err != nil {
 			t.Fatalf("%s, before the removal: %v", admin, err)
@@ -92,10 +91,18 @@ func TestIntegrationARemovedAdministratorLeavesNoSupportSession(t *testing.T) {
 	}
 	k.admin(http.MethodDelete, "/users/"+id+"/groups/"+groups[0].ID, nil, nil)
 
+	// A grant of the members list names the user by id. The user keeps the group,
+	// so only the register ends these support sessions.
+	settle, err := standing.EndPerson(t.Context(), record, k.userID("without-grant@site.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settle(t.Context(), true)
+
 	// No request comes with these support sessions any more: their browsers may
 	// use other applications only. Another person works on in the console.
 	deadline := time.Now().Add(90 * time.Second)
-	for _, admin := range []string{"deleted", "disabled", "without-role"} {
+	for _, admin := range []string{"deleted", "disabled", "without-role", "without-grant"} {
 		n := k.sessions(supportOf(admin))
 		for ; n > 0 && time.Now().Before(deadline); n = k.sessions(supportOf(admin)) {
 			if err := request("staying"); err != nil {
@@ -110,7 +117,7 @@ func TestIntegrationARemovedAdministratorLeavesNoSupportSession(t *testing.T) {
 	for time.Now().Before(deadline) && request("deleted") == nil {
 		time.Sleep(time.Second)
 	}
-	for _, admin := range []string{"deleted", "disabled", "without-role"} {
+	for _, admin := range []string{"deleted", "disabled", "without-role", "without-grant"} {
 		if err := request(admin); !errors.Is(err, auth.ErrNoStanding) {
 			t.Errorf("%s: the console session: %v; want ErrNoStanding", admin, err)
 		}
@@ -120,6 +127,15 @@ func TestIntegrationARemovedAdministratorLeavesNoSupportSession(t *testing.T) {
 	}
 	if err := request("staying"); err != nil {
 		t.Errorf("the session of an administrator who stays: %v", err)
+	}
+	standing, record = start(), endedsessions.New(endedsessionstest.NewMemory())
+	for _, admin := range []string{"deleted", "disabled", "without-role", "without-grant"} {
+		if err := request(admin); !errors.Is(err, auth.ErrNoStanding) {
+			t.Errorf("%s, after a start: %v; want ErrNoStanding", admin, err)
+		}
+	}
+	if err := request("staying"); err != nil {
+		t.Errorf("an administrator who stays, after a start: %v", err)
 	}
 	if n := k.sessions(supportOf("staying")); n != 1 {
 		t.Errorf("the support user of an administrator who stays has %d sessions; want 1", n)

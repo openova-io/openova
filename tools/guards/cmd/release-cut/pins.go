@@ -34,14 +34,16 @@ const (
 )
 
 // pin is one moved line: in the file Site, the line Key names (masked, with its parents) moved
-// from From to Value; Source is the commit the image was built from, Time when it was held.
+// from From to Value; Source is the commit the image was built from, Workflow the build workflow that
+// wrote the pin (empty on a line held before the writer named it), Time when it was held.
 type pin struct {
-	Site   string `json:"site"`
-	Key    string `json:"key"`
-	From   string `json:"from"`
-	Value  string `json:"value"`
-	Source string `json:"source"`
-	Time   string `json:"time"`
+	Site     string `json:"site"`
+	Key      string `json:"key"`
+	From     string `json:"from"`
+	Value    string `json:"value"`
+	Source   string `json:"source"`
+	Workflow string `json:"workflow,omitempty"`
+	Time     string `json:"time"`
 }
 
 func indent(l string) int { return len(l) - len(strings.TrimLeft(l, " \t")) }
@@ -749,13 +751,18 @@ func directCommit(g gitRepo, head string, entries []pin, message string, stderr 
 	return w.line("commit-tree", "-S", tree, "-p", head, "-m", message)
 }
 
+// workflowRef is a workflow of this repository, alone or in the form of GITHUB_WORKFLOW_REF:
+// <owner>/<repository>/.github/workflows/<file>@<ref>.
+var workflowRef = regexp.MustCompile(`^(?:[^/@\s]+/[^/@\s]+/)?(\.github/workflows/[\w.-]+\.ya?ml)(?:@\S*)?$`)
+
 func runHold(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("hold", flag.ContinueOnError)
 	fl.SetOutput(stderr)
 	repo := fl.String("repo", ".", "the checkout the image workflow wrote its pins in")
 	remote := fl.String("remote", "origin", "the remote that holds main and release/pending")
 	message := fl.String("message", "", "the message of the commits")
-	source := fl.String("source", "HEAD", "the commit the image was built from; a full SHA need not be in the checkout")
+	source := fl.String("source", "", "the commit the image was built from; a full SHA need not be in the checkout")
+	workflow := fl.String("workflow", "", "the workflow that writes the pin, as GITHUB_WORKFLOW_REF names it")
 	at := fl.String("time", time.Now().UTC().Format(time.RFC3339), "the time the pins are held, RFC 3339")
 	attempts := fl.Int("attempts", 5, "how often a refused push reads and writes again")
 	if err := fl.Parse(args); err != nil {
@@ -763,6 +770,15 @@ func runHold(args []string, stdout, stderr io.Writer) int {
 	}
 	if *message == "" || fl.NArg() == 0 || *attempts < 1 {
 		say(stderr, "hold: -message and at least one path are needed, -attempts at least 1\n")
+		return 2
+	}
+	if *source == "" {
+		say(stderr, "hold: -source is needed: a pin that does not say which commit its image was built from cannot be judged at the cut\n")
+		return 2
+	}
+	writer := workflowRef.FindStringSubmatch(*workflow)
+	if writer == nil {
+		say(stderr, "hold: -workflow is needed, the workflow that writes the pin (.github/workflows/<file>), not %q: a pin that is refused at the cut is written again by it\n", *workflow)
 		return 2
 	}
 	g := gitRepo{dir: *repo}
@@ -779,6 +795,9 @@ func runHold(args []string, stdout, stderr io.Writer) int {
 		say(stderr, "hold: nothing to hold\n")
 		return 0
 	}
+	for i := range held {
+		held[i].Workflow = writer[1]
+	}
 	var sha string
 	if err == nil && len(held) > 0 {
 		if sha, err = appendPins(g, *remote, held, *message, *attempts, stderr); err == nil {
@@ -786,7 +805,7 @@ func runHold(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err == nil && len(direct) > 0 {
-		text := strings.TrimRight(*message, "\n") + "\n\n" + sourceTrailer + ": " + src + "\n"
+		text := strings.TrimRight(*message, "\n") + "\n\n" + sourceTrailer + ": " + src + "\n" + workflowTrailer + ": " + writer[1] + "\n"
 		if sha, err = writeDirect(g, *remote, direct, text, *attempts, stderr); err == nil {
 			say(stdout, "%s refs/heads/main\n", sha)
 		}

@@ -14,6 +14,49 @@ on:
       - 'core/marketplace/**'
       - 'core/services/shared/endedsessions/**'
       - 'products/catalyst/bootstrap/**'
+      # The packages of the two other modules the API is compiled from, and the
+      # files of those modules. The guard image-paths (tools/guards) compares
+      # this list with the packages and names one that is missing.
+      - 'core/controllers/go.mod'
+      - 'core/controllers/go.sum'
+      - 'core/controllers/access/api/v1alpha1/**'
+      - 'core/controllers/application/admission/**'
+      - 'core/controllers/internal/clusterregistry/**'
+      - 'core/controllers/pkg/apis/application/**'
+      - 'core/controllers/pkg/apis/blueprint/**'
+      - 'core/controllers/pkg/cloudkey/**'
+      - 'core/controllers/pkg/databasenames/**'
+      - 'core/controllers/pkg/gitea/**'
+      - 'core/controllers/pkg/gitwrite/**'
+      - 'core/controllers/pkg/holdkeys/**'
+      - 'core/controllers/pkg/kubeconfig/**'
+      - 'core/controllers/pkg/mailsettings/**'
+      - 'core/controllers/pkg/natsbus/**'
+      - 'core/controllers/pkg/offer/**'
+      - 'core/controllers/pkg/orgdns/**'
+      - 'core/controllers/pkg/projectmark/**'
+      - 'core/controllers/pkg/regionfile/**'
+      - 'core/controllers/pkg/regionlocal/**'
+      - 'core/controllers/pkg/regions/**'
+      - 'core/controllers/pkg/releasename/**'
+      - 'core/controllers/pkg/render/**'
+      - 'core/controllers/pkg/storetls/**'
+      - 'core/controllers/pkg/upstream/**'
+      - 'core/controllers/pkg/validate/**'
+      - 'core/services/shared/go.mod'
+      - 'core/services/shared/go.sum'
+      - 'core/services/shared/auth/**'
+      - 'core/services/shared/middleware/**'
+      - 'core/services/shared/orgname/**'
+      - 'core/services/shared/orgslug/**'
+      - 'core/services/shared/respond/**'
+      - 'core/services/shared/voucher/**'
+      # The classes the API image carries.
+      - 'platform/cluster-classes/**'
+      # The flow canvas the console is built with, and the lock file of both.
+      - 'products/openova-flow/**'
+      - 'package.json'
+      - 'package-lock.json'
       # The package the API writes the hand-over archive with (SOV-655).
       - 'core/controllers/pkg/custodybundle/**'
       # The rule of an Organization's own sign-in, which the two controllers read
@@ -22,6 +65,8 @@ on:
       # The session check of the API, shared with the catalog service (ACC-617).
       - 'core/services/shared/sessions/**'
       - 'core/services/shared/endedsessions/**'
+      # The one way a mail leaves, which the API sends its sign-in code with (SVC-624).
+      - 'core/services/shared/mailsettings/**'
       - 'products/catalyst/chart/**'
       - 'infra/providers/**'
       - 'scripts/check-console-bundle.sh'

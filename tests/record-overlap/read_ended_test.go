@@ -31,6 +31,7 @@ func TestAReadWhoseTimeRunsOutIsNeverToldAsNotFound(t *testing.T) {
 		_ = json.NewEncoder(w).Encode([]catalog.App{{ID: unpaidApp, Slug: "blog", Deployable: true}})
 	}))
 	t.Cleanup(apps.Close)
+	offer := soldOffer(t)
 	for name, c := range map[string]struct {
 		request
 		reads int // how many of its reads the request waits for, at least
@@ -58,8 +59,8 @@ func TestAReadWhoseTimeRunsOutIsNeverToldAsNotFound(t *testing.T) {
 			func(h *handlers.Handler) http.HandlerFunc { return h.ListAppStatuses }}, 3},
 		"ask for the name": {request{"", nil,
 			func(h *handlers.Handler) http.HandlerFunc { return h.CheckSlug }}, 1},
-		"order under the name": {request{`{"slug":"example","name":"Example"}`, owner,
-			func(h *handlers.Handler) http.HandlerFunc { return h.CreateOrg }}, 2},
+		"order under the name": {request{`{"slug":"example","name":"Example","plan_id":"s"}`, owner,
+			func(h *handlers.Handler) http.HandlerFunc { return h.CreateOrg }}, 1},
 		"admin look": {request{"", superadmin,
 			func(h *handlers.Handler) http.HandlerFunc { return h.AdminGetTenant }}, 1},
 		"admin list": {request{"", superadmin,
@@ -78,7 +79,7 @@ func TestAReadWhoseTimeRunsOutIsNeverToldAsNotFound(t *testing.T) {
 		db := newDatabase(t)
 		t.Run(name, func(t *testing.T) {
 			s := store.New(client, db)
-			h := &handlers.Handler{Store: s, Producer: &heard{}, Catalog: catalog.New(apps.URL), Pool: orgpool.New("homes.example")}
+			h := &handlers.Handler{Store: s, Producer: &heard{}, Catalog: catalog.New(apps.URL), Pool: orgpool.New("homes.example"), Offer: offer}
 			o := newOrganization(t, s, active)
 			for user, role := range map[string]string{"owner": "owner", "its-member": "member"} {
 				must(t, s.AddMember(t.Context(), &store.Member{TenantID: o.ID, UserID: user, Role: role}))
@@ -99,6 +100,33 @@ func TestAReadWhoseTimeRunsOutIsNeverToldAsNotFound(t *testing.T) {
 				t.Errorf("the time ran out during %d reads, want at least %d", nth-1, c.reads)
 			}
 		})
+	}
+}
+
+// The order of a free name reads twice at least: before its record is written and
+// after it. Whichever read does not end, the customer is told to try again and no
+// record of his holds the name.
+func TestAnOrderWhoseReadDoesNotEndHoldsNoName(t *testing.T) {
+	db := newDatabase(t)
+	h := shop(t, store.New(client, db))
+	order := request{`{"slug":"acme","name":"Acme","plan_id":"s"}`, owner,
+		func(h *handlers.Handler) http.HandlerFunc { return h.CreateOrg }}
+	nth := 1
+	for ; ; nth++ {
+		answer, ended := order.whoseReadEnds(t, h, "", nth)
+		if !ended {
+			break
+		}
+		if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), "again") {
+			t.Errorf("the time ran out during read %d: answered %d %s, want 503 and to try again",
+				nth, answer.Code, strings.TrimSpace(answer.Body.String()))
+		}
+		if n, m := count(t, db, "tenants", bson.D{}), count(t, db, "members", bson.D{}); n != 0 || m != 0 {
+			t.Errorf("the time ran out during read %d: %d records and %d member rows are left, want none", nth, n, m)
+		}
+	}
+	if nth-1 < 2 {
+		t.Errorf("the time ran out during %d reads, want at least 2", nth-1)
 	}
 }
 
@@ -204,8 +232,8 @@ func TestAReadCutShortFindsTheRecordOrFails(t *testing.T) {
 			return got != nil, err
 		},
 		"by its name": func(ctx context.Context) (bool, error) {
-			free, err := s.CheckSlugAvailable(ctx, "example")
-			return !free, err
+			got, err := s.TenantsBySlug(ctx, "example")
+			return len(got) > 0, err
 		},
 		"its owner": func(ctx context.Context) (bool, error) {
 			role, err := s.GetMemberRole(ctx, o.ID, "owner")

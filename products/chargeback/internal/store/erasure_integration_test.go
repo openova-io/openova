@@ -197,6 +197,7 @@ var eraseKeptColumns = map[string]string{
 	"statement_disputes.status":                      "a fixed word",
 	"statements.currency":                            "a currency code",
 	"statements.status":                              "a fixed word",
+	"source_payments.order_id":                       "the id of an order",
 	"statements.discount_detail":                     "a purchase record, reported as kept",
 	"statements.discount_rule":                       "a fixed word",
 	"statements.invoice_number":                      "a purchase record, reported as kept",

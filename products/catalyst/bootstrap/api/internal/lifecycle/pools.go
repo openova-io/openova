@@ -13,7 +13,13 @@
 // is one or the other from its creation, and only a pack that implements
 // poolScaler offers bounds. The commit that writes a pool with bounds also
 // writes the pack's kit keys into the region's variables document, so the
-// autoscaler runs exactly while such a pool is there.
+// autoscaler runs exactly while such a pool is there. Every commit that adds or
+// removes such a pool writes that document, so two of them at the same time
+// cannot both land on what they read: the second is answered 409.
+//
+// The same commit lets the cloud's node program delete the node of a machine
+// that is gone. A node that does not name its machine would be such a node, so
+// the first pool with bounds waits until every node names one.
 //
 // The machines of a pool with bounds join with a token that ends. While nothing
 // makes and renews that token (JoinTokenEnds) the route refuses bounds; a pool
@@ -27,13 +33,15 @@
 // (a new pool replaces it). PUT and DELETE need a session of tier owner (see
 // SovereignOwner) and answer 202 {"commit","paths"}; 400 {"error","field"}
 // for a refused name, count, bound, flavor, zone or region; 409 when the pool cannot
-// take the change or a file changed since it was read; 404 when DELETE finds
-// no pool; 503 when the repository cannot be reached or the commit library is
-// not configured.
+// take the change, a file changed since it was read, or nodes of a pool with
+// bounds that is to be removed are still there; 404 when DELETE finds
+// no pool; 503 when the repository or, where the nodes decide, the cluster
+// cannot be reached, or the commit library is not configured.
 package lifecycle
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,6 +53,8 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -89,9 +99,11 @@ func (k *PoolsRoute) poolLimits() (providers.NodePoolLimits, bool) {
 
 // poolScaler is an optional capability of a provider pack: its pools may have
 // bounds, and these are the kit keys that turn the region's autoscaler on with
-// the first such pool and off with the last.
+// the first such pool and off with the last. NodePoolLabel is the key of the
+// label that names its pool on every node of one.
 type poolScaler interface {
 	NodePoolScaling() (on, off map[string]string)
+	NodePoolLabel() string
 }
 
 func (k *PoolsRoute) scaler() (poolScaler, bool) {
@@ -122,6 +134,10 @@ type PoolsRoute struct {
 	// token with an end that the machines of a pool with bounds join with
 	// (ADR-0068). Nil is no: the route then refuses bounds.
 	JoinTokenEnds func() bool
+	// Clients returns the client of the cluster this API runs in, the primary
+	// region's: its nodes decide whether a pool is empty and whether every node
+	// names its machine at the cloud.
+	Clients func() (kubernetes.Interface, error)
 }
 
 // Pool is one committed pool.
@@ -364,7 +380,12 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 	if bounds != nil {
 		if s, ok := k.scaler(); ok {
 			on, _ := s.NodePoolScaling()
-			if !k.switchScaling(w, r, &change, region, on) {
+			vars, ok := k.readVariables(w, r, region)
+			if !ok {
+				return
+			}
+			switched, ok := vars.switchScaling(w, &change, on, sha == gitwrite.AbsentSHA)
+			if !ok || switched && !k.nodesNameMachines(w, r) {
 				return
 			}
 		}
@@ -411,50 +432,160 @@ func (k *PoolsRoute) Delete(w http.ResponseWriter, r *http.Request) {
 		kitKeyRefuse(w, http.StatusConflict, "pool-not-empty", "replicas", fmt.Sprintf("pool %s has %d nodes; set its count to 0, wait for its nodes to leave, then remove it", name, spec.replicas))
 		return
 	}
+	s, scales := k.scaler()
+	bounded := scales && spec.bounds != nil && known && region == primary
+	if bounded && !k.poolIsEmpty(w, r, s.NodePoolLabel(), name) {
+		return
+	}
 	change := gitwrite.Change{Scope: scope, Repo: FleetRepo, Summary: fmt.Sprintf("pools: remove %s/%s", region, name), ChangeID: gitwrite.NewChangeID(), Via: gitwrite.ViaAPI,
 		Files: []gitwrite.FileChange{{Path: file, Op: gitwrite.OpDelete, IfMatch: sha}}}
 	if claims.Email != "" {
 		change.Author = gitwrite.Identity{Name: claims.Email, Email: claims.Email}
 	}
-	if s, ok := k.scaler(); ok && spec.bounds != nil && known && region == primary {
+	if bounded {
+		// The document is read before the pools are listed: a pool that is
+		// added after the list changes it, and this commit is then refused.
+		vars, ok := k.readVariables(w, r, region)
+		if !ok {
+			return
+		}
 		more, err := k.otherBounded(r, region, name)
 		if err != nil {
 			gitRefuse(w, "list the pools of "+region, err)
 			return
 		}
-		if _, off := s.NodePoolScaling(); !more && !k.switchScaling(w, r, &change, region, off) {
+		_, keys := s.NodePoolScaling()
+		if more {
+			keys = nil
+		}
+		if _, ok := vars.switchScaling(w, &change, keys, true); !ok {
 			return
 		}
 	}
 	k.commit(w, r, change, region, name)
 }
 
-// switchScaling adds the kit keys to the change when the region's variables
-// document does not hold them yet, so that the pool and the autoscaler that
-// sizes it land in one commit. It answers the request itself when it cannot.
-func (k *PoolsRoute) switchScaling(w http.ResponseWriter, r *http.Request, change *gitwrite.Change, region string, keys map[string]string) bool {
-	scope := k.scalingScope(region)
-	file := "clusters/" + k.FQDN + "/regions/" + region + "/" + VariablesFile
-	content, sha, err := k.Git.Read(r.Context(), scope, FleetRepo, file)
+// variablesDoc is a region's variables document as one request read it.
+type variablesDoc struct {
+	scope     gitwrite.Scope
+	file, sha string
+	content   []byte
+}
+
+// readVariables answers the request itself when it cannot read the document.
+func (k *PoolsRoute) readVariables(w http.ResponseWriter, r *http.Request, region string) (variablesDoc, bool) {
+	d := variablesDoc{scope: k.scalingScope(region), file: "clusters/" + k.FQDN + "/regions/" + region + "/" + VariablesFile}
+	var err error
+	d.content, d.sha, err = k.Git.Read(r.Context(), d.scope, FleetRepo, d.file)
 	if errors.Is(err, gitwrite.ErrNotFound) {
 		kitKeyRefuse(w, http.StatusConflict, "region-not-seeded", "region", "region "+region+" holds no "+VariablesFile+": its root is not seeded yet, so its autoscaler cannot be switched")
-		return false
+		return d, false
 	} else if err != nil {
-		gitRefuse(w, "read "+file, err)
-		return false
+		gitRefuse(w, "read "+d.file, err)
+		return d, false
 	}
-	out := content
+	return d, true
+}
+
+// switchScaling adds the kit keys to the change, so that the pool and the
+// autoscaler that sizes it land in one commit, and reports whether a key
+// changed. With mark the document is written even when it holds the keys
+// already: the commit library compares a file with what was read only when the
+// commit changes it, and that comparison is what orders two requests. It
+// answers the request itself when it cannot.
+func (d variablesDoc) switchScaling(w http.ResponseWriter, change *gitwrite.Change, keys map[string]string, mark bool) (switched, ok bool) {
+	out, err := d.content, error(nil)
 	for key, value := range keys {
 		if out, err = setKitKey(out, key, value, change.ChangeID); err != nil {
-			kitKeyRefuse(w, http.StatusConflict, "bad-document", "", file+": "+err.Error())
-			return false
+			break
 		}
 	}
-	if !bytes.Equal(out, content) {
-		change.Scope = scope
-		change.Files = append(change.Files, gitwrite.FileChange{Path: file, Op: gitwrite.OpUpsert, Content: out, IfMatch: sha})
+	switched = !bytes.Equal(out, d.content)
+	if err == nil && mark && !switched {
+		out, err = markChange(out, change.ChangeID)
 	}
-	return true
+	if err != nil {
+		kitKeyRefuse(w, http.StatusConflict, "bad-document", "", d.file+": "+err.Error())
+		return false, false
+	}
+	if switched || mark {
+		change.Scope = d.scope
+		change.Files = append(change.Files, gitwrite.FileChange{Path: d.file, Op: gitwrite.OpUpsert, Content: out, IfMatch: d.sha})
+	}
+	return switched, true
+}
+
+// markChange sets the annotation catalyst.openova.io/change-id of a document.
+func markChange(content []byte, changeID string) ([]byte, error) {
+	var doc map[string]interface{}
+	if err := yaml.Unmarshal(content, &doc); err != nil {
+		return nil, fmt.Errorf("not YAML: %w", err)
+	}
+	meta, ok := doc["metadata"].(map[string]interface{})
+	if !ok {
+		return nil, errors.New("a document without metadata")
+	}
+	annotations, _ := meta["annotations"].(map[string]interface{})
+	if annotations == nil {
+		annotations = map[string]interface{}{}
+	}
+	annotations["catalyst.openova.io/change-id"] = changeID
+	meta["annotations"] = annotations
+	return yaml.Marshal(doc)
+}
+
+// nodesThat returns the names of the nodes of this cluster that carry the
+// label selector and that want accepts. It answers 503 itself when the nodes
+// cannot be read: what is not known is never taken for a yes.
+func (k *PoolsRoute) nodesThat(w http.ResponseWriter, r *http.Request, selector string, want func(providerID string) bool) ([]string, bool) {
+	err := errors.New("this API has no client of its cluster")
+	var cs kubernetes.Interface
+	if k.Clients != nil {
+		cs, err = k.Clients()
+	}
+	var names []string
+	if err == nil {
+		ctx, cancel := context.WithTimeout(r.Context(), releaseReadTimeout)
+		defer cancel()
+		list, lerr := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{LabelSelector: selector})
+		if err = lerr; err == nil {
+			for _, n := range list.Items {
+				if want(n.Spec.ProviderID) {
+					names = append(names, n.Name)
+				}
+			}
+		}
+	}
+	if err != nil {
+		kitKeyRefuse(w, http.StatusServiceUnavailable, "cluster-unreachable", "", "the nodes of this cluster cannot be read: "+err.Error())
+		return nil, false
+	}
+	return names, true
+}
+
+// nodesNameMachines refuses the switch that lets the cloud's node program
+// delete nodes while a node does not name its machine at the cloud.
+func (k *PoolsRoute) nodesNameMachines(w http.ResponseWriter, r *http.Request) bool {
+	names, ok := k.nodesThat(w, r, "", func(id string) bool { return id == "" })
+	if ok && len(names) > 0 {
+		kitKeyRefuse(w, http.StatusConflict, "node-without-machine", "maxReplicas", "these nodes do not name their machine at the cloud yet: "+strings.Join(names, ", ")+"; the first pool with bounds lets the cloud's node program delete the node of a machine that is gone, and it is added when every node names one")
+		return false
+	}
+	return ok
+}
+
+// poolIsEmpty refuses the removal of a pool with bounds whose nodes are still
+// there: its largest size is 0, but the autoscaler drains its machines one after
+// the other, and the removal would end the rest at once. A pool of a fixed count
+// has no machine at count 0, and nothing removes the nodes of its ended machines
+// while no pool with bounds runs the cloud's node program, so it is not asked.
+func (k *PoolsRoute) poolIsEmpty(w http.ResponseWriter, r *http.Request, label, name string) bool {
+	names, ok := k.nodesThat(w, r, label+"="+name, func(string) bool { return true })
+	if ok && len(names) > 0 {
+		kitKeyRefuse(w, http.StatusConflict, "pool-not-empty", "name", fmt.Sprintf("pool %s still has the nodes %s; each is drained first, and one whose Pods fit on no other node stays until they do or are removed. Remove the pool when they are gone", name, strings.Join(names, ", ")))
+		return false
+	}
+	return ok
 }
 
 // otherBounded reports whether the region holds a pool with bounds beside

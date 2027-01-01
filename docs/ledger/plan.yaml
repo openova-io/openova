@@ -30622,6 +30622,10 @@ packages:
   - platform/_catalog/external.yaml
   - scripts/generate-catalog.py
   - tools/guards/cmd/release-cut/**
+  - core/cmd/sovereign-ops/internal/releasebuild/**
+  - scripts/check-catalog-seed-lockstep.sh
+  - scripts/test-ghcr-not-measured.sh
+  - .github/workflows/check-catalog-seed-lockstep.yaml
   resources: []
   flips: []
   implements: []
@@ -30633,7 +30637,11 @@ packages:
   - id: A1
     run: "test -f platform/_catalog/external.yaml && grep -q -F 'external.yaml' scripts/generate-catalog.py && python3 scripts/generate-catalog.py --self-test && python3 scripts/generate-catalog.py --check"
   - id: A2
-    run: "d=\"$(mktemp -d)\" && cd tools/guards && go vet ./cmd/release-cut/ && go test -count=1 -v ./cmd/release-cut/ > \"$d/out\" 2>&1 && for t in TestExternalChartByDigest TestExternalChartWrongDigestFails; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+    run: "d=\"$(mktemp -d)\" && cd tools/guards && go vet ./cmd/release-cut/ && go test -count=1 -v ./cmd/release-cut/ > \"$d/out\" 2>&1 && for t in TestExternalChartByDigest TestExternalChartWrongDigestFails TestExternalEntryWithoutDigestFails TestExternalImagesAreSignedFromTheRegister TestExternalChartIsNoHole; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+  - id: A3
+    run: "d=\"$(mktemp -d)\" && cd core/cmd/sovereign-ops && go vet ./internal/releasebuild/ && go test -count=1 -v ./internal/releasebuild/ > \"$d/out\" 2>&1 && for t in TestExternalEntryIsInTheRelease TestExternalEntryWithoutDigestIsRefused TestExternalImageOfAnotherDigestIsRefused TestExternalChartOfAnotherDigestIsRefused; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+  - id: A4
+    run: "grep -q -F 'platform/_catalog/external.yaml' scripts/check-catalog-seed-lockstep.sh && grep -q -F 'GHCR WAIT' scripts/test-ghcr-not-measured.sh && bash scripts/test-ghcr-not-measured.sh"
   rollback: revert
   adr: null
   due: null
@@ -30641,9 +30649,9 @@ packages:
     files: 60
     lines: 3000
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: "A chart built in another repository enters the catalog by one register entry with its digests, and a digest that does not match fails the release cut."
+  delivers: "A chart built in another repository enters the catalog and the release by one register entry with its digests, and a chart or an image that does not match its digest fails the release cut."
 - id: SVC-371
   title: "The documents name NATS JetStream for the events of a product"
   area: SVC
@@ -55849,6 +55857,7 @@ packages:
   - scripts/expected-unpublished-catalog-seed-pins.yaml
   - scripts/network-guards-exceptions.tsv
   - scripts/service-model-baseline.yaml
+  - tools/guards/cmd/route-after-sign-in/register.json
   resources: []
   flips: []
   implements: []
@@ -55870,7 +55879,7 @@ packages:
     files: 35
     lines: 7804
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: "An Organization installs Ping from the catalog with one chart, one card and one function test, and signs in through the platform. Waits for SVC-366: its cache is an instance of the Valkey Blueprint, not a server of its own. It also needs every image of the product built with a tag and a digest, which is the product's own step."
 - id: PRD-802
@@ -55893,6 +55902,7 @@ packages:
   - scripts/expected-unpublished-catalog-seed-pins.yaml
   - scripts/network-guards-exceptions.tsv
   - scripts/service-model-baseline.yaml
+  - tools/guards/cmd/route-after-sign-in/register.json
   resources: []
   flips: []
   implements: []
@@ -55914,7 +55924,7 @@ packages:
     files: 35
     lines: 3400
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: "An Organization installs TalentMesh from the catalog with one chart, one card and one function test, and signs in through the platform. Waits for PRD-801, whose chart is the pattern, and for SVC-372: its cache and its message broker are instances of their Blueprints. The product's images with tag and digest and its sign-in through the Organization's Keycloak are the product's own steps and come first."
 - id: PRD-803
@@ -55937,6 +55947,7 @@ packages:
   - scripts/expected-unpublished-catalog-seed-pins.yaml
   - scripts/network-guards-exceptions.tsv
   - scripts/service-model-baseline.yaml
+  - tools/guards/cmd/route-after-sign-in/register.json
   resources: []
   flips: []
   implements: []
@@ -55960,7 +55971,7 @@ packages:
     files: 35
     lines: 3400
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: "An Organization installs Cinova from the catalog with one chart, one card and one function test, and signs in through the platform. Decision record 0052 decides that its data lies on PostgreSQL only. It also needs the product's images built with a tag and a digest, which is the product's own step."
 - id: PRD-804
@@ -55987,6 +55998,8 @@ packages:
   - scripts/secret-guard-baselines/secret-object-register.yaml
   - scripts/secret-guard-baselines/check-no-derived-credentials.txt
   - .github/workflows/chart-tests-pr.yaml
+  - tools/guards/cmd/route-after-sign-in/register.json
+  - products/catalyst/bootstrap/api/internal/compliance/secret-object-register.yaml
   resources: []
   flips: []
   implements: []
@@ -56008,7 +56021,7 @@ packages:
     files: 38
     lines: 4400
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 4
   dropped: false
   delivers: "An Organization installs ioGrid from the catalog with one chart, one card and one function test, and signs in through the platform."
 - id: PRD-805
@@ -56031,6 +56044,7 @@ packages:
   - scripts/expected-unpublished-catalog-seed-pins.yaml
   - scripts/network-guards-exceptions.tsv
   - scripts/service-model-baseline.yaml
+  - tools/guards/cmd/route-after-sign-in/register.json
   resources: []
   flips: []
   implements: []
@@ -56052,7 +56066,7 @@ packages:
     files: 35
     lines: 3400
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: "An Organization installs vCard from the catalog with one chart, one card and one function test, and signs in through the platform. Waits for PRD-801, whose chart is the pattern. The product's images with tag and digest and its sign-in through the Organization's Keycloak are the product's own steps and come first."
 - id: PRD-806

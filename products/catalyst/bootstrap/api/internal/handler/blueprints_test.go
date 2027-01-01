@@ -260,6 +260,65 @@ func TestHandleBlueprintPublish_WritesToGitea(t *testing.T) {
 	}
 }
 
+// TestPublishRefusesChartArchive — a chart archive is refused with one
+// sentence under every name the route reads it from, and nothing reaches Git.
+func TestPublishRefusesChartArchive(t *testing.T) {
+	const want = "a chart belongs in a registry, and the Blueprint names it by version"
+	for _, field := range []string{"chartTarball", "chartTar", "chart"} {
+		t.Run(field, func(t *testing.T) {
+			h := NewWithPDM(silentLogger(), &fakePDM{})
+			gc := newFakeGitea()
+			h.SetGiteaClient(gc)
+			dep := installUserAccessDeployment(t, h, "dep-bp-archive")
+
+			rec := callUserAccess(t, h, http.MethodPost,
+				"/api/v1/sovereigns/"+dep.ID+"/blueprints/publish", map[string]string{
+					"org": "acme", "name": "bp-acme", "version": "1.0.0",
+					"blueprintYaml": validBlueprintYAML("bp-acme", "1.0.0"), field: "QkFTRTY0",
+				}, registerBlueprintRoutes)
+			if rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("status: got %d want 422; body=%s", rec.Code, rec.Body.String())
+			}
+			var got struct{ Detail string }
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode the answer: %v", err)
+			}
+			if got.Detail != want {
+				t.Errorf("detail: got %q want %q", got.Detail, want)
+			}
+			if len(gc.orgs)+len(gc.repos)+len(gc.files)+len(gc.changes) != 0 {
+				t.Errorf("a refused publish reached Git: orgs=%v repos=%v files=%v changes=%v", gc.orgs, gc.repos, gc.files, gc.changes)
+			}
+		})
+	}
+}
+
+// TestPublishAnswerNamesNoController — the answer says where the Blueprint is
+// stored and when it is checked, and names no controller.
+func TestPublishAnswerNamesNoController(t *testing.T) {
+	h := NewWithPDM(silentLogger(), &fakePDM{})
+	h.SetGiteaClient(newFakeGitea())
+	dep := installUserAccessDeployment(t, h, "dep-bp-answer")
+
+	rec := callUserAccess(t, h, http.MethodPost,
+		"/api/v1/sovereigns/"+dep.ID+"/blueprints/publish", blueprintPublishRequest{
+			Org: "acme", Name: "bp-acme", Version: "1.0.0", BlueprintYAML: validBlueprintYAML("bp-acme", "1.0.0"),
+		}, registerBlueprintRoutes)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status: got %d want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var got blueprintPublishResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode the answer: %v", err)
+	}
+	if strings.Contains(strings.ToLower(got.Message), "controller") {
+		t.Errorf("the answer names a controller: %q", got.Message)
+	}
+	if want := "Blueprint is stored in the private catalog and is checked when it is admitted"; got.Message != want {
+		t.Errorf("message: got %q want %q", got.Message, want)
+	}
+}
+
 // ── Publish 400 on bad YAML ──────────────────────────────────────────
 
 func TestHandleBlueprintPublish_RejectsBadYAML(t *testing.T) {

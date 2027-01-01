@@ -110,6 +110,14 @@ type Tenant struct {
 	// BSS add-on lines ("5.990"); BSS credits it on the Organization's first
 	// statement (#6971). Billing's settlement launch body wins.
 	PrepaidAmount string `bson:"prepaid_amount,omitempty" json:"prepaid_amount,omitempty"`
+	// OrderedAt is when that order was paid. An order with an earlier time
+	// never replaces what the record holds.
+	OrderedAt *time.Time `bson:"ordered_at,omitempty" json:"ordered_at,omitempty"`
+	// PendingOrder is a paid change that is not in force yet.
+	PendingOrder *PendingOrder `bson:"pending_order,omitempty" json:"pending_order,omitempty"`
+	// WithdrawnOrders are the changes that were paid back before they were in
+	// force: none of them is applied any more, however late it is offered.
+	WithdrawnOrders []string `bson:"withdrawn_orders,omitempty" json:"-"`
 	// ParentDomain — the org-pool parent apex the customer chose at the
 	// /addons step (e.g. "omani.works"). #4176/#4179: the per-Org console
 	// lives at `console.<subdomain>.<parent_domain>`. On a Sovereign whose
@@ -130,7 +138,7 @@ type Tenant struct {
 	StatusMessage string `bson:"status_message,omitempty" json:"status_message,omitempty"`
 	// FailureReason says why an Organization could not be made. Set with the
 	// status failed (EndLaunch) or with LaunchGivenUp, removed by the next
-	// launch.
+	// launch; an order placed again keeps it (ReplaceUnpaidTenant).
 	FailureReason string `bson:"failure_reason,omitempty" json:"failure_reason,omitempty"`
 	// LaunchRun is the mark of the launch this record is in: absent for the
 	// first one, the time of the press in milliseconds for a launch again. The
@@ -277,8 +285,10 @@ func (o *LockedOrganization) ReplaceUnpaidTenant(ctx context.Context, t *Tenant,
 	t.fillEmptyLists()
 	done, err := o.change(ctx, unpaidFilter(t, unpaid), func(ctx context.Context, c fencedChange) (bool, error) {
 		t.Version, t.VersionKey, t.AnnounceClaim = c.version, c.key(), c.current.AnnounceClaim
-		// The workflow of the first launch stays gone, whatever is ordered now.
+		// The marks of a launch stay, whatever is ordered now: its workflow stays
+		// gone, and the order stays one that was paid (LaunchedOnce).
 		t.LaunchGivenUp, t.LaunchRun = c.current.LaunchGivenUp, c.current.LaunchRun
+		t.FailureReason = c.current.FailureReason
 		res, err := o.store.tenants().ReplaceOne(ctx, c.filter, t)
 		if err != nil {
 			return false, err
@@ -317,15 +327,6 @@ func (s *Store) GetTenant(ctx context.Context, id string) (*Tenant, error) {
 	t, err := findOne[Tenant](ctx, s.tenants(), bson.D{{Key: "_id", Value: id}})
 	if err != nil {
 		return nil, fmt.Errorf("store: get tenant %s: %w", id, err)
-	}
-	return t, nil
-}
-
-// GetTenantBySlug returns a single tenant by slug.
-func (s *Store) GetTenantBySlug(ctx context.Context, slug string) (*Tenant, error) {
-	t, err := findOne[Tenant](ctx, s.tenants(), bson.D{{Key: "slug", Value: slug}})
-	if err != nil {
-		return nil, fmt.Errorf("store: get tenant by slug %s: %w", slug, err)
 	}
 	return t, nil
 }
@@ -388,6 +389,8 @@ type Commerce struct {
 	ClearGrow       bool
 	// PrepaidAmount is $set when non-empty.
 	PrepaidAmount string
+	// OrderedAt is when the order was placed, $set when non-nil.
+	OrderedAt *time.Time
 }
 
 // Cart is what the paid order bought beside its plan. Apps nil leaves the
@@ -425,6 +428,7 @@ func launchUpdate(c Commerce, to string, now time.Time) bson.D {
 	field("grow_ceiling", c.GrowCeiling, hasCeiling, whole || c.ClearGrow)
 	field("spend_limit_month", c.SpendLimitMonth, c.SpendLimitMonth != "", whole || c.ClearGrow)
 	field("prepaid_amount", c.PrepaidAmount, c.PrepaidAmount != "", whole)
+	field("ordered_at", c.OrderedAt, c.OrderedAt != nil, whole)
 	if whole {
 		field("apps", c.Cart.Apps, c.Cart.Apps != nil, false)
 		field("addons", append([]string{}, c.Cart.AddOns...), true, false)
@@ -442,6 +446,23 @@ func launchUpdate(c Commerce, to string, now time.Time) bson.D {
 		}})
 	}
 	return update
+}
+
+// ApplyPurchase writes what a settled order bought onto the record of an
+// Organization that runs: the plan, the whole list of add-ons, the overage terms
+// and the price. Its applications and its regions are not part of it.
+func (t *Tenant) ApplyPurchase(c Commerce) {
+	if c.PlanID != "" {
+		t.PlanID = c.PlanID
+	}
+	t.PackageSKU, t.PriceSource, t.OrderID = c.PackageSKU, c.PriceSource, c.OrderID
+	t.PrepaidAmount, t.OrderedAt = c.PrepaidAmount, c.OrderedAt
+	t.OverageMode, t.GrowCeiling, t.SpendLimitMonth = c.OverageMode, c.GrowCeiling, c.SpendLimitMonth
+	addons := c.Addons
+	if c.Cart != nil {
+		addons = c.Cart.AddOns
+	}
+	t.AddOns = append([]string{}, addons...)
 }
 
 // LaunchTenant moves a tenant from the status `from` to `to` and stamps the
@@ -911,15 +932,6 @@ func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) (bool,
 		return false, fmt.Errorf("store: delete the closed versions of tenant %s: %w", id, err)
 	}
 	return true, nil
-}
-
-// CheckSlugAvailable returns true if no tenant uses the given slug.
-func (s *Store) CheckSlugAvailable(ctx context.Context, slug string) (bool, error) {
-	holders, err := count(ctx, s.tenants(), bson.D{{Key: "slug", Value: slug}})
-	if err != nil {
-		return false, fmt.Errorf("store: check slug %s: %w", slug, err)
-	}
-	return holders == 0, nil
 }
 
 // ListAllTenants returns a paginated list of all tenants and the total count (admin).

@@ -103,13 +103,6 @@ override_resource {
   }
 }
 
-override_resource {
-  target = random_password.keycloak_client_secret_salt
-  values = {
-    result = "SEC060saltSEC060saltSEC060saltSEC060saltSEC060sa"
-  }
-}
-
 # A fixed seal key makes the control plane's render known at plan.
 override_resource {
   target = module.seal.random_bytes.seal
