@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T11:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2027-01-01T11:30:10Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-01T11:17 | [#12040](https://github.com/openova-io/openova/pull/12040) | #11964 | fix(ci-runner): a run in folders of its own, one check befor |
 | 2027-01-01T10:34 | [#12039](https://github.com/openova-io/openova/pull/12039) | #12034 | fix(platform): the engine API, the services and an Organizat |
 | 2027-01-01T05:34 | [#12038](https://github.com/openova-io/openova/pull/12038) | #7087 | test(guards): the image check's tests compare a measured wai |
 | 2027-01-01T03:11 | [#12036](https://github.com/openova-io/openova/pull/12036) | #7087 | fix(catalog): the new chart of the capability images is regi |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T21:49 | [#11992](https://github.com/openova-io/openova/pull/11992) | #7087 | fix(sovereign-ops): the hand-over works from an archive that |
 | 2026-12-31T20:26 | [#11989](https://github.com/openova-io/openova/pull/11989) | #7087 | fix(guards): one command before a push runs every guard step |
 | 2026-12-31T18:30 | [#11985](https://github.com/openova-io/openova/pull/11985) | #7087 | fix(cortex): the chart of the AI hub passes helm lint |
-| 2026-12-31T18:46 | [#11980](https://github.com/openova-io/openova/pull/11980) | #7087 | fix(notification): remove what a deleted Organization or an  |
 
 ---
 
