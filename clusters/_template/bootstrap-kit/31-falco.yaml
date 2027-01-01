@@ -61,8 +61,8 @@ spec:
     spec:
       chart: bp-falco
       # 1.0.2: falco + falcoctl images via Sovereign-local Harbor proxy
-      # (#5017-class — kyverno denied the raw docker.io refs on DS roll,
-      # freezing step-08's forced roll on hw242).
+      # (#5017-class — kyverno denies the raw docker.io refs on DS roll,
+      # which freezes step-08's forced roll).
       version: 1.0.5
       sourceRef:
         kind: HelmRepository

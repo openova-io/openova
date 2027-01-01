@@ -80,28 +80,29 @@ func prnKits(t *testing.T, repo fs.FS) []string {
 // returns the objects and the release's namespace.
 func prnRender(t *testing.T, helmBin, chart string, kit []map[string]any) ([]map[string]any, string) {
 	t.Helper()
-	return kitRender(t, helmBin, prnChart, chart, kit)
-}
-
-// kitRender renders the chart in folder dir as the kit's HelmRelease of the
-// chart name installs it and returns the objects and the release's namespace.
-func kitRender(t *testing.T, helmBin, name, dir string, kit []map[string]any) ([]map[string]any, string) {
-	t.Helper()
 	var release map[string]any
-	values := map[string]any{}
-	maps := map[string]string{}
 	for _, d := range kit {
-		switch kiString(d, "kind") {
-		case "HelmRelease":
-			if kiString(d, "spec", "chart", "spec", "chart") == name {
-				release = d
-			}
-		case "ConfigMap":
-			maps[kiString(d, "metadata", "name")] = kiString(d, "data", "values.yaml")
+		if kiString(d, "kind") == "HelmRelease" && kiString(d, "spec", "chart", "spec", "chart") == prnChart {
+			release = d
 		}
 	}
 	if release == nil {
-		t.Fatalf("the kit holds no HelmRelease of %s", name)
+		t.Fatalf("the kit holds no HelmRelease of %s", prnChart)
+	}
+	return kitRender(t, helmBin, release, chart, kit)
+}
+
+// kitRender renders the chart in folder dir as the given HelmRelease of the
+// kit installs it and returns the objects and the release's namespace.
+func kitRender(t *testing.T, helmBin string, release map[string]any, dir string, kit []map[string]any) ([]map[string]any, string) {
+	t.Helper()
+	name := kiString(release, "metadata", "name")
+	values := map[string]any{}
+	maps := map[string]string{}
+	for _, d := range kit {
+		if kiString(d, "kind") == "ConfigMap" {
+			maps[kiString(d, "metadata", "name")] = kiString(d, "data", "values.yaml")
+		}
 	}
 	// As Flux merges: the valuesFrom entries in their order, then spec.values;
 	// a targetPath, which the cluster's Secrets fill, gets a stand-in.

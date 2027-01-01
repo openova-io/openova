@@ -45,7 +45,7 @@ func busKit(t *testing.T, repo, kustomization string) map[string]map[string]any 
 	return out
 }
 
-// busCharts is the charts whose templates mount the password of an account, with their folders.
+// busCharts is the charts whose templates hold the class of an account's password, with their folders.
 func busCharts(t *testing.T, repo string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -67,7 +67,7 @@ func busCharts(t *testing.T, repo string) map[string]string {
 					return nil
 				}
 				b, err := os.ReadFile(p) //nolint:gosec // a file of this repository
-				if err == nil && strings.Contains(string(b), `include "openova.bus.volumeMount"`) {
+				if err == nil && strings.Contains(string(b), `include "openova.bus.secretProviderClass"`) {
 					out[fbStr(meta, "name")] = filepath.Dir(c)
 				}
 				return err
@@ -110,7 +110,8 @@ func TestEveryKitWithAServiceOnTheBusInstallsTheBusFirst(t *testing.T) {
 			}
 			services := 0
 			for name, r := range kit {
-				if charts[fbStr(r, "spec", "chart", "spec", "chart")] == "" || name == busRelease {
+				// The release that installs only the definitions of a chart runs none of its services.
+				if charts[fbStr(r, "spec", "chart", "spec", "chart")] == "" || name == busRelease || ppGet(r, "spec", "values", "crdsAndController") == true {
 					continue
 				}
 				services++
@@ -170,9 +171,18 @@ func TestEveryServiceSignsInWithTheAccountTheContractNames(t *testing.T) {
 	}
 
 	got := map[string]string{}
-	for chart, dir := range busCharts(t, root) {
+	charts := busCharts(t, root)
+	for _, release := range kit {
+		chart := kiString(release, "metadata", "name")
+		dir := charts[kiString(release, "spec", "chart", "spec", "chart")]
+		if kiString(release, "kind") != "HelmRelease" || dir == "" {
+			continue
+		}
+		if values, _ := kiAt(release, "spec.values").(map[string]any); values["onlyWhenUsed"] == true {
+			values["onlyWhenUsed"] = false // the mail service runs only where a mail way is set
+		}
 		ensureChartDeps(t, bin, dir)
-		docs, own := kitRender(t, bin, chart, dir, kit)
+		docs, own := kitRender(t, bin, release, dir, kit)
 		paths := map[string]string{} // namespace/class -> the objects it mounts
 		for _, d := range docs {
 			if kiString(d, "kind") == "SecretProviderClass" {

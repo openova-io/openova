@@ -35,8 +35,8 @@ configuration, so each value carries its own quotes.
 {{- end -}}
 
 {{- /*
-catalyst-nats.busChecksum: changes with every account, password epoch and right,
-so the servers start again one after another: a password reaches a server only
+catalyst-nats.busChecksum: changes with every account, epoch and right, so the
+servers start again one after another: a server reads the value of an account only
 at its start. The end of the transition below is not in it: that is a reload.
 */ -}}
 {{- define "catalyst-nats.busChecksum" -}}
