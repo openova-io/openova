@@ -19,6 +19,10 @@
 #      other render shows them, since `helm template` finds nothing to upgrade.
 #   7. The hooks end inside the upgrade timeout of the kit's slot 19, and Valkey's
 #      dump lies beside the old Redis's, not in its place.
+#   8. What the way back depends on (INF-648): the engine repeats a failed upgrade
+#      and never rolls it back; the record names a section of docs/RUNBOOKS.md that
+#      is there; and every object names its namespace, because `helm rollback` runs
+#      in the namespace of the HelmRelease, where an object without one would land.
 #
 # A copy of the chart in which each read of the cluster is a value stands for the
 # running installation: helm template has no cluster.
@@ -28,7 +32,8 @@ export KUBECONFIG=/dev/null LC_ALL=C
 set -euo pipefail
 chart_dir="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 [ -d "$chart_dir/charts" ] || helm dependency build "$chart_dir" > /dev/null
-slot="$(cd "$(dirname "$0")/../../../.." && pwd)/clusters/_template/bootstrap-kit/19-harbor.yaml"
+repo="$(cd "$(dirname "$0")/../../../.." && pwd)"
+slot="$repo/clusters/_template/bootstrap-kit/19-harbor.yaml"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 failed=0
@@ -198,6 +203,21 @@ longest="$(q 'select(.kind == "Job") | .spec.activeDeadlineSeconds' | sort -n | 
 if [ "$longest" -lt 900 ]; then echo "PASS: the longest hook ends after $longest s"; else fail "a hook may run $longest s, the upgrade ends after 900 s"; fi
 expect "Valkey keeps its dump in its own directory" "valkey" \
   "$(helm template harbor "$chart_dir" -n harbor --show-only charts/harbor/templates/redis/statefulset.yaml | yq '.spec.template.spec.containers[0].volumeMounts[] | select(.mountPath == "/var/lib/redis") | .subPath')"
+
+echo "Case 8: what the way back depends on"
+expect "the engine repeats a failed upgrade and never rolls it back" "RetryOnFailure 10m -1" \
+  "$(yq 'select(.kind == "HelmRelease") | .spec.upgrade | .strategy.name + " " + .strategy.retryInterval + " " + (.remediation.retries | tostring)' "$slot")"
+running "$old" "$old_store" harbor/harbor-pg yes none
+render "$tmp/chart"
+section="$(q 'select(.kind == "ConfigMap") | .data.steps' | sed -n 's,^docs/RUNBOOKS.md \([0-9.]*\) .*,\1,p')"
+expect "the record names the section of the guide" "### $section The registry does not come up after its upgrade" \
+  "$(grep -F -- "### ${section:-none} " "$repo/docs/RUNBOOKS.md" || true)"
+helm template harbor "$tmp/chart" -n harbor --is-upgrade --api-versions postgresql.cnpg.io/v1 \
+  --api-versions external-secrets.io/v1 --api-versions gateway.networking.k8s.io/v1 \
+  --set objectStorage.enabled=true --set gateway.enabled=true --set gateway.host=registry.example.com > "$tmp/whole.yaml"
+expect "the whole chart is judged" "yes" "$([ "$(yq -N '.kind' "$tmp/whole.yaml" | grep -cv '^null$')" -gt 30 ] && echo yes)"
+expect "every object names its namespace" "" \
+  "$(yq -N 'select(.kind != null and .metadata.namespace == null) | .kind + "/" + .metadata.name' "$tmp/whole.yaml" | paste -sd ' ')"
 
 [ "$failed" -eq 0 ] && echo "PASS: upgrade-guard"
 exit "$failed"

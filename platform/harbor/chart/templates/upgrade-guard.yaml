@@ -36,8 +36,8 @@ no Deployment and no StatefulSet before they ended well.
 
 1. A backup of the registry's database, completed. The first new core that
    starts migrates the schema, one way: an old core refuses the new schema, and
-   upstream has no migration back. The way back is this backup (README.md,
-   "Upgrade of an installed registry"). The chart asks CloudNativePG for one
+   upstream has no migration back. The way back is this backup
+   (docs/RUNBOOKS.md 2.42). The chart asks CloudNativePG for one
    Backup of the live Cluster, and a Job waits until its own status says
    `completed`. A backup that fails ends the upgrade at once, one that is not
    done in upgradeBackup.timeoutSeconds then: the old release runs on.
@@ -47,8 +47,8 @@ no Deployment and no StatefulSet before they ended well.
      backup is asked of the one that stands in this region. Neither region is
      skipped, because the first one that starts a new core migrates for both.
    - A completed Backup made for the same version is used again for 24 hours: a
-     second attempt runs when the schema may be migrated already. The attempts
-     of one upgrade lie within two hours (kit slot 19: six of 15 minutes). An
+     second attempt runs when the schema may be migrated already. Kit slot 19
+     repeats a failed attempt after 10 minutes, without a last one. An
      older one belongs to an upgrade that was given up, and a restore from it
      would lose all that was recorded since.
    - It renders only when the live core runs another version than this chart, so
@@ -277,7 +277,7 @@ data:
   cluster: {{ $dbName | quote }}
   namespace: {{ $dbNs | quote }}
   targetTime: "metadata.creationTimestamp of this ConfigMap"
-  steps: "README.md of the Blueprint bp-harbor, Upgrade of an installed registry"
+  steps: "docs/RUNBOOKS.md 2.42 of the platform repository"
 {{- end }}
 {{- end }}
 {{- end }}

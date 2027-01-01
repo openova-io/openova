@@ -2054,6 +2054,102 @@ Alert `EventOutboxStandsStill`. An event that a service wrote with its own chang
 4. Never delete the row and never set `published_at` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign.
 5. The proof: the query of step 1 returns no row, and the alert ends by itself.
 
+### 2.42 The registry does not come up after its upgrade
+
+Pulls and pushes answer 503 long after an upgrade of Harbor, and `harbor-core` does not get ready. The first new core that starts changes the database one way (from schema 171 to 190 for 2.14 to 2.16). **The older version does not start on the changed database:** its log ends with `no migration found for version 190`. So neither a rollback of the release alone nor a restart brings the old registry back. The way back is the copy of the database that the upgrade took before it changed anything ([the Harbor Blueprint](../platform/harbor/README.md), "Upgrade of an installed registry").
+
+**What the engine does by itself.** A failed try is made again after 10 minutes, without a last one; the HelmRelease says `retrying after 10m0s`. It never puts the older version back. When the backup itself failed, each try leaves one failed Backup, and the old registry runs on: repair what its `status.error` names, and take no way back. A HelmRelease that is Ready does not prove the registry: the release does not wait for the new core.
+
+**Look before you go back.** Read why the new core stops. The old copies of the core may still answer; do not restart them, they would not come up again.
+
+```
+kubectl -n harbor get pods
+kubectl -n harbor logs deployment/harbor-core --tail=50
+```
+
+- The database or the session store is not reached: repair that. The core starts again by itself and finishes the change.
+- `Dirty database version N. Fix and force version.`, or a fault of the new version that you cannot repair: go back as below.
+
+**What the way back costs.** All that the registry wrote down after the copy is lost: projects, robots, rules, and the record of each image pushed since. Push those images again. Everyone signs in again. An image that a garbage collection removed since is listed again but cannot be pulled. From step 5 to step 7 the registry answers nobody, and after the cutover it is the only source of images: steps 1 to 4 change nothing and run while the rest of it still answers.
+
+Two regions on one shared database go back together: the change was made for both. Do steps 1, 2, 5 and 7 in each region, and use the earlier of the two records, which may lie in the second region; its copy then belongs to `shared-pg-replica`, and steps 3 and 4 run there. Two regions with a registry each go back one by one.
+
+1. Hold the release, so that the engine does not go forward again. A `kubectl patch` instead is undone by the kit:
+   ```
+   flux suspend helmrelease bp-harbor -n flux-system
+   ```
+2. Find the revision to go back to: the last one with the old APP VERSION. Note its number. Then see that the old images are still on the nodes, because the registry cannot serve its own: on the node of `harbor-redis-0` the old `redis-photon`, and on one node all of `harbor-core`, `harbor-jobservice`, `registry-photon`, `harbor-registryctl`, `harbor-portal` and `nginx-photon` with the old version. Fetch a missing one now, or carry it over (`ctr -n k8s.io images export` and `import`). Cordon the nodes that lack them.
+   ```
+   helm history harbor -n flux-system
+   crictl images | grep goharbor
+   ```
+3. Read the record and put the copy beside the running database, never over it: the shared database holds other applications too. **Without `recoveryTarget` the restore would repeat the change as well.** `AT` is the time the record was made, after the copy and before the first new core.
+   ```
+   kubectl -n harbor get configmap -l catalyst.openova.io/before-harbor --sort-by=.metadata.creationTimestamp -o custom-columns=BACKUP:.data.backup,NAMESPACE:.data.namespace,CLUSTER:.data.cluster,AT:.metadata.creationTimestamp,FROM:.data.harborFrom,TO:.data.harborTo
+   BACKUP=<backup> DB=<namespace> CLUSTER=<cluster> AT=<at>
+   NODE=$(kubectl -n $DB get pod $(kubectl -n $DB get cluster $CLUSTER -o jsonpath='{.status.currentPrimary}') -o jsonpath='{.spec.nodeName}')
+   kubectl -n $DB get cluster $CLUSTER -o json | jq --arg backup "$BACKUP" --arg at "$AT" --arg node "$NODE" '
+     def given: with_entries(select(.value != null));
+     {apiVersion, kind, metadata: {name: "harbor-before", namespace: .metadata.namespace},
+      spec: ((.spec | {imageName, imagePullSecrets, env, resources, storage, walStorage, projectedVolumeTemplate, serviceAccountTemplate} | given)
+        + {instances: 1, enablePDB: false,
+           postgresql: (.spec.postgresql // {} | {parameters, shared_preload_libraries} | given),
+           affinity: ({nodeSelector: {"kubernetes.io/hostname": $node}, tolerations: .spec.affinity.tolerations} | given),
+           bootstrap: {recovery: {backup: {name: $backup}, recoveryTarget: {targetTime: $at}}}})}' > harbor-before.json
+   kubectl create -f harbor-before.json
+   kubectl -n $DB wait cluster/harbor-before --for=condition=Ready --timeout=30m
+   ```
+   - `recovery ended before configured recovery target was reached` in the log of its Pod: the archive does not reach that time yet. Run `select pg_switch_wal()` on the running database, delete `harbor-before` and create it again.
+   - The archive has a gap after the copy: put `{"targetImmediate": true, "backupID": "<status.backupId of the Backup>"}` in the place of `targetTime`.
+4. See that it is the state of before the change: `171` and `f`. If it says more, the record is of a later try: take the record before it. Then take the registry's database out of it, into a file that only you can read, and see that the file is whole:
+   ```
+   umask 077
+   kubectl -n $DB exec harbor-before-1 -c postgres -- psql -d registry -Atc 'select version, dirty from schema_migrations'
+   kubectl -n $DB exec harbor-before-1 -c postgres -- pg_dump --format=custom registry > registry.dump
+   kubectl -n $DB exec -i harbor-before-1 -c postgres -- pg_restore --list < registry.dump | grep -c 'TABLE DATA'
+   ```
+   The list of a file that was cut short looks whole, so compare the exit codes and load nothing after an error. The running database needs room for a second copy of the registry's database (`df -h /var/lib/postgresql/data` in its Pod; the size: `select pg_size_pretty(pg_database_size('registry'))`): enlarge the volume first when it has not.
+5. Stop what writes, in every region of the shared database. From here on the registry is down:
+   ```
+   kubectl -n harbor scale deployment harbor-core harbor-jobservice --replicas=0
+   kubectl -n harbor wait pod -l 'component in (core,jobservice)' --for=delete --timeout=5m
+   ```
+6. Put the changed database aside under another name and load the file, in the Cluster that takes writes (`W` and `CLUSTER` are in the primary region). Nothing is deleted yet: the database put aside is the way out of a way back that fails.
+   ```
+   W=$(kubectl -n $DB get cluster $CLUSTER -o jsonpath='{.status.currentPrimary}')
+   kubectl -n $DB exec $W -c postgres -- psql -d postgres -v ON_ERROR_STOP=1 -c 'alter database registry with allow_connections false' -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'registry'" -c 'alter database registry rename to registry_after'
+   kubectl -n $DB exec -i $W -c postgres -- pg_restore --exit-on-error --create -d postgres < registry.dump
+   kubectl -n $DB exec $W -c postgres -- psql -d registry -Atc 'select version, dirty from schema_migrations'
+   ```
+   `database "registry_after" already exists`: an earlier try got this far. Do not drop it before you know which of the two holds which schema; `registry` refuses connections until `alter database registry with allow_connections true`.
+7. Put the old release back, with the revision of step 2. Helm 3 and Helm 4 both do it, and both copies of the core are started again:
+   ```
+   helm rollback harbor <revision> -n flux-system
+   kubectl -n harbor rollout status deployment/harbor-core --timeout=10m
+   kubectl -n harbor rollout status deployment/harbor-jobservice --timeout=10m
+   ```
+8. The proof: an image that was stored before the upgrade can be pulled, by a node that does not have it or with `crane pull` and an ordinary login, and a new one can be pushed. `bash platform/harbor/tests/upgrade-filled-registry.sh back <state dir>` shows more, where `fill` ran before the upgrade (`HARBOR_URL` and `HARBOR_LOGIN_FILE` as its head says).
+9. Only after the proof, remove what is left over, and uncordon the nodes. The label comes off the Backup, so that the next upgrade takes a new copy and does not use this one:
+   ```
+   kubectl -n $DB exec $W -c postgres -- psql -d postgres -c 'drop database registry_after'
+   kubectl -n $DB delete cluster harbor-before
+   kubectl -n $DB label backup $BACKUP catalyst.openova.io/before-harbor-
+   kubectl -n harbor delete configmap $BACKUP
+   rm registry.dump harbor-before.json
+   ```
+10. Keep the release held until the kit brings a version of `bp-harbor` that repairs the fault: resumed earlier, the engine upgrades to the same version again. Until then no other change of the kit reaches the registry, and a HelmRelease that was not Ready when it was held keeps those waiting that depend on it. Then: `flux resume helmrelease bp-harbor -n flux-system`.
+
+**The way out**, when step 6 or 7 fails: the changed database is still there. Scale both Deployments to 0 as in step 5, drop `registry` if the load had begun, give the other its name back, and resume: the engine goes forward to the new version again.
+
+```
+kubectl -n $DB exec $W -c postgres -- psql -d postgres -v ON_ERROR_STOP=1 -c 'drop database if exists registry' -c 'alter database registry_after rename to registry' -c 'alter database registry with allow_connections true'
+flux resume helmrelease bp-harbor -n flux-system
+```
+
+After step 7 the release stands on the old version, and resuming it starts a whole upgrade. Before step 7 the release still says the new one: scale the two Deployments back to the copies they had.
+
+**Times.** The copy may take the upgrade up to 10 minutes; one try of the upgrade ends after 15. Steps 4, 6 and 7 and the way out were rehearsed with the published programs of 2.14.6 and 2.16.0 on a PostgreSQL 16, with a database of 138 MB: the dump took 1 second, step 6 took 2, the old core answered 2 seconds after its start. The return of the release (step 7) was tried on an API server with Helm 3.18 and 4.2: every object was as before the upgrade. The steps have not been walked on an installation yet, so the time of the restore in step 3, and how long the registry is down from step 5 to step 7 there, are not measured.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
