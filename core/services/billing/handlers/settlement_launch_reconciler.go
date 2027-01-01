@@ -7,7 +7,7 @@
 // `defer_launch: true`: the Org row is persisted but parked at
 // `pending_payment`, and it is launched ONLY when billing settles the checkout.
 // That launch is one HTTP call — `POST /tenant/internal/tenants/{id}/launch`,
-// made from dispatchOrderPlaced (handlers.go) with a 3s timeout.
+// made from launchPaidOrg (handlers.go) with a 3s timeout.
 //
 // By the time it is made the customer has already paid. `CreditOnlyCheckout`
 // has committed the order as `completed` and burned the voucher redemption; on
@@ -31,7 +31,7 @@
 // WHY THE ORDERS TABLE IS THE RIGHT DRIVER
 // ----------------------------------------
 // `order.placed` is published to NATS and is durable, but on a Sovereign it is
-// an observer — it launches nothing (see dispatchOrderPlaced's own comment). The
+// an observer — it launches nothing (see launchPaidOrg's own comment). The
 // durable record of "this customer paid" is the `orders` row, written inside the
 // same transaction that spends the credit. Sweeping THAT is what makes the
 // recovery survive a process restart: an in-memory retry queue dies with the

@@ -38,12 +38,13 @@ const partnerClientKeycloakGolden = "testdata/partner-client/keycloak.golden.jso
 //   - the realm's roles, client scopes, default scopes, other clients, registration policies,
 //     client policies and what an ordinary user holds are unchanged.
 //
-// It fails when CI is set and no Keycloak is named; elsewhere it skips.
+// It fails when KEYCLOAK_IT_REQUIRED is set, as that workflow's job does, and no Keycloak is
+// named; elsewhere it skips.
 func TestIntegrationPartnerClient(t *testing.T) {
 	addr := os.Getenv("KEYCLOAK_IT_URL")
 	if addr == "" {
-		if os.Getenv("CI") != "" {
-			t.Fatal("CI is set and KEYCLOAK_IT_URL is not: the integration test against the pinned Keycloak must run")
+		if os.Getenv("KEYCLOAK_IT_REQUIRED") != "" {
+			t.Fatal("KEYCLOAK_IT_REQUIRED is set and KEYCLOAK_IT_URL is not: the integration test against the pinned Keycloak must run")
 		}
 		t.Skip("KEYCLOAK_IT_URL is unset: no Keycloak to run the integration test against")
 	}

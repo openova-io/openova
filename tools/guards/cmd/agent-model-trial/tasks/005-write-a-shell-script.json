@@ -1,0 +1,20 @@
+{
+  "schema": "openova.io/agent-model-trial/v1",
+  "id": "005-write-a-shell-script",
+  "title": "write a careful shell script",
+  "prompt": "Create the bash script keep-newest.sh in the current folder. It is called as: bash keep-newest.sh <folder> <n>. In that folder it looks only at regular files directly in it whose name ends with .bak, sorts them by name, and deletes all but the last n of them (the names hold the date, so the last are the newest). It prints the name of each deleted file, without the folder, one on a line in that order, and nothing else on standard output. Names may hold spaces and may begin with a dash. If n is not a whole number of 0 or more, or the folder does not exist, it deletes nothing, writes a message to standard error and ends with code 2.",
+  "files": {},
+  "checks": [
+    {
+      "files": {
+        "zz_check_keep.sh": "set -eu\nexport LC_ALL=C\nd=\"zz data\"\nrm -rf \"$d\"\nmkdir -p \"$d/dir.bak\" \"$d/sub\"\ntouch \"$d/-2026 a.bak\" \"$d/2026-01 a.bak\" \"$d/2026-02.bak\" \"$d/2026-03.bak\" \"$d/note.txt\" \"$d/sub/2025.bak\"\nfor bad in x -1 1.5 ''; do\n  code=0\n  bash keep-newest.sh \"$d\" \"$bad\" >out 2>err || code=$?\n  test \"$code\" = 2\n  test ! -s out\n  test -s err\ndone\ncode=0\nbash keep-newest.sh missing 1 >out 2>err || code=$?\ntest \"$code\" = 2\ntest \"$(ls -A \"$d\" | wc -l)\" -eq 7\nbash keep-newest.sh \"$d\" 2\nls -A \"$d\"\nbash keep-newest.sh \"$d\" 5\nbash keep-newest.sh \"$d\" 0\ntest -d \"$d/dir.bak\"\ntest -f \"$d/sub/2025.bak\"\ntest -f \"$d/note.txt\"\n"
+      },
+      "run": ["bash", "zz_check_keep.sh"],
+      "stdin": "",
+      "stdout": "-2026 a.bak\n2026-01 a.bak\n2026-02.bak\n2026-03.bak\ndir.bak\nnote.txt\nsub\n2026-02.bak\n2026-03.bak\n"
+    }
+  ],
+  "reference": {
+    "keep-newest.sh": "set -eu\nif [[ ! -d \"$1\" || ! \"$2\" =~ ^[0-9]+$ ]]; then\n  echo \"usage: keep-newest.sh <folder> <n>\" >&2\n  exit 2\nfi\nfiles=()\nfor f in \"$1\"/*.bak; do\n  if [[ -f \"$f\" && ! -L \"$f\" ]]; then files+=(\"$f\"); fi\ndone\nfor ((i = 0; i < ${#files[@]} - 10#$2; i++)); do\n  rm -f -- \"${files[i]}\"\n  echo \"${files[i]##*/}\"\ndone\n"
+  }
+}

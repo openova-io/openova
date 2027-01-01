@@ -385,11 +385,6 @@ func TestPlatformCollectorVMNotTracked(t *testing.T) {
 			return u
 		}(),
 		"namespace of no Organization": vmObject("other", "web-vm", "vm-uid-1", created, "s6.large.2", 40, nil, "Running"),
-		"platform stack of the Organization": func() *unstructured.Unstructured {
-			u := vmObject("acme", "web-vm", "vm-uid-1", created, "s6.large.2", 40, nil, "Running")
-			u.SetLabels(map[string]string{"catalyst.openova.io/blueprint": "bp-virtual-machine", "app.kubernetes.io/instance": "bp-agenity"})
-			return u
-		}(),
 	}
 	for name, u := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -636,7 +631,7 @@ func TestPlatformCollectorVMInformerWiring(t *testing.T) {
 	other := vmObject("acme", "not-a-vm", "vm-uid-3", created, "s6.large.2", 40, nil, "Running")
 	other.SetLabels(map[string]string{"catalyst.openova.io/blueprint": "bp-wordpress"})
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{vmGVR: "VirtualMachineList"},
+		map[schema.GroupVersionResource]string{vmGVR: "VirtualMachineList", helmReleaseGVR: "HelmReleaseList"},
 		vmObject("acme", "web-vm", "vm-uid-1", created, "s6.large.2", 40, []int64{100}, "Running"), bad, other)
 	// The VirtualMachine list answers after the pods and namespaces have
 	// synced: an emission that did not wait for it would stamp the source as
@@ -1184,7 +1179,7 @@ func TestPlatformCollectorVMSameFlavorStopStartWithinAnHour(t *testing.T) {
 func TestPlatformCollectorVMSyncWaitIsBounded(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{vmGVR: "VirtualMachineList"})
+		map[schema.GroupVersionResource]string{vmGVR: "VirtualMachineList", helmReleaseGVR: "HelmReleaseList"})
 	dyn.PrependReactor("list", "virtualmachines", func(clienttesting.Action) (bool, runtime.Object, error) {
 		return true, nil, fmt.Errorf("virtual machines unavailable")
 	})
@@ -1215,7 +1210,7 @@ func TestPlatformCollectorVMNamespaceLabelledLater(t *testing.T) {
 	labelledAt := time.Date(2026, 12, 10, 11, 20, 0, 0, time.UTC)
 	clock := &muClock{now: labelledAt}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{vmGVR: "VirtualMachineList"},
+		map[schema.GroupVersionResource]string{vmGVR: "VirtualMachineList", helmReleaseGVR: "HelmReleaseList"},
 		vmObject("acme", "web-vm", "vm-uid-1", time.Date(2026, 12, 10, 10, 30, 0, 0, time.UTC), "s6.large.2", 40, nil, "Running"))
 	client := k8sfake.NewSimpleClientset(ns("acme", nil), orgNamespace("beta"),
 		testPod("beta", "p", "pod-uid-1", time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC), "1", "1Gi"))

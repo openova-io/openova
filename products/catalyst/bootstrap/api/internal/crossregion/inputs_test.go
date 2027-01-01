@@ -640,7 +640,10 @@ func TestInputSync_AFollowersContinuumGetsTheWritersGitToken(t *testing.T) {
 	const ns = "catalyst-system"
 	ctx := context.Background()
 	primary, follower := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
-	seedSecret(t, primary, ns, own, map[string]string{key: "", "url": "http://git", "admin-username": "a", "admin-password": "p"})
+	seedSecret(t, primary, ns, own, map[string]string{key: "", "token": "the-control-planes-token", "url": "http://git", "admin-username": "a", "admin-password": "p"})
+	if key == "token" {
+		t.Errorf("Continuum mounts the key token of %s: the control plane's token", own)
+	}
 	if _, err := follower.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -686,6 +689,18 @@ func TestInputSync_AFollowersContinuumGetsTheWritersGitToken(t *testing.T) {
 		if annotated {
 			t.Errorf("the copy carries the source's annotations")
 		}
+	}
+	// A follower that holds the control plane's token from an earlier version
+	// loses it with the next copy.
+	old := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: copied, Namespace: ns}, Data: map[string][]byte{"token": []byte("the-control-planes-token")}}
+	if _, err := follower.CoreV1().Secrets(ns).Update(ctx, old, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	setToken("the-writers-token")
+	sync.Run(ctx)
+	got, err := follower.CoreV1().Secrets(ns).Get(ctx, copied, metav1.GetOptions{})
+	if err != nil || len(got.Data) != 1 || string(got.Data[key]) != "the-writers-token" {
+		t.Errorf("the copy over an earlier one: %d keys (error %v), want Continuum's own token alone", len(got.Data), err)
 	}
 	// The name the follower's own platform chart looks for stays free: with a
 	// token there it would never mint its own.

@@ -17,6 +17,19 @@ metadata:
   labels:
     catalyst.openova.io/sovereign: ${SOVEREIGN_FQDN}
 ---
+# The namespace of the cutover (slot 06a installs into it). It is declared here
+# because this release writes into it too, and fails to install without it: the
+# Role by which organization-controller reads the kubeconfigs of the other
+# regions. A kit may hold this slot without slot 06a (the kit of the local pack
+# does); no kit holds slot 06a without this one. Held by
+# tests/e2e/bootstrap-kit/platform_release_namespaces_test.go.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: catalyst
+  labels:
+    catalyst.openova.io/sovereign: ${SOVEREIGN_FQDN}
+---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
