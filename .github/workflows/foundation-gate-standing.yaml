@@ -27,7 +27,7 @@ name: foundation-gate-standing
 #   gate-2     the second run, only when records-1 passed; records-2: two valid records of this run.
 # Both runs get the list of the cloud's keys that checks SOV-G20 and SOV-G21 compare from the secret
 # ACCEPTANCE_CLOUD_KEY_LIST of the environment gate (ids and times, never a key; the form and how it is
-# written: tests/acceptance/sovereign/README.md). Without it both checks fail by name.
+# written: tests/acceptance/sovereign/README.md). Without it the run names both checks and neither is counted as passed.
 # A record of this run has producer.run_id equal to this run's id (a called workflow runs under the
 # caller's run). Start a new run instead of re-running jobs: a re-run adds records.
 

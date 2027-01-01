@@ -107,10 +107,11 @@
 #        Standard input to standard output with the password of the gate's mailbox blanked, as it is and as JSON
 #        writes it: the log of part two is uploaded and shown in the summary. Refused when the file names no password.
 #   gate-parent-job.sh cloud-key-list --out <file> [--store <flight store> --run <flight run>]
-#        The list of the cloud's keys that SOV-G20 and SOV-G21 compare (tests/acceptance/sovereign/README.md): the fact
-#        cloud_key_list of the flight, else GATE_CLOUD_KEY_LIST_BASE64 (secret ACCEPTANCE_CLOUD_KEY_LIST, the one of a
-#        standing installation). Writes it to <file> and prints file=<file>. No list: a warning that names both checks,
-#        file= and exit 0. A list that holds anything but key ids, times and states: refused (exit 1), never printed.
+#        The list of the cloud's keys that SOV-G20 and SOV-G21 compare (tests/acceptance/sovereign/README.md): in a flight
+#        the fact cloud_key_list of the flight and nothing else, without one GATE_CLOUD_KEY_LIST_BASE64 (the secret
+#        ACCEPTANCE_CLOUD_KEY_LIST, the list of a standing installation: a flight installs another one). Writes it to <file>
+#        and prints file=<file>. No list: a warning that names both checks, file= and exit 0. A list that holds anything
+#        but the id of its installation, key ids, times and states: refused (exit 1), never printed.
 #   A discovery run (GATE_DISCOVERY=true: the input discovery of foundation-gate.yaml) does not wait:
 #        live_wait reads the chain's state once, the suite runs at once in every state but unreachable,
 #        and plan prints commit=false, result=NOT-MEASURED (FAIL for unreachable) and the line
@@ -1777,7 +1778,8 @@ CLOUD_KEYS_MOUNT=/run/gate-cloud-keys
 # because $ also stands before a line break at the end.
 CLOUD_KEYS_SHAPE='def id: type == "string" and test("\\A[A-Z0-9]{8,32}\\z");
   def only($names): type == "object" and (keys - $names) == [];
-  length == 1 and (.[0] | only(["firstKeyId", "readings"]) and (.firstKeyId | . == null or . == "" or id)
+  length == 1 and (.[0] | only(["deploymentId", "firstKeyId", "readings"]) and (.deploymentId | type == "string" and test("\\A[0-9a-f]{16}\\z"))
+    and (.firstKeyId | . == null or . == "" or id)
     and (.readings | type == "array" and length > 0 and all(.[]; only(["at", "signedWith", "keys"])
       and (.at | type == "string" and test("\\A[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})\\z"))
       and (.signedWith | id)
@@ -1796,8 +1798,7 @@ cmd_cloud_key_list() {
   if [ -n "$run" ]; then
     rc=0; ownci flight get -store "$store" -run "$run" -name cloud_key_list -to "$out.raw" || rc=$?
     case "$rc" in 0 | 3) ;; *) rm -f "$out.raw"; die "the flight store does not give cloud_key_list (exit $rc)" ;; esac
-  fi
-  if [ "$rc" = 3 ] && [ -n "${GATE_CLOUD_KEY_LIST_BASE64:-}" ]; then
+  elif [ -n "${GATE_CLOUD_KEY_LIST_BASE64:-}" ]; then
     rc=0; base64 -d <<< "$GATE_CLOUD_KEY_LIST_BASE64" > "$out.raw" 2> /dev/null || : > "$out.raw" # an empty file is refused below
   fi
   if [ "$rc" = 3 ]; then
@@ -1809,7 +1810,7 @@ cmd_cloud_key_list() {
   fi
   if [ "$(stat -c %s "$out.raw")" -gt 262144 ] || ! jq -se "$CLOUD_KEYS_SHAPE" "$out.raw" > /dev/null 2>&1 || ! jq -c . "$out.raw" > "$out"; then
     rm -f "$out.raw" "$out"
-    die "the list of the cloud keys is refused: it must hold firstKeyId and readings with at, signedWith and keys (keyId, active) and nothing else, each id 8 to 32 capital letters and digits, in at most 256 KiB (tests/acceptance/sovereign/README.md). Its content is not printed"
+    die "the list of the cloud keys is refused: it must hold deploymentId (16 characters of 0-9 and a-f), firstKeyId and readings with at, signedWith and keys (keyId, active) and nothing else, each key id 8 to 32 capital letters and digits, in at most 256 KiB (tests/acceptance/sovereign/README.md). Its content is not printed"
   fi
   rm -f "$out.raw"
   echo "file=$out"
@@ -3155,7 +3156,7 @@ STUB
   ok $? "browser: the container browser gets what its harness reads and nothing else: no tool, no owner session, no other input of the run"
 
   # the list of the cloud keys (SOV-G20, SOV-G21): handed to the suite's container and to no other
-  local run bad ck="$T/ck" CK='{"firstKeyId":"AKIAFIRSTKEY0001","readings":[{"at":"2025-11-20T01:00:00Z","signedWith":"AKIAFIRSTKEY0001","keys":[{"keyId":"AKIAFIRSTKEY0001","active":true}]}]}'
+  local run bad ck="$T/ck" CK='{"deploymentId":"0123456789abcdef","firstKeyId":"AKIAFIRSTKEY0001","readings":[{"at":"2025-11-20T01:00:00Z","signedWith":"AKIAFIRSTKEY0001","keys":[{"keyId":"AKIAFIRSTKEY0001","active":true}]}]}'
   mkdir -p "$ck/store" "$ck/m" "$ck/none"; echo flight-1 > "$ck/store/.run"
   listed() { # listed BASE64 RUN: the command, as the two jobs call it; its output, messages and summary
     rm -f "$ck/summary"
@@ -3168,8 +3169,9 @@ STUB
   listed '' flight-2 && u="$u another-flight"
   [ ! -e "$ck/list.json" ] || u="$u the-list-of-before-stays"
   rm "$ck/store/cloud_key_list"
-  listed "$(base64 -w0 <<< "$CK")" flight-1 && [ "$(cat "$ck/list.json")" = "$CK" ] || u="$u flight-without-the-fact"
-  [ -z "$u" ]; ok $? "cloud keys: the list comes from the flight's store, else from the secret of the environment, and a list of another flight is refused$u"
+  # The secret is the list of the installation that stands: a flight installs another one and must not be judged by it.
+  listed "$(base64 -w0 <<< "$CK")" flight-1 && [ "$(cat "$ck/out")" = 'file=' ] && [ ! -e "$ck/list.json" ] || u="$u flight-without-the-fact"
+  [ -z "$u" ]; ok $? "cloud keys: a flight takes the list from its store alone, a run without a flight from the secret of the environment, and a list of another flight is refused$u"
   u=''
   for run in '' flight-1; do
     listed '' "$run" && [ "$(cat "$ck/out")" = 'file=' ] && [ ! -e "$ck/list.json" ] && grep -q 'SOV-G20 and SOV-G21 .* not counted as passed' "$ck/err" \
@@ -3181,7 +3183,8 @@ STUB
   for bad in "$(jq -c --arg s "$half" '.firstKeyId = $s' <<< "$CK")" "$(jq -c --arg s "$half" '.readings[0].keys[0].keyId = $s' <<< "$CK")" \
     "$(jq -c --arg s "$half" '.readings[0].signedWith = $s' <<< "$CK")" "$(jq -c --arg s "$half" '.readings[0].at = $s' <<< "$CK")" \
     "$(jq -c --arg s "$half" '.readings[0].keys[0].secret_key = $s' <<< "$CK")" "$(jq -c --arg s "$half" '.readings[0].note = $s' <<< "$CK")" \
-    "$(jq -c --arg s "$half" '.credentials = $s' <<< "$CK")" "$(jq -c '.firstKeyId += "\n"' <<< "$CK")" "$(jq -c 'del(.readings[0].keys[0].active)' <<< "$CK")" \
+    "$(jq -c --arg s "$half" '.credentials = $s' <<< "$CK")" "$(jq -c --arg s "$half" '.deploymentId = $s' <<< "$CK")" "$(jq -c 'del(.deploymentId)' <<< "$CK")" \
+    "$(jq -c '.deploymentId += "\n"' <<< "$CK")" "$(jq -c '.firstKeyId += "\n"' <<< "$CK")" "$(jq -c 'del(.readings[0].keys[0].active)' <<< "$CK")" \
     "$(jq -c '.readings = []' <<< "$CK")" "$CK $CK" "\"$half\"" "$half" '{}' ' '; do
     listed "$(base64 -w0 <<< "$bad")" '' && u="$u [$bad]"
     [ ! -s "$ck/out" ] && [ ! -e "$ck/list.json" ] && [ ! -e "$ck/list.json.raw" ] && grep -q 'list of the cloud keys is refused' "$ck/err" \

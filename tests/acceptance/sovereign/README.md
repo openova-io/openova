@@ -574,13 +574,16 @@ run names in the variable `ACCEPT_CLOUD_KEY_LIST`, because the suite holds no
 cloud key:
 
 ```json
-{"firstKeyId": "<the key the Sovereign was created with>",
+{"deploymentId": "<the installation under test>",
+ "firstKeyId": "<the key the Sovereign was created with>",
  "readings": [{"at": "2027-01-01T10:00:00Z", "signedWith": "<key id>",
                "keys": [{"keyId": "<key id>", "active": true}]}]}
 ```
 
 Take one reading before the cutover and add one before every run; never take one
-out. A key id is not a secret, but the record shows only its last four
+out. The checks refuse a list that names another installation than the one the
+run judges, and SOV-G20 one in which no reading ever showed the first key: its
+absence would show no end. A key id is not a secret, but the record shows only its last four
 characters. For SOV-G20 the run makes a cloud user of its own with one key and
 the rights of decision record 0060, creates the Sovereign with
 `cloudCredentialShared: false`, and removes the user with the Sovereign. After
@@ -598,7 +601,8 @@ check never passes. It is then **SKIP** with what was not proven, or red when th
 Sovereign's own record shows a fault. The check ends no key itself.
 
 The gate run hands the list over by itself, in part one, in part two and in a
-whole run. It takes the list from one of two places:
+whole run. Where it takes the list from depends on the run alone: a flight never
+falls back to the list of the standing installation.
 
 | Installation | Where the list lies |
 |---|---|
@@ -608,12 +612,13 @@ whole run. It takes the list from one of two places:
 The gate holds no cloud key, so it takes no reading itself. Whoever holds the
 new key takes it, for example with the verb `own-key-inspect` of
 `provider-identity`, and keeps only the fields above. `gate-parent-job.sh
-cloud-key-list` refuses a list with any other field, with an id that is not 8 to
-32 capital letters and digits (no secret half of a key has that form) or with no
-reading. The run then ends before it judges anything, and nothing of the list is
+cloud-key-list` refuses a list with any other field, without the id of its
+installation, with a key id that is not 8 to 32 capital letters and digits (no
+secret half of a key has that form) or with no reading. The run then ends before it judges anything, and nothing of the list is
 printed. In a Job on the parent only the container that runs the suite can read
-the list. Where a cloud gives no such list, the run says so and goes on, and both
-checks fail by name.
+the list. Where a cloud gives no such list, the run says so, names both checks and
+goes on, and neither can pass by a comparison it did not make: SOV-G20 ends as
+described above, SOV-G21 fails where the key is shared.
 
 **The pre-flight numbers.** The value of `--preflight` is one line:
 

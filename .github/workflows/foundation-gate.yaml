@@ -877,7 +877,7 @@ jobs:
           ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested || steps.requested.outputs.providers }}
           ACCEPT_API_PORT_OUTSIDE: ${{ needs.outside.outputs.outcome }}
           ACCEPT_PEER_PORTS_OUTSIDE: ${{ needs.outside.outputs.peer }}
-          ACCEPT_CLOUD_KEY_LIST: ${{ steps.cloud_keys.outputs.file }} # empty: no list, SOV-G20 and SOV-G21 fail by name
+          ACCEPT_CLOUD_KEY_LIST: ${{ steps.cloud_keys.outputs.file }} # empty: no list, SOV-G20 and SOV-G21 say so and prove nothing
           # The body of the request for the child of gate check SOV-G15. The path is relative to the
           # checkout of the commit under test, where the suite runs in both executions; the Job on the
           # parent gets every ACCEPT_* but the listed paths (scripts/gate-parent-job.sh). Only a run that
