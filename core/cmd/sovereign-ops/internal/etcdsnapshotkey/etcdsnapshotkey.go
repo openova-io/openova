@@ -27,6 +27,8 @@
 // request, so a changed file is in use at the next call. The schedule of the
 // running server keeps the pair it read at its start; the timer (timer.go)
 // covers the uploads until k3s starts again.
+//
+// The same timer cleans up after servers that are gone (cleanup.go).
 package etcdsnapshotkey
 
 import (
@@ -155,7 +157,12 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	defer cancel()
 	h := &host{root: o.host, node: o.node}
 	if o.timer {
-		return h.upload(ctx)
+		// The two parts are independent: a clean-up that finds a reason to keep
+		// everything never holds an upload back, and it has its own look at
+		// whether the uploads arrive.
+		evidence, err := h.upload(ctx)
+		cleaned, cerr := h.cleanup(ctx)
+		return append(evidence, cleaned...), errors.Join(err, cerr)
 	}
 	k, err := inCluster()
 	if err != nil {

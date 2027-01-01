@@ -80,6 +80,13 @@ type Kit struct {
 // repository there is Path below its project. SizeMiB is the compressed size of
 // such an image for one architecture. A reader that does not know the two
 // fields takes the artifact as every other.
+//
+// Capabilities are the kit switches that start an image, by the name of their
+// variable: with every one of them off, nothing of the Sovereign starts it.
+// Empty: the image belongs to the base, or the builder could not decide, and it
+// is always needed (Needed). A reader that does not know the field copies the
+// image. Such an image is fetched later by the kit's slot capability-images,
+// before the slot that starts it.
 type Artifact struct {
 	Path    string   `json:"path"`
 	Digest  string   `json:"digest"`
@@ -88,6 +95,41 @@ type Artifact struct {
 	Source  string   `json:"source,omitempty"`
 	Fetch   string   `json:"fetch,omitempty"`
 	SizeMiB int      `json:"sizeMiB,omitempty"`
+
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// Needed reports whether a Sovereign whose switches are state must hold a. It
+// is false only when a belongs to capabilities and state says of every one of
+// them that it is off: a switch state does not name counts as on.
+func (a Artifact) Needed(state map[string]bool) bool {
+	for _, c := range a.Capabilities {
+		if on, known := state[c]; on || !known {
+			return true
+		}
+	}
+	return len(a.Capabilities) == 0
+}
+
+// ParseCapabilities reads the switches of a Sovereign, <NAME>=<value> joined by
+// commas. A switch is off with the value false alone; any other value counts as
+// on, so what cannot be read never leaves an image out. The empty text names none.
+func ParseCapabilities(s string) (map[string]bool, error) {
+	state := map[string]bool{}
+	if s == "" {
+		return state, nil
+	}
+	for _, e := range strings.Split(s, ",") {
+		name, value, ok := strings.Cut(e, "=")
+		if !ok || !variableRe.MatchString(name) {
+			return nil, fmt.Errorf("%q is not <NAME>=<value>", e)
+		}
+		if _, twice := state[name]; twice {
+			return nil, fmt.Errorf("%s is named twice", name)
+		}
+		state[name] = value != "false"
+	}
+	return state, nil
 }
 
 // FetchOrigin is the one value of Artifact.Fetch.
@@ -101,7 +143,9 @@ var (
 	digestRe  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	pathRe    = regexp.MustCompile(`^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$`)
 	tagRe     = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
-	hostRe    = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
+	// variableRe is the name of a variable of the kit.
+	variableRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+	hostRe     = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
 )
 
 // Parse reads release.yaml.
@@ -198,6 +242,11 @@ func (r *Release) Validate() error {
 				return bad(fmt.Sprintf("%s.tags[%d]", f, j), t, "an OCI tag")
 			}
 		}
+		for j, c := range a.Capabilities {
+			if a.Kind != KindImage || !variableRe.MatchString(c) {
+				return bad(fmt.Sprintf("%s.capabilities[%d]", f, j), c, "the name of a variable, on an image")
+			}
+		}
 	}
 	return nil
 }
@@ -207,6 +256,7 @@ func Marshal(r Release) ([]byte, error) {
 	r.Artifacts = append([]Artifact(nil), r.Artifacts...)
 	for i := range r.Artifacts {
 		r.Artifacts[i].Tags = sortedSet(r.Artifacts[i].Tags)
+		r.Artifacts[i].Capabilities = sortedSet(r.Artifacts[i].Capabilities)
 	}
 	sort.Slice(r.Artifacts, func(i, j int) bool {
 		a, b := r.Artifacts[i], r.Artifacts[j]

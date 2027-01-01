@@ -44,8 +44,8 @@ import (
 // when the ConfigMap catalyst/self-sovereign-cutover-status says
 // step.upstream-flip.result=success or cutoverComplete=true every mirror is the
 // Sovereign's registry (registry. or harbor. before SOVEREIGN_FQDN of
-// flux-system/sovereign-variables, then /openova-io/tofu-providers/), before
-// that the origin (ghcr.io/openova-io/tofu-providers/). That step sets the
+// flux-system/sovereign-variables, then /openova-io/tofu-providers-2/), before
+// that the origin (ghcr.io/openova-io/tofu-providers-2/). That step sets the
 // registry the configuration is rendered with, so its recorded success asks for
 // the own registry at once, not only when the whole chain is complete: a chain
 // can stand in its pause before the parent's release for hours, and an origin
@@ -69,8 +69,8 @@ const (
 	crossplaneCLINamespace  = "crossplane-system"
 	crossplaneCLIConfigMap  = "opentofu-cli-config"
 	crossplaneCLIKey        = ".tofurc"
-	crossplaneTofuOrigin    = "ghcr.io/openova-io/tofu-providers/"
-	crossplaneTofuLocalPath = "/openova-io/tofu-providers/"
+	crossplaneTofuOrigin    = "ghcr.io/openova-io/tofu-providers-2/"
+	crossplaneTofuLocalPath = "/openova-io/tofu-providers-2/"
 )
 
 // crossplaneCLIMethods are the installation methods of an OpenTofu CLI

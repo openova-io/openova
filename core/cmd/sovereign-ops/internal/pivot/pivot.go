@@ -75,8 +75,6 @@ import (
 	"strings"
 	"time"
 
-	"sigs.k8s.io/yaml"
-
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
@@ -701,6 +699,11 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 			if err := p.bootFromRecord(ctx); err != nil {
 				return evidence, fmt.Errorf("read the bootstrap cloud key: %w", err)
 			}
+			if status[subKey(stepPlan)] != "done" {
+				if err := p.archiveKeys(ctx); err != nil {
+					return evidence, fmt.Errorf("read the cloud keys of the custody bundle: %w", err)
+				}
+			}
 		}
 		if status[subKey(s.name)] == "done" {
 			ok, why, err := s.holds(ctx)
@@ -1023,31 +1026,6 @@ func packObjectStorageFields(dir, provider string) (map[string]string, error) {
 		return nil, fmt.Errorf("the pack's main.tf takes one part of the object storage's key pair from the cloud key and not the other: %v", out)
 	}
 	return out, nil
-}
-
-// profileFields are the credential fields of the pack's profile.yaml.
-func profileFields(dir string) (map[string]bool, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "profile.yaml")) // #nosec G304 -- a file of the fetched tree
-	if err != nil {
-		return nil, fmt.Errorf("read the pack's profile.yaml: %w", err)
-	}
-	var prof struct {
-		Spec struct {
-			Credentials struct {
-				Fields []struct {
-					Key string `json:"key"`
-				} `json:"fields"`
-			} `json:"credentials"`
-		} `json:"spec"`
-	}
-	if err := yaml.Unmarshal(raw, &prof); err != nil {
-		return nil, fmt.Errorf("read the pack's profile.yaml: %w", err)
-	}
-	fields := map[string]bool{}
-	for _, f := range prof.Spec.Credentials.Fields {
-		fields[f.Key] = true
-	}
-	return fields, nil
 }
 
 // readCreds reads a credential into memory: with ref (namespace/name) the

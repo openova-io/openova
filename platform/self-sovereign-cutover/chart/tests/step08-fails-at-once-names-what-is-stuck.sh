@@ -25,7 +25,8 @@
 #   2 rolls that finish pass and roll every workload
 #   3 a registry that never answers fails the self-heal after the stated rounds, across
 #     images, with the registry message and the registry Pod, and copies nothing
-#   4 a registry that answers is copied into as before
+#   4 a registry that answers is copied into as before; the check is told the switches of
+#     the capabilities, whose images step 03 left out, and none when none is set
 # On origin/main the render has no block step-record: the test fails (and there the
 # roll record names no Pod and the sweep goes on; the self-heal copies without asking).
 #
@@ -41,7 +42,7 @@ FAILURES=0
 fail() { echo "  FAIL — $*"; FAILURES=$((FAILURES + 1)); }
 pass() { echo "  ok   — $*"; }
 
-helm template ssc "${CHART_DIR}" --set closureCopy.version=1.2.3 --set sovereign.fqdn="${FQDN}" --set sovereign.harborPublicURL="https://registry.${FQDN}" \
+helm template ssc "${CHART_DIR}" --set closureCopy.version=1.2.3 --set closureCopy.capabilities=SPEECH=false --set sovereign.fqdn="${FQDN}" --set sovereign.harborPublicURL="https://registry.${FQDN}" \
   >"${TMP}/render.yaml" 2>"${TMP}/render.err" || { echo "helm template failed:"; cat "${TMP}/render.err"; exit 1; }
 yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-08-egress-block-test") | .data["podSpec"]' "${TMP}/render.yaml" >"${TMP}/s08.yaml"
 yq '.containers[0].args[0]' "${TMP}/s08.yaml" >"${TMP}/s08.sh"
@@ -172,6 +173,14 @@ if [ "$(cat "${TMP}/4/rc")" = 0 ] && has 4 "closure check PASS" && has 4 "STEP W
     && [ "$(grep -c . "${TMP}/4/copies")" = 1 ] && ! grep -q 'lastError' "${TMP}/4/patches"; then
   pass "one verify, PASS, no failure recorded"
 else fail "case 4"; show 4; fi
+grep -q -- " --capabilities SPEECH=false" "${TMP}/4/copies" && pass "the verify leaves out what step 03 left out" \
+  || { fail "case 4: the verify is not told the switches"; cat "${TMP}/4/copies"; }
+mkdir -p "${TMP}/4w"; echo 0 >"${TMP}/4w/ops_rc"
+sed -i "s/^export RELEASE_CAPABILITIES=.*/export RELEASE_CAPABILITIES=''/" "${TMP}/env.sh"
+run 4w closure
+if [ "$(cat "${TMP}/4w/rc")" = 0 ] && grep -q -- --verify-only "${TMP}/4w/copies" && ! grep -q -- --capabilities "${TMP}/4w/copies"; then
+  pass "no switch set: the whole release is verified"
+else fail "case 4, no switch"; show 4w; fi
 
 mkdir -p "${TMP}/4v"; echo 0 >"${TMP}/4v/ops_rc"
 sed -i "s/^export RELEASE_VERSION=.*/export RELEASE_VERSION=''/" "${TMP}/env.sh"

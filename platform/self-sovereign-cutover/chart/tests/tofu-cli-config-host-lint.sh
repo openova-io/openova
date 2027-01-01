@@ -60,7 +60,7 @@ grep -q '^run_tofu_cli_config_host_lint() {$' "${TMP}/pre.sh" && grep -q '^ *run
 yq '.data[".tofurc"]' "${REPO_ROOT}/clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml" >"${TMP}/kit"
 sed -e 's/\${REGISTRY_HOST:=ghcr\.io}/ghcr.io/g' -e 's/\${REGISTRY_PATH_TOFU_PROVIDERS:=\([^}]*\)}/\1/g' -e 's/\$\$/$/g' "${TMP}/kit" >"${TMP}/origin"
 sed -e 's/\${REGISTRY_HOST:=ghcr\.io}/'"${PUB#https://}"'/g' -e 's/\${REGISTRY_PATH_TOFU_PROVIDERS:=\([^}]*\)}/\1/g' -e 's/\$\$/$/g' "${TMP}/kit" >"${TMP}/local"
-grep -q "repository_template = \"reg.${FQDN}/openova-io/tofu-providers/\${namespace}/\${type}\"" "${TMP}/local" \
+grep -q "repository_template = \"reg.${FQDN}/openova-io/tofu-providers-2/\${namespace}/\${type}\"" "${TMP}/local" \
   || { echo "[tofu-cli-config-host-lint] REGISTRY_HOST does not give the local mirror:"; cat "${TMP}/local"; exit 1; }
 grep -q 'repository_template = "ghcr.io/' "${TMP}/origin" || { echo "[tofu-cli-config-host-lint] the kit's file names no origin mirror"; exit 1; }
 
@@ -97,7 +97,7 @@ run() {
 }
 show() { echo "    case $1: exit $(cat "${TMP}/$1/rc")"; sed 's/^/      | /' "${TMP}/$1/out"; }
 FAILED_BEFORE="lint or the cloud Workspace baseline FAILED before the hold"
-ORIGIN_T='ghcr.io/openova-io/tofu-providers/${namespace}/${type}'
+ORIGIN_T='ghcr.io/openova-io/tofu-providers-2/${namespace}/${type}'
 
 echo "── Case 1: a configuration naming only the Sovereign's registry and no other method passes ──"
 { cat "${TMP}/local"; echo '# direct {} is not used: a comment is not read'; } >"${TMP}/local-commented"

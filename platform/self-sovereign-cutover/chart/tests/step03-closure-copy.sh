@@ -13,7 +13,7 @@
 #   (c) the secondary-region script runs the same command, its Job runs the same init container
 #       and carries the same values, but those that are the region's own (h), and its ConfigMap
 #       has no skopeo copy either;
-#   (d) both scripts first check that the sovereign-ops image has closure-copy --whole-out: run
+#   (d) both scripts first check that the sovereign-ops image has closure-copy --capabilities: run
 #       with a stub lacking it they exit 1 with one sentence naming the image, before any kubectl,
 #       curl or copy; with a stub that has it they go on;
 #   (e) the release Jobs list a candidate's charts by the same command and values;
@@ -30,6 +30,8 @@
 #       or a workload without a Pod names in either region, each kind judged alone, the follower's also
 #       what step 03 kept whole; a region whose document, nodes, Pods or workloads cannot be read stops
 #       the step by its name before a Job is made there; a kind the region does not have is not read;
+#   (j) the switches of the capabilities reach every copy as slot 06a renders them, and none is
+#       told a switch when the value is empty, so the whole release is copied;
 #   (i) a replica region without a mounted kubeconfig fails the step (SOV-622), and a single-region
 #       Sovereign goes on.
 # Before the change step 03 ran the skopeo copy of the enumerated images: (a) fails there.
@@ -55,6 +57,7 @@ VALS=(
   REGISTRY_PATH_RELEASE=acme/release-bom closureCopy.releasePath
   REGISTRY_PROXY_PROJECTS_JSON=p-json closureCopy.proxyProjectsJSON
   REGISTRY_PATH_XPKG=acme/xpkg closureCopy.xpkgPath
+  RELEASE_CAPABILITIES=EMBEDDINGS=false closureCopy.capabilities
   RELEASE_VERSION=9.8.7 closureCopy.version
   RELEASE_CANDIDATE=20260102T030405Z-0a1b2c3 closureCopy.candidate
   RELEASE_CANDIDATE_KIT=http://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit closureCopy.candidateKit
@@ -137,7 +140,7 @@ for f in release-public-key-b64 release-version release-candidate release-candid
     || fail "${f}: step 03 writes it ${n} times, the secondary script reads it ${m} times, want 1 and 1"
 done
 
-echo "[step03-closure-copy] (d) an image without closure-copy --whole-out stops the copy at its start"
+echo "[step03-closure-copy] (d) an image without closure-copy --capabilities stops the copy at its start"
 mkdir -p "${TMP}/ops"
 stub() { # stub <help line ...>: a sovereign-ops whose closure-copy --help prints these flags
   { echo '#!/bin/sh'; for l in "$@"; do echo "echo '${l}' >&2"; done; echo 'exit 2'; } >"${TMP}/ops/sovereign-ops"
@@ -153,18 +156,18 @@ for s in run.sh sec.sh; do
   fw=$(grep -nE 'kubectl |curl |closure-copy "\$@"' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
   [ -n "${hc}" ] && [ -n "${fw}" ] && [ "${hc}" -lt "${fw}" ] && pass "${s}: the image check (line ${hc}) runs before any kubectl, curl or copy (line ${fw})" \
     || fail "${s}: the image check is at line '${hc}', the first kubectl, curl or copy at '${fw}'"
-  stub '  -release-path string' '  -proxy-projects string'
+  stub '  -release-path string' '  -proxy-projects string' '  -whole-out string'
   gate "${TMP}/${s}"; rc=$?
   if [ "${rc}" = 1 ] && [ "$(grep -c . "${TMP}/gate.out")" = 1 ] \
-    && grep -q "FATAL: the image ${OPS_IMAGE} lacks the command sovereign-ops closure-copy --whole-out, so .* stops before it copies or deletes anything.\$" "${TMP}/gate.out"; then
-    pass "${s}: an image lacking --whole-out exits 1 with one sentence naming ${OPS_IMAGE}"
+    && grep -q "FATAL: the image ${OPS_IMAGE} lacks the command sovereign-ops closure-copy --capabilities, so .* stops before it copies or deletes anything.\$" "${TMP}/gate.out"; then
+    pass "${s}: an image lacking --capabilities exits 1 with one sentence naming ${OPS_IMAGE}"
   else
-    fail "${s}: an image lacking --whole-out gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
+    fail "${s}: an image lacking --capabilities gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
   fi
-  stub '  -proxy-projects string' '  -whole-out string' '  -release-path string'
+  stub '  -proxy-projects string' '  -capabilities string' '  -release-path string'
   gate "${TMP}/${s}"; rc=$?
-  [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/gate.out" && pass "${s}: an image with --whole-out goes on" \
-    || fail "${s}: an image with --whole-out gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
+  [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/gate.out" && pass "${s}: an image with --capabilities goes on" \
+    || fail "${s}: an image with --capabilities gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
 done
 
 echo "[step03-closure-copy] (e) the release Jobs list a candidate's charts by the same command and values"
@@ -224,6 +227,10 @@ for s in run.sh sec.sh; do
     '--version 1.2.3 --proxy-projects {"quay.io":"proxy-quay"} --xpkg-path proxy-xpkg' \
     RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT= REGISTRY_PROXY_PROJECTS_JSON='{"quay.io":"proxy-quay"}' \
     REGISTRY_PATH_XPKG=proxy-xpkg
+  want "${s}" "(j) a capability off, one on" '--version 1.2.3 --capabilities EMBEDDINGS=true,SPEECH=false' \
+    RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT= RELEASE_CAPABILITIES=EMBEDDINGS=true,SPEECH=false
+  want "${s}" "(j) no switch is told: the whole release" '--version 1.2.3' \
+    RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT= RELEASE_CAPABILITIES=
 done
 want run.sh "a delivery on that Sovereign" "--version 1.2.4" \
   CANDIDATE=1.2.4 RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE="${ID}" RELEASE_CANDIDATE_KIT="${KIT}"
@@ -231,7 +238,8 @@ SLOT="${CHART_DIR}/../../../clusters/_template/bootstrap-kit/06a-bp-self-soverei
 if [ -f "${SLOT}" ]; then
   for kv in 'version=${RELEASE_RUNNING_VERSION:=}' 'candidate=${RELEASE_VERSION:=}' 'candidateKit=${CATALOG_URL:=}' \
     'proxyProjectsJSON=${REGISTRY_PROXY_PROJECTS_JSON:=}' \
-    'xpkgPath=${REGISTRY_PATH_XPKG:=proxy-xpkg}'; do
+    'xpkgPath=${REGISTRY_PATH_XPKG:=proxy-xpkg}' \
+    'capabilities=MODEL_PLANE_EMBEDDINGS=${MODEL_PLANE_EMBEDDINGS:=false},MODEL_PLANE_TRANSCRIPTION=${MODEL_PLANE_TRANSCRIPTION:=false}'; do
     got=$(yq -r "select(.kind == \"HelmRelease\") | .spec.values.closureCopy.${kv%%=*}" "${SLOT}")
     [ "${got}" = "${kv#*=}" ] && pass "slot 06a sets closureCopy.${kv%%=*} to ${got}" || fail "slot 06a sets closureCopy.${kv%%=*} to '${got}', want ${kv#*=}"
   done
@@ -240,7 +248,7 @@ if [ -f "${SLOT}" ]; then
   F_PROJECTS='{"docker.io":"proxy-dockerhub","quay.io":"proxy-quay"}'
   yq 'select(.kind == "HelmRelease") | {"closureCopy": .spec.values.closureCopy} | (.. | select(tag == "!!str")) style=""' "${SLOT}" \
     | sed -e "s|\${REGISTRY_PROXY_PROJECTS_JSON:=}|${F_PROJECTS}|" \
-      -e 's|\${[A-Z0-9_]*:=\([^}]*\)}|\1|' >"${TMP}/flux.yaml"
+      -e 's|\${[A-Z0-9_]*:=\([^}]*\)}|\1|g' >"${TMP}/flux.yaml"
   kinds=$(yq -r '.closureCopy.proxyProjectsJSON | tag' "${TMP}/flux.yaml")
   [ "${kinds}" = "!!map" ] && pass "slot 06a, substituted as Flux does, delivers an object" || fail "slot 06a, substituted as Flux does, delivers '${kinds}', want a map"
   if helm template ssc "${CHART_DIR}" --namespace catalyst "${SETS[@]:0:8}" -f "${TMP}/flux.yaml" >"${TMP}/flux-all.yaml" 2>"${TMP}/err"; then
@@ -254,6 +262,11 @@ if [ -f "${SLOT}" ]; then
     }
     fluxenv copier "${TMP}/flux-pod.json" REGISTRY_PROXY_PROJECTS_JSON "${F_PROJECTS}"
     fluxenv secondary "${TMP}/flux-sec.json" REGISTRY_PROXY_PROJECTS_JSON "${F_PROJECTS}"
+    for f in flux-pod flux-sec; do
+      got=$(jq -r '.[] | select(.name == "RELEASE_CAPABILITIES") | .value' "${TMP}/${f}.json")
+      [ "${got}" = MODEL_PLANE_EMBEDDINGS=false,MODEL_PLANE_TRANSCRIPTION=false ] && pass "${f}: (j) the switches stay one text: ${got}" \
+        || fail "${f}: (j) RELEASE_CAPABILITIES='${got}'"
+    done
   else fail "the chart does not render with the values Flux delivers: $(paste -sd'|' - <"${TMP}/err")"; fi
 else fail "no bootstrap-kit slot at ${SLOT}: nothing to judge"; fi
 
@@ -268,7 +281,7 @@ echo "$*" >>"${CALLS}"
 printf '%s' "${RUNS}"
 EOF
 chmod +x "${TMP}/bin/kubectl"
-stub '  -whole-out string'
+stub '  -capabilities string'
 # The head of step 03: from its first line to the status re-seed, its first change on the cluster.
 awk '/cutover-status|re-seed|STATUS/{exit} {print}' "${TMP}/run.sh" | sed "s#/ops/sovereign-ops#${TMP}/ops/sovereign-ops#g" >"${TMP}/head.sh"
 echo 'echo REACHED-CHANGE' >>"${TMP}/head.sh"
@@ -343,7 +356,7 @@ for ((i = 0; i < ${#KINDS[@]}; i += 2)); do
 done
 jq -n --arg k "${P_KIT}" --arg p "${PROJECTS}" --arg id "${ID}" '{sovereign: {fqdn: "sov.example.test"},
   secondaryRegions: {replicaRegion: "region-b"}, closureCopy: {version: "9.8.7", candidate: $id, candidateKit: $k,
-  proxyProjectsJSON: $p, publicKeyB64: "a2V5"}}' >"${W}/values.json"
+  proxyProjectsJSON: $p, capabilities: "SPEECH=false", publicKeyB64: "a2V5"}}' >"${W}/values.json"
 helm template ssc "${CHART_DIR}" --namespace catalyst -f "${W}/values.json" >"${TMP}/all.yaml" 2>"${TMP}/err" \
   || { echo "helm template of the pair failed:"; cat "${TMP}/err"; exit 1; }
 cm cutover-step-03-harbor-prewarm run.sh >"${W}/run.sh"
@@ -439,6 +452,8 @@ done
 own follower --candidate-kit "${F_KIT}"
 own follower --candidate "${ID}"
 own follower --proxy-projects "${PROJECTS}"
+own primary --capabilities SPEECH=false
+own follower --capabilities SPEECH=false
 # The rules of the follower's registry namespace, rendered as its slot 26 does from its own document,
 # admit every address its copy asks.
 NP="${CHART_DIR}/../../network-policies/chart"
