@@ -59,8 +59,7 @@
     },
     "random_password": {
       "k3s_server_token": {"$perRegion": {"result": {"$filler": [{"$cat": ["k3s-server-", {"$var": "code"}]}, 64, "alnum"]}}},
-      "k3s_agent_token": {"$perRegion": {"result": {"$filler": [{"$cat": ["k3s-agent-", {"$var": "code"}]}, 64, "alnum"]}}},
-      "keycloak_client_secret_salt": {"result": {"$filler": ["keycloak-salt", 48, "alnum"]}}
+      "k3s_agent_token": {"$perRegion": {"result": {"$filler": [{"$cat": ["k3s-agent-", {"$var": "code"}]}, 64, "alnum"]}}}
     },
     "module": {"seal": {"$var": "seal"}}
   },

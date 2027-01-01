@@ -1,0 +1,27 @@
+# Read by scripts/check-no-nodeports.sh and by the tests in chart/tests, in namespace default: the
+# values the application controller writes for one Application, and every key switched on, so that every
+# template renders. render-values.yaml holds the same for any namespace.
+global:
+  imageRegistry: registry.example.org
+bindings:
+  db:
+    capability: postgres
+    contract: v1
+    path: mounted/data/default/shared/binding-db/e1
+    mountPath: /bindings/db
+openova:
+  endpoints:
+    - name: api
+      hostname: cinova.example.org
+      port: 443
+      tls: true
+api:
+  image: {tag: "0000000", digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+ingestion:
+  image: {tag: "0000000", digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+cache: {instance: films-cache-rtz-a}
+modelKey: {enabled: true}
+credentials:
+  tmdb: {enabled: true}
+  youtube: {enabled: true}
+  expo: {enabled: true}

@@ -5,7 +5,9 @@ profiles keep the zero-RBAC ServiceAccount. Scope is exactly the adapter's
 documented needs (products/chargeback/README.md RBAC table): the cluster-scoped
 Organization CRs and the pods/PVCs/namespaces the platform collector groups by
 the openova.io/organization label, and the VirtualMachine composite resources
-of bp-virtual-machine Applications it meters in those namespaces (BSS-160). The
+of bp-virtual-machine Applications it meters in those namespaces (BSS-160), and
+the HelmReleases, the platform's own record of which workloads of an
+Organization the platform runs and which the customer ordered. The
 credential Secrets named by costSources[].credentialRef are granted separately
 by per-Organization Roles the org-gitops emitter writes on the named Secret
 (resourceNames get), never here.
@@ -26,6 +28,9 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["compose.openova.io"]
     resources: ["virtualmachines"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
     verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

@@ -105,6 +105,59 @@ data:
 
     [[queue.outbound.tls]]
     else = "'default'"
+{{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
+{{- $notify := .Values.notifyDomain }}
+
+    # ─── Delivery reports of the notification service ─────────────────
+    # Each notice leaves as <notice id>@{{ $notify.domain }}. Mail to that
+    # domain with an empty sender is a report about one of them, from this
+    # server or from the recipient's: it goes to the notification service,
+    # which holds the state of the notice. A notice that waits is reported
+    # after minutes, not after a day. The last branches of both lists are
+    # the server's own defaults, which an own list replaces as a whole.
+    [queue.strategy]
+    route = [
+      { if = "is_empty(sender) && rcpt_domain == '{{ $notify.domain }}'", then = "'notice-reports'" },
+      { if = "is_local_domain('*', rcpt_domain)", then = "'local'" },
+      { else = "'mx'" }
+    ]
+    schedule = [
+      { if = "is_empty(sender) && rcpt_domain == '{{ $notify.domain }}'", then = "'notice-reports'" },
+      { if = "sender_domain == '{{ $notify.domain }}'", then = "'notices'" },
+      { if = "is_local_domain('*', rcpt_domain)", then = "'local'" },
+      { if = "source == 'dsn'", then = "'dsn'" },
+      { if = "source == 'report'", then = "'report'" },
+      { else = "'remote'" }
+    ]
+
+    # Inside the cluster and admitted by the network policy of both ends.
+    [queue.route.notice-reports]
+    type = "relay"
+    address = {{ required "notifyDomain.reports.host" $notify.reports.host | quote }}
+    port = {{ required "notifyDomain.reports.port" $notify.reports.port }}
+    protocol = "smtp"
+    tls.implicit = false
+    tls.allow-invalid-certs = false
+
+    # Two queues: reports that cannot leave never hold a place of a notice.
+    [queue.virtual.notices]
+    threads-per-node = 10
+
+    [queue.virtual.reports]
+    threads-per-node = 5
+
+    [queue.schedule.notice-reports]
+    queue-name = "reports"
+    retry = ["30s", "1m", "2m", "5m", "10m", "30m", "1h"]
+    notify = ["1d"]
+    expire = "3d"
+
+    [queue.schedule.notices]
+    queue-name = "notices"
+    retry = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "2h"]
+    notify = ["3m", "1d"]
+    expire = "3d"
+{{- end }}
 
     # Inbound spam filtering — disabled at the Sovereign Console tier.
     # Per ~/.claude/projects/-home-openova-repos-openova-private/memory/
