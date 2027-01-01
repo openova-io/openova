@@ -6,7 +6,7 @@ package gitops
 // which every region's Flux applies, and go with it. The Secrets whose names
 // are fixed stand in the chart
 // (products/catalyst/chart/templates/controllers/organization-controller-secrets-role.yaml).
-const controllerSecretsRBACDoc = "controller-secrets-rbac.yaml"
+const controllerSecretsRBACDoc = "controller-secrets-rbac.yaml" //nolint:gosec // G101: a file name
 
 // controllerSecretsRBACTemplate: the two copies that the controller judges by
 // their metadata (secret_copies.go of package controller).
