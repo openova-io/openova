@@ -14,12 +14,14 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/etcdsnapshotkey"
 )
 
 // clusterPlaces are what the node content, k3s, the network and the first boot
 // put on a machine, beside the files the record keeps. The check refuses a
 // machine that has anything there; a folder that was there and empty is empty again.
-var clusterPlaces = []string{
+var clusterPlaces = append([]string{
 	"/etc/rancher", "/etc/cni", "/opt/cni", "/var/lib/cni", "/run/k3s", "/run/flannel", "/run/cilium", "/sys/fs/bpf/cilium",
 	"/usr/local/bin/k3s", "/usr/local/bin/kubectl", "/usr/local/bin/crictl", "/usr/local/bin/ctr", "/usr/local/bin/helm",
 	// Deleted and never run: they delete by pattern, on the owner's network too.
@@ -32,7 +34,7 @@ var clusterPlaces = []string{
 	// The kit's own: the network's filter, and the rules for the owner's updates.
 	"/var/lib/openova", updatesFile + ".dpkg-tmp",
 	"/etc/apt/apt.conf.d/52unattended-upgrades-catalyst", "/etc/apt/apt.conf.d/52unattended-upgrades-catalyst.dpkg-tmp",
-}
+}, etcdsnapshotkey.Placed...) // the timer of the etcd snapshots
 
 // updatesFile is the owner's, and the kit writes over it on a machine with
 // apt: so the preparation writes it down, and the removal puts it back.
@@ -43,7 +45,7 @@ const updatesFile = "/etc/apt/apt.conf.d/20auto-upgrades"
 const foundLeft = "left"
 
 // emptiedPlaces are folders that go only when nothing is left in them.
-var emptiedPlaces = []string{rancherDir, kubeletDir, volumesDir, "/etc/systemd/resolved.conf.d"}
+var emptiedPlaces = []string{rancherDir, kubeletDir, volumesDir, "/etc/systemd/resolved.conf.d", "/usr/local/lib/sovereign-ops"}
 
 // lastPlaces go when also the data on the disks is gone: this program, and the
 // folder in which only the record is left by then.
@@ -193,6 +195,15 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 	if err := m.again(ctx, m.endShims); err != nil {
 		return err
 	}
+	// Only now can no Job lay the timer again.
+	timer := m.exists("/etc/systemd/system/" + etcdsnapshotkey.TimerUnit)
+	for _, u := range []string{etcdsnapshotkey.TimerUnit, etcdsnapshotkey.ServiceUnit} {
+		if m.exists("/etc/systemd/system/" + u) {
+			if err := m.run(ctx, "systemctl", "stop", u); err != nil {
+				return err
+			}
+		}
+	}
 	// A volume of an Application is mounted into its Pod's folder. Deleting
 	// the folder while it is would delete the data: so every mount goes
 	// first, and is read back, before anything is deleted.
@@ -201,6 +212,11 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 	}
 	if unit {
 		if err := m.run(ctx, "systemctl", "disable", "k3s"); err != nil {
+			return err
+		}
+	}
+	if timer {
+		if err := m.run(ctx, "systemctl", "disable", etcdsnapshotkey.TimerUnit); err != nil {
 			return err
 		}
 	}

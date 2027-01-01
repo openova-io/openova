@@ -60,8 +60,12 @@ func Units(program, node string) map[string]string {
 	return map[string]string{timerUnit: timerText, serviceUnit: fmt.Sprintf(serviceText, program, node)}
 }
 
-// TimerUnit is the name systemd knows the timer by.
-var TimerUnit = filepath.Base(timerUnit)
+// TimerUnit and ServiceUnit are the names systemd knows the two units by.
+var TimerUnit, ServiceUnit = filepath.Base(timerUnit), filepath.Base(serviceUnit)
+
+// Placed is every file that first boot or the Job lays on a node for the timer.
+// The removal of a given machine takes them away.
+var Placed = []string{timerUnit, serviceUnit, program}
 
 // installTimer places this program and the two units on the node and starts the
 // timer. A second run changes nothing. It never names k3s to systemd.

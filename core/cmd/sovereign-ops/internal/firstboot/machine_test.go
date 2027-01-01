@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/etcdsnapshotkey"
 )
 
 const (
@@ -123,7 +125,7 @@ func newStandIn(t *testing.T) *standIn {
 	s.put("/usr/local/bin/sovereign-ops", "the program")
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/eth0"), 0o750))
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/lxcbr0"), 0o750))
-	for _, d := range []string{"/var/lib", "/opt", "/usr/bin", "/etc/NetworkManager/conf.d", "/etc/sysctl.d", "/etc/modules-load.d", wants, "/root/.config", "/root/.cache", "/root/.local/share", "/etc/systemd/resolved.conf.d", "/var/log"} {
+	for _, d := range []string{"/var/lib", "/opt", "/usr/bin", "/etc/NetworkManager/conf.d", "/etc/sysctl.d", "/etc/modules-load.d", wants, timerWants, "/root/.config", "/root/.cache", "/root/.local/share", "/etc/systemd/resolved.conf.d", "/var/log"} {
 		s.must(os.MkdirAll(filepath.Join(s.root, d), 0o750))
 	}
 	for _, p := range append([]string{"grub2-mkconfig", "iptables-save", "blkid"}, neededPrograms...) {
@@ -195,6 +197,7 @@ func (s *standIn) Run(ctx context.Context, c Cmd) ([]byte, error) {
 			s.units[last] = false
 		case "disable":
 			s.must(os.RemoveAll(filepath.Join(s.root, wants, last+".service")))
+			s.must(os.RemoveAll(filepath.Join(s.root, timerWants, last)))
 		}
 	case "timedatectl":
 		if s.noClock {
@@ -652,6 +655,9 @@ func helmList(entries ...string) string {
 // wants is the folder in which systemd keeps what it starts with the machine.
 const wants = "/etc/systemd/system/multi-user.target.wants"
 
+// timerWants is the same for its timers.
+const timerWants = "/etc/systemd/system/timers.target.wants"
+
 // install leaves on the machine what the first boot and a cluster leave.
 func (s *standIn) install() {
 	s.must(os.MkdirAll(filepath.Join(s.root, wants), 0o750))
@@ -666,6 +672,12 @@ func (s *standIn) install() {
 	for _, p := range homeOfTheFirstBoot {
 		s.put(p, "of the first boot")
 	}
+	for _, p := range etcdsnapshotkey.Placed {
+		s.put(p, "of the timer")
+	}
+	link := filepath.Join(s.root, timerWants, etcdsnapshotkey.TimerUnit)
+	_ = os.Remove(link)
+	s.must(os.Symlink("/etc/systemd/system/"+etcdsnapshotkey.TimerUnit, link))
 	s.put("/root/.config/helm/repositories.lock", "")
 	s.put("/root/.config/helm/repositories.yaml", helmList(ownEntry))
 	s.put("/etc/resolv.conf", "nameserver 192.0.2.53\n")
