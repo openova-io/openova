@@ -483,6 +483,94 @@ func TestTheRuleFollowsTheWorkerImage(t *testing.T) {
 	}
 }
 
+var tagOrDigest = regexp.MustCompile(`(:[^:/@]+)?(@sha256:[0-9a-f]+)?$`)
+
+// The Job that gives a secret its first value runs a general image, which no
+// other part runs: that image and the account substrate-secrets-birth are
+// admitted together only, and the account runs no image but those of its Jobs.
+func TestTheBirthImageAndItsAccountBelongTogether(t *testing.T) {
+	const account, name = "substrate-secrets-birth", "/curlimages/curl"
+	pol, _ := render(t, namespace)
+	var allowed map[string][]string
+	for _, v := range pol.Spec.Variables {
+		if v.Name == "partImages" {
+			if err := json.Unmarshal([]byte(strings.ReplaceAll(v.Expression, "'", `"`)), &allowed); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// What the Jobs of the account run, as the kit's releases render them.
+	var birth *unstructured.Unstructured
+	var ref string
+	var run []string
+	for _, o := range parts(t) {
+		pod := templateOf(o)["spec"].(fields)
+		if pod["serviceAccountName"] != account {
+			continue
+		}
+		for _, list := range []string{"containers", "initContainers"} {
+			all, _ := pod[list].([]any)
+			for _, x := range all {
+				image := x.(fields)["image"].(string)
+				repository := tagOrDigest.ReplaceAllString(image, "")
+				run = append(run, repository, strings.Replace(repository, origin, ownRegistry, 1))
+				if strings.HasSuffix(repository, name) {
+					// That container alone, so that nothing else in the Pod is refused.
+					ref, birth = image, but(as("Pod", o), func(pod, _ fields) {
+						pod["containers"] = []any{x}
+						delete(pod, "initContainers")
+					})
+				}
+			}
+		}
+	}
+	if birth == nil {
+		t.Fatalf("no Job under %s runs %s, only %v", account, name, run)
+	}
+	slices.Sort(run)
+	run = slices.Compact(run)
+	if got := slices.Sorted(slices.Values(allowed[account])); !slices.Equal(got, run) {
+		t.Errorf("%s may run %v, its Jobs run %v", account, got, run)
+	}
+
+	by := kubeSys + "job-controller"
+	repository := tagOrDigest.ReplaceAllString(ref, "")
+	table := []request{
+		{"the birth image under its account", by, birth, nil, admitted},
+		{"the birth image from the own registry under its account", by, fromOwnRegistry(birth), nil, admitted},
+		{"the birth image under an account the release does not know", by, but(birth, onAccount("someone")), nil, partForm},
+		{"the birth image under no account", by, but(birth, func(pod, _ fields) { delete(pod, "serviceAccountName") }), nil, partForm},
+		{"the birth image beside a foreign one", by, but(birth, extra("containers", origin+"proxy-dockerhub/library/busybox:1.37")), nil, partForm},
+	}
+	for _, foreign := range []string{
+		origin + "proxy-dockerhub/library/busybox:1.37",
+		strings.Replace(ref, origin, "registry.example.org/", 1),
+		strings.Replace(ref, "/curlimages/", "/someone/", 1),
+		strings.Replace(ref, origin, origin+"other/", 1),
+		repository + "-other:1.0.0",
+		repository + "/other:1.0.0",
+		repository + ":latest",
+		repository,
+	} {
+		table = append(table, request{"the birth account with " + foreign, by, but(birth, runs(foreign)), nil, partForm})
+	}
+	for part, images := range allowed {
+		if part == account {
+			continue
+		}
+		table = append(table, request{"the birth image under " + part, by, but(birth, onAccount(part)), nil, partForm})
+		for _, image := range images {
+			if !slices.Contains(run, image) {
+				table = append(table, request{"the birth account with the image of " + part + " " + image, by, but(birth, runs(image+":1.0.0")), nil, partForm})
+			}
+		}
+	}
+	if bad := wrong(compile(pol, true), table); len(bad) > 0 {
+		t.Error(strings.Join(bad, "\n"))
+	}
+}
+
 // The kit's slot restates no worker image and no earlier digest: the guard
 // worker-image-moves reads both from the values of the chart alone.
 func TestTheSlotNamesNoWorkerImage(t *testing.T) {
