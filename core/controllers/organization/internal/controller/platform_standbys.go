@@ -52,23 +52,33 @@ func (r *Reconciler) platformStandbyStorage(ctx context.Context, slug string) (s
 		return sum, false, nil, fmt.Errorf("list the databases in %s: %w", slug, err)
 	}
 	for i := range clusters.Items {
-		c := &clusters.Items[i]
-		if mark, _, _ := unstructured.NestedString(c.Object, "spec", "inheritedMetadata", "labels", platformStandbysLabel); mark != "true" {
-			continue
-		}
-		// A customer may write any label on a database of his own.
-		if _, synced := c.GetLabels()["vcluster.loft.sh/managed-by"]; synced {
-			continue
-		}
-		instances, _, _ := unstructured.NestedInt64(c.Object, "spec", "instances")
-		text, _, _ := unstructured.NestedString(c.Object, "spec", "storage", "size")
-		size, err := resource.ParseQuantity(text)
+		added, err := addedCopiesStorage(&clusters.Items[i])
 		if err != nil {
-			return sum, false, nil, fmt.Errorf("the size %q of the database %s/%s: %w", text, slug, c.GetName(), err)
+			return sum, false, nil, err
 		}
-		for range instances - 1 {
-			sum.Add(size)
-		}
+		sum.Add(added)
 	}
 	return sum, true, nil, nil
+}
+
+// addedCopiesStorage is the storage of the copies the platform adds to one
+// database: none when the database does not carry the mark.
+func addedCopiesStorage(c *unstructured.Unstructured) (sum resource.Quantity, err error) {
+	if mark, _, _ := unstructured.NestedString(c.Object, "spec", "inheritedMetadata", "labels", platformStandbysLabel); mark != "true" {
+		return sum, nil
+	}
+	// A customer may write any label on a database of his own.
+	if _, synced := c.GetLabels()["vcluster.loft.sh/managed-by"]; synced {
+		return sum, nil
+	}
+	instances, _, _ := unstructured.NestedInt64(c.Object, "spec", "instances")
+	text, _, _ := unstructured.NestedString(c.Object, "spec", "storage", "size")
+	size, err := resource.ParseQuantity(text)
+	if err != nil {
+		return sum, fmt.Errorf("the size %q of the database %s/%s: %w", text, c.GetNamespace(), c.GetName(), err)
+	}
+	for range instances - 1 {
+		sum.Add(size)
+	}
+	return sum, nil
 }

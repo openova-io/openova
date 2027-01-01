@@ -491,7 +491,9 @@ type httpDoer interface {
 // (offer_source.go, BSS-103). So does a change of the image registry in
 // flux-system/sovereign-variables (image_registry.go) and one of the DNS items
 // (tenant_dns_items.go, CTL-824), and a change of an Organization's agent
-// workers enqueues that Organization (agent_workers_watch.go).
+// workers enqueues that Organization (agent_workers_watch.go). Beside a second
+// region so does a change of the copies the platform adds to its databases
+// (platform_standbys_watch.go, SVC-672).
 //
 // The Organization's space on the agent platform of kit slot 86 (AIP-204) is
 // not written here but by AgentSpaceReconciler in a Pod of its own
@@ -508,6 +510,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if b, err = r.watchDNSItems(mgr, b); err != nil {
 		return err
+	}
+	if r.Regions.Len() > 1 { // only then does the platform add copies
+		b = b.WatchesRawSource(r.databasesSource(mgr.GetCache()))
 	}
 	r.agentPlatform = newPlatformSeen()
 	return b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache())).Complete(r)

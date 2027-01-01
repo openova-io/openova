@@ -64,6 +64,12 @@ package controller
 //     delete and a change of whom it binds, so OwnerGrantsReady turns False
 //     when an owner's access is taken away and True when it is made again.
 //
+//   - Cluster of the database operator (SVC-672), only beside a second region:
+//     a website's database enqueues the Organization whose slug is its
+//     namespace when the storage of the copies the platform adds changes, so
+//     plan-storage holds them without waiting for the next look
+//     (platform_standbys_watch.go).
+//
 // The first two watches pass an update only when the object's readiness
 // changed: the status or the observedGeneration of its Ready or Programmed
 // condition, or its status.observedGeneration. A create or a delete always

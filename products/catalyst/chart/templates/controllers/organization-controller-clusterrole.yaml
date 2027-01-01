@@ -176,6 +176,14 @@ rules:
   - apiGroups: ["ate.dev"]
     resources: ["workerpools"]
     verbs: ["get", "list", "watch"]
+  # SVC-672: beside a second region the platform adds copies to the websites'
+  # databases, and the plan-storage quota is raised by their size. The
+  # controller watches the databases, so a new or a larger website raises the
+  # quota at once and not at the next look an hour later. Read-only, and no
+  # Secret of a database.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["list", "watch"]
   # #5395: the controller VERIFIES ITS OWN POSTCONDITIONS before reporting an
   # Organization Ready (provisioning_postconditions.go). Two of the artifacts it
   # authors into the per-Org repo land as plain core/v1 objects in the `<slug>`

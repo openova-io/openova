@@ -25,6 +25,9 @@
 #      watch) by its own ClusterRole: the removal of an Organization waits until
 #      they are gone, also where the agent platform and its role are not
 #      installed (CTL-830). It writes none.
+#   5. The organization-controller lists and watches the databases by its own
+#      ClusterRole, and nothing more on them: without it the watch that raises
+#      an Organization's storage quota never begins (SVC-672).
 #
 # POSIX tools, helm and yq only (the assertions read the rendered rules, never a
 # text grep, which a YAML comment would satisfy).
@@ -134,6 +137,17 @@ echo "[org-console-tls-rbac] Case 4: the organization-controller reads the agent
 granted "$TMP/org.yaml" ate.dev workerpools get list watch
 if [ "$(verbs_of "$TMP/org.yaml" ate.dev workerpools | wc -l)" -ne 3 ]; then
   echo "FAIL: ate.dev/workerpools grants more than get, list and watch"
+  fail=1
+fi
+if [ "$fail" -ne 0 ]; then
+  echo "org-console-tls-rbac: FAILED"
+  exit 1
+fi
+
+echo "[org-console-tls-rbac] Case 5: the organization-controller lists and watches the databases and writes none"
+granted "$TMP/org.yaml" postgresql.cnpg.io clusters list watch
+if [ "$(verbs_of "$TMP/org.yaml" postgresql.cnpg.io clusters | wc -l)" -ne 2 ]; then
+  echo "FAIL: postgresql.cnpg.io/clusters grants other than list and watch"
   fail=1
 fi
 if [ "$fail" -ne 0 ]; then
