@@ -65,8 +65,10 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/passthrough"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/planstorage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/typedparams"
 )
 
 // ── Wire shapes (mirror docs/api/catalyst-api-openapi.yaml) ─────────
@@ -78,16 +80,21 @@ type resolvedEndpoint struct {
 	Hostname          string `json:"hostname"`
 	Port              int    `json:"port,omitempty"`
 	Protocol          string `json:"protocol,omitempty"`
-	TLS               bool   `json:"tls,omitempty"`
+	TLS               bool   `json:"tls"`
 	Visibility        string `json:"visibility,omitempty"`
 	LaunchDefault     bool   `json:"launchDefault,omitempty"`
-	SSOEnabled        bool   `json:"ssoEnabled,omitempty"`
+	SSOEnabled        bool   `json:"ssoEnabled"`
 	SSOInitPath       string `json:"ssoInitPath,omitempty"`
 	SSOShim           bool   `json:"ssoShim,omitempty"`
 	Status            string `json:"status"`
 	CertificateStatus string `json:"certificateStatus,omitempty"`
 	LaunchURL         string `json:"launchURL,omitempty"`
 }
+
+// endpointStatusUnknown is the status of a declared endpoint whose hostname
+// resolves: nothing here reads its route or its certificate, so whether it
+// answers is not known.
+const endpointStatusUnknown = "Unknown"
 
 // endpointStatusUnresolved — #5389. The Blueprint's hostnameTemplate could
 // not be fully substituted (unknown token, or a token that substituted to the
@@ -552,6 +559,7 @@ func (h *Handler) HandleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ownOrganization := false
 	if claims := auth.ClaimsFromContext(r.Context()); claims != nil {
 		// #4937 — an Org-scoped customer session (marketplace→console
 		// handover, tier=org-admin) is the authority over its OWN Org: this
@@ -569,6 +577,7 @@ func (h *Handler) HandleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		// the existing tier-admin-or-higher + own-Org checks unchanged — ZERO
 		// behaviour change for the operator console.
 		if ownOrg, scoped := h.orgScopeForRequest(r); scoped && ownOrg != "" {
+			ownOrganization = true
 			if ns := h.orgNamespaceForRequest(r); ns != "" {
 				body.Org = ns
 			} else {
@@ -591,6 +600,16 @@ func (h *Handler) HandleCreateInstance(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+
+	meta, err := h.fetchBlueprint(r.Context(), r, body.Blueprint)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "blueprint-unavailable", "message": err.Error()})
+		return
+	}
+	if no := meta.RefuseCreate(r.Context(), body.Blueprint, body.Values, ownOrganization); no != nil {
+		writeJSON(w, no.Status, map[string]string{"code": no.Code, "message": no.Message})
+		return
 	}
 
 	client, err := h.dynamicClientOrFallback()
@@ -711,6 +730,12 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		return nil, "", &refError{Status: rejection.StatusCode, Code: string(rejection.Code), Message: rejection.Message}
 	}
 
+	if rejection == nil { // a name in use orders nothing new
+		if no := planstorage.Check(ctx, client, planstorage.Change{Namespace: refs.Namespace, Blueprint: body.Blueprint, Regions: len(refs.Regions), Parameters: body.Values}); no != nil {
+			return nil, "", &refError{Status: no.Status, Code: no.Code, Field: "values", Message: no.Detail}
+		}
+	}
+
 	seed, err := body.Build(refs.Mode)
 	if err != nil {
 		return nil, "", &refError{Status: http.StatusBadRequest, Code: "invalid-body", Message: err.Error()}
@@ -720,10 +745,10 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	// created via this path gets spec.parameters.sovereignFqdn. No-op for
 	// non-agenity Blueprints.
 	seed.SovereignFQDN = h.sovereignFQDN()
-	// #4624 — stamp the ORG's public console host (from the tenant
-	// registry) so a bp-agenity instance gets
+	// #4624 — stamp the ORG's public console host (from the tenant registry) for
 	// spec.parameters.openovaMCP.tenantHost. Empty ⇒ no stamp, fail-closed.
-	seed.OrgConsoleHost = h.routeOwners(seed.Namespace).ConsoleHost
+	owners := h.routeOwners(seed.Namespace)
+	seed.OrgConsoleHost, seed.Values = owners.ConsoleHost, owners.StateMailDomain(seed.Blueprint, seed.Values)
 
 	// #3370 — backing-service journey. BEFORE creating the consumer:
 	// for each selection, either auto-create the backing service as its
@@ -1274,6 +1299,7 @@ type blueprintMeta struct {
 	// exact semver; the old create path omitted it and every
 	// console-created CR failed admission on a real apiserver).
 	Version string `yaml:"version,omitempty" json:"version,omitempty"`
+	typedparams.Blueprint
 	// Class and Lifecycle — contract C1; read by instances.ClassLifecycleRefusal.
 	Class     string `yaml:"class,omitempty" json:"class,omitempty"`
 	Lifecycle string `yaml:"lifecycle,omitempty" json:"lifecycle,omitempty"`
@@ -1434,10 +1460,9 @@ func blueprintHasUserUIEndpoint(bp *blueprintMeta) bool {
 }
 
 // resolveEndpoints joins Blueprint.spec.endpoints with per-instance
-// hostname template evaluation. Status defaults to Ready (the
-// application-controller's per-cluster Helm reconciler is the actual
-// source of truth; for the first cut we always answer Ready for an
-// existing Application).
+// hostname template evaluation. Status is Unknown: this join reads the
+// declaration, not the route behind it. Only an unresolved template is a
+// finding of its own.
 //
 // With confined the list is the Organization's own: an endpoint whose address
 // is not under orgDomain is the installation's and is left out, and the launch
@@ -1479,7 +1504,7 @@ func (h *Handler) resolveEndpoints(target launchapp.Target, bp *blueprintMeta, o
 			SSOEnabled:       ep.SSOEnabled,
 			SSOInitPath:      ep.SSOInitPath,
 			SSOShim:          ep.SSOShim,
-			Status:           "Ready",
+			Status:           endpointStatusUnknown,
 		}
 		if hostErr != nil {
 			// #5389 fail-loud: an unresolved template must NOT be published

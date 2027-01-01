@@ -39,8 +39,8 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -51,9 +51,9 @@ import (
 	"github.com/openova-io/openova/core/services/shared/orgroutes"
 )
 
-// DefaultTenantURL is the tenant service as the chart deploys it
-// (products/catalyst/chart/templates/org-services/configmap.yaml, TENANT_URL).
-const DefaultTenantURL = "http://organizations.org-services.svc.cluster.local:8083"
+// msgUnavailable is the 502 the customer reads. The cause carries an
+// address inside the cluster or a raw error, so it goes to the log only.
+const msgUnavailable = "your organization could not be checked right now; nothing was changed, please try again"
 
 // DefaultBillingURL is the billing service as the chart deploys it.
 const DefaultBillingURL = "http://billing.org-services.svc.cluster.local:8085"
@@ -138,7 +138,7 @@ func (h *Handler) organizationSlug(r *http.Request, orgID, named string) (string
 		return "", refusal
 	}
 	if record.Slug == "" {
-		return "", &callerRefusal{http.StatusBadGateway, "the tenant service gave the Organization no slug"}
+		return "", unavailable(tenantService, "gave the Organization no slug", "tenant_id", orgID)
 	}
 	if named != "" && named != record.Slug {
 		return "", &callerRefusal{http.StatusForbidden, "the slug names another Organization than tenant_id"}
@@ -177,6 +177,13 @@ const (
 	notPaid    = "this order is not paid"
 )
 
+// unavailable logs why service gave no usable answer and is the refusal the
+// customer gets for it.
+func unavailable(service, cause string, detail ...any) *callerRefusal {
+	slog.Error("the caller of a provisioning route is not checked: "+service+" "+cause, detail...)
+	return &callerRefusal{http.StatusBadGateway, msgUnavailable}
+}
+
 // ask reads one answer of service into v. Its own 401 and 403 are the
 // caller's, a 404 is a refusal too, both in the words of refused; anything
 // else but 200 is a 502.
@@ -185,12 +192,12 @@ func ask(ctx context.Context, service, address, bearer, refused string, v any) *
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return &callerRefusal{http.StatusBadGateway, err.Error()}
+		return unavailable(service, "is not asked", "error", err)
 	}
 	req.Header.Set("Authorization", bearer)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return &callerRefusal{http.StatusBadGateway, fmt.Sprintf("%s is not reached: %v", service, err)}
+		return unavailable(service, "is not reached", "error", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -200,10 +207,10 @@ func ask(ctx context.Context, service, address, bearer, refused string, v any) *
 	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound:
 		return &callerRefusal{http.StatusForbidden, refused}
 	case resp.StatusCode != http.StatusOK:
-		return &callerRefusal{http.StatusBadGateway, fmt.Sprintf("%s answered %d", service, resp.StatusCode)}
+		return unavailable(service, "gave an unexpected status", "url", address, "status", resp.StatusCode)
 	}
 	if err := json.Unmarshal(body, v); err != nil {
-		return &callerRefusal{http.StatusBadGateway, fmt.Sprintf("the answer of %s is not read: %v", service, err)}
+		return unavailable(service, "gave an answer that is not read", "url", address, "error", err)
 	}
 	return nil
 }
@@ -213,7 +220,7 @@ func (h *Handler) tenantBase() string {
 	if base := strings.TrimRight(h.TenantURL, "/"); base != "" {
 		return base
 	}
-	return DefaultTenantURL
+	return orgroutes.DefaultURL
 }
 
 // callerRole is the role the verified caller of r has in the Organization

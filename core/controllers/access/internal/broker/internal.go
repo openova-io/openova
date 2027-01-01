@@ -38,6 +38,7 @@ import (
 
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/access/internal/events"
+	"github.com/openova-io/openova/core/controllers/access/internal/recording"
 )
 
 // Signal is what the agent of one session reported. TokenAccessor names the
@@ -49,6 +50,25 @@ type Signal struct {
 	CredentialID, Reason string
 	TokenAccessor        string
 	Connections          int32 // the tunnels the broker opened (ACC-107)
+	// Recorded is what the recorder wrote of each stream, stated once with
+	// closed; nil until then, and when it cannot say that this is all of it.
+	Recorded *[]accessv1.RecordingStream
+}
+
+// maxClosed is the longest body of ready and closed: a closed states three
+// streams at most for each connection of the session.
+const maxClosed = 1 << 20
+
+// validStreams says whether every stream is one a recorder can have written.
+func validStreams(streams []accessv1.RecordingStream) bool {
+	seen := map[string]bool{}
+	for _, st := range streams {
+		if seen[st.Name] || !recording.ValidStream(st.Name) || !hexDigest.MatchString(st.Chain) || st.Chunks < 1 || st.Bytes < 0 || st.Unconfirmed != 0 {
+			return false
+		}
+		seen[st.Name] = true
+	}
+	return true
 }
 
 // tokenAccessor is the form of an OpenBao token accessor the broker accepts.
@@ -167,25 +187,34 @@ func (h *Internal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusMethodNotAllowed, "method-not-allowed", "POST only")
 		return
 	}
-	var body struct{ CredentialID, Reason, TokenAccessor *string }
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	var body struct {
+		CredentialID, Reason, TokenAccessor *string
+		Streams                             *[]accessv1.RecordingStream
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxClosed))
 	dec.DisallowUnknownFields()
 	err := dec.Decode(&body)
 	var report func(*Signal)
 	switch {
 	case err != nil:
 	case body.TokenAccessor != nil && !tokenAccessor.MatchString(*body.TokenAccessor):
+	case body.Streams != nil && (route != "closed" || !validStreams(*body.Streams)):
 	case route == "ready" && body.Reason == nil && body.CredentialID != nil && *body.CredentialID != "" && len(*body.CredentialID) <= 256:
 		report = func(s *Signal) { s.Ready, s.CredentialID = true, *body.CredentialID }
 	case route == "closed" && body.CredentialID == nil && body.Reason != nil && slices.Contains(accessv1.EndReasons, *body.Reason):
-		report = func(s *Signal) { s.Closed, s.Reason = true, *body.Reason }
+		report = func(s *Signal) {
+			s.Closed, s.Reason = true, *body.Reason
+			if body.Streams != nil {
+				s.Recorded = body.Streams
+			}
+		}
 	}
 	if report != nil && body.TokenAccessor != nil {
 		ready := report
 		report = func(s *Signal) { ready(s); s.TokenAccessor = *body.TokenAccessor }
 	}
 	if report == nil {
-		fail(w, http.StatusBadRequest, "bad-body", "ready takes {credentialID, tokenAccessor?}, closed takes {reason, tokenAccessor?}, one of the end reasons")
+		fail(w, http.StatusBadRequest, "bad-body", "ready takes {credentialID, tokenAccessor?}, closed takes {reason, tokenAccessor?, streams?}, one of the end reasons and the streams the recorder wrote")
 		return
 	}
 	s, podIP, err := h.find(r.Context(), types.UID(uid))

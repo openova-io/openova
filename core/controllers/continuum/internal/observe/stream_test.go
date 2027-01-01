@@ -132,7 +132,7 @@ func TestReadStream_HowFarThePeerIsAhead(t *testing.T) {
 func TestAnOldWriterThatCameBackIsNeverTheStandby(t *testing.T) {
 	m := transition.Member{Name: "dr-pg", Namespace: "acme", App: "pg", Stateful: true, Regions: []string{"b", "a"}}
 	gs, _ := transition.Groups([]transition.Member{m})
-	p := transition.Policy{RegionLoss: 300 * time.Second, PhaseTimeout: 900 * time.Second, GitWriterMoves: true}
+	p := transition.Policy{RegionLoss: 300 * time.Second, PhaseTimeout: 900 * time.Second, GitRegion: "git"}
 	plan := func(waits bool, desired string, c conn) (time.Duration, *transition.Commit) {
 		start := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
 		clk := transition.StandbyClock{}

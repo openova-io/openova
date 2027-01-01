@@ -17,15 +17,19 @@ import (
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgroutes"
 	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
 func main() {
 	databaseURL := getEnv("DATABASE_URL", "postgres://billing:billing@localhost:5432/billing?sslmode=disable")
+	if len(os.Args) > 1 {
+		os.Exit(runCommand(os.Args[1:], databaseURL))
+	}
 	jwtSecret := []byte(getEnv("JWT_SECRET", ""))
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8085")
-	tenantURL := getEnv("TENANT_URL", handlers.DefaultTenantURL)
+	tenantURL := getEnv("TENANT_URL", orgroutes.DefaultURL)
 	// NOTIFICATION_SERVICE_URL — org-notification's POST /notification/send
 	// endpoint, used by D28 (voucher-issued gifting email). Default points at
 	// the in-cluster ClusterIP DNS the chart wires per sovereign.
@@ -70,6 +74,12 @@ func main() {
 		slog.Error("internal routes disabled: no in-cluster token review, every call below "+handlers.InternalPrefix+" answers 401", "error", err)
 	} else {
 		internalReviewer = kr
+	}
+
+	erasureOptional, err := handlers.ParseOptionalServices(getEnv("ERASURE_OPTIONAL_SERVICES", ""))
+	if err != nil {
+		slog.Error("ERASURE_OPTIONAL_SERVICES is not readable", "error", err)
+		os.Exit(1)
 	}
 
 	pg := db.MustConnect(databaseURL)
@@ -147,6 +157,8 @@ func main() {
 		WalletCaller:   walletCaller,
 		// The caller check of the routes below handlers.InternalPrefix.
 		InternalReviewer: internalReviewer,
+		// Whose answer to an erasure is awaited follows what is installed.
+		ErasureOptional: erasureOptional,
 	}
 
 	// Tenant-events consumer drives the billing-side cascade on
@@ -221,8 +233,8 @@ func main() {
 	settlementLaunch := &handlers.SettlementLaunchReconciler{
 		Store:    billingStore,
 		Launcher: h,
+		PayBacks: h,
 		Interval: getEnvDuration("SETTLEMENT_LAUNCH_INTERVAL", handlers.DefaultSettlementLaunchInterval),
-		Lookback: getEnvDuration("SETTLEMENT_LAUNCH_LOOKBACK", handlers.DefaultSettlementLaunchLookback),
 	}
 	settlementCtx, stopSettlementLaunch := context.WithCancel(context.Background())
 	defer stopSettlementLaunch()

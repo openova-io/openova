@@ -1,0 +1,115 @@
+{{- /*
+The images of a capability that was switched on after the cutover.
+
+A hook, not a plain Job: Helm waits for it, so the release is Ready only when
+every image is in the region's own registry as the signed release names it, and
+helm-controller holds each release that names this one in its dependsOn.
+Nothing is rendered while the Sovereign still consumes the origin or while no
+capability is on.
+*/ -}}
+{{- $on := list -}}
+{{- range $switch := compact (splitList "," .Values.capabilities) -}}
+{{- if not (hasSuffix "=false" $switch) -}}
+{{- $on = append $on (first (splitList "=" $switch)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $on (ne (toString .Values.consume) "origin") }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-fetch
+  namespace: {{ .Release.Namespace }}
+  labels: &labels
+    app.kubernetes.io/name: bp-capability-images
+    app.kubernetes.io/component: fetch
+    # The kit's policy flux-managed admits a hook by this label.
+    app.kubernetes.io/managed-by: flux
+    catalyst.openova.io/blueprint: bp-capability-images
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    catalyst.openova.io/capabilities: {{ join "," (sortAlpha $on) | quote }}
+    catalyst.openova.io/release: {{ .Values.runningVersion | quote }}
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 300
+  podFailurePolicy:
+    rules:
+      # Exit 1 is a verdict of the program (a wrong signature, an image the
+      # medium has to bring): another pod would say the same.
+      - action: FailJob
+        onExitCodes:
+          containerName: fetch
+          operator: In
+          values: [1]
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      # The identity, the registry logins and the environment are those of
+      # release-sync (slot 06c), which copies whole releases the same way.
+      serviceAccountName: release-sync
+      restartPolicy: Never
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fetch
+          image: "{{ .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          args: [capability-images]
+          envFrom:
+            - configMapRef:
+                name: sovereign-variables
+            - configMapRef:
+                name: sovereign-release
+                optional: true
+          env:
+            - name: TMPDIR
+              value: /tmp
+            - name: RELEASE_CAPABILITIES
+              value: {{ .Values.capabilities | quote }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: registry
+              mountPath: /var/run/release-sync/registry
+              readOnly: true
+            - name: registry-chain
+              mountPath: /var/run/release-sync/registry-chain
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 8Gi
+        - name: registry
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: release-sync-registry
+        - name: registry-chain
+          secret:
+            secretName: cutover-harbor-ca
+            optional: true
+            items:
+              - key: ca.crt
+                path: ca.crt
+{{- end }}

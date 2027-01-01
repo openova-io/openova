@@ -12,6 +12,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller/sacallertest"
 )
 
 // reviewer answers every TokenReview with user, or refuses the token when user
@@ -68,6 +70,17 @@ func TestStatusRouteCallers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheRouteTakesItsOwnToken: a token made for another service is refused.
+func TestTheRouteTakesItsOwnToken(t *testing.T) {
+	sacallertest.RouteTakesItsOwnToken(t, MailSetupServiceAccount, StatusAudience, http.StatusOK, http.StatusBadGateway,
+		func(t *testing.T, review clienttesting.ReactionFunc) int {
+			client := fakek8s.NewClientset()
+			client.PrependReactor("create", "tokenreviews", review)
+			code, _ := ask(t, NewStatusRoute(func() (kubernetes.Interface, error) { return client, nil }), "Bearer x")
+			return code
+		})
 }
 
 // TestStatusRouteKeepsReplaced: nothing is Published before the first report, and

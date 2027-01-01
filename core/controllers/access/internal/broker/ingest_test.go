@@ -67,10 +67,18 @@ func newChunkRig(t *testing.T, rec *accessv1.RecordingStatus) *chunkRig {
 }
 
 func (g *chunkRig) put(method, path, from, digest, body string) *httptest.ResponseRecorder {
+	return g.putAfter("", method, path, from, digest, body)
+}
+
+// putAfter is put with the chain value the sender holds before the chunk.
+func (g *chunkRig) putAfter(before, method, path, from, digest, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.RemoteAddr = from + ":40000"
 	if digest != "" {
 		req.Header.Set(HeaderDigest, digest)
+	}
+	if before != "" {
+		req.Header.Set(HeaderPrev, before)
 	}
 	rec := httptest.NewRecorder()
 	g.h.ServeHTTP(rec, req)
@@ -90,6 +98,78 @@ func TestChunk_Skipped(t *testing.T) {
 	}
 	if res := g.put("PUT", chunkPath("typescript-0", "4"), "10.0.0.7", digestOf("!"), "!"); res.Code != 409 || !strings.Contains(res.Body.String(), "takes chunk 3 next, not 4") {
 		t.Errorf("chunk 4 after 2: %d %s, want 409", res.Code, res.Body)
+	}
+}
+
+// TestChunk_FollowsTheSendersChain: the sender says which chain value its chunk
+// comes after, and a store that holds another one takes no chunk.
+func TestChunk_FollowsTheSendersChain(t *testing.T) {
+	for _, c := range []struct {
+		name, before string
+		code         int
+		errCode      string
+	}{
+		{"the chain the store holds", c1Hex, 204, ""},
+		{"another chain", seedHex, 409, "chain-mismatch"},
+		{"no chain value", "da4a", 400, "bad-digest"},
+		{"an upper-case chain value", strings.ToUpper(c1Hex), 400, "bad-digest"},
+	} {
+		g := newChunkRig(t, &accessv1.RecordingStatus{State: accessv1.RecordingStreaming, Prefix: prefix})
+		res := g.putAfter(c.before, "PUT", chunkPath("typescript-0", "2"), "10.0.0.7", digestOf("world"), "world")
+		if res.Code != c.code || !strings.Contains(res.Body.String(), c.errCode) {
+			t.Errorf("%s: %d %s; want %d %s", c.name, res.Code, res.Body, c.code, c.errCode)
+		}
+		if n, want := len(g.st.Keys()), map[bool]int{true: 2, false: 1}[c.code == 204]; n != want {
+			t.Errorf("%s: %d objects in the store, want %d", c.name, n, want)
+		}
+		for _, p := range g.h.Ingest.Get(uid).Streams {
+			if c.code != 204 {
+				t.Errorf("%s: the session's status would name %+v", c.name, p)
+			}
+		}
+	}
+}
+
+// TestChunk_ReadsPastAShortList: a controller that restarted, and a list that
+// leaves out what is stored: the stream is read by its keys before its first
+// new chunk, so a chunk never gets a second version.
+func TestChunk_ReadsPastAShortList(t *testing.T) {
+	g := newChunkRig(t, &accessv1.RecordingStatus{State: accessv1.RecordingStreaming, Prefix: prefix})
+	if res := g.put("PUT", chunkPath("typescript-0", "2"), "10.0.0.7", digestOf("world"), "world"); res.Code != 204 {
+		t.Fatalf("chunk 2: %d %s", res.Code, res.Body)
+	}
+	for shown := range 2 {
+		g.h.Ingest = &Ingest{Store: g.st, Wake: g.wake, Every: 5 * time.Second}
+		g.st.Listed = func(o []recording.Object) []recording.Object { return o[:shown] }
+		// The answer to chunk 2 was lost on the way: the same put comes again.
+		if res := g.putAfter(c1Hex, "PUT", chunkPath("typescript-0", "2"), "10.0.0.7", digestOf("world"), "world"); res.Code != 204 {
+			t.Errorf("%d of 2 listed, chunk 2 again: %d %s", shown, res.Code, res.Body)
+		}
+		if n := len(g.st.Versions(prefix + "typescript-0/00000002.chunk")); n != 1 {
+			t.Fatalf("%d of 2 listed: %d versions of chunk 2, want 1", shown, n)
+		}
+		if p := g.h.Ingest.Get(uid).Streams; len(p) != 1 || p[0].Chunks != 2 || p[0].Bytes != 11 || p[0].Chain != c2Hex {
+			t.Errorf("%d of 2 listed: progress %+v", shown, p)
+		}
+	}
+}
+
+// TestChunk_StoreAgainstTheStatus: a stream whose last chunk is not the one
+// the session's status names takes no further chunk.
+func TestChunk_StoreAgainstTheStatus(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		known accessv1.RecordingStream
+		code  int
+	}{
+		{"the chunk stored", accessv1.RecordingStream{Name: "typescript-0", Chunks: 1, Bytes: 6, Chain: c1Hex}, 204},
+		{"another chunk", accessv1.RecordingStream{Name: "typescript-0", Chunks: 1, Bytes: 6, Chain: c2Hex}, 503},
+		{"more chunks than the store holds", accessv1.RecordingStream{Name: "typescript-0", Chunks: 2, Bytes: 11, Chain: c2Hex}, 503},
+	} {
+		g := newChunkRig(t, &accessv1.RecordingStatus{State: accessv1.RecordingStreaming, Prefix: prefix, Streams: []accessv1.RecordingStream{c.known}})
+		if res := g.put("PUT", chunkPath("typescript-0", "2"), "10.0.0.7", digestOf("world"), "world"); res.Code != c.code {
+			t.Errorf("%s: %d %s, want %d", c.name, res.Code, res.Body, c.code)
+		}
 	}
 }
 

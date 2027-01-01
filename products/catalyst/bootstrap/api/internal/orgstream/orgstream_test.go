@@ -15,14 +15,13 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	authnv1 "k8s.io/api/authentication/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller/sacallertest"
 )
 
 const cluster = "sovereign-t01.omani.works"
@@ -86,19 +85,10 @@ func object(apiVersion, kind, namespace, name string) *unstructured.Unstructured
 	return o
 }
 
-// reviewer answers every TokenReview with user, or refuses the token when
-// user is "".
+// reviewer answers every TokenReview with user and a token made for this
+// route, or refuses the token when user is "".
 func reviewer(user string) func() (kubernetes.Interface, error) {
-	client := fakek8s.NewClientset()
-	client.PrependReactor("create", "tokenreviews", func(action clienttesting.Action) (bool, k8sruntime.Object, error) {
-		out := action.(clienttesting.CreateAction).GetObject().(*authnv1.TokenReview).DeepCopy()
-		if user == "" {
-			out.Status = authnv1.TokenReviewStatus{Error: "token expired"}
-		} else {
-			out.Status = authnv1.TokenReviewStatus{Authenticated: true, User: authnv1.UserInfo{Username: user}}
-		}
-		return true, out, nil
-	})
+	client := sacallertest.Cluster(user, Audience)
 	return func() (kubernetes.Interface, error) { return client, nil }
 }
 
@@ -121,6 +111,23 @@ func route(core func() (kubernetes.Interface, error), cache *fakeCache, bus *Bus
 	r.Get("/api/v1/internal/organizations/{id}/stream", rt.HandleStream)
 	r.Post("/api/v1/internal/organizations/{id}/stream", rt.HandleStream)
 	return rt, r
+}
+
+// TestStreamTakesItsOwnToken: the stream takes a token made for it and refuses
+// one made for another service. An accepted caller that names no Organization
+// gets 400, so no stream stays open.
+func TestStreamTakesItsOwnToken(t *testing.T) {
+	sacallertest.RouteTakesItsOwnToken(t, GatewayServiceAccount, Audience, http.StatusBadRequest, http.StatusBadGateway,
+		func(t *testing.T, review clienttesting.ReactionFunc) int {
+			client := fakek8s.NewClientset()
+			client.PrependReactor("create", "tokenreviews", review)
+			_, h := route(func() (kubernetes.Interface, error) { return client, nil }, newFakeCache(), liveBus(), nil)
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/internal/organizations/acme/stream", nil)
+			req.Header.Set("Authorization", "Bearer projected")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec.Code
+		})
 }
 
 func TestRefusals(t *testing.T) {

@@ -92,6 +92,39 @@ func TestCreateZoneSuccess(t *testing.T) {
 	}
 }
 
+// A resolver keeps "no such record" for the smaller of the SOA's own TTL and
+// its last field (RFC 2308). Both are short, for a zone that is created and for
+// one that exists already.
+func TestCreateZoneKeepsTheNegativeAnswerShort(t *testing.T) {
+	for _, status := range []int{http.StatusCreated, http.StatusConflict} {
+		var soa []RRSet
+		c, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPatch {
+				w.WriteHeader(status)
+				return
+			}
+			var payload struct {
+				RRSets []RRSet `json:"rrsets"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode PATCH: %v", err)
+			}
+			soa = append(soa, payload.RRSets...)
+			w.WriteHeader(http.StatusNoContent)
+		})
+		if err := c.CreateZone(context.Background(), "t1.omani.works", ZoneKindNative, []string{"ns1.openova.io"}); err != nil {
+			t.Fatalf("CreateZone on %d: %v", status, err)
+		}
+		if len(soa) != 1 || soa[0].Type != "SOA" || len(soa[0].Records) != 1 {
+			t.Fatalf("create answered %d: written record sets = %+v, want one SOA", status, soa)
+		}
+		fields := strings.Fields(soa[0].Records[0].Content)
+		if soa[0].TTL != 60 || len(fields) != 7 || fields[6] != "60" {
+			t.Errorf("create answered %d: SOA TTL %d, content %q; want 60 for the TTL and for the last of 7 fields", status, soa[0].TTL, fields)
+		}
+	}
+}
+
 func TestCreateZoneIdempotentOnConflict(t *testing.T) {
 	c, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusConflict)

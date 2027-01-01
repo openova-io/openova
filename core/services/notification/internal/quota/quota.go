@@ -14,6 +14,7 @@ type Ask struct {
 	CallerID      string
 	Channel       string
 	Credential    bool   // sign-in notices have a bucket of their own
+	Allowance     string // a share of the caller's with buckets of its own, "" = the common one
 	RecipientHash []byte // never an address
 }
 

@@ -1,16 +1,16 @@
 // Tests for subdomains.go — the catalyst-api side of the PDM contract.
 // These cover three architectural invariants:
 //
-//   1. Managed pools NEVER call net.LookupHost. The DNS-wildcard parking
-//      record at omani.works (which previously made every subdomain
-//      resolve to 185.53.179.128) cannot cause a false positive when
-//      the pool is in DYNADOT_MANAGED_DOMAINS — PDM is the single source
-//      of truth.
-//   2. BYO domains use a DNS lookup (net.LookupHost in production, a stub
-//      here) — the customer's nameserver is authoritative; PDM doesn't
-//      manage their zone.
-//   3. The PDM client is consulted exactly once per managed-pool request,
-//      with the response surfaced verbatim.
+//  1. Managed pools NEVER call net.LookupHost. The DNS-wildcard parking
+//     record at omani.works (which previously made every subdomain
+//     resolve to 185.53.179.128) cannot cause a false positive when
+//     the pool is in DYNADOT_MANAGED_DOMAINS — PDM is the single source
+//     of truth.
+//  2. BYO domains use a DNS lookup (net.LookupHost in production, a stub
+//     here) — the customer's nameserver is authoritative; PDM doesn't
+//     manage their zone.
+//  3. The PDM client is consulted exactly once per managed-pool request,
+//     with the response surfaced verbatim.
 //
 // These guarantees are what prevent the regression #163 was opened for.
 package handler

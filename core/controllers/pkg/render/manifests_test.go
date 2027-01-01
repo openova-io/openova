@@ -192,8 +192,8 @@ func TestRender_CreateNamespaceTrue(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	hr := string(res.HelmReleaseYAML)
-	if !strings.Contains(hr, "createNamespace: true") {
-		t.Errorf("HelmRelease spec.install.createNamespace must be true so missing namespaces are created on install:\n%s", hr)
+	if !strings.Contains(hr, "createNamespace: false") {
+		t.Errorf("a release creates no namespace, its account may not:\n%s", hr)
 	}
 }
 

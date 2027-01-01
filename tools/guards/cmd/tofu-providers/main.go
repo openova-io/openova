@@ -4,7 +4,7 @@
 //
 // The provider pod runs `tofu init` for every Workspace with the CLI
 // configuration crossplane-system/opentofu-cli-config: one oci_mirror for
-// registry.opentofu.org/*/* at ghcr.io/openova-io/tofu-providers and no other
+// registry.opentofu.org/*/* at ghcr.io/openova-io/tofu-providers-2 and no other
 // installation method, so a provider comes from that mirror or not at all, never
 // from the public registry. The packages the mirror holds are listed, each with
 // the digest of its OCI index, in the ConfigMap crossplane-system/opentofu-providers
@@ -25,7 +25,14 @@
 //	    - a lock file of a pack pins a version its pack's list does not hold (rule L3);
 //	    - a source of a pack's spec.tofuProviders is not in its pack's list (rule L4);
 //	    - two packs list one source differently, or the ConfigMap is not what
-//	      write-list.sh writes from the packs' lists (rule L5).
+//	      write-list.sh writes from the packs' lists (rule L5);
+//	    - a package of a pack's list does not say, on an indented line below it for
+//	      each of linux/amd64 and linux/arm64, the zip its authors publish
+//	      (<platform> <bytes> <sha256:64 hex digits>) or why there is none
+//	      (<platform> none <reason>), or its digest is not that of the index of
+//	      those zips (rule L6);
+//	    - the sum of a zip is not among the sums the pack's lock file holds for a
+//	      provider it pins (rule L7).
 //	    Exit 0 when none holds, 2 when the tree cannot be read.
 //	go run ./cmd/tofu-providers list [-root R] [-check]
 //	    writes the ConfigMap from the packs' lists (write-list.sh runs this); with
@@ -37,15 +44,26 @@
 //	    artifact type application/vnd.opentofu.provider-target with exactly one layer
 //	    archive/zip, no annotation and no time stamp, tagged V. The digest follows from
 //	    the zips alone; it is the digest a list line holds.
-//	go run ./cmd/tofu-providers stub -out DIR -source S -version V
-//	    writes a stub package of S at V for linux/amd64, for offline tests.
+//	go run ./cmd/tofu-providers zips [-root R]
+//	    prints one line <source> <version> <platform> <bytes> <sum> per zip of the
+//	    packs' lists, what the workflow fetches.
+//	go run ./cmd/tofu-providers extends HAVE NEXT
+//	    exit 0 when the index in the file NEXT holds every manifest of the index in
+//	    the file HAVE and more, 1 when it does not, 2 when one cannot be read: the
+//	    workflow publishes a version of the former path at the present one only then.
+//	go run ./cmd/tofu-providers stub -out DIR -source S -version V [-platform P]
+//	    writes a stub package of S at V for the platform P (default linux/amd64),
+//	    for offline tests.
 //	go run ./cmd/tofu-providers serve -ca-out F -addr-out F REPOSITORY=LAYOUT...
 //	    answers the read side of the OCI distribution API for each layout over TLS on
 //	    127.0.0.1 at a free port, until it is stopped; it writes its CA to -ca-out and
 //	    then its address to -addr-out.
 //
-// A new provider version: put the line into the pack's tofu-providers.txt with the
-// digest pack prints for the zip registry.opentofu.org serves for linux/amd64, run
+// A new provider version: put its line into the pack's tofu-providers.txt, and below
+// it one line per platform with the size of the zip and the SHA-256 that
+// registry.opentofu.org gives (shasum of v1/providers/<namespace>/<type>/<version>/
+// download/linux/<arch>); check prints the digest that belongs into the first line.
+// Where the authors publish none for a platform, its line says none and why. Run
 // bash tools/guards/cmd/tofu-providers/write-list.sh, and push: the workflow
 // mirror-tofu-providers publishes the package when the change is on main. The tests
 // in main_test.go show that each rule can fail.
@@ -94,7 +112,7 @@ func resolveRoot(root *string, stderr io.Writer) bool {
 	return true
 }
 
-const usage = "usage: tofu-providers check|list|pack|stub|serve [flags] (see the comment of main.go)\n"
+const usage = "usage: tofu-providers check|list|zips|pack|extends|stub|serve [flags] (see the comment of main.go)\n"
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -163,15 +181,50 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		say(stdout, "%s\n", d)
 		return 0
+	case "zips":
+		root := rootFlag(fs)
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || !resolveRoot(root, stderr) {
+			return 2
+		}
+		lines, problems, err := zipLines(*root)
+		if err != nil {
+			say(stderr, "tofu-providers: %v\n", err)
+			return 2
+		}
+		for _, p := range problems {
+			say(stderr, "FAIL %s\n", p)
+		}
+		if len(problems) > 0 {
+			return 1
+		}
+		for _, l := range lines {
+			say(stdout, "%s\n", l)
+		}
+		return 0
+	case "extends":
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 2 {
+			say(stderr, usage)
+			return 2
+		}
+		ok, err := extends(fs.Arg(0), fs.Arg(1))
+		if err != nil {
+			say(stderr, "tofu-providers: %v\n", err)
+			return 2
+		}
+		if !ok {
+			return 1
+		}
+		return 0
 	case "stub":
 		out := fs.String("out", "", "the folder for the zip")
 		src := fs.String("source", "", "registry.opentofu.org/<namespace>/<type>")
 		ver := fs.String("version", "", "the provider version")
+		on := fs.String("platform", platforms[0], "the platform of the zip")
 		if fs.Parse(args[1:]) != nil || *out == "" || *src == "" || *ver == "" || fs.NArg() != 0 {
 			say(stderr, usage)
 			return 2
 		}
-		p, err := writeStub(*out, *src, *ver)
+		p, err := writeStub(*out, *src, *ver, *on)
 		if err != nil {
 			say(stderr, "tofu-providers: %v\n", err)
 			return 1

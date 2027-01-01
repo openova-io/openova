@@ -34,9 +34,19 @@ type Claims struct {
 	Groups        []string `json:"groups,omitempty"`
 	Org           string   `json:"org,omitempty"`
 	Tier          string   `json:"tier,omitempty"`
-	RealmAccess   struct {
+
+	// ID names the token in a log line. ActingPerson is the person an agent
+	// token acts for: nil when the token names none.
+	ID           string       `json:"jti,omitempty"`
+	ActingPerson *actedPerson `json:"acting_person,omitempty"`
+
+	RealmAccess struct {
 		Roles []string `json:"roles,omitempty"`
 	} `json:"realm_access,omitempty"`
+}
+
+type actedPerson struct {
+	Email string `json:"email"`
 }
 
 // ErrNoSession is returned when no session cookie / bearer header is

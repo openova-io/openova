@@ -39,6 +39,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/typedparams"
 )
 
 const (
@@ -141,7 +142,8 @@ func (d *Door) HandleItem(w http.ResponseWriter, r *http.Request) {
 	}
 	// The create route asks for tier admin; the Organization of the claims
 	// holds it to the product's own.
-	d.act(w, p, opItem, it.Name, d.item, confine(r, p, io.NopCloser(bytes.NewReader(order)), nil, "admin"))
+	next := confine(r, p, io.NopCloser(bytes.NewReader(order)), nil, "admin")
+	d.act(w, p, opItem, it.Name, d.item, next.WithContext(typedparams.Judged(next.Context())))
 }
 
 // order is the body of the create route for the checked item.
@@ -153,6 +155,9 @@ func (it itemRequest) order(p Product) ([]byte, error) {
 	req := instances.CreateInstanceRequest{Blueprint: it.Blueprint, Org: p.Organization, Environment: p.Environment, Name: it.Name}
 	if err := json.Unmarshal(raw, &req.Values); err != nil {
 		return nil, err
+	}
+	if it.Values.Backup != nil {
+		req.Backing = []instances.BackingSelection{backupBucket}
 	}
 	return json.Marshal(req)
 }

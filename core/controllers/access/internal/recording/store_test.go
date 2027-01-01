@@ -1,6 +1,7 @@
 package recording_test
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ type bucket struct {
 	body []string
 	list string
 	deny int // the status of a delete, 204 when it is 0
+	miss int // the status of a read, 200 when it is 0
 }
 
 func (b *bucket) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -35,6 +37,10 @@ func (b *bucket) RoundTrip(r *http.Request) (*http.Response, error) {
 	case r.URL.Query().Has("versions"):
 		res.Header.Set("Content-Type", "application/xml")
 		res.Body = io.NopCloser(strings.NewReader(b.list))
+	case b.miss != 0:
+		// The client asks with HEAD, whose answer has no body: the status is all it says.
+		res.StatusCode = b.miss
+		res.Header.Set("Content-Type", "application/xml")
 	default:
 		res.Header.Set("ETag", `"e"`)
 		res.Header.Set("Content-Length", "5")
@@ -164,6 +170,35 @@ func TestS3Get(t *testing.T) {
 	if r := b.got[0]; r.URL.Path != "/guacamole-recordings-1f2e/p/a" || r.URL.Query().Get("versionId") != "a1" {
 		t.Errorf("get %s", r.URL)
 	}
+}
+
+// TestS3GetOfNoObject: only the store's 404 for a key says that there is no
+// object, on which the first chunk of a stream depends. A refusal, a store that
+// fails and one that does not answer stay errors of their own.
+func TestS3GetOfNoObject(t *testing.T) {
+	for status, none := range map[int]bool{http.StatusNotFound: true, http.StatusForbidden: false,
+		http.StatusMovedPermanently: false, http.StatusMethodNotAllowed: false, http.StatusServiceUnavailable: false} {
+		b := &bucket{miss: status}
+		st := recording.S3{Dir: binding(t, "http://s3.example:8333", "true"), Transport: b}
+		body, _, err := st.Get(ctx, "p/a", "")
+		if err == nil || body != nil || errors.Is(err, recording.ErrNoObject) != none {
+			t.Errorf("a read answered %d: body %v, %v", status, body != nil, err)
+		}
+		if len(b.got) == 0 || b.got[0].Method != http.MethodHead || b.got[0].URL.Path != "/guacamole-recordings-1f2e/p/a" {
+			t.Errorf("a read answered %d: %d requests, not a HEAD of the key first", status, len(b.got))
+		}
+	}
+	st := recording.S3{Dir: binding(t, "http://s3.example:8333", "true"), Transport: silent{}}
+	if _, _, err := st.Get(ctx, "p/a", ""); err == nil || errors.Is(err, recording.ErrNoObject) {
+		t.Errorf("a store that does not answer: %v", err)
+	}
+}
+
+// silent is a store that cannot be reached.
+type silent struct{}
+
+func (silent) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("connection refused")
 }
 
 func TestS3Binding(t *testing.T) {

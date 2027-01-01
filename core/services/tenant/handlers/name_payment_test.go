@@ -161,7 +161,7 @@ func TestName_NothingIsRemovedBeforeEveryAnswer(t *testing.T) {
 	f := newStorefront(t, 200, platformFree)
 	_, first := f.order(t, "u-1")
 	second := &store.Tenant{Slug: "acme", OwnerID: "payer", Status: statusPendingPayment}
-	if err := f.h.Store.CreateTenant(context.Background(), second); err != nil {
+	if err := f.h.Store.(*store.Store).CreateTenant(context.Background(), second); err != nil {
 		t.Fatal(err)
 	}
 	f.wait(first, nameHeldFor+time.Minute)
@@ -203,7 +203,7 @@ func TestName_ThePaidOrderPlacedAgainKeepsItsMark(t *testing.T) {
 	f.launch(t, id)
 	taken := func(when string) {
 		t.Helper()
-		row, err := f.h.Store.GetTenant(context.Background(), id)
+		row, err := f.h.organizations().GetTenant(context.Background(), id)
 		if err != nil || row == nil || row.Status != statusPendingPayment || !row.LaunchedOnce() {
 			t.Fatalf("%s: %+v, %v; want a marked order that waits for its launch", when, row, err)
 		}
@@ -223,7 +223,7 @@ func TestName_ThePaidOrderPlacedAgainKeepsItsMark(t *testing.T) {
 	if launched := f.launch(t, id); launched != true {
 		t.Errorf("the next launch: %v", launched)
 	}
-	if row, err := f.h.Store.GetTenant(context.Background(), id); err != nil || row.LaunchedOnce() {
+	if row, err := f.h.organizations().GetTenant(context.Background(), id); err != nil || row.LaunchedOnce() {
 		t.Errorf("after the launch: %+v, %v; want no mark of the one before", row, err)
 	}
 }
@@ -241,7 +241,7 @@ func TestName_AnEndedOrderThatWasNotRemovedStillCounts(t *testing.T) {
 		}
 		once.Do(func() {
 			f.db.onInsert = nil
-			if err := f.h.Store.CreateTenant(context.Background(), other); err != nil {
+			if err := f.h.Store.(*store.Store).CreateTenant(context.Background(), other); err != nil {
 				t.Error(err)
 			}
 			f.wait(other.ID, 1000*time.Hour)

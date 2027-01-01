@@ -155,7 +155,7 @@ func (s *modelSession) forward(ctx context.Context, region kube.Region, target s
 // mintAgentToken mints a viewer token for agent of Organization conformance,
 // as check AIP-G07 does. No error holds a token.
 func mintAgentToken(ctx context.Context, cc *CheckContext, region kube.Region, agent string) (string, error) {
-	out, err := region.Run(ctx, nil, "-n", aipG07NS, "create", "token", aipG07SA, "--duration=10m")
+	out, err := region.Run(ctx, nil, "-n", aipG07NS, "create", "token", aipG07SA, "--audience=catalyst-agent-tokens", "--duration=10m")
 	if err != nil {
 		return "", err
 	}

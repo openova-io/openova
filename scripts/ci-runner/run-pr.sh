@@ -37,6 +37,12 @@ PARALLEL="${OWNCI_PARALLEL:-10}"
 pr="${1:?usage: run-pr.sh <pull request number> [workflow file ...]}"
 shift
 only="$*"
+case "$pr" in
+  *[!0-9]* | 0*)
+    echo "run-pr: '$pr' is no number of a pull request"
+    exit 2
+    ;;
+esac
 
 log() { printf '%s run-pr %s: %s\n' "$(date -u +%H:%M:%S)" "$pr" "$*"; }
 
@@ -191,24 +197,23 @@ fi
 log "base $base_sha; $(wc -l < "$run/changed.txt") changed paths; $(cut -f2 "$run/selection.tsv" | sort -u | wc -l) workflows, $(wc -l < "$run/selection.tsv") jobs selected"
 # The install-after-merge rule (batch mode): an install check (host-jobs.txt, third word "install")
 # gates no single pull request; it is judged on main (run-main.sh -install). It runs on a pull
-# request head when the pull request changes its own inputs (ownci installs, install-own.txt:
-# then ci-gate judges it), or when /var/lib/ci/queue/install-prs lists the pull request (one
-# number per line); elsewhere its jobs are written as skipped and not run.
+# request head when the pull request changes its own inputs (ownci installs, install-own.txt) or
+# /var/lib/ci/queue/install-prs lists the pull request (one number per line): ci-gate judges it
+# then. Elsewhere its whole workflow is skipped. ownci skip is the only line that takes a workflow
+# out of the selection: it records it, and ci-gate waits for every other job (ownci/skip.go).
 ownci installs -host-jobs "$here/host-jobs.txt" -changed "$run/changed.txt" > "$run/install-own.txt"
-echo "# end" >> "$run/install-own.txt" # the list is whole: poll.sh trusts no other
 if ! grep -q -x -F "$pr" /var/lib/ci/queue/install-prs 2> /dev/null; then
   for w in $(awk '$1 !~ /^#/ && $3 == "install" {print $1}' "$here/host-jobs.txt"); do
     if grep -q -x -F "$w" "$run/install-own.txt"; then
       log "install check $w runs: this pull request changes its own inputs"
       continue
     fi
-    awk -F'\t' -v w="$w" '$2 == w {print $5}' "$run/selection.tsv" | sort -u > "$run/install-skipped.txt"
-    awk -F'\t' -v w="$w" '$2 != w' "$run/selection.tsv" > "$run/selection.tsv.new" && mv "$run/selection.tsv.new" "$run/selection.tsv"
+    ownci skip -run "$run" -workflow "$w" > "$tmp/skipped"
     while read -r job; do
       [ -n "$job" ] || continue
       ownci status -repo "$REPO" -sha "$head_sha" -context "$job" -state success \
         -description "skipped: the install is judged on main after merges, not on a pull request" || true
-    done < "$run/install-skipped.txt"
+    done < "$tmp/skipped"
   done
 fi
 if [ "${OWNCI_SELECT_ONLY:-}" = 1 ]; then
@@ -308,26 +313,20 @@ done < "$run/light-workflows.txt" | OWNCI_PARALLEL="$PARALLEL" xargs -r -P 0 -L 
   printf "%s end   %s %s\n" "$(date -u +%H:%M:%S)" "$wf" "$r"
 ' sh "$run" "$here" "$REPO" "$head_sha" || true
 
-# 5. ci-gate, without the install checks (the install-after-merge rule: an install is judged on main after
-# merges, it is no gate for a merge), but for those whose own inputs the pull request changes
-# (install-own.txt): success when every other status of the head is success; its description
-# names the state of the ones left out. The mark of a workflow without the ledger is left out only
-# when the install is all that was selected of it. Posted when the light workflows have ended, and
-# again when the host workflows have.
-excl="$(awk -v own="$run/install-own.txt" 'BEGIN {while ((getline w < own) > 0) mine[w] = 1}
-  NR == FNR { if ($1 !~ /^#/ && $3 == "install" && !($1 in mine)) inst[$1 " " $2] = 1; next }
-  ($2 " " $3) in inst {print $5; only[$2] = 1; next}
-  $1 == "run" {judged[$2] = 1}
-  END {for (w in only) if (!(w in judged)) print "ownci ledger (" w ")"}' "$here/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
+# 5. ci-gate: success when every job selected for the head (selection-all.tsv, also in a run of named
+# workflows) has ended green, by its status and by the results on this machine; a job without either is
+# pending (ownci/gateround.go). Only a workflow that a run of the head recorded as skipped (ownci skip,
+# above) is not judged; the description names it. Posted when the light workflows have ended, and again
+# when the host workflows have.
 # A context two workflows share (a job of the same name in each) is written once more from the
 # run's results first: a part that ran on another machine was not known to the other's watcher.
 [ ! -e "$run/stopped" ] || exit 143
 ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
-ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
+ownci gate -repo "$REPO" -sha "$head_sha" -select "$run/selection-all.tsv" || log "ci-gate could not be posted"
 wait "$host_pid" || true
 [ ! -e "$run/stopped" ] || exit 143
 ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
-ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
+ownci gate -repo "$REPO" -sha "$head_sha" -select "$run/selection-all.tsv" || log "ci-gate could not be posted"
 
 # 6. The results of this run's workflows.
 log "results (workflow, context, state, seconds, log):"

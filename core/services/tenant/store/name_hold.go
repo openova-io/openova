@@ -11,13 +11,9 @@ import (
 // TenantsBySlug returns every record that has the name slug. There is more than
 // one only while two orders of the same moment sort out whose name it is.
 func (s *Store) TenantsBySlug(ctx context.Context, slug string) ([]Tenant, error) {
-	cursor, err := s.tenants().Find(ctx, bson.D{{Key: "slug", Value: slug}})
+	named, err := findAll[Tenant](ctx, s.tenants(), bson.D{{Key: "slug", Value: slug}})
 	if err != nil {
 		return nil, fmt.Errorf("store: read the records named %s: %w", slug, err)
-	}
-	var named []Tenant
-	if err := cursor.All(ctx, &named); err != nil {
-		return nil, fmt.Errorf("store: decode the records named %s: %w", slug, err)
 	}
 	return named, nil
 }
@@ -56,7 +52,7 @@ func (o *LockedOrganization) EndOrder(ctx context.Context, id, is string, unchan
 	if !ended {
 		return false, nil
 	}
-	if _, err := o.DeleteMembersByTenant(ctx, id); err != nil {
+	if _, _, err := o.deleteMembersWithoutTenant(ctx, id); err != nil {
 		return true, err
 	}
 	// A late write finds no record any more, so its version need not stay closed.

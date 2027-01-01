@@ -4,17 +4,15 @@
 # of the call. The template writes the text into the data of ConfigMap
 # flux-system/sovereign-variables, twelve spaces in. Comment lines never
 # reach a node: the template drops them before it packs the document.
-# Hetzner: hcloud-CCM allocates the clustermesh-apiserver LB +
-# the Gateway binds host 443/80 directly (the tofu hcloud LB
-# forwards 443→… to envoy).
+# Hetzner: hcloud-CCM allocates the clustermesh-apiserver LB. The Gateways
+# have no LoadBalancer Service: they listen on host ports of the control
+# planes, and the load balancers of main.tf forward to those ports.
 # #4765 — the clustermesh Service type is hardcoded LoadBalancer in
 # slot-01 (NodePort ABSOLUTELY FORBIDDEN), so the former
 # CLUSTERMESH_SERVICE_TYPE substitute is retired here.
 # CLD-202: the pack's fixed values (the dnsdist hostPort switch) are read
 # from Git, clusters/_template/providers/hetzner/variables; nothing here may
 # carry a value that is the same on every Sovereign of the pack.
-HCLOUD_LB_LOCATION: "${region}"
-SOVEREIGN_FQDN_SLUG: "${sovereign_fqdn_slug}"
 # CLD-144: the neutral keys of the pack profile (profile.yaml
 # spec.storage.driver and spec.objectStorage.checksumAlgorithm), written
 # as literals because the provisioner stages only the module's *.tf and

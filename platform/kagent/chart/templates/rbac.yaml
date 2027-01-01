@@ -1,12 +1,13 @@
 {{- include "kagent.validate" . }}
 {{- /*
 The controller's rights, in the Organization's namespace only: the upstream
-chart's three Roles, with one change. The management Role writes ConfigMaps but
-not Secrets, so no Secret is ever written by the Organization's agent runtime
-(the upstream management API stores an API key of a ModelConfig in a Secret; the
-model aliases here carry no key, the model gateway takes the caller's token).
-The reconciliation Role keeps the upstream reads, Secrets included: the
-controller's informers watch them. No ClusterRole is rendered.
+chart's three Roles without any right to Secrets. The management Role writes
+ConfigMaps but no Secret (the upstream management API stores an API key of a
+ModelConfig in a Secret; the model aliases here carry no key, the model gateway
+takes the caller's token). The reconciliation Role reads no Secret: this release
+gives the controller none to read, and its informer on Secrets is answered with
+an empty list by the container api-without-secrets (templates/controller.yaml).
+No ClusterRole is rendered.
 */ -}}
 {{- if not .Values.cluster }}
 {{- $kagent := list "harnesses" "agents" "egresspolicies" "sandboxtemplates" "agenttemplates" "modelconfigs" "modelproviderconfigs" "remotemcpservers" }}
@@ -67,7 +68,7 @@ rules:
     resources: ["sandboxtemplates"]
     verbs: ["update"]
   - apiGroups: [""]
-    resources: ["secrets", "configmaps", "services"]
+    resources: ["configmaps", "services"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["ate.dev"]
     resources: ["workerpools"]

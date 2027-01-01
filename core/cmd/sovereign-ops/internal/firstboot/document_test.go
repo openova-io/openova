@@ -95,7 +95,7 @@ func documentBoot(t *testing.T) (*boot, *fakeRunner, *bytes.Buffer, *theStore) {
 	add := func(p, permissions, encoding, content string) {
 		files = append(files, map[string]string{"path": p, "permissions": permissions, "encoding": encoding, "content": content})
 	}
-	add(etcdBackup, "0600", "", "etcd-s3: true\n")
+	add(etcdBackup, "0600", "", etcdFile)
 	// 0400 on a node; only root may then shred it, and the test is not root.
 	add(sealStaged+"/seal-1.key", "0600", "b64", base64.StdEncoding.EncodeToString([]byte("SECRET-SEAL\x00\xff")))
 	entries, err := os.ReadDir(filepath.Join(b.root, stagingDir))
@@ -109,8 +109,10 @@ func documentBoot(t *testing.T) (*boot, *fakeRunner, *bytes.Buffer, *theStore) {
 		}
 		add(stagingDir+"/"+e.Name(), "0600", "", string(data))
 	}
-	if err := os.RemoveAll(filepath.Join(b.root, stagingDir)); err != nil {
-		t.Fatal(err)
+	for _, p := range []string{stagingDir, etcdBackup} {
+		if err := os.RemoveAll(filepath.Join(b.root, p)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	doc, err := json.Marshal(map[string]any{"write_files": files, "runcmd": [][]string{{"sovereign-ops", "firstboot", "run", "--want=v1"}}})
 	if err != nil {
@@ -148,7 +150,7 @@ func TestTheWholeBootFromAnObject(t *testing.T) {
 			t.Errorf("%s missing", p)
 		}
 	}
-	if data, _ := os.ReadFile(filepath.Join(b.root, etcdBackup)); string(data) != "etcd-s3: true\n" {
+	if data, _ := os.ReadFile(filepath.Join(b.root, etcdBackup)); string(data) != strings.Replace(etcdFile, `"etcd/region-a"`, `"etcd/region-a/cp-test"`, 1) {
 		t.Errorf("etcd backup file: %q", data)
 	}
 	if data, _ := os.ReadFile(filepath.Join(b.root, sealDir, "seal-1.key")); string(data) != "SECRET-SEAL\x00\xff" {

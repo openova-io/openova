@@ -1,0 +1,358 @@
+{{- /* One `kubectl wait` on one Backup: name, image, namespace, backup, for, seconds. */ -}}
+{{- define "bp-harbor.upgradeGuard.wait" -}}
+- name: {{ .name }}
+  image: {{ .image | quote }}
+  imagePullPolicy: IfNotPresent
+  command:
+    - kubectl
+    - wait
+    - --namespace={{ .namespace }}
+    - --for=jsonpath={{ .for }}
+    - --timeout={{ .seconds }}s
+    - backups.postgresql.cnpg.io/{{ .backup }}
+  env:
+    - name: HOME
+      value: /tmp
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+  volumeMounts:
+    - name: tmp
+      mountPath: /tmp
+{{- end -}}
+{{- /*
+What must be true before a running registry is replaced by another release of
+upstream Harbor (INF-638). All parts are Helm pre-upgrade hooks: Helm changes
+no Deployment and no StatefulSet before they ended well.
+
+1. A backup of the registry's database, completed. The first new core that
+   starts migrates the schema, one way: an old core refuses the new schema, and
+   upstream has no migration back. The way back is this backup (README.md,
+   "Upgrade of an installed registry"). The chart asks CloudNativePG for one
+   Backup of the live Cluster, and a Job waits until its own status says
+   `completed`. A backup that fails ends the upgrade at once, one that is not
+   done in upgradeBackup.timeoutSeconds then: the old release runs on.
+   - The database without an archive is refused at the render, not skipped.
+   - In the shared database mode the second region holds the follower of the
+     shared Cluster, <clusterName>-replica, with an archive of its own: the
+     backup is asked of the one that stands in this region. Neither region is
+     skipped, because the first one that starts a new core migrates for both.
+   - A completed Backup made for the same version is used again for 24 hours: a
+     second attempt runs when the schema may be migrated already. The attempts
+     of one upgrade lie within two hours (kit slot 19: six of 15 minutes). An
+     older one belongs to an upgrade that was given up, and a restore from it
+     would lose all that was recorded since.
+   - It renders only when the live core runs another version than this chart, so
+     never at an install and never at an upgrade that keeps the version.
+
+2. The record of the way back, the last hook: a ConfigMap with the name of the
+   Backup. It is created when all other hooks ended well and before Helm changes
+   anything, so its own creationTimestamp is the time to restore to
+   (recoveryTarget.targetTime): after the end of the backup, before the first
+   new core. A second attempt leaves the first record as it is.
+
+3. The image of the session store, on the node that runs the store. Harbor opens
+   a session for every request, also for a pull, so while the one store Pod is
+   replaced the registry answers 503. After the cutover the nodes pull only from
+   this registry: a node without the new image could not fetch it any more, and
+   the registry would never come back. The Job runs the new image once, beside
+   the running store, while the registry still serves it.
+
+No script and no login: each container is one command. lookup reads the live
+objects; `helm template` finds none and renders nothing of this file.
+*/ -}}
+{{- $h := .Values.harbor -}}
+{{- $ns := .Release.Namespace -}}
+{{- $app := default "harbor" $h.nameOverride | trunc 63 | trimSuffix "-" -}}
+{{- $full := "" -}}
+{{- if $h.fullnameOverride -}}
+{{- $full = $h.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else if contains $app .Release.Name -}}
+{{- $full = .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $full = printf "%s-%s" .Release.Name $app | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- $target := toString $h.core.image.tag -}}
+{{- $running := "" -}}
+{{- $core := lookup "apps/v1" "Deployment" $ns (printf "%s-core" $full) | default dict -}}
+{{- range (dig "spec" "template" "spec" "containers" (list) $core) -}}
+{{- if eq .name "core" -}}{{- $running = regexFind "v[0-9]+\\.[0-9]+\\.[0-9]+" (toString .image) | default "unknown" -}}{{- end -}}
+{{- end -}}
+{{- $ub := .Values.upgradeBackup -}}
+{{- if and $running (ne $running $target) -}}
+{{- if and (ne $running "unknown") (semverCompare "<2.14.0" $running) -}}
+{{- fail (printf "bp-harbor: the registry runs %s; upstream upgrades to %s only from 2.14.0 on: install a release of this Blueprint with Harbor 2.14 first" $running $target) -}}
+{{- end -}}
+{{- if $ub.enabled -}}
+{{- /* The registry's own Cluster, or the shared one: the same condition as templates/database-static.yaml. */ -}}
+{{- $dbNs := .Values.postgres.cluster.namespace | default $ns -}}
+{{- $dbName := .Values.postgres.cluster.name | default "harbor-pg" -}}
+{{- $names := $dbName -}}
+{{- $step := " A release of this Blueprint from before its database had an archive has none to give: install the newest one with Harbor 2.14 first, which adds it to the running database." -}}
+{{- if and (eq (toString .Values.postgres.cluster.enabled) "false") (not .Values.postgres.databaseSecretSync.enabled) -}}
+{{- $dbNs = .Values.sharedDatabase.namespace -}}
+{{- $dbName = .Values.sharedDatabase.clusterName -}}
+{{- $step = "" -}}
+{{- $replica := printf "%s-replica" $dbName | trunc 63 | trimSuffix "-" -}}
+{{- $names = printf "%s or %s" $dbName $replica -}}
+{{- if and (not (lookup "postgresql.cnpg.io/v1" "Cluster" $dbNs $dbName)) (lookup "postgresql.cnpg.io/v1" "Cluster" $dbNs $replica) -}}
+{{- $dbName = $replica -}}
+{{- end -}}
+{{- end -}}
+{{- $way := "The upgrade migrates the database one way and needs a backup to go back to. Give the database an archive, or take a backup by hand and set upgradeBackup.enabled=false" -}}
+{{- $live := lookup "postgresql.cnpg.io/v1" "Cluster" $dbNs $dbName | default dict -}}
+{{- if not $live -}}
+{{- fail (printf "bp-harbor: %s to %s: no CloudNativePG Cluster %s in the namespace %s. %s" $running $target $names $dbNs $way) -}}
+{{- end -}}
+{{- if not (dig "spec" "backup" "barmanObjectStore" (dict) $live) -}}
+{{- fail (printf "bp-harbor: %s to %s: the CloudNativePG Cluster %s/%s has no archive (spec.backup.barmanObjectStore). %s.%s" $running $target $dbNs $dbName $way $step) -}}
+{{- end -}}
+{{- $slug := $target | replace "." "-" -}}
+{{- $have := "" -}}
+{{- $backups := lookup "postgresql.cnpg.io/v1" "Backup" $dbNs "" | default dict -}}
+{{- range ($backups.items | default list) -}}
+{{- $for := dig "metadata" "labels" "catalyst.openova.io/before-harbor" "" . -}}
+{{- if and (eq $for $slug) (eq (dig "spec" "cluster" "name" "" .) $dbName) (eq (dig "status" "phase" "" .) "completed") -}}
+{{- /* stoppedAt: the end of the base backup, in UTC. Without a readable one the Backup counts as old. */ -}}
+{{- $age := sub (now | unixEpoch) (toDate "2006-01-02T15:04:05Z07:00" (dig "status" "stoppedAt" "" .) | unixEpoch) -}}
+{{- if lt (int64 $age) (int64 86400) -}}
+{{- $have = .metadata.name -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $backup := $have | default (printf "%s-before-%s-r%d" $full $slug (int .Release.Revision)) -}}
+{{- if not $have }}
+{{- $sa := printf "%s-upgrade-backup" $full }}
+---
+# No delete policy that removes it after the hook: the object is the name of the
+# way back. CloudNativePG removes it with its base backup (retentionPolicy).
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata:
+  name: {{ $backup }}
+  namespace: {{ $dbNs }}
+  labels:
+    app.kubernetes.io/name: {{ include "bp-harbor.fullname" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: flux
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/before-harbor: {{ $slug }}
+  annotations:
+    catalyst.openova.io/harbor-from: {{ $running | quote }}
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-20"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  method: barmanObjectStore
+  cluster:
+    name: {{ $dbName }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bp-harbor.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-20"
+    "helm.sh/hook-delete-policy": before-hook-creation
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $dbNs }}
+  labels:
+    {{- include "bp-harbor.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-20"
+    "helm.sh/hook-delete-policy": before-hook-creation
+rules:
+  # kubectl wait lists and watches with a field selector on the one name; RBAC
+  # grants list and watch by resourceNames for exactly that form.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["backups"]
+    resourceNames: [{{ $backup | quote }}]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $dbNs }}
+  labels:
+    {{- include "bp-harbor.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-20"
+    "helm.sh/hook-delete-policy": before-hook-creation
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $sa }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ $ns }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: {{ include "bp-harbor.fullname" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    # A hook passes no post-renderer of Flux: see database-secret-sync-job.yaml.
+    app.kubernetes.io/managed-by: flux
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/component: harbor
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-15"
+    # A failed Job stays, so that its log can be read; the next attempt replaces it.
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ add (int $ub.timeoutSeconds) 120 }}
+  template:
+    metadata:
+      labels:
+        catalyst.openova.io/blueprint: bp-harbor
+        catalyst.openova.io/component: upgrade-backup
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $sa }}
+      automountServiceAccountToken: true
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      # CloudNativePG sets reconciliationTerminatedAt when a backup ended, well or
+      # not: the first command waits for the end, the second judges it. So a
+      # backup that failed ends the Job at once.
+      {{- $wait := dict "image" .Values.pullRobot.image "namespace" $dbNs "backup" $backup }}
+      initContainers:
+        {{- include "bp-harbor.upgradeGuard.wait" (merge (dict "name" "ended" "for" "{.status.reconciliationTerminatedAt}" "seconds" (int $ub.timeoutSeconds)) $wait) | nindent 8 }}
+      containers:
+        {{- include "bp-harbor.upgradeGuard.wait" (merge (dict "name" "completed" "for" "{.status.phase}=completed" "seconds" 10) $wait) | nindent 8 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}
+{{- if not (lookup "v1" "ConfigMap" $ns $backup) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $backup }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bp-harbor.labels" . | nindent 4 }}
+    catalyst.openova.io/before-harbor: {{ $slug }}
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+data:
+  harborFrom: {{ $running | quote }}
+  harborTo: {{ $target | quote }}
+  backup: {{ $backup | quote }}
+  cluster: {{ $dbName | quote }}
+  namespace: {{ $dbNs | quote }}
+  targetTime: "metadata.creationTimestamp of this ConfigMap"
+  steps: "README.md of the Blueprint bp-harbor, Upgrade of an installed registry"
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if eq $h.redis.type "internal" }}
+{{- $image := printf "%s:%s" $h.redis.internal.image.repository (toString $h.redis.internal.image.tag) }}
+{{- $old := "" }}
+{{- $store := lookup "apps/v1" "StatefulSet" $ns (printf "%s-redis" $full) | default dict }}
+{{- range (dig "spec" "template" "spec" "containers" (list) $store) }}
+{{- if eq .name "redis" }}{{- $old = toString .image }}{{- end }}
+{{- end }}
+{{- if and $old (ne $old $image) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $full }}-session-store-image
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: {{ include "bp-harbor.fullname" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: flux
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/component: harbor
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        catalyst.openova.io/blueprint: bp-harbor
+        catalyst.openova.io/component: session-store-image
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with $h.redis.internal.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: {{ $app | quote }}
+                  release: {{ .Release.Name }}
+                  component: redis
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: store
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          # The program of the image, started once: the node holds the image, and
+          # it runs on this node's processor and page size.
+          command: ["valkey-server", "--version"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+{{- end }}
+{{- end }}

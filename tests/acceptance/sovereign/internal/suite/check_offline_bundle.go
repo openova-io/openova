@@ -42,6 +42,9 @@ const offlineBundleID = "SOV-G14"
 const (
 	offlineBundleNamespace = "flux-system"
 	offlineBundlePodName   = "sov-g14-offline-bundle"
+	// The switches of the capabilities, a variable of the CronJob
+	// (clusters/_template/release-sync/cronjob.yaml).
+	offlineBundleCapabilities = "RELEASE_CAPABILITIES"
 	// The login and the chain of the region's registry, as release-sync
 	// mounts them (core/cmd/sovereign-ops/internal/releasesync/adapter.go).
 	offlineBundleAuthFile  = "/var/run/release-sync/registry/config.json"
@@ -168,7 +171,9 @@ func (c offlineBundleCheck) deletePod(ctx context.Context, region kube.Region) e
 // offlineBundlePod is the Pod of the check: the pod template of the CronJob
 // job, its container release-sync run three times. $(LOCAL_REGISTRY_HOST) and
 // $(REGISTRY_PATH_RELEASE) are expanded by the kubelet from the environment
-// release-sync has.
+// release-sync has, and so is $(RELEASE_CAPABILITIES) where the CronJob sets
+// it: the region holds no image of a capability that is off, so both bundle
+// commands are told what release-sync is told.
 func offlineBundlePod(job kube.Object, version string, chain bool) (map[string]any, error) {
 	raw, err := json.Marshal(job.Get("spec", "jobTemplate", "spec", "template"))
 	if err != nil {
@@ -195,6 +200,11 @@ func offlineBundlePod(job kube.Object, version string, chain bool) (map[string]a
 		return nil
 	}
 	common := []any{"--auth-file", offlineBundleAuthFile, "--version", version, "--release-path", "$(REGISTRY_PATH_RELEASE)"}
+	for _, e := range kube.Object(main).Objects("env") {
+		if e.Str("name") == offlineBundleCapabilities {
+			common = append(common, "--capabilities", "$("+offlineBundleCapabilities+")")
+		}
+	}
 	mk := offlineBundleContainer(main, "bundle-make", append(append(append([]any{"bundle-make", "--from", "$(LOCAL_REGISTRY_HOST)"}, ca("--from-ca")...),
 		common...), "--output", offlineBundleFile))
 	load := offlineBundleContainer(main, "bundle-load", append(append([]any{"bundle-load", "--input", offlineBundleFile, "--to", "$(LOCAL_REGISTRY_HOST)"},

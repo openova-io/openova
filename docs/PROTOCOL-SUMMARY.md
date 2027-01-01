@@ -1,6 +1,6 @@
 # How we deliver: the summary
 
-One page with pictures, for a person. State: 30 December 2026.
+One page with pictures, for a person. State: 1 January 2027.
 The full text, for the sessions that do the work, is [section 12 of `PROTOCOL.md`](PROTOCOL.md#12-how-a-task-is-delivered-from-an-issue-to-a-validated-installation).
 
 ## The point
@@ -124,9 +124,37 @@ Ordinary work gets one read per joined batch, none per single change. Nothing me
 | Jobs tied to one place | Agents write, the pipeline merges |
 | The long install tests before every merge | The long tests still run, once per batch, behind the merge |
 
+## Since 1 January 2027: one agent per area, one branch, one round
+
+The first full day showed where the effort went: 61 of 141 changes failed their first reading, 97 of every 100 merged points were repairs, and of 109 finished changes that each joined with main alone, 51 did not join with the other 58. The work had been cut by task, so many small changes ran side by side on the same files. Now it is cut by the files it touches. The rules: [section 12.8](PROTOCOL.md#128-delivery-by-area-in-force-from-1-january-2027).
+
+```mermaid
+flowchart LR
+    P["Open tasks"] --> A["Cut by the files<br/>they touch: areas"]
+    A --> D["One agent per area<br/>writes and proves:<br/>every rule has a test that<br/>turns red without it"]
+    D --> R{"Costly?<br/>keys, access,<br/>data, money"}
+    R -->|yes| O["One reading<br/>of the whole area;<br/>the same reader looks<br/>at the repair alone"]
+    R -->|no| J
+    O --> J["One branch beside main:<br/>a program joins what is cleared,<br/>conflicts go back to their area"]
+    J --> C["One round<br/>on the sum"]
+    C --> M(["Merged"])
+    classDef done fill:#d4edda,stroke:#2e7d32,color:#1b5e20;
+    class M done;
+```
+
+| Before | Now |
+|---|---|
+| One agent, one pull request and one round per task | One agent per area takes all its open tasks in one go |
+| The reader found what the developer had not tried | The developer tries to break its own change first, and shows it |
+| A second and third reading of the same change | One reading at the end; the repair is looked at alone |
+| Every change joined with a moved main by itself, again and again | A program joins everything cleared into one branch; one round on the sum |
+| Each finding of a reader became a new task | A fault in older code is a task only when it costs data, money or access or stops a user |
+
+Nothing merges red and no check is switched off: the sum is checked as strictly as a single change was.
+
 ## How it is judged
 
-Three numbers, read again on 6 January 2027 and shown also when they are bad.
+Three numbers, read again on 6 January 2027 and shown also when they are bad. Two more are shown with the chart since 1 January: the share of each day's merged points that are repairs (31 December: 97 of 100), and the share of changes that did not pass their first reading (31 December: 61 of 141; the rule has failed if it is still over 20 of 100).
 
 | Number | 30 December | The step has failed if it is still |
 |---|---|---|

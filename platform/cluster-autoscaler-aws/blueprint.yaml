@@ -1,0 +1,59 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-cluster-autoscaler-aws
+  annotations:
+    catalyst.openova.io/provider: aws
+spec:
+  version: 1.0.0
+  card:
+    title: AWS node autoscaler
+    summary: |
+      The node autoscaler of a Sovereign region on AWS: the upstream cluster
+      autoscaler, which adds machines to a node pool with bounds when Pods
+      cannot be placed and removes them when they stand empty. It calls the
+      cloud with the control plane's own identity; no key is stored.
+      Bootstrap-kit slot 55f, listed only by the AWS provider overlay,
+      installs it and turns it on in a region that has such a pool.
+    documentation: ./README.md
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  owner:
+    team: platform
+    contact: platform@openova.io
+  configSchema:
+    type: object
+    properties:
+      enabled:
+        type: boolean
+        default: false
+        description: Master gate. Default off; slot 55f sets it from the region's switch REGION_NODE_AUTOSCALER, true in a region that has a node pool with bounds.
+  placementSchema:
+    modes: [single-region, active-active, active-hotstandby]
+    default: single-region
+    minRegions: 1
+    maxRegions: 5
+  manifests:
+    chart: ./chart
+  depends: []
+  upgrades:
+    from: ["0.x"]
+  topology:
+    supported:
+      - singleton
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ''
+          clusters:
+            - A
+            - B
+          roles:
+            A: singleton
+            B: singleton
+  multiInstance:
+    enabled: false

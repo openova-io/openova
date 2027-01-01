@@ -124,7 +124,7 @@ func (r *decisionRun) notSuspended(ctx context.Context) func(ev Evidence) error 
 // does, and reads the trailer of its commit from Git.
 func (r *decisionRun) decide(ctx context.Context, action string) func(ev Evidence) error {
 	return func(ev Evidence) error {
-		out, err := r.c.kubectl(r.region, ctx, nil, "-n", decisionCallerNS, "create", "token", decisionCallerSA, "--duration=10m")
+		out, err := r.c.kubectl(r.region, ctx, nil, "-n", decisionCallerNS, "create", "token", decisionCallerSA, "--audience=catalyst-organizations", "--duration=10m")
 		if err != nil {
 			return fmt.Errorf("create a token of ServiceAccount %s/%s in region %s: %w", decisionCallerNS, decisionCallerSA, r.region.ID, err)
 		}

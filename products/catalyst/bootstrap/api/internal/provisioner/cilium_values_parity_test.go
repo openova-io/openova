@@ -181,8 +181,9 @@ var firstBootOnlyCiliumValues = map[string]string{
 }
 
 var (
-	mtuExpression  = regexp.MustCompile(`(?m)^MTU: \$\{try\(yamldecode\(provider_substitutes_yaml\)\.CILIUM_MTU, 1500\)\}$`)
-	fluxSubstitute = regexp.MustCompile(`\$\{(\w+)(?::?=([^}]*))?\}`)
+	mtuExpression    = regexp.MustCompile(`(?m)^MTU: \$\{try\(yamldecode\(provider_substitutes_yaml\)\.CILIUM_MTU, 1500\)\}$`)
+	memoryExpression = regexp.MustCompile(`\$\{try\(yamldecode\(provider_substitutes_yaml\)\.CILIUM_AGENT_MEMORY_LIMIT, "1Gi"\)\}`)
+	fluxSubstitute   = regexp.MustCompile(`\$\{(\w+)(?::?=([^}]*))?\}`)
 )
 
 // firstBootCiliumValues is the values file the control plane's first boot hands
@@ -212,6 +213,9 @@ func firstBootCiliumValues(t *testing.T, hostNetwork string) map[string]any {
 	if !mtuExpression.MatchString(b.String()) {
 		t.Error("the first boot must take the MTU from the provider's CILIUM_MTU substitute, 1500 without one, as the kit does")
 	}
+	if !memoryExpression.MatchString(b.String()) {
+		t.Error("the first boot must take the agent's memory limit from the substitute CILIUM_AGENT_MEMORY_LIMIT, 1Gi without one, as the kit does")
+	}
 	text := strings.NewReplacer(
 		"${cluster_mesh_name}", "mesh-a",
 		"${cluster_mesh_id}", "7",
@@ -219,7 +223,7 @@ func firstBootCiliumValues(t *testing.T, hostNetwork string) map[string]any {
 		"${gateway_host_network}", hostNetwork,
 		"NODE_IP_PLACEHOLDER", "192.0.2.1",
 		"A_/", "container.apparmor.security.beta.kubernetes.io/",
-	).Replace(mtuExpression.ReplaceAllString(b.String(), "MTU: 1500"))
+	).Replace(memoryExpression.ReplaceAllString(mtuExpression.ReplaceAllString(b.String(), "MTU: 1500"), "1Gi"))
 	values := map[string]any{}
 	if err := yaml.Unmarshal([]byte(text), &values); err != nil {
 		t.Fatalf("cilium-values.yaml of the first boot: %v\n%s", err, text)
@@ -417,8 +421,9 @@ func TestCiliumValuesParity_GatewayHostNetworkLockstep(t *testing.T) {
 // ELB → node:443 hit the PRIMARY listener's vhost table → 404 on every console
 // host). This locks the console host ports (8443/8080) DISTINCT from the
 // primary (443/80) in the huawei cloud-init substitutes so the collision can
-// never re-ship silently. Hetzner is exempt (hostNetwork off — the two
-// Gateways get separate hcloud-ccm LB Services, no host-bind contention).
+// never re-ship silently. Since CLD-184 Hetzner serves both Gateways on host
+// ports too; infra/providers/hetzner/tests/multi_region.tftest.hcl (run
+// front_doors_on_host_ports_of_edge_nodes) holds its 8443/8080.
 func TestCiliumValuesParity_ConsolePortNoCollision(t *testing.T) {
 	tpl := readHuaweiSubstitutes(t)
 	for _, want := range []string{

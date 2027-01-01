@@ -26,8 +26,11 @@ import (
 // reason until the policy and the list name the port.
 
 // gatePolicyTCPPorts are the TCP ports the policy of the gate's Job admits
-// toward the addresses of the Sovereign; UDP is admitted on port 53 alone.
-var gatePolicyTCPPorts = []int{nameServersPort, 80, entryControlPort, peerPortsControlPort, 8080, 8443}
+// toward the addresses of the Sovereign; UDP is admitted on port 53 alone. The
+// pairs 8444/8081 and 8445/8082 are the inner ports of the shared and of the
+// console Gateway behind a firewall (ADR-0050, point 12): WAF-4 must be able to
+// find them open.
+var gatePolicyTCPPorts = []int{nameServersPort, 80, entryControlPort, peerPortsControlPort, 8080, 8081, 8082, 8443, 8444, 8445}
 
 // entryControlPort is the port that must be open at an entry address: the
 // Gateway serves the console there. At a control plane's own outside address

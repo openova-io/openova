@@ -65,7 +65,7 @@ func (h *Handler) unavailable(ctx context.Context, slug, authorization string) (
 	if !validTenantSlug(slug) {
 		return nameInvalid, nil
 	}
-	named, err := h.Store.TenantsBySlug(ctx, slug)
+	named, err := h.organizations().TenantsBySlug(ctx, slug)
 	if err != nil {
 		return "", err
 	}
@@ -143,8 +143,8 @@ func (h *Handler) endOrders(w http.ResponseWriter, r *http.Request, ended []stor
 	ctx, cancel := context.WithTimeout(r.Context(), userWait)
 	defer cancel()
 	for _, t := range ended {
-		gone, err := h.Store.EndOrder(ctx, t.ID, statusPendingPayment, time.Now().Add(-nameHeldFor))
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrAnotherChange) {
+		gone, err := h.organizations().EndOrder(ctx, t.ID, statusPendingPayment, time.Now().Add(-nameHeldFor))
+		if err != nil && waitedInVain(ctx, err) {
 			stillChanging(w, t.ID, err)
 			return false
 		}
@@ -173,7 +173,7 @@ var errNameShared = errors.New("another order has the name")
 // refused and nothing is held; never do two keep one name. Every other record
 // counts, however old: those that had to go went before (endOrders).
 func (h *Handler) keepsName(ctx context.Context, t *store.Tenant) error {
-	named, err := h.Store.TenantsBySlug(ctx, t.Slug)
+	named, err := h.organizations().TenantsBySlug(ctx, t.Slug)
 	if err == nil {
 		for i := range named {
 			if named[i].ID != t.ID {
@@ -187,7 +187,7 @@ func (h *Handler) keepsName(ctx context.Context, t *store.Tenant) error {
 	// The caller may have hung up; his record must not stay.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), userWait)
 	defer cancel()
-	if _, endErr := h.Store.EndOrder(ctx, t.ID, t.Status, t.UpdatedAt); endErr != nil {
+	if _, endErr := h.organizations().EndOrder(ctx, t.ID, t.Status, t.UpdatedAt); endErr != nil {
 		slog.Error("CreateOrg: the refused order was not removed", "tenant_id", t.ID, "slug", t.Slug, "error", endErr)
 	}
 	return fmt.Errorf("the name %s of order %s: %w", t.Slug, t.ID, err)

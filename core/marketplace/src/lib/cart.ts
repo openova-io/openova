@@ -107,6 +107,20 @@ export function toggleApp(appId: string): CartState {
 }
 
 /**
+ * Drop the applications the catalog does not offer (any more) from the stored
+ * cart. No step shows such an entry, so the customer could not remove it, and
+ * the order that names it is refused.
+ */
+export function keepOfferedApps(offered: string[]): CartState {
+  const cart = readCart();
+  const apps = cart.apps.filter((id) => offered.includes(id));
+  if (offered.length === 0 || apps.length === cart.apps.length) return cart;
+  cart.apps = apps;
+  writeCart(cart);
+  return cart;
+}
+
+/**
  * #6971 — persist a package choice: the plan id (the sku's tail), the display
  * name and the offer package sku. Pass
  * `addons` to replace the add-on list in the same write — the step-1 table
@@ -208,6 +222,14 @@ export const CART_STRINGS = {
   reset: 'Your earlier selection is no longer offered. Please choose a package again.',
   /** The cart read at Purchase is not the one the total on the page priced. */
   changed: 'Your order changed since it was priced. Check the new total, then press Purchase again.',
+  /** The offer changed after the quote: billing refused the order at the old total. */
+  totalChanged: (from: string, to: string) =>
+    `The total of this order changed from ${from} to ${to}. The order was not placed and nothing was paid. Press again if you want to order at the new total.`,
+  /** The same for a grow order whose total stayed: its usage prices may be others. */
+  offerChanged: (total: string) =>
+    `The offer changed since you opened this page. The total of this order is still ${total}. The order was not placed and nothing was paid. Press again if you want to order.`,
+  /** Said with either of them for a grow order: usage is in no total. */
+  usageRates: (rates: string[]) => `Usage above your package now costs, per month: ${rates.join(', ')}.`,
 } as const;
 
 /** What settleCart did: the cart now names an offer package, or it was emptied. */

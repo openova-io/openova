@@ -14,10 +14,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/outbound"
 )
 
 // Kinds of the objects the module creates for a deployment, in the order
@@ -33,6 +37,33 @@ var kindSingular = map[string]string{kindMachines: "machine", kindNetworks: "net
 
 // requestTimeout bounds one request to the machine driver.
 const requestTimeout = 60 * time.Second
+
+// dialTimeout bounds one connection to a machine driver behind a TCP address.
+const dialTimeout = 30 * time.Second
+
+// checkSocket refuses a TCP address of the machine driver that the module must
+// not get. The module's own provider dials it, not this package, so the check
+// is made on the value: an IP address, because a name could mean another one by
+// the time it is dialled. A Unix socket is no address in a network.
+func checkSocket(ctx context.Context, addr string) error {
+	u, err := url.Parse(addr)
+	if err != nil || (u.Scheme != "unix" && u.Scheme != "tcp") {
+		return &providers.FieldError{Field: "credentials." + credRunnerSocket, Message: "is neither unix:///path nor tcp://address:port"}
+	}
+	if u.Scheme == "unix" {
+		return nil
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err != nil {
+		return &providers.FieldError{Field: "credentials." + credRunnerSocket, Message: "names no IP address after tcp://"}
+	}
+	if err := outbound.Check(ctx, ip); errors.Is(err, outbound.ErrRefused) {
+		return &providers.FieldError{Field: "credentials." + credRunnerSocket, Message: "is not the address of another machine"}
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
 
 // engine is one machine driver.
 type engine struct {
@@ -62,7 +93,10 @@ func newEngine(addr string) (*engine, error) {
 		if u.Host == "" {
 			return nil, fmt.Errorf("local: runner_socket %q names no host", addr)
 		}
-		return &engine{client: &http.Client{Timeout: requestTimeout}, base: "http://" + u.Host}, nil
+		// outbound checks the address that each connection goes to. No proxy:
+		// it would be the one that is dialled and checked.
+		tr := &http.Transport{DisableKeepAlives: true, DialContext: outbound.Dialer(net.Dialer{Timeout: dialTimeout}).DialContext}
+		return &engine{client: &http.Client{Transport: tr, Timeout: requestTimeout}, base: "http://" + u.Host}, nil
 	default:
 		return nil, fmt.Errorf("local: runner_socket %q: the scheme must be unix or tcp", addr)
 	}

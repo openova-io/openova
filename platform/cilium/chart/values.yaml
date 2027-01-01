@@ -494,6 +494,10 @@ catalystOverlay:
       # admit, so without a port it would answer over plain HTTP there instead
       # of the redirect to https.
       port: 443
+      # The https ports the Gateway can be on beside that one (NET-629): it moves
+      # between them while the web application firewall is switched on or off, at
+      # a moment this chart does not know, and the route answers on each.
+      otherPorts: [443, 8444]
     # Authentication mode at the gateway boundary.
     #
     # G117.5 W3.D1 #2744 (2026-06-02) — DECORATIVE-GATE REMOVED. Pre-fix

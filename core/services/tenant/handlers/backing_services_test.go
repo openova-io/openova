@@ -26,11 +26,11 @@ func TestFetchPodStatuses_AsksInTheCallersName(t *testing.T) {
 	h := &Handler{ProvisioningURL: prov.URL}
 	req := httptest.NewRequest(http.MethodGet, "/organizations/org-a/backing-services", nil)
 	req.Header.Set("Authorization", "Bearer the-caller")
-	if got := h.fetchPodStatuses(req, "org-a", "acme", []string{"postgres"}); got["postgres"].PodStatus != "running" {
+	if got, _ := h.fetchPodStatuses(req, "org-a", "acme", []string{"postgres"}); got["postgres"].PodStatus != "running" {
 		t.Errorf("statuses = %v, want postgres running", got)
 	}
 	req.Header.Del("Authorization")
-	if got := h.fetchPodStatuses(req, "org-a", "acme", []string{"postgres"}); len(got) != 0 {
+	if got, _ := h.fetchPodStatuses(req, "org-a", "acme", []string{"postgres"}); len(got) != 0 {
 		t.Errorf("without a caller: %v, want none", got)
 	}
 }

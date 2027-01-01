@@ -1,0 +1,1 @@
+{"apiVersion": "machines.openova.io/v1alpha1", "kind": "TestScope", "metadata": {"namespace": "catalyst-infra"}, "spec": {"machineSelector": {"matchLabels": {"machines.openova.io/class": "virtual-machine"}}, "profiles": ["network-passive"], "windowRef": {"name": "sample"}, "expiresAt": "2027-01-01T00:00:00Z", "approvers": ["approver@example.com"]}}

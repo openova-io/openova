@@ -104,7 +104,7 @@ func (h *Handler) HandleGetMarketplace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-	if !h.checkOwnership(w, r, dep) {
+	if !readableHere(h, w, r, dep) {
 		return
 	}
 	dep.mu.Lock()
@@ -263,13 +263,6 @@ func mapStringValue(parent *yaml.Node, key string) string {
 		return ""
 	}
 	return c.Value
-}
-
-func boolStr(b bool) string {
-	if b {
-		return "true"
-	}
-	return "false"
 }
 
 // isValidHexColor returns true when s is a 7-char "#RRGGBB" hex string.

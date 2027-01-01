@@ -51,6 +51,8 @@ type s10World struct {
 	refuseFault   string   // a fault of the next GET after the refusal, as listFault
 	goneStatus    int      // the status of a DELETE of a pool of zero replicas, 0 for 202
 	ghost         bool     // GET lists a removed pool still
+	bounds        bool     // the pack's pools take bounds (check_scale_by_need_test.go)
+	need          s10Need
 
 	// The cluster.
 	labels     string          // the NodePool lacks a label of Flux: managed or kustomization
@@ -75,6 +77,9 @@ func newS10World(t *testing.T, provider string) *s10World {
 func (s *s10World) kubectl(r kube.Region, ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if out, done, err := s.need.kubectl(s, stdin, args); done {
+		return out, err
+	}
 	if len(args) > 2 && args[0] == "get" && args[1] == cldG04Workspaces {
 		s.seen = args[2]
 	}
@@ -116,7 +121,9 @@ func (s *s10World) kubectl(r kube.Region, ctx context.Context, stdin io.Reader, 
 	if !s.noChange {
 		meta["annotations"] = map[string]any{scaleByCommitChange: change}
 	}
-	if status, _ := np["status"].(map[string]any); s.staleNames && len(s.machines) == 0 {
+	if status, _ := np["status"].(map[string]any); s.need.scaled(s) {
+		status["nodeNames"] = []any{} // the module names no machine of a pool with bounds
+	} else if s.staleNames && len(s.machines) == 0 {
 		status["nodeNames"] = []any{"sov-gone-0"}
 	}
 	return g04JSON(s.t, np), nil
@@ -177,6 +184,10 @@ func (s *s10World) list() map[string]any {
 		case "gone":
 			continue
 		}
+		if b := s10BoundsLine.FindStringSubmatch(f.content); b != nil {
+			p["minReplicas"], _ = strconv.Atoi(b[1])
+			p["maxReplicas"], _ = strconv.Atoi(b[2])
+		}
 		pools = append(pools, p)
 	}
 	others := s.ghosts
@@ -187,6 +198,9 @@ func (s *s10World) list() map[string]any {
 		pools = append(pools, map[string]any{"region": s10Region, "name": name, "path": s10Dir + name + ".yaml", "flavor": "x", "replicas": 0})
 	}
 	l := map[string]any{"pack": s.provider, "regions": s.regions, "primary": s.primary, "flavorRule": "a flavor of the cloud", "maxReplicas": 100, "pools": pools}
+	if s.bounds {
+		l["bounds"] = true
+	}
 	if s.noRule {
 		delete(l, "flavorRule")
 	}
@@ -213,6 +227,8 @@ func (s *s10World) put(req *http.Request, name, path string) (int, any) {
 	var body struct {
 		Replicas *int    `json:"replicas"`
 		Flavor   *string `json:"flavor"`
+		Min      *int    `json:"minReplicas"`
+		Max      *int    `json:"maxReplicas"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Replicas == nil {
 		s.t.Errorf("PUT %s: a body without replicas: %v", path, err)
@@ -233,7 +249,11 @@ func (s *s10World) put(req *http.Request, name, path string) (int, any) {
 		}
 		op, s.flavor = "create", *body.Flavor
 	}
-	s.commit(op, path, fmt.Sprintf("kind: NodePool\nmetadata:\n  name: %s\nspec:\n  replicas: %d\n", name, *body.Replicas))
+	file := fmt.Sprintf("kind: NodePool\nmetadata:\n  name: %s\nspec:\n  replicas: %d\n", name, *body.Replicas)
+	if body.Min != nil && body.Max != nil {
+		file += fmt.Sprintf("  bounds: %d to %d\n", *body.Min, *body.Max)
+	}
+	s.commit(op, path, file)
 	if *body.Replicas == 0 && s.atZero != nil {
 		s.atZero(s.g04World)
 	}
@@ -243,6 +263,8 @@ func (s *s10World) put(req *http.Request, name, path string) (int, any) {
 		commit = "abc"
 	case "paths":
 		paths = append(paths, s10Dir+"other.yaml")
+	case "variables":
+		paths = append(paths, s10Variables)
 	case "list":
 		s.nextList = s.listFault
 	}

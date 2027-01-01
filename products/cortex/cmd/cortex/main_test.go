@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -187,9 +188,19 @@ func newKey(t *testing.T) *rsa.PrivateKey {
 // names, and nowhere else: no discovery document leads to it.
 func agentKeys(t *testing.T) (*rsa.PrivateKey, string) {
 	t.Helper()
+	return catalystAPI(t, nil)
+}
+
+// catalystAPI is agentKeys with the route that says whether a token stands; nil: no such route.
+func catalystAPI(t *testing.T, standing http.HandlerFunc) (*rsa.PrivateKey, string) {
+	t.Helper()
 	key := newKey(t)
 	doc := keySet(key)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == auth.StandingPath && standing != nil {
+			standing(w, r)
+			return
+		}
 		if r.URL.Path != "/api/v1/auth/signers.jwks" {
 			http.NotFound(w, r)
 			return
@@ -418,4 +429,68 @@ func bucket(dir string) (ingest.Objects, error) {
 		return nil, errors.New("the endpoint is not https")
 	}
 	return nil, nil
+}
+
+// TestAnAgentIsAskedForItsPersonAtEveryCall: one token, valid for its whole life, over POST /mcp.
+// The answer of catalyst-api at each call decides, and every refusal is one line in the log with
+// the token's identifier. An agent without a person is not asked about.
+func TestAnAgentIsAskedForItsPersonAtEveryCall(t *testing.T) {
+	var answer atomic.Pointer[http.HandlerFunc]
+	set := func(h http.HandlerFunc) { answer.Store(&h) }
+	var asked atomic.Int32
+	var token string
+	key, keys := catalystAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+token {
+			t.Errorf("asked with %s and another bearer than the caller's", r.Method)
+		}
+		(*answer.Load())(w, r)
+	})
+	token = agentToken(t, key, map[string]any{"jti": "j-person", "acting_person": map[string]any{"email": "boss@acme.example", "tier": "admin"}})
+	says := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status); _, _ = io.WriteString(w, body) }
+	}
+	_, issuer, realmSrv := realm(t)
+	var url string
+	api, _, out, stop := start(t, flags(t, "--agent-keys-url", keys, "--issuer", issuer), realmSrv.Client(), &fakeDB{}, &url)
+	refusals := 0
+	for _, step := range []struct {
+		name   string
+		answer http.HandlerFunc
+		want   int
+	}{
+		{"an admin", says(200, `{"stands":true}`), 200},
+		{"lowered to viewer", says(403, `{"error":"acting-person-not-admin"}`), 401},
+		{"an admin again", says(200, `{"stands":true}`), 200},
+		{"the role cannot be read", says(503, `{"error":"organization-read-failed"}`), 401},
+		{"no such route", says(404, ""), 401},
+		{"a page in place of the answer", says(200, "<html></html>"), 401},
+		{"another place that says yes", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.RawQuery != "" {
+				_, _ = io.WriteString(w, `{"stands":true}`)
+				return
+			}
+			http.Redirect(w, r, auth.StandingPath+"?elsewhere", http.StatusFound)
+		}, 401},
+		{"the connection breaks", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, 401},
+	} {
+		set(step.answer)
+		if code, body := call(t, http.MethodPost, api+"/mcp", token); code != step.want {
+			t.Errorf("%s: %d %s, want %d", step.name, code, body, step.want)
+		}
+		if step.want != 200 {
+			refusals++
+		}
+	}
+	before := asked.Load()
+	if code, body := call(t, http.MethodPost, api+"/mcp", agentToken(t, key, nil)); code != 200 || asked.Load() != before {
+		t.Errorf("an agent without a person: %d %s, asked %d times", code, body, asked.Load()-before)
+	}
+	stop()
+	if got := strings.Count(out.String(), "tokenId=j-person") + strings.Count(out.String(), `"tokenId":"j-person"`); got != refusals {
+		t.Errorf("%d lines name the token, want %d:\n%s", got, refusals, out)
+	}
+	if strings.Contains(out.String(), token) {
+		t.Error("the log holds the token")
+	}
 }

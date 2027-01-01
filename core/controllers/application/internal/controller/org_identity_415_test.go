@@ -364,6 +364,21 @@ func TestOrgIdentity_FollowsTheOrganization(t *testing.T) {
 	}
 	check("realm Ready", orgIdentityValues("acme"), ReasonIdentityOrganizationRealm)
 
+	// The organization-controller could not look at the realm: it stays Ready with
+	// the error beside it, no pass starts, and a pass for another reason keeps the
+	// values of the delivered Applications.
+	if keys := change("a look at the Ready realm fails", func(o *unstructured.Unstructured) {
+		realm := realmStatus("Ready", "acme")
+		realm["lastError"] = "HTTP 503"
+		_ = unstructured.SetNestedField(o.Object, realm, "status", "perOrgRealm")
+	}); keys != nil {
+		t.Fatalf("an error beside a Ready realm started passes %v", keys)
+	}
+	for _, a := range []string{"obs", "site"} {
+		reconcileFromCluster(t, r, "acme", a)
+	}
+	check("realm Ready with an error", orgIdentityValues("acme"), ReasonIdentityOrganizationRealm)
+
 	if keys := change("realm fails, keeping its name", func(o *unstructured.Unstructured) {
 		_ = unstructured.SetNestedField(o.Object, realmStatus("Failed", "acme"), "status", "perOrgRealm")
 	}); !reflect.DeepEqual(keys, wantKeys) {

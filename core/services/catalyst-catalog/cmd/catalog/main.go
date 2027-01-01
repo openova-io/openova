@@ -53,6 +53,7 @@ func main() {
 	c := cache.New(cfg.CacheCapacity, cfg.CacheTTL)
 	r := source.NewResolver(gc, cfg.PublicCatalogOrg, cfg.SovereignCatalogOrg, cfg.OrgPrivateRepoSuffix, c)
 	check := auth.NewSessionCheck(cfg.SessionCheckFile, endedsessions.FromEnvironment(logger))
+	check.Standing = auth.URLStanding(http.DefaultClient, cfg.CatalystAPIURL)
 	h := handler.New(cfg, r, c, check, logger)
 
 	mux := h.Routes()

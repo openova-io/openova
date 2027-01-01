@@ -96,6 +96,8 @@ function wordsOf(view: CloudKeyView, n: CloudKeyNoticeData): Words {
       return { title: 'The old cloud key is still used', ask: `Something still calls ${cloud} with the old key${ending(n)}. Find out what uses it before the key ends; until then the Sovereign leaves it alone.` }
     case 'use-unreadable':
       return { title: 'Does anything else use the old cloud key?', ask: `This Sovereign runs on its new key. It could not prove that the old key${ending(n)} is unused, because ${cloud} does not tell when it was last used. If nothing else uses it, say so here and the Sovereign ends it by itself.` }
+    case 'cloud-not-measured':
+      return { title: 'The old cloud key stays valid for now', ask: `This Sovereign runs on its new key. It does not end the old key${ending(n)} yet, because no measurement of this cloud shows how ${cloud} behaves when a key is ended. It ends the key only by such a measurement, and there may never be one that allows it. Nothing is asked of you.` }
     case 'end-refused':
       return { title: 'The old cloud key could not be ended', ask: `This Sovereign runs on its new key, but ${cloud} did not let it end the old one.` }
     case 'first-key-still-valid':
@@ -262,7 +264,7 @@ function ConfirmUnused({ fingerprint, onDone }: { fingerprint: string; onDone: (
 function CloudLink({ n }: { n: CloudKeyNoticeData }) {
   const url = n.signInURL || n.accessKeysURL
   // Nothing is to be done at the cloud there.
-  if (url === '' || n.keepOldKey || n.earlierKey || n.reason === 'use-unreadable') return null
+  if (url === '' || n.keepOldKey || n.earlierKey || n.reason === 'use-unreadable' || n.reason === 'cloud-not-measured') return null
   return (
     <p className="mt-3">
       <a href={url} target="_blank" rel="noopener noreferrer" className={LINK} data-testid="cloud-key-link">

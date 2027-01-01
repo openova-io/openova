@@ -30,7 +30,7 @@ on:
       - '.github/workflows/build-bp-cortex.yaml'
       - 'products/cortex/**'
       # read by a test of products/cortex/internal/auth
-      - 'platform/keycloak/chart/templates/configmap-per-org-realms.yaml'
+      - 'core/controllers/organization/internal/controller/organization_realm.go'
   workflow_dispatch:
 
 env:

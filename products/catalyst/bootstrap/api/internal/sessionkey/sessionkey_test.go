@@ -25,6 +25,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller/sacallertest"
 )
 
 const (
@@ -295,6 +296,17 @@ func TestACheckThatKeepsTheReplacedKeyFailsTheRenewal(t *testing.T) {
 	if code, _, msg := f.call(t, "projected"); code != http.StatusInternalServerError || msg != "renewal-failed" {
 		t.Fatalf("renew = %d %s", code, msg)
 	}
+}
+
+// TestTheRouteTakesItsOwnToken: a token made for another service is refused.
+func TestTheRouteTakesItsOwnToken(t *testing.T) {
+	sacallertest.RouteTakesItsOwnToken(t, testCaller, released.CallerAudience, http.StatusOK, http.StatusBadGateway,
+		func(t *testing.T, review clienttesting.ReactionFunc) int {
+			f := newFixture(t, testCaller, parentKey)
+			f.cluster.PrependReactor("create", "tokenreviews", review)
+			code, _, _ := f.call(t, "projected")
+			return code
+		})
 }
 
 func TestOnlyTheCutoverStepRenews(t *testing.T) {

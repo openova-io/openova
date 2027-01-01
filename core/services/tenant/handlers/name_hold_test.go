@@ -250,7 +250,7 @@ func TestName_APaidOrderNeverLosesIt(t *testing.T) {
 				t.Errorf("another customer's order: %d; want 409", code)
 			}
 			// The store itself refuses, whoever asks.
-			if ended, err := f.h.Store.EndOrder(context.Background(), id, statusPendingPayment, time.Now()); ended || err != nil {
+			if ended, err := f.h.organizations().EndOrder(context.Background(), id, statusPendingPayment, time.Now()); ended || err != nil {
 				t.Errorf("ended %v, %v; want the order kept", ended, err)
 			}
 			if _, refusal := f.refusal(t, id); refusal != "" {
@@ -265,7 +265,7 @@ func TestName_APaidOrderNeverLosesIt(t *testing.T) {
 func TestEndOrder_KeepsAnOrderPlacedAgain(t *testing.T) {
 	f := newStorefront(t, 200, platformFree)
 	_, id := f.order(t, "u-1")
-	if ended, err := f.h.Store.EndOrder(context.Background(), id, statusPendingPayment, time.Now().Add(-nameHeldFor)); ended || err != nil {
+	if ended, err := f.h.organizations().EndOrder(context.Background(), id, statusPendingPayment, time.Now().Add(-nameHeldFor)); ended || err != nil {
 		t.Errorf("ended %v, %v; want the order kept", ended, err)
 	}
 	if len(f.db.all("tenants")) != 1 || len(f.db.all("members")) != 1 {
@@ -280,7 +280,7 @@ func TestEndOrder_KeepsALaunchedOrder(t *testing.T) {
 	_, id := f.order(t, "u-1")
 	f.wait(id, nameHeldFor+time.Minute)
 	f.db.set("tenants", id, "status", statusProvisioning)
-	if ended, err := f.h.Store.EndOrder(context.Background(), id, statusPendingPayment, time.Now().Add(-nameHeldFor)); ended || err != nil {
+	if ended, err := f.h.organizations().EndOrder(context.Background(), id, statusPendingPayment, time.Now().Add(-nameHeldFor)); ended || err != nil {
 		t.Errorf("ended %v, %v; want the launched Organization kept", ended, err)
 	}
 	f.wantKept(t, id)
