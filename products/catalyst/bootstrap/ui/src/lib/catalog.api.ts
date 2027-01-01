@@ -500,6 +500,19 @@ export interface ApplicationPreviewResponse {
   warnings: string[]
 }
 
+/** Refusals whose detail is a sentence for the person who ordered (planstorage.go writes the last two). */
+const WRITTEN_REFUSALS = ['invalid-parameters', 'plan-storage-exceeded', 'plan-storage-unknown']
+
+/** The sentence the API wrote for the person who ordered, when a value was refused. */
+function refusalOf(body: string): string | undefined {
+  try {
+    const answer = JSON.parse(body) as { error?: string; detail?: string }
+    return WRITTEN_REFUSALS.includes(answer.error ?? '') && answer.detail ? answer.detail : undefined
+  } catch {
+    return undefined // not the API's JSON: the caller shows the answer as it came
+  }
+}
+
 export async function installApplication(
   sovereignId: string,
   body: ApplicationInstallRequest,
@@ -511,7 +524,7 @@ export async function installApplication(
   })
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
-    throw new Error(`install: HTTP ${res.status} ${detail}`)
+    throw new Error(refusalOf(detail) ?? `install: HTTP ${res.status} ${detail}`)
   }
   if (res.status === 202) {
     // CTL-360 — the row shows at once with the chip "Committed"
@@ -535,7 +548,7 @@ export async function previewApplication(
   })
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
-    throw new Error(`preview: HTTP ${res.status} ${detail}`)
+    throw new Error(refusalOf(detail) ?? `preview: HTTP ${res.status} ${detail}`)
   }
   return res.json()
 }
@@ -743,7 +756,7 @@ export async function updateApplication(
   })
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
-    throw new Error(`update: HTTP ${res.status} ${detail}`)
+    throw new Error(refusalOf(detail) ?? `update: HTTP ${res.status} ${detail}`)
   }
   return res.json()
 }
@@ -1108,6 +1121,8 @@ export interface CapabilityRequirement {
   contract: string
   alias: string
   optional?: boolean
+  /** The database of the Application whose backup the bucket of this entry holds. */
+  backupOf?: string
 }
 
 /** SVC-280 — one Blueprint that provides a capability (GET /api/v1/catalog/capabilities/{name}). */

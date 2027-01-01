@@ -52,6 +52,9 @@ func TestJudge(t *testing.T) {
 		if said := strings.Join(rep.Errors, "; "); rep.Valid != (tc.refused == "") || !strings.Contains(said, tc.refused) {
 			t.Errorf("%s: valid=%v errors=%q", name, rep.Valid, said)
 		}
+		if (rep.Refusal == "") != rep.Valid || !strings.Contains(rep.Refusal, tc.refused) {
+			t.Errorf("%s: valid=%v, the person is told %q", name, rep.Valid, rep.Refusal)
+		}
 	}
 }
 

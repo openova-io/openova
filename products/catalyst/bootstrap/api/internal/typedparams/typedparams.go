@@ -58,6 +58,7 @@ func (b Blueprint) Judge(name string, typed interface{}, standing *unstructured.
 	if msg := b.unnamed(name, typed, standing); msg != "" {
 		rep.Valid = false
 		rep.Errors = append(rep.Errors, msg)
+		rep.Refusal = strings.TrimSpace(rep.Refusal + " " + msg)
 	}
 	return rep, nil
 }

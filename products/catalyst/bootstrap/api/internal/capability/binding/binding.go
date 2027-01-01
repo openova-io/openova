@@ -51,7 +51,7 @@ func pathStem(consumerNamespace, serviceAccount, alias string) string {
 	if serviceAccount != "" {
 		readers = "sa/" + serviceAccount
 	}
-	return fmt.Sprintf("mounted/data/%s/%s/binding-%s/", consumerNamespace, readers, alias)
+	return stem(consumerNamespace, readers, alias) + "/"
 }
 
 // MountPath is where a consumer container mounts the files of one binding.
@@ -93,7 +93,9 @@ var ProvidersDir = cloudprofile.DefaultDir
 // implementation-not-offered (the requested or default implementation is not offered on this Sovereign, or it
 // satisfies another contract version); implementation-wrong-capability (the requested Blueprint does not
 // provide the capability); service-account-not-supported (the requires entry names a service account and the
-// implementation cannot keep a binding for one); context-field-invalid. HTTP 500 capability-index-invalid; HTTP 503
+// implementation cannot keep a binding for one); backup-not-supported (the entry's kind holds no backup);
+// context-field-invalid. An element for the backup of a database that names no implementation gets the bucket
+// outside the cluster where one is offered (backupImplementation). HTTP 500 capability-index-invalid; HTTP 503
 // blueprint-unavailable when the Blueprint objects cannot be listed.
 func Resolve(ctx context.Context, client dynamic.Interface, idx capability.Index, consumer string, requires []capability.Requirement, sels []instances.BackingSelection) ([]*Resolved, *Refusal) {
 	refuse := func(code, format string, args ...interface{}) *Refusal {
@@ -145,7 +147,14 @@ func Resolve(ctx context.Context, client dynamic.Interface, idx capability.Index
 			}
 			reg = capability.NewRegistry(idx, bps, sov, avail)
 		}
-		impl, err := reg.Resolve(sel.Capability, sel.Implementation)
+		if err := req.CheckBackupOf(); err != nil {
+			return nil, refuse("backup-not-supported", "%v", err)
+		}
+		requested := sel.Implementation
+		if requested == "" && req.BackupOf != "" {
+			requested = backupImplementation(reg.Offer(sel.Capability))
+		}
+		impl, err := reg.Resolve(sel.Capability, requested)
 		if errors.Is(err, capability.ErrWrongCapability) {
 			return nil, refuse("implementation-wrong-capability", "%v", err)
 		}
@@ -214,13 +223,16 @@ func ContextEntry(r *Resolved, consumerBlueprint, consumerApp, consumerNS, conte
 	if r.ServiceAccount != "" {
 		consumer["serviceAccount"] = r.ServiceAccount
 	}
+	if r.BackupOf != "" {
+		consumer["database"] = r.BackupOf
+	}
 	e := map[string]interface{}{
 		"name":       consumerApp,
 		"capability": r.Capability,
 		"contract":   r.Contract,
 		"alias":      r.Alias,
 		"consumer":   consumer,
-		"binding":    map[string]interface{}{"path": PendingPath(consumerNS, r.ServiceAccount, r.Alias, r.Capability)},
+		"binding":    map[string]interface{}{"path": r.pendingPath(consumerNS)},
 	}
 	for k, v := range r.Context {
 		e[k] = v
@@ -234,12 +246,21 @@ func Add(bindings map[string]interface{}, r *Resolved, consumerNS string) {
 	if r == nil {
 		return
 	}
-	bindings[r.Alias] = map[string]interface{}{
+	b := map[string]interface{}{
 		"capability": r.Capability,
 		"contract":   r.Contract,
-		"path":       PendingPath(consumerNS, r.ServiceAccount, r.Alias, r.Capability),
-		"mountPath":  MountPath(r.Alias),
+		"path":       r.pendingPath(consumerNS),
 	}
+	// A backup binding is mounted nowhere: the application controller delivers it to the database operator.
+	if r.BackupOf != "" {
+		b["backupOf"] = r.BackupOf
+		if n := BackupNotice(r); n != "" {
+			b["notice"] = n
+		}
+	} else {
+		b["mountPath"] = MountPath(r.Alias)
+	}
+	bindings[r.Alias] = b
 }
 
 // Plan holds the writes of one request's backing list. The install route judges every element first and plans

@@ -595,6 +595,9 @@ backup:
     endpoint: ""
     # A Secret in the Cluster's namespace with the keys s3-access-key,
     # s3-secret-key and s3-region: a copy of the Sovereign's object-storage
-    # Secret. The chart renders no Secret; this one is register entry
-    # database-backup-bucket.
+    # Secret, register entry database-backup-bucket. Where the installation
+    # orders the backup through its Blueprint's requires entry (docs/adr/0053),
+    # the application controller sets all three: the Secret is then
+    # <release>-backup-store, with a login of this database's bucket alone. The
+    # chart renders neither.
     secretName: object-storage

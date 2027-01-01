@@ -497,8 +497,8 @@ transitKeys: []
 # the producer organization-controller also writes +/sa/+/git-client-*, that is
 # git-client-<declaration>/e1 below the subtree of the declared service account,
 # in every region's OpenBao: with peers its policy mints the identity token of
-# the peers' role git-client, whose policy holds that one pattern, and the
-# ingress admits the peers' controller. false: none of it is rendered. Switch it
+# the peers' role git-client, whose policy holds that one pattern. false: none
+# of it is rendered. Switch it
 # together with controllers.organization.gitClients.enabled of
 # bp-catalyst-platform, never before what docs/SECURITY.md section 5.5 asks for.
 gitClients:
@@ -510,8 +510,8 @@ gitClients:
 # each pattern of `paths` below mounted/data/, read and delete on the matching
 # metadata, never a read of a value. The role binds serviceAccount in
 # namespace, audience openbao, 15 minutes, at most 1h. A pattern is
-# <ns>/sa/<sa>/<name>... or <ns>/shared/<name>..., "+" standing for one
-# segment, and ends in <name>*, <name>/* or <name>/e<epoch>; any other
+# <ns>/sa/<sa>/<name>..., <ns>/shared/<name>... or <ns>/backup/<name>...
+# (docs/adr/0053), "+" standing for one segment, and ends in <name>*, <name>/* or <name>/e<epoch>; any other
 # pattern, a name outside [a-z0-9-]+ or a name listed twice fails the render.
 # An area that needs a producer adds its entry in its own package.
 #   catalyst-api  the service account of the catalyst-api Deployment
@@ -540,8 +540,14 @@ gitClients:
 #                 subtree of catalyst-api, which reads it there with policy
 #                 workload (CTL-126). The Organization's slug comes first in
 #                 the robot's name, so gitea-robot-* is the narrowest pattern
-#                 of the grammar that holds both. gitClients.enabled above
-#                 adds one more pattern.
+#                 of the grammar that holds both.
+#                 And the sign-in of the client that registers applications
+#                 in one Organization's realm, realm-registrar-<slug>/e1 below
+#                 the subtree of the sso-bridge reconciler, which reads it
+#                 there with policy workload (ADR-0069). With peers it writes
+#                 the same pattern into every region's OpenBao, as their role
+#                 realm-registrar: a bridge runs in each.
+#                 gitClients.enabled above adds one more pattern.
 #   model-upstream-key
 #                 the Job model-meter-upstream-key of bp-model-gateway
 #                 (platform/model-gateway), on a Sovereign that uses its
@@ -595,11 +601,13 @@ producers:
     namespace: seaweedfs
     paths:
       - "+/shared/binding-*"
+      - "+/backup/binding-*"
   - name: organization-controller
     serviceAccount: catalyst-organization-controller
     namespace: catalyst-system
     paths:
       - "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"
+      - "sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*"
   - name: model-upstream-key
     serviceAccount: model-meter-upstream-key
     namespace: model-gateway
@@ -610,6 +618,7 @@ producers:
     namespace: crossplane-system
     paths:
       - "+/shared/binding-*"
+      - "+/backup/binding-*"
   - name: release-sync-login
     serviceAccount: harbor-release-sync-login
     namespace: harbor

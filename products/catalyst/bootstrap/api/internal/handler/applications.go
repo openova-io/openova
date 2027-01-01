@@ -75,6 +75,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/planstorage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/typedparams"
@@ -461,7 +462,7 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 			"status":     "400",
 			"httpStatus": "400",
 			"applied":    false,
-			"detail":     "parameters do not satisfy Blueprint.spec.configSchema",
+			"detail":     rep.Refusal,
 			"errors":     rep.Errors,
 			"blueprint": map[string]string{
 				"name":    body.BlueprintRef.Name,
@@ -531,6 +532,10 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 	// SEC-648 — the hosts the caller typed, before the platform stamps its own.
 	if msg := routehosts.Refusal(body.Parameters, owners); msg != "" {
 		writeApplicationInstallSoftError(w, routehosts.RefusalCode, http.StatusBadRequest, msg)
+		return
+	}
+	if no := planstorage.Check(r.Context(), client, planstorage.Change{Namespace: appNS, Blueprint: body.BlueprintRef.Name, Regions: len(body.Placement.Regions), Parameters: body.Parameters}); no != nil {
+		writeApplicationInstallSoftError(w, no.Code, no.Status, no.Detail)
 		return
 	}
 	body.Parameters = owners.StateMailDomain(body.BlueprintRef.Name, body.Parameters)

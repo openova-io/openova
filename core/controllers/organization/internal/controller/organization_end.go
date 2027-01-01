@@ -22,6 +22,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/orgend"
+	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
 )
 
 // endRetry is the longest pause of the back-off before an end the bus did not
@@ -45,7 +46,7 @@ func (r *Reconciler) recordEnd(ctx context.Context, org *orgapi.Organization) er
 	if slug == "" {
 		slug = org.Name
 	}
-	if err := r.Ends.Record(ctx, slug, strings.TrimSpace(org.Labels[orgTenantIDLabel]), org.UID); err != nil {
+	if err := r.Ends.Record(ctx, slug, strings.TrimSpace(org.Labels[orgsignin.TenantIDLabel]), org.UID); err != nil {
 		return fmt.Errorf("record the end of Organization %s: %w", org.Name, err)
 	}
 	return nil

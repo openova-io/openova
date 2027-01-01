@@ -75,6 +75,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/render"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/planstorage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/typedparams"
 )
@@ -308,13 +309,22 @@ func (h *Handler) HandleApplicationPreview(w http.ResponseWriter, r *http.Reques
 	if !rep.Valid {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"error":  "invalid-parameters",
-			"detail": "parameters do not satisfy Blueprint.spec.configSchema",
+			"detail": rep.Refusal,
 			"errors": rep.Errors,
 		})
 		return
 	}
 	if msg := routehosts.Refusal(body.Parameters, h.routeOwners(body.OrganizationRef)); msg != "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": routehosts.RefusalCode, "detail": msg})
+		return
+	}
+	client, err := h.sovereignDynamicClient(dep)
+	if err != nil {
+		writeUserAccessUnavailable(w, err)
+		return
+	}
+	if no := planstorage.Check(r.Context(), client, planstorage.Change{Namespace: orgNamespace(body.OrganizationRef), Blueprint: body.BlueprintRef.Name, Regions: len(body.Placement.Regions), Parameters: body.Parameters}); no != nil {
+		writeJSON(w, no.Status, no.Body())
 		return
 	}
 
@@ -387,7 +397,6 @@ func (h *Handler) HandleApplicationPreview(w http.ResponseWriter, r *http.Reques
 		Warnings:    warnings,
 		Application: renderApplicationCRPreview(body),
 	})
-	_ = dep // kept for future per-Sovereign Gitea diff
 }
 
 // renderApplicationPreview is the shared core that runs the renderer
@@ -435,7 +444,7 @@ func (h *Handler) renderApplicationPreview(
 	if !rep.Valid {
 		return applicationPreviewResponse{}, http.StatusBadRequest, map[string]string{
 			"error":  "invalid-parameters",
-			"detail": "parameters do not satisfy Blueprint.spec.configSchema: " + strings.Join(rep.Errors, "; "),
+			"detail": rep.Refusal,
 		}
 	}
 	if msg := routehosts.Refusal(body.Parameters, h.routeOwners(body.OrganizationRef)); msg != "" {

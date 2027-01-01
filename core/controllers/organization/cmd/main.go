@@ -59,6 +59,29 @@ func init() {
 	utilruntime.Must(pcapi.AddToScheme(scheme))
 }
 
+// managerOptions are the manager's scheme and what it caches.
+//
+// The only ConfigMaps this program watches are the declarations of Git clients
+// (SVC-638); every other one is read directly, never cached.
+//
+// Secrets are never cached: the program gets the few it needs by name, each
+// under a Role of one namespace. A cached read would list and watch every
+// Secret of the cluster, for which the program has no right, and would then
+// wait for that list without an end.
+func managerOptions() (ctrl.Options, error) {
+	gitClientDeclared, err := labels.NewRequirement(controller.GitClientLabel, selection.Exists, nil)
+	if err != nil {
+		return ctrl.Options{}, err
+	}
+	return ctrl.Options{
+		Scheme: scheme,
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&corev1.ConfigMap{}: {Label: labels.NewSelector().Add(*gitClientDeclared)},
+		}},
+		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
+	}, nil
+}
+
 func main() {
 	// CTL-208 — the chart's pre-upgrade hook runs this image with the
 	// subcommand to hand the per-Organization objects over from the retired
@@ -123,13 +146,15 @@ func main() {
 	giteaURL := mustEnv("CATALYST_GITEA_URL", log)
 	giteaToken := mustEnv("CATALYST_GITEA_TOKEN", log)
 
-	// #3084 Part 2 — per-Org Keycloak realm auto-wiring. Defaults to
-	// DISABLED (opt-in) — this path is FATAL-on-failure on the Org-creation
-	// (Pillar-1 onboarding) path, so a KC-admin-API hiccup would break Org
-	// creation. It ships dormant; an operator enables it by setting
-	// CATALYST_PER_ORG_REALM_ENABLED=true AFTER validating on a live
-	// Sovereign (hw101 + a tenant Org). See PR #3101 merge-readiness review.
+	// ADR-0069: every Organization has a realm of its own, kept by this
+	// controller with the client CATALYST_KC_REALMS_CLIENT_ID of realm master,
+	// whose secret is the mounted file CATALYST_KC_REALMS_SECRET_FILE. The chart
+	// sets all three. Without the switch no realm is made and the status says so;
+	// the client is needed all the same, because a realm made earlier is removed
+	// with its Organization.
 	perOrgRealmEnabled := envBoolDefaultFalse("CATALYST_PER_ORG_REALM_ENABLED")
+	realmsClientID := envOr("CATALYST_KC_REALMS_CLIENT_ID", "organization-realms")
+	realmsSecretFile := mustEnv("CATALYST_KC_REALMS_SECRET_FILE", log)
 
 	hostCluster := mustEnv("CATALYST_HOST_CLUSTER", log)
 	// Issue #4077 — seed values for the single region of the Environment CR
@@ -175,12 +200,14 @@ func main() {
 		log.Error(err, "region registry")
 		os.Exit(1)
 	}
+	ownRegion := strings.TrimSpace(os.Getenv(regions.EnvRegionID))
 	sovereignFQDN := envOr("SOVEREIGN_FQDN", hostCluster)
 	sovereignRegionRepoOwner := envOr("SOVEREIGN_REGION_REPO_OWNER", "openova")
 	sovereignRegionRepo := envOr("SOVEREIGN_REGION_REPO", "sovereign-regions")
 	// Slice F2 (#1098): namespace where federation client-secret K8s
-	// Secrets live. Defaults to the controller's own namespace so the
-	// ClusterRole `secrets:get` rule + cache scope stay minimal.
+	// Secrets live. The chart's value federationSecretNamespace sets it and
+	// gives the controller its right to get Secrets there; without the value
+	// the controller has no such right.
 	fedSecretNs := envOr("CATALYST_FEDERATION_SECRET_NAMESPACE", "catalyst-controllers")
 	// Namespace where per-Org UserAccess Claim CRs are written. Defaults
 	// to `catalyst-system` per the qa-fixtures convention. Per Inviolable
@@ -250,23 +277,16 @@ func main() {
 	tenantConsoleLBIPv4 := strings.TrimSpace(os.Getenv("CATALYST_TENANT_CONSOLE_LB_IPV4"))
 	tenantPrimaryLBIPv4 := strings.TrimSpace(os.Getenv("CATALYST_OTECH_INGRESS_IPV4"))
 
-	// The only ConfigMaps this program watches are the declarations of Git
-	// clients (SVC-638); every other one is read directly, never cached.
-	gitClientDeclared, err := labels.NewRequirement(controller.GitClientLabel, selection.Exists, nil)
+	options, err := managerOptions()
 	if err != nil {
 		log.Error(err, "git client label")
 		os.Exit(1)
 	}
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme: scheme,
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&corev1.ConfigMap{}: {Label: labels.NewSelector().Add(*gitClientDeclared)},
-		}},
-		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
-		HealthProbeBindAddress: probeAddr,
-		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "organization-controller.orgs.openova.io",
-	})
+	options.Metrics = metricsserver.Options{BindAddress: metricsAddr}
+	options.HealthProbeBindAddress = probeAddr
+	options.LeaderElection = enableLeaderElection
+	options.LeaderElectionID = "organization-controller.orgs.openova.io"
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), options)
 	if err != nil {
 		log.Error(err, "manager init")
 		os.Exit(1)
@@ -313,12 +333,13 @@ func main() {
 		log.Error(err, "the store's listener")
 		os.Exit(1)
 	}
-	iacTokens := iacbootstrap.NewOpenBaoStore(iacbootstrap.OpenBaoConfig{
+	baoCfg := iacbootstrap.OpenBaoConfig{
 		Addr:      openbaoAddr,
 		Role:      iacbootstrap.Role,
 		TokenFile: iacbootstrap.TokenFile,
 		CAFile:    envOr("OPENBAO_CA_FILE", storetls.DefaultCAFile),
-	})
+	}
+	iacTokens := iacbootstrap.NewOpenBaoStore(baoCfg)
 	// The administrator's token creates the robots; each robot mints its
 	// own token by Basic auth (Gitea refuses a token on that route).
 	iacGitea := iacbootstrap.Gitea{Client: giteaClient}
@@ -356,6 +377,8 @@ func main() {
 	}
 
 	liveKC := controller.NewLiveKeycloak(kcAddr, kcRealm, kcSAID, kcSASecret)
+	realms := controller.NewLiveOrganizationRealms(liveKC, realmsClientID, realmsSecretFile,
+		"https://auth."+sovereignFQDN, iacbootstrap.NewRegistrarStore(iacTokens, ownRegion, nil), ownRegion, regionRegistry.IDs())
 	r := &controller.Reconciler{
 		Client:                    mgr.GetClient(),
 		PodReader:                 mgr.GetAPIReader(),
@@ -365,6 +388,7 @@ func main() {
 		Log:                       log.WithName("reconciler"),
 		Keycloak:                  liveKC,
 		PerOrgRealmEnabled:        perOrgRealmEnabled,
+		Realms:                    realms,
 		AgentSpaceEnabled:         agentSpaceEnabled,
 		GiteaClient:               giteaClient,
 		GitWriter:                 gitWriter,
@@ -418,7 +442,7 @@ func main() {
 	// PartnerClient request in the Organization's namespace: the requester holds no credential
 	// at the sign-in service.
 	if perOrgRealmEnabled {
-		pcr := &controller.PartnerClientReconciler{Client: mgr.GetClient(), Keycloak: liveKC, Log: log.WithName("partnerclient")}
+		pcr := &controller.PartnerClientReconciler{Client: mgr.GetClient(), Keycloak: realms.Partners(), Log: log.WithName("partnerclient")}
 		if err := pcr.SetupWithManager(mgr); err != nil {
 			log.Error(err, "setup partnerclient")
 			os.Exit(1)
@@ -431,7 +455,7 @@ func main() {
 	// whole right at the Git server (docs/SECURITY.md section 5.5).
 	if envBoolDefaultFalse("CATALYST_GIT_CLIENTS_ENABLED") {
 		gitClients := controller.NewGitClientReconciler(r, giteaClient,
-			iacbootstrap.NewGitClientStore(iacTokens, strings.TrimSpace(os.Getenv(regions.EnvRegionID)), nil),
+			iacbootstrap.NewGitClientStore(iacTokens, ownRegion, nil),
 			log.WithName("gitclient"))
 		if err := gitClients.SetupWithManager(mgr); err != nil {
 			log.Error(err, "setup gitclient")

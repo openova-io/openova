@@ -32,6 +32,7 @@ const READY = { type: 'ready', cluster: 'c1', kinds: ['pod'], at: '2026-12-07T10
 const POD = { cluster: 'c1', kind: 'pod', type: 'MODIFIED', object: { metadata: { name: 'wp-0', namespace: 'acme' } }, at: '2026-12-07T10:00:01Z' };
 const PROVISION = { cluster: 'c1', kind: 'provision', type: 'MODIFIED', object: null, at: '2026-12-07T10:00:02Z' };
 const MIN = 60_000;
+const SIGN_IN = 'Preparing sign-in for your Organization. The app installs by itself as soon as sign-in is ready.';
 const PROV = '/api/provisioning/tenant/t-1';
 const ORG = '/api/tenant/orgs/t-1';
 const STATUSES = '/api/organizations/t-1/app-statuses';
@@ -237,6 +238,22 @@ describe('LaunchingStep', () => {
     unmount(page);
   });
 
+  it('says that an app waits for the sign-in of its Organization', async () => {
+    answers[PROV] = { status: 'provisioning', steps: [{ name: 'Deploying WordPress', status: 'running', message: SIGN_IN }] };
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    Source.all[0].send(READY);
+    await settle();
+    expect(document.querySelector('[data-testid="stage-waits"]')?.textContent).toBe(SIGN_IN);
+    // and a screen reader is told it, in the region that stands from the start
+    expect(document.querySelector('[role="status"]')?.textContent).toBe(SIGN_IN);
+    answers[PROV] = { status: 'provisioning', steps: [{ name: 'Deploying WordPress', status: 'running' }] };
+    Source.all[0].send(PROVISION);
+    await wait(500);
+    expect(text()).not.toContain(SIGN_IN);
+    unmount(page);
+  });
+
   it('shows the failed stage when a provision frame announces the failure', async () => {
     localStorage.removeItem('org-token');
     const page = mount(LaunchingStep, { target: document.body });
@@ -366,6 +383,17 @@ describe('the console pages', () => {
     Source.all[0].send(POD);
     await wait(500);
     expect([count(STATUSES), count(PROV)]).toEqual([2, 2]);
+    unmount(page);
+  });
+
+  it('AppsPage says on the card that an app waits for the sign-in of its Organization', async () => {
+    answers[PROV] = { status: 'provisioning', progress: 50, steps: [{ name: 'Deploying WordPress', status: 'running', message: SIGN_IN }] };
+    const page = mount(AppsPage, { target: document.body });
+    await settle();
+    Source.all[0].send(READY);
+    await settle();
+    expect(document.querySelector('.app-waits')?.textContent).toBe(SIGN_IN);
+    expect(text()).toContain('INSTALLING');
     unmount(page);
   });
 

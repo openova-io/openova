@@ -1263,6 +1263,7 @@ spec:
   sso:
     realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
     protocolMapper: oidc
+    waitForRealm: true
   configSchema:
     type: object
     required: [models]
@@ -1789,6 +1790,10 @@ spec:
     url: oci://ghcr.io/openova-io
     chart: bp-fingate
     version: 0.1.9
+  sso:
+    realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
+    protocolMapper: oidc
+    waitForRealm: true
   topology:
     supported: [singleton]
     defaults:
@@ -3795,6 +3800,12 @@ spec:
   - capability: postgres
     contract: v1
     implementation: in-cluster
+  requires:
+  - capability: object-storage
+    contract: v1
+    alias: backup
+    backupOf: postgres
+    optional: true
   shareable: true
   contextSchema:
     kind: db
@@ -5509,14 +5520,22 @@ spec:
     properties:
       orgDomain:
         type: string
+        x-catalyst-ui-hint: hidden
         description: Organization domain (e.g. acme.<sov-fqdn>).
-      replicas:
-        type: integer
-        default: 1
-        minimum: 1
-        maximum: 8
+      wordpress:
+        type: object
+        title: Website
+        properties:
+          replicas:
+            type: integer
+            title: Copies of the website
+            description: How many copies answer visitors at the same time. More copies carry more visitors and count against the plan.
+            default: 1
+            minimum: 1
+            maximum: 8
       adminUser:
         type: object
+        x-catalyst-ui-hint: hidden
         required: [email]
         properties:
           email:
@@ -5546,6 +5565,37 @@ spec:
                 ttl:
                   type: string
                   description: How long a login lives, e.g. 30m; one hour when left out, at most 24h.
+      database:
+        type: object
+        title: Database
+        properties:
+          cluster:
+            type: object
+            title: Size
+            properties:
+              instances:
+                type: integer
+                title: Database copies in each region
+                description: Copies the Organization orders and pays for. On two regions the platform keeps three without charge.
+                default: 1
+                minimum: 1
+                maximum: 5
+              storageSize:
+                type: string
+                title: Database storage
+                description: From 10Gi to 250Gi for each copy, a whole number followed by Gi. It can grow later and never shrink.
+                default: 10Gi
+                pattern: ^(1[0-9]|[2-9][0-9]|1[0-9]{2}|2[0-4][0-9]|250)Gi$
+          topology:
+            type: object
+            x-catalyst-ui-hint: hidden
+            properties:
+              haInstances:
+                type: integer
+                default: 3
+                minimum: 1
+                maximum: 3
+                description: Database instances per region of a pair that the platform keeps. More are ordered with database.cluster.instances.
   placementSchema:
     modes: [single-region, singleton, active-passive, active-hot-standby]
     default: single-region
@@ -5629,6 +5679,7 @@ spec:
     realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
     protocolMapper: oidc
     silentLogin: true
+    waitForRealm: true
   multiInstance:
     enabled: true
     maxPerOrg: 10

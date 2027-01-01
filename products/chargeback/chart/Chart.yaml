@@ -247,7 +247,9 @@ version: 0.1.105
 # still to do for an answered erasure, and what went on its end day.
 # 0.1.96: the same program as 0.1.95. A test of the console holds its own day
 # instead of reading the machine's. No migration and no chart template changed.
-appVersion: 0.1.96
+# 0.1.97: the database copies that the platform adds to a website are not charged
+# to the customer.
+appVersion: 0.1.97
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

@@ -4,6 +4,8 @@ Status: Accepted
 Date: 2026-12-30
 Supersedes: ADR-0004 in part: for the databases of `bp-postgres` under the topology contract, the standby list `FIRST 1 (<replica>)`, the commit level `remote_apply` and the break-glass `ALTER SYSTEM`. For `bp-cnpg-pair` and `wordpress-tenant` ADR-0004 stays in force whole.
 
+> **Status (2026-12-31) — replaced in one point (ADR body is immutable; note only):** `bp-cnpg-pair` and `wordpress-tenant` now follow the same rule, by [ADR-0054](0054-paired-database-write-confirmation.md). ADR-0004 stays for a pair that does not meet the conditions named there.
+
 At its acceptance the decisions below are built and tested on PostgreSQL servers and in renders. They have not run on an installation of two regions.
 
 ## Context

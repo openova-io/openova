@@ -81,6 +81,12 @@ name: Test — Bootstrap API (Go)
 # The test of cmd/api that removes a support session's administrator runs
 # against the Keycloak version the chart pins (SEC-638):
 #   platform/keycloak/chart/values.yaml
+# The sign-in tests of internal/handler (own_sign_in_births_test.go) walk every
+# chart of the catalog for the ones that ask for the Organization's own sign-in,
+# and hold them against the shared rule (ACC-657):
+#   platform/*/chart/**  products/*/chart/**  products/*/charts/*/**
+#   platform/*/blueprint.yaml  products/*/blueprint.yaml
+#   core/controllers/pkg/orgsignin/**
 on:
   push:
     paths:
@@ -97,6 +103,12 @@ on:
       - 'infra/providers/_contract/**'
       - 'infra/providers/*/profile.yaml'
       - 'core/controllers/organization/internal/gitops/**'
+      - 'core/controllers/pkg/orgsignin/**'
+      - 'platform/*/chart/**'
+      - 'products/*/chart/**'
+      - 'products/*/charts/*/**'
+      - 'platform/*/blueprint.yaml'
+      - 'products/*/blueprint.yaml'
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
       - 'products/continuum/chart/values.yaml'
@@ -140,6 +152,12 @@ on:
       - 'infra/providers/_contract/**'
       - 'infra/providers/*/profile.yaml'
       - 'core/controllers/organization/internal/gitops/**'
+      - 'core/controllers/pkg/orgsignin/**'
+      - 'platform/*/chart/**'
+      - 'products/*/chart/**'
+      - 'products/*/charts/*/**'
+      - 'platform/*/blueprint.yaml'
+      - 'products/*/blueprint.yaml'
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
       - 'products/continuum/chart/values.yaml'
@@ -199,6 +217,7 @@ on:
       - 'platform/machine-operations/chart/**'
       - 'platform/object-bucket/**'
       - 'platform/postgres/chart/**'
+      - 'platform/postgres/blueprint.yaml'
       - 'platform/secrets-lib/chart/**'
       - 'platform/self-sovereign-cutover/**'
       - 'platform/sso-bridge/chart/templates/configmap-reconciler.yaml'

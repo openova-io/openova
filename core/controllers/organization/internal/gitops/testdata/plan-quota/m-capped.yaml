@@ -125,7 +125,32 @@ spec:
     limits.cpu: "3360m"
     limits.memory: "6048Mi"
 
-# ==== vcluster/apps/storagequota.yaml (464 bytes)
+# ==== vcluster/planstorage.yaml (958 bytes)
+# The storage of this Organization's namespace, counted against its plan: the
+# plan's disk, plus the volumes the platform runs here (the vCluster's and the
+# platform stack's) and the volumes of the website and mail server every
+# Organization is given, each at the size its chart orders. What remains for
+# what the customer orders is the disk the plan sells. Unscoped, because
+# Kubernetes counts storage only in a quota without a scope.
+#   plan=50Gi platform=28Gi given=31Gi
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: plan-storage
+  namespace: acme
+  labels:
+    openova.io/organization: acme
+    openova.io/plan: m
+    openova.io/managed-by: catalyst
+  annotations:
+    openova.io/quota-formula: "the plan's disk + the platform's own volumes + the volumes of what every Organization is given"
+    openova.io/storage-terms: "plan=50Gi platform=28Gi given=31Gi"
+    openova.io/overage-mode: "capped"
+spec:
+  hard:
+    requests.storage: "109Gi"
+
+# ==== vcluster/apps/storagequota.yaml (445 bytes)
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -136,7 +161,7 @@ metadata:
     openova.io/plan: m
     openova.io/managed-by: catalyst
   annotations:
-    openova.io/quota-formula: "the customer's application storage only; the platform stack's volumes live on the host namespace and are not counted"
+    openova.io/quota-formula: "the customer's application storage only; the host namespace as a whole is counted by plan-storage"
     openova.io/plan-disk: "50Gi"
     openova.io/overage-mode: "capped"
 spec:

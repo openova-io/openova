@@ -422,7 +422,9 @@ func (h *Handler) waitAndFinalizeInstall(ctx context.Context, data appChangeData
 		ready = h.waitForVclusterApp
 	}
 	for _, slug := range waitSlugs {
-		if err := ready(ctx, hostNS, slug, 10*time.Minute); err != nil {
+		if err := ready(ctx, hostNS, slug, appReadyTimeout, func(sentence string) {
+			h.markJobStep(ctx, job, 1, "running", sentence)
+		}); err != nil {
 			if ctx.Err() != nil {
 				slog.Warn("day-2 install: wait canceled — tenant delete preempted",
 					"tenant", data.TenantSlug, "app", slug, "job_id", job.ID)
@@ -1135,7 +1137,9 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 		wg.Add(1)
 		go func(appSlug, stepName string, stepIdx int) {
 			defer wg.Done()
-			refused, err := h.waitForOrderedApp(ctx, tenantID, hostNS, appSlug, 10*time.Minute)
+			refused, err := h.waitForOrderedApp(ctx, tenantID, hostNS, appSlug, appReadyTimeout, func(sentence string) {
+				h.markStepWithMessage(ctx, provisionID, stepIdx, stepName, "running", sentence)
+			})
 			if err != nil {
 				failed.Store(true)
 				h.failStep(ctx, provisionID, tenantID, stepIdx, stepName, err.Error())
@@ -1181,9 +1185,14 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 // --- step tracking helpers ---
 
 func (h *Handler) markStep(ctx context.Context, provisionID string, idx int, name, status string) {
+	h.markStepWithMessage(ctx, provisionID, idx, name, status, "")
+}
+
+func (h *Handler) markStepWithMessage(ctx context.Context, provisionID string, idx int, name, status, message string) {
 	step := store.ProvisionStep{
 		Name:      name,
 		Status:    status,
+		Message:   message,
 		StartedAt: time.Now().UTC(),
 	}
 	if err := h.provisions().UpdateStep(ctx, provisionID, idx, step); err != nil {

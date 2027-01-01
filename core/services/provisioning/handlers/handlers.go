@@ -52,8 +52,8 @@ type Handler struct {
 	// after runs f once when d has passed (resumeLater). nil: time.AfterFunc.
 	after func(d time.Duration, f func())
 	// ready waits for the workload of one product of an install. nil:
-	// waitForVclusterApp.
-	ready func(ctx context.Context, namespace, appSlug string, timeout time.Duration) error
+	// waitForVclusterApp. say is told the sentence the step shows meanwhile.
+	ready func(ctx context.Context, namespace, appSlug string, timeout time.Duration, say func(string)) error
 	// Provisions keeps the provision records, which the launch writes
 	// (launch.go) and the two provision reads read (provision_reads.go); nil
 	// means Store.
@@ -602,54 +602,44 @@ func applicationWorkloadPod(labels map[string]string, product string) bool {
 // internal/gitops platform_scope.go and manifests.go).
 const vclusterManagedByLabel = "vcluster.loft.sh/managed-by"
 
-// waitForVclusterApp waits until the workload pod of the product's Application
-// (orgAppPodMatches) is Running and Ready in the Organization's host
-// namespace, or the timeout passes.
-func (h *Handler) waitForVclusterApp(ctx context.Context, namespace, appSlug string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
+// run polls. The time a product waits for the Organization's sign-in is no
+// time of its own install: the install's limit starts again when it ends.
+func (w appWait) run(ctx context.Context, namespace, product string) error {
+	start := time.Now()
+	deadline := start.Add(w.ready)
+	preparing := false
+	var said time.Time
 	for time.Now().Before(deadline) {
-		body, err := h.k8sGet(fmt.Sprintf("/api/v1/namespaces/%s/pods", namespace))
-		if err == nil {
-			var podList struct {
-				Items []struct {
-					Metadata struct {
-						Name   string            `json:"name"`
-						Labels map[string]string `json:"labels"`
-					} `json:"metadata"`
-					Status struct {
-						Phase      string `json:"phase"`
-						Conditions []struct {
-							Type   string `json:"type"`
-							Status string `json:"status"`
-						} `json:"conditions"`
-					} `json:"status"`
-				} `json:"items"`
+		if body, err := w.get(fmt.Sprintf("/api/v1/namespaces/%s/pods", namespace)); err == nil {
+			if pod := readyWorkloadPod(body, product); pod != "" {
+				slog.Info("vcluster app pod ready", "namespace", namespace, "pod", pod)
+				return nil
 			}
-			if jerr := json.Unmarshal(body, &podList); jerr == nil {
-				for _, pod := range podList.Items {
-					name := pod.Metadata.Name
-					if !orgAppPodMatches(name, pod.Metadata.Labels, appSlug) {
-						continue
-					}
-					if pod.Status.Phase != "Running" {
-						continue
-					}
-					for _, c := range pod.Status.Conditions {
-						if c.Type == "Ready" && c.Status == "True" {
-							slog.Info("vcluster app pod ready", "namespace", namespace, "pod", name)
-							return nil
-						}
-					}
-				}
+		}
+		if waits, known := w.preparesSignIn(namespace, product); known && waits != preparing {
+			preparing = waits
+			said = time.Time{}
+			deadline = time.Now().Add(w.ready)
+			if waits {
+				deadline = start.Add(w.signIn)
+			} else if w.say != nil {
+				w.say("")
 			}
+		}
+		if preparing && w.say != nil && time.Since(said) >= w.ready/2 {
+			said = time.Now()
+			w.say(preparingSignInSentence)
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(10 * time.Second):
+		case <-time.After(w.pollEvery):
 		}
 	}
-	return fmt.Errorf("app %s not ready in %s after %s", appSlug, namespace, timeout)
+	if preparing {
+		return fmt.Errorf("the sign-in of your Organization was not ready after %s, so %s is not installed yet; it installs by itself when the sign-in is ready", w.signIn, product)
+	}
+	return fmt.Errorf("app %s not ready in %s after %s", product, namespace, w.ready)
 }
 
 // k8sGet makes a GET request to the in-cluster Kubernetes API. Beside the review

@@ -29,15 +29,25 @@ name: Test — Provisioning Service (Go)
 # and the org-controller's quota table are gone, and with them the paths they
 # needed and the Blueprint Release trigger that re-ran the pin-parity guard.
 #
-# The one file outside the module a test reads now:
+# The files outside the module that tests read now:
 #   products/catalyst/bootstrap/api/internal/orgintake/**  the cart product
 #     table (cartProducts) that handlers/product_table_parity_test.go holds
 #     equal to this module's applicationOfProduct
+#   .../application_controller.go and .../org-services/provisioning.yaml  the
+#     reason word of a wait for sign-in, and the right to read it
+#     (handlers/app_wait_test.go)
+#   core/controllers/organization/internal/gitops/{manifests,region_local}.go
+#     this service's right to Secrets, which handlers/secret_reads_test.go runs
+#     the service's reads against
 on:
   push:
     paths:
       - 'core/services/provisioning/**'
       - 'products/catalyst/bootstrap/api/internal/orgintake/**'
+      - 'core/controllers/application/internal/controller/application_controller.go'
+      - 'products/catalyst/chart/templates/org-services/provisioning.yaml'
+      - 'core/controllers/organization/internal/gitops/manifests.go'
+      - 'core/controllers/organization/internal/gitops/region_local.go'
       - '.github/workflows/test-provisioning-service.yaml'
     branches: [main]
   pull_request:
@@ -45,6 +55,10 @@ on:
       - 'core/services/provisioning/**'
       - 'products/catalyst/bootstrap/api/internal/orgintake/**'
       - 'docs/contracts/C3-examples/**'
+      - 'core/controllers/application/internal/controller/application_controller.go'
+      - 'products/catalyst/chart/templates/org-services/provisioning.yaml'
+      - 'core/controllers/organization/internal/gitops/manifests.go'
+      - 'core/controllers/organization/internal/gitops/region_local.go'
       - '.github/workflows/test-provisioning-service.yaml'
   workflow_dispatch:
 

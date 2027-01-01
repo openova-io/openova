@@ -184,6 +184,12 @@ const (
 	// used, so the registry the release values name is unknown; nothing is
 	// written until it is.
 	ReasonRegistryUnknown = "RegistryUnknown"
+	// ReasonPreparingSignIn — the first install waits for the Organization's
+	// own sign-in (own_sign_in.go). The provisioning service reads this word.
+	ReasonPreparingSignIn = "PreparingSignIn"
+	// ReasonNoOwnSignIn — the settings name a sign-in the Organization does
+	// not have and will not get.
+	ReasonNoOwnSignIn = "NoOwnSignIn"
 	// ReasonUninstallBlocked — a delete pass stopped on an error (Gitea
 	// unreachable, token refused, a cluster call failed). The message carries
 	// the error; the finalizer stays and the next pass retries.
@@ -832,6 +838,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		return r.markFailed(ctx, app, ReasonInvalid, validate.UnnamedMessage(spec.BlueprintName, refused))
 	}
 
+	// 6.2 — the first install waits for the sign-in its users go to.
+	if reason, message, err := r.signInHold(ctx, app, org, bp, spec.Parameters, identityCond); err != nil {
+		return r.markDegraded(ctx, app, ReasonGiteaError, err.Error())
+	} else if reason != "" {
+		return r.markPending(ctx, app, reason, message)
+	}
+
 	// 6.5 (G117.6, Refs #2745) — Topology fan-out resolution.
 	//
 	// W1.B1 landed typed `Blueprint.spec.topology` (per-Blueprint BCP
@@ -1360,6 +1373,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	if ferr != nil {
 		return ferr
 	}
+	// The bucket of a database's backup reaches the release by one Secret of
+	// the database operator, never by a value (docs/adr/0053).
+	files, ferr = withBackupStores(files)
+	if ferr != nil {
+		return r.markDegraded(ctx, app, ReasonRenderError, ferr.Error())
+	}
 	if err := r.commitReleaseAccount(ctx, app.GetNamespace(), orgSlug, tenantRepo, tenantBranch, files); err != nil {
 		return r.markDegraded(ctx, app, ReasonGiteaError, err.Error())
 	}
@@ -1524,7 +1543,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		finalReady = "True"
 		finalReason = ReasonReconciled
 		finalMessage = fmt.Sprintf("Application %s/%s installed across %d region(s); Ready=True from downstream HelmRelease(s)",
-			app.GetNamespace(), app.GetName(), effectiveRegions)
+			app.GetNamespace(), app.GetName(), effectiveRegions) + backupNotice(app)
 	}
 
 	// #5955 (generalises #5513) — a downstream HelmRelease Ready=True means
@@ -3641,8 +3660,9 @@ var wordpressTenantBlueprints = map[string]bool{
 // injectOrgDerivedParameters fills in the per-Org WordPress parameters the
 // console 'New instance' dialog + the marketplace funnel never collect —
 // orgDomain (the Org's public hostname) and adminUser.{email,displayName}
-// (the Org owner identity) — from the parent Organization CR (#4936), and
-// oidc.issuerURL from the Organization's own Keycloak (deriveOrgKeycloakIssuer).
+// (the Org owner identity) — from the parent Organization CR (#4936). It names
+// no issuer: where the Organization's people sign in is openova.identity alone
+// (resolveOrgIdentity, ADR-0069).
 //
 // It is a no-op unless the Blueprint is the per-Org WordPress chart, and it
 // never overwrites a value the operator supplied explicitly (operator
@@ -3688,48 +3708,7 @@ func injectOrgDerivedParameters(blueprintName string, org *unstructured.Unstruct
 		out["adminUser"] = admin
 	}
 
-	// oidc.issuerURL — the Organization's own Keycloak, when it has one and
-	// the parameters name no issuer.
-	if issuer := deriveOrgKeycloakIssuer(org); issuer != "" {
-		oidc, isMap := out["oidc"].(map[string]interface{})
-		if _, set := out["oidc"]; !set || isMap {
-			if v, _ := oidc["issuerURL"].(string); strings.TrimSpace(v) == "" {
-				merged := map[string]interface{}{"issuerURL": issuer}
-				for k, v := range oidc {
-					if k != "issuerURL" {
-						merged[k] = v
-					}
-				}
-				out["oidc"] = merged
-			}
-		}
-	}
 	return out
-}
-
-// deriveOrgKeycloakIssuer returns the issuer of the Keycloak the
-// organization-controller gives an Organization of the signup funnel (labels
-// openova.io/source and openova.io/tenant-id):
-// https://keycloak.<slug>.<pool>/realms/org-<slug>, the pool being
-// spec.tenantPublic.parentDomain, else spec.sovereignRef. It mirrors
-// orgTenantInputs and orgTenantKeycloakTemplate of that controller, and is the
-// issuer the funnel's own WordPress carries. "" for any other Organization: it
-// has no Keycloak of its own.
-func deriveOrgKeycloakIssuer(org *unstructured.Unstructured) string {
-	labels := org.GetLabels()
-	if labels["openova.io/source"] != "org-tenant-funnel" || strings.TrimSpace(labels["openova.io/tenant-id"]) == "" {
-		return ""
-	}
-	field := func(path ...string) string {
-		v, _, _ := unstructured.NestedString(org.Object, path...)
-		return strings.TrimSpace(v)
-	}
-	slug := field("spec", "slug")
-	pool := firstNonEmpty(field("spec", "tenantPublic", "parentDomain"), field("spec", "sovereignRef"))
-	if slug == "" || pool == "" {
-		return ""
-	}
-	return "https://keycloak." + slug + "." + pool + "/realms/org-" + slug
 }
 
 // deriveOrgDomain returns `<subdomain||slug>.<parentDomain>` from the

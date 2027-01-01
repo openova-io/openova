@@ -165,7 +165,7 @@ func TestDay2Tail_AWaitThatGoesOnIsNotAbandoned(t *testing.T) {
 	job, data := committed(jobs, "install")
 	data.DeploySlugs = []string{"agenity", "stalwart-mail", "wordpress"}
 	waited := 0
-	h.ready = func(ctx context.Context, _, slug string, _ time.Duration) error {
+	h.ready = func(ctx context.Context, _, slug string, _ time.Duration, _ func(string)) error {
 		if waited++; waited > 1 {
 			if j, _ := jobs.TakeAbandonedJob(ctx, time.Now().Add(-day2AttemptLease)); j != nil {
 				t.Errorf("the wait was taken over while it waits for %s", slug)
@@ -179,6 +179,31 @@ func TestDay2Tail_AWaitThatGoesOnIsNotAbandoned(t *testing.T) {
 	h.waitAndFinalizeInstall(context.Background(), data, job)
 	if s := jobs.get("k").Status; waited != 3 || s != "succeeded" || pub.byType("provision.app_ready") == nil {
 		t.Fatalf("%d products waited for, the Job is %s, want 3 and succeeded with its event", waited, s)
+	}
+}
+
+// A product that waits for the Organization's sign-in may take longer than the
+// lease: each sentence it says moves the Job and is what the customer reads.
+func TestDay2Tail_TheSentenceOfAWaitMovesTheJob(t *testing.T) {
+	jobs := newMemJobs()
+	h := &Handler{Jobs: jobs, Producer: &recordingPublisher{}}
+	job, data := committed(jobs, "install")
+	h.ready = func(ctx context.Context, _, slug string, _ time.Duration, say func(string)) error {
+		j := jobs.get("k")
+		j.UpdatedAt = time.Now().Add(-2 * day2AttemptLease)
+		jobs.put(j)
+		say(preparingSignInSentence)
+		if j, _ := jobs.TakeAbandonedJob(ctx, time.Now().Add(-day2AttemptLease)); j != nil {
+			t.Errorf("the wait was taken over while %s waits for the sign-in", slug)
+		}
+		if step := jobs.get("k").Steps[1]; step.Status != "running" || step.Message != preparingSignInSentence {
+			t.Errorf("the step shows %q (%s)", step.Message, step.Status)
+		}
+		return nil
+	}
+	h.waitAndFinalizeInstall(context.Background(), data, job)
+	if s := jobs.get("k").Status; s != "succeeded" {
+		t.Fatalf("the Job is %s, want succeeded", s)
 	}
 }
 

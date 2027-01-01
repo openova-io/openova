@@ -48,6 +48,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/planstorage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regionpin"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/typedparams"
@@ -525,7 +526,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 			if !rep.Valid {
 				writeJSON(w, http.StatusBadRequest, map[string]any{
 					"error":  "invalid-parameters",
-					"detail": "parameters do not satisfy Blueprint.spec.configSchema",
+					"detail": rep.Refusal,
 					"errors": rep.Errors,
 				})
 				return
@@ -562,7 +563,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 						"status":     "400",
 						"httpStatus": "400",
 						"applied":    false,
-						"detail":     "parameters do not satisfy Blueprint.spec.configSchema",
+						"detail":     rep.Refusal,
 						"errors":     rep.Errors,
 						"parameters": body.Parameters,
 						"regions":    instances.Strings(curRegionsRaw),
@@ -580,6 +581,14 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		if msg := routehosts.Refusal(body.Parameters, h.routeOwners(cur.GetNamespace())); msg != "" {
 			writeApplicationInstallSoftError(w, routehosts.RefusalCode, http.StatusBadRequest, msg)
 			return
+		}
+		if body.Parameters != nil || body.Placement != nil {
+			next := cur.DeepCopy()
+			applicationUpdatePatch(next, body)
+			if no := planstorage.Check(r.Context(), client, planstorage.Edit(cur, next)); no != nil {
+				writeApplicationInstallSoftError(w, no.Code, no.Status, no.Detail)
+				return
+			}
 		}
 		moves, err := binding.PlanUpdate(r.Context(), client, ApplicationGVR(), cur, target)
 		if err != nil {
@@ -1064,6 +1073,10 @@ func (h *Handler) handleApplicationChangePreview(w http.ResponseWriter, r *http.
 	resp, status, perr := h.renderApplicationPreview(r, target, cur)
 	if perr != nil {
 		writeJSON(w, status, perr)
+		return
+	}
+	if no := planstorage.Check(r.Context(), client, planstorage.Change{Namespace: cur.GetNamespace(), Blueprint: target.BlueprintRef.Name, Regions: len(target.Placement.Regions), Parameters: target.Parameters, Live: cur}); no != nil {
+		writeJSON(w, no.Status, no.Body())
 		return
 	}
 	// Endpoint-flavoured echo (qa-loop iter-7 Cluster-C, #1227): the

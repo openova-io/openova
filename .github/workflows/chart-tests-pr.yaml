@@ -183,6 +183,7 @@ on:
       - 'products/catalyst/bootstrap/api/internal/modelkeys/installkeys.go'
       - 'products/catalyst/bootstrap/api/internal/modelkeys/modelkeys.go'
       - 'products/catalyst/bootstrap/api/internal/notifycallers/notifycallers.go'
+      - 'products/catalyst/bootstrap/api/internal/planstorage/planstorage.go'
       - 'products/catalyst/bootstrap/api/internal/providers/**'
       - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'
       - 'products/catalyst/bootstrap/api/internal/regiontrust/regiontrust.go'

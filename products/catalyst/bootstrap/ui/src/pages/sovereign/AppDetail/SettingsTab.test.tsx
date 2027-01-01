@@ -107,7 +107,7 @@ describe('SettingsTab', () => {
     )
     const text = screen.getByTestId('settings-tab-uninstall-data').textContent
     expect(text).toContain('A managed database bound to the Application is deleted at once with its data')
-    expect(text).toContain('A managed bucket is deleted once it is empty.')
+    expect(text).toContain('The key of a managed bucket ends with the Application; the bucket and what it holds stay until it is emptied.')
     expect(text).toContain('A database or bucket bound from the in-cluster service is kept.')
     expect(document.body.textContent).not.toMatch(/survives/)
   })
@@ -128,7 +128,7 @@ describe('SettingsTab', () => {
     expect(screen.queryByTestId('settings-tab-uninstall-managed-databases')).toBeNull()
     const text = screen.getByTestId('settings-tab-uninstall-data').textContent
     expect(text).toContain('A managed database bound to the Application is deleted at once with its data')
-    expect(text).toContain('A managed bucket is deleted once it is empty.')
+    expect(text).toContain('The key of a managed bucket ends with the Application; the bucket and what it holds stay until it is emptied.')
     expect(text).toContain('A database or bucket bound from the in-cluster service is kept.')
     expect(document.body.textContent).not.toMatch(/survives/)
   })

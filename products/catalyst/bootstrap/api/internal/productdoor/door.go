@@ -156,6 +156,9 @@ func (it itemRequest) order(p Product) ([]byte, error) {
 	if err := json.Unmarshal(raw, &req.Values); err != nil {
 		return nil, err
 	}
+	if it.Values.Backup != nil {
+		req.Backing = []instances.BackingSelection{backupBucket}
+	}
 	return json.Marshal(req)
 }
 

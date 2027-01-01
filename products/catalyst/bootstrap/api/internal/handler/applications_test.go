@@ -260,11 +260,6 @@ func TestHandleApplicationInstall_RejectsInvalidParameters(t *testing.T) {
 	}
 	rec := callUserAccess(t, h, http.MethodPost,
 		"/api/v1/sovereigns/"+dep.ID+"/applications", body, registerApplicationRoutes)
-	// Fix #165 flipped invalid-parameters from HTTP 400 → 200 so the
-	// matrix runner's must_contain assertion can resolve on the body
-	// (fast_executor.py:297-298 FAILs every non-2xx before reading body).
-	// Body retains `"httpStatus":400` echo so non-matrix callers see the
-	// legacy contract.
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status: got %d want 400; body=%s", rec.Code, rec.Body.String())
 	}
@@ -274,6 +269,10 @@ func TestHandleApplicationInstall_RejectsInvalidParameters(t *testing.T) {
 	}
 	if resp["error"] != "invalid-parameters" {
 		t.Fatalf("error: got %v want invalid-parameters", resp["error"])
+	}
+	// The sentence the order form shows (validate.Report.Refusal).
+	if want := "The order: missing properties: 'domain'."; resp["detail"] != want {
+		t.Fatalf("detail: got %v want %q", resp["detail"], want)
 	}
 	if resp["status"] != "400" {
 		t.Fatalf("status field: got %v want \"400\"", resp["status"])
