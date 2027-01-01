@@ -128,7 +128,7 @@ type Writer interface {
 
 // Scope binds a robot identity to the path prefixes it may write.
 type Scope struct {
-	Name     string   // "fleet-intent", "fleet-evidence", "org-intent", "catalog", "fleet-rendered", "org-rendered", "cluster-rendered", "region-platform"
+	Name     string   // "fleet-intent", "fleet-evidence", "org-intent", "catalog", "fleet-rendered", "org-rendered", "cluster-rendered", "region-platform", "continuum-fleet", "continuum-org"
 	Robot    string   // Gitea user whose token is used and who is the committer
 	Prefixes []string // a Change may only touch paths under one of these; "" allows every path
 }
@@ -138,6 +138,13 @@ const SharedRobot = "catalyst-shared"
 
 // fleetRobot is the robot of the fleet repository's writer-only intent and of the catalogue.
 const fleetRobot = "catalyst-fleet-bot"
+
+// ContinuumRobot is the robot of Continuum on the writer region's Git server.
+// The platform chart creates it and mints its token
+// (products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml); the
+// organization-controller gives it write access to the repositories Continuum
+// writes: the fleet repository and each Organization's.
+const ContinuumRobot = "catalyst-continuum-bot"
 
 // FleetIntent is the scope of the writer-only intent of one Sovereign in
 // the fleet repository: robot "catalyst-fleet-bot", prefix
@@ -182,6 +189,19 @@ func FleetRendered(sovereignFQDN string) Scope {
 		s.Prefixes = []string{"clusters/" + sovereignFQDN + "/regions/", "clusters/" + sovereignFQDN + "/continuum/"}
 	}
 	return s
+}
+
+// ContinuumFleet is the scope of Continuum in the fleet repository: robot
+// ContinuumRobot, and the prefixes of FleetRendered: the region folders and
+// the folder of the leases, the writer value and the drill records.
+func ContinuumFleet(sovereignFQDN string) Scope {
+	return Scope{Name: "continuum-fleet", Robot: ContinuumRobot, Prefixes: FleetRendered(sovereignFQDN).Prefixes}
+}
+
+// ContinuumOrg is the scope of Continuum in an Organization repository:
+// robot ContinuumRobot, prefixes "regions/" and "continuum/".
+func ContinuumOrg() Scope {
+	return Scope{Name: "continuum-org", Robot: ContinuumRobot, Prefixes: []string{"regions/", "continuum/"}}
 }
 
 // ClusterRendered is the scope of the files controllers render into the
@@ -240,11 +260,14 @@ func SharedTokenSource(token string) TokenSource {
 	return sharedTokenSource{value: token}
 }
 
-type sharedTokenFile struct {
-	path string
+type robotTokenFile struct {
+	robot, path string
 }
 
-func (s sharedTokenFile) Token(context.Context, string) (string, error) {
+func (s robotTokenFile) Token(_ context.Context, robot string) (string, error) {
+	if robot != s.robot {
+		return "", fmt.Errorf("the token file holds the token of robot %s, not of %s", s.robot, robot)
+	}
 	b, err := os.ReadFile(s.path)
 	if err != nil {
 		return "", fmt.Errorf("read the token file: %w", err)
@@ -252,20 +275,18 @@ func (s sharedTokenFile) Token(context.Context, string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
-// SharedTokenFile is SharedTokenSource for a token in a mounted file. The file
-// is read for each request, so a token that is written or changed after the
-// process started is used without a restart.
-func SharedTokenFile(path string) TokenSource {
-	return sharedTokenFile{path: path}
+// RobotTokenFile returns the token of one robot from a mounted file, and an
+// error for every other robot. The file is read for each request, so a token
+// that is written or changed after the process started is used without a
+// restart.
+func RobotTokenFile(robot, path string) TokenSource {
+	return robotTokenFile{robot: robot, path: path}
 }
 
 // oneToken says whether every robot gets the same token from s.
 func oneToken(s TokenSource) bool {
-	switch s.(type) {
-	case sharedTokenSource, sharedTokenFile:
-		return true
-	}
-	return false
+	_, ok := s.(sharedTokenSource)
+	return ok
 }
 
 // Config configures a Client.

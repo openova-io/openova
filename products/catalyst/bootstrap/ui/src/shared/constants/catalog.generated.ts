@@ -4313,7 +4313,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-valkey",
     "slug": "valkey",
     "title": "Valkey",
-    "summary": "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. Replication via REPLICAOF (per-Application choice — see docs/SRE.md §2.5). ",
+    "summary": "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. One server in one region, without a replica and without failover: while it restarts, the cache does not answer.",
     "icon": "valkey.svg",
     "tagline": null,
     "tags": [],
@@ -4334,6 +4334,50 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
         "credentialSecret"
       ]
     },
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-valkey-instance",
+    "slug": "valkey-instance",
+    "title": "Valkey",
+    "summary": "A Valkey server of your own, for caches, sessions, queues and rate limits. It speaks the Redis protocol and is reached only from your own namespace, with a password.",
+    "icon": "valkey.svg",
+    "tagline": null,
+    "tags": [
+      "valkey",
+      "redis",
+      "cache",
+      "data"
+    ],
+    "visibility": "unlisted",
+    "class": "data-service",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
     "topology": {
       "supported": [
         "singleton"
@@ -4836,6 +4880,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/tempo/blueprint.yaml",
   "platform/temporal/blueprint.yaml",
   "platform/trivy/blueprint.yaml",
+  "platform/valkey-instance/blueprint.yaml",
   "platform/valkey/blueprint.yaml",
   "platform/vcluster-helmrepo/blueprint.yaml",
   "platform/vcluster/blueprint.yaml",

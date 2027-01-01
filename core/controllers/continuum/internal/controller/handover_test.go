@@ -338,7 +338,7 @@ func TestHandOver_WaitsForAHeldLeaseAndIsOneCommitOnMain(t *testing.T) {
 		t.Fatalf("lease commits per branch = %v, want the mark alone on main and the renewals on the lease branch", on)
 	}
 	repo.Branch = regionfile.LeaseBranch
-	data, _, err := g.Read(context.Background(), gitwrite.OrgRendered(), repo, mainLease)
+	data, _, err := g.Read(context.Background(), gitwrite.ContinuumOrg(), repo, mainLease)
 	if err != nil {
 		t.Fatal(err)
 	}
