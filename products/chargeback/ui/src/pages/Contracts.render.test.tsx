@@ -1,8 +1,19 @@
 import { createElement, type ComponentType } from 'react'
 import { renderToString } from 'react-dom/server'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Contract, ContractItem, ContractPeriods, Me, PriceBook } from '../api/types'
+
+// The pages judge a notice window by today's date, so the tests hold their
+// own day: one inside the window of the contracts below, before they end.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-15T10:00:00Z'))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 /**
  * The contracts surfaces rendered with the documents the Go side produces
@@ -42,7 +53,7 @@ const acmeContract: Contract = {
   ],
 }
 
-// A contract INSIDE its notice window, and one already expired.
+// A contract INSIDE its notice window that does not renew by itself.
 const globexContract: Contract = {
   id: 'ct2',
   customer_id: 'c2',
@@ -52,7 +63,7 @@ const globexContract: Contract = {
   ends_on: '2026-12-31',
   term_months: 12,
   auto_renew: false,
-  renewal_notice_days: 3650, // always inside its window, whatever today is
+  renewal_notice_days: 3650, // inside its window on every day up to ends_on
   currency: 'OMR',
   status: 'active',
   renewal_date: '2027-01-01',
