@@ -2068,7 +2068,7 @@ kubectl -n harbor logs deployment/harbor-core --tail=50
 ```
 
 - The database or the session store is not reached: repair that. The core starts again by itself and finishes the change.
-- `Dirty database version N. Fix and force version.`, or a fault of the new version that you cannot repair: go back as below.
+- `Dirty database version N. Fix and force version.`, or a fault of the new version that you cannot repair: go back as below. Only when the running database still says `171` and `f` (the query of step 4, in its own Pod), nothing was changed: steps 1, 2, 7, 8 and 10 are enough.
 
 **What the way back costs.** All that the registry wrote down after the copy is lost: projects, robots, rules, and the record of each image pushed since. Push those images again. Everyone signs in again. An image that a garbage collection removed since is listed again but cannot be pulled. From step 5 to step 7 the registry answers nobody, and after the cutover it is the only source of images: steps 1 to 4 change nothing and run while the rest of it still answers.
 
@@ -2111,7 +2111,7 @@ Two regions on one shared database go back together: the change was made for bot
      kubectl -n $DB exec -i harbor-before-1 -c postgres -- pg_restore -f /dev/null < registry.new &&
      mv registry.new registry.dump && ls -l registry.dump
    ```
-   Without the line of `ls` at the end there is no whole copy: do not go on to step 5. `could not read from input file: end of file` is a file that was cut short; `pg_restore --list` does not see that. The running database needs room for a second copy of the registry's database (`df -h /var/lib/postgresql/data` in its Pod; the size: `select pg_size_pretty(pg_database_size('registry'))`): enlarge the volume first when it has not.
+   Without the line of `ls` at the end there is no whole copy: do not go on to step 5. `could not read from input file: end of file` is a file that was cut short; `pg_restore --list` does not see that. The running database needs room for twice the size of the registry's database, for the second copy and the log of its load; a full volume stops every application on it (`df -h /var/lib/postgresql/data` in its Pod; the size: `select pg_size_pretty(pg_database_size('registry'))`): enlarge the volume first when it has not.
 5. Stop what writes, in every region of the shared database. Note the number of copies that the first line prints; the way out needs it. From here on the registry is down:
    ```
    kubectl -n harbor get deployment harbor-core harbor-jobservice
