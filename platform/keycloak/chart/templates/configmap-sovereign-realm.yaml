@@ -717,7 +717,13 @@ data:
           ],
           "attributes": {
             "access.token.lifespan": "900",
-            "post.logout.redirect.uris": "https://registry.{{ $fqdnText }}/*"
+            "post.logout.redirect.uris": "https://registry.{{ $fqdnText }}/*",
+            {{- /* The page of Harbor that everybody can read: its own API
+            documentation, which its portal serves without a session. The
+            sign-in page leads a visitor back to it. The start page begins the
+            sign-in again and is no such page. platform/harbor/chart/tests/
+            public-page.sh holds that Harbor serves this path. */}}
+            "bp-sso-bridge.public-page": "https://registry.{{ $fqdnText }}/devcenter-api-2.0"
           }
         },
         {

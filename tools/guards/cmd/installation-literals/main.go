@@ -95,6 +95,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/ownliteral"
 )
 
 const (
@@ -104,13 +106,6 @@ const (
 	cutoverDir   = "platform/self-sovereign-cutover/"
 	adrDir       = "docs/adr/"
 )
-
-// literal matches the literals of the project's own installations. The
-// pattern is written with \x escapes so that the provider-leak scanner, which
-// reads this file as code, does not find in it the words it is written to
-// find. A name hw<NNN> counts only when no letter or digit stands right before
-// or after it (findLiterals).
-var literal = regexp.MustCompile(`(?i)\x6bom4dc|\x6eationalcloud\.om|\x3212\.\x372\.[0-9]+\.[0-9]+|\x6de[-_]east[-_]215|\x62astion-\x6fpenova|\x68arbor\.\x6fpenova\.io|\x63onsole\.\x6fpenova\.io|\x68w[0-9]{3}`)
 
 // decisionLine and acceptedLine are the two lines of scripts/check-frozen-paths.py:
 // the body names a decision record, and the record is accepted.
@@ -360,34 +355,18 @@ func isCode(p string) bool {
 	return true
 }
 
-// findLiterals returns where the literals of one line stand. A name hw<NNN>
-// with a letter or digit right before or after it is part of another word.
-func findLiterals(l string) [][]int {
-	var found [][]int
-	for _, m := range literal.FindAllStringIndex(l, -1) {
-		if installation(l[m[0]:m[1]]) && (m[0] > 0 && alnum(l[m[0]-1]) || m[1] < len(l) && alnum(l[m[1]])) {
-			continue
-		}
-		found = append(found, m)
-	}
-	return found
-}
-
-// installation tells a name hw<NNN> from the other literals.
-func installation(s string) bool { return len(s) == 5 && s[0]|0x20 == 'h' && s[1]|0x20 == 'w' }
-
 func alnum(c byte) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 
 // scanFile returns what the file holds, or nil when it holds no literal.
 func scanFile(p, text string) *held {
-	if !literal.MatchString(text) {
+	if !ownliteral.Pattern.MatchString(text) {
 		return nil
 	}
 	h := &held{code: isCode(p), count: map[string]int{}}
 	lines := strings.Split(text, "\n")
 	spans := commentSpans(p, text, lines)
 	for i, l := range lines {
-		matches := findLiterals(l)
+		matches := ownliteral.Find(l)
 		if len(matches) == 0 {
 			continue
 		}
@@ -1168,7 +1147,7 @@ func changeFor(h *held) string {
 	for _, s := range h.names() {
 		l := strings.ToLower(s)
 		switch {
-		case installation(l):
+		case ownliteral.Installation(l):
 			add("take the installation's name from its configuration")
 		case strings.HasPrefix(l, "bastion"):
 			add("take the jump host's name from the installation's configuration")

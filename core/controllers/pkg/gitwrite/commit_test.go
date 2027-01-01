@@ -356,11 +356,16 @@ func TestCommitIdentity(t *testing.T) {
 }
 
 // A token file is read for each request: a token that arrives after the client
-// was made is used without a restart, and the committer is the shared robot.
-func TestSharedTokenFile_ATokenThatArrivesLaterIsUsed(t *testing.T) {
+// was made is used without a restart. The committer is the robot of the file,
+// and a scope of another robot gets no token from it.
+func TestRobotTokenFile_ATokenThatArrivesLaterIsUsed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token")
-	d, c := setup(t, gitwrite.SharedTokenFile(path), 0)
-	ch := func() gitwrite.Change { return change(upsert(p("a.yaml"), "a: 1\n")) }
+	d, c := setup(t, gitwrite.RobotTokenFile(gitwrite.ContinuumRobot, path), 0)
+	ch := func() gitwrite.Change {
+		ch := change(upsert("clusters/"+fqdn+"/continuum/a.yaml", "a: 1\n"))
+		ch.Scope = gitwrite.ContinuumFleet(fqdn)
+		return ch
+	}
 	if _, err := c.Commit(context.Background(), ch()); err == nil || !strings.Contains(err.Error(), "read the token file") {
 		t.Fatalf("without the file: err = %v, want one that names the token file", err)
 	}
@@ -376,8 +381,14 @@ func TestSharedTokenFile_ATokenThatArrivesLaterIsUsed(t *testing.T) {
 	if _, err := c.Commit(context.Background(), ch()); err != nil {
 		t.Fatalf("with the token written: %v", err)
 	}
-	if got := d.Commits(); len(got) != 1 || got[0].Token != "late-value" || got[0].CommitterName != gitwrite.SharedRobot {
-		t.Errorf("commits = %+v, want one with the late token by the shared robot", got)
+	if got := d.Commits(); len(got) != 1 || got[0].Token != "late-value" || got[0].CommitterName != "catalyst-continuum-bot" || got[0].CommitterEmail != "catalyst-continuum-bot@robots."+fqdn {
+		t.Errorf("commits = %+v, want one with the late token by Continuum's robot", got)
+	}
+	if _, err := c.Commit(context.Background(), change(upsert(p("a.yaml"), "a: 1\n"))); err == nil || !strings.Contains(err.Error(), "not of catalyst-fleet-bot") {
+		t.Errorf("a scope of another robot: err = %v, want the token refused", err)
+	}
+	if n := len(d.Commits()); n != 1 {
+		t.Errorf("%d commits, want 1: another robot committed with Continuum's token", n)
 	}
 }
 
@@ -596,6 +607,9 @@ func TestScopes(t *testing.T) {
 		{gitwrite.FleetRendered("a.example.org"), "fleet-rendered", "catalyst-shared", "clusters/a.example.org/regions/,clusters/a.example.org/continuum/"},
 		{gitwrite.FleetRendered("a/b"), "fleet-rendered", "catalyst-shared", ""},
 		{gitwrite.OrgRendered(), "org-rendered", "catalyst-shared", "regions/,vcluster/,continuum/"},
+		{gitwrite.ContinuumFleet("a.example.org"), "continuum-fleet", "catalyst-continuum-bot", "clusters/a.example.org/regions/,clusters/a.example.org/continuum/"},
+		{gitwrite.ContinuumFleet(".."), "continuum-fleet", "catalyst-continuum-bot", ""},
+		{gitwrite.ContinuumOrg(), "continuum-org", "catalyst-continuum-bot", "regions/,continuum/"},
 		{gitwrite.ClusterRendered("environments", "acme-prod", []string{"hz-hel-rtz-prod", "..", "hz-fsn-rtz-prod"}), "cluster-rendered", "catalyst-shared",
 			"clusters/hz-fsn-rtz-prod/environments/acme-prod/,clusters/hz-hel-rtz-prod/environments/acme-prod/"},
 		{gitwrite.ClusterRendered("applications", "a/b", []string{"hz-fsn-rtz-prod"}), "cluster-rendered", "catalyst-shared", ""},

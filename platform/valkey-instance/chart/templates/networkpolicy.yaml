@@ -1,0 +1,39 @@
+# Port 6379 of the server is open to the pods of its own namespace that carry
+# the client label, and to nothing else. A `podSelector` without a
+# `namespaceSelector` means this namespace only. The server itself opens no
+# connection; it may ask the cluster's DNS and reach nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "valkey-instance.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "valkey-instance.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "valkey-instance.serverLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{ include "valkey-instance.clientLabel" . }}: "true"
+      ports:
+        - protocol: TCP
+          port: 6379
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

@@ -25,6 +25,9 @@
 #   8. The proxy has the arguments listed here and no other. One more, such as
 #      --skip-auth-regex, can open the gate to everybody: read about it, then
 #      add it to the list.
+#   8. The session cookie is SameSite=Lax. Each answer of the gate's route says
+#      that only a page of the same address may show it in a frame, and the
+#      header is added beside one of the workspace's own, never in its place.
 #
 # Usage: gate-proxy-hardening-render.sh [chart dir]
 # Needs helm, yq and bash; no cluster.
@@ -127,8 +130,14 @@ got="$(yq -p json -o yaml '.name' <<<"$client")"
 
 echo "[gate-proxy-hardening] Case 8: the proxy has no argument that is not known here"
 got="$(sed -n 's/^--\([a-z0-9-]*\).*/\1/p' <<<"$args" | sort -u | xargs)"
-want="allowed-group api-route client-id client-secret-file cookie-csrf-expire cookie-csrf-per-request cookie-csrf-per-request-limit cookie-name cookie-refresh cookie-secret-file cookie-secure custom-templates-dir email-domain http-address login-url oidc-issuer-url oidc-jwks-url profile-url provider redeem-url redirect-url request-logging-format reverse-proxy scope set-xauthrequest skip-oidc-discovery skip-provider-button standard-logging-format upstream whitelist-domain"
+want="allowed-group api-route client-id client-secret-file cookie-csrf-expire cookie-csrf-per-request cookie-csrf-per-request-limit cookie-name cookie-refresh cookie-samesite cookie-secret-file cookie-secure custom-templates-dir email-domain http-address login-url oidc-issuer-url oidc-jwks-url profile-url provider redeem-url redirect-url request-logging-format reverse-proxy scope set-xauthrequest skip-oidc-discovery skip-provider-button standard-logging-format upstream whitelist-domain"
 [ "$got" = "$want" ] || fail "the proxy has the arguments '$got', expected '$want'"
 [ "$(arg cookie-secure)" = true ] || fail "the session cookie also goes over plain http"
+
+echo "[gate-proxy-hardening] Case 8: the cookie's site, and who may show the dashboard in a frame"
+[ "$(arg cookie-samesite)" = lax ] || fail "the session cookie has SameSite '$(arg cookie-samesite)', expected lax"
+got="$(yq -o json -I 0 '[.filters // [] | .[] | select(.type == "ResponseHeaderModifier") | .responseHeaderModifier]' <<<"$rules")"
+want='[{"add":[{"name":"Content-Security-Policy","value":"frame-ancestors '"'self'"'"}]}]'
+[ "$got" = "$want" ] || fail "the route to the gate changes the answer by '$got', expected '$want'"
 
 echo "[gate-proxy-hardening] PASS"

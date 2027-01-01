@@ -1,0 +1,11 @@
+{
+  "holds": "Each plan row made from an issue is named by its identifier, is the only row of its issue, stands in no second place, and can be read by the program that makes the rows",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "plan-issue check"
+      ]
+    }
+  ]
+}
