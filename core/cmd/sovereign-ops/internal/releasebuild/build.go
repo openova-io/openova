@@ -43,8 +43,10 @@
 // cannot be fails the build, and all such are named. An image of release.OnDemand
 // is listed with its origin and size and is fetched there alone. An OpenTofu provider package is
 // asked for at the origin the cutover copies it from, by its listed digest
-// (tofuorigin.go); --tofu-providers asks that alone, before a candidate
-// exists. The value sets are KEY=VALUE
+// (tofuorigin.go); --tofu-providers asks that alone.
+// The cut of a candidate runs the whole build with --before-publish, before
+// its first publish, and keeps nothing of it (beforepublish.go).
+// The value sets are KEY=VALUE
 // files of the commit; the first gives the registry keys and K3S_VERSION.
 // Two runs on one commit write the same bytes.
 package releasebuild
@@ -97,6 +99,11 @@ type input struct {
 	kitOnly bool
 	// tofuOnly: ask the origin for the listed provider packages alone (tofuOriginCheck).
 	tofuOnly bool
+	// judge: run the whole build and keep nothing of it (judgeOnly); publishes
+	// are the charts that only the running cut publishes, read from repo.
+	judge     bool
+	publishes map[string]cutChart
+	repo      string
 	// outside: the paths outside the kit that it names (kitOutside).
 	outside []string
 }
@@ -106,7 +113,7 @@ type multiFlag []string
 func (m *multiFlag) String() string     { return strings.Join(*m, " ") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
-const usage = "usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable) [--kit-only | --tofu-providers]"
+const usage = "usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable) [--kit-only | --tofu-providers | --before-publish <charts of the cut>]"
 
 // Main runs release-build with the registries, helm and git of this machine.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -128,11 +135,16 @@ func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]s
 	fs.Var(&sets, "values", "a value set: files of the commit joined by + (repeatable)")
 	fs.BoolVar(&in.kitOnly, "kit-only", false, "write the kit artifact alone: no release.yaml, no chart, image or provider pack")
 	fs.BoolVar(&in.tofuOnly, "tofu-providers", false, "ask the origin for every listed OpenTofu provider package and write nothing")
+	fs.Func("before-publish", "judge the whole release and write nothing; the value names the charts that only the running cut publishes, `<name> <version> <chart folder> <commit>` a line, or is empty", func(v string) (err error) {
+		in.judge = true
+		in.publishes, err = parseCutCharts(v)
+		return err
+	})
 	fs.Var(&upgrade, "upgrade-from", "a version range that may upgrade to this one (repeatable; default >=<major>.0.0 <version>)")
-	if err := fs.Parse(args); err != nil || *commit == "" || in.version == "" || fs.NArg() != 0 || (in.kitOnly && in.tofuOnly) {
+	if err := fs.Parse(args); err != nil || *commit == "" || in.version == "" || fs.NArg() != 0 || (in.kitOnly && in.tofuOnly) || (in.judge && (in.kitOnly || in.tofuOnly || in.out != "")) {
 		return nil, errors.New(usage)
 	}
-	in.valueSets, in.upgradeFrom = sets, upgrade
+	in.valueSets, in.upgradeFrom, in.repo = sets, upgrade, *repo
 	if len(in.valueSets) == 0 {
 		in.valueSets = defaultValueSets
 	}
@@ -175,6 +187,9 @@ func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]s
 	}
 	in.outside = outside
 	in.tree = tree
+	if in.judge {
+		return judgeOnly(ctx, in, d)
+	}
 	return build(ctx, in, d)
 }
 
@@ -279,16 +294,27 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	images := append([]found(nil), kit.images...)
 	for n, key := range keys {
 		j := jobs[key]
-		var digest string
-		if j.r, err = m.origin(j.r); err == nil {
-			digest, err = d.resolve(ctx, j.r)
+		from := d
+		if c, ok := in.publishes[j.key()]; ok {
+			from.fetch = func(ctx context.Context, _ ref, dst string) (string, error) {
+				return fetchCutChart(ctx, in.repo, c, dst)
+			}
+		} else {
+			var digest string
+			if j.r, err = m.origin(j.r); err == nil {
+				digest, err = d.resolve(ctx, j.r)
+			}
+			if err != nil {
+				problem := j.where + ": the chart " + err.Error()
+				if in.judge {
+					problem += "; this cut does not publish it"
+				}
+				problems = append(problems, problem)
+				continue
+			}
+			arts = append(arts, release.Artifact{Path: v["REGISTRY_PATH_CHARTS"] + "/" + path.Base(j.r.Repo), Digest: digest, Kind: release.KindChart, Tags: []string{j.r.Tag}})
 		}
-		if err != nil {
-			problems = append(problems, j.where+": the chart "+err.Error())
-			continue
-		}
-		arts = append(arts, release.Artifact{Path: v["REGISTRY_PATH_CHARTS"] + "/" + path.Base(j.r.Repo), Digest: digest, Kind: release.KindChart, Tags: []string{j.r.Tag}})
-		found, err := chartImages(ctx, d, j, filepath.Join(work, strconv.Itoa(n)))
+		found, err := chartImages(ctx, from, j, filepath.Join(work, strconv.Itoa(n)))
 		if err != nil {
 			problems = append(problems, j.where+": "+err.Error())
 		}
@@ -333,6 +359,10 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	written := "written to " + in.out
+	if in.judge {
+		written = "judged before the publish: nothing is written"
+	}
 	count := map[string]int{}
 	for _, a := range rel.Artifacts {
 		count[a.Kind]++
@@ -340,7 +370,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	return append([]string{"commit " + in.commit, "version " + in.version + ", channel " + in.channel,
 		fmt.Sprintf("release.yaml lists %d artifacts: %d chart, %d image, %d xpkg, %d tofu-provider, %d provider-pack, %d node-artifact", len(rel.Artifacts),
 			count[release.KindChart], count[release.KindImage], count[release.KindXpkg], count[release.KindTofuProvider], count[release.KindProviderPack], count[release.KindNodeArtifact]),
-		"kit " + rel.Kit.Path + "@" + kitDigest, "written to " + in.out}, kit.notListed...), nil
+		"kit " + rel.Kit.Path + "@" + kitDigest, written}, append(kit.notListed, notJudged(in.publishes, jobs)...)...), nil
 }
 
 // chartImages fetches the chart of j and returns the images of its

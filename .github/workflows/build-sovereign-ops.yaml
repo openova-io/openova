@@ -92,6 +92,7 @@ on:
       - 'platform/sovereign-tls-vars/chart/templates/firewall-kustomizations.yaml'
       - 'platform/self-sovereign-cutover/**'
       - 'scripts/helm-dep.sh'
+      - 'scripts/lib/helm-dep-repos.sh'
       - 'scripts/release-tool'
       - 'scripts/tests/check-network-registry/valid-two-regions.json'
       - 'tests/fixtures/release/**'
