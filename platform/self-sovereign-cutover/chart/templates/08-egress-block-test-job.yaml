@@ -189,10 +189,7 @@ data:
             value: {{ include "bp-self-sovereign-cutover.excludedSubstringsInline" . | quote }}
           - name: LOCAL_REGISTRY_HOST
             value: {{ include "bp-self-sovereign-cutover.localRegistryHost" . | quote }}
-          {{- /*
-           The release the pre-hold closure check reads on the local registry:
-           the same closureCopy values step 1 (harbor-prewarm) copies by.
-          */}}
+          {{- /* What the pre-hold closure check reads on the local registry: the closureCopy values step 1 (harbor-prewarm) copies by. */}}
           - name: LOCAL_REGISTRY_SCHEME
             value: {{ .Values.closureCopy.toScheme | quote }}
           - name: LOCAL_REGISTRY_CA_B64
@@ -201,6 +198,8 @@ data:
             value: {{ .Values.closureCopy.releasePath | quote }}
           - name: RELEASE_VERSION
             value: {{ .Values.closureCopy.version | quote }}
+          - name: RELEASE_CAPABILITIES
+            value: {{ .Values.closureCopy.capabilities | quote }}
           - name: RELEASE_PUBLIC_KEY_B64
             value: {{ .Values.closureCopy.publicKeyB64 | quote }}
           {{- /* #5026 — pre-hold ref-host lint toggle (treadmill-breaker). */}}
@@ -488,11 +487,11 @@ data:
             {{- /*
              PRE-HOLD CLOSURE CHECK. `sovereign-ops closure-copy --verify-only`
              reads the signed release on the Sovereign's own registry and checks
-             that every artifact of its closure is there and readable; it writes
-             nothing. Step 1 (harbor-prewarm) copied that same release, so an
-             artifact missing here is a tether the hold would only surface later
-             as an ImagePullBackOff: it fails the proof now, before the hold, and
-             closure-copy names the artifacts. The release is the delivery's
+             that every artifact step 1 (harbor-prewarm) copies is there and
+             readable: all but the images of a capability that is switched off
+             (closureCopy.capabilities). It writes nothing. A missing one would
+             surface in the hold as an ImagePullBackOff: it fails the proof now,
+             and closure-copy names it. The release is the delivery's
              candidate (CANDIDATE), else closureCopy.version; the key is
              closureCopy.publicKeyB64, else the installed one
              (flux-system/release-signing-key). The login is the Harbor admin
@@ -517,6 +516,7 @@ data:
               set -- --verify-only --to "${LOCAL_REGISTRY_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
                 --release-path "${REGISTRY_PATH_RELEASE}" --to-login-dir /work/login --version "${_cv_version}"
               if [ -n "${LOCAL_REGISTRY_CA_B64:-}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /work/to-ca.pem; set -- "$@" --to-ca /work/to-ca.pem; fi
+              if [ -n "${RELEASE_CAPABILITIES:-}" ]; then set -- "$@" --capabilities "${RELEASE_CAPABILITIES}"; fi
               echo "[egress-block-test] PRE-HOLD closure check: release ${_cv_version} on ${LOCAL_REGISTRY_HOST}"
               /ops/sovereign-ops closure-copy "$@"
             }
@@ -525,7 +525,7 @@ data:
             if [ "${_cv_rc}" -ne 0 ]; then
               step_fail "the release's closure is not complete on ${LOCAL_REGISTRY_HOST} before the hold (closure-copy --verify-only exited ${_cv_rc}, 75 = transient), so the sovereignty proof FAILED and cutoverComplete stays false; step 1 (harbor-prewarm) copies the release"
             fi
-            echo "[egress-block-test] PRE-HOLD closure check PASS: ${LOCAL_REGISTRY_HOST} holds the release's whole closure"
+            echo "[egress-block-test] PRE-HOLD closure check PASS: ${LOCAL_REGISTRY_HOST} holds every artifact of the release this Sovereign needs"
             # closure-check END
 
             {{- /*

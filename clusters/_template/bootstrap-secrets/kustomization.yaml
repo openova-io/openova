@@ -13,6 +13,12 @@
 # A value that may hold a character Flux substitution or YAML would change is
 # carried base64-encoded; data takes it as it is, stringData keeps the base64
 # form as the value.
+#
+# The Job flux-first (CTL-833) runs here because the kit depends on this
+# folder: Flux applies no kit entry of a new release until the Job has brought
+# the installation's own Flux to the version that release needs. It reads the
+# release's bp-flux slot from the ConfigMap generated below, so the kit stays
+# the one place that names the version.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -21,3 +27,18 @@ resources:
   - ghcr-pull.yaml
   - object-storage.yaml
   - model-upstream-key.yaml
+  - flux-first-rbac.yaml
+  - flux-first.yaml
+configMapGenerator:
+  - name: flux-first-release
+    namespace: flux-system
+    files:
+      - ../bootstrap-kit/03-flux.yaml
+    options:
+      annotations:
+        # The text goes to the Job as it is; it holds references of its own.
+        kustomize.toolkit.fluxcd.io/substitute: disabled
+images:
+    # Written by build-sovereign-ops.yaml: exactly one newTag line in this file.
+    - name: ghcr.io/openova-io/openova/sovereign-ops
+      newTag: a502bd8

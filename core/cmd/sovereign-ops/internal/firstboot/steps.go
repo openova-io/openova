@@ -10,11 +10,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/etcdsnapshotkey"
 )
 
 const (
@@ -43,7 +47,8 @@ type boot struct {
 	sleep  func(context.Context, time.Duration) error
 	self   string // this program, started again for the work that outlives the boot
 	before func(step string) error
-	// hostname names this node; the post-back compares it with the
+	// hostname names this node; its etcd snapshots go to a folder of that
+	// name, and the post-back compares it with the
 	// region's primary node.
 	hostname func() (string, error)
 	// stageOwner is the user the staging folder and its entries must
@@ -89,6 +94,7 @@ var steps = []step{
 	{"seed", (*boot).seed},
 	{"variables", (*boot).variables},
 	{"crossplane-retry", (*boot).crossplaneRetry},
+	{"snapshot-timer", (*boot).snapshotTimer},
 	{"cloud-shred", (*boot).cloudShred},
 	{"complete", (*boot).complete},
 }
@@ -337,7 +343,39 @@ func k3sMinor(version string) int {
 	return n
 }
 
+// etcdFolder is the line of the object-storage file that names the folder.
+var etcdFolder = regexp.MustCompile(`(?m)^etcd-s3-folder: "(.+)"$`)
+
+// snapshotFolder gives this server its own folder in the object store,
+// etcd/<region>/<node> (ADR-0071). User data is the same on every server of a
+// region and names etcd/<region>. K3s keeps the newest snapshots of its folder,
+// whichever server took them: in one shared folder the servers would remove
+// each other's. A second run finds the folder in place and changes nothing.
+func (b *boot) snapshotFolder() error {
+	p := b.path(etcdBackup)
+	data, err := os.ReadFile(p) // #nosec G304 -- the object-storage file user data wrote
+	if err != nil {
+		return err
+	}
+	m := etcdFolder.FindSubmatchIndex(data)
+	if m == nil {
+		return fmt.Errorf("%s names no etcd-s3-folder", etcdBackup)
+	}
+	node, err := b.hostname()
+	if err != nil {
+		return err
+	}
+	own := "/" + strings.ToLower(node) // the node name K3s gives a server
+	if bytes.HasSuffix(data[m[2]:m[3]], []byte(own)) {
+		return nil
+	}
+	return writeFile(p, slices.Insert(data, m[3], []byte(own)...), 0o600)
+}
+
 func (b *boot) k3s(ctx context.Context) error {
+	if err := b.snapshotFolder(); err != nil {
+		return err
+	}
 	if err := b.nodeIPs(ctx); err != nil {
 		return err
 	}
@@ -688,6 +726,31 @@ func (b *boot) crossplaneRetry(_ context.Context) error {
 	}
 	return b.r.Start(Cmd{Name: b.self, Args: []string{"firstboot", "retry-apply", "--root=" + b.root,
 		"--file=" + b.path(catalystDir+"/crossplane-provider.yaml"), "--for=30m", "--every=30s"}})
+}
+
+// snapshotTimer starts the timer that uploads a snapshot k3s could not and
+// cleans up after servers that are gone (ADR-0071, amendment). The shell form
+// has no program on the node to run; there the Job etcd-snapshot-key places
+// both. A server without the timer is a whole server whose region is tidied by
+// another one, so a failure is logged and never the boot's.
+func (b *boot) snapshotTimer(ctx context.Context) error {
+	err := func() error {
+		node, err := b.hostname()
+		if err != nil {
+			return err
+		}
+		for p, text := range etcdsnapshotkey.Units(b.self, strings.ToLower(node)) {
+			if err := writeFile(b.path(p), []byte(text), 0o644); err != nil {
+				return err
+			}
+		}
+		_, err = b.r.Run(ctx, Cmd{Name: "systemctl", Args: []string{"enable", "--now", etcdsnapshotkey.TimerUnit}})
+		return err
+	}()
+	if err != nil {
+		b.logf("the timer of the etcd snapshots is not started: %v", err)
+	}
+	return nil
 }
 
 // cloudShred removes the user data cloud-init keeps, as today's

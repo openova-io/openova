@@ -20,7 +20,9 @@ const kitDir = "clusters/_template"
 // its values, one map per value set, the layers and the required targetPaths
 // of its valuesFrom, and the renderings with the documents of those layers
 // that the kit holds and with the patches of its release (the HelmRelease's
-// namespace/name).
+// namespace/name). dependsOn are the releases it waits for; states are its
+// values with the switches of the kit's gate turned (capabilities.go), nil
+// where it is not behind that gate.
 type slot struct {
 	where, releaseName, namespace, source string
 	release                               string
@@ -29,10 +31,16 @@ type slot struct {
 	layers                                []layer
 	targets                               []target
 	layered                               []layered
+	dependsOn                             []string
+	states                                *switchStates
 }
 
-// found is one reference and where it was read.
-type found struct{ value, where string }
+// found is one reference and where it was read. on are the switches that start
+// the image; empty, it belongs to the base.
+type found struct {
+	value, where string
+	on           []string
+}
 
 // kitSources is what the kit names: its slots, the images of its plain
 // manifests and image overrides, its Crossplane packages, the slots whose
@@ -44,11 +52,14 @@ type kitSources struct {
 	problems      []string
 	layerProblems []string
 	repos         map[string]string
-	overridden    map[string]bool
-	plain         []found
-	bySlot        map[string]*slot
-	valueSet      int
-	configMaps    []map[string][]map[string]string
+	// overridden is the reference an image override gives, by the name it replaces.
+	overridden map[string]string
+	plain      []found
+	// onNodes are the images that DaemonSets of the plain manifests run.
+	onNodes    []found
+	bySlot     map[string]*slot
+	valueSet   int
+	configMaps []map[string][]map[string]string
 	// packDocs counts the ConfigMaps of each provider pack, by layerKey and
 	// pack: a file under clusters/_template/providers/<pack>/ belongs to that
 	// pack, which only a Sovereign of that pack applies.
@@ -93,6 +104,15 @@ func (o imageOverride) ref() string {
 	return s
 }
 
+// nameOf is an image without its tag and digest, as an image override names it.
+func nameOf(image string) string {
+	name, _, _ := strings.Cut(image, "@")
+	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+		name = name[:i]
+	}
+	return name
+}
+
 // files returns the regular files under dir of tree whose name matches keep,
 // as slash paths relative to tree, sorted.
 func files(tree, dir string, keep func(name string) bool) ([]string, error) {
@@ -125,7 +145,7 @@ func readKit(tree string, sets []map[string]string) (*kitSources, error) {
 	if err != nil {
 		return nil, err
 	}
-	k := &kitSources{repos: map[string]string{}, overridden: map[string]bool{}, bySlot: map[string]*slot{}, packDocs: map[string]map[string]int{},
+	k := &kitSources{repos: map[string]string{}, overridden: map[string]string{}, bySlot: map[string]*slot{}, packDocs: map[string]map[string]int{},
 		patchFiles: patched, patches: map[string]*patch{}}
 	for si, vars := range sets {
 		k.valueSet = si
@@ -172,12 +192,13 @@ func readKit(tree string, sets []map[string]string) (*kitSources, error) {
 	// An image of a plain manifest whose name an image override names is
 	// rewritten by that override, which is listed instead.
 	for _, f := range k.plain {
-		name := strings.SplitN(f.value, "@", 2)[0]
-		if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
-			name = name[:i]
-		}
-		if !k.overridden[name] {
+		if k.overridden[nameOf(f.value)] == "" {
 			k.images = append(k.images, f)
+		}
+	}
+	for i, f := range k.onNodes {
+		if to := k.overridden[nameOf(f.value)]; to != "" {
+			k.onNodes[i].value = to
 		}
 	}
 	own, problems, err := k3sImages(tree)
@@ -208,6 +229,7 @@ func (k *kitSources) read(name string, doc []byte) error {
 		var o struct {
 			Spec struct {
 				ReleaseName, TargetNamespace string
+				DependsOn                    []struct{ Name, Namespace string }
 				Chart                        struct {
 					Spec struct {
 						Chart, Version string
@@ -244,6 +266,12 @@ func (k *kitSources) read(name string, doc []byte) error {
 			if s.source = c.SourceRef.Namespace + "/" + c.SourceRef.Name; c.SourceRef.Kind != "HelmRepository" {
 				s.source = c.SourceRef.Kind + ":" + s.source
 			}
+			for _, d := range o.Spec.DependsOn {
+				if d.Namespace == "" {
+					d.Namespace = h.Metadata.Namespace
+				}
+				s.dependsOn = append(s.dependsOn, d.Namespace+"/"+d.Name)
+			}
 			// A valuesFrom entry names an object of the HelmRelease's own namespace.
 			for _, v := range o.Spec.ValuesFrom {
 				if v.TargetPath != "" {
@@ -279,13 +307,13 @@ func (k *kitSources) read(name string, doc []byte) error {
 			return err
 		}
 		for _, im := range append(o.Images, o.Spec.Images...) {
-			k.overridden[im.Name] = true
-			k.images = append(k.images, found{im.ref(), where})
+			k.overridden[im.Name] = im.ref()
+			k.images = append(k.images, found{value: im.ref(), where: where})
 		}
 	case group == "pkg.crossplane.io" && (h.Kind == "Provider" || h.Kind == "Function" || h.Kind == "Configuration"):
 		var o struct{ Spec struct{ Package string } }
 		err := yaml.Unmarshal(doc, &o)
-		k.xpkgs = append(k.xpkgs, found{o.Spec.Package, where})
+		k.xpkgs = append(k.xpkgs, found{value: o.Spec.Package, where: where})
 		return err
 	default:
 		// The text values of a ConfigMap: the documents a slot's valuesFrom may read.
@@ -310,7 +338,14 @@ func (k *kitSources) read(name string, doc []byte) error {
 		}
 		ims, err := imagesIn(doc)
 		for _, im := range ims {
-			k.plain = append(k.plain, found{im, where})
+			k.plain = append(k.plain, found{value: im, where: where})
+		}
+		if err != nil {
+			return err
+		}
+		nodes, err := nodeImages(doc)
+		for _, im := range nodes {
+			k.onNodes = append(k.onNodes, found{value: im, where: where})
 		}
 		return err
 	}
@@ -371,7 +406,7 @@ func blueprintCharts(tree, host, chartsPath string) ([]found, error) {
 		if chart == "" || bp.Spec.Version == "" {
 			return nil, fmt.Errorf("%s names no chart or no spec.version", name)
 		}
-		out = append(out, found{host + "/" + chartsPath + "/" + chart + ":" + bp.Spec.Version, name})
+		out = append(out, found{value: host + "/" + chartsPath + "/" + chart + ":" + bp.Spec.Version, where: name})
 	}
 	return out, nil
 }

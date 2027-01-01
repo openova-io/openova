@@ -482,19 +482,19 @@ jobs:
           set -euo pipefail
           bash scripts/sovereign-lifecycle.sh preflight "${FQDN%%.*}" "${FQDN#*.}"
           bash scripts/sovereign-lifecycle.sh rules kept "$STAGE_EXIT" "$COMMIT" "$FLIGHT_DIR/$PREV_ID-vars.json" "$STANDING_COMMIT" "$INSTALLS"
-      - name: "Before the wipe: the cloud-init log of the deployment, sealed (debug before wipe: kept, or the mothership answers it holds none; else no wipe)"
+      - name: "Before the wipe: the cloud-init log of every node that sent one, sealed (debug before wipe: kept, or the mothership answers it holds none; else no wipe)"
         id: cilog
         if: ${{ !inputs.resume }}
         run: |
           set -euo pipefail
-          bash scripts/sovereign-lifecycle.sh cloudinit-log "$PREV_ID" "$RUN/cilog"
-          if [ -s "$RUN/cilog/$PREV_ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
-      - name: "Before the wipe: keep the sealed cloud-init log"
+          bash scripts/sovereign-lifecycle.sh cloudinit-log "$PREV_ID" "$RUN/cilog/$PREV_ID"
+          if [ -s "$RUN/cilog/$PREV_ID/$PREV_ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
+      - name: "Before the wipe: keep the sealed cloud-init logs and the record of the nodes"
         if: ${{ !inputs.resume && steps.cilog.outputs.sealed == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cloudinit-log-${{ needs.rules.outputs.wipe_id }}
-          path: ${{ env.RUN }}/cilog/${{ needs.rules.outputs.wipe_id }}-cloudinit.log.sealed
+          path: ${{ env.RUN }}/cilog/${{ needs.rules.outputs.wipe_id }}/
           if-no-files-found: error
           retention-days: 7
       - name: "Rehearsal: stop before the wipe (confirm_wipe does not name exactly the deployment it wipes)"
@@ -601,19 +601,21 @@ jobs:
       - name: Wait until the deployment is ready
         id: wait
         run: bash scripts/sovereign-lifecycle.sh wait-ready "$ID"
-      - name: "Not ready: its cloud-init log, sealed, before anything wipes it"
+      - name: "Not ready: the cloud-init log of every node that sent one, sealed, before anything wipes it"
         id: cilog
         if: failure() && steps.wait.outcome == 'failure'
         run: |
           set -euo pipefail
-          bash scripts/sovereign-lifecycle.sh cloudinit-log "$ID" "$RUN/cilog"
-          if [ -s "$RUN/cilog/$ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
-      - name: "Not ready: keep the sealed cloud-init log"
+          # A log that is not measured fails this step, and the logs kept before it are still stored.
+          rc=0; bash scripts/sovereign-lifecycle.sh cloudinit-log "$ID" "$RUN/cilog/$ID" "$FIRE_BODY" || rc=$?
+          if [ -s "$RUN/cilog/$ID/$ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
+          exit "$rc"
+      - name: "Not ready: keep the sealed cloud-init logs and the record of the nodes"
         if: failure() && steps.cilog.outputs.sealed == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cloudinit-log-${{ needs.flight.outputs.deployment_id }}
-          path: ${{ env.RUN }}/cilog/${{ needs.flight.outputs.deployment_id }}-cloudinit.log.sealed
+          path: ${{ env.RUN }}/cilog/${{ needs.flight.outputs.deployment_id }}/
           if-no-files-found: error
           retention-days: 7
       - name: "Not ready: the next step"
@@ -621,7 +623,7 @@ jobs:
         env:
           CANDIDATE_ID: ${{ needs.rules.outputs.candidate_id }}
         run: |
-          m="The install of $ID is not ready. Read its cloud-init log first: the artifact cloudinit-log-$ID of this run, sealed, kept 7 days (docs/RUNBOOKS.md section 0.8 says how to open it; none when the mothership held no log, and the step above says when it could not read it). The next flight stores it again before its wipe and replaces the install: sh scripts/ci-runner/run-push.sh -dispatch release-flight.yaml wipe_existing=$ID candidate_id=$CANDIDATE_ID confirm_wipe=$ID, once the rules of a flight allow it (docs/RUNBOOKS.md section 0.8)."
+          m="The install of $ID is not ready. Read its cloud-init logs first: the artifact cloudinit-log-$ID of this run, one file per node that sent a log, sealed, and the record $ID-cloudinit-nodes.txt, kept 7 days (docs/RUNBOOKS.md section 0.8 says how to open it; none when the mothership held no log, and the step above says when it could not read it). The next flight stores it again before its wipe and replaces the install: sh scripts/ci-runner/run-push.sh -dispatch release-flight.yaml wipe_existing=$ID candidate_id=$CANDIDATE_ID confirm_wipe=$ID, once the rules of a flight allow it (docs/RUNBOOKS.md section 0.8)."
           echo "::error::$m"; echo "**$m**" >> "$GITHUB_STEP_SUMMARY"
       - name: The gate's region kubeconfigs name the deployment
         run: |

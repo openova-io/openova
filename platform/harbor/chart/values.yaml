@@ -548,7 +548,7 @@ registryProjects:
     charts: openova-io
     release: openova-io/release
     providerPacks: openova-io/provider-packs
-    tofuProviders: openova-io/tofu-providers
+    tofuProviders: openova-io/tofu-providers-2
     nodeArtifacts: node-artifacts
   # REGISTRY_PATH_XPKG. Its first path segment is a public project, which the
   # closure copy fills with the release's Crossplane packages.

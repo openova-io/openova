@@ -88,7 +88,7 @@ locals {
     REGISTRY_PATH_RELEASE              = "openova-io/release"
     REGISTRY_PATH_PROVIDER_PACKS       = "openova-io/provider-packs"
     REGISTRY_PATH_XPKG                 = "proxy-xpkg"
-    REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers"
+    REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers-2"
     REGISTRY_PATH_NODE_ARTIFACTS       = "node-artifacts"
     REGISTRY_PROXY_PROJECTS_JSON       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"public.ecr.aws\":\"proxy-ecr\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"proxy-xpkg\"}"
     RELEASE_PUBLIC_KEY_B64             = ""
@@ -323,10 +323,12 @@ locals {
   # NAME has in the seed (Flux substitutes the data of the seed Secret, which
   # holds each line of that file), decoded. The seed file and every name a
   # manifest references must exist: a missing one fails the render, never a
-  # default. With them the root's own files, decoded.
+  # default. With them the root's own files, decoded. The two files of the Job
+  # flux-first (CTL-833) hold no Secret and no value of the seed: named here, so
+  # that any other new file of the folder still turns the check of the list red.
   bootstrap_seed        = { for m in regexall("(?m)^([A-Z0-9_]+)=(.*)$", local.files["/var/lib/catalyst/bootstrap-seed.env"]) : m[0] => m[1] }
   bootstrap_secrets_dir = "${path.module}/../../../../clusters/_template/bootstrap-secrets"
-  bootstrap_secrets_raw = { for f in sort(fileset(local.bootstrap_secrets_dir, "*.yaml")) : f => split("$${", file("${local.bootstrap_secrets_dir}/${f}")) if f != "kustomization.yaml" }
+  bootstrap_secrets_raw = { for f in sort(fileset(local.bootstrap_secrets_dir, "*.yaml")) : f => split("$${", file("${local.bootstrap_secrets_dir}/${f}")) if !contains(["kustomization.yaml", "flux-first-rbac.yaml", "flux-first.yaml"], f) }
   bootstrap_secrets = {
     seed = local.bootstrap_seed
     secrets = { for f, parts in local.bootstrap_secrets_raw : f => yamldecode(join("", concat([parts[0]], [

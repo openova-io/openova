@@ -45,13 +45,23 @@ const (
 		"Description=Upload the scheduled etcd snapshot of this server when the upload of k3s has failed\n" +
 		"\n[Service]\n" +
 		"Type=oneshot\n" +
-		"ExecStart=" + program + " etcd-snapshot-key --timer --host / --node %s\n" +
+		"ExecStart=%s etcd-snapshot-key --timer --host / --node %s\n" +
 		"TimeoutStartSec=15min\n" +
 		"PrivateDevices=yes\n"
 )
 
 // executable is replaced by the tests.
 var executable = os.Executable
+
+// Units are the two units of the timer, by path, for the server node with this
+// program at program. First boot places them where the machine image carries
+// the program.
+func Units(program, node string) map[string]string {
+	return map[string]string{timerUnit: timerText, serviceUnit: fmt.Sprintf(serviceText, program, node)}
+}
+
+// TimerUnit is the name systemd knows the timer by.
+var TimerUnit = filepath.Base(timerUnit)
 
 // installTimer places this program and the two units on the node and starts the
 // timer. A second run changes nothing. It never names k3s to systemd.
@@ -64,7 +74,7 @@ func (h *host) installTimer(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for to, text := range map[string]string{timerUnit: timerText, serviceUnit: fmt.Sprintf(serviceText, h.node)} {
+	for to, text := range Units(program, h.node) {
 		if have, err := os.ReadFile(h.path(to)); err == nil && string(have) == text { // #nosec G304 -- a fixed path in the node's root
 			continue
 		}
@@ -166,12 +176,17 @@ func (h *host) newest(l []snapshot) string {
 	return ""
 }
 
-// annotate writes LoadedMark with the node's own kubectl: the timer has no
-// ServiceAccount.
+// annotate writes LoadedMark.
 func (h *host) annotate(ctx context.Context, fingerprint string) error {
-	_, stderr, err := run(ctx, h.root, k3s, "kubectl", "annotate", "node", h.node, "--overwrite", LoadedMark+"="+fingerprint)
+	_, err := h.kubectl(ctx, "annotate", "node", h.node, "--overwrite", LoadedMark+"="+fingerprint)
+	return err
+}
+
+// kubectl is the node's own kubectl: the timer has no ServiceAccount.
+func (h *host) kubectl(ctx context.Context, args ...string) ([]byte, error) {
+	out, stderr, err := run(ctx, h.root, k3s, append([]string{"kubectl"}, args...)...)
 	if err != nil {
-		return ops.Transient(fmt.Errorf("k3s kubectl annotate node: %w: %s", err, tail(stderr)))
+		return nil, ops.Transient(fmt.Errorf("k3s kubectl %s %s: %w: %s", args[0], args[1], err, tail(stderr)))
 	}
-	return nil
+	return out, nil
 }

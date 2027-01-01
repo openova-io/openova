@@ -1,12 +1,25 @@
-# The OpenTofu provider packages of this pack (SOV-342), one line each: the source,
-# the version .terraform.lock.hcl pins, and the digest of the package's OCI index
-# as `go run ./cmd/tofu-providers pack` (tools/guards) builds it from the
-# linux/amd64 zip registry.opentofu.org serves. The workflow mirror-tofu-providers
-# publishes each at ghcr.io/openova-io/tofu-providers/<namespace>/<type>:<version>;
+# The OpenTofu provider packages of this pack (SOV-342): for each a line with the source,
+# the version .terraform.lock.hcl pins, and the digest of the package's OCI index, and
+# below it one line per platform of a Sovereign's machines with the size and the SHA-256
+# of the zip its authors publish, as registry.opentofu.org gives them. Where they publish
+# none, the platform's line says `none` and the reason; the release names it.
+# `go run ./cmd/tofu-providers check` (tools/guards) holds the digest against the zips.
+# The workflow mirror-tofu-providers publishes each package for both platforms at
+# ghcr.io/openova-io/tofu-providers-2/<namespace>/<type>:<version>;
 # bash tools/guards/cmd/tofu-providers/write-list.sh writes the union of every
 # pack's list into the ConfigMap crossplane-system/opentofu-providers.
-registry.opentofu.org/hashicorp/aws 5.100.0 sha256:6aaa674b7445408860f52bb54a6a3a14177e4118fb0c1ff5740b6ae5e686e214
-registry.opentofu.org/hashicorp/random 3.9.1 sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e
-registry.opentofu.org/hashicorp/time 0.14.0 sha256:d41e7944a0ad1a3615282108801f87dc1a172175329aedb6d1f6afd587dffb55
-registry.opentofu.org/hashicorp/vault 5.14.0 sha256:e2cbee3942cfe103dc616242ea36a3b23415f03b6d2c701d172da119fb850295
-registry.opentofu.org/huaweicloud/huaweicloud 1.91.0 sha256:4a7387848bae87ce79424f047e141dda4cfd5e5ece639c0c23a6fdd4d46ae565
+registry.opentofu.org/hashicorp/aws 5.100.0 sha256:5554446238f4c43651b371403dc3bff5a952b2275413a0bec513d8ca07ce04e3
+  linux/amd64 153874047 sha256:9750423138bb01ecaa5cec1a6691664f7783d301fb1628d3b64a231b6b564e0e
+  linux/arm64 139816216 sha256:1a41f3ee26720fee7a9a0a361890632a1701b5dc1cf5355dc651ddbe115682ff
+registry.opentofu.org/hashicorp/random 3.9.1 sha256:4950624ed16c35479163f47c5765c4e6ad28016356e28c39edff03ce81099a88
+  linux/amd64 6528875 sha256:624fb6ed552abc34a5aaac41e76a373da65ac08e524b09b672f29c60e6ac896a
+  linux/arm64 5922309 sha256:09aaf19b0d22726d2378e0e89fbbefc183494d7bd585759d6c4e69ba50951a2f
+registry.opentofu.org/hashicorp/time 0.14.0 sha256:d398414c64554f12f696cb35733380b6a6fddf16b93705247d1379f1e2385a9e
+  linux/amd64 6381504 sha256:7d9726369f062243ffc474068f56cb315911250f73e03fa3d63833293e092d1a
+  linux/arm64 5796262 sha256:7d391e37de3043bc4aad2a51146154ac9a63022527524136880807cf8addc719
+registry.opentofu.org/hashicorp/vault 5.14.0 sha256:12939923e38bd2119bd7d99a4e88ab6e0409da32120c7ea32b7e553ca9b8ab2a
+  linux/amd64 15477751 sha256:53c6cf3081d56939a6e09732ac3ddcf4c4283258d6e969074ea31bce038776fe
+  linux/arm64 13890906 sha256:1ae8403af6c94029820da0ebbe778a5332b218309e97ad63d29b4c179d06f4c0
+registry.opentofu.org/huaweicloud/huaweicloud 1.91.0 sha256:0471c4b0edc0607d555f69ecce7ad4e4859ceeb6f13fce4513f9866506e6fe3d
+  linux/amd64 32371144 sha256:4d56e689b185aff7d7dae46fb793070d6745281d8350d51690fbbf2e5fbfc171
+  linux/arm64 28060185 sha256:f954f331ccde43ad9b697308e554112fe15ae547b5b02499d212496c1e9f1d79

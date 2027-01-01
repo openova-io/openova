@@ -105,7 +105,7 @@ jobs:
           set -euo pipefail
           build() {
             start="$(date +%s)"
-            docker buildx build --no-cache --pull --platform linux/amd64 \
+            docker buildx build --no-cache --pull --platform linux/amd64,linux/arm64 \
               --provenance=false --sbom=false \
               --file core/cmd/site-tunnel/Containerfile \
               --output "type=image,name=${IMAGE}:${TAG},push=$2,oci-mediatypes=true,rewrite-timestamp=true" \

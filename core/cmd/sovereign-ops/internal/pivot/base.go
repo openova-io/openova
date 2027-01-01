@@ -435,8 +435,9 @@ func (p *pivot) baseCommit(ctx context.Context) (string, map[string]string, erro
 	if err != nil {
 		return "", nil, err
 	}
+	moved := map[string][]string{}
 	for _, u := range units {
-		vars, err := p.unitInputs(ctx, in, u)
+		vars, notes, err := p.unitInputs(ctx, in, u)
 		if err != nil {
 			return "", nil, err
 		}
@@ -449,10 +450,11 @@ func (p *pivot) baseCommit(ctx context.Context) (string, map[string]string, erro
 			return "", nil, err
 		}
 		docs = append(docs, doc, uw)
+		moved[unitInputsName(u)+".yaml"] = notes
 	}
 	all := commitFiles(units)
 	var files []gitwrite.FileChange
-	var added []string
+	var added, notes []string
 	for i, f := range all {
 		if in.holdsSecret(docs[i]) {
 			return "", nil, fmt.Errorf("the file %s would hold the value of a secret variable", f)
@@ -466,6 +468,7 @@ func (p *pivot) baseCommit(ctx context.Context) (string, map[string]string, erro
 		}
 		files = append(files, gitwrite.FileChange{Path: root + f, Op: gitwrite.OpUpsert, Content: docs[i], IfMatch: gitwrite.AbsentSHA})
 		added = append(added, f)
+		notes = append(notes, moved[f]...)
 	}
 	kz, sha, err := w.Read(ctx, s, r, root+"kustomization.yaml")
 	if errors.Is(err, gitwrite.ErrNotFound) {
@@ -497,31 +500,37 @@ func (p *pivot) baseCommit(ctx context.Context) (string, map[string]string, erro
 	if len(added) == 0 {
 		return "listed " + what + " in kustomization.yaml in " + res.Commit, map[string]string{}, nil
 	}
-	return "committed " + strings.Join(added, ", ") + " in " + res.Commit, map[string]string{}, nil
+	return withNotes("committed "+strings.Join(added, ", ")+" in "+res.Commit, notes), map[string]string{}, nil
 }
 
 // unitInputs are the plain inputs of the bootstrap unit u: the variables the
 // parent ran it with, of the custody bundle, with the own key in the variables
 // that carry the cloud's key (placeKey). The unit reads its secret variables
 // from the base's secret inputs, so each must there hold the value the parent
-// ran the unit with.
-func (p *pivot) unitInputs(ctx context.Context, in *baseVars, u string) ([]byte, error) {
+// ran the unit with. The notes say of each project or region the unit gets in
+// place of another one.
+func (p *pivot) unitInputs(ctx context.Context, in *baseVars, u string) ([]byte, []string, error) {
 	raw, err := p.custodyFile(ctx, "tofu-state/"+u+"/tofu.auto.tfvars.json")
 	if err != nil {
-		return nil, fmt.Errorf("the variables of the bootstrap unit %s: %w", u, err)
+		return nil, nil, fmt.Errorf("the variables of the bootstrap unit %s: %w", u, err)
 	}
 	p.red.add(secretLeaves(raw)...)
 	module := filepath.Join(in.dir, "day2", u)
-	if raw, err = placeKey(ctx, p.firstPlace(in.dir, module), raw, p.boot, p.own); err != nil {
-		return nil, err
+	at, was := p.firstPlace(in.dir, module), raw
+	if raw, err = placeKey(ctx, at, was, p.boot, p.own); err != nil {
+		return nil, nil, err
+	}
+	notes, err := movedPlaces(at, u, was, raw)
+	if err != nil {
+		return nil, nil, err
 	}
 	sensitive, err := moduleVars(module)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var doc map[string]json.RawMessage
 	if json.Unmarshal(raw, &doc) != nil {
-		return nil, fmt.Errorf("the variables of the bootstrap unit %s are not a JSON object", u)
+		return nil, nil, fmt.Errorf("the variables of the bootstrap unit %s are not a JSON object", u)
 	}
 	plain := map[string]json.RawMessage{}
 	for k, v := range doc {
@@ -530,17 +539,17 @@ func (p *pivot) unitInputs(ctx context.Context, in *baseVars, u string) ([]byte,
 			continue
 		}
 		if !sameJSON(v, in.secretVars[k]) {
-			return nil, fmt.Errorf("the secret variable %s of the bootstrap unit %s is not the base's secret input %s: the unit reads its secrets from the Secret sovereign-base-secret-inputs", k, u, k)
+			return nil, nil, fmt.Errorf("the secret variable %s of the bootstrap unit %s is not the base's secret input %s: the unit reads its secrets from the Secret sovereign-base-secret-inputs", k, u, k)
 		}
 	}
 	out, err := json.Marshal(plain)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if in.holdsSecret(out) {
-		return nil, fmt.Errorf("a plain variable of the bootstrap unit %s holds the value of a secret one", u)
+		return nil, nil, fmt.Errorf("a plain variable of the bootstrap unit %s holds the value of a secret one", u)
 	}
-	return out, nil
+	return out, notes, nil
 }
 
 // sameJSON tells whether a and b are the same JSON value; an absent value is

@@ -270,6 +270,20 @@ that. An artifact without a source is
 refused by name before a request, unless the Sovereign's registry holds it. The hosts
 are fixed text in the network rules (`network-policies.closureEgress`).
 
+The copy holds the platform and the images of the capabilities that are switched on.
+The signed release says per image to which capabilities it belongs; slot 06a passes the
+switches as `closureCopy.capabilities`, and steps 3 and 11 hand them to the command
+(`--capabilities`). An image is left out only when the release names its capabilities and
+every one of them is `false`; an image without a capability, a switch with any other value
+and a capability the list does not name are copied, and the log names every image left out.
+The builder names a capability only for an image in the project of the release path, the
+one project the login of slot 06d may push into; every other image is always copied.
+The parent's registry keeps the whole release. A capability that is switched on later gets
+its images from slot 06d (`platform/capability-images`) before its workload starts: from
+the origin, or from the release's offline bundle where the Sovereign has none. The proof of
+step 11 over what runs does not read these switches: it takes the images of the Pods and
+workloads themselves.
+
 An image of another registry is copied for the platforms the nodes have. Step 3
 reads the operating system and architecture of every node of every region and hands
 the union to the copy (`--platforms`). A registry stores an index only when it holds
@@ -307,7 +321,7 @@ changes, step 3 stops when `closureCopy.version` is empty or is not the
 Only a delivery names another release, its own (`CANDIDATE`).
 
 Before it copies anything, step 3 checks that its image carries the command
-(`sovereign-ops closure-copy --help` lists `-whole-out`). An image that
+(`sovereign-ops closure-copy --help` lists `-capabilities`). An image that
 predates it stops the step with one sentence naming the image and
 what it lacks; nothing is copied or deleted, and the cutover stops at step 3.
 

@@ -116,7 +116,7 @@ release-flight.yaml timeout=12h
 # kit runs it as its last job, for the images it has just published. Its secrets: push-secrets.txt.
 warmup-bastion-harbor.yaml
 # Not an image: the OpenTofu provider packages the clouds' tofu-providers.txt files list, each pushed
-# only when its version is absent at the origin and never moved. The cutover of a Sovereign copies
+# only when it is absent at the origin; a published tag never moves. The cutover of a Sovereign copies
 # every one of them, so a listed package that is not published stops it. The job publish does not
 # run on a pull request; `run-push.sh -dispatch` publishes what is missing by hand.
 mirror-tofu-providers.yaml

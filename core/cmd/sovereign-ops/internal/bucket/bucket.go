@@ -1,5 +1,7 @@
 // Package bucket reads a region's object storage and proves that a backup in it
-// is whole. It lists and reads only: it has no call that writes or deletes.
+// is whole. A Reader lists and reads only. The one call that changes something
+// is Client.Delete, which takes the exact key of one object; the clean-up of the
+// etcd snapshots (package etcdsnapshotkey) is its one caller.
 //
 // Two backups are known, each with a checksum its own writer put into it:
 //
@@ -63,12 +65,12 @@ func (c *Client) List(ctx context.Context, prefix string) ([]Object, error) {
 		if token != "" {
 			q.Set("continuation-token", token)
 		}
-		body, err := c.send(ctx, "", q)
+		resp, err := c.send(ctx, http.MethodGet, "", q)
 		if err != nil {
 			return nil, fmt.Errorf("list %s: %w", prefix, err)
 		}
-		raw, err := io.ReadAll(io.LimitReader(body, maxList+1))
-		_ = body.Close()
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxList+1))
+		_ = resp.Body.Close()
 		if err != nil {
 			return nil, ops.Transient(fmt.Errorf("list %s: %w", prefix, err))
 		}
@@ -100,11 +102,36 @@ func (c *Client) List(ctx context.Context, prefix string) ([]Object, error) {
 
 // Open reads the object key; the caller closes it.
 func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, error) {
-	body, err := c.send(ctx, key, nil)
+	resp, err := c.send(ctx, http.MethodGet, key, nil)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", key, err)
 	}
-	return body, nil
+	return resp.Body, nil
+}
+
+// Header reads what the storage says of the object key, with the notes its
+// writer gave it (X-Amz-Meta-...).
+func (c *Client) Header(ctx context.Context, key string) (http.Header, error) {
+	resp, err := c.send(ctx, http.MethodHead, key, nil)
+	if err != nil {
+		return nil, fmt.Errorf("look at %s: %w", key, err)
+	}
+	_ = resp.Body.Close()
+	return resp.Header, nil
+}
+
+// Delete deletes the one object key. It is never a prefix: a folder, which ends
+// with a slash, and no key at all are refused.
+func (c *Client) Delete(ctx context.Context, key string) error {
+	if key == "" || strings.HasSuffix(key, "/") {
+		return fmt.Errorf("delete %q: that is no object", key)
+	}
+	resp, err := c.send(ctx, http.MethodDelete, key, nil)
+	if err != nil {
+		return fmt.Errorf("delete %s: %w", key, err)
+	}
+	_ = resp.Body.Close()
+	return nil
 }
 
 // escape writes s as the signature of version 4 wants it.
@@ -112,7 +139,7 @@ func escape(s string) string {
 	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 }
 
-func (c *Client) send(ctx context.Context, key string, query url.Values) (io.ReadCloser, error) {
+func (c *Client) send(ctx context.Context, method, key string, query url.Values) (*http.Response, error) {
 	base, err := url.Parse(strings.TrimRight(c.Endpoint, "/"))
 	if err != nil || base.Scheme != "https" || base.Host == "" {
 		return nil, errors.New("the bucket's endpoint is not an https address")
@@ -138,20 +165,20 @@ func (c *Client) send(ctx context.Context, key string, query url.Values) (io.Rea
 	if canonicalQuery != "" {
 		address += "?" + canonicalQuery
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	req, err := http.NewRequestWithContext(ctx, method, address, nil)
 	if err != nil {
 		return nil, errors.New("the bucket's address is not valid")
 	}
 	c.sign(req, path, canonicalQuery)
 	hc := *c.HTTP
-	// The signed read goes to the endpoint, or nowhere.
+	// The signed call goes to the endpoint, or nowhere.
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, ops.Transient(fmt.Errorf("the object storage did not answer: %w", err))
 	}
-	if resp.StatusCode == http.StatusOK {
-		return resp.Body, nil
+	if resp.StatusCode == http.StatusOK || method == http.MethodDelete && resp.StatusCode == http.StatusNoContent {
+		return resp, nil
 	}
 	_ = resp.Body.Close()
 	err = fmt.Errorf("the object storage answered HTTP %d", resp.StatusCode)
@@ -161,7 +188,7 @@ func (c *Client) send(ctx context.Context, key string, query url.Values) (io.Rea
 	return nil, err
 }
 
-// sign adds the signature (version 4) of a read with an empty body.
+// sign adds the signature (version 4) of a call with an empty body.
 func (c *Client) sign(req *http.Request, path, query string) {
 	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 	mac := func(key []byte, s string) []byte {
