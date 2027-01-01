@@ -306,12 +306,12 @@ spec:
   # ACC-107 decision A7: the gate guacamole passes the person's ID token to
   # the broker as the bearer, and the broker verifies it on every call instead
   # of trusting an identity header. The chart has no per-instance flag for it,
-  # so this patch adds the flags to that instance's Deployment alone; the test
+  # so this patch adds the flag to that instance's Deployment alone; the test
   # op refuses the patch when container 0 is not oauth2-proxy. The token lives
-  # 900 s (instances.yaml); --cookie-refresh=5m renews it at a third of that:
+  # 900 s and every gate renews it after 5 minutes (instances.yaml):
   # the page reopens its stream each minute, so the token passed is at most
   # about 6 minutes old, and a failed renewal has 9 more to succeed. The
-  # regional gates take the same flags (ACC-250): oidc-gate-guacamole-region
+  # regional gates take the same flag (ACC-250): oidc-gate-guacamole-region
   # for this region's host and oidc-gate-guacamole-region-<id> for each other
   # region's; the name is a pattern, whose -region part matches no Deployment
   # while those gates are off.
@@ -330,6 +330,3 @@ spec:
               - op: add
                 path: /spec/template/spec/containers/0/args/-
                 value: --pass-authorization-header=true
-              - op: add
-                path: /spec/template/spec/containers/0/args/-
-                value: --cookie-refresh=5m

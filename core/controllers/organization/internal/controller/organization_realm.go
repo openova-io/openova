@@ -704,6 +704,13 @@ func (l *LiveOrganizationRealms) brokerEndpoint(slug string) string {
 func (p *realmPass) brokerClient(ctx context.Context) error {
 	base, tok := url.PathEscape(p.sovereign.realm), p.sovereignTok
 	id := brokerClientID(p.want.Slug)
+	// Who signs out at the Sovereign, or is signed out there, is signed out in
+	// this realm and in its applications. Keycloak makes this call to itself, so
+	// it takes the address inside the cluster. The call names the person and not
+	// one session of theirs: when a person's sessions are all ended at once,
+	// Keycloak (26.3.3) calls for the first alone. A browser that is still signed
+	// in at the Sovereign comes back without a question.
+	signOut := p.sovereign.addr + "/realms/" + url.PathEscape(p.want.Slug) + "/protocol/openid-connect/logout/backchannel-logout"
 	want := map[string]any{
 		"clientId":                  id,
 		"name":                      "Sign-in of Organization " + p.want.Slug,
@@ -718,8 +725,10 @@ func (p *realmPass) brokerClient(ctx context.Context) error {
 		"fullScopeAllowed":          false,
 		"redirectUris":              []any{p.brokerEndpoint(p.want.Slug)},
 		"attributes": map[string]any{
-			"post.logout.redirect.uris": p.brokerEndpoint(p.want.Slug) + "/logout_response",
-			organizationAttribute:       p.want.Slug,
+			"post.logout.redirect.uris":           p.brokerEndpoint(p.want.Slug) + "/logout_response",
+			"backchannel.logout.url":              signOut,
+			"backchannel.logout.session.required": "false",
+			organizationAttribute:                 p.want.Slug,
 		},
 	}
 	client, changed, err := p.sovereign.ensureClient(ctx, tok, base, want, func(have map[string]any) error {

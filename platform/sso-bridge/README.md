@@ -111,7 +111,7 @@ The ConfigMap is a request; the bridge decides:
   | `webOrigins` | exact https origins (below) |
   | `defaultClientScopes`, `optionalClientScopes` | the scopes that every realm has: `acr`, `address`, `basic`, `email`, `groups`, `microprofile-jwt`, `offline_access`, `openid`, `org`, `organization`, `phone`, `profile`, `roles`, `web-origins` |
   | `protocolMappers` | `oidc-audience-mapper` alone; the audience is the client itself (`included.client.audience`) or the name of another application (`included.custom.audience`, a DNS label), never a client of Keycloak or of the platform |
-  | `attributes` | `access.token.lifespan` (seconds), `access.token.signed.response.alg` (RS, PS or ES), `pkce.code.challenge.method` (`S256`), `post.logout.redirect.uris` (`+` or exact https addresses), `backchannel.logout.url` (an exact https address) |
+  | `attributes` | `access.token.lifespan` (seconds; above 900 it becomes 900), `access.token.signed.response.alg` (RS, PS or ES), `pkce.code.challenge.method` (`S256`), `post.logout.redirect.uris` (`+` or exact https addresses), `backchannel.logout.url` (`http://<service>.<namespace>.svc.cluster.local[:port]/<path>`, a Service of the Organization's own namespace) |
 
   The bridge does not compare a redirect host with the Organization's host names:
   an application may have a domain of its own, and the sign-in of a browser
@@ -119,6 +119,15 @@ The ConfigMap is a request; the bridge decides:
 - In that realm the bridge states every other grant as closed (direct, implicit,
   service account, authorization services, device, CIBA, token exchange) on every
   tick, so that one set in Keycloak does not stay.
+- A client that exists gets, on every tick, the settings a new one would get:
+  its default client scopes, and so the claims of its tokens, are those of
+  `data.client.json` (a scope added in Keycloak by hand goes, but `basic`; a
+  registration without `defaultClientScopes` leaves them). No token lives longer
+  than 900 seconds, whatever the registration asks for.
+- Keycloak tells an application of a sign-out at an address inside the cluster
+  only (`backchannel.logout.url`): a public address is refused, and one that an
+  older client still holds is removed. An application without such an address
+  learns of a sign-out when it renews its token, at the latest when that ends.
 - Every client of a registration, in any realm, has a narrow scope: the bridge
   writes `fullScopeAllowed: false` when it creates, adopts and updates the client,
   on every tick. `data.client.json` may leave the field out or state it as
