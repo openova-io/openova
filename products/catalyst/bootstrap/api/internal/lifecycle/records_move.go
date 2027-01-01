@@ -414,6 +414,7 @@ func (m *RecordsMove) Import(w http.ResponseWriter, r *http.Request) {
 			fresh = append(fresh, rec)
 			continue
 		}
+		held.Record.Custody.CredentialFreedAt = nil                   // written here after an import (Decommissioned); no bundle carries it
 		held.Record.Custody.ToRemove, rec.Custody.ToRemove = nil, nil // each parent's own note, no content of the record
 		a, errA := json.Marshal(held.Record)
 		c, errC := json.Marshal(rec)

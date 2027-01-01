@@ -438,7 +438,9 @@ func TestRender_PlanQuotaGolden(t *testing.T) {
 			if !bytes.Equal(out[copied], out[apps]) || !bytes.Equal(out[platform], capped[platform]) {
 				t.Errorf("plan %s mode %s: %s is not the apps storage quota, or %s is not the capped one", plan, mode, copied, platform)
 			}
-			golden := map[string]bool{copied: true, platform: true}
+			// The agent Pods' ceiling follows the plan (CTL-826):
+			// TestAgentCeiling_FiguresPerPlan holds its figures.
+			golden := map[string]bool{copied: true, platform: true, "vcluster/" + agentCeilingDoc: true}
 			for _, f := range planQuotaGoldenFiles[mode] {
 				golden[f] = true
 			}

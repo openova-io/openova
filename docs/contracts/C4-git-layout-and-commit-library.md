@@ -107,7 +107,7 @@ type Writer interface {
 
 // Scope binds a robot identity to the path prefixes it may write.
 type Scope struct {
-	Name     string   // "fleet-intent", "fleet-evidence", "org-intent", "catalog", "fleet-rendered", "org-rendered", "cluster-rendered", "region-platform"
+	Name     string   // "fleet-intent", "fleet-evidence", "org-intent", "catalog", "fleet-rendered", "org-rendered", "cluster-rendered", "region-platform", "continuum-fleet", "continuum-org"
 	Robot    string   // Gitea user whose token is used and who is the committer
 	Prefixes []string // a Change may only touch paths under one of these; "" allows every path
 }
@@ -119,11 +119,16 @@ func Catalog() Scope                           // robot "catalyst-fleet-bot", pr
 func FleetRendered(sovereignFQDN string) Scope // robot SharedRobot, prefixes "clusters/<fqdn>/regions/", "clusters/<fqdn>/continuum/"  (CTL-260)
 func OrgRendered() Scope                       // robot SharedRobot, prefixes "regions/", "vcluster/", "continuum/"  (CTL-260)
 func ClusterRendered(folder, name string, clusters []string) Scope // robot SharedRobot, prefix "clusters/<cluster>/<folder>/<name>/" per cluster  (CTL-260)
+func ContinuumFleet(sovereignFQDN string) Scope // robot ContinuumRobot, the prefixes of FleetRendered  (CTL-638)
+func ContinuumOrg() Scope                       // robot ContinuumRobot, prefixes "regions/", "continuum/"  (CTL-638)
 func Summary(text string) string               // the first line of text, cut to 72 characters
 func Check(c Change) error                     // what Commit refuses before any network call (items 4 to 6); for test doubles
 
 // SharedRobot names the identity behind the token the controllers use today (CATALYST_GITEA_TOKEN).
 const SharedRobot = "catalyst-shared"
+
+// ContinuumRobot is the robot of Continuum on the writer region's Git server.  (CTL-638)
+const ContinuumRobot = "catalyst-continuum-bot"
 
 // TokenSource returns the access token of a robot.
 type TokenSource interface {
@@ -133,6 +138,10 @@ type TokenSource interface {
 // SharedTokenSource returns the same token for every robot. With it, the committer
 // of every commit is SharedRobot whatever Scope.Robot says. Used until CTL-126.
 func SharedTokenSource(token string) TokenSource
+
+// RobotTokenFile returns the token of one robot from a mounted file, read for each
+// request, and an error for every other robot.  (CTL-638)
+func RobotTokenFile(robot, path string) TokenSource
 
 type Config struct {
 	BaseURL     string        // Gitea base URL, in-cluster; required
@@ -188,6 +197,16 @@ hosts)` covers the per-Environment repository `<org><suffix>` of the environment
 `<org>/<app>`, whose files the application-controller only deletes. The organization-controller
 commits the placeholder `intent/.keep.yaml` with `OrgIntent(slug)`.
 
+Continuum's scopes (CTL-638): Continuum of every region commits as its own robot
+`catalyst-continuum-bot`, through `ContinuumFleet(fqdn)` in the fleet repository and
+`ContinuumOrg()` in an Organization repository, with `RobotTokenFile`. The robot is a
+restricted user of the writer region's Git server, without administrator rights. The hook of
+the platform chart creates it and mints its token (scope `write:repository`) into the key
+`continuum-token` of `catalyst-system/catalyst-gitea-token`. Before the token it gives the
+robot write access to the fleet repository and to each `<slug>/catalyst-tenant` that is there;
+the organization-controller gives it for those made later. The Sovereign's API copies that key
+alone to each region that is not the writer.
+
 Semantics:
 
 1. **Atomic.** One call to `POST /api/v1/repos/{owner}/{repo}/contents` with a `files` array (`operation` `create`, `update` or `delete`; `path`; base64 `content`; `sha`). The library reads each file's current blob SHA first to choose `create` or `update`. If the spike CTL-050 shows that this call is not all-or-nothing, the library uses the Git data sequence of `commitOnceGitData` in `core/services/provisioning/github/client.go` behind the same interface.
@@ -233,6 +252,7 @@ clusters/<sovereign-fqdn>/
 │   ├── settings/platform-values.yaml     ConfigMap catalyst-platform-settings, namespace flux-system  (CTL-220)
 │   ├── settings/console-sidebar.yaml     the ConfigMap the sidebar route writes today                  (CTL-222)
 │   ├── platform/placement.yaml           ConfigMap platform-placement, namespace flux-system           (CTL-174)
+│   ├── platform/applications/<name>.yaml one spine Application (apps.openova.io/v1), namespace catalyst (CTL-650)
 │   ├── schedules/<namespace>/<name>.yaml one CronJob per ad-hoc schedule                               (CTL-224)
 │   ├── catalog/                          reserved: catalogue choices (spec.catalog of the Sovereign)
 │   ├── commerce/                         reserved: the billing module
@@ -269,6 +289,8 @@ Other names map onto the one function: `sovereign-root` is modules `root` and `i
 Policy files (CMP-071). Package `compliance` of catalyst-api is the one writer of `platform/policy/**` in every region folder, through `RegionPlatform(fqdn, ["policy"], every region)`. `Regions` lists the region folders and refuses a Sovereign with none. `WriteAll` writes one relative path below `platform/policy/` into every region in one commit through `WriteAllRegions` (a nil content deletes it in every region), and refuses a `kustomization.yaml`. `Serialize` adds the label `app.kubernetes.io/managed-by: flux` and the annotations `catalyst.openova.io/change-id` and `kustomize.toolkit.fluxcd.io/substitute: disabled`: the region Kustomization substitutes variables, and no text of a policy file is read as one. It removes `kustomize.toolkit.fluxcd.io/ssa`, so a file it gives replaces the object in the cluster. `EnsurePolicyFiles` aligns the regions in one commit, `Via: controller`, summary `Align policy files across regions`: the reference region is the first region by name whose folder holds `policy-values.yaml` (the first region when none does, and then the empty document, `values.yaml: "{}\n"`, is written to every region with `kustomize.toolkit.fluxcd.io/ssa: IfNotPresent`: Flux creates it where the cluster has no `compliance-policy-values` and never replaces one, such as the local provider pack's document `clusters/_template/providers/local/kit/policy-values.yaml`, which the kit applies at boot and renders once the same way); each file of the reference that another region lacks or holds with other content is written there from the reference, with compare-and-swap on that region's copy. It deletes nothing, and no difference makes no commit. catalyst-api runs it once at start-up; a failure is logged and never stops the API.
 
 Platform placement (CTL-174). The placement of every Application a platform chart seeds (label `apps.openova.io/bootstrap-owned: "true"`) lives in one file of the writer-only intent, `clusters/<fqdn>/intent/platform/placement.yaml`, written by package `intent` of catalyst-api with `FleetIntent(fqdn)`: ConfigMap `platform-placement` in `flux-system`, labelled `reconcile.fluxcd.io/watch: Enabled`, with one key per bootstrap-kit slot whose chart seeds an Application, `<HelmRelease name>.yaml`, holding `bootstrapOwned: {intent: {placement, regions}}`. Each of those slots reads its key through `valuesFrom` with `optional: true` (a follower region has no such ConfigMap: spike CTL-170 found no reader of a follower's chart-seeded Application, so one file in the writer region is enough and no per-region scope exists), and helm-controller re-renders a slot when the ConfigMap changes. Flux fails a release whose `valuesKey` is missing from an existing ConfigMap, so every key is always present and none is ever deleted: `ExportPlacement` runs at start-up, after the adoption of the Organizations, `Via: controller`, summary `Export platform placement`. It takes the slots and their keys from the HelmReleases of the cache whose `valuesFrom` names the ConfigMap (no list of slots is kept in code), and adds each missing key from the live Application that HelmRelease renders (`spec.helmRelease`; the empty intent when none runs); it never changes a present key. The update route commits a new placement to the key that the Application's HelmRelease reads, alone (`UpdatePlacement`, summary `Place <HelmRelease name>`), and never writes the Application in the cluster; a field the chart renders, or a placement of an Application whose HelmRelease reads no key, is refused with `409 managed-by-git`.
+
+Platform Applications (CTL-650). The disaster-recovery-capable spine of a Sovereign (OpenBao, Keycloak, Harbor and Gitea; label `catalyst.openova.io/spine: "true"`, `spec.bootstrap: true`, no `apps.openova.io/bootstrap-owned` label) has one file per Application, `clusters/<fqdn>/intent/platform/applications/<name>.yaml`, written by package `intent` of catalyst-api with `FleetIntent(fqdn)` and applied by the Kustomization `sovereign-intent` of the writer region; the directory has no `kustomization.yaml` (rule 9). A file holds apiVersion, kind, name, namespace, labels, annotations and spec, and never an owner reference: Git does not know the UID of the Environment, the labels tie the entry to it, and Flux's prune removes the object with its file. The Sovereign's own API registers the entries (`CommitPlatformApplications`) once its informer caches are synced and its control plane is committed, and again on each event of a HelmRelease: for each member whose HelmRelease is in the cache it records the live Application as it runs, or the rendered entry when none runs. The registration is create-if-absent (`Via: controller`, `IfMatch: absent`): it never overwrites a file, and a conflict commits nothing and is no error. Each name is registered once per process, so an entry the DELETE route removed stays removed until the API restarts; then it is registered again when its HelmRelease still runs. The Application routes commit the same file; an entry without a file is adopted first, and a chart-seeded Application never is.
 
 Environment files (CTL-182, ADR-0039). Environment objects have one writer: Flux applies them from `clusters/<fqdn>/intent/environments/<name>.yaml`, and only package `intent` of catalyst-api writes those files, with `FleetIntent(fqdn)`; no controller, no other API and no parent Sovereign writes an Environment object. A file carries no owner reference. catalyst-api commits the Environment `<slug>-<envType>` of an Organization (`CommitOrganizationEnvironment`, summary `Create Environment <name>`) when its informer shows the Organization's vCluster ready (condition `Ready` `True`, or `False` with reason `ProvisioningIncomplete`), only when neither the file nor the object exists, and never rewrites it. These commits are `Via: controller` with `IfMatch: absent`. At start-up it commits the Sovereign's own control-plane Organization and Environment (`CommitControlPlane`, summary `Commit the control-plane Organization and Environment`), each only when its file is absent, and then adopts every live Environment without a file (`AdoptEnvironments`, summary `Adopt existing Environments`), the file holding the live spec. The commit that deletes the file of an Organization deletes the files of its Environments (named `<slug>-…`, with `spec.organizationRef` the Organization) in the same commit.
 

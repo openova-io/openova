@@ -58,8 +58,19 @@ func TestAgentPodIsMeteredForItsOrganization(t *testing.T) {
 	c := &PlatformCollector{Repo: repo, Metrics: metrics.New(), Now: func() time.Time { return now }}
 	c.SetOverheadOrg("sov")
 	c.ObserveNamespace(orgNamespace("acme"))
+	c.ObserveRelease(helmRelease("bp-agenity", "bp-agenity", "bp-agenity_apps_StatefulSet", "bp-agenity-pods_apps_Deployment"))
+	c.ObserveRelease(helmRelease("bp-keycloak", "bp-keycloak", "bp-keycloak_apps_StatefulSet"))
+	owners := map[string]string{
+		"agent-workspace": "apps/v1/StatefulSet/bp-agenity",
+		"agent-spawner":   "apps/v1/ReplicaSet/bp-agenity-pods-6f7d",
+		"keycloak":        "apps/v1/StatefulSet/bp-keycloak",
+	}
 	for _, p := range pods {
-		c.ObservePod(labelled(testPod("acme", p.Name, p.Name, created, "500m", "1Gi"), p.Labels))
+		pod := labelled(testPod("acme", p.Name, p.Name, created, "500m", "1Gi"), p.Labels)
+		if owner := owners[p.Name]; owner != "" {
+			ownedBy(pod, owner)
+		}
+		c.ObservePod(pod)
 	}
 	if _, err := c.EmitOrg(context.Background(), "acme"); err != nil {
 		t.Fatal(err)

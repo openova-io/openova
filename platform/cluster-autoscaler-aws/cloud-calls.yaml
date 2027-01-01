@@ -1,0 +1,44 @@
+# The cloud calls of the pinned node autoscaler, read in the source of its AWS
+# provider at the version below. The control plane's role holds the calls marked
+# granted and no other (infra/providers/aws/day2/nodepool/scaling.tf), so a
+# version that makes another call is refused by the cloud: its autoscaler then
+# ends at its start or never moves a pool.
+#
+# The test TestAwsAutoscalerCloudCallsWereReadForThisVersion
+# (tests/e2e/bootstrap-kit/aws_storage_cloud_controller_test.go) turns red when
+# the chart runs another image than the one below, and when the calls marked
+# granted differ from the policy of the module. For a new version: read
+# cluster-autoscaler/cloudprovider/aws at its tag, correct the list, and write
+# the new image here last.
+image: "registry.k8s.io/autoscaling/cluster-autoscaler:v1.35.3@sha256:d45370bcadf7ae5e7a52281ccd79f7c0a72d0cf983b036bdc4f1afb2c34eebe3"
+calls:
+  - call: autoscaling:DescribeAutoScalingGroups
+    granted: true
+    when: every pass, to find the groups by their tags and to read their size and machines
+  - call: autoscaling:DescribeScalingActivities
+    granted: true
+    when: a group wants more machines than it has, to learn that the cloud refused one
+  - call: autoscaling:SetDesiredCapacity
+    granted: true
+    when: a pool grows, or an addition that never came is taken back
+  - call: autoscaling:TerminateInstanceInAutoScalingGroup
+    granted: true
+    when: a pool shrinks, for the one machine that was drained
+  - call: ec2:DescribeInstanceTypes
+    granted: true
+    when: at its start, for the size of every machine type of the region
+  - call: autoscaling:DescribeLaunchConfigurations
+    granted: false
+    when: only for a group made from a launch configuration; the pools use a launch template
+  - call: ec2:DescribeLaunchTemplateVersions
+    granted: false
+    when: only for a group that does not name its machine type itself; the pools name it
+  - call: ec2:DescribeImages
+    granted: false
+    when: only for a group that is described by requirements instead of a machine type
+  - call: ec2:GetInstanceTypesFromInstanceRequirements
+    granted: false
+    when: only for a group that is described by requirements instead of a machine type
+  - call: eks:DescribeNodegroup
+    granted: false
+    when: only for the node groups of the cloud's own managed clusters, known by their labels

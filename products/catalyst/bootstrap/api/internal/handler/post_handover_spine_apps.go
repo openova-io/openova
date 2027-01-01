@@ -1,27 +1,17 @@
-// post_handover_spine_apps.go — the SPINE Application-CR PRODUCER seam
-// (#4212 Seam 3, folds #3829; #3969 placement.targets[] rides on it).
+// post_handover_spine_apps.go: the Applications of the bootstrap spine (#4212
+// Seam 3, folds #3829; #3969 placement.targets[] rides on it).
 //
-// THE BREAK THIS CLOSES. The object-model/DR backbone is keyed off the
-// Application CR: the application-controller's Reconcile fan-out resolves
-// the Blueprint topology, and — for any DR-capable Application — mints one
-// `Continuum.dr.openova.io` CR per app (core/controllers/application/
-// internal/controller/continuum.go reconcileContinuumCR). But the
-// bootstrap SPINE (openbao / keycloak / harbor / gitea) installs as bare
-// Flux HelmReleases with NO companion Application CR — the ONLY producer of
-// Application CRs today is the signup / Org-install path (applications.go
-// installApplicationCore). So the spine never entered the reconcile fan-out
-// and `kubectl get applications.apps.openova.io -A` listed only Org / signup
-// apps + the shared-pg CNPG pairs — never the DR-capable spine. The
-// continuum-controller therefore had nothing to drive for the spine, and
-// `kubectl get continuums.dr.openova.io -A` carried no spine row.
+// The object model and the DR backbone are keyed off the Application CR: the
+// application-controller resolves the Blueprint topology and mints one
+// `Continuum.dr.openova.io` CR per DR-capable Application (core/controllers/
+// application/internal/controller/continuum.go reconcileContinuumCR). The spine
+// (openbao / keycloak / harbor / gitea) installs as bare Flux HelmReleases, so
+// it needs an Application of its own to enter that fan-out.
 //
-// This hook is that producer. After Phase-1 reaches OutcomeReady it, for
-// each DR-capable spine HelmRelease present on the Sovereign:
-//  1. composes one idempotent Application CR (spec.blueprintRef → the spine
-//     Blueprint, spec.environmentRef → the Sovereign control-plane env,
-//     spec.regions[] → the deployment's declared regions),
-//  2. SERVER-SIDE APPLIES it onto the Sovereign cluster via the kubeconfig
-//     the cloud-init posted back.
+// This file renders those entries (PlatformApplications); it writes nothing.
+// The Sovereign's own API commits each to its fleet repository once its
+// HelmRelease is present, and Flux applies the file (CTL-650, ADR-0021 C1:
+// cmd/api platform_applications_wire.go, intent.CommitPlatformApplications).
 //
 // ADOPT, never roll (Invariant #3). The CR carries a
 // `catalyst.openova.io/adopts-helmrelease` label naming the EXISTING spine
@@ -36,39 +26,18 @@
 // the continuum-controller / continuum.go DefaultContinuumLeaseKind) —
 // lighting Healthy + lease-holder status WITHOUT arming unattended
 // switchover.
-//
-// Idempotent + retrying: re-running on an already-enrolled Sovereign is a
-// no-op server-side-apply merge. The Application CRD ships via the catalyst
-// chart (slot 0) and is present the moment catalyst-api is up, but the apply
-// retries until it registers (bounded).
-// Failures log + emit an SSE warn but never fail the handover (spine
-// enrollment is a day-2 object-model surface, not on the bootstrap critical
-// path).
-//
-// Run on a background goroutine from runPhase1Watch's OutcomeReady terminal
-// block (phase1_watch.go) + the converged-late path (phase1_converged_late.go),
-// alongside runPostHandoverStateDelivery.
 package handler
 
 import (
-	"context"
 	"fmt"
-	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
-	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/dynamic"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -169,340 +138,6 @@ const spineApplicationNamespace = "catalyst"
 
 // ApplicationGVR is declared in applications.go; reused here.
 
-const (
-	// spineApplyFieldManager — distinct field manager so a re-run
-	// server-side-apply cleanly owns + merges the same fields without
-	// fighting any other writer.
-	spineApplyFieldManager = "catalyst-api/spine-application-producer"
-	// spineApplyMaxWait — total budget waiting for the Application CRD to
-	// register + the spine HRs to appear. The Application CRD ships with
-	// catalyst (present immediately), but the spine HRs may still be
-	// reconciling at first OutcomeReady; generous since this is off the
-	// bootstrap critical path.
-	spineApplyMaxWait = 15 * time.Minute
-	spineApplyPoll    = 30 * time.Second
-)
-
-// shouldStartupSpineReconcile reports whether a rehydrated deployment needs
-// the spine Application-CR producer kicked at catalyst-api startup — the
-// level-triggered sibling of shouldStartupClusterMeshReconcile (#3241) and
-// lateHandoverDue (#3319).
-//
-// THE GAP THIS CLOSES (#4212). runPostHandoverSpineApplications is wired ONLY
-// into the Phase-1 OutcomeReady terminal block (phase1_watch.go) + the
-// converged-late rescue (phase1_converged_late.go) — both ONE-SHOT, fired
-// once as a deployment first reaches handover. A Sovereign that handed over
-// BEFORE this producer shipped (or before a catalyst-api roll that carries a
-// later spine roster) therefore never enrolls its spine into the object
-// model: `kubectl get applications.apps.openova.io -n catalyst` is empty,
-// the DR-capable spine mints NO Continuum CR, and the seam stays inert with
-// no path to heal short of a fresh prov. Live-confirmed on omantel.biz (dep
-// 4635277cae4ffed9, 2026-06-26): the chart-templated bootstrap-owned spine
-// CRs (singleton, adopt-only) are present but the multi-region `spine-*`
-// producer CRs are absent, so `kubectl get continuums.dr.openova.io -A`
-// carries no spine row.
-//
-// The fix mirrors the ClusterMesh-reconcile heal: re-run the idempotent
-// producer at startup for any ready, handed-over deployment whose primary
-// kubeconfig is still readable on the PVC. Every step of the producer is a
-// force:true server-side-apply (CREATE-or-MERGE), so a re-run on an
-// already-enrolled Sovereign is a no-op merge — and one that handed over
-// pre-producer enrolls zero-touch on the next mothership roll. Status=ready
-// AND Result.HandoverFiredAt!=nil is the same "cleanly handed over" idiom the
-// handover-export resume gate uses (deployments.go). Mothership-self records
-// (no SovereignFQDN, no regions) and unresolvable-kubeconfig records are
-// warn-and-skipped so the loop never spins a budget on a lost file.
-func (h *Handler) shouldStartupSpineReconcile(dep *Deployment) bool {
-	dep.mu.Lock()
-	status := dep.Status
-	fired := dep.Result != nil && dep.Result.HandoverFiredAt != nil
-	regionCount := len(dep.Request.Regions)
-	if regionCount == 0 && strings.TrimSpace(dep.Request.Region) != "" {
-		regionCount = 1
-	}
-	dep.mu.Unlock()
-	if status != "ready" || !fired {
-		return false
-	}
-	if regionCount == 0 {
-		// Mothership-self / record with no declared regions — nothing to
-		// enroll a DR-capable spine over.
-		return false
-	}
-	if _, ok := h.resolvePrimaryKubeconfigPath(dep); !ok {
-		h.log.Warn("spine-apps: ready record has no resolvable kubeconfig; skipping startup enrollment",
-			"id", dep.ID)
-		return false
-	}
-	return true
-}
-
-// runPostHandoverSpineApplications enrolls every DR-capable bootstrap-spine
-// HelmRelease into the object model by stamping one idempotent Application
-// CR each. See file header.
-func (h *Handler) runPostHandoverSpineApplications(dep *Deployment) {
-	defer func() {
-		if r := recover(); r != nil {
-			h.log.Error("spine-apps: panic recovered", "id", dep.ID, "panic", r)
-		}
-	}()
-
-	if h.kubeconfigsDir == "" {
-		h.log.Warn("spine-apps: kubeconfigsDir unset; skipping", "id", dep.ID)
-		return
-	}
-
-	// Build the dynamic client from the posted-back kubeconfig.
-	kcPath := filepath.Join(h.kubeconfigsDir, dep.ID+".yaml")
-	kcRaw, err := os.ReadFile(kcPath)
-	if err != nil {
-		h.log.Warn("spine-apps: read kubeconfig failed; skipping", "id", dep.ID, "path", kcPath, "err", err)
-		return
-	}
-	cfg, err := kubeconfigrules.RESTConfig(kcRaw)
-	if err != nil {
-		h.log.Warn("spine-apps: parse kubeconfig failed", "id", dep.ID, "err", err)
-		return
-	}
-	cfg.Timeout = 30 * time.Second
-	dyn, err := dynamic.NewForConfig(cfg)
-	if err != nil {
-		h.log.Warn("spine-apps: build dynamic client failed", "id", dep.ID, "err", err)
-		return
-	}
-
-	// Compose the deployment-derived fields shared by every spine CR.
-	envRef := spineEnvironmentRef(dep)
-	orgRef := spineOrganizationSlug(dep)
-	regions := spineRegions(dep)
-	if len(regions) == 0 {
-		h.log.Warn("spine-apps: deployment carries no regions; skipping (spec.regions[] is required)", "id", dep.ID)
-		return
-	}
-	ownerLabels := spineOwnerLabels(dep)
-
-	enrolled := h.enrollSpineUntilOwned(dyn, dep, envRef, orgRef, regions, ownerLabels)
-	if enrolled == 0 {
-		dep.recordEvent(provisioner.Event{
-			Time:    time.Now().UTC().Format(time.RFC3339),
-			Phase:   "post-handover",
-			Level:   "warn",
-			Message: "Spine object-model enrollment: no DR-capable spine HelmRelease (openbao/keycloak/harbor/gitea) was present after budget; no spine Application CR could be stamped. The object model will pick them up on the next reconcile once they install.",
-		})
-		return
-	}
-
-	h.log.Info("spine-apps: enrolled DR-capable spine into the object model",
-		"id", dep.ID, "enrolled", enrolled)
-	dep.recordEvent(provisioner.Event{
-		Time:  time.Now().UTC().Format(time.RFC3339),
-		Phase: "post-handover",
-		Level: "info",
-		Message: fmt.Sprintf(
-			"Spine object-model enrollment: stamped %d idempotent Application CR(s) over the DR-capable bootstrap spine (openbao/keycloak/harbor/gitea). Each enters the application-controller reconcile fan-out, which mints its Continuum DR contract — without re-rendering or rolling the healthy spine pod (adopt, not roll; #3829/#4212).",
-			enrolled),
-	})
-}
-
-// enrollSpineUntilOwned enrolls the present spine HelmReleases of the cluster
-// of dyn until every one has its Application CR, owned by the control-plane
-// Environment envRef, or until spineApplyMaxWait ends; it returns how many it
-// enrolled on its last pass. The Application CRD ships with catalyst (present
-// immediately); the spine HRs may still be reconciling at first OutcomeReady.
-//
-// The application-controller resolves spec.environmentRef → Environment →
-// spec.organizationRef → Organization and holds an Application at Pending
-// (ReasonEnvironmentMissing / ReasonOrganizationMissing) until both exist.
-// The child's own API commits its control-plane Organization and Environment
-// to its fleet repository at its start-up (ControlPlaneIntent, CTL-182,
-// ADR-0039 E4) and Flux applies them: this parent writes neither in the
-// child's cluster, and only reads the Environment. #5476 — the spine
-// Application is owned by its control-plane Environment so cascade + GC are
-// Kubernetes-native, not label-only. Each pass reads the Environment's UID; a
-// "" UID (not applied yet / unreadable) makes the Application SKIP the
-// ownerReference rather than write a dangling one, and the next pass wires it.
-func (h *Handler) enrollSpineUntilOwned(dyn dynamic.Interface, dep *Deployment, envRef, orgRef string, regions []string, ownerLabels map[string]string) int {
-	deadline := time.Now().Add(spineApplyMaxWait)
-	wantPresent := len(drCapableSpine)
-	for {
-		envUID := spineEnvironmentUID(dyn, envRef)
-		present := h.presentSpineHRs(dyn, dep)
-		enrolled := h.enrollSpineApplications(dyn, dep, present, envRef, orgRef, regions, ownerLabels, envUID)
-		// Done once we have enrolled an Application CR for every spine HR
-		// that is actually present, owned by the Environment. If a spine HR
-		// or the Environment never appears we still finish on the budget.
-		if enrolled >= len(present) && len(present) >= wantPresent && envUID != "" {
-			return enrolled
-		}
-		if time.Now().After(deadline) {
-			h.log.Warn("spine-apps: budget exhausted; partial enrollment",
-				"id", dep.ID, "enrolled", enrolled, "present", len(present), "wantPresent", wantPresent, "environmentKnown", envUID != "")
-			return enrolled
-		}
-		time.Sleep(spineApplyPoll)
-	}
-}
-
-// presentSpineHRs returns the subset of the DR-capable spine roster whose
-// HelmRelease actually exists on the Sovereign (flux-system). We do NOT
-// gate on Ready=True — an HR that is installed but still reconciling should
-// still be enrolled so its Continuum contract is minted as soon as it
-// converges (the application-controller drives reconcile-on-change). A
-// missing HR is simply skipped (a Sovereign that does not install all four
-// spine components produces fewer CRs — honest, never fabricated).
-func (h *Handler) presentSpineHRs(dyn dynamic.Interface, dep *Deployment) []spineComponent {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	list, err := dyn.Resource(helmwatch.HelmReleaseGVR).Namespace(helmwatch.FluxNamespace).
-		List(ctx, metav1.ListOptions{LabelSelector: labels.Everything().String()})
-	if err != nil {
-		h.log.Info("spine-apps: list HelmReleases failed; will retry", "id", dep.ID, "err", err)
-		return nil
-	}
-	have := map[string]struct{}{}
-	for i := range list.Items {
-		have[list.Items[i].GetName()] = struct{}{}
-	}
-	var present []spineComponent
-	for _, sc := range drCapableSpine {
-		if _, ok := have[sc.HRName]; ok {
-			present = append(present, sc)
-		}
-	}
-	return present
-}
-
-// enrollSpineApplications server-side-applies one Application CR per present
-// spine component, returning how many landed. On the Application-CRD-not-
-// registered error it returns early so the caller retries; per-object
-// errors are logged but do not abort the batch.
-func (h *Handler) enrollSpineApplications(
-	dyn dynamic.Interface,
-	dep *Deployment,
-	present []spineComponent,
-	envRef string,
-	orgRef string,
-	regions []string,
-	ownerLabels map[string]string,
-	envUID string,
-) int {
-	enrolled := 0
-	for _, sc := range present {
-		obj := renderSpineApplicationCR(sc, envRef, orgRef, regions, ownerLabels, envUID)
-		_, err := applySpineApplicationCR(dyn, obj)
-		if err != nil {
-			if isNoMatchOrCRDMissing(err) {
-				h.log.Info("spine-apps: Application CRD not registered yet; will retry",
-					"id", dep.ID, "enrolled", enrolled)
-				return enrolled
-			}
-			h.log.Warn("spine-apps: apply Application CR failed (continuing)",
-				"id", dep.ID, "chart", sc.Chart, "err", err)
-			continue
-		}
-		// #6849 — the replacement is in place; remove the legacy `spine-`
-		// object so the banned portfolio name stops appearing in
-		// `kubectl get applications`. A failure here leaves an orphan, which
-		// is cosmetic-but-visible, so it warns and does not abort enrolment.
-		if rerr := reapLegacyPrefixedApplication(dyn, sc.Chart); rerr != nil {
-			h.log.Warn("spine-apps: legacy prefix reap failed (leaving the old CR)",
-				"id", dep.ID, "chart", sc.Chart, "err", rerr)
-		}
-		enrolled++
-	}
-	return enrolled
-}
-
-// isNoMatchOrCRDMissing reports whether the error means the Application CRD /
-// REST mapping is not yet registered on the cluster — the retry signal. The
-// dynamic client surfaces this as a NoMatch/NotFound on the resource type
-// itself rather than the object.
-func isNoMatchOrCRDMissing(err error) bool {
-	if err == nil {
-		return false
-	}
-	if apierrors.IsNotFound(err) {
-		// A NotFound on a server-side-apply CREATE means the resource type
-		// itself is unknown (apply creates if absent), i.e. CRD missing.
-		return true
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "no matches for kind") ||
-		strings.Contains(msg, "could not find the requested resource") ||
-		strings.Contains(msg, "the server doesn't have a resource type")
-}
-
-// applySpineApplicationCR server-side-applies ONE spine Application CR. It is
-// a package-level var (test-seam convention, mirroring censusHelmReleases)
-// so unit tests can substitute a Create/Update-based applier
-// — the dynamic-fake client cannot decode an ApplyPatchType body (it tries to
-// map the unstructured JSON onto a typed struct). In production this is a
-// force:true server-side-apply, which CREATES-or-MERGES idempotently against
-// a real apiserver (the adopt-not-roll contract: re-running merges the same
-// fields rather than re-rendering).
-var applySpineApplicationCR = func(dyn dynamic.Interface, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
-	data, err := obj.MarshalJSON()
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	return dyn.Resource(ApplicationGVR()).Namespace(spineApplicationNamespace).
-		Patch(ctx, obj.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
-			FieldManager: spineApplyFieldManager,
-			Force:        boolPtr(true),
-		})
-}
-
-// reapLegacyPrefixedApplication deletes the pre-#6849 `spine-<chart>` CR for a
-// component once its `platform-<chart>` replacement exists.
-//
-// Renaming a CR is a CREATE plus an ORPHAN, never a rename: the producer writes
-// the new name and the old object simply stays, still printing the banned
-// portfolio name in `kubectl get applications` forever. So the rename is only
-// half a fix without this reap.
-//
-// Guards, in order — each one is a way this could delete something it must not:
-//   - only objects carrying our own managed-by label are touched, so a
-//     hand-authored CR that happens to share the name is never removed;
-//   - the replacement must already exist, so a failed apply cannot leave the
-//     component with no CR at all;
-//   - NotFound is success — the common case is a Sovereign provisioned after
-//     this change, which never had a legacy object.
-func reapLegacyPrefixedApplication(dyn dynamic.Interface, chart string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	ri := dyn.Resource(ApplicationGVR()).Namespace(spineApplicationNamespace)
-
-	// The replacement must be present before the old one goes.
-	if _, err := ri.Get(ctx, platformApplicationName(chart), metav1.GetOptions{}); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil // nothing to reap against; the apply will retry
-		}
-		return err
-	}
-	legacy, err := ri.Get(ctx, legacyApplicationName(chart), metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return err
-	}
-	if legacy.GetLabels()["catalyst.openova.io/managed-by"] != "catalyst-api" {
-		// Not ours. Leave it and say so — silently skipping would hide a
-		// name clash from whoever has to explain the leftover object.
-		slog.Warn("spine-prefix reap: legacy Application is not catalyst-api managed; leaving it",
-			"name", legacy.GetName(), "namespace", spineApplicationNamespace)
-		return nil
-	}
-	if err := ri.Delete(ctx, legacy.GetName(), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return err
-	}
-	slog.Info("spine-prefix reap: removed legacy Application", "name", legacy.GetName(),
-		"replaced_by", platformApplicationName(chart))
-	return nil
-}
-
 // renderSpineApplicationCR composes the idempotent Application CR for one
 // spine component. Pure function — no client calls. The shape mirrors the
 // REST install path (newApplicationUnstructured) + parseSpec's required set
@@ -527,9 +162,8 @@ func reapLegacyPrefixedApplication(dyn dynamic.Interface, chart string) error {
 // fetchOrganization existence check passes (it would otherwise leave the
 // Application at Pending/ReasonOrganizationMissing).
 //
-// The CR name is `spine-<chart>` (e.g. spine-openbao) so an operator's
-// `kubectl get applications.apps.openova.io -A` reads as a spine roster
-// distinct from Org / signup apps. The
+// The CR name is `platform-<chart>` (platformApplicationName), distinct from the
+// Applications of an Organization. The
 // `catalyst.openova.io/adopts-helmrelease` label names the EXISTING spine
 // HR the CR adopts (Invariant #3 — adopt, never roll).
 func renderSpineApplicationCR(sc spineComponent, envRef, orgRef string, regions []string, ownerLabels map[string]string, envUID string) *unstructured.Unstructured {
@@ -577,12 +211,8 @@ func renderSpineApplicationCR(sc spineComponent, envRef, orgRef string, regions 
 	spec := map[string]interface{}{
 		"environmentRef":  envRef,
 		"organizationRef": orgRef,
-		// #3969 — ONE stored shape: the placement object. The producer used
-		// to stamp the bare posture string ("the spine producer that still
-		// stamps the legacy posture string", placement_fanout.go); every
-		// catalyst-api start re-runs this force:true server-side apply, so
-		// the enrolled CRs migrate to `{mode}` on the next roll with no
-		// manual step.
+		// #3969 — ONE stored shape: the placement object `{mode}`, never the
+		// bare posture string.
 		"placement": map[string]interface{}{"mode": spinePlacementMode(sc, len(regions))},
 		"blueprintRef": map[string]interface{}{
 			"name":    sc.BlueprintName,
@@ -671,20 +301,10 @@ func spinePlacementMode(sc spineComponent, regionCount int) string {
 // Sovereign's own control plane) and collides with no portfolio name.
 const platformApplicationPrefix = "platform-"
 
-// legacyApplicationPrefix — the pre-#6849 prefix. Retained ONLY so the
-// producer can reap the CRs it created under the old name; nothing new is
-// ever written with it.
-const legacyApplicationPrefix = "spine-"
-
 // platformApplicationName composes the platform Application CR name
 // (`platform-<chart>`). Helper so tests reference the same convention.
 func platformApplicationName(chart string) string {
 	return platformApplicationPrefix + chart
-}
-
-// legacyApplicationName is the pre-#6849 name for the same component.
-func legacyApplicationName(chart string) string {
-	return legacyApplicationPrefix + chart
 }
 
 // spineEnvironmentRef returns the RFC-1123-label control-plane Environment
@@ -764,7 +384,7 @@ func spineOrganizationSlug(dep *Deployment) string {
 // Sovereign this API runs on, which its own API commits to its fleet
 // repository at start-up (intent.CommitControlPlane, CTL-182, ADR-0039 E4):
 // the objects that the parent applied in this cluster until then, with the
-// names and spec fields the spine producer computes (spineOrganization,
+// names and spec fields the spine render computes (spineOrganization,
 // spineEnvironment), without owner references. They are computed from the
 // record of this Sovereign that its environment gives (SOVEREIGN_FQDN, the
 // regions of SOVEREIGN_REGIONS_JSON or SOVEREIGN_PRIMARY_REGION, OPERATOR_EMAIL
@@ -772,6 +392,41 @@ func spineOrganizationSlug(dep *Deployment) string {
 // SOVEREIGN_FQDN or any region it is an error and no object. A region with no
 // provider (its own, else CLOUD_PROVIDER) gives org, a nil env and an error.
 func ControlPlaneIntent() (org, env *unstructured.Unstructured, err error) {
+	dep, regions, err := selfDeployment()
+	if err != nil {
+		return nil, nil, err
+	}
+	orgRef := spineOrganizationSlug(dep)
+	org = spineOrganization(dep, orgRef)
+	env, err = spineEnvironment(dep, spineEnvironmentRef(dep), orgRef, regions, os.Getenv("CLOUD_PROVIDER"))
+	if err != nil {
+		return org, nil, fmt.Errorf("control plane: the Environment of %s is not computed: %w", dep.Request.SovereignFQDN, err)
+	}
+	return org, env, nil
+}
+
+// PlatformApplications renders the Application of each member of drCapableSpine
+// whose HelmRelease is in present (names in flux-system), for the Sovereign this
+// API runs on and from the same record as ControlPlaneIntent. An entry carries
+// no owner reference: the UID of its Environment is not known in Git, its labels
+// tie it to it. An absent HelmRelease gives no entry, so none is invented.
+func PlatformApplications(present map[string]bool) ([]*unstructured.Unstructured, error) {
+	dep, regions, err := selfDeployment()
+	if err != nil {
+		return nil, err
+	}
+	var out []*unstructured.Unstructured
+	for _, sc := range drCapableSpine {
+		if present[sc.HRName] {
+			out = append(out, renderSpineApplicationCR(sc, spineEnvironmentRef(dep), spineOrganizationSlug(dep), regions, spineOwnerLabels(dep), ""))
+		}
+	}
+	return out, nil
+}
+
+// selfDeployment is the record of this Sovereign that its environment gives,
+// with its regions.
+func selfDeployment() (*Deployment, []string, error) {
 	fqdn := strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
 	if fqdn == "" {
 		return nil, nil, fmt.Errorf("control plane: SOVEREIGN_FQDN is empty")
@@ -786,26 +441,7 @@ func ControlPlaneIntent() (org, env *unstructured.Unstructured, err error) {
 	if len(regions) == 0 {
 		return nil, nil, fmt.Errorf("control plane: no region of %s in SOVEREIGN_REGIONS_JSON or SOVEREIGN_PRIMARY_REGION", fqdn)
 	}
-	orgRef := spineOrganizationSlug(dep)
-	org = spineOrganization(dep, orgRef)
-	env, err = spineEnvironment(dep, spineEnvironmentRef(dep), orgRef, regions, os.Getenv("CLOUD_PROVIDER"))
-	if err != nil {
-		return org, nil, fmt.Errorf("control plane: the Environment of %s is not computed: %w", fqdn, err)
-	}
-	return org, env, nil
-}
-
-// spineEnvironmentUID is the UID of the control-plane Environment envRef in
-// the cluster of dyn, or "" when it is absent or cannot be read: the owner of
-// the spine Application CRs (#5476).
-func spineEnvironmentUID(dyn dynamic.Interface, envRef string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	env, err := dyn.Resource(EnvironmentGVR()).Get(ctx, envRef, metav1.GetOptions{})
-	if err != nil {
-		return ""
-	}
-	return string(env.GetUID())
+	return dep, regions, nil
 }
 
 // spineOrganization is the Sovereign-self (platform-scope) Organization the

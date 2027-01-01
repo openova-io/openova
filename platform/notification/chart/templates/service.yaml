@@ -22,3 +22,10 @@ spec:
       port: {{ .Values.service.port }}
       targetPort: http
       protocol: TCP
+    {{- if include "notification.reports" . }}
+    # The mail server hands its delivery reports in here (SMTP).
+    - name: reports
+      port: 2525
+      targetPort: reports
+      protocol: TCP
+    {{- end }}

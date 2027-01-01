@@ -15,9 +15,8 @@ import (
 // A node pool with bounds (infra/providers/aws/day2/nodepool, ADR-0068) is a
 // scaling group and its launch template. They are in the state of the pool's
 // own Workspace, inside the installation, and not in the state of the destroy.
-// A group that still stands starts a new machine for each one that is deleted,
-// so the wipe removes the groups, then the templates, before the machines, and
-// looks again after them. The module puts the deployment tag on both
+// The wipe ends them with the machines before the destroy (pools_wipe.go) and
+// looks again here after it. The module puts the deployment tag on both
 // (volumeDeploymentTag).
 const (
 	groupKind    = "scaling_groups"
@@ -73,18 +72,12 @@ type templatesAnswer struct {
 
 // removeScaling removes the scaling groups and launch templates of the
 // deployment in every cloud region of the record and writes what it removed
-// into out. It reports whether it read every list to its end and none is left.
-//
-// It runs before the destroy and after it. The run after it has the last word:
-// it alone writes what is left, and what it could not read, into out. The run
-// before it only says so in the progress.
-func (p *Provider) removeScaling(ctx context.Context, spec providers.WipeSpec, out *providers.WipeResult, progress func(string), afterDestroy bool) bool {
+// into out, and what is left or could not be read. It reports whether it read
+// every list to its end and none is left. It runs after the destroy, whatever
+// that answered, and has the last word about both kinds.
+func (p *Provider) removeScaling(ctx context.Context, spec providers.WipeSpec, out *providers.WipeResult, progress func(string)) bool {
 	fail := func(msg string) {
-		if afterDestroy {
-			out.Errors = append(out.Errors, msg)
-		} else {
-			progress("before the destroy: " + msg)
-		}
+		out.Errors = append(out.Errors, msg)
 	}
 	var regions []string
 	for _, r := range spec.Recorded.Regions {
@@ -95,14 +88,12 @@ func (p *Provider) removeScaling(ctx context.Context, spec providers.WipeSpec, o
 		err = errors.New("the record of the deployment names no cloud region")
 	}
 	if err != nil {
-		if afterDestroy {
-			fail("scaling groups and launch templates not verified: " + err.Error())
-		}
+		fail("scaling groups and launch templates not verified: " + err.Error())
 		return false
 	}
 	clean := true
 	for _, region := range regions {
-		deleted, left, err := p.removeScalingIn(ctx, c, region, spec.DeploymentID, afterDestroy)
+		deleted, left, err := p.removeScalingIn(ctx, c, region, spec.DeploymentID)
 		clean = clean && err == nil && len(left[groupKind])+len(left[templateKind]) == 0
 		for _, kind := range []string{groupKind, templateKind} {
 			for _, id := range deleted[kind] {
@@ -112,12 +103,10 @@ func (p *Provider) removeScaling(ctx context.Context, spec providers.WipeSpec, o
 				progress(fmt.Sprintf("%s: %d %s of node pools deleted", region, n, strings.ReplaceAll(kind, "_", " ")))
 			}
 			for _, id := range sortedKeys(left[kind]) {
-				if afterDestroy {
-					if out.ResidualOrphans == nil {
-						out.ResidualOrphans = map[string][]string{}
-					}
-					out.ResidualOrphans[kind] = append(out.ResidualOrphans[kind], id)
+				if out.ResidualOrphans == nil {
+					out.ResidualOrphans = map[string][]string{}
 				}
+				out.ResidualOrphans[kind] = append(out.ResidualOrphans[kind], id)
 				fail(fmt.Sprintf("%s: %s not verified: %s is left: %s", region, strings.ReplaceAll(kind, "_", " "), id, left[kind][id]))
 			}
 		}
@@ -131,9 +120,9 @@ func (p *Provider) removeScaling(ctx context.Context, spec providers.WipeSpec, o
 // removeScalingIn reads both lists of one region, deletes what they hold and
 // reads again until they are empty or the reads are used up. A template is
 // deleted only when no group is left, and an object counts as deleted only once
-// a later read no longer lists it. With twice, lists that were not empty before
-// are read empty two times: a group may come back while its installation ends.
-func (p *Provider) removeScalingIn(ctx context.Context, c credentials, region, deploymentID string, twice bool) (deleted map[string][]string, left map[string]map[string]string, err error) {
+// a later read no longer lists it. Lists that were not empty before are read
+// empty two times: a group may come back while its installation ends.
+func (p *Provider) removeScalingIn(ctx context.Context, c credentials, region, deploymentID string) (deleted map[string][]string, left map[string]map[string]string, err error) {
 	deleted = map[string][]string{}
 	asked := map[string]map[string]bool{groupKind: {}, templateKind: {}}
 	mustConfirm := false
@@ -168,7 +157,7 @@ func (p *Provider) removeScalingIn(ctx context.Context, c credentials, region, d
 			}
 			return deleted, left, nil
 		}
-		mustConfirm = twice && !none
+		mustConfirm = !none
 		for _, g := range groups {
 			if g.status != "" {
 				left[groupKind][g.id] = "its status is " + g.status

@@ -101,11 +101,11 @@ func (p *Postgres) Accept(ctx context.Context, n New) (Accepted, error) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO notices
 			(id, caller_id, caller_kind, caller_name, notice, credential, language, recipient, recipient_hash,
 			 plain_values, sealed_values, sealed_key_id, expires_at, created_at, updated_at, delete_at,
-			 notice_type_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15, NULLIF($16, ''))`,
+			 notice_type_id, caller_account)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15, NULLIF($16, ''), $17)`,
 			n.ID, n.Caller.ID, string(n.Caller.Kind), n.Caller.DisplayName, n.Request.Notice, n.Credential,
 			n.Request.Language, recipient, n.RecipientHash, nullable(plain), nullable(sealed), sealedKey,
-			n.Request.ExpiresAt, now, now.Add(deleteAfter), n.TypeID); err != nil {
+			n.Request.ExpiresAt, now, now.Add(deleteAfter), n.TypeID, n.Caller.Account); err != nil {
 			return err
 		}
 		// Of two calls with one key the second waits here for the first one's
@@ -156,10 +156,11 @@ func (p *Postgres) Accept(ctx context.Context, n New) (Accepted, error) {
 // checked or counted.
 func (p *Postgres) Find(ctx context.Context, callerID, key string) (Accepted, error) {
 	var a Accepted
-	err := p.db.QueryRowContext(ctx, `SELECT n.id, n.state, n.channel, n.reason, n.updated_at, k.request_mac, k.mac_key_id
+	var waiting bool
+	err := p.db.QueryRowContext(ctx, `SELECT n.id, n.state, n.waiting, n.channel, n.reason, n.updated_at, k.request_mac, k.mac_key_id
 		FROM idempotency_keys k JOIN notices n ON n.id = k.notice_id
 		WHERE k.caller_id = $1 AND k.key = $2 AND k.expires_at > $3`, callerID, key, p.now()).
-		Scan(&a.Status.ID, &a.Status.State, &a.Status.Channel, &a.Status.Reason, &a.Status.UpdatedAt,
+		Scan(&a.Status.ID, &a.Status.State, &waiting, &a.Status.Channel, &a.Status.Reason, &a.Status.UpdatedAt,
 			&a.RequestMAC.Sum, &a.RequestMAC.KeyID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Accepted{}, ErrNotFound
@@ -168,15 +169,17 @@ func (p *Postgres) Find(ctx context.Context, callerID, key string) (Accepted, er
 		return Accepted{}, clean(err)
 	}
 	a.Status.UpdatedAt = a.Status.UpdatedAt.UTC()
+	a.Status.Delivery = delivery(a.Status.State, waiting)
 	return a, nil
 }
 
 // Get answers ErrNotFound for another caller's notice as for none.
 func (p *Postgres) Get(ctx context.Context, callerID, noticeID string) (notice.Status, error) {
 	var s notice.Status
-	err := p.db.QueryRowContext(ctx, `SELECT id, state, channel, reason, updated_at
+	var waiting bool
+	err := p.db.QueryRowContext(ctx, `SELECT id, state, waiting, channel, reason, updated_at
 		FROM notices WHERE id = $1 AND caller_id = $2`, noticeID, callerID).
-		Scan(&s.ID, &s.State, &s.Channel, &s.Reason, &s.UpdatedAt)
+		Scan(&s.ID, &s.State, &waiting, &s.Channel, &s.Reason, &s.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return notice.Status{}, ErrNotFound
 	}
@@ -184,7 +187,72 @@ func (p *Postgres) Get(ctx context.Context, callerID, noticeID string) (notice.S
 		return notice.Status{}, clean(err)
 	}
 	s.UpdatedAt = s.UpdatedAt.UTC()
+	s.Delivery = delivery(s.State, waiting)
 	return s, nil
+}
+
+// delivery is what the column waiting says of a notice in this state.
+func delivery(s notice.State, waiting bool) notice.Delivery {
+	switch {
+	case s != notice.Sent:
+		return ""
+	case waiting:
+		return notice.Waiting
+	}
+	return notice.Accepted
+}
+
+// ProviderRef is the name a sent notice has at the provider or at the parent.
+func (p *Postgres) ProviderRef(ctx context.Context, noticeID string) (string, error) {
+	var ref string
+	err := p.db.QueryRowContext(ctx, `SELECT provider_ref FROM notices WHERE id = $1`, noticeID).Scan(&ref)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", clean(err)
+	}
+	return ref, nil
+}
+
+// Report writes what became of a notice after it was sent, with its event, in
+// one transaction. Failed stays. Delivered gives way to Failed alone: a mail
+// server may report a delivery to the next server, which then returns the mail.
+// A repeated report changes nothing, so a report may come twice. A
+// notice that is still queued answers ErrNotSettled: the report overtook the
+// end of the attempt and comes again.
+func (p *Postgres) Report(ctx context.Context, noticeID string, r Reported) error {
+	if r.State != notice.Delivered && r.State != notice.Failed && (r.State != notice.Sent || r.Delivery != notice.Waiting) {
+		return errors.New("store: a report says delivered, failed or waiting")
+	}
+	now := p.now()
+	return p.inTx(ctx, func(tx *sql.Tx) error {
+		var c caller.Caller
+		var name, channel string
+		var state notice.State
+		var waiting bool
+		err := tx.QueryRowContext(ctx, `SELECT caller_id, caller_kind, notice, state, waiting, channel
+			FROM notices WHERE id = $1 FOR UPDATE`, noticeID).Scan(&c.ID, &c.Kind, &name, &state, &waiting, &channel)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrNotFound
+		case err != nil:
+			return err
+		case state == notice.Queued:
+			return ErrNotSettled
+		case state == notice.Failed,
+			state == notice.Delivered && r.State != notice.Failed,
+			r.State == notice.Sent && waiting:
+			return nil
+		}
+		// The recipient is still erased 7 days after the notice was sent.
+		if _, err := tx.ExecContext(ctx, `UPDATE notices SET state = $2, waiting = $3, reason = $4, updated_at = $5
+			WHERE id = $1`, noticeID, string(r.State), r.State == notice.Sent, string(r.Reason), now); err != nil {
+			return err
+		}
+		return p.changed(ctx, tx, noticeID, c, name, now,
+			notice.Status{State: r.State, Delivery: r.Delivery, Channel: channel, Reason: r.Reason})
+	})
 }
 
 // Claim leases up to limit due rows. A row waits until every earlier row of the
@@ -254,7 +322,7 @@ func load(ctx context.Context, tx *sql.Tx, work []Work) error {
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT n.id, n.caller_id, n.caller_kind, n.caller_name, n.notice, n.credential,
 		n.language, n.recipient, n.recipient_hash, n.plain_values, n.sealed_values, n.sealed_key_id, n.expires_at,
-		COALESCE(n.notice_type_id, ''), t.definition
+		COALESCE(n.notice_type_id, ''), t.definition, n.caller_account
 		FROM notices n LEFT JOIN notice_types t ON t.id = n.notice_type_id WHERE n.id = ANY($1)`, pq.Array(ids))
 	if err != nil {
 		return err
@@ -268,7 +336,7 @@ func load(ctx context.Context, tx *sql.Tx, work []Work) error {
 		var expires sql.NullTime
 		if err := rows.Scan(&n.ID, &n.Caller.ID, &n.Caller.Kind, &n.Caller.DisplayName, &n.Request.Notice,
 			&n.Credential, &n.Request.Language, &recipient, &n.RecipientHash, &plain, &sealed, &sealedKey, &expires,
-			&n.TypeID, &n.Definition); err != nil {
+			&n.TypeID, &n.Definition, &n.Caller.Account); err != nil {
 			return err
 		}
 		if len(recipient) != 0 && json.Unmarshal(recipient, &n.Request.To) != nil {
@@ -331,17 +399,26 @@ func (p *Postgres) finish(ctx context.Context, tx *sql.Tx, noticeID string, o Ou
 		Scan(&c.ID, &c.Kind, &name); err != nil {
 		return err
 	}
+	return p.changed(ctx, tx, noticeID, c, name, now,
+		notice.Status{State: o.State, Delivery: delivery(o.State, false), Channel: o.Channel, Reason: o.Reason})
+}
+
+// changed adds the event of a new state and wakes the requests that wait for it.
+func (p *Postgres) changed(ctx context.Context, tx *sql.Tx, noticeID string, c caller.Caller, name string, now time.Time, s notice.Status) error {
 	data := map[string]string{
 		"noticeId": noticeID,
 		"callerId": c.ID,
 		"notice":   name,
-		"state":    string(o.State),
+		"state":    string(s.State),
 	}
-	if o.Channel != "" {
-		data["channel"] = o.Channel
+	if s.Delivery != "" {
+		data["delivery"] = string(s.Delivery)
 	}
-	if o.Reason != "" {
-		data["reason"] = string(o.Reason)
+	if s.Channel != "" {
+		data["channel"] = s.Channel
+	}
+	if s.Reason != "" {
+		data["reason"] = string(s.Reason)
 	}
 	if err := p.addEvent(ctx, tx, noticeID, c, subjectChanged, now, data); err != nil {
 		return err

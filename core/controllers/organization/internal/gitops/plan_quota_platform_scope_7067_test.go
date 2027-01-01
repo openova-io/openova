@@ -163,8 +163,8 @@ func TestPlatformScope_ObjectsRenderTogetherAndSafely(t *testing.T) {
 	if len(deny.Spec.MatchConditions) != 1 || deny.Spec.MatchConditions[0].Expression != "'vcluster.loft.sh/managed-by' in object.metadata.?labels.orValue({})" {
 		t.Errorf("synced-pod refusal must match the synced pods only: %+v", deny.Spec.MatchConditions)
 	}
-	if len(deny.Spec.Validations) != 1 || deny.Spec.Validations[0].Expression != "object.spec.?priorityClassName.orValue('') != '"+OrgPlatformPriorityClassName+"'" {
-		t.Errorf("synced-pod refusal validations = %+v, want a refusal of %s", deny.Spec.Validations, OrgPlatformPriorityClassName)
+	if len(deny.Spec.Validations) != 1 || deny.Spec.Validations[0].Expression != "!(object.spec.?priorityClassName.orValue('') in ['"+OrgPlatformPriorityClassName+"', '"+OrgAgentPriorityClassName+"'])" {
+		t.Errorf("synced-pod refusal validations = %+v, want a refusal of %s and %s", deny.Spec.Validations, OrgPlatformPriorityClassName, OrgAgentPriorityClassName)
 	}
 }
 
@@ -336,7 +336,7 @@ func TestPlatformScope_EmptyListsRenderNoCondition(t *testing.T) {
 	scope.ExcludeComponents, scope.CNPGClusterSuffixes = nil, nil
 	tpl := template.Must(template.New("p").Funcs(funcs()).Parse(platformScopePolicyTemplate))
 	var b strings.Builder
-	if err := tpl.Execute(&b, map[string]any{"Slug": "acme", "Scope": scope, "PlatformScopePolicy": PlatformScopePolicyName, "PlatformPriorityClass": OrgPlatformPriorityClassName}); err != nil {
+	if err := tpl.Execute(&b, map[string]any{"Slug": "acme", "Scope": scope, "PlatformScopePolicy": PlatformScopePolicyName, "PlatformPriorityClass": OrgPlatformPriorityClassName, "AgentPriorityClass": OrgAgentPriorityClassName}); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"not-the-customers-usage", "endsWith", "in ['']", "in []"} {

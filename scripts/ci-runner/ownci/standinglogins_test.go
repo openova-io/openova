@@ -12,7 +12,6 @@ import (
 )
 
 const (
-	workflowsDir = "../../../.github/workflows/"
 	registryLine = "${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}"
 	chooseStep   = "Choose the folder of the logins"
 	shredStep    = "Shred the logins of this job"
@@ -48,9 +47,15 @@ func stepsOf(text string) (steps []wfStep) {
 	return steps
 }
 
+// workflowText is a workflow of the repository; it skips the test in the deploy build.
+func workflowText(t *testing.T, file string) string {
+	t.Helper()
+	return slurp(t, filepath.Join(repoTree(t), ".github", "workflows", file))
+}
+
 func workflowTexts(t *testing.T) map[string]string {
 	t.Helper()
-	files, err := filepath.Glob(workflowsDir + "*.y*ml")
+	files, err := filepath.Glob(filepath.Join(repoTree(t), ".github", "workflows", "*.y*ml"))
 	if err != nil || len(files) < 50 {
 		t.Fatalf("%d workflows (%v)", len(files), err)
 	}
@@ -95,7 +100,7 @@ func filesBelow(t *testing.T, dir string) (files []string) {
 // Every job that writes a login of the standing installation runs its own steps here, with stand-ins
 // for the logins, the memory of the machine and its disk. What touches a disk or a log is then searched.
 func TestALoginOfTheStandingInstallationNeverTouchesADisk(t *testing.T) {
-	texts := map[string]string{standingWorkflow: slurp(t, workflowsDir+standingWorkflow), "foundation-gate.yaml": slurp(t, workflowsDir+"foundation-gate.yaml")}
+	texts := map[string]string{standingWorkflow: workflowText(t, standingWorkflow), "foundation-gate.yaml": workflowText(t, "foundation-gate.yaml")}
 	login := base64.StdEncoding.EncodeToString([]byte("apiVersion: v1\nkind: Config\nusers: [{user: {client-key-data: stand-in-login}}]\n"))
 	for _, job := range []struct {
 		file, name string
@@ -227,14 +232,17 @@ func TestTheStandingWorkflowRunsOnTheMachine(t *testing.T) {
 	if !strings.Contains(slurp(t, "../host-jobs.txt"), "\n"+standingWorkflow+" update bind\n") {
 		t.Errorf("host-jobs.txt does not run %s on the machine: /dev/shm of a job container is no memory of the machine", standingWorkflow)
 	}
-	text := slurp(t, workflowsDir+standingWorkflow)
+	if standingRunLogins != loginsBeside[len(loginsBeside)-1] || filepath.Dir(defaultFlightStore) != "/dev/shm/ownci-train" {
+		t.Errorf("ownci flight expire does not cover %s: %q", standingRunLogins, loginsBeside)
+	}
+	text := workflowText(t, standingWorkflow)
 	calls := strings.Count(text, "uses: ./.github/workflows/foundation-gate.yaml\n")
 	if told := strings.Count(text, "\n      standing_run: true "); calls != 2 || told != calls {
 		t.Errorf("%d calls of the gate, %d with standing_run", calls, told)
 	}
 	for file, chooses := range map[string]int{standingWorkflow: 2, "foundation-gate.yaml": 2} {
 		n := 0
-		for _, s := range stepsOf(slurp(t, workflowsDir+file)) {
+		for _, s := range stepsOf(workflowText(t, file)) {
 			if s.name == chooseStep {
 				n++
 				if !strings.Contains(s.text, "\n          KEYS: /dev/shm/ownci-train\n") || (file != standingWorkflow && !strings.Contains(s.text, "\n          STANDING_RUN: ${{ inputs.standing_run }}\n")) {
@@ -250,9 +258,6 @@ func TestTheStandingWorkflowRunsOnTheMachine(t *testing.T) {
 		if n != chooses {
 			t.Errorf("%s chooses the folder in %d jobs, want %d", file, n, chooses)
 		}
-	}
-	if standingRunLogins != loginsBeside[len(loginsBeside)-1] || filepath.Dir(defaultFlightStore) != "/dev/shm/ownci-train" {
-		t.Errorf("ownci flight expire does not cover %s: %q", standingRunLogins, loginsBeside)
 	}
 }
 
@@ -355,7 +360,7 @@ func TestEveryCallerOfVerifyHasTheRegistryLogin(t *testing.T) {
 	if images[standingWorkflow] != 2 || images["foundation-gate.yaml"] == 0 || pulls[standingWorkflow] != 2 || pulls["foundation-gate.yaml"] != 3 {
 		t.Errorf("the search finds %v steps that push the images and %v that hand their login on", images, pulls)
 	}
-	if n := strings.Count(slurp(t, workflowsDir+standingWorkflow), "\n      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}\n"); n != 2 {
+	if n := strings.Count(workflowText(t, standingWorkflow), "\n      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}\n"); n != 2 {
 		t.Errorf("%s passes the registry's login to %d of its 2 calls of the gate", standingWorkflow, n)
 	}
 }

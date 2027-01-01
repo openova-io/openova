@@ -171,6 +171,7 @@ func (f *relFixture) router() chi.Router {
 	r := chi.NewRouter()
 	r.Post("/api/v1/handover/finalise/{id}", c.Finalise)
 	r.Get("/api/v1/deployments/{id}/custody", c.Report)
+	r.Post("/api/v1/deployments/{id}/decommissioned", c.Decommissioned)
 	r.Get("/api/v1/deployments/{id}", f.h.GetDeployment)
 	r.Post("/api/v1/deployments/{id}/wipe", f.h.WipeDeployment)
 	return r

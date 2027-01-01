@@ -67,6 +67,14 @@ func main() {
 	} else {
 		walletReviewer = kr
 	}
+	// The same check for the routes only the organizations service calls; its
+	// token has another audience, so neither token opens the other's route.
+	var internalReviewer tokenreview.TokenReviewer
+	if kr, err := tokenreview.NewInClusterTokenReviewer(handlers.InternalAudience); err != nil {
+		slog.Error("internal routes disabled: no in-cluster token review, every call below "+handlers.InternalPrefix+" answers 401", "error", err)
+	} else {
+		internalReviewer = kr
+	}
 
 	erasureOptional, err := handlers.ParseOptionalServices(getEnv("ERASURE_OPTIONAL_SERVICES", ""))
 	if err != nil {
@@ -88,7 +96,7 @@ func main() {
 	}
 	slog.Info("database migration complete")
 
-	// Wire the broker connection up front so the publisher and the
+	// Wire the broker connection up front so the outbox relay and the
 	// tenant-events consumer (below) share a single NATS connection.
 	// ADR-0001 §6 requires NATS for the canonical
 	// `catalyst.billing.order.placed` subject. NATS is the only transport.
@@ -114,18 +122,16 @@ func main() {
 		slog.Info("connected to NATS JetStream", "url", natsURL,
 			"stream", events.StreamCatalystOrg)
 	}
-	producer, err := events.NewMultiPublisher(natsConn)
-	if err != nil {
-		slog.Error("event bus misconfigured — NATS_URL is not set", "error", err)
+	if natsConn == nil {
+		slog.Error("event bus misconfigured — NATS_URL is not set")
 		os.Exit(1)
 	}
-	defer producer.Close()
+	defer natsConn.Close()
 
 	// TENANT_TOKEN_FILE — billing's projected token for the organizations
 	// service's internal routes. The chart mounts it at the default.
 	h := &handlers.Handler{
 		Store:           billingStore,
-		Producer:        producer,
 		TenantURL:       tenantURL,
 		TenantTokenFile: getEnv("TENANT_TOKEN_FILE", "/var/run/secrets/openova.io/organizations/token"),
 		NotificationURL: notificationURL,
@@ -147,6 +153,8 @@ func main() {
 		// The debit port's caller check (shared/tokenreview).
 		WalletReviewer: walletReviewer,
 		WalletCaller:   walletCaller,
+		// The caller check of the routes below handlers.InternalPrefix.
+		InternalReviewer: internalReviewer,
 		// Whose answer to an erasure is awaited follows what is installed.
 		ErasureOptional: erasureOptional,
 	}
@@ -212,7 +220,7 @@ func main() {
 		"nats_enabled", natsConn != nil,
 		"group", "billing-tenant-events")
 
-	// #6242 — settlement-launch reconciler. dispatchOrderPlaced's launch call
+	// #6242 — settlement-launch reconciler. launchPaidOrg's launch call
 	// is the last, non-durable leg of a transaction whose earlier legs (the
 	// order row, the spent credit, the burned voucher) are already committed.
 	// Losing it left a PAID Organization parked at `pending_payment` with
@@ -231,8 +239,9 @@ func main() {
 	go settlementLaunch.Run(settlementCtx)
 
 	// The event outbox relay sends on the bus the events billing writes in the
-	// same transaction as their change (the wallet-credited event of a
-	// redeemed voucher), each row until the bus acknowledges it.
+	// same transaction as their change (the event of a paid order, the
+	// wallet-credited event of a redeemed voucher), each row until the bus
+	// acknowledges it.
 	outboxRelay, err := newOutboxRelay(billingStore, natsConn, sovereignFQDN)
 	if err != nil {
 		slog.Error("outbox relay misconfigured", "error", err)
@@ -301,12 +310,21 @@ func newOutboxRelay(st *store.Store, nc *events.NATSConn, sovereignFQDN string) 
 	return &handlers.OutboxRelay{Store: st, Publisher: nc, Source: source}, nil
 }
 
-// billingHandler serves the billing routes: the public paths and the debit
-// port without the session JWT check, every other path behind it.
+// servedWithoutASession: the public paths, and the paths whose bearer is a
+// service-account token that their own check judges (the debit port, and the
+// routes only the organizations service calls).
+func servedWithoutASession(r *http.Request) bool {
+	return publicBillingPaths[r.URL.Path] ||
+		(r.Method == http.MethodPost && r.URL.Path == debitPortPath) ||
+		strings.HasPrefix(r.URL.Path, handlers.InternalPrefix)
+}
+
+// billingHandler serves the billing routes, every path behind the session JWT
+// check but those of servedWithoutASession.
 func billingHandler(routes http.Handler, jwtAuth func(http.Handler) http.Handler) http.Handler {
 	guarded := jwtAuth(routes)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if publicBillingPaths[r.URL.Path] || (r.Method == http.MethodPost && r.URL.Path == debitPortPath) {
+		if servedWithoutASession(r) {
 			routes.ServeHTTP(w, r)
 			return
 		}

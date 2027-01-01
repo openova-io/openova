@@ -1,7 +1,8 @@
 # test-mesh-hermetic.yaml - the hermetic two-cluster mesh test, on the local provider pack.
 #
 # scripts/local-pack.sh brings the local provider pack up on the runner with two regions, as in
-# conformance-local.yaml, with the Cilium and Gateway API charts of the tree (--changed).
+# conformance-local.yaml, with the Cilium and Gateway API charts of the tree and every other kit
+# chart that differs from the one the newest candidate published (--changed).
 # tests/hermetic/mesh/mesh-test.sh then lays the mesh layer over the Cilium of both regions
 # (clustermesh.config, KVStoreMesh, the certificates of the mesh API server from the cert-manager
 # ClusterIssuer sovereign-mesh-ca) and runs five cases:
@@ -151,30 +152,39 @@ jobs:
       - name: Self-test of the mesh test
         run: bash tests/hermetic/mesh/mesh-test.sh --self-test
 
-      # Up packages the Cilium and Gateway API charts of the tree into the registry of the run (helm).
+      # Up packages the charts of the tree into the registry of the run (helm).
       - name: Install Helm (the charts of the tree)
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: v3.18.4
 
+      # The list for Up (--changed). bp-cilium and bp-gateway-api always come from the tree, so the
+      # cases run the Cilium of this change. The kit's slots come from the tree too, and between two
+      # cuts a slot can hold values that its published chart does not know: a chart that differs
+      # from the newest candidate (rc/<id>) keeps its version line until the next cut, so its
+      # published package is the older chart. Slot 08 (bp-openbao) grants the store paths that
+      # the charts of the same tree write; an older bp-keycloak asks for others, its seed Job is
+      # refused and the kit never comes up. So every path between the newest candidate and the commit
+      # under test joins the list, and a chart among them is installed from that commit.
       # FND-143 (C1, C4): between two cuts main's image pins name images older than main's
-      # code; the newer pins wait on release/pending and the cut releases with them. The Cilium
-      # chart of the tree runs one of those images (corazaFilter.placer), so Up packages it with
-      # the pending pin, as conformance-local.yaml does. The files the command prints are not
-      # added to --changed: this test takes only Cilium and Gateway API from the tree.
-      - name: Pending image pins (FND-143 C4)
+      # code; the newer pins wait on release/pending and the cut releases with them. They are
+      # written onto this tree, and the files they change join the list, as in conformance-local.yaml.
+      - name: The charts that differ from the published ones, and the pending image pins (Up, --changed)
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          # The job checks out the head of a pull request: a head older than the command keeps its own pins.
+          printf '%s\n' platform/cilium/chart/Chart.yaml platform/gateway-api/chart/Chart.yaml > "$RUNNER_TEMP/changed-paths.txt"
+          # The job checks out the head of a pull request: a head older than the commands has neither.
           if [ ! -f tools/guards/cmd/release-cut/pending.go ]; then
-            echo "::notice title=test-mesh-hermetic::This head predates release-cut pending-pins: the charts of the tree keep the image pins of this head. Bring the branch up to main for the pins the next cut releases."
+            echo "::notice title=test-mesh-hermetic::This head predates release-cut pending-pins: only Cilium and Gateway API come from the tree, with the image pins of this head. Bring the branch up to main for the charts changed since the newest candidate and the pins the next cut releases."
             exit 0
           fi
           (cd tools/guards && go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut)
-          "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/release-cut" since-candidate -repo "$GITHUB_WORKSPACE" -base "$COMMIT" -depth 1 >> "$RUNNER_TEMP/changed-paths.txt"
+          "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE" >> "$RUNNER_TEMP/changed-paths.txt"
 
-      # The releases bp-cilium and bp-gateway-api come from the tree at the commit (--changed), so the
-      # cases run the Cilium of this change; case D moves the first region back to the published chart.
+      # Case D moves the first region back to the published Cilium chart.
       - name: Up (two regions)
         env:
           GHCR_USER: ${{ github.actor }}
@@ -183,7 +193,6 @@ jobs:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          printf '%s\n' platform/cilium/chart/Chart.yaml platform/gateway-api/chart/Chart.yaml > "$RUNNER_TEMP/changed-paths.txt"
           bash scripts/local-pack.sh up --regions 2 --branch "$BRANCH" --commit "$COMMIT" --changed "$RUNNER_TEMP/changed-paths.txt"
 
       - name: Mesh cases A to E

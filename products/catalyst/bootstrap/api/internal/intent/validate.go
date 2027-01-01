@@ -22,7 +22,8 @@ import (
 // definition in products/catalyst/chart/crds/*.yaml,
 // products/continuum/chart/crds/continuum.yaml,
 // platform/crossplane-claims/chart/templates/crds/useraccess.yaml,
-// platform/guacamole/chart/crds/access{target,grant}.yaml and the definition
+// platform/guacamole/chart/crds/access{target,grant}.yaml, the kinds the machine
+// operations and migration routes write, and the definition
 // platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml, keyed
 // "<group>/<version>/<Kind>". Go cannot embed a file outside its module, so
 // the bundle is generated from those files; TestSchemasMatchSources fails

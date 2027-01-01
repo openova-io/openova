@@ -2,9 +2,7 @@ package controller
 
 // Tests for placement_canonicalize.go (#3969 — one stored shape).
 //
-// The subject is the STORED CR after a reconcile, read back from the fake
-// apiserver — not the in-memory object the reconciler was handed — because
-// the defect is what every other reader of the cluster sees.
+// The subject is what the reconciler reads; the STORED CR keeps its form.
 
 import (
 	"context"
@@ -13,20 +11,40 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 )
 
-func storedPlacement(t *testing.T, r *Reconciler, ns, name string) interface{} {
+// readPlacement returns what a reconcile reads; the stored spec must not change.
+func readPlacement(t *testing.T, r *Reconciler, ns, name string) interface{} {
 	t.Helper()
 	got := readApp(t, r, ns, name)
+	stored := got.DeepCopy().Object["spec"]
+	if err := r.Reconcile(context.Background(), got); err != nil {
+		t.Fatal(err)
+	}
+	if now := readApp(t, r, ns, name).Object["spec"]; !reflect.DeepEqual(now, stored) {
+		t.Fatalf("stored spec = %#v, want it unchanged: %#v", now, stored)
+	}
 	raw, _, _ := unstructured.NestedFieldNoCopy(got.Object, "spec", "placement")
 	return raw
 }
 
-// A legacy string on a normal (fan-out) Application is rewritten to {mode}
+func TestCanonicalizePlacement_WritesNothingToTheCluster(t *testing.T) {
+	app := makeApp("acme", "site", "missing-env", "bp-x", "1.0.0", "singleton", []string{"hz-fsn-rtz-prod"}, nil)
+	r := newReconciler(t, newFakeGitea(), app)
+	if translated, err := r.canonicalizePlacement(context.Background(), app.DeepCopy()); err != nil || !translated {
+		t.Fatalf("translated = %v, err = %v, want true and no error", translated, err)
+	}
+	if got := r.Dynamic.(*dynamicfake.FakeDynamicClient).Actions(); len(got) != 0 {
+		t.Fatalf("the translation sent %v, want no request", got)
+	}
+}
+
+// A legacy string on a normal (fan-out) Application is read as {mode}
 // on its first reconcile, and the reconcile still runs to completion on the
 // migrated shape (the status it writes is the one the legacy CR would have
 // got — the posture did not change, only its spelling).
-func TestCanonicalizePlacement_LegacyStringBecomesObject(t *testing.T) {
+func TestCanonicalizePlacement_LegacyStringIsReadAsObject(t *testing.T) {
 	app := makeApp("acme", "site", "missing-env", "bp-x", "1.0.0", "active-hotstandby", []string{"hz-fsn-rtz-prod", "hz-hel-rtz-prod"}, nil)
 	// VACUITY — the seed must really be the legacy string.
 	if _, isStr, _ := unstructured.NestedString(app.Object, "spec", "placement"); !isStr {
@@ -35,12 +53,10 @@ func TestCanonicalizePlacement_LegacyStringBecomesObject(t *testing.T) {
 	fg := newFakeGitea()
 	r := newReconciler(t, fg, app)
 
-	reconcileFromCluster(t, r, "acme", "site")
-
-	got := storedPlacement(t, r, "acme", "site")
+	got := readPlacement(t, r, "acme", "site")
 	want := map[string]interface{}{"mode": "active-hot-standby"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("stored spec.placement = %#v, want %#v — the legacy string must be migrated to the ONE shape, with the legacy spelling folded", got, want)
+		t.Fatalf("spec.placement was read as %#v, want %#v — the legacy string must be read as the ONE shape, with the legacy spelling folded", got, want)
 	}
 	// The reconcile continued past the migration: the missing Environment is
 	// still reported, exactly as it would be for a canonical CR.
@@ -51,17 +67,15 @@ func TestCanonicalizePlacement_LegacyStringBecomesObject(t *testing.T) {
 }
 
 // Bootstrap-owned (chart-templated) CRs take the adoption path, which never
-// touches spec — so the migration has to sit ABOVE that guard. This is the
+// touches spec — so the translation must sit ABOVE that guard. This is the
 // shape every `keycloak` / `shared-pg` / `gitea` CR on hw307 has.
-func TestCanonicalizePlacement_BootstrapOwnedCRIsMigratedToo(t *testing.T) {
+func TestCanonicalizePlacement_BootstrapOwnedCRIsReadTheSame(t *testing.T) {
 	app := makeBootstrapOwnedApp("shared-data", "shared-pg", "bp-postgres-shared", "flux-system")
 	hr := makeSlotHR("flux-system", "bp-postgres-shared", "True", "Helm install succeeded")
 	fg := newFakeGitea()
 	r := newReconciler(t, fg, app, hr)
 
-	reconcileFromCluster(t, r, "shared-data", "shared-pg")
-
-	got := storedPlacement(t, r, "shared-data", "shared-pg")
+	got := readPlacement(t, r, "shared-data", "shared-pg")
 	want := map[string]interface{}{"mode": "singleton"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("stored spec.placement = %#v, want %#v", got, want)
@@ -77,10 +91,9 @@ func TestCanonicalizePlacement_BootstrapOwnedCRIsMigratedToo(t *testing.T) {
 	}
 }
 
-// One-shot: a CR already on the canonical shape is not written again. The
-// probe is resourceVersion on the fake apiserver — a second migration pass
-// that re-patched an identical value would still bump it.
-func TestCanonicalizePlacement_IsOneShot(t *testing.T) {
+// The stored CR keeps its form, so each reconcile translates it again and reads
+// the same value; the resourceVersion shows that the read writes nothing.
+func TestCanonicalizePlacement_SecondReadGivesTheSame(t *testing.T) {
 	app := makeApp("acme", "site", "missing-env", "bp-x", "1.0.0", "singleton", []string{"hz-fsn-rtz-prod"}, nil)
 	fg := newFakeGitea()
 	r := newReconciler(t, fg, app)
@@ -88,17 +101,17 @@ func TestCanonicalizePlacement_IsOneShot(t *testing.T) {
 
 	reconcileFromCluster(t, r, "acme", "site")
 	first := readApp(t, r, "acme", "site")
-	if _, isObj, _ := unstructured.NestedMap(first.Object, "spec", "placement"); !isObj {
-		t.Fatal("first reconcile must migrate")
+	if _, isStr, _ := unstructured.NestedString(first.Object, "spec", "placement"); !isStr {
+		t.Fatal("the stored CR must keep the legacy string")
 	}
 
-	// Second pass over the migrated CR: the placement patch must not fire.
+	// Second read of the stored CR: translated again, to the same value.
 	migrated, err := r.canonicalizePlacement(ctx, first)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if migrated {
-		t.Fatal("a canonical CR was reported as migrated again — the migration is not one-shot")
+	if mode, _, _ := unstructured.NestedString(first.Object, "spec", "placement", "mode"); !migrated || mode != "singleton" {
+		t.Fatalf("second read: translated = %v, mode = %q, want true and singleton", migrated, mode)
 	}
 	second, err := r.Dynamic.Resource(ApplicationGVR).Namespace("acme").Get(ctx, "site", metav1.GetOptions{})
 	if err != nil {
@@ -127,9 +140,7 @@ func TestCanonicalizePlacement_ObjectKeysSurvive(t *testing.T) {
 	fg := newFakeGitea()
 	r := newReconciler(t, fg, app)
 
-	reconcileFromCluster(t, r, "acme", "site")
-
-	got, _ := storedPlacement(t, r, "acme", "site").(map[string]interface{})
+	got, _ := readPlacement(t, r, "acme", "site").(map[string]interface{})
 	if got["mode"] != "active-hot-standby" {
 		t.Fatalf("mode = %v, want the canonical spelling", got["mode"])
 	}

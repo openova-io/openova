@@ -10,7 +10,7 @@ Component technology assessment and strategic forecast for the OpenOva platform.
 
 ## Overview
 
-This document provides a forward-looking assessment of the 57 platform components scored below — **29 Mandatory** (28 table rows plus OpenTelemetry, which is mandatory but has no `platform/` directory; note `spire` is now **deferred** per PR #665) plus **28 A La Carte** — evaluating their relevance trajectory through 2027 and 2030 in the context of AI-driven development, regulatory evolution, and cloud-native ecosystem maturation. **This is a 2026-04-28 point-in-time snapshot; the `platform/` tree has since grown to ~105 folders (89 chart-bearing), which this component-relevance forecast does not re-score.**
+This document provides a forward-looking assessment of the 56 platform components scored below — **29 Mandatory** (28 table rows plus OpenTelemetry, which is mandatory but has no `platform/` directory; note `spire` is now **deferred** per PR #665) plus **27 A La Carte** — evaluating their relevance trajectory through 2027 and 2030 in the context of AI-driven development, regulatory evolution, and cloud-native ecosystem maturation. **This is a 2026-04-28 point-in-time snapshot; the `platform/` tree has since grown to ~105 folders (89 chart-bearing), which this component-relevance forecast does not re-score.**
 
 ---
 
@@ -66,7 +66,7 @@ OpenTelemetry is mandatory but has no separate platform directory - it is deploy
 
 ---
 
-## A La Carte Components (28)
+## A La Carte Components (27)
 
 | Component | 2026 | 2027 | 2030 | Trend | Notes |
 |-----------|------|------|------|-------|-------|
@@ -94,7 +94,6 @@ OpenTelemetry is mandatory but has no separate platform directory - it is deploy
 | stunner | 68 | 70 | 72 | Rising | WebRTC gaining enterprise adoption |
 | livekit | 72 | 75 | 78 | Rising | Video/audio infrastructure growing |
 | matrix | 70 | 72 | 75 | Rising | Self-hosted chat gaining traction |
-| neo4j | 65 | 68 | 70 | Rising | Knowledge graphs for RAG |
 | litmus | 72 | 75 | 78 | Rising | Chaos engineering for compliance proof |
 | openmeter | 55 | 58 | 60 | Stable | Usage metering is niche |
 | guacamole | 70 | 72 | 75 | Rising | Clientless remote-desktop gateway with Keycloak SSO + session recording; replaces VPN+native-client distribution for auditable RDP/VNC/SSH access in regulated environments |
