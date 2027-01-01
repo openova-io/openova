@@ -9,7 +9,9 @@
 // A document is a deployment's tofu.auto.tfvars.json; a deployment has one per
 // cloud. Its keys provider, sovereign_fqdn and deployment_id name the
 // deployment, the cloud_region of its first region the region, and every key
-// with a string value goes to the provider as a credential. The report is
+// with a string value goes to the provider as a credential. region_count_total
+// and regions_total_json, which a deployment on several clouds has, are its
+// record: the number of its regions and the provider of each. The report is
 // printed as JSON on standard output:
 //
 //	{"clouds": [{"provider", "namePrefix", "leftoverCount", "kinds"}, ...],
@@ -19,9 +21,10 @@
 // clouds up. dns_records is counted once: a name belongs to the Sovereign and
 // to no cloud. Exit codes: 0 nothing was left; 1 leftovers were found; 2 usage
 // error, or a document cannot be read or lacks one of the three keys, or two
-// documents are of one cloud or of different Sovereigns; 3 not measured (a
-// provider is unknown, has no leftover lister, a listing failed, or a DNS name
-// could not be asked). With several clouds the worst code counts, in the order
+// documents are of one cloud or of different Sovereigns; 3 not measured (the
+// record names a cloud that no document is of, or counts a region whose cloud it
+// does not name, a provider is unknown, has no leftover lister, a listing
+// failed, or a DNS name could not be asked). With several clouds the worst code counts, in the order
 // 2, 3, 1, 0, and 2 and 3 print no report: a cloud that was not read is never
 // reported beside one that was.
 // The two outputs made of a report are in preflight.go, -nodes in nodes.go.
@@ -36,6 +39,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,6 +65,14 @@ type document struct {
 	provider string
 	lister   providers.LeftoverLister
 	spec     providers.LeftoverSpec
+	record   record
+}
+
+// record is what a document says of the whole deployment: the cloud of each
+// region that it names, and how many regions there are.
+type record struct {
+	clouds []string
+	total  int
 }
 
 // cloudReport is the listing of one cloud; report is what the program prints.
@@ -133,6 +145,17 @@ func list(vars []string, stdout io.Writer, get func(string) (providers.CloudProv
 		docs = append(docs, d)
 	}
 	code := 0
+	for i, d := range docs {
+		if named := len(d.record.clouds); named < d.record.total {
+			code = fail(3, "not measured: %s counts %d regions and names the cloud of %d", vars[i], d.record.total, named)
+		}
+		for _, cloud := range d.record.clouds {
+			if !seen[cloud] {
+				seen[cloud] = true
+				code = fail(3, "not measured: the cloud %s was not asked: %s names it and no document of it was given", cloud, vars[i])
+			}
+		}
+	}
 	for i := range docs {
 		p, err := get(docs[i].provider)
 		if err != nil {
@@ -213,13 +236,46 @@ func readDocument(path string) (document, error) {
 		}
 	}
 	region := ""
-	if regions, ok := doc["regions"].([]any); ok && len(regions) > 0 {
+	regions, _ := doc["regions"].([]any)
+	rec, err := readRecord(data, raw["provider"], len(regions))
+	if err != nil {
+		return document{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(regions) > 0 {
 		if first, ok := regions[0].(map[string]any); ok {
 			region, _ = first["cloud_region"].(string)
 		}
 	}
-	return document{provider: raw["provider"], spec: providers.LeftoverSpec{
+	return document{provider: raw["provider"], record: rec, spec: providers.LeftoverSpec{
 		DeploymentID: raw["deployment_id"], SovereignFQDN: raw["sovereign_fqdn"], CloudRegion: region,
 		Creds: providers.ProviderCreds{Raw: raw},
 	}}, nil
+}
+
+// readRecord reads the record of the deployment. A document that lists no region
+// of the whole deployment names the cloud of its own regions alone.
+func readRecord(data []byte, provider string, own int) (record, error) {
+	var doc struct {
+		Total   int    `json:"region_count_total"`
+		Regions string `json:"regions_total_json"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return record{}, fmt.Errorf("the record of the deployment cannot be read: %w", err)
+	}
+	if strings.TrimSpace(doc.Regions) == "" {
+		return record{clouds: slices.Repeat([]string{provider}, own), total: doc.Total}, nil
+	}
+	var regions []struct {
+		Provider string `json:"provider"`
+	}
+	if err := json.Unmarshal([]byte(doc.Regions), &regions); err != nil {
+		return record{}, fmt.Errorf("regions_total_json is no list of regions: %w", err)
+	}
+	rec := record{total: max(doc.Total, len(regions))}
+	for _, r := range regions {
+		if r.Provider != "" {
+			rec.clouds = append(rec.clouds, r.Provider)
+		}
+	}
+	return rec, nil
 }
