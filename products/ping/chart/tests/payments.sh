@@ -307,18 +307,26 @@ is "E1 open" "$(told open)" "$(links false false)"
 is "E2 nothing said is closed" "$(cmp "$OUT/silent.yaml" "$OUT/closed.yaml" && echo same)" same
 is "E3 each step starts one service: first wallet, then transfer" "$(started closed wallet), $(started wallet open)" "ping-wallet, ping-transfer"
 is "E4 neither of the two in the settings that every container reads anew when it starts" "$(j open 'one("ConfigMap"; "ping-settings").data | keys | map(select(test("ESCROW|PAUSED"))) | tostring')" "[]"
-MAIN=("${BASE[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25)
+MAIN=("${BASE[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25
+  --set-json 'vendors.acme-list={"enabled":true,"services":["compliance"],"hosts":["list.example.com"]}')
 render main "${MAIN[@]}"
 PAUSED='ping-transfer CLAIM_LINKS_PAUSED="true"
 ping-wallet CLAIM_LINKS_PAUSED="true"'
 is "E5 the chart names no escrow by itself, on neither network: an image from before the pause would open claim links" "$(told none) $(told main)" "$PAUSED $PAUSED"
 for word in wallet open; do
-  refused "claimLinks is $word, and solana.networks.mainnet-beta has no CLAIM_ESCROW_PROGRAM_ID: links may hold money here" "${MAIN[@]}" --set "claimLinks=$word"
+  for given in claimLinks=$word "claimLinks=$word,solana.networks.mainnet-beta.CLAIM_ESCROW_PROGRAM_ID=$PROGRAM"; do
+    refused "claimLinks is $word, and that cannot go with settings.SOLANA_CLUSTER mainnet-beta: a claim stands in the cache alone" "${MAIN[@]}" --set "$given"
+    refused "claimLinks is $word, and that cannot go with settings.SOLANA_CLUSTER mainnet-beta: a claim stands in the cache alone" "${MAIN[@]}" --set-string settings.VENDORS_LIVE=true --set "$given"
+  done
   refused "claimLinks is $word, and solana.networks.devnet has no CLAIM_ESCROW_PROGRAM_ID: links may hold money here" "${BASE[@]}" --set "claimLinks=$word"
   for off in claim transfer wallet; do
     refused "claimLinks is $word, and services.$off is off" "${BASE[@]}" --set "$NAMED,claimLinks=$word,services.$off.enabled=false"
   done
 done
+# An image that does not know the pause opens links as soon as it sees the address, with closed as well.
+refused "solana.networks.mainnet-beta.CLAIM_ESCROW_PROGRAM_ID cannot go with settings.SOLANA_CLUSTER mainnet-beta: an image" "${MAIN[@]}" --set "solana.networks.mainnet-beta.CLAIM_ESCROW_PROGRAM_ID=$PROGRAM"
+render elsewhere "${ALL[@]}" --set "$NAMED,solana.networks.mainnet-beta.CLAIM_ESCROW_PROGRAM_ID=$PROGRAM"
+is "E5 on the test network the address of the other one changes nothing" "$(cmp "$OUT/elsewhere.yaml" "$OUT/closed.yaml" && echo same)" same
 is "E6 images from before Ping's commit f1ed2825 still learn where a link leads" "$(j none "$SETTINGS | [.CLAIM_URL, .CLAIM_URL_BASE] | unique | tostring")" '["https://ping.acme.example.com/c"]'
 # Each wrong word at the schema, and at the chart behind it.
 for wrong in claimLinks=true claimLinks=Open claimLinks=transfer claimLinks=; do
