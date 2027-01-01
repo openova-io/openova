@@ -71,7 +71,7 @@ UNPUBLISHED = "scripts/expected-unpublished-catalog-seed-pins.yaml"
 SOURCE = (("kind", "HelmRepository"), ("type", "oci"), ("url", "oci://ghcr.io/openova-io"))
 # Blueprints whose spec.source.url is the chart's value catalog.helmRepository.url instead of the address above (the
 # same text by default). A new Blueprint joins: scripts/check-upstream-literals.sh refuses one more written address.
-URL_FROM_VALUE = ("bp-arsvp",)
+URL_FROM_VALUE = ("bp-agenity-hub", "bp-arsvp")
 # Keys of a Blueprint file that neither the application controller nor the console reads from the object; the
 # seed does not carry them (catalyst-catalog reads upgrades from Git, core/services/catalyst-catalog/internal/source).
 NOT_SEEDED = ("upgrades", "owner", "observability", "outputs", "dependsOn", "storefront")
