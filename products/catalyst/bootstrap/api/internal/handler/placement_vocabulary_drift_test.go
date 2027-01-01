@@ -14,7 +14,11 @@
 // drops a canonical class, fails CI here.
 package handler
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
+)
 
 // canonicalPlacementVocabulary is the single literal this surface pins
 // to. It must stay byte-equal to placement.CanonicalModes() (Go),
@@ -107,7 +111,7 @@ func TestApplicationWireValidation_AcceptsCanonicalVocabulary(t *testing.T) {
 	// catch.
 	base := func(mode string) applicationInstallRequest {
 		regions := []string{"hz-fsn-rtz-prod"}
-		if placementModeRequiresMultipleRegions(canonicalizeTopology(mode)) {
+		if placementmode.SeveralRegions(canonicalizeTopology(mode)) {
 			regions = append(regions, "hz-hel-rtz-prod")
 		}
 		return applicationInstallRequest{
