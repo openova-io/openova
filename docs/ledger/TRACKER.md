@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T21:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2027-01-01T21:30:13Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-01T21:17 | [#12070](https://github.com/openova-io/openova/pull/12070) | #7087 | docs(plan): the register of charts from other repositories r |
 | 2027-01-01T20:58 | [#12066](https://github.com/openova-io/openova/pull/12066) | #7087 | feat: an Organization gets what its order says, and its owne |
 | 2027-01-01T20:36 | [#12063](https://github.com/openova-io/openova/pull/12063) | #11594 | fix(local-pack): the kits carry slot 17, the record of ended |
 | 2027-01-01T17:24 | [#12060](https://github.com/openova-io/openova/pull/12060) | #7087 | fix(kit): the platform slot declares the namespace its relea |
@@ -336,7 +337,6 @@ flowchart LR
 | 2027-01-01T01:52 | [#12030](https://github.com/openova-io/openova/pull/12030) | #11596 | fix(cutover): the images a Sovereign copies, its snapshots a |
 | 2027-01-01T00:19 | [#12029](https://github.com/openova-io/openova/pull/12029) | #11975 | fix(billing): the checkout compares the currency too; the co |
 | 2027-01-01T00:31 | [#12028](https://github.com/openova-io/openova/pull/12028) | #7087 | feat(infra): a recipe for the image of a bare-metal server t |
-| 2027-01-01T01:21 | [#12027](https://github.com/openova-io/openova/pull/12027) | #11916 | feat(billing): what an erasure keeps goes on its end day |
 
 ---
 
