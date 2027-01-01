@@ -104,6 +104,8 @@ spec:
        namespace: external-secrets-system, justification: "HOST-MINIMUM §4 — ESO substrate (resolves synced ExternalSecret CRs, fix (c))"}
     - {file: 15a-external-secrets-stores.yaml, hr: bp-external-secrets-stores, vcluster: host, target: host,
        namespace: external-secrets-system, justification: "HOST-MINIMUM §4 — ESO stores substrate"}
+    - {file: 06d-capability-images.yaml, hr: capability-images, vcluster: host, target: host,
+       namespace: flux-system, justification: "HOST-MINIMUM §4 — image gate: holds the workload of a capability until its images are in the region's own registry"}
     - {file: 15b-storage-ready.yaml, hr: storage-ready, vcluster: host, target: host,
        namespace: flux-system, justification: "HOST-MINIMUM §4 — storage gate: holds the database operator until the default StorageClass exists"}
     - {file: 15b-bp-secrets-store-csi.yaml, hr: bp-secrets-store-csi, vcluster: host, target: host,

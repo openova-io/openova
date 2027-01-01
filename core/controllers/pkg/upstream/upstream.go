@@ -138,14 +138,14 @@ func IsReleaseVersion(v string) bool { return releaseFormRe.MatchString(v) }
 // IsCandidateID reports whether v is of the form of a candidate id of the release train.
 func IsCandidateID(v string) bool { return candidateFormRe.MatchString(v) }
 
-// formerPathTofuProviders is the contract's default of REGISTRY_PATH_TOFU_PROVIDERS
-// until it became the path the origin publishes the packages at. A release
-// lists, copies and reads them there, so FromMap reads a document that still
-// says the former default as the default; ToMap never writes the former one.
-const (
-	pathTofuProviders       = "REGISTRY_PATH_TOFU_PROVIDERS"
-	formerPathTofuProviders = "tofu-providers"
-)
+const pathTofuProviders = "REGISTRY_PATH_TOFU_PROVIDERS"
+
+// formerPathsTofuProviders are the contract's former defaults of
+// REGISTRY_PATH_TOFU_PROVIDERS. The default moves whenever a published package
+// gets another content, because a tag of a release never moves. A release
+// lists, copies and reads its packages at the default, so FromMap reads a
+// document that still says a former one as the default; ToMap never writes one.
+var formerPathsTofuProviders = []string{"tofu-providers", "openova-io/tofu-providers"}
 
 // ParentReleaseAfterHoursKey is the one key ToMap writes only when it is not 0.
 const ParentReleaseAfterHoursKey = "PARENT_RELEASE_AFTER_HOURS"
@@ -394,7 +394,7 @@ func FromMap(data map[string]string) (Variables, error) {
 	for k, v := range instance {
 		full[k] = v.(string)
 	}
-	if full[pathTofuProviders] == formerPathTofuProviders {
+	if slices.Contains(formerPathsTofuProviders, full[pathTofuProviders]) {
 		full[pathTofuProviders] = c.defaults[pathTofuProviders]
 	}
 	return decode(full)

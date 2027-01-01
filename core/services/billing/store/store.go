@@ -401,6 +401,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		refuseUnjudgedRepeat,
 	}
 	queries = append(queries, erasureMigrations...)
+	queries = append(queries, erasureEndedMigrations...)
 
 	for _, q := range queries {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {

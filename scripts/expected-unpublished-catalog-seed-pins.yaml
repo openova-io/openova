@@ -39,6 +39,14 @@
 # Refs #5559 #4432 #960
 
 unpublished:
+  # platform/capability-images/chart is on main at its first version; only the next cut of a release
+  # candidate publishes it, and the row is deleted when it is published (the cut does that itself:
+  # tools/guards/cmd/release-cut/pinned.go). Without the row every other pull request whose checks
+  # read the seed is refused for a chart it did not add.
+  - chart: bp-capability-images
+    version: "0.1.0"
+    issue: 7087
+    reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"
   # bp-gitea-runner is new on this branch at its first version; only the next cut of a release candidate
   # publishes it, and the row is deleted when it is published (the cut does that itself:
   # tools/guards/cmd/release-cut/pinned.go).
