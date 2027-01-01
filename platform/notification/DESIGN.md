@@ -23,6 +23,8 @@ switched to it; until then the console uses it only in mode `parent`.
 | Inside one Sovereign | Projected service-account tokens with the audience `notification`, checked by TokenReview | No static token exists |
 | A product's notice type | An immutable version per definition; a notice keeps the version it was taken with | A product changes its text while notices wait; none may leave with values of one version and the text of another |
 | A product's sender domain | Proof of control by a key in DNS: each registration has a key pair of its own, and the domain counts only while its public key and a DMARC record are read there. The mail adapter asks a port for the sender of a caller | Only who controls the DNS of a domain can publish the key; a request names no sender, so it cannot name a wrong one. The key that proves the domain is the key that signs |
+| The next key of a sender domain | Expand and contract: the new key waits beside the one in use, under a record name of its own, and takes its place in one statement once its record was read for 10 minutes | No moment without a published key that signs. A domain with two keys in use would need a choice at each mail |
+| DNS that gives no answer | The last good answer holds for 24 hours, counted from the last reading of both records; then the state of a missing record | A failed lookup says nothing about the owner. Without an end, a domain that changed hands behind a dead name server would stay in use |
 | Without a verified domain | Graceful degradation: the notice leaves from the environment's own sender | A missing record must not hold a notice back |
 | Many products | A caller is one service account, with its own types, name and limit (bulkhead) | One product can neither send as another nor use up its limit |
 | CAP | Consistency before availability: without its database the service takes no notice and `/readyz` is red | A notice taken into memory only could be lost silently |
@@ -46,17 +48,21 @@ limit for each child, and an open relay after one mistake).
   earliest and when no notice needs it any more. The name of a caller without a type goes when
   another caller needs the room. Neither holds a recipient or a value.
 - The private key of a sender domain is sealed with the vault key and bound to its registration. It
-  goes when the product names another domain or removes it, or when its caller goes. A caller with a
-  sender domain keeps its place.
+  goes when the product names another domain or removes it, when its next key takes over, or when its
+  caller goes. A caller with a sender domain keeps its place.
+- A registration and a notice hold the identity (UID) of the service account behind the name. It is
+  read from the token after the TokenReview accepted that token, so the API server vouches for it.
+  A registration from before this was written down goes to the first account of its name that comes.
 - When an Organization is deleted (`catalyst.tenant.deleted`), the notices, types, names and sender
-  domains of its callers and their counters go with it. The controller sends the event twice, as
+  domains of its callers and their counters go with it. The sender domains go first, in a transaction
+  that touches no other store, so they go while Valkey is away. The controller sends the event twice, as
   the removal begins and once the Organization's namespace is gone: what a product registered in
   between goes with the second. Both wait in the controller's outbox while the bus is away. Only the
   event of the organization-controller counts: the tenant service sends the same type for an order,
   which can have the name of an Organization that is not its own. Only what is older than the deletion goes,
   so an Organization that takes the name later keeps what it sends and registers itself. A sender domain
-  is as old as its key: naming the same domain again does not make it younger, so the later
-  Organization proves the domain itself, with a key of its own. The two times compared are this
+  is as old as its registration: neither naming the same domain again nor a next key makes it younger,
+  so the later Organization proves the domain itself, with a key of its own. The two times compared are this
   service's (the row) and the organization-controller's (the deletion); no request carries either.
 - When a person is erased (`catalyst.erasure.requested.v1`), every notice to the address goes, with
   its hash, and the service answers what it removed. The request carries digests, never the
@@ -81,9 +87,9 @@ limit for each child, and an open relay after one mistake).
 | A product floods people, or takes the room of the others | The same limits for each service account; at most 20 callers for each Organization, 50 types for each caller and 4,000 versions of types for each Organization |
 | A type takes the memory of the service with its patterns | The length of a pattern says little about its size, so a definition is limited by what its patterns compile to, before anything is compiled; a list of types holds no compiled pattern, a notice compiles one at a time |
 | A product sends as another one | Types and quota belong to the service account that the TokenReview names; the Organization is its namespace, and a request that names one is refused. A name of the platform's own catalogue cannot be registered. The visible name is free text and not unique: the last line of the mail names the Organization |
-| A product sends from the domain of another product | The domain is looked up by the caller that the TokenReview names. A second product gets a key and a record name of its own, so the records of the first prove nothing for it; one product at a time can hold a domain (unique index), also when both can publish there |
+| A product sends from the domain of another product | The domain is looked up by the caller that the TokenReview names. A second product gets a key and a record name of its own, so the records of the first prove nothing for it. The identity of the service account is compared too, so a later Organization of the same name can neither read, remove nor sign with the domain of the former one, also before the deletion is told; one product at a time can hold a domain (unique index), also when both can publish there |
 | A product sends as the environment | The Sovereign's name, the mail domain, every parent domain and `senderDomains.reserved` are refused with every name above and below them, at the registration, at each check and at each mail. Names that only the cluster answers for are refused too. A notice of the platform's own catalogue never takes a product's domain |
-| A domain changes hands | The records are read again each hour, an answer without them ends the use at once, silence of the DNS after a day |
+| A domain changes hands | The records are read again each hour, an answer without them ends the use at once, silence of the DNS after 24 hours |
 | A product keeps the service busy with keys and DNS questions | One new key in 10 seconds for each Organization and replica, one check in 30 seconds for each domain, one domain for each caller |
 | A product's value carries a link of an attacker | The text is the registered one; a value fits its schema, a string holds no `://`, and a link is https to a host that the type names. A mail program may turn a bare host name into a link, so a product keeps its patterns narrow |
 | Any Pod of the cluster calls the service | Port 8080 is open to the console and to namespaces with an Organization's tier label only |
@@ -146,7 +152,7 @@ mail to port 2525 of this service, and also one that a later server sends back, 
 - A zone in which the Sovereign serves names for an Organization and that is no parent domain must
   stand in `senderDomains.reserved`: the chart cannot know it.
 - The deletion of an Organization takes effect here when its event arrives; until then a sender
-  domain stays with its caller.
+  domain stays with its service account, and the types and the visible name with the caller's name.
 - The database keeps a deleted row on disk until it is vacuumed, and its archive and backups for
   their retention. What they hold of a sender domain is the sealed key, never the open one.
 - The mail server may add a signature of the envelope's domain; that of the product's domain is the

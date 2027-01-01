@@ -96,13 +96,22 @@ A product may send its own notices from a domain of its Organization. Take a nam
 | `pending` | a record is `missing`, `different` from the one asked for (also: there are two of them), or `unread` because DNS gave no answer |
 | `verified` | the domain is in use |
 | `taken` | another product sends from it, or it is one of the environment's own |
-| `unusable` | the service cannot open the private key; name another domain and then this one again |
+| `unusable` | the service cannot open the private key; ask for the next key |
 
-- The records stay published. They are read again each hour; when one is gone, the notices leave from the environment's sender again. While DNS gives no answer the domain stays in use for a day.
+- The records stay published. They are read again each hour; when one is gone, the notices leave from the environment's sender again. That is an answer of the DNS; while it gives none (no reply, a server that fails or refuses) the domain stays in use for 24 hours after the records were last read, and not longer. No notice is lost in either case, and the domain is in use again once the records are read.
 - Another domain replaces the former one and starts again with a new key. The same domain again changes nothing. `DELETE /v1/sender-domain` gives it back.
+- The domain belongs to the service account itself, not to its name. A service account that is deleted and made again names the domain again and publishes the new key; an Organization that takes the name of a deleted one gets nothing of its domain.
 - No SPF record is needed: the envelope sender, where a bounce goes, stays the environment's own, and DMARC passes by the signature.
 - A Sovereign in the mode `parent` sends no notices of products, so a domain has no use there.
 - The mail server must take a mail from its login whose `From` header names another domain than the envelope.
+
+### Change the key
+
+1. `PUT /v1/sender-domain/next-key`, without a body. `nextKey.record` in the answer is the record to publish; it has a name of its own, so the record in use stays as it is. Asked again, the answer is the same.
+2. Publish it beside the others. The mails go on with the key in use. When the service has read the new record for 10 minutes it signs with the new key; `GET /v1/sender-domain` then shows that key in `records` and no `nextKey` any more. The private half of the old key is deleted.
+3. Leave the old record until `oldKey.keepUntil`, 7 days later: a mail that is still on its way was signed with it. Then remove it.
+
+A new record that is never published, or is wrong, changes nothing. After a second change within the 7 days `oldKey` names the later of the two old records only; the first stays its 7 days too.
 
 ## Operation
 
@@ -111,7 +120,7 @@ A product may send its own notices from a domain of its Organization. Take a nam
 - **Scaling.** Two replicas; the worker takes notices with row locks, so more replicas share the work. The database has one instance.
 - **Regions.** One installation in the primary region. The console of the other region calls the same Service name over the cluster mesh; the stub is `services.notification` of [bp-catalyst-edge-routes](../catalyst-edge-routes).
 - **Backup.** A notice lives 15 minutes at most and its content is deleted once it is sent, so nothing in the database must be restored for service. What a restore would bring back is the register of callers (step 6 writes it again), the notice types of the products (each product registers them again at its start), the sender domains and the record of past notices. A sender domain that is lost with the database is named again by its product and gets a new key, so its DKIM record is published anew; meanwhile the notices leave from the environment's sender.
-- **A deleted Organization.** Its notices, notice types, caller names, sender domains with their private keys, and counters go when the organization-controller's event of the deletion arrives, also when it arrives again or late, or when NATS was away for the whole removal. While NATS or Valkey does not answer the removal waits and is repeated for up to 14 days; the log says so with the Organization's name.
+- **A deleted Organization.** Its notices, notice types, caller names, sender domains with their private keys, and counters go when the organization-controller's event of the deletion arrives, also when it arrives again or late, or when NATS was away for the whole removal. The sender domains go first and need the database only. While NATS or Valkey does not answer the rest waits and is repeated for up to 14 days; the log says so with the Organization's name.
 - **New vault key.** Add `notification-vault-<id>` to `generatedSecrets` and the id to `vaultKeys.ids`; when it is mounted set `vaultKeys.current`; remove the old id after two hours: by then no notice needs it and the hourly check has sealed the key of each sender domain with the new one.
 
 ## Tests

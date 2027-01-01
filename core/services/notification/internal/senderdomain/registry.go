@@ -5,7 +5,11 @@
 // and only who controls the DNS of the domain can publish that public key
 // there. The private key never leaves this service, and a product names no
 // sender in a request: the domain is looked up by the caller that the token
-// review named.
+// review named, and by the identity of that caller's service account, which a
+// later Organization of the same name does not have.
+//
+// The owner changes the key without a pause: the next key waits beside the one
+// in use until its record was read, then it takes the place in one statement.
 package senderdomain
 
 import (
@@ -59,6 +63,13 @@ const (
 	// answer without the records ends it at once.
 	trusted = 24 * time.Hour
 
+	// settle is how long the record of a next key was there before that key
+	// signs: by then the other name servers of the domain have it too.
+	settle = 10 * time.Minute
+	// keepOld is how long the record of a replaced key has to stay published:
+	// longer than a mail server keeps trying to deliver a mail signed with it.
+	keepOld = 7 * 24 * time.Hour
+
 	idName       = "sender-domain/" // in front of the id a private key is bound to
 	uniqueBroken = "23505"
 )
@@ -78,6 +89,20 @@ type Status struct {
 	State     string     `json:"state"`
 	CheckedAt *time.Time `json:"checkedAt,omitempty"`
 	Records   []Record   `json:"records"`
+	NextKey   *NextKey   `json:"nextKey,omitempty"`
+	OldKey    *OldKey    `json:"oldKey,omitempty"`
+}
+
+// NextKey is the key that takes over once its record was read.
+type NextKey struct {
+	RequestedAt time.Time `json:"requestedAt"`
+	Record      Record    `json:"record"`
+}
+
+// OldKey is the key that signed before. Its record stays until the time named.
+type OldKey struct {
+	Name      string    `json:"name"`
+	KeepUntil time.Time `json:"keepUntil"`
 }
 
 // Callers keeps the row of a caller, which a registration belongs to.
@@ -108,41 +133,64 @@ func New(db *sql.DB, callers Callers, vault credential.Vault, dns DNS, c clock.C
 	return r
 }
 
-// registration is one row.
-type registration struct {
-	id, callerID, domain string
-	dkimRecord           string
-	sealed               credential.Sealed
-	state, dkim, dmarc   string
-	createdAt            time.Time
-	checkedAt, foundAt   sql.NullTime
+// key is a key pair with the record that proves it.
+type key struct {
+	id     string // the selector is made of it, and the private key is bound to it
+	record string
+	sealed credential.Sealed
 }
 
-const columns = `id, caller_id, domain, dkim_record, sealed_key_id, sealed_key, state, dkim_state, dmarc_state,
-	created_at, checked_at, found_at`
+// registration is one row. The id of the row is that of the key in use.
+type registration struct {
+	key
+	callerID, account, domain string
+	state, dkim, dmarc        string
+	createdAt                 time.Time
+	checkedAt, foundAt        sql.NullTime
+
+	next             key // no id: none waits
+	nextState        string
+	nextAt, nextSeen sql.NullTime // asked for; its record first read
+	oldID            string
+	oldUntil         sql.NullTime
+}
+
+const columns = `id, caller_id, account, domain, dkim_record, sealed_key_id, sealed_key, state, dkim_state, dmarc_state,
+	created_at, checked_at, found_at, COALESCE(next_id, ''), COALESCE(next_record, ''), COALESCE(next_sealed_key_id, ''),
+	next_sealed_key, COALESCE(next_state, ''), next_at, next_seen_at, COALESCE(old_id, ''), old_until`
 
 func scan(row *sql.Row) (registration, error) {
 	var g registration
-	err := row.Scan(&g.id, &g.callerID, &g.domain, &g.dkimRecord, &g.sealed.KeyID, &g.sealed.Data,
-		&g.state, &g.dkim, &g.dmarc, &g.createdAt, &g.checkedAt, &g.foundAt)
+	err := row.Scan(&g.id, &g.callerID, &g.account, &g.domain, &g.record, &g.sealed.KeyID, &g.sealed.Data,
+		&g.state, &g.dkim, &g.dmarc, &g.createdAt, &g.checkedAt, &g.foundAt,
+		&g.next.id, &g.next.record, &g.next.sealed.KeyID, &g.next.sealed.Data, &g.nextState, &g.nextAt, &g.nextSeen,
+		&g.oldID, &g.oldUntil)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
 	return g, clean(err)
 }
 
-func (g registration) selector() string  { return "notice-" + strings.ToLower(g.id) }
-func (g registration) dkimName() string  { return g.selector() + "._domainkey." + g.domain }
-func (g registration) dmarcName() string { return "_dmarc." + g.domain }
+func selector(id string) string { return "notice-" + strings.ToLower(id) }
 
-func (g registration) status() Status {
+func (g registration) dkimName(id string) string { return selector(id) + "._domainkey." + g.domain }
+func (g registration) dmarcName() string         { return "_dmarc." + g.domain }
+
+func (g registration) status(now time.Time) Status {
 	s := Status{Domain: g.domain, State: g.state, Records: []Record{
-		{Purpose: "dkim", Type: "TXT", Name: g.dkimName(), Value: g.dkimRecord, State: g.dkim},
+		{Purpose: "dkim", Type: "TXT", Name: g.dkimName(g.id), Value: g.record, State: g.dkim},
 		{Purpose: "dmarc", Type: "TXT", Name: g.dmarcName(), Value: suggestedPolicy, State: g.dmarc},
 	}}
 	if g.checkedAt.Valid {
 		at := g.checkedAt.Time.UTC()
 		s.CheckedAt = &at
+	}
+	if g.next.id != "" {
+		s.NextKey = &NextKey{RequestedAt: g.nextAt.Time.UTC(), Record: Record{
+			Purpose: "dkim", Type: "TXT", Name: g.dkimName(g.next.id), Value: g.next.record, State: g.nextState}}
+	}
+	if g.oldID != "" && now.Before(g.oldUntil.Time) {
+		s.OldKey = &OldKey{Name: g.dkimName(g.oldID), KeepUntil: g.oldUntil.Time.UTC()}
 	}
 	return s
 }
@@ -150,7 +198,7 @@ func (g registration) status() Status {
 // Put names the sender domain of this product and says what to publish. The
 // same domain again changes nothing; another one starts again with a new key.
 func (r *Registry) Put(ctx context.Context, c caller.Caller, domain string) (Status, error) {
-	if c.Organization() == "" {
+	if c.Organization() == "" || c.Account == "" {
 		return Status{}, caller.ErrForbidden
 	}
 	domain, ok := normal(domain)
@@ -160,7 +208,7 @@ func (r *Registry) Put(ctx context.Context, c caller.Caller, domain string) (Sta
 	if r.isReserved(domain) {
 		return Status{}, ErrReserved
 	}
-	g, err := r.of(ctx, c.ID)
+	g, err := r.of(ctx, c.ID, c.Account)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return Status{}, err
 	}
@@ -172,34 +220,74 @@ func (r *Registry) Put(ctx context.Context, c caller.Caller, domain string) (Sta
 	return r.Get(ctx, c)
 }
 
-func (r *Registry) register(ctx context.Context, c caller.Caller, domain string) error {
-	if !r.mayMakeKey(c.Organization()) {
-		return ErrTooSoon
+// NewKey makes the next key of this product's domain and says what to publish.
+// The key in use signs until the record of the next one was read. While one
+// waits, this changes nothing.
+func (r *Registry) NewKey(ctx context.Context, c caller.Caller) (Status, error) {
+	if c.Organization() == "" || c.Account == "" {
+		return Status{}, caller.ErrForbidden
+	}
+	g, err := r.of(ctx, c.ID, c.Account)
+	if err != nil {
+		return Status{}, err
+	}
+	waits := g.next.id != ""
+	if waits {
+		_, _, err := r.open(g.next)
+		waits = err == nil // one that does not open would never take over
+	}
+	if !waits {
+		k, err := r.newKey(c.Organization())
+		if err != nil {
+			return Status{}, err
+		}
+		// Of two requests at once the first wins. The registration keeps its
+		// age: the deletion of its Organization still takes it.
+		if _, err := r.db.ExecContext(ctx, `UPDATE sender_domains SET next_id = $3, next_record = $4,
+				next_sealed_key_id = $5, next_sealed_key = $6, next_state = 'unread', next_at = $7, next_seen_at = NULL,
+				next_check_at = $7
+			WHERE id = $1 AND COALESCE(next_id, '') = $2`,
+			g.id, g.next.id, k.id, k.record, k.sealed.KeyID, k.sealed.Data, r.now()); err != nil {
+			return Status{}, clean(err)
+		}
+	}
+	return r.Get(ctx, c)
+}
+
+func (r *Registry) newKey(organization string) (key, error) {
+	if !r.mayMakeKey(organization) {
+		return key{}, ErrTooSoon
 	}
 	id, err := store.NewID(r.now())
 	if err != nil {
-		return err
+		return key{}, err
 	}
-	key, err := rsa.GenerateKey(rand.Reader, keyBits)
+	pair, err := rsa.GenerateKey(rand.Reader, keyBits)
 	if err != nil {
-		return fmt.Errorf("senderdomain: %w", err)
+		return key{}, fmt.Errorf("senderdomain: %w", err)
 	}
-	record, err := dkim.Record(&key.PublicKey)
+	record, err := dkim.Record(&pair.PublicKey)
 	if err != nil {
-		return err
+		return key{}, err
 	}
-	plain, err := x509.MarshalPKCS8PrivateKey(key)
+	plain, err := x509.MarshalPKCS8PrivateKey(pair)
 	if err != nil {
-		return fmt.Errorf("senderdomain: %w", err)
+		return key{}, fmt.Errorf("senderdomain: %w", err)
 	}
 	sealed, err := r.vault.Seal(idName+id, plain)
+	return key{id: id, record: record, sealed: sealed}, err
+}
+
+func (r *Registry) register(ctx context.Context, c caller.Caller, domain string) error {
+	k, err := r.newKey(c.Organization())
 	if err != nil {
 		return err
 	}
 	return r.callers.Registered(ctx, c, func(tx *sql.Tx, now time.Time) error {
 		// Another request of the same product may have been faster.
 		var same bool
-		err := tx.QueryRowContext(ctx, `SELECT domain = $2 FROM sender_domains WHERE caller_id = $1`, c.ID, domain).Scan(&same)
+		err := tx.QueryRowContext(ctx, `SELECT domain = $2 AND account = $3 FROM sender_domains WHERE caller_id = $1`,
+			c.ID, domain, c.Account).Scan(&same)
 		if same || (err != nil && !errors.Is(err, sql.ErrNoRows)) {
 			return err
 		}
@@ -207,8 +295,8 @@ func (r *Registry) register(ctx context.Context, c caller.Caller, domain string)
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO sender_domains
-			(id, caller_id, domain, dkim_record, sealed_key_id, sealed_key, created_at, next_check_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $7)`, id, c.ID, domain, record, sealed.KeyID, sealed.Data, now)
+			(id, caller_id, account, domain, dkim_record, sealed_key_id, sealed_key, created_at, next_check_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)`, k.id, c.ID, c.Account, domain, k.record, k.sealed.KeyID, k.sealed.Data, now)
 		return err
 	})
 }
@@ -216,27 +304,34 @@ func (r *Registry) register(ctx context.Context, c caller.Caller, domain string)
 // Get says how far the domain of this product is. It reads DNS again when the
 // last check is old enough.
 func (r *Registry) Get(ctx context.Context, c caller.Caller) (Status, error) {
+	if _, err := r.of(ctx, c.ID, c.Account); err != nil {
+		return Status{}, err
+	}
 	now := r.now()
 	g, err := scan(r.db.QueryRowContext(ctx, `UPDATE sender_domains SET claimed_at = $2
-		WHERE caller_id = $1 AND (claimed_at IS NULL OR claimed_at <= $3) RETURNING `+columns,
-		c.ID, now, now.Add(-checkPause)))
+		WHERE caller_id = $1 AND account = $4 AND (claimed_at IS NULL OR claimed_at <= $3) RETURNING `+columns,
+		c.ID, now, now.Add(-checkPause), c.Account))
 	if err == nil {
 		err = r.check(ctx, g, now)
 	}
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return Status{}, err
 	}
-	g, err = r.of(ctx, c.ID)
+	g, err = r.of(ctx, c.ID, c.Account)
 	if err != nil {
 		return Status{}, err
 	}
-	return g.status(), nil
+	return g.status(r.now()), nil
 }
 
 // Remove gives the domain back. The next mail leaves from the environment's
 // own sender.
 func (r *Registry) Remove(ctx context.Context, c caller.Caller) error {
-	res, err := r.db.ExecContext(ctx, `DELETE FROM sender_domains WHERE caller_id = $1`, c.ID)
+	g, err := r.of(ctx, c.ID, c.Account)
+	if err != nil {
+		return err
+	}
+	res, err := r.db.ExecContext(ctx, `DELETE FROM sender_domains WHERE caller_id = $1 AND account = $2`, c.ID, g.account)
 	if err != nil {
 		return clean(err)
 	}
@@ -247,9 +342,10 @@ func (r *Registry) Remove(ctx context.Context, c caller.Caller) error {
 }
 
 // Sender returns the domain this caller sends from with its key, or nil: its
-// mail then leaves from the environment's own sender.
-func (r *Registry) Sender(ctx context.Context, callerID string) (*dkim.Signer, error) {
-	g, err := r.of(ctx, callerID)
+// mail then leaves from the environment's own sender. account is the identity
+// that handed the notice over.
+func (r *Registry) Sender(ctx context.Context, callerID, account string) (*dkim.Signer, error) {
+	g, err := r.of(ctx, callerID, account)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}
@@ -259,13 +355,13 @@ func (r *Registry) Sender(ctx context.Context, callerID string) (*dkim.Signer, e
 	if g.state != Verified || !recent(g.foundAt, r.now()) || r.isReserved(g.domain) {
 		return nil, nil
 	}
-	key, _, err := r.open(g)
+	private, _, err := r.open(g.key)
 	if err != nil {
 		slog.Error("the key of a sender domain does not open; the mail leaves from the environment's own sender",
 			"caller", callerID, "error", err)
 		return nil, nil
 	}
-	return &dkim.Signer{Domain: g.domain, Selector: g.selector(), Key: key}, nil
+	return &dkim.Signer{Domain: g.domain, Selector: selector(g.id), Key: private}, nil
 }
 
 // Run checks every domain whose time has come until ctx ends: one that is not
@@ -309,22 +405,38 @@ func (r *Registry) checkDue(ctx context.Context) (bool, error) {
 
 // check reads the records of a claimed row and writes what follows from them.
 func (r *Registry) check(ctx context.Context, g registration, claimed time.Time) error {
-	was := g.state
-	g.dkim, g.dmarc = r.readRecords(ctx, g)
+	read, was := g, g.state
+	r.readRecords(ctx, &g)
 	if err := ctx.Err(); err != nil {
 		return err // no answer because nobody waits any more says nothing about DNS
 	}
-	_, plain, keyErr := r.open(g)
-	if keyErr == nil {
-		// The current vault key seals it from now on, so that an old one can go.
-		sealed, err := r.vault.Seal(idName+g.id, plain)
+	keyErr, err := r.reseal(&g.key)
+	if err != nil {
+		return err
+	}
+	if g.next.id != "" {
+		nextErr, err := r.reseal(&g.next)
 		if err != nil {
 			return err
 		}
-		if sealed.KeyID != g.sealed.KeyID {
-			g.sealed = sealed
+		switch {
+		case g.nextState == Found && !g.nextSeen.Valid:
+			g.nextSeen = sql.NullTime{Time: claimed, Valid: true}
+		case g.nextState == Missing || g.nextState == Different:
+			g.nextSeen = sql.NullTime{}
 		}
-	} else {
+		// The key in use proves nothing any more: nothing to wait for.
+		ended := keyErr != nil || g.dkim == Missing || g.dkim == Different
+		if nextErr == nil && g.nextState == Found && (ended || claimed.Sub(g.nextSeen.Time) >= settle) {
+			g.changeKey(claimed)
+			keyErr = nil
+			slog.Info("a sender domain signs with its next key", "caller", g.callerID)
+		}
+		if nextErr != nil {
+			slog.Error("the next key of a sender domain does not open", "caller", g.callerID, "error", nextErr)
+		}
+	}
+	if keyErr != nil {
 		slog.Error("the key of a sender domain does not open", "caller", g.callerID, "error", keyErr)
 	}
 
@@ -347,11 +459,11 @@ func (r *Registry) check(ctx context.Context, g registration, claimed time.Time)
 	}
 
 	next := claimed.Add(pause(g, answered, claimed))
-	err := r.write(ctx, g, claimed, next)
+	err = r.write(ctx, read, g, claimed, next)
 	var refused *pq.Error
 	if errors.As(err, &refused) && refused.Code == uniqueBroken {
 		g.state = Taken
-		err = r.write(ctx, g, claimed, next)
+		err = r.write(ctx, read, g, claimed, next)
 	}
 	if err != nil {
 		return clean(err)
@@ -363,39 +475,82 @@ func (r *Registry) check(ctx context.Context, g registration, claimed time.Time)
 	return nil
 }
 
-// write changes nothing when the row was replaced, or claimed again by a later
-// check, while this one read DNS.
-func (r *Registry) write(ctx context.Context, g registration, claimed, next time.Time) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE sender_domains SET state = $3, dkim_state = $4, dmarc_state = $5,
-			checked_at = $2, found_at = $6, next_check_at = $7, sealed_key_id = $8, sealed_key = $9
-		WHERE id = $1 AND claimed_at = $2`,
-		g.id, claimed, g.state, g.dkim, g.dmarc, g.foundAt, next, g.sealed.KeyID, g.sealed.Data)
+// changeKey puts the next key in the place of the one in use. The private half
+// of the replaced key is gone with it.
+func (g *registration) changeKey(now time.Time) {
+	if g.foundAt.Valid { // it may have signed a mail that is still on its way
+		g.oldID, g.oldUntil = g.id, sql.NullTime{Time: now.Add(keepOld), Valid: true}
+	}
+	g.key, g.dkim = g.next, g.nextState
+	g.next, g.nextState, g.nextAt, g.nextSeen = key{}, "", sql.NullTime{}, sql.NullTime{}
+}
+
+// reseal seals the key with the current vault key, so that an old one can go.
+// opens says why the key does not open. A vault that cannot seal says nothing
+// about the key.
+func (r *Registry) reseal(k *key) (opens, err error) {
+	_, plain, opens := r.open(*k)
+	if opens != nil {
+		return opens, nil
+	}
+	sealed, err := r.vault.Seal(idName+k.id, plain)
+	if err == nil && sealed.KeyID != k.sealed.KeyID {
+		k.sealed = sealed
+	}
+	return nil, err
+}
+
+// write changes nothing when the row was replaced, claimed again by a later
+// check, or given another next key, while this check read DNS.
+func (r *Registry) write(ctx context.Context, read, g registration, claimed, next time.Time) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE sender_domains SET state = $4, dkim_state = $5, dmarc_state = $6,
+			checked_at = $2, found_at = $7, next_check_at = $8, id = $9, dkim_record = $10, sealed_key_id = $11, sealed_key = $12,
+			next_id = NULLIF($13, ''), next_record = NULLIF($14, ''), next_sealed_key_id = NULLIF($15, ''), next_sealed_key = NULLIF($16::bytea, ''),
+			next_state = NULLIF($17, ''), next_at = $18, next_seen_at = $19, old_id = NULLIF($20, ''), old_until = $21
+		WHERE id = $1 AND claimed_at = $2 AND COALESCE(next_id, '') = $3`,
+		read.id, claimed, read.next.id, g.state, g.dkim, g.dmarc, g.foundAt, next, g.id, g.record, g.sealed.KeyID, g.sealed.Data,
+		g.next.id, g.next.record, g.next.sealed.KeyID, g.next.sealed.Data, g.nextState, g.nextAt, g.nextSeen, g.oldID, g.oldUntil)
 	return err
 }
 
-func (r *Registry) readRecords(ctx context.Context, g registration) (dkimState, dmarcState string) {
+func (r *Registry) readRecords(ctx context.Context, g *registration) {
 	ctx, cancel := context.WithTimeout(ctx, lookupLimit)
 	defer cancel()
-	var both sync.WaitGroup
-	both.Add(1)
-	go func() {
-		defer both.Done()
-		dmarcState = lookup(ctx, r.dns, g.dmarcName(), policy)
-	}()
-	dkimState = lookup(ctx, r.dns, g.dkimName(), sameKey(g.dkimRecord))
-	both.Wait()
-	return dkimState, dmarcState
+	asked := *g // the answers are written into g meanwhile
+	var all sync.WaitGroup
+	ask := func(state *string, name string, judge func([]string) string) {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			*state = lookup(ctx, r.dns, name, judge)
+		}()
+	}
+	ask(&g.dkim, asked.dkimName(asked.id), sameKey(asked.record))
+	ask(&g.dmarc, asked.dmarcName(), policy)
+	if asked.next.id != "" {
+		ask(&g.nextState, asked.dkimName(asked.next.id), sameKey(asked.next.record))
+	}
+	all.Wait()
 }
 
 // pause is the time to the next check: short while somebody waits for the
 // domain, an hour once it is settled.
 func pause(g registration, answered bool, now time.Time) time.Duration {
-	age := now.Sub(g.createdAt)
+	wait := waiting(now.Sub(g.createdAt))
 	switch {
 	case g.state == Verified && answered:
-		return time.Hour
+		wait = time.Hour
 	case g.state == Verified:
-		return 5 * time.Minute
+		wait = 5 * time.Minute
+	}
+	if g.next.id != "" {
+		wait = min(wait, waiting(now.Sub(g.nextAt.Time)))
+	}
+	return wait
+}
+
+func waiting(age time.Duration) time.Duration {
+	switch {
 	case age < time.Hour:
 		return time.Minute
 	case age < 24*time.Hour:
@@ -409,24 +564,40 @@ func recent(at sql.NullTime, now time.Time) bool {
 }
 
 // open returns the private key, and the bytes it was sealed as.
-func (r *Registry) open(g registration) (*rsa.PrivateKey, []byte, error) {
-	plain, err := r.vault.Open(idName+g.id, g.sealed)
+func (r *Registry) open(k key) (*rsa.PrivateKey, []byte, error) {
+	plain, err := r.vault.Open(idName+k.id, k.sealed)
 	if err != nil {
 		return nil, nil, err
 	}
-	key, err := x509.ParsePKCS8PrivateKey(plain)
+	parsed, err := x509.ParsePKCS8PrivateKey(plain)
 	if err != nil {
 		return nil, nil, errors.New("senderdomain: the opened value is no key")
 	}
-	private, ok := key.(*rsa.PrivateKey)
+	private, ok := parsed.(*rsa.PrivateKey)
 	if !ok {
 		return nil, nil, errors.New("senderdomain: the opened key has another type")
 	}
 	return private, plain, nil
 }
 
-func (r *Registry) of(ctx context.Context, callerID string) (registration, error) {
-	return scan(r.db.QueryRowContext(ctx, `SELECT `+columns+` FROM sender_domains WHERE caller_id = $1`, callerID))
+// of returns the registration of this caller. One that another account made
+// under the same name is none. One from before the accounts were written down
+// has no account: the first account that comes takes it, once.
+func (r *Registry) of(ctx context.Context, callerID, account string) (registration, error) {
+	read := func() (registration, error) {
+		return scan(r.db.QueryRowContext(ctx, `SELECT `+columns+` FROM sender_domains WHERE caller_id = $1`, callerID))
+	}
+	g, err := read()
+	if err == nil && g.account == "" && account != "" {
+		if _, err := r.db.ExecContext(ctx, `UPDATE sender_domains SET account = $2 WHERE id = $1 AND account = ''`, g.id, account); err != nil {
+			return registration{}, clean(err)
+		}
+		g, err = read()
+	}
+	if err == nil && g.account != account {
+		return registration{}, ErrNotFound
+	}
+	return g, err
 }
 
 func (r *Registry) isReserved(domain string) bool {

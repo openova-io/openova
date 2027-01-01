@@ -2,10 +2,14 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/core/services/notification/internal/product"
 	"github.com/openova-io/openova/core/services/notification/internal/senderdomain"
@@ -17,10 +21,36 @@ func (emptyDNS) LookupTXT(_ context.Context, name string) ([]string, error) {
 	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
 }
 
+// The published contract names the route of the next key and every field of the
+// answer.
+func TestTheContractNamesTheSenderDomain(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../docs/contracts/notification-v1.openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := string(raw)
+	if !strings.Contains(contract, "\n  /v1/sender-domain/next-key:\n    put:\n") {
+		t.Error("the route of the next key is missing")
+	}
+	_, schemas, _ := strings.Cut(contract, "\n    SenderDomain:\n      type: object\n")
+	schemas, _, _ = strings.Cut(schemas, "\n    Quota:\n")
+	record, at := senderdomain.Record{}, time.Now()
+	answer, err := json.Marshal(senderdomain.Status{CheckedAt: &at, Records: []senderdomain.Record{record},
+		NextKey: &senderdomain.NextKey{Record: record}, OldKey: &senderdomain.OldKey{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range regexp.MustCompile(`"(\w+)":`).FindAllStringSubmatch(string(answer), -1) {
+		if !strings.Contains(schemas, " "+field[1]+":\n") {
+			t.Errorf("the contract does not name %s", field[1])
+		}
+	}
+}
+
 func TestSenderDomainRoutes(t *testing.T) {
 	f := newFixture(t)
 	f.deps.SenderDomains = senderdomain.New(f.db, product.NewPostgres(f.db, f.clock), testVault{}, emptyDNS{}, f.clock, []string{"cloud.example.org"})
-	const path = "/v1/sender-domain"
+	const path, putKey = "/v1/sender-domain", "PUT next-key"
 	for _, tc := range []struct {
 		what, method, token, body string
 		status                    int
@@ -28,6 +58,9 @@ func TestSenderDomainRoutes(t *testing.T) {
 	}{
 		{"nothing named yet", http.MethodGet, "product-a", "", http.StatusNotFound, "not-found"},
 		{"nothing to remove", http.MethodDelete, "product-a", "", http.StatusNotFound, "not-found"},
+		{"no key without a domain", putKey, "product-a", "", http.StatusNotFound, "not-found"},
+		{"no caller asks for a key", putKey, "nobody", "", http.StatusUnauthorized, ""},
+		{"a Sovereign asks for a key", putKey, "child-a", "", http.StatusForbidden, ""},
 		{"no caller", http.MethodPut, "nobody", `{"domain":"mail.example.com"}`, http.StatusUnauthorized, ""},
 		{"a Sovereign names one", http.MethodPut, "child-a", `{"domain":"mail.example.com"}`, http.StatusForbidden, ""},
 		{"a Sovereign reads one", http.MethodGet, "child-a", "", http.StatusForbidden, ""},
@@ -39,10 +72,15 @@ func TestSenderDomainRoutes(t *testing.T) {
 		{"another product reads nothing", http.MethodGet, "product-b", "", http.StatusNotFound, "not-found"},
 		{"another product removes nothing", http.MethodDelete, "product-b", "", http.StatusNotFound, "not-found"},
 		{"its own", http.MethodGet, "product-a", "", http.StatusOK, ""},
+		{"a key at once after the domain", putKey, "product-a", "", http.StatusTooManyRequests, "quota-exceeded"},
 		{"its own goes", http.MethodDelete, "product-a", "", http.StatusNoContent, ""},
 		{"it is gone", http.MethodGet, "product-a", "", http.StatusNotFound, "not-found"},
 	} {
-		got := call(t, f.deps, tc.method, path, tc.token, tc.body)
+		method, route := tc.method, path
+		if method == putKey {
+			method, route = http.MethodPut, path+"/next-key"
+		}
+		got := call(t, f.deps, method, route, tc.token, tc.body)
 		if got.status != tc.status || (tc.code != "" && !strings.Contains(got.body, tc.code)) {
 			t.Errorf("%s: %d %s", tc.what, got.status, got.body)
 		}

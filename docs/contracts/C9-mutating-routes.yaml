@@ -430,6 +430,7 @@ routes:
   - {component: notification, method: POST, path: "/v1/notices", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: DELETE, path: "/v1/sender-domain", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: PUT, path: "/v1/sender-domain", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: notification, method: PUT, path: "/v1/sender-domain/next-key", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: openova-mcp, method: TOOL, path: "create_application", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
   - {component: openova-mcp, method: TOOL, path: "propose_change", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: openova-mcp, method: TOOL, path: "request_machine_test", today: C, writeClass: none, operation: machine-run, disposition: keep, batch: "-", package: "-", done: true}
