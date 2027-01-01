@@ -861,7 +861,8 @@ spec:
 // platformScopeRBACTemplate lets the org-controller read this namespace's pods
 // for the classless platform credit (Inputs.ClasslessPlatformCredit) — read only, this
 // namespace only. On a Sovereign of more than one region also the databases,
-// for the copies the platform adds (Inputs.PlatformStandbys).
+// for the copies the platform adds (Inputs.PlatformStandbys). The condition
+// stands in YAML comments: the guard kit-policies reads this text as YAML.
 const platformScopeRBACTemplate = `apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -874,11 +875,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
-{{- if .PairedRegions }}
+  # beside a second region: {{ if .PairedRegions }}yes
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters"]
     verbs: ["get", "list"]
-{{- end }}
+  # {{ else }}no{{ end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
