@@ -60,7 +60,7 @@
 # index. An entry of the index for unknown/unknown is a build record and no
 # image. An image for one platform is signed and attested as before.
 #
-# The findings of the image scan (docs/adr/0075). Before anything is signed, the
+# The findings of the image scan (docs/adr/0077). Before anything is signed, the
 # action scans every platform's image of such an index with Trivy and prints
 # what it found. A finding of severity HIGH or CRITICAL for which a repaired
 # version of the package exists holds the image back: the action fails, names
@@ -132,7 +132,7 @@ inputs:
   findings:
     description: |
       Optional. hold: a finding of the image scan stops the build by the rule
-      of docs/adr/0075. report: for images that are published already.
+      of docs/adr/0077. report: for images that are published already.
     required: false
     default: hold
   release-key:
@@ -317,7 +317,7 @@ runs:
           done 4< "${report}.said"
         done 3< "$LIST"
         if [ "$held" = yes ]; then
-          echo "::error::sign-and-attest: nothing was signed. Build the image with the repaired version, or accept the finding for 30 days at most in .github/actions/sign-and-attest/accepted-findings.json; the rule is docs/adr/0075"
+          echo "::error::sign-and-attest: nothing was signed. Build the image with the repaired version, or accept the finding for 30 days at most in .github/actions/sign-and-attest/accepted-findings.json; the rule is docs/adr/0077"
           exit 1
         fi
 

@@ -43,7 +43,7 @@
 #  22. the registry serves other bytes than the digest names: the step fails before cosign runs;
 #  23. the step "Scan every platform" scans both and names the finding only arm64 has;
 #  24. it fails when one platform was not scanned.
-# Cases 25 to 33 are about the rule of docs/adr/0075, which findings hold an image back:
+# Cases 25 to 33 are about the rule of docs/adr/0077, which findings hold an image back:
 #  25. HIGH and CRITICAL with a repaired version hold it back; the package, its version and the
 #      version with the repair are named, and every platform is scanned before the step fails;
 #  26. an exception that is valid, also on its last day, lets the finding pass;
@@ -492,7 +492,7 @@ passes() {
 holds() {
   if [ "$CODE" -eq 0 ]; then fail "exit code 0, expected the image to be held back"; fi
   grep -qxF "::error::sign-and-attest: ghcr.io/openova-io/openova/test is held back: $1" "$OUT" || fail "no line: held back: $1"
-  grep -q "^::error::sign-and-attest: nothing was signed. .* the rule is docs/adr/0075$" "$OUT" || fail "the way on is not named"
+  grep -q "^::error::sign-and-attest: nothing was signed. .* the rule is docs/adr/0077$" "$OUT" || fail "the way on is not named"
   expect_calls "trivy linux/amd64 ${AMD}" "trivy linux/arm64 ${ARM}"
 }
 

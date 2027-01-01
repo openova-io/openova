@@ -661,7 +661,7 @@ The build then names the platform, the package, its version and the version with
 
 The way on is to build the image with the repaired version. Where that cannot be done yet, whoever maintains the image writes an exception into `.github/actions/sign-and-attest/accepted-findings.json`, in a pull request: the image, the package, its version, the repaired version, the day, the last day, the reason and who answers for it. An exception holds for 30 days at most; the day after its last day the finding stops the build again. For longer, a new pull request writes a new entry with a new reason. An entry that is not in its form stops the build.
 
-The step that applies this is `.github/actions/sign-and-attest/action.yaml`; the record of the rule, with what it does not cover, is [ADR-0075](adr/0075-which-finding-of-the-image-scan-stops-a-build.md).
+The step that applies this is `.github/actions/sign-and-attest/action.yaml`; the record of the rule, with what it does not cover, is [ADR-0077](adr/0077-which-finding-of-the-image-scan-stops-a-build.md).
 
 ---
 

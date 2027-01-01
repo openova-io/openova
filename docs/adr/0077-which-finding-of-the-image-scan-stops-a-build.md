@@ -1,4 +1,4 @@
-# ADR-0075 — Which finding of the image scan stops a build
+# ADR-0077 — Which finding of the image scan stops a build
 
 Status: Accepted
 Date: 2027-01-01
