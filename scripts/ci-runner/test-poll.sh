@@ -310,6 +310,7 @@ verdict "11 ... nor by a dry poll" $?
 poll
 [ "$(grep -c -e "--unit=ownci-standing .* standing follow -ci $LAB/ci -here $LAB/src\$" "$LAB/started")" -eq 1 ]
 verdict "11 a candidate is due: one unit takes it" $?
+rm "$LAB/due"
 
 # 12: the poll starts the next step of the night, and a night that cannot go on stops no pull request.
 two
