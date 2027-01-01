@@ -341,8 +341,9 @@ func (m *measurement[K]) round(ctx context.Context, kind string) error {
 			last, moved = used, now
 		}
 		// A report from before the round says nothing about it, however long it
-		// stands. One step back is what a cloud that rounds may answer.
-		if !last.Before(start.Add(-stepBack)) && now.Sub(moved) >= restFor {
+		// stands. One step back is what a cloud that rounds may answer. The rest
+		// ends with a reading, never with one that is missing.
+		if !used.IsZero() && !last.Before(start.Add(-stepBack)) && now.Sub(moved) >= restFor {
 			return nil
 		}
 		if !now.Before(limit) {
@@ -364,11 +365,18 @@ func (m *measurement[K]) read(ctx context.Context, misses *int) (time.Time, erro
 		}
 		return time.Time{}, nil
 	}
-	*misses = 0
 	if err := m.holds(keys, true); err != nil {
 		return time.Time{}, fmt.Errorf("something else changes the keys of the user: %w", err)
 	}
-	used := keys[slices.IndexFunc(keys, func(k ListedKey) bool { return k.ID == m.KeyID })].LastUsed
+	k := keys[slices.IndexFunc(keys, func(k ListedKey) bool { return k.ID == m.KeyID })]
+	used := k.LastUsed
+	if used.IsZero() && !k.NoUse { // the list came, the last use did not: nothing was read
+		if *misses++; *misses > maxMisses {
+			return used, fmt.Errorf("%w: the last use of the measured key could not be read %d times in a row", ErrUnsure, *misses)
+		}
+		return used, nil
+	}
+	*misses = 0
 	if used.IsZero() {
 		return used, nil
 	}

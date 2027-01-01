@@ -503,3 +503,35 @@ func TestWhy(t *testing.T) {
 		t.Error("a record is believed at an address that is not known")
 	}
 }
+
+// TestMeasureCloud_AnUnreadLastUseKeepsTheKey: the cloud answers every list and
+// leaves the last use of the key out of it. That is no proof that nothing else
+// uses the key, so the run ends unsure and the key stays as it is.
+func TestMeasureCloud_AnUnreadLastUseKeepsTheKey(t *testing.T) {
+	for name, unread := range map[string]func(s *standIn, last time.Time) bool{
+		"from an hour after the last use on": func(s *standIn, last time.Time) bool { return s.now.Sub(last) > time.Hour },
+		"only at the end of the rest":        func(s *standIn, last time.Time) bool { return s.now.Sub(last) > restFor+5*tick },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStandIn()
+			s.delay, s.round = 10*time.Minute, time.Minute
+			lists := 0
+			s.onList = func(_ int, k *ListedKey) {
+				if n := len(s.uses); n > 0 && !k.LastUsed.IsZero() && unread(s, s.uses[n-1].at) {
+					k.LastUsed, k.NoUse = time.Time{}, false
+					lists++
+				}
+			}
+			got, _, err := s.measure(context.Background())
+			if lists == 0 {
+				t.Fatal("no list left the last use out")
+			}
+			if s.gone[ownID] || !s.keys[ownID] {
+				t.Errorf("the key was ended although its last use was unread in %d lists: %v", lists, s.changes)
+			}
+			if got != nil || !errors.Is(err, ErrUnsure) {
+				t.Errorf("record %v, %v; want no record and %v", got, err, ErrUnsure)
+			}
+		})
+	}
+}
