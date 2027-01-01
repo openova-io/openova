@@ -802,16 +802,18 @@ jobs:
           umask 077
           printf '%s' "$KA" | base64 -d > "$GATE_LOGIN_DIR/a.yaml"
           printf '%s' "$KB" | base64 -d > "$GATE_LOGIN_DIR/b.yaml"
-      # Checks SOV-G20 and SOV-G21 compare it. A flight keeps it in its store, a standing installation in the environment gate.
+      # Checks SOV-G20 and SOV-G21 compare it. A flight keeps it in its store, a standing installation in the memory of the
+      # machine that gates it; without that machine it is a secret of the environment gate.
       - name: The list of the cloud keys (never echoed)
         id: cloud_keys
         env:
           GATE_CLOUD_KEY_LIST_BASE64: ${{ secrets.ACCEPTANCE_CLOUD_KEY_LIST }}
+          STANDING_LIST: ${{ inputs.standing_run && '/dev/shm/ownci-train/standing/cloud-keys.json' || '' }}
           FLIGHT_RUN: ${{ inputs.flight_run }}
           STORE: /dev/shm/ownci-train/flight
         run: |
           set -euo pipefail
-          bash scripts/gate-parent-job.sh cloud-key-list --out "$GATE_LOGIN_DIR/cloud-keys.json" --store "$STORE" --run "$FLIGHT_RUN" >> "$GITHUB_OUTPUT"
+          bash scripts/gate-parent-job.sh cloud-key-list --out "$GATE_LOGIN_DIR/cloud-keys.json" --store "$STORE" --run "$FLIGHT_RUN" --standing "$STANDING_LIST" >> "$GITHUB_OUTPUT"
       - name: "Parent execution: the parent kubeconfig (never echoed)"
         if: steps.mode.outputs.execution == 'parent'
         env:

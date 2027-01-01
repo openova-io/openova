@@ -241,21 +241,23 @@ func TestSharedKeyKeptCheck(t *testing.T) {
 		file  string
 		want  string
 	}{
-		"nothing changed":             {shared(nil), okFile("", before, fresh+"B off,KEY-FIRST on"), ""},
-		"no mark, nothing changed":    {shared(obj{ownKeyShared: ""}), okFile("", before, fresh+"B off,KEY-FIRST on"), ""},
+		"nothing changed":             {shared(nil), okFile("KEY-FIRST", before, fresh+"B off,KEY-FIRST on"), ""},
+		"no mark, nothing changed":    {shared(obj{ownKeyShared: ""}), okFile("KEY-FIRST", before, fresh+"B off,KEY-FIRST on"), ""},
 		"alone: nothing to hold":      {shared(obj{ownKeyShared: "false"}), "", ""},
-		"a key more":                  {shared(nil), okFile("", before, fresh+"KEY-FIRST on,B off,C on"), "the user's keys changed"},
-		"no mark, a key more":         {shared(obj{ownKeyShared: ""}), okFile("", before, fresh+"KEY-FIRST on,B off,C on"), "the user's keys changed"},
-		"a key less":                  {shared(nil), okFile("", before, fresh+"KEY-FIRST on"), "the user's keys changed"},
-		"a key switched off":          {shared(nil), okFile("", before, fresh+"KEY-FIRST off,B off"), "the user's keys changed"},
-		"another key":                 {shared(nil), okFile("", before, fresh+"C on,B off"), "the user's keys changed"},
-		"changed and changed back":    {shared(nil), okFile("", before, okAgo(day)+"|T|KEY-FIRST off,B off", fresh+"KEY-FIRST on,B off"), "the user's keys changed"},
-		"no reading before":           {shared(nil), okFile("", fresh+"KEY-FIRST on"), "not from before the end of the cutover"},
-		"no reading of this run":      {shared(nil), okFile("", before, okAgo(3*time.Hour)+"|T|KEY-FIRST on,B off"), "not of this run"},
-		"too soon after the cutover":  {shared(obj{"cutoverFinishedAt": okAgo(time.Hour)}), okFile("", before, fresh+"KEY-FIRST on,B off"), "less than 2h0m0s after the cutover"},
-		"the cutover is not complete": {shared(obj{"cutoverFinishedAt": ""}), okFile("", before, fresh+"KEY-FIRST on,B off"), "not complete"},
+		"a key more":                  {shared(nil), okFile("KEY-FIRST", before, fresh+"KEY-FIRST on,B off,C on"), "the user's keys changed"},
+		"no mark, a key more":         {shared(obj{ownKeyShared: ""}), okFile("KEY-FIRST", before, fresh+"KEY-FIRST on,B off,C on"), "the user's keys changed"},
+		"a key less":                  {shared(nil), okFile("KEY-FIRST", before, fresh+"KEY-FIRST on"), "the user's keys changed"},
+		"a key switched off":          {shared(nil), okFile("KEY-FIRST", before, fresh+"KEY-FIRST off,B off"), "the user's keys changed"},
+		"another key":                 {shared(nil), okFile("KEY-FIRST", before, fresh+"C on,B off"), "the user's keys changed"},
+		"changed and changed back":    {shared(nil), okFile("KEY-FIRST", before, okAgo(day)+"|T|KEY-FIRST off,B off", fresh+"KEY-FIRST on,B off"), "the user's keys changed"},
+		"no reading before":           {shared(nil), okFile("KEY-FIRST", fresh+"KEY-FIRST on"), "not from before the end of the cutover"},
+		"no reading of this run":      {shared(nil), okFile("KEY-FIRST", before, okAgo(3*time.Hour)+"|T|KEY-FIRST on,B off"), "not of this run"},
+		"too soon after the cutover":  {shared(obj{"cutoverFinishedAt": okAgo(time.Hour)}), okFile("KEY-FIRST", before, fresh+"KEY-FIRST on,B off"), "less than 2h0m0s after the cutover"},
+		"the cutover is not complete": {shared(obj{"cutoverFinishedAt": ""}), okFile("KEY-FIRST", before, fresh+"KEY-FIRST on,B off"), "not complete"},
 		"no list":                     {shared(nil), "", "names no file"},
-		"another installation's list": {shared(nil), strings.Replace(okFile("", before, fresh+"B off,KEY-FIRST on"), okDeployment, "fedcba9876543210", 1), "is the list of the installation"},
+		"the first key is unnamed":    {shared(nil), okFile("", before, fresh+"B off,KEY-FIRST on"), "does not name the first key"},
+		"the first key never seen":    {shared(nil), okFile("KEY-WRONG", before, fresh+"B off,KEY-FIRST on"), "ever listed the first key"},
+		"another installation's list": {shared(nil), strings.Replace(okFile("KEY-FIRST", before, fresh+"B off,KEY-FIRST on"), okDeployment, "fedcba9876543210", 1), "is the list of the installation"},
 	} {
 		okWant(t, name, sharedKeyKeptCheck{okCheck(c.lists, c.file)}, c.want)
 	}

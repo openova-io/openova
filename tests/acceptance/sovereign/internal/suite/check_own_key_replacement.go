@@ -410,7 +410,8 @@ func ownKeyWaits(status, vars map[string]any, ev Evidence) (time.Time, error) {
 
 // list reads the file with the readings, the oldest first. It must be the list
 // of the installation under test: another one's keys may be in the best order
-// and say nothing of this one's.
+// and say nothing of this one's. And it must have seen that installation's first
+// key: both checks compare what became of it.
 func (c ownKeyCheck) list(cc *CheckContext) (*ownKeyList, error) {
 	at := strings.TrimSpace(c.env(ownKeyListEnv))
 	if at == "" {
@@ -452,6 +453,17 @@ func (c ownKeyCheck) list(cc *CheckContext) (*ownKeyList, error) {
 			}
 		}
 	}
+	// A first key that no reading ever showed is not missing now because it was
+	// ended, and not unchanged either: the id is wrong, or nobody looked at the
+	// keys while the Sovereign was created.
+	if l.FirstKeyID == "" {
+		return nil, fmt.Errorf("%s does not name the first key", ownKeyListEnv)
+	}
+	if !slices.ContainsFunc(l.Readings, func(r ownKeyReading) bool {
+		return slices.ContainsFunc(r.Keys, func(k ownKeyEntry) bool { return k.KeyID == l.FirstKeyID })
+	}) {
+		return nil, fmt.Errorf("no reading of %s ever listed the first key, so its absence shows no end", ownKeyListEnv)
+	}
 	slices.SortStableFunc(l.Readings, func(a, b ownKeyReading) int { return a.at.Compare(b.at) })
 	return &l, nil
 }
@@ -489,9 +501,6 @@ func ownKeyShow(r ownKeyReading) string {
 
 // ownKeyUntouched asserts that a first key which is left is still switched on.
 func ownKeyUntouched(l *ownKeyList, now time.Time, ev Evidence) error {
-	if l.FirstKeyID == "" {
-		return fmt.Errorf("%s does not name the first key", ownKeyListEnv)
-	}
 	r, err := l.last(now)
 	if err != nil {
 		return err
@@ -505,16 +514,6 @@ func ownKeyUntouched(l *ownKeyList, now time.Time, ev Evidence) error {
 
 // ownKeyListed asserts clause 4.
 func ownKeyListed(l *ownKeyList, status map[string]any, now, due time.Time, ev Evidence) error {
-	if l.FirstKeyID == "" {
-		return fmt.Errorf("%s does not name the first key", ownKeyListEnv)
-	}
-	// A key that no reading ever showed is not missing now because it was ended:
-	// the id is wrong, or nobody looked before the end.
-	if !slices.ContainsFunc(l.Readings, func(r ownKeyReading) bool {
-		return slices.ContainsFunc(r.Keys, func(k ownKeyEntry) bool { return k.KeyID == l.FirstKeyID })
-	}) {
-		return fmt.Errorf("no reading of %s ever listed the first key, so its absence shows no end", ownKeyListEnv)
-	}
 	replaced, _ := ownKeyTime(status, ownKeyReplacedAt)
 	for _, r := range l.Readings {
 		if r.SignedWith == l.FirstKeyID && !r.at.Before(replaced) {

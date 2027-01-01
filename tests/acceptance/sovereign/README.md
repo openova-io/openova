@@ -581,9 +581,9 @@ cloud key:
 ```
 
 Take one reading before the cutover and add one before every run; never take one
-out. The checks refuse a list that names another installation than the one the
-run judges, and SOV-G20 one in which no reading ever showed the first key: its
-absence would show no end. A key id is not a secret, but the record shows only its last four
+out. Both checks refuse a list that names another installation than the one the
+run judges, one that does not name the first key, and one in which no reading ever
+showed it: its absence would show no end. A key id is not a secret, but the record shows only its last four
 characters. For SOV-G20 the run makes a cloud user of its own with one key and
 the rights of decision record 0060, creates the Sovereign with
 `cloudCredentialShared: false`, and removes the user with the Sovereign. After
@@ -607,7 +607,14 @@ falls back to the list of the standing installation.
 | Installation | Where the list lies |
 |---|---|
 | Fresh, in a flight | The fact `cloud_key_list` of the flight store: `ownci flight put -store <store> -run <flight run> -name cloud_key_list -from <file>`, written again with one reading more before each part |
-| Standing, or a fresh one without a flight | The secret `ACCEPTANCE_CLOUD_KEY_LIST` of the environment `gate`: the file in base64 |
+| Standing, gated by the repository's own runner | The file `/dev/shm/ownci-train/standing/cloud-keys.json` of the machine that gates it, beside the installation's logins |
+| Any other run without a flight | The secret `ACCEPTANCE_CLOUD_KEY_LIST` of the environment `gate`: the file in base64, at most 48 KB, which is what such a secret holds |
+
+A flight without a list of its own says so in its summary and goes on without one.
+The list grows with every reading. The gate hands it on in files, never as an
+argument or a variable, and packs it into the Secret of its Job; a list that is too
+long for that Secret (1 MiB, some ten thousand readings) stops the run with a
+sentence. A fact of the flight store holds 1 MiB, about 5,000 readings.
 
 The gate holds no cloud key, so it takes no reading itself. Whoever holds the
 new key takes it, for example with the verb `own-key-inspect` of
