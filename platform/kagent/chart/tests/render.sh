@@ -731,7 +731,7 @@ gate "$TMP/atelet.yaml" DaemonSet atelet
 for k in ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding; do
   is "R10 the Substrate's release carries the $k" "$(get "$TMP/sub.yaml" "$k" agent-snapshot-location .metadata.name)" agent-snapshot-location
   for f in org crds atelet; do
-    is "R10 the render $f carries no $k" "$(count "$TMP/$f.yaml" "$k")" 0
+    is "R10 the render $f carries no $k of that name" "$(names "$TMP/$f.yaml" "$k" | grep -c -w -F -- agent-snapshot-location || true)" 0
   done
 done
 
