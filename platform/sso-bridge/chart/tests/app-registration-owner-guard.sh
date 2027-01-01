@@ -188,6 +188,15 @@ case "${rest}" in
     # As Keycloak: a public client has no secret.
     id="${u%/client-secret}"
     jq -c --arg i "${id##*/}" '[.[] | select(.id == $i)][0] | if .publicClient == true then {type: "secret"} else {type: "secret", value: (.secret // "kc-secret")} end' "${db}" ;;
+  */clients/*/default-client-scopes/*|*/clients/*/optional-client-scopes/*)
+    # As Keycloak: a scope that is optional does not become a default by a PUT.
+    id="${u#*/clients/}"; id="${id%%/*}"; kind=defaultClientScopes
+    case "${u}" in */optional-client-scopes/*) kind=optionalClientScopes ;; esac
+    [ "${KC_SCOPE:-}" = fail ] && exit 22
+    jq -c --arg i "${id}" --arg s "${u##*/s-}" --arg k "${kind}" --arg m "${method}" 'map(if .id != $i then .
+      elif $m == "DELETE" then .[$k] = ((.[$k] // []) - [$s])
+      elif ((.defaultClientScopes // []) + (.optionalClientScopes // []) | index([$s])) then .
+      else .[$k] += [$s] end)' "${db}" >"${db}.new" && mv "${db}.new" "${db}" ;;
   */clients/*)
     id="${u##*/}"
     if [ "${method}" = DELETE ]; then
@@ -195,13 +204,16 @@ case "${rest}" in
       jq -c --arg i "${id}" 'map(select(.id != $i))' "${db}" >"${db}.new" && mv "${db}.new" "${db}"
     elif [ "${method}" = PUT ]; then
       [ "${KC_PUT:-}" = fail ] && exit 22
-      jq -c --arg i "${id}" --slurpfile n "${body}" 'map(if .id == $i then . * $n[0]
+      # As Keycloak: the scopes stay, an empty attribute goes.
+      jq -c --arg i "${id}" --slurpfile n "${body}" 'map(if .id == $i then . * ($n[0] | del(.defaultClientScopes, .optionalClientScopes))
+        | (if .attributes then .attributes |= with_entries(select(.value != "")) else . end)
         | if .publicClient == true then del(.secret) else .secret //= "kc-secret" end else . end)' "${db}" >"${db}.new" && mv "${db}.new" "${db}"
     else
       jq -ce --arg i "${id}" '.[] | select(.id == $i)' "${db}"
     fi ;;
   */identity-provider/instances/sovereign-broker)
     [ "${method}" = PUT ] || echo '{"alias":"sovereign-broker","config":{}}' ;;
+  */client-scopes) echo '[{"id":"s-web-origins","name":"web-origins"},{"id":"s-acr","name":"acr"},{"id":"s-basic","name":"basic"},{"id":"s-profile","name":"profile"},{"id":"s-roles","name":"roles"},{"id":"s-email","name":"email"},{"id":"s-groups","name":"groups"},{"id":"s-phone","name":"phone"}]' ;;
   *) echo "stub curl: ${method} ${u}" >&2; exit 22 ;;
 esac
 EOF
@@ -326,7 +338,7 @@ acme|agenity-acme|sovereign|.|
 hq|agenity-hq|sovereign|.|
 acme|wordpress|acme|.|
 acme|temporal-frontend|acme|.|
-acme|langfuse|acme|.attributes["backchannel.logout.url"] = "https://x.example.test/out"|
+acme|langfuse|acme|.attributes["backchannel.logout.url"] = "http://langfuse-web.acme.svc.cluster.local:3000/out"|
 acme|matrix-synapse|acme|.|
 acme|librechat|acme|. * {defaultClientScopes: ["web-origins", "openid", "profile", "email", "groups"], protocolMappers: [{name: "cortex-audience", protocol: "openid-connect", protocolMapper: "oidc-audience-mapper", config: {"included.custom.audience": "cortex", "id.token.claim": "false", "access.token.claim": "true"}}]}|
 acme|cortex|acme|${PUB}|
@@ -585,7 +597,13 @@ a redirect address without a host|.redirectUris = ["/cb"]
 a redirect address with a name before the host|.redirectUris = ["https://shop.example.test@other.test/cb"]
 redirect addresses that are no list|.redirectUris = "https://shop.example.test/cb"
 a wildcard address after the sign-out|.attributes["post.logout.redirect.uris"] = "https://shop.example.test/*"
-a sign-out call without https|.attributes["backchannel.logout.url"] = "http://shop.example.test/out"
+a sign-out call to a public address|.attributes["backchannel.logout.url"] = "https://shop.example.test/out"
+a sign-out call to another namespace|.attributes["backchannel.logout.url"] = "http://shop.globex.svc.cluster.local/out"
+a sign-out call to a name that only ends so|.attributes["backchannel.logout.url"] = "http://shop.globex.svc.cluster.local/.acme.svc"
+a sign-out call with a name before the host|.attributes["backchannel.logout.url"] = "http://shop.acme.svc@other.test/out"
+a sign-out call to a host that goes on|.attributes["backchannel.logout.url"] = "http://shop.acme.svc.other.test/out"
+a sign-out call to an address of a machine|.attributes["backchannel.logout.url"] = "http://127.0.0.1/out"
+a sign-out call that is no text|.attributes["backchannel.logout.url"] = {"a": "b"}
 the device grant|.attributes["oauth2.device.authorization.grant.enabled"] = "true"
 the CIBA grant|.attributes["oidc.ciba.grant.enabled"] = "true"
 the exchange of tokens|.attributes["standard.token.exchange.enabled"] = "true"
@@ -610,6 +628,65 @@ a redirect address with a question mark|.redirectUris = ["https://shop.example.t
 two redirect addresses, one with a port|.redirectUris += ["https://shop.example.test:8443/cb"]
 exact addresses after the sign-out|.attributes["post.logout.redirect.uris"] = "https://shop.example.test/a##https://shop.example.test/b"
 EOF
+
+echo "(5c) every client: a short token, a sign-out address inside the cluster, the scopes of its registration"
+held() { jq -ce "$3" <<<"$(jq -c --arg c "$2" '.[] | select(.clientId == $c)' "${T_DIR}/kc/$1.json")" >/dev/null; }
+while IFS='|' read -r what asked want; do
+  new_case; add acme shop acme ".attributes = ${asked}"; tick
+  served_quiet acme shop acme && held acme shop ".attributes[\"access.token.lifespan\"] == \"${want}\"" \
+    && pass "a token of ${what} lives ${want} seconds" || { fail "a token of ${what}: $(jq -c '.[0].attributes' "${T_DIR}/kc/acme.json")"; show; }
+done <<'EOF'
+a day|{"access.token.lifespan": "86400"}|900
+901 seconds|{"access.token.lifespan": "901"}|900
+a number too long to count|{"access.token.lifespan": "99999999999999999999"}|900
+no wish|{}|900
+0 seconds|{"access.token.lifespan": "0"}|900
+5 minutes|{"access.token.lifespan": "300"}|300
+EOF
+for to in kube-system:hubble-ui:sovereign hq:langfuse:sovereign acme:shop:acme; do
+  IFS=: read -r ns cid realm <<<"${to}"
+  new_case; echo "sso/${realm}/${cid}" >"${T_DIR}/bao"
+  seed "${realm}" "$(jq -nc --arg c "${cid}" '{id: "id-old", clientId: $c, redirectUris: ["https://first.example.test/cb"], frontchannelLogout: true,
+    defaultClientScopes: ["basic", "web-origins", "acr", "roles", "email", "phone"], optionalClientScopes: ["groups", "offline_access"],
+    attributes: {"access.token.lifespan": "28800", "backchannel.logout.url": "https://first.example.test/oauth2/logout"}}')"
+  add "${ns}" "${cid}" "${realm}"; tick KC_SCOPE=fail
+  grep -q 'client scopes in realm' "${T_DIR}/log" && [ ! -s "${T_DIR}/openbao" ] \
+    && pass "${ns}: scopes that cannot be set are said and the pass runs again" || { fail "${ns}: a failed write of the scopes was not said"; show; }
+  tick
+  if served_quiet "${ns}" "${cid}" "${realm}" && held "${realm}" "${cid}" '.attributes["access.token.lifespan"] == "900"
+      and (.attributes | has("backchannel.logout.url") | not) and .frontchannelLogout == false
+      and (.defaultClientScopes | sort) == ["acr", "basic", "email", "groups", "profile", "roles", "web-origins"]
+      and .optionalClientScopes == ["offline_access"]'; then
+    pass "${ns}: an older client has the settings and the scopes of a new one"
+  else fail "${ns}: the older client is $(jq -c '.[0]' "${T_DIR}/kc/${realm}.json")"; show; fi
+  : >"${T_DIR}/writes"; tick
+  grep -q client-scopes "${T_DIR}/writes" && fail "${ns}: the next tick writes the scopes again" || pass "${ns}: the next tick leaves the scopes"
+done
+new_case; add kube-system hubble-ui sovereign '.attributes["backchannel.logout.url"] = "http://app.other.svc:8080/out"'; tick
+served "a platform namespace names the sign-out address of any Service" kube-system hubble-ui sovereign
+held sovereign hubble-ui '.attributes["backchannel.logout.url"] == "http://app.other.svc:8080/out"' \
+  && pass "and the client holds it" || fail "the client does not hold the sign-out address"
+
+echo "(5d) the client of a platform release: one of an earlier pass follows the template, one of the realm import keeps its own"
+cat "${TMP}/funcs.sh" "${TMP}/overrides.sh" - >"${TMP}/release-client.sh" <<'EOF'
+upsert_client grafana sov.example.test
+EOF
+older() {
+  # $1 = what, $2 = name of the client that is there, $3 = jq that holds after a pass
+  local what="$1" name="$2" want="$3"
+  new_case
+  seed sovereign "$(jq -nc --arg n "${name}" '{id: "id-old", clientId: "grafana", name: $n, redirectUris: ["https://grafana.example.test/login"],
+    defaultClientScopes: ["basic", "email"], optionalClientScopes: ["groups"],
+    attributes: {"access.token.lifespan": "28800", "backchannel.logout.url": "https://grafana.example.test/oauth2/logout"}}')"
+  bridge release-client.sh
+  if held sovereign grafana "(.attributes[\"access.token.lifespan\"] == \"900\") and (.attributes | has(\"backchannel.logout.url\") | not) and (${want})"; then
+    pass "${what}"
+  else fail "${what}: $(jq -c '.[0]' "${T_DIR}/kc/sovereign.json")"; show; fi
+}
+older "an older client of this bridge" "grafana (auto by bp-sso-bridge)" \
+  '(.redirectUris | index(["https://grafana.example.test/login"]) | not) and (.defaultClientScopes | index(["groups"])) and .optionalClientScopes == []'
+older "a client of the realm import" Grafana \
+  '.redirectUris == ["https://grafana.example.test/login"] and .defaultClientScopes == ["basic", "email"]'
 
 echo "(6) failed reads"
 new_case; add acme librechat acme; mv "${T_DIR}/cluster/ns-acme.json" "${T_DIR}/gone"; tick
@@ -910,7 +987,8 @@ bundle_is "the path of the measured client holds no secret" sso/acme/reader "${N
 
 # A registration that changes publicClient, by the owner: one update in place.
 again() { echo '{"items":[]}' >"${T_DIR}/cluster/cms.json"; : >"${T_DIR}/writes"; : >"${T_DIR}/bodies"; add "$@"; }
-writes() { cut -d' ' -f1 "${T_DIR}/writes" | tr '\n' ' '; }
+# The scopes of a client are writes of their own (5c).
+writes() { grep -v client-scopes "${T_DIR}/writes" | cut -d' ' -f1 | tr '\n' ' '; }
 while IFS='|' read -r ns realm; do
   mark="{id: \"id-old\", clientId: \"reader\", description: \"kept\", attributes: {\"bp-sso-bridge.owner-namespace\": \"${ns}\"}}"
   for edit in . 'del(.publicClient)'; do

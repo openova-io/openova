@@ -449,6 +449,24 @@ func TestIntegrationOrganizationRealm(t *testing.T) {
 		}
 	})
 	t.Run("a sign-in and an application are no drift", func(*testing.T) { e.settled(want) })
+	t.Run("a sign-out at the Sovereign ends the sessions here", func(t *testing.T) {
+		sessions := func(email string) (n int) {
+			var list []map[string]any
+			a.get("users/"+e.account(t, slug, email).ID+"/sessions", &list)
+			return len(list)
+		}
+		if sessions("owner@acme.example") == 0 || sessions("dev@acme.example") == 0 {
+			t.Fatal("the sign-ins above left no session")
+		}
+		s := e.in(e.sovereign)
+		s.raw(http.MethodPost, "users/"+s.id("users?exact=true&email=dev@acme.example")+"/logout", nil)
+		if n := sessions("dev@acme.example"); n != 0 {
+			t.Errorf("the person signed out at the Sovereign and holds %d sessions in the Organization's realm", n)
+		}
+		if sessions("owner@acme.example") == 0 {
+			t.Error("another person was signed out")
+		}
+	})
 
 	otherMembers := []RealmMember{{Email: itOwner, Group: realmGroupAdmins}}
 	t.Run("the registrar reaches its own realm's clients only", func(t *testing.T) {
