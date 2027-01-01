@@ -4,12 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
+// The migration is one statement text, so it is one transaction: a copy of the
+// service that starts at the same moment waits at the lock for its end.
 const migration = `
+SELECT pg_advisory_xact_lock(hashtextextended('auth migrate ' || current_schema(), 0));
+
 CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     email TEXT UNIQUE NOT NULL,
@@ -66,7 +73,7 @@ type Store struct {
 
 // New creates a Store and runs the schema migration.
 func New(db *sql.DB) *Store {
-	if _, err := db.Exec(migration); err != nil {
+	if _, err := db.Exec(migration + erasureMigration + strings.Join(outbox.Statements(), ";\n")); err != nil {
 		panic("auth store migration: " + err.Error())
 	}
 	// Add password_hash column if missing (existing tables).

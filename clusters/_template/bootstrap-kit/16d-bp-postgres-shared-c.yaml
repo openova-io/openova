@@ -291,10 +291,11 @@ spec:
       name: shared-pg-c
       namespace: shared-data
       storageSize: 10Gi
-      # Billing writes its events to the outbox in its own database; the age of
-      # the oldest one that has not left is measured there.
+      # Auth and billing write their events to the outbox in their own database;
+      # the age of the oldest one that has not left is measured there.
       monitoring:
         eventOutboxDatabases:
+          - org_auth
           - org_billing
     # Cross-region active-hot-standby (#3571) — see 16a for the full design.
     # crossRegion rides SOVEREIGN_ENABLE_CNPG_PAIR (catalyst-api post-mesh

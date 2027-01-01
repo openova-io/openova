@@ -506,6 +506,13 @@ bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
   holds the same records, also after that event; the finished record of a
   pay-back goes with its order. An
   unpaid order whose report was given without an end day keeps that promise.
+- **The sign-in account:** the `auth` service (`core/services/auth/store/erasure.go`)
+  deletes its row of the person, the links to an identity provider and the open
+  sign-ins, ends the sessions that are still valid, and answers with the counts.
+  A later sign-in with the same address makes a new account with a new id, and
+  billing gives it a customer row of its own: the person buys again and sees
+  nothing of the earlier customer. Writes under the former id stay refused.
+  `tests/erasure-overlap` proves it over both services.
 - **Accounts:** the report lists under `accounts` every account that held the
   person's address, and says for each whether it is erased. A request erases the
   one account it names.
