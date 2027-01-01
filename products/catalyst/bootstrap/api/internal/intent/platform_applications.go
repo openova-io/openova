@@ -14,6 +14,9 @@ package intent
 //     DeletePlatformApplication), each on the live entry first when it has no
 //     file yet.
 //
+// The registration and an update also give Flux the values an older version of
+// this API wrote straight into the cluster (platform_ownership.go, CTL-845).
+//
 // No file carries an owner reference: the UID of the Environment is not known
 // in Git, its labels tie an entry to it, and Flux prunes an entry with its
 // file.
@@ -53,11 +56,16 @@ func spineApplication(obj *unstructured.Unstructured) bool {
 // against its schema first. A file that appears before the commit makes it a
 // conflict, which commits nothing and is not an error. It does not wait for
 // Flux. It returns the names it committed and the names whose file it found.
+//
+// Flux then takes over the values an older version of this API wrote into a live
+// entry (takeOverOldValues). That waits for the file to be applied: until then
+// the error is ErrNotReady, beside the names, and a later call, which finds the
+// file, does it.
 func CommitPlatformApplications(ctx context.Context, d Deps, rendered []*unstructured.Unstructured) (committed, found []string, err error) {
 	if err := environmentDeps(d); err != nil {
 		return nil, nil, err
 	}
-	var objs []*unstructured.Unstructured
+	var objs, running []*unstructured.Unstructured
 	for _, o := range rendered {
 		if o == nil || o.GetKind() != "Application" || o.GetName() == "" || o.GetNamespace() == "" || len(o.GetOwnerReferences()) > 0 {
 			return nil, nil, fmt.Errorf("%w: CommitPlatformApplications takes Applications with a name, a namespace and no owner reference", ErrInvalid)
@@ -70,10 +78,16 @@ func CommitPlatformApplications(ctx context.Context, d Deps, rendered []*unstruc
 			}
 			objs = append(objs, o)
 		case live.GetDeletionTimestamp() == nil && spineApplication(live):
-			objs = append(objs, live)
+			objs, running = append(objs, live), append(running, live)
 		}
 	}
-	return writeAbsent(ctx, d, objs, "Register the platform's own Applications")
+	if committed, found, err = writeAbsent(ctx, d, objs, "Register the platform's own Applications"); err != nil {
+		return nil, nil, err
+	}
+	for _, live := range running {
+		err = errors.Join(err, takeOverOldValues(ctx, d, live))
+	}
+	return committed, found, err
 }
 
 // readPlatformApplication is Application live as its file holds it, with the
@@ -116,21 +130,28 @@ func platformDeps(d Deps, live *unstructured.Unstructured) error {
 // its Blueprint when its parameters or its Blueprint change. With ifMatch the
 // file must have that blob SHA; without it a conflict is retried on the file
 // read again. A repository that cannot be reached refuses the update.
+//
+// A live entry that holds values of an older version of this API gives them to
+// Flux before the commit, so the apply of this change removes what it removes.
+// Without that the answer would say applied and the value would stay, so an
+// entry that cannot give them refuses the update; one Flux has not applied yet
+// is adopted as it runs first, and not applied within SyncWait is ErrNotReady.
 func UpdatePlatformApplication(ctx context.Context, d Deps, live *unstructured.Unstructured, ifMatch string, mutate func(*unstructured.Unstructured) error, author gitwrite.Identity) (Outcome, error) {
 	if err := platformDeps(d, live); err != nil {
 		return Outcome{}, err
 	}
+	old := oldValues(live.GetManagedFields()) >= 0
 	for try := 0; ; try++ {
 		obj, want, err := readPlatformApplication(ctx, d, live)
 		if err != nil {
 			return Outcome{}, err
 		}
-		old := obj.DeepCopy()
+		before := obj.DeepCopy()
 		if err := mutate(obj); err != nil {
 			return Outcome{}, err
 		}
 		for _, field := range []string{"parameters", "blueprintRef"} {
-			was, _, _ := unstructured.NestedFieldNoCopy(old.Object, "spec", field)
+			was, _, _ := unstructured.NestedFieldNoCopy(before.Object, "spec", field)
 			is, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", field)
 			if !reflect.DeepEqual(was, is) {
 				if err := check(d, obj); err != nil {
@@ -138,6 +159,17 @@ func UpdatePlatformApplication(ctx context.Context, d Deps, live *unstructured.U
 				}
 				break
 			}
+		}
+		if old {
+			if fluxEntry(live.GetManagedFields()) < 0 {
+				if err := adoptPlatformApplication(ctx, d, live); err != nil {
+					return Outcome{}, err
+				}
+			}
+			if err := takeOverOldValues(ctx, d, live); err != nil {
+				return Outcome{}, err
+			}
+			old = false // a file the adoption wrote is a conflict below, and is read again
 		}
 		if ifMatch != "" {
 			want = ifMatch
@@ -162,15 +194,8 @@ func DeletePlatformApplication(ctx context.Context, d Deps, live *unstructured.U
 	}
 	name := live.GetName()
 	if live.GetDeletionTimestamp() == nil && live.GetAnnotations()[ChangeIDAnnotation] == "" {
-		if _, _, err := writeAbsent(ctx, d, []*unstructured.Unstructured{live}, "Adopt the platform's own Application "+name); err != nil {
+		if err := adoptPlatformApplication(ctx, d, live); err != nil {
 			return Outcome{}, err
-		}
-		file, _, err := readPlatformApplication(ctx, d, live)
-		if err != nil {
-			return Outcome{}, err
-		}
-		if !await(ctx, d, []waitTarget{{kind: "application", namespace: live.GetNamespace(), name: name, wantID: file.GetAnnotations()[ChangeIDAnnotation]}}) {
-			return Outcome{}, fmt.Errorf("%w: the adoption of %s is committed and not applied yet", ErrNotReady, name)
 		}
 	}
 	target := Target{APIVersion: "apps.openova.io/v1", Kind: "Application", Namespace: live.GetNamespace(), Name: name, Path: PlatformApplicationPath(d.FQDN, name)}

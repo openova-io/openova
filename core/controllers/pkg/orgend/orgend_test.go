@@ -2,6 +2,7 @@ package orgend
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -15,9 +16,17 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 )
 
-type bus struct{ sent []*natsbus.Event }
+type bus struct {
+	sent []*natsbus.Event
+	away bool
+}
+
+var errAway = errors.New("the bus is away")
 
 func (b *bus) Publish(_ context.Context, _ string, ev *natsbus.Event) error {
+	if b.away {
+		return errAway
+	}
 	b.sent = append(b.sent, ev)
 	return nil
 }
@@ -174,5 +183,66 @@ func TestEachEndHasItsOwnEntry(t *testing.T) {
 	f.want(t, "org-1-end")
 	if n := f.left(t); n != 1 {
 		t.Errorf("%d entries are left, want that of the second end", n)
+	}
+}
+
+// While the bus is away the entry stays as it is, for the first event and for
+// the last one, and a relay that knows nothing of the earlier tries sends it
+// once the bus is back.
+func TestAnEndWaitsForTheBus(t *testing.T) {
+	f := newFixture(t, organization("org-1", start.Add(-time.Hour)), namespace("ns-1", start.Add(-time.Hour)))
+	f.record(t)
+	waits := func() {
+		t.Helper()
+		f.bus.away = true
+		for range 3 {
+			if err := f.Send(t.Context(), "acme.org-1"); !errors.Is(err, errAway) {
+				t.Fatalf("a send without the bus answers %v, want that it is away", err)
+			}
+		}
+		if n := f.left(t); n != 1 {
+			t.Fatalf("%d entries are left while the bus is away, want the one", n)
+		}
+		f.bus.away = false
+		f.Relay = &Relay{Outbox: f.Outbox, Publisher: f.bus} // the controller started again
+		f.send(t)
+	}
+	waits()
+	f.want(t, "org-1-start")
+	for _, o := range []client.Object{organization("org-1", start), namespace("ns-1", start)} {
+		if err := f.Delete(t.Context(), o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waits()
+	f.want(t, "org-1-start", "org-1-end")
+	if n := f.left(t); n != 0 {
+		t.Errorf("%d entries are left after the last event", n)
+	}
+}
+
+// deafWriter loses the writes: the controller ends after the bus has the event
+// and before the outbox says so.
+type deafWriter struct{ client.Writer }
+
+func (deafWriter) Update(context.Context, client.Object, ...client.UpdateOption) error {
+	return errors.New("the controller ended")
+}
+
+// What was sent and not noted is sent again under the same id, by which the
+// bus and the receivers know it.
+func TestAnEndThatWasNotNotedKeepsItsID(t *testing.T) {
+	f := newFixture(t)
+	f.record(t)
+	whole := f.Writer
+	f.Writer = deafWriter{whole}
+	if err := f.Send(t.Context(), "acme.org-1"); err == nil {
+		t.Fatal("a send that is not noted must be tried again")
+	}
+	f.Writer = whole
+	f.send(t)
+	f.want(t, "org-1-end", "org-1-end")
+	if n := f.left(t); n != 0 {
+		t.Errorf("%d entries are left", n)
 	}
 }

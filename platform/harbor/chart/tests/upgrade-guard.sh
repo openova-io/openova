@@ -12,13 +12,19 @@
 #      In the second region of the shared mode they name the follower there.
 #   4. A completed Backup for this version is used again for 24 hours; an older
 #      one, one that failed, one of another version and one of another Cluster are
-#      not. The record of the way back is written last, and once.
+#      not. Neither is one whose label was taken off, which is how the guide ends a
+#      way back; the Backup and the record both carry the label it selects them by.
+#      The record of the way back is written last, and once.
 #   5. The new image of the session store is run beside the running store, and
 #      only when the image changes.
 #   6. The Jobs hold what the admission policies of a Sovereign ask of a Pod: no
 #      other render shows them, since `helm template` finds nothing to upgrade.
 #   7. The hooks end inside the upgrade timeout of the kit's slot 19, and Valkey's
 #      dump lies beside the old Redis's, not in its place.
+#   8. What the way back depends on (INF-648): the engine repeats a failed upgrade
+#      and never rolls it back; the record names the section of the guide; and every
+#      object names its namespace, because `helm rollback` runs in the namespace of the
+#      HelmRelease, where an object without one would land.
 #
 # A copy of the chart in which each read of the cluster is a value stands for the
 # running installation: helm template has no cluster.
@@ -48,16 +54,17 @@ swap() { # <lookup expression> <value>
   sed -i "s|$1|$2|" "$guard"
 }
 # The running installation: <core tag> <store image> <namespace/name of its
-# Cluster, or none> <archive: yes or no> <Backup: label cluster phase hours since
-# its end, or none> [name of the ConfigMap that is there]
+# Cluster, or none> <archive: yes or no> <Backup: label (- for a Backup without it)
+# cluster phase hours since its end, or none> [name of the ConfigMap that is there]
 running() {
-  local archive='(dict)' backups='(dict)' spec ended
+  local archive='(dict)' backups='(dict)' spec ended labels='(dict)'
   [ "$4" = no ] || archive='(dict "barmanObjectStore" (dict "serverName" "x"))'
   if [ "$5" != none ]; then
     read -r label cluster phase hours <<< "$5"
     ended="$(jq -nr --argjson h "$hours" 'now - $h * 3600 | floor | todate')"
+    [ "$label" = - ] || labels="(dict \"catalyst.openova.io/before-harbor\" \"$label\")"
     spec="(dict \"cluster\" (dict \"name\" \"$cluster\"))"
-    backups="(dict \"items\" (list (dict \"metadata\" (dict \"name\" \"earlier\" \"labels\" (dict \"catalyst.openova.io/before-harbor\" \"$label\")) \"spec\" $spec \"status\" (dict \"phase\" \"$phase\" \"stoppedAt\" \"$ended\"))))"
+    backups="(dict \"items\" (list (dict \"metadata\" (dict \"name\" \"earlier\" \"labels\" $labels) \"spec\" $spec \"status\" (dict \"phase\" \"$phase\" \"stoppedAt\" \"$ended\"))))"
   fi
   rm -rf "$tmp/chart"; cp -r "$chart_dir" "$tmp/chart"
   swap 'lookup "apps/v1" "Deployment" $ns (printf "%s-core" $full)' \
@@ -155,7 +162,7 @@ expect "a version that cannot be read counts as another one" "$all" "$(kinds)"
 echo "Case 4: a second attempt keeps the backup of the first"
 only="ConfigMap/earlier Job/harbor-session-store-image"
 for case in "$slug harbor-pg completed 1|$only" "$slug harbor-pg completed 23|$only" "$slug harbor-pg completed 25|$all" "$slug harbor-pg completed 900|$all" \
-  "$slug harbor-pg failed 1|$all" "v2-15-0 harbor-pg completed 1|$all" "$slug other-pg completed 1|$all"; do
+  "$slug harbor-pg failed 1|$all" "v2-15-0 harbor-pg completed 1|$all" "$slug other-pg completed 1|$all" "- harbor-pg completed 1|$all"; do
   running "$old" "$old_store" harbor/harbor-pg yes "${case%|*}"
   render "$tmp/chart" || fail "does not render: $(cat "$tmp/err")"
   expect "a Backup '${case%|*}' hours ago" "${case#*|}" "$(kinds)"
@@ -164,9 +171,12 @@ running "$old" "$old_store" harbor/harbor-pg yes "$slug harbor-pg completed 1" e
 render "$tmp/chart" || fail "does not render: $(cat "$tmp/err")"
 expect "the record of the first attempt keeps its time" "Job/harbor-session-store-image" "$(kinds)"
 
-echo "Case 5: the image of the session store"
 running "$old" "$old_store" harbor/harbor-pg yes none
 render "$tmp/chart"
+expect "the label that the guide takes off finds the Backup and the record" "Backup/$backup ConfigMap/$backup" \
+  "$(q 'select(.metadata.labels | has("catalyst.openova.io/before-harbor")) | .kind + "/" + .metadata.name' | sort | paste -sd ' ')"
+
+echo "Case 5: the image of the session store"
 job='select(.metadata.name == "harbor-session-store-image")'
 expect "the new image, started once" "$store valkey-server --version" "$(q "$job | .spec.template.spec.containers[0] | .image + \" \" + (.command | join(\" \"))")"
 want="$(helm template harbor "$chart_dir" -n harbor --show-only charts/harbor/templates/redis/statefulset.yaml | yq -o=json -I=0 '.spec.selector.matchLabels | to_entries | sort_by(.key)')"
@@ -198,6 +208,20 @@ longest="$(q 'select(.kind == "Job") | .spec.activeDeadlineSeconds' | sort -n | 
 if [ "$longest" -lt 900 ]; then echo "PASS: the longest hook ends after $longest s"; else fail "a hook may run $longest s, the upgrade ends after 900 s"; fi
 expect "Valkey keeps its dump in its own directory" "valkey" \
   "$(helm template harbor "$chart_dir" -n harbor --show-only charts/harbor/templates/redis/statefulset.yaml | yq '.spec.template.spec.containers[0].volumeMounts[] | select(.mountPath == "/var/lib/redis") | .subPath')"
+
+echo "Case 8: what the way back depends on"
+expect "the engine repeats a failed upgrade and never rolls it back" "RetryOnFailure 10m -1" \
+  "$(yq 'select(.kind == "HelmRelease") | .spec.upgrade | .strategy.name + " " + .strategy.retryInterval + " " + (.remediation.retries | tostring)' "$slot")"
+running "$old" "$old_store" harbor/harbor-pg yes none
+render "$tmp/chart"
+expect "the record names the section of the guide" "2.43" \
+  "$(q 'select(.kind == "ConfigMap") | .data.steps' | sed -n 's/^.*RUNBOOKS.md \([0-9.]*\) of the platform repository$/\1/p')"
+helm template harbor "$tmp/chart" -n harbor --is-upgrade --api-versions postgresql.cnpg.io/v1 \
+  --api-versions external-secrets.io/v1 --api-versions gateway.networking.k8s.io/v1 \
+  --set objectStorage.enabled=true --set gateway.enabled=true --set gateway.host=registry.example.com > "$tmp/whole.yaml"
+expect "the whole chart is judged" "yes" "$([ "$(yq -N '.kind' "$tmp/whole.yaml" | grep -cv '^null$')" -gt 30 ] && echo yes)"
+expect "every object names its namespace" "" \
+  "$(yq -N 'select(.kind != null and .metadata.namespace == null) | .kind + "/" + .metadata.name' "$tmp/whole.yaml" | paste -sd ' ')"
 
 [ "$failed" -eq 0 ] && echo "PASS: upgrade-guard"
 exit "$failed"

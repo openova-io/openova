@@ -155,7 +155,7 @@ const DefaultMinBootstrapKitHRs = 1
 // by Flux. On a slow 2-region prov that premature OutcomeReady then ran the
 // #4706 external console-reachability probe against a console whose backend
 // had not begun installing, so the probe could only fail: a healthy,
-// still-converging Sovereign was stamped status=failed (hw221/hw222). The
+// still-converging Sovereign was stamped status=failed. The
 // sentinel closes the census so OutcomeReady cannot precede the console
 // backend, instead of merely widening the downstream probe budget.
 //
@@ -226,7 +226,7 @@ const DefaultLatePollInterval = 30 * time.Second
 // (allObservedTerminal → OutcomeReady/OutcomeFailed) no longer depends
 // on a live informer event stream.
 //
-// hw278 (#5269, dep b27c7e204802ed7f, 2026-07-19): the per-deployment
+// Seen on a live Sovereign (#5269): the per-deployment
 // phase1 watch established its informers ("informer synced helmrelease"
 // logged 20:05Z) then went silent — the sentinel bp-catalyst-platform
 // was Ready=True for 66 minutes, a fresh informer event (nudge) did NOT
@@ -460,7 +460,7 @@ type Config struct {
 	// readyHRs has NOT increased for at least this long AND no HR has
 	// failed. While readyHRs climbed within this window the watch defers
 	// its conclusion instead of hard-failing a still-progressing prov —
-	// the hw279 defect (#5283), where an intermittent external
+	// the defect of #5283, where an intermittent external
 	// xpkg.upbound.io 503 delayed the bp-crossplane → bp-catalyst-platform
 	// chain and the 120m wall-clock stamped a recoverable, still-climbing
 	// (readyHRs 58/66, failedHRs 0) Sovereign as failed. Defaults to
@@ -831,7 +831,7 @@ type Watcher struct {
 	// including Resync redeliveries), baselined at initial-sync time
 	// (#5269). The ticker re-census reads this to compute
 	// Heartbeat.InformerEventAge / InformerStale — a growing age with
-	// a live re-census is the quiesced-informer signature hw278
+	// a live re-census is the quiesced-informer signature that #5269
 	// exhibited. Mutated under w.mu.
 	lastInformerEventAt time.Time
 
@@ -896,9 +896,9 @@ type Watcher struct {
 	// subscribers (registered AFTER Sync fires) are invoked
 	// immediately so the call is order-independent at the handler
 	// caller site.
-	mu2          sync.Mutex
+	mu2           sync.Mutex
 	onSyncedHooks []func([]ComponentSnapshot)
-	syncedOnce   bool
+	syncedOnce    bool
 
 	// runtimeSubscribers — fan-out callbacks invoked on EVERY event the
 	// Watcher emits (per-component state transitions, post-sync ready
@@ -941,14 +941,14 @@ type ComponentSnapshot struct {
 	// DependsOn — sibling AppIDs this HelmRelease depends on, sourced
 	// from spec.dependsOn[].name with the "bp-" prefix stripped.
 	// Drives the Jobs Flow view's edge graph (issue #204).
-	DependsOn        []string  `json:"dependsOn,omitempty"`
+	DependsOn []string `json:"dependsOn,omitempty"`
 	// Stalled — true when Status==StateFailed AND Flux has exhausted its
 	// remediation.retries (Stalled=True / RetriesExceeded). The READ-side
 	// /jobs seed uses this to distinguish a STABLY-failed HR (terminal
 	// Failed leaf) from a still-retrying transient failure (in-progress
 	// leaf), so a healthy-but-converging HR never flaps Failed↔Succeeded
 	// on the page (issue #3916). Meaningless when Status != StateFailed.
-	Stalled          bool      `json:"stalled,omitempty"`
+	Stalled bool `json:"stalled,omitempty"`
 	// Suspended — true when spec.suspend is set on the HelmRelease.
 	// Status stays StateInstalled for suspended HRs (Wave 5.103 #2447 —
 	// Phase-1 readiness must never block on an intentionally-suspended
@@ -956,7 +956,7 @@ type ComponentSnapshot struct {
 	// suspended HR from a healthy one. The Reconciliation DAG maps it to
 	// ReconStateSuspended so the graph node agrees with the reconciler
 	// drill panel (#5485 defect 4).
-	Suspended        bool      `json:"suspended,omitempty"`
+	Suspended bool `json:"suspended,omitempty"`
 }
 
 // NewWatcher returns a Watcher with cfg applied. emit must be non-nil
@@ -1362,7 +1362,7 @@ func (w *Watcher) Watch(ctx context.Context) (map[string]string, error) {
 			// climbing (no failed HR, last increase within
 			// ProgressStallWindow) defer by one re-check interval so a
 			// slow-but-healthy prov is not stamped failed at a fixed
-			// wall-clock (hw279 #5283). ProgressGuardCeiling (watchCtx)
+			// wall-clock (#5283). ProgressGuardCeiling (watchCtx)
 			// still caps the total runtime, so deferral cannot loop
 			// forever.
 			if w.convergenceProgressing(w.cfg.Now()) {
@@ -2003,7 +2003,7 @@ func (w *Watcher) classifyOutcomeOnTerminate(final map[string]string) string {
 // true only when NO observed HR has hard-FAILED and readyHRs increased
 // within ProgressStallWindow. When true, the Watch loop defers concluding
 // (up to ProgressGuardCeiling) instead of stamping a still-climbing prov
-// as OutcomeTimeout → failed — the hw279 defect where an intermittent
+// as OutcomeTimeout → failed — the defect of #5283, where an intermittent
 // external xpkg.upbound.io 503 delayed the bp-crossplane →
 // bp-catalyst-platform chain past the 120m wall-clock while readyHRs kept
 // climbing (58/66, failedHRs 0).
@@ -2914,4 +2914,3 @@ func (w *Watcher) fireOnSyncedHooks() {
 		h(snap)
 	}
 }
-

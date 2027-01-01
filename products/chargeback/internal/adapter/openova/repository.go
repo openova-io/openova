@@ -77,6 +77,9 @@ type Repository interface {
 	// package (spec.commerce.prepaidAmount), credited on its first
 	// statement (DESIGN.md §22.11).
 	SetSourcePrepaid(ctx context.Context, sourceID string, amount store.Decimal) error
+	// RecordSourcePayment records, once per order, what the checkout of a
+	// later order collected, credited on the statement of that period.
+	RecordSourcePayment(ctx context.Context, sourceID, orderID string, amount store.Decimal, at time.Time) (recorded bool, err error)
 	// MarkOfferCommitted records that the cluster holds the published offer
 	// of this version and content hash (committed_at); marked reports whether
 	// this call set it.

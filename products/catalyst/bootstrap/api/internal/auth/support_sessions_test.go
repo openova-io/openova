@@ -10,22 +10,63 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/services/shared/sessions"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store/supportsessions"
 )
 
 // supportDesk is the sign-in server of a support session.
 type supportDesk struct {
 	mu      sync.Mutex
 	refusal string
-	failing bool
+	failing bool // ends no session
+	away    bool // answers no question
 	asked   int
 	ended   []string
+	users   map[string]string // address by user id
 }
 
-func (d *supportDesk) standing() *Standing {
-	return NewStanding(func(context.Context, Person) (string, error) {
+func (d *supportDesk) UserEmail(_ context.Context, userID string) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.away {
+		return "", errors.New("no answer")
+	}
+	return d.users[userID], nil
+}
+
+func (d *supportDesk) UserIDByEmail(_ context.Context, email string) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.away {
+		return "", errors.New("no answer")
+	}
+	for id, address := range d.users {
+		if address == email {
+			return id, nil
+		}
+	}
+	return "", nil
+}
+
+// rename gives the user another address; "" deletes the user.
+func (d *supportDesk) rename(userID, email string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if email == "" {
+		delete(d.users, userID)
+		return
+	}
+	d.users[userID] = email
+}
+
+// standing is one replica of the API over the register in dir.
+func (d *supportDesk) standing(t *testing.T, dir string) *Standing {
+	return atRest(t, NewStanding(func(context.Context, Person) (string, error) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.asked++
+		if d.away {
+			return "", errors.New("no answer")
+		}
 		return d.refusal, nil
 	}, func(ctx context.Context, email string) error {
 		d.mu.Lock()
@@ -35,7 +76,20 @@ func (d *supportDesk) standing() *Standing {
 		}
 		d.ended = append(d.ended, email)
 		return ctx.Err()
+	}, d, supportsessions.Directory(dir)))
+}
+
+// atRest lets the test wait at its end for the sweep that st may still run: it
+// writes into the register, whose folder is removed then.
+func atRest(t *testing.T, st *Standing) *Standing {
+	t.Cleanup(func() {
+		for busy := true; busy; time.Sleep(time.Millisecond) {
+			st.mu.Lock()
+			busy = st.sweeping
+			st.mu.Unlock()
+		}
 	})
+	return st
 }
 
 func (d *supportDesk) set(refusal string, failing bool) {
@@ -75,7 +129,7 @@ func TestStanding_EndsTheSupportUsersSessions(t *testing.T) {
 				raw := signedJWT(t, key, `{"alg":"RS256"}`, ownPayload(tc.claims).json(t))
 				colleague := signedJWT(t, key, `{"alg":"RS256"}`, ownPayload(payload{"jti": "s-2", "email": "colleague@b.example"}).json(t))
 				desk := &supportDesk{failing: tc.failing > 0}
-				standing := desk.standing()
+				standing := desk.standing(t, t.TempDir())
 				// The colleague works on: a request each ten seconds.
 				work := func(d time.Duration) {
 					for range d / (10 * time.Second) {
@@ -115,8 +169,8 @@ func TestStanding_EndsTheSupportUsersSessions(t *testing.T) {
 				}
 				// The session and each sign-in made with it are over.
 				work(10 * time.Second)
-				if n := len(standing.support); n != 0 {
-					t.Errorf("%d support sessions still remembered; want none", n)
+				if left, _, err := standing.register.Open(time.Now()); len(left) != 0 || err != nil {
+					t.Errorf("%d support sessions still kept (%v); want none", len(left), err)
 				}
 			})
 		})
@@ -129,7 +183,7 @@ func TestStanding_ARefusedSupportSessionEndsAtOnce(t *testing.T) {
 	raw := signedJWT(t, rsaKey(t), `{"alg":"RS256"}`, ownPayload(supportClaims).json(t))
 	synctest.Test(t, func(t *testing.T) {
 		desk := &supportDesk{refusal: "the administrator was deleted"}
-		if err := CheckStanding(t.Context(), desk.standing(), nil, raw); !errors.Is(err, ErrNoStanding) {
+		if err := CheckStanding(t.Context(), desk.standing(t, t.TempDir()), nil, raw); !errors.Is(err, ErrNoStanding) {
 			t.Fatalf("the session: %v; want ErrNoStanding", err)
 		}
 		synctest.Wait()

@@ -401,7 +401,7 @@ func TestPayBack_ACrashBetweenAnyTwoStepsIsPickedUp(t *testing.T) {
 		"asked": func(s *payBackShop, p *store.PayBack) { _, _, _ = s.h.Store.TryPayBack(ctx, p.OrderID) },
 		"closed": func(s *payBackShop, p *store.PayBack) {
 			_, _, _ = s.h.Store.TryPayBack(ctx, p.OrderID)
-			if err := s.h.closeOrganization(ctx, p.TenantID); err != nil {
+			if err := s.h.closeOrganization(ctx, p.TenantID, p.Change); err != nil {
 				s.Fatal(err)
 			}
 		},

@@ -28,11 +28,10 @@ func TestCreateOrgRequest_DecodesCommerceFields(t *testing.T) {
 	var withSKU createOrgRequest
 	if err := json.Unmarshal([]byte(`{
 		"slug":"acme","name":"ACME","plan_id":"m","package_sku":"plan.m",
-		"addons":["waf","addon.backup"],"price_source":"catalog",
-		"order_id":"ord-1","defer_launch":true}`), &withSKU); err != nil {
+		"addons":["waf","addon.backup"],"defer_launch":true}`), &withSKU); err != nil {
 		t.Fatal(err)
 	}
-	if withSKU.PackageSKU != "plan.m" || withSKU.PriceSource != "catalog" || withSKU.OrderID != "ord-1" {
+	if withSKU.PackageSKU != "plan.m" {
 		t.Errorf("commerce fields not decoded: %+v", withSKU)
 	}
 	if !reflect.DeepEqual(withSKU.AddOns, []string{"waf", "addon.backup"}) {
@@ -48,7 +47,7 @@ func TestCreateOrgRequest_DecodesCommerceFields(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"slug":"acme","name":"ACME","plan_id":"m","addons":["waf"]}`), &legacy); err != nil {
 		t.Fatal(err)
 	}
-	if legacy.PackageSKU != "" || legacy.PriceSource != "" || legacy.OrderID != "" {
+	if legacy.PackageSKU != "" {
 		t.Errorf("legacy body must decode to empty commerce fields, got %+v", legacy)
 	}
 }

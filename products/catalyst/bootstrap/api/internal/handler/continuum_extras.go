@@ -40,7 +40,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-
 )
 
 // ── Wire shapes ──────────────────────────────────────────────────────
@@ -59,14 +58,14 @@ type continuumEnrichedGetResponse struct {
 
 	// Convenience flat fields — duplicated from spec/status for the
 	// matrix + UI's StatusPanel; the canonical source remains the CR.
-	CurrentPrimary          string  `json:"currentPrimary"`
-	PrimaryRegion           string  `json:"primaryRegion"`
-	WALLagSeconds           float64 `json:"walLagSeconds"`
-	LastSwitchoverDuration  float64 `json:"lastSwitchoverDurationSeconds"`
-	LastSwitchoverDurationS string  `json:"lastSwitchoverDuration,omitempty"`
-	DNSObservation          string  `json:"dnsObservation,omitempty"`
-	RPOSeconds              int64   `json:"rpoSeconds"`
-	RTOSeconds              int64   `json:"rtoSeconds"`
+	CurrentPrimary          string                 `json:"currentPrimary"`
+	PrimaryRegion           string                 `json:"primaryRegion"`
+	WALLagSeconds           float64                `json:"walLagSeconds"`
+	LastSwitchoverDuration  float64                `json:"lastSwitchoverDurationSeconds"`
+	LastSwitchoverDurationS string                 `json:"lastSwitchoverDuration,omitempty"`
+	DNSObservation          string                 `json:"dnsObservation,omitempty"`
+	RPOSeconds              int64                  `json:"rpoSeconds"`
+	RTOSeconds              int64                  `json:"rtoSeconds"`
 	Replicas                []continuumReplicaInfo `json:"replicas"`
 
 	// Desired-state projection (desiredPrimaryRegion, converged,
@@ -525,7 +524,7 @@ var _ = (*Handler).HandleContinuumGet
 // target once the declared primary half is a replica). The preview used to
 // read status.currentPrimary — a field nothing writes — and fell back to
 // spec.primaryRegion, so after a switch to region B the console said
-// "region A already primary" and offered no way back (hw307 2026-11-07).
+// "region A already primary" and offered no way back.
 func continuumActingPrimary(cr *unstructured.Unstructured) string {
 	if s, _, _ := unstructured.NestedString(cr.Object, "status", "primaryRegion"); s != "" {
 		return s

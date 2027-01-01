@@ -181,6 +181,8 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// ACC-650: whether an Organization already holds a name, asked before a
 	// new order takes it. Answers yes or no, nothing about the record.
 	r.Get("/api/v1/internal/organizations/{id}", d.orgIntake.HandleExists)
+	// BSS-620: a settled order changed the purchase of an Organization that exists.
+	r.Put("/api/v1/internal/organizations/{id}/order", d.orgIntake.HandleOrder)
 	// Billing enforcement from the chargeback application (products/
 	// chargeback DESIGN.md §9.6, EPIC #6867) arrives as events only
 	// (CTL-195, BSS-112): suspend, resume, overage-stop and overage-resume
