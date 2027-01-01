@@ -97,6 +97,27 @@ func TestOutgoing_ARowOfAnEarlierVersionIsFound(t *testing.T) {
 	}
 }
 
+// An earlier version runs beside this one while it is replaced. A row it sends
+// keeps its mark, and waits no more.
+func TestOutgoing_ARowThatAnEarlierVersionSentDoesNotWait(t *testing.T) {
+	s, _ := newDocuments(t)
+	ctx := context.Background()
+	if err := s.AddOutgoing(ctx, &Outgoing{ID: "e", Organization: "org-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.outgoing().UpdateOne(ctx, bson.D{{Key: "_id", Value: "e"}}, bson.D{
+		{Key: "$set", Value: bson.D{{Key: "outcome", Value: OutgoingSent}, {Key: "finished_at", Value: time.Now().UTC()}}},
+		{Key: "$unset", Value: bson.D{{Key: "waiting", Value: ""}, {Key: "body", Value: ""}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.WaitingOutgoing(ctx, "org-a")
+	organizations, listErr := s.OrganizationsWaiting(ctx, "")
+	if err := errors.Join(err, listErr); err != nil || len(rows) != 0 || len(organizations) != 0 {
+		t.Errorf("%d rows of %v wait (%v), want none", len(rows), organizations, err)
+	}
+}
+
 // The end of a Job without a record says so each time and leaves no claim.
 func TestUpdateJob_WithoutARecord(t *testing.T) {
 	s, _ := newDocuments(t)

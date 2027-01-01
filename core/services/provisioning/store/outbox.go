@@ -74,6 +74,12 @@ const (
 // the waiting rows are found as fast among a million finished ones as among ten.
 const waits int64 = math.MaxInt64
 
+// theWaiting is the condition of a waiting row. Waiting decides: an earlier
+// version that runs beside this one, or again, finishes a row and leaves its Mark.
+func theWaiting(more ...bson.E) bson.D {
+	return append(bson.D{{Key: "mark", Value: waits}, {Key: "waiting", Value: true}}, more...)
+}
+
 func (s *Store) outgoing() *mongo.Collection { return s.db.Collection("outgoing_events") }
 
 // MarkWaiting gives the waiting rows of an earlier version their Mark.
@@ -204,7 +210,7 @@ func (s *Store) HasOutgoing(ctx context.Context, id string) (bool, error) {
 // WaitingOutgoing returns the waiting events of one Organization in their order.
 func (s *Store) WaitingOutgoing(ctx context.Context, organization string) ([]Outgoing, error) {
 	cursor, err := s.outgoing().Find(ctx,
-		bson.D{{Key: "mark", Value: waits}, {Key: "organization", Value: organization}},
+		theWaiting(bson.E{Key: "organization", Value: organization}),
 		options.Find().SetSort(bson.D{{Key: "seq", Value: 1}}))
 	if err != nil {
 		return nil, fmt.Errorf("store: list the waiting events of %s: %w", organization, err)
@@ -224,7 +230,7 @@ func (s *Store) WaitingOutgoing(ctx context.Context, organization string) ([]Out
 // OrganizationsWaiting names the Organizations that have a waiting event, each
 // once. With a cause only the answers to that received event count.
 func (s *Store) OrganizationsWaiting(ctx context.Context, cause string) ([]string, error) {
-	filter := bson.D{{Key: "mark", Value: waits}}
+	filter := theWaiting()
 	if cause != "" {
 		filter = append(filter, bson.E{Key: "cause", Value: cause})
 	}
