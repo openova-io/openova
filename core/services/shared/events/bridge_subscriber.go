@@ -286,7 +286,7 @@ func (m *MultiSubscriber) runNATS(ctx context.Context, handler func(*Event) erro
 			Durable:       durable,
 			Description:   fmt.Sprintf("MultiSubscriber %s on %s", m.group, subj),
 			AckPolicy:     jetstream.AckExplicitPolicy,
-			AckWait:       30 * time.Second,
+			AckWait:       ackWait,
 			FilterSubject: subj,
 			DeliverPolicy: jetstream.DeliverAllPolicy,
 			// #6464 residual — MaxDeliver was -1 (infinite). #6469 slowed the
@@ -302,7 +302,10 @@ func (m *MultiSubscriber) runNATS(ctx context.Context, handler func(*Event) erro
 			// stuck envelope can burn: after m.maxDeliver attempts JetStream
 			// stops redelivering (MAX_DELIVERIES advisory), the drain becomes
 			// finite, and the send budget self-heals within the rolling hour.
-			MaxDeliver: m.maxDeliver,
+			//
+			// The handler still gets m.maxDeliver deliveries at most. The spare
+			// ones say that the last of these did not come to an end (givenUp).
+			MaxDeliver: m.maxDeliver + spareDeliveries,
 		})
 		if err != nil {
 			// Stop anything we already started so we don't leak.
@@ -311,8 +314,16 @@ func (m *MultiSubscriber) runNATS(ctx context.Context, handler func(*Event) erro
 			}
 			return fmt.Errorf("events: create consumer %s on %s: %w", durable, subj, err)
 		}
+		late := map[uint64]bool{} // one callback runs at a time
 		cc, err := cons.Consume(func(msg jetstream.Msg) {
+			if givenUp(msg, m.group, subj, m.maxDeliver, late) {
+				return
+			}
+			began := time.Now()
 			handleNATSMsg(ctx, msg, handler, m.group, subj, m.maxDeliver)
+			if seq, last := lastDelivery(msg, m.maxDeliver); last && time.Since(began) >= ackWait {
+				late[seq] = true
+			}
 		})
 		if err != nil {
 			for _, started := range startedCtxs {
@@ -334,6 +345,50 @@ func (m *MultiSubscriber) runNATS(ctx context.Context, handler func(*Event) erro
 		cc.Stop()
 	}
 	return ctx.Err()
+}
+
+// ackWait is how long the broker waits for the answer to a delivery before it
+// delivers the event again.
+const ackWait = 30 * time.Second
+
+// spareDeliveries is how many deliveries the broker makes after the handler's
+// last one. More than one: the program can end again during a spare one.
+const spareDeliveries = 3
+
+// lastDelivery says whether the handler gets msg no more after this delivery,
+// and the place of msg in its stream.
+func lastDelivery(msg jetstream.Msg, maxDeliver int) (uint64, bool) {
+	md, err := msg.Metadata()
+	if err != nil || maxDeliver <= 0 || md.NumDelivered < uint64(maxDeliver) {
+		return 0, false
+	}
+	return md.Sequence.Stream, true
+}
+
+// givenUp answers a spare delivery. It comes only when the broker got no answer
+// to the handler's last delivery, mostly because the program ended in it: the
+// event does not reach the handler again, and the ERROR line that the ended
+// program owed is written here. late holds the events whose last delivery this
+// process did finish, after the broker had stopped waiting: no line for them.
+func givenUp(msg jetstream.Msg, group, subject string, maxDeliver int, late map[uint64]bool) bool {
+	md, err := msg.Metadata()
+	if err != nil || maxDeliver <= 0 || md.NumDelivered <= uint64(maxDeliver) {
+		return false
+	}
+	if late[md.Sequence.Stream] {
+		delete(late, md.Sequence.Stream)
+	} else {
+		var event Event
+		_ = json.Unmarshal(msg.Data(), &event) // the line is owed without the names too
+		slog.Error("multi-subscriber: the event is given up and does not come again: its last delivery had no answer, the program may have ended in it",
+			"group", group, "subject", subject,
+			"event_id", event.ID, "event_type", event.Type, "tenant_id", event.TenantID,
+			"stream_sequence", md.Sequence.Stream)
+	}
+	if err := msg.Term(); err != nil {
+		slog.Warn("multi-subscriber: term failed", "group", group, "subject", subject, "error", err)
+	}
+	return true
 }
 
 // handleNATSMsg parses the JetStream message body as an Event envelope

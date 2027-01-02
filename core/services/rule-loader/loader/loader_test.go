@@ -533,6 +533,8 @@ func TestSyncLoadsTheObjectives(t *testing.T) {
 			want = []string{"DatabaseArchiveFailing", "DatabaseArchiveWaiting"}
 		case "event-outbox":
 			want = []string{"EventOutboxStandsStill"}
+		case "provisioning-outbox":
+			want = []string{"ProvisioningAnswerStandsStill", "ProvisioningAnswersUnwatched"}
 		}
 		if o.Metadata.Name == "audit-record-waiting" {
 			want = []string{"AuditRecordWaiting"}

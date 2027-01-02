@@ -1,0 +1,41 @@
+{{- /*
+Role + RoleBinding for the records of the Applications (ADR-0078).
+
+catalyst-api keeps in this namespace, one ConfigMap per Application
+(application-record.<namespace>.<application>), the digests of what it wrote
+into the Application's file itself. The application-controller asks it before
+it takes a value of a name of the platform, or a Blueprint that is not listed.
+It reads and never writes: a controller that could write the record would
+answer its own question. tests/application-controller-records-rbac.sh fails
+without the verb, and with one more. Without the grant every read answers
+Forbidden and no Application with such a value is released.
+*/ -}}
+{{- if .Values.controllers.application.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "controllers.fullname" "application" }}-application-records
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "controllers.labels" (dict "name" "application" "root" .) | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "controllers.fullname" "application" }}-application-records
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "controllers.labels" (dict "name" "application" "root" .) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "controllers.fullname" "application" }}-application-records
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "controllers.fullname" "application" }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

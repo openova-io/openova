@@ -1,5 +1,6 @@
 {{- /*
-The landing rule. In this chart's namespace a Workspace, the object that runs
+The landing rule. In the product's namespace (value namespace)
+a Workspace, the object that runs
 an OpenTofu module, may be created or have its spec changed only when it runs
 the landing module this chart names. A create, and an update to another
 module address, is admitted only while landing is enabled and the Workspace
@@ -16,34 +17,26 @@ off, since without it the rule knows no landing module. A Workspace that
 runs any other module, Remote or inline, keeps its spec. An update that
 leaves spec as it was is admitted, so the provider can still write its
 annotations and finalizers, and every Workspace can be deleted. The binding
-limits the rule to this chart's namespace; Workspaces elsewhere are not
+limits the rule to that namespace; Workspaces elsewhere are not
 matched.
 
 The switched-off rule. While landing is switched off, the controller lands no
-new machine and still rolls back, cancels and accepts what landed. So in this
-chart's namespace a new Migration is refused, and while landing.moduleSource is
+new machine and still rolls back, cancels and accepts what landed. So in
+that namespace a new Migration is refused, and while landing.moduleSource is
 empty, a rollback, cancel or acceptance newly asked of a Migration is refused
 too: the landing rule above then admits no change of a landed Workspace, and
 the controller could not do it. Each refusal says why, as the controller's
 Ready condition does.
 */ -}}
-{{- if .Values.images.controller }}
-{{- include "vm-migration.required" . }}
 {{- if and .Values.landing.enabled (not (trim (toString .Values.landing.moduleSource))) }}
 {{- fail "landing.moduleSource is required when landing.enabled is true" }}
-{{- end }}
-{{- if and .Values.landing.enabled (not (trim (toString .Values.landing.image))) }}
-{{- fail "landing.image is required when landing.enabled is true: it is the key of landing.machineImages a landed machine boots, and without it the controller refuses to start" }}
-{{- end }}
-{{- if and (toString .Values.landing.image) (not (hasKey (.Values.landing.machineImages | default dict) (toString .Values.landing.image))) }}
-{{- fail (printf "landing.image %q is not a key of landing.machineImages: the controller refuses it at start" (toString .Values.landing.image)) }}
 {{- end }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: vm-migration-landing-module
+  name: vm-migration-landing-workspaces
   labels:
-    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+    {{- include "vm-migration-kinds.labels" . | nindent 4 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -80,30 +73,30 @@ spec:
   validations:
     - expression: >-
         variables.specUnchanged || variables.moduleKept || (variables.landingEnabled && variables.landingModule)
-      message: module address not allowed in {{ .Release.Namespace }}
+      message: module address not allowed in {{ .Values.namespace }}
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: vm-migration-landing-module
+  name: vm-migration-landing-workspaces
   labels:
-    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+    {{- include "vm-migration-kinds.labels" . | nindent 4 }}
 spec:
-  policyName: vm-migration-landing-module
+  policyName: vm-migration-landing-workspaces
   validationActions: ["Deny"]
   matchResources:
     namespaceSelector:
       matchLabels:
-        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+        kubernetes.io/metadata.name: {{ .Values.namespace }}
 {{- if not .Values.landing.enabled }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: vm-migration-landing-off
+  name: vm-migration-landing-switched-off
   labels:
-    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+    {{- include "vm-migration-kinds.labels" . | nindent 4 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -133,15 +126,14 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: vm-migration-landing-off
+  name: vm-migration-landing-switched-off
   labels:
-    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+    {{- include "vm-migration-kinds.labels" . | nindent 4 }}
 spec:
-  policyName: vm-migration-landing-off
+  policyName: vm-migration-landing-switched-off
   validationActions: ["Deny"]
   matchResources:
     namespaceSelector:
       matchLabels:
-        kubernetes.io/metadata.name: {{ .Release.Namespace }}
-{{- end }}
+        kubernetes.io/metadata.name: {{ .Values.namespace }}
 {{- end }}

@@ -64,6 +64,7 @@ SUITES=(
   "route-host-ownership baseline/28-route-host-ownership.yaml"
   "ci-job-privilege baseline/29-ci-job-privilege.yaml"
   "dns-name-ownership baseline/29-dns-name-ownership.yaml"
+  "release-account baseline/30-release-account.yaml"
 )
 
 # A suite whose copy holds more than one policy is kept current by its own

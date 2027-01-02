@@ -202,6 +202,13 @@
       "owner": "CTL",
       "path": "products/catalyst/bootstrap/api/internal/intent/platform_ownership.go",
       "reason": "gives the ownership of an old writer's values to Flux: a patch of metadata.managedFields alone, which no file in Git can hold; it changes no value"
+    },
+    {
+      "count": 3,
+      "metric": "K",
+      "owner": "SEC",
+      "path": "products/catalyst/bootstrap/api/internal/intent/record.go",
+      "reason": "the record of what the platform itself wrote into an Application's file, as digests in one ConfigMap per Application, and one per Organization that says what stood there is recorded (ADR-0078): it proves the writer to the application-controller, so it lies where no commit reaches; it is evidence about a commit, never intent, and never goes to Git"
     }
   ],
   "counts": {
