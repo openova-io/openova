@@ -205,7 +205,7 @@ func TestRebuildGivesBackTheRequest(t *testing.T) {
 				}
 			}
 			doc := &provisioner.OwnDocResult{}
-			got, err := rebuild(context.Background(), rec, k, []map[string]any{file}, doc)
+			got, err := rebuild(context.Background(), rec, k, []string{work}, []map[string]any{file}, doc)
 			if err != nil {
 				t.Fatalf("rebuild: %v", err)
 			}

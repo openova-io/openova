@@ -9,11 +9,16 @@ package providers
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 )
 
 // Preflighter runs before `tofu plan`. Replaces VPCQuotaHook and VPCReclaimHook.
@@ -46,6 +51,29 @@ type StateImport struct {
 	Address string `json:"address"` // the module's resource instance address
 	ID      string `json:"id"`      // the cloud's id of the object
 	Label   string `json:"label"`   // what the object is (an IP address, a name), never a secret
+}
+
+// TenantChecker reads whether a cloud account holds what an installation
+// document names, before anything is created there. It changes nothing.
+// Reader: the command cloud-tenant-check.
+type TenantChecker interface {
+	// CheckTenant reads the region that creds name against profile, the pack's
+	// profile with the installation document merged. An error is a key or a
+	// document the check cannot begin with.
+	CheckTenant(ctx context.Context, profile *cloudprofile.Profile, creds ProviderCreds) (TenantReport, error)
+}
+
+// TenantReport is one line for each thing that was looked for.
+type TenantReport struct {
+	Found   []string
+	Missing []string
+	// Unread is what the cloud did not tell. It is never taken for there.
+	Unread []string
+}
+
+// Complete reports whether everything was read and is there.
+func (r TenantReport) Complete() bool {
+	return len(r.Found) > 0 && len(r.Missing) == 0 && len(r.Unread) == 0
 }
 
 // PostApplier runs after a successful `tofu apply`. Replaces NATEIPPreflightHook.
@@ -318,6 +346,12 @@ type AccountMatcher interface {
 	MatchAccount(ctx context.Context, creds ProviderCreds, made Made) error
 }
 
+// ErrAccountNotRecorded is joined to MatchAccount's refusal when nothing that
+// the platform kept tells the account any more: no credential can be proved to
+// be the right one, and no wipe can be allowed. A recorded credential that
+// differs, one the cloud refuses, and a cloud that does not answer are not it.
+var ErrAccountNotRecorded = errors.New("nothing that was kept tells the account of the installation")
+
 // Made is what the platform kept of the making of one provider group.
 type Made struct {
 	// Resources are the managed resources of the group's OpenTofu state, or,
@@ -326,6 +360,27 @@ type Made struct {
 	// Access holds the credentials of the group's variables file: those of its
 	// create, or of the last wipe that was accepted.
 	Access map[string]string
+	// Prints holds AccessPrint of each part of the cloud's key the group was
+	// last run with (ADR-0080).
+	Prints map[string]string
+}
+
+// AccessPrint tells two values of the credential field apart without holding
+// one: the HMAC-SHA256 of the field's name, keyed with the value. It is "" for
+// no value.
+func AccessPrint(field, value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(value))
+	mac.Write([]byte("openova cloud access print v1\n" + field))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// Kept reports whether the platform kept credential key, or its print.
+func (m Made) Kept(key string) bool {
+	return strings.TrimSpace(m.Access[key]) != "" || m.Prints[key] != ""
 }
 
 // MadeResource is one instance of a managed resource.
@@ -343,8 +398,11 @@ func (r MadeResource) Attribute(name string) string {
 // SameAccess reports whether creds hold the kept value of credential key. A key
 // that was not kept is never the same.
 func (m Made) SameAccess(creds ProviderCreds, key string) bool {
-	kept := strings.TrimSpace(m.Access[key])
-	return kept != "" && kept == strings.TrimSpace(creds.Get(key))
+	given := strings.TrimSpace(creds.Get(key))
+	if print := m.Prints[key]; print != "" {
+		return print == AccessPrint(key, given)
+	}
+	return given != "" && given == strings.TrimSpace(m.Access[key])
 }
 
 // IdentityManager mints and retires the cloud identity of one Sovereign and

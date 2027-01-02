@@ -1,5 +1,6 @@
 // Package fluxfirst brings an installation's Flux to the version its release
-// needs before the kit of that release is applied (CTL-833).
+// needs before the kit of that release is applied (CTL-833), and takes its own
+// account away when it has (SEC-656).
 //
 // The kit may use a field that an older Flux does not declare, and an older
 // Flux refuses the whole kit for it, bp-flux included. So the step runs from
@@ -7,11 +8,13 @@
 // command is complete, Flux applies no kit entry of the new release.
 //
 // It is a level-based convergence, safe to run again at any point. With the
-// controllers at Minimum or newer it writes nothing. Otherwise it moves the
+// controllers at Minimum or newer it moves nothing. Otherwise it moves the
 // stored Flux objects to their storage version (the newer Flux no longer
 // serves the old ones, and the API server refuses its definitions while an old
 // version is recorded), gives the HelmRelease bp-flux the spec of the release
-// and waits until the new controllers run.
+// and waits until the new controllers run. Then, in both cases, it takes the Job
+// and its account out of what Flux applies (leave), as its last act: a run that
+// was cut off anywhere before it leaves everything the next run needs.
 package fluxfirst
 
 import (
@@ -42,7 +45,7 @@ const (
 )
 
 // releaseFile is the release's own bp-flux slot, mounted from the ConfigMap
-// that bootstrap-secrets generates from the kit.
+// that the folder clusters/_template/flux-first generates from the kit.
 const releaseFile = "/etc/flux-first/03-flux.yaml"
 
 const (
@@ -51,6 +54,11 @@ const (
 	merge    = "application/merge-patch+json"
 	pageSize = 20
 	runbook  = "runbooks, section 2.7.1"
+	// own is the Kustomization that applies the Job and its account; its name
+	// ends with Minimum, so that a newer Minimum is another object and runs again.
+	own = "/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations/flux-first-2-8-0"
+	// moved is the component of that folder which takes both out of it.
+	moved = "moved"
 )
 
 // controllers are the three that read the kit, with their version in Minimum
@@ -159,7 +167,22 @@ func (s *step) run(ctx context.Context, release []byte) ([]string, error) {
 			return nil, err
 		}
 	}
-	return s.converge(ctx, old, spec, chart)
+	evidence, err := s.converge(ctx, old, spec, chart)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.leave(ctx); err != nil {
+		return nil, err
+	}
+	return append(evidence, "the Job and its account are taken out of what Flux applies"), nil
+}
+
+// leave ends the account's life: with the component, the folder of the Job
+// builds neither the Job nor its account, and Flux prunes both. The manifest in
+// Git does not state the field, so Flux leaves the written value alone.
+func (s *step) leave(ctx context.Context) error {
+	_, err := s.api.patch(ctx, own, map[string]any{"spec": map[string]any{"components": []string{moved}}})
+	return err
 }
 
 // converge waits until the controllers of the release run. When it moves
@@ -187,7 +210,7 @@ func (s *step) converge(ctx context.Context, move bool, spec map[string]any, cha
 			if move {
 				return []string{"Flux moved to the version of the release: bp-flux " + chart}, nil
 			}
-			return []string{"Flux is at " + Minimum + " or newer: nothing written"}, nil
+			return []string{"Flux is at " + Minimum + " or newer: nothing to move"}, nil
 		}
 		if waits != state {
 			state = waits
@@ -280,7 +303,7 @@ func (s *step) controllers(ctx context.Context) (old bool, waits string, err err
 			return false, "", fmt.Errorf("%s: %w", c.name, err)
 		}
 		if v.less(c.floor) {
-			return false, "", fmt.Errorf("%s runs %s, older than Flux %s: this release cannot move that Flux in one step; do steps 1 to 5 of the %s, by hand, then delete the Job flux-first, Flux makes it again; do step 6 once the kit is applied", c.name, v, Floor, runbook)
+			return false, "", fmt.Errorf("%s runs %s, older than Flux %s: this release cannot move that Flux in one step; do steps 1 to 5 of the %s, by hand; the next run of the Job flux-first then finds the newer Flux; do step 6 once the kit is applied", c.name, v, Floor, runbook)
 		}
 		st := d.Status
 		switch {
@@ -340,7 +363,7 @@ func (s *step) release(ctx context.Context, spec map[string]any, chart string, w
 		return fmt.Errorf("the HelmRelease flux-system/bp-flux does not exist, so nothing here owns the older Flux (%s)", runbook)
 	}
 	if held, _ := hr.Spec["suspend"].(bool); held {
-		return fmt.Errorf("the HelmRelease flux-system/bp-flux is suspended: if the steps by hand (%s) are under way, go on with step 5, otherwise resume it; then delete the Job flux-first, Flux makes it again", runbook)
+		return fmt.Errorf("the HelmRelease flux-system/bp-flux is suspended: if the steps by hand (%s) are under way, go on with step 5, otherwise resume it; the next run of the Job flux-first goes on from there", runbook)
 	}
 	if !write || chartVersion(hr.Spec) == chart {
 		return nil

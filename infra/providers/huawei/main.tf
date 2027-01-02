@@ -1499,12 +1499,13 @@ locals {
         node_external_ip_value = huaweicloud_vpc_eip.cp[r.code].publicip.0.ip_address
         clustermesh_proxy_port = var.clustermesh_proxy_port
         # CLD-162 — the installation values, as neutral substitutes.
+        # SEC-646: a mirror address without a certificate is not handed on.
         cloud_api_domain         = var.cloud_api_domain
         cloud_auth_url           = local.cloud_auth_url
         cloud_region             = local.cloud_region
         cloud_api_insecure_tls   = var.cloud_api_insecure_tls
         cloud_installation       = var.cloud_installation
-        registry_mirror_endpoint = var.registry_mirror_endpoint
+        registry_mirror_endpoint = startswith(var.registry_mirror_endpoint, "https://") ? var.registry_mirror_endpoint : ""
       })), var.dns_edge_only, local.cilium_mtu_substitute)
       # NET-131 — this region's mesh peers for the mesh layer, from the
       # network registry; "" with one region (no mesh key is set).

@@ -230,8 +230,9 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 	// is not safe to fill from several goroutines.
 	hrInformer, gwInformer, ksInformer := &controllertest.FakeInformer{}, &controllertest.FakeInformer{}, &controllertest.FakeInformer{}
 	uaInformer, rbInformer := &controllertest.FakeInformer{}, &controllertest.FakeInformer{}
+	orgInformer := &controllertest.FakeInformer{}
 	informers := &informertest.FakeInformers{Scheme: scheme, InformersByGVK: map[schema.GroupVersionKind]toolscache.SharedIndexInformer{
-		orgapi.GroupVersion.WithKind("Organization"): &controllertest.FakeInformer{},
+		orgapi.GroupVersion.WithKind("Organization"): orgInformer,
 		helmReleaseGVK:     hrInformer,
 		gatewayGVK:         gwInformer,
 		certificateGVK:     &controllertest.FakeInformer{},
@@ -280,6 +281,15 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatalf("the controller did not start within 20s")
 	}
+
+	// ACC-655: a change of the owners starts the pass itself. No clock runs
+	// here: this update is the only thing that names the Organization.
+	before := orgNamed("roster-org", "roster-org-mismatch", "")
+	before.Generation, before.Spec.Owners = 1, []orgapi.OrganizationOwner{{Email: "left@acme.example", Role: "owner"}}
+	after := before.DeepCopyObject().(*orgapi.Organization)
+	after.Generation, after.Spec.Owners[0].Email = 2, "came@acme.example"
+	orgInformer.Update(before, after)
+	rec.waitFor(t, "roster-org")
 
 	// An update outside readiness must not enqueue: "quiet-org" is sent first,
 	// and with one worker its reconcile would come before the one awaited next.

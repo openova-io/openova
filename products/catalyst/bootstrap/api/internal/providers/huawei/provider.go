@@ -38,7 +38,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -357,13 +356,9 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	removeBeforeDestroy(ctx, beforeDestroyCloud{client: client, hw: hw, region: region,
 		sovereignFQDN: spec.SovereignFQDN, deployment: spec.DeploymentID, scope: scope, progress: progress}, out)
 
-	// Step 1 — tofu destroy. Build a destroy Request that carries the
-	// Huawei creds parsed from spec.Creds so writeTfvars renders a
-	// tfvars file with valid AK/SK/project_id/region — provisioner.Destroy
-	// re-stages the module + re-writes tfvars at provisioner.go:1252-1256,
-	// so leaving these empty would OVERWRITE the on-disk tfvars with
-	// empty creds and tofu would fail with 401 verify aksk signature.
-	// Surfaced live by #2428 during the inline #2423 wipe-recreate.
+	// Step 1 — tofu destroy. The request carries the key pair, the project
+	// and the region of spec.Creds: no file of the work folder holds the key
+	// (ADR-0080), so a destroy without it ends with 401 verify aksk signature.
 	destroyReq := provisioner.Request{
 		DeploymentID:  spec.DeploymentID,
 		SovereignFQDN: spec.SovereignFQDN,
@@ -541,6 +536,9 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	// on a free volume says whose it is, so no pass repeats this deletion.
 	p.reapDetachedVolumes(ctx, spec, hw, region, progress, out)
 
+	// Step 5: read every kind the passes did not, now that nothing more is deleted.
+	lastReading(ctx, client, hw, region, scope, progress, out)
+
 	return out, nil
 }
 
@@ -595,9 +593,6 @@ func wipeRetryShouldBreak(out *providers.WipeResult) bool {
 	return out.VerifiedZeroOrphans
 }
 
-// unreadKinds are the kinds the module makes and no wipe reads afterwards.
-var unreadKinds = []string{"other volumes", "images", "managed clusters", "databases", "web application firewalls", "address groups", "buckets", "users"}
-
 // sweptKind is the kind reapDetachedVolumes reads.
 const sweptKind = "detached volumes of the storage driver"
 
@@ -626,8 +621,13 @@ func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, reg
 		out.ResidualOrphans = map[string][]string{}
 	}
 	unread := 0
-	out.KindsRead, out.KindsNotRead = nil, slices.Clone(unreadKinds) // of this pass alone
+	out.KindsRead, out.KindsNotRead, out.KindsNotOffered = nil, nil, nil // of this pass alone; lastReading adds the other kinds
 	read := func(kind string, err error) bool {
+		if errors.Is(err, errNotOffered) {
+			answered = true
+			out.KindsNotOffered = append(out.KindsNotOffered, kind)
+			return true
+		}
 		if err != nil {
 			unread++
 			out.KindsNotRead = append(out.KindsNotRead, kind)

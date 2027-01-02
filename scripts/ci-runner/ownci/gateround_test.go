@@ -31,11 +31,16 @@ func selectionOf(jobs []selJob) string {
 	return b.String()
 }
 
+// ended is the list with the end that ownci select -all gives it.
+func ended(list string) string {
+	return list + fmt.Sprintf("%s%d\n", listEnd, strings.Count(list, "\n"))
+}
+
 // takesOn writes what run-pr.sh writes into a run folder before it runs anything: the selection of the
 // head, the part this run takes on, and the event. It is the path the gate is given.
 func takesOn(t *testing.T, run string, all, own []selJob) string {
 	t.Helper()
-	write(t, filepath.Join(run, "selection-all.tsv"), "skip\tother.yaml\tj\tlight\tnot selected\t-\t-\tx\n"+selectionOf(all), 0)
+	write(t, filepath.Join(run, "selection-all.tsv"), ended("skip\tother.yaml\tj\tlight\tnot selected\t-\t-\tx\n"+selectionOf(all)), 0)
 	write(t, filepath.Join(run, "selection.tsv"), selectionOf(own), 0)
 	write(t, filepath.Join(run, "event.json"), "{}", 0)
 	return filepath.Join(run, "selection-all.tsv")

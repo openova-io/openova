@@ -6,7 +6,8 @@
 # scale / destroy any Sovereign or namespace", every Sovereign wipe
 # MUST be preceded by:
 #   1. Read tofu.auto.tfvars.json of every candidate via PVC debug Pod.
-#   2. Query Hetzner servers with the token from step 1.
+#   2. Query Hetzner servers with TF_VAR_hcloud_token (the file holds no
+#      token, ADR-0080). Without one the live count is "?".
 #   3. Produce per-target table with org_name + live infra.
 #   4. **Ask founder which rows are wipeable**.
 #   5. Only on confirmation, use canonical wipe endpoint per L2.
@@ -100,11 +101,11 @@ for id in $dep_ids; do
     continue
   fi
 
-  # Step 2 (cloud query): count live infra against the token in tfvars.
+  # Step 2 (cloud query): count live infra with the token.
   live_count="?"
   case "$prov_name" in
     hetzner)
-      token="$(echo "$tfvars" | jq -r '.hcloud_token // empty')"
+      token="$(echo "$tfvars" | jq -r '.hcloud_token // env.TF_VAR_hcloud_token // empty')"
       if [ -n "$token" ]; then
         live_count="$(curl -fsS -H "Authorization: Bearer $token" \
           'https://api.hetzner.cloud/v1/servers' 2>/dev/null | \

@@ -31,7 +31,7 @@ func (p *Provider) ListLeftovers(ctx context.Context, spec providers.LeftoverSpe
 	if err != nil {
 		return nil, err
 	}
-	clusters := providers.LeftoverKind{Kind: "clusters", Leftovers: []string{}}
+	clusters := providers.LeftoverKind{Kind: clusterKind, Leftovers: []string{}}
 	switch {
 	case r == nil:
 	case r.Installation == "":

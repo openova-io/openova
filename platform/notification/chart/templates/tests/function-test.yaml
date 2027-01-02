@@ -5,6 +5,7 @@ the answer says that the way to the parent is open: a child whose parent does
 not know it would answer 502 to every sign-in. It sends no notice, so no
 person gets a mail from a test.
 */ -}}
+{{- if include "notification.installed" . }}
 {{- with .Values.functionTest }}
 {{- $ft := . }}
 {{- with $ }}
@@ -162,5 +163,6 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 16Mi
+{{- end }}
 {{- end }}
 {{- end }}

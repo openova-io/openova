@@ -184,6 +184,8 @@ echo "[org-region-witness] Case 5: the org-controller can DELETE the per-Org wil
 # `certificates: delete` for exactly this reason (#4471/#4462); the Secret half
 # was missed, so the finalizer 403'd every 30s and the Org CR hung Terminating.
 # Measured on hw293 2026-08-10T23:44Z with the verbatim apiserver refusal.
+# `delete` is the only verb: a Secret is read under a Role that names it (Case 6
+# and the Organization's own tree).
 helm template smoke-rbac . \
   --set global.sovereignFQDN=hw293.omantel.biz \
   --show-only templates/controllers/organization-controller-console-tls-secret-role.yaml > "$TMP/rbac.yaml"
@@ -210,13 +212,13 @@ if "delete" not in verbs:
         "the tenant-networking finalizer never drops, and the Organization CR "
         "hangs Terminating forever (#5426)"
     )
-# Least-privilege control: this must NOT become a write-anything grant.
-forbidden = verbs & {"create", "update", "patch", "*"}
+# Least-privilege control: this must NOT become a write-anything or read-anything grant.
+forbidden = verbs - {"delete"}
 if forbidden:
     sys.exit(
-        f"FAIL: the Role grants {sorted(forbidden)} on secrets. The controller never "
-        "writes this Secret — cert-manager issues it from the Certificate — so a write "
-        "verb here is unearned privilege (#5426)"
+        f"FAIL: the Role grants {sorted(forbidden)} on every Secret of the namespace. The "
+        "controller never writes this Secret, cert-manager issues it from the Certificate, "
+        "and it reads a Secret under a Role that names it (#5426)"
     )
 if role["metadata"]["namespace"] != "kube-system":
     sys.exit(f"FAIL: Role lands in namespace {role['metadata']['namespace']!r}, want kube-system — the Gateway's namespace, where a listener certificateRef must resolve (#5426)")
@@ -226,7 +228,7 @@ sa = next((s for s in rb.get("subjects") or [] if s.get("kind") == "ServiceAccou
 if sa is None or "organization" not in sa.get("name", ""):
     sys.exit(f"FAIL: RoleBinding subject is {sa!r}, not the organization-controller ServiceAccount (#5426)")
 PY
-echo "  PASS (Role grants secrets get+delete in kube-system, bound to the org-controller SA, with no write verbs)"
+echo "  PASS (Role grants secrets delete alone in kube-system, bound to the org-controller SA)"
 
 echo "[org-region-witness] Case 6: the ClusterRole gives NO right to Secrets, and the Roles give each read by name (#6092)"
 # Case 5 asserts the grant EXISTS. This asserts it exists in the RIGHT PLACE.
@@ -280,9 +282,11 @@ one='[{"apiGroups":[""],"resources":["secrets"],"resourceNames":["%s"],"verbs":[
 sa='Role [{"kind":"ServiceAccount","name":"catalyst-organization-controller","namespace":"default"}]'
 c=catalyst-organization-controller
 want_roles="catalyst/$c-region-kubeconfigs ${one/\%s/cutover-secondary-kubeconfigs}
-flux-system/$c-webhook-token ${one/\%s/gitea-webhook-token}"
+flux-system/$c-webhook-token ${one/\%s/gitea-webhook-token}
+kube-system/$c-region-count ${one/\%s/cilium-clustermesh}"
 want_bindings="catalyst/$c-region-kubeconfigs $sa
-flux-system/$c-webhook-token $sa"
+flux-system/$c-webhook-token $sa
+kube-system/$c-region-count $sa"
 got="$(secret_reads "$TMP/secrets-role.yaml")"
 [ "$got" = "$want_roles
 $want_bindings" ] || { echo "FAIL: the Roles for Secrets are" >&2; echo "$got" >&2; exit 1; }
@@ -299,6 +303,6 @@ helm template smoke-rbac . \
   --show-only templates/controllers/organization-controller-deployment.yaml > "$TMP/org-federation.yaml"
 got="$(yq '.spec.template.spec.containers[0].env[] | select(.name == "CATALYST_FEDERATION_SECRET_NAMESPACE") | .value' "$TMP/org-federation.yaml")"
 [ "$got" = org-federation ] || { echo "FAIL: the Deployment's federation namespace is '$got', want org-federation" >&2; exit 1; }
-echo "  PASS (no right to Secrets in the ClusterRole; one named Secret in catalyst and in flux-system; the federation namespace only when set)"
+echo "  PASS (no right to Secrets in the ClusterRole; one named Secret in catalyst, in flux-system and in kube-system; the federation namespace only when set)"
 
 echo "[org-region-witness] All gates green."

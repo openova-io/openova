@@ -177,6 +177,13 @@ type Inputs struct {
 	ControllerServiceAccount string
 	ControllerNamespace      string
 
+	// ConsoleCertificate is the name of the Secret with the issued certificate
+	// of the Organization's console, and ConsoleCertificateNamespace where it
+	// stands: the controller may read it there (controller_secrets.go). Empty =
+	// the Organization has no address under a pool domain.
+	ConsoleCertificate          string
+	ConsoleCertificateNamespace string
+
 	// OrgFenceAllowNamespaces are the namespaces outside its own that a pod
 	// synced out of the Organization's vCluster may reach: the controller flag
 	// --org-fence-allow-namespaces, parsed by ParseOrgFenceAllowNamespaces.
@@ -3399,7 +3406,11 @@ func Render(in Inputs) (map[string][]byte, error) {
 		return nil, err
 	}
 	files["vcluster/"+kubeconfigMirrorDoc] = kubeconfigMirrorTemplate
-	res = append(res, kubeconfigMirrorDoc)
+	files["vcluster/"+controllerSecretsRBACDoc] = controllerReadsTemplate
+	if view.ConsoleCertificate != "" {
+		files["vcluster/"+controllerSecretsRBACDoc] += consoleCertificateRBACTemplate
+	}
+	res = append(res, kubeconfigMirrorDoc, controllerSecretsRBACDoc)
 
 	// Stable order for the kustomization resource list (map iteration above
 	// is randomized — keep the rendered kustomization byte-stable).

@@ -118,7 +118,7 @@ func (c custodyChildren) CompareKeys(id string) error {
 	if before.OperatorCredentialSame != nil {
 		return nil
 	}
-	same, elsewhere, prints := cloudkeyuse.Compare(id, req, provisioner.New().WorkDir, keyHolders(c.h), provisioner.OperatorCredentials)
+	same, elsewhere, prints := cloudkeyuse.Compare(id, req, provisioner.New().WorkDir, keyHolders(c.h), provisioner.OperatorAccounts)
 	after.OperatorCredentialSame, after.CredentialKnownElsewhere = same, elsewhere
 	set := func(custody store.Custody, prints map[string]string) {
 		dep.mu.Lock()
@@ -481,7 +481,7 @@ func buildTofuArchive(workdir string) (map[string]string, error) {
 		if fi.Size() > 16<<20 {
 			return fmt.Errorf("file %s exceeds 16MiB cap (%d bytes)", path, fi.Size())
 		}
-		data, err := os.ReadFile(path)
+		data, err := provisioner.ReadWorkFile(path) // the Sovereign gets the state opened
 		if err != nil {
 			return fmt.Errorf("read %s: %w", path, err)
 		}

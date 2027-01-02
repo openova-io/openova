@@ -30,6 +30,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -113,7 +114,7 @@ type RealmMember struct {
 type OrganizationRealms interface {
 	// EnsureRealm brings the realm to its wanted state and returns its name
 	// only when the whole of it was read back. With the name it may return a
-	// *PeerRegionsError: the realm stands, another region is not served yet.
+	// *RealmOpenError: the realm stands, and something in it waits.
 	EnsureRealm(ctx context.Context, want OrganizationRealm) (realmName string, err error)
 
 	// DeleteRealm removes the realm with every account in it, the client it
@@ -137,16 +138,21 @@ type RegistrarSecrets interface {
 	Delete(ctx context.Context, region, slug string) error
 }
 
-// PeerRegionsError says which other regions the registrar's secret could not be
-// brought to. The realm itself stands and people sign in with it; a bridge of
-// such a region registers no application until the secret is there.
-type PeerRegionsError struct{ err error }
+// RealmOpenError says what is open although the realm stands and people sign in
+// with it: the other regions the registrar's secret could not be brought to (a
+// bridge of such a region registers no application until it is there), and the
+// accounts that wait for a person (switchedOff).
+type RealmOpenError struct{ err error }
 
-func (e *PeerRegionsError) Error() string {
-	return "the applications' registrar is not in every region: " + e.err.Error()
-}
+func (e *RealmOpenError) Error() string { return e.err.Error() }
 
-func (e *PeerRegionsError) Unwrap() error { return e.err }
+func (e *RealmOpenError) Unwrap() error { return e.err }
+
+// uncountedError is the failure of a pass that could not count the accounts that
+// wait for a person: what an earlier pass said of them holds still.
+type uncountedError struct{ error }
+
+func (e uncountedError) Unwrap() error { return e.error }
 
 // LiveOrganizationRealms keeps the realms on the Sovereign's Keycloak.
 type LiveOrganizationRealms struct {
@@ -240,25 +246,25 @@ func (l *LiveOrganizationRealms) nameAllowed(slug string) error {
 func brokerClientID(slug string) string { return slug + "-broker" }
 
 // EnsureRealm runs passes over the realm until one finds nothing to write. A
-// peer region whose store does not answer takes no sign-in away: it is named
-// beside the realm.
+// peer region whose store does not answer and an account that waits for a person
+// take no sign-in away: they are named beside the realm.
 func (l *LiveOrganizationRealms) EnsureRealm(ctx context.Context, want OrganizationRealm) (string, error) {
 	if err := l.nameAllowed(want.Slug); err != nil {
 		return "", err
 	}
-	var peers *PeerRegionsError
+	var open *RealmOpenError
 	wrote, err := l.pass(ctx, want)
-	if err != nil && !errors.As(err, &peers) {
+	if err != nil && !errors.As(err, &open) {
 		return "", fmt.Errorf("realm %s: %w", want.Slug, err)
 	}
 	if len(wrote) == 0 {
 		return want.Slug, err
 	}
-	if wrote, err = l.pass(ctx, want); err != nil && !errors.As(err, &peers) {
+	if wrote, err = l.pass(ctx, want); err != nil && !errors.As(err, &open) {
 		return "", fmt.Errorf("realm %s: %w", want.Slug, err)
 	}
 	if len(wrote) > 0 {
-		return "", fmt.Errorf("realm %s: still differs after it was written: %s", want.Slug, strings.Join(wrote, ", "))
+		return "", errors.Join(fmt.Errorf("realm %s: still differs after it was written: %s", want.Slug, strings.Join(wrote, ", ")), err)
 	}
 	return want.Slug, err
 }
@@ -279,11 +285,13 @@ type realmPass struct {
 	// mark of this Organization is among them.
 	realmAttributes map[string]any
 	marked          bool
+	renames         bool // the realm lets an administrator change a user name
 
 	piece   string
 	wrote   []string
 	refused []error // what was refused to single accounts
 	peers   []error // the peer regions without the registrar's secret
+	waiting []error // the accounts that wait for a person
 }
 
 // clientSecret is a confidential client with the secret Keycloak holds for it.
@@ -300,7 +308,7 @@ func fingerprint(secret string) string {
 }
 
 // pass looks at each piece once and returns the pieces it wrote. A
-// *PeerRegionsError comes with them when nothing else is wrong.
+// *RealmOpenError comes with them when nothing else is wrong.
 func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationRealm) ([]string, error) {
 	p := &realmPass{LiveOrganizationRealms: l, want: want, base: url.PathEscape(want.Slug), groupIDs: map[string]string{}}
 	steps := []struct {
@@ -309,6 +317,7 @@ func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationReal
 	}{
 		{"settings", p.settings},
 		{"user profile", p.userProfile},
+		{"user names", p.userNames},
 		{"groups", p.groups},
 		// As early as it can: whoever left the roster loses the account also
 		// when a later piece fails.
@@ -319,27 +328,57 @@ func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationReal
 		{"broker client", p.brokerClient},
 		{"identity provider", p.identityProvider},
 		{"registrar client", p.registrarClient},
+		{"switched-off accounts", p.switchedOff},
 	}
 	var err error
 	if p.sovereignTok, err = l.sovereign.serviceAccountToken(ctx); err != nil {
-		return nil, fmt.Errorf("sign-in to the Sovereign's realm: %w", err)
+		return nil, uncountedError{fmt.Errorf("sign-in to the Sovereign's realm: %w", err)}
 	}
 	if p.masterTok, err = l.master.serviceAccountToken(ctx); err != nil {
-		return nil, fmt.Errorf("sign-in to realm master: %w", err)
+		return nil, uncountedError{fmt.Errorf("sign-in to realm master: %w", err)}
 	}
 	for _, s := range steps {
 		p.piece = s.piece
 		if err := s.run(ctx); err != nil {
-			return nil, fmt.Errorf("%s: %w", s.piece, err)
+			return nil, p.failed(ctx, err)
 		}
 	}
-	if err := errors.Join(p.refused...); err != nil {
-		return nil, fmt.Errorf("members: %w", err)
+	if len(p.refused) > 0 {
+		return nil, p.refusals(p.waiting)
 	}
+	open := p.waiting
 	if err := errors.Join(p.peers...); err != nil {
-		return p.wrote, &PeerRegionsError{err}
+		open = append(open, fmt.Errorf("the applications' registrar is not in every region: %w", err))
+	}
+	if len(open) > 0 {
+		return p.wrote, &RealmOpenError{errors.Join(open...)}
 	}
 	return p.wrote, nil
+}
+
+// failed is what a pass says that a piece ended: the failure first, then who was
+// refused, then the accounts that wait for a person. They wait for that person
+// whatever else fails, so they are counted here too.
+func (p *realmPass) failed(ctx context.Context, err error) error {
+	err = fmt.Errorf("%s: %w", p.piece, err)
+	// Without its settings nothing is known of the realm.
+	counted := p.piece != "settings" && p.switchedOff(ctx) == nil
+	if !counted {
+		p.waiting = nil
+	}
+	if len(p.refused) > 0 {
+		err = errors.Join(err, p.refusals(p.waiting))
+	} else {
+		err = errors.Join(append([]error{err}, p.waiting...)...)
+	}
+	if !counted {
+		return uncountedError{err}
+	}
+	return err
+}
+
+func (p *realmPass) refusals(waiting []error) error {
+	return fmt.Errorf("members: %w", errors.Join(slices.Concat(p.refused, waiting)...))
 }
 
 // changed notes that the present piece was written.
@@ -376,7 +415,6 @@ func realmSettings(want OrganizationRealm) map[string]any {
 		"duplicateEmailsAllowed": false,
 		// The password lives nowhere: a person signs in at the Sovereign.
 		"resetPasswordAllowed":  false,
-		"editUsernameAllowed":   false,
 		"bruteForceProtected":   true,
 		"accessTokenLifespan":   900,
 		"ssoSessionIdleTimeout": 1800,
@@ -409,6 +447,7 @@ func (p *realmPass) settings(ctx context.Context) error {
 		return err
 	}
 	p.realmAttributes, _ = observed["attributes"].(map[string]any)
+	p.renames, _ = observed["editUsernameAllowed"].(bool)
 	switch text(p.realmAttributes[organizationAttribute]) {
 	case p.want.Slug:
 		p.marked = true
@@ -431,8 +470,9 @@ func (p *realmPass) settings(ctx context.Context) error {
 // userProfile lets a person in who gave no first or last name: the account is
 // made from the roster, which holds an address and a role. The address is what
 // ties the account to the roster, so only an administrator changes it. The mark
-// of a member's account is an administrator's alone, to read and to write: a
-// person can neither put it on their account nor take it off.
+// of a member's account and the one of an account switched off here are an
+// administrator's alone, to read and to write: a person can neither put them on
+// their account nor take them off.
 func (p *realmPass) userProfile(ctx context.Context) error {
 	var profile map[string]any
 	if err := p.get(ctx, "/users/profile", &profile); err != nil {
@@ -440,12 +480,18 @@ func (p *realmPass) userProfile(ctx context.Context) error {
 	}
 	attributes, _ := profile["attributes"].([]any)
 	admin := []any{"admin"}
-	differ, declared := false, false
+	marks := map[string]string{
+		organizationAttribute: "Member of the Organization",
+		switchedOffAttribute:  "Switched off: it held an owner's address",
+		setAsideAttribute:     "Switched off: its person has a new address",
+		offBeforeAttribute:    "Was switched off already, and stays so",
+	}
+	differ := false
 	for _, a := range attributes {
 		attribute, _ := a.(map[string]any)
 		switch attribute["name"] {
-		case organizationAttribute:
-			declared = true
+		case organizationAttribute, switchedOffAttribute, setAsideAttribute, offBeforeAttribute:
+			delete(marks, text(attribute["name"]))
 			only := map[string]any{"view": admin, "edit": admin}
 			if !reflect.DeepEqual(attribute["permissions"], only) {
 				attribute["permissions"] = only
@@ -456,7 +502,7 @@ func (p *realmPass) userProfile(ctx context.Context) error {
 				delete(attribute, "required")
 				differ = true
 			}
-		case "email":
+		case "email", "username":
 			permissions, _ := attribute["permissions"].(map[string]any)
 			if edit, _ := permissions["edit"].([]any); len(edit) == 1 && edit[0] == "admin" {
 				continue
@@ -465,19 +511,29 @@ func (p *realmPass) userProfile(ctx context.Context) error {
 			differ = true
 		}
 	}
-	if !declared {
-		profile["attributes"] = append(attributes, map[string]any{
-			"name":        organizationAttribute,
-			"displayName": "Member of the Organization",
+	for _, name := range slices.Sorted(maps.Keys(marks)) {
+		attributes = append(attributes, map[string]any{
+			"name":        name,
+			"displayName": marks[name],
 			"permissions": map[string]any{"view": admin, "edit": admin},
 			"multivalued": false,
 		})
-		differ = true
+		profile["attributes"], differ = attributes, true
 	}
 	if !differ {
 		return nil
 	}
 	return p.write(ctx, http.MethodPut, "/users/profile", profile)
+}
+
+// userNames lets an administrator change a user name: an account goes with its
+// person to another address (follow). It comes after userProfile, which keeps the
+// person from doing it.
+func (p *realmPass) userNames(ctx context.Context) error {
+	if p.renames {
+		return nil
+	}
+	return p.write(ctx, http.MethodPut, "", map[string]any{"editUsernameAllowed": true})
 }
 
 // noDefaultGroup takes the member groups out of those every new account gets: a
@@ -693,6 +749,13 @@ func (l *LiveOrganizationRealms) brokerEndpoint(slug string) string {
 func (p *realmPass) brokerClient(ctx context.Context) error {
 	base, tok := url.PathEscape(p.sovereign.realm), p.sovereignTok
 	id := brokerClientID(p.want.Slug)
+	// Who signs out at the Sovereign, or is signed out there, is signed out in
+	// this realm and in its applications. Keycloak makes this call to itself, so
+	// it takes the address inside the cluster. The call names the person and not
+	// one session of theirs: when a person's sessions are all ended at once,
+	// Keycloak (26.3.3) calls for the first alone. A browser that is still signed
+	// in at the Sovereign comes back without a question.
+	signOut := p.sovereign.addr + "/realms/" + url.PathEscape(p.want.Slug) + "/protocol/openid-connect/logout/backchannel-logout"
 	want := map[string]any{
 		"clientId":                  id,
 		"name":                      "Sign-in of Organization " + p.want.Slug,
@@ -707,8 +770,10 @@ func (p *realmPass) brokerClient(ctx context.Context) error {
 		"fullScopeAllowed":          false,
 		"redirectUris":              []any{p.brokerEndpoint(p.want.Slug)},
 		"attributes": map[string]any{
-			"post.logout.redirect.uris": p.brokerEndpoint(p.want.Slug) + "/logout_response",
-			organizationAttribute:       p.want.Slug,
+			"post.logout.redirect.uris":           p.brokerEndpoint(p.want.Slug) + "/logout_response",
+			"backchannel.logout.url":              signOut,
+			"backchannel.logout.session.required": "false",
+			organizationAttribute:                 p.want.Slug,
 		},
 	}
 	client, changed, err := p.sovereign.ensureClient(ctx, tok, base, want, func(have map[string]any) error {

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # upgrade-filled-registry.sh - an upgrade of Harbor keeps what a registry holds
-# (INF-638). It needs a running registry, so no chart test runs it: the
-# acceptance of an environment calls it, `fill` before the upgrade and `verify`
-# after it.
+# (INF-638), and so does the way back from it (INF-648, docs/RUNBOOKS.md 2.43).
+# It needs a running registry, so no chart test runs it: the acceptance of an
+# environment calls it, `fill` before the upgrade, `verify` after it, and `back`
+# after the way back.
 #
 #   fill    writes a project of its own with an image, a robot, a tag retention
 #           rule and an immutable tag rule, pulls the image back, and records
@@ -10,10 +11,13 @@
 #   verify  reads them again: none is missing or changed; the image of `fill` is
 #           pulled with the login of the robot of `fill`, a new image is pushed
 #           and pulled, and the version is the one asked for.
+#   back    the registry runs the version of `fill` again, and the same holds: each
+#           project, robot and rule, the image of `fill` with the robot's login, a
+#           new image. What `verify` pushed after the restored time has no record.
 #   clean   removes what `fill` wrote.
 #
 # Usage: HARBOR_URL=https://<registry> HARBOR_LOGIN_FILE=<file> \
-#          bash upgrade-filled-registry.sh fill|verify|clean <state dir> [version]
+#          bash upgrade-filled-registry.sh fill|verify|back|clean <state dir> [version]
 #   HARBOR_LOGIN_FILE is a curl configuration with the administrator's login,
 #   one line `user = "admin:..."`; it is never printed. <state dir> holds the
 #   robot's login: keep it private, remove it after `clean`.
@@ -133,22 +137,34 @@ fill)
   done
   pass "$(jq length "$state/before.json") projects, robots and rules recorded on $(cat "$state/version")"
   ;;
-verify)
+verify | back)
   [ -s "$state/before.json" ] || die "$state holds no record of fill"
   now="$(admin "$api/systeminfo" | jq -er .harbor_version)" || die "the registry does not answer"
-  [ "$now" != "$(cat "$state/version")" ] || fail "the registry still runs $now: nothing was upgraded"
+  # Each step pushes a repository of its own, so that either can be run again.
+  pushed=new
+  if [ "$step" = back ]; then
+    pushed=back
+    version="$(cat "$state/version")"
+    later="$(admin -o /dev/null -w '%{http_code}' "$api/projects/$project/repositories/new" 2> /dev/null)" || true
+    case "$later" in
+      404) pass "the push of after the upgrade has no record, as the guide says" ;;
+      *) fail "the repository 'new' answers ${later:-nothing}, not 404: this is not the database of before the upgrade" ;;
+    esac
+  else
+    [ "$now" != "$(cat "$state/version")" ] || fail "the registry still runs $now: nothing was upgraded"
+  fi
   case "$now" in "$version"*) pass "the registry runs $now" ;; *) fail "the registry runs $now, not $version" ;; esac
   record "$state/after.json"
   lost="$(jq -rn --slurpfile b "$state/before.json" --slurpfile a "$state/after.json" \
     '$b[0] | to_entries[] | select($a[0][.key] != .value) | .key')" || die "the two records cannot be compared"
   if [ -z "$lost" ]; then pass "each of $(jq length "$state/before.json") projects, robots and rules is as before"
-  else fail "missing or changed after the upgrade:"; sed "s,^,  ," <<< "$lost" >&2; fi
+  else fail "missing or changed since fill:"; sed "s,^,  ," <<< "$lost" >&2; fi
   if pull "$state/robot" "$project/kept" one; then pass "the image of before is pulled with the login of before"
   else fail "the image of before is not pulled with the login of before"; fi
   if push "$project/kept" one > "$state/refusal" 2>&1; then fail "the immutable tag is overwritten: the rule is not in force"
   elif grep -qi immutable "$state/refusal"; then pass "the immutable rule is in force"
   else fail "the push over the immutable tag failed for another reason"; fi
-  if push "$project/new" two && pull "$HARBOR_LOGIN_FILE" "$project/new" two; then pass "a new image is pushed and pulled"
+  if push "$project/$pushed" two && pull "$HARBOR_LOGIN_FILE" "$project/$pushed" two; then pass "a new image is pushed and pulled"
   else fail "a new image is not pushed and pulled"; fi
   ;;
 clean)

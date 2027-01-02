@@ -6,15 +6,75 @@ Renders nothing, and stops the render when a switch is on without what it needs:
 And when two entry points have one host: their routes would compete for it, and the back office could
 answer without its gate. And when the two lists of merchants differ, or when no rule keeps the way
 between wallet and the payment gateway to those two. And when claimLinks says that links may hold money,
-on a network where the escrow has no address or without one of the three services that move it. And when
+on a network where the escrow has no address or without one of the three services that move it, and on the
+main network always, because nothing there keeps a claim for good. And when `services` names a program that
+is none of Ping. And when
 the network rules are on and the cluster does not serve cilium.io/v2: a sign-in needs the API of the
 cluster, and no other kind of rule opens it for the pods that ask it and for nobody else. And when payouts
 are on together with the main network: the record of each payout stands in the database offramp, the
 marks that show that this database lost one lie in the cache, which writes its file once a second, and
-this chart makes no backup of either. An install knows the kinds of its cluster. A render without one knows none, unless it is told (--api-versions
+this chart makes no backup of either.
+
+And when the money is real (ping.live) and one of these is not in place, bound or not:
+- the network rules, and the refusal of all other traffic (networkPolicy.denyOthers). No entry of
+  networkPolicy may open a service for more than the gateway, or a way out to more than one namespace;
+- the check of the persons: `compliance` with a pod, with its list of sanctions within reach, and named by
+  every service that pays somebody out, each with the secret that compliance asks for. The programs refuse
+  a payment when they miss it, but an installation that can only refuse is not one to start with.
+
+An install knows the kinds of its cluster. A render without one knows none, unless it is told (--api-versions
 apps/v1/Deployment), and contains every object: so whoever reads such a render sees all rules.
 */ -}}
+{{- $programs := (include "ping.names" . | fromJson).programs }}
+{{- range $name := keys .Values.services | sortAlpha }}
+{{- if not (has $name $programs) }}
+{{- fail (printf "bp-ping: services.%s is not a service of Ping: the chart takes %s" $name (join ", " $programs)) }}
+{{- end }}
+{{- end }}
 {{- $_ := include "ping.claimLinks" . }}
+{{- if include "ping.live" . }}
+{{- $real := "settings.SOLANA_CLUSTER is mainnet-beta, so the money is real" }}
+{{- $rules := .Values.networkPolicy }}
+{{- if not $rules.enabled }}
+{{- fail (printf "bp-ping: networkPolicy.enabled is off, and %s: without the network rules any pod of the cluster can ask the services that move it" $real) }}
+{{- end }}
+{{- if not $rules.denyOthers }}
+{{- fail (printf "bp-ping: networkPolicy.denyOthers is off, and %s: without the refusal of all other traffic every pod of the namespace can ask the services that move it" $real) }}
+{{- end }}
+{{- range $rules.gatewayEntities }}
+{{- if ne (toString .) "ingress" }}
+{{- fail (printf "bp-ping: networkPolicy.gatewayEntities names more than ingress, and %s: nobody but the gateway may reach a public service" $real) }}
+{{- end }}
+{{- end }}
+{{- range $at, $store := $rules.stores }}
+{{- $labels := get (get $store "namespaceSelector" | default dict) "matchLabels" | default dict }}
+{{- if or (hasKey $store "ipBlock") (not (get $labels "kubernetes.io/metadata.name")) }}
+{{- fail (printf "bp-ping: networkPolicy.stores[%d] is not one namespace, named by the label kubernetes.io/metadata.name, and %s: every pod could send to whatever it opens" $at $real) }}
+{{- end }}
+{{- end }}
+{{- $checks := include "ping.service" (dict "root" . "name" "compliance") | fromYaml }}
+{{- if not (and $checks.enabled (gt (int $checks.replicas) 0)) }}
+{{- fail (printf "bp-ping: services.compliance is off or has no pod, and %s: nothing would check the persons who send and receive it" $real) }}
+{{- end }}
+{{- if not (include "ping.internet" (dict "root" . "name" "compliance") | fromJsonArray) }}
+{{- fail (printf "bp-ping: no entry of vendors that is on opens a host for compliance, and %s: without the list of sanctions no person can be checked" $real) }}
+{{- end }}
+{{- $token := get $checks.secrets "COMPLIANCE_SERVICE_TOKEN" }}
+{{- if not $token }}
+{{- fail (printf "bp-ping: services.compliance.secrets has no COMPLIANCE_SERVICE_TOKEN, and %s: compliance could not tell who asks it to check a person" $real) }}
+{{- end }}
+{{- range $name := list "claim" "offramp" "wallet" }}
+{{- $payer := include "ping.service" (dict "root" $ "name" $name) | fromYaml }}
+{{- if $payer.enabled }}
+{{- if not (has "compliance" $payer.calls) }}
+{{- fail (printf "bp-ping: services.%s.calls does not name compliance, and %s: %s could not have a person checked before it pays" $name $real $name) }}
+{{- end }}
+{{- if ne (toString (get $payer.secrets "COMPLIANCE_SERVICE_TOKEN")) (toString $token) }}
+{{- fail (printf "bp-ping: services.%s.secrets has not the COMPLIANCE_SERVICE_TOKEN of services.compliance, and %s: compliance would refuse to check a person for %s" $name $real $name) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $office := (include "ping.service" (dict "root" . "name" "back-office") | fromYaml).enabled }}
 {{- if not (include "ping.registry" .) }}
 {{- $on := list }}
@@ -38,7 +98,7 @@ apps/v1/Deployment), and contains every object: so whoever reads such a render s
 {{- fail (printf "bp-ping: services.back-office.enabled is on without %s: name the sign-in realm of the staff and its issuer, https://<host>/realms/<realm>" (join " and " $missing)) }}
 {{- end }}
 {{- end }}
-{{- if and (include "ping.service" (dict "root" . "name" "offramp") | fromYaml).enabled (eq (toString (include "ping.settings" . | fromJson).SOLANA_CLUSTER) "mainnet-beta") }}
+{{- if and (include "ping.service" (dict "root" . "name" "offramp") | fromYaml).enabled (include "ping.live" .) }}
 {{- fail "bp-ping: services.offramp.enabled cannot go with settings.SOLANA_CLUSTER mainnet-beta, whatever settings.VENDORS_LIVE says: the record that keeps a payout from being made twice lies in the database offramp, the marks that show that this database lost one lie in the cache, which writes to its volume once a second, and this chart makes no backup of either" }}
 {{- end }}
 {{- if include "ping.merchantOn" . }}
