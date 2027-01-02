@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -489,6 +491,26 @@ type obsBusFake struct {
 	mu      sync.Mutex
 	started bool
 	waiting []string
+}
+
+// TestTheEndOfAReadOfTheBus runs the script of a read with a tool that gives
+// one message and then ends as the real one does: with either word for "nothing
+// came" the read holds the message, with any other end it fails.
+func TestTheEndOfAReadOfTheBus(t *testing.T) {
+	for end, want := range map[string]bool{
+		"nats: error: no message received: nats: timeout":                                       true,
+		"\nnats: error: could not Acknowledge message: nats: message does not have a reply":     true,
+		"nats: error: setup failed: nats: Authorization Violation":                              false,
+		"nats: error: could not request next message: nats: no responders available for stream": false,
+	} {
+		cmd := exec.Command("sh", "-c", `bus() { if [ -e "$GIVEN" ]; then echo "$END" >&2; return 1; fi; : >"$GIVEN"; echo '{"id":"1"}'; }
+`+obsReaderNext)
+		cmd.Env = append(cmd.Environ(), "GIVEN="+filepath.Join(t.TempDir(), "given"), "END="+end)
+		out, err := cmd.Output()
+		if (err == nil) != want || string(out) != "{\"id\":\"1\"}\n" {
+			t.Errorf("a read that ends with %q: %v, output %q; want a good end: %v", end, err, out, want)
+		}
+	}
 }
 
 // exec plays the toolbox for the two scripts of the check.

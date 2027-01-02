@@ -128,9 +128,11 @@ bus() { nats -s nats://nats-jetstream.nats-system.svc.cluster.local:4222 --timeo
 `
 	obsReaderStart = `bus consumer add CATALYST_ORG ` + obsReader + ` --filter ` + AlertSubject + ` --deliver new --pull --ack none --inactive-threshold 5m --defaults >/dev/null`
 	// Every message that waits, one a line; any end but "no message" fails. The
-	// bus holds the last request for the --timeout above, so the caller needs no pause.
+	// bus holds the last request for the --timeout above, so the caller needs no
+	// pause. At its end the tool says "no message received" when its own clock is
+	// first, and "message does not have a reply" when the answer of the bus is.
 	obsReaderNext = `while next="$(bus consumer next CATALYST_ORG ` + obsReader + ` --raw 2>&1)"; do printf '%s\n' "$next"; done
-case "$next" in *"no message received"*) ;; *) echo "$next" >&2; exit 1 ;; esac`
+case "$next" in *"no message received"* | *"message does not have a reply"*) ;; *) echo "$next" >&2; exit 1 ;; esac`
 )
 
 // obsWaits are the longest waits of the check and the pause between two reads.
