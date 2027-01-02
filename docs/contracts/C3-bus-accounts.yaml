@@ -197,7 +197,8 @@ platformAccounts:
     reason: >-
       The installation's test of the bus writes one message to the stream FUNCTION_TEST, whose reader sends it back to
       the inbox of this account. It has no right to make or change a stream or a reader, nor to ask for a message: each
-      of them could put a text of the test's choice on a subject of the register.
+      of them could put a text of the test's choice on a subject of the register. That stream sends no
+      acknowledgement, which the server would put on any subject that the message names for the answer.
     namespace: nats-system
     serviceAccount: nats-function-test
     epoch: 1

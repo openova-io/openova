@@ -33,6 +33,9 @@ objects, made by the JetStream controller. The stream keeps one message for an
 hour at most; the reader sends it to the inbox of the test's account alone. Its
 name holds no filter, because the right of the controller's account names the
 reader alone. preventDelete: the controller's account may delete nothing.
+noAck: the server answers nobody who publishes to the stream. It would send its
+acknowledgement to the reply subject that the publisher names, whatever that is,
+and the platform's stream would store one that names a subject of an event.
 */}}
 {{- if not (include "catalyst-nats.product" .) }}
 ---
@@ -50,6 +53,7 @@ spec:
   maxAge: "1h"
   replicas: 1
   discard: old
+  noAck: true
   preventDelete: true
 ---
 apiVersion: jetstream.nats.io/v1beta2

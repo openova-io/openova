@@ -52,6 +52,7 @@ func declared(t *testing.T) (stream, consumer map[string]any) {
 				DeliverPolicy                   string `yaml:"deliverPolicy"`
 				AckPolicy                       string `yaml:"ackPolicy"`
 				PreventDelete                   bool   `yaml:"preventDelete"`
+				NoAck                           bool   `yaml:"noAck"`
 			}
 		}
 		var shape *yaml.TypeError // an object with a spec of another shape
@@ -68,7 +69,7 @@ func declared(t *testing.T) (stream, consumer map[string]any) {
 				t.Fatal(err)
 			}
 			stream = map[string]any{"name": s.Name, "subjects": s.Subjects, "storage": s.Storage, "retention": "limits", "max_consumers": -1,
-				"max_msgs": s.MaxMsgs, "max_bytes": -1, "max_age": age.Nanoseconds(), "discard": s.Discard, "num_replicas": s.Replicas}
+				"max_msgs": s.MaxMsgs, "max_bytes": -1, "max_age": age.Nanoseconds(), "discard": s.Discard, "num_replicas": s.Replicas, "no_ack": s.NoAck}
 		case o.Kind == "Consumer" && s.StreamName == "FUNCTION_TEST":
 			consumer = map[string]any{"stream_name": s.StreamName, "config": map[string]any{"name": s.DurableName, "durable_name": s.DurableName,
 				"deliver_subject": s.DeliverSubject, "ack_policy": s.AckPolicy, "deliver_policy": s.DeliverPolicy, "replay_policy": "instant"}}
@@ -228,9 +229,12 @@ func TestTheFunctionTestsAccountReadsItsOwnMessageBack(t *testing.T) {
 			ask(t, controller, "$JS.API.CONSUMER.INFO.FUNCTION_TEST.reader", nil)
 			ask(t, controller, "$JS.API.CONSUMER.CREATE.FUNCTION_TEST.reader", consumer)
 		}
-		reply, err := nc.Request(probeSubject, []byte(run), 10*time.Second)
-		if err != nil || !strings.Contains(string(reply.Data), `"stream":"FUNCTION_TEST"`) {
-			t.Fatalf("%s: the message is not acknowledged by the stream: %v, %v", run, reply, err)
+		// Nobody listens yet, so what comes back was stored.
+		if err := nc.Publish(probeSubject, []byte(run)); err != nil {
+			t.Fatal(err)
+		}
+		if err := nc.Flush(); err != nil {
+			t.Fatal(err)
 		}
 		sub, err := nc.SubscribeSync(probeInbox)
 		if err != nil {
@@ -247,6 +251,79 @@ func TestTheFunctionTestsAccountReadsItsOwnMessageBack(t *testing.T) {
 		if !refusesPublish(t, controller, "$JS.API."+verb, nil) {
 			t.Errorf("the bus does not refuse the controller $JS.API.%s", verb)
 		}
+	}
+}
+
+// The server sends the acknowledgement of a stream to the subject that the
+// publisher names as its reply, and asks for no right of his there. With a
+// stream that acknowledges, the account of the test puts the server's own words
+// among the orders; the declared stream answers nobody, with success or error.
+func TestTheStreamOfTheFunctionTestAnswersNobody(t *testing.T) {
+	declaredStream, _ := declared(t)
+	if declaredStream == nil {
+		t.Fatalf("%s holds no Stream FUNCTION_TEST", busPlatform)
+	}
+	ways := []struct {
+		name   string
+		header nats.Header
+		says   string // what the acknowledging stream puts among the orders
+	}{
+		{"a message", nil, `"stream":"FUNCTION_TEST"`},
+		{"a message that expects another stream", nats.Header{nats.ExpectedStreamHdr: {"OTHER"}}, `"error"`},
+		{"a message that expects another sequence", nats.Header{nats.ExpectedLastSeqHdr: {"999"}}, `"error"`},
+		{"a message with an id", nats.Header{nats.MsgIdHdr: {"1"}}, `"stream":"FUNCTION_TEST"`},
+		{"the same message again", nats.Header{nats.MsgIdHdr: {"1"}}, `"duplicate"`},
+	}
+	for _, acknowledges := range []bool{true, false} {
+		t.Run(fmt.Sprintf("acknowledges=%t", acknowledges), func(t *testing.T) {
+			b := startBus(t, renderedAccounts(t))
+			stream := map[string]any{}
+			for k, v := range declaredStream {
+				stream[k] = v
+			}
+			if acknowledges {
+				stream["no_ack"] = false
+			}
+			ask(t, b.as(t, streamController), "$JS.API.STREAM.CREATE.FUNCTION_TEST", stream)
+			nc := b.as(t, functionTest)
+			for _, way := range ways {
+				before := b.platformStream(t)
+				if err := nc.PublishMsg(&nats.Msg{Subject: probeSubject, Reply: orderPlaced, Header: way.header, Data: []byte(forgedOrder)}); err != nil {
+					t.Fatal(err)
+				}
+				if err := nc.Flush(); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(500 * time.Millisecond)
+				after := b.platformStream(t)
+				if !acknowledges {
+					if after != before {
+						t.Errorf("%s: the platform's stream holds %s after it, and %s before", way.name, after, before)
+					}
+					continue
+				}
+				if after == before {
+					t.Errorf("%s: the platform's stream stores no answer of a stream that acknowledges, so the other half of this test shows nothing", way.name)
+				}
+				if m, err := b.newest(t, orderPlaced); err != nil || !strings.Contains(m, way.says) || strings.Contains(m, "order.placed\"") {
+					t.Errorf("%s: the newest order is %s (%v), want the server's answer with %s", way.name, m, err, way.says)
+				}
+			}
+			if acknowledges { // a stream that was made before the setting takes it
+				ask(t, b.as(t, streamController), "$JS.API.STREAM.UPDATE.FUNCTION_TEST", declaredStream)
+				before := b.platformStream(t)
+				if err := nc.PublishRequest(probeSubject, orderPlaced, []byte(forgedOrder)); err != nil {
+					t.Fatal(err)
+				}
+				if err := nc.Flush(); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(500 * time.Millisecond)
+				if after := b.platformStream(t); after != before {
+					t.Errorf("after the update the platform's stream holds %s, and %s before", after, before)
+				}
+			}
+		})
 	}
 }
 

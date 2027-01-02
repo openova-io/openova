@@ -35,7 +35,7 @@ yq ea -N -o=json -I=0 'select(.kind == "Consumer" or (.kind == "Stream" and .met
   "$TMP/default.yaml" | LC_ALL=C sort > "$TMP/beside.txt"
 cat > "$TMP/beside-want.txt" <<'JSON'
 {"kind":"Consumer","name":"function-test-reader","spec":{"account":"stream-controller","ackPolicy":"none","deliverPolicy":"all","deliverSubject":"_INBOX_function-test.probe","durableName":"reader","preventDelete":true,"streamName":"FUNCTION_TEST"}}
-{"kind":"Stream","name":"function-test","spec":{"account":"stream-controller","discard":"old","maxAge":"1h","maxMsgs":1,"name":"FUNCTION_TEST","preventDelete":true,"replicas":1,"storage":"file","subjects":["function-test.probe"]}}
+{"kind":"Stream","name":"function-test","spec":{"account":"stream-controller","discard":"old","maxAge":"1h","maxMsgs":1,"name":"FUNCTION_TEST","noAck":true,"preventDelete":true,"replicas":1,"storage":"file","subjects":["function-test.probe"]}}
 JSON
 diff "$TMP/beside-want.txt" "$TMP/beside.txt" \
   || { echo "FAIL: beside catalyst-org the render holds other streams and readers than those of the function test" >&2; exit 1; }

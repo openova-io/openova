@@ -1429,6 +1429,7 @@ spec:
   maxAge: "1h"
   replicas: 1
   discard: old
+  noAck: true
   preventDelete: true
 ---
 # Source: bp-nats-jetstream/charts/nats/templates/tests/request-reply.yaml
@@ -1591,24 +1592,20 @@ spec:
               subject="function-test.probe"
               inbox="_INBOX_${NATS_USER}"
               undo() { fail "$1"; }
-              # The stream acknowledges the message: {"stream":"<name>","seq":<n>}. Until the controller has made it, nobody answers.
-              until out="$(nats --inbox-prefix "${inbox}" --server "${NATS_URL}" request "${subject}" "${body}" --raw 2>&1)" \
-                && case "${out}" in *"\"stream\":\"${stream}\""*) true ;; *) false ;; esac; do
-                [ "$(( $(date +%s) - start ))" -lt 240 ] || fail "no stream ${stream} acknowledged a message on ${NATS_URL} for 240 seconds: $(oneline "${out}")"
+              # The message is sent before anybody listens: only the stream can give it back, through its reader. Until the
+              # controller has made both, nothing comes. The reader may send a message of an earlier run first.
+              until out="$(nats --server "${NATS_URL}" pub "${subject}" "${body}" 2>&1)" \
+                && out="$(timeout 10 nats --server "${NATS_URL}" sub "${inbox}.probe" --count 1 --raw 2>/dev/null)"; [ "${out}" = "${body}" ]; do
+                [ "$(( $(date +%s) - start ))" -lt 240 ] || fail "no stream ${stream} on ${NATS_URL} stored a message and sent it back through its reader for 240 seconds; the last answer was '$(oneline "${out}")'"
                 sleep 5
               done
               # The same request without the credential: the server must refuse the connection.
-              out="$( (unset NATS_USER NATS_PASSWORD; command nats --server "${NATS_URL}" request "${subject}" "${body}" --raw) 2>&1)" && undo "a client without the credential was served: $(oneline "${out}")"
+              out="$( (unset NATS_USER NATS_PASSWORD; command nats --server "${NATS_URL}" pub "${subject}" "${body}") 2>&1)" && undo "a client without the credential was served: $(oneline "${out}")"
               case "$(printf '%s' "${out}" | tr 'A-Z' 'a-z')" in
                 *"authorization violation"*) ;;
                 *) undo "a client without the credential was not refused by the server: $(oneline "${out}")" ;;
               esac
-              # The reader sends the message once somebody listens. It may send one of an earlier run first.
-              until out="$(timeout 10 nats --server "${NATS_URL}" sub "${inbox}.probe" --count 1 --raw 2>/dev/null)"; [ "${out}" = "${body}" ]; do
-                [ "$(( $(date +%s) - start ))" -lt 270 ] || fail "the reader of ${stream} did not send the message back; the last answer was '$(oneline "${out}")'"
-                sleep 1
-              done
-              echo "FUNCTION-TEST pass bp-nats-jetstream stream ${stream} on ${NATS_URL} acknowledged one message, and its reader sent it back; a client without the credential was refused"
+              echo "FUNCTION-TEST pass bp-nats-jetstream stream ${stream} on ${NATS_URL} stored one message, and its reader sent it back; a client without the credential was refused"
       volumes:
         - name: bus-password
           csi:
