@@ -29,6 +29,11 @@ test('maps the offer packages to the plans the console shows', () => {
   ]);
 });
 
+test('a price is in thousandths of the unit, also in a currency with two decimals', () => {
+  const dollars = { currency: 'USD', currency_decimals: 2, packages: [{ sku: 'plan.s', name: 'S', price_month: '13.99' }] };
+  assert.deepEqual(plansFromOffer(dollars).map(p => [p.price_minor, p.currency]), [[13990, 'USD']]);
+});
+
 test('a document that is not an offer yields no plans', () => {
   assert.deepEqual(plansFromOffer(null), []);
   assert.deepEqual(plansFromOffer({ error: 'offer-unavailable' }), []);

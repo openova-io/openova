@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createCheckout, createTenant, getQuote, NO_PACKAGE_MESSAGE } from './api';
-import { CART_STRINGS, cartForOrder, keepOfferedApps, readCart, settleCart, tenantCacheKey } from './cart';
+import { CART_STRINGS, cartForOrder, keepOfferedApps, leftOutSentence, readCart, settleCart, tenantCacheKey, toggleApp } from './cart';
 import { PACKAGE_STRINGS, parsePublicPackages, type PublicPackages } from './packages';
 
 const FIXTURE = join(__dirname, '..', '..', 'fixtures', 'public-packages.json');
@@ -35,13 +35,36 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const offered = (...ids: string[]) => ids.map((id) => ({ id, name: `App ${id}` }));
+
 describe('keepOfferedApps: a stored cart names applications of the catalog', () => {
   it('drops what the catalog does not offer, and nothing when the catalog is empty', () => {
     store({ apps: ['gone', 'a', 'b'], addons: ['addon.backup'] });
     expect(keepOfferedApps([]).apps).toEqual(['gone', 'a', 'b']);
-    expect(keepOfferedApps(['b', 'a', 'c']).apps).toEqual(['a', 'b']);
+    expect(keepOfferedApps(offered('b', 'a', 'c')).apps).toEqual(['a', 'b']);
     expect(readCart().apps).toEqual(['a', 'b']);
     expect(readCart().addons).toEqual(['addon.backup']);
+  });
+
+  it('names what it dropped, on every later read, until it is chosen again', () => {
+    store({ apps: ['a'] });
+    toggleApp('b', 'App b');
+    keepOfferedApps(offered('a', 'b', 'c'));
+    expect(leftOutSentence(readCart())).toBe('');
+    keepOfferedApps(offered('a', 'c'));
+    expect(leftOutSentence(readCart())).toBe('App b is no longer offered and was taken out of your order.');
+    keepOfferedApps(offered('c'));
+    keepOfferedApps(offered('c'));
+    expect(leftOutSentence(readCart())).toBe('App b and App a are no longer offered and were taken out of your order. No application is left in it: please choose one before you order.');
+    toggleApp('b', 'App b');
+    toggleApp('a', 'App a');
+    expect(leftOutSentence(readCart())).toBe('');
+  });
+
+  it('says so too for a cart stored before the names were', () => {
+    store({ apps: ['gone', 'a'] });
+    keepOfferedApps(offered('a'));
+    expect(leftOutSentence(readCart())).toBe('An application you chose earlier is no longer offered and was taken out of your order.');
   });
 });
 

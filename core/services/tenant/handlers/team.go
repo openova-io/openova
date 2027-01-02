@@ -69,7 +69,7 @@ func (h *Handler) teamStore() teamStore {
 func (h *Handler) holdTeam(w http.ResponseWriter, r *http.Request, id string) (release func(), ok bool) {
 	release, err := h.teamStore().LockTeam(r.Context(), id)
 	if err != nil {
-		stillChanging(w, id, err)
+		notWritten(r.Context(), w, id, err, "failed to change the team")
 		return nil, false
 	}
 	if _, ok := h.requireOwnerOrAdmin(w, r, id); !ok {
@@ -84,6 +84,10 @@ func (h *Handler) holdTeam(w http.ResponseWriter, r *http.Request, id string) (r
 func notWritten(ctx context.Context, w http.ResponseWriter, id string, err error, failed string) {
 	if waitedInVain(ctx, err) {
 		stillChanging(w, id, err)
+		return
+	}
+	if errors.Is(err, store.ErrTenantNotFound) { // it ended since the question for it
+		respond.Error(w, http.StatusNotFound, "organization not found")
 		return
 	}
 	storeFailed(w, err, failed)

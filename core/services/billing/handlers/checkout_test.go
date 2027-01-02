@@ -79,8 +79,8 @@ func TestCheckout_VoucherCoversFullTotal_PaidByCredit(t *testing.T) {
 	)).WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).
 		AddRow("order-acme-1", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
-		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
-	)).WithArgs("cust-acme", int64(-13990000), "order-payment", "order-acme-1").
+		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, currency)",
+	)).WithArgs("cust-acme", int64(-13990000), "order-payment", "order-acme-1", "OMR").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	// 4. The voucher's credit writes the wallet-credited event in the same
 	//    transaction, naming the new order, then the paid order's own event
@@ -162,8 +162,8 @@ func TestCheckout_PreExistingCreditCoversTotal_PaidByCredit(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).
 			AddRow("order-acme-2", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
-		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
-	)).WithArgs("cust-acme-2", int64(-13990000), "order-payment", "order-acme-2").
+		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, currency)",
+	)).WithArgs("cust-acme-2", int64(-13990000), "order-payment", "order-acme-2", "OMR").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	expectOrderPlaced(mock, "tenant-acme-2", sqlmock.AnyArg())
 	expectKeyKeptAndCommit(mock)
@@ -281,11 +281,11 @@ func assertInsufficientCredit(t *testing.T, rec *httptest.ResponseRecorder, want
 // expectLockedBalance are in checkout_bss_test.go).
 func expectRedeem(mock sqlmock.Sqlmock, custID, code string, credit int) {
 	mock.ExpectQuery(regexp.QuoteMeta(
-		"SELECT credit_omr, active, max_redemptions, times_redeemed, deleted_at",
+		"SELECT credit_omr, currency, active, max_redemptions, times_redeemed, deleted_at",
 	)).WithArgs(code).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"credit_omr", "active", "max_redemptions", "times_redeemed", "deleted_at",
-		}).AddRow(credit, true, 1, 0, nil))
+			"credit_omr", "currency", "active", "max_redemptions", "times_redeemed", "deleted_at",
+		}).AddRow(credit, "OMR", true, 1, 0, nil))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM promo_redemptions")).
 		WithArgs(custID, code).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
@@ -359,8 +359,8 @@ func TestCheckout_BalanceEqualToTotal_PaidLeavesZero(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO orders")).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-equal", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
-		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
-	)).WithArgs("cust-equal", int64(-13990000), "order-payment", "order-equal").
+		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, currency)",
+	)).WithArgs("cust-equal", int64(-13990000), "order-payment", "order-equal", "OMR").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	expectOrderPlaced(mock, "tenant-cust-equal", sqlmock.AnyArg())
 	expectKeyKeptAndCommit(mock)
@@ -397,7 +397,7 @@ func TestCheckout_BalanceReadFails_500RollsBackVoucher(t *testing.T) {
 	expectCustomer(mock, "user-bal", "cust-bal", "tenant-cust-bal")
 	expectLockThenRedeem(mock, "cust-bal", "BALFAIL", 5)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000")).
-		WithArgs("cust-bal").WillReturnError(errors.New("connection reset"))
+		WithArgs("cust-bal", "OMR").WillReturnError(errors.New("connection reset"))
 	mock.ExpectRollback()
 
 	rec := postXLCheckout(t, h, "user-bal", "cust-bal", "BALFAIL")
@@ -481,10 +481,10 @@ func TestCheckout_UsedUpVoucher_400WritesNothing(t *testing.T) {
 		WithArgs("cust-used").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust-used"))
 	expectNewCheckoutKey(mock)
 	expectTenantPaid(mock, false)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT credit_omr, active, max_redemptions, times_redeemed, deleted_at")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT credit_omr, currency, active, max_redemptions, times_redeemed, deleted_at")).
 		WithArgs("USEDUP").
-		WillReturnRows(sqlmock.NewRows([]string{"credit_omr", "active", "max_redemptions", "times_redeemed", "deleted_at"}).
-			AddRow(10, true, 1, 1, nil))
+		WillReturnRows(sqlmock.NewRows([]string{"credit_omr", "currency", "active", "max_redemptions", "times_redeemed", "deleted_at"}).
+			AddRow(10, "OMR", true, 1, 1, nil))
 	mock.ExpectRollback()
 
 	rec := postXLCheckout(t, h, "user-used", "cust-used", "USEDUP")

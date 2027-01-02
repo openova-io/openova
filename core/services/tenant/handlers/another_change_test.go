@@ -46,7 +46,7 @@ var changesOfAnOrganization = []struct {
 	{"invitation", http.MethodPost, "/tenant/orgs/t-1/members", `{"email":"new@one.example","role":"member","user_id":"u-3"}`, "active", true},
 	{"removal of a member", http.MethodDelete, "/tenant/orgs/t-1/members/u-2", "", "active", true},
 	{"install", http.MethodPost, "/tenant/orgs/t-1/apps", `{"slug":"wordpress"}`, "active", false},
-	{"uninstall", http.MethodDelete, "/tenant/orgs/t-1/apps/ghost", "", "active", false},
+	{"uninstall", http.MethodDelete, "/organizations/t-1/apps/ghost", "", "active", false},
 	{"new order for the same address", http.MethodPost, "/tenant/orgs", `{"slug":"acme","name":"Acme","plan_id":"s"}`, statusPendingPayment, false},
 	{"status", http.MethodPut, "/tenant/admin/tenants/t-1/status", `{"status":"suspended"}`, "active", false},
 	{"launch again", http.MethodPut, "/tenant/admin/tenants/t-1/status", `{"status":"provisioning"}`, statusFailed, false},

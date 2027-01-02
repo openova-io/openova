@@ -27,7 +27,7 @@ const (
 
 var erasureColumns = map[string]map[string]string{
 	"customers": {"id": noPerson, "user_id": keptUser, "tenant_id": noPerson, "stripe_customer_id": erased, "email": erased, "created_at": noPerson},
-	"orders": {"id": noPerson, "customer_id": noPerson, "tenant_id": noPerson, "plan_id": noPerson, "apps": noPerson, "addons": noPerson,
+	"orders": {"currency": noPerson, "id": noPerson, "customer_id": noPerson, "tenant_id": noPerson, "plan_id": noPerson, "apps": noPerson, "addons": noPerson,
 		"amount_omr": noPerson, "amount_baisa": noPerson, "status": noPerson, "stripe_session_id": erased, "created_at": noPerson,
 		"promo_code": noPerson, "topology": noPerson, "price_source": noPerson, "package_sku": noPerson, "addon_lines": noPerson,
 		"offer_version": noPerson, "overage_mode": noPerson, "grow_ceiling": noPerson, "spend_limit_month": noPerson,
@@ -41,9 +41,9 @@ var erasureColumns = map[string]map[string]string{
 		// What the installation said of a change that failed; no person is named.
 		"launch_failure": noPerson},
 	"settings": {"id": noPerson, "stripe_public_key": noPerson, "updated_at": noPerson, "purchase_records_keep_months": noPerson},
-	"promo_codes": {"code": noPerson, "credit_omr": noPerson, "description": pseudonym, "active": noPerson, "max_redemptions": noPerson,
+	"promo_codes": {"currency": noPerson, "code": noPerson, "credit_omr": noPerson, "description": pseudonym, "active": noPerson, "max_redemptions": noPerson,
 		"times_redeemed": noPerson, "created_at": noPerson, "deleted_at": noPerson, "revoked_by": pseudonym, "plan_tier": noPerson},
-	"credit_ledger": {"id": noPerson, "customer_id": noPerson, "amount_omr": noPerson, "reason": pseudonym, "order_id": noPerson,
+	"credit_ledger": {"currency": noPerson, "id": noPerson, "customer_id": noPerson, "amount_omr": noPerson, "reason": pseudonym, "order_id": noPerson,
 		"created_at": noPerson, "status": noPerson, "amount_micro_omr": noPerson, "external_ref": noPerson, "metadata": pseudonym},
 	"promo_redemptions": {"customer_id": noPerson, "code": noPerson, "created_at": noPerson},
 	// The former card checkout: only an older database has these (erasureOlderTables).

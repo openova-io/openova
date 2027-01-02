@@ -34,12 +34,14 @@ import { authedFetch } from '@/shared/lib/authedFetch'
 /* ── Wire shapes — verbatim mirror of store.go ─────────────────────── */
 
 /** A plan package of the committed commerce offer (sku `plan.<slug>`).
- *  price_month is the offer's decimal string, shown as published. */
+ *  price_month is the offer's decimal string, shown as published, in the
+ *  offer's currency. */
 export interface OfferPlan {
   sku: string
   slug: string
   name: string
   price_month: string
+  currency: string
 }
 
 export interface CommerceBundle {
@@ -124,6 +126,7 @@ export async function listOfferPlans(): Promise<OfferPlan[]> {
   }
   const body = await res.json()
   const packages: unknown[] = body && Array.isArray(body.packages) ? body.packages : []
+  const currency = body && typeof body.currency === 'string' && body.currency ? body.currency : 'OMR'
   const out: OfferPlan[] = []
   for (const p of packages) {
     const pkg = (p ?? {}) as { sku?: unknown; name?: unknown; price_month?: unknown }
@@ -133,6 +136,7 @@ export async function listOfferPlans(): Promise<OfferPlan[]> {
       slug: pkg.sku.slice('plan.'.length),
       name: typeof pkg.name === 'string' && pkg.name ? pkg.name : pkg.sku,
       price_month: typeof pkg.price_month === 'string' ? pkg.price_month : '',
+      currency,
     })
   }
   return out

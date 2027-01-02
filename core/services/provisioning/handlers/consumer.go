@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,9 @@ type orderPlacedData struct {
 	PlanID    string   `json:"plan_id"`
 	Apps      []string `json:"apps"`
 	Subdomain string   `json:"subdomain"`
+	// ID is the order's number in an event that billing wrote before it also
+	// wrote order_id. Such an event can wait in the stream for days (orderID).
+	ID string `json:"id"`
 	// AppConfigs carries per-app configSchema values the customer
 	// chose on the marketplace AppDetail surface (TBD-V18-D / PR #2038
 	// — persisted on Tenant.AppConfigs by PR #2043). The billing
@@ -58,6 +62,12 @@ type orderPlacedData struct {
 	// (BSS-620): its plan and applications change by tenant.order_applied and
 	// tenant.app_{install,uninstall}_requested, never by a provision.
 	Change json.RawMessage `json:"change,omitempty"`
+}
+
+// orderID is the order's number. By it a second delivery of the event, and the
+// customer's own start of the same order, are recognised.
+func (d orderPlacedData) orderID() string {
+	return cmp.Or(strings.TrimSpace(d.OrderID), strings.TrimSpace(d.ID))
 }
 
 const topicProvisionEvents = "org.provision.events"
@@ -632,7 +642,8 @@ type tenantDeletedData struct {
 	Slug string `json:"slug"`
 	// TenantID is set by the Organization controller alone, whose id is the
 	// slug: the label openova.io/tenant-id of the Organization that is gone.
-	// Empty: that Organization carried no such label.
+	// Empty: that Organization carried no such label; the tenant service sends
+	// the report again with the id of the record it finds for the slug.
 	TenantID string `json:"tenant_id,omitempty"`
 }
 
@@ -815,19 +826,48 @@ func (h *Handler) handleOrderPlaced(ctx context.Context, event *events.Event) er
 			"error":     "invalid subdomain: must match [a-z][a-z0-9-]{2,30}",
 		})
 	}
+	orderID := data.orderID()
 	slog.Info("received order.placed event",
 		"tenant_id", data.TenantID,
-		"order_id", data.OrderID,
+		"order_id", orderID,
 		"plan_id", data.PlanID,
 		"apps", data.Apps,
 		"app_configs_keys", appConfigsKeys(data.AppConfigs),
 	)
 	if changesOrganization(data.Change) {
-		slog.Info("order.placed is for an Organization that runs; nothing is provisioned", "tenant_id", data.TenantID, "order_id", data.OrderID)
+		slog.Info("order.placed is for an Organization that runs; nothing is provisioned", "tenant_id", data.TenantID, "order_id", orderID)
 		return nil
 	}
-	_, err := h.startProvisioning(ctx, data.TenantID, data.OrderID, data.PlanID, data.Apps, data.Subdomain, "")
+	launched, err := h.launchedWithoutNumber(ctx, data.TenantID, event.Timestamp)
+	if err != nil || launched {
+		return err
+	}
+	_, err = h.startProvisioning(ctx, data.TenantID, orderID, data.PlanID, data.Apps, data.Subdomain, "")
 	return err
+}
+
+// launchedWithoutNumber says whether the order that was placed at placed already
+// had its launch from an earlier version of this service, which did not read the
+// order's number from the event and left it out of the row. A ready row without
+// a number that began after the order was placed is that launch: no row without
+// a number is written for a numbered order any more. An older one is another
+// order's, and a failed one may have been abandoned (endedLaunch).
+func (h *Handler) launchedWithoutNumber(ctx context.Context, tenantID string, placed time.Time) (bool, error) {
+	if placed.IsZero() {
+		return false, nil
+	}
+	rows, err := h.provisions().ListProvisionsByTenant(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	for i := range rows {
+		p := &rows[i]
+		if p.OrderID == "" && p.LaunchRun == "" && p.Status == "completed" && !p.CreatedAt.Before(placed) {
+			slog.Info("order.placed: the order has its launch already; nothing is provisioned", "tenant_id", tenantID, "provision_id", p.ID)
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // appConfigsKeys returns the sorted list of app slugs present in the
@@ -1135,14 +1175,9 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 		idx := appStartIdx + i
 		stepName := prov.Steps[idx].Name
 		h.markStep(ctx, provisionID, idx, stepName, "running")
-		if _, retired := retiredProducts[appSlug]; retired {
-			h.completeStepWithMessage(ctx, provisionID, tenantID, idx, stepName, totalSteps,
-				fmt.Sprintf("%s: %s; nothing was installed", appSlug, retiredSentence))
-			continue
-		}
-		if _, ok := applicationOfProduct[appSlug]; !ok {
-			h.completeStepWithMessage(ctx, provisionID, tenantID, idx, stepName, totalSteps,
-				fmt.Sprintf("%s has no Application on this Sovereign; nothing was installed", appSlug))
+		if sentence := leftOutSentence(appSlug, stepName); sentence != "" {
+			h.completeStepAs(ctx, provisionID, tenantID, idx, totalSteps,
+				store.ProvisionStep{Name: stepName, Message: sentence, LeftOut: true})
 			continue
 		}
 		wg.Add(1)
@@ -1157,7 +1192,7 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 				return
 			}
 			if refused != "" { // this app's part ends here, the order goes on
-				h.failStep(ctx, provisionID, tenantID, stepIdx, stepName, refused)
+				h.writeFailedStep(ctx, provisionID, stepIdx, store.ProvisionStep{Name: stepName, Message: refused, LeftOut: true})
 				return
 			}
 			h.completeStep(ctx, provisionID, tenantID, stepIdx, stepName, totalSteps)
@@ -1216,12 +1251,13 @@ func (h *Handler) completeStep(ctx context.Context, provisionID, tenantID string
 }
 
 func (h *Handler) completeStepWithMessage(ctx context.Context, provisionID, tenantID string, idx int, name string, totalSteps int, message string) {
-	step := store.ProvisionStep{
-		Name:    name,
-		Status:  "completed",
-		Message: message,
-		DoneAt:  time.Now().UTC(),
-	}
+	h.completeStepAs(ctx, provisionID, tenantID, idx, totalSteps, store.ProvisionStep{Name: name, Message: message})
+}
+
+// completeStepAs writes step as completed now and rolls the progress up.
+func (h *Handler) completeStepAs(ctx context.Context, provisionID, tenantID string, idx, totalSteps int, step store.ProvisionStep) {
+	name := step.Name
+	step.Status, step.DoneAt = "completed", time.Now().UTC()
 	if err := h.provisions().UpdateStep(ctx, provisionID, idx, step); err != nil {
 		slog.Error("failed to complete step", "step", idx, "error", err)
 	}
@@ -1260,23 +1296,25 @@ func (h *Handler) completeStepWithMessage(ctx context.Context, provisionID, tena
 // failStep marks a single step as failed without failing the whole provision.
 // Used by sibling parallel workers so the UI sees which app broke.
 func (h *Handler) failStep(ctx context.Context, provisionID, tenantID string, idx int, name, message string) {
-	step := store.ProvisionStep{
-		Name:   name,
-		Status: "failed",
-		// #5646 — every caller here passes a RAW Go error (`err.Error()`), and
-		// this field is printed verbatim to a paying customer by
-		// ProvisioningTimeline.svelte. Those errors are assembled at runtime out
-		// of Kubernetes object names (`tenant-<slug>-kubeconfig`), so without
-		// this boundary the banned term reaches the funnel from an OBJECT NAME
-		// rather than from any string literal — the #5435 class, which no source
-		// grep can see. The unabridged error still goes to the log line below.
-		Message: customerFacingMessage(message),
-		DoneAt:  time.Now().UTC(),
-	}
+	h.writeFailedStep(ctx, provisionID, idx, store.ProvisionStep{Name: name, Message: message})
+}
+
+// writeFailedStep writes step as failed now.
+func (h *Handler) writeFailedStep(ctx context.Context, provisionID string, idx int, step store.ProvisionStep) {
+	message := step.Message
+	step.Status, step.DoneAt = "failed", time.Now().UTC()
+	// #5646 — every caller here passes a RAW Go error (`err.Error()`), and
+	// this field is printed verbatim to a paying customer by
+	// ProvisioningTimeline.svelte. Those errors are assembled at runtime out
+	// of Kubernetes object names (`tenant-<slug>-kubeconfig`), so without
+	// this boundary the banned term reaches the funnel from an OBJECT NAME
+	// rather than from any string literal — the #5435 class, which no source
+	// grep can see. The unabridged error still goes to the log line below.
+	step.Message = customerFacingMessage(message)
 	if err := h.provisions().UpdateStep(ctx, provisionID, idx, step); err != nil {
 		slog.Error("failed to mark step as failed", "step", idx, "error", err)
 	}
-	slog.Error("provisioning step failed", "provision_id", provisionID, "step", name, "error", message)
+	slog.Error("provisioning step failed", "provision_id", provisionID, "step", step.Name, "error", message)
 }
 
 // failProvision marks a provision and its current step as failed and publishes
@@ -1361,7 +1399,7 @@ func buildProvisionSteps(depSlugs, apps []string, appNames map[string]string) []
 	}
 	for _, appID := range apps {
 		steps = append(steps, store.ProvisionStep{
-			Name:   fmt.Sprintf("Deploying %s", appDisplayName(appNames, appID)),
+			Name:   deployStepPrefix + appDisplayName(appNames, appID),
 			Status: "pending",
 		})
 	}

@@ -25,8 +25,9 @@ import (
 //     announced (launches.go); every other change is asked for again;
 //   - an event can arrive twice, so its receivers know it by its key.
 //
-// On a store with transactions the hand-over writes the events beside the
-// record, and no caller changes for it.
+// On a store with transactions (Tables) the hand-over writes the events beside
+// the record, and no caller changes for it. A call to another service that
+// belongs to a change goes through AfterWrite: no transaction waits for it.
 type Organizations interface {
 	// Change changes the record of the Organization id and returns it as it
 	// was written. ErrTenantNotFound: there is no record.
@@ -75,7 +76,9 @@ type Organizations interface {
 	// (launches.go).
 	Events() Events
 
-	// AddMember writes a member row.
+	// AddMember writes a member row. ErrTenantNotFound: the Organization is gone,
+	// and nothing was written; a row without one would be found by nobody who
+	// ends Organizations.
 	AddMember(ctx context.Context, m *Member) error
 	// LockTeam holds the team of an Organization for a change that spans the
 	// member rows and the Organization's record in Git: nobody else changes the
@@ -89,7 +92,8 @@ type Organizations interface {
 	RemoveMemberByID(ctx context.Context, tenantID, memberID string) error
 	// BindInvitation gives an invitation to the person who signed in with its
 	// address. One that is bound stays with its person, and one that was
-	// withdrawn is not written again.
+	// withdrawn is not written again. A person who is in the Organization
+	// already keeps that row and takes no second one.
 	BindInvitation(ctx context.Context, tenantID, memberID, userID string) error
 	// DeleteMembersByTenant removes every member row of an Organization that is
 	// deleted or gone and says how many there were. applied is false when the
@@ -153,7 +157,9 @@ type Change struct {
 
 	// TakeBack undoes the change when its events were not taken, also when the
 	// hand-over broke off in a panic; Change then returns ErrNotAnnounced. nil:
-	// the change stands without its events, and the failure is logged.
+	// the change stands without its events, and the failure is logged. A store
+	// with transactions has nothing to undo: without its events the change is
+	// not written, and Change returns ErrNotAnnounced either way.
 	TakeBack func(*Tenant)
 
 	// Taken notes on the record that the events were taken, before the next
@@ -266,7 +272,18 @@ func (o *documents) ApplyAppFailed(ctx context.Context, tenantID, appID string, 
 }
 
 func (o *documents) AddMember(ctx context.Context, m *Member) error {
-	return o.store.AddMember(ctx, m)
+	org, err := o.hold(ctx, m.TenantID)
+	if err != nil {
+		return err
+	}
+	defer org.Release()
+	switch t, err := o.store.GetTenant(ctx, m.TenantID); {
+	case err != nil:
+		return err
+	case t == nil:
+		return fmt.Errorf("store: add member: %w: %s", ErrTenantNotFound, m.TenantID)
+	}
+	return org.AddMember(ctx, m)
 }
 
 func (o *documents) LockTeam(ctx context.Context, tenantID string) (func(), error) {
@@ -300,6 +317,12 @@ func (o *documents) DeleteMembersByTenant(ctx context.Context, tenantID string) 
 }
 
 func (o *documents) Launches() LaunchRecords { return o.store }
+
+// Together is LaunchWrites.Together. The documents have no transaction: the
+// record says that an announcement is due (launch_announcement.go).
+func (s *Store) Together(ctx context.Context, steps func(ctx context.Context) error) error {
+	return steps(ctx)
+}
 
 func (o *documents) hold(ctx context.Context, id string) (*LockedOrganization, error) {
 	org, err := o.store.LockOrganization(ctx, id)

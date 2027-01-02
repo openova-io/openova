@@ -49,7 +49,7 @@ kind: Deployment
 metadata:
   name: organizations
   namespace: org-services
-  {{- if include "catalyst.organizationsDatabase" . }}
+  {{- if include "catalyst.organizationsConnection" . }}
   annotations:
     # OpenBao changes the password of the database's login; Reloader then replaces the pod.
     secretproviderclass.reloader.stakater.com/reload: organizations-db
@@ -128,10 +128,9 @@ spec:
                   audience: provisioning-internal
                   path: token
                   expirationSeconds: 3600
-        {{- if include "catalyst.organizationsDatabase" . }}
+        {{- if include "catalyst.organizationsConnection" . }}
         # The login of the database's own role, not the one billing, auth and FerretDB share
-        # (organizations-database.yaml). The kubelet waits with the pod until OpenBao holds it;
-        # during an upgrade the running pod serves on until then.
+        # (organizations-database.yaml). The kubelet waits with the pod until OpenBao holds it.
         - name: organizations-db
           csi:
             driver: secrets-store.csi.k8s.io
@@ -160,7 +159,7 @@ spec:
             - name: provisioning-token
               mountPath: /var/run/secrets/openova.io/provisioning
               readOnly: true
-            {{- if include "catalyst.organizationsDatabase" . }}
+            {{- if include "catalyst.organizationsConnection" . }}
             - name: organizations-db
               mountPath: /var/run/secrets/organizations-db
               readOnly: true
@@ -230,10 +229,12 @@ spec:
               value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080"
             - name: CATALYST_API_TOKEN_FILE
               value: /var/run/secrets/catalyst-api/token
-            {{- with include "catalyst.organizationsDatabase" . }}
-            # The connection to the Organizations' own database (decision record 0049, step 1;
-            # organizations-database.yaml). The service does not read it yet. User and password
-            # are the files `username` and `password` of the folder, never an environment value.
+            {{- with include "catalyst.organizationsConnection" . }}
+            # The connection to the Organizations' own database (decision record 0049;
+            # organizations-database.yaml). At its start the service reads there which store holds the
+            # Organizations, and does not start without the answer; then it rehearses the move of
+            # its records and leaves nothing behind (docs/RUNBOOKS.md 2.49). User and password are the files `username` and `password` of
+            # the folder, never an environment value.
             - name: ORGANIZATIONS_DB_HOST
               valueFrom:
                 configMapKeyRef:

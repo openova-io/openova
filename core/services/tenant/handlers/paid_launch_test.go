@@ -77,6 +77,10 @@ func (s *oneTenantStore) EndLaunch(ctx context.Context, id, from, run, to, reaso
 	return true, nil
 }
 
+func (s *oneTenantStore) Together(ctx context.Context, steps func(context.Context) error) error {
+	return steps(ctx)
+}
+
 func (s *oneTenantStore) TakeBackLaunch(ctx context.Context, t *store.Tenant, to, reason string) (bool, error) {
 	if s.t.AnnounceBy == nil || s.t.AnnounceClaim != t.AnnounceClaim {
 		return false, ctx.Err()
@@ -85,7 +89,7 @@ func (s *oneTenantStore) TakeBackLaunch(ctx context.Context, t *store.Tenant, to
 }
 
 func (s *oneTenantStore) LaunchAnnounced(ctx context.Context, id, run string) error {
-	if s.t.ID == id && s.t.LaunchRun == run {
+	if s.t.ID == id && s.t.LaunchRun == run && (run != "" || !s.t.LaunchGivenUp) {
 		s.t.AnnounceBy, s.t.LaunchGivenUp = nil, false
 	}
 	return ctx.Err()
@@ -98,6 +102,9 @@ func (s *oneTenantStore) TakeOverAnnouncement(_ context.Context, id, launched st
 	due := time.Now().Add(store.AnnounceLimit)
 	s.t.AnnounceBy = &due
 	s.t.AnnounceClaim++
+	if s.t.LaunchGivenUp && s.t.LaunchRun == "" {
+		s.t.LaunchRun = store.NewLaunchRun(time.Now())
+	}
 	s.write(c)
 	after := s.t
 	return &after, nil
@@ -111,6 +118,10 @@ func (s *oneTenantStore) GiveUpLaunch(_ context.Context, id, run, reason string,
 	case is.Unpaid:
 		s.t.LaunchGivenUp = true
 	case is.Launched:
+		if run == "" && s.t.AnnounceBy != nil {
+			s.t.LaunchGivenUp = true
+			return s.t.Status, nil
+		}
 		s.t.Status, s.t.AnnounceBy, s.t.LaunchGivenUp = is.Failed, nil, false
 	default:
 		return "", nil

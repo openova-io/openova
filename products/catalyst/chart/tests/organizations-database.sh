@@ -15,12 +15,17 @@
 #      of its own ServiceAccount, which the binder is told to set up. The
 #      service mounts no Secret, and billing keeps the shared login.
 #   3. Host, port and name are plain settings; the name is the Database's.
-#   4. Without the bundled Cluster, without the CNPG API or with the
-#      marketplace off there is no Database, no role and no part of a
-#      connection.
+#   4. With a server elsewhere in the place of the bundled Cluster, without the
+#      CNPG API or with the marketplace off there is no Database, no role and no
+#      part of a connection.
 #   5. Another Secret named by orgPostgres.credentialSecret is the login of the
 #      other services and never reaches this one.
 #   6. The Cluster's shared owner as this role is refused: the render fails.
+#   7. With a shared instance of the platform in the place of the bundled Cluster
+#      the service has the same connection: this chart renders no Database, no
+#      role and no binder, and the two files come from the copy of the login
+#      that the instance keeps (org-database-retire-gate.sh holds that kit slot
+#      16d declares database and login there).
 #
 # Usage: bash tests/organizations-database.sh [CHART_DIR]   (yq v4, helm v3)
 export KUBECONFIG=/dev/null
@@ -117,7 +122,7 @@ render "${tmp}/shared.yaml" "${on[@]}" "${cnpg[@]}" --set orgPostgres.cluster.en
   --set orgPostgres.externalHost=db.example.svc --set orgPostgres.credentialSecret=org-database-secret
 render "${tmp}/noapi.yaml" "${on[@]}"
 render "${tmp}/off.yaml" --set ingress.marketplace.enabled=false "${cnpg[@]}"
-none "no bundled Cluster" "${tmp}/shared.yaml"
+none "a server elsewhere" "${tmp}/shared.yaml"
 none "no CNPG API" "${tmp}/noapi.yaml"
 none "marketplace off" "${tmp}/off.yaml"
 for r in shared noapi; do
@@ -139,6 +144,22 @@ elif grep -q 'orgPostgres.organizationsRole' "${tmp}/err"; then
 else
   fail "6 the render failed for another reason: $(head -c 300 "${tmp}/err")"
 fi
+
+echo "[organizations-database] a shared instance of the platform"
+for host in shared-pg-c-rw shared-pg-c-mesh-rw; do
+  f="${tmp}/platform.yaml"
+  render "${f}" "${on[@]}" "${cnpg[@]}" --set orgPostgres.cluster.enabled=false \
+    --set orgPostgres.externalHost="${host}.shared-data.svc.cluster.local" --set orgPostgres.credentialSecret=org-database-secret
+  check "7 ${host}: no Database, no Cluster, no login set up here" "$(q "${db} + ${cluster} + ${roles} + ${binder}"' | length' "${f}")" 0
+  check "7 ${host}: the class reads the copy of the login, into two files" \
+    "$(q "${spc}"' | map([.metadata.namespace, .spec.parameters.roleName, (.spec.parameters.objects | from_yaml), (.spec | has("secretObjects"))])' "${f}")" \
+    '[["org-services","workload",[{"objectName":"username","secretPath":"secret/data/openova/apps/shared-data/db.static/org-services/organizations/org_organizations","secretKey":"username"},{"objectName":"password","secretPath":"secret/data/openova/apps/shared-data/db.static/org-services/organizations/org_organizations","secretKey":"password"}],false]]'
+  for part in "${pod}"' | [.volumes, .serviceAccountName, .containers[0].volumeMounts]' "${follow}" "${pod}"' | .containers[0].env | '"${dbenv}"; do
+    check "7 ${host}: the pod has the connection it has beside the bundled Cluster" "$(q "${part}" "${f}")" "$(q "${part}" "${tmp}/one.yaml")"
+  done
+  check "7 ${host}: the host is the shared instance" \
+    "$(q '[select(.kind == "ConfigMap" and .metadata.name == "org-services-config") | .data.POSTGRES_HOST]' "${f}")" "[\"${host}.shared-data.svc.cluster.local\"]"
+done
 
 if [ "${failures}" -gt 0 ]; then echo "organizations-database: ${failures} failure(s)"; exit 1; fi
 echo "organizations-database: all cases pass"

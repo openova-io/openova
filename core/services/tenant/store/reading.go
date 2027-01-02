@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -37,7 +38,7 @@ func untimed(ctx context.Context) (context.Context, context.CancelFunc) {
 	}
 }
 
-// Every read of this package goes through findOne, findAll and count.
+// Every read of this package goes through findOne, findAll, count and each.
 
 // findOne returns the document that fulfils filter, nil when there is none.
 func findOne[T any](ctx context.Context, from *mongo.Collection, filter bson.D) (*T, error) {
@@ -80,6 +81,49 @@ func count(ctx context.Context, from *mongo.Collection, filter bson.D) (int64, e
 		return 0, unanswered(ctx, err)
 	}
 	return n, nil
+}
+
+// batchOf is how many documents each hands over at once, and batchBytes the size
+// at which it hands over fewer.
+const (
+	batchOf    = 100
+	batchBytes = 1 << 20
+)
+
+// each hands the documents that fulfil filter to do, some at a time, and holds
+// no more than those. It asks for no order: to sort, the document database
+// would load all of them.
+func each(ctx context.Context, from *mongo.Collection, filter bson.D, do func([]bson.Raw) error) error {
+	free, cancel := untimed(ctx)
+	defer cancel()
+	cursor, err := from.Find(free, filter, options.Find().SetBatchSize(batchOf))
+	if err != nil {
+		return unanswered(ctx, err)
+	}
+	defer func() { _ = cursor.Close(free) }()
+	var some []bson.Raw
+	size := 0
+	for cursor.Next(free) {
+		some = append(some, slices.Clone(cursor.Current))
+		size += len(cursor.Current)
+		if len(some) < batchOf && size < batchBytes {
+			continue
+		}
+		if err := do(some); err != nil {
+			return err
+		}
+		some, size = nil, 0
+	}
+	if err := cursor.Err(); err != nil {
+		return unanswered(ctx, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return unanswered(ctx, err) // cut off between two documents
+	}
+	if len(some) == 0 {
+		return nil
+	}
+	return do(some)
 }
 
 // unanswered marks the error of a read whose time ended as ErrReadEnded.

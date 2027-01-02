@@ -512,7 +512,11 @@ spec:
 #                      The substitutes SOVEREIGN_ORG_PG_HOST, _SECRET and
 #                      _OWN_CLUSTER of slot 13 move them to 16d; nothing in the
 #                      platform writes them, only a sovereign-admin's own Git.
-# So none of the three has a static role. The gate names the four
+#                      The Organization service then comes along with a
+#                      database and a static role of its own in 16d
+#                      (org_organizations_app, SVC-641); it never used an
+#                      owner login, so the gate does not name it.
+# So the owners of the three have no static role beside them. The gate names the four
 # org-services workloads all the same (billing is two: its Deployment and the
 # CronJob of its daily delete, BSS-639). ownDatabase is "true", and the entry
 # skipped, only with the own Cluster on and no host set. With either

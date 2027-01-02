@@ -12,6 +12,7 @@ import (
 // fakeDomainDeleter records the arguments passed to DeleteDomainsByTenant so
 // the consumer's behavior can be asserted without a live FerretDB.
 type fakeDomainDeleter struct {
+	tenantDomainDeleter
 	calls []string
 	n     int64
 	err   error
@@ -116,22 +117,5 @@ func TestHandleTenantDeleted_StoreErrorPropagates(t *testing.T) {
 	c := &TenantConsumer{deleter: fake}
 	if err := c.handleTenantDeleted(context.Background(), mkTenantDeletedEvent("tenant-42", "acme")); err == nil {
 		t.Fatal("expected error to propagate so broker redelivers, got nil")
-	}
-}
-
-// The Organization controller announces the same deletion with the slug as the
-// id, on every pass of it. The domains are asked for by that id alone, never by
-// the record that has the slug: a domain's owner is the record's uuid
-// (authorizeTenantAccess), so none is found.
-func TestHandleTenantDeleted_TheControllersEventAsksByItsIDAlone(t *testing.T) {
-	fake := &fakeDomainDeleter{}
-	c := &TenantConsumer{deleter: fake}
-	for range 2 {
-		if err := c.handleTenantDeleted(context.Background(), mkTenantDeletedEvent("acme", "acme")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(fake.calls) != 2 || fake.calls[0] != "acme" || fake.calls[1] != "acme" {
-		t.Fatalf("asked for the domains of %v, want the event's id alone, twice", fake.calls)
 	}
 }

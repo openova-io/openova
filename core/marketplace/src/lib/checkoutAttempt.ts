@@ -128,11 +128,13 @@ function codeOf(e: Refusal): unknown {
  * Does this refusal of the FIRST sending prove that no order was paid under the
  * key? Only the statuses that billing gives after its look at the key do. Every
  * other one (401, 403, 429, ...) comes from billing or from something in front of
- * it before that look, so a second copy of a paid request can get it. None proves
- * anything on a repeat, see refusesRepeat.
+ * it before that look, so a second copy of a paid request can get it. A 503 is
+ * billing's own only with its code. None proves anything on a repeat, see
+ * refusesRepeat.
  */
-export function provesNoOrder(status: number): boolean {
-  return [400, 402, 409, 422].includes(status);
+export function provesNoOrder(e: Refusal): boolean {
+  const status = e?.status ?? 0;
+  return [400, 402, 409, 422].includes(status) || (status === 503 && codeOf(e) === 'order-unchecked');
 }
 
 /**
@@ -190,13 +192,13 @@ export class ColleaguesOrganization extends Error {
 }
 
 /**
- * The quote and the currency credit is kept in, if billing refused the order
- * because credit cannot pay an offer in another currency. No second press helps.
+ * The quote and billing's own sentence, if it refused the order because the
+ * credit or the voucher is in another currency than the offer.
  */
-export function anotherCreditCurrency(e: Refusal): { quote: QuoteResponse; creditCurrency: string } | null {
+export function anotherCreditCurrency(e: Refusal): { quote: QuoteResponse; sentence: string } | null {
   if (e?.status !== 409 || codeOf(e) !== 'credit-currency') return null;
-  const { quote, credit_currency: creditCurrency } = JSON.parse(e.body ?? '');
-  return typeof quote?.currency === 'string' && typeof creditCurrency === 'string' ? { quote, creditCurrency } : null;
+  const { quote, error: sentence } = JSON.parse(e.body ?? '');
+  return typeof quote?.currency === 'string' && typeof sentence === 'string' ? { quote, sentence } : null;
 }
 
 export const ATTEMPT_STRINGS = {
