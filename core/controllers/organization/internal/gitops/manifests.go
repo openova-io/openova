@@ -910,7 +910,7 @@ var platformStack = []platformStackWorkload{
 		Containers: []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
 	},
 	{
-		Name: "bp-agenity-0", Release: "bp-agenity",
+		Name: "bp-agenity-0", Release: AgentWorkspaceName,
 		Source: "products/agenity/chart/values.yaml resources (chepherd) and toolIdentity.resources (tool-identity, rendered under openovaMCP.enabled); " +
 			"workspace-home and tool-identity-init are unsized in templates/statefulset.yaml and take the LimitRange defaults",
 		Containers: []containerShape{
@@ -921,7 +921,7 @@ var platformStack = []platformStackWorkload{
 		Inits:   []containerShape{{}, {}}, // workspace-home, tool-identity-init → LimitRange defaults of the plan
 	},
 	{
-		Name: "oidc-gate-agenity-<slug>", Release: "bp-agenity",
+		Name: "oidc-gate-agenity-<slug>", Release: AgentWorkspaceName,
 		Source:     "products/agenity/chart/values.yaml oidcGate.resources",
 		Surge:      true,
 		Containers: []containerShape{{RequestsCPU: "50m", RequestsMemory: "64Mi", LimitsCPU: "50m", LimitsMemory: "64Mi"}},

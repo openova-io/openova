@@ -550,7 +550,7 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 	}
 	if err == nil {
 		var out intent.Outcome
-		if out, err = backupOrders(r.Context(), h, client, d).Create(r.Context(), appNS, obj, bp.Raw); err == nil {
+		if out, err = backupOrders(r.Context(), h, client, d).CreateApplication(r.Context(), appNS, obj, bp.Raw); err == nil {
 			answerInstall(w, out, intent.Object(d, out))
 			return
 		}

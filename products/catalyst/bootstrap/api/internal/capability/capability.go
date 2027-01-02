@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/openova-io/openova/core/controllers/pkg/orgruntime"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 )
 
@@ -157,7 +158,7 @@ func (r Requirement) CheckBackupOf() error {
 
 // ReplicatedImplementation is the one implementation that gives a part of the replicated bucket: the store in the
 // cluster is what copies it between the regions.
-const ReplicatedImplementation = "bp-object-bucket"
+const ReplicatedImplementation = orgruntime.ObjectStore
 
 // CheckReplicated refuses a requires entry for a part of the replicated bucket whose kind is no bucket, or that
 // also orders the backup of a database. implementation is the one resolved ("" before it is).

@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/openova-io/openova/core/controllers/pkg/orgruntime"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -135,7 +136,7 @@ func planEntry(ctx context.Context, client dynamic.Interface, d intent.Deps, idx
 
 // inClusterBucket is the implementation whose chart comes with every release of the kit, so it is never older than
 // the catalogue.
-const inClusterBucket = "bp-object-bucket"
+const inClusterBucket = orgruntime.ObjectStore
 
 // writesNoBackups reports whether the standing shared instance of p is too old for the binding of a backup; one
 // that does not stand yet is written at the version of the catalogue.

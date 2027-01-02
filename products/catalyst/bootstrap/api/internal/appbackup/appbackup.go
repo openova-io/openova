@@ -59,11 +59,11 @@ func (o Orders) With(ctx context.Context, requires []capability.Requirement, of 
 	return nil
 }
 
-// Create orders the backup of obj's own database by raw, the Blueprint object of the version obj installs, and
+// CreateApplication orders the backup of obj's own database by raw, the Blueprint object of the version obj installs, and
 // commits obj. One that holds the binding of a backup goes the way of every Application with a Context in a shared
 // instance (binding.AddConsumer), which writes the Organization's section after the commit. A name that is taken is
 // intent.ErrExists, also for the same request again: its section is written by then.
-func (o Orders) Create(ctx context.Context, org string, obj *unstructured.Unstructured, raw map[string]interface{}) (intent.Outcome, error) {
+func (o Orders) CreateApplication(ctx context.Context, org string, obj *unstructured.Unstructured, raw map[string]interface{}) (intent.Outcome, error) {
 	requires, err := binding.RequiresOf(raw)
 	if err != nil {
 		return intent.Outcome{}, malformed(err)
