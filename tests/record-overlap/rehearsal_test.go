@@ -177,6 +177,38 @@ func finding(r store.RehearsalReport, kind, table string) *store.MoveFinding {
 	return nil
 }
 
+// The team moves whole: invitations that wait, also two of one address as an
+// older record may hold them, and one that its person has taken. A person who
+// already is in an Organization takes no second row of it, which would stop the
+// move.
+func TestTheInvitationsMove(t *testing.T) {
+	s := newStage(t)
+	s.organization("org-1", 1)
+	var ids []string
+	for range 2 {
+		m := &store.Member{TenantID: "org-1", Email: "invited@example.com", Role: "member"}
+		must(t, s.store.AddMember(t.Context(), m))
+		ids = append(ids, m.ID)
+	}
+	s.organization("org-2", 0)
+	taken := &store.Member{TenantID: "org-2", Email: "invited@example.com", Role: "admin"}
+	must(t, s.store.AddMember(t.Context(), taken))
+	must(t, s.store.BindInvitation(t.Context(), "org-2", taken.ID, "user-9"))
+	for _, id := range ids { // the sign-in of somebody who is in org-1 already
+		must(t, s.store.BindInvitation(t.Context(), "org-1", id, "user-0"))
+	}
+	before := s.documents()
+	report := s.rehearse(t.Context())
+	isResult(t, report, store.RehearsalWouldSucceed)
+	if report.Members != (store.MoveSums{Read: 6, Copied: 6}) || len(report.Findings) != 0 {
+		t.Errorf("the members are %+v, the findings %+v", report.Members, report.Findings)
+	}
+	s.nothingLeft()
+	if after := s.documents(); !reflect.DeepEqual(after, before) {
+		t.Errorf("the rehearsal changed the documents: %v, were %v", after, before)
+	}
+}
+
 func TestARehearsalCopiesEverythingAndLeavesNothing(t *testing.T) {
 	s := newStage(t)
 	for i := range 120 { // more than one batch of each
@@ -509,7 +541,7 @@ func TestTheServiceGoesOnBesideARehearsalThatStands(t *testing.T) {
 
 	began := time.Now()
 	s.organization("org-2", 3)
-	must(t, s.store.RemoveMember(t.Context(), "org-1", "user-0", func(string) error { return nil }))
+	must(t, s.store.RemoveMemberByID(t.Context(), "org-1", s.memberID("org-1", "user-0")))
 	if _, _, err := s.store.DeleteMembersByTenant(t.Context(), "org-2"); err != nil {
 		t.Error(err)
 	}

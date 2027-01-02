@@ -289,7 +289,8 @@ func otherPrimary(m Member, writer string, v View) string {
 // notDemoted says which region other than from may still run a primary of m (""
 // = none). It is read from the Clusters, never assumed from the files: the spec
 // names a primary there, or an instance runs as one. The region the move goes to
-// has to show that it runs none, because it is given the token; a third region
+// has to show that it runs none, because it is given the token, and so has a third
+// region that answers: the promotion would wait for it with no writer left. One
 // that does not answer holds no move up.
 func notDemoted(m Member, from, to string, v View) string {
 	for _, r := range m.Regions {
@@ -300,7 +301,7 @@ func notDemoted(m Member, from, to string, v View) string {
 		switch {
 		case db.Primary || db.RunningPrimary == True:
 			return fmt.Sprintf("the one in %s has not been demoted yet", r)
-		case r == to && db.RunningPrimary != False:
+		case r == to && db.RunningPrimary != False || hidden(m, r, v):
 			return fmt.Sprintf("%s does not show whether it runs one", r)
 		}
 	}

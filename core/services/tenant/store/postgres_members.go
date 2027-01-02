@@ -115,25 +115,89 @@ func (tx *transaction) role(ctx context.Context, tenantID, userID string) (strin
 	return m.Role, nil
 }
 
-// RemoveMember is Organizations.RemoveMember.
-func (s *Tables) RemoveMember(ctx context.Context, tenantID, userID string, allowed func(role string) error) error {
-	return s.write(ctx, func(ctx context.Context, tx *transaction) error {
+// InvitationsOf is Organizations.InvitationsOf. The address is compared as it
+// stands: in lower case, a letter outside ASCII can become one inside it, and
+// the address another person's.
+func (s *Tables) InvitationsOf(ctx context.Context, email string) ([]Member, error) {
+	if email == "" {
+		return nil, nil
+	}
+	members, err := list(ctx, s, scanMember,
+		`SELECT `+memberColumns+` FROM organization_members WHERE user_id = '' AND email = $1 ORDER BY joined_at, id`, email)
+	if err != nil {
+		return nil, fmt.Errorf("store: list invitations: %w", err)
+	}
+	return members, nil
+}
+
+// LockTeam is Organizations.LockTeam. The lock is this process's own and no
+// lock of the database: the change it protects waits for a commit in Git, and
+// no transaction stays open for that. The service runs in one process, whose
+// Pod is taken away before the next one starts. What a second process could do
+// to the same team meanwhile is still one of the single changes below, each
+// decided on the row as it is then.
+func (s *Tables) LockTeam(ctx context.Context, tenantID string) (release func(), err error) {
+	release, _, err = s.teams.acquire(ctx, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w: %w", ErrStillChanging, ErrAnotherChange, err)
+	}
+	// The running change has ended once the row was held.
+	err = s.write(ctx, func(ctx context.Context, tx *transaction) error {
+		_, err := tx.hold(ctx, tenantID)
+		return err
+	})
+	if err != nil {
+		release()
+		return nil, fmt.Errorf("store: hold the team of %s: %w", tenantID, err)
+	}
+	return release, nil
+}
+
+// SetMemberRole is Organizations.SetMemberRole.
+func (s *Tables) SetMemberRole(ctx context.Context, tenantID, memberID, email, role string) error {
+	n, err := s.changeMember(ctx, tenantID,
+		`UPDATE organization_members SET email = $3, role = $4 WHERE organization_id = $1 AND id = $2`, tenantID, memberID, email, role)
+	if err != nil {
+		return fmt.Errorf("store: set role of member %s: %w", memberID, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("store: member %s not found", memberID)
+	}
+	return nil
+}
+
+// RemoveMemberByID is Organizations.RemoveMemberByID.
+func (s *Tables) RemoveMemberByID(ctx context.Context, tenantID, memberID string) error {
+	if _, err := s.changeMember(ctx, tenantID,
+		`DELETE FROM organization_members WHERE organization_id = $1 AND id = $2`, tenantID, memberID); err != nil {
+		return fmt.Errorf("store: remove member %s from %s: %w", memberID, tenantID, err)
+	}
+	return nil
+}
+
+// BindInvitation is Organizations.BindInvitation.
+func (s *Tables) BindInvitation(ctx context.Context, tenantID, memberID, userID string) error {
+	if _, err := s.changeMember(ctx, tenantID,
+		`UPDATE organization_members SET user_id = $3 WHERE organization_id = $1 AND id = $2 AND user_id = ''
+			AND NOT EXISTS (SELECT 1 FROM organization_members WHERE organization_id = $1 AND user_id = $3)`,
+		tenantID, memberID, userID); err != nil {
+		return fmt.Errorf("store: bind invitation %s: %w", memberID, err)
+	}
+	return nil
+}
+
+// changeMember runs one statement on the members of the Organization while it
+// is held, and says how many rows it changed.
+func (s *Tables) changeMember(ctx context.Context, tenantID, statement string, args ...any) (n int64, err error) {
+	err = s.write(ctx, func(ctx context.Context, tx *transaction) error {
 		if _, err := tx.hold(ctx, tenantID); err != nil {
 			return err
 		}
-		role, err := tx.role(ctx, tenantID, userID)
-		if err != nil {
-			return err
-		}
-		if err := allowed(role); err != nil {
-			return err
-		}
-		if role == "" {
-			return fmt.Errorf("store: member %s not found in tenant %s", userID, tenantID)
-		}
-		_, err = tx.exec(ctx, `DELETE FROM organization_members WHERE organization_id = $1 AND user_id = $2`, tenantID, userID)
+		var err error
+		n, err = tx.exec(ctx, statement, args...)
 		return err
 	})
+	return n, err
 }
 
 // DeleteMembersByTenant is Organizations.DeleteMembersByTenant. A member row

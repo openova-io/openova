@@ -246,11 +246,58 @@ A route that stood before the rule keeps serving: admission judges only a create
 
 **What the independence proof closes, and what it says.** The last step of the cutover holds the egress of every region closed but for a list (`egress-block-test`, `platform/self-sovereign-cutover`). A way out that another network policy opens beside the list is closed for the length of the hold, for the Pods that policy selects and for no other, so that a Pod such as the disk driver keeps its way to its own cloud. The Sovereign's own hosts (front door, sign-in, registry, Git) are on the list by name in every region, at each address the region's resolver gives. A region whose Pods have IPv6, or whose Cilium settings do not say that they have none, is refused before its hold: the closings match IPv4 alone. The status of the step says from which source the hold is known to have stood (the word of Cilium's operator and the read-back from the region's API server; no agent is asked) and lists per region what was not judged.
 
+**A cluster whose given machine has no WireGuard.** A server that its owner gives may run a
+kernel without the module. Its cluster then encrypts with the kernel's IPsec (AES-GCM) on
+every node, chosen once by the first boot ([ADR-0084](adr/0084-a-cluster-encrypts-in-one-way-and-ipsec-stands-in-for-wireguard.md)). What differs:
+
+| | WireGuard | IPsec |
+|---|---|---|
+| Pod to Pod on another node | encrypted | encrypted |
+| A node's own address, either end | encrypted, but for the excluded node | **not encrypted by the network.** The API server, the kubelet and etcd carry their own TLS; a service of the host network without TLS, for example a name query of a Pod in the host network, is readable between the machines |
+| Gateway (`cilium-envoy`) to a Pod on another node | as above | encrypted by the source code of Cilium 1.20.4, which counts the gateway as a source inside the cluster; not yet read on a wire |
+| Key | one per node, made by its agent | one for the cluster, in the Secret `cilium-ipsec-keys`, mounted as a file; each pair of nodes derives its own from it. Root on any node can read it, so it is replaced after a machine has left |
+| Two regions | yes | refused |
+
+A machine whose kernel has neither may run alone. No machine joins a cluster that does not
+encrypt, or whose nodes do not all say the same way; `docs/RUNBOOKS.md` §2.44 has the reasons
+and §18.6 the commands.
+
+**The first packets after a join.** An agent sends a packet unencrypted while it does not know
+the key of the other node. So the first packets between Pods may be readable for a short time
+after a machine has joined, until both agents know each other's key. This is so with both ways.
+Only Cilium's strict mode would close it, and it is not on.
+
+**What runs on the nodes' own addresses.** With IPsec the network encrypts none of this,
+but for the one row that says so. The table has the workloads whose charts ask for the host network or a host port in the kit of a given server, the Jobs of the upgrade controller, and K3s. The front of the firewall, which is off by default, uses the host network too; it opens no port.
+"Crosses" means: from one machine to another one once a worker has joined. The list is read from
+the rendered charts of the kit; what it says about K3s, the upgrade Jobs and the health probes is how those
+products work, not a measurement.
+
+| Workload and port | Crosses? | Protected by |
+|---|---|---|
+| `cilium` 4244 (Hubble) | yes | TLS with client certificates |
+| `cilium`, health probes between the agents | yes | nothing; they carry no user data |
+| `cilium` 9965, `cilium-envoy` 9964, `cilium-operator` 9963 (metrics) | no: the kit's collector does not ask them | nothing, if somebody asks them from another machine |
+| `cilium-envoy` 443 and 8443 | yes | TLS |
+| `cilium-envoy` 80 and 8080 | yes | nothing: plain HTTP |
+| `cilium-envoy` to a Pod on another node | yes, user traffic | IPsec, by the source code of Cilium; not yet read on a wire |
+| `clustermesh-proxy` 12379 | no: a given server has no second region | its name query would be readable |
+| `dragonfly-client` 4000 and 4005 (pieces of images), and its calls to its manager and scheduler | no: it does not run on a joined machine | **nothing** |
+| `dnsdist` 53 | yes, name queries | nothing, as DNS is |
+| Jobs of the upgrade controller, no port; those of the Plan `node-packages` run on a joined machine too | yes, calls to the API server and name queries | TLS to the API server; nothing for the name queries |
+| K3s 6443 and 10250, and its built-in registry | yes | TLS of K3s |
+| K3s 2379 and 2380 (etcd) | no: one server | TLS of K3s |
+
+`dragonfly-client`, which shares images between nodes, stays off a joined machine for one reason:
+that machine has the taint `machines.openova.io/joined` and the client does not tolerate it.
+Whoever takes the taint away or gives the client the toleration puts image layers on the wire in
+the clear. With WireGuard too the control-plane node is left out of node encryption (see above).
+
 ### Why this configuration is sufficient today
 
 | Concern | How it's met today |
 |---|---|
-| In-flight encryption (pod-to-pod) | Cilium WireGuard, kernel-level, 100% mesh, no opt-out |
+| In-flight encryption (pod-to-pod) | Cilium WireGuard, kernel-level, 100% mesh, no opt-out; IPsec in the cluster of a given machine without WireGuard (§2.1) |
 | In-flight encryption (host-namespace: node↔node, node↔pod) | Cilium WireGuard node-encryption on every node whose labels do not match the opt-out selector — today that is every worker; the control-plane node of each region is excluded upstream-by-default. Declared and gated in §2.1 |
 | Workload-to-workload authentication | K8s SA tokens validated server-side via TokenReview |
 | Token rotation | Projected SA bound-tokens auto-rotate hourly (kubelet) |

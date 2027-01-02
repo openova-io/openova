@@ -151,7 +151,8 @@
           "additionalProperties": false,
           "required": ["checksumAlgorithm"],
           "properties": {
-            "checksumAlgorithm": {"type": "string", "description": "Empty disables. Reader: the single backup chart (CLD-143)."}
+            "checksumAlgorithm": {"type": "string", "description": "Empty disables. Reader: the single backup chart (CLD-143)."},
+            "inside": {"type": "boolean", "description": "True: the object store runs inside the Sovereign, and the request's store outside of it is optional. Reader: engine (INF-644)."}
           }
         },
         "network": {

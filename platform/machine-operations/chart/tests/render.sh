@@ -416,7 +416,7 @@ EXPECTED = {
 M = "machines.openova.io"
 OPS_CLUSTER_RULES = {
     (M, "machines", "get", ""), (M, "machines", "list", ""), (M, "machines", "watch", ""),
-    (M, "machines/status", "patch", ""), ("compose.openova.io", "virtualmachines", "get", ""), (M, "machineworkers", "update", ""), *{("", "nodes", v, "") for v in ("get", "list", "watch", "patch", "delete")}, ("", "pods", "list", ""), ("", "pods/eviction", "create", ""), ("apps", "daemonsets", "list", ""), ("networking.k8s.io", "servicecidrs", "list", ""), ("discovery.k8s.io", "endpointslices", "get", "kubernetes"), ("", "configmaps", "get", "sovereign-variables"),
+    (M, "machines/status", "patch", ""), ("compose.openova.io", "virtualmachines", "get", ""), (M, "machineworkers", "update", ""), *{("", "nodes", v, "") for v in ("get", "list", "watch", "patch", "delete")}, ("", "pods", "list", ""), ("", "pods/eviction", "create", ""), ("apps", "daemonsets", "list", ""), ("networking.k8s.io", "servicecidrs", "list", ""), ("discovery.k8s.io", "endpointslices", "get", "kubernetes"), ("", "configmaps", "get", "sovereign-variables"), ("", "configmaps", "get", "cilium-config"), ("cilium.io", "ciliumnodes", "list", ""),
     (M, "machineruns/status", "get", ""), (M, "machineruns/status", "update", ""),
     (M, "machineruns/status", "patch", ""), *{("compose.openova.io", "virtualmachinesnapshots", v, "") for v in ("get", "list", "create", "delete")},
 } |{(M, r + "/status", v, "") for r in ("scanpolicies", "patchpolicies", "maintenancewindows", "testscopes", "machineworkers") for v in ("update", "patch")} \

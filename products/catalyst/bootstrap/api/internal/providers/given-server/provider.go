@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -64,13 +65,15 @@ var tfInputs = map[string]string{
 
 // Provider implements providers.CloudProvider for this pack.
 type Provider struct {
-	// A test replaces these three: the engine's Destroy, the pinned node
+	// A test replaces these: the engine's Destroy, the pinned node
 	// content and the effective cloud profile of an installation.
 	destroy func(ctx context.Context, req provisioner.Request, events chan<- provisioner.Event) error
 	content func() (*content, error)
 	profile func(installation string) (*cloudprofile.Profile, error)
 	// storeTLS is the trust of the owner's object store; nil is the system's.
 	storeTLS *tls.Config
+	// lookup finds the addresses of a name; nil is the system's.
+	lookup func(ctx context.Context, network, host string) ([]netip.Addr, error)
 }
 
 // New returns a ready-to-use adapter. Cheap; no I/O.
@@ -172,7 +175,7 @@ func (p *Provider) Normalize(spec *providers.ProvisionSpec, profile *cloudprofil
 			return err
 		}
 	}
-	return checkBackup(spec.Creds)
+	return s.checkStore(spec.Creds, ps.ObjectStorage.Inside, spec.SovereignFQDN)
 }
 
 // flavor is the control-plane flavor of that name; nil when there is none.
@@ -350,6 +353,9 @@ func (s *site) withPlan(ctx context.Context, action string) (answer, error) {
 // a server that does not fit is refused with every reason and its repair.
 func (p *Provider) Preflight(ctx context.Context, in providers.PreflightInput) (providers.PreflightResult, error) {
 	progress := said(in.Progress)
+	if err := p.checkStoreName(ctx, in.Spec.Creds); err != nil {
+		return providers.PreflightResult{}, err
+	}
 	s, err := p.enter(ctx, in.Spec, progress)
 	if err != nil {
 		return providers.PreflightResult{}, err

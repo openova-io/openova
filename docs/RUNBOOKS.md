@@ -943,7 +943,7 @@ Where it is read: a sovereign-admin sees the sentence on the Organization's page
 | `RealmFailed` with "is not this Organization's" or "was made by another administrator" | A realm or a `<org>-broker` client of that name exists that the controller did not make | It is left as it is on purpose. Find out whose it is, then remove or rename it |
 | Hop 2 returns 200 with an HTML login form | The realm's browser flow is not the controller's | Same condition; the next pass binds the flow again |
 | Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | The secret of the client `<org>-broker` and the one the identity provider holds differ | The next pass writes the identity provider again from the client |
-| After the PIN the person gets Keycloak's error page in the realm of the Organization | The person is not in `spec.owners` of the Organization. An invitation on the console's Team page is not that list | Add the person to `spec.owners`; the account follows within seconds |
+| After the PIN the person gets Keycloak's error page in the realm of the Organization | The person is not in `spec.owners` of the Organization. An invitation on the console's Team page writes that list; a person invited before it did is only on the page | Invite the person again on the Team page (the row takes the chosen role); the account follows within seconds |
 | id_token has no `groups` claim → app authz fails | The application's client was registered without the scope `groups` | Correct the application's registration (`sso.openova.io/app-registration`); the realm has the scope |
 | The Organization is not Ready, reason `KeycloakGroupMembersFailed`, "has not proven that it owns the mailbox" with an address | An account of the `sovereign` realm carries the address of an owner, but the address was never verified. It may be another person's account, so it gets no access | A sovereign-admin opens the account in the realm `sovereign` and finds out whose it is. Give the account its own address back, or remove it; the owner then gets a new account and signs in with the code sent to the mailbox. Do not tick "Email verified" without proof that the account is the owner's. Until it is settled this owner has no account in the Organization's realm either; nobody else waits for it: other owners get their access and people who left lose theirs |
 | `RealmFailed` with "an account that an application of the Organization made already holds this address" | An application of the Organization registered a customer in the realm under the address of an owner. The controller switches that account off, removes its link to the Sovereign's sign-in (`sovereign-broker`) and ends its sessions, the offline ones too, so that the owner does not land in it and nothing of it opens anything. It does so at every pass, also when somebody else switched the account off. It neither takes the account over nor removes it. Its holder cannot sign in until the Organization acts; a customer who becomes an owner waits for the Organization in the same way | See "An account that holds an owner's address" below. The owner's account follows at the pass after it is settled |
@@ -2263,7 +2263,8 @@ The machine joins with a secret made for it alone by the controller `join-tokens
 **Before the order**
 
 - Ubuntu 22.04 or 24.04 with systemd and cgroup v2, `x86_64` or `aarch64`, at least 2 processors, 3500 MiB of memory and 30 GiB free under `/var/lib`, and never a node of another cluster.
-- The machine reaches a server of the cluster on port 6443, the Sovereign's registry, which gives it the installer of K3s as it does to every node, and the release of K3s on `github.com`, which has the program; the nodes and the machine reach each other on the ports of the cluster's network. The platform opens no firewall for it.
+- The machine reaches a server of the cluster on port 6443, the Sovereign's registry, which gives it the installer of K3s as it does to every node, and the release of K3s on `github.com`, which has the program; the nodes and the machine reach each other on the ports of the cluster's network, and with the IP protocol 50 (ESP) where the cluster encrypts with IPsec. The platform opens no firewall for it.
+- The cluster encrypts the traffic between its machines, and the machine's kernel can do the same way: WireGuard, or IPsec where the cluster uses that (18.6).
 - In a Sovereign of two regions the order stands in the folder of both. Each region has its own SSH authority, and the machine trusts the one of the region it shall work in; the other region says that it cannot log in. A machine that trusts both works in the region that claims it first, and the other says `BelongsToAnotherCluster`.
 
 **Order and remove.** In the console, **Machine operations**, tab **Workers**: add a worker with the name its Node gets and the machine in `machineRef`. The file goes into Git and Flux makes the object. **Remove** there takes the machine out again. Do not delete the object or the Node by hand.
@@ -2283,6 +2284,9 @@ tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSche
 | Refused | `AddressNotAccepted` | The platform checks the address of a given machine before it connects to it. Correct the address of the Machine. |
 | Refused | `MachineTaken`, `NodeNameTaken` | Another worker has this machine, or a Node has this name. Remove one, or choose another name. |
 | Refused | `SystemNotSupported`, `ArchitectureNotSupported`, `ToolsMissing`, `RoomTooSmall`, `BelongsToAnotherCluster`, `ClusterNotReached`, `RegistryNotReached`, `ReleaseNotReached` | The sentence says what was read. Nothing was changed on the machine. It is read again every 30 minutes. |
+| Refused | `EncryptionNotSupported` | The cluster encrypts in a way the machine's kernel has no module for; the sentence names it. Install the package with the kernel's further modules, or start a kernel that has them. |
+| Refused | `ClusterNotEncrypted` | The cluster is one machine without encryption. Turn it on there first (18.6). |
+| Refused, NotReady | `EncryptionNotUniform` | The named nodes do not say that they encrypt as the cluster does. Look at the network agent on them; during a start it passes by itself. |
 | Refused | `RegistryNotLocal` | The Sovereign is not ready to take a machine; nothing on the machine helps. |
 | Checking, Joining | `JoinSecretNotAvailable` | The join secret is being made, which takes seconds. When it stays: `kubectl -n machine-ops logs deploy/machine-controller-join-tokens` and the events of the `MachineWorker` say why. |
 | Refused | `JoinSecretNotAvailable` | The join secret that was made ends too soon, or not within a day; it was taken back. Compare the clocks of the nodes. It is tried again. |
@@ -2292,7 +2296,7 @@ tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSche
 | Removing | `RunFailed` | The machine does not answer or a step failed. It is asked again until a run on it says that nothing is left. "A volume is still mounted at" a path, or a path below `/run/cilium` "is still mounted": the agent is stopped and does not start again, no file on that path and no file of K3s was removed; restart the machine, the removal goes on by itself. "A volume is mounted over another one at" a path: the same, and the containers still run until the restart. |
 | Removing | `JoinSecretNotAvailable` | The join secret is being taken back before anything else. It ends by itself at the hour in the sentence, and the removal then goes on. |
 
-**What a removal does:** the Node takes no new Pods, its Pods are evicted, the agent and every file of the cluster go off the machine, the Node and the join secret are deleted, and last the login of the platform goes. A Pod without a controller is not made again elsewhere, and data on a volume that lives on the machine's own disk goes with it: move it first. Kernel state that only a restart clears, packet-filter rules for example, stays until the machine restarts.
+**What a removal does:** the Node takes no new Pods, its Pods are evicted, the agent and every file of the cluster go off the machine, the Node and the join secret are deleted, and last the login of the platform goes. A Pod without a controller is not made again elsewhere, and data on a volume that lives on the machine's own disk goes with it: move it first. Kernel state that only a restart clears, packet-filter rules for example, stays until the machine restarts. **Where the cluster encrypts with IPsec, give it a new key after the removal** (18.6): the machine knew the present one.
 
 **A machine that never answers again** keeps its `MachineWorker` in Removing; its Node is gone already. When the machine is destroyed, delete its Machine from the source that lists it: the `MachineWorker` then goes, and nothing was read on the machine. When the Machine is deleted while its Node still answers, the Pods move away first, as their disruption budgets allow; then the Node goes, and the files of the cluster and the login of the platform stay on the machine.
 
@@ -3680,6 +3684,27 @@ First read the condition's message: it names the step and what it waits for. To 
 
 **A region is lost during the upgrade.** A surviving region that still runs the earlier version does not promote a group that carries the mark, also when the policy allows it. Upgrade Continuum in the surviving region: it then reads the lease branch and acts by the group's policy. Do not delete the mark for this while any region runs the newer version.
 
+**A lost region answers again while the group moves away from it.** Nothing is to be done by hand. An Application whose database is not promoted yet moves on as in a planned move: Continuum demotes the database in the returned region and promotes the new one with that demotion's token. `status.transition.lossMode` is then false. The step waits until Flux in the returned region has applied the region file; the condition's message says "answers again" and names the region. If it waits longer than the phase timeout, read that region's Flux first.
+
+A region counts as lost only when it has been silent for the whole of `regionLossSeconds` without a break, measured again at each promotion. One missed answer after its return is no loss, and a region that answers once and falls silent again is waited for from the start. When Continuum itself restarts during such a move, it counts from its own start: the next promotion without a token comes at most `regionLossSeconds` later. That is on purpose. Waiting costs time; a promotion too early costs what the other region has written.
+
+Some messages of a move are about a region that answers. None of them needs a commit by hand; where Continuum waits, a commit would not be applied there either.
+
+- *"region ... has not applied primary=..."* Flux in that region is late or stands still. Continuum changes the primary in a region's file again only after the change before has arrived there. Read Flux in that region.
+- *"does not show whether it runs as a primary"* or *"does not show whether it promoted"*. The region's database cluster reports no instance, or could not be read. Nobody is promoted on that. Bring its Pods back, or read why the region's API refuses the read. If the region falls silent instead, it is judged by `regionLossSeconds` as above.
+- *"answers again and is demoted in ..."* the other region was given the right to go on alone and did not use it. Continuum waits until `regionLossSeconds` have passed since then, gives the right back and demotes the last writer.
+- *"promote with the token of the newest demotion"* is a commit, no wait: the last writer was demoted once more after the new primary was named, and Continuum replaced the token by itself.
+- *"its demotion token is outdated: follow that region again ..."* is a commit, no wait: as above, but that last demotion ended without a token. Continuum takes the name back and demotes the last writer once more.
+
+Three limits remain, and in each of them writes of the returned region can be lost:
+
+1. *The promotion is already committed.* A promotion committed while the region was lost stands, also when the region answers before Flux has applied that commit. The database in the returned region becomes a replica, and writes that region had not sent before the loss are not in the new primary.
+2. *The returned region accepts writes until its own Flux applies its region file.* Nothing stops its old primary before that. What users write there in that time is lost for each Application whose database was already promoted in the other region. For an Application that was not promoted yet nothing is lost: its database is demoted first, and the new primary waits for its last write.
+
+3. *The write of the promotion was already sent.* Continuum asks a silent region once more right before it writes a promotion, with a token or without one, and writes nothing when it answers. A request that has left Continuum cannot be called back: where the Git server completes it late, and the region answers meanwhile, the promotion stands as in the first limit.
+
+To keep the time of the second limit short, read Flux in the returned region first: `flux get kustomizations -A` there shows whether it has applied the newest commit.
+
 **Blocked, "region files disagree on the primary".** Continuum promotes nothing, because the files do not say where the writer is; the message names the recorded move that does not explain them. One cause is a lease branch put back to an older state. What ends it is one commit that names the right region. The wrong region is promoted without a demotion token, and writes are lost, so read the databases first, not the files and not the console.
 
 *Read.* In every region of the placement, with that region's own access, for the database of each Application of the group:
@@ -3707,7 +3732,7 @@ A database is the running primary when `status.instancesReportedState.<pod>.isPr
 
 If the group is `TransitionFailed` after case 1 and the message still speaks of the recorded move, Continuum could not read the running primary at that moment. Read the databases again. When the named region is still the only one that runs a primary, delete the group's lease file `continuum/transitions/<group>.yaml` on the branch that holds it: `continuum-leases`, or `main` when the file there names no `moved-to-continuum-leases`. Never delete it while the region files disagree.
 
-**Do not leave the upgrade half done.** While one region still runs the earlier version and the lease on `main` is not yet marked, that region follows an outdated record as it always did, and the protection above does not hold. Upgrade Continuum in every region of the Sovereign in one go, and start no move of a Primary in between.
+**Do not leave the upgrade half done.** While one region still runs the earlier version and the lease on `main` is not yet marked, that region follows an outdated record as it always did, and the protection above does not hold. Upgrade Continuum in every region of the Sovereign in one go, and start no move of a Primary in between. The same holds for each later version: no planned move during a rolling upgrade of the controller. An earlier and a newer Continuum that act in turns on one move follow different rules for its tokens, and the earlier one does not keep what the newer one recorded about the last writer.
 
 Required pattern: lease-based failover with cloud-witness. DMZ data plane over public IPs with WireGuard encryption (never RFC1918 tunnels depending on cloud-provider VPC peering).
 
@@ -5171,24 +5196,39 @@ adapter reaches the machine over SSH, and the first-boot program does every
 change on it (`core/cmd/sovereign-ops/internal/firstboot/machine.go`, contract
 `core/cmd/sovereign-ops/internal/firstboot/given-machine.schema.json`).
 
-**What works today:** the actions on the machine (18.3) and the pack with tests
-against a stand-in machine. No real server has been installed with it. One thing
-is missing before the console can: the engine does not yet hand the planned
-document to the adapter, so an installation ends before anything on the server is
-changed. On an arm64 server the installation ends at the first
+**What works today:** the actions on the machine (18.3), and the whole run of the
+engine, from the request to the end of the first boot, in tests against a
+stand-in machine (`internal/providers/given-server/install_engine_test.go`). No
+real server has been installed with it. On an arm64 server the installation ends at the first
 look until the node content is built for arm64.
 
 ### 18.1 What one machine means
 
 - **When the machine is lost, the installation is lost up to its last backup.**
   The same is true when a data disk without a mirror is lost. There is no second
-  machine that takes over. Keep the backups outside the machine.
-- **An object store outside the machine is required.** The backups, the archives
-  of every database, the snapshots of the cluster's state and the images of the
-  registry lie there. The console and the API refuse an installation without one.
-  The kit's own store has a key for each of these purposes, but it lies on the same
-  disks, so they do not accept it in its place. Make a bucket and a key that
-  reaches only this bucket.
+  machine that takes over. With everything on the machine there is no such backup.
+- **An object store outside the machine is asked of nobody.** Without one the
+  archives of the databases, the snapshots of the secret store, the images and
+  the state of the infrastructure lie in the kit's own store, each with a bucket
+  and a key of its own, and the snapshots of the cluster's state lie in K3s's
+  folder. All of it is on the machine's disks. That repairs a deleted table or a
+  broken cluster state; it does not survive the machine. The backup release
+  (`bp-velero`) does not run then: on the same disks its backup is none.
+- **A second place, given at the installation,** is an S3 store on another machine:
+  make a bucket there and a key that reaches only this bucket, and fill in the
+  five fields (18.5). Everything named above then lies there, and the backup
+  release runs. An address that is the machine itself is refused.
+- **A second place for a running installation** exists for the snapshots of the
+  cluster's state only. On the machine, as root, set in
+  `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml` the lines `etcd-s3: true`,
+  `etcd-s3-endpoint` (the host, without `https://`), `etcd-s3-region`,
+  `etcd-s3-bucket`, `etcd-s3-access-key` and `etcd-s3-secret-key`, and take out a
+  line `etcd-s3-insecure`. Leave `etcd-s3-folder` as it is and the file readable by
+  root alone. Then `systemctl restart k3s`, and prove it with
+  `k3s etcd-snapshot save` and `k3s etcd-snapshot ls`, which names the upload. The
+  data of the Applications and of the databases is not in these snapshots: no step
+  moves it out of a running installation yet. Who needs that gives the second
+  place at the installation.
 - Two named disks are not a mirror: the first holds the control plane's store
   and the images, the second the Pods' files and the volumes. Losing either one
   is a loss. For a mirror let the disk controller make one and name its disk.
@@ -5201,8 +5241,9 @@ look until the node content is built for arm64.
   stays Pending. A disk joins it later with `vgextend`, while the volumes are in
   use.
 - A restart of the machine is an outage of the whole installation.
-- Some kernels have no WireGuard. One machine sends nothing to another one, so
-  this is stated and not refused. A second machine cannot join while it is so.
+- Some kernels have no WireGuard. The installation then uses IPsec, and with
+  neither it runs alone without encryption: one machine sends nothing to another
+  one. A second machine cannot join while there is none (18.6).
 - The machine's own firewall must be off, because it removes the rules of the
   cluster's network. **The network in front of the machine is then the only
   guard:** admit 80 and 443, port 53 (TCP and UDP) only when the installation
@@ -5439,14 +5480,14 @@ anything is. Run it again after a run that broke off.
 | Host key | On the server's own console: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, the part `SHA256:...`. Another key ends the run: nothing is accepted at first sight |
 | User, key | `root`, or a user with `sudo` without a password. A key made for this only, without a passphrase. Take it off the server after the installation |
 | Disks | One or two empty ones, `ls -l /dev/disk/by-id` |
-| Object store | Required: address, region, bucket and keys of a store **outside** the server, for the backups, the database archives and the images (18.1) |
+| Object store | Nothing, and everything stays on this server; or all five of a store on **another** machine: address, region, bucket and the two keys (18.1) |
 
 - **The key is written nowhere.** It stays in the memory of the parent's API until
   the installation is handed over or the API restarts, because a retry needs it.
   After that a removal asks for it again. A janitor that was switched to delete
   (`CATALYST_JANITOR_DESTRUCTIVE=true`) can use it meanwhile to take a failed
   installation off the server. The keys of
-  the object store are kept as every pack keeps a cloud's keys: in the variables
+  an object store outside the server are kept as every pack keeps a cloud's keys: in the variables
   and the state of the deployment at the parent.
 - **When the run says that the server needs a restart:** restart it, wait until it
   answers, then `POST /api/v1/deployments/{id}/phases/tofu-apply/retry`. The same
@@ -5461,11 +5502,46 @@ anything is. Run it again after a run that broke off.
 - **A wipe that cannot finish forgets nothing.** When the server does not answer,
   the key is missing or something is left, the parent keeps the deployment's
   record, state and name: repair the cause and ask for the wipe again. It needs
-  the server's key and, after a restart of the parent, the object store's two
-  keys as well. Another address or host key than the recorded one is refused.
-- **Encryption between nodes** is off only when the machine's kernel has no
-  WireGuard: the first boot writes that one word for the one node. Every other
-  installation keeps it on.
+  the server's key and nothing else: a store outside the server is its owner's, a
+  wipe leaves it as it is and does not ask for its keys. Another address or host
+  key than the recorded one is refused.
+- **Encryption between nodes** follows the machine's kernel: see 18.6.
+
+### 18.6 Encryption between the machines
+
+The first boot chooses one way for the whole cluster and keeps it: WireGuard when
+the kernel has it, else IPsec, else none ([ADR-0084](adr/0084-a-cluster-encrypts-in-one-way-and-ipsec-stands-in-for-wireguard.md)).
+`machine-check` says which, under `node-encryption`. On the machine, as root:
+
+```bash
+sovereign-ops firstboot machine-encryption               # each node, its way, the number of its key
+sovereign-ops firstboot machine-encryption --turn-on     # from none to what the kernel has now
+sovereign-ops firstboot machine-encryption --rotate-key  # IPsec only: the next key
+```
+
+- **`--turn-on`** is for a cluster of one machine, after its kernel got the modules
+  or was replaced. It restarts the network agent: open connections go on, new
+  Pods wait for it. A run that broke off is finished by the next one.
+- **`--rotate-key`** replaces the shared key of IPsec. Do it after a machine has
+  left, and when the key may have been read. Every agent takes the new key within
+  minutes and the old one for five minutes more. It changes nothing while a
+  machine has not taken the present key yet; it names that machine. A machine that
+  is off and has the present key takes the next one when it is back.
+- The command never prints a key. There is no copy to keep: when the Secret
+  `cilium-ipsec-keys` is lost, run `--rotate-key` before a network agent restarts;
+  it makes a new one.
+- With IPsec the machines need the IP protocol 50 (ESP) between them. When only
+  large or only no answers arrive between Pods of two machines, look there first.
+  A join does not show it: where ESP is blocked the machine still becomes Ready with
+  "encrypted with ipsec", while its Pods do not reach those of the other machines. Ask a
+  Pod on one machine from a Pod on the other, then look at the firewall between them.
+- **A kernel update that takes the modules away** leaves the Pods of that machine without
+  a network; they are cut off, not in the clear. `machine-encryption` still shows the old
+  way, because it reads what the network agent last said, and `--turn-on` says that
+  nothing was changed. Start the old kernel again, or install the package with the
+  modules for the new one and restart the machine.
+- A cluster with IPsec stays with it, also after a kernel update that brings
+  WireGuard. It takes no second region.
 
 ---
 
