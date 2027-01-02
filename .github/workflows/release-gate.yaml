@@ -275,7 +275,8 @@ jobs:
           [ ! -e "$KEYS/$f" ] || shred -fu -- "$KEYS/$f" || { echo "::error::$KEYS/$f is not shredded"; rc=1; }
           # The installation may stay and be gated again: the list of its cloud keys, whose first reading nothing can take a second
           # time, goes on as the file of a standing installation. One that an earlier installation of this name left goes away.
-          if [[ "$LABEL" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+          # A second play of this job finds no store any more: the file is then the one the first play kept, and stays.
+          if [ -e "$OWNCI_FLIGHT_STORE" ] && [[ "$LABEL" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
             s="$KEYS/standing/cloud-keys-$LABEL.json"
             rm -f "$s"
             if held cloud_key_list; then

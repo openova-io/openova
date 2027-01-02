@@ -4048,6 +4048,12 @@ STUB
   ends() { rm -rf "$kd/held"; mkdir -p "$kd/held"; cp "$kd/list" "$kd/store/cloud_key_list"; rm -f "$kd/store/.ended"
     ( export PART='' FLIGHT_RUN=flight-1 LABEL="$1" OWNCI_FLIGHT_STORE="$kd/store" KEYS="$kd/held" RUNNER_TEMP="$kd"; bash --noprofile --norc -eo pipefail -c "$kf" ) >> "$kd/all" 2>&1 && [ -e "$kd/store/.ended" ]; }
   ends envone && cmp -s "$kd/list" "$kd/held/standing/cloud-keys-envone.json" && [ "$(stat -c %a "$kd/held/standing" "$kd/held/standing/cloud-keys-envone.json" | paste -sd' ' -)" = '700 600' ] || u="$u end"
+  # The job played again, when the store is gone: the kept list stays. An installation without a list leaves none of before.
+  ( export PART='' FLIGHT_RUN=flight-1 LABEL=envone OWNCI_FLIGHT_STORE="$kd/gone" KEYS="$kd/held" RUNNER_TEMP="$kd"; bash --noprofile --norc -eo pipefail -c "$kf" ) >> "$kd/all" 2>&1
+  cmp -s "$kd/list" "$kd/held/standing/cloud-keys-envone.json" || u="$u end-again"
+  rm -f "$kd/store/cloud_key_list"
+  ( export PART='' FLIGHT_RUN=flight-1 LABEL=envone OWNCI_FLIGHT_STORE="$kd/store" KEYS="$kd/held" RUNNER_TEMP="$kd"; bash --noprofile --norc -eo pipefail -c "$kf" ) >> "$kd/all" 2>&1
+  [ ! -e "$kd/held/standing/cloud-keys-envone.json" ] || u="$u end-of-before"
   ends ../x && [ ! -e "$kd/held/standing" ] || u="$u label"
   [ -z "$u" ]; ok $? "cloud keys: a flight reads before the cutover begins, a run reads and keeps, and the end of the flight leaves the list to the gate of the standing installation under its own name$u"
 
