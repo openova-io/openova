@@ -550,7 +550,7 @@ jobs:
         ports:
           - 5432:5432
     env:
-      # The tests start the document database inside their own process, on this
+      # The tests build and start the document database beside them, on this
       # PostgreSQL, and skip without the variable.
       RECORD_OVERLAP_TEST_DSN: postgres://overlap:overlap@localhost:5432/overlap_test?sslmode=disable
     steps:
@@ -567,7 +567,8 @@ jobs:
         working-directory: tests/record-overlap
         run: |
           set +e
-          # Seven to ten minutes on a busy machine; a test that hangs is ended and named.
+          # Six minutes measured, and up to twice that on a busy machine; a test
+          # that hangs is ended and named.
           go test -race -count=1 -timeout 18m -v ./... 2>&1 | tee /tmp/out.txt
           rc=${PIPESTATUS[0]}
           set -e

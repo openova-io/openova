@@ -41,7 +41,6 @@ type stage struct {
 func newStage(t *testing.T) *stage {
 	t.Helper()
 	name := newDatabase(t)
-	t.Setenv(storetest.DatabaseURL, os.Getenv(dsnVariable))
 	address := storetest.Database(t)
 	written := store.New(client, name)
 	return &stage{t: t, name: name, docs: client.Database(name), written: written, store: written.Organizations(&sentTypes{}),
