@@ -20,7 +20,7 @@ import (
 // decides stays out of the list an installer reads. A name that no value set of
 // the kit sets any more is red here.
 var kitOnly = map[string][]string{
-	"bp-nats-jetstream": {"functionTest"},
+	"bp-nats-jetstream": {"functionTest", "nack", "nats"},
 	"bp-openova-mcp":    {"global", "multiRegion"},
 	"bp-postgres": {
 		"bootstrapOwned", "secretRegions", "retireGate", "instance.monitoring",

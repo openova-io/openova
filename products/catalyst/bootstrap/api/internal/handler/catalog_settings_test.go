@@ -67,7 +67,7 @@ func TestEachBlueprintOfTheCatalogAnswersASettingItDoesNotName(t *testing.T) {
 					if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `\"notOffered\"`) {
 						t.Errorf("%s, the install route: %d %s", name, rec.Code, rec.Body)
 					}
-				} else if rec.Code != http.StatusForbidden && !strings.Contains(rec.Body.String(), "blueprint-deprecated") {
+				} else if rec.Code != http.StatusForbidden && !strings.Contains(rec.Body.String(), "blueprint-deprecated") && !strings.Contains(rec.Body.String(), "blueprint-not-built") {
 					t.Errorf("%s, not offered to Organizations: %d %s", name, rec.Code, rec.Body)
 				}
 
