@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -163,6 +164,31 @@ type watchRules struct {
 	// platform changes by itself: whole ones, such as the volumes attached to a
 	// node, or only the items of a list it writes, such as its route to each node.
 	MovesByItself map[string]map[string]itemRule `json:"movesByItself"`
+}
+
+// known refuses a name the provider does not have, which would compare nothing.
+func (r watchRules) known(kinds map[string]block) error {
+	names := map[string][]string{}
+	for kind, also := range r.AlsoCompared {
+		names[kind] = append(names[kind], also...)
+	}
+	for kind, moves := range r.MovesByItself {
+		names[kind] = append(names[kind], slices.Collect(maps.Keys(moves))...)
+	}
+	for _, kind := range slices.Sorted(maps.Keys(names)) {
+		b, ok := kinds[kind]
+		if !ok {
+			continue // a module need not have every provider of its pack
+		}
+		slices.Sort(names[kind])
+		for _, name := range names[kind] {
+			_, attribute := b.Attributes[name]
+			if _, inner := b.Blocks[name]; !attribute && !inner {
+				return fmt.Errorf("spec.watch of the pack names the attribute %q of %s, which its provider does not have", name, kind)
+			}
+		}
+	}
+	return nil
 }
 
 // itemRule tells the items of a list that the platform writes: for each field of
@@ -319,6 +345,9 @@ func textOf(v interface{}) string {
 // made with key, which nobody has who cannot read the state: of a plain hash a
 // reader of the record could find a short value by trying.
 func fingerprints(ds []drifted, kinds map[string]block, rules watchRules, key []byte) ([]fingerprint, error) {
+	if err := rules.known(kinds); err != nil {
+		return nil, err
+	}
 	var out []fingerprint
 	for _, d := range ds {
 		f := fingerprint{address: d.address, kept: d.kept, prints: map[string]string{}}

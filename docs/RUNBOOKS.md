@@ -2433,7 +2433,7 @@ Do not delete the entry of a cloud that is still in the list: that also deletes 
 
 **`CloudNotKnown`: for four hours the Sovereign could not say whether that cloud differs.** `reason` says why: a key that the cloud refuses, a state that another program wrote during the plan, a state that the Sovereign has not taken over, or a last plan older than nine hours. For the last one read the last Job of the CronJob. Not known never counts as no change.
 
-A cloud that leaves the Sovereign's list of clouds keeps its entry: `reason` and `leftAt` say since when nobody watches it, and `lastDifference` what was last seen there. If the list lost it by mistake, put it back; the next run plans it and begins a new watch. If the cloud was given up on purpose, delete its key of the record with the `patch` command above, and the alert ends.
+A cloud that leaves the Sovereign's list of clouds keeps its entry: `reason` and `leftAt` say since when nobody watches it, and `lastDifference` what was last seen there. If the list lost it by mistake, put it back; the next run plans it and begins a new watch. If the cloud was given up on purpose, delete its key of the record, and the alert ends: `kubectl -n catalyst patch configmap cloud-watch --type merge -p '{"data":{"<name of the cloud>":null}}'`.
 
 What the watch does not tell:
 

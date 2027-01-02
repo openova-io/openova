@@ -32,7 +32,8 @@ function Stood({ stood }: { stood: readonly CloudStood[] }) {
     <>
       <p>
         These resources stood otherwise at the cloud than after the last apply. Some are the Sovereign&apos;s own, such as a
-        rule made after its firewall. Look for one you do not expect; only what changes after this is named as a difference.
+        rule made after its firewall. Compare each firewall and route table listed here with the cloud itself once: a port
+        opened before the watch began does not show. Only what changes after this is named as a difference.
       </p>
       <ul className="mt-1 list-disc space-y-1 pl-5">
         {stood.map((s) => (

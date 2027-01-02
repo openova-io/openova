@@ -433,13 +433,17 @@ func TestFingerprints(t *testing.T) {
 }
 
 // The attributes a pack names exist in no fixture alone: every pack that stands
-// for a cloud whose machines can be stopped compares their state.
+// for a cloud whose machines can be stopped compares their state, and every one whose provider
+// lets no module set the rules of a firewall or the routes of a network, those.
 func TestThePacksRulesAreRead(t *testing.T) {
-	for provider, want := range map[string][2]string{"aws": {"aws_instance", "instance_state"}, "huawei": {"huaweicloud_compute_instance", "status"}, "hetzner": {"hcloud_server", "status"}} {
-		r, err := packRules(filepath.Join(repoRoot, "infra", "providers", provider))
+	for _, want := range [][3]string{
+		{"aws_instance", "instance_state", "aws"}, {"hcloud_server", "status", "hetzner"}, {"huaweicloud_compute_instance", "status", "huawei"},
+		{"huaweicloud_networking_secgroup", "rules", "huawei"}, {"huaweicloud_vpc", "routes", "huawei"},
+	} {
+		r, err := packRules(filepath.Join(repoRoot, "infra", "providers", want[2]))
 		must(t, err)
 		if !slices.Contains(r.AlsoCompared[want[0]], want[1]) {
-			t.Errorf("%s: %+v", provider, r)
+			t.Errorf("%v: %+v", want, r)
 		}
 	}
 	if r, err := packRules(t.TempDir()); err != nil || r.AlsoCompared != nil {
