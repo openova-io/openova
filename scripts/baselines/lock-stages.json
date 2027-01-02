@@ -7,7 +7,7 @@
     "environments": "audit",
     "flux": "audit",
     "infrastructure": "audit",
-    "machine-ops": "audit",
+    "machine-ops": "deny",
     "organizations": "audit",
     "policy": "deny",
     "topology": "audit"
