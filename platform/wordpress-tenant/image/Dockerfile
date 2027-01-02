@@ -1,6 +1,6 @@
 # bp-wordpress-tenant runtime image — official WordPress + PostgreSQL PHP driver.
 #
-# WHY THIS IMAGE EXISTS (#4152, root-caused live on omantel.biz / kom4dc):
+# WHY THIS IMAGE EXISTS (#4152, root-caused live):
 # bp-wordpress-tenant runs WordPress against bp-cnpg PostgreSQL (ticket #800),
 # NOT MySQL. The pg4wp drop-in (wp-content/db.php) sets DB_DRIVER='pgsql' and
 # talks to Postgres via PHP's `pdo_pgsql` / `pgsql` extensions. The official
@@ -21,7 +21,7 @@
 # Built + published to ghcr.io/openova-io/openova/wordpress-tenant-pg by
 # .github/workflows/build-bp-wordpress-tenant-pg.yaml on every push touching
 # platform/wordpress-tenant/image/**. On a Sovereign the containerd registry
-# mirror rewrites ghcr.io -> harbor.openova.io/proxy-ghcr transparently, so the
+# mirror sends ghcr.io to the registry it is set to, transparently, so the
 # chart references the full ghcr path verbatim (NOT via global.imageRegistry —
 # see _helpers.tpl bp-wordpress-tenant.wordpressImage host-qualified skip).
 FROM wordpress:6-php8.3-apache
@@ -52,7 +52,7 @@ RUN php -m | grep -E 'pdo_pgsql|^pgsql$'
 # artifacts over the wire AT INSTALL TIME — from `github.com` and
 # `downloads.wordpress.org`. That directly contradicts Pillar 5: cutover
 # step-08 (`egress-block-test`) holds a deny-egress NetworkPolicy against
-# `github.com`, `ghcr.io` and `harbor.openova.io` for 10 minutes and requires
+# `github.com`, `ghcr.io` and the parent's registry for 10 minutes and requires
 # the cluster to reconcile green through it. A customer Application that
 # reaches GitHub to install cannot exist on a sovereign Sovereign. Live
 # symptom before the fix: the `oidc-config` Job CrashLoopBackOff on
@@ -86,7 +86,7 @@ RUN php -m | grep -E 'pdo_pgsql|^pgsql$'
 #     by sha256. The GitHub tag archive is the composer SOURCE tree: it has no
 #     `vendor/`, so `bootstrap()`'s `require vendor/autoload.php` fataled on
 #     every `wp plugin activate`, the oidc-config hook (which never fails the
-#     release) swallowed it, and wp-admin offered no SSO at all (hw307 walk,
+#     release) swallowed it, and wp-admin offered no SSO at all (seen live,
 #     Refs #7067). The release zip extracts to
 #     `daggerhart-openid-connect-generic/` (the wordpress.org slug).
 #   - The plugin is baked under the BARE `openid-connect-generic` slug because
