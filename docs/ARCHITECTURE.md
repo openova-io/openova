@@ -321,7 +321,7 @@ Every name is a **composition of typed dimensions** — never free-text, never d
 
 ### §4.1 Dimensions
 
-**Provider** (2-char/1-char): `hz/h` Hetzner · `hw/w` Huawei · `oci/o` OCI · `aws/a` AWS · `gcp/g` GCP · `az/z` Azure · `ct/c` Contabo.
+**Provider** (2-char/1-char): `hz/h` Hetzner · `hw/w` Huawei · `oci/o` OCI · `aws/a` AWS · `gcp/g` GCP · `az/z` Azure · `ct/c` Contabo · `gs/s` a given server.
 
 **Region** (provider-scoped). Hetzner examples: `fsn/f` Falkenstein · `nbg/n` Nuremberg · `hel/l` Helsinki · `ash/a` Ashburn · `hil/i` Hillsboro · `sin/s` Singapore. (`h` reserved for Hetzner provider.) Huawei: `apse/p`, `cnn/c`, `las/q`, `mer/r`. OCI: `dxb/x`, `fra/r`, `sg/g`, `iad/d`, `syd/y`.
 
