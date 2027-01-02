@@ -34,6 +34,9 @@
 #         topology:
 #           supported: [singleton]
 #           default: singleton
+#         configSchema:
+#           type: object
+#           description: The chart offers no setting.
 #
 # repository   without a tag and a digest; its last path element is the name of
 #              the chart and of the Blueprint. The name stands in no other entry
@@ -44,6 +47,7 @@
 # images       each image under ghcr.io/openova-io/ that the chart names, and no
 #              other; images: [] for a chart that names none.
 # blueprint    as a blueprint.yaml, without spec.version and spec.source, which
-#              the fields above give.
+#              the fields above give. Its configSchema names every setting it
+#              offers (tools/guards/cmd/blueprint-settings).
 schema: openova.io/catalog-external/v1
 entries: []

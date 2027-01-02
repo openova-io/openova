@@ -12,6 +12,210 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      crossRegion:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          regionLocal:
+            type: boolean
+          role:
+            type: string
+          peerClusters:
+            type: array
+            items:
+              type: string
+      secretRegions:
+        type: object
+        properties:
+          selfRegion:
+            type: string
+          regions:
+            type: string
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      gateway:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          host:
+            type: string
+          backendService:
+            type: string
+      sso:
+        type: object
+        properties:
+          mountedCopy:
+            type: boolean
+          skipExternalSecret:
+            type: boolean
+          enabled:
+            type: boolean
+          sovereignFqdn:
+            type: string
+      postgres:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          cluster:
+            type: object
+            properties:
+              instances:
+                type: integer
+              storageClass:
+                type: string
+              enabled:
+                type: boolean
+          databaseSecretSync:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+      objectStorage:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          useExistingSecret:
+            type: boolean
+          credentialsSecretName:
+            type: string
+          s3:
+            type: object
+            properties:
+              accessKey:
+                type: string
+              secretKey:
+                type: string
+      registryProjects:
+        type: object
+        properties:
+          proxyProjectsJSON:
+            type: string
+          paths:
+            type: object
+            properties:
+              charts:
+                type: string
+              release:
+                type: string
+              providerPacks:
+                type: string
+              tofuProviders:
+                type: string
+              nodeArtifacts:
+                type: string
+          xpkgPath:
+            type: string
+          vulnDBPath:
+            type: string
+          origin:
+            type: object
+            properties:
+              host:
+                type: string
+              scheme:
+                type: string
+      pullRobot:
+        type: object
+        properties:
+          host:
+            type: string
+          originHost:
+            type: string
+          consume:
+            type: string
+          secretName:
+            type: string
+          regionKey:
+            type: string
+      harbor:
+        type: object
+        properties:
+          externalURL:
+            type: string
+          redis:
+            type: object
+            properties:
+              type:
+                type: string
+              external:
+                type: object
+                properties:
+                  addr:
+                    type: string
+          database:
+            type: object
+            properties:
+              external:
+                type: object
+                properties:
+                  host:
+                    type: string
+                  existingSecret:
+                    type: string
+          persistence:
+            type: object
+            properties:
+              imageChartStorage:
+                type: object
+                properties:
+                  disableredirect:
+                    type: boolean
+                  type:
+                    type: string
+                  s3:
+                    type: object
+                    properties:
+                      existingSecret:
+                        type: string
+                      v4auth:
+                        type: boolean
+                      secure:
+                        type: boolean
+                      storageclass:
+                        type: string
+                      rootdirectory:
+                        type: string
+                      bucket:
+                        type: string
+                      region:
+                        type: string
+                      regionendpoint:
+                        type: string
   placementSchema:
     modes: [singleton, active-hot-standby]
     default: singleton

@@ -29,6 +29,15 @@ spec:
     isolationLevel: namespace
   depends:
     - blueprint: bp-seaweedfs
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
   manifests:
     chart: bp-object-bucket
   topology:

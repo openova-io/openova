@@ -14,6 +14,45 @@ spec:
   owner:
     team: platform
     contact: platform@openova.io
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      enabled:
+        type: boolean
+      image:
+        type: string
+      runner:
+        type: object
+        properties:
+          image:
+            type: string
+      evidence:
+        type: object
+        properties:
+          endpoint:
+            type: string
+          region:
+            type: string
+          bucket:
+            type: string
+          binding:
+            type: string
+      vulnerabilityDb:
+        type: object
+        properties:
+          repository:
+            type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
   manifests:
     chart: ./chart
   topology:

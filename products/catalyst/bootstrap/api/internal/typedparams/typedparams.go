@@ -72,7 +72,7 @@ func (b Blueprint) unnamed(name string, typed interface{}, standing *unstructure
 	}
 	schema, _ := b.ConfigSchema.(map[string]interface{})
 	var refused []string
-	for _, path := range validate.Unnamed(schema, b.Visibility, typed) {
+	for _, path := range validate.Unnamed(schema, typed) {
 		if !validate.Unchanged(before, typed, path) {
 			refused = append(refused, path)
 		}

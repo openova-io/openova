@@ -12,6 +12,58 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          imageRegistry:
+            type: string
+      access:
+        type: object
+        properties:
+          sovereignFQDN:
+            type: string
+          regionID:
+            type: string
+          crossRegion:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              regions:
+                type: string
+              role:
+                type: string
+              writerRegion:
+                type: string
+              peerClusters:
+                type: array
+                items:
+                  type: string
+          session:
+            type: object
+            properties:
+              admissionPolicy:
+                type: boolean
+              basePolicy:
+                type: boolean
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
   placementSchema:
     modes: [single-region, active-hot-standby]
     default: single-region

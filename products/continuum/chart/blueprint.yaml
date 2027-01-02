@@ -25,6 +25,13 @@ spec:
   configSchema:
     type: object
     properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          imageRegistry:
+            type: string
       continuum:
         type: object
         properties:
@@ -48,6 +55,9 @@ spec:
                 type: string
               tokenSecret:
                 type: object
+                properties:
+                  name: {type: string}
+                  key: {type: string}
           replicas:
             type: integer
             default: 1

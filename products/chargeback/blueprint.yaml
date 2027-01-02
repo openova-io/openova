@@ -28,6 +28,108 @@ spec:
   owner:
     team: platform
     contact: platform@openova.io
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          imageRegistry:
+            type: string
+      sovereignFqdn:
+        type: string
+      multiRegion:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          peerClusters:
+            type: array
+            items:
+              type: string
+      cnpg:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          cluster:
+            type: object
+            properties:
+              instances:
+                type: integer
+              affinity:
+                type: object
+                properties:
+                  topologyKey:
+                    type: string
+      forwardAuth:
+        type: object
+        properties:
+          header:
+            type: string
+      httpRoute:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      adapter:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          billingHook:
+            type: object
+            properties:
+              walletProvider:
+                type: string
+              url:
+                type: string
+      docrender:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      enforcement:
+        type: object
+        properties:
+          transport:
+            type: string
+      nats:
+        type: object
+        properties:
+          url:
+            type: string
+      smtp:
+        type: object
+        properties:
+          existingSecret:
+            type: string
+      config:
+        type: object
+        properties:
+          operatorEmails:
+            type: string
+          profile:
+            type: string
+          cloudApiEndpointTemplate:
+            type: string
+          cloudApiInsecureTls:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region

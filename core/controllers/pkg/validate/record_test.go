@@ -107,15 +107,15 @@ func TestPlatformLeaves(t *testing.T) {
 		"sites":    []interface{}{map[string]interface{}{"name": "mine"}, map[string]interface{}{"name": "mine", "extra": "platform"}},
 		"keycloak": map[string]interface{}{"realmURL": "platform", "clientID": "platform"},
 	}
-	got := PlatformLeaves("web", schema, VisibilityListed, params)
+	got := PlatformLeaves("web", schema, params)
 	if p := paths(got); p != "bindings[0] gateway.host gateway.hosts keycloak.clientID keycloak.realmURL sites[1]" {
 		t.Errorf("platform leaves %s", p)
 	}
-	if l := PlatformLeaves("web", schema, "unlisted", map[string]interface{}{"title": "mine"}); l != nil {
+	if l := PlatformLeaves("web", schema, map[string]interface{}{"title": "mine"}); l != nil {
 		t.Errorf("a named parameter is the platform's: %v", l)
 	}
-	if l := PlatformLeaves("web", nil, "unlisted", params); l != nil {
-		t.Errorf("a Blueprint without a schema that is not listed names nothing: %v", l)
+	if l := PlatformLeaves("web", nil, params); len(l) != len(Leaves("web", params)) {
+		t.Errorf("a Blueprint without a schema names nothing: %v", l)
 	}
 }
 

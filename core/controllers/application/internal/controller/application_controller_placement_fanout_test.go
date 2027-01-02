@@ -63,8 +63,9 @@ func makeBlueprintNoTopology(name, version, capability string) *unstructured.Uns
 	u.SetName(name)
 	u.SetGeneration(1)
 	spec := map[string]interface{}{
-		"version": version,
-		"card":    map[string]interface{}{"title": name},
+		"version":      version,
+		"card":         map[string]interface{}{"title": name},
+		"configSchema": anySetting(),
 		"manifests": map[string]interface{}{
 			"chart": name,
 			"source": map[string]interface{}{
@@ -203,7 +204,7 @@ func TestReconcile_TargetsDriveFanout_SingletonSingleTarget(t *testing.T) {
 // The singleton/active topology fan-out path must pass the Application's
 // per-Org spec.parameters THROUGH into the rendered HelmRelease spec.values
 // (merged over the Blueprint manifests.values), exactly as the non-fanout
-// per-region path does (mergeMaps(bpManifestsValues, spec.Parameters)). Before
+// per-region path does (validate.Merge(bpManifestsValues, spec.Parameters)). Before
 // the fix the FanoutInputs literal omitted Values:, so the fan-out HR rendered
 // with chart DEFAULTS only — per-Org httpRoute.hostnames + sovereignFqdn
 // dropped and the bp-oidc-gate SSO companion failed closed on a fresh Org (the

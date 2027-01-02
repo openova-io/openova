@@ -22,6 +22,16 @@ spec:
   configSchema:
     type: object
     properties:
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
       enabled:
         type: boolean
         default: true
@@ -52,6 +62,7 @@ spec:
                 type: integer
             apiserverWebhookSelector:
               type: object
+              x-catalyst-open-keys: "a label selector, whose keys are the labels of other objects"
               description: Optional matchLabels narrowing the apiserver-webhook-ingress CNP to just the webhook pods (default — every pod in the namespace on the named ports).
               additionalProperties:
                 type: string

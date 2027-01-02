@@ -229,7 +229,7 @@ func TestOrigin_ACommittedReleaseIsNoProof(t *testing.T) {
 		wantRefused(t, r, reason, "bp-wordpress-tenant")
 		// The way out named is one that works: a value saved again in the
 		// console stays what the file held already and is not recorded.
-		if _, _, msg := readPhaseAndReason(t, readApp(t, r, "acme", "web")); !strings.Contains(msg, "take them out of the Application's file") && !strings.Contains(msg, "remove this Application and ask the sovereign-admin") {
+		if _, _, msg := readPhaseAndReason(t, readApp(t, r, "acme", "web")); !strings.Contains(msg, "give a value that was changed the one it had before") && !strings.Contains(msg, "remove this Application and ask the sovereign-admin") {
 			t.Errorf("%s: the way out is %q", reason, msg)
 		}
 		if len(fg.commits) != commits {

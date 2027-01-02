@@ -25,6 +25,14 @@ spec:
   configSchema:
     type: object
     properties:
+      cluster-autoscaler:
+        type: object
+        properties:
+          autoDiscovery:
+            type: object
+            properties:
+              clusterName:
+                type: string
       enabled:
         type: boolean
         default: false

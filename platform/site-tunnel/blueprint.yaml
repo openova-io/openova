@@ -16,7 +16,45 @@ spec:
     contact: platform@openova.io
   configSchema:
     type: object
-    properties: {}
+    properties: 
+      enabled:
+        type: boolean
+      tunnel:
+        type: array
+        items:
+          type: object
+          properties:
+            nodeAddress:
+              type: string
+            tunnelAddress:
+              type: string
+            listenPort:
+              type: integer
+            mtu:
+              type: integer
+            routeMTU:
+              type: integer
+            peers:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  publicKey:
+                    type: string
+                  endpoint:
+                    type: string
+                  nodeCIDR:
+                    type: string
+                  podCIDR:
+                    type: string
+                  tunnelAddress:
+                    type: string
+                  gatewayAddress:
+                    type: string
+                  keepalive:
+                    type: integer
   placementSchema:
     modes: [single-region, active-active]
     default: active-active           # one end of the link in each region of a pair; nothing for one provider
