@@ -168,7 +168,13 @@ seaweedfs:
         # write (openbao raft snapshots + all object storage) failed with
         # "AssignVolume: DeadlineExceeded". An explicit ceiling lets the master
         # grow volumes as data arrives (still disk-capped by minFreeSpacePercent).
-        maxVolumes: 10
+        # Each bucket takes one place at its first write and one more for each
+        # 30 GB. A place costs no disk until it is written. Three servers with
+        # 100 places each: the kit's own buckets take about 20, an Organization
+        # with an agent runtime, one website and one workflow engine takes 3
+        # (one archive for each database), so 300 places hold 80 such
+        # Organizations with 40 places to spare.
+        maxVolumes: 100
     # logs.type=emptyDir (#3579) — see master.logs note; baseline
     # PodSecurity in the host rtz ns forbids hostPath.
     logs:

@@ -20,6 +20,7 @@ answers for each entry in it whose Context is gone (objectBucket.gone):
   object lock is never deleted here: it stays in the list.
 - the entry is a second key (bucketOf): the Job deletes that key and its binding, and the entry leaves the
   list. The bucket is the other Context's, which answers for it.
+- the entry is a part of the replicated bucket (ownPrefix): the same. The objects under it are kept.
 
 A failed removal fails the upgrade before the list changes, so the next attempt, which kit slot 63
 makes without an end (upgrade.remediation.retries -1), renders it again. helm template has no cluster:

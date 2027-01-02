@@ -81,6 +81,12 @@ spec:
         # Roll the pod when the database password moves: the static role of
         # one region (SEC-290), an epoch raise of the owner's copy (SEC-213).
         checksum/db-password: {{ (include "bp-wordpress-tenant.dbLogin" . | fromJson).path | sha256sum }}
+        {{- if eq $mediaStore "s3" }}
+        {{- with include "bp-wordpress-tenant.mediaBindingPath" . }}
+        # Roll the pod onto the website's own media key, and onto its next one.
+        checksum/media-key: {{ . | sha256sum }}
+        {{- end }}
+        {{- end }}
     spec:
       serviceAccountName: {{ include "bp-wordpress-tenant.serviceAccountName" . }}
       {{- with .Values.wordpress.image.pullSecrets }}
@@ -651,12 +657,6 @@ spec:
           {{- end }}
         {{- if eq $mediaStore "s3" }}
         - name: media-s3
-          secret:
-            secretName: {{ include "bp-wordpress-tenant.mediaS3SecretName" . }}
-            items:
-              - key: {{ .Values.media.s3.credentials.accessKeyIdKey }}
-                path: access-key-id
-              - key: {{ .Values.media.s3.credentials.secretAccessKeyKey }}
-                path: secret-access-key
+          {{- include "bp-wordpress-tenant.mediaS3Source" . | nindent 10 }}
         {{- end }}
 {{- end }}

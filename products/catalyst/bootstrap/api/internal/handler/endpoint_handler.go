@@ -775,6 +775,16 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	if err := binding.Write(obj.Object, bindings); err != nil {
 		return nil, "", &refError{Status: http.StatusInternalServerError, Code: "create-failed", Message: err.Error()}
 	}
+	requires := func(ctx context.Context, blueprint string) ([]capability.Requirement, error) {
+		m, err := h.resolveBlueprintMeta(ctx, blueprint, "")
+		if err != nil {
+			return nil, err
+		}
+		return m.Requires, nil
+	}
+	if r := backupOrders(ctx, h, client, d).With(ctx, bpDoc.Requires, requires, obj, backing...); r != nil {
+		return nil, "", &refError{Status: r.Status, Code: r.Code, Message: r.Message}
+	}
 	binding.StampVersion(obj, refs.BlueprintVersion, bpDoc.Version) // the Blueprint CR's own spec.version (validateInstallRefs), else the catalog projection
 	// spec.dependsOn: the backing services above and the other products of the
 	// Organization that the Blueprint's card depends on.

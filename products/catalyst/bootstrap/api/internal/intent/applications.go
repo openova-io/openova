@@ -321,13 +321,12 @@ func asStored(v, stored interface{}, given map[string]string) interface{} {
 		if p, seen := given[t]; seen {
 			return p
 		}
-		capability, pending := pendingCapability(t)
-		if !pending {
+		if _, pending := pendingCapability(t); !pending {
 			return t
 		}
 		s, _ := stored.(string)
 		n, ok := pathEpoch(s)
-		if !ok || s != strings.TrimSuffix(t, PendingEpoch(capability))+"e"+strconv.Itoa(n) {
+		if !ok || s != pendingStem(t)+"e"+strconv.Itoa(n) {
 			return t
 		}
 		given[t] = s
@@ -480,7 +479,8 @@ func UpdateApplication(ctx context.Context, d Deps, org, name, ifMatch string, m
 		var before []pathUse
 		obj, sha, err := editFile(ctx, d, org, name, func(u *unstructured.Unstructured) error {
 			before = contextPaths(u)
-			if err := mutate(u); err != nil || len(edits) == 0 {
+			// Without the mark no epoch is given out; a Context the update writes is then refused below.
+			if err := mutate(u); err != nil || readErr != nil {
 				return err
 			}
 			u.Object = ep.assign(u.Object).(map[string]interface{})

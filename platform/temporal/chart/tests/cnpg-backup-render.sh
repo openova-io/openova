@@ -15,6 +15,7 @@
 #      (some S3-compatible stores refuse the checksum a newer client adds), and its
 #      image names one version, never a floating tag. Its instances wait for the
 #      login of the store: one that starts before it never archives.
+#   6. The values at the place before decision record 0083 hold; the block backup wins.
 #
 # Usage: bash tests/cnpg-backup-render.sh [CHART_DIR]   (helm 3, yq v4)
 export KUBECONFIG=/dev/null LC_ALL=C
@@ -30,7 +31,7 @@ FAIL=0
 fail() { echo "FAIL: $*" >&2; FAIL=1; }
 pass() { echo "PASS: $*"; }
 
-P=catalystOverlay.cnpg.backup
+P=backup
 BASE=(--namespace probe-ns --api-versions postgresql.cnpg.io/v1 --set catalystOverlay.cnpg.enabled=true)
 BUCKET=(--set "$P.objectStore.bucket=probe-bucket")
 ENDPOINT=(--set "$P.objectStore.endpoint=https://objects.example.test")
@@ -74,6 +75,24 @@ if render "${BUCKET[@]}" "${ENDPOINT[@]}" > /dev/null 2> "$TMP/err" || ! grep -q
   fail "a bucket without a region is not refused by name"; else pass "a bucket without a region is refused"; fi
 if render "${BUCKET[@]}" "${REGION[@]}" > /dev/null 2> "$TMP/err" || ! grep -q "$P.objectStore.endpoint is required" "$TMP/err"; then
   fail "a bucket without an endpoint is not refused by name"; else pass "a bucket without an endpoint is refused"; fi
+
+# The place of the block before decision record 0083: what an owner set there holds.
+old=catalystOverlay.cnpg.backup
+render --set "$old.objectStore.bucket=own-bucket" --set "$old.objectStore.endpoint=https://own.example.test" --set "$old.region=own-region" \
+  --set "$old.objectStore.secretName=own-login" --set "$old.retentionPolicy=90d" --set "$old.schedule=0 0 4 * * *" > "$TMP/old.yaml"
+render "${BUCKET[@]}" "${ENDPOINT[@]}" "${REGION[@]}" --set "$P.retentionPolicy=7d" \
+  --set "$old.objectStore.bucket=own-bucket" --set "$old.region=own-region" --set "$old.retentionPolicy=90d" > "$TMP/both.yaml"
+spec='[.barmanObjectStore.destinationPath, .barmanObjectStore.endpointURL, .barmanObjectStore.s3Credentials.accessKeyId.name, .retentionPolicy] | join(" ")'
+while read -r name ns; do
+  got="$(q "$CLUSTERS | select(.metadata.name == \"$name\") | .spec.backup | $spec" "$TMP/old.yaml") $(q "select(.kind == \"ScheduledBackup\" and .spec.cluster.name == \"$name\") | .spec.schedule" "$TMP/old.yaml")"
+  if [ "$got" = "s3://own-bucket/database/own-region/$ns https://own.example.test own-login 90d 0 0 4 * * *" ]; then
+    pass "$name: the values at $old hold"; else fail "$name: the values at $old give '$got'"; fi
+  got="$(q "$CLUSTERS | select(.metadata.name == \"$name\") | .spec.backup | $spec" "$TMP/both.yaml")"
+  if [ "$got" = "s3://probe-bucket/database/probe-region/$ns https://objects.example.test object-storage 7d" ]; then
+    pass "$name: $P wins over $old"; else fail "$name: with both places the backup is '$got'"; fi
+done < "$TMP/names"
+if render --set "$old.objectStore.bucket=own-bucket" --set "$old.objectStore.endpoint=https://own.example.test" > /dev/null 2> "$TMP/err" || ! grep -q "$P.region is required" "$TMP/err"; then
+  fail "a bucket at $old without a region is not refused"; else pass "a bucket at $old without a region is refused"; fi
 
 # A copy of the chart in which each read of the cluster is a value and the time is
 # a random word: helm template has no cluster, and two names of one second are equal.

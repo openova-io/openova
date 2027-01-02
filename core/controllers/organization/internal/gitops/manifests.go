@@ -910,7 +910,7 @@ var platformStack = []platformStackWorkload{
 		Containers: []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
 	},
 	{
-		Name: "bp-agenity-0", Release: "bp-agenity",
+		Name: "bp-agenity-0", Release: AgentWorkspaceName,
 		Source: "products/agenity/chart/values.yaml resources (chepherd) and toolIdentity.resources (tool-identity, rendered under openovaMCP.enabled); " +
 			"workspace-home and tool-identity-init are unsized in templates/statefulset.yaml and take the LimitRange defaults",
 		Containers: []containerShape{
@@ -921,7 +921,7 @@ var platformStack = []platformStackWorkload{
 		Inits:   []containerShape{{}, {}}, // workspace-home, tool-identity-init → LimitRange defaults of the plan
 	},
 	{
-		Name: "oidc-gate-agenity-<slug>", Release: "bp-agenity",
+		Name: "oidc-gate-agenity-<slug>", Release: AgentWorkspaceName,
 		Source:     "products/agenity/chart/values.yaml oidcGate.resources",
 		Surge:      true,
 		Containers: []containerShape{{RequestsCPU: "50m", RequestsMemory: "64Mi", LimitsCPU: "50m", LimitsMemory: "64Mi"}},
@@ -3354,6 +3354,8 @@ func Render(in Inputs) (map[string][]byte, error) {
 	files["vcluster/host-apps/"+agentPodWorkspaceDoc] = agentPodWorkspaceTemplate
 	// AIP-620 — the fence of the model trial (see modelTrialFenceTemplate).
 	files["vcluster/host-apps/"+modelTrialFenceDoc] = modelTrialFenceTemplate
+	// SOV-689 — the way from the databases to their backups (see databaseArchiveTemplate).
+	files["vcluster/host-apps/"+databaseArchiveDoc] = databaseArchiveTemplate
 	// SEC-205 — the namespace's External Secrets reader (see esoStoresTemplate).
 	files["vcluster/host-apps/"+esoStoresDoc] = esoStoresTemplate
 	// #4991 — the kubeConfig-targeted apps Kustomization applies INTO the Org
@@ -3376,7 +3378,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// Kustomization's `kustomize build ./vcluster/host-apps` enumerates the CNP
 	// + provisioning RBAC + the fence + the External Secrets reader
 	// deterministically.
-	hostAppsResources := []string{ciliumNetworkPolicyDoc, provisioningRBACDoc, orgFenceDoc, orgFenceAPIDoc, agentPodFenceDoc, agentPodWorkspaceDoc, modelTrialFenceDoc, esoStoresDoc}
+	hostAppsResources := []string{ciliumNetworkPolicyDoc, provisioningRBACDoc, orgFenceDoc, orgFenceAPIDoc, agentPodFenceDoc, agentPodWorkspaceDoc, modelTrialFenceDoc, databaseArchiveDoc, esoStoresDoc}
 	// NET-171 — the fence's exception for the authorization listener of the
 	// open-banking product, only in an Organization that declares the product
 	// (orgFenceAuthzTemplate).

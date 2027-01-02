@@ -32,13 +32,23 @@ const EpochsPath = "intent/binding-epochs.txt"
 // The install route writes it; createFiles replaces it before any file is checked or committed.
 func PendingEpoch(capability string) string { return "e{" + capability + "}" }
 
-// pendingCapability is the capability of a binding path that ends in PendingEpoch.
+// PendingEpochOf is PendingEpoch of one Application: two Applications of one commit that name the same stem get an
+// epoch each, where two equal pending paths are one path.
+func PendingEpochOf(capability, application string) string {
+	return PendingEpoch(capability + "@" + application)
+}
+
+// pendingStem is a pending binding path without its last element.
+func pendingStem(s string) string { return s[:strings.LastIndex(s, "/")+1] }
+
+// pendingCapability is the capability of a binding path that ends in PendingEpoch or PendingEpochOf.
 func pendingCapability(s string) (string, bool) {
 	i := strings.LastIndex(s, "/e{")
 	if !strings.HasPrefix(s, "mounted/data/") || i < 0 || !strings.HasSuffix(s, "}") || i+3 >= len(s)-1 {
 		return "", false
 	}
-	return s[i+3 : len(s)-1], true
+	capability, _, _ := strings.Cut(s[i+3:len(s)-1], "@")
+	return capability, capability != ""
 }
 
 // pathEpoch is the epoch of a binding path that ends in /e<epoch>.
@@ -169,7 +179,7 @@ func (e *epochs) assign(v interface{}) interface{} {
 			return p
 		}
 		e.mark[capability] = max(e.mark[capability], e.anyCap) + 1
-		p := strings.TrimSuffix(t, PendingEpoch(capability)) + "e" + strconv.Itoa(e.mark[capability])
+		p := pendingStem(t) + "e" + strconv.Itoa(e.mark[capability])
 		e.given[t] = p
 		return p
 	}

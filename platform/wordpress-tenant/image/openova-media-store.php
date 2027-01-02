@@ -75,7 +75,8 @@ defined( 'S3_UPLOADS_REGION' ) || define( 'S3_UPLOADS_REGION', $openova_media_en
 defined( 'S3_UPLOADS_KEY' ) || define( 'S3_UPLOADS_KEY', $openova_access_id );
 defined( 'S3_UPLOADS_SECRET' ) || define( 'S3_UPLOADS_SECRET', $openova_access_sk );
 defined( 'S3_UPLOADS_BUCKET_URL' ) || define( 'S3_UPLOADS_BUCKET_URL', WP_CONTENT_URL );
-// The bucket is private; reads go through the read path below.
+// The bucket is private; reads go through the read path below. No request carries this value (see the
+// handler step below); without it the plugin would ask for public-read.
 defined( 'S3_UPLOADS_OBJECT_ACL' ) || define( 'S3_UPLOADS_OBJECT_ACL', 'private' );
 
 add_filter(
@@ -101,6 +102,22 @@ add_filter(
 // resolves the `s3-uploads` command class.
 require_once dirname( $openova_s3_uploads ) . '/vendor/autoload.php';
 require_once $openova_s3_uploads;
+
+// An object is written without an access-control header. The bucket is private, so the header says
+// nothing, and the store takes it only from a key that may administer the access of the bucket. The
+// plugin sets the parameter on every write (the stream wrapper, a multipart upload, a copy and the
+// wp-cli upload); all of them go through this one client.
+\S3_Uploads\Plugin::get_instance()->s3()->getHandlerList()->prependInit(
+	\Aws\Middleware::mapCommand(
+		static function ( $command ) {
+			if ( in_array( $command->getName(), array( 'PutObject', 'CreateMultipartUpload', 'CopyObject' ), true ) ) {
+				unset( $command['ACL'] );
+			}
+			return $command;
+		}
+	),
+	'openova.no-acl'
+);
 
 /**
  * Read path — stream /wp-content/uploads/<key> from the bucket.

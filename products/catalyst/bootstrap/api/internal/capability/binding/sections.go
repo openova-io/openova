@@ -128,17 +128,18 @@ const ApplicationNotWritten = "application-not-written"
 
 // CheckAdd is the check before an add, on the mark the commit will be conditional on: the projection itself, run
 // dry (DryProject, the function WriteSectionsOf writes with). It builds the document each region would hold after
-// the add, apps (the Organization's Applications, read after mark) plus consumer as a commit on mark writes it
+// the add, apps (the Organization's Applications, read after mark) plus added, the consumer first and then the
+// providers made with it, as a commit on mark writes them
 // (Mark.AsCommitted), and answers what the write would answer: 409 shared-instance-full when a Context would be
-// left out, 409 shared-context-refused when the projection does not take the consumer's own Context (Trusted; no
+// left out, 409 shared-context-refused when the projection does not take a Context of added (Trusted; no
 // writer would ever make its binding, and the consumer would wait for it without end), 422 context-refused-by-chart
 // when the chart refuses the document, 503 when the documents cannot be read. A refusal writes nothing. Add
 // commits on exactly mark, so an add of this Organization after the read fails the commit's condition and the add starts again from the read; the one case the dry run cannot hold is a
 // commit by ANOTHER Organization to the shared document between the dry run and the second commit: the record is
 // committed, Project leaves the Context out and the route answers 409 shared-instance-full ("the Organization's
 // file is committed"). idx nil is the index the binary embeds.
-func CheckAdd(ctx context.Context, d intent.Deps, idx capability.Index, org string, mark *intent.Mark, apps []*unstructured.Unstructured, consumer *unstructured.Unstructured) *Refusal {
-	placements, err := SharedPlacements(idx, []*unstructured.Unstructured{consumer})
+func CheckAdd(ctx context.Context, d intent.Deps, idx capability.Index, org string, mark *intent.Mark, apps []*unstructured.Unstructured, added ...*unstructured.Unstructured) *Refusal {
+	placements, err := SharedPlacements(idx, added)
 	if err != nil {
 		return &Refusal{Status: http.StatusInternalServerError, Code: "capability-index-invalid", Message: err.Error()}
 	}
@@ -151,9 +152,17 @@ func CheckAdd(ctx context.Context, d intent.Deps, idx capability.Index, org stri
 	}
 	// The record as the commit writes it: its pending binding path takes the epoch the commit gives it (Trusted
 	// drops a pending path, so the record about to be written would be missing from the document).
-	after := []*unstructured.Unstructured{mark.AsCommitted(consumer)}
+	var after []*unstructured.Unstructured
+	isNew := map[string]bool{}
+	for i, o := range added {
+		// The commit keeps a provider that has its file already (CreateApplicationsAt).
+		if i > 0 && slices.ContainsFunc(apps, func(a *unstructured.Unstructured) bool { return a.GetName() == o.GetName() }) {
+			continue
+		}
+		after, isNew[o.GetName()] = append(after, mark.AsCommitted(o)), true
+	}
 	for _, a := range apps {
-		if a.GetName() != consumer.GetName() { // the record the commit replaces
+		if !isNew[a.GetName()] { // the record the commit replaces
 			after = append(after, a)
 		}
 	}
@@ -169,7 +178,7 @@ func CheckAdd(ctx context.Context, d intent.Deps, idx capability.Index, org stri
 			Message: fmt.Sprintf("the shared release has no room for this add, so this Context is not added and nothing is written: %v", &FullError{Left: left})}
 	}
 	for _, f := range refused {
-		if f.Application == consumer.GetName() {
+		if isNew[f.Application] {
 			return &Refusal{Status: http.StatusConflict, Code: SharedContextRefused,
 				Message: fmt.Sprintf("the binding %s of %s on the shared %s would never be made, so nothing is written: %s", f.Alias, f.Application, f.Implementation, f.Reason)}
 		}
@@ -204,7 +213,7 @@ func AddConsumer(ctx context.Context, deps intent.DepsFunc, d intent.Deps, idx c
 		}
 		// A create that binds a shared implementation finds its Organization alive after the read of its mark, or
 		// writes nothing: a deletion that ran before this read leaves no record behind it.
-		if shared, _ := SharedPlacements(idx, []*unstructured.Unstructured{consumer}); len(shared) > 0 {
+		if shared, _ := SharedPlacements(idx, objs); len(shared) > 0 {
 			st, err := OrgReader(d, org, nil)(ctx)
 			if err != nil {
 				return intent.Outcome{}, err
@@ -229,7 +238,7 @@ func AddConsumer(ctx context.Context, deps intent.DepsFunc, d intent.Deps, idx c
 		if taken {
 			return intent.Outcome{}, collision
 		}
-		if r := CheckAdd(ctx, d, idx, org, mark, apps, consumer); r != nil {
+		if r := CheckAdd(ctx, d, idx, org, mark, apps, objs...); r != nil {
 			return intent.Outcome{}, r
 		}
 		o, err := intent.CreateApplicationsAt(ctx, d, mark, objs, author, via, edits...)
@@ -250,7 +259,7 @@ func AddConsumer(ctx context.Context, deps intent.DepsFunc, d intent.Deps, idx c
 			return o, &Refusal{Status: http.StatusServiceUnavailable, Code: ApplicationNotWritten,
 				Message: "the Organization's repository did not take the commit of the Application, nothing is written; the same request again adds it: " + err.Error()}
 		}
-		if r := WriteSectionsOf(ctx, d, idx, org, consumer, version, o.ChangeID, author); r != nil {
+		if r := WriteSectionsOf(ctx, d, idx, org, objs, version, o.ChangeID, author); r != nil {
 			return o, r
 		}
 		return o, nil
@@ -274,10 +283,10 @@ func otherSettings(name, org string) *Refusal {
 		Message: fmt.Sprintf("an Application %q exists in Org %s with other settings than this request; nothing is written; a change to it goes through the update route (PUT .../applications/%s)", name, org, name)}
 }
 
-// WriteSectionsOf is WriteSections of the shared implementations consumer's bindings name, after the commit
-// that created consumer; idx nil is the index the binary embeds.
-func WriteSectionsOf(ctx context.Context, d intent.Deps, idx capability.Index, org string, consumer *unstructured.Unstructured, version ChartVersion, change string, author gitwrite.Identity) *Refusal {
-	placements, err := SharedPlacements(idx, []*unstructured.Unstructured{consumer})
+// WriteSectionsOf is WriteSections of the shared implementations the bindings of written name, after the commit
+// that wrote those Applications; idx nil is the index the binary embeds.
+func WriteSectionsOf(ctx context.Context, d intent.Deps, idx capability.Index, org string, written []*unstructured.Unstructured, version ChartVersion, change string, author gitwrite.Identity) *Refusal {
+	placements, err := SharedPlacements(idx, written)
 	if err != nil {
 		return &Refusal{Status: http.StatusInternalServerError, Code: "capability-index-invalid", Message: err.Error()}
 	}

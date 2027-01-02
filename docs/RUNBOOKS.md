@@ -1751,7 +1751,9 @@ With one replica each pod delete is an outage of the store. Its length was not m
 
 ### 2.30 A database does not archive
 
-Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still answers, but it cannot be restored to a point after its last archived segment, and PostgreSQL keeps every segment until the volume is full. Act before that.
+Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`, for the databases of the platform and of every Organization. The database still answers, but it cannot be restored to a point after its last archived segment, and PostgreSQL keeps every segment until the volume is full. Act before that.
+
+The alert `DatabaseWithoutBackup` says that no base backup was completed for two days, or never one. `kubectl -n <namespace> get backups` shows a failed one with its reason: go on with step 1. No backup at all and no `spec.backup` in the Cluster: the database has no order for one, §2.53 step 1.
 
 1. Read the reason in the log of the primary (the condition `ContinuousArchiving` of the Cluster gives only an exit status):
    ```
@@ -2501,6 +2503,84 @@ The service never guesses. Where it has a connection to the new database, it doe
 | `is not in the form this release knows` | a later release made this marker. Go back to that release. Never change or delete the table |
 | `the tables are not there` | the marker is there and the records are not. Restore the database; never delete the marker to get the service up, because the documents are an old state from the move on |
 | `is configured in part only` | the environment of the Deployment is not as the chart renders it: reconcile the release |
+
+### 2.53 Bringing an Organization's database back from its backup
+
+Every database of an Organization archives its changes and takes a base backup once a day into a bucket of its own ([ADR-0083](adr/0083-the-platform-orders-the-backup-of-every-database-of-an-organization.md)). This section restores one into a new, empty Cluster beside the running one. Nothing of the running database is changed.
+
+| Database | Release | Cluster | Login |
+|---|---|---|---|
+| An Application's own | the Application's name | as `kubectl -n <namespace> get cluster` lists it | Secret `<release>-backup-store` |
+| The Organization's agent runtime | `bp-kagent` | `bp-kagent-postgres` | Secret `bp-kagent-backup-store` |
+
+1. **Is there a backup?** The Cluster's condition `ContinuousArchiving` is `True` and one backup is completed:
+   ```
+   kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.conditions[?(@.type=="ContinuousArchiving")].status}{"\n"}{.spec.imageName}{"\n"}{.spec.storage.size}{"\n"}'
+   kubectl -n <namespace> get backups
+   ```
+   No `spec.backup` at all: the database has no order. An Application gets one with its next update. Then `kubectl -n <namespace> get application <release> -o yaml` shows the binding `backup` under `spec.parameters.bindings`; its notice says when the bucket lies inside this cluster. Where the Sovereign offers no object storage there is no binding and no backup: the alert `DatabaseWithoutBackup` names the database, an hour after its install and for as long as it has none. The log of the API says it once, at the install or the update (`an Application runs without a binding its Blueprint orders`). Give the Sovereign an object store, then update the Application.
+   A website or a workflow engine whose values named a bucket of their own keeps it: `database.backup` and `catalystOverlay.cnpg.backup` are read on, and the platform orders nothing there.
+2. **Which archive?** One key per life of the database; the value is the `destinationPath`:
+   ```
+   kubectl -n <namespace> get configmap <cluster>-archives -o yaml
+   kubectl -n <namespace> get secret <release>-backup-store -o jsonpath='{.data.endpoint}' | base64 -d
+   ```
+3. **Restore into an empty Cluster.** The image and the size are those of step 1; `database` and `owner` are those of the running Cluster (`spec.bootstrap.initdb`). `targetTime` is optional; without it the restore goes to the last archived change. Never give the restored Cluster a `backup` section with the archive it reads from.
+   ```yaml
+   apiVersion: postgresql.cnpg.io/v1
+   kind: Cluster
+   metadata: {name: <cluster>-restored, namespace: <namespace>}
+   spec:
+     instances: 1
+     imageName: <image>
+     storage: {size: <size>}
+     env:
+       - {name: AWS_REQUEST_CHECKSUM_CALCULATION, value: when_required}
+       - {name: AWS_RESPONSE_CHECKSUM_VALIDATION, value: when_required}
+     bootstrap:
+       recovery:
+         source: archive
+         database: <database>
+         owner: <owner>
+         recoveryTarget: {targetTime: "<YYYY-MM-DD HH:MM:SS+00>"}
+     externalClusters:
+       - name: archive
+         barmanObjectStore:
+           destinationPath: <destinationPath>
+           serverName: <archive>
+           endpointURL: <endpoint>
+           s3Credentials:
+             accessKeyId: {name: <release>-backup-store, key: s3-access-key}
+             secretAccessKey: {name: <release>-backup-store, key: s3-secret-key}
+             region: {name: <release>-backup-store, key: s3-region}
+   ```
+4. **Read a known row** in it, one that you know from before the time you chose: `kubectl -n <namespace> exec <cluster>-restored-1 -c postgres -- psql -d <database> -c "<query>"`. A Cluster that is ready proves nothing about its content.
+5. **Use it or remove it.** To bring single rows back, dump them from the restored Cluster into the running one. Delete the restored Cluster afterwards; its volume goes with it, the archive stays.
+
+A Pod of the restore that cannot reach the store: the policy `allow-database-archive` of the namespace opens the way for Pods with the label `cnpg.io/cluster`. An Application that has been removed: §2.38.
+
+### 2.54 The object store runs out of places
+
+Alert `ObjectStorePlacesLow`: more than four of five places for volumes are taken. When none is left, a new bucket accepts no object, a new database has no backup, and a full volume gets no successor. Reading goes on.
+
+What takes a place: each bucket one at its first write, and one more for each 30 GB. A place costs no disk until it is written.
+
+| What | Places |
+|---|---|
+| The platform's own buckets | about 20 |
+| One Application with a database (its archive) | 1 |
+| An Organization with the agent runtime, one website and one workflow engine | 3 |
+| Shipped: 3 servers with 100 each, or 1 server with 300 on a given machine | 300 |
+
+So the shipped number holds 80 such Organizations and keeps 40 places for their growth. An Organization that installs more databases takes one more for each.
+
+1. **How many are taken?** In Grafana, over the metrics store: `sum(SeaweedFS_volumeServer_volumes{type="volume"})` of `sum(SeaweedFS_volumeServer_max_volumes)`; by bucket: `sum by (collection) (SeaweedFS_volumeServer_volumes)`.
+2. **Is it the number or the disk?** A server takes no new volume either when its disk is nearly full, whatever the number says: `kubectl -n seaweedfs exec seaweedfs-volume-0 -- df -h /data`. A full disk needs a larger disk, not more places.
+3. **Raise the number** in the Sovereign's own Git repository: `SEAWEEDFS_VOLUMES_PER_SERVER` under `spec.postBuild.substitute` of the Kustomization that applies the bootstrap kit (slot 18 reads it; the default is 100, and a value there wins over the one of the provider pack). It counts for each server; `SEAWEEDFS_VOLUME_SERVERS` says how many there are. 200 for three servers doubles the store. The number is never lowered under the places that are taken.
+4. Flux applies it, and the volume servers restart one after another. A bucket whose volume lies on the one that restarts does not answer for that moment; an archive tries again by itself.
+5. **Done** when `sum(SeaweedFS_volumeServer_max_volumes)` shows the new number. The alert ends by itself.
+
+The store was full before anybody looked: the Job that makes the bucket of an Application fails with `the object store has no place for volumes left (SEAWEEDFS_VOLUMES_PER_SERVER)`. Raise the number; the Job tries again by itself, within five minutes.
 
 ## §3 — Blueprint authoring
 

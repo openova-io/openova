@@ -39,6 +39,8 @@ namespace and its pod label, never a namespace as a whole. In, on the filer
 8888 and 18888, under two regions: the filer.sync pods of the peer region's
 SeaweedFS (bp-seaweedfs templates/filer-sync.yaml), by the key
 io.cilium.k8s.policy.cluster. The kubelet probes 8333, 8888, 9333 and 8080.
+The collector of namespace opentelemetry reads the metrics port 9327 (how many
+places for volumes are taken); it serves numbers alone.
 Every other workload reaches its buckets through the S3 gateway, with its own
 key.
 Out: the filer of the peer region's SeaweedFS on 8888 and 18888 (filer.sync);
@@ -66,6 +68,8 @@ ingress:
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs, app.kubernetes.io/component: filer-sync}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "9327", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8333", protocol: TCP}, {port: "8888", protocol: TCP}, {port: "9333", protocol: TCP}, {port: "8080", protocol: TCP}]}]
 egress:

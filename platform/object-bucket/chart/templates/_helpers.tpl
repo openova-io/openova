@@ -47,6 +47,10 @@ Context of the SAME consumer and name (bucketOf is that Context's alias), which 
 writes only the keys that begin with writePrefix. Its elements bucketOf and writePrefix are set on
 such an entry alone, and its identity has a name of its own, a digest of the key, the bucket and the
 prefix, so an entry that names another bucket or prefix gets a new key.
+An entry with replicated: true makes no bucket either: it is the key of the consumer's own part,
+<consumer namespace>/<name>/, of the bucket seaweedfs.replicatedBucket, which bp-seaweedfs makes in every
+region and copies between them. The part is the chart's to name, never the entry's. Its element ownPrefix is
+set on such an entry alone. No second key reads that bucket: bucketOf names a Context that makes its own.
 */ -}}
 {{- define "objectBucket.contexts" -}}
 {{- $out := list }}
@@ -96,7 +100,7 @@ Application's own bucket never lies there, and a backup never in the tier every 
 {{- if hasKey $seen $key }}{{ fail (printf "%s: the Context %s is listed twice" $at $key) }}{{ end }}
 {{- $_ := set $seen $key true }}
 {{- if or (hasKey $e "bucketOf") (hasKey $e "writePrefix") }}
-{{- range $f := (list "versioning" "objectLock" "retentionDays") }}
+{{- range $f := (list "versioning" "objectLock" "retentionDays" "replicated") }}
 {{- if hasKey $e $f }}{{ fail (printf "%s: %s belongs to the Context that makes the bucket, not to a second key with bucketOf" $at $f) }}{{ end }}
 {{- end }}
 {{- $of := toString ($e.bucketOf | default "") }}
@@ -106,6 +110,19 @@ Application's own bucket never lies there, and a backup never in the tier every 
 {{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "bucket" "" "user" "" "versioning" false "objectLock" false "retentionDays" 0 "bucketOf" $of "writePrefix" $prefix) }}
 {{- continue }}
 {{- end }}
+{{- if hasKey $e "replicated" }}
+{{- if not (kindIs "bool" $e.replicated) }}{{ fail (printf "%s: replicated %v is not true or false" $at $e.replicated) }}{{ end }}
+{{- if $e.replicated }}
+{{- range $f := (list "versioning" "objectLock" "retentionDays") }}
+{{- if hasKey $e $f }}{{ fail (printf "%s: %s belongs to a bucket of the consumer's own, not to its part of the replicated bucket" $at $f) }}{{ end }}
+{{- end }}
+{{- if $database }}{{ fail (printf "%s: the backup of a database has a bucket of its own, not a part of the replicated bucket" $at) }}{{ end }}
+{{- $own := printf "%s/replicated" $key }}
+{{- with $consumer.organizationId }}{{ $own = printf "%s/%s" $own (toString .) }}{{ end }}
+{{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "bucket" $.Values.seaweedfs.replicatedBucket "user" (printf "%s-%s" (trunc 54 $name | trimSuffix "-") (sha256sum $own | trunc 8)) "versioning" false "objectLock" false "retentionDays" 0 "ownPrefix" (printf "%s/%s/" $ns $name)) }}
+{{- continue }}
+{{- end }}
+{{- end }}
 {{- $digested := ternary (printf "%s/locked" $key) $key (eq (toString $e.objectLock) "true") }}
 {{- with $consumer.organizationId }}{{ $digested = printf "%s/%s" $digested (toString .) }}{{ end }}
 {{- $bucket := printf "%s-%s" (trunc 54 $name | trimSuffix "-") (sha256sum $digested | trunc 8) }}
@@ -114,7 +131,7 @@ Application's own bucket never lies there, and a backup never in the tier every 
 {{- range $c := $out }}
 {{- if $c.bucketOf }}
 {{- range $t := $out }}
-{{- if and (eq $t.key (printf "%s/%s/%s" $c.namespace $c.name $c.bucketOf)) (not $t.bucketOf) }}{{ $_ := set $c "bucket" $t.bucket }}{{ end }}
+{{- if and (eq $t.key (printf "%s/%s/%s" $c.namespace $c.name $c.bucketOf)) (not $t.bucketOf) (not $t.ownPrefix) }}{{ $_ := set $c "bucket" $t.bucket }}{{ end }}
 {{- end }}
 {{- if not $c.bucket }}{{ fail (printf "bp-object-bucket: the Context %s: no Context %s/%s/%s makes a bucket in this release" $c.key $c.namespace $c.name $c.bucketOf) }}{{ end }}
 {{- $_ := set $c "user" (printf "%s-%s" (trunc 54 $c.name | trimSuffix "-") (sha256sum (printf "%s/%s/%s" $c.key $c.bucket $c.writePrefix) | trunc 8)) }}
@@ -131,8 +148,8 @@ objectBucket.gone: the keys of the list the cluster holds (jobs.yaml) whose Cont
 (identity -> Context), as a JSON list of {raw, old, delete, job, stays}: the entry as the list holds it, the
 entry as the new list holds it, whether its Job deletes the bucket too, whether it has a Job, whether it
 stays in the list. A namespace with a Context of .Values.buckets is the platform's own: no section of an
-Organization ever deletes a bucket of it. A second key (bucketOf) holds no bucket: its Job deletes the key
-and the binding, and it leaves the list.
+Organization ever deletes a bucket of it. A second key (bucketOf) and the key of a part of the replicated
+bucket (ownPrefix) hold no bucket: their Job deletes the key and the binding, and they leave the list.
 */ -}}
 {{- define "objectBucket.gone" -}}
 {{- $root := .root }}
@@ -155,7 +172,7 @@ and the binding, and it leaves the list.
 {{- end }}
 {{- $ns := toString $old.namespace }}
 {{- $removed := and (hasKey $sections $ns) (not (get $sections $ns)) (not (hasKey $own $ns)) }}
-{{- $second := not (empty $old.bucketOf) }}
+{{- $second := or (not (empty $old.bucketOf)) (not (empty $old.ownPrefix)) }}
 {{- $delete := and $removed (not $second) (ne (toString $old.objectLock) "true") }}
 {{- $kept := eq (toString $old.kept) "true" }}
 {{- $_ := set $old "kept" true }}
@@ -241,6 +258,7 @@ spec:
             - {name: VERSIONING, value: {{ $ctx.versioning | toString | quote }}}
             - {name: OBJECT_LOCK, value: {{ $ctx.objectLock | default false | toString | quote }}}
             - {name: WRITE_PREFIX, value: {{ $ctx.writePrefix | default "" | quote }}}
+            - {name: OWN_PREFIX, value: {{ $ctx.ownPrefix | default "" | quote }}}
             - {name: RETENTION_DAYS, value: {{ $ctx.retentionDays | int64 | toString | quote }}}
             - {name: SEAWEEDFS_MASTER, value: {{ $root.Values.seaweedfs.master | quote }}}
             - {name: SEAWEEDFS_FILER, value: {{ $root.Values.seaweedfs.filer | quote }}}
