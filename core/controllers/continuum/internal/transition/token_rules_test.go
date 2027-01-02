@@ -303,6 +303,41 @@ func TestRule_ARegionThatRunsIsTheLastWriter(t *testing.T) {
 	}
 }
 
+// b was named without a token after a, was lost, and showed the file of before
+// when it answered again. Its Flux applies the one that named it next.
+func TestRule_ARegionThatPromotesLateIsTheLastWriter(t *testing.T) {
+	runs := DBStatus{Found: true, Primary: true, RunningPrimary: True}
+	used := runs
+	used.LastPromotionToken = "t1"
+	for name, tc := range map[string]struct {
+		token  string
+		change func(*cell)
+		want   string
+	}{
+		"it runs":                              {"", func(*cell) {}, "b"},
+		"it runs, and not by the token of a":   {"t1", func(*cell) {}, "b"},
+		"it runs by the token of a":            {"t1", func(x *cell) { x.db = used }, "a"},
+		"it does not run":                      {"", func(x *cell) { x.db = naming() }, "a"},
+		"it does not answer":                   {"", func(x *cell) { x.silent = true }, "a"},
+		"it follows a already and is stopping": {"", func(x *cell) { x.applied = "a" }, "a"},
+	} {
+		rec := &Record{From: "b", To: "a", HandOver: map[string]string{ruleKey: "t1"}, Tokens: map[string]string{ruleKey: "t1"},
+			LastWriters: map[string]LastWriter{ruleKey: {Region: "a", Token: tc.token, Named: "b"}}}
+		e := rulesOf(rec, policy, aToB(func(c map[string]cell) {
+			set(c, "b", func(x *cell) { x.file, x.tok, x.applied, x.db = "a", "", "b", runs; tc.change(x) })
+		}))
+		e.rec.seen(e.g, e.v)
+		if o := e.rec.LastWriters[ruleKey]; o.Region != tc.want {
+			t.Errorf("%s: the last writer is %q, want %q", name, o.Region, tc.want)
+		}
+		for _, tok := range []string{e.rec.HandOver[ruleKey], e.rec.Tokens[ruleKey]} {
+			if (tok != "") != (tc.want == "a") {
+				t.Errorf("%s: the older tokens: %v, %v", name, e.rec.HandOver, e.rec.Tokens)
+			}
+		}
+	}
+}
+
 func TestRule_WhoWroteLastInThisMove(t *testing.T) {
 	done := []Activity{{ID: step{PhaseDataPrimary, ruleMember}.id(), State: StateSucceeded}}
 	owed := map[string]LastWriter{ruleKey: {Region: "c"}}

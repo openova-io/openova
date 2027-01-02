@@ -47,6 +47,9 @@ type LastWriter struct {
 	// Shown is the demotion token that the region named the primary after this one
 	// showed when it was named: its Before, should it be lost in turn.
 	Shown string `json:"shown,omitempty"`
+	// Named is the region that was named the primary after this one without a
+	// token, was lost, and showed when it answered again that it had not promoted.
+	Named string `json:"named,omitempty"`
 	// Demotion is its demotion issued again.
 	Demotion Demotion `json:"demotion,omitzero"`
 }
@@ -227,6 +230,10 @@ func (r *Record) namedAgain(m Member, region string) bool {
 // Flux has demoted it. A demotion can end without a token, and then nothing in its
 // status tells it from a region that never promoted. It is asked of a region that
 // answers again and of the region this move leaves, which an earlier move named.
+//
+// A region taken for one that never promoted (Named) can still do it: its Flux
+// showed the file of before it was named, and applies the one that named it
+// next. Then it wrote last after all, as where its promotion had come in time.
 func (r *Record) seen(g Group, v View) {
 	for _, m := range g.Members {
 		o, owed := r.LastWriters[m.Key()]
@@ -235,6 +242,13 @@ func (r *Record) seen(g Group, v View) {
 		}
 		if f := v.Files[m.Key()][r.From].Fields; o.Region != r.From && f.Primary == r.From && f.PromotionToken == "" && v.Regions[r.From].Members[m.Key()].AppliedPrimary == r.From {
 			o = LastWriter{Region: r.From, Unsure: true}
+		}
+		if late := v.Regions[o.Named].Members[m.Key()]; o.Named != "" && late.AppliedPrimary == o.Named &&
+			late.DB.RunningPrimary == True && (o.Token == "" || late.DB.LastPromotionToken != o.Token) {
+			o = LastWriter{Region: o.Named}
+			delete(r.Tokens, m.Key())
+			delete(r.HandOver, m.Key())
+			r.setLastWriter(m, o)
 		}
 		if rv := v.Regions[o.Region]; o.Unsure && rv.Reachable && rv.Members[m.Key()].DB.RunningPrimary == True {
 			o.Unsure, o.Given, o.Prior = false, "", nil
@@ -406,7 +420,9 @@ func (o LastWriter) unused(db DBStatus) bool {
 // that writer is asked.
 func (e evaluator) before(m Member, o LastWriter, next string) (token string, ok bool, wait evalResult) {
 	if o.Given == "" {
-		e.rec.setLastWriter(m, *o.Prior)
+		p := *o.Prior
+		p.Named = o.Region
+		e.rec.setLastWriter(m, p)
 		return e.tokenOf(m, next)
 	}
 	e.rec.setHandOver(m, o.Given, o.By)

@@ -534,6 +534,10 @@ func TestDelays_KeptOrders(t *testing.T) {
 			"a b c|plain|1:desire-c 37:desire-a 43:desire-c 46:down-c 60:desire-b 85:desire-c 88:up-c"},
 		{"a third region did, while Flux there stood still", delays{flux: 4, replay: true}, 51205,
 			"a b c|plain reboot|1:desire-a 12:desire-c 19:desire-b 21:desire-a 26:late-a 30:desire-c 31:desire-c 49:down-a 52:desire-c 68:desire-a 73:up-a 76:ontime-a"},
+		{"both regions were lost, and one applied late the file that named it without a token", delayNamed(t, "all"), 727,
+			"a b|plain moved|17:down-a 36:down-b 51:up-a 51:up-b"},
+		{"the same with three databases", delayNamed(t, "all"), 296,
+			"a b|plain moved three|17:down-a 35:down-b 51:up-a 51:up-b"},
 		{"the new primary used its token and was demoted again", delays{flux: 4, replay: true}, 50052,
 			"a b c||1:desire-b 17:desire-c 28:down-c 32:down-b 38:desire-b 47:up-b 47:up-c"},
 	} {
