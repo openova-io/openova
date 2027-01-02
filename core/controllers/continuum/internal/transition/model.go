@@ -25,9 +25,10 @@
 //     while CNPG applies it and comes back as a standby with no token) is
 //     issued again: traffic-off is run a second time (Demotion);
 //   - the region of the old primary is lost: a member is then promoted without
-//     a token, but only while that region does not answer. It is asked again
-//     right before each such commit, also in a move that replaces the one away
-//     from the lost region (lastwriter.go);
+//     a token, but only while that region does not answer. Each such commit is
+//     decided on the look of its own tick, also in a move that replaces the one
+//     away from the lost region, and the caller asks the silent regions once more
+//     right before it writes the commit (Silent, lastwriter.go);
 //   - a move and the reboot agent (kured) take turns: a move does not start
 //     until each region of the move holds its reboot agent, and no step runs
 //     while that agent drains a node of those regions, each wait bounded by

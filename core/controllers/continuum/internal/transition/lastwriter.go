@@ -9,9 +9,11 @@ import (
 // A promotion without a demotion token is right only while the region of the
 // last writer does not answer. A region that was lost can answer again at every
 // step of the move away from it, and of the planned move that replaces that one.
-// So each promotion without a token asks again, right before its commit
-// (evaluator.tokenOf): where the region answers, its database is demoted there
-// first and its token is waited for, as in a planned move.
+// So each promotion without a token is decided on what its own tick saw
+// (evaluator.tokenOf), and the regions that were silent then are asked once more
+// right before the region file is written (Silent): where the region answers, its
+// database is demoted there first and its token is waited for, as in a planned
+// move.
 //
 // The pattern is a fencing token: the demotion token orders the writers, and a
 // promotion without it is a guess that only the silence of the last writer
@@ -21,10 +23,33 @@ import (
 // its start, so such a promotion comes at most that time later: waiting costs
 // time, a promotion too early costs what the last writer wrote.
 //
-// Two limits are by design. A region that answers again between that commit and
-// Flux applying it is too late: the promotion stands in Git. And a region that
-// answers again accepts writes until its own Flux applies its file: what it wrote
-// is lost where the new primary was promoted before.
+// Three limits stay. A region that answers again between that commit and
+// Flux applying it is too late: the promotion stands in Git. The same holds for
+// one that answers after the second question, while the write is on its way: a
+// request that was sent cannot be called back, also where Git completes it late.
+// And a region that answers again accepts writes until its own Flux applies its
+// file: what it wrote is lost where the new primary was promoted before.
+
+// Silent are the regions to ask once more right before cm is written: where it
+// promotes a database without a token, those that did not answer in v. The writes
+// of the record and of the register lie between that look and the commit. If one
+// answers now, cm is not written, and the next tick plans on what it shows.
+func Silent(g Group, cm *Commit, v View) (out []string) {
+	if cm == nil || cm.Fields.Primary != cm.Region || cm.Fields.PromotionToken != "" {
+		return nil
+	}
+	for _, m := range g.Members {
+		if !m.Stateful || m.Key() != cm.Member {
+			continue
+		}
+		for _, r := range m.Regions {
+			if r != cm.Region && !v.Regions[r].Reachable {
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
 
 // LastWriter is the region that wrote a member last, for a member that a move
 // away from that region has not promoted anywhere yet.

@@ -37,6 +37,9 @@ type delays struct {
 	// fenced: there is a writer lease, and with it the register of the right to
 	// confirm alone (right.go).
 	fenced bool
+	// inside: a region answers again inside a tick, after the look at the regions
+	// and before the commit, which is then asked for once more (Silent).
+	inside bool
 }
 
 var everyDelay = []delays{
@@ -50,6 +53,8 @@ var everyDelay = []delays{
 	{name: "right", fenced: true},
 	{name: "right, flux", fenced: true, flux: 4},
 	{name: "right, all", fenced: true, flux: 3, promotion: 4, unknown: 3, restart: .03, noCommit: .03, noRecord: .03, noToken: .05},
+	{name: "inside", inside: true},
+	{name: "right, all, inside", inside: true, fenced: true, flux: 3, promotion: 4, unknown: 3, restart: .03, noCommit: .03, noRecord: .03, noToken: .05},
 }
 
 // written is one writer's time and the rows it has acknowledged in it, a history
@@ -76,6 +81,7 @@ type delayed struct {
 	at, lag  map[string]int                   // region → the tick its Flux applied, and how late it is
 	frozen   map[string]bool                  // region → its Flux applies nothing new
 	apart    map[string]bool                  // region → it runs on while it does not answer
+	coming   map[string]bool                  // region → it answers again inside the next tick
 	hidden   map[string]int                   // region → ticks in which RunningPrimary is Unknown
 	pending  map[string]int                   // member@region → ticks until its promotion with a token ends
 	rows     map[string]map[string]history    // member → region → its rows
@@ -284,6 +290,16 @@ func (x *delayed) see(born time.Time) View {
 // changed only when the change before has been applied there.
 // It carries the newest token that rec holds, and no two files of a member name
 // each its own region.
+// answers ends the silence of region r.
+func (x *delayed) answers(r string) {
+	delete(x.down, r)
+	delete(x.coming, r)
+	x.apart[r] = false
+	if x.unknown > 0 {
+		x.hidden[r] = x.rnd.Intn(x.unknown + 1)
+	}
+}
+
 func (x *delayed) put(tick int, rec *Record, c Commit) {
 	k, r := c.Member, c.Region
 	f, ms := x.files[k][r].Fields, x.live[k][r]
@@ -345,7 +361,7 @@ func (o order) runDelayed(t *testing.T, d delays, seed int64) []string {
 	w.collect = true
 	x := &delayed{world: w, delays: d, rnd: rand.New(rand.NewSource(seed)), //nolint:gosec // a fixed list of test cases, no secret
 		git: map[string][]map[string]FileView{}, at: map[string]int{}, lag: map[string]int{}, frozen: map[string]bool{}, apart: map[string]bool{},
-		hidden: map[string]int{}, pending: map[string]int{}, rows: map[string]map[string]history{}, missed: map[string]int{}, shown: map[string]bool{}, demoted: map[string]history{},
+		coming: map[string]bool{}, hidden: map[string]int{}, pending: map[string]int{}, rows: map[string]map[string]history{}, missed: map[string]int{}, shown: map[string]bool{}, demoted: map[string]history{},
 		total: map[string]map[int]int{}, regionOf: map[int]string{}, given: map[int]bool{},
 		right: map[string]string{}, taken: map[string]time.Time{}, covered: map[string]time.Time{}}
 	for k := range w.files {
@@ -383,6 +399,16 @@ func (o order) runDelayed(t *testing.T, d delays, seed int64) []string {
 				}
 			}
 			s.gaps, s.promotions, _ = NextGaps(s.gaps, s.promotions, g, s.rec, v, res.Commit)
+			was := maps.Clone(x.coming)
+			for _, r := range o.regions {
+				if x.coming[r] {
+					x.answers(r)
+				}
+			}
+			answers := func(r string) bool { return was[r] }
+			if slices.ContainsFunc(Silent(g, res.Commit, v), answers) {
+				res.Commit = nil
+			}
 			if res.Commit != nil && (x.rnd.Float64() >= d.noCommit || quiet) {
 				x.put(n, res.Record, *res.Commit)
 			}
@@ -425,11 +451,10 @@ func (o order) runDelayed(t *testing.T, d delays, seed int64) []string {
 		case "down":
 			w.down[e.region] = w.now.Add(-10 * time.Second)
 			x.apart[e.region] = x.rnd.Intn(2) == 0
+			delete(x.coming, e.region)
 		case "up":
-			delete(w.down, e.region)
-			x.apart[e.region] = false
-			if d.unknown > 0 {
-				x.hidden[e.region] = x.rnd.Intn(d.unknown + 1)
+			if x.coming[e.region] = d.inside; !d.inside {
+				x.answers(e.region)
 			}
 		case "late":
 			x.frozen[e.region] = true
