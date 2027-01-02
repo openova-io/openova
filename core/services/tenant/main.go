@@ -159,6 +159,7 @@ func main() {
 			"catalyst.provision.app_failed",
 			"catalyst.provision.tenant_removed",
 			"catalyst.provision.tenant_failed",
+			"catalyst.provision.order_ended",
 		},
 		"nats_enabled", natsConn != nil,
 		"group", "tenant-service")
@@ -275,6 +276,7 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 			"provision.app_failed",
 			"provision.tenant_removed",
 			"provision.tenant_failed",
+			"provision.order_ended",
 		},
 	}, w)
 	if err != nil {

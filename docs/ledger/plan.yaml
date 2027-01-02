@@ -30622,6 +30622,12 @@ packages:
   - platform/_catalog/external.yaml
   - scripts/generate-catalog.py
   - tools/guards/cmd/release-cut/**
+  - core/cmd/sovereign-ops/internal/releasebuild/**
+  - scripts/check-catalog-seed-lockstep.sh
+  - scripts/test-ghcr-not-measured.sh
+  - .github/workflows/check-catalog-seed-lockstep.yaml
+  - tools/guards/cmd/registry-asks/register.tsv
+  - .github/workflows/build-sovereign-ops.yaml
   resources: []
   flips: []
   implements: []
@@ -30633,7 +30639,11 @@ packages:
   - id: A1
     run: "test -f platform/_catalog/external.yaml && grep -q -F 'external.yaml' scripts/generate-catalog.py && python3 scripts/generate-catalog.py --self-test && python3 scripts/generate-catalog.py --check"
   - id: A2
-    run: "d=\"$(mktemp -d)\" && cd tools/guards && go vet ./cmd/release-cut/ && go test -count=1 -v ./cmd/release-cut/ > \"$d/out\" 2>&1 && for t in TestExternalChartByDigest TestExternalChartWrongDigestFails; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+    run: "d=\"$(mktemp -d)\" && cd tools/guards && go vet ./cmd/release-cut/ && go test -count=1 -v ./cmd/release-cut/ > \"$d/out\" 2>&1 && for t in TestExternalChartByDigest TestExternalChartWrongDigestFails TestExternalEntryWithoutDigestFails TestExternalImagesAreSignedFromTheRegister TestExternalChartIsNoHole; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+  - id: A3
+    run: "d=\"$(mktemp -d)\" && cd core/cmd/sovereign-ops && go vet ./internal/releasebuild/ && go test -count=1 -v ./internal/releasebuild/ > \"$d/out\" 2>&1 && for t in TestExternalEntryIsInTheRelease TestExternalEntryWithoutDigestIsRefused TestExternalImageOfAnotherDigestIsRefused TestExternalChartOfAnotherDigestIsRefused; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+  - id: A4
+    run: "grep -q -F 'platform/_catalog/external.yaml' scripts/check-catalog-seed-lockstep.sh && grep -q -F 'GHCR WAIT' scripts/test-ghcr-not-measured.sh && bash scripts/test-ghcr-not-measured.sh"
   rollback: revert
   adr: null
   due: null
@@ -30641,9 +30651,9 @@ packages:
     files: 60
     lines: 3000
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 3
   dropped: false
-  delivers: "A chart built in another repository enters the catalog by one register entry with its digests, and a digest that does not match fails the release cut."
+  delivers: "A chart built in another repository enters the catalog and the release by one register entry with its digests, and a chart or an image that does not match its digest fails the release cut."
 - id: SVC-371
   title: "The documents name NATS JetStream for the events of a product"
   area: SVC

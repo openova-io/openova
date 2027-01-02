@@ -52,7 +52,9 @@ package controller
 //     carries no Organization label; it enqueues the Organization whose slug is
 //     its namespace. Its delete (Flux prunes the namespace) wakes the
 //     Organization's deletion, which waits for it with no timer but its
-//     deadline (awaitKeycloakReleaseGone).
+//     deadline (awaitKeycloakReleaseGone). When it settles or goes it also
+//     enqueues the Organizations whose sign-in waits for a place
+//     (sign_in_turn.go).
 //
 //   - UserAccess: the grant of an owner, which catalyst-api commits to Git and
 //     Flux applies, carries openova.io/organization=<slug>; its create, its
@@ -286,7 +288,7 @@ func (r *Reconciler) organizationsForHelmRelease(ctx context.Context, obj client
 		return all
 	}
 	if isOrgKeycloak(obj) {
-		return r.organizationsWithSlug(ctx, obj.GetNamespace())
+		return append(r.organizationsWithSlug(ctx, obj.GetNamespace()), r.organizationsWaitingForTurn(ctx, obj.GetNamespace(), obj)...)
 	}
 	return organizationForLabelledObject(ctx, obj)
 }

@@ -349,8 +349,8 @@ func TestAwsAutoscalerCloudCallsWereReadForThisVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	var read struct {
-		Image string
-		Calls []struct {
+		ReadForImage string `yaml:"readForImage"`
+		Calls        []struct {
 			Call, When string
 			Granted    bool
 		}
@@ -359,8 +359,8 @@ func TestAwsAutoscalerCloudCallsWereReadForThisVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	containers := awsContainers(awsRender(t, awsCharts[2]))
-	if len(containers) != 1 || containers[0]["image"] != read.Image {
-		t.Errorf("the chart runs %v and the cloud calls were read for %s: read the AWS provider of the new version, correct platform/cluster-autoscaler-aws/cloud-calls.yaml and the module's policy, and write the new image there", containers, read.Image)
+	if len(containers) != 1 || containers[0]["image"] != read.ReadForImage {
+		t.Errorf("the chart runs %v and the cloud calls were read for %s: read the AWS provider of the new version, correct platform/cluster-autoscaler-aws/cloud-calls.yaml and the module's policy, and write the new image into its key readForImage", containers, read.ReadForImage)
 	}
 	var granted []string
 	for _, c := range read.Calls {

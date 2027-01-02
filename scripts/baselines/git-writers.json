@@ -4,6 +4,20 @@
       "count": 1,
       "metric": "git_exec",
       "owner": "FND",
+      "path": "scripts/ci-runner/ownci/mainjudge.go",
+      "reason": "the check runner reads its own mirror of this repository (log, show, rev-list, rev-parse); it writes no Git"
+    },
+    {
+      "count": 1,
+      "metric": "git_exec",
+      "owner": "FND",
+      "path": "scripts/ci-runner/ownci/merge.go",
+      "reason": "the check runner fetches into its own mirror of this repository and builds a trial merge there (merge-tree, commit-tree); it pushes nothing, the merge goes over the hosting API; it never touches an installation's Git"
+    },
+    {
+      "count": 1,
+      "metric": "git_exec",
+      "owner": "FND",
       "path": "tests/acceptance/sovereign/internal/suite/registry.go",
       "reason": "the acceptance suite reads the commit of the checkout under test with git rev-parse; it writes no Git"
     },

@@ -30,7 +30,7 @@ func TestHoldPinsAnEmptyQuotedTag(t *testing.T) {
 			mustGit(t, work, "push", "--quiet", "origin", "main")
 			writeFile(t, work, site, "image:\n  "+c.to+"\nname: a\n")
 			var out, log bytes.Buffer
-			if code := run([]string{"hold", "-repo", work, "-message", "deploy: a", "-time", "2026-12-18T00:00:00Z", "--", site}, &out, &log); code != 0 {
+			if code := run([]string{"hold", "-workflow", testWorkflow, "-source", "HEAD", "-repo", work, "-message", "deploy: a", "-time", "2026-12-18T00:00:00Z", "--", site}, &out, &log); code != 0 {
 				t.Fatalf("hold = %d, want 0\n%s", code, log.String())
 			}
 			_, held, err := fetchPending(gitRepo{dir: work}, "origin")
@@ -62,7 +62,7 @@ func TestHoldRefusesMoreThanAnEmptyValueMoved(t *testing.T) {
 			mustGit(t, work, "push", "--quiet", "origin", "main")
 			writeFile(t, work, site, c.to+"\nname: a\n")
 			var out, log bytes.Buffer
-			if code := run([]string{"hold", "-repo", work, "-message", "deploy: a", "-time", "2026-12-18T00:00:00Z", "--", site}, &out, &log); code != 1 {
+			if code := run([]string{"hold", "-workflow", testWorkflow, "-source", "HEAD", "-repo", work, "-message", "deploy: a", "-time", "2026-12-18T00:00:00Z", "--", site}, &out, &log); code != 1 {
 				t.Errorf("hold = %d, want the refusal 1\n%s", code, log.String())
 			}
 			if !strings.Contains(log.String(), "more than a version value moved") {

@@ -1,0 +1,11 @@
+{
+  "holds": "The paths that start the build of an image cover every file the image is built from: the packages its programs are compiled from, what its Containerfile copies and the module files",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "release-cut image-paths"
+      ]
+    }
+  ]
+}

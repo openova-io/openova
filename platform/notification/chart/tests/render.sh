@@ -19,6 +19,9 @@
 #   R5  Every refusal of _helpers.tpl (notification.validate).
 #   R6  The API of this Sovereign: one value, api.namespace, says from where
 #       it is admitted and which account registers callers.
+#   R7  onlyWhenUsed (the kit): nothing at all renders on a Sovereign without
+#       a use for the service, and the whole service with an offer or in the
+#       mode "parent". A refusal is one in every case.
 #
 # Run: bash platform/notification/chart/tests/render.sh [chart dir]. CI runs
 # every chart/tests/*.sh as `bash <script> <chart dir>` under yq v4.44.3: no
@@ -91,6 +94,8 @@ is "the credentials are mounted files" \
   "notification notification-keys notification-mail"
 is "no product sends from the Sovereign's name or a parent domain" "$(envof offer NOTIFICATION_RESERVED_DOMAINS)" t01.example.org,example.org,homes.example.net
 is "senderDomains.reserved adds to them, each name once" "$(envof reserved NOTIFICATION_RESERVED_DOMAINS)" t01.example.org,example.org,homes.example.net,rest.example.com
+out pools "${OFFER[@]}" --set-string "poolDomains=homes.example.net\, rest.example.com\,"
+is "the pool domains of the kit add to them, each name once" "$(envof pools NOTIFICATION_RESERVED_DOMAINS)" t01.example.org,example.org,homes.example.net,rest.example.com
 is "the login file" "$(envof offer NOTIFICATION_MAIL_PASSWORD_FILE)" /var/run/notification/mail/password
 is "the sender" "$(envof offer NOTIFICATION_MAIL_FROM)" no-reply@notify.example.org
 is "the envelope sender of each notice" "$(envof offer NOTIFICATION_MAIL_BOUNCE_DOMAIN)" notify.example.org
@@ -195,6 +200,8 @@ refuses "a parent domain without a name" "parentDomains: each entry needs a name
 refuses "a parent domain that is no map" "parentDomains: each entry needs a name" "${BASE[@]}" --set-json 'parentDomains=["example.org"]'
 refuses "a parent domain that is no domain name" "is a domain name, not \"*.example.net\"" "${BASE[@]}" --set-json 'parentDomains=[{"name":"*.example.net"}]'
 refuses "a reserved domain that is none" "senderDomains.reserved: \"*.example.net\" is no domain name" "${BASE[@]}" --set "senderDomains.reserved={*.example.net}"
+refuses "pool domains in place of the parent domains" "parentDomains is required when offer.domain is set" "${BASE[@]}" --set offer.domain=notify.example.org --set poolDomains=homes.example.net
+refuses "a pool domain that is none" "poolDomains: \"*.example.net\" is no domain name" "${BASE[@]}" --set "poolDomains=*.example.net"
 refuses "no administrator" "adminSubjects must name at least one identity" "${BASE[@]}" --set adminSubjects=null
 for ns in "" "Other" "a.b" "a,b"; do
   refuses "the namespace of the API: '$ns'" "api.namespace must be the name of a namespace" "${BASE[@]}" --set "api.namespace=${ns/,/\\,}"
@@ -215,6 +222,23 @@ is "another namespace: the API is admitted from there alone" "$(get otherapi Cil
 is "another namespace: the account there alone registers callers" "$(envof otherapi NOTIFICATION_ADMIN_SUBJECTS)" "system:serviceaccount:other:$ACCOUNT"
 is "another namespace: the fixed one is nowhere" "$(grep -c 'catalyst-system' "$TMP/otherapi.yaml" || true)" 0
 is "identities given by name stay as given" "$(envof ownsubjects NOTIFICATION_ADMIN_SUBJECTS)" system:serviceaccount:a:b
+
+echo "R7  only where it is used"
+USED=(--set onlyWhenUsed=true)
+BUCKET=(--set cnpg.backup.objectStore.bucket=b --set cnpg.backup.objectStore.endpoint=https://s3.example.org --set cnpg.backup.region=r1)
+for mode in local relay none; do
+  out "unused-$mode" "${BASE[@]}" "${POOLS[@]}" "${USED[@]}" "${BUCKET[@]}" --set "mailMode=$mode"
+  is "$mode without an offer: no object, no test" "$(grep -c "^kind:" "$TMP/unused-$mode.all" || true)" 0
+done
+for c in "offer ${OFFER[*]}" "parent ${PARENT[*]}"; do
+  read -ra args <<< "$c"
+  render "${args[@]:1}" > "$TMP/used.want"
+  render "${args[@]:1}" "${USED[@]}" > "$TMP/used.got"
+  if cmp -s "$TMP/used.want" "$TMP/used.got"; then pass "${args[0]}: the whole service"; else fail "${args[0]}: the switch changes the service"; fi
+done
+refuses "an offer with an empty list, behind the switch" "parentDomains is required when offer.domain is set" "${BASE[@]}" "${USED[@]}" --set offer.domain=notify.example.org --set-json 'parentDomains=[]'
+refuses "a parent without an address, behind the switch" "parent.url must be https://<host>" "${PARENT[@]}" "${USED[@]}" --set parent.url=
+refuses "an unknown mail mode, behind the switch" "mailMode must be local, relay, none or parent" "${BASE[@]}" "${USED[@]}" --set mailMode=smtp
 
 [ "$FAIL" = 0 ] || die "render.sh: at least one check failed"
 echo "render.sh: all checks passed"

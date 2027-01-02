@@ -381,7 +381,7 @@ func TestAReleasedNightBlocksUntilItsOwnerRemovedIt(t *testing.T) {
 }
 
 func TestNoSecondNightWhileTheFirstStands(t *testing.T) {
-	for _, state := range []string{nightInstalled, nightJudging, nightJudged, nightFailed, nightReleased, nightRemoving, "a word nobody knows"} {
+	for _, state := range []string{nightInstalled, nightJudging, nightPaused, nightJudgingTwo, nightJudged, nightFailed, nightReleased, nightRemoving, "a word nobody knows"} {
 		t.Run(state, func(t *testing.T) {
 			l := newNightLab(t).seeded()
 			r := l.at(state)

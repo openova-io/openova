@@ -72,6 +72,7 @@ func TestCreateOrder_DerivesBaisaFromOMR(t *testing.T) {
 			nil,              // spend_limit_month — NULL when unset
 			int64(0),         // prepaid_baisa — 0 when the caller sets none (#6971)
 			int64(7),         // offer_version
+			nil,              // org_change: NULL unless the order changes a running Organization
 		).
 		WillReturnRows(rows)
 
@@ -275,6 +276,7 @@ func TestCreditOnlyCheckout_CommitsOrderAndDebit(t *testing.T) {
 			"capped", nil, nil, // overage_mode, grow_ceiling, spend_limit_month
 			int64(0), // prepaid_baisa (#6971)
 			int64(0), // offer_version
+			nil,      // org_change
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-id", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)`)).

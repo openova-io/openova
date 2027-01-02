@@ -319,9 +319,9 @@ func (p *pullable) count() int { return len(p.images) }
 // start.
 func (p *pullable) judge(t *testing.T, name string, j *chartJob, choices []choice, chart string) {
 	helm := helmTemplate("helm")
-	d := deps{fetch: func(context.Context, ref, string) (string, error) { return chart, nil }}
-	d.render = func(ctx context.Context, dir, release, namespace, values string) ([]byte, error) {
-		text, err := helm(ctx, dir, release, namespace, values)
+	d := deps{fetch: func(context.Context, ref, string) (string, error) { return chart, nil }, kube: realKube(t)}
+	d.render = func(ctx context.Context, kube, dir, release, namespace, values string) ([]byte, error) {
+		text, err := helm(ctx, kube, dir, release, namespace, values)
 		p.text(t, string(text), name+" with the values of the release")
 		return text, err
 	}
@@ -357,7 +357,7 @@ func (p *pullable) judge(t *testing.T, name string, j *chartJob, choices []choic
 		if err != nil {
 			t.Fatal(err)
 		}
-		text, err := helm(context.Background(), chart, name, "default", f)
+		text, err := helm(context.Background(), realKube(t), chart, name, "default", f)
 		if err == nil {
 			p.text(t, string(text), where)
 		}

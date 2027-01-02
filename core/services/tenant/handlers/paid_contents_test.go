@@ -161,7 +161,7 @@ func TestLaunchPaid_FinishesWithWhatWasPaid(t *testing.T) {
 
 // What was paid for and does not run yet keeps its plan and its add-ons: the
 // change is refused in plain words and nothing of it is written. Once it runs,
-// a bought plan is changed by an order (org_update_fixed_fields_test.go).
+// the plan is changed by an order (order_wish_test.go).
 func TestUpdateOrganization_KeepsWhatWasPaidUntilItRuns(t *testing.T) {
 	plan := func(p string) orgUpdate { return orgUpdate{PlanID: &p} }
 	name := "Acme and Sons"
@@ -170,27 +170,31 @@ func TestUpdateOrganization_KeepsWhatWasPaidUntilItRuns(t *testing.T) {
 		status  string
 		order   string
 		body    orgUpdate
-		refused bool
+		refused int
 	}{
-		{"plan, failed", statusFailed, "o-1", plan("m"), true},
-		{"plan, being launched", statusProvisioning, "o-1", plan("m"), true},
-		{"add-ons", statusFailed, "o-1", orgUpdate{AddOns: []string{"addon.backup", "addon.more"}}, true},
-		{"the plan it has", statusFailed, "o-1", plan("xl"), false},
-		{"name", statusFailed, "o-1", orgUpdate{Name: &name}, false},
-		{"plan, not paid yet", statusPendingPayment, "", plan("m"), false},
-		{"plan, never ordered", statusFailed, "", plan("m"), false},
+		{"plan, failed", statusFailed, "o-1", plan("m"), http.StatusConflict},
+		{"plan, being launched", statusProvisioning, "o-1", plan("m"), http.StatusConflict},
+		{"add-ons", statusFailed, "o-1", orgUpdate{AddOns: []string{"addon.backup", "addon.more"}}, http.StatusConflict},
+		{"the plan it has", statusFailed, "o-1", plan("xl"), 0},
+		{"name", statusFailed, "o-1", orgUpdate{Name: &name}, 0},
+		{"plan, not paid yet", statusPendingPayment, "", plan("m"), http.StatusBadRequest},
+		{"plan, never ordered", statusFailed, "", plan("m"), http.StatusBadRequest},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
 			s := paidPlanSOrder(tc.status)
 			s.t.OrderID = tc.order
 			before := s.t
 			want := s.t
-			tc.body.applyTo(&want, tc.body.PlanID)
+			tc.body.applyTo(&want, nil)
 			rec := httptest.NewRecorder()
-			updateOrganization(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", tc.body, tc.body.PlanID)
-			if tc.refused {
-				if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "once it runs. Nothing was changed") || !reflect.DeepEqual(s.t, before) {
-					t.Errorf("%d %s, record %+v, want 409 in plain words and no change", rec.Code, rec.Body, s.t)
+			updateOrganization(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", tc.body, nil)
+			if tc.refused != 0 {
+				says := "once it runs. Nothing was changed"
+				if tc.refused == http.StatusBadRequest {
+					says = "changed by an order or by a sovereign-admin"
+				}
+				if rec.Code != tc.refused || !strings.Contains(rec.Body.String(), says) || !reflect.DeepEqual(s.t, before) {
+					t.Errorf("%d %s, record %+v, want %d in plain words and no change", rec.Code, rec.Body, s.t, tc.refused)
 				}
 				return
 			}

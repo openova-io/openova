@@ -31,6 +31,7 @@ origin	2	.github/workflows/build-vm-migration.yaml	reads the digest of the image
 origin	1	.github/workflows/chart-tests-pr.yaml	pulls one tool image from its registry
 origin	1	.github/workflows/cortex-ci.yaml	pulls the database of its test
 origin	2	.github/workflows/dod.yaml	verifies the signature of this repository's image at ghcr.io
+origin	1	.github/workflows/intent-lock-apiserver.yaml	pulls the controller of its test from ghcr.io
 origin	3	.github/workflows/mirror-model-images.yaml	publishes the model images of the kit at ghcr.io and reads their digest there
 origin	3	.github/workflows/mirror-tofu-providers.yaml	publishes the OpenTofu provider packages at ghcr.io
 origin	2	.github/workflows/preflight-cilium-httproute.yaml	pulls this repository's chart from ghcr.io

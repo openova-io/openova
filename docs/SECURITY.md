@@ -656,6 +656,19 @@ Target, not built. No policy of the tree carries a mapping to a framework contro
 
 Every Sovereign exports its audit log to a customer-specified SIEM. Default: OpenSearch in the Sovereign itself; customers may push to external Splunk, Datadog SIEM, etc.
 
+### 9.1 The findings of the image scan
+
+Each image that is published for more than one platform is scanned in its build, before it is signed. A finding of the image scan stops the build when both hold:
+
+- its severity is HIGH or CRITICAL;
+- a repaired version of the package exists.
+
+The build then names the platform, the package, its version and the version with the repair, and signs nothing. Every other finding is printed only.
+
+The way on is to build the image with the repaired version. Where that cannot be done yet, whoever maintains the image writes an exception into `.github/actions/sign-and-attest/accepted-findings.json`, in a pull request: the image, the package, its version, the repaired version, the day, the last day, the reason and who answers for it. An exception holds for 30 days at most; the day after its last day the finding stops the build again. For longer, a new pull request writes a new entry with a new reason. An entry that is not in its form stops the build.
+
+The step that applies this is `.github/actions/sign-and-attest/action.yaml`; the record of the rule, with what it does not cover, is [ADR-0077](adr/0077-which-finding-of-the-image-scan-stops-a-build.md).
+
 ---
 
 ## 10. Threat model summary
@@ -691,7 +704,7 @@ What each kind of attacker obtains from a Sovereign today, and what the target d
 
 Every account and role that may get, list or watch a Secret in an Organization's namespace through the Kubernetes API. The guard `kit-policies` compares the list with the rendered charts, with the Roles under `clusters/_template` and with the objects that the organization controller writes for each Organization. A right without its line fails the check, and so does a line that names other Secrets or verbs than the right, or a line that no right stands behind.
 
-Two readers have a right for one Organization alone. The service that installs applications, `provisioning`, reads the kubeconfig of the Organization by name; the organization controller writes that Role with the Organization, and it goes with it. The controller of the agent workspace, `kagent-controller`, reads no Secret: a sidecar of its Pod answers its requests for Secrets with an empty list.
+Three readers have a right for one Organization alone. The service that installs applications, `provisioning`, reads the kubeconfig of the Organization by name; the organization controller writes that Role with the Organization, and it goes with it. In the same way the organization controller gives itself the Secrets of that Organization that it reads: the metadata of its pull secret and of its kubeconfig in `flux-system`, and the certificate of its console. Its other Secrets have fixed names and stand in its chart, so it reads no Secret without naming it, but for the one namespace of client secrets that an installation may name for it. In the namespace of the certificates it may delete a Secret without a name in the Role, because the certificate is removed after the Organization's Roles are; a delete shows no content. The controller of the agent workspace, `kagent-controller`, reads no Secret: a sidecar of its Pod answers its requests for Secrets with an empty list.
 
 How to read a line: `<slug>` is the Organization and `<application>` the name an Application is installed under. A chart that the shared kit does not install is shown in the namespace `<slug>`, also when a provider pack installs it for the whole Sovereign. "All" with an account outside `<slug>` means the Secrets of every namespace. `role` is a role without a binding in the charts: people get it, or a controller binds it in one namespace. An account that may create a Pod in the namespace can also mount a Secret by its name; the list does not show that, nor the rights that only a value of an Application switches on.
 
@@ -712,6 +725,7 @@ Three accounts are not in the list because the first boot of a control-plane nod
 | `catalyst-system/catalyst-api-cutover-driver` | all | get list watch | The control-plane API: the console's view of the resources, and the logins it reads in namespaces that are made at run time |
 | `catalyst-system/catalyst-api-cutover-driver` | `catalyst-handover-jwt-public` | get | The same account: the public key of the hand-over |
 | `catalyst-system/catalyst-api-cutover-driver` | `cutover-secondary-kubeconfigs` | get | The same account: the logins of the other regions |
+| `catalyst-system/catalyst-organization-controller` | `ghcr-pull` | get | The organization controller: whether the pull secret is the platform's copy; it reads the metadata |
 | `catalyst/bp-self-sovereign-cutover-runner` | all | get list watch | The cutover: finds the registry logins that it moves to the Sovereign's own registry |
 | `catalyst/sovereign-ops` | all | list | The release from the parent: looks for copies of the parent's key |
 | `cert-manager/cert-manager` | all | get list watch | Certificates and their keys, in the namespace of each Certificate |

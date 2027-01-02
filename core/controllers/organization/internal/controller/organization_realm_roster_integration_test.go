@@ -41,6 +41,11 @@ func TestIntegrationRosterAfterACut(t *testing.T) {
 	}
 	e.ensure(roster(realmGroupOps))
 	e.blog(t, slug)
+	// Everybody who stays has signed in: nobody's new account can be the leaver's,
+	// so whoever leaves is deleted and not set aside.
+	if _, in := e.signsIn(t, slug, owner, itPassword); !in {
+		t.Fatal("precondition: the owner cannot sign in")
+	}
 
 	for _, c := range []struct{ method, holds string }{
 		{http.MethodPut, realmGroupOps},

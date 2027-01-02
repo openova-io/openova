@@ -254,7 +254,7 @@ func TestTheKitsCapabilitiesHoldWhatTheyStart(t *testing.T) {
 		t.Fatalf("the kit has no %s", gateRelease)
 	}
 	folders, labels := chartFolders(t), map[string]bool{}
-	d := deps{render: helmTemplate("helm")}
+	d := deps{render: helmTemplate("helm"), kube: realKube(t)}
 	m, err := newMapper(base[0]["REGISTRY_PROXY_PROJECTS_JSON"])
 	if err != nil {
 		t.Fatal(err)
@@ -301,7 +301,7 @@ func TestTheKitsCapabilitiesHoldWhatTheyStart(t *testing.T) {
 			judged[list+string(b)] = true
 			file := filepath.Join(t.TempDir(), "values.yaml")
 			putFile(t, file, string(b))
-			text, err := d.render(ctx, dir, s.releaseName, s.namespace, file)
+			text, err := d.render(ctx, d.kube, dir, s.releaseName, s.namespace, file)
 			if err != nil {
 				t.Fatalf("%s: %v", s.where, err)
 			}
@@ -334,7 +334,7 @@ func laterProject(t *testing.T, d deps, harbor string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "values.yaml")
 	putFile(t, file, "pullRobot: {enabled: true, host: registry.example.test}\nreleaseSyncLogin: {enabled: true}\n")
-	text, err := d.render(context.Background(), harbor, "harbor", "harbor", file)
+	text, err := d.render(context.Background(), d.kube, harbor, "harbor", "harbor", file)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -506,13 +506,17 @@ func UpdateAccess(ctx context.Context, d Deps, name string, mutate func(*unstruc
 			return Outcome{}, fmt.Errorf("%w: UpdateAccess may not rename %s", ErrInvalid, name)
 		}
 		withEnforcedScopes(d, obj)
+		settle := func(Outcome, error) {}
+		if !reflect.DeepEqual(before.Object["spec"], obj.Object["spec"]) {
+			if settle, err = endSessionsOf(ctx, d, before, sha); err != nil {
+				return Outcome{}, err
+			}
+		}
 		out, err := Submit(ctx, d, gitwrite.FleetIntent(d.FQDN), OfferRepo, []*unstructured.Unstructured{obj}, nil, accessPathOf(d.FQDN),
 			accessSummary("Change", name), author, via, sha, nil)
+		settle(out, err)
 		if gitwrite.IsConflict(err) && try < updateRetries {
 			continue
-		}
-		if !reflect.DeepEqual(before.Object["spec"], obj.Object["spec"]) {
-			endSessionsOf(ctx, d, before, out, err)
 		}
 		return out, err
 	}
@@ -532,23 +536,43 @@ func DeleteAccess(ctx context.Context, d Deps, name string, author gitwrite.Iden
 	}
 	target := Target{APIVersion: "access.openova.io/v1alpha1", Kind: "UserAccess", Name: name, Path: AccessPath(d.FQDN, name)}
 	d.Cache = deleting{d.Cache}
+	settle, err := endSessionsOf(ctx, d, obj, sha)
+	if err != nil {
+		return Outcome{}, err
+	}
 	out, err := Submit(ctx, d, gitwrite.FleetIntent(d.FQDN), OfferRepo, nil, []Target{target}, nil, accessSummary("Revoke", name), author, via, sha, nil)
-	endSessionsOf(ctx, d, obj, out, err)
+	settle(out, err)
 	return out, err
 }
 
-// endSessionsOf ends every session of the person that grant named before its
-// change, as a consequence of the committed change: out and err are the answer
-// of Submit, and a change that was refused or committed nothing ends no
-// session, because the right still stands. The change is in Git by then, so a
-// caller who goes away does not stop it. A grant of Keycloak groups names no
+// endSessionsOf begins to end every session of the person that grant names, as
+// it lies in Git with blob sha, before its change is committed (EndSessions);
+// its error is ErrNotReady, and then nothing may be committed. settle takes the
+// answer of Submit: a change that was refused or committed nothing ends no
+// session, because the right still stands. A commit whose answer was lost is
+// looked up; when that fails too, settling is left out and the sessions end.
+// The caller who goes away stops none of it. A grant of Keycloak groups names no
 // person.
-func endSessionsOf(ctx context.Context, d Deps, grant *unstructured.Unstructured, out Outcome, err error) {
+func endSessionsOf(ctx context.Context, d Deps, grant *unstructured.Unstructured, sha string) (settle func(Outcome, error), err error) {
 	person, _, _ := unstructured.NestedString(grant.Object, "spec", "user", "keycloakSubject")
-	if err != nil || out.Noop || d.EndSessions == nil || person == "" {
-		return
+	if d.EndSessions == nil || person == "" {
+		return func(Outcome, error) {}, nil
 	}
-	d.EndSessions(context.WithoutCancel(ctx), person)
+	ended, err := d.EndSessions(ctx, person)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the sessions of the person cannot be ended now, so the grant is not changed: %w", ErrNotReady, err)
+	}
+	return func(out Outcome, err error) {
+		ctx := context.WithoutCancel(ctx)
+		if err == nil || gitwrite.IsConflict(err) {
+			ended(ctx, err == nil && !out.Noop)
+			return
+		}
+		_, now, err := d.Git.Read(ctx, gitwrite.FleetIntent(d.FQDN), OfferRepo, AccessPath(d.FQDN, grant.GetName()))
+		if err == nil || errors.Is(err, gitwrite.ErrNotFound) {
+			ended(ctx, err != nil || now != sha)
+		}
+	}, nil
 }
 
 // accessFile reads the file of grant name and its blob SHA. A live grant of

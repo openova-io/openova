@@ -114,6 +114,18 @@ git -C "$src" remote set-url origin "https://github.com/$REPO.git"
 git -C "$src" fetch -q "$CI/repo.git" "refs/pull/$pr/head"
 [ "$(git -C "$src" rev-parse FETCH_HEAD)" = "$head_sha" ] || { log "the mirror has another head than the API"; exit 1; }
 git -C "$src" checkout -q --detach "origin/$base_ref"
+# OWNCI_ON, a second round the queue asked for (ownci merge): <commit of main>[+<head>...], the main
+# this head will land on: main with the pull requests in front of it already merged. It is origin/main
+# of this checkout, and the base of the event.
+if [ -n "${OWNCI_ON:-}" ]; then
+  git -C "$src" checkout -q --detach "${OWNCI_ON%%+*}"
+  for h in $(printf '%s' "$OWNCI_ON" | tr '+' ' '); do
+    [ "$h" != "${OWNCI_ON%%+*}" ] || continue
+    git -C "$src" -c user.name=ownci -c user.email=ownci@users.noreply.github.com merge -q --no-ff -m "Merge $h" "$h" \
+      > "$run/merge-front.log" 2>&1 || { log "$h, in front of this head, does not merge: not run"; exit 1; }
+  done
+  git -C "$src" update-ref "refs/remotes/origin/$base_ref" HEAD
+fi
 base_sha="$(git -C "$src" rev-parse HEAD)"
 # GitHub's own merge commit of the pull request (refs/pull/<n>/merge) is tested when it merges
 # this head into main's head as the runner sees it. GitHub computes it again only when it gets
@@ -139,7 +151,7 @@ read_gh_merge() {
   fi
 }
 read_gh_merge
-if [ -n "$gh_merge" ] && [ "$gh_base" != "$main_sha" ]; then
+if [ -n "$gh_merge" ] && [ "$gh_base" != "$main_sha" ] && [ -z "${OWNCI_ON:-}" ]; then
   api "repos/$REPO/pulls/$pr" > /dev/null 2>&1 || true
   waited=0
   while [ "$waited" -lt 60 ] && [ "$gh_base" != "$main_sha" ]; do
@@ -184,16 +196,19 @@ log "head $head_sha ($(jq -r .head.ref "$run/pr.json")), run $run; tests $tested
 # 2. Changed paths and the selection.
 mb="$(git -C "$src" merge-base "$base_sha" "$head_sha")"
 git -C "$src" diff --name-only --no-renames "$mb" "$head_sha" > "$run/changed.txt"
+# A list that is not whole ends the round red: a check that is missing there is one nobody waits for.
+# It gets its name only once it is whole: the poll judges the head by the newest selection-all.tsv (ownci settle).
+no_list() {
+  log "the list of checks could not be made whole: no check runs"
+  [ "${OWNCI_SELECT_ONLY:-}" = 1 ] || ownci status -repo "$REPO" -sha "$head_sha" -context ci-gate -state error \
+    -description "the list of checks could not be made whole, so no check ran ($(hostname)): see the run's log, then run the head again" || true
+  exit 1
+}
 ownci select -repo "$src" -changed "$run/changed.txt" -base-ref "$base_ref" -action synchronize \
-  -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$run/selection-all.tsv"
-if [ -n "$only" ]; then
-  : > "$run/selection.tsv"
-  for wf in $only; do
-    awk -F'\t' -v wf="$wf" '$1 == "run" && $2 == wf' "$run/selection-all.tsv" >> "$run/selection.tsv"
-  done
-else
-  awk -F'\t' '$1 == "run"' "$run/selection-all.tsv" > "$run/selection.tsv"
-fi
+  -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$run/selection-all.tsv.new" || no_list
+mv "$run/selection-all.tsv.new" "$run/selection-all.tsv" || no_list
+awk -F'\t' -v only=" $only " '$1 == "run" && (only == "  " || index(only, " " $2 " "))' "$run/selection-all.tsv" > "$run/selection.tsv.new" || no_list
+mv "$run/selection.tsv.new" "$run/selection.tsv" || no_list
 log "base $base_sha; $(wc -l < "$run/changed.txt") changed paths; $(cut -f2 "$run/selection.tsv" | sort -u | wc -l) workflows, $(wc -l < "$run/selection.tsv") jobs selected"
 # The install-after-merge rule (batch mode): an install check (host-jobs.txt, third word "install")
 # gates no single pull request; it is judged on main (run-main.sh -install). It runs on a pull
@@ -327,6 +342,11 @@ wait "$host_pid" || true
 [ ! -e "$run/stopped" ] || exit 143
 ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
 ownci gate -repo "$REPO" -sha "$head_sha" -select "$run/selection-all.tsv" || log "ci-gate could not be posted"
+# What the round proved, and of which main, goes to the queue that merges (ownci tested, ownci merge):
+# a green head merges now, or gets its second round. A record that does not arrive is no fault of the
+# round: the head then waits for a run again.
+ownci tested -sha "$head_sha" -base "${OWNCI_ON:-$base_sha}" -select "$run/selection.tsv" -results "$run/results.tsv" \
+  || log "what this round tested could not be recorded: the queue does not merge this head"
 
 # 6. The results of this run's workflows.
 log "results (workflow, context, state, seconds, log):"

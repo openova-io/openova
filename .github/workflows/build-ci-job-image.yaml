@@ -1,0 +1,104 @@
+name: Build ci-job image
+
+# ci-job is the image a check of this repository runs in
+# (scripts/ci-runner/image/Containerfile): the tools the workflows installed
+# with sudo, each at the version scripts/ci-runner/versions.env pins. On a pull
+# request this workflow builds the image and runs job-tools in it, which prints
+# every version and fails on a missing tool or another version. On main it also
+# pushes that same image as ghcr.io/openova-io/openova/ci-job:<short SHA>, for
+# the job Pods of ADR-0064, and signs and attests it through the shared action.
+# No Sovereign runs the image, so no chart and no slot of the kit pins it.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/ci-runner/image/**'
+      - 'scripts/ci-runner/versions.env'
+      - '.github/workflows/build-ci-job-image.yaml'
+  pull_request:
+    paths:
+      - 'scripts/ci-runner/image/**'
+      - 'scripts/ci-runner/versions.env'
+      - '.github/workflows/build-ci-job-image.yaml'
+  workflow_dispatch:
+
+env:
+  IMAGE: ghcr.io/openova-io/openova/ci-job
+
+jobs:
+  build:
+    name: build ci-job
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      # cosign keyless signing (Sigstore) needs the OIDC token.
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Build the image
+        id: image
+        run: |
+          set -euo pipefail
+          ref="$IMAGE:$(printf '%.7s' "$GITHUB_SHA")"
+          # containerd 1.7 on k3s cannot pull an image index that carries an
+          # attestation manifest.
+          docker buildx build --load --provenance=false --sbom=false --platform linux/amd64 \
+            --label org.opencontainers.image.source=https://github.com/openova-io/openova \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label org.opencontainers.image.title=ci-job \
+            -t "$ref" -f scripts/ci-runner/image/Containerfile scripts/ci-runner
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Every tool of the image answers with its pinned version
+        env:
+          REF: ${{ steps.image.outputs.ref }}
+        run: docker run --rm --entrypoint job-tools "$REF"
+
+      - name: job-tools refuses an image whose tool is not the pinned one
+        env:
+          REF: ${{ steps.image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          code=0
+          out="$(docker run --rm --entrypoint /bin/sh "$REF" -c 'cp /usr/local/bin/yq-v* /usr/bin/yq && job-tools' 2>&1)" || code=$?
+          printf '%s\n' "$out"
+          test "$code" = 1
+          printf '%s\n' "$out" | grep -F 'job-tools: /usr/bin/yq is not the pinned' > /dev/null
+
+      - name: Login to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the image
+        id: push
+        if: github.event_name != 'pull_request'
+        env:
+          REF: ${{ steps.image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          docker push "$REF"
+          digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$REF" \
+            | sed -n "s|^$IMAGE@||p")"
+          case "$digest" in sha256:*) ;; *) echo "::error::the push gave no digest: '$digest'"; exit 1 ;; esac
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "$REF@$digest"
+
+      # A composite action cannot read a secret, so this call passes the release
+      # key and its password; the action uses them on main only.
+      - name: Sign and attest the image
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE }}
+          digest: ${{ steps.push.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}

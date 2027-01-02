@@ -614,6 +614,21 @@ func withoutModelTrialFence(t *testing.T, out map[string][]byte) map[string][]by
 	return cp
 }
 
+// withoutControllerSecretReads takes the controller's own rights to an
+// Organization's Secrets (SEC-670) out of the boundary tree and its index, and
+// requires them there.
+func withoutControllerSecretReads(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := maps.Clone(out)
+	doc, index, entry := "vcluster/"+controllerSecretsRBACDoc, "vcluster/kustomization.yaml", "  - "+controllerSecretsRBACDoc+"\n"
+	if _, ok := cp[doc]; !ok || strings.Count(string(cp[index]), entry) != 1 {
+		t.Fatalf("%s is not rendered and listed once", doc)
+	}
+	delete(cp, doc)
+	cp[index] = []byte(strings.Replace(string(cp[index]), entry, "", 1))
+	return cp
+}
+
 // TestRender_DefaultOfferIsByteIdentical: a Sovereign with no published offer
 // (Inputs.Offer nil) and one whose committed offer is the default document
 // render the same bytes for every plan and mode, and those bytes are the ones
@@ -639,7 +654,9 @@ func withoutModelTrialFence(t *testing.T, out map[string][]byte) map[string][]by
 // the named ones. It is taken without the quota of the namespace's storage
 // (SVC-672); withoutPlanStorage requires it. It is taken without the fence of the
 // model trial; withoutModelTrialFence requires it. It is taken without the
-// agent Pods' ceiling (CTL-826); withoutAgentCeiling requires it. Last, an
+// agent Pods' ceiling (CTL-826); withoutAgentCeiling requires it. It is taken
+// without the controller's own rights to Secrets (SEC-670);
+// withoutControllerSecretReads requires them. Last, an
 // Organization may have an agent runtime; withoutAgentRuntime requires what that
 // changed for one without.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
@@ -679,7 +696,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(withoutAgentRuntime(t, withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, withoutNotificationEgress(t, withoutNamedSecretReads(t, withoutPlanStorage(t, withoutAgentCeiling(t, withoutModelTrialFence(t, a)))))))))))))); got != c.digest {
+		if got := renderDigest(withoutAgentRuntime(t, withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, withoutNotificationEgress(t, withoutNamedSecretReads(t, withoutPlanStorage(t, withoutAgentCeiling(t, withoutModelTrialFence(t, withoutControllerSecretReads(t, a))))))))))))))); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}

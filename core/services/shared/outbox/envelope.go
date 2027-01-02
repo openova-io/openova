@@ -31,6 +31,7 @@ var forms = map[string]form{
 	"catalyst.tenant.deleted":                 formLegacy,
 	"catalyst.tenant.app_install_requested":   formLegacy,
 	"catalyst.tenant.app_uninstall_requested": formLegacy,
+	"catalyst.tenant.order_applied":           formLegacy,
 }
 
 const (

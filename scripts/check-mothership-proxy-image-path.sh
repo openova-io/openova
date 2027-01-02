@@ -645,7 +645,8 @@ if [ "$MODE" = "self-test" ]; then
   echo "== self-test: the list holds one image of each source of a fixture install =="
   F="${WORK}/fixture"
   mkdir -p "$F/clusters/_template/bootstrap-kit" "$F/clusters/_template/fixture-raw" "$F/platform/fixture/chart/templates" \
-    "$F/products" "$F/${MODULE_REL}" "$F/infra/providers/_shared/k3s-images" "$F/tests/fixtures/variables"
+    "$F/products" "$F/${MODULE_REL}" "$F/infra/providers/_shared/k3s-images" "$F/infra/node-content" "$F/tests/fixtures/variables"
+  printf 'k3sVersion: v1.35.10+k3s1\n' > "$F/infra/node-content/manifest.yaml"
   printf 'resources:\n  - 01-fixture.yaml\n  - 02-fixture-base.yaml\n  - 03-fixture-defaults.yaml\n  - 04-fixture-model.yaml\n  - 12b-raw.yaml\n' > "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
   cat > "$F/clusters/_template/bootstrap-kit/01-fixture.yaml" <<'YAML'
 # ${A comment the substitution never sees}

@@ -1,0 +1,49 @@
+{{- /*
+One HTTPRoute for each public host, with the closed list of paths of iogrid.routes. Always one listener
+by name: a route without one hangs on every listener of the gateway, the plain HTTP one included.
+Every rule marks the request as one from outside. With that mark the services refuse the service token,
+which every pod in the namespace of the Organization can read, and with it a user or a role of the
+caller's choice. The header in which the services show which one they are is taken out too.
+*/ -}}
+{{- if include "iogrid.bound" . }}
+{{- $root := . }}
+{{- range $name, $rules := include "iogrid.routes" . | fromYaml }}
+{{- $host := include "iogrid.host" (dict "root" $root "name" $name) }}
+{{- $listener := $root.Values.route.parentRef.sectionName | default (printf "console-https-%s" (index (splitList "." $host) 1)) }}
+{{- if regexMatch "(^|-)http(-|$)" $listener }}{{ fail (printf "bp-iogrid: route.parentRef.sectionName %q is a listener for plain HTTP: API keys and sign-in links would cross the network unencrypted" $listener) }}{{ end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $root.Release.Name }}-{{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels: {{- include "iogrid.labels" (dict "root" $root "name" "route") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $root.Values.route.parentRef.name | quote }}
+      namespace: {{ $root.Values.route.parentRef.namespace | quote }}
+      sectionName: {{ $listener | quote }}
+  hostnames: [{{ $host | quote }}]
+  rules:
+    {{- range $rule := $rules }}
+    - matches:
+        {{- range $path := $rule.paths }}
+        {{- range $type, $value := $path }}
+        - path: {type: {{ $type }}, value: {{ $value | quote }}}
+        {{- end }}
+        {{- end }}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - {name: X-Iogrid-From-Outside, value: "1"}
+            # Who the caller is, and the ways to name an address that the gateway does not write itself.
+            remove: [X-Iogrid-User-Id, X-Iogrid-User-Roles, X-Iogrid-User-Email, X-Iogrid-Session-Id, X-Iogrid-Workload, Forwarded, True-Client-Ip, Cf-Connecting-Ip, X-Real-Ip]
+      # No limit: the stream of a machine and the live lists of the website stay open for days, and the files
+      # of a build have up to 500 MB.
+      timeouts: {request: 0s}
+      backendRefs:
+        - {name: {{ $root.Release.Name }}-{{ $rule.service }}, port: {{ ternary 3000 8080 (has $rule.service (list "web" "admin")) }}}
+    {{- end }}
+{{- end }}
+{{- end }}

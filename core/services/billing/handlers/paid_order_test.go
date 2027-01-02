@@ -51,10 +51,10 @@ func TestPaidOrder(t *testing.T) {
 					sqlmock.NewRows([]string{"id", "customer_id", "tenant_id", "plan_id", "apps", "addons", "topology",
 						"amount_omr", "amount_baisa", "status", "stripe_session_id", "created_at", "promo_code", "deleted_at",
 						"package_sku", "price_source", "addon_lines", "overage_mode", "grow_ceiling", "spend_limit_month",
-						"prepaid_baisa", "offer_version"}).
+						"prepaid_baisa", "offer_version", "org_change"}).
 						AddRow("order-1", "cust-a", "org-a", "xl", []byte(`["wordpress"]`), []byte(`[]`), "",
 							0, 13990, "completed", nil, time.Now(), nil, nil,
-							nil, "offer:0", []byte(`[]`), "", nil, nil, 0, 0))
+							nil, "offer:0", []byte(`[]`), "", nil, nil, 0, 0, nil))
 			}
 			customer := mock.ExpectQuery(regexp.QuoteMeta("SELECT id, user_id, tenant_id, stripe_customer_id, email, created_at")).WithArgs(tc.user)
 			rows := sqlmock.NewRows([]string{"id", "user_id", "tenant_id", "stripe_customer_id", "email", "created_at"})

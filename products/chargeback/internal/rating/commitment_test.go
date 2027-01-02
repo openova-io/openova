@@ -96,16 +96,24 @@ func TestFirstStatementCreditsTheCheckout(t *testing.T) {
 	if err != nil || len(unpriced) != 0 {
 		t.Fatalf("err %v unpriced %v", err, unpriced)
 	}
+	lines = append(lines, creditsOf(t, in, nil, "0", lines)...)
 	checkLines(t, lines, []wantLine{
 		{"plan.m", "528.000000", "hour", "0.00603495", "3.186454", "2026-10-10", "2026-10-31", "M package — 10 to 31 October 2026, 528 of 744 hours (the 4.490 monthly price prorated by the hour)"},
 		{"plan.m", "1", "month", "4.49000000", "4.490000", "2026-11-01", "2026-11-30", "M package — November 2026, billed in advance"},
 		{CheckoutCreditSKU, "1", "period", "-4.49000000", "-4.490000", "", "", "Paid at checkout — 4.490 OMR for the M package, credited"},
 	})
-	// Not the first period: no credit, whatever the Source carries.
+	// A later period credits it no second time: it was used up. A Source
+	// whose first statement credited no checkout is not credited later.
 	in.FirstPeriod = false
 	lines, _, _ = Commitment(in)
-	if len(lines) != 2 {
-		t.Fatalf("a later period credited the checkout again: %+v", lines)
+	for _, firstCredited := range []bool{true, false} {
+		c := CheckoutCreditInput{SourceID: "src", Currency: "OMR", Credited: rat(t, "4.490"), Payments: checkoutPayments(in, firstCredited, nil)}
+		if !firstCredited {
+			c.Credited = nil
+		}
+		if got, err := CheckoutCredits(c, lines); err != nil || len(got) != 0 {
+			t.Fatalf("a later period credited the checkout again: %+v %v", got, err)
+		}
 	}
 }
 

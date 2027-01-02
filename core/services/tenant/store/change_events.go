@@ -25,6 +25,7 @@ var changeEvents = map[string]bool{
 	"tenant.deleted":                 true,
 	"tenant.app_install_requested":   true,
 	"tenant.app_uninstall_requested": true,
+	"tenant.order_applied":           true,
 }
 
 // ErrUnknownEvent says that a change handed over a type of event that is not

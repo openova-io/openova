@@ -78,7 +78,7 @@ func (p *poster) latest() ([]commitStatus, error) {
 					}
 				}
 			}
-			time.Sleep(time.Duration(attempt*attempt) * time.Second)
+			retryPause(attempt, time.Second)
 			attempt++
 		}
 		if last != nil {
@@ -90,6 +90,11 @@ func (p *poster) latest() ([]commitStatus, error) {
 		}
 	}
 	return all, nil
+}
+
+// retryPause is the backoff before one failed read is made again: unit, then four, then nine times it.
+func retryPause(attempt int, unit time.Duration) {
+	time.Sleep(time.Duration(attempt*attempt) * unit)
 }
 
 // gateVerdict judges every status but the gate's own: failure when one is failure or error,

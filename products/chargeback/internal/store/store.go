@@ -690,6 +690,10 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// BSS-639: what is still to do for an answered erasure, and what went on
 	// its end day. Located by content as MigrationErasureEnded.
 	erasureEndedMigrationSQL,
+	// DESIGN.md §22.11 (BSS-620) — what a later order of an Organization
+	// collected, one row per order. Appended at the very END: migrations are
+	// positional (payments.go).
+	sourcePaymentsMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

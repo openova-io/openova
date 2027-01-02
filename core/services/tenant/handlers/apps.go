@@ -140,7 +140,7 @@ func notQueued(w http.ResponseWriter) {
 	respond.Error(w, http.StatusServiceUnavailable, "the change is not queued: the event bus did not take it; nothing changed, try again")
 }
 
-// UninstallPreview handles GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview.
+// UninstallPreview handles GET /organizations/{id}/apps/{slug}/uninstall-preview.
 // It returns the classification the console's confirm modal renders: which
 // backing services (databases, caches) would be purged versus retained
 // because other installed apps still depend on them.
@@ -257,7 +257,7 @@ func (h *Handler) UninstallPreview(w http.ResponseWriter, r *http.Request) {
 
 // planUnknownMessage is the one sentence of a 409 plan-unknown: it names the
 // way out for an Organization whose stored plan is not a plan of the offer.
-const planUnknownMessage = "The plan of this organization is not a plan of the offer; an owner or admin of the organization sets a plan of the offer with PUT /api/organizations/{id}."
+const planUnknownMessage = "The plan of this organization is not a plan of the offer; an order or a sovereign-admin sets a plan of the offer."
 
 // rowPlanSlug is the plan of an Organization's row. The row's package_sku is
 // the authority, as billing treats it: a package_sku "plan.<slug>" gives the

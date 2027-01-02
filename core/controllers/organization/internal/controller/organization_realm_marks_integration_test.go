@@ -92,8 +92,13 @@ func (e *orgRealmIT) ownAccount(t *testing.T, realm, email string) (read string,
 		t.Fatalf("%s cannot read the own account: %d %s %v", email, own.StatusCode, body, err)
 	}
 	return string(body), func(attributes map[string]any) int {
+		name := email
+		if other, ok := attributes["username"]; ok {
+			name = text(other)
+			delete(attributes, "username")
+		}
 		code, _ := itCall(e.ctx, t, http.MethodPost, at+"/account", token.AccessToken, map[string]any{
-			"username": email, "email": email, "firstName": "Example", "lastName": "Person", "attributes": attributes,
+			"username": name, "email": email, "firstName": "Example", "lastName": "Person", "attributes": attributes,
 		})
 		return code
 	}
@@ -139,6 +144,10 @@ func TestIntegrationCustomersOfTheRealm(t *testing.T) {
 	t.Logf("a customer writes the mark: %d", write(map[string]any{organizationAttribute: []string{slug}}))
 	if got := e.account(t, slug, itCustomer); len(got.Attributes[organizationAttribute]) > 0 {
 		t.Errorf("a customer gave the own account the mark of a member: %+v", got)
+	}
+	t.Logf("a customer takes another user name: %d", write(map[string]any{"username": itDev}))
+	if got := e.account(t, slug, itCustomer); got.Username != customer.Username {
+		t.Errorf("a customer changed the own user name to %s", got.Username)
 	}
 	owner := e.account(t, slug, itOwner)
 	e.in(slug).edit("users/"+owner.ID, func(u map[string]any) {
@@ -299,7 +308,11 @@ func TestIntegrationNobodyIsLockedOut(t *testing.T) {
 		t.Errorf("the last owner has another account: %s, was %s", got.ID, owner.ID)
 	}
 	next.Members[0].Email = itLeaver
-	e.ensure(next)
+	// The customer's account is off still, and the pass names it.
+	var open *RealmOpenError
+	if _, err := e.realms.EnsureRealm(e.ctx, next); !errors.As(err, &open) || !strings.Contains(err.Error(), switchedOffAttribute) {
+		t.Errorf("EnsureRealm with an owner who gets in: %v, want the account that waits", err)
+	}
 	if got, members := e.groupsOf(slug), map[string]string{itLeaver: realmGroupAdmins}; !maps.Equal(got, members) {
 		t.Errorf("the member groups hold %v, want %v", got, members)
 	}
@@ -319,17 +332,26 @@ func TestIntegrationRefusedOwnerHoldsNoRemoval(t *testing.T) {
 	sov.raw(http.MethodPost, "groups", map[string]any{"name": slug})
 	var groups []kcGroup
 	sov.get("groups?exact=true&search="+slug, &groups)
-	// pass does what the reconciler does with the two realms, in its order.
-	pass := func(emails ...string) error {
+	// pass does what the reconciler does with the two realms, in its order. aside:
+	// an account is set aside by now, and the pass names it and nothing else.
+	pass := func(aside bool, emails ...string) error {
+		t.Helper()
 		members := make([]RealmMember, 0, len(emails))
 		for _, email := range emails {
 			members = append(members, RealmMember{Email: email, Group: realmGroupAdmins})
 		}
 		err := e.realms.sovereign.EnsureGroupMembers(e.ctx, groups[0].ID, emails)
-		e.ensure(OrganizationRealm{Slug: slug, Members: rosterAfter(members, err)})
+		_, realmErr := e.realms.EnsureRealm(e.ctx, OrganizationRealm{Slug: slug, Members: rosterAfter(members, err)})
+		var open *RealmOpenError
+		if !aside && realmErr != nil {
+			t.Fatalf("EnsureRealm: %v", realmErr)
+		}
+		if aside && (!errors.As(realmErr, &open) || !strings.HasPrefix(realmErr.Error(), "1 of the members' accounts are set aside")) {
+			t.Fatalf("EnsureRealm: %v, want the account that is set aside", realmErr)
+		}
 		return err
 	}
-	if err := pass(itOwner, itLeaver); err != nil {
+	if err := pass(false, itOwner, itLeaver); err != nil {
 		t.Fatal(err)
 	}
 	e.blog(t, slug)
@@ -341,7 +363,8 @@ func TestIntegrationRefusedOwnerHoldsNoRemoval(t *testing.T) {
 		sov.edit("users/"+e.account(t, e.sovereign, itOwner).ID, func(u map[string]any) { u["emailVerified"] = proven })
 	}
 	proves(false)
-	if err := pass(itOwner, later); !errors.Is(err, errAddressNotProven) || !strings.Contains(err.Error(), itOwner) {
+	// The later owner has not signed in yet, so the one who left is set aside.
+	if err := pass(true, itOwner, later); !errors.Is(err, errAddressNotProven) || !strings.Contains(err.Error(), itOwner) {
 		t.Fatalf("the unproven address was not refused: %v", err)
 	}
 	if groups, in := e.signsIn(t, slug, itLeaver, itPassword); in {
@@ -355,7 +378,7 @@ func TestIntegrationRefusedOwnerHoldsNoRemoval(t *testing.T) {
 	}
 
 	proves(true)
-	if err := pass(itOwner, later); err != nil {
+	if err := pass(true, itOwner, later); err != nil {
 		t.Fatal(err)
 	}
 	if _, in := e.signsIn(t, slug, itOwner, itPassword); !in {

@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/tools/guards/internal/kubeversion"
 )
 
 // The cases that render and judge need helm, yq, kubectl, bash, Go and the
@@ -43,6 +45,7 @@ func needTools(t *testing.T) {
 // policy chart whose probe policy denies only after the window, and an
 // application chart with an upstream sub-chart, a test hook and a QA fixture.
 var fixture = map[string]string{
+	kubeversion.Manifest:                 "k3sVersion: v1.35.10+k3s1\n",
 	"tests/fixtures/variables/today.env": "SOVEREIGN_CONSUME=origin\nQA_FIXTURES_ENABLED=true\nOBJECT={\"quay.io\":\"proxy-quay\"}\nLIST=[\"b\", \"a\"]\nNUMBER=1.10\nVERSION=v1.10\nOFF=false\nON=true\n",
 	"platform/kyverno/chart/Chart.yaml":  "apiVersion: v2\nname: bp-kyverno\nversion: 0.1.0\nappVersion: \"v1.20.0\"\n",
 	"platform/kyverno/chart/templates/engine.yaml": `{{- range $c := list "admission-controller" "reports-controller" }}
@@ -274,13 +277,17 @@ spec:
           readinessProbe: {tcpSocket: {port: 81}}
           {{- end }}
 `,
-	readersFile: secretList(""),
+	readersFile:                                           secretList(""),
+	firstDir + "/kustomization.yaml":                      "resources: [step.yaml]\n",
+	firstDir + "/step.yaml":                               "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: step, namespace: flux-system}\nspec: {path: ./" + firstDir + "/step, prune: true}\n",
+	firstDir + "/step/kustomization.yaml":                 "resources: [pod.yaml]\n",
 	"clusters/_template/bootstrap-kit/kustomization.yaml": "resources:\n  - 01-engine.yaml\n  - 02-policies.yaml\n  - 03-app.yaml\n",
 }
 
-// kit is the HelmReleases of the fixture kit; a case changes them.
+// kit is the HelmReleases of the fixture kit, and the Pod of the step before it;
+// a case changes them.
 type kit struct {
-	engine, policies, app obj
+	engine, policies, app, step obj
 }
 
 func baseKit() kit {
@@ -295,6 +302,9 @@ func baseKit() kit {
 		policies: hr("bp-policies", "bp-policies", "kyverno", obj{"consume": "${SOVEREIGN_CONSUME:=origin}", "refusesAll": "Audit"}),
 		app: hr("bp-app", "bp-app", "apps", obj{"webProbes": true, "qa": "${QA_FIXTURES_ENABLED:-false}",
 			"upstream": obj{"sidecarProbes": true}}),
+		step: obj{"apiVersion": "v1", "kind": "Pod", "metadata": obj{"name": "step", "namespace": "flux-system"},
+			"spec": obj{"containers": []any{obj{"name": "step", "image": "registry.example/proxy-dockerhub/library/busybox:1.36",
+				"livenessProbe": obj{"tcpSocket": obj{"port": 80}}, "readinessProbe": obj{"tcpSocket": obj{"port": 80}}}}}},
 	}
 }
 
@@ -306,7 +316,8 @@ func tree(t *testing.T, k kit, gaps string) (string, string) {
 	for p, c := range fixture {
 		files[p] = c
 	}
-	for name, hr := range map[string]obj{"01-engine.yaml": k.engine, "02-policies.yaml": k.policies, "03-app.yaml": k.app} {
+	for name, hr := range map[string]obj{"01-engine.yaml": k.engine, "02-policies.yaml": k.policies, "03-app.yaml": k.app,
+		"../bootstrap-secrets/step/pod.yaml": k.step} {
 		b, err := json.Marshal(hr)
 		if err != nil {
 			t.Fatal(err)
@@ -418,6 +429,10 @@ func TestKit(t *testing.T) {
 		{name: "a refused workload", edit: func(k *kit) { set(k.app, false, "spec", "values", "webProbes") }, code: 1, lines: []string{refusedWeb}},
 		{name: "a sidecar of an upstream sub-chart without probes", edit: func(k *kit) { set(k.app, false, "spec", "values", "upstream", "sidecarProbes") }, code: 1,
 			lines: []string{"kit-policies: REFUSED Deployment apps/upstream-worker by probes: a container of the workload lacks a probe; rendered by 03-app.yaml (release flux-system/bp-app, chart bp-app)"}},
+		{name: "a workload of the step before the kit", edit: func(k *kit) {
+			set(k.step, []any{obj{"name": "step", "image": "registry.example/proxy-dockerhub/library/busybox:1.36"}}, "spec", "containers")
+		}, code: 1,
+			lines: []string{"kit-policies: REFUSED Pod flux-system/step by probes: a container of the Pod lacks a probe; rendered by ../bootstrap-secrets (release flux-system/bootstrap-secrets, chart clusters/_template/bootstrap-secrets)"}},
 		{name: "a workload an exception covers", edit: func(k *kit) {
 			set(k.app, false, "spec", "values", "webProbes")
 			set(k.policies, "policy-exceptions", "spec", "values", "exception")
@@ -534,9 +549,10 @@ func TestKit(t *testing.T) {
 			if code != c.code || strings.Join(got, "\n") != strings.Join(c.lines, "\n") {
 				t.Fatalf("exit %d, want %d\ngot lines:\n%s\nwant:\n%s\noutput:\n%s", code, c.code, strings.Join(got, "\n"), strings.Join(c.lines, "\n"), out)
 			}
-			// Three releases, the engine's six objects and more: the render is not empty.
-			if c.code == 0 && len(lines(out, "kit-policies: 3 release render(s)")) != 1 {
-				t.Fatalf("the summary does not count the three releases of the fixture:\n%s", out)
+			// Three releases, the folder before the kit, the engine's six objects and
+			// more: the render is not empty.
+			if c.code == 0 && len(lines(out, "kit-policies: 4 release render(s)")) != 1 {
+				t.Fatalf("the summary does not count the four releases of the fixture:\n%s", out)
 			}
 		})
 	}

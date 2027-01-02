@@ -24,7 +24,14 @@
 #     began (OWNCI_WAIT_LIMIT, ownci settle): the newest result counts again, or error without one;
 #   - starts run-pr.sh for each head that has no run yet, in its own systemd unit, at most
 #     OWNCI_MAX_ACTIVE (12) runs at once on each machine, in this order: the priority file,
-#     branches fix/, then the oldest pull request first.
+#     branches fix/, then the oldest pull request first;
+#   - starts the second rounds the queue that merges asked for (.again in the head's folder: the main
+#     the head will land on, and the workflows whose result does not hold there), and starts that queue
+#     itself (ownci merge): it runs after every round too, a poll only makes sure that none is missed.
+# It also judges the long tests of main-tests.txt on main, once per batch of merges (ownci main-judge):
+# when main moved, or a run of one ended, it starts the next run (unit ownci-main-<test>-<commit>,
+# run-main.sh; the test itself runs on the machine where it starts soonest), and starts a cut that
+# waited for them.
 # Before all of that it shreds the logins of a flight that nobody judged for 72 hours (ownci flight
 # expire): a flight and its gate run on this machine, and no workflow may start here for days.
 #
@@ -311,7 +318,7 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     if [ "$n" -ge "$LOST_POLLS" ] && [ "$DRY" != 1 ]; then
       log "pull request $pr: $m did not answer $n polls: its run of $sha is queued again"
       ownci claim -pr "$pr" -sha "$sha" -machine "$m" -mode drop < /dev/null || log "pull request $pr: the claim of $sha by $m could not be dropped"
-      rm -f "$h/.started" "$h/.machine" "$h/.unanswered"
+      rm -f "$h/.started" "$h/.machine" "$h/.unanswered" "$h/.again" "$h/.again-started"
     fi
     continue
   fi
@@ -328,20 +335,25 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     log "pull request $pr: the run of $sha on $m ended; its logs are here"
   elif [ "$DRY" != 1 ]; then
     log "pull request $pr: the run of $sha on $m was lost (its unit is gone without an end): queued again"
-    rm -f "$h/.started" "$h/.machine"
+    rm -f "$h/.started" "$h/.machine" "$h/.again" "$h/.again-started"
   fi
 done < "$tmp/prs.tsv"
 
 # A try that was killed before it had a result (a run started by hand, which nothing queues again)
 # leaves its context pending: after OWNCI_WAIT_LIMIT its wait ends and the newest result counts
 # (ownci settle, which does nothing where no wait is that old). Not while a run of the head is
-# there or its installs are held: those waits are alive.
+# there or its installs are held: those waits are alive (-alive). In both cases a run that was killed
+# between its post and its second look may have left an older green over a check that waits or runs: the
+# wait is posted again.
 while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
   h="$CI/$pr/$sha"
-  [ "$kind" = ok ] && [ -f "$h/.done" ] || continue
-  [ ! -f "$h/.install-held" ] || [ ! -f "$HOLD_FILE" ] || continue
-  [ -f "$CI/ledger/$sha.tsv" ] && [ "$DRY" != 1 ] || continue
-  grep -q -E "^[^ ]+ ownci-(run|install)-$pr-" "$tmp/units" && continue
+  [ "$kind" = ok ] && [ -f "$CI/ledger/$sha.tsv" ] && [ "$DRY" != 1 ] || continue
+  if [ ! -f "$h/.done" ] || { [ -f "$h/.install-held" ] && [ -f "$HOLD_FILE" ]; } ||
+    grep -q -E "^[^ ]+ ownci-(run|install)-$pr-" "$tmp/units"; then
+    ownci settle -repo "$REPO" -sha "$sha" -alive < /dev/null \
+      || log "pull request $pr: whether an older green stands at a check of $sha that runs could not be seen"
+    continue
+  fi
   sel=""
   for f in "$h"/run-*/selection-all.tsv; do
     [ ! -f "$f" ] || sel="$f" # the newest run: the folders carry the time
@@ -365,7 +377,7 @@ if [ -s "$tmp/priority-hold" ]; then
     done
     [ "$DRY" != 1 ] || continue
     if [ ! -f "$CI/$pr/$sha/.done" ] || grep -q -x -F "$m $(unit_of "$pr" "$sha")" "$tmp/units"; then
-      rm -f "$CI/$pr/$sha/.started" "$CI/$pr/$sha/.machine" "$CI/$pr/$sha/.done"
+      rm -f "$CI/$pr/$sha/.started" "$CI/$pr/$sha/.machine" "$CI/$pr/$sha/.done" "$CI/$pr/$sha/.again" "$CI/$pr/$sha/.again-started"
     fi
   done < "$tmp/prs.tsv"
 fi
@@ -392,6 +404,48 @@ done < "$tmp/up"
 pick() { sort -k3,3n -k2,2n "$tmp/load" | head -n 1; }
 bump() { awk -v m="$1" '$1 == m {$2 += 1; $3 += 1} {print}' "$tmp/load" > "$tmp/load.new" && mv "$tmp/load.new" "$tmp/load"; }
 
+# start_run <machine> <priority> <pull request> <head> [<base> <workflow>...]: starts a round in its own
+# unit on a machine; with a base, the second round the queue asked for.
+start_run() {
+  a="$(addr_of "$1")"
+  dir="$CI/$3/$4"
+  on="$(printf '%s' "${5:-}" | tr -cd '0-9a-f+')"
+  u="$(unit_of "$3" "$4")"
+  prio="$2"
+  p="$3"
+  s="$4"
+  if [ $# -gt 5 ]; then shift 5; else set --; fi
+  on "$a" "mkdir -p '$dir' && rm -f '$dir/.done' && systemd-run --quiet --unit='$u' --collect \
+    --property=TimeoutStopSec=180 --property=KillMode=control-group \
+    --property=StandardOutput='append:$dir/run-pr.out' --property=StandardError='append:$dir/run-pr.out' \
+    --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
+    --setenv=OWNCI_PRIORITY='$prio' --setenv=OWNCI_EXPECT_SHA='$s' --setenv=OWNCI_STARTED_BY=poll --setenv=OWNCI_ON='$on' \
+    /bin/sh /opt/ownci/src/run-pr.sh '$p' $*" < /dev/null
+}
+
+# The second rounds first, beyond the limit: the queue asks for a few at a time, and what is behind one
+# in the queue waits for it. A round of the same head on another main that still runs is stopped.
+while IFS="$(printf '\t')" read -r prio _ pr sha ref; do
+  h="$CI/$pr/$sha"
+  [ -s "$h/.again" ] && [ -f "$h/.started" ] && [ -s "$tmp/load" ] || continue
+  [ ! -s "$tmp/priority-hold" ] || [ "${prio#0.0}" != "$prio" ] || continue
+  m="$(pick | cut -d ' ' -f 1)"
+  u="$(unit_of "$pr" "$sha")"
+  if [ "$DRY" = 1 ]; then log "would start the second round $u on $m"; continue; fi
+  old="$(machine_of "$pr" "$sha")"
+  if grep -q -x -F "$old $u" "$tmp/units"; then stop_unit "$old" "$u"; fi
+  rm -f "$h/.done"
+  # shellcheck disable=SC2046 # the workflow names are words
+  if start_run "$m" "$prio" "$pr" "$sha" $(sed -n '1,2p' "$h/.again" | tr -cd 'A-Za-z0-9._+ \n-'); then
+    echo "$m" > "$h/.machine"
+    mv "$h/.again" "$h/.again-started"
+    log "pull request $pr ($ref): its second round starts on $m: $(sed -n 2p "$h/.again-started")"
+    bump "$m"
+  else
+    log "pull request $pr ($ref): the second round $u could not be started on $m"
+  fi
+done < "$tmp/queue.tsv"
+
 started=0
 waiting=0
 while IFS="$(printf '\t')" read -r prio _ pr sha ref; do
@@ -412,7 +466,6 @@ EOF
     waiting=$((waiting + 1))
     continue
   fi
-  a="$(addr_of "$m")"
   u="$(unit_of "$pr" "$sha")"
   if [ "$DRY" = 1 ]; then
     log "would start $u on $m (priority $prio, $ref)"
@@ -421,12 +474,7 @@ EOF
     continue
   fi
   mkdir -p "$CI/$pr/$sha"
-  if on "$a" "mkdir -p '$CI/$pr/$sha' && rm -f '$CI/$pr/$sha/.done' && systemd-run --quiet --unit='$u' --collect \
-    --property=TimeoutStopSec=180 --property=KillMode=control-group \
-    --property=StandardOutput='append:$CI/$pr/$sha/run-pr.out' --property=StandardError='append:$CI/$pr/$sha/run-pr.out' \
-    --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
-    --setenv=OWNCI_PRIORITY='$prio' --setenv=OWNCI_EXPECT_SHA='$sha' --setenv=OWNCI_STARTED_BY=poll \
-    /bin/sh /opt/ownci/src/run-pr.sh '$pr'" < /dev/null; then
+  if start_run "$m" "$prio" "$pr" "$sha"; then
     echo "$m" > "$CI/$pr/$sha/.machine"
     : > "$CI/$pr/$sha/.started"
     log "pull request $pr ($ref): started $u on $m (priority $prio)"
@@ -436,6 +484,8 @@ EOF
     log "pull request $pr ($ref): $u could not be started on $m"
   fi
 done < "$tmp/queue.tsv"
+[ "$DRY" = 1 ] || ownci merge -start < /dev/null || log "the queue that merges could not be started"
+
 # Main's head moved: the release side runs as GitHub's push workflows would (run-push.sh), here
 # (releases stay on this machine), one chain at a time (unit ownci-push-<commit>). The chain
 # runs the newest commit GitHub would start workflows for, with the paths every push since the
@@ -451,6 +501,46 @@ done < "$tmp/queue.tsv"
 LAST_MAIN="$CI/push/last-main"
 main_head="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main 2> /dev/null | cut -f 1)"
 last_main="$(cat "$LAST_MAIN" 2> /dev/null || true)"
+
+# FND-663: the long tests on main. What is known of main, and the run to start next, is ownci
+# main-judge's; here main is fetched and the unit started. Main's commits are read from repo.git,
+# whose lock a run may hold for a while: then the next poll looks again. A held cut whose commit is
+# green now starts here, before the chain of the next batch, whose images it does not hold.
+if [ -n "$main_head" ] && [ "$DRY" != 1 ]; then
+  systemctl list-units 'ownci-main-*' --state=active,activating,deactivating --no-legend --plain 2> /dev/null | awk '{print $1}' > "$tmp/main-units"
+  if ! (flock -w 60 7 && git -C "$CI/repo.git" fetch -q --prune origin '+refs/heads/*:refs/heads/*') 7> "$CI/repo.lock"; then
+    log "long tests on main: main could not be fetched: the next poll looks again"
+  else
+    ownci main-judge -ci "$CI" -tests "$here/main-tests.txt" -active "$tmp/main-units" > "$tmp/main-judge" 2>&1 || log "long tests on main: a test could not be judged, see below"
+    while read -r what wf c u; do
+      if [ "$what" = cut ]; then # cut <unit> <workflow> <inputs>
+        if systemctl list-units 'ownci-push-*' --state=active,activating --no-legend --plain 2> /dev/null | grep -q .; then
+          log "long tests on main: the held cut $u may start once the release chain that runs has ended"
+          continue
+        fi
+        log "long tests on main: green, so the held cut starts: $c $u ($wf)"
+        systemctl reset-failed "$wf" > /dev/null 2>&1 || true
+        # shellcheck disable=SC2086 # the inputs, one word each
+        systemd-run --quiet --unit="$wf" --collect --property=TimeoutStopSec=180 --property=KillMode=control-group \
+          --property=StandardOutput="append:$CI/push/chain-auto.log" --property=StandardError="append:$CI/push/chain-auto.log" \
+          --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
+          /bin/sh "$here/run-push.sh" -dispatch "$c" $u < /dev/null || log "long tests on main: $wf could not be started: a later poll tries again"
+        continue
+      fi
+      if [ "$what" != start ]; then
+        log "long tests on main: $what $wf $c $u"
+        continue
+      fi
+      systemctl reset-failed "$u" > /dev/null 2>&1 || true
+      systemd-run --quiet --unit="$u" --collect --property=TimeoutStopSec=180 --property=KillMode=control-group \
+        --property=StandardOutput="append:$CI/main/judge/runs.log" --property=StandardError="append:$CI/main/judge/runs.log" \
+        --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
+        --setenv=OWNCI_MAIN_PLACE=1 --setenv=OWNCI_MAIN_RECORD="$CI/main/judge/${wf%.y*ml}.run" \
+        /bin/sh "$here/run-main.sh" -commit "$c" "$wf" < /dev/null || log "long tests on main: $u could not be started: a later poll tries again"
+    done < "$tmp/main-judge"
+  fi
+fi
+
 if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
   ! systemctl list-units 'ownci-push-*' --state=active,activating --no-legend --plain 2> /dev/null | grep -q .; then
   mkdir -p "$CI/push"
@@ -494,6 +584,19 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
         log "main moved $last_main -> $main_head: the release chain of $target starts ($u, the paths since $last_main)"
       fi
     fi
+  fi
+fi
+
+# FND-670: the standing installation follows the releases in place. `ownci standing due` (standing.go)
+# says whether a newer candidate is staged and nothing holds the following; the unit does the rest,
+# under a lock of its own, beside a release chain that may run.
+if [ "$DRY" != 1 ] && ownci standing due -ci "$CI"; then
+  systemctl reset-failed ownci-standing > /dev/null 2>&1 || true
+  if systemd-run --quiet --unit=ownci-standing --collect --property=TimeoutStopSec=180 --property=KillMode=control-group \
+    --property=StandardOutput="append:$CI/standing/follow.log" --property=StandardError="append:$CI/standing/follow.log" \
+    --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
+    /usr/local/bin/ownci standing follow -ci "$CI" -here "$here"; then
+    log "the standing installation takes the newest candidate (ownci-standing, $CI/standing/STANDING.md)"
   fi
 fi
 

@@ -16,6 +16,7 @@
 # here in those cases: this script ends with 78 and light-run.sh asks for another machine. Results of
 # the machine given up are never fetched. One that was not admitted there in OWNCI_TURN_WAIT seconds
 # ends with 77 here too.
+# A run that posts no status (OWNCI_DRY, run-main.sh) posts none from there either.
 # A host workflow takes its age and the place of its run's list of machines there (OWNCI_HOST_SINCE, OWNCI_HOST_AT); one that gives its place up there ends with 77 here too (host-run.sh).
 set -u
 run="$1"
@@ -104,7 +105,7 @@ if ! $SSH "root@$addr" "[ -d '$run/src' ] || exit 1; rm -f '$run/out-$stem.txt' 
   --setenv=OWNCI_HOST_SINCE='${OWNCI_HOST_SINCE:-}' --setenv=OWNCI_HOST_REPICK='${OWNCI_HOST_REPICK:-0}' \
   --setenv=OWNCI_HOST_AT='${OWNCI_HOST_AT:-}' \
   --setenv=OWNCI_TURN='${OWNCI_TURN:-}' --setenv=OWNCI_TURN_WAIT='${OWNCI_TURN_WAIT:-}' \
-  --setenv=OWNCI_READY='${OWNCI_READY:-}' \
+  --setenv=OWNCI_READY='${OWNCI_READY:-}' --setenv=OWNCI_DRY='${OWNCI_DRY:-}' \
   /bin/sh -c '$leased' sh '$lease_loop' '$lease' '$lost_after' '$u' \
   /opt/ownci/src/run-workflow.sh '$run' '$wf' '$mode' '$port'" < /dev/null; then
   echo "light-remote: $u could not be started on $name: $wf $else_"

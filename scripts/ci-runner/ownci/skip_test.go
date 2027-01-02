@@ -40,13 +40,7 @@ func toolHere(t *testing.T) string {
 // workflows run nowhere: their names are noted. change edits the script first.
 func playRound(t *testing.T, tool, path string, listed bool, change func(string) string) *repoRound {
 	t.Helper()
-	tree, err := filepath.Abs("../../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if files, _ := filepath.Glob(filepath.Join(tree, ".github", "workflows", "*.y*ml")); len(files) == 0 {
-		t.Skip("no repository around scripts/ci-runner (the deploy build)")
-	}
+	tree := repoTree(t)
 	_, script, ok := strings.Cut(slurp(t, filepath.Join("..", "run-pr.sh")), "\n# 2. Changed paths and the selection.\n")
 	if !ok {
 		t.Fatal("run-pr.sh: no selection")
@@ -95,6 +89,7 @@ func playRound(t *testing.T, tool, path string, listed bool, change func(string)
 			r.selection = after("-select")
 		}
 	}
+	var err error
 	if r.all, err = readSelection(filepath.Join(run, "selection-all.tsv")); err != nil {
 		t.Fatal(err)
 	}
