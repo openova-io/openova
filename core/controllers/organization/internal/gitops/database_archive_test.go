@@ -44,7 +44,7 @@ func TestDatabaseArchive(t *testing.T) {
 			if err := yaml.UnmarshalStrict(out[dir+"/"+databaseArchiveDoc], &p); err != nil {
 				t.Fatalf("plan %s, %s: %v", plan, dir, err)
 			}
-			if p.Kind != "CiliumNetworkPolicy" || p.Metadata.Namespace != "acme" {
+			if p.Kind != "CiliumNetworkPolicy" || p.Metadata.Namespace != "apps" {
 				t.Errorf("plan %s, %s: %s in %q", plan, dir, p.Kind, p.Metadata.Namespace)
 			}
 			if k := string(out[dir+"/kustomization.yaml"]); strings.Count(k, "\n  - "+databaseArchiveDoc+"\n") != 1 {

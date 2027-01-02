@@ -21,7 +21,7 @@ const databaseArchiveTemplate = `apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
   name: allow-database-archive
-  namespace: {{ .Slug }}
+  namespace: {{ .AppNamespace }}
   labels:
     openova.io/organization: {{ .Slug }}
     openova.io/managed-by: catalyst

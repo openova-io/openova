@@ -19,9 +19,9 @@ var atRunTime = map[string]string{
 }
 
 var (
-	bucketEntry  = regexp.MustCompile(`(?m)^    - capability:\s*["']?object-storage["']?\s*\n(?:      .*\n)*`)
+	bucketEntry  = regexp.MustCompile(`(?m)^    - capability:\s*["']?object-storage["']?[ ]*\n(?:(?:      .*)?\n)*`)
 	backupOf     = regexp.MustCompile(`(?m)^      backupOf:\s*["']?([a-z0-9-]+)["']?\s*$`)
-	ownDatabase  = regexp.MustCompile(`(?m)^    databaseClusters:\s*\n(?:      .*\n)*?      default:\s*["']?([a-z0-9-]+)["']?\s*$`)
+	ownDatabase  = regexp.MustCompile(`(?m)^    databaseClusters:[ ]*\n(?:(?:      .*)?\n)*?      default:\s*["']?([a-z0-9-]+)["']?\s*$`)
 	takesBinding = regexp.MustCompile(`\.Values\.backup\b`)
 )
 
