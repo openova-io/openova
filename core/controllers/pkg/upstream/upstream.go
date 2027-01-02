@@ -29,9 +29,14 @@
 //
 // The optional key PARENT_RELEASE_AFTER_HOURS (default 0, at most 24) is the
 // number of hours the Sovereign stands complete before its parent lets go. It
-// is the one key ToMap leaves out at its default: a document, and with it the
-// first boot's user data, holds it only where a hold was asked for, and a
-// release that does not know the key reads every other document.
+// and REGISTRY_PULL_USER are the two keys ToMap leaves out at their default: a
+// document, and with it the first boot's user data, holds the first only where
+// a hold was asked for, and a release that does not know a key reads every
+// other document.
+//
+// The optional key REGISTRY_PULL_USER (default empty) is the user of the
+// registry login a new machine pulls with. A Sovereign writes it into its base
+// inputs once the password beside it is its own registry's.
 //
 // CLOUD_KEY_QUIET_HOURS and CLOUD_KEY_DISABLED_DAYS (default and lowest value
 // 24 and 7) are the two times the Sovereign waits before it switches off and
@@ -150,6 +155,9 @@ var formerPathsTofuProviders = []string{"tofu-providers", "openova-io/tofu-provi
 // ParentReleaseAfterHoursKey is the one key ToMap writes only when it is not 0.
 const ParentReleaseAfterHoursKey = "PARENT_RELEASE_AFTER_HOURS"
 
+// PullUserKey is the user of the registry login a new machine pulls with.
+const PullUserKey = "REGISTRY_PULL_USER"
+
 // Variables is the contract part of the variables document, one field per key of contract C5.
 type Variables struct {
 	Mode, Consume                                                                              string
@@ -160,7 +168,7 @@ type Variables struct {
 	LocalRegistryHost                                                                          string
 	OriginRegistryHost, OriginRegistryScheme, OriginRegistryCAB64                              string
 	OriginProxyEndpoints                                                                       map[string]string
-	PullSecret                                                                                 string
+	PullSecret, PullUser                                                                       string
 	PathCharts, PathRelease, PathProviderPacks, PathXpkg, PathTofuProviders, PathNodeArtifacts string
 	PathVulnDB                                                                                 string
 	ProxyProjects                                                                              map[string]string
@@ -192,7 +200,7 @@ type field struct {
 	num  func(v *Variables) *int
 	obj  func(v *Variables) *map[string]string
 	list func(v *Variables) *[]string
-	// sparse: ToMap leaves the key out while the number is 0.
+	// sparse: ToMap leaves the key out while the number is 0 or the text empty.
 	sparse bool
 }
 
@@ -211,6 +219,7 @@ var fields = []field{
 	{key: "ORIGIN_REGISTRY_CA_B64", str: func(v *Variables) *string { return &v.OriginRegistryCAB64 }},
 	{key: "ORIGIN_PROXY_ENDPOINTS_JSON", obj: func(v *Variables) *map[string]string { return &v.OriginProxyEndpoints }},
 	{key: "REGISTRY_PULL_SECRET", str: func(v *Variables) *string { return &v.PullSecret }},
+	{key: PullUserKey, str: func(v *Variables) *string { return &v.PullUser }, sparse: true},
 	{key: "REGISTRY_PATH_CHARTS", str: func(v *Variables) *string { return &v.PathCharts }},
 	{key: "REGISTRY_PATH_RELEASE", str: func(v *Variables) *string { return &v.PathRelease }},
 	{key: "REGISTRY_PATH_PROVIDER_PACKS", str: func(v *Variables) *string { return &v.PathProviderPacks }},
@@ -486,13 +495,16 @@ func decode(m map[string]string) (Variables, error) {
 }
 
 // ToMap renders every key of contract C5, defaults included, but
-// PARENT_RELEASE_AFTER_HOURS while it is 0. FromMap(ToMap(v)) == v.
+// PARENT_RELEASE_AFTER_HOURS while it is 0 and REGISTRY_PULL_USER while it is
+// empty. FromMap(ToMap(v)) == v.
 func (v Variables) ToMap() map[string]string {
 	out := make(map[string]string, len(fields))
 	for _, f := range fields {
 		switch {
 		case f.str != nil:
-			out[f.key] = *f.str(&v)
+			if s := *f.str(&v); s != "" || !f.sparse {
+				out[f.key] = s
+			}
 		case f.flag != nil:
 			out[f.key] = strconv.FormatBool(*f.flag(&v))
 		case f.num != nil:

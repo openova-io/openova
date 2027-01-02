@@ -345,6 +345,7 @@ type config struct {
 	gitTokenSecret       string // namespace/name/key of the Gitea token
 	backend              string // replaces the s3 back end of the bucket; tests only
 	anyDisk              bool   // lets the work folder be on a disk; tests only
+	registryLogin        string // the docker configuration with the login of the own registry
 	kubeconfigDir        string // the peer regions' kubeconfigs, one <region>.yaml each
 }
 
@@ -371,7 +372,7 @@ type deps struct {
 }
 
 // usage is the error of a run with wrong flags.
-const usage = "usage: ownership-pivot [--status-configmap <name>] [--workdir <dir>] [--tree-dir <dir>] [--openbao-addr <url>] [--openbao-ca-file <file>] [--openbao-peer-ca-file <file>] [--openbao-role <role>] [--openbao-jwt <file>] [--bucket-credentials <dir>] [--bootstrap-credentials <dir>] [--bucket-credentials-secret <namespace/name>] [--bootstrap-credentials-secret <namespace/name>] [--tofu-cli-config <file>] [--git-url <url>] [--repo <owner/name>] [--git-token-secret <namespace/name/key>] [--kubeconfig-dir <dir>] [--tofu <bin>] [--provider-identity <bin>]"
+const usage = "usage: ownership-pivot [--status-configmap <name>] [--workdir <dir>] [--tree-dir <dir>] [--openbao-addr <url>] [--openbao-ca-file <file>] [--openbao-peer-ca-file <file>] [--openbao-role <role>] [--openbao-jwt <file>] [--bucket-credentials <dir>] [--bootstrap-credentials <dir>] [--bucket-credentials-secret <namespace/name>] [--bootstrap-credentials-secret <namespace/name>] [--tofu-cli-config <file>] [--git-url <url>] [--repo <owner/name>] [--git-token-secret <namespace/name/key>] [--registry-login <file>] [--kubeconfig-dir <dir>] [--tofu <bin>] [--provider-identity <bin>]"
 
 // Main parses the flags of ownership-pivot and runs it in the Pod's cluster.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -503,6 +504,7 @@ func flags(cfg *config, stderr io.Writer) (*flag.FlagSet, *string, *string) {
 	fs.StringVar(&cfg.repo, "repo", "openova/sovereign-regions", "the repository of the regions, owner/name")
 	fs.StringVar(&cfg.gitTokenSecret, "git-token-secret", "catalyst-system/catalyst-gitea-token/token", "the Gitea token, namespace/name/key of a Secret")
 	fs.StringVar(&cfg.kubeconfigDir, "kubeconfig-dir", "/secondary-kubeconfigs", "the folder of the peer regions' kubeconfigs, one <region>.yaml each, through which a run reaches each peer's Secrets")
+	fs.StringVar(&cfg.registryLogin, "registry-login", "/etc/opentofu/oci/config.json", "the docker configuration (the Secret ghcr-pull) that holds the Sovereign's login of its own registry, which the base inputs carry for every new machine")
 	tofu := fs.String("tofu", "tofu", "the OpenTofu binary")
 	identity := fs.String("provider-identity", "provider-identity", "the provider-identity binary")
 	return fs, tofu, identity
