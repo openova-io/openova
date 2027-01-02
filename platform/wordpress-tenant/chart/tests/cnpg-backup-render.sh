@@ -30,7 +30,7 @@ FAIL=0
 fail() { echo "FAIL: $*" >&2; FAIL=1; }
 pass() { echo "PASS: $*"; }
 
-P=database.backup
+P=backup
 BASE=(--namespace probe-ns --api-versions postgresql.cnpg.io/v1 --set adminUser.email=admin@acme.example.test)
 BUCKET=(--set "$P.objectStore.bucket=probe-bucket")
 ENDPOINT=(--set "$P.objectStore.endpoint=https://objects.example.test")

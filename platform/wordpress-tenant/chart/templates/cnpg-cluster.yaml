@@ -276,7 +276,7 @@ spec:
     # opts in via per-cluster overlay.
     enablePodMonitor: false
   {{- /* Decision record 0036, B1: archive and daily backup (_cnpg-backup.tpl). */}}
-  {{- $backup := (dict "backup" .Values.database.backup "name" $n.self "namespace" (include "bp-wordpress-tenant.cnpgNamespace" .)) }}
+  {{- $backup := (dict "backup" .Values.backup "name" $n.self "namespace" (include "bp-wordpress-tenant.cnpgNamespace" .)) }}
   {{- with include "bp-wordpress-tenant.cnpgBackupSpec" $backup }}
   {{- . | nindent 2 }}
   {{- end }}

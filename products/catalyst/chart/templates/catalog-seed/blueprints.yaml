@@ -5978,6 +5978,12 @@ spec:
     url: oci://ghcr.io/openova-io
     chart: bp-temporal
     version: 1.1.5
+  requires:
+  - capability: object-storage
+    contract: v1
+    alias: backup
+    backupOf: bp-temporal-pg
+    optional: true
   topology:
     supported: [singleton]
     defaults:
@@ -6874,6 +6880,12 @@ spec:
     url: oci://ghcr.io/openova-io
     chart: bp-wordpress-tenant
     version: 0.6.22
+  requires:
+  - capability: object-storage
+    contract: v1
+    alias: backup
+    backupOf: wordpress-db
+    optional: true
   regionLocalVolumes:
   - name: wp-content
     template: chart/templates/pvc.yaml

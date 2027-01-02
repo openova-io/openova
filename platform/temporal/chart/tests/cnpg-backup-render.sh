@@ -30,7 +30,7 @@ FAIL=0
 fail() { echo "FAIL: $*" >&2; FAIL=1; }
 pass() { echo "PASS: $*"; }
 
-P=catalystOverlay.cnpg.backup
+P=backup
 BASE=(--namespace probe-ns --api-versions postgresql.cnpg.io/v1 --set catalystOverlay.cnpg.enabled=true)
 BUCKET=(--set "$P.objectStore.bucket=probe-bucket")
 ENDPOINT=(--set "$P.objectStore.endpoint=https://objects.example.test")

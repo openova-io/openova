@@ -72,7 +72,9 @@ import (
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/agentproject"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appbackup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/planstorage"
@@ -548,7 +550,7 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 	}
 	if err == nil {
 		var out intent.Outcome
-		if out, err = intent.CreateApplications(r.Context(), d, appNS, []*unstructured.Unstructured{obj}, intentAuthor(r.Context()), gitwrite.ViaAPI); err == nil {
+		if out, err = backupOrders(r.Context(), h, client, d).Create(r.Context(), appNS, obj, bp.Raw); err == nil {
 			answerInstall(w, out, intent.Object(d, out))
 			return
 		}
@@ -610,6 +612,12 @@ func intentAuthor(ctx context.Context) gitwrite.Identity {
 		return intent.Author(c.Email)
 	}
 	return gitwrite.Identity{}
+}
+
+// backupOrders orders the backup of the databases of the Applications one request writes (docs/adr/0083).
+func backupOrders(ctx context.Context, h *Handler, client dynamic.Interface, d intent.Deps) appbackup.Orders {
+	return appbackup.Orders{Client: client, Deps: d, Intent: h.appIntent, Index: h.endpointDeps.CapabilityIndex, Author: intentAuthor(ctx), Log: h.log,
+		Version: binding.VersionOf(h.resolveBlueprintMeta, func(m *blueprintMeta) string { return m.Version })}
 }
 
 // writeApplicationInstallForbidden emits the canonical 403 envelope

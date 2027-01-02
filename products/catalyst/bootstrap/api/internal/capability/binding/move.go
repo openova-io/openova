@@ -2,7 +2,6 @@ package binding
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -68,14 +67,9 @@ func PlanUpdate(ctx context.Context, client dynamic.Interface, applications sche
 	}
 	var requires []capability.Requirement
 	if target != nil {
-		requires = []capability.Requirement{}
-		spec, _ := target["spec"].(map[string]interface{})
-		b, err := json.Marshal(spec["requires"])
-		if err == nil && spec["requires"] != nil {
-			err = json.Unmarshal(b, &requires)
-		}
-		if err != nil {
-			return unread(fmt.Errorf("spec.requires of the Blueprint: %w", err))
+		var err error
+		if requires, err = RequiresOf(target); err != nil {
+			return unread(err)
 		}
 	}
 	apps, err := client.Resource(applications).Namespace(cur.GetNamespace()).List(ctx, metav1.ListOptions{})
