@@ -16,8 +16,10 @@ import (
 
 	"github.com/openova-io/openova/core/services/shared/orgmembers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // invitationFixture is an installation with the Organization zeta, whose
@@ -183,4 +185,108 @@ func TestInvitation_NoAddressInARefusedBody(t *testing.T) {
 	if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "dev@example.test") {
 		t.Errorf("%d %s", rec.Code, rec.Body)
 	}
+}
+
+// invite sends an invitation with the role viewer, as the Team page does.
+func (f *intakeFixture) invite(t *testing.T, email string) {
+	t.Helper()
+	if code, ans := f.member(t, orgmembers.RecordSet("zeta"), organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: email, Role: orgmembers.RoleViewer}); code != http.StatusOK && code != http.StatusAccepted {
+		t.Fatalf("invite: %d %v", code, ans)
+	}
+}
+
+// TestInvitation_RefusesNobodyWhoIsAMemberWithoutIt: a person added through
+// /org/users keeps the sign-in, whatever becomes of an invitation that the
+// person also got.
+func TestInvitation_RefusesNobodyWhoIsAMemberWithoutIt(t *testing.T) {
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)
+	const person = "added@example.test"
+	added := func(t *testing.T, state store.UserProvisionState) *intakeFixture {
+		t.Helper()
+		f, _ := invitationFixture(t)
+		users, err := store.NewUserProvisionStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := users.Put(store.UserProvisionRecord{OrgUserUUID: "u-1", OrganizationID: "tenant-zeta", Email: person, State: state}); err != nil {
+			t.Fatal(err)
+		}
+		f.h.orgDeps.UserProvisionStore = users
+		return f
+	}
+
+	t.Run("the invitation ended", func(t *testing.T) {
+		f := added(t, store.UPSDone)
+		wantAnswer(t, f.enter(person), http.StatusOK, "")
+		f.invite(t, person)
+		f.until(t, person, yesterday)
+		wantAnswer(t, f.enter(person), http.StatusOK, "")
+		if day, found, _ := f.invitation(t, "zeta", "tenant-zeta", person); !found || day != yesterday {
+			t.Errorf("the ended invitation was changed: %q, %v", day, found)
+		}
+	})
+	t.Run("the invitation is open", func(t *testing.T) {
+		f := added(t, store.UPSDone)
+		f.invite(t, person)
+		wantAnswer(t, f.enter(person), http.StatusOK, "")
+		if day, found, _ := f.invitation(t, "zeta", "tenant-zeta", person); !found || day != "" {
+			t.Errorf("the invitation was not accepted: %q, %v", day, found)
+		}
+	})
+	t.Run("the invitation was withdrawn and the cluster still shows it", func(t *testing.T) {
+		f := added(t, store.UPSDone)
+		putOrgFile(t, f.org, "zeta", f.dyn)
+		before, err := f.dyn.Resource(organizationGVR()).Get(t.Context(), "zeta", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.invite(t, person)
+		f.until(t, person, orgmembers.LastDay(time.Now()))
+		b, err := intent.Serialize(before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.org.Put(intent.OfferRepo, intent.OrganizationPath(orgSimFQDN, "zeta"), b)
+		wantAnswer(t, f.enter(person), http.StatusOK, "")
+	})
+	t.Run("the person was taken away again", func(t *testing.T) {
+		f := added(t, store.UPSDeleted)
+		f.invite(t, person)
+		f.until(t, person, yesterday)
+		wantAnswer(t, f.enter(person), http.StatusForbidden, orgmembers.InvitationEnded)
+	})
+}
+
+// TestInvitation_AnOwnerKeepsTheSignIn: no invitation is made for an owner,
+// and an ended one in a later entry of the same address takes nothing away.
+func TestInvitation_AnOwnerKeepsTheSignIn(t *testing.T) {
+	f, _ := invitationFixture(t)
+	const owner = "owner@zeta.example"
+	if code, ans := f.member(t, orgmembers.RecordSet("zeta"), organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: owner, Role: orgmembers.RoleViewer}); code < 400 {
+		t.Fatalf("an owner was invited: %d %v", code, ans)
+	}
+	wantAnswer(t, f.enter(owner), http.StatusOK, "")
+
+	const other = "other@example.test"
+	f.invite(t, other)
+	f.until(t, other, "2020-01-01")
+	zeta := f.dyn.Resource(organizationGVR())
+	obj, err := zeta.Get(t.Context(), "zeta", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners, _, _ := unstructured.NestedSlice(obj.Object, "spec", "owners")
+	for _, o := range owners {
+		if m := o.(map[string]interface{}); m["email"] == other {
+			m["email"] = owner
+		}
+	}
+	if err := unstructured.SetNestedSlice(obj.Object, owners, "spec", "owners"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zeta.Update(t.Context(), obj, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	putOrgFile(t, f.org, "zeta", f.dyn)
+	wantAnswer(t, f.enter(owner), http.StatusOK, "")
 }

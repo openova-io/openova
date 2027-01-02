@@ -2544,7 +2544,7 @@ stand at once in the Organization's record (`spec.owners`, `invitedUntil`), whic
 |---|---|
 | How long | 14 days; the last day counts whole, in UTC. The Team page shows the day beside the person |
 | Accepting | The invited person signs in to the Organization's console with the invited address. The record loses `invitedUntil`, and only then the person gets the account, the groups and the applications |
-| After the last day | The sign-in is refused with `invitation-ended` and a sentence that says whom to ask. "Invite again" on the Team page gives a new last day |
+| After the last day | The sign-in is refused with `invitation-ended` and a sentence that says whom to ask. "Invite again" on the Team page gives a new last day. A person who was also added through `/api/v1/org/users` is a member without the invitation and still signs in |
 | Before the last day was written | An invitation made by a release before this one has no last day and counts until it is withdrawn. "Invite again" gives it one |
 | How often | One address, five times an hour for one Organization; then the answer is 429 with `invited-too-often` and the minutes to wait. Withdrawing gives none back. The count is in the memory of the one `tenant` Pod, so a restart starts it anew |
 | One address | `orgname.PersonAddress` is the one rule for an address everywhere. Two spellings in capitals are one person; an address outside the rule is refused when the invitation is made |

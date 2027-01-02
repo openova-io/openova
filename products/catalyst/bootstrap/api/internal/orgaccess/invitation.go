@@ -16,13 +16,16 @@ const acceptWithin = 10 * time.Second
 
 // acceptInvitation makes the invitation of the person p, who signs in, a
 // membership, and answers as RefusalOf. The record's file is newer than the
-// object p was read from: an invitation withdrawn or ended there is refused.
-// Any other fault refuses nobody, because the invitation can still be accepted:
+// object p was read from: an invitation withdrawn or ended there is refused,
+// except to a person who is a member without it. Any other fault refuses nobody, because the invitation can still be accepted:
 // it is logged, and the next sign-in asks again.
 func (a Records) acceptInvitation(ctx context.Context, scope Scope, p person, email string) (status int, code, detail string) {
 	ctx, cancel := context.WithTimeout(ctx, acceptWithin)
 	defer cancel()
-	switch err := a.Accept(ctx, p.object, email); {
+	err := a.Accept(ctx, p.object, email)
+	gone := errors.Is(err, intent.ErrInvitationEnded) || errors.Is(err, intent.ErrNotInvited)
+	switch {
+	case gone && a.added(scope, email):
 	case errors.Is(err, intent.ErrInvitationEnded):
 		return http.StatusForbidden, orgmembers.InvitationEnded, orgmembers.InvitationEndedText
 	case errors.Is(err, intent.ErrNotInvited):

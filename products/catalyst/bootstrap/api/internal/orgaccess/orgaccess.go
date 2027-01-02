@@ -85,15 +85,21 @@ func (a Records) personOf(ctx context.Context, scope Scope, email string) (perso
 	if p.role != "" {
 		return p, nil
 	}
-	if s := a.Users; s != nil && scope.TenantID != "" {
-		for _, u := range s.List(scope.TenantID) {
-			if u.State != store.UPSDeleted && orgname.SamePerson(u.Email, email) {
-				p.role = MemberRole
-				break
-			}
-		}
+	if a.added(scope, email) {
+		p.role = MemberRole
 	}
 	return p, err
+}
+
+// added reports whether the person was added through POST /api/v1/org/users.
+// That makes a member without any entry of spec.owners.
+func (a Records) added(scope Scope, email string) bool {
+	if a.Users == nil || scope.TenantID == "" {
+		return false
+	}
+	return slices.ContainsFunc(a.Users.List(scope.TenantID), func(u store.UserProvisionRecord) bool {
+		return u.State != store.UPSDeleted && orgname.SamePerson(u.Email, email)
+	})
 }
 
 // OwnersOf returns the people spec.owners lists. The object has the name of the
