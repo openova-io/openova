@@ -234,12 +234,19 @@ database:
   # Secret the CNPG Cluster reads. In one region (SEC-290) the owner is
   # declared login false and the WordPress pods and Jobs log in as the static
   # role <owner>_app of the database engine, whose password OpenBao sets and
-  # rotates every 720h and they mount as /var/run/secrets/openova/db-password
+  # changes every 30 days and they mount, with the user name, as
+  # /var/run/secrets/openova/db-password and db-username
   # (templates/db-credentials.yaml); in several regions they mount a copy of
   # the owner's password there (SEC-213). Raising the epoch writes a new
   # owner value at a new path (and, in several regions, rolls the pods).
   ownerPassword:
     epoch: 1
+  # A new word here (a date, for example) changes the password of WordPress'
+  # own login once, beside the change every 30 days: a second login takes over
+  # and the former one stays valid until no pod uses it, so no visitor meets a
+  # refused login (platform/secrets-lib, SOV-664). One region only; in several
+  # regions raise ownerPassword.epoch.
+  passwordChange: ""
   # ─── Multi-region DB knobs (ADR-0015 D2) ─────────────────────────────
   # Read ONLY when `openova.topology.mode` is active-passive or
   # active-hot-standby. Placement itself (mode/self/primary/peers) is NOT

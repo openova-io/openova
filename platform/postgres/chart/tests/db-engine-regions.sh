@@ -53,7 +53,7 @@ engine='select((.metadata.name | test("openbao-db|-db-copy-|-db-region-view"))) 
 owned='^(Job openbao-db-bind-|CronJob openbao-db-reap-|PushSecret shared-pg-db-copy-)'
 ids() { one "$1" "$engine" | sed -E 's/-[0-9a-f]{10}$/-H/' | sort | tr '\n' ';'; }
 cj() { one "$1" 'select(.kind == "CronJob" and (.metadata.name | test("openbao-db-rotate"))) | .spec.jobTemplate.spec.template.spec.containers[0].env | map(select(.name == "DB_CLUSTER" or .name == "SELF_REGION" or .name == "PRIMARY_REGION" or .name == "PEER_REGIONS" or .name == "PAIR_NAME")) | map(.name + "=" + .value) | join(",")'; }
-view() { one "$1" 'select(.kind == "Fake") | .spec.data.primary'; }
+view() { one "$1" 'select(.kind == "Fake" and (.metadata.name | test("-db-region-view$"))) | .spec.data.primary'; }
 owner() { one "$1" "$engine" | grep -c -E "$owned" || true; }
 
 # G1
@@ -62,9 +62,9 @@ r none-pair "${L[@]}"
 r single -f "$TMP/entries.yaml"
 g1=0
 [ -z "$(one "$TMP/none.yaml" "$engine")" ] && [ -z "$(one "$TMP/none-pair.yaml" "$engine")" ] || g1=1
-[ "$(ids "$TMP/single.yaml")" = "ConfigMap openbao-db-bind-H;ConfigMap shared-pg-openbao-db-ca;ConfigMap shared-pg-openbao-db-roles;Job openbao-db-bind-H;Role shared-pg-openbao-db-binder;RoleBinding shared-pg-openbao-db-binder;ServiceAccount shared-pg-openbao-db-binder;" ] || g1=1
+[ "$(ids "$TMP/single.yaml")" = "ConfigMap openbao-db-bind-H;ConfigMap openbao-db-rotate-H;ConfigMap shared-pg-openbao-db-ca;ConfigMap shared-pg-openbao-db-roles;CronJob openbao-db-rotate-H;Job openbao-db-bind-H;Role shared-pg-openbao-db-binder;RoleBinding shared-pg-openbao-db-binder;ServiceAccount shared-pg-openbao-db-binder;" ] || g1=1
 [ "$(one "$TMP/single.yaml" 'select(.kind == "Cluster" and .metadata.name == "shared-pg") | .spec.managed.roles | map(.name + ":" + (.login | tostring) + ":" + ((.inRoles // []) | join(",")) + ":" + (.passwordSecret.name // "-")) | join(" ")')" = "app:true::shared-pg-app app_user:true:app:-" ] || g1=1
-[ "$g1" = 0 ] && pass "G1 nothing without an entry; one region renders the binder of one region, and the Cluster declares app_user without a password Secret beside the owner" \
+[ "$g1" = 0 ] && pass "G1 nothing without an entry; one region renders the binder of one region and the rotator of its two logins, and the Cluster declares app_user without a password Secret beside the owner" \
   || fail "G1 $(ids "$TMP/single.yaml") / $(one "$TMP/single.yaml" 'select(.kind == "Cluster") | .metadata.name + " " + (.spec.managed.roles | to_json(0))')"
 
 # G2: the side and the failover values.

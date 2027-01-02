@@ -111,6 +111,11 @@ spec:
       targetPath: cnpg.backup.objectStore.secretName
       optional: true
   values:
+    # A new word in this key changes the passwords of the platform's databases
+    # without a refused login (platform/secrets-lib/README.md, SOV-664).
+    openova:
+      secrets:
+        dbPasswordChange: "${DB_PASSWORD_CHANGE:=}"
     cnpg:
       backup:
         region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'

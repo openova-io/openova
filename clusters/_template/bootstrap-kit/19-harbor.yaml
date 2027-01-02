@@ -335,15 +335,16 @@ spec:
                   secret.reloader.stakater.com/reload: harbor-objectstorage-credentials
           # SEC-292: on the shared database (SOVEREIGN_HARBOR_PG_OWN_CLUSTER
           # false) the core logs in as the static role harbor_app of OpenBao's
-          # database engine (kit slot 16a, databaseCredentials.static), with
-          # the password read as a file. The first patch writes the mode on
+          # database engine (kit slot 16a, databaseCredentials.static) or its
+          # second login harbor_app_b (they take turns when the password
+          # changes, SOV-664), with user name and password read as files. The first patch writes the mode on
           # the Deployment; the second selects it by that annotation (patches
           # apply in order) and mounts SecretProviderClass harbor-core-db
           # (platform/harbor/chart, templates/database-static.yaml), starts
           # the core through the shim of platform/secrets-lib
-          # (openova.envFromFiles: POSTGRESQL_PASSWORD from the file db-password,
-          # then the image's entrypoint), removes the variable that read
-          # Secret harbor-database-secret and sets the user. Reloader rolls
+          # (openova.envFromFiles: POSTGRESQL_USERNAME and POSTGRESQL_PASSWORD
+          # from the files, then the image's entrypoint) and removes the two
+          # variables that the chart sets for them. Reloader rolls
           # the core when the CSI driver mounts a new version of the password
           # (a rotation, a region switch); with two copies and the API's
           # default strategy one copy keeps serving. The annotation
@@ -389,6 +390,7 @@ spec:
                               [ -r "/var/run/secrets/openova/$file" ] || { echo "openova: secret file $file is not mounted" >&2; exit 78; }
                               export "$var=$(cat "/var/run/secrets/openova/$file")"
                             done <<'OPENOVA_ENV_MAP'
+                            POSTGRESQL_USERNAME=db-username
                             POSTGRESQL_PASSWORD=db-password
                             OPENOVA_ENV_MAP
                             exec '/harbor/entrypoint.sh'
@@ -396,7 +398,7 @@ spec:
                           - name: POSTGRESQL_PASSWORD
                             $patch: delete
                           - name: POSTGRESQL_USERNAME
-                            value: harbor_app
+                            $patch: delete
                         volumeMounts:
                           - name: openova-db
                             mountPath: /var/run/secrets/openova

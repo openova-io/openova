@@ -76,7 +76,7 @@ too). Two logins take turns: beside the entry's role the rotator makes
 new password on the login that is NOT in use and points the OpenBao role at
 it; the login in use stays as it is until every Pod has the new one. It stays
 valid for 24 hours after its last session at least, then it is retired
-(`NOLOGIN`, no password) and waits for its next turn. The one rule: no password
+(its password is removed) and waits for its next turn. The one rule: no password
 is ever set on a login that a mounted copy names, in this region or in another.
 A shorter poll of the secret store instead would only shorten the time in which
 a login is refused, never end it.

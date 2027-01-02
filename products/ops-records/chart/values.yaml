@@ -94,7 +94,8 @@ policy:
     windowSeconds: 3600
 
 # The program's own CloudNativePG cluster. Its user is the static role
-# <database>_app, whose password OpenBao sets and rotates (720h); the pod
+# <database>_app or its second login <database>_app_b, which take turns when
+# OpenBao changes the password (every 30 days); the pod
 # reads username and password as files mounted by the Secrets Store CSI
 # driver (openova.dbCredentials) and reads them again for every connection.
 # No Secret holds a password the program uses. The cluster is not optional, so

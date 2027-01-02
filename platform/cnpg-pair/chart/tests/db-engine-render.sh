@@ -82,7 +82,7 @@ done
 RULE='{"app.kubernetes.io/name":"openbao","component":"server"} [{"port":5432,"protocol":"TCP"}]'
 ROLE='[{"name":"app_user","ensure":"present","login":true,"inRoles":["app"]}]'
 ids_a="$(one "$TMP/a.yaml" "$engine" | sed -E 's/-[0-9a-f]{10}$/-H/' | sort | tr '\n' ';')"
-if [ "$ids_a" = "ConfigMap $F-primary-openbao-db-ca;ConfigMap $F-primary-openbao-db-roles;ConfigMap openbao-db-bind-H;ConfigMap openbao-db-reap-H;ConfigMap openbao-db-rotate-H;CronJob openbao-db-reap-H;CronJob openbao-db-rotate-H;Fake $F-db-region-view;Job openbao-db-bind-H;PushSecret $F-db-copy-H;PushSecret $F-db-region-view;Role cnpg-pair-openbao-db-binder;RoleBinding cnpg-pair-openbao-db-binder;ServiceAccount cnpg-pair-openbao-db-binder;VaultDynamicSecret $F-db-copy-H;" ] \
+if [ "$ids_a" = "ConfigMap $F-primary-openbao-db-ca;ConfigMap $F-primary-openbao-db-roles;ConfigMap openbao-db-bind-H;ConfigMap openbao-db-reap-H;ConfigMap openbao-db-rotate-H;CronJob openbao-db-reap-H;CronJob openbao-db-rotate-H;Fake $F-db-region-readers;Fake $F-db-region-view;Job openbao-db-bind-H;PushSecret $F-db-copy-H;PushSecret $F-db-region-readers;PushSecret $F-db-region-view;Role cnpg-pair-openbao-db-binder;RoleBinding cnpg-pair-openbao-db-binder;ServiceAccount cnpg-pair-openbao-db-binder;VaultDynamicSecret $F-db-copy-H;" ] \
   && [ "$(envs "$TMP/a.yaml" Job openbao-db-bind "$JOBENV")" = "DB_CLUSTER=$F-primary" ] \
   && [ "$(envs "$TMP/a.yaml" CronJob openbao-db-rotate "$CJENV")" = "PAIR_NAME=$F,SELF_REGION=$A,PRIMARY_REGION=$A,PEER_REGIONS=$B,DB_CLUSTER=$F-primary" ] \
   && [ "$(roles "$TMP/a.yaml")" = "$F-primary $ROLE" ] \
@@ -92,23 +92,23 @@ else fail "E2 region a: $ids_a / $(envs "$TMP/a.yaml" CronJob openbao-db-rotate 
 
 # E3
 ids_b="$(one "$TMP/b.yaml" "$engine" | sed -E 's/-[0-9a-f]{10}$/-H/' | sort | tr '\n' ';')"
-if [ "$ids_b" = "ConfigMap $F-replica-openbao-db-ca;ConfigMap $F-replica-openbao-db-roles;ConfigMap openbao-db-rotate-H;CronJob openbao-db-rotate-H;Fake $F-db-region-view;PushSecret $F-db-region-view;Role cnpg-pair-openbao-db-binder;RoleBinding cnpg-pair-openbao-db-binder;ServiceAccount cnpg-pair-openbao-db-binder;" ] \
+if [ "$ids_b" = "ConfigMap $F-replica-openbao-db-ca;ConfigMap $F-replica-openbao-db-roles;ConfigMap openbao-db-rotate-H;CronJob openbao-db-rotate-H;Fake $F-db-region-readers;Fake $F-db-region-view;PushSecret $F-db-region-readers;PushSecret $F-db-region-view;Role cnpg-pair-openbao-db-binder;RoleBinding cnpg-pair-openbao-db-binder;ServiceAccount cnpg-pair-openbao-db-binder;" ] \
   && [ "$(envs "$TMP/b.yaml" CronJob openbao-db-rotate "$CJENV")" = "PAIR_NAME=$F,SELF_REGION=$B,PRIMARY_REGION=$A,PEER_REGIONS=$A,DB_CLUSTER=$F-replica" ] \
-  && [ "$(one "$TMP/b.yaml" 'select(.kind == "Fake") | .spec.data.primary')" = "$A" ] \
+  && [ "$(one "$TMP/b.yaml" 'select(.kind == "Fake" and (.metadata.name | test("-db-region-view$"))) | .spec.data.primary')" = "$A" ] \
   && [ "$(roles "$TMP/b.yaml")" = "$F-replica $ROLE" ] \
   && [ "$(baoRule "$TMP/b.yaml" "$F-allow-probe-to-replica")" = "$RULE" ]; then
   pass "E3 region b, primary a: $F-replica declares app_user and admits OpenBao; the rotator and the view; no Job, copy or reaper"
 else fail "E3 region b: $ids_b / $(envs "$TMP/b.yaml" CronJob openbao-db-rotate "$CJENV") / $(roles "$TMP/b.yaml")"; fi
 
 # E4
-key() { one "$1" 'select(.kind == "PushSecret" and (.metadata.name | test("db-copy"))) | .spec.data[0].match.remoteRef.remoteKey'; }
+key() { one "$1" 'select(.kind == "PushSecret" and (.metadata.name | test("db-copy"))) | .spec.dataTo[0].remoteKey'; }
 e4=0
 [ "$(envs "$TMP/b-after.yaml" Job openbao-db-bind "$JOBENV")" = "DB_CLUSTER=$F-replica" ] || e4=1
 [ "$(key "$TMP/b-after.yaml")" = "openova/apps/cnpg/db.static/cnpg/app/app" ] || e4=1
 [ "$(key "$TMP/a.yaml")" = "openova/apps/cnpg/db.static/cnpg/app/app" ] || e4=1
 [ "$(one "$TMP/b-after.yaml" "$engine" | grep -c -E '^(Job openbao-db-bind|CronJob openbao-db-reap|PushSecret .*-db-copy-)' || true)" = 3 ] || e4=1
 [ "$(one "$TMP/a-after.yaml" "$engine" | grep -c -E '^(Job openbao-db-bind|CronJob openbao-db-reap|PushSecret .*-db-copy-)' || true)" = 0 ] || e4=1
-[ "$(one "$TMP/a-after.yaml" 'select(.kind == "Fake") | .spec.data.primary')" = "$B" ] || e4=1
+[ "$(one "$TMP/a-after.yaml" 'select(.kind == "Fake" and (.metadata.name | test("-db-region-view$"))) | .spec.data.primary')" = "$B" ] || e4=1
 cmp -s "$TMP/a.yaml" "$TMP/a-back.yaml" || e4=1
 [ "$e4" = 0 ] && pass "E4 the switch to b and back moves the Job, the copy and the reaper with the primary; the copy's key stays" || fail "E4 the switch"
 

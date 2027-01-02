@@ -1734,6 +1734,11 @@ spec:
   # for console/admin/api. All chart-level Catalyst service config (image refs,
   # OTel endpoints, NATS subjects) lives in products/catalyst/chart/values.yaml.
   values:
+    # A new word in this key changes the passwords of the platform's databases
+    # without a refused login (platform/secrets-lib/README.md, SOV-664).
+    openova:
+      secrets:
+        dbPasswordChange: "${DB_PASSWORD_CHANGE:=}"
     # The Applications' chart source (HelmRepository openova-catalog) follows the
     # Sovereign's variables like the kit's own chart sources: the hand-over step
     # upstream-flip sets REGISTRY_HOST to this region's own registry.
