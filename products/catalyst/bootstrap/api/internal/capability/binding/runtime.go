@@ -70,32 +70,33 @@ func runtimeBackup(org, id string) (SharedBinding, error) {
 }
 
 // OrderRuntimeBackup places the backup of the agent runtime's database of Organization org in every region's
-// document, and reports whether nothing is left to do for it: false where the Sovereign has no agent runtime or no
-// buckets yet, and where the Organization has no record yet or is being deleted. A section that holds it already
-// commits nothing. An instance without room for it is logged and left: no repeat makes room.
-func OrderRuntimeBackup(ctx context.Context, deps intent.DepsFunc, org string) (bool, error) {
+// document. done reports whether nothing is left to do for it: false where the Sovereign has no agent runtime or no
+// buckets yet, and where the Organization has no record yet or is being deleted. wrote reports whether this call
+// committed: a section that holds it already commits nothing. An instance without room for it is logged and left: no
+// repeat makes room.
+func OrderRuntimeBackup(ctx context.Context, deps intent.DepsFunc, org string) (done, wrote bool, err error) {
 	d, err := intent.Ready(ctx, deps, org)
 	if err != nil || !RuntimeBacked(d) {
-		return false, err
+		return false, false, err
 	}
 	read := OrgReader(d, org, nil)
 	if st, err := read(ctx); err != nil || !st.Alive {
-		return false, err
+		return false, false, err
 	}
 	p, _, err := runtimePlacement()
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	_, err = Project(ctx, d.Git, d.FQDN, org, []capability.Placement{p}, nil, read, gitwrite.Identity{})
+	res, err := Project(ctx, d.Git, d.FQDN, org, []capability.Placement{p}, nil, read, gitwrite.Identity{})
 	var full *FullError
 	switch {
 	case errors.Is(err, ErrOrganizationGone):
-		return false, nil
+		return false, res.Committed, nil
 	case errors.As(err, &full):
 		slog.Error("a Context of an Organization has no room in the cluster's object store", "organization", org, "err", err)
-		return true, nil
+		return true, res.Committed, nil
 	}
-	return err == nil, err
+	return err == nil, res.Committed, err
 }
 
 func platformBinding(ns, path string, entry map[string]interface{}) SharedBinding {

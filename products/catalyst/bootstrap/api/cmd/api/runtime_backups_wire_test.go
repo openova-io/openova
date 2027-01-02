@@ -5,6 +5,8 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -40,9 +42,9 @@ func TestRuntimeBackups_Pass(t *testing.T) {
 	fails := map[string]error{"acme": broken}
 	r := newRuntimeBackups(nil, nil, func() (intent.Deps, error) { return intent.Deps{Cache: cache}, nil }, nil)
 	r.list = func(string, string) ([]*unstructured.Unstructured, error) { return orgs, nil }
-	r.order = func(_ context.Context, name string) (bool, error) {
+	r.order = func(_ context.Context, name string) (bool, bool, error) {
 		asked = append(asked, name)
-		return fails[name] == nil, fails[name]
+		return fails[name] == nil, false, fails[name]
 	}
 	step := func(what string, wantErr error, want ...string) {
 		t.Helper()
@@ -59,4 +61,40 @@ func TestRuntimeBackups_Pass(t *testing.T) {
 	step("nothing new", nil)
 	orgs[1] = org("bravo", "second")
 	step("an Organization made again", nil, "bravo")
+}
+
+// TestRuntimeBackups_OneAfterAnother — the databases of the runtimes restart with their order, so two orders stand
+// apart; an Organization whose order stood already costs no wait, and the end of the process ends one.
+func TestRuntimeBackups_OneAfterAnother(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var orgs []*unstructured.Unstructured
+		for _, name := range []string{"a", "b", "c", "d"} {
+			o := &unstructured.Unstructured{Object: map[string]interface{}{"kind": "Organization"}}
+			o.SetName(name)
+			orgs = append(orgs, o)
+		}
+		r := newRuntimeBackups(nil, nil, func() (intent.Deps, error) { return intent.Deps{Cache: &runtimeReleases{there: true}}, nil }, nil)
+		r.list = func(string, string) ([]*unstructured.Unstructured, error) { return orgs, nil }
+		stands := map[string]bool{"a": true, "c": true}
+		start, at := time.Now(), map[string]time.Duration{}
+		r.order = func(_ context.Context, name string) (bool, bool, error) {
+			at[name] = time.Since(start)
+			return true, !stands[name], nil
+		}
+		if err := r.pass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]time.Duration{"a": 0, "b": 0, "c": runtimeBackupSpread, "d": runtimeBackupSpread}
+		if !reflect.DeepEqual(at, want) {
+			t.Errorf("the orders went out at %v, want %v", at, want)
+		}
+
+		r.ordered, stands = map[string]bool{}, map[string]bool{}
+		ctx, cancel := context.WithTimeout(context.Background(), runtimeBackupSpread/2)
+		defer cancel()
+		at = map[string]time.Duration{}
+		if err := r.pass(ctx); !errors.Is(err, context.DeadlineExceeded) || len(at) != 1 {
+			t.Errorf("a process that ends ordered %v with %v, want the first alone", at, err)
+		}
+	})
 }

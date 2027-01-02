@@ -42,9 +42,13 @@ func putOrganization(w *fake.Writer, id string) {
 
 func order(t *testing.T, d intent.Deps) bool {
 	t.Helper()
-	done, err := OrderRuntimeBackup(context.Background(), func(context.Context, string) (intent.Deps, error) { return d, nil }, "acme")
+	before := len(d.Git.(*fake.Writer).Commits())
+	done, wrote, err := OrderRuntimeBackup(context.Background(), func(context.Context, string) (intent.Deps, error) { return d, nil }, "acme")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if made := len(d.Git.(*fake.Writer).Commits()) > before; made != wrote {
+		t.Errorf("it says that it wrote: %v, and a commit was made: %v", wrote, made)
 	}
 	return done
 }

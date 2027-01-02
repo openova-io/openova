@@ -20,16 +20,26 @@ import (
 // ordered once per process; later writes of its section keep the order. A pass
 // that fails is tried again after a wait that doubles from retryFirst up to
 // retryMax, and an Organization that fails holds no other back.
+//
+// A database that runs already restarts once when its bucket arrives, and it is
+// the runtime's only instance. So a pass that placed an order waits for spread
+// before the next one: the runtimes of an installation restart one after
+// another, and an order that stood already costs no wait.
 type runtimeBackups struct {
 	deps       func() (intent.Deps, error)
 	list       func(clusterID, kind string) ([]*unstructured.Unstructured, error)
 	synced     func(clusterID, kind string) bool
-	order      func(ctx context.Context, org string) (bool, error)
+	order      func(ctx context.Context, org string) (done, wrote bool, err error)
+	spread     time.Duration
 	retryFirst time.Duration
 	retryMax   time.Duration
 	log        *slog.Logger
 	ordered    map[string]bool // <Organization>/<identity>
 }
+
+// runtimeBackupSpread is the wait between two orders: longer than the restart of
+// one small database takes.
+const runtimeBackupSpread = time.Minute
 
 func newRuntimeBackups(log *slog.Logger, f *k8scache.Factory, deps func() (intent.Deps, error), get intent.DepsFunc) *runtimeBackups {
 	return &runtimeBackups{
@@ -38,8 +48,11 @@ func newRuntimeBackups(log *slog.Logger, f *k8scache.Factory, deps func() (inten
 			items, _, err := f.List(clusterID, kind, nil)
 			return items, err
 		},
-		synced:     func(clusterID, kind string) bool { return f.Synced()[clusterID][kind] },
-		order:      func(ctx context.Context, org string) (bool, error) { return binding.OrderRuntimeBackup(ctx, get, org) },
+		synced: func(clusterID, kind string) bool { return f.Synced()[clusterID][kind] },
+		order: func(ctx context.Context, org string) (bool, bool, error) {
+			return binding.OrderRuntimeBackup(ctx, get, org)
+		},
+		spread:     runtimeBackupSpread,
 		retryFirst: environmentRetryFirst,
 		retryMax:   environmentRetryMax,
 		log:        log,
@@ -114,13 +127,21 @@ func (r *runtimeBackups) pass(ctx context.Context) error {
 		return err
 	}
 	var first error
+	wait := false
 	for _, o := range orgs {
 		key := o.GetName() + "/" + intent.OrganizationID(o)
 		if r.ordered[key] || o.GetDeletionTimestamp() != nil {
 			continue
 		}
-		done, err := r.order(ctx, o.GetName())
-		r.ordered[key] = done
+		if wait {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(r.spread):
+			}
+		}
+		done, wrote, err := r.order(ctx, o.GetName())
+		r.ordered[key], wait = done, wrote
 		if err != nil && first == nil {
 			first = err
 		}
