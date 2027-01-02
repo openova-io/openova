@@ -151,6 +151,8 @@ func TestAnEmptyInstallationMovesToo(t *testing.T) {
 func TestTheOldStoreRefusesEveryWrite(t *testing.T) {
 	s := newStage(t)
 	s.organization("org-1", 2)
+	invited := &store.Member{TenantID: "org-1", Email: "invited@example.com", Role: "viewer"}
+	must(t, s.store.AddMember(t.Context(), invited))
 	older := s.start(s.open)
 	must(t, s.move().Run(t.Context()))
 	before := s.documents()
@@ -164,6 +166,15 @@ func TestTheOldStoreRefusesEveryWrite(t *testing.T) {
 		},
 		"remove member": func(ctx context.Context) error {
 			return o.RemoveMemberByID(ctx, "org-1", second)
+		},
+		"withdraw an invitation": func(ctx context.Context) error {
+			return o.RemoveMemberByID(ctx, "org-1", invited.ID)
+		},
+		"take an invitation": func(ctx context.Context) error {
+			return o.BindInvitation(ctx, "org-1", invited.ID, "user-9")
+		},
+		"another role": func(ctx context.Context) error {
+			return o.SetMemberRole(ctx, "org-1", member, "user-0@example.com", "admin")
 		},
 		"application": func(ctx context.Context) error {
 			_, err := o.ApplyAppReady(ctx, "org-1", "app", time.Now())
