@@ -2934,6 +2934,7 @@ What each test asserts:
 |---|---|
 | `bp-cnpg` | The admission webhooks accept a server-side dry-run create of a minimal `Cluster`. It renders only when the release creates the webhook configurations. |
 | `bp-postgres` | Logged in as the owner of the first entry of `databases[]`, it creates a table, inserts a row, reads it back and drops the table. It passes with the reason `no databases declared` when the list is empty. On a replica side, which holds no role Secret, `pg_isready` must report that the region's Cluster accepts connections. A server in recovery passes after the login. |
+| `bp-gitea` | `/api/healthz` answers 200 with the database check. In the writer region the Git user `provider-pack-reader`, who is no administrator, also signs in, reads its repository and is refused a new organization with 403. In a follower region the last line says that a person's sign-in was not tried. |
 | `bp-valkey` | `SET`, `GET` and `DEL` of a random key on the address consumers dial return the value written. |
 | `bp-seaweedfs` | Through the S3 endpoint it creates a scratch bucket, puts, gets and deletes one object, and deletes the bucket. It renders only when the chart renders its S3 Secret with authentication on. |
 | `bp-model-gateway` | The meter's `/readyz` answers 200 (it has listed the Organization objects) and the gateway answers a chat request without a credential with 401. It renders only where the gateway runs, the primary region. |
@@ -5082,8 +5083,9 @@ look until the node content is built for arm64.
 - **An object store outside the machine is required.** The backups, the archives
   of every database, the snapshots of the cluster's state and the images of the
   registry lie there. The console and the API refuse an installation without one.
-  The kit's own store lies on the same disks and has no key per purpose yet, so
-  it serves none of them. Make a bucket and a key that reaches only this bucket.
+  The kit's own store has a key for each of these purposes, but it lies on the same
+  disks, so they do not accept it in its place. Make a bucket and a key that
+  reaches only this bucket.
 - Two named disks are not a mirror: the first holds the control plane's store
   and the images, the second the Pods' files and the volumes. Losing either one
   is a loss. For a mirror let the disk controller make one and name its disk.

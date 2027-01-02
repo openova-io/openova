@@ -14,8 +14,9 @@
 # OBJECT_STORAGE_ENDPOINT and OBJECT_STORAGE_REGION of ConfigMap
 # flux-system/sovereign-variables (docs/contracts/c5-kit-keys.txt), written at
 # first boot from the template values the Secret object-storage is built from;
-# the Kustomization infrastructure-config substitutes them. The key pair is not
-# here: the provider pod reads it from the copy of the Secret object-storage in
+# the Kustomization infrastructure-config substitutes them. A pack whose store is
+# the kit's own names the bucket of this purpose in STATE_BACKEND_BUCKET. The key
+# pair is not here: the provider pod reads it from the copy of the Secret object-storage in
 # its namespace, as AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
 # (../providers/base/provider-opentofu.yaml). Every state and plan is encrypted
 # by the TF_ENCRYPTION of that pod, so no Workspace can write one in the clear.
@@ -64,7 +65,7 @@ spec:
   configuration: |
     terraform {
       backend "s3" {
-        bucket                      = "${OBJECT_STORAGE_BUCKET}"
+        bucket                      = "${STATE_BACKEND_BUCKET:=${OBJECT_STORAGE_BUCKET}}"
         key                         = "terraform.tfstate"
         workspace_key_prefix        = "tofu-state"
         region                      = "${OBJECT_STORAGE_REGION}"

@@ -251,7 +251,7 @@ func TestStoragePlaces_RuleSeesAFault(t *testing.T) {
 		{"the gate does not wait for the driver", slot("15b-storage-ready.yaml"), gate, "", "P3 storage-ready does not wait for the storage driver"},
 		{"the pack names no driver", ppProviders + "/aws/variables/provider-variables.yaml", "STORAGE_DRIVER_RELEASE:", "OTHER_NAME:", "P1 storage-ready waits for STORAGE_DRIVER_RELEASE-is-empty"},
 		{"the pack names a driver of another cloud", ppProviders + "/aws/variables/provider-variables.yaml", `"bp-aws-ebs-csi"`, `"bp-hcloud-csi"`, "P1 storage-ready waits for bp-hcloud-csi"},
-		{"a volume before the driver", slot("18-seaweedfs.yaml"), "    - name: storage-ready\n", "    - name: bp-flux\n", "P4 bp-seaweedfs writes a volume"},
+		{"a volume before the driver", slot("17-valkey.yaml"), "    - name: storage-ready\n", "    - name: bp-flux\n", "P4 bp-valkey writes a volume"},
 		{"a circle", slot("15b-storage-ready.yaml"), gate, gate + "    - name: bp-seaweedfs\n", "P1 storage-ready waits for itself"},
 		{"a plain wait for a suspended release", slot("18-seaweedfs.yaml"), "    - name: storage-ready\n", "    - name: storage-ready\n    - name: bp-catalyst-platform\n", "P2 bp-seaweedfs waits for bp-catalyst-platform"},
 		{"a hook before its subject", slot("15a-external-secrets-stores.yaml"), "    - name: bp-external-secrets\n", "    - name: bp-flux\n", "P5 the hook of bp-external-secrets-stores"},

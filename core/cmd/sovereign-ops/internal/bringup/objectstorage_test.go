@@ -61,8 +61,10 @@ func TestStorageCopiesAreTheKits(t *testing.T) {
 			t.Errorf("%s does not make the Secret %s/%s", file, ns, name)
 		}
 	}
-	// The provider pod is rolled by the name of its copy.
-	if !strings.Contains(read(os.ReadFile(providerManifest)), "\n        secret.reloader.stakater.com/reload: "+storageName+"\n") {
+	// The provider pod is rolled by the name of its copy. The kit key
+	// STATE_BACKEND_SECRET names another Secret only where the platform's store is
+	// the kit's own; the pack of a cloud never writes it.
+	if !strings.Contains(read(os.ReadFile(providerManifest)), "\n        secret.reloader.stakater.com/reload: ${STATE_BACKEND_SECRET:="+storageName+"}\n") {
 		t.Errorf("%s does not roll the provider pod with %s", providerManifest, storageName)
 	}
 }

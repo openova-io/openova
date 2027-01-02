@@ -164,7 +164,11 @@ cloud key (Role `sovereign-ops-credentials`:
 `ownershipPivot.cloudCredentialsSecretName`; the step reads them through the
 API server into memory, since a Pod cannot mount a Secret of another
 namespace; the same Role lets `parent-release` and each rotation update the
-second one and `bootstrap-seed`, from which Flux renders the first), the infrastructure facts and the Gitea token. The step fetches the
+second one and `bootstrap-seed`, from which Flux renders the first), the infrastructure facts and the Gitea token.
+Where the platform's object store is the kit's own, the step takes the state's
+own bucket and key pair instead: the kit keys `STATE_BACKEND_BUCKET` and
+`STATE_BACKEND_SECRET`, a Secret of `crossplane-system` that the kit's Role
+`sovereign-ops-infrastructure-state` lets it read. The step fetches the
 provider pack's private repository with that token as its login, written only
 to a file of its memory-backed work folder and removed at the end. The store
 of every region admits the step's Pods, namespace `catalyst` with the label
