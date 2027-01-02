@@ -222,9 +222,9 @@ func TestOCIRegistryHolds(t *testing.T) {
 		isErr            bool
 	}{
 		{name: "held, published by no cut", show: "name: bp-new\n", want: held{there: true}},
-		{name: "held, published by a cut and signed", show: ofACut, tags: "0.1.0\n" + sig + "\n" + att + "\n", want: held{there: true, hash: hash}},
-		{name: "held, no signature", show: ofACut, tags: "0.1.0\n", want: held{there: true, hash: hash, unsigned: true}},
-		{name: "held, no attestation", show: ofACut, tags: "0.1.0\n" + sig + "\n", want: held{there: true, hash: hash, unsigned: true}},
+		{name: "held, published by a cut and signed", show: ofACut, tags: "0.1.0\n" + sig + "\n" + att + "\n", want: held{there: true, digest: digest, hash: hash}},
+		{name: "held, no signature", show: ofACut, tags: "0.1.0\n", want: held{there: true, digest: digest, hash: hash, unsigned: true}},
+		{name: "held, no attestation", show: ofACut, tags: "0.1.0\n" + sig + "\n", want: held{there: true, digest: digest, hash: hash, unsigned: true}},
 		{name: "held, the signatures cannot be read", show: ofACut, tags: "HTTP 500", tagsErr: failed, isErr: true},
 		{name: "another version of a package that exists", show: "Error: ghcr.io/openova-io/bp-new:0.1.0: not found\n", showErr: failed},
 		{name: "a package never published", show: denied, showErr: failed, tags: "gh: Not Found (HTTP 404)\n", tagsErr: failed},

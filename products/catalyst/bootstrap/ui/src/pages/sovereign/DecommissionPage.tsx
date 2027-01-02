@@ -57,9 +57,10 @@ import { LogPane } from '@/components/LogPane'
 import type { LogLevel, LogLine } from '@/components/ExecutionLogs'
 import { useDeploymentEvents } from './useDeploymentEvents'
 import type { DeploymentEvent } from './eventReducer'
+import { RefusedWipe } from '@/components/CrudModals/RefusedWipe'
 import { WipeCredentialFields } from '@/components/CrudModals/WipeDeploymentModal'
 import { credentialMap } from '@/lib/providers.api'
-import { awaitWipeReport, credentialsReady, purgeLines, useWipeProfile, type WipeReport } from '@/lib/wipe.api'
+import { awaitWipeReport, credentialsReady, purgeLines, refusalText, useWipeProfile, type WipeReport } from '@/lib/wipe.api'
 
 /**
  * Backup destination types (issue body: "Optional: backup destination
@@ -242,7 +243,7 @@ export function DecommissionPage() {
       )
       if (!res.ok) {
         const text = await res.text()
-        setError(`HTTP ${res.status}: ${text.slice(0, 400)}`)
+        setError(refusalText(res.status, text))
         return
       }
       // 202: the purge runs on; the report is read once the status is wiped.
@@ -325,12 +326,7 @@ export function DecommissionPage() {
         ) : null}
 
         {error ? (
-          <pre
-            data-testid="decommission-error"
-            className="mt-3 whitespace-pre-wrap rounded-md bg-[var(--color-bg-2)] p-3 text-xs text-rose-300"
-          >
-            {error}
-          </pre>
+          <RefusedWipe deploymentId={deploymentId} confirmed={confirmText} error={error} testId="decommission-error" />
         ) : null}
 
         {report ? (
@@ -561,12 +557,7 @@ export function DecommissionPage() {
       />
 
       {error ? (
-        <pre
-          data-testid="decommission-error"
-          className="mt-4 rounded-md bg-[var(--color-bg-2)] p-3 text-xs text-rose-300 whitespace-pre-wrap"
-        >
-          {error}
-        </pre>
+        <RefusedWipe deploymentId={deploymentId} confirmed={confirmText} error={error} testId="decommission-error" />
       ) : null}
 
       <div className="mt-6 flex gap-3">

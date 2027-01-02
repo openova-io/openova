@@ -25,11 +25,12 @@ func TestMatchAccount(t *testing.T) {
 	}{
 		{"one object is seen", map[string]int{"/networks/8": 200}, providers.Made{Resources: objects}, "fits"},
 		{"none is seen with another token", nil, providers.Made{Resources: objects, Access: map[string]string{"hcloud_token": "KEPT-VALUE"}}, "refused"},
+		{"none is seen and no token was kept", nil, providers.Made{Resources: objects}, "untold"},
 		{"none is seen with the kept token", nil, providers.Made{Resources: objects, Access: kept}, "fits"},
-		{"nothing to ask for, another token", nil, providers.Made{}, "refused"},
+		{"nothing to ask for, another token", nil, providers.Made{}, "untold"},
 		{"a token the cloud refuses", map[string]int{"/servers/7": 401}, providers.Made{Resources: objects, Access: kept}, "refused"},
 		{"5xx, also with the kept token", map[string]int{"/servers/7": 503}, providers.Made{Resources: objects, Access: kept}, "unknown"},
-		{"an id that is no id", map[string]int{"/servers/../7": 200}, providers.Made{Resources: []providers.MadeResource{resource("hcloud_server", "../7")}}, "refused"},
+		{"an id that is no id", map[string]int{"/servers/../7": 200}, providers.Made{Resources: []providers.MadeResource{resource("hcloud_server", "../7")}}, "untold"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +50,9 @@ func TestMatchAccount(t *testing.T) {
 			err := (&Provider{}).MatchAccount(context.Background(), providers.ProviderCreds{Raw: map[string]string{"hcloud_token": "GIVEN-VALUE"}}, tc.made)
 			var fe *providers.FieldError
 			got := "fits"
-			if errors.As(err, &fe) {
+			if errors.Is(err, providers.ErrAccountNotRecorded) {
+				got = "untold"
+			} else if errors.As(err, &fe) {
 				got = "refused"
 			} else if err != nil {
 				got = "unknown"

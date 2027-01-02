@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/outbound"
@@ -25,6 +26,7 @@ var own = []string{"127.0.0.0/8", "10.244.0.0/16", "10.43.0.0/16", "192.168.1.10
 // connection to an address of the installation.
 func TestNoPathReachesTheInstallationItself(t *testing.T) {
 	ctx := context.Background()
+	answerWithin(t, 300*time.Millisecond)
 	m := newStandIn(t)
 	outboundtest.StandIns(t, own...)
 	p := adapter(t, newRegistry(t, "amd64", false))

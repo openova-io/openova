@@ -73,6 +73,8 @@ c='.spec.template.spec.containers[0]'
 p="$(yq "$c.startupProbe.periodSeconds" "$TMP/dep.yaml")"
 f="$(yq "$c.startupProbe.failureThreshold" "$TMP/dep.yaml")"
 [ "$((p * f))" = "300" ] || fail "the start-up probe allows $((p * f)) seconds, not 300"
+render "${SERVE[@]}" --set networkPolicy.hubEgress=true --set progressDeadlineSeconds=2400 --show-only templates/deployment.yaml > "$TMP/deadline.yaml"
+[ "$(yq '.spec.progressDeadlineSeconds' "$TMP/deadline.yaml")" = "2400" ] || fail "progressDeadlineSeconds does not set the Deployment's deadline"
 render "${SERVE[@]}" --set networkPolicy.hubEgress=true --show-only templates/serviceaccount.yaml > "$TMP/sa.yaml"
 [ "$(yq '.automountServiceAccountToken' "$TMP/sa.yaml")" = "false" ] || fail "the ServiceAccount mounts its token"
 

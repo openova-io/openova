@@ -162,7 +162,7 @@ func TestWipe_DeletesTheDisksOfTheStorageDriver(t *testing.T) {
 	if want := []string{"eu-west-1/vol-free", "eu-west-1/vol-late", "eu-central-1/vol-second", "eu-west-1/vol-module"}; !slices.Equal(f.deletes, want) {
 		t.Errorf("delete calls %v, want %v", f.deletes, want)
 	}
-	if want := append([]string{sweptKind}, New().SweepKinds()...); !slices.Equal(res.KindsRead, want) || len(res.KindsNotRead) != 0 || res.NotEmpty {
+	if want := append(append(slices.Clone(poolKinds), sweptKind), New().SweepKinds()...); !slices.Equal(res.KindsRead, want) || len(res.KindsNotRead) != 0 || res.NotEmpty {
 		t.Errorf("read %v, not read %v, not empty %v; want every kind read and nothing left", res.KindsRead, res.KindsNotRead, res.NotEmpty)
 	}
 	if len(res.ResidualOrphans) != 0 || res.DisksLeft {
@@ -230,7 +230,7 @@ func TestWipe_SweepsNothingItMayNot(t *testing.T) {
 		t.Errorf("after a failed destroy: disks asked %v, deleted %v, errors %v", f.filters, f.deletes, res.Errors)
 	}
 	f = &diskCloud{disks: disk()}
-	if res := wipeWith(t, f, nil); f.calls != 0 || !res.DisksLeft || !res.NotEmpty || len(res.KindsRead) != 0 || !namesError(res, "sweep", "names no cloud region") {
+	if res := wipeWith(t, f, nil); f.calls != 0 || !res.DisksLeft || !res.NotEmpty || len(res.KindsRead) != 0 || !slices.Contains(res.KindsNotRead, groupKind) || !slices.Contains(res.KindsNotRead, templateKind) || !namesError(res, "sweep", "names no cloud region") {
 		t.Errorf("without a region: %d calls, errors %v", f.calls, res.Errors)
 	}
 }

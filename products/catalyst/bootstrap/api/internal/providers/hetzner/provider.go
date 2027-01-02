@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
@@ -129,9 +130,7 @@ func checkObjectStorageRegion(region string, profile *cloudprofile.Profile) erro
 
 // TfVars returns the variables of this cloud for spec (class 3 of module
 // contract version 1): the API token and the project of the credentials map.
-// The token gets baked into the state file unless the operator configures a
-// remote backend with encryption at rest; the catalyst-api PVC is encrypted,
-// and an air-gapped installation must configure a remote backend.
+// The engine gives the token to each run by its environment (ADR-0080).
 func (p *Provider) TfVars(spec providers.ProvisionSpec, profile *cloudprofile.Profile) (map[string]any, error) {
 	return map[string]any{
 		"hcloud_token":      spec.Creds.Get("hcloud_token"),
@@ -177,17 +176,19 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	}
 	out.Errors = append(out.Errors, unowned...)
 
-	// Step 1 — tofu destroy. The request carries the credentials and the
-	// recorded regions; provisioner.Destroy runs with the variables file the
-	// create wrote and refreshes only the credentials in it.
+	// Step 1 — tofu destroy. It runs with the variables file the create wrote,
+	// which holds no key (ADR-0080): the request carries every key that the
+	// module asks for, the pair of the object storage among them.
 	destroyReq := provisioner.Request{
 		Provider:      Name,
 		DeploymentID:  spec.DeploymentID,
 		SovereignFQDN: spec.SovereignFQDN,
 		Recorded:      &spec.Recorded,
 		Credentials: map[string]string{
-			"hcloud_token":      token,
-			"hcloud_project_id": spec.Creds.Get("hcloud_project_id"),
+			"hcloud_token":              token,
+			"hcloud_project_id":         spec.Creds.Get("hcloud_project_id"),
+			"object_storage_access_key": spec.Creds.Get("object_storage_access_key"),
+			"object_storage_secret_key": spec.Creds.Get("object_storage_secret_key"),
 		},
 	}
 	provEvents := make(chan provisioner.Event, 32)
@@ -248,15 +249,12 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	accessKey := spec.Creds.Get("object_storage_access_key")
 	secretKey := spec.Creds.Get("object_storage_secret_key")
 	region := spec.Creds.Get("object_storage_region")
+	storage := hcloudpurge.PurgeBucketsConfig{AccessKey: accessKey, SecretKey: secretKey, Region: region}
 	if accessKey != "" && secretKey != "" && region != "" {
 		bucketCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		removed, berr := hcloudpurge.PurgeBuckets(
 			bucketCtx,
-			hcloudpurge.PurgeBucketsConfig{
-				AccessKey: accessKey,
-				SecretKey: secretKey,
-				Region:    region,
-			},
+			storage,
 			spec.SovereignFQDN,
 			spec.DeploymentID,
 			progress,
@@ -286,10 +284,17 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	// hard-excluded. VerifiedZeroOrphans=true only when every kind
 	// returns empty.
 	verifyReport, verified := hcloudpurge.VerifyZeroOrphans(ctx, token, spec.SovereignFQDN, progress)
-	out.VerifiedZeroOrphans = verified
-	out.NotEmpty = !verified || len(verifyReport.Errors) > 0
-	// The purge above deletes the buckets; no list afterwards tells that they are gone.
-	out.KindsRead, out.KindsNotRead = verifyReport.Read, append(verifyReport.Unread, "s3_buckets")
+	// The purge above deletes the buckets; this list tells whether they are gone.
+	buckets, berr := hcloudpurge.LeftBuckets(ctx, storage, spec.SovereignFQDN)
+	out.KindsRead, out.KindsNotRead = verifyReport.Read, verifyReport.Unread
+	if berr != nil {
+		out.KindsNotRead = append(out.KindsNotRead, bucketKind)
+		out.Errors = append(out.Errors, "verify list "+bucketKind+": "+berr.Error())
+	} else {
+		out.KindsRead = append(out.KindsRead, bucketKind)
+	}
+	out.NotEmpty = !verified || len(buckets) > 0 || len(out.KindsNotRead) > 0 || len(verifyReport.Errors) > 0
+	out.VerifiedZeroOrphans = !out.NotEmpty
 	out.DisksLeft = len(verifyReport.Volumes) > 0 || verifyReport.VolumesUnknown
 	if !verified {
 		out.ResidualOrphans = verifyReport.AsMap()
@@ -298,12 +303,22 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 			verifyReport.Total(),
 		))
 	}
+	if len(buckets) > 0 {
+		if out.ResidualOrphans == nil {
+			out.ResidualOrphans = map[string][]string{}
+		}
+		out.ResidualOrphans[bucketKind] = buckets
+		out.Errors = append(out.Errors, "buckets of the deployment still stand: "+strings.Join(buckets, ", "))
+	}
 	if len(verifyReport.Errors) > 0 {
 		out.Errors = append(out.Errors, verifyReport.Errors...)
 	}
 
 	return out, nil
 }
+
+// bucketKind is the kind of the object storage in the report of a wipe.
+const bucketKind = "s3_buckets"
 
 // ValidateCreds confirms the Hetzner Cloud API token by issuing a
 // GET against /v1/servers (small list, low cost). Delegates to

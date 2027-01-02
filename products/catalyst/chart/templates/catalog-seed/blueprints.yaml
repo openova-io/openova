@@ -6546,7 +6546,7 @@ spec:
         description: Set by the kit slot from SECONDARY_EDGE_SUSPEND (true in the region that serves the model plane, the primary). Workloads render only when home and enabled are both true.
       enabled:
         type: boolean
-        description: The kit slot sets false; a Sovereign that serves a model sets true in its overlay of the slot.
+        description: Set by the kit slot from MODEL_PLANE_CHAT.
       model:
         type: object
         required: [source, servedName, contextLength, toolCallParser]
@@ -6589,8 +6589,8 @@ spec:
             description: GPUs of the server; above 1 splits the model across them. 0 renders a CPU shape for checks only.
           pool:
             type: string
-            pattern: ^[a-z][a-z0-9-]{0,40}$
-            description: The GPU node pool. Required when count is above 0.
+            pattern: ^([a-z][a-z0-9-]{0,40})?$
+            description: The GPU node pool. Required when count is above 0; an empty name is any node that offers the GPUs.
           memoryUtilization:
             type: number
             minimum: 0.5

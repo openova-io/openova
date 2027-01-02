@@ -34,7 +34,7 @@ OWNER_FORM='^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)+$'
 [[ "$SOVEREIGN_OWNER_EMAIL" =~ $OWNER_FORM ]] || { echo "SOVEREIGN_OWNER_EMAIL is set and is not one e-mail address: nothing is done" >&2; exit 2; }
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EVID_DIR="${REPO_ROOT}/docs/sessions/$(date +%F)/prov-diagnostics"
-# Kept variables documents (they hold cloud credentials): outside the repository.
+# Kept variables documents (they hold secrets, no key of a cloud): outside the repository.
 FLIGHT_DIR="${FLIGHT_DIR:-/tmp/flight}"
 
 _tok() {
@@ -679,7 +679,7 @@ preflight() {
 }
 
 # seal <in> <out> | unseal_file <in> <out> | unseal <in> <out> — encrypt a file of a flight for its artifacts (the kept
-# variables document, which holds cloud credentials; the cloud-init log, which holds what the bootstrap printed), or
+# variables document, which holds secrets; the cloud-init log, which holds what the bootstrap printed), or
 # decrypt one, with AES-256 under a key derived from the mothership key CATALYST_MOTHERSHIP_KEY, a secret of the
 # environment gate only. unseal_file (the command `unseal`, with which the operator opens the artifact cloudinit-log-<id>)
 # exits 1 when the file cannot be opened with this key; unseal, on a resume, also unless the result is a JSON object.

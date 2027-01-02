@@ -42,8 +42,19 @@ func (c *volumeCloud) RoundTrip(r *http.Request) (*http.Response, error) {
 		b, err := json.Marshal(v)
 		return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(string(b))), Request: r}, err
 	}
-	if r.URL.Host != "api.hetzner.cloud" {
-		return answer(http.StatusNotFound, nil)
+	if r.URL.Host != "api.hetzner.cloud" { // the object storage
+		if c.broken == bucketKind {
+			return answer(http.StatusForbidden, nil)
+		}
+		names := ""
+		if c.standing == bucketKind {
+			names = "<Bucket><Name>someone-else</Name></Bucket><Bucket><Name>" + hcloudpurge.BucketNamePrefixForSovereign("t01.omani.works") + "-db</Name></Bucket>"
+		}
+		if r.Method != http.MethodGet || strings.Trim(r.URL.Path, "/") != "" {
+			return answer(http.StatusForbidden, nil) // a bucket that stands refuses what is asked of it
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/xml"}}, Request: r,
+			Body: io.NopCloser(strings.NewReader("<ListAllMyBucketsResult><Buckets>" + names + "</Buckets></ListAllMyBucketsResult>"))}, nil
 	}
 	kind, id, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 	key, want, _ := strings.Cut(r.URL.Query().Get("label_selector"), "=")
@@ -123,7 +134,8 @@ func wipeVolumes(t *testing.T, c *volumeCloud) *providers.WipeResult {
 	res, err := p.Wipe(context.Background(), providers.WipeSpec{
 		DeploymentID:  "0a1b2c3d4e5f6071",
 		SovereignFQDN: "t01.omani.works",
-		Creds:         providers.ProviderCreds{Raw: map[string]string{"hcloud_token": "fixture-not-a-secret"}},
+		Creds: providers.ProviderCreds{Raw: map[string]string{"hcloud_token": "fixture-not-a-secret",
+			"object_storage_access_key": "fixture", "object_storage_secret_key": "fixture", "object_storage_region": "fsn1"}},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +245,7 @@ func TestWipe_SaysThatADiskMayBeLeft(t *testing.T) {
 
 // The account is read after the destroy: a resource that still stands, and a
 // kind whose list failed, are both an account not found empty, so the record
-// stays. The result names the kinds read and not read; the buckets never are.
+// stays. The result names the kinds read and not read, the buckets among them.
 func TestWipe_SaysWhatItReadOfTheAccount(t *testing.T) {
 	for name, tc := range map[string]struct {
 		cloud    volumeCloud
@@ -243,12 +255,20 @@ func TestWipe_SaysWhatItReadOfTheAccount(t *testing.T) {
 		read     int
 		notRead  []string
 	}{
-		"nothing stands":            {volumeCloud{}, false, nil, "", 8, []string{"s3_buckets"}},
-		"a network stands":          {volumeCloud{standing: "networks"}, true, map[string][]string{"networks": {"left-over"}}, "1 catalyst-* Hetzner resource(s) survived", 8, []string{"s3_buckets"}},
-		"the networks are not read": {volumeCloud{broken: "networks"}, true, nil, "verify list networks: ", 7, []string{"networks", "s3_buckets"}},
+		"nothing stands":            {volumeCloud{}, false, nil, "", 9, nil},
+		"a network stands":          {volumeCloud{standing: "networks"}, true, map[string][]string{"networks": {"left-over"}}, "1 catalyst-* Hetzner resource(s) survived", 9, nil},
+		"the networks are not read": {volumeCloud{broken: "networks"}, true, nil, "verify list networks: ", 8, []string{"networks"}},
+		"a bucket stands":           {volumeCloud{standing: bucketKind}, true, map[string][]string{bucketKind: {"BUCKET"}}, "buckets of the deployment still stand", 9, nil},
+		"the buckets are not read":  {volumeCloud{broken: bucketKind}, true, nil, "verify list s3_buckets: ", 8, []string{bucketKind}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if b := tc.left[bucketKind]; b != nil {
+				b[0] = hcloudpurge.BucketNamePrefixForSovereign("t01.omani.works") + "-db"
+			}
 			res := wipeVolumes(t, &tc.cloud)
+			if res.VerifiedZeroOrphans == tc.notEmpty {
+				t.Errorf("VerifiedZeroOrphans %v", res.VerifiedZeroOrphans)
+			}
 			if !res.TofuDestroyed || res.NotEmpty != tc.notEmpty || res.DisksLeft {
 				t.Errorf("TofuDestroyed %v, NotEmpty %v, DisksLeft %v; want true, %v, false", res.TofuDestroyed, res.NotEmpty, res.DisksLeft, tc.notEmpty)
 			}

@@ -744,8 +744,8 @@ func TestMothershipMode_UnflippedDocumentDistinguishesRegistryHosts(t *testing.T
 	}
 }
 
-// Nit 12: the Huawei in-cloud origin address (OriginRegistryByProvider, the
-// projectRegistry of the Huawei adapter) is replaced by the parent's own
+// Nit 12: an origin address that a provider names (OriginRegistryByProvider)
+// is replaced by the parent's own
 // registry when the parent has a document, so the child pulls every proxy
 // name from that parent; without a document every proxy name keeps it.
 // xpkg.upbound.io stays its own address in both.

@@ -370,7 +370,8 @@ func inCatalog(p string) bool {
 // A Blueprint may name the folder of its chart beside its blueprint.yaml,
 // ownChart, instead: blueprint-release.yaml publishes that chart under the
 // name in its Chart.yaml, which is the Blueprint's. Any other path stays as
-// written, and no registry holds it.
+// written, and no registry holds it. The charts of the register follow
+// (external.go).
 func blueprintCharts(tree, host, chartsPath string) ([]found, error) {
 	var names []string
 	for _, g := range catalog {
@@ -382,6 +383,7 @@ func blueprintCharts(tree, host, chartsPath string) ([]found, error) {
 	}
 	sort.Strings(names)
 	var out []found
+	declared := map[string]bool{}
 	for _, file := range names {
 		name, _ := filepath.Rel(tree, file)
 		name = filepath.ToSlash(name)
@@ -406,7 +408,8 @@ func blueprintCharts(tree, host, chartsPath string) ([]found, error) {
 		if chart == "" || bp.Spec.Version == "" {
 			return nil, fmt.Errorf("%s names no chart or no spec.version", name)
 		}
+		declared[chart], declared[bp.Metadata.Name] = true, true
 		out = append(out, found{value: host + "/" + chartsPath + "/" + chart + ":" + bp.Spec.Version, where: name})
 	}
-	return out, nil
+	return withExternals(tree, host, chartsPath, out, declared)
 }

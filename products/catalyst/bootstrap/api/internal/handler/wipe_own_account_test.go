@@ -45,6 +45,9 @@ func (p *twoAccounts) MatchAccount(_ context.Context, creds providers.ProviderCr
 		if r.Attribute("account") == "own" && creds.Get("access_key") == "OWN-VALUE" {
 			return nil
 		}
+		if r.Attribute("account") == "untold" {
+			return errors.Join(&providers.FieldError{Field: "access_key", Message: "this key belongs to another account"}, providers.ErrAccountNotRecorded)
+		}
 	}
 	return &providers.FieldError{Field: "access_key", Message: "this key belongs to another account"}
 }
@@ -59,7 +62,7 @@ func (p *twoAccounts) Wipe(_ context.Context, spec providers.WipeSpec, _ func(st
 	if p.left != nil {
 		return p.left, nil
 	}
-	return &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, KindsRead: []string{"servers"}, KindsNotRead: []string{"buckets"}}, nil
+	return &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, KindsRead: []string{"servers", "buckets"}}, nil
 }
 
 func (p *twoAccounts) counts() (standing, wipes int) {
@@ -224,7 +227,7 @@ func TestWipe_TheOwnAccessEndsClean(t *testing.T) {
 	if status != "wiped" || report.RecordRetained || recordStands(t, records, dep.ID) {
 		t.Errorf("status %q, report %+v; want wiped and the record closed", status, report)
 	}
-	const read = accountCloud + ": read after the destroy: servers; not read: buckets"
+	const read = accountCloud + ": read after the destroy: servers, buckets; not read: none that the adapter knows of"
 	if !slices.Equal(report.AccountRead, []string{read}) || !slices.ContainsFunc(dep.snapshotEvents(), func(ev provisioner.Event) bool { return ev.Message == read }) {
 		t.Errorf("the closing says %q of what was read, want %q there and in the event log", report.AccountRead, read)
 	}
