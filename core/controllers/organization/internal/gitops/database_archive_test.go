@@ -16,9 +16,10 @@ type archivePort struct {
 }
 
 type archiveRule struct {
-	ToEndpoints []fenceSelector `json:"toEndpoints,omitempty"`
-	ToEntities  []string        `json:"toEntities,omitempty"`
-	ToPorts     []struct {
+	FromEndpoints []fenceSelector `json:"fromEndpoints,omitempty"`
+	ToEndpoints   []fenceSelector `json:"toEndpoints,omitempty"`
+	ToEntities    []string        `json:"toEntities,omitempty"`
+	ToPorts       []struct {
 		Ports []archivePort `json:"ports"`
 	} `json:"toPorts"`
 }
@@ -29,12 +30,14 @@ type archivePolicy struct {
 	Metadata   fenceMeta `json:"metadata"`
 	Spec       struct {
 		EndpointSelector metav1.LabelSelector `json:"endpointSelector"`
+		Ingress          []archiveRule        `json:"ingress"`
 		Egress           []archiveRule        `json:"egress"`
 	} `json:"spec"`
 }
 
 // The databases of an Organization reach the store of their backups, in the
-// cluster and in the cloud, and no other Pod of the namespace does by this rule.
+// cluster and in the cloud, and the collector reads their metrics, which say
+// that an archive fails. No other Pod of the namespace does by this rule.
 func TestDatabaseArchive(t *testing.T) {
 	t.Parallel()
 	for _, plan := range []string{"s", "m", "l", "xl", "flexi"} {
@@ -73,6 +76,10 @@ func TestDatabaseArchive(t *testing.T) {
 					t.Fatalf("plan %s, %s: a rule that does not state its ports once: %+v", plan, dir, r)
 				}
 				return r.ToPorts[0].Ports
+			}
+			collector := []fenceSelector{{MatchLabels: map[string]string{"k8s:io.kubernetes.pod.namespace": "opentelemetry"}}}
+			if len(p.Spec.Ingress) != 1 || !reflect.DeepEqual(p.Spec.Ingress[0].FromEndpoints, collector) || !reflect.DeepEqual(ports(p.Spec.Ingress[0]), []archivePort{{"9187", "TCP"}}) {
+				t.Errorf("plan %s, %s: the collector's way to the metrics is %+v", plan, dir, p.Spec.Ingress)
 			}
 			if len(p.Spec.Egress) != 2 {
 				t.Fatalf("plan %s, %s: %d egress rules, want 2", plan, dir, len(p.Spec.Egress))

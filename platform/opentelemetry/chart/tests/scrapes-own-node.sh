@@ -8,7 +8,7 @@
 #       discovery is used;
 #   N2  no two jobs read the same path of the same target: the same static
 #       address, or by discovery the same pods (label, namespace) on the port
-#       the job keeps;
+#       the job keeps; a job that names no namespace reads those of every one;
 #   N3  the kubelet jobs forward the families the platform reads and no other:
 #       the metric store's limits are sized for them
 #       (platform/mimir/chart/values.yaml);
@@ -73,7 +73,9 @@ n2() {
   got="$({
     yq -N "$jobs | select(has(\"static_configs\")) | (.metrics_path // \"/metrics\") + \" \" + (.static_configs[] | .targets[])" "$1"
     yq -N "$jobs | select(has(\"kubernetes_sd_configs\")) | (.metrics_path // \"/metrics\") + \" \" + ((.relabel_configs // []) | map(select(.action == \"keep\") | .regex) | join(\",\")) + \" \" + (.kubernetes_sd_configs[] | ((.selectors // []) | map(.label // \"any\") | join(\",\")) + \" \" + ((.namespaces.names // [\"any\"]) | .[]))" "$1"
-  } | sort | uniq -d)"
+  } | sort | awk '{ ns = $NF; k = $0; sub(/ [^ ]*$/, "", k)
+      if (seen[$0]++ || (k in any) || (ns == "any" && (k in some))) print
+      if (ns == "any") any[k]; some[k] }')"
   [ -z "$got" ] || { echo "    read by two jobs: '$got'"; return 1; }
 }
 

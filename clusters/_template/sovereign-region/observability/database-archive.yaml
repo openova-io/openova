@@ -1,4 +1,5 @@
-# Alerts on the WAL archive of every database cluster of the platform. A
+# Alerts on the WAL archive of every database cluster, the platform's and the
+# Organizations'. A
 # database that stops archiving still answers its callers: it can no longer be
 # restored to a point in time, and PostgreSQL keeps every WAL segment on the
 # volume until the volume is full. The state is therefore alerted and not only
@@ -17,8 +18,9 @@
 # (platform/opentelemetry/chart/values.yaml), which reads the metrics port of
 # each instance: cnpg_pg_stat_archiver_* from the operator's default queries,
 # which the primary alone reports, and cnpg_collector_pg_wal_archive_status from
-# the instance manager. A database in the namespace of an Organization is not
-# read, so no alert speaks for it.
+# the instance manager. It finds the instances in every namespace, so the
+# database of an Organization's Application or agent runtime raises the same
+# alerts as one of the platform, and the alert names its namespace.
 #
 # What to do on an alert: docs/RUNBOOKS.md, "A database does not archive".
 #

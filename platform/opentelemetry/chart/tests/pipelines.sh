@@ -11,7 +11,8 @@
 #   C3  the writers are the store endpoints of the record, each sending
 #       X-Scope-OrgID anonymous; no other exporter is defined: debug left (O3);
 #   C4  the receivers: OTLP, the node's container logs, the node's kubelet (cAdvisor),
-#       the API's pods and the platform's database instances on the node, the
+#       the API's pods and the database instances on the node, the platform's with
+#       all their series and an Organization's with the ones an alert reads, the
 #       collector's own metrics; no jaeger, no zipkin.
 #       Each pod scrapes its own node only: the kubelet target is the pod's host IP
 #       and the three pod discoveries select the pod's node (O2, O3);
@@ -107,8 +108,10 @@ c4() {
   [ "$got" = 'catalyst-system spec.nodeName=${env:OTEL_K8S_NODE_NAME} app.kubernetes.io/name=catalyst-api keep:8080' ] || { echo "    API scrape: '$got'"; bad=1; }
   got="$(yq '.receivers["prometheus/continuum"].config.scrape_configs[0] | (.kubernetes_sd_configs[0].namespaces.names | join(",")) + " " + .kubernetes_sd_configs[0].selectors[0].field + " " + .kubernetes_sd_configs[0].selectors[0].label + " " + .relabel_configs[0].action + ":" + .relabel_configs[0].regex + " " + .metric_relabel_configs[0].action + ":" + .metric_relabel_configs[0].regex' "$r")"
   [ "$got" = 'catalyst-system spec.nodeName=${env:OTEL_K8S_NODE_NAME} app.kubernetes.io/name=continuum-controller keep:9090 keep:continuum_region_loss_uncovered|continuum_lease_commits_today|continuum_lease_renewals_today|continuum_lease_commits_bound' ] || { echo "    continuum scrape: '$got'"; bad=1; }
-  got="$(yq '.receivers["prometheus/cnpg"].config.scrape_configs[0] | (.kubernetes_sd_configs[0].namespaces.names | join(",")) + " " + .kubernetes_sd_configs[0].selectors[0].field + " " + .kubernetes_sd_configs[0].selectors[0].label + " " + .relabel_configs[0].action + ":" + .relabel_configs[0].regex' "$r")"
-  [ "$got" = 'ate-system,chargeback,cnpg,gitea,harbor,newapi,notification,ops-records,org-services,powerdns,powerdns-admin,shared-data spec.nodeName=${env:OTEL_K8S_NODE_NAME} cnpg.io/podRole=instance keep:9187' ] || { echo "    database scrape: '$got'"; bad=1; }
+  got="$(yq '.receivers["prometheus/cnpg"].config.scrape_configs[0] | ((.kubernetes_sd_configs[0].namespaces.names // ["any"]) | join(",")) + " " + .kubernetes_sd_configs[0].selectors[0].field + " " + .kubernetes_sd_configs[0].selectors[0].label + " " + (.relabel_configs | map(select(has("action")) | .action + ":" + .source_labels[0] + "=" + .regex) | join(" "))' "$r")"
+  [ "$got" = 'any spec.nodeName=${env:OTEL_K8S_NODE_NAME} cnpg.io/podRole=instance keep:__meta_kubernetes_pod_container_port_number=9187 drop:__meta_kubernetes_pod_labelpresent_vcluster_loft_sh_managed_by=true' ] || { echo "    database scrape: '$got'"; bad=1; }
+  got="$(yq '.receivers["prometheus/cnpg"].config.scrape_configs[0].metric_relabel_configs | map(.action + ":" + (.source_labels | join(",")) + "=" + .regex) | join(" ")' "$r")"
+  [ "$got" = 'keep:namespace,__name__=(ate-system|chargeback|cnpg|gitea|harbor|newapi|notification|ops-records|org-services|powerdns|powerdns-admin|shared-data);.+|.+;(cnpg_pg_stat_archiver_.+|cnpg_collector_pg_wal_archive_status|cnpg_outbox_.+)' ] || { echo "    series of the database scrape: '$got'"; bad=1; }
   got="$(yq '.receivers["prometheus/cnpg"].config.scrape_configs[0].relabel_configs | map(select(has("target_label")) | .target_label) | join(",")' "$r")"
   [ "$got" = 'namespace,pod,cluster' ] || { echo "    labels of the database scrape: '$got'"; bad=1; }
   got="$(yq ea -N "select(.kind == \"DaemonSet\" and .metadata.name == \"$ds\") | .spec.template.spec.containers[0].env[] | select(.name == \"OTEL_K8S_NODE_IP\" or .name == \"OTEL_K8S_NODE_NAME\") | .name + \"=\" + .valueFrom.fieldRef.fieldPath" "$rd" | tr '\n' ' ')"
@@ -198,6 +201,8 @@ relay "$tmp/m4.yaml" "$tmp/m4-relay.yaml"
 if c4 "$tmp/m4-relay.yaml" "$tmp/m4.yaml" >/dev/null; then fail "C4 accepts a kubelet that is not the pod's node"; else pass "C4 refuses a kubelet that is not the pod's node"; fi
 yq '.receivers["prometheus/cnpg"].config.scrape_configs[0].kubernetes_sd_configs[0].namespaces.names = ["shared-data"]' "$tmp/relay.yaml" > "$tmp/m4b-relay.yaml"
 if c4 "$tmp/m4b-relay.yaml" "$tmp/r.yaml" >/dev/null; then fail "C4 accepts a scrape that leaves databases out"; else pass "C4 refuses a scrape that leaves databases out"; fi
+yq 'del(.receivers["prometheus/cnpg"].config.scrape_configs[0].metric_relabel_configs)' "$tmp/relay.yaml" > "$tmp/m4d-relay.yaml"
+if c4 "$tmp/m4d-relay.yaml" "$tmp/r.yaml" >/dev/null; then fail "C4 accepts every series of an Organization's database"; else pass "C4 refuses every series of an Organization's database"; fi
 for name in continuum_lease_commits_today continuum_lease_renewals_today; do
   name="$name" yq '(.receivers["prometheus/continuum"].config.scrape_configs[0].metric_relabel_configs[0].regex) |= (split("|") | map(select(. != strenv(name))) | join("|"))' "$tmp/relay.yaml" > "$tmp/m4c-relay.yaml"
   if c4 "$tmp/m4c-relay.yaml" "$tmp/r.yaml" > "$tmp/m4c.out"; then fail "C4 accepts a collector that drops $name"

@@ -12,6 +12,11 @@ const databaseArchiveDoc = "database-archive.yaml"
 // (ciliumNetworkPolicyTemplate), and the chart of a database does not know where
 // its bucket lies, so the namespace opens both.
 //
+// The collector of the cluster reads the metrics of the same Pods, which say
+// that an archive fails (the alerts DatabaseArchiveFailing and
+// DatabaseArchiveWaiting); the ingress of every Pod of the namespace is closed
+// but for what a policy opens, as well.
+//
 // The rule is for the Pods the database operator makes and for no other: the
 // instances, which archive, and the Job that restores a database into an empty
 // one, which reads. A connection pool reads no backup. The Pods the vCluster
@@ -37,6 +42,15 @@ spec:
           - pooler
       - key: vcluster.loft.sh/managed-by
         operator: DoesNotExist
+  ingress:
+    # The collector of the cluster, the metrics of an instance only.
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: opentelemetry
+      toPorts:
+        - ports:
+            - port: "9187"
+              protocol: TCP
   egress:
     # The object store in the cluster, its S3 gateway only.
     - toEndpoints:

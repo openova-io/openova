@@ -199,10 +199,12 @@ var n163Edges = []n162Edge{
 // [org corporate], on its ports alone: the ingress of the S3 gateway of
 // SeaweedFS, and the ingress of the collector, which the agent controller and
 // the agent runtimes of an Organization send their traces to over OTLP gRPC
-// (AIP-280, telemetry.tracesURL of platform/kagent/chart/values.yaml).
+// (AIP-280, telemetry.tracesURL of platform/kagent/chart/values.yaml), and the
+// egress of the collector to the metrics of their database instances (SOV-689).
 var n163OrgRules = []struct{ ns, dir, ports string }{
 	{ns: "seaweedfs", dir: "ingress", ports: "8333"},
 	{ns: "opentelemetry", dir: "ingress", ports: "4317"},
+	{ns: "opentelemetry", dir: "egress", ports: "9187"},
 }
 
 // n163Unconfigured are edges that nothing in the tree configures: no side
@@ -797,7 +799,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 						}
 					}
 					if !listed {
-						t.Errorf("allow-%s: a %s rule names the Organizations (In=%v %v) on ports %v; only the rules of n163OrgRules admit them, In [org corporate], each on its ports alone (seaweedfs ingress 8333, opentelemetry ingress 4317)", ns, dir, in, vals, n163Ports(r))
+						t.Errorf("allow-%s: a %s rule names the Organizations (In=%v %v) on ports %v; only the rules of n163OrgRules admit them, In [org corporate], each on its ports alone (seaweedfs ingress 8333, opentelemetry ingress 4317 and egress 9187)", ns, dir, in, vals, n163Ports(r))
 					}
 				}
 			}
