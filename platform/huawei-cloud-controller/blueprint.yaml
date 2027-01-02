@@ -23,6 +23,19 @@ spec:
   configSchema:
     type: object
     properties:
+      cloudController:
+        type: object
+        properties:
+          sovereignFQDN:
+            type: string
+          cloudAPIInsecureTLS:
+            type: string
+          deploymentID:
+            type: string
+          regionKey:
+            type: string
+          primaryRegionKey:
+            type: string
       enabled:
         type: boolean
         default: false

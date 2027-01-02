@@ -128,7 +128,7 @@ func fakeBlueprintInCatalogWithCap(name string, endpoints []map[string]interface
 func taking(bp *CatalogBlueprint, names ...string) *CatalogBlueprint {
 	named := map[string]interface{}{}
 	for _, n := range names {
-		named[n] = map[string]interface{}{}
+		named[n] = map[string]interface{}{"additionalProperties": true}
 	}
 	bp.Raw["spec"].(map[string]interface{})["configSchema"] = map[string]interface{}{"type": "object", "properties": named}
 	return bp

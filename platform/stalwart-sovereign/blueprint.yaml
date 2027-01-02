@@ -57,6 +57,45 @@ spec:
     type: object
     required: []
     properties:
+      global:
+        type: object
+        properties:
+          sovereignFQDN:
+            type: string
+          imageRegistry:
+            type: string
+          openbaoListenerStage:
+            type: string
+      mailMode:
+        type: string
+      sovereignSMTPCredentialsMirror:
+        type: object
+        properties:
+          reflectionNamespaces:
+            type: string
+      notifyDomain:
+        type: object
+        properties:
+          domain:
+            type: string
+      certificate:
+        type: object
+        properties:
+          issuerName:
+            type: string
+      service:
+        type: object
+        properties:
+          mail:
+            type: object
+            properties:
+              type:
+                type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
       sovereignFQDN:
         type: string
         description: |

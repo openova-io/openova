@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 )
 
@@ -208,6 +210,9 @@ func newIntentDeps(f *k8scache.Factory, clusterID string, getenv func(string) st
 		return intent.Deps{}, err
 	}
 	return intent.Deps{
+		// In this Pod's own namespace: the application-controller, which asks for the records, runs there too.
+		Records: &intent.ApplicationRecords{Client: jobauth.InCluster,
+			Namespace: cmp.Or(strings.TrimSpace(getenv(modelkeys.InstallVaultNamespaceEnv)), "catalyst-system")},
 		OwnGit:        own,
 		Git:           w,
 		Cache:         newIntentCache(f),

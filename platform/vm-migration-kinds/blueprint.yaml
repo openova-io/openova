@@ -1,0 +1,25 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-vm-migration-kinds
+spec:
+  version: 0.1.0
+  class: platform-component
+  lifecycle: experimental
+  # The platform's part of bp-vm-migration. Nobody picks it: the sovereign-admin installs it
+  # together with the product (products/vm-migration/deploy).
+  visibility: unlisted
+  card:
+    title: Virtual machine migration, the platform's part
+    summary: The definitions of a migration, the migration controller's rights outside its namespace and the rules for landing a machine.
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      namespace:
+        type: string
+  manifests:
+    chart: bp-vm-migration-kinds
+  topology:
+    supported: [singleton]
+    defaults: {single-region: singleton, multi-region: singleton}

@@ -1343,6 +1343,26 @@ catalystApi:
   # someone else applied. registryPullConfigEpoch above 0 adds
   # registry-pull-config.json from .../registry-pull-config/e<epoch> (field
   # registry-pull-config.json), for an installation with a provider mirror.
+  #
+  # accounts (CLD-603) names further accounts of one cloud beside that access:
+  #
+  #   clouds:
+  #     <provider>:
+  #       epoch: 1
+  #       keys: [<key>, <key>]
+  #       accounts:
+  #         <name>: {epoch: 1, keys: [<key>, <key>]}
+  #
+  # each read from .../cloud-credential.<provider>.<name>/e<epoch> and mounted as
+  # cloud-credential.<provider>.<name>.<key>. The request that creates an
+  # installation names one in cloudAccounts ({"<provider>": "<name>"}) and never
+  # brings a key of it; the name stays in the record, and the retry, the wipe and
+  # the cleaner use that account only. A request without a name uses the access
+  # above. epoch and keys may be left out where a cloud has named accounts only.
+  # Keep an account mounted while an installation stands in it: without it the
+  # wipe is refused by name. Name one only after every replica of catalyst-api
+  # runs a release that knows accounts: an older one refuses every credential
+  # file beside a name it does not know.
   cloudCredentials:
     secretProviderClass: ""
     clouds: {}
@@ -1923,11 +1943,23 @@ orgPostgres:
   # into ns org-services, carries the same keys). Empty = org-pg-app.
   # Not the login of the Organizations' own database (organizationsRole).
   credentialSecret: ""
-  # The Organizations' own database on the bundled Cluster (decision record
-  # 0049), a CNPG `Database` of templates/org-services/organizations-database.yaml.
-  # Never an entry of cluster.additionalDatabases: that list acts only when the
-  # Cluster is first created. Nothing reads or writes this database yet.
+  # The namespace of the platform's shared instances. With cluster.enabled false
+  # and an externalHost in it, the Organization service gets its connection to
+  # organizationsDatabase there, with the login that the instance's release
+  # declares for it (kit slot 16d). An externalHost elsewhere gives it none.
+  sharedNamespace: shared-data
+  # The Organizations' own database (decision record 0049): on the bundled
+  # Cluster a CNPG `Database` of templates/org-services/organizations-database.yaml,
+  # never an entry of cluster.additionalDatabases, which acts only when the
+  # Cluster is first created. At each start the service reads there which store
+  # holds its records, and until they were moved it rehearses the move into it
+  # and leaves nothing there (docs/RUNBOOKS.md 2.49).
   organizationsDatabase: org_organizations
+  # true: the next start of the Organization service moves the records of the
+  # Organizations from the documents into organizationsDatabase, before it serves
+  # (decision record 0049, step 6). There is no way back to the documents, and
+  # false does not undo a move. First the conditions of docs/RUNBOOKS.md 2.50.
+  moveOrganizations: false
   # The role that owns that database and nothing else: the login of the
   # Organization service, which the server refuses at every other database.
   # OpenBao makes and changes its password. Never cluster.owner, which the
@@ -1959,7 +1991,9 @@ orgPostgres:
     # The databases that hold the outbox of a service (table event_outbox): the
     # metrics exporter reports the age of the oldest event that has not left.
     eventOutboxDatabases:
+      - org_auth
       - org_billing
+      - org_organizations           # the Organization service, once its records have moved there
     storageSize: 10Gi
     storageClass: ""  # #3971 — empty ⇒ cluster-default durable cloud CSI; local-path FORBIDDEN
     resources:
@@ -2574,7 +2608,7 @@ qaFixtures:
   # ── CNPG backup config (Fix #41, qa-loop iter-8 Cluster-A) ───────
   # cluster-primary writes WAL + base backups to in-cluster SeaweedFS
   # via the S3-compatible endpoint. The cnpg-backup-s3-seeder Job in
-  # cnpg-clusters-qa.yaml copies the seaweedfs admin keys into the
+  # cnpg-clusters-qa.yaml copies the key of the bucket below into the
   # qa-omantel namespace so cluster-primary's spec.backup resolves.
   # Override these for off-cluster S3 (R2 / B2 / native AWS).
   cnpgBackupBucket: qa-fixtures
@@ -2586,13 +2620,13 @@ qaFixtures:
   cnpgBackupEndpointURL: http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333
   cnpgBackupS3SecretName: qa-cnpg-backup-s3
   cnpgBackupSourceSecretNamespace: seaweedfs
-  cnpgBackupSourceSecretName: seaweedfs-s3-secret
+  cnpgBackupSourceSecretName: object-storage-qa-fixtures
   # qa-loop iter-1 Fix #138 (chart 1.4.138): qa-cnpg-backup-s3-seed Job
   # is no longer a post-install hook (was wedging bp-catalyst-platform
   # install at 15m on fresh Sovereign — circular dep, see Chart.yaml
   # changelog top entry). Job runs concurrently with bp-seaweedfs install
   # in bootstrap-kit slot 18 and waits up to 30 min (900×2s) for the
-  # source seaweedfs-s3-secret to materialise. Override on bandwidth-
+  # source Secret to materialise. Override on bandwidth-
   # constrained Sovereigns where bp-seaweedfs install takes longer.
   s3SeedWaitIterations: 900
   # ── Kyverno baseline policies (Fix #37) ──────────────────────────

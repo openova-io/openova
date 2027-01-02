@@ -245,6 +245,14 @@ func TestNewIntentDeps(t *testing.T) {
 	if got := strings.Join(d.ParentDomains, " "); got != "orgs.example west.orgs.example" {
 		t.Errorf("the parent domains %q, want both of the Sovereign", got)
 	}
+	// Without its records the application-controller refuses what the platform itself wrote (ADR-0078).
+	if d.Records == nil || d.Records.Client == nil || d.Records.Namespace != "catalyst-system" {
+		t.Fatalf("the dependencies keep no record of the Applications: %+v", d.Records)
+	}
+	env["CATALYST_INSTALL_VAULT_NAMESPACE"] = "platform"
+	if other, err := newIntentDeps(f, "c1", getenv); err != nil || other.Records.Namespace != "platform" {
+		t.Fatalf("the records are not in the Pod's own namespace: %+v, %v", other.Records, err)
+	}
 	if d.Everywhere == nil {
 		t.Fatal("the dependencies cannot read what the shared instances of the regions hold: a removal would never name a bucket or a database that stands")
 	}

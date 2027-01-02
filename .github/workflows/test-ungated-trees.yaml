@@ -80,6 +80,7 @@ on:
       - 'scripts/ci-runner/**'
       - 'tests/record-overlap/**'
       - 'tests/domain-overlap/**'
+      - 'tests/erasure-overlap/**'
       - '.github/actions/sign-and-attest/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
@@ -122,6 +123,7 @@ on:
       - 'scripts/ci-runner/**'
       - 'tests/record-overlap/**'
       - 'tests/domain-overlap/**'
+      - 'tests/erasure-overlap/**'
       - '.github/actions/sign-and-attest/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
@@ -161,8 +163,8 @@ jobs:
           # has its own `pool-domain-manager` job below with a Postgres
           # service container (#5741 follow-up).
           # core/services/auth and core/services/gateway are deliberately NOT
-          # in this list: they have their own `sign-in-store` job below with a
-          # Valkey service container (ACC-664).
+          # in this list: they have their own `sign-in-store` job below with
+          # Valkey and PostgreSQL service containers (ACC-664).
           - core/services/alert-relay
           - core/services/catalog
           - core/services/domain
@@ -461,7 +463,7 @@ jobs:
           fi
 
   sign-in-store:
-    name: go test — core/services/auth and core/services/gateway (+ Valkey)
+    name: go test — core/services/auth and core/services/gateway (+ Valkey, PostgreSQL)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -476,7 +478,23 @@ jobs:
           --health-retries 10
         ports:
           - 6379:6379
+      postgres:
+        # The same fixed image as the ops-records job below.
+        image: postgres:16-alpine@sha256:f377d590e5474681d4d7838635031a2b50647923b7abfa803ce9b5ff35d5c663
+        env:
+          POSTGRES_USER: auth
+          POSTGRES_PASSWORD: auth
+          POSTGRES_DB: auth_test
+        options: >-
+          --health-cmd "pg_isready -U auth"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+        ports:
+          - 5432:5432
     env:
+      # The erasure of a person is tested on the real database.
+      AUTH_TEST_PG_URL: postgres://auth:auth@localhost:5432/auth_test?sslmode=disable
       # How long a sign-in code, the count of its wrong attempts and the count
       # of a caller live, only a real store can say. Without the variable those
       # tests skip.
@@ -490,7 +508,7 @@ jobs:
           cache: false
 
       # No test may be skipped, as in the ops-records job below: a skip means
-      # that the store did not reach the tests.
+      # that a store did not reach the tests.
       - name: go test
         run: |
           for module in core/services/auth core/services/gateway; do
@@ -506,7 +524,7 @@ jobs:
               exit "${rc}"
             fi
             if [ "${n:-0}" -eq 0 ] || [ "${s:-0}" -gt 0 ]; then
-              echo "::error::${module} ran ${n} and skipped ${s} test functions: the Valkey service or REDIS_ADDR is broken."
+              echo "::error::${module} ran ${n} and skipped ${s} test functions: the Valkey or the PostgreSQL service, REDIS_ADDR or AUTH_TEST_PG_URL is broken."
               exit 1
             fi
           done
@@ -532,7 +550,7 @@ jobs:
         ports:
           - 5432:5432
     env:
-      # The tests start the document database inside their own process, on this
+      # The tests build and start the document database beside them, on this
       # PostgreSQL, and skip without the variable.
       RECORD_OVERLAP_TEST_DSN: postgres://overlap:overlap@localhost:5432/overlap_test?sslmode=disable
     steps:
@@ -543,13 +561,27 @@ jobs:
           go-version-file: tests/record-overlap/go.mod
           cache: false
 
+      # One test restores a backup of the database. The machine may already have
+      # the tools; the package list is asked only when it does not.
+      - name: The backup tools of PostgreSQL
+        run: |
+          if ! command -v pg_dump >/dev/null || ! command -v pg_restore >/dev/null; then
+            for i in 1 2 3; do
+              timeout 300 bash -c 'sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client >/dev/null' && break
+              sleep $((i * 15))
+            done
+          fi
+          pg_dump --version
+          pg_restore --version
+
       # No test may be skipped, as in the ops-records job below: a skip means
       # that the database did not reach the tests.
       - name: go test
         working-directory: tests/record-overlap
         run: |
           set +e
-          # Seven to ten minutes on a busy machine; a test that hangs is ended and named.
+          # Six to eight minutes measured, up to twice that on a busy machine; a test
+          # that hangs is ended and named.
           go test -race -count=1 -timeout 18m -v ./... 2>&1 | tee /tmp/out.txt
           rc=${PIPESTATUS[0]}
           set -e
@@ -614,6 +646,58 @@ jobs:
           fi
           if [ "${n:-0}" -eq 0 ] || [ "${s:-0}" -gt 0 ]; then
             echo "::error::tests/domain-overlap ran ${n} and skipped ${s} test functions: the PostgreSQL service or the DSN is broken."
+            exit 1
+          fi
+
+  erasure-overlap:
+    name: go test — tests/erasure-overlap (+ PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        # The same fixed image as the ops-records job below.
+        image: postgres:16-alpine@sha256:f377d590e5474681d4d7838635031a2b50647923b7abfa803ce9b5ff35d5c663
+        env:
+          POSTGRES_USER: overlap
+          POSTGRES_PASSWORD: overlap
+          POSTGRES_DB: overlap_test
+        options: >-
+          --health-cmd "pg_isready -U overlap"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    env:
+      # The sign-in service and billing each get a schema there; the tests skip
+      # without the variable.
+      ERASURE_OVERLAP_TEST_DSN: postgres://overlap:overlap@localhost:5432/overlap_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tests/erasure-overlap/go.mod
+          cache: false
+
+      # No test may be skipped, as in the ops-records job below: a skip means
+      # that the database did not reach the tests.
+      - name: go test
+        working-directory: tests/erasure-overlap
+        run: |
+          set +e
+          go test -race -count=1 -v ./... 2>&1 | tee /tmp/out.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          n=$(grep -c '^--- PASS' /tmp/out.txt || true)
+          s=$(grep -c '^--- SKIP' /tmp/out.txt || true)
+          echo "::notice::tests/erasure-overlap ran ${n} test functions, skipped ${s}"
+          if [ "${rc}" -ne 0 ]; then
+            echo "::error::tests/erasure-overlap go test exited ${rc}; see the FAIL output above."
+            exit "${rc}"
+          fi
+          if [ "${n:-0}" -eq 0 ] || [ "${s:-0}" -gt 0 ]; then
+            echo "::error::tests/erasure-overlap ran ${n} and skipped ${s} test functions: the PostgreSQL service or the DSN is broken."
             exit 1
           fi
 

@@ -27,16 +27,20 @@ const (
 	migrationRelease     = "bp-vm-migration"
 	migrationReleaseFile = "products/vm-migration/deploy/helmrelease.yaml"
 	migrationChartFile   = "products/vm-migration/chart/Chart.yaml"
-	migrationController  = "vm-migration-controller"
-	migrationPoolLabel   = "catalyst.openova.io/pool"
-	migrationTaint       = "openova.io/migration"
-	migrationLabel       = "migration.openova.io/migration"
-	migrationProvider    = "acceptance-image"
-	migrationStorageMap  = "acceptance-storage"
-	migrationNetworkMap  = "acceptance-network"
-	migrationPlan        = "acceptance-debian"
-	migrationVM          = "debian-12"
-	migrationSourceID    = "image" // the one source entry of both maps
+	// The platform's part: the definitions and every cluster-wide object.
+	migrationKinds            = "bp-vm-migration-kinds"
+	migrationKindsReleaseFile = "products/vm-migration/deploy/kinds-helmrelease.yaml"
+	migrationKindsChartFile   = "platform/vm-migration-kinds/chart/Chart.yaml"
+	migrationController       = "vm-migration-controller"
+	migrationPoolLabel        = "catalyst.openova.io/pool"
+	migrationTaint            = "openova.io/migration"
+	migrationLabel            = "migration.openova.io/migration"
+	migrationProvider         = "acceptance-image"
+	migrationStorageMap       = "acceptance-storage"
+	migrationNetworkMap       = "acceptance-network"
+	migrationPlan             = "acceptance-debian"
+	migrationVM               = "debian-12"
+	migrationSourceID         = "image" // the one source entry of both maps
 	// The test hook of the chart's function test, by the release name.
 	migrationFunctionTest = "vm-migration-function-test"
 	// The fixture disk: a published cloud image, its own sum, and the sum of
@@ -54,12 +58,17 @@ const (
 	migrationLandWait    = 30 * time.Minute
 	migrationGoneWait    = 5 * time.Minute
 	migrationPoll        = 5 * time.Second
+	// How long a registry must refuse a chart without a break before the wait
+	// ends: a registry refuses for a moment too, and Flux asks again within
+	// seconds at first.
+	migrationRefusedWait = 2 * time.Minute
 )
 
 // The resources the journeys read, fully qualified so that no other group
 // with the same kind answers.
 const (
 	resHelmRelease = "helmrelease.helm.toolkit.fluxcd.io"
+	resHelmChart   = "helmchart.source.toolkit.fluxcd.io"
 	resProvider    = "sourceprovider.migration.openova.io"
 	resStorageMap  = "storagemap.migration.openova.io"
 	resNetworkMap  = "networkmap.migration.openova.io"
@@ -69,17 +78,23 @@ const (
 )
 
 // migrationEnv is what the journeys use of the world: kubectl, a clock, a
-// pause and a TCP dial. The tests give fakes of all four.
+// pause and a TCP dial. The tests give fakes of all four. failed is what the
+// checks of one run share: the waits for the release that ended without it.
 type migrationEnv struct {
+	failed  map[string]error
 	kubectl kubectlFunc
 	now     func() time.Time
 	sleep   func(ctx context.Context, d time.Duration) error
 	dial    func(ctx context.Context, address string) error
 }
 
+// migrationFailed is the failed of a real run: a process makes one run.
+var migrationFailed = map[string]error{}
+
 // migrationLive is the environment of a real run.
 func migrationLive() migrationEnv {
 	return migrationEnv{
+		failed:  migrationFailed,
 		kubectl: kube.Region.Run,
 		now:     time.Now,
 		sleep: func(ctx context.Context, d time.Duration) error {
@@ -111,6 +126,10 @@ type migrationFixture struct {
 	workerImage  string
 }
 
+// waitEnded is a wait that ended on a state of the cluster, not on a read that
+// failed or a run that was stopped.
+type waitEnded struct{ error }
+
 // waitFor reads probe until it says done, the limit passes or ctx ends. A
 // probe error ends the wait at once: it is a state the journey cannot leave.
 // The error of a timeout names the last state read.
@@ -124,12 +143,30 @@ func (e migrationEnv) waitFor(ctx context.Context, limit time.Duration, what str
 		case done:
 			return nil
 		case !e.now().Before(deadline):
-			return fmt.Errorf("%s: not reached within %s; last state: %s", what, limit, nonEmpty(state, "nothing read"))
+			return waitEnded{fmt.Errorf("%s: not reached within %s; last state: %s", what, limit, nonEmpty(state, "nothing read"))}
 		}
 		if err := e.sleep(ctx, migrationPoll); err != nil {
 			return fmt.Errorf("%s: %w; last state: %s", what, err, nonEmpty(state, "nothing read"))
 		}
 	}
+}
+
+// waitOnce is waitFor of a state of the release that the checks of a run share.
+// When an earlier check waited for it in vain, this one reads once and fails
+// with the error of that check. A read that failed is no such answer.
+func (e migrationEnv) waitOnce(ctx context.Context, r kube.Region, what string, probe func() (bool, string, error)) error {
+	key := r.ID + " " + what
+	if failed := e.failed[key]; failed != nil {
+		if done, _, err := probe(); err == nil && done {
+			return nil
+		}
+		return failed
+	}
+	err := e.waitFor(ctx, migrationReleaseWait, what, probe)
+	if ended := (waitEnded{}); errors.As(err, &ended) {
+		e.failed[key] = err
+	}
+	return err
 }
 
 // run calls kubectl in the region with args, a namespace first when ns is set.
@@ -209,8 +246,9 @@ func (e migrationEnv) prepare(ctx context.Context, cc *CheckContext, rec StepRec
 	})
 }
 
-// release installs the vm-migration release when it is absent, waits for it
-// and its function test, and puts one node in the migration pool.
+// release installs the vm-migration release when it is absent, with the
+// platform's part it depends on, waits for it and its function test, and puts
+// one node in the migration pool.
 func (e migrationEnv) release(ctx context.Context, cc *CheckContext, f *migrationFixture, ev Evidence, check string) error {
 	r := f.region
 	vars, err := e.sovereignVariables(ctx, r)
@@ -228,38 +266,21 @@ func (e migrationEnv) release(ctx context.Context, cc *CheckContext, f *migratio
 	}
 	ev["release_found"] = found
 	if !found {
-		raw, err := os.ReadFile(filepath.Clean(filepath.Join(cc.RepoRoot, filepath.FromSlash(migrationReleaseFile))))
-		if err != nil {
-			return fmt.Errorf("the release of the local pack: %w", err)
-		}
-		chart, err := os.ReadFile(filepath.Clean(filepath.Join(cc.RepoRoot, filepath.FromSlash(migrationChartFile))))
-		if err != nil {
-			return fmt.Errorf("the chart of the release: %w", err)
-		}
-		doc, version, err := migrationReleaseOfChart(string(raw), string(chart))
+		_, kinds, err := e.get(ctx, r, migrationReleaseNS, resHelmRelease, migrationKinds)
 		if err != nil {
 			return err
 		}
-		ev["chart_version"] = version
-		if _, err := e.run(ctx, r, rebuildSubstitute(doc, vars), "", "apply", "-f", "-"); err != nil {
-			return fmt.Errorf("apply %s: %w", migrationReleaseFile, err)
+		// First in, last out: the clean-ups run in the reverse order.
+		if !kinds {
+			if ev["kinds_version"], err = e.install(ctx, cc, r, check, migrationKinds, migrationKindsReleaseFile, migrationKindsChartFile, vars); err != nil {
+				return err
+			}
 		}
-		e.atEnd(check, "the vm-migration release this run installed is removed", r, migrationReleaseNS, resHelmRelease, migrationRelease)
+		if ev["chart_version"], err = e.install(ctx, cc, r, check, migrationRelease, migrationReleaseFile, migrationChartFile, vars); err != nil {
+			return err
+		}
 	}
-	if err := e.waitFor(ctx, migrationReleaseWait, "HelmRelease "+migrationReleaseNS+"/"+migrationRelease+" Ready", func() (bool, string, error) {
-		hr, ok, err := e.get(ctx, r, migrationReleaseNS, resHelmRelease, migrationRelease)
-		if err != nil {
-			return false, "", err
-		}
-		if !ok {
-			return false, "absent", nil
-		}
-		if stalled, state := condition(hr, "Stalled"); stalled {
-			return false, "", errors.New(state)
-		}
-		ready, state := condition(hr, "Ready")
-		return ready, state, nil
-	}); err != nil {
+	if err := e.releaseReady(ctx, r); err != nil {
 		return err
 	}
 	if err := e.functionTest(ctx, r, ev); err != nil {
@@ -271,13 +292,131 @@ func (e migrationEnv) release(ctx context.Context, cc *CheckContext, f *migratio
 	return e.pool(ctx, f, ev, check)
 }
 
+// releaseReady waits until the vm-migration release is Ready. The wait ends at
+// once when Flux has given the release up, or when the registry does not hold
+// the chart of the release or of the platform's part it waits for; it ends
+// after migrationRefusedWait when the registry refuses that chart.
+func (e migrationEnv) releaseReady(ctx context.Context, r kube.Region) error {
+	refusedSince := map[string]time.Time{}
+	return e.waitOnce(ctx, r, "HelmRelease "+migrationReleaseNS+"/"+migrationRelease+" Ready", func() (bool, string, error) {
+		hr, ok, err := e.get(ctx, r, migrationReleaseNS, resHelmRelease, migrationRelease)
+		if err != nil {
+			return false, "", err
+		}
+		if !ok {
+			return false, "absent", nil
+		}
+		if stalled, state := condition(hr, "Stalled"); stalled {
+			return false, "", waitEnded{errors.New(state)}
+		}
+		ready, state := condition(hr, "Ready")
+		if ready {
+			return true, state, nil
+		}
+		releases := []kube.Object{hr}
+		if _, reason, _, _ := hr.Condition("Ready"); reason == "DependencyNotReady" {
+			kinds, ok, err := e.get(ctx, r, migrationReleaseNS, resHelmRelease, migrationKinds)
+			switch {
+			case err != nil:
+				state += "; " + err.Error()
+			case ok:
+				releases = append(releases, kinds)
+			}
+		}
+		for _, release := range releases {
+			answer, why := e.chartFailure(ctx, r, release)
+			if why != "" {
+				state += "; " + why
+			}
+			if answer != chartRefused {
+				delete(refusedSince, release.Name())
+			} else if refusedSince[release.Name()].IsZero() {
+				refusedSince[release.Name()] = e.now()
+			}
+			since := refusedSince[release.Name()]
+			if answer == chartAbsent || !since.IsZero() && e.now().Sub(since) >= migrationRefusedWait {
+				return false, "", waitEnded{errors.New(state)}
+			}
+		}
+		return false, state, nil
+	})
+}
+
+// The answers of a registry to the pull of a chart that no later pull of the
+// run changes. Any other failure (a timeout, a server error) may pass.
+const (
+	chartAbsent  = "absent"  // it holds no such chart, or not this version of it
+	chartRefused = "refused" // it refuses the credential of the cluster
+)
+
+// chartFailure reads from the HelmChart of a release why Flux cannot fetch the
+// chart, and which answer of the registry that is. Both are empty while the
+// chart is being fetched and once it is there, also when a later look at the
+// registry fails: Flux installs the chart it has. A read that fails only adds
+// its error to the state: the release itself is what the journey waits for.
+//
+// Flux gives every failed pull the one reason ChartPullError and sets no
+// Stalled, so the registry's own answer decides: the source-controller ends
+// the message with "<chart>:<version>: not found" on HTTP 404, and writes
+// "response status code 401" or "403" on a refusal.
+func (e migrationEnv) chartFailure(ctx context.Context, r kube.Region, release kube.Object) (answer, why string) {
+	ns, name, ok := strings.Cut(release.Str("status", "helmChart"), "/")
+	if !ok {
+		return "", ""
+	}
+	hc, found, err := e.get(ctx, r, ns, resHelmChart, name)
+	if err != nil {
+		return "", err.Error()
+	}
+	if !found {
+		return "", ""
+	}
+	version := hc.Str("spec", "version")
+	failed, state := condition(hc, "FetchFailed")
+	if !failed || hc.Str("status", "artifact", "revision") == version {
+		return "", ""
+	}
+	why = "HelmChart " + ns + "/" + name + " " + state
+	_, reason, message, _ := hc.Condition("FetchFailed")
+	switch {
+	case reason != "ChartPullError":
+	case strings.HasSuffix(message, "/"+hc.Str("spec", "chart")+":"+version+": not found"):
+		answer = chartAbsent
+	case strings.Contains(message, "response status code 401"), strings.Contains(message, "response status code 403"):
+		answer = chartRefused
+	}
+	return answer, why
+}
+
+// install applies one release file at the version of its chart in this tree,
+// and removes the release at the end of the run. It returns that version.
+func (e migrationEnv) install(ctx context.Context, cc *CheckContext, r kube.Region, check, name, releaseFile, chartFile string, vars map[string]string) (string, error) {
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(cc.RepoRoot, filepath.FromSlash(releaseFile))))
+	if err != nil {
+		return "", fmt.Errorf("the release of the local pack: %w", err)
+	}
+	chart, err := os.ReadFile(filepath.Clean(filepath.Join(cc.RepoRoot, filepath.FromSlash(chartFile))))
+	if err != nil {
+		return "", fmt.Errorf("the chart of the release: %w", err)
+	}
+	doc, version, err := migrationReleaseOfChart(string(raw), string(chart), releaseFile, chartFile)
+	if err != nil {
+		return "", err
+	}
+	if _, err := e.run(ctx, r, rebuildSubstitute(doc, vars), "", "apply", "-f", "-"); err != nil {
+		return "", fmt.Errorf("apply %s: %w", releaseFile, err)
+	}
+	e.atEnd(check, "the release "+name+" this run installed is removed", r, migrationReleaseNS, resHelmRelease, name)
+	return version, nil
+}
+
 // functionTest waits until the function test of the release has passed. Its Job
 // decides, as in the other checks (proofsAwaited): Flux writes the condition
 // TestSuccess and the phase of the hook once, and both stay failed when the Job
 // passes later. TestSuccess is also True for a chart that has no test at all, so
 // the latest release must record the function test itself.
 func (e migrationEnv) functionTest(ctx context.Context, r kube.Region, ev Evidence) error {
-	return e.waitFor(ctx, migrationReleaseWait, "the function test of HelmRelease "+migrationReleaseNS+"/"+migrationRelease, func() (bool, string, error) {
+	return e.waitOnce(ctx, r, "the function test of HelmRelease "+migrationReleaseNS+"/"+migrationRelease, func() (bool, string, error) {
 		hr, ok, err := e.get(ctx, r, migrationReleaseNS, resHelmRelease, migrationRelease)
 		if err != nil {
 			return false, "", err
@@ -312,7 +451,7 @@ func (e migrationEnv) functionTest(ctx context.Context, r kube.Region, ev Eviden
 // tree in place of the one the release file pins. The release of the changes
 // of the chart moves only the chart's own version, so the pin of the file may
 // name an older chart, one without the function test.
-func migrationReleaseOfChart(release, chart string) (string, string, error) {
+func migrationReleaseOfChart(release, chart, releaseFile, chartFile string) (string, string, error) {
 	version := ""
 	for _, line := range strings.Split(chart, "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "version:"); ok {
@@ -321,7 +460,7 @@ func migrationReleaseOfChart(release, chart string) (string, string, error) {
 		}
 	}
 	if version == "" {
-		return "", "", fmt.Errorf("%s names no version", migrationChartFile)
+		return "", "", fmt.Errorf("%s names no version", chartFile)
 	}
 	lines, pins := strings.Split(release, "\n"), 0
 	for i, line := range lines {
@@ -331,7 +470,7 @@ func migrationReleaseOfChart(release, chart string) (string, string, error) {
 		}
 	}
 	if pins != 1 {
-		return "", "", fmt.Errorf("%s has %d version lines, want the one chart version", migrationReleaseFile, pins)
+		return "", "", fmt.Errorf("%s has %d version lines, want the one chart version", releaseFile, pins)
 	}
 	return strings.Join(lines, "\n"), version, nil
 }

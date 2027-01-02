@@ -25,6 +25,51 @@ spec:
   owner:
     team: ai-platform
     contact: ai-platform@openova.io
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      cnpg:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+      networkPolicy:
+        type: object
+        properties:
+          mcpCallers:
+            type: array
+            items:
+              type: object
+              properties:
+                namespace:
+                  type: string
+                podLabels:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  x-catalyst-open-keys: labels of a Kubernetes object, whose keys the platform's own rules define
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          imageRegistry:
+            type: string
+          sovereignFQDN:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region

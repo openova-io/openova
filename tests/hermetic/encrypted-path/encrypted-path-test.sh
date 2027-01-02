@@ -395,9 +395,10 @@ prepare() {
   log "prepared: k3s $K3S_VERSION, Cilium $ver, images: ${imgs[*]}"
 }
 
-# render CASE HOST OUT: the manifest of the case. The values are the slot's, substituted.
+# render CASE HOST OUT [helm argument...]: the manifest of the case. The values are the slot's, substituted.
 render() {
   local c=$1 host=$2 out=$3 subs
+  shift 3
   subs=(CILIUM_K8S_SERVICE_HOST="$host" CILIUM_NATIVE_ROUTING_CIDR="$POD_CIDR" CLUSTER_MESH_NAME="$NET" CLUSTER_MESH_ID=1
     HUBBLE_ENABLED=false CILIUM_MTU="$(cilium_mtu "$c")")
   slot_values "$SLOT" | substitute "${subs[@]}" > "$WORK/values-slot-$c.yaml"
@@ -422,7 +423,7 @@ catalystOverlay:
     enabled: false
 EOF
   helm template cilium "$WORK/chart" --namespace kube-system --kube-version "${K3S_VERSION%%+*}" --skip-tests \
-    -f "$WORK/values-slot-$c.yaml" -f "$WORK/values-test.yaml" > "$out"
+    -f "$WORK/values-slot-$c.yaml" -f "$WORK/values-test.yaml" "$@" > "$out"
 }
 
 # serve_files: the answers the agents serve, and the inetd service that serves them.
@@ -697,4 +698,5 @@ main() {
   esac
 }
 
-main "$@"
+# ipsec-path-test.sh beside it reads this file for its functions.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi

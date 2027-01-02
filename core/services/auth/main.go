@@ -3,14 +3,17 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/openova-io/openova/core/services/auth/handlers"
 	"github.com/openova-io/openova/core/services/auth/internal/codecarrier"
 	"github.com/openova-io/openova/core/services/auth/internal/secretfile"
 	"github.com/openova-io/openova/core/services/auth/store"
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/health"
@@ -39,20 +42,35 @@ func main() {
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8081")
 
+	// Serve first: the Pod is not Ready and is not restarted while the service
+	// waits for its stores (shared/boot).
+	ln, err := net.Listen("tcp", ":"+port)
+	if err != nil {
+		slog.Error("failed to listen", "port", port, "error", err)
+		os.Exit(1)
+	}
+	gate, served := &boot.Gate{}, make(chan error, 1)
+	srv := &http.Server{Handler: gate, ReadHeaderTimeout: 10 * time.Second}
+	go func() { served <- srv.Serve(ln) }()
+
 	// Connect to PostgreSQL.
-	pgDB := db.MustConnect(databaseURL)
+	pgDB, err := db.ConnectPostgresWaiting(context.Background(), databaseURL, boot.DefaultWait)
+	if err != nil {
+		slog.Error("failed to connect to PostgreSQL", "error", err)
+		os.Exit(1)
+	}
 	defer pgDB.Close()
 	slog.Info("connected to PostgreSQL")
 
 	// Connect to Valkey. Use the auth-aware constructor when a password
 	// is configured; otherwise fall through to the no-auth path so
 	// existing deployments without `requirepass` keep working.
-	var valkeyClient valkey.Client
-	if valkeyPassword != "" {
-		valkeyClient, err = db.ConnectValkeyWithAuth(valkeyAddr, valkeyUsername, valkeyPassword)
-	} else {
-		valkeyClient, err = db.ConnectValkey(valkeyAddr)
-	}
+	valkeyClient, err := boot.Until(context.Background(), boot.DefaultWait, "Valkey", func(context.Context) (valkey.Client, error) {
+		if valkeyPassword != "" {
+			return db.ConnectValkeyWithAuth(valkeyAddr, valkeyUsername, valkeyPassword)
+		}
+		return db.ConnectValkey(valkeyAddr)
+	})
 	if err != nil {
 		slog.Error("failed to connect to Valkey", "error", err)
 		os.Exit(1)
@@ -66,11 +84,15 @@ func main() {
 	// Seed superadmin account (only creates if missing).
 	adminEmail := getEnv("ADMIN_EMAIL", "admin@openova.io")
 	adminPassword := getEnv("ADMIN_PASSWORD", "")
-	if adminPassword != "" {
-		if created := authStore.SeedSuperadmin(context.Background(), adminEmail, "Admin", adminPassword); created {
+	seedSuperadmin := func(ctx context.Context) {
+		if adminPassword == "" {
+			return
+		}
+		if created := authStore.SeedSuperadmin(ctx, adminEmail, "Admin", adminPassword); created {
 			slog.Info("superadmin seeded", "email", adminEmail)
 		}
 	}
+	seedSuperadmin(context.Background())
 
 	ended := endedsessions.ForServices(slog.Default())
 	h := &handlers.Handler{
@@ -83,6 +105,17 @@ func main() {
 		GoogleClientSecret: googleClientSecret,
 		BaseURL:            baseURL,
 		CodeCarrier:        codecarrier.FromEnv(),
+	}
+
+	// This service's part in the erasure of a person. The superadmin of the
+	// configuration is there again at once, as after a start.
+	if url := getEnv("NATS_URL", ""); url != "" {
+		b := &bus{url: url}
+		defer b.Close()
+		go takePartInErasures(context.Background(), b, eventSource(getEnv("SOVEREIGN_FQDN", "")), authStore,
+			&handlers.ErasureRequestConsumer{Store: authStore, Ended: ended, Afterwards: seedSuperadmin})
+	} else {
+		slog.Warn("NATS_URL is empty: this service takes no part in the erasure of a person")
 	}
 
 	// Build the main mux.
@@ -136,7 +169,8 @@ func main() {
 	)
 
 	slog.Info("starting auth service", "port", port)
-	if err := http.ListenAndServe(":"+port, handler); err != nil {
+	gate.Handle(handler)
+	if err := <-served; err != nil {
 		slog.Error("server error", "error", err)
 		os.Exit(1)
 	}
@@ -158,6 +192,15 @@ func readRefreshSecret() ([]byte, error) {
 		return nil, err
 	}
 	return []byte(v), nil
+}
+
+// eventSource is the source of this service's events: its name, with the name
+// of the Sovereign when it has one.
+func eventSource(sovereignFQDN string) string {
+	if fqdn := strings.TrimSpace(sovereignFQDN); fqdn != "" {
+		return "auth/" + fqdn
+	}
+	return "auth"
 }
 
 func getEnv(key, fallback string) string {

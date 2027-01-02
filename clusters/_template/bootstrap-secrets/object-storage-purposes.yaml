@@ -1,0 +1,30 @@
+# flux-system/object-storage-purposes (INF-646): names only, no value. The bucket and
+# the Secret of each purpose where the platform's object store is the kit's own. The
+# chart of slot 18 makes them (platform/seaweedfs/chart, purposeKeys) and the
+# reflector lays a copy of each Secret into the namespaces of its readers.
+#
+# A slot reads this ConfigMap as its last valuesFrom entries, optional, under the name
+# in the kit key OBJECT_STORAGE_PURPOSES_MAP. Only a pack whose platform store is the
+# kit's own writes that key; without it the name is one that nothing has, and the slots
+# keep the bucket and the key of Secret object-storage (object-storage.yaml). The state
+# of the infrastructure is no release: the same pack names its bucket and its Secret in
+# the kit keys STATE_BACKEND_BUCKET and STATE_BACKEND_SECRET.
+# tests/e2e/bootstrap-kit/store_login_test.go holds the names to the chart's.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: object-storage-purposes
+  namespace: flux-system
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  CLUSTER_BACKUPS_BUCKET: kit-cluster-backups
+  CLUSTER_BACKUPS_SECRET: object-storage-cluster-backups
+  DATABASE_ARCHIVES_BUCKET: kit-database-archives
+  DATABASE_ARCHIVES_SECRET: object-storage-database-archives
+  REGISTRY_BUCKET: kit-registry
+  REGISTRY_SECRET: object-storage-registry
+  SECRET_STORE_SNAPSHOTS_BUCKET: kit-secret-store-snapshots
+  SECRET_STORE_SNAPSHOTS_SECRET: object-storage-secret-store-snapshots
+  # The registry and the backup program then render no Secret of their own.
+  SECRETS_ARE_MADE: "true"

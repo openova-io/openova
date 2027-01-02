@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -70,8 +71,12 @@ func (p *workerPass) remove(ctx context.Context) (ctrl.Result, error) {
 			return ctrl.Result{}, err
 		}
 	}
-	if err := p.takeBack(ctx); err != nil {
+	if ended, err := p.takeBack(ctx); err != nil {
 		return ctrl.Result{}, err
+	} else if !ended {
+		// A machine that leaves could join again with it.
+		return p.say(ctx, v1alpha1.WorkerRemoving, WorkerReasonNoGrant, "the controller join-tokens takes the join secret of the machine back; it ends by itself at "+
+			s.Grant.ExpiresAt.UTC().Format(time.RFC3339), workerLook)
 	}
 	if !s.JoinStarted {
 		// Nothing was changed on the machine: it stays enrolled as it was.
@@ -84,12 +89,14 @@ func (p *workerPass) remove(ctx context.Context) (ctrl.Result, error) {
 		}
 		if waits != "" && p.m == nil {
 			// Nobody can ask a machine without a Machine to leave: when its Node is
-			// silent too, nothing that runs there is known, and the Node goes.
+			// silent too, nothing that runs there is known, and the Node goes. One
+			// reading of a Node that is not ready is not that: its network may be
+			// cut for a moment while a disruption budget holds a Pod there.
 			n, mine, err := p.node(ctx)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
-			if !mine || !nodeReady(n) {
+			if !mine || p.silent(n) {
 				waits = ""
 			}
 		}
@@ -158,7 +165,7 @@ func (p *workerPass) moveAway(ctx context.Context) (string, error) {
 	switch {
 	case len(held) > 0:
 		return "a disruption budget holds " + strconv.Itoa(len(held)) + " Pods on the machine: " + firstOf(held), nil
-	case len(going) > 0 && nodeReady(n):
+	case len(going) > 0 && !p.silent(n):
 		return strconv.Itoa(len(going)) + " Pods are leaving the machine: " + firstOf(going), nil
 	}
 	// The kubelet of a silent machine ends no Pod: the cluster ends them with the Node.

@@ -93,13 +93,16 @@ func (a *applicationIntent) get(ctx context.Context, org string) (intent.Deps, e
 }
 
 // start adopts every Organization once the informers adoption lists have
-// synced, then exports the platform placement (exportPlacement). Factory.Start
+// synced, then exports the platform placement (exportPlacement). Beside them it
+// records what stands in every Organization (recordStanding), which waits for
+// neither. Factory.Start
 // does not wait for them: start waits with the wait of the factory's own sync
 // watcher (cache.WaitForCacheSync, runSyncWatcher in
 // internal/k8scache/factory.go) until they have, or until the process context
 // ctx ends.
 func (a *applicationIntent) start(ctx context.Context) {
 	if cache.WaitForCacheSync(ctx.Done(), a.cacheSynced) {
+		go a.recordStanding(ctx, placementRetryFirst, placementRetryMax)
 		a.adopt(ctx)
 		_ = a.exportPlacement(ctx, placementRetryFirst, placementRetryMax)
 	}

@@ -44,8 +44,8 @@
 #       none without one, and in either case the ingress of the cert-manager
 #       controller on 5353, which cert-manager.yaml lets out to it; dnsdist
 #       admits the world and the entity remote-node; chargeback.yaml names openbao of this region alone.
-#       The file machine-ops.yaml lets each of the two controllers (labels
-#       app.kubernetes.io/component operations and inventory), and no other
+#       The file machine-ops.yaml lets each of the three controllers (labels
+#       app.kubernetes.io/component operations, inventory and join-tokens), and no other
 #       pod of machine-ops, out to the OpenBao server on 8200 and 8202, and the
 #       inventory controller alone besides to the migration controller of
 #       catalyst-infra on 8080, and the operations controller alone besides to
@@ -956,7 +956,7 @@ check_chart() {
       fi
     fi
   fi
-  # The two controllers of machine-ops: each, chosen by its own labels, is let
+  # The three controllers of machine-ops: each, chosen by its own labels, is let
   # out to the OpenBao server on 8200 and 8202 (INF-460, SEC-330), and the inventory controller
   # alone besides to the migration controller of catalyst-infra on 8080, for a
   # source of type hypervisor (INF-930), and the operations controller alone
@@ -970,10 +970,11 @@ check_chart() {
       bad=1
     else
       object "$w/mops.yaml" allow-machine-ops "$w/mops-obj.yaml"
-      for flag in operations inventory; do
+      for flag in operations inventory join-tokens; do
         podspec "$w/mops-obj.yaml" "        app.kubernetes.io/component: $flag" "$w/mops-$flag.yaml"
         want='nats-system "4222" openbao "8200""8202" '
         [ "$flag" = inventory ] && want='catalyst-infra "8080" kube-system "8082" openbao "8200""8202" '
+        [ "$flag" = join-tokens ] && want='openbao "8200""8202" '
         if ! grep -q -x -F '        app.kubernetes.io/name: bp-machine-operations' "$w/mops-$flag.yaml" \
           || [ "$(peerports "$w/mops-$flag.yaml")" != "$want" ] \
           || ! grep -q -x -F '            app.kubernetes.io/name: openbao' "$w/mops-$flag.yaml" \
@@ -993,13 +994,13 @@ check_chart() {
         bad=1
       fi
       sed -n '/^spec:$/,/^specs:$/p' "$w/mops-obj.yaml" > "$w/mops-ns.yaml"
-      if [ "$(grep -c -x -F '  - endpointSelector:' "$w/mops-obj.yaml")" != 2 ] \
+      if [ "$(grep -c -x -F '  - endpointSelector:' "$w/mops-obj.yaml")" != 3 ] \
         || [ ! -s "$w/mops-ns.yaml" ] || grep -q -F -e 'openbao' -e 'catalyst-infra' -e 'nats-system' -e 'kube-system' "$w/mops-ns.yaml" \
         || [ "$(grep -c -F 'port: "8082"' "$w/mops-obj.yaml")" != 1 ] \
-        || [ "$(grep -c -F 'io.kubernetes.pod.namespace: openbao' "$w/mops-obj.yaml")" != 2 ] \
+        || [ "$(grep -c -F 'io.kubernetes.pod.namespace: openbao' "$w/mops-obj.yaml")" != 3 ] \
         || [ "$(grep -c -F 'port: "8080"' "$w/mops-obj.yaml")" != 1 ] \
         || [ "$(grep -c -F 'io.kubernetes.pod.namespace: nats-system' "$w/mops-obj.yaml")" != 1 ]; then
-        echo "R4: machine-ops lets another pod than its two controllers out to OpenBao, another than the inventory controller out on 8080 or in on 8082, or another than the operations controller out to the bus"
+        echo "R4: machine-ops lets another pod than its three controllers out to OpenBao, another than the inventory controller out on 8080 or in on 8082, or another than the operations controller out to the bus"
         bad=1
       fi
     fi

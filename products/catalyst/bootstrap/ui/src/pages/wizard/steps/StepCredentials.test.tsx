@@ -125,6 +125,37 @@ describe('the credential inputs of the cloud profile', () => {
     expect(screen.queryByText('the code is right')).toBeNull()
   })
 
+  it('a server that does not answer reads as the one sentence of the API, once', async () => {
+    const message = 'the server does not answer: check that it is switched on'
+    chooseCloud({ ...cloudRoutes(), 'POST /v1/credentials/validate': { status: 503, body: { valid: false, message } } })
+    render(<StepCredentials />)
+    fireEvent.change(await screen.findByTestId('credential-api_token'), { target: { value: 'tok-123' } })
+    fireEvent.click(screen.getByTestId('credentials-validate'))
+    const text = (await screen.findByRole('alert')).textContent ?? ''
+    expect(text.split(message)).toHaveLength(2)
+    expect(text).not.toContain('transient')
+    expect(nextDisabled()).toBe(true)
+  })
+
+  it('a role that may not try reads so, and can sign in as another person', async () => {
+    const routes: Routes = {
+      ...cloudRoutes(),
+      'POST /v1/credentials/validate': { status: 403, body: { error: 'read-only-session', detail: 'a viewer may read' } },
+    }
+    chooseCloud(routes)
+    render(<StepCredentials />)
+    fireEvent.change(await screen.findByTestId('credential-api_token'), { target: { value: 'tok-123' } })
+    fireEvent.click(screen.getByTestId('credentials-validate'))
+    const text = (await screen.findByRole('alert')).textContent
+    expect(text).toContain('Your role may not try this server')
+    expect(text).toContain('a viewer may read')
+    expect(nextDisabled()).toBe(true)
+    routes['POST /v1/credentials/validate'] = { status: 200, body: { valid: true } }
+    fireEvent.click(screen.getByTestId('credentials-sign-in'))
+    fireEvent.click(await screen.findByText('the code is right'))
+    await waitFor(() => expect(useWizardStore.getState().credentialValidated).toBe(true))
+  })
+
   it('a profile that takes the operator credentials asks for none', async () => {
     chooseCloud(cloudRoutes([ENTRY], profileOf({ credentials: { source: 'operator', fields: [{ key: 'socket', label: 'Socket', secret: false, required: false }] } })))
     render(<StepCredentials />)

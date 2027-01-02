@@ -38,17 +38,26 @@ func TestWriteTfvars_WritesNoCloudVariable(t *testing.T) {
 	}
 }
 
-// The variables the adapter's TfVars returns are written, and TfVars gets
+// The variables the adapter's TfVars returns are written, but for the keys of
+// the cloud (ADR-0080), and TfVars gets
 // the spec that the adapter's Normalize left.
 func TestWriteTfvars_WritesTheAdapterVariables(t *testing.T) {
 	withDouble(t, oneCloudRegion, func(spec providers.ProvisionSpec) (map[string]any, error) {
-		return map[string]any{"double_token": spec.Creds.Get("access_key"), "double_region": spec.Regions[0].CloudRegion}, nil
+		vars := map[string]any{"double_token": spec.Creds.Get("access_key"), "double_named": spec.Creds.Get("project_id")}
+		if len(spec.Regions) > 0 {
+			vars["double_region"] = spec.Regions[0].CloudRegion
+		}
+		return vars, nil
 	})
 	req := huaweiValidBase()
 	req.SetCredential("region", "eu-test-9")
 	got := readTfvarsOf(t, req)
-	if got["double_token"] != "TESTAK1234567890" || got["double_region"] != "eu-test-9" {
-		t.Errorf("adapter variables: double_token %v, double_region %v", got["double_token"], got["double_region"])
+	if got["double_named"] != req.Credentials["project_id"] || got["double_named"] == "" || got["double_region"] != "eu-test-9" {
+		t.Errorf("adapter variables: double_named %v, double_region %v", got["double_named"], got["double_region"])
+	}
+	// The one that carries the cloud's key goes to the run, not into the file.
+	if key, err := runKeyValues(req); got["double_token"] != nil || err != nil || key["double_token"] != "TESTAK1234567890" {
+		t.Errorf("the file holds %v, the run gets %v, %v", got["double_token"], key["double_token"], err)
 	}
 }
 

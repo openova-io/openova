@@ -25,6 +25,18 @@ spec:
   owner:
     team: ai-platform
     contact: ai-platform@openova.io
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      organizationName:
+        type: string
+      timeZone:
+        type: string
+      language:
+        type: string
+      modelAlias:
+        type: string
   placementSchema:
     modes: [single-region]
     default: single-region

@@ -342,13 +342,18 @@ done < "$tmp/prs.tsv"
 # A try that was killed before it had a result (a run started by hand, which nothing queues again)
 # leaves its context pending: after OWNCI_WAIT_LIMIT its wait ends and the newest result counts
 # (ownci settle, which does nothing where no wait is that old). Not while a run of the head is
-# there or its installs are held: those waits are alive.
+# there or its installs are held: those waits are alive (-alive). In both cases a run that was killed
+# between its post and its second look may have left an older green over a check that waits or runs: the
+# wait is posted again.
 while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
   h="$CI/$pr/$sha"
-  [ "$kind" = ok ] && [ -f "$h/.done" ] || continue
-  [ ! -f "$h/.install-held" ] || [ ! -f "$HOLD_FILE" ] || continue
-  [ -f "$CI/ledger/$sha.tsv" ] && [ "$DRY" != 1 ] || continue
-  grep -q -E "^[^ ]+ ownci-(run|install)-$pr-" "$tmp/units" && continue
+  [ "$kind" = ok ] && [ -f "$CI/ledger/$sha.tsv" ] && [ "$DRY" != 1 ] || continue
+  if [ ! -f "$h/.done" ] || { [ -f "$h/.install-held" ] && [ -f "$HOLD_FILE" ]; } ||
+    grep -q -E "^[^ ]+ ownci-(run|install)-$pr-" "$tmp/units"; then
+    ownci settle -repo "$REPO" -sha "$sha" -alive < /dev/null \
+      || log "pull request $pr: whether an older green stands at a check of $sha that runs could not be seen"
+    continue
+  fi
   sel=""
   for f in "$h"/run-*/selection-all.tsv; do
     [ ! -f "$f" ] || sel="$f" # the newest run: the folders carry the time

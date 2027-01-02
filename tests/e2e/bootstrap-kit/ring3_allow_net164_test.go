@@ -178,6 +178,9 @@ var n164Edges = []n164Edge{
 	{from: "harbor", to: "shared-data", port: 5432, peer: true},
 	{from: "grafana", to: "shared-data", port: 5432, peer: true},
 	{from: "powerdns-admin", to: "shared-data", port: 5432, peer: true},
+	// The Organization service, where the bundled Cluster is off (decision record 0049).
+	{from: "org-services/app=org-organizations", to: "shared-data/cnpg.io/podRole=instance", port: 5432, peer: true},
+	{from: "org-services/app=org-organizations-erase-old-documents", to: "shared-data/cnpg.io/podRole=instance", port: 5432, peer: true},
 	{from: "shared-data", to: "shared-data", port: 5432, peer: true},
 	// The database engine of the region's OpenBao server logs in to the
 	// instances and rotates the static roles of the consumers (SEC-292).
@@ -198,6 +201,15 @@ var n164Edges = []n164Edge{
 	{from: "chargeback/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "ate-system/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "ops-records/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "notification/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	// The state of the infrastructure in the same store: the step of the
+	// cutover that writes it there, the step that reads it before the parent is
+	// asked to erase its copy, and the two runs that renew the cloud's key and
+	// plan with it.
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "seaweedfs", port: 8333},
+	{from: "catalyst/cutover.openova.io/step=parent-release", to: "seaweedfs", port: 8333},
+	{from: "catalyst/app.kubernetes.io/name=credential-rotation", to: "seaweedfs", port: 8333},
+	{from: "catalyst/app.kubernetes.io/name=cloud-key-replacement", to: "seaweedfs", port: 8333},
 	{from: "shared-data", to: "openbao", port: 8200},
 	{from: "shared-data", to: "openbao", port: 8202},
 	{from: "shared-data", to: "entity:kube-apiserver", port: 443},
@@ -338,9 +350,11 @@ var n164Edges = []n164Edge{
 	{from: "chargeback", to: "org-services", port: 8085},
 	{from: "cnpg-system", to: "org-services", port: 8000},
 	{from: "opentelemetry", to: "org-services/cnpg.io/podRole=instance", port: 9187},
+	{from: "opentelemetry", to: "org-services/app=org-provisioning", port: 8084},
 	// The Organizations' own database: its owner, and the database engine that
 	// sets the password of the role (organizations-database.yaml, SEC-628).
 	{from: "org-services/app=org-organizations", to: "org-services/cnpg.io/cluster=org-pg,cnpg.io/podRole=instance", port: 5432},
+	{from: "org-services/app=org-organizations-erase-old-documents", to: "org-services/cnpg.io/cluster=org-pg,cnpg.io/podRole=instance", port: 5432},
 	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "org-services/cnpg.io/cluster=org-pg,cnpg.io/podRole=instance", port: 5432},
 	{from: "entity:host", to: "org-services", port: 8081},
 	{from: "entity:host", to: "org-services", port: 8082},
@@ -367,6 +381,9 @@ var n164Edges = []n164Edge{
 	{from: "org-services/app=org-provisioning", to: "entity:remote-node", port: 443},
 	// CTL-205: the provisioning service creates an Organization on catalyst-api.
 	{from: "org-services/app=org-provisioning", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	// ACC-630: the organizations service writes a change of a team into the
+	// Organization's record through catalyst-api.
+	{from: "org-services/app=org-organizations", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
 	// CTL-710: the Organization gateway relays the state stream of an
 	// Organization from catalyst-api.
 	{from: "org-services/app=org-gateway", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
@@ -417,8 +434,13 @@ var n164EgressOnly = []n164Edge{
 // but cert-manager's controller of this cluster, to the server's port 5353;
 // and a pod of platform but the mail server's setup Job, to catalyst-api;
 // and the collector, to the metrics port of a pod of catalyst-system that is
-// not the continuum controller.
+// not the continuum controller;
+// and the pods of catalyst but those of the infrastructure's state, to the S3
+// gateway of SeaweedFS, and those pods to its filer.
 var n164Unconfigured = []n164Edge{
+	{from: "catalyst", to: "seaweedfs", port: 8333},
+	{from: "catalyst/cutover.openova.io/step=harbor-prewarm", to: "seaweedfs", port: 8333},
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "seaweedfs", port: 8888},
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao", port: 8200, peer: true},
@@ -1547,6 +1569,7 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		{"platform/powerdns/chart/templates/_helpers.tpl", "\ncatalyst.openova.io/component: zone-bootstrap\n", "the pods of the zone-bootstrap Job"},
 		{"platform/powerdns/chart/templates/zone-bootstrap-job.yaml", "      labels:\n        {{- include \"bp-powerdns.zoneJobPodLabels\" . | nindent 8 }}\n", "the pods of the zone-bootstrap Job (the helper of their labels)"},
 		{"products/catalyst/chart/templates/org-services/provisioning.yaml", "        app: org-provisioning", "the pods of the provisioning service"},
+		{"products/catalyst/chart/templates/org-services/organization.yaml", "        app: org-organizations", "the pods of the organizations service"},
 		{"products/catalyst/chart/templates/org-services/gateway.yaml", "        app: org-gateway", "the pods of the Organization gateway"},
 		{"products/catalyst/chart/templates/org-services/billing.yaml", "        app: org-billing", "the pods of the billing service"},
 		{"platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml", "        app.kubernetes.io/component: hubble-ui-oauth2-proxy", "the pods of the Hubble UI's sign-on proxy"},

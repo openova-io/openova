@@ -198,7 +198,10 @@ func (w *Runner) SetupWithManager(mgr ctrl.Manager) error {
 		w.R.Registry = src
 		b = b.WatchesRawSource(watch)
 	}
-	return b.Complete(w)
+	if err := b.Complete(w); err != nil {
+		return err
+	}
+	return w.setupSettingsRecorder(mgr)
 }
 
 // fieldIndex is one index of the informer cache.

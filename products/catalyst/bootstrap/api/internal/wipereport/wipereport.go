@@ -5,13 +5,15 @@ package wipereport
 import (
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgrecords"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // Report summarises what was actually purged. The wizard renders
@@ -66,9 +68,11 @@ type Report struct {
 	// AccountUnknown: no state names a resource of an installation the platform made, so nothing tells which
 	// account it stands in.
 	AccountUnknown bool `json:"accountUnknown,omitempty"`
-	// AccountRead: per cloud, the kinds of resources read after the destroy and those not read. A record
-	// closes on the kinds read; for the others it rests on the destroy that ended well.
+	// AccountRead: per cloud, the kinds of resources read after the destroy and those not read.
 	AccountRead []string `json:"accountRead,omitempty"`
+	// KindsNotRead: every kind that an adapter did not read after its destroy, "<cloud>: <kind>". No record
+	// closes while there is one.
+	KindsNotRead []string `json:"kindsNotRead,omitempty"`
 	// RecordRetained: a group's tofu destroy failed or was refused, or one of the four above, so objects may still
 	// stand. The deployment's record stays (status "failed") and the wipe can be asked again; NextStep
 	// says so.
@@ -81,8 +85,8 @@ type Report struct {
 
 // Close decides whether the record of deployment id may be closed, and notes in the report when it
 // stays. It closes when the destroy ended well in the installation's own account and the kinds of
-// resources that each adapter read after it (AccountRead) were found empty. An adapter that read
-// nothing closes no record, and neither does a wipe of an installation of unknown account.
+// resources that each adapter makes were all read after it (AccountRead) and found empty. A kind that
+// was not read keeps the record, and so does a wipe of an installation of unknown account.
 func (r *Report) Close(id string) {
 	if r.TofuDestroyed && !r.Left() {
 		return
@@ -91,7 +95,7 @@ func (r *Report) Close(id string) {
 	why := "the tofu destroy did not complete and cloud objects may still stand"
 	switch {
 	case r.AccountUnknown:
-		r.NextStep = providergroup.ErrAccountUnknown.Error() + ": the deployment record is kept. " + providergroup.CloseByHand(id)
+		r.NextStep = providergroup.CloseByHand(id) + " Why: " + providergroup.ErrAccountUnknown.Error() + ": the deployment record is kept"
 		return
 	case !r.TofuDestroyed:
 	case r.DisksLeft:
@@ -99,11 +103,35 @@ func (r *Report) Close(id string) {
 	case r.NotEmpty:
 		why = "the tofu destroy completed, but the account was read and is not empty of the installation, or could not be read whole (" + r.counts() + "errors say what)"
 	case r.NothingRead:
-		r.NextStep = "the tofu destroy completed, but nothing of the account was read after it (" + strings.Join(r.AccountRead, "; ") +
-			"): the deployment record is kept. " + providergroup.CloseByHand(id)
+		r.NextStep = providergroup.CloseByHand(id) + " Why: the tofu destroy completed, but nothing of the account was read after it (" + strings.Join(r.AccountRead, "; ") +
+			"): the deployment record is kept"
 		return
 	}
 	r.NextStep = why + ": the deployment record is kept, ask for the wipe again with POST /api/v1/deployments/" + id + "/wipe"
+}
+
+// Reading is what the record keeps of this wipe. What the reading before found stays in it where this one
+// did not read every kind: an access that reads nothing takes no finding away.
+func (r *Report) Reading(before *store.LastReading) *store.LastReading {
+	now := &store.LastReading{At: r.WipedAt, Clouds: r.AccountRead, Left: maps.Clone(r.ResidualOrphans)}
+	if before.Names() && (!r.TofuDestroyed || r.NothingRead || len(r.KindsNotRead) > 0) {
+		if now.Left == nil {
+			now.Left = map[string][]string{}
+		}
+		for kind, names := range before.Left {
+			if _, again := now.Left[kind]; !again {
+				now.Left[kind] = names
+			}
+		}
+	}
+	return now
+}
+
+// Closed is what is kept of the record of deployment id, which a wipe or the clean-up closes: that the
+// installation is gone and what was read to know it. It holds no key's fingerprint, so its keys are free.
+func Closed(id, fqdn string, reading *store.LastReading) store.Record {
+	return store.Record{ID: id, Status: "wiped", FinishedAt: time.Now().UTC(), LastReading: reading,
+		Request: store.RedactedRequest{SovereignFQDN: fqdn}}
 }
 
 // Left: something of the deployment may still stand after a destroy that ended well.
@@ -116,6 +144,9 @@ func (r *Report) counts() string {
 	var out []string
 	for _, kind := range slices.Sorted(maps.Keys(r.ResidualOrphans)) {
 		out = append(out, fmt.Sprintf("%s: %d", kind, len(r.ResidualOrphans[kind])))
+	}
+	if len(r.KindsNotRead) > 0 {
+		out = append(out, "not read: "+strings.Join(r.KindsNotRead, ", "))
 	}
 	if len(out) == 0 {
 		return ""
@@ -149,6 +180,9 @@ func (r *Report) AddGroups(groups []providergroup.Report) {
 	for _, g := range groups {
 		if g.TofuDestroyed {
 			r.AccountRead = append(r.AccountRead, g.AccountRead())
+			for _, kind := range g.KindsNotRead {
+				r.KindsNotRead = append(r.KindsNotRead, g.Provider+": "+kind)
+			}
 		}
 	}
 	r.Errors = append(r.Errors, f.Errors...)
@@ -183,7 +217,7 @@ func Summary(emit func(phase, level, msg string), g providergroup.Report) {
 // partial wipe the next (idempotent) wipe re-destroys against the preserved tfstate and reclaims it.
 func (r *Report) RetainOrRemoveDir(g *providergroup.Report, dir string, emit func(phase, level, msg string)) {
 	if r.TofuDestroyed && r.VerifiedZeroOrphans {
-		if err := os.RemoveAll(dir); err != nil {
+		if err := provisioner.RemoveWorkdir(dir); err != nil {
 			r.Errors = append(r.Errors, "remove tofu workdir: "+err.Error())
 		}
 	} else {

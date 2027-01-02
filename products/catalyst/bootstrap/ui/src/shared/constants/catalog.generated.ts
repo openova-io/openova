@@ -46,6 +46,8 @@ export interface BlueprintCardEntry {
   class: BlueprintClass
   /** Support stage (spec.lifecycle). */
   lifecycle: BlueprintLifecycle
+  /** Only on a card whose images no build publishes yet: nobody can install it. */
+  imageState?: 'not-built'
   /** Blueprint semver. */
   version: string | null
   /** Other Blueprint ids this Blueprint depends on. */
@@ -255,6 +257,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "application",
     "lifecycle": "experimental",
+    "imageState": "not-built",
     "version": "0.1.0",
     "depends": [
       "bp-axon"
@@ -867,6 +870,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "application",
     "lifecycle": "experimental",
+    "imageState": "not-built",
     "version": "0.1.0",
     "depends": [
       "bp-valkey-instance",
@@ -1989,6 +1993,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "application",
     "lifecycle": "experimental",
+    "imageState": "not-built",
     "version": "0.1.0",
     "depends": [
       "bp-valkey-instance",
@@ -2879,6 +2884,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
+    "imageState": "not-built",
     "version": "1.0.0",
     "depends": [],
     "shareable": false,
@@ -3404,6 +3410,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "application",
     "lifecycle": "experimental",
+    "imageState": "not-built",
     "version": "0.1.0",
     "depends": [],
     "shareable": false,
@@ -4749,6 +4756,31 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-vm-migration-kinds",
+    "slug": "vm-migration-kinds",
+    "title": "Virtual machine migration, the platform's part",
+    "summary": "The definitions of a migration, the migration controller's rights outside its namespace and the rules for landing a machine.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-vpa",
     "slug": "vpa",
     "title": "Vertical Pod Autoscaler",
@@ -5015,6 +5047,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/velero/blueprint.yaml",
   "platform/virtual-machine/blueprint.yaml",
   "platform/vllm/blueprint.yaml",
+  "platform/vm-migration-kinds/blueprint.yaml",
   "platform/vm-migration/blueprint.yaml",
   "platform/vpa/blueprint.yaml",
   "platform/wordpress-tenant/blueprint.yaml"

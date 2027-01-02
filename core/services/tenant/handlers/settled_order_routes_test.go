@@ -64,7 +64,7 @@ var walkedRoutes = map[string]routeWalk{
 	"POST /tenant/orgs/{id}/apps":                           add,
 	"POST /tenant/orgs/{id}/order-check":                    {body: `{"package_sku":"plan.m","change":{"remove_apps":[]}}`},
 	"DELETE /organizations/{id}/apps/{slug}":                {},
-	"DELETE /tenant/orgs/{id}/apps/{slug}":                  {},
+	"GET /tenant/admin/move-rehearsal":                      {},
 	"DELETE /tenant/admin/tenants/{id}":                     {},
 	"GET /tenant/check-slug/{slug}":                         {},
 	"GET /organizations":                                    {},
@@ -276,7 +276,7 @@ func handlerOver(t *testing.T, db *fakeDatabase, settled bool) (*Handler, *start
 	h := &Handler{
 		Pool: testPool, Store: storeOver(t, db), Producer: starts, InternalReviewer: billingCalls{},
 		Catalog: catalog.New(platform.URL), Offer: catalog.NewOffer(platform.URL),
-		ProvisioningURL: platform.URL, BillingURL: platform.URL, JWTSecret: testSecret,
+		ProvisioningURL: platform.URL, BillingURL: platform.URL, JWTSecret: testSecret, TeamRecord: recordThatAgrees(t),
 	}
 	return h, starts
 }

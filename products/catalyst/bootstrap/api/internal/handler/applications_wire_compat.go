@@ -64,6 +64,7 @@ import (
 	"strings"
 
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
+	"github.com/openova-io/openova/core/controllers/pkg/validate"
 )
 
 // osGetenv is a tiny indirection so tests can stub the env lookup.
@@ -287,20 +288,13 @@ func decodePlacementValue(raw json.RawMessage) (mode string, regions []string, t
 	return "", nil, nil, fmt.Errorf("placement: must be a string mode or {mode,regions,targets} object")
 }
 
-// mergeMaps copies entries from a, then overlays b. Used to merge the
-// simplified `values` into the canonical `parameters`.
+// mergeMaps lays the canonical `parameters` over the simplified `values`; nil
+// when both are empty.
 func mergeMaps(a, b map[string]interface{}) map[string]interface{} {
 	if len(a) == 0 && len(b) == 0 {
 		return nil
 	}
-	out := make(map[string]interface{}, len(a)+len(b))
-	for k, v := range a {
-		out[k] = v
-	}
-	for k, v := range b {
-		out[k] = v
-	}
-	return out
+	return validate.Merge(a, b)
 }
 
 // ── decodeApplicationInstallBody — public entry point for the install handler.

@@ -11,6 +11,112 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          sovereignFQDN:
+            type: string
+      platformRepos:
+        type: object
+        properties:
+          follower:
+            type: boolean
+          regionId:
+            type: string
+          writerRegionId:
+            type: string
+      mirror:
+        type: object
+        properties:
+          followers:
+            type: string
+      secretRegions:
+        type: object
+        properties:
+          selfRegion:
+            type: string
+          regions:
+            type: string
+          regionRole:
+            type: string
+      sso:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          sovereignFqdn:
+            type: string
+          mountedCopy:
+            type: boolean
+          skipExternalSecret:
+            type: boolean
+      postgres:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          cluster:
+            type: object
+            properties:
+              instances:
+                type: integer
+              storageClass:
+                type: string
+          host:
+            type: string
+      gateway:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          host:
+            type: string
+      gitea:
+        type: object
+        properties:
+          gitea:
+            type: object
+            properties:
+              config:
+                type: object
+                properties:
+                  server:
+                    type: object
+                    properties:
+                      DOMAIN:
+                        type: string
+                      ROOT_URL:
+                        type: string
 
   # placementSchema aligned with spec.topology below (#4212 Seam 3). The
   # spine Application-CR producer stamps active-hot-standby on a multi-region

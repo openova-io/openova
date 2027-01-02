@@ -28,7 +28,7 @@ ref="$(yq -N 'select(.kind == "Cluster") | .metadata.namespace + " " + .spec.mon
 if [ "$ref" = "org-services org-pg-event-outbox/queries" ]; then pass "the Cluster names the query"; else fail "the Cluster takes its queries from '$ref'"; fi
 yq -N 'select(.kind == "ConfigMap" and .metadata.namespace == "org-services" and .metadata.name == "org-pg-event-outbox" and .metadata.labels."cnpg.io/reload" == "true") | .data.queries' "$TMP/on.yaml" > "$TMP/queries.yaml"
 got="$(yq -N '.outbox_oldest_unsent | [.primary, (.target_databases | join(",")), (.metrics | length), (.query | contains("event_outbox"))] | join(" ")' "$TMP/queries.yaml")"
-if [ "$got" = "true org_billing 3 true" ]; then pass "the query reads the database of billing"; else fail "the outbox query is '$got'"; fi
+if [ "$got" = "true org_auth,org_billing,org_organizations 3 true" ]; then pass "the query reads the databases of auth, billing and the Organizations"; else fail "the outbox query is '$got'"; fi
 
 render --set 'orgPostgres.cluster.eventOutboxDatabases=null' > "$TMP/off.yaml"
 if grep -q '^kind: Cluster$' "$TMP/off.yaml" && ! grep -qE 'customQueriesConfigMap|event-outbox' "$TMP/off.yaml"; then

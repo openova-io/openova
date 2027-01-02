@@ -559,6 +559,37 @@ compliancePolicies:
     furtherPlatformNamespaces:
       - platform
 
+  # SEC-665 (ADR-0078) — templates/baseline/30-release-account.yaml admits a
+  # HelmRelease in an Organization's namespace only when it runs as the account
+  # catalyst-release and installs into that namespace. The action is a fixed
+  # Deny (the template reads none). platformReleases are the releases without
+  # that account, which the organization-controller commits: name, chart, the
+  # chart source and, where the records do not stand beside the release, their
+  # namespace. platformWriter applies them; beside it only a cluster
+  # administrator (group system:masters) may write one. The source of the release vcluster is CATALYST_VCLUSTER_HELMREPO_NAME and
+  # _NAMESPACE of the organization-controller, the one of bp-kagent is the
+  # source of the kit's own release bp-kagent (bootstrap-kit slot 86).
+  releaseAccount:
+    enabled: true
+    platformWriter: system:serviceaccount:flux-system:kustomize-controller
+    platformReleases:
+      - name: bp-keycloak
+        chart: bp-keycloak
+        sourceKind: HelmRepository
+        sourceName: bp-keycloak
+        sourceNamespace: flux-system
+      - name: vcluster
+        chart: vcluster
+        sourceKind: HelmRepository
+        sourceName: loft
+        sourceNamespace: vcluster-system
+      - name: bp-kagent
+        chart: bp-kagent
+        sourceKind: HelmRepository
+        sourceName: bp-flux
+        sourceNamespace: flux-system
+        storageNamespace: flux-system
+
   # G98 (Refs #2644, 2026-06-01) — MUTATE policy that auto-stamps
   # `catalyst.openova.io/application` label on Pods cluster-wide.
   # Without this label, the Compliance scorecard's per-Application

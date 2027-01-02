@@ -42,7 +42,8 @@ func TestOrganizationSubResourceRoutes_CanonicalAndLegacyAliases(t *testing.T) {
 		{"legacy remove member", "DELETE", "/tenant/orgs/o1/members/u1", "DELETE /tenant/orgs/{id}/members/{userId}"},
 		{"order check", "POST", "/tenant/orgs/o1/order-check", "POST /tenant/orgs/{id}/order-check"},
 		{"legacy install app", "POST", "/tenant/orgs/o1/apps", "POST /tenant/orgs/{id}/apps"},
-		{"legacy uninstall app", "DELETE", "/tenant/orgs/o1/apps/wordpress", "DELETE /tenant/orgs/{id}/apps/{slug}"},
+		// The uninstall's alias had no caller left and is retired (SVC-641).
+		{"retired uninstall alias", "DELETE", "/tenant/orgs/o1/apps/wordpress", ""},
 		// The uninstall preview's alias had no caller left and is retired (BSS-620).
 		{"retired uninstall preview alias", "GET", "/tenant/orgs/o1/apps/wordpress/uninstall-preview", ""},
 		// The backing-services alias had no caller left and is retired (BSS-623).

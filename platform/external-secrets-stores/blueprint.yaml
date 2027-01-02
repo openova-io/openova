@@ -27,6 +27,27 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      peerStores:
+        type: object
+        properties:
+          selfRegion:
+            type: string
+          regions:
+            type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
   placementSchema:
     modes: [single-region]
     default: single-region

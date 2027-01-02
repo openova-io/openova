@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/url"
 	"os"
@@ -28,24 +29,54 @@ const accountTimeout = 45 * time.Second
 // all stand. What cannot be told is refused as well. A group of which nothing
 // was ever recorded has nothing to compare and passes; CheckWipe judges that case.
 func CheckAccounts(ctx context.Context, calls []Call) *providers.FieldError {
+	fe, _ := checkAccounts(ctx, calls)
+	return fe
+}
+
+// checkAccounts is CheckAccounts; untold says that the group it refuses is one
+// whose account nothing tells any more (providers.ErrAccountNotRecorded).
+func checkAccounts(ctx context.Context, calls []Call) (refused *providers.FieldError, untold bool) {
 	ctx, cancel := context.WithTimeout(ctx, accountTimeout)
 	defer cancel()
 	for k, c := range calls {
+		cp, err := providers.Get(c.Provider())
+		if err != nil {
+			return accountRefused(k, c.Provider(), errNoAdapter), true
+		}
+		if fe := regionOf(k, cp, c); fe != nil {
+			return fe, false
+		}
 		resources, recorded := madeResources(c.Dir)
 		if !recorded {
 			continue
 		}
 		if err := matchAccount(ctx, c, resources); err != nil {
-			return accountRefused(k, c.Provider(), err)
+			return accountRefused(k, c.Provider(), err), errors.Is(err, providers.ErrAccountNotRecorded)
 		}
 	}
-	return nil
+	return nil, false
+}
+
+// errNoAdapter: this program cannot ask the cloud anything, so it destroys
+// nothing there and cannot tell the account either.
+var errNoAdapter = fmt.Errorf("this program has no adapter for it, %w", providers.ErrAccountNotRecorded)
+
+// regionOf refuses the region that the access of group k brings along when the
+// record names others: it may come from the platform's own access, and the lists
+// of a region in which the installation never was are empty.
+func regionOf(k int, cp providers.CloudProvider, c Call) *providers.FieldError {
+	fe := anotherRegion(cp, c.Creds, c.Request, c.Dir)
+	if fe == nil {
+		return nil
+	}
+	return &providers.FieldError{Field: CredentialField(k, c.Provider(), fe.Field), Message: "the region of the access to the cloud " + strconv.Quote(c.Provider()) +
+		" is not one that the installation's record names. " + nothingRemoved + " and the installation's record stays; ask for the wipe again with the recorded region"}
 }
 
 func matchAccount(ctx context.Context, c Call, resources []providers.MadeResource) error {
 	cp, err := providers.Get(c.Provider())
 	if err != nil {
-		return nil // no adapter, no account to ask: the wipe reports that itself
+		return errNoAdapter
 	}
 	matcher, ok := cp.(providers.AccountMatcher)
 	if !ok {
@@ -54,6 +85,7 @@ func matchAccount(ctx context.Context, c Call, resources []providers.MadeResourc
 	return matcher.MatchAccount(ctx, providers.ProviderCreds{Raw: c.Creds}, providers.Made{
 		Resources: resources,
 		Access:    provisioner.WorkdirCredentials(cp, slices.Sorted(maps.Keys(c.Creds)), c.Dir),
+		Prints:    provisioner.WorkdirPrints(c.Dir),
 	})
 }
 
@@ -80,12 +112,6 @@ func accountRefused(k int, provider string, err error) *providers.FieldError {
 // it stands, so no wipe and no pass of the janitor closes its record.
 var ErrAccountUnknown = errors.New("the platform holds no state that names a resource of this installation any more, so it cannot tell which account it stands in")
 
-// CloseByHand is what a person does with the record of deployment id when the
-// platform cannot tell that nothing stands: the one step that closes it.
-func CloseByHand(id string) string {
-	return "Look in the installation's own account; once nothing of it stands there, delete the record alone with DELETE /api/v1/deployments/" + id
-}
-
 // CheckWipe refuses the wipe of deployment id that must not start: one with the
 // access of another account (CheckAccounts), and one asked again for an
 // installation whose account nothing tells (ErrAccountUnknown). installed: the
@@ -93,16 +119,18 @@ func CloseByHand(id string) string {
 // asked before. The first wipe of an installation of unknown account runs, deletes
 // only what carries the installation's own mark (reclaimable) and keeps the
 // record; a later one would prove nothing more, unless a state of
-// another cloud still names a resource that it can destroy.
+// another cloud still names a resource that it can destroy. Where the access
+// fits no account that anything names, the refusal begins with the step that
+// closes the record (CloseByHand).
 func CheckWipe(ctx context.Context, id string, installed, asked bool, calls []Call) *providers.FieldError {
 	unknown := installed && Unrecorded(calls)
 	if unknown && asked && !stateStands(calls) {
-		return &providers.FieldError{Field: "installation", Message: ErrAccountUnknown.Error() + ", and a wipe was asked before. " + nothingRemoved +
-			" and the installation's record stays; asking again changes nothing. " + CloseByHand(id)}
+		return &providers.FieldError{Field: "installation", Message: CloseByHand(id) + " Why: " + ErrAccountUnknown.Error() + ", and a wipe was asked before. " + nothingRemoved +
+			" and the installation's record stays; asking again changes nothing"}
 	}
-	fe := CheckAccounts(ctx, calls)
-	if fe != nil && unknown {
-		return &providers.FieldError{Field: fe.Field, Message: fe.Message + ". Should no access fit: " + ErrAccountUnknown.Error() + ". " + CloseByHand(id)}
+	fe, untold := checkAccounts(ctx, calls)
+	if fe != nil && (unknown || untold) {
+		return &providers.FieldError{Field: fe.Field, Message: "Should no access fit: " + CloseByHand(id) + " Why: " + ErrAccountUnknown.Error() + ". Further, " + fe.Message}
 	}
 	return fe
 }
@@ -172,7 +200,7 @@ type tofuState struct {
 }
 
 func readState(dir, name string) (s tofuState) {
-	raw, err := os.ReadFile(filepath.Clean(filepath.Join(dir, name)))
+	raw, err := provisioner.ReadWorkFile(filepath.Join(dir, name))
 	if errors.Is(err, os.ErrNotExist) {
 		return s
 	}

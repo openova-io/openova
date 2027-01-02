@@ -49,7 +49,7 @@ kind: Deployment
 metadata:
   name: organizations
   namespace: org-services
-  {{- if include "catalyst.organizationsDatabase" . }}
+  {{- if include "catalyst.organizationsConnection" . }}
   annotations:
     # OpenBao changes the password of the database's login; Reloader then replaces the pod.
     secretproviderclass.reloader.stakater.com/reload: organizations-db
@@ -57,16 +57,20 @@ metadata:
 spec:
   # One Pod, and a roll takes the old one down before it starts the new one.
   # Both can run for the moment the old one needs to end (its grace time). That
-  # is safe: a change of an Organization's record first claims its number under
-  # a unique key in the database, so of two processes one makes the change
-  # (core/services/tenant/store/organization_change.go). One process is still
-  # the rule, because there the changes wait for each other in memory instead
-  # of meeting in the database.
+  # is safe in both stores. In the documents a change first claims its number
+  # under a unique key, so of two processes one makes the change
+  # (core/services/tenant/store/organization_change.go). In PostgreSQL each
+  # change holds its row (store/postgres_transaction.go). One process stays the rule
+  # as long as an installation can still work on the documents: there the
+  # changes wait for each other in memory instead of meeting in the database.
   # Not Recreate: an installation that runs the default strategy keeps its
   # rollingUpdate through a server-side apply, and the API server forbids the
   # two together (tests/organization-upgrade-over-deployed.sh).
   # tests/organization-one-writer.sh keeps these lines.
   replicas: 1
+  # The init container has up to ten minutes to copy the records, after its
+  # waits for the databases. Below the 30 minutes of the kit's upgrade (slot 13).
+  progressDeadlineSeconds: 1500
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -91,12 +95,24 @@ spec:
       # order is paid (core/services/tenant/handlers/name_payment.go): its
       # audience is billing's internal routes, so it opens nothing else.
       automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 65534   # the init container reads the files of its second login
       volumes:
+        {{- include "catalyst.documentsLoginVolume" . | nindent 8 }}
         - name: billing-token
           projected:
             sources:
               - serviceAccountToken:
                   audience: billing-internal
+                  path: token
+                  expirationSeconds: 3600
+        # Identifies the service to catalyst-api, which writes a change of the
+        # Team page into the Organization's record (ACC-630).
+        - name: catalyst-api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: catalyst-organizations
                   path: token
                   expirationSeconds: 3600
         - name: kube-api-access
@@ -119,10 +135,9 @@ spec:
                   audience: provisioning-internal
                   path: token
                   expirationSeconds: 3600
-        {{- if include "catalyst.organizationsDatabase" . }}
+        {{- if include "catalyst.organizationsConnection" . }}
         # The login of the database's own role, not the one billing, auth and FerretDB share
-        # (organizations-database.yaml). The kubelet waits with the pod until OpenBao holds it;
-        # during an upgrade the running pod serves on until then.
+        # (organizations-database.yaml). The kubelet waits with the pod until OpenBao holds it.
         - name: organizations-db
           csi:
             driver: secrets-store.csi.k8s.io
@@ -132,6 +147,40 @@ spec:
         {{- end }}
       imagePullSecrets:
         - name: ghcr-pull
+      initContainers:
+        # Decides before each start whether the service may start, and makes the
+        # move of the Organizations into their own database where
+        # orgPostgres.moveOrganizations turns it on (decision record 0049;
+        # docs/RUNBOOKS.md 2.50). It renders without the connection to that
+        # database too: where the Organizations have moved, a start without it is
+        # refused. It alone gets the login of the PostgreSQL database behind the
+        # documents, in which it lets the old tables refuse every write.
+        - name: move-organizations
+          image: "{{ if .Values.global.imageRegistry }}{{ .Values.global.imageRegistry }}{{ else }}{{ .Values.images.registry }}{{ end }}/{{ .Values.images.organization }}/services-tenant:{{ .Values.images.orgTag }}"
+          imagePullPolicy: Always
+          args: ["move-organizations"]
+          env:
+            - name: ORGANIZATIONS_MOVE
+              value: {{ .Values.orgPostgres.moveOrganizations | default false | quote }}
+            {{- include "catalyst.organizationsStoresEnv" . | nindent 12 }}
+          volumeMounts:
+            {{- include "catalyst.organizationsStoresMounts" . | nindent 12 }}
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65534
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
       containers:
         - name: organizations
           image: "{{ if .Values.global.imageRegistry }}{{ .Values.global.imageRegistry }}{{ else }}{{ .Values.images.registry }}{{ end }}/{{ .Values.images.organization }}/services-tenant:{{ .Values.images.orgTag }}"
@@ -142,13 +191,16 @@ spec:
             - name: billing-token
               mountPath: /var/run/secrets/openova.io/billing
               readOnly: true
+            - name: catalyst-api-token
+              mountPath: /var/run/secrets/catalyst-api
+              readOnly: true
             - name: kube-api-access
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
             - name: provisioning-token
               mountPath: /var/run/secrets/openova.io/provisioning
               readOnly: true
-            {{- if include "catalyst.organizationsDatabase" . }}
+            {{- if include "catalyst.organizationsConnection" . }}
             - name: organizations-db
               mountPath: /var/run/secrets/organizations-db
               readOnly: true
@@ -212,24 +264,18 @@ spec:
             # (the value catalyst-api reads, api-deployment.yaml).
             - name: CATALYST_KC_REALM
               value: {{ .Values.keycloakHostBridge.realmName | default "sovereign" | quote }}
-            {{- with include "catalyst.organizationsDatabase" . }}
-            # The connection to the Organizations' own database (decision record 0049, step 1;
-            # organizations-database.yaml). The service does not read it yet. User and password
-            # are the files `username` and `password` of the folder, never an environment value.
-            - name: ORGANIZATIONS_DB_HOST
-              valueFrom:
-                configMapKeyRef:
-                  name: org-services-config
-                  key: POSTGRES_HOST
-            - name: ORGANIZATIONS_DB_PORT
-              valueFrom:
-                configMapKeyRef:
-                  name: org-services-config
-                  key: POSTGRES_PORT
-            - name: ORGANIZATIONS_DB_NAME
-              value: {{ . | quote }}
-            - name: ORGANIZATIONS_DB_CREDENTIAL_DIR
-              value: /var/run/secrets/organizations-db
+            # ACC-630: the member routes of catalyst-api, and the token that
+            # identifies this service there.
+            - name: CATALYST_API_URL
+              value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080"
+            - name: CATALYST_API_TOKEN_FILE
+              value: /var/run/secrets/catalyst-api/token
+            {{- with include "catalyst.organizationsConnectionEnv" . }}
+            # The connection to the Organizations' own database (decision record 0049;
+            # organizations-database.yaml). At its start the service reads there which store holds the
+            # Organizations, and does not start without the answer; on the documents it then rehearses
+            # the move of its records and leaves nothing behind (docs/RUNBOOKS.md 2.49).
+            {{- . | nindent 12 }}
             {{- end }}
           resources:
             requests:

@@ -70,6 +70,11 @@ rules:
   - apiGroups: ["catalyst.openova.io"]
     resources: ["blueprints"]
     verbs: ["get", "list", "watch"]
+  # The record of what each version of a Blueprint offers
+  # (status.acceptedSettings): an Application of an older version is judged by it.
+  - apiGroups: ["catalyst.openova.io"]
+    resources: ["blueprints/status"]
+    verbs: ["update"]
 
   # The per-app Continuum (dr-<app>) is delivered from Git with the region
   # files (ADR-0015 D8). The controller only reads it (placement projection);

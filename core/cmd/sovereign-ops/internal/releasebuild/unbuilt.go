@@ -2,9 +2,7 @@ package releasebuild
 
 import (
 	"fmt"
-	"os"
 	"path"
-	"path/filepath"
 
 	"sigs.k8s.io/yaml"
 )
@@ -30,7 +28,7 @@ func withoutUnbuilt(tree string, bps []found, slots []*slot) ([]found, error) {
 	}
 	var out []found
 	for _, f := range bps {
-		raw, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(f.where))) // #nosec G304 -- a file of the extracted source tree
+		raw, err := blueprintOf(tree, f)
 		if err != nil {
 			return nil, err
 		}

@@ -182,7 +182,14 @@ func (rt *Route) HandleCreate(w http.ResponseWriter, r *http.Request) {
 			intent.WriteRefusal(w, &intent.SchemaError{Kind: obj.GetKind(), Name: obj.GetName(), Errors: errs})
 			return
 		}
-		if err := intent.CheckParameters(d, obj); err != nil {
+		stored, _, err := intent.ReadApplication(r.Context(), d, org, obj.GetName())
+		if errors.Is(err, gitwrite.ErrNotFound) {
+			stored, err = nil, nil
+		}
+		if err == nil {
+			err = intent.CheckParameters(d, obj, stored)
+		}
+		if err != nil {
 			intent.WriteRefusal(w, err)
 			return
 		}

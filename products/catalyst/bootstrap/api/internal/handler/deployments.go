@@ -144,6 +144,7 @@ type Deployment struct {
 	wipeAskedAt *time.Time
 	wipeOrder   *store.WipeOrder // store.Record.WipeOrder
 	disksLeft   bool             // store.Record.DisksLeft
+	lastReading *store.LastReading
 	// keys follows the sealed entry of the keys given for it (SEC-654).
 	keys provisioner.KeptKeys
 
@@ -182,8 +183,10 @@ type Deployment struct {
 	// `tofu apply` returns (the LB reconcile is the slowest part of
 	// Phase 0), so PutKubeconfig wins. A guard ensures the loser is
 	// a no-op rather than racing two informers against the same
-	// HelmRelease list.
+	// HelmRelease list: it waits on phase1Over, which is closed when the
+	// watch that was started last has returned.
 	phase1Started bool
+	phase1Over    chan struct{}
 
 	// jobsBridge — per-deployment helmwatch → Job/Execution/LogLine
 	// bridge (issue #205, sub of epic #204). Allocated on first
@@ -440,6 +443,7 @@ func (d *Deployment) toRecord() store.Record {
 		Removal:              d.removal,
 		WipeOrder:            d.wipeOrder,
 		DisksLeft:            d.disksLeft,
+		LastReading:          d.lastReading,
 		KeysSealed:           d.keys.Marked(),
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
@@ -491,6 +495,7 @@ func fromRecord(rec store.Record) *Deployment {
 		wipeAskedAt:          rec.WipeAskedAt,
 		wipeOrder:            rec.WipeOrder,
 		disksLeft:            rec.DisksLeft,
+		lastReading:          rec.LastReading,
 		OwnerEmail:           rec.OwnerEmail,
 		custody:              rec.Custody,
 	}
@@ -1450,6 +1455,9 @@ func (d *Deployment) State() map[string]any {
 	if d.lastWipeReport != nil {
 		out["lastWipeReport"] = d.lastWipeReport
 	}
+	if d.lastReading != nil {
+		out["lastReading"] = d.lastReading // also after a restart, which forgets the report
+	}
 	out["retryCalls"] = d.retries.List() // null when the record never recorded them: FND-G02 then fails
 	if s := d.installation.Get(); s != nil {
 		out["installationDelivery"] = s
@@ -1745,17 +1753,10 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		req.HarborRobotToken = tok
 	}
 
-	operator, err := provisioner.OperatorCredentials(req.Provider)
+	operatorFilled, err := provisioner.FillOperatorAccess(&req) // SOV-430: the child lives in the parent's account
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "operator-credentials-unreadable", "message": err.Error()})
 		return
-	}
-	operatorFilled := false // SOV-430: the child lives in the parent's account
-	for key, value := range operator {
-		if strings.TrimSpace(req.Credential(key)) == "" {
-			req.SetCredential(key, value)
-			operatorFilled = true // the files hold no blank value
-		}
 	}
 	fillObjectStorageFromAccountKeys(&req)
 
@@ -1878,7 +1879,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if refused := cloudkeyuse.AtCreate(&req, keyHolders(h), provisioner.OperatorCredentials, func(owner string) bool {
+	if refused := cloudkeyuse.AtCreate(&req, keyHolders(h), provisioner.OperatorAccounts, func(owner string) bool {
 		return callerIsSovereignAdmin(r) || sessionEmail != "" && strings.EqualFold(owner, sessionEmail)
 	}); refused != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": refused.Error, "detail": refused.Detail})
@@ -2477,7 +2478,7 @@ func (h *Handler) runProvisioning(run context.Context, dep *Deployment, ownDoc *
 	}()
 
 	prov := provisioner.New()
-	// 180 minutes: the retries after a passing cloud error take up to about 125
+	// 180 minutes: the retries after a passing cloud error take at most 46.5
 	// (six tries, doubled pauses), and the rest is room for the tries themselves.
 	ctx, cancel := context.WithTimeout(run, 180*time.Minute)
 	defer cancel()

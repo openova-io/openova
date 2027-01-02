@@ -2,6 +2,7 @@
 
 Status: Accepted
 Date: 2026-12-28
+Amended: 2027-01-02 (step 6, the last section)
 
 ## Context
 
@@ -161,7 +162,35 @@ The task SVC-632 as one piece is larger than size M. These are eight steps; each
 - Late events that name another launch are BSS-613; rule 6 gives them the place to be refused.
 - An order that is delivered again and starts one launch only is BSS-618; a name that is used again and gets a fresh billing record is BSS-619.
 - The domain service has the same fault for two changes of one custom domain (SVC-637).
-- Linking an invitation to the person's account, and removing a member who has no user id, need a task.
+- Linking an invitation to the person's account, and removing a member who has no user id, needed a task: ACC-630 does both; the first sign-in with the invited address links the row, a removal names the row by its id.
 - Connecting the storefront's services to the shared pair needs a task, after CTL-624.
 - The catalog keeps "the last write wins" between two administrators. That is accepted for now.
 - How long the copy takes on a large installation is not known; step 5 measures it.
+
+## Amendment, 2027-01-02: how step 6 is built (SVC-642)
+
+The decision stands. This section settles what it left open and where the code differs from a sentence above.
+
+**Two rules that were open.**
+
+1. **A person who is a member of one Organization twice gets one row.** The documents allow two rows with the same user id. The move writes one of them, the owner's row, otherwise the newest, and counts each such case in its report under `merged`. The newest, because the last act of an administrator counts: a role that was taken back stays taken back. The documents answer with the same row before the move, of several open invitations of one address the newest counts, and a role that is set on the Team page is set on every row of the person. So *merged* is a third set beside *copied* and *left out*. After the move the unique index keeps it at one row per person and Organization, so removing a member always ends that person's access.
+2. **A start without an answer never falls back to the documents.** If the database does not answer, or the marker has a form this release does not know, the start ends and the Pod begins again: after ten minutes in which the database did not answer, and at once at such a marker.
+
+**Where the move runs.** In an init container of the service, `move-organizations`, and not in the service itself. The refusal is a trigger on tables that belong to the login which the other services share, and the running service must not hold that login. The init container runs before every start, also when the move is off and when the chart gives the service no connection to the new database:
+- with the marker, it puts a missing refusal back and lets the service start;
+- a refusal without a marker is brought to its end, whether the value is on or off;
+- a refusal on an installation whose connection to the new database was taken out of the chart's values ends the start with a sentence that names the value. The old tables are the only place that still knows of the move then.
+
+**The locks.** The move holds the store's advisory lock alone, from before its first step until the marker is committed; each start shares it while it reads the marker. The rehearsal shares it too, so neither runs beside the other. Both take the lock of the rehearsals first: a waiting move then never keeps a service from its start.
+
+**The documents held still.** The order above lets a write wait until the move ends. Each waiting write holds one of the 50 connections that the document database has for all its users: measured with 150 writers, the copy could read nothing more, and no other service could either. So no write waits. Before the copy, the move puts a gate on the two tables, a trigger that asks for an advisory lock of the old database. The move holds that lock alone in the transaction of the refusal: it gets it when the writes under way have ended, and from then on a write is refused at once with a sentence that says to try again. The refusal for good is written at the end of the copy, and the order of the commits stays as decided: the refusal first, then the new database. The lock ends with the session, so a move that is taken back or killed leaves the documents open; the gate itself may stay and lets every write through. While the lock is held nothing can change, so the numbers must agree exactly, and a record that appears meanwhile is a fault and ends the move.
+
+**The move ends once.** The refusal alone cannot tell a move that stopped between its two commits from one that ended and whose new database was then lost, emptied or exchanged in the values. The first must be copied again; in the second a copy would bring back removed members and lose every change since the move. So after the second commit the move signs the old tables: a comment on the function of the refusal, which a backup carries. A refusal with the sign and no marker ends the start with a sentence and copies nothing, whether the value is on or off. The sign comes after the marker: a stop between the two leaves the marker without the sign, and the next start writes it, as it does for an installation that moved without one.
+
+**A process that began on the documents.** It learns of the move at its next write: the database refuses it, and the service ends and starts again on the new store. The request that was refused gets an error and is not accepted.
+
+**The hourly cleanup** is a CronJob with the same image, `organizations-erase-old-documents`, and not a clock inside the service, for the reason of the shared login.
+
+**The first aid ends with the store it protected.** In PostgreSQL the row lock holds two changes apart, and the lock in the process's memory belongs to the documents only. The chart keeps one replica and its strategy as long as an installation can still run on the documents.
+
+**The value is off.** `orgPostgres.moveOrganizations` is `false` in the release that brings this step, because of the five conditions above; `docs/RUNBOOKS.md` 2.50 says them for a sovereign-admin. No new event subject is needed: the four subjects are in contract C3 and in the shared relay since step 5, so an upgrade that is rolled back leads to a relay that knows them.

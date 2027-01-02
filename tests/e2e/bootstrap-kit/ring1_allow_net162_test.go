@@ -86,6 +86,7 @@ var n162Edges = []n162Edge{
 	{from: "opentelemetry", to: "gitea", port: 9187},
 	{from: "opentelemetry", to: "harbor", port: 9187},
 	{from: "opentelemetry", to: "newapi", port: 9187},
+	{from: "opentelemetry", to: "notification", port: 9187},
 	{from: "opentelemetry", to: "ops-records", port: 9187},
 	{from: "opentelemetry", to: "org-services", port: 9187},
 	{from: "opentelemetry", to: "powerdns", port: 9187},

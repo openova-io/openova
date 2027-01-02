@@ -34,3 +34,7 @@ bp-vcluster-helmrepo
 # handover.sh builds that kit after it removed every slot file this kit does not hold, and the
 # scenario calls the console with the owner session.
 bp-valkey
+# Slot 07, the event bus five services of the platform release connect to at start: the local
+# pack's own kit lists it (infra/providers/local/kit-roots.txt), and prune_tree of handover.sh
+# builds that kit after it removed every slot file this kit does not hold.
+bp-nats-jetstream

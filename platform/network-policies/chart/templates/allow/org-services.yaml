@@ -37,7 +37,11 @@ which must resolve to a public address, the Sovereign's own front door: by
 the names under each parent domain of the value parentDomains and through
 the gateway, the entities ingress, host and remote-node; on 8080, catalyst-api
 of namespace catalyst-system, the Organization create POST
-/api/v1/internal/organizations (CATALYST_API_URL, CTL-205). From the gateway
+/api/v1/internal/organizations (CATALYST_API_URL, CTL-205). From the
+organizations service only (label app=org-organizations, the list pods), on
+8080: catalyst-api of namespace catalyst-system, the change of a team POST
+/api/v1/internal/organizations/{id}/members and .../members/remove
+(CATALYST_API_URL of templates/org-services/organization.yaml, ACC-630). From the gateway
 only (label app=org-gateway, the list pods), on 8080: catalyst-api of
 namespace catalyst-system, the state stream of an Organization the gateway
 relays, GET /api/v1/internal/organizations/{id}/stream (CATALYST_API_URL of
@@ -50,8 +54,16 @@ by baseline-allow-billing-offer of bp-catalyst-platform. From the
 Organization service (label app=org-organizations, the list pods), on 5432:
 the instances of the database org-pg, which hold the Organizations' own
 database (ORGANIZATIONS_DB_HOST of templates/org-services/organization.yaml,
-decision record 0049), and the same flow on the side of the instances. The
-instances admit the OpenBao server pods on 5432 as well: the database engine
+decision record 0049), and the same flow on the side of the instances; its
+hourly cleanup of the old documents
+(app=org-organizations-erase-old-documents,
+templates/org-services/organizations-erase-old-documents.yaml) has the same
+flows. Where
+those services run on a shared instance instead (kit slot 16d), the same database
+lies there: the Organization service may dial the instances of namespace
+shared-data on 5432 too, in either region (the key
+io.cilium.k8s.policy.cluster: the writable side may run in the peer region). The
+instances of org-pg admit the OpenBao server pods on 5432 as well: the database engine
 sets and changes the password of the role that owns that database
 (templates/org-services/organizations-database.yaml, SEC-628). The
 traffic inside the namespace, which the helper adds, admits this flow too:
@@ -64,7 +76,9 @@ templates/org-services/auth.yaml, ADR-0056); its receiving side is admitted by
 baseline-allow-gateway-org-stream of bp-catalyst-platform.
 In as well: the collector of namespace opentelemetry reads the metrics of each
 database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
-of a database that does not archive stand.
+of a database that does not archive stand, and of the provisioning service only
+(label app=org-provisioning, the list pods) the age of the oldest answer that
+has not left, GET /metrics on 8084 (its receiver prometheus/provisioning).
 */ -}}
 {{- define "allow.org-services.rules" }}
 ingress:
@@ -108,6 +122,9 @@ egress:
     toPorts: [{ports: [{port: "43", protocol: TCP}]}]
 pods:
   - matchLabels: {app: org-provisioning}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+        toPorts: [{ports: [{port: "8084", protocol: TCP}]}]
     egress:
       - toEntities: [ingress, host, remote-node]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
@@ -136,9 +153,19 @@ pods:
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, cnpg.io/cluster: org-pg, cnpg.io/podRole: instance}}]
         toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+        toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+  - matchLabels: {app: org-organizations-erase-old-documents}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, cnpg.io/cluster: org-pg, cnpg.io/podRole: instance}}]
+        toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+        toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
   - matchLabels: {cnpg.io/cluster: org-pg, cnpg.io/podRole: instance}
     ingress:
-      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-organizations}}]
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-organizations}}, {matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-organizations-erase-old-documents}}]
         toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}}]
         toPorts: [{ports: [{port: "5432", protocol: TCP}]}]

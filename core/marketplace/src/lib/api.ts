@@ -7,11 +7,14 @@ import {
 import {
   baisaFromMicro,
   creditShortMessage,
+  currencyCode,
   voucherProblemFromReason,
   voucherProblemMessage,
+  type Credits,
   type Voucher,
   type VoucherProblem,
 } from './checkoutPaymentGate';
+import { CREDIT_CURRENCY } from './currency';
 import { forgetVoucherCodes } from './checkoutAttempt';
 import { signInRefusalMessage, signInUnansweredMessage } from './checkoutSignIn';
 import { endBothSessions } from './signOut';
@@ -133,8 +136,8 @@ export class RateLimitError extends Error {
  * gateway/CDN sends) or the body's `retry_after` (what our services send).
  *
  * Billing's refusal of an order the customer's credit does not cover —
- * `402 {"error":"insufficient-credit","missing_micro":n}` — becomes a
- * sentence that names the missing amount, and its refusal of the order's code
+ * `402 {"error":"insufficient-credit","missing_micro":n,"currency":c}` — becomes
+ * a sentence that names the missing amount, and its refusal of the order's code
  * — `400 {"error":"invalid promo code: <reason>"}` — the reason in words.
  *
  * Every other status keeps the existing `<status>: <body>` shape ON PURPOSE:
@@ -143,8 +146,8 @@ export class RateLimitError extends Error {
  */
 export function requestErrorMessage(status: number, body: string, headers?: HeaderBag): string {
   if (status === 429) return rateLimitMessage(parseRateLimitBody(body), 'checkout', headers);
-  const missing = status === 402 ? insufficientCreditMissingBaisa(body) : null;
-  if (missing !== null) return creditShortMessage(missing);
+  const short = status === 402 ? insufficientCredit(body) : null;
+  if (short) return creditShortMessage(short.missingBaisa, short.currency);
   const problem = status === 400 ? voucherProblemOf(body) : null;
   if (problem !== null) return `${voucherProblemMessage(problem)} The order was not placed.`;
   return `${status}: ${body}`;
@@ -153,17 +156,19 @@ export function requestErrorMessage(status: number, body: string, headers?: Head
 /**
  * Billing settles an order from credit only (balance plus the order's voucher)
  * and refuses a shortfall with 402 `insufficient-credit`, naming the exact
- * missing amount in micro-OMR: what is missing AFTER the voucher sent with the
- * order, which is rolled back with it. Carries that amount in baisa, the
- * storefront's unit; `message` is the customer-facing sentence.
+ * missing amount in millionths of the offer's currency: what is missing AFTER the
+ * voucher sent with the order, which is rolled back with it. Carries that amount
+ * in thousandths, the storefront's unit; `message` is the customer-facing sentence.
  */
 export class InsufficientCreditError extends Error {
   readonly status = 402;
   readonly missingBaisa: number;
-  constructor(message: string, missingBaisa: number) {
+  readonly currency: string;
+  constructor(message: string, missingBaisa: number, currency: string) {
     super(message);
     this.name = 'InsufficientCreditError';
     this.missingBaisa = missingBaisa;
+    this.currency = currency;
   }
 }
 
@@ -227,11 +232,12 @@ function voucherProblemOf(body: string): VoucherProblem | null {
 }
 
 /**
- * The shortfall in baisa from a 402 body of billing's insufficient-credit
- * shape, or null when the body is anything else (that 402 then keeps the
- * `<status>: <body>` shape: the storefront does not guess at an amount).
+ * The shortfall from a 402 body of billing's insufficient-credit shape, or null
+ * when the body is anything else (that 402 then keeps the `<status>: <body>`
+ * shape: the storefront does not guess at an amount). A billing that names no
+ * currency counts in CREDIT_CURRENCY.
  */
-function insufficientCreditMissingBaisa(body: string): number | null {
+function insufficientCredit(body: string): { missingBaisa: number; currency: string } | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
@@ -239,10 +245,10 @@ function insufficientCreditMissingBaisa(body: string): number | null {
     return null;
   }
   if (!parsed || typeof parsed !== 'object') return null;
-  const { error, missing_micro } = parsed as { error?: unknown; missing_micro?: unknown };
+  const { error, missing_micro, currency } = parsed as { error?: unknown; missing_micro?: unknown; currency?: unknown };
   if (error !== 'insufficient-credit') return null;
   if (typeof missing_micro !== 'number' || !Number.isFinite(missing_micro) || missing_micro <= 0) return null;
-  return baisaFromMicro(missing_micro);
+  return { missingBaisa: baisaFromMicro(missing_micro), currency: typeof currency === 'string' && currency ? currency : CREDIT_CURRENCY };
 }
 
 function requestError(status: number, body: string, headers?: HeaderBag): Error {
@@ -250,8 +256,8 @@ function requestError(status: number, body: string, headers?: HeaderBag): Error 
   if (status === 429) {
     return new RateLimitError(message, retryAfterSeconds(parseRateLimitBody(body), headers));
   }
-  const missing = status === 402 ? insufficientCreditMissingBaisa(body) : null;
-  if (missing !== null) return new InsufficientCreditError(message, missing);
+  const short = status === 402 ? insufficientCredit(body) : null;
+  if (short) return new InsufficientCreditError(message, short.missingBaisa, short.currency);
   const problem = status === 400 ? voucherProblemOf(body) : null;
   if (problem !== null) return new VoucherRefusedError(message, problem);
   const refusal = status === 400 ? addressRefusalOf(body) : null;
@@ -600,34 +606,44 @@ export const getQuote = async (data: QuoteRequest): Promise<QuoteResponse> => {
 export type CreditEntry = {
   id: string;
   amount_baisa: number;
+  currency: string;
   reason: string;
   created_at: string;
 };
-export type CreditBalance = { credit_baisa: number; entries: CreditEntry[] };
+/**
+ * `credits` is the credit in each currency, and each of the `entries` is in its
+ * own. A billing that does not name the currencies has CREDIT_CURRENCY only.
+ */
+export type CreditBalance = { credits: Credits; entries: CreditEntry[] };
 
 export const getCreditBalance = async (): Promise<CreditBalance> => {
   const raw = await request<{
     credit_baisa?: number;
     credit_omr?: number;
-    entries?: Array<{ id: string; amount_baisa?: number; amount_omr?: number; reason: string; created_at: string }>;
+    credits?: Array<{ currency: string; credit_baisa: number }>;
+    entries?: Array<{ id: string; amount_baisa?: number; amount_omr?: number; currency?: string; reason: string; created_at: string }>;
   }>('/billing/balance');
   const credit_baisa = typeof raw.credit_baisa === 'number'
     ? raw.credit_baisa
     : Math.round((raw.credit_omr ?? 0) * 1000);
+  const credits: Credits = raw.credits
+    ? Object.fromEntries(raw.credits.map(c => [currencyCode(c.currency), c.credit_baisa]))
+    : { [CREDIT_CURRENCY]: credit_baisa };
   const entries: CreditEntry[] = (raw.entries ?? []).map(e => ({
     id: e.id,
+    currency: currencyCode(e.currency || CREDIT_CURRENCY),
     reason: e.reason,
     created_at: e.created_at,
     amount_baisa: typeof e.amount_baisa === 'number' ? e.amount_baisa : Math.round((e.amount_omr ?? 0) * 1000),
   }));
-  return { credit_baisa, entries };
+  return { credits, entries };
 };
 
 // Asks billing what a code is worth WITHOUT redeeming it (the redeem itself
 // commits inside /billing/checkout), so checkout can count it before the order is
 // sent. `usable` carries the code as billing stores it: the preview looks a code
 // up in upper case, /billing/checkout exactly as sent, so the order must send
-// this one. credit_omr is whole OMR; normalised to baisa per #85.
+// this one. credit_omr is whole units of its currency; normalised to baisa per #85.
 //
 // 404 (unknown or retired) and 410 (inactive, or its redemption limit reached)
 // are billing's answer that the code cannot be used: `refused`, with the reason.
@@ -635,7 +651,7 @@ export const getCreditBalance = async (): Promise<CreditBalance> => {
 // network: we could not find out, which says nothing about the code.
 export const redeemVoucherPreview = async (code: string): Promise<Voucher> => {
   try {
-    const raw = await request<{ code: string; credit_omr?: number; credit_baisa?: number }>(
+    const raw = await request<{ code: string; credit_omr?: number; credit_baisa?: number; currency?: string }>(
       '/billing/vouchers/redeem-preview',
       { method: 'POST', body: JSON.stringify({ code }) },
     );
@@ -643,6 +659,7 @@ export const redeemVoucherPreview = async (code: string): Promise<Voucher> => {
       kind: 'usable',
       code: raw.code,
       creditBaisa: typeof raw.credit_baisa === 'number' ? raw.credit_baisa : Math.round((raw.credit_omr ?? 0) * 1000),
+      currency: currencyCode(raw.currency || CREDIT_CURRENCY),
     };
   } catch (e) {
     if (e instanceof RequestError && e.status === 404) return { kind: 'refused', problem: 'unknown' };
@@ -666,6 +683,19 @@ function goneProblem(body: string): VoucherProblem {
 // Provisioning
 export const getProvisionStatus = (id: string) =>
   request<Provision>(`/provisioning/status/${id}`);
+
+/** An order that was paid back (billing's PaidBackOrder). paid_at is null while the money is on its way. */
+export interface PaidBack {
+  order_id: string;
+  reason: string;
+  paid_at: string | null;
+  amount_micro_omr: number;
+  currency: string;
+  voucher_code?: string;
+}
+
+export const getPaidBack = (tenantId: string) =>
+  request<PaidBack>(`/billing/tenants/${tenantId}/paid-back`);
 
 export const getProvisionByTenant = (tenantId: string) =>
   request<Provision>(`/provisioning/tenant/${tenantId}`);
@@ -867,6 +897,8 @@ export interface Tenant {
   owner_email_problem?: string;
   /** The mark of the launch the order is in; a later launch has a greater one, the first none. */
   launch_run?: string;
+  /** Its order is paid and it is not installed yet. */
+  paid_not_installed?: boolean;
 }
 
 export interface CheckoutRequest {
@@ -1009,6 +1041,9 @@ export interface ProvisionStep {
   // Human-readable detail the workflow attaches on completion/failure
   // (store.ProvisionStep.Message) — e.g. the reason a stage failed.
   message?: string;
+  // The application of this step was left out (the message says why) and the
+  // launch goes on without it, whatever the status says.
+  left_out?: boolean;
   started_at?: string;
   // Wire field is `done_at` (store.ProvisionStep.DoneAt) — NOT completed_at.
   // The operator console (core/console) already decodes done_at; the

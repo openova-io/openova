@@ -305,10 +305,11 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 			int64(4490), // prepaid_baisa: M 4.490; the grow-only DR standby is 0 upfront
 			int64(0),    // offer_version: the default offer
 			nil,         // org_change
+			"OMR",
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-grow", time.Now()))
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)")).
-		WithArgs("cust-grow", int64(-4490000), "order-payment", "order-grow").
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, currency)")).
+		WithArgs("cust-grow", int64(-4490000), "order-payment", "order-grow", "OMR").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	var placed capturedPayload
 	expectOrderPlaced(mock, tenantID, &placed)

@@ -1,47 +1,41 @@
 #!/usr/bin/env python3
-"""Generate the Blueprint catalogue from every platform/<name>/blueprint.yaml and products/<name>/blueprint.yaml.
+"""Generate the Blueprint catalogue from every platform/<name>/blueprint.yaml and products/<name>/blueprint.yaml, and from
+each entry of platform/_catalog/external.yaml, the register of the charts that another repository builds.
 
 Outputs (all three committed; the pull request that changes an input commits them):
   1. products/catalyst/bootstrap/api/internal/catalog/blueprints.json   (embedded by the catalyst-api)
   2. products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts   (the console)
-  3. products/catalyst/chart/templates/catalog-seed/blueprints.yaml   (the seed: the Blueprint objects of every
-     Sovereign, a template of the chart products/catalyst/chart)
+  3. products/catalyst/chart/templates/catalog-seed/blueprints.yaml   (the seed: the Blueprint objects of every Sovereign,
+     a template of the chart products/catalyst/chart)
 
-The seed holds one object for every Blueprint file that no seed-exclusions.yaml names. Its spec is the file's spec
-without the keys no reader reads from the object (NOT_SEEDED), with spec.source derived (HelmRepository, oci,
-oci://ghcr.io/openova-io, or the chart's value for URL_FROM_VALUE; chart: spec.manifests.chart, or the Blueprint's name where that is a path). The version is the file's
-spec.version, except: a Blueprint whose chart folder (beside its file, or the one
-platform/_catalog/chart-locations.yaml maps it to) is the chart that holds the seed takes the template
+The seed holds one object for every Blueprint that no seed-exclusions.yaml names. Its spec is the file's spec without the keys
+no reader reads from the object (NOT_SEEDED), with spec.source derived (HelmRepository, oci, oci://ghcr.io/openova-io, or the
+chart's value for URL_FROM_VALUE and the register; chart: spec.manifests.chart, or the Blueprint's name where that is a path).
+The version is the file's spec.version, and the entry's for the register, except: a Blueprint whose chart folder (beside its
+file, or the one platform/_catalog/chart-locations.yaml maps it to) is the chart that holds the seed takes the template
 {{ .Chart.Version }} (Helm renders it there); one mapped to another chart folder takes that chart's version; one without a
-chart folder takes the version that scripts/expected-unpublished-catalog-seed-pins.yaml registers for it. The labels
-are SEED_LABELS, the file's labels and the two of the Helm release. Every literal {{ and }} of a value is escaped.
-The exclusions are the shared file under platform/_catalog/ and, for a provider's Blueprint (its folder is listed
-in spec.charts of infra/providers/<provider>/pack.yaml), that provider's own infra/providers/<provider>/<file>: a
-Blueprint is named only in the file of its owner.
+chart folder takes the version that scripts/expected-unpublished-catalog-seed-pins.yaml registers for it. The labels are
+SEED_LABELS, the file's labels and the two of the Helm release. Every literal {{ and }} of a value is escaped. The exclusions
+are the shared file under platform/_catalog/ and, for a provider's Blueprint (its folder is listed in spec.charts of
+infra/providers/<provider>/pack.yaml), that provider's own: a Blueprint is named only in the file of its owner.
 
-Every Blueprint says its class and its lifecycle (contract C1; scripts/codemod-blueprint-c1.py wrote them). A
-platform-component and a deprecated Blueprint are unlisted. A Blueprint may say lifecycle supported only when the
-gate record (docs/ledger/acceptance/<env>-<run>.json) shows functionTest pass for its chart, at the major and minor
-version of the Blueprint, in every region of the record. That record is the one --gate-record names, else the one whose
-run id platform/_catalog/gate-record.yaml names. Whoever raises the major or minor version of a supported chart sets its
-card back to experimental in the same change.
+Every Blueprint says its class and its lifecycle (contract C1; scripts/codemod-blueprint-c1.py wrote them). A platform-component
+and a deprecated Blueprint are unlisted. A Blueprint may say lifecycle supported only when the gate record
+(docs/ledger/acceptance/<env>-<run>.json) shows functionTest pass for its chart, at the major and minor version of the Blueprint,
+in every region of the record: the one --gate-record names, else the one whose run id platform/_catalog/gate-record.yaml names.
+Whoever raises the major or minor version of a supported chart sets its card back to experimental in the same change.
 
-Modes:
-  python3 scripts/generate-catalog.py                 write the outputs in place
-  python3 scripts/generate-catalog.py --check         write nothing; exit 1 when a committed output differs
-  python3 scripts/generate-catalog.py --dry-run DIR   write the outputs under DIR at their repository paths
-  python3 scripts/generate-catalog.py --self-test     prove every failure rule can fail
+Modes: python3 scripts/generate-catalog.py                 write the outputs in place
+       python3 scripts/generate-catalog.py --check         write nothing; exit 1 when a committed output differs
+       python3 scripts/generate-catalog.py --dry-run DIR   write the outputs under DIR at their repository paths
+       python3 scripts/generate-catalog.py --self-test     prove every failure rule can fail; it prints them, one case each
+Exit codes: 0 done or in sync; 1 --check found a stale output; 2 an input is wrong (one line per error, naming the file): also a
+missing input folder (platform/, products/ or the kit folder), which would write an empty catalogue or kit, and a run id in
+platform/_catalog/gate-record.yaml that is that of no record file, or of more than one.
 
-Exit codes: 0 done or in sync; 1 --check found a stale output; 2 an input is wrong (one line per error, naming the
-file). --self-test prints the rules, one case each. A missing input folder (platform/, products/ or the kit folder) is
-one of them because it would write an empty catalogue or kit; a run id in platform/_catalog/gate-record.yaml that is
-that of no record file, or of more than one, is another.
-
-Each kit slot of outputs 1 and 2 carries ring: the label catalyst.openova.io/ring of the slot's release (its
-HelmRelease, or the Flux Kustomization of a slot that applies a folder), null when it has none.
-
-The outputs are a function of the inputs alone: no time is written, so two runs on one tree give the same bytes and a
-change of one Blueprint changes only its own lines.
+Each kit slot of outputs 1 and 2 carries ring: the label catalyst.openova.io/ring of the slot's release (its HelmRelease, or the
+Flux Kustomization of a slot that applies a folder), null when it has none. The outputs are a function of the inputs alone: no time
+is written, so two runs on one tree give the same bytes and a change of one Blueprint changes only its own lines.
 """
 import argparse
 import difflib
@@ -63,6 +57,8 @@ CATALOG = "platform/_catalog"
 PROVIDERS = "infra/providers"
 EXCLUSIONS = "seed-exclusions.yaml"
 CHART_LOCATIONS = CATALOG + "/chart-locations.yaml"
+EXTERNAL = CATALOG + "/external.yaml"
+EXTERNAL_SCHEMA = "openova.io/catalog-external/v1"
 GATE_NAME = CATALOG + "/gate-record.yaml"
 GATE_NAME_SCHEMA = "openova.io/catalog-gate-record/v1"
 RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{4}")
@@ -70,8 +66,9 @@ RECORDS = "docs/ledger/acceptance"
 UNPUBLISHED = "scripts/expected-unpublished-catalog-seed-pins.yaml"
 SOURCE = (("kind", "HelmRepository"), ("type", "oci"), ("url", "oci://ghcr.io/openova-io"))
 # Blueprints whose spec.source.url is the chart's value catalog.helmRepository.url instead of the address above (the
-# same text by default). A new Blueprint joins: scripts/check-upstream-literals.sh refuses one more written address.
-URL_FROM_VALUE = ("bp-agenity-hub", "bp-arsvp", "bp-gitea-runner")
+# same text by default). A new Blueprint joins: scripts/check-upstream-literals.sh refuses one more written address. So has
+# every Blueprint of EXTERNAL, without a name here.
+URL_FROM_VALUE = ("bp-agenity-hub", "bp-arsvp", "bp-gitea-runner", "bp-vm-migration-kinds")
 # Keys of a Blueprint file that neither the application controller nor the console reads from the object; the
 # seed does not carry them (catalyst-catalog reads upgrades from Git, core/services/catalyst-catalog/internal/source).
 NOT_SEEDED = ("upgrades", "owner", "observability", "outputs", "dependsOn", "storefront")
@@ -84,6 +81,7 @@ HELM = {"seed-chart-version-0f3a": "{{ .Chart.Version | quote }}", "release-serv
 # that scripts/generator_registry.py lists it.
 CLAIM = "Generated by python3 scripts/generate-catalog.py from every blueprint.yaml and bootstrap-kit slot. Do not edit."
 SOURCES = ("platform", "products")
+IMAGE_STATE, NOT_BUILT = "catalyst.openova.io/image-state", "not-built"
 COMMAND = "python3 scripts/generate-catalog.py"
 CLASSES = ("application", "data-service", "network-security-service", "ai-service", "infrastructure", "platform-component")
 LIFECYCLES = ("experimental", "supported", "deprecated")
@@ -104,13 +102,7 @@ def is_num(v):
 
 def js_str(v):
     """String(v) of JavaScript for the scalar types YAML gives."""
-    if v is None:
-        return "null"
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if isinstance(v, float) and v.is_integer():
-        return str(int(v))
-    return str(v)
+    return json.dumps(v) if v is None or isinstance(v, bool) else str(int(v) if isinstance(v, float) and v.is_integer() else v)
 
 
 def js_json(v):
@@ -135,11 +127,7 @@ def strings(v):
 
 
 def inline_list(v):
-    if isinstance(v, list):
-        return [x for x in v if x is not None and x != ""]
-    if v is None or v == "":
-        return []
-    return [v]
+    return [x for x in (v if isinstance(v, list) else [v]) if x is not None and x != ""]
 
 
 def topology(raw):
@@ -155,21 +143,15 @@ def topology(raw):
         repl, sw, pl = mapping(v.get("replication")), mapping(v.get("switchover")), mapping(v.get("placement"))
         per[js_str(variant)] = {
             "replication": None if repl is None else {
-                "backend": repl.get("backend") if isinstance(repl.get("backend"), str) else None,
-                "mode": repl.get("mode") if isinstance(repl.get("mode"), str) else None,
-                "lagSloSeconds": repl.get("lagSloSeconds") if is_num(repl.get("lagSloSeconds")) else None,
-            },
+                **{k: repl.get(k) if isinstance(repl.get(k), str) else None for k in ("backend", "mode")},
+                "lagSloSeconds": repl.get("lagSloSeconds") if is_num(repl.get("lagSloSeconds")) else None},
             "switchover": None if sw is None else {
                 "mechanism": sw.get("mechanism") if isinstance(sw.get("mechanism"), str) else None,
-                "rtoSeconds": sw.get("rtoSeconds") if is_num(sw.get("rtoSeconds")) else None,
-                "rpoSeconds": sw.get("rpoSeconds") if is_num(sw.get("rpoSeconds")) else None,
-            },
+                **{k: sw.get(k) if is_num(sw.get(k)) else None for k in ("rtoSeconds", "rpoSeconds")}},
             "placement": None if pl is None else {
                 "tier": pl.get("tier") if isinstance(pl.get("tier"), str) else None,
                 "clusters": [js_str(c) for c in inline_list(pl.get("clusters"))],
-                "roles": {js_str(k): js_str(r) for k, r in (mapping(pl.get("roles")) or {}).items()},
-            },
-        }
+                "roles": {js_str(k): js_str(r) for k, r in (mapping(pl.get("roles")) or {}).items()}}}
     supported = [js_str(s) for s in inline_list(raw.get("supported"))]
     if not supported and not per:
         return None
@@ -180,11 +162,13 @@ def topology(raw):
 
 def has_user_ui(endpoints):
     """The backend's blueprintHasUserUIEndpoint: ssoEnabled, launchDefault or the name ui."""
-    for ep in endpoints if isinstance(endpoints, list) else []:
-        if isinstance(ep, dict) and (ep.get("ssoEnabled") is True or ep.get("launchDefault") is True
-                                     or (isinstance(ep.get("name"), str) and ep["name"].lower() == "ui")):
-            return True
-    return False
+    return any(isinstance(ep, dict) and (ep.get("ssoEnabled") is True or ep.get("launchDefault") is True or str(ep.get("name")).lower() == "ui")
+               for ep in (endpoints if isinstance(endpoints, list) else []))
+
+
+def not_built(doc):
+    """Whether the card says that no build publishes its images yet (the annotation IMAGE_STATE)."""
+    return (mapping((mapping(doc.get("metadata")) or {}).get("annotations")) or {}).get(IMAGE_STATE) == NOT_BUILT
 
 
 def entry(rel, doc, errors):
@@ -192,8 +176,8 @@ def entry(rel, doc, errors):
     if not isinstance(doc, dict) or doc.get("kind") != "Blueprint":
         errors.append("%s: not a Blueprint object (kind must be Blueprint)" % rel)
         return None
-    meta, spec = mapping(doc.get("metadata")) or {}, mapping(doc.get("spec")) or {}
-    card, raw = mapping(spec.get("card")) or {}, meta.get("name")
+    spec, raw = mapping(doc.get("spec")) or {}, (mapping(doc.get("metadata")) or {}).get("name")
+    card = mapping(spec.get("card")) or {}
     folder = re.sub(r"^bp-", "", os.path.basename(os.path.dirname(rel)))
     if isinstance(raw, str) and raw.startswith("bp-"):
         name = raw
@@ -202,9 +186,7 @@ def entry(rel, doc, errors):
     else:
         errors.append("%s: metadata.name must be bp-<name> or the folder name, got %r" % (rel, raw))
         return None
-    slug = name[3:]
-    ctx = mapping(spec.get("contextSchema"))
-    deps = spec.get("depends")
+    slug, ctx, deps = name[3:], mapping(spec.get("contextSchema")), spec.get("depends")
     for key, values in (("class", CLASSES), ("lifecycle", LIFECYCLES)):
         if spec.get(key) not in values:
             errors.append("%s: spec.%s must be one of %s, got %r" % (rel, key, ", ".join(values), spec.get(key)))
@@ -214,57 +196,77 @@ def entry(rel, doc, errors):
             errors.append("%s: a %s Blueprint must be unlisted, got visibility %r" % (rel, value, spec.get("visibility")))
             return None
     return {
-        "id": name,
-        "slug": slug,
+        "id": name, "slug": slug,
         "title": card.get("title") if card.get("title") is not None else slug,
         "summary": card.get("summary") if card.get("summary") is not None else "",
-        "icon": card.get("icon"),
-        "tagline": card.get("tagline"),
+        "icon": card.get("icon"), "tagline": card.get("tagline"),
         "tags": card.get("tags") if isinstance(card.get("tags"), list) else [],
         "visibility": spec.get("visibility") if spec.get("visibility") is not None else "unlisted",
-        "class": spec.get("class"),
-        "lifecycle": spec.get("lifecycle"),
-        "version": spec.get("version"),
+        "class": spec.get("class"), "lifecycle": spec.get("lifecycle"), **({"imageState": NOT_BUILT} if not_built(doc) else {}), "version": spec.get("version"),
         "depends": [d for d in ((x if isinstance(x, str) else (mapping(x) or {}).get("blueprint"))
                                 for x in (deps if isinstance(deps, list) else [])) if d],
         "shareable": spec.get("shareable") is True,
         "contextSchema": None if ctx is None else {
-            "kind": ctx.get("kind") if isinstance(ctx.get("kind"), str) else "",
-            "valuesKey": ctx.get("valuesKey") if isinstance(ctx.get("valuesKey"), str) else "",
-            "needs": strings(ctx.get("needs")),
-            "produces": strings(ctx.get("produces")),
-        },
+            **{k: ctx.get(k) if isinstance(ctx.get(k), str) else "" for k in ("kind", "valuesKey")},
+            "needs": strings(ctx.get("needs")), "produces": strings(ctx.get("produces"))},
         "topology": topology(spec.get("topology")),
         "hasUserUIEndpoint": spec["hasUserUIEndpoint"] if isinstance(spec.get("hasUserUIEndpoint"), bool)
-        else has_user_ui(spec.get("endpoints")),
-    }
+        else has_user_ui(spec.get("endpoints"))}
+
+
+def registered(root, errors):
+    """[(EXTERNAL, Blueprint document)], one for each entry of the register, whose version and chart the document takes."""
+    reg, out = read_yaml(root, EXTERNAL, errors), []
+    if reg is None or not os.path.isfile(os.path.join(root, EXTERNAL)):
+        return out
+    if list(reg)[:1] != ["schema"] or reg["schema"] != EXTERNAL_SCHEMA or not isinstance(reg.get("entries"), list):
+        errors.append("%s: needs schema: %s, then the list entries" % (EXTERNAL, EXTERNAL_SCHEMA))
+        return out
+    for n, x in enumerate(reg["entries"], 1):
+        x = mapping(x) or {}
+        doc, version, wrong = mapping(x.get("blueprint")) or {}, js_str(x.get("version") or ""), []
+        spec = mapping(doc.get("spec")) or {}
+        for a in [x] + [mapping(i) or {} for i in (x.get("images") if isinstance(x.get("images"), list) else [])]:
+            repo = js_str(a.get("repository") or "")
+            if not re.fullmatch(r"ghcr\.io/openova-io(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)+", repo):
+                wrong.append('names the repository "%s", want ghcr.io/openova-io/<path> without a tag or a digest' % repo)
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", js_str(a.get("digest"))):
+                wrong.append("has no digest of the form sha256: and 64 hex digits for %s" % repo)
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+            wrong.append('has the version "%s", want three numbers' % version)
+        chart = "" if wrong[:1] and wrong[0].startswith("names") else x["repository"].split("/")[-1]
+        names = [(mapping(doc.get("metadata")) or {}).get("name"), (mapping(spec.get("manifests")) or {}).get("chart") or chart]
+        wrong += ['holds the Blueprint "%s", and its chart is %s' % (b or "", chart) for b in names if chart and b != chart][:1]
+        wrong += ["sets spec.%s, which the register's own fields give" % k for k in ("version", "source") if k in spec]
+        wrong += ["lacks apiVersion"] * (doc.get("apiVersion") != "catalyst.openova.io/v1")
+        wrong += ["lacks spec.%s" % k for k in ("visibility", "topology") if not spec.get(k)]
+        errors += ["%s: entry %d %s" % (EXTERNAL, n, w) for w in wrong]
+        out.append((EXTERNAL, dict(doc, spec=dict({"version": version}, **{k: v for k, v in spec.items() if k != "source"}))))
+    return out
 
 
 def blueprints(root, errors, docs=None):
     """The catalogue entries, sorted by id. docs, when given, receives {id: (path, document)}."""
-    out, where = [], {}
-    for top in SOURCES:
-        base = os.path.join(root, top)
-        for d in sorted(os.listdir(base)):
-            rel = "%s/%s/blueprint.yaml" % (top, d)
-            if not os.path.isfile(os.path.join(root, rel)):
-                continue
-            try:
-                with open(os.path.join(root, rel), encoding="utf-8") as f:
-                    doc = yaml.load(f, Loader=Loader)
-            except yaml.YAMLError as e:
-                errors.append("%s: not YAML: %s" % (rel, str(e).replace("\n", " ")))
-                continue
-            e = entry(rel, doc, errors)
-            if e is None:
-                continue
-            if e["id"] in where:
-                errors.append("%s: Blueprint %s is also declared by %s" % (rel, e["id"], where[e["id"]]))
-                continue
-            where[e["id"]] = rel
-            out.append(e)
-            if docs is not None:
-                docs[e["id"]] = (rel, doc)
+    out, where, found = [], {}, []
+    for rel in ["%s/%s/blueprint.yaml" % (top, d) for top in SOURCES for d in sorted(os.listdir(os.path.join(root, top)))]:
+        if not os.path.isfile(os.path.join(root, rel)):
+            continue
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                found.append((rel, yaml.load(f, Loader=Loader)))
+        except yaml.YAMLError as e:
+            errors.append("%s: not YAML: %s" % (rel, str(e).replace("\n", " ")))
+    for rel, doc in found + registered(root, errors):
+        e = entry(rel, doc, errors)
+        if e is None:
+            continue
+        if e["id"] in where:
+            errors.append("%s: Blueprint %s is also declared by %s" % (rel, e["id"], where[e["id"]]))
+            continue
+        where[e["id"]] = rel
+        out.append(e)
+        if docs is not None:
+            docs[e["id"]] = (rel, doc)
     for e in out:
         for d in e["depends"]:
             if d not in where:
@@ -304,8 +306,7 @@ def named_record(root, errors):
     found = sorted(f for f in (os.listdir(folder) if os.path.isdir(folder) else []) if f.endswith("-%s.json" % run))
     if doc.get("schema") == GATE_NAME_SCHEMA and RUN_ID.fullmatch(run) and len(found) == 1:
         return os.path.join(folder, found[0])
-    errors.append("%s: needs schema %s and gateRecord, the run id of one record in %s; %s is that of %s"
-                  % (GATE_NAME, GATE_NAME_SCHEMA, RECORDS, run, ", ".join(found) or "no record"))
+    errors.append("%s: needs schema %s and gateRecord, the run id of one record in %s; %s is that of %s" % (GATE_NAME, GATE_NAME_SCHEMA, RECORDS, run, ", ".join(found) or "no record"))
     return None
 
 
@@ -315,8 +316,7 @@ def proof(root, docs, gate, errors):
     supported = sorted(n for n, (rel, doc) in docs.items() if (mapping(doc.get("spec")) or {}).get("lifecycle") == "supported")
     if not supported:
         return
-    if gate is None:
-        gate = named_record(root, errors)
+    gate = named_record(root, errors) if gate is None else gate
     if gate is None:
         for n in supported:
             errors.append("%s: lifecycle supported needs a gate record: --gate-record, or its run id in %s" % (docs[n][0], GATE_NAME))
@@ -338,8 +338,7 @@ def proof(root, docs, gate, errors):
             and c.get("functionTest") == "pass" and ".".join(str(c.get("version", "")).split(".")[:2]) == want
             for c in charts)]
         if not regions or missing:
-            errors.append("%s: lifecycle supported, but %s shows no functionTest pass for %s %s.x in region %s"
-                          % (rel, os.path.basename(gate), n, want, ", ".join(missing) or "(the record lists no region)"))
+            errors.append("%s: lifecycle supported, but %s shows no functionTest pass for %s %s.x in region %s" % (rel, os.path.basename(gate), n, want, ", ".join(missing) or "(the record lists no region)"))
 
 
 def render(root, gate=None):
@@ -358,7 +357,7 @@ def render(root, gate=None):
     if errors:
         return errors, {}
     payload = {"comment": CLAIM, "blueprints": entries, "bootstrapKit": kit(root)}
-    files = sorted({"platform/%s/blueprint.yaml" % e["slug"] for e in entries})
+    files = sorted({EXTERNAL if docs[e["id"]][0] == EXTERNAL else "platform/%s/blueprint.yaml" % e["slug"] for e in entries})
     parts = {"ENTRIES": js_json(entries), "FILES": js_json(files), "KIT": js_json(payload["bootstrapKit"])}
     ts = re.sub(r"@(ENTRIES|FILES|KIT)@", lambda m: parts[m.group(1)], TS)
     return [], {OUT_JSON: js_json(payload) + "\n", OUT_TS: ts, OUT_SEED: seed}
@@ -371,7 +370,7 @@ def read_yaml(root, rel, errors):
         return {}
     try:
         with open(p, encoding="utf-8") as f:
-            doc = yaml.safe_load(f)
+            doc = yaml.load(f, Loader=Loader)
     except yaml.YAMLError as e:
         errors.append("%s: not YAML: %s" % (rel, str(e).replace("\n", " ")))
         return None
@@ -432,8 +431,7 @@ SeedDumper.add_representer(list, lambda d, v: d.represent_sequence(
 
 def seed_text(root, docs, excluded, errors):
     """Output 3: the seed template. Errors are appended to errors."""
-    locations = read_yaml(root, CHART_LOCATIONS, errors) or {}
-    locations = mapping(locations.get("charts")) or {}
+    locations = mapping((read_yaml(root, CHART_LOCATIONS, errors) or {}).get("charts")) or {}
     for name, folder in sorted(locations.items()):
         chart = read_yaml(root, "%s/Chart.yaml" % folder, errors) if isinstance(folder, str) else None
         if name not in docs:
@@ -445,9 +443,7 @@ def seed_text(root, docs, excluded, errors):
         if isinstance(x, dict) and x.get("chart"):
             registered[x["chart"]] = js_str(x.get("version"))
     objects = []
-    for name in sorted(docs):
-        if name in excluded:
-            continue
+    for name in sorted(n for n in docs if n not in excluded):
         rel, doc = docs[name]
         spec = mapping(doc.get("spec")) or {}
         if "source" in spec:
@@ -456,20 +452,17 @@ def seed_text(root, docs, excluded, errors):
         version = chart_version(root, name, spec, locations)
         if locations.get(name, os.path.dirname(rel) + "/chart") == SEED_CHART:
             version = "seed-chart-version-0f3a"
-        elif name not in locations and not os.path.isfile(os.path.join(root, os.path.dirname(rel), "chart", "Chart.yaml")):
+        elif rel != EXTERNAL and name not in locations and not os.path.isfile(os.path.join(root, os.path.dirname(rel), "chart", "Chart.yaml")):
             if name not in registered:
-                errors.append("%s: %s is seeded and has no chart folder, no entry in %s and no pin in %s; "
-                              "add its chart or exclude it in %s" % (rel, name, CHART_LOCATIONS, UNPUBLISHED, EXCLUSIONS))
+                errors.append("%s: %s is seeded and has no chart folder, no entry in %s and no pin in %s; add its chart or exclude it in %s" % (rel, name, CHART_LOCATIONS, UNPUBLISHED, EXCLUSIONS))
                 continue
             version = registered[name]
         chart = str((mapping(spec.get("manifests")) or {}).get("chart") or name)
         source = dict(SOURCE + (("chart", name if "/" in chart else chart), ("version", version)))
-        if name in URL_FROM_VALUE:
+        if name in URL_FROM_VALUE or rel == EXTERNAL:
             source["url"] = "catalog-address-0f3a"
         out = {}
-        for k, v in spec.items():
-            if k in NOT_SEEDED:
-                continue
+        for k, v in ((k, v) for k, v in spec.items() if k not in NOT_SEEDED):
             out[k] = version if k == "version" else v
             if k == "manifests":
                 out["source"] = source
@@ -479,7 +472,7 @@ def seed_text(root, docs, excluded, errors):
             labels.setdefault(k, v)
         labels.update({"app.kubernetes.io/managed-by": "release-service-0f3a", "app.kubernetes.io/instance": "release-name-0f3a"})
         objects.append({"apiVersion": "catalyst.openova.io/v1", "kind": "Blueprint",
-                        "metadata": {"name": name, "labels": labels}, "spec": out})
+                        "metadata": {"name": name, "labels": labels, **({"annotations": {IMAGE_STATE: NOT_BUILT}} if not_built(doc) else {})}, "spec": out})
     body = "".join("---\n" + yaml.dump(o, Dumper=SeedDumper, sort_keys=False, default_flow_style=False,
                                         width=1 << 20, allow_unicode=True) for o in objects)
     body = re.sub(r"\{\{|\}\}", lambda m: '{{ "%s" }}' % m.group(0), body)
@@ -544,7 +537,14 @@ def self_test():
     run = "20260101T000000Z-0a1b"
     name = {"platform/b/blueprint.yaml": supported, GATE_NAME: 'schema: %s\ngateRecord: "%s"\n' % (GATE_NAME_SCHEMA, run)}
     named = lambda tests: dict(name, **{"%s/env-%s.json" % (RECORDS, run): record(tests)})
+    artifact = "repository: ghcr.io/openova-io/x/%s\n%s  digest: sha256:" + "1" * 64 + "\n"
+    external = ("schema: " + EXTERNAL_SCHEMA + "\nentries:\n- " + artifact % ("bp-x", "  version: 1.4.2\n") + "  images:\n  - " + artifact % ("server", "  ")
+                + "  blueprint:\n    apiVersion: catalyst.openova.io/v1\n" + re.sub("(?m)^", "    ", good % "x").rstrip()
+                + "\n      visibility: listed\n      topology: {supported: [singleton]}\n").replace("      version: 1.0.0\n", "")
     cases = [
+        ("a registered chart is in the catalogue", {EXTERNAL: external}, ["registered"], 0),
+        ("a registered chart without a digest exits 2", {EXTERNAL: re.sub("\n  digest: .*", "", external)}, [], 2),
+        ("a registered image without a digest exits 2", {EXTERNAL: re.sub("\n    digest: .*", "", external)}, [], 2),
         ("a clean tree generates", {}, [], 0),
         ("a file that is not YAML exits 2", {"platform/b/blueprint.yaml": "kind: [\n"}, [], 2),
         ("a file that is not a Blueprint exits 2", {"platform/b/blueprint.yaml": "kind: Chart\nmetadata:\n  name: bp-b\n"}, [], 2),
@@ -560,24 +560,18 @@ def self_test():
         ("an exclusion that names no Blueprint file exits 2", {CATALOG + "/" + EXCLUSIONS: "exclusions:\n- {blueprint: bp-z, reason: r}\n"}, [], 2),
         ("an exclusion without a reason exits 2", {CATALOG + "/" + EXCLUSIONS: "exclusions:\n- {blueprint: bp-b}\n"}, [], 2),
         ("a Blueprint excluded twice exits 2", {CATALOG + "/" + EXCLUSIONS: "exclusions:\n- {blueprint: bp-b, reason: r}\n- {blueprint: bp-b, reason: r}\n"}, [], 2),
-        ("a provider's Blueprint excluded in the shared file exits 2", {pack: "spec:\n  charts: [b]\n",
-                                                                         CATALOG + "/" + EXCLUSIONS: "exclusions:\n- {blueprint: bp-b, reason: r}\n"}, [], 2),
-        ("a provider's file naming a Blueprint its pack does not list exits 2", {pack: "spec:\n  charts: [a]\n",
-                                                                                  PROVIDERS + "/p/" + EXCLUSIONS: "exclusions:\n- {blueprint: bp-b, reason: r}\n"}, [], 2),
+        ("a provider's Blueprint excluded in the shared file exits 2", {pack: "spec:\n  charts: [b]\n", CATALOG + "/" + EXCLUSIONS: "exclusions:\n- {blueprint: bp-b, reason: r}\n"}, [], 2),
+        ("a provider's file naming a Blueprint its pack does not list exits 2", {pack: "spec:\n  charts: [a]\n", PROVIDERS + "/p/" + EXCLUSIONS: "exclusions:\n- {blueprint: bp-b, reason: r}\n"}, [], 2),
         ("a Blueprint without spec.class exits 2", {"platform/b/blueprint.yaml": (good % "b").replace("  class: application\n", "")}, [], 2),
         ("a spec.lifecycle that is not one of its values exits 2", {"platform/b/blueprint.yaml": (good % "b").replace("experimental", "beta")}, [], 2),
         ("a listed platform-component exits 2", {"platform/b/blueprint.yaml": (good % "b").replace("application", "platform-component") + "  visibility: listed\n"}, [], 2),
         ("a deprecated Blueprint that is not unlisted exits 2", {"platform/b/blueprint.yaml": (good % "b").replace("experimental", "deprecated")}, [], 2),
         ("lifecycle supported without --gate-record exits 2", {"platform/b/blueprint.yaml": supported}, [], 2),
-        ("lifecycle supported with a region whose function test did not pass exits 2", {"platform/b/blueprint.yaml": supported,
-         "rec.json": record([("a", "1.0.3", "pass"), ("b", "1.0.3", "none")])}, ["gate"], 2),
-        ("lifecycle supported with a pass at another minor version exits 2", {"platform/b/blueprint.yaml": supported,
-         "rec.json": record([("a", "1.1.0", "pass"), ("b", "1.1.0", "pass")])}, ["gate"], 2),
-        ("lifecycle supported with a pass in every region of the record exits 0", {"platform/b/blueprint.yaml": supported,
-         "rec.json": record([("a", "1.0.3", "pass"), ("b", "1.0.7", "pass")])}, ["gate"], 0),
+        ("lifecycle supported with a region whose function test did not pass exits 2", {"platform/b/blueprint.yaml": supported, "rec.json": record([("a", "1.0.3", "pass"), ("b", "1.0.3", "none")])}, ["gate"], 2),
+        ("lifecycle supported with a pass at another minor version exits 2", {"platform/b/blueprint.yaml": supported, "rec.json": record([("a", "1.1.0", "pass"), ("b", "1.1.0", "pass")])}, ["gate"], 2),
+        ("lifecycle supported with a pass in every region of the record exits 0", {"platform/b/blueprint.yaml": supported, "rec.json": record([("a", "1.0.3", "pass"), ("b", "1.0.7", "pass")])}, ["gate"], 0),
         ("supported with the committed record name exits 0", named([("a", "1.0.3", "pass"), ("b", "1.0.7", "pass")]), [], 0),
-        ("supported with neither --gate-record nor the committed name exits 2", {"platform/b/blueprint.yaml": supported,
-         "%s/env-%s.json" % (RECORDS, run): record([("a", "1.0.3", "pass")])}, [], 2),
+        ("supported with neither --gate-record nor the committed name exits 2", {"platform/b/blueprint.yaml": supported, "%s/env-%s.json" % (RECORDS, run): record([("a", "1.0.3", "pass")])}, [], 2),
         ("committed name without a record file exits 2", name, [], 2),
         ("supported with a failed test exits 2", named([("a", "1.0.3", "pass"), ("b", "1.0.7", "fail")]), [], 2),
         ("a chart location whose chart has another name exits 2", {CHART_LOCATIONS: "charts:\n  bp-b: platform/a/chart\n"}, [], 2),
@@ -604,7 +598,11 @@ def self_test():
                     if word in how:
                         with open(os.path.join(d, rel), "a") as f:
                             f.write("# hand edit\n")
-                if "twice" in how:
+                if "registered" in how:
+                    made, want_seed = _read(d), 'url: %s\n    chart: bp-x\n    version: 1.4.2\n' % HELM["catalog-address-0f3a"]
+                    versions = {b["id"]: b["version"] for b in json.loads(made[OUT_JSON])["blueprints"]}
+                    got = 0 if versions.get("bp-x") == "1.4.2" and want_seed in made[OUT_SEED] and '"%s"' % EXTERNAL in made[OUT_TS] else 1
+                elif "twice" in how:
                     first = _read(d)
                     _quiet(["--root", d])
                     got = 0 if _read(d) == first and json.loads(first[OUT_JSON])["blueprints"][0]["summary"] == "Two\nlines\n" else 1
@@ -697,6 +695,8 @@ export interface BlueprintCardEntry {
   class: BlueprintClass
   /** Support stage (spec.lifecycle). */
   lifecycle: BlueprintLifecycle
+  /** Only on a card whose images no build publishes yet: nobody can install it. */
+  imageState?: 'not-built'
   /** Blueprint semver. */
   version: string | null
   /** Other Blueprint ids this Blueprint depends on. */

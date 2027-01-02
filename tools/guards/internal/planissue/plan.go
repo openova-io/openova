@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,9 +22,8 @@ const (
 
 var (
 	planRow  = regexp.MustCompile(`^- id: ([A-Z]{3}-(?:[0-9]{3}|S[0-9]))$`)
-	planLane = regexp.MustCompile(`^  lane: ([A-Z]+)$`)
 	numbered = regexp.MustCompile(`\b[A-Z]{3}-[0-9]{3}\b`)
-	madeRow  = regexp.MustCompile(`:` + regexp.QuoteMeta(rowsDir) + `/([A-Z]{3}-[0-9]{3})\.yaml:(issue|dropped): (\S+)$`)
+	madeLine = regexp.MustCompile(`:` + regexp.QuoteMeta(rowsDir) + `/([A-Z]{3}-[0-9]{3})\.yaml:([a-z_]+):(.*)$`)
 )
 
 // plan is what the program knows of the plan at one commit of main.
@@ -34,48 +34,112 @@ type plan struct {
 	rows    map[int]string            // issue -> the task that was made from it
 }
 
-// readPlan reads the plan file, the lines "issue" and "dropped" of the rows made from
-// issues as git grep prints them, and the messages of the commits on main. An identifier
-// counts as taken when any of them names it: a repair may be on main before its row is,
-// and a number stays given when its row is gone.
-func readPlan(file, rows, log string) (*plan, error) {
-	_, packages, found := strings.Cut(file, "\npackages:\n")
+// ReadAt reads the plan as it is at a commit, for Rows: the plan file, and the plain lines of the
+// rows made from issues as git grep prints them. git runs in any folder of the repository. These
+// are the files scripts/plan.py reads as the plan.
+func ReadAt(git func(args ...string) (string, error), commit string) (file, made string, err error) {
+	if file, err = git("show", commit+":"+planFile); err != nil {
+		return "", "", err
+	}
+	made, err = git("grep", "--full-name", "-E", "^[a-z_]+:", commit, "--", ":(top,glob)"+rowsDir+"/*.yaml")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 { // no line matches: there is no row yet
+		return file, "", nil
+	}
+	return file, made, err
+}
+
+// Rows gives the plain "key: value" lines of every task of the plan, from both places a row can
+// stand in: an entry "- id: <ID>" of the plan file with its keys two spaces in, or a file made from
+// an issue. It is the one reader of rows in this module, which is standard library only. That the
+// files are YAML and each row is whole is for scripts/plan.py to say.
+func Rows(file, made string) (map[string]map[string]string, error) {
+	rows := map[string]map[string]string{}
+	var row map[string]string
+	found, inside := false, false
+	for _, l := range strings.Split(file, "\n") {
+		l = strings.TrimRight(l, " \r")
+		switch {
+		case l == "" || l[0] == '#':
+		case l[0] == '-' && inside:
+			row = nil
+			if m := planRow.FindStringSubmatch(l); m != nil {
+				if rows[m[1]] != nil {
+					return nil, fmt.Errorf("%s holds %s more than once", planFile, m[1])
+				}
+				row = map[string]string{}
+				rows[m[1]] = row
+				put(row, l[2:])
+			}
+		case l[0] != ' ':
+			inside, row = l == "packages:", nil
+			found = found || inside
+		case row != nil && strings.HasPrefix(l, "  ") && !strings.HasPrefix(l, "   "):
+			put(row, l[2:])
+		}
+	}
 	if !found {
 		return nil, errors.New(planFile + " has no list of packages")
 	}
+	files := map[string]map[string]string{}
+	for _, l := range strings.Split(strings.TrimSpace(made), "\n") {
+		if l == "" {
+			continue
+		}
+		m := madeLine.FindStringSubmatch(l)
+		if m == nil {
+			return nil, fmt.Errorf("a row under %s cannot be read: %q", rowsDir, l)
+		}
+		if files[m[1]] == nil {
+			files[m[1]] = map[string]string{}
+		}
+		put(files[m[1]], m[2]+":"+m[3])
+	}
+	for id, row := range files {
+		switch {
+		case row["id"] != id:
+			return nil, fmt.Errorf("%s/%s.yaml: its id is %q", rowsDir, id, row["id"])
+		case rows[id] != nil:
+			return nil, fmt.Errorf("%s stands in %s and in %s", id, planFile, rowsDir)
+		}
+		rows[id] = row
+	}
+	return rows, nil
+}
+
+func put(row map[string]string, line string) {
+	if k, v, ok := strings.Cut(line, ":"); ok {
+		row[k] = strings.TrimSpace(v)
+	}
+}
+
+// readPlan reads the rows as ReadAt gives them, and the messages of the commits on main. An
+// identifier counts as taken when any of them names it: a repair may be on main before its row
+// is, and a number stays given when its row is gone.
+func readPlan(file, made, log string) (*plan, error) {
+	rows, err := Rows(file, made)
+	if err != nil {
+		return nil, err
+	}
 	p := &plan{dropped: map[string]bool{}, lanes: map[string]map[string]int{}, taken: map[string]bool{}, rows: map[int]string{}}
-	id := ""
-	for _, line := range strings.Split(packages, "\n") {
-		if m := planRow.FindStringSubmatch(line); m != nil {
-			id = m[1]
-			p.dropped[id] = false
-		} else if m := planLane.FindStringSubmatch(line); m != nil && id != "" {
+	for id, row := range rows {
+		p.taken[id], p.dropped[id] = true, row["dropped"] == "true"
+		if lane := row["lane"]; lane != "" {
 			if p.lanes[id[:3]] == nil {
 				p.lanes[id[:3]] = map[string]int{}
 			}
-			p.lanes[id[:3]][m[1]]++
-		} else if line == "  dropped: true" {
-			p.dropped[id] = true
+			p.lanes[id[:3]][lane]++
 		}
-	}
-	for _, line := range strings.Split(strings.TrimSpace(rows), "\n") {
-		if line == "" {
-			continue
+		if from, ok := row["issue"]; ok {
+			issue, err := strconv.Atoi(from)
+			if err != nil {
+				return nil, fmt.Errorf("%s/%s.yaml: issue %q is not a number", rowsDir, id, from)
+			}
+			if d := row["dropped"]; d != "true" && d != "false" {
+				return nil, fmt.Errorf("%s/%s.yaml: dropped is %q, not true or false", rowsDir, id, d)
+			}
+			p.rows[issue] = id
 		}
-		m := madeRow.FindStringSubmatch(line)
-		if m == nil {
-			return nil, fmt.Errorf("a row under %s cannot be read: %q", rowsDir, line)
-		}
-		p.taken[m[1]] = true
-		if m[2] == "dropped" {
-			p.dropped[m[1]] = m[3] == "true"
-			continue
-		}
-		issue, err := strconv.Atoi(m[3])
-		if err != nil {
-			return nil, fmt.Errorf("%s/%s.yaml: issue %q is not a number", rowsDir, m[1], m[3])
-		}
-		p.rows[issue] = m[1]
 	}
 	for _, text := range []string{file, log} {
 		for _, id := range numbered.FindAllString(text, -1) {

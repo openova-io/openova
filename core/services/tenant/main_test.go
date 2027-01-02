@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/tenant/handlers"
 )
@@ -26,10 +27,12 @@ type fakeJetStream struct {
 	back    atomic.Bool
 	offline atomic.Int32 // "stream is offline" answers
 	bound   atomic.Int32 // Stream info answers
+	orders  chan string  // the asked-for consumers, unless nil; none gets an answer
 }
 
 const (
 	streamInfoSubject = "$JS.API.STREAM.INFO.CATALYST_ORG"
+	consumerSubject   = "$JS.API.CONSUMER."
 	streamOffline     = `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10118,"description":"stream is offline"}}`
 	streamInfo        = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"CATALYST_ORG","subjects":["catalyst.>"]},"created":"2026-11-29T00:00:00Z","state":{}}`
 )
@@ -81,8 +84,12 @@ func (f *fakeJetStream) serve(c net.Conn) {
 			if err != nil {
 				return
 			}
-			if _, err := io.ReadFull(r, make([]byte, size+2)); err != nil {
+			said := make([]byte, size+2)
+			if _, err := io.ReadFull(r, said); err != nil {
 				return
+			}
+			if f.orders != nil && strings.HasPrefix(op[1], consumerSubject) {
+				f.orders <- string(said)
 			}
 			// PUB <subject> <reply> <size>; HPUB <subject> <reply> <hdr> <size>.
 			if op[1] != streamInfoSubject || len(op) < 4 {
@@ -126,7 +133,10 @@ func TestStartIsNotReadyWhileTheStreamIsAwayAndReadyOnceBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
+	gate := &boot.Gate{}
+	srv := &http.Server{Handler: gate, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
 	var ready atomic.Bool
 	type result struct {
 		s   *startup
@@ -135,7 +145,7 @@ func TestStartIsNotReadyWhileTheStreamIsAwayAndReadyOnceBound(t *testing.T) {
 	done := make(chan result, 1)
 	w := events.BindWait{First: 5 * time.Millisecond, Longest: 5 * time.Millisecond, Budget: time.Minute}
 	go func() {
-		s, err := start(ln, routes(&handlers.Handler{}, nil, nil, "*", &ready), &ready, nc, w)
+		s, err := start(gate, routes(&handlers.Handler{}, nil, nil, "*", &ready), &ready, nc, w)
 		done <- result{s, err}
 	}()
 
@@ -180,7 +190,6 @@ func TestStartIsNotReadyWhileTheStreamIsAwayAndReadyOnceBound(t *testing.T) {
 		t.Cleanup(func() {
 			r.s.prov.Close()
 			r.s.members.Close()
-			_ = r.s.server.Close()
 		})
 	case <-time.After(10 * time.Second):
 		t.Fatal("start did not return in 10s once the stream was back")

@@ -11,6 +11,7 @@
     type BillingSettings,
     type PromoCode,
   } from '../lib/api';
+  import { CREDIT_CURRENCY, formatMoney } from '../lib/currency';
 
   // #115 — sovereign-admin can manage vouchers (PromoCodes) but not Stripe
   // settings. The Stripe-settings section is rendered conditionally on
@@ -39,6 +40,10 @@
     max_redemptions: 0,
   });
   let savingPromo = $state(false);
+  // The form sends no currency: a code that exists keeps its own.
+  const creditCurrency = $derived(
+    promos.find((p) => p.code === newPromo.code?.toUpperCase().trim())?.currency || CREDIT_CURRENCY,
+  );
 
   async function load(role: string) {
     loading = true;
@@ -198,7 +203,7 @@
         <section class="mt-8 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-2)] p-6">
           <h2 class="text-base font-semibold text-[var(--color-text-strong)]">Vouchers (Promo Codes)</h2>
           <p class="mt-1 text-xs text-[var(--color-text-dim)]">
-            Promo codes grant OMR credit. If a customer's credit covers the full order, checkout completes
+            Promo codes grant credit in their own currency. If a customer's credit covers the full order, checkout completes
             without Stripe. {user.role === 'sovereign-admin' ? 'Issued vouchers are scoped to this Sovereign.' : ''}
           </p>
 
@@ -214,7 +219,7 @@
               />
             </div>
             <div>
-              <label class="block text-xs font-medium text-[var(--color-text-dim)]">Credit (OMR)</label>
+              <label class="block text-xs font-medium text-[var(--color-text-dim)]">Credit ({creditCurrency})</label>
               <input
                 type="number"
                 required
@@ -264,7 +269,7 @@
                   {#each promos as p (p.code)}
                     <tr class="border-b border-[var(--color-border)] last:border-0">
                       <td class="px-4 py-3 font-mono text-[var(--color-text-strong)]">{p.code}</td>
-                      <td class="px-4 py-3 text-right text-[var(--color-text)]">{p.credit_omr} OMR</td>
+                      <td class="px-4 py-3 text-right text-[var(--color-text)]">{formatMoney(p.credit_omr * 1000, p.currency || CREDIT_CURRENCY)}</td>
                       <td class="px-4 py-3 text-[var(--color-text-dim)]">{p.description || '—'}</td>
                       <td class="px-4 py-3 text-right text-[var(--color-text-dim)]">
                         {p.times_redeemed}{p.max_redemptions > 0 ? ` / ${p.max_redemptions}` : ''}

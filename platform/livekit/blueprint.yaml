@@ -18,6 +18,42 @@ spec:
   owner:
     team: platform
     contact: platform@openova.io
+  # What an installer may set. Every other value of the chart belongs to the platform.
+  configSchema:
+    type: object
+    properties:
+      livekit-server:
+        type: object
+        title: Media server
+        properties:
+          livekit:
+            type: object
+            title: Server
+            properties:
+              log_level:
+                type: string
+                title: Log level
+                enum: [debug, info, warn, error]
+                default: info
+                description: "How much the server writes to its log."
+              room:
+                type: object
+                title: Rooms
+                properties:
+                  max_participants:
+                    type: integer
+                    title: Participants per room
+                    minimum: 0
+                    maximum: 10000
+                    default: 0
+                    description: "Most participants of one room; 0 sets no limit."
+                  empty_timeout:
+                    type: integer
+                    title: Seconds before an empty room closes
+                    minimum: 1
+                    maximum: 86400
+                    default: 300
+                    description: "How long a room stays open while nobody is in it."
   placementSchema:
     modes: [single-region]
     default: single-region

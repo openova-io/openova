@@ -396,6 +396,13 @@ func makeOrg(name string) *unstructured.Unstructured {
 	return u
 }
 
+// anySetting is the schema of a Blueprint that takes every setting, for the
+// tests that are not about which settings a Blueprint offers.
+func anySetting() map[string]interface{} {
+	return map[string]interface{}{"type": "object", "additionalProperties": true}
+}
+
+// makeBlueprint without a configSchema gives a Blueprint that takes every setting.
 func makeBlueprint(name, version string, configSchema map[string]interface{}, placementModes []string) *unstructured.Unstructured {
 	return makeBlueprintWithVCluster(name, version, configSchema, placementModes, "")
 }
@@ -415,9 +422,10 @@ func makeBlueprintWithVCluster(name, version string, configSchema map[string]int
 			"title": name,
 		},
 	}
-	if configSchema != nil {
-		spec["configSchema"] = configSchema
+	if configSchema == nil {
+		configSchema = anySetting()
 	}
+	spec["configSchema"] = configSchema
 	if placementModes != nil || vcluster != "" {
 		ps := map[string]interface{}{}
 		if placementModes != nil {
@@ -458,9 +466,20 @@ func newReconciler(t *testing.T, fg *fakeGitea, objs ...*unstructured.Unstructur
 	scheme := newScheme()
 	listKinds := listKindMap()
 
-	objsAny := make([]runtime.Object, len(objs))
-	for i, o := range objs {
-		objsAny[i] = o
+	objsAny := make([]runtime.Object, 0, 3*len(objs))
+	recorded := map[string]bool{}
+	for _, o := range objs {
+		objsAny = append(objsAny, o)
+		if o.GetKind() == "Application" {
+			// As the platform's own doors leave it: the API wrote the
+			// Application and recorded it (origin.go). A test of a commit by
+			// hand drops the record (dropRecord).
+			objsAny = append(objsAny, recordOf(o))
+			if ns := o.GetNamespace(); !recorded[ns] {
+				recorded[ns] = true
+				objsAny = append(objsAny, standingRecordOf(ns))
+			}
+		}
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, objsAny...)
 	r := New(dyn, fg, fakeClassifier{}, Config{
@@ -468,6 +487,7 @@ func newReconciler(t *testing.T, fg *fakeGitea, objs ...*unstructured.Unstructur
 		// *-A map to the first region, *-B to the second.
 		Regions:                    testRegions,
 		LocalRegionID:              testRegionA,
+		PlatformNamespace:          testPlatformNamespace,
 		GiteaPublicURL:             "https://gitea.test.openova.io",
 		HelmReleaseIntervalSeconds: 600,
 		SourceNamespace:            "flux-system",

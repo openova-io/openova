@@ -6,14 +6,6 @@
 // GET /api/v1/org/orders and renders one row per order (id / organization
 // / product / status / created / updated / total).
 //
-// ── History ──────────────────────────────────────────────────────────
-//
-// PR #4196 shipped this handler as a hardcoded empty stub
-// (`{ orders: [] }` regardless of state), so /billing/orders rendered a
-// permanently-empty table even when the Sovereign's billing service had
-// real orders. Issue #4274 wires it to the live billing service so the
-// page shows granular per-order rows.
-//
 // ── Wire ─────────────────────────────────────────────────────────────
 //
 // Mirrors org_billing_vouchers.go exactly: mint a fresh HS256 bridge
@@ -35,6 +27,7 @@
 package handler
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -64,9 +57,10 @@ type orgOrdersResponse struct {
 }
 
 // billingOrder is the subset of the billing service's store.Order JSON we
-// consume. The billing service emits OMR + baisa amounts; we map baisa →
-// "cents" (the FE's generic minor-unit field). Apps/Addons are raw JSON
-// arrays we collapse into a human product label.
+// consume. amount_baisa counts thousandths of the unit of `currency`, whatever
+// the currency is (13.990 USD is 13990), and goes unchanged into the FE's
+// `totalCents`. Apps/Addons are raw JSON arrays we collapse into a human
+// product label.
 type billingOrder struct {
 	ID          string          `json:"id"`
 	TenantID    string          `json:"tenant_id"`
@@ -75,11 +69,19 @@ type billingOrder struct {
 	Addons      json.RawMessage `json:"addons"`
 	AmountBaisa int64           `json:"amount_baisa"`
 	AmountOMR   int             `json:"amount_omr"`
+	Currency    string          `json:"currency"`
 	Status      string          `json:"status"`
 	CreatedAt   time.Time       `json:"created_at"`
 	PromoCode   string          `json:"promo_code"`
 	orderstatus.BilledMarks
 }
+
+// billingCreditCurrency is the currency of an order that names none: billing's
+// own rule (store.CreditCurrency, the default of its column orders.currency).
+const billingCreditCurrency = "OMR"
+
+// currency is the currency of the order's amount.
+func (o billingOrder) currency() string { return cmp.Or(o.Currency, billingCreditCurrency) }
 
 // HandleListOrgOrders — GET /api/v1/org/orders.
 //
@@ -115,7 +117,7 @@ func (h *Handler) HandleListOrgOrders(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:  rfc3339OrEmpty(o.CreatedAt),
 			UpdatedAt:  rfc3339OrEmpty(o.CreatedAt),
 			TotalCents: orderTotalCents(o),
-			Currency:   "OMR",
+			Currency:   o.currency(),
 			Marks:      orderstatus.Marks(o.BilledMarks),
 		})
 	}
@@ -123,7 +125,7 @@ func (h *Handler) HandleListOrgOrders(w http.ResponseWriter, r *http.Request) {
 }
 
 // orderTotalCents derives the FE "totalCents" minor-unit field from the
-// upstream order. Prefer the canonical baisa value (1/1000 OMR); fall
+// upstream order. Prefer the canonical value in thousandths; fall
 // back to amount_omr * 1000 for legacy rows that predate the baisa
 // column (store.OMRToBaisa convention).
 func orderTotalCents(o billingOrder) int64 {

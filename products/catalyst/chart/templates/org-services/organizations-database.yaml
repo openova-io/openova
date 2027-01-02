@@ -1,7 +1,11 @@
 {{- /*
-The Organizations' own database on the bundled Cluster org-pg (decision record
-0049, step 1). Nothing uses it yet: the Organization service still keeps its
-records in the document store.
+The Organizations' own database on the bundled Cluster org-pg, and the login of
+the Organization service at it (decision record 0049). At each
+start the service reads here which store holds its records: the document store,
+until a marker in this database says that they were moved. Without the marker it
+rehearses their move into this database in a transaction that it takes back
+(docs/RUNBOOKS.md 2.49); orgPostgres.moveOrganizations makes the move, before the
+service starts (2.50).
 
 A CNPG `Database`, as in platform/postgres/chart/templates/database.yaml, and
 not an entry of orgPostgres.cluster.additionalDatabases: that list is SQL of
@@ -9,11 +13,19 @@ initdb, which runs once, when the Cluster is first created, so an installation
 that already runs would never get the database. The operator applies a
 `Database` on a new and on a running Cluster alike.
 
-It renders under the same conditions as the Cluster itself (cnpg-cluster.yaml).
-Without the bundled Cluster (orgPostgres.cluster.enabled=false) there is none,
-and the service is given no connection.
+The Database renders under the same conditions as the Cluster itself
+(cnpg-cluster.yaml). Without the bundled Cluster (orgPostgres.cluster.enabled
+false) there are two cases:
+- orgPostgres.externalHost is a shared instance of the platform, in namespace
+  orgPostgres.sharedNamespace. The release of that instance declares the same
+  database and a static role for the service (kit slot 16d), as it does for its
+  other databases; here only the SecretProviderClass renders, and it reads the
+  copy of that login that the instance's binder keeps for this ServiceAccount.
+- any other server. Nobody there gives the service a login, and a pod that waits
+  for a missing one never starts: the service gets no connection, and its
+  rehearsal says that no database is configured.
 
-The database has a login of its own (SEC-628): the role
+On the bundled Cluster the database has a login of its own (SEC-628): the role
 orgPostgres.organizationsRole owns it and nothing else on the server.
 cnpg-cluster.yaml creates the role (spec.managed.roles) and lets it log in to
 this database only (spec.postgresql.pg_hba); the operator applies both, and a
@@ -34,6 +46,95 @@ ServiceAccount organizations as files. No Kubernetes Secret holds it.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- /* The database's name where the service gets a connection to it, otherwise nothing. */ -}}
+{{- define "catalyst.organizationsConnection" -}}
+{{- $own := include "catalyst.organizationsDatabase" . -}}
+{{- $marketplace := ((.Values.ingress | default dict).marketplace | default dict).enabled -}}
+{{- $host := splitList "." (.Values.orgPostgres.externalHost | default "") -}}
+{{- if $own -}}
+{{- $own -}}
+{{- else if and $marketplace (eq (toString .Values.orgPostgres.cluster.enabled) "false") (gt (len $host) 1) -}}
+{{- if eq (index $host 1) .Values.orgPostgres.sharedNamespace -}}
+{{- .Values.orgPostgres.organizationsDatabase | default "org_organizations" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* That connection as environment of a container. User and password are the files
+`username` and `password` of the folder, never an environment value. */ -}}
+{{- define "catalyst.organizationsConnectionEnv" -}}
+{{- with include "catalyst.organizationsConnection" . -}}
+- name: ORGANIZATIONS_DB_HOST
+  valueFrom:
+    configMapKeyRef:
+      name: org-services-config
+      key: POSTGRES_HOST
+- name: ORGANIZATIONS_DB_PORT
+  valueFrom:
+    configMapKeyRef:
+      name: org-services-config
+      key: POSTGRES_PORT
+- name: ORGANIZATIONS_DB_NAME
+  value: {{ . | quote }}
+- name: ORGANIZATIONS_DB_CREDENTIAL_DIR
+  value: /var/run/secrets/organizations-db
+{{- end -}}
+{{- end -}}
+{{- /* Both stores, for the two short programs that look at both (organization.yaml, the
+init container; organizations-erase-old-documents.yaml): the document database, the
+PostgreSQL database in which it keeps its collections (ferretdb.yaml), and the
+connection above. The program knows four of the six sslmodes; "prefer" and "allow"
+stand for the one that each of them tries first. */ -}}
+{{- define "catalyst.organizationsStoresEnv" -}}
+- name: MONGODB_URI
+  valueFrom:
+    configMapKeyRef:
+      name: org-services-config
+      key: MONGODB_URI
+- name: MONGODB_DB
+  value: "tenants"
+- name: DOCUMENTS_DB_HOST
+  valueFrom:
+    configMapKeyRef:
+      name: org-services-config
+      key: POSTGRES_HOST
+- name: DOCUMENTS_DB_PORT
+  valueFrom:
+    configMapKeyRef:
+      name: org-services-config
+      key: POSTGRES_PORT
+- name: DOCUMENTS_DB_NAME
+  value: {{ .Values.orgServices.ferretdb.postgresDatabase | default "org_documents" | quote }}
+- name: DOCUMENTS_DB_SSLMODE
+  {{- $mode := .Values.orgServices.ferretdb.sslmode | default "disable" }}
+  value: {{ get (dict "prefer" "require" "allow" "disable") $mode | default $mode | quote }}
+- name: DOCUMENTS_DB_CREDENTIAL_DIR
+  value: /var/run/secrets/org-documents-database
+{{- with include "catalyst.organizationsConnectionEnv" . }}
+{{ . }}
+{{- end }}
+{{- end -}}
+{{- define "catalyst.organizationsStoresMounts" -}}
+- name: documents-database-login
+  mountPath: /var/run/secrets/org-documents-database
+  readOnly: true
+{{- if include "catalyst.organizationsConnection" . }}
+- name: organizations-db
+  mountPath: /var/run/secrets/organizations-db
+  readOnly: true
+{{- end }}
+{{- end -}}
+{{- /* The login of the database behind the documents, the one FerretDB uses (ferretdb.yaml). */ -}}
+{{- define "catalyst.documentsLoginVolume" -}}
+- name: documents-database-login
+  secret:
+    secretName: {{ .Values.orgPostgres.credentialSecret | default (printf "%s-app" (.Values.orgPostgres.cluster.name | default "org-pg")) }}
+    defaultMode: 0440
+    items:
+      - key: username
+        path: username
+      - key: password
+        path: password
+{{- end -}}
 {{- /* The role that owns it. The Cluster's shared owner is refused: it owns the other services' databases. */ -}}
 {{- define "catalyst.organizationsRole" -}}
 {{- $role := .Values.orgPostgres.organizationsRole | default "org_organizations" -}}
@@ -46,8 +147,6 @@ ServiceAccount organizations as files. No Kubernetes Secret holds it.
 {{- $cluster := $.Values.orgPostgres.cluster.name | default "org-pg" }}
 {{- $namespace := $.Values.orgPostgres.cluster.namespace | default "org-services" }}
 {{- $role := include "catalyst.organizationsRole" $ }}
-{{- $baoAddr := (($.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" $) }}
-{{- $login := printf "db/static-creds/org-services.organizations.%s" . }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Database
 metadata:
@@ -65,6 +164,14 @@ spec:
   owner: {{ $role | quote }}
   # Removing this object never drops the data.
   databaseReclaimPolicy: retain
+{{ include "openova.dbBinder" (dict "ctx" $ "cluster" $cluster "namespace" $namespace "static" (list (dict "serviceAccount" "organizations" "database" . "role" $role "namespace" "org-services"))) }}
+{{- end }}
+{{- with include "catalyst.organizationsConnection" . }}
+{{- $baoAddr := (($.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" $) }}
+{{- $login := printf "db/static-creds/org-services.organizations.%s" . }}
+{{- if not (include "catalyst.organizationsDatabase" $) }}
+{{- $login = include "openova.dbCopyPath" (dict "dbNamespace" $.Values.orgPostgres.sharedNamespace "namespace" "org-services" "serviceAccount" "organizations" "database" .) }}
+{{- end }}
 ---
 # The driver logs in to OpenBao as role workload with the token of the pod's own
 # ServiceAccount (audience openbao), which may read this one login.
@@ -90,5 +197,4 @@ spec:
       - objectName: password
         secretPath: {{ $login }}
         secretKey: password
-{{ include "openova.dbBinder" (dict "ctx" $ "cluster" $cluster "namespace" $namespace "static" (list (dict "serviceAccount" "organizations" "database" . "role" $role "namespace" "org-services"))) }}
 {{- end }}

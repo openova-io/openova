@@ -40,6 +40,17 @@ spec:
     protocolMapper: oidc
     groupsClaim: groups
     silentLogin: true
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      alertRelay:
+        type: object
+        properties:
+          sovereignFQDN:
+            type: string
+          regionId:
+            type: string
 
   placementSchema:
     modes: [single-region]

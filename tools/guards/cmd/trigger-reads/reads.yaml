@@ -505,12 +505,12 @@ ignore:
   - workflow: .github/workflows/check-chart-annotations.yaml
     path: docs/RUNBOOKS.md
     reason: a document that a message or a comment names; no step reads it
-      (named by scripts/check-chart-annotations.sh:186)
+      (named by scripts/check-chart-annotations.sh:211)
   - workflow: .github/workflows/check-chart-annotations.yaml
     path: .github/workflows/blueprint-release.yaml
     reason: named only in a message, a comment or a docstring; no step reads
-      it (check-chart-annotations.sh:4, 142, 207, 311 are comments and
-      messages) (named by scripts/check-chart-annotations.sh:207)
+      it (check-chart-annotations.sh:4, 167, 232, 283, 328 are comments and
+      messages) (named by scripts/check-chart-annotations.sh:232)
   - workflow: .github/workflows/check-netpol-egress-completeness.yaml
     path: docs/PRINCIPLES.md
     reason: a document that a message or a comment names; no step reads it

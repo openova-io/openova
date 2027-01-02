@@ -538,8 +538,8 @@ defaultTheme: "twentytwentyfive"
 #
 # Credentials: never in values. `media.s3.credentials` names the SeaweedFS
 # S3 Secret the chart REFLECTS into the release namespace (bp-reflector, the
-# same bridge bp-gitea's objectStorage uses); bp-seaweedfs >= 1.3.1 marks the
-# source reflection-allowed. Mounted as files (read per request), not env.
+# same bridge bp-gitea's objectStorage uses); bp-seaweedfs marks the source
+# reflection-allowed for the namespaces of the Organizations. Mounted as files (read per request), not env.
 media:
   store: s3
   s3:
@@ -554,16 +554,20 @@ media:
     # syncs cross-region (crossRegion.filerSync.buckets). The render fails on
     # any other name: a non-replicated bucket is a region-local volume again.
     bucket: replicated
-    # Empty → `<Release.Namespace>/<fullname>` (= <org>/<app>).
+    # Empty → `<Release.Namespace>/<fullname>` (= <org>/<app>). Every WordPress
+    # Application uses this one bucket with its one key; the prefix alone keeps
+    # them apart.
     keyPrefix: ""
     # SigV4 signing region; SeaweedFS accepts any.
     region: us-east-1
     credentials:
-      # Source Secret `<namespace>/<name>` reflected into this namespace.
+      # Source Secret `<namespace>/<name>` reflected into this namespace: the
+      # key of the bucket above and of no other, made by bp-seaweedfs
+      # (purposeKeys.applicationBuckets). Empty name → `object-storage-<bucket>`.
       sourceNamespace: seaweedfs
-      sourceName: seaweedfs-s3-secret
-      accessKeyIdKey: admin_access_key_id
-      secretAccessKeyKey: admin_secret_access_key
+      sourceName: ""
+      accessKeyIdKey: s3-access-key
+      secretAccessKeyKey: s3-secret-key
       # Empty → `<fullname>-media-s3`.
       secretName: ""
   # One-shot copy of media from the LEGACY wp-content PVC into the bucket

@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -39,6 +40,7 @@ var childRemovals = map[string]func(h *Handler, id string) error{
 }
 
 // twoChildren lays the records and the files of child1 and child2 down and gives the two folders.
+// Their Phase-1 watch has ended, without Flux: a restart resumes no watch for them and links no regions.
 func twoChildren(t *testing.T) (records, kubeconfigs string) {
 	t.Helper()
 	records, kubeconfigs = storeDirForBackgroundWriters(t), t.TempDir()
@@ -50,7 +52,9 @@ func twoChildren(t *testing.T) (records, kubeconfigs string) {
 	}
 	for _, id := range []string{"child1", "child2"} {
 		dep := recordOf(id, id+".pool.example.test")
-		dep.Status, dep.FinishedAt, dep.Request.SovereignDomainMode = "failed", time.Now(), "pool"
+		ended := time.Now()
+		dep.Status, dep.FinishedAt, dep.Request.SovereignDomainMode = "failed", ended, "pool"
+		dep.Result = &provisioner.Result{Phase1FinishedAt: &ended, Phase1Outcome: helmwatch.OutcomeFluxCRDsAbsent}
 		if err := st.Save(dep.toRecord()); err != nil {
 			t.Fatal(err)
 		}
@@ -78,15 +82,6 @@ func apiOver(t *testing.T, records, kubeconfigs string, log *slog.Logger, client
 		t.Fatal(err)
 	}
 	return NewWithStoreAndKubeconfigsDir(log, client, st, kubeconfigs)
-}
-
-// phase1Ended ends the watch the start resumed: child1 is no longer in flight.
-func phase1Ended(h *Handler) {
-	v, _ := h.deployments.Load("child1")
-	dep := v.(*Deployment)
-	dep.mu.Lock()
-	dep.Status = "failed"
-	dep.mu.Unlock()
 }
 
 func namesUnder(t *testing.T, dir string) (names []string) {
@@ -244,7 +239,6 @@ func TestStopsInARemoval(t *testing.T) {
 		pool.release = func(context.Context, string, string) error { stop(); return nil }
 	}
 	h := apiOver(t, records, os.Getenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR"), slog.New(stopsAt{slog.NewTextHandler(io.Discard, nil), lines, stop}), pool)
-	phase1Ended(h)
 	if at == "record" {
 		block(t, filepath.Join(records, "child1.json"))
 	}
@@ -284,7 +278,6 @@ func TestARemovalThatFailsGoesOn(t *testing.T) {
 			var tries atomic.Int32
 			h := apiOver(t, records, kubeconfigs, slog.New(onLog{slog.NewTextHandler(io.Discard, nil),
 				"delete-deployment: kubeconfig delete failed", func() { tries.Add(1) }}), &fakePDM{})
-			phase1Ended(h)
 			blocked := filepath.Join(kubeconfigs, "child1-region-b-1.yaml")
 			block(t, blocked)
 
@@ -338,7 +331,6 @@ func TestARemovalThatCannotBeNotedRemovesNothing(t *testing.T) {
 	records, kubeconfigs := twoChildren(t)
 	withNotifySeams(t, nil)
 	h := apiOver(t, records, kubeconfigs, silentLogger(), &fakePDM{})
-	phase1Ended(h)
 	if err := os.WriteFile(filepath.Join(records, "removals"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -40,7 +40,7 @@ func TestCheckout_OneOrganizationPaidTwice(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO orders")).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-1", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger")).
-		WithArgs("cust-a", int64(-13990000), "order-payment", "order-1").WillReturnResult(sqlmock.NewResult(0, 1))
+		WithArgs("cust-a", int64(-13990000), "order-payment", "order-1", "OMR").WillReturnResult(sqlmock.NewResult(0, 1))
 	expectOrderPlaced(mock, "org-a", sqlmock.AnyArg())
 	expectKeyKeptAndCommit(mock)
 

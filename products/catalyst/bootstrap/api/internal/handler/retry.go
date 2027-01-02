@@ -168,7 +168,7 @@ func refuseWipeAsked(w http.ResponseWriter, dep *Deployment) bool {
 func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase string) {
 	// CLD-162: the tofu commands of the retry use the installation the record
 	// stores; a record from before stores none, and the one resolved is stored.
-	installation, err := provisioner.RecordInstallation(context.Background(), provisioner.ResolveProvider(&dep.Request), dep.Request.Installation)
+	installation, err := provisioner.RecordInstallation(context.Background(), provisioner.ResolveProvider(&dep.Request), dep.Request.CloudAccount(provisioner.ResolveProvider(&dep.Request)), dep.Request.Installation)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": "installation", "message": err.Error()})
 		return
@@ -417,7 +417,7 @@ func (h *Handler) runProvisioningRetry(run context.Context, dep *Deployment, ret
 	}()
 
 	prov := provisioner.New()
-	ctx, cancel := context.WithTimeout(run, 30*time.Minute)
+	ctx, cancel := context.WithTimeout(run, 180*time.Minute) // as the first run: a given server is installed by a retry after its one restart
 	defer cancel()
 
 	producer <- provisioner.Event{

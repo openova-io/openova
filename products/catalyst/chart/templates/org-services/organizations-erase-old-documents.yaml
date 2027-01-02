@@ -1,0 +1,96 @@
+{{- /*
+The hourly cleanup of the documents that the move of the Organizations left
+behind (decision record 0049, "The right to erasure"; docs/RUNBOOKS.md 2.50). One
+CronJob starts `tenant erase-old-documents` (core/services/tenant/commands.go):
+it erases the old document of every Organization that is deleted or gone in the
+Organizations' own database, and of every member who is no longer there. Before
+the move it does nothing. It goes with the documents, one release after the move.
+
+It has the image and the service account of the Organization service and the two
+logins of its init container (organization.yaml), and nothing else of the
+service: no signing key, no bus, no token. A missed or failed run is made up by
+the next one, and a second run changes nothing. The Pod's label is not app:
+org-organizations, so it is no endpoint of the Service.
+
+Where the service has no connection to that database nothing can have moved, and
+it does not render.
+*/ -}}
+{{- if include "catalyst.organizationsConnection" . -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: organizations-erase-old-documents
+  namespace: org-services
+  labels:
+    app.kubernetes.io/name: organizations-erase-old-documents
+    app.kubernetes.io/component: erase-old-documents
+    catalyst.openova.io/blueprint: bp-catalyst-platform
+spec:
+  schedule: "41 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        # Flux applies this chart; the CronJob controller creates the Job.
+        app.kubernetes.io/managed-by: flux
+        app.kubernetes.io/name: organizations-erase-old-documents
+        app.kubernetes.io/component: erase-old-documents
+        catalyst.openova.io/blueprint: bp-catalyst-platform
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            policy.cilium.io/enforced: "true"
+            app: org-organizations-erase-old-documents
+            app.kubernetes.io/managed-by: flux
+            app.kubernetes.io/name: organizations-erase-old-documents
+            app.kubernetes.io/component: erase-old-documents
+            catalyst.openova.io/blueprint: bp-catalyst-platform
+        spec:
+          restartPolicy: Never
+          serviceAccountName: organizations
+          automountServiceAccountToken: false
+          securityContext:
+            fsGroup: 65534   # reads the login's files
+          imagePullSecrets:
+            - name: ghcr-pull
+          containers:
+            - name: erase-old-documents
+              image: "{{ if .Values.global.imageRegistry }}{{ .Values.global.imageRegistry }}{{ else }}{{ .Values.images.registry }}{{ end }}/{{ .Values.images.organization }}/services-tenant:{{ .Values.images.orgTag }}"
+              imagePullPolicy: Always
+              args: ["erase-old-documents"]
+              env:
+                {{- include "catalyst.organizationsStoresEnv" . | nindent 16 }}
+              volumeMounts:
+                {{- include "catalyst.organizationsStoresMounts" . | nindent 16 }}
+              resources:
+                requests:
+                  cpu: 25m
+                  memory: 32Mi
+                limits:
+                  cpu: 100m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                runAsNonRoot: true
+                runAsUser: 65534
+                capabilities:
+                  drop: ["ALL"]
+                seccompProfile:
+                  type: RuntimeDefault
+          volumes:
+            {{- include "catalyst.documentsLoginVolume" . | nindent 12 }}
+            - name: organizations-db
+              csi:
+                driver: secrets-store.csi.k8s.io
+                readOnly: true
+                volumeAttributes:
+                  secretProviderClass: organizations-db
+{{- end }}

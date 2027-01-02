@@ -201,6 +201,44 @@ spec:
 | `ai-hub-models` | KServe / vLLM model weights | No automatic transition; pinned to warm |
 | `<org>-<app>-*` | Per-Application buckets (auto-created on App install) | Inherits Org default; overridable |
 
+### One key and one bucket for each purpose
+
+The store's administrator key (`seaweedfs-s3-secret`) stays in the store's namespace. Every reader has a key of its own purpose.
+
+**Purposes of the platform.** Where the platform's object store is this one (`s3-endpoint` of `flux-system/object-storage` names the S3 Service of this release), the chart makes these. Beside a store outside the cluster it makes none of them, and each reader uses the login of `object-storage`.
+
+| Purpose | Bucket, and the one identity that opens it | Secret in the store's namespace | Namespaces that get a copy |
+|---|---|---|---|
+| Backups of the cluster | `kit-cluster-backups` | `object-storage-cluster-backups` | `velero` |
+| Archives of the databases | `kit-database-archives` | `object-storage-database-archives` | `shared-data`, `gitea`, `powerdns`, `powerdns-admin`, `cnpg`, `org-services`, `chargeback`, `notification`, `ops-records`, `ate-system`, `harbor` |
+| The registry | `kit-registry` | `object-storage-registry` | `harbor` |
+| Snapshots of the secret store | `kit-secret-store-snapshots` | `object-storage-secret-store-snapshots` | `openbao` |
+| State of the infrastructure | `kit-infrastructure-state` | `object-storage-infrastructure-state` | `crossplane-system` |
+| Bundles of the repositories | `kit-repository-bundles` | `object-storage-repository-bundles` | `gitea` |
+
+**Buckets of Applications and single charts.** They are in this store whatever store the platform uses (`purposeKeys.applicationBuckets`).
+
+| Used by | Bucket, and the one identity that opens it | Secret in the store's namespace | Namespaces that may ask for a copy |
+|---|---|---|---|
+| Media of the WordPress Applications | `replicated` | `object-storage-replicated` | those of the Organizations |
+| Gitea's attachments, packages and large files, with `objectStorage.enabled` | `gitea-blobs` | `object-storage-gitea-blobs` | `gitea` |
+| The database of the test fixtures, where they are on | `qa-fixtures` | `object-storage-qa-fixtures` | none; their Job runs in the fixtures' namespace and may read this one Secret by its name |
+
+All WordPress Applications use the one bucket `replicated` with its one key. Only the prefix `<Organization>/<Application>/` keeps their media apart.
+
+- **Rights.** Each key holds `Read`, `Write`, `List` and `Tagging` on its bucket and nothing else. Those of the registry and of the WordPress media also hold `WriteAcp` on their bucket: both programs name the access list `private` at every upload, and the store asks for that right then. A program that names an access list needs its bucket in the list `$acl` of `templates/purpose-keys.yaml`. The Job `seaweedfs-purpose-keys-<digest>` makes the bucket where it is missing and the key, reads the rights back and fails when an identity of that name holds any other right.
+- **Secret.** It has the keys of `object-storage`, so a reader changes only the name it reads; those of the registry and of the database archives also have the three `REGISTRY_STORAGE_S3_*` keys, the one of the cluster's backups the file `cloud`. The value is born once in OpenBao (`openova/apps/seaweedfs/object-storage-<name>/e<epoch>`).
+- **Copies.** The reflector lays the Secret of a purpose into the namespaces of its readers, under the same name. The Secret of an application bucket is copied only for a Secret that asks, with the annotation `reflector.v1.k8s.emberstack.com/reflects`.
+- **How the kit's slots change over.** `flux-system/object-storage-purposes` holds the names of the buckets and Secrets. A pack whose store is the kit's own writes its name into the kit key `OBJECT_STORAGE_PURPOSES_MAP`, and each slot then reads the bucket and the Secret of its purpose. The state of the infrastructure has the kit keys `STATE_BACKEND_BUCKET` and `STATE_BACKEND_SECRET`.
+- **A reader that starts early** waits: the Pod of a database, a backup or the registry starts when the copy is there.
+- **Two regions.** Each region has its own store and its own keys. Of these buckets only `replicated` is kept the same in every region.
+- **A new key.** Raise `epoch` of its entry in `purposeKeys.generatedSecrets`. The former key stops as soon as the Job has run; do the same when OpenBao was set up anew and drew other values.
+- **The store lost its filer's data.** The Job has run and does not run again by itself: delete it, and the next reconciliation of the release makes it, the buckets and the keys again.
+- **Upgrade.** The store's release makes the buckets that are missing, the keys and the Secrets; a bucket that exists keeps its objects, and its key opens them. A WordPress Application takes the new key with the next version of its chart; until the copy is there its Secret holds the pair that is live. Install the chart versions of the store and of WordPress together. An installation that set Gitea's `objectStorage.enabled` by hand names the keys `s3-access-key` and `s3-secret-key` of `gitea-objectstorage-s3-secret` in its two environment entries; the render refuses `admin_access_key_id` and `admin_secret_access_key`.
+- **A standing installation.** The readers of the platform keep their bucket and their key, because its pack does not write `OBJECT_STORAGE_PURPOSES_MAP`. WordPress, Gitea and the test fixtures keep their bucket and get a new key.
+- **Switching a standing installation to the purposes by hand** moves no data: every purpose starts with an empty bucket. Copy first what lies in the bucket in use: the backups of the cluster, the archives of the databases, the images and charts of the registry, the snapshots of the secret store, the bundles of the repositories, and above all the state of the infrastructure, without which the OpenTofu Workspaces start from an empty state.
+- **Way back.** Set the chart versions of the store and of its readers back together. The reflector then fills each copy from the Secret that the reader's chart names; until it has run, the media of a WordPress Application may not answer. Buckets, objects, the keys in the store and the values in OpenBao stay, and a later upgrade takes them up again.
+
 ---
 
 ## Multi-Region Replication
@@ -251,7 +289,7 @@ filer.sync scopes by directory, so it cannot match a bucket-name wildcard. The s
 ### How an Application consumes it
 
 1. Use the S3 gateway in your own region: `http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333`. Your region's credentials and endpoint are unchanged, and there is no cross-region endpoint to configure.
-2. Write objects into the replicated bucket under your prefix, for example `s3://replicated/<org>/<app>/uploads/2026/11/a.jpg` (the bp-wordpress-tenant ≥ 0.6.0 layout). To get credentials, add a Secret in your namespace annotated `reflector.v1.k8s.emberstack.com/reflects: seaweedfs/seaweedfs-s3-secret`; chart ≥ 1.3.1 marks the source `reflection-allowed` (`seaweedfs.s3.secretAnnotations`). The namespaces that may ask are `gitea` and those of the Organizations; a platform namespace that needs the credentials is added to the list there by name. The bucket already exists in every region because the init container creates it. For a dedicated bucket, add `replicated-<org>-<app>` to `crossRegion.filerSync.buckets`; it is created in every region the same way.
+2. Write objects into the replicated bucket under your prefix, for example `s3://replicated/<org>/<app>/uploads/2026/11/a.jpg` (the bp-wordpress-tenant ≥ 0.6.0 layout). To get its key, add a Secret in your namespace annotated `reflector.v1.k8s.emberstack.com/reflects: seaweedfs/object-storage-replicated`; the namespaces of the Organizations may ask, and no namespace of the platform. The bucket already exists in every region. For a dedicated bucket, add `replicated-<org>-<app>` to `crossRegion.filerSync.buckets`, and an entry of that name to `purposeKeys.applicationBuckets` and `object-storage-<name>` to `purposeKeys.generatedSecrets`; your Secret then reflects `seaweedfs/object-storage-replicated-<org>-<app>`.
 3. A write in either region appears in the other, usually within seconds. Reads can go to the local region's gateway.
 
 ### Values and delivery

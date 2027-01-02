@@ -26,7 +26,7 @@ func TestMatchAccount(t *testing.T) {
 		{"another project, whatever the key", 200, `{"vpcs":[]}`, kept("proj-2"), "project_id"},
 		{"a key of another account", 401, `{"error_code":"APIGW.0301"}`, kept("proj-1"), "access_key"},
 		{"5xx", 503, "", kept("proj-1"), "unknown"},
-		{"no project kept", 200, `{"vpcs":[]}`, providers.Made{}, "unknown"},
+		{"no project kept", 200, `{"vpcs":[]}`, providers.Made{}, "untold"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -40,7 +40,9 @@ func TestMatchAccount(t *testing.T) {
 			err := New().MatchAccount(context.Background(), probeCreds(), tc.made)
 			got := ""
 			var fe *providers.FieldError
-			if errors.As(err, &fe) {
+			if errors.Is(err, providers.ErrAccountNotRecorded) {
+				got = "untold"
+			} else if errors.As(err, &fe) {
 				got = fe.Field
 			} else if err != nil {
 				got = "unknown"

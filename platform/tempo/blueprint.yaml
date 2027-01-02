@@ -40,6 +40,9 @@ spec:
     protocolMapper: oidc
     groupsClaim: groups
     silentLogin: true
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
 
   placementSchema:
     modes: [single-region]

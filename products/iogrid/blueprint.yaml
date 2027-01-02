@@ -127,7 +127,7 @@ spec:
           username: {type: string, default: "", maxLength: 254, description: User name at the mail server.}
           credential: {type: string, default: "", pattern: '^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$', description: 'Name under which you stored the password of that user in your Organization, never the password itself.'}
           namespace: {type: string, default: "", maxLength: 63, description: 'Namespace of a mail server inside the cluster; empty is the own one.', x-catalyst-ui-hint: hidden}
-          podLabels: {type: object, default: {}, additionalProperties: {type: string}, description: Labels of the pods of a mail server inside the cluster., x-catalyst-ui-hint: hidden}
+          podLabels: {type: object, x-catalyst-open-keys: "labels of a Kubernetes object, whose keys the platform's own rules define", default: {}, additionalProperties: {type: string}, description: Labels of the pods of a mail server inside the cluster., x-catalyst-ui-hint: hidden}
       alarms:
         type: object
         title: Alarms
@@ -156,6 +156,8 @@ spec:
         items: {type: string, pattern: '^[A-Za-z0-9*]([A-Za-z0-9.*-]*[A-Za-z0-9*])?$', maxLength: 253}
       bindings:
         type: object
+        additionalProperties: true
+        x-catalyst-open-keys: "written by the platform's API when the Application is bound to a capability, each under the name the consumer gave it"
         default: {}
         description: Written by the platform from the bound databases.
         x-catalyst-ui-hint: hidden
@@ -177,8 +179,8 @@ spec:
           port: {type: integer, default: 6379, minimum: 1, maximum: 65535, description: Its port.}
           passwordClass: {type: string, default: "", pattern: '^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$', description: 'Needed unless you stored its password: the SecretProviderClass that comes with an instance of the catalog and holds the password in the file named password.'}
           credential: {type: string, default: "", pattern: '^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$', description: 'Needed unless there is a class: the name under which you stored its password, never the password itself.'}
-          podLabels: {type: object, minProperties: 1, additionalProperties: {type: string}, description: 'Needed. Labels of its pods, for the network policies: app.kubernetes.io/instance with the name of its release is enough.'}
-          clientLabels: {type: object, default: {}, additionalProperties: {type: string}, description: Labels that it wants to see on the pods that may reach it.}
+          podLabels: {type: object, x-catalyst-open-keys: "labels of a Kubernetes object, whose keys the platform's own rules define", minProperties: 1, additionalProperties: {type: string}, description: 'Needed. Labels of its pods, for the network policies: app.kubernetes.io/instance with the name of its release is enough.'}
+          clientLabels: {type: object, x-catalyst-open-keys: "labels of a Kubernetes object, whose keys the platform's own rules define", default: {}, additionalProperties: {type: string}, description: Labels that it wants to see on the pods that may reach it.}
           namespace: {type: string, default: "", maxLength: 63, description: Its namespace; empty is the own one. A class works in the own one alone.}
       events:
         type: object
@@ -192,7 +194,7 @@ spec:
           username: {type: string, minLength: 1, maxLength: 254, pattern: '^[A-Za-z0-9._-]+$', description: 'Needed. The user whose password it is; an instance of the catalog calls him product. A NATS credentials file is not taken.'}
           passwordClass: {type: string, default: "", pattern: '^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$', description: 'Needed unless you stored that password: the SecretProviderClass that comes with an instance of the catalog and holds it in the file named password.'}
           credential: {type: string, default: "", pattern: '^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$', description: 'Needed unless there is a class: the name under which you stored that password, never the password itself.'}
-          podLabels: {type: object, minProperties: 1, additionalProperties: {type: string}, description: 'Needed. Labels of its pods, for the network policies: app.kubernetes.io/instance with the name of its release is enough.'}
+          podLabels: {type: object, x-catalyst-open-keys: "labels of a Kubernetes object, whose keys the platform's own rules define", minProperties: 1, additionalProperties: {type: string}, description: 'Needed. Labels of its pods, for the network policies: app.kubernetes.io/instance with the name of its release is enough.'}
           namespace: {type: string, default: "", maxLength: 63, description: Its namespace; empty is the own one. A class works in the own one alone.}
       secretsBirth:
         type: object

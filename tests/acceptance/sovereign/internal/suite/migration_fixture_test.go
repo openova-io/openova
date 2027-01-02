@@ -29,6 +29,7 @@ type migrationCluster struct {
 	created map[string]obj // what a run applied or created, as written
 	calls   []string
 	release string // the release document a run applied
+	kinds   string // that of the platform's part
 	up      map[string]bool
 	dials   []string
 	landed  int
@@ -59,6 +60,11 @@ type migrationCluster struct {
 	disks             []any                    // the disks a copied machine records, its one disk when nil
 	landings          int                      // the landing Workspaces of a landed machine: one when 0, none when -1
 	landingNotReady   bool                     // the landing Workspace stays not Ready
+
+	failed   map[string]error            // what the checks of a run on this cluster share
+	pull     func(release string) string // the registry's answer to the pull of a release's chart, "" when it gives the chart; nil: a release is Ready once applied
+	installs time.Duration               // how long an install takes, with pull
+	fetched  map[string]time.Time        // when the chart of a release came, with pull
 }
 
 func migrationKey(resource, ns, name string) string { return resource + "|" + ns + "|" + name }
@@ -71,6 +77,8 @@ func newMigrationCluster() *migrationCluster {
 		objects:           map[string]obj{},
 		created:           map[string]obj{},
 		up:                map[string]bool{},
+		failed:            map[string]error{},
+		fetched:           map[string]time.Time{},
 		releaseConditions: kubeConditions("Ready", "True", "TestSuccess", "True"),
 	}
 	c.put("node", "", obj{"metadata": obj{"name": "cp-1", "labels": obj{"node-role.kubernetes.io/control-plane": ""}},
@@ -116,6 +124,7 @@ func (c *migrationCluster) installRelease() {
 // moves only when the journey pauses.
 func (c *migrationCluster) env() migrationEnv {
 	return migrationEnv{
+		failed:  c.failed,
 		kubectl: c.kubectl,
 		now:     func() time.Time { return c.now },
 		sleep: func(ctx context.Context, d time.Duration) error {
@@ -214,8 +223,58 @@ func (c *migrationCluster) kubectl(r kube.Region, _ context.Context, stdin io.Re
 	return fail("the fake has no answer for %v", args)
 }
 
-// read is one object, with the controller's step of a Migration played first.
+// flux plays one step of the Flux controllers on the two releases, with the
+// conditions, reasons and messages of source-controller v1.8 and
+// helm-controller v1.5.
+func (c *migrationCluster) flux() {
+	ready := func(name string) bool {
+		status, _ := c.objects[migrationKey(resHelmRelease, migrationReleaseNS, name)]["status"].(obj)
+		conditions, _ := status["conditions"].([]obj)
+		return len(conditions) > 0 && conditions[0]["status"] == "True"
+	}
+	for _, name := range []string{migrationKinds, migrationRelease} {
+		hr, ok := c.objects[migrationKey(resHelmRelease, migrationReleaseNS, name)]
+		if !ok || ready(name) {
+			continue
+		}
+		const version = "0.1.0"
+		ref, status := "registry.example/charts/"+name+":"+version, obj{}
+		answer := c.pull(name)
+		if answer != "" {
+			status["conditions"] = []obj{{"type": "FetchFailed", "status": "True", "reason": "ChartPullError", "message": "chart pull error: " +
+				"failed to download chart for remote reference: failed to get 'oci://" + ref + "': " + strings.ReplaceAll(answer, "REF", ref)}}
+		} else if c.fetched[name].IsZero() {
+			c.fetched[name] = c.now
+		}
+		if !c.fetched[name].IsZero() {
+			status["artifact"] = obj{"revision": version}
+		}
+		c.put(resHelmChart, migrationReleaseNS, obj{"metadata": obj{"name": "flux-system-" + name, "namespace": migrationReleaseNS},
+			"spec": obj{"chart": name, "version": version}, "status": status})
+		state := obj{"type": "Ready", "status": "False"}
+		switch {
+		case name == migrationRelease && !ready(migrationKinds):
+			state["reason"], state["message"] = "DependencyNotReady", "dependency 'flux-system/"+migrationKinds+"' is not ready"
+		case c.fetched[name].IsZero():
+			state["reason"], state["message"] = "SourceNotReady", "HelmChart 'flux-system/flux-system-"+name+"' is not ready: does not have an artifact"
+		case c.now.Sub(c.fetched[name]) < c.installs:
+			state["status"], state["reason"], state["message"] = "Unknown", "Progressing", "Running 'install' action with timeout of 10m0s"
+		case name == migrationRelease:
+			c.installRelease()
+			continue
+		default:
+			state["status"], state["reason"] = "True", "InstallSucceeded"
+		}
+		hr["status"] = obj{"helmChart": migrationReleaseNS + "/flux-system-" + name, "conditions": []obj{state}}
+	}
+}
+
+// read is one object, with the controller's step of a Migration, and that of
+// Flux on a release when the cluster has a registry, played first.
 func (c *migrationCluster) read(resource, ns, name string) (obj, bool) {
+	if resource == resHelmRelease && c.pull != nil {
+		c.flux()
+	}
 	o, ok := c.objects[migrationKey(resource, ns, name)]
 	if ok && resource == resMigration {
 		c.advance(o, name)
@@ -256,8 +315,21 @@ func (c *migrationCluster) write(verb, doc string) string {
 		if strings.Contains(doc, "${") {
 			return "error: the release has a variable left unsubstituted"
 		}
+		if strings.Contains(doc, "\n  name: "+migrationKinds+"\n") {
+			c.kinds = doc
+			c.put(resHelmRelease, migrationReleaseNS, obj{"metadata": obj{"name": migrationKinds, "namespace": migrationReleaseNS}})
+			c.created[migrationKey(resHelmRelease, migrationReleaseNS, migrationKinds)] = obj{"yaml": doc}
+			return ""
+		}
+		if _, ok := c.objects[migrationKey(resHelmRelease, migrationReleaseNS, migrationKinds)]; !ok {
+			return "error: the release came before the platform's part it depends on"
+		}
 		c.release = doc
-		c.installRelease()
+		if c.pull != nil {
+			c.put(resHelmRelease, migrationReleaseNS, obj{"metadata": obj{"name": migrationRelease, "namespace": migrationReleaseNS}})
+		} else {
+			c.installRelease()
+		}
 		c.created[migrationKey(resHelmRelease, migrationReleaseNS, migrationRelease)] = obj{"yaml": doc}
 		return ""
 	}
@@ -280,7 +352,7 @@ func (c *migrationCluster) write(verb, doc string) string {
 	}
 	if resource == resWorkspace && kube.Object(o).Str("spec", "forProvider", "module") == migrationForeignModule && !c.admitForeign {
 		return nonEmpty(c.refusal, `admission webhook "validate.kyverno.svc-fail" denied the request: resource Workspace/`+
-			ns+"/"+name+" was blocked due to the following policies vm-migration-landing-module: check-module: module address not allowed in "+ns)
+			ns+"/"+name+" was blocked due to the following policies vm-migration-landing-workspaces: check-module: module address not allowed in "+ns)
 	}
 	c.created[key] = copied
 	switch {
@@ -644,7 +716,7 @@ func TestMigrationFixture_LeavesWhatItFoundAndUsesTheWriterRegion(t *testing.T) 
 			t.Errorf("step %s removed what the run found", id)
 		}
 	}
-	if c.release != "" {
+	if c.release != "" || c.kinds != "" {
 		t.Error("the run applied a release the cluster already had")
 	}
 	for _, call := range c.calls {
@@ -671,5 +743,180 @@ func TestMigrationFixture_WithoutTheVariablesTheRegionIsTheWriter(t *testing.T) 
 	}
 	if !strings.Contains(c.release, `writerRegion: "region-a"`) {
 		t.Errorf("the release does not write in region-a:\n%s", c.release)
+	}
+}
+
+// The answers of a registry, in the words of the client the source-controller
+// pulls with; REF is the reference of the chart.
+const (
+	pullNotFound = "REF: not found"
+	pullLate     = `Head "https://registry.example/v2/": context deadline exceeded`
+	pullBroken   = `HEAD "https://registry.example/v2/": response status code 503: Service Unavailable`
+	pullRefused  = `GET "https://registry.example/token": response status code 403: denied: requested access to the resource is denied`
+)
+
+// pullOf answers the pull of one release's chart, and gives every other chart.
+func pullOf(release, answer string) func(string) string {
+	return func(name string) string {
+		if name == release {
+			return answer
+		}
+		return ""
+	}
+}
+
+// applied is how often a run applied a document.
+func (c *migrationCluster) applied() int {
+	n := 0
+	for _, call := range c.calls {
+		if call == "apply -f -" {
+			n++
+		}
+	}
+	return n
+}
+
+// A chart the registry does not hold, of the platform's part or of the release
+// itself, ends the wait at the first look, in the words of Flux.
+func TestMigrationRelease_AChartTheRegistryDoesNotHoldEndsTheWaitAtOnce(t *testing.T) {
+	for _, name := range []string{migrationKinds, migrationRelease} {
+		c := newMigrationCluster()
+		start := c.now
+		c.pull = pullOf(name, pullNotFound)
+		got := migrationSteps(runMigration(t, migrationCopyCheck{env: c.env()}, migrationRepo))["MIG-G01.1"]
+		want := "HelmChart flux-system/flux-system-" + name + " FetchFailed=True ChartPullError: chart pull error: failed to download chart for remote reference: " +
+			"failed to get 'oci://registry.example/charts/" + name + ":0.1.0': registry.example/charts/" + name + ":0.1.0: not found"
+		if !strings.HasPrefix(got, string(Fail)+": HelmRelease flux-system/bp-vm-migration Ready: ") || !strings.HasSuffix(got, want) || !c.now.Equal(start) {
+			t.Errorf("%s: after %s %q, want at once the cause %q", name, c.now.Sub(start), got, want)
+		}
+	}
+}
+
+// A registry that refuses the chart without a break ends the wait after
+// migrationRefusedWait, not at the limit.
+func TestMigrationRelease_AChartTheRegistryKeepsRefusingEndsTheWait(t *testing.T) {
+	for _, answer := range []string{pullRefused, strings.ReplaceAll(pullRefused, "403", "401")} {
+		c := newMigrationCluster()
+		start := c.now
+		c.pull = pullOf(migrationKinds, answer)
+		err := failedSteps(runMigration(t, migrationCopyCheck{env: c.env()}, migrationRepo))
+		if len(err) == 0 || !strings.HasSuffix(err[0], answer) || c.now.Sub(start) != migrationRefusedWait {
+			t.Errorf("after %s: %v, want the refusal after %s", c.now.Sub(start), err, migrationRefusedWait)
+		}
+	}
+}
+
+// A release that is only slow keeps its whole wait and passes: a registry that
+// answers late, fails or refuses for a moment, two installs that take their
+// time, a later look at the registry that fails while the chart is there, and a
+// cluster that does not let the suite read the charts for a moment.
+func TestMigrationRelease_ASlowReleaseStillGetsReady(t *testing.T) {
+	c := newMigrationCluster()
+	start := c.now
+	c.installs = 5 * time.Minute
+	c.fault = func(call string) string {
+		if past := c.now.Sub(start); past < 30*time.Second && strings.Contains(call, resHelmChart) {
+			return "etcdserver: request timed out"
+		}
+		return ""
+	}
+	c.pull = func(name string) string {
+		switch past := c.now.Sub(start); {
+		case !c.fetched[name].IsZero():
+			return pullNotFound
+		case past < time.Minute:
+			return pullLate
+		case past < 2*time.Minute+30*time.Second:
+			return pullRefused
+		case past < 3*time.Minute:
+			return pullBroken
+		case past < 4*time.Minute+30*time.Second:
+			return pullRefused
+		}
+		return ""
+	}
+	if f := failedSteps(runMigration(t, migrationCopyCheck{env: c.env()}, migrationRepo)); len(f) != 0 {
+		t.Errorf("failed steps: %v", f)
+	}
+	if past := c.now.Sub(start); past < 9*time.Minute {
+		t.Errorf("the release was Ready after %s: the scenario is not a slow one", past)
+	}
+}
+
+// A failure that may pass keeps the whole wait, and its cause is in the error.
+// The next check of the run does not install or wait again: it fails at once
+// with the same error, and passes when the release has become Ready meanwhile.
+func TestMigrationRelease_ALaterCheckDoesNotWaitAgain(t *testing.T) {
+	c := newMigrationCluster()
+	atEnd = nil
+	c.pull = pullOf(migrationKinds, pullLate)
+	run := func(check Check) (string, time.Duration, int) {
+		start, before := c.now, c.applied()
+		r := runCheck(t, "none", check, &CheckContext{RepoRoot: migrationRepo})
+		return migrationSteps(r)[check.ID()+".1"], c.now.Sub(start), c.applied() - before
+	}
+	first, waited, applied := run(migrationCopyCheck{env: c.env()})
+	if !strings.Contains(first, "not reached within 16m0s") || !strings.HasSuffix(first, pullLate) || waited != migrationReleaseWait || applied != 2 {
+		t.Fatalf("the first check: %q after %s with %d applied", first, waited, applied)
+	}
+	for _, check := range []Check{migrationLandCheck{env: c.env()}, migrationWaveCheck{env: c.env()}} {
+		if got, waited, applied := run(check); got != first || waited != 0 || applied != 0 {
+			t.Errorf("%s: %q after %s with %d applied, want at once %q", check.ID(), got, waited, applied, first)
+		}
+	}
+	c.pull = pullOf("", "")
+	if _, err := c.env().run(context.Background(), kube.Region{ID: "region-a"}, "", migrationReleaseNS, "get", resHelmRelease, migrationRelease, "-o", "json"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := run(migrationCopyCheck{env: c.env()}); got != string(Pass) {
+		t.Errorf("the release is Ready now: %q", got)
+	}
+	atEnd = nil
+}
+
+// A function test that never ends is waited for once in a run.
+func TestMigrationRelease_TheFunctionTestIsWaitedForOnce(t *testing.T) {
+	c := newMigrationCluster()
+	c.testJob = "running"
+	c.installRelease()
+	e, r, start := c.env(), kube.Region{ID: "region-a"}, c.now
+	first := e.functionTest(context.Background(), r, Evidence{})
+	waited := c.now.Sub(start)
+	second := e.functionTest(context.Background(), r, Evidence{})
+	if first == nil || second == nil || first.Error() != second.Error() || waited == 0 || c.now.Sub(start) != waited {
+		t.Errorf("first %v after %s, second %v after %s more", first, waited, second, c.now.Sub(start)-waited)
+	}
+}
+
+// What the run remembers belongs to one region, and only a state of the
+// release is remembered: after a read that failed or a run that was stopped
+// the next check waits for itself.
+func TestMigrationRelease_WhatIsRemembered(t *testing.T) {
+	c := newMigrationCluster()
+	c.pull = func(string) string { return pullLate }
+	c.put(resHelmRelease, migrationReleaseNS, obj{"metadata": obj{"name": migrationRelease, "namespace": migrationReleaseNS}})
+	e, a, b := c.env(), kube.Region{ID: "region-a"}, kube.Region{ID: "region-b"}
+	wait := func(ctx context.Context, r kube.Region) (time.Duration, error) {
+		start := c.now
+		err := e.releaseReady(ctx, r)
+		return c.now.Sub(start), err
+	}
+	c.fault = func(string) string { return "etcdserver: request timed out" }
+	if _, err := wait(context.Background(), a); err == nil || len(c.failed) != 0 {
+		t.Errorf("a read that failed: %v, remembered %v", err, c.failed)
+	}
+	c.fault = nil
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := wait(stopped, a); !errors.Is(err, context.Canceled) || len(c.failed) != 0 {
+		t.Errorf("a run that was stopped: %v, remembered %v", err, c.failed)
+	}
+	for _, r := range []kube.Region{a, b} {
+		if waited, err := wait(context.Background(), r); err == nil || waited != migrationReleaseWait {
+			t.Errorf("%s: %v after %s, want its own whole wait", r.ID, err, waited)
+		}
+	}
+	if waited, err := wait(context.Background(), a); err == nil || waited != 0 {
+		t.Errorf("region-a again: %v after %s, want at once", err, waited)
 	}
 }

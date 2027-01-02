@@ -64,6 +64,7 @@ func makeBlueprintWithActiveHotStandbyTopology(name, version, tier string, clust
 		// placementSchema.modes must allow the "active-hotstandby"
 		// placement the Application picks — without it the reconciler
 		// rejects placement BEFORE the topology fan-out runs.
+		"configSchema": anySetting(),
 		"placementSchema": map[string]interface{}{
 			"modes": []interface{}{"active-hotstandby", "single-region"},
 		},

@@ -77,7 +77,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/nemo-guardrails | bp-nemo-guardrails | bp-nemo-guardrails | unlisted | - |
 | platform/netbird | bp-netbird | bp-netbird | unlisted | - |
 | platform/network-policies | bp-network-policies | bp-network-policies | unlisted | 26 |
-| platform/notification | bp-notification | bp-notification | unlisted | - |
+| platform/notification | bp-notification | bp-notification | unlisted | 13g |
 | platform/object-bucket | bp-object-bucket | bp-object-bucket | unlisted | 63 |
 | platform/object-bucket-managed | bp-object-bucket-managed | bp-object-bucket-managed | unlisted | - |
 | platform/oidc-gate | bp-oidc-gate | bp-oidc-gate | unlisted | 13c |
@@ -115,6 +115,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/velero | bp-velero | bp-velero | unlisted | 34 |
 | platform/virtual-machine | bp-virtual-machine | bp-virtual-machine | unlisted | - |
 | platform/vllm | bp-vllm | bp-vllm | listed | 39 |
+| platform/vm-migration-kinds | bp-vm-migration-kinds | bp-vm-migration-kinds | unlisted | - |
 | platform/vpa | bp-vpa | bp-vpa | unlisted | 29 |
 | platform/wordpress-tenant | bp-wordpress-tenant | bp-wordpress-tenant | listed | - |
 | products/agenity | bp-agenity | bp-agenity | listed | - |

@@ -14,6 +14,10 @@ namespace harbor (SOVEREIGN_HARBOR_PG_HOST of slot 19), Grafana of namespace
 grafana (GF_DATABASE_HOST of grafana-database-env, slot 16c) and
 PowerDNS-Admin of namespace powerdns-admin (pda-shared-database-secret, slot
 11a), the consumers whose slot points them at an instance of this namespace;
+the Organization service of namespace org-services (app=org-organizations, its
+hourly cleanup app=org-organizations-erase-old-documents, and no other pod
+there), whose database lies on shared-pg-c where the bundled Cluster
+is off (ORGANIZATIONS_DB_HOST, decision record 0049);
 the pods of this namespace in the peer region (the replica streams from the
 primary, the dr-promoter and dr-failback probe the peer's mesh Services).
 The CNPG operator reads the status of each instance on 8000; the kubelet
@@ -42,7 +46,7 @@ whether the peer region's member streams from the writer.
 */ -}}
 {{- define "allow.shared-data.rules" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: harbor}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: grafana}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: harbor}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: grafana}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-organizations}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-organizations-erase-old-documents}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]

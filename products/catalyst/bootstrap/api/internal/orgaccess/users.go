@@ -65,7 +65,8 @@ func (a Records) UsersOf(ctx context.Context, claims *auth.Claims, t store.Tenan
 // RefusalOfUserManager is the answer to a session that may not add or remove
 // users of the Organization registered as t: 403 when its record does not name
 // the person an administrator, 503 when it could not be read. Status 0 admits
-// them. OrgScopeGuard has checked only that the person is a member.
+// them. OrgScopeGuard has checked the person's role; an agent token is checked
+// here.
 func (a Records) RefusalOfUserManager(ctx context.Context, claims *auth.Claims, t store.TenantRegistration) (status int, code, detail string) {
 	if MayManageUsers(claims, nil) {
 		return 0, "", ""

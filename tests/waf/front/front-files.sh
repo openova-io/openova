@@ -61,8 +61,8 @@ helm template vars "$REPO/platform/sovereign-tls-vars/chart" --skip-tests \
   > "$WORK/vars.yaml"
 # The two names of the Sovereign come from the Kustomization's other sources.
 yq -o=json 'select(.metadata.name == "sovereign-tls-vars") | .data + {"SOVEREIGN_FQDN": "sov.example.test", "SOVEREIGN_FQDN_DASHED": "sov-example-test"}' "$WORK/vars.yaml" > "$OUT/vars.json"
-# One Composition is run for all four packs, so the four must be one file.
-for pack in aws hetzner huawei; do
+# One Composition is run for all packs, so theirs must be one file.
+for pack in aws given-server hetzner huawei; do
   if ! cmp "$REPO/clusters/_template/providers/$pack/compositions/waf-coraza.yaml" "$REPO/clusters/_template/providers/local/compositions/waf-coraza.yaml"; then
     echo "FAIL: the Composition waf-coraza of the pack $pack is not the one of the pack local" >&2
     exit 1

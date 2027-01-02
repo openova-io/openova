@@ -28,7 +28,7 @@ func (p *Provider) ReadStorageKeys(ctx context.Context, in providers.StorageKeyI
 	if in.KeyID != id {
 		return providers.OwnKeys{}, &providers.OwnKeyError{Kind: providers.OwnKeyUnsuitable, Said: "the key named is not the one of the credentials, and no other can be read"}
 	}
-	if err := checkBackup(in.Creds); err != nil {
+	if _, err := wholeStore(in.Creds); err != nil {
 		return providers.OwnKeys{}, err
 	}
 	get := func(field string) string { return strings.TrimSpace(in.Creds.Get(field)) }

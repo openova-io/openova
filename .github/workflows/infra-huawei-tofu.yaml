@@ -22,6 +22,9 @@ on:
       # CLD-090 — the contract file, its fixtures and the shared body of
       # tests/contract.tftest.hcl.
       - 'infra/providers/_contract/**'
+      # The variables document the engine API writes, which
+      # parent_registry.tftest.hcl reads.
+      - 'products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-huawei.golden.json'
       - '.github/workflows/infra-huawei-tofu.yaml'
       - 'tools/guards/cmd/vpc-cidr-overlap/**'
       - 'tools/guards/internal/huaweitestjobs/**'
@@ -35,6 +38,9 @@ on:
       # CLD-090 — the contract file, its fixtures and the shared body of
       # tests/contract.tftest.hcl.
       - 'infra/providers/_contract/**'
+      # The variables document the engine API writes, which
+      # parent_registry.tftest.hcl reads.
+      - 'products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-huawei.golden.json'
       - '.github/workflows/infra-huawei-tofu.yaml'
       - 'scripts/check-tofu-flux-envsubst.sh'
       - 'tools/guards/cmd/vpc-cidr-overlap/**'

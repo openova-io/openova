@@ -41,6 +41,8 @@ name: Test — Provisioning Service (Go)
 #     the service's reads against
 #   platform/nats-jetstream/chart/values.yaml  the version of the broker that
 #     the outbox tests run (the step that builds it below)
+#   clusters/_template/sovereign-region/observability/provisioning-outbox.yaml
+#     the alert whose series and threshold handlers/outbox_age_test.go holds
 on:
   push:
     paths:
@@ -51,6 +53,7 @@ on:
       - 'core/controllers/organization/internal/gitops/manifests.go'
       - 'core/controllers/organization/internal/gitops/region_local.go'
       - 'platform/nats-jetstream/chart/values.yaml'
+      - 'clusters/_template/sovereign-region/observability/provisioning-outbox.yaml'
       - '.github/workflows/test-provisioning-service.yaml'
     branches: [main]
   pull_request:
@@ -63,6 +66,7 @@ on:
       - 'core/controllers/organization/internal/gitops/manifests.go'
       - 'core/controllers/organization/internal/gitops/region_local.go'
       - 'platform/nats-jetstream/chart/values.yaml'
+      - 'clusters/_template/sovereign-region/observability/provisioning-outbox.yaml'
       - '.github/workflows/test-provisioning-service.yaml'
   workflow_dispatch:
 

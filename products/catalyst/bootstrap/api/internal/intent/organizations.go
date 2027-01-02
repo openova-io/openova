@@ -228,14 +228,8 @@ func DeleteOrganization(ctx context.Context, d Deps, slug string, author gitwrit
 		return Outcome{}, fmt.Errorf("%w: DeleteOrganization needs a name", ErrInvalid)
 	}
 	scope, path := gitwrite.FleetIntent(d.FQDN), OrganizationPath(d.FQDN, slug)
-	if live := d.Cache.Get(d.ClusterID, "organization", "", slug); live != nil && live.GetDeletionTimestamp() == nil {
-		_, _, err := d.Git.Read(ctx, scope, OfferRepo, path)
-		if errors.Is(err, gitwrite.ErrNotFound) {
-			_, err = adoptOrganizations(ctx, d, []*unstructured.Unstructured{live}, true)
-		}
-		if err != nil {
-			return Outcome{}, err
-		}
+	if err := adoptWithoutFile(ctx, d, slug); err != nil {
+		return Outcome{}, err
 	}
 	envs, err := organizationEnvironmentTargets(ctx, d, slug)
 	if err != nil {

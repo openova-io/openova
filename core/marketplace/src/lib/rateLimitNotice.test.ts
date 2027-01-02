@@ -185,7 +185,9 @@ describe('a throttled voucher preview does not masquerade as an invalid code', (
 
   it('a usable code carries the code as billing stores it and its worth in baisa', async () => {
     mockFetch(res(200, JSON.stringify({ code: 'WELCOME-25', credit_omr: 25, description: '', active: true, accepting_redemptions: true })));
-    await expect(redeemVoucherPreview('welcome-25')).resolves.toEqual({ kind: 'usable', code: 'WELCOME-25', creditBaisa: 25_000 });
+    await expect(redeemVoucherPreview('welcome-25')).resolves.toEqual({ kind: 'usable', code: 'WELCOME-25', creditBaisa: 25_000, currency: 'OMR' });
+    mockFetch(res(200, JSON.stringify({ code: 'DOLLARS', credit_omr: 25, currency: 'USD', description: '', active: true, accepting_redemptions: true })));
+    await expect(redeemVoucherPreview('DOLLARS')).resolves.toMatchObject({ currency: 'USD' });
   });
 });
 

@@ -101,7 +101,9 @@ type idVault struct {
 }
 
 func (v *idVault) Seal(ctx context.Context, id string, sealed []byte) error {
-	v.seen(id)
+	if !strings.HasSuffix(id, "-state") { // the key of a folder's state is an entry of its own
+		v.seen(id)
+	}
 	return v.memVault.Seal(ctx, id, sealed)
 }
 
@@ -328,7 +330,13 @@ func (in *twoCloudInstall) killedInTheMiddle(t *testing.T, during string) (id st
 		return false
 	})
 	storeDir, work, vault := filepath.Join(in.dir, "store-2"), filepath.Join(in.dir, "work-2"), in.vault.clone()
-	if err := errors.Join(os.CopyFS(storeDir, os.DirFS(in.storeDir)), os.CopyFS(work, os.DirFS(in.work))); err != nil {
+	// The first program still writes its record: its temporary file can be renamed in the middle of a copy.
+	var notCopied error
+	inAMinute(t, "a whole copy of the store", func() bool {
+		notCopied = errors.Join(os.RemoveAll(storeDir), os.CopyFS(storeDir, os.DirFS(in.storeDir)))
+		return !errors.Is(notCopied, os.ErrNotExist)
+	})
+	if err := errors.Join(notCopied, os.CopyFS(work, os.DirFS(in.work))); err != nil {
 		t.Fatal(err)
 	}
 	in.flag(t, "cut", "")
@@ -348,10 +356,15 @@ func wantKeys(t *testing.T, dep *Deployment, built ...string) {
 	for _, cloud := range built {
 		want[cloud] = own[cloud]
 	}
-	calls := s5Calls("variables")
+	calls := slices.DeleteFunc(s5Calls("variables"), func(c s5Call) bool { return c.DepID == "" }) // one without an installation asks for names only
 	for _, c := range calls {
+		if used := accessOf(c); used != own[c.Provider] {
+			t.Errorf("%s was run with %q", c.Provider, used)
+		}
 		got[c.Provider] = accessOf(c)
 	}
+	// A cloud that an earlier run built is asked too, for its outputs are read.
+	maps.DeleteFunc(got, func(cloud, _ string) bool { return !slices.Contains(built, cloud) })
 	if !maps.Equal(got, want) {
 		t.Errorf("the clouds were built with %v, want %v", got, want)
 	}
@@ -489,10 +502,14 @@ func TestRetryOfTwoClouds_AfterARestartHasTheKeysOfTheCreate(t *testing.T) {
 		t.Errorf("a refused retry left status %q and %d calls", status, len(s5Calls("variables")))
 	}
 	in.vault.setSilent(false)
+	before := len(in.applied(t))
 	if rr, _ = postRetryPhase(t, second, got.ID, "tofu-apply"); rr.Code != http.StatusOK {
 		t.Fatalf("the retry answered %d: %s", rr.Code, rr.Body)
 	}
 	waitForGoroutine(t, second, got.ID)
+	if again := in.applied(t)[before:]; !slices.Equal(again, []string{got.ID + "~r1"}) {
+		t.Errorf("the retry built %v, want the second cloud alone", again)
+	}
 	wantKeys(t, dep, s5B)
 	if in.vault.entry(got.ID) == "" || !markIn(t, recordText(t, in.storeDir, got.ID)) {
 		t.Error("the retry did not keep the keys for the next try")

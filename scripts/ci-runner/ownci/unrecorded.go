@@ -29,7 +29,27 @@ import (
 // end of the run knows by it what is not in the ledger, also when the mark itself was refused.
 const unrecorded = "unrecorded"
 
-func markContext(workflow string) string { return "ownci ledger (" + workflow + ")" }
+func markContext(workflow string) string { return ledgerMark + " (" + workflow + ")" }
+
+// The runner's own marks: what it writes about the head itself and not as the result of a job.
+const (
+	ledgerMark = "ownci ledger"
+	leakMark   = "ownci secret-leak" // leak-check.sh
+)
+
+// markLike is the mark that the name of a job begins like; "" when it begins like none. A job of such a
+// name would write over the mark: its green would end a leak that was found. GitHub holds two contexts
+// that differ in upper and lower case for one. Of a name with an expression only the text before it is
+// known here; where that is the beginning of a mark, the values may complete it.
+func markLike(name string) string {
+	fixed, _, open := strings.Cut(strings.ToLower(name), "${{")
+	for _, m := range []string{ledgerMark, leakMark} {
+		if strings.HasPrefix(fixed, m) || open && strings.HasPrefix(m, fixed) {
+			return m
+		}
+	}
+	return ""
+}
 
 // mark posts that a try of the workflow reports without the ledger. It looks at the commit at every
 // such report: the end of a newer run may have ended the mark while this one works, and this one may

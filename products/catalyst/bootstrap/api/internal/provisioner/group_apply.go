@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
@@ -208,11 +207,13 @@ func (p *Provisioner) groupRequests(req Request, groups []ProviderGroup) ([]Requ
 		if err != nil {
 			return nil, fmt.Errorf("provider group %d (%s): %w", i, g.Provider, err)
 		}
-		for key, value := range p.OperatorCredentials[providerName(g.Provider)] {
-			if strings.TrimSpace(sub.Credential(key)) == "" {
-				sub.SetCredential(key, value)
-			}
+		access := p.OperatorCredentials[providerName(g.Provider)]
+		if account := req.CloudAccount(g.Provider); account != "" && p.OperatorCredentials != nil {
+			access, _ = OperatorAccess(g.Provider, account) // never the account without a name; what lacks is refused by the adapter
+		} else if account != "" {
+			access = nil
 		}
+		sub.Credentials, _ = filledFrom(sub.Credentials, access)
 		if len(sub.Regions) > 0 {
 			first := sub.Regions[0]
 			sub.Region = first.CloudRegion
@@ -352,6 +353,11 @@ func (p *Provisioner) provisionGroups(ctx context.Context, req Request, groups [
 // outputs are read from its state.
 func (p *Provisioner) applyGroup(ctx context.Context, subs []Request, registries []string, i int, g ProviderGroup, dir string, whole groupPlace, emit func(string, string, string)) (*tofuOutputs, []providers.StateImport, error) {
 	sub := subs[i]
+	ctx, done, err := p.keyedRun(ctx, sub, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer done()
 	if groupApplied(dir, sub) {
 		emit("provider-group", "info", fmt.Sprintf("%s was applied by an earlier run: reading its outputs", groupName(i, sub)))
 		out, err := p.readOutputs(ctx, dir)
@@ -377,6 +383,9 @@ func (p *Provisioner) applyGroup(ctx context.Context, subs []Request, registries
 	place.positions, place.peers = g.RegionIdx, peers
 	if err := writeVariables(dir, sub, &place); err != nil {
 		return nil, nil, fmt.Errorf("write tfvars: %w", err)
+	}
+	if err := writeAccessPrints(dir, sub, keysOfRun(ctx).vars); err != nil {
+		return nil, nil, fmt.Errorf("write %s: %w", accessFile, err)
 	}
 	inState, preCreated, err := p.preflightDir(ctx, sub, dir, emit)
 	if err != nil {
@@ -408,6 +417,11 @@ func (p *Provisioner) applyPeerRules(ctx context.Context, subs []Request, regist
 	if err != nil {
 		return err
 	}
+	ctx, done, err := p.keyedRun(ctx, subs[i], dir)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if err := setVariable(dir, "peer_registry_json", peers); err != nil {
 		return fmt.Errorf("write tfvars: %w", err)
 	}

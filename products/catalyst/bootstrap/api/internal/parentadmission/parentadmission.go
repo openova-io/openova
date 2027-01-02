@@ -13,6 +13,7 @@
 package parentadmission
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -135,8 +137,8 @@ type Parent struct {
 // Create decides on a create, or on a Phase-0 retry of the stored request.
 // It runs before any credential is filled in.
 func Create(sovereignAdmin bool, p Parent, req *provisioner.Request) *Refusal {
-	if sovereignAdmin {
-		return nil
+	if ref := namedAccounts(sovereignAdmin, req); ref != nil || sovereignAdmin {
+		return ref
 	}
 	pool := req.SovereignDomainMode == "pool"
 	in := Input{
@@ -152,7 +154,7 @@ func Create(sovereignAdmin bool, p Parent, req *provisioner.Request) *Refusal {
 	}
 	for i, g := range provisioner.ProviderGroups(req) {
 		brought, _ := req.CredentialsFor(g.Provider)
-		needs, ref := cloudNeeds(i, g.Provider, brought)
+		needs, ref := cloudNeeds(i, g.Provider, "", brought)
 		if ref != nil {
 			return ref
 		}
@@ -174,7 +176,7 @@ func Wipe(sovereignAdmin bool, calls []providergroup.Call) *Refusal {
 		if c.Err != nil {
 			continue
 		}
-		needs, ref := cloudNeeds(i, c.Provider(), c.Creds)
+		needs, ref := cloudNeeds(i, c.Provider(), c.Request.CloudAccount(c.Provider()), c.Creds)
 		if ref != nil {
 			return ref
 		}
@@ -187,15 +189,46 @@ func Wipe(sovereignAdmin bool, calls []providergroup.Call) *Refusal {
 	return Decide(in)
 }
 
-// cloudNeeds lists the operator's keys of group i's provider; the settings of
-// the cloud calls open nothing and are not among them. A key file that cannot
-// be read refuses the request: what the parent holds is then unknown.
-func cloudNeeds(i int, provider string, brought map[string]string) ([]Need, *Refusal) {
-	operator, err := provisioner.OperatorCredentials(provider)
-	if err != nil {
-		return nil, &Refusal{Status: http.StatusInternalServerError, Body: map[string]any{
-			"error": "operator-credentials-unreadable", "message": err.Error(),
+// namedAccounts refuses a request that names an account of the parent, a name
+// that the parent does not hold included, before anything is made (CLD-603).
+// Anybody but a sovereign-admin gets one answer, whether the account is there
+// or not.
+func namedAccounts(sovereignAdmin bool, req *provisioner.Request) *Refusal {
+	if len(req.CloudAccounts) == 0 {
+		return nil
+	}
+	if !sovereignAdmin {
+		return &Refusal{Status: http.StatusForbidden, Missing: []string{"cloudAccounts"}, Body: map[string]any{
+			"error": "credentials-required", "missing": []string{"cloudAccounts"},
+			"message": "only a sovereign-admin may name an account of this installation: send your own credentials",
 		}}
+	}
+	err := provisioner.CheckNamedAccounts(req)
+	var fe *providers.FieldError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &fe):
+		return &Refusal{Status: http.StatusBadRequest, Body: map[string]any{"error": "invalid-field", "field": fe.Field, "message": fe.Message}}
+	}
+	return unreadable(err)
+}
+
+func unreadable(err error) *Refusal {
+	return &Refusal{Status: http.StatusInternalServerError, Body: map[string]any{
+		"error": "operator-credentials-unreadable", "message": err.Error(),
+	}}
+}
+
+// cloudNeeds lists the operator's keys of group i's provider, in the account
+// that the record names; the settings of
+// the cloud calls open nothing and are not among them. A key file that cannot
+// be read refuses the request: what the parent holds is then unknown. Of an
+// account that is no longer mounted the parent holds nothing.
+func cloudNeeds(i int, provider, account string, brought map[string]string) ([]Need, *Refusal) {
+	operator, err := provisioner.OperatorAccess(provider, account)
+	if err != nil && !errors.Is(err, provisioner.ErrAccountNotMounted) {
+		return nil, unreadable(err)
 	}
 	var needs []Need
 	for _, key := range slices.Sorted(maps.Keys(operator)) {

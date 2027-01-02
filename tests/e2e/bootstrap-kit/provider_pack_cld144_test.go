@@ -205,8 +205,8 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	tree := ppRead(t)
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
-		"aws":          {"ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-aws-ebs-csi", "HelmRelease flux-system/bp-cluster-autoscaler-aws", "HelmRepository flux-system/bp-aws-ebs-csi", "HelmRepository flux-system/bp-cluster-autoscaler-aws"},
-		"given-server": {"HelmRelease flux-system/lvm-localpv", "HelmRepository flux-system/bp-lvm-localpv"},
+		"aws":          {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-aws-ebs-csi", "HelmRelease flux-system/bp-cluster-autoscaler-aws", "HelmRepository flux-system/bp-aws-ebs-csi", "HelmRepository flux-system/bp-cluster-autoscaler-aws"},
+		"given-server": {"ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/lvm-localpv", "HelmRepository flux-system/bp-lvm-localpv"},
 		"hetzner":      {"ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi", "HelmRepository flux-system/bp-hcloud-ccm", "HelmRepository flux-system/bp-hcloud-csi"},
 		"huawei":       {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-bp-system-upgrade-controller", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi", "HelmRepository flux-system/bp-huawei-cloud-controller", "HelmRepository flux-system/bp-huawei-evs-csi"},
 		"local":        {"ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-vm-migration"},
@@ -239,14 +239,14 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 // of its default, which does not exist; a path that is not an overlay has no
 // component overlay-check, or is that component. The parent of the overlays
 // fails before the component is read: several packs hold the ConfigMap
-// provider-values-bp-machine-operations.
+// provider-values-bp-system-upgrade-controller.
 func TestProviderPack_FailsClosed(t *testing.T) {
 	tree := ppRead(t)
 	spec, components := ppPackSpec(t)
 	cases := map[string]struct{ value, want string }{
 		"the key empty or unset":      {"", "PROVIDER_OVERLAY_PATH-is-empty"},
 		"the kit":                     {"./" + ppKit, "overlay-check"},
-		"the parent of the overlays":  {"./" + ppProviders, "already registered id: ConfigMap.v1.[noGrp]/provider-values-bp-machine-operations"},
+		"the parent of the overlays":  {"./" + ppProviders, "already registered id: ConfigMap.v1.[noGrp]/provider-values-bp-system-upgrade-controller"},
 		"a root folder of an overlay": {"./" + ppProviders + "/hetzner/root/primary", "overlay-check"},
 		"the kit of the local pack":   {"./" + ppProviders + "/local/kit", "overlay-check"},
 		"the mark of an overlay":      {"./" + ppProviders + "/hetzner/overlay-check", "overlay-check"},

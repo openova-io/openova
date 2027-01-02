@@ -76,13 +76,15 @@ func TestNormalize(t *testing.T) {
 		{"a Pods' range over the server", map[string]string{fieldPodCIDR: "203.0.0.0/16"}, nil, "credentials." + fieldPodCIDR},
 		{"a Pods' range over the Services", map[string]string{fieldPodCIDR: "10.96.0.0/12"}, nil, "credentials." + fieldPodCIDR},
 		{"a Services' range the kit does not open", map[string]string{fieldServiceCIDR: "10.40.0.0/16"}, nil, "credentials." + fieldServiceCIDR},
-		{"no store outside the server", map[string]string{fieldEndpoint: "", fieldRegion: "", fieldBucket: "", fieldAccessKey: "", fieldSecretKey: ""}, nil, "credentials." + fieldEndpoint},
+		{"no store outside the server", noStore, nil, ""},
 		{"a store without its address", map[string]string{fieldEndpoint: " "}, nil, "credentials." + fieldEndpoint},
 		{"a store without its region", map[string]string{fieldRegion: ""}, nil, "credentials." + fieldRegion},
 		{"a store without its bucket", map[string]string{fieldBucket: ""}, nil, "credentials." + fieldBucket},
 		{"a store without its access key", map[string]string{fieldAccessKey: ""}, nil, "credentials." + fieldAccessKey},
 		{"a store without its secret key", map[string]string{fieldSecretKey: ""}, nil, "credentials." + fieldSecretKey},
 		{"a store without encryption", map[string]string{fieldEndpoint: "http://s3.example.test"}, nil, "credentials." + fieldEndpoint},
+		{"the server as its own store", map[string]string{fieldEndpoint: "https://203.0.113.7"}, nil, "credentials." + fieldEndpoint},
+		{"the Sovereign as its own store", map[string]string{fieldEndpoint: "https://s3.sov.example.test"}, func(s *providers.ProvisionSpec) { s.SovereignFQDN = "sov.example.test" }, "credentials." + fieldEndpoint},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -402,6 +404,9 @@ func TestWipe(t *testing.T) {
 			if got := len(m.actions()) == 1; got != c.removes || out.VerifiedZeroOrphans != c.clean || (len(out.Errors) == 0) != c.clean {
 				t.Fatalf("actions %v, result %+v", m.actions(), out)
 			}
+			if (len(out.KindsRead) == 1) != c.clean || (len(out.KindsNotRead) == 1) == c.clean || out.NotEmpty == c.clean {
+				t.Fatalf("read %v, not read %v, not empty %v", out.KindsRead, out.KindsNotRead, out.NotEmpty)
+			}
 			if c.removes && !strings.HasSuffix(strings.Join(m.commands(), "\n")+"\n", "firstboot machine-remove --installation="+testID+"\n") && m.hasProgram {
 				t.Fatalf("commands: %v", m.commands())
 			}
@@ -557,7 +562,7 @@ func TestTheEngineTakesTheRequest(t *testing.T) {
 // TestRegistered: the API lists the pack.
 func TestRegistered(t *testing.T) {
 	p, err := providers.Get(Name)
-	if err != nil || p.Name() != Name || New().RegionLabel("home", "") != "given-server-home-rtz-prod" {
+	if err != nil || p.Name() != Name || New().RegionLabel("home", "") != "gs-home-rtz-prod" {
 		t.Fatalf("Get = %v, %v", p, err)
 	}
 	if profile := packProfile(t); profile.Metadata.Name != Name {

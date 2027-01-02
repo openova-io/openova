@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -351,11 +352,7 @@ func (o *LockedOrganization) FailDeletion(ctx context.Context, id, sentence stri
 		return false, err
 	}
 	failed, err := o.update(ctx, statusFilter(id, "deleted"), func(*Tenant) bson.D {
-		return bson.D{{Key: "$set", Value: bson.D{
-			{Key: "status", Value: "deletion_failed"},
-			{Key: "status_message", Value: sentence},
-			{Key: "updated_at", Value: time.Now().UTC()},
-		}}}
+		return deletionFailedUpdate(sentence, time.Now().UTC())
 	})
 	if err != nil {
 		return false, fmt.Errorf("store: fail deletion of tenant %s: %w", id, err)
@@ -499,8 +496,7 @@ func (o *LockedOrganization) LaunchTenant(ctx context.Context, id, from, to, run
 		if mark == "" && cur.LaunchGivenUp {
 			mark = NewLaunchRun(now)
 		}
-		update := withLaunchRequest(launchUpdate(c, to, now), c, cur)
-		return toAnnounce(withLaunchRun(update, mark), cur, now)
+		return launchedUpdate(cur, to, mark, c, now)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("store: launch tenant %s (%s to %s): %w", id, from, to, err)
@@ -531,13 +527,7 @@ func (o *LockedOrganization) EndLaunch(ctx context.Context, id, from, run, to, r
 		return false, err
 	}
 	ended, err := o.update(ctx, endLaunchFilter(id, from, run), func(cur *Tenant) bson.D {
-		update := withField(endLaunchUpdate(to, reason, time.Now().UTC()), "$unset", "announce_by", "")
-		if reason == "" || cur.AnnounceBy == nil {
-			// The launch came to its end. One that is taken back before its
-			// announcement still needs its new workflow.
-			update = withField(update, "$unset", "launch_given_up", "")
-		}
-		return update
+		return endedUpdate(cur, to, reason, time.Now().UTC())
 	})
 	if err != nil {
 		return false, fmt.Errorf("store: end the launch of tenant %s (%s to %s): %w", id, from, to, err)
@@ -857,7 +847,7 @@ func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenan
 		{Key: "_id", Value: bson.D{{Key: "$in", Value: tenantIDs}}},
 		{Key: "status", Value: bson.D{{Key: "$ne", Value: "deleted"}}},
 	}
-	opts := options.Find().SetSort(bson.D{{Key: "name", Value: 1}})
+	opts := options.Find().SetSort(bson.D{{Key: "name", Value: 1}, {Key: "_id", Value: 1}})
 	tenants, err := findAll[Tenant](ctx, s.tenants(), filter, opts)
 	if err != nil {
 		return nil, fmt.Errorf("store: list tenants by owner: %w", err)
@@ -1002,44 +992,140 @@ func (o *LockedOrganization) AddMember(ctx context.Context, m *Member) error {
 	return nil
 }
 
-// ListMembers returns all members for a tenant.
+// oldestFirst is the order of member rows. Without it the document database
+// answers in the order of its disk, which changes when the space of a deleted
+// row is used again.
+func oldestFirst() *options.FindOptionsBuilder {
+	return options.Find().SetSort(bson.D{{Key: "joined_at", Value: 1}, {Key: "_id", Value: 1}})
+}
+
+// newestFirst is oldestFirst from its other end.
+func newestFirst() *options.FindOptionsBuilder {
+	return options.Find().SetSort(bson.D{{Key: "joined_at", Value: -1}, {Key: "_id", Value: -1}})
+}
+
+// ListMembers returns all members for a tenant, the oldest first.
 func (s *Store) ListMembers(ctx context.Context, tenantID string) ([]Member, error) {
-	members, err := findAll[Member](ctx, s.members(), bson.D{{Key: "tenant_id", Value: tenantID}})
+	members, err := findAll[Member](ctx, s.members(), bson.D{{Key: "tenant_id", Value: tenantID}}, oldestFirst())
 	if err != nil {
 		return nil, fmt.Errorf("store: list members for %s: %w", tenantID, err)
 	}
 	return members, nil
 }
 
-// RemoveMember removes a member by tenant ID and user ID.
-func (s *Store) RemoveMember(ctx context.Context, tenantID, userID string) error {
+// SetMemberRole gives the row its role and the address in the form the
+// Organization's record has.
+func (s *Store) SetMemberRole(ctx context.Context, tenantID, memberID, email, role string) error {
 	o, err := s.LockOrganization(ctx, tenantID)
 	if err != nil {
 		return err
 	}
 	defer o.Release()
-	return o.RemoveMember(ctx, tenantID, userID)
+	return o.SetMemberRole(ctx, tenantID, memberID, email, role)
 }
 
-// RemoveMember is Store.RemoveMember under the held lock.
-func (o *LockedOrganization) RemoveMember(ctx context.Context, tenantID, userID string) error {
+// SetMemberRole is Store.SetMemberRole under the held lock.
+func (o *LockedOrganization) SetMemberRole(ctx context.Context, tenantID, memberID, email, role string) error {
 	if err := o.holds(tenantID); err != nil {
 		return err
 	}
-	filter := bson.D{
-		{Key: "tenant_id", Value: tenantID},
-		{Key: "user_id", Value: userID},
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	res, err := o.store.members().UpdateOne(ctx, memberFilter(tenantID, memberID), memberRoleUpdate(email, role))
+	if err != nil {
+		return fmt.Errorf("store: set role of member %s: %w", memberID, err)
+	}
+	if res.MatchedCount == 0 {
+		return fmt.Errorf("store: member %s not found", memberID)
+	}
+	return nil
+}
+
+func memberFilter(tenantID, memberID string) bson.D {
+	return bson.D{{Key: "_id", Value: memberID}, {Key: "tenant_id", Value: tenantID}}
+}
+
+func memberRoleUpdate(email, role string) bson.D {
+	return bson.D{{Key: "$set", Value: bson.D{{Key: "email", Value: email}, {Key: "role", Value: role}}}}
+}
+
+// RemoveMemberByID removes one row of a tenant. A row that is gone is no error.
+func (s *Store) RemoveMemberByID(ctx context.Context, tenantID, memberID string) error {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.RemoveMemberByID(ctx, tenantID, memberID)
+}
+
+// RemoveMemberByID is Store.RemoveMemberByID under the held lock.
+func (o *LockedOrganization) RemoveMemberByID(ctx context.Context, tenantID, memberID string) error {
+	if err := o.holds(tenantID); err != nil {
+		return err
 	}
 	ctx, cancel := detached(ctx)
 	defer cancel()
-	res, err := o.store.members().DeleteOne(ctx, filter)
-	if err != nil {
-		return fmt.Errorf("store: remove member %s from %s: %w", userID, tenantID, err)
-	}
-	if res.DeletedCount == 0 {
-		return fmt.Errorf("store: member %s not found in tenant %s", userID, tenantID)
+	if _, err := o.store.members().DeleteOne(ctx, memberFilter(tenantID, memberID)); err != nil {
+		return fmt.Errorf("store: remove member %s from %s: %w", memberID, tenantID, err)
 	}
 	return nil
+}
+
+// InvitationsOf returns the rows written for an address whose person has not
+// signed in yet, the newest first. The address is compared as it stands. An
+// earlier release wrote a row for each invitation, so an Organization can have
+// several for one address: the person gets the role of the first, which is the
+// last one an administrator gave.
+func (s *Store) InvitationsOf(ctx context.Context, email string) ([]Member, error) {
+	if email == "" {
+		return nil, nil
+	}
+	members, err := findAll[Member](ctx, s.members(), invitationsFilter(email), newestFirst())
+	if err != nil {
+		return nil, fmt.Errorf("store: list invitations: %w", err)
+	}
+	return members, nil
+}
+
+func invitationsFilter(email string) bson.D {
+	return bson.D{{Key: "email", Value: email}, {Key: "user_id", Value: ""}}
+}
+
+// BindInvitation gives an invitation of a tenant to the person who signed in
+// with its address. One that is already bound stays with its person, and one
+// that was withdrawn is not written again. A person who is in the Organization
+// already keeps that row: the tables take a person once, and the move would
+// have to choose between the two (move_copy.go).
+func (s *Store) BindInvitation(ctx context.Context, tenantID, memberID, userID string) error {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.BindInvitation(ctx, tenantID, memberID, userID)
+}
+
+// BindInvitation is Store.BindInvitation under the held lock.
+func (o *LockedOrganization) BindInvitation(ctx context.Context, tenantID, memberID, userID string) error {
+	if err := o.holds(tenantID); err != nil {
+		return err
+	}
+	role, err := o.GetMemberRole(ctx, tenantID, userID)
+	if err != nil || role != "" {
+		return err
+	}
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	update := bson.D{{Key: "$set", Value: bson.D{{Key: "user_id", Value: userID}}}}
+	if _, err := o.store.members().UpdateOne(ctx, bindFilter(tenantID, memberID), update); err != nil {
+		return fmt.Errorf("store: bind invitation %s: %w", memberID, err)
+	}
+	return nil
+}
+
+func bindFilter(tenantID, memberID string) bson.D {
+	return append(memberFilter(tenantID, memberID), bson.E{Key: "user_id", Value: ""})
 }
 
 // DeleteMembersByTenant removes every member row whose tenant_id matches.
@@ -1112,18 +1198,20 @@ func (o *LockedOrganization) deleteMembersWithoutTenant(ctx context.Context, ten
 	return res.DeletedCount, true, nil
 }
 
-// GetMemberRole returns the role for a user in a tenant, or empty string if not a member.
+// GetMemberRole returns the role for a user in a tenant, or empty string if not
+// a member. An older record can have two rows of one person: the answer is the
+// role of the row that the move keeps.
 func (s *Store) GetMemberRole(ctx context.Context, tenantID, userID string) (string, error) {
 	filter := bson.D{
 		{Key: "tenant_id", Value: tenantID},
 		{Key: "user_id", Value: userID},
 	}
-	m, err := findOne[Member](ctx, s.members(), filter)
+	rows, err := findAll[Member](ctx, s.members(), filter)
 	if err != nil {
 		return "", fmt.Errorf("store: get member role: %w", err)
 	}
-	if m == nil {
+	if len(rows) == 0 {
 		return "", nil
 	}
-	return m.Role, nil
+	return slices.MinFunc(rows, keptFirst).Role, nil
 }

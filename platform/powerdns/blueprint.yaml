@@ -11,6 +11,106 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      postgres:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          cluster:
+            type: object
+            properties:
+              instances:
+                type: integer
+      api:
+        type: object
+        properties:
+          host:
+            type: string
+          uiRedirectHost:
+            type: string
+          gateway:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+      dnsdist:
+        type: object
+        properties:
+          hostPortMode:
+            type: boolean
+          edgeNodesOnly:
+            type: boolean
+      anycast:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      zones:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            role:
+              type: string
+      delegatedZone:
+        type: object
+        properties:
+          issuer:
+            type: string
+          name:
+            type: string
+          lbIP:
+            type: string
+          consoleLBIP:
+            type: string
+          registryPerRegion:
+            type: boolean
+      regions:
+        type: object
+        properties:
+          role:
+            type: string
+          json:
+            type: string
+          self:
+            type: string
+          writer:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region

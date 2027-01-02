@@ -23,6 +23,11 @@ spec:
   configSchema:
     type: object
     properties:
+      cloudnative-pg:
+        type: object
+        properties:
+          replicaCount:
+            type: integer
       instances:
         type: integer
         default: 3

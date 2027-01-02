@@ -265,6 +265,25 @@ can be chosen, each as a file and its SHA-256. `secrets` takes the two credentia
 Any other name or value fails the render, so no setting goes past this table and no credential stands there in
 clear text: one of a provider is named under `vendors` and reaches the pod as a mounted file.
 
+## Real money
+
+**One value says that the money is real: `settings.SOLANA_CLUSTER` is `mainnet-beta`.** `VENDORS_LIVE` is
+refused with the other network, so it cannot say it alone. The render then stops, bound or not, and names what
+is missing, unless all of this is in place. No value turns one of these rules off:
+
+| In place | The render refuses |
+|---|---|
+| The network rules | `networkPolicy.enabled` off; in `gatewayEntities` anything but `ingress`; in `stores` an entry that is not one namespace, named by its label `kubernetes.io/metadata.name` |
+| The refusal of all other traffic | `networkPolicy.denyOthers` off |
+| The check of the persons | `services.compliance` off or without a pod; no entry of `vendors` that opens the host of its sanctions list; `claim`, `offramp` or `wallet` without `compliance` in `calls` or without its `COMPLIANCE_SERVICE_TOKEN` |
+| No claim link, see [Claim links](#claim-links) | `claimLinks` other than `closed`; the address of the escrow |
+| No payout, see [Cache](#cache) | `services.offramp` on |
+| An app that is new enough | `MIN_APP_BUILD_IOS` or `MIN_APP_BUILD_ANDROID` empty |
+| No way in for a test | `testPhones` on; the payment gateway for other products on |
+
+The chart sees what is ordered and not whether it works: whether the rules close and the list of sanctions is
+the right one, `helm test` and a look at `compliance` have to show.
+
 ## Claim links
 
 A claim link sends money to somebody who is not on Ping: a program on the chain keeps it until the link is
@@ -287,6 +306,9 @@ money are paid out with every word. It is no part of an order, and neither is th
   before `ab92c2c6` have the address on the test network built in and open them in any case.
 - **From `wallet` on there is no way back** to a chart, values or images from before, nor to a network without
   the address: a link that holds money could not be paid out.
+- **On the main network the render refuses `wallet`, `open` and the address of the program.** A claim stands in
+  the cache and nowhere else ([Cache](#cache)): one that is lost there leaves real money on the chain that
+  nobody can claim. No value lifts this, only a chart that keeps claims in a database.
 
 `TRUSTED_PROXY_HOPS` is `"0"` and takes nothing else: no `X-Forwarded-For` is believed. The balancer in
 front of the gateway passes its own address on, not that of the caller, so everybody behind the gateway
@@ -423,8 +445,12 @@ One template makes every Deployment and its Service from `services` on top of `s
 `services.<name>.enabled: false` takes a service away with its public paths and its address at the
 services that call it. `auth` cannot go while one of the seven that check a sign-in is on.
 
-To add a service: an entry under `services` with its `calls` and `secrets`, a line under `routes` if
-it is public, and the tables of [chart/tests/render.sh](chart/tests/render.sh).
+`services` takes the seventeen services of Ping and no other name: the render refuses an unknown one, so no
+order and no values file runs a program that the rules and tests of this chart do not know.
+
+To add a service is a change of the chart: its name in `ping.names` and in
+[values.schema.json](chart/values.schema.json), an entry under `services` with its `calls` and `secrets`, a
+line under `routes` if it is public, and the tables of [chart/tests/render.sh](chart/tests/render.sh).
 
 ## Payments for other products
 
@@ -497,7 +523,8 @@ the old one. A host inside the cluster is refused in both, by the last word of i
 
 **An install on a cluster that does not serve `CiliumNetworkPolicy` is refused.** No other rule can name a
 host, or open the API of the cluster for a few pods alone. A render without a cluster contains every rule.
-`networkPolicy.enabled: false` takes all of them away, for a cluster whose rules somebody else writes.
+`networkPolicy.enabled: false` takes all of them away, for a cluster whose rules somebody else writes. On the
+main network it is refused, and so is `denyOthers: false` ([Real money](#real-money)).
 
 ## Jobs
 
@@ -526,7 +553,8 @@ reads the answer: no shell, no program of ours, no secret on a command line.
 
 With `functionTest.enabled`, `helm test` starts one Job. It runs its Pod again until the test passes, for
 seven days at the most, and stays until the next test. The Pod waits until `auth`, `claim`, `ledger`,
-`transfer` and `user` say that they reach their stores. Then it asks the `user` service for a phone
+`transfer` and `user` say that they reach their stores, and `offramp` while the payout service is on: that
+is its database, the fourth binding. Then it asks the `user` service for a phone
 number nobody has: without the internal secret it must be refused, with it the answer must be
 "nobody". So a wrong secret, a database that is away or a missing table is found. The test writes
 nothing and needs no internet, so it says nothing about Solana or a provider.

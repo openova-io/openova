@@ -51,6 +51,35 @@ spec:
   owner:
     team: ai-platform
     contact: ai-platform@openova.io
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      secondary:
+        type: boolean
+      generatedSecrets:
+        type: object
+        properties:
+          model-credential:
+            type: object
+            properties:
+              delivery:
+                type: string
+              epoch:
+                type: integer
+              serviceAccount:
+                type: string
+              sharedAcrossRegions:
+                type: boolean
+              key:
+                type: string
+              placeholder:
+                type: boolean
   placementSchema:
     modes: [single-region]
     default: single-region

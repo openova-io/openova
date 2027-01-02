@@ -33,10 +33,22 @@ export function mayHaveLanded(e: unknown): boolean {
   return status === 0 || status >= 500;
 }
 
+const SESSION_ENDED = 'Your session has ended. Please sign in again.';
+
+/** The tenant service's own sentence about a change that the Organization's record refuses. */
+function ofTheRecord(body: Record<string, unknown>): string {
+  return body.code === 'refused-by-the-record' && typeof body.error === 'string' ? body.error : '';
+}
+
 /** What the Team page says about an invitation that did not succeed. */
 export function refusedInvitation(e: unknown, email: string): string {
-  if (e instanceof Error && e.message === 'Unauthorized') return 'Your session has ended. Please sign in again.';
+  if (e instanceof Error && e.message === 'Unauthorized') return SESSION_ENDED;
   const { status, body } = answerOf(e);
+  const said = ofTheRecord(body);
+  if (said) return said;
+  if (status === 502 && body.code === 'invitation-incomplete') {
+    return `${email} is on the list, but cannot sign in to the applications yet. Please remove the person below and send the invitation again.`;
+  }
   // An upgrade_suggestion marks the plan's limit, as it does for an Application.
   if (status === 402 || (status === 409 && 'upgrade_suggestion' in body)) {
     return 'Your plan does not include more members. Please upgrade the plan to invite more people.';
@@ -51,4 +63,15 @@ export function refusedInvitation(e: unknown, email: string): string {
   }
   if (status >= 500) return 'The invitation failed. Please look at the members below before you try again.';
   return 'The invitation did not go through. Please try again.';
+}
+
+/** What the Team page says about a removal that did not succeed. */
+export function refusedRemoval(e: unknown, person: string): string {
+  if (e instanceof Error && e.message === 'Unauthorized') return SESSION_ENDED;
+  const { status, body } = answerOf(e);
+  const said = ofTheRecord(body);
+  if (said) return said;
+  if (status === 403) return 'Only the owner or an admin of this Organization can remove people, and an owner cannot be removed.';
+  if (status === 404) return `${person} is no longer a member of this Organization.`;
+  return refusedChange(e, `It is not certain that ${person} was removed. Please look at the members below and remove the person again.`);
 }

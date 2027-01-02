@@ -7,8 +7,9 @@
 # POSIX→S3 buffer for legacy POSIX-only writers and is not in the minimal
 # Sovereign set. No flag turns this release off on any cloud: the kit key
 # BACKUP_HR_SUSPEND leaves it out only where no object store outside the one
-# machine is named, because a copy on the same disks is no backup; the pack
-# given-server refuses such an installation (docs/RUNBOOKS.md, section 18.1).
+# machine is named, because a copy on the same disks is no backup. The pack
+# given-server installs such a Sovereign without this release
+# (docs/RUNBOOKS.md, section 18.1).
 #
 # The one thing that differs per cloud is the request checksum of its object
 # store: some stores reject the CRC32 that velero-plugin-for-aws sends by
@@ -161,6 +162,33 @@ spec:
       name: object-storage
       valuesKey: s3-secret-key
       targetPath: objectStorage.s3.secretKey
+    # Where the platform's object store is the kit's own (slot 18), the bucket and the key of
+    # this purpose: ../bootstrap-secrets/object-storage-purposes.yaml.
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: CLUSTER_BACKUPS_BUCKET
+      targetPath: velero.configuration.backupStorageLocation[0].bucket
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: CLUSTER_BACKUPS_SECRET
+      targetPath: velero.configuration.backupStorageLocation[0].credential.name
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: CLUSTER_BACKUPS_SECRET
+      targetPath: velero.credentials.existingSecret
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: CLUSTER_BACKUPS_SECRET
+      targetPath: objectStorage.credentialsSecretName
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: SECRETS_ARE_MADE
+      targetPath: objectStorage.useExistingSecret
+      optional: true
     # The request checksum of the cloud's object store (see the head of this
     # file): the kit key as the ConfigMap holds it. Flux sets it with Helm's
     # --set parser into the location that spec.values below defines, so an
