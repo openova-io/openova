@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -168,7 +169,8 @@ func TestAWatchNamesDriftThatCameAfterItsBegin(t *testing.T) {
 }
 
 // An apply writes another state: the watch of that state begins again with what
-// then stands, the other states keep their begin, and the last difference stays.
+// then stands and the other states keep their begin. What somebody changed at
+// the cloud and the apply left is a difference still.
 func TestAnApplyBeginsTheWatchOfItsStateAgain(t *testing.T) {
 	w := watchedWorld(t, twoClouds(t))
 	_, err := w.watch()
@@ -181,20 +183,17 @@ func TestAnApplyBeginsTheWatchOfItsStateAgain(t *testing.T) {
 	w.listDrift(map[string]string{awsKeyName: open})
 	_, err = w.watch()
 	must(t, err)
-	at := w.want("r1", cloudwatch.Difference, "aws_security_group.main").CheckedAt
+	w.want("r1", cloudwatch.Difference, "aws_security_group.main")
 
 	w.buckets[awsKeyName] = stateDoc(awsLineage, 6, 2)
 	_, err = w.watch()
 	must(t, err)
-	r := w.want("r1", cloudwatch.NoChange, "")
+	r := w.want("r1", cloudwatch.Difference, "aws_security_group.main "+keptBy+"ingress;")
 	if r.Stood() != 1 || r.Begins[0].State == begin[0].State || r.Begins[0].Since != r.CheckedAt || r.WatchedSince != r.CheckedAt {
 		t.Errorf("the watch did not begin again after an apply: %+v", r)
 	}
 	if r.Begins[1].Since != begin[1].Since || r.Begins[1].State != begin[1].State {
 		t.Errorf("the apply of the base began the watch of the unit again: %+v", r.Begins[1])
-	}
-	if r.LastDifference == nil || r.LastDifference.At != at {
-		t.Errorf("the apply took the last difference away: %+v", r.LastDifference)
 	}
 
 	// An apply that leaves a declared change begins no watch, and all drift is named.
@@ -203,9 +202,145 @@ func TestAnApplyBeginsTheWatchOfItsStateAgain(t *testing.T) {
 	w.shows = map[string]string{awsKeyName: strings.Replace(open, `"resource_changes":[`, `"resource_changes":[{"address":"aws_vpc.this","change":{"actions":["update"]}},`, 1)}
 	_, err = w.watch()
 	must(t, err)
-	r = w.want("r1", cloudwatch.Difference, "aws_security_group.main "+leftAsIs+atTheCloud+"ingress; aws_vpc.this changed in place;")
+	r = w.want("r1", cloudwatch.Difference, "aws_security_group.main "+keptBy+"ingress; "+leftAsIs+atTheCloud+"ingress; aws_vpc.this changed in place;")
 	if r.WatchedSince != "" || len(r.Begins) != 1 || r.Begins[0].Unit != "edge" {
 		t.Errorf("a plan with a change began the watch: %+v", r)
+	}
+}
+
+// realLook is the plan of a scene a real OpenTofu and provider made, on a state.
+func realLook(t *testing.T, state, scene string) seen {
+	t.Helper()
+	kinds, plans := realPlans(t)
+	rules, err := packRules(filepath.Join(repoRoot, "infra", "providers", "aws"))
+	must(t, err)
+	declared, err := changesOf(map[bool]int{true: 2}[strings.Contains(scene, "tag")], plans[scene])
+	must(t, err)
+	ds, err := driftOf(plans[scene])
+	must(t, err)
+	prints, err := fingerprints(ds, kinds, rules, []byte(state))
+	must(t, err)
+	return seen{state: state, declared: declared, drift: prints}
+}
+
+// A port opened by hand, an apply that changes nothing, and a plan that lists
+// nothing any more: the port is a difference until an owner accepts it, and the
+// next one that somebody opens is a difference again.
+func TestAnApplyDoesNotEndADifference(t *testing.T) {
+	p := &pivot{red: &redactor{}}
+	n := 0
+	var rec *cloudwatch.Record
+	look := func(state, scene string) string {
+		n++
+		now := "t" + strconv.Itoa(n)
+		rec = p.accept(rec, now)
+		r := cloudwatch.Record{}
+		plans := []seen{realLook(t, state, scene)}
+		r.Changes, r.Begins, r.WatchedSince = compare(plans, rec, now)
+		r.Open, r.Kept = carry(plans, r.Begins, rec, now)
+		r.Changes = withKept(r.Changes, r.Kept)
+		if rec != nil {
+			r.Accepted = rec.Accepted
+		}
+		rec = &r
+		var said []string
+		for _, c := range r.Changes {
+			said = append(said, c.Address+" "+c.Action)
+		}
+		return strings.Join(said, "; ")
+	}
+	want := func(state, scene, want string) {
+		t.Helper()
+		if got := look(state, scene); got != want {
+			t.Fatalf("look %d, %s on %s: %q, want %q", n, scene, state, got, want)
+		}
+	}
+	const group, table = "aws_security_group.region ", "aws_route_table.public "
+	open, kept := group+leftAsIs+atTheCloud+"ingress", group+keptBy+"ingress"
+	want("s1", "calm", "")
+	want("s1", "calm port", open)
+	want("s2", "bare", kept) // the plan after an apply with nothing changed lists no drift
+	want("s2", "bare", kept)
+	want("s3", "bare", kept) // another apply
+	if rec.Kept[0].Since != "t2" {
+		t.Errorf("the port is said to be open since %s", rec.Kept[0].Since)
+	}
+	rec.Accept = &cloudwatch.Accept{By: " an  owner "}
+	want("s3", "bare", "")
+	want("s3", "bare", "")
+	if a := rec.Accepted; len(a) != 1 || a[0].By != "an owner" || a[0].At != "t6" || len(a[0].Changes) != 1 || a[0].Changes[0] != (cloudwatch.Change{Address: "aws_security_group.region", Action: "ingress"}) {
+		t.Errorf("the record does not say who accepted what: %+v", a)
+	}
+	want("s3", "calm port", table+leftAsIs+atTheCloud+"route; "+open)
+
+	// Accepted before an apply: it stands, and only something other is named.
+	rec = nil
+	want("s1", "calm", "")
+	want("s1", "calm port", open)
+	rec.Accept = &cloudwatch.Accept{By: "  "}
+	want("s1", "calm port", open) // nobody accepted
+	rec.Accept = &cloudwatch.Accept{By: "an owner"}
+	want("s1", "calm port", "")
+	want("s1", "calm port route", table+leftAsIs+atTheCloud+"route")
+	want("s2", "bare", table+keptBy+"route")
+
+	// What the module declares otherwise is taken back by the apply.
+	rec = nil
+	want("s1", "calm", "")
+	plans := []seen{realLook(t, "s1", "calm tag")}
+	undone, err := undoneBy([]byte(`{"resource_changes":[{"address":"aws_security_group.region","change":{"actions":["update"],
+		"before":{"tags":{"by":"hand"},"ingress":["22"],"tags_all":{"by":"hand"}},"after":{"tags":{},"ingress":["22"]}}}]}`))
+	must(t, err)
+	if u := undone["aws_security_group.region"]; !u["tags"] || !u["tags_all"] || u["ingress"] {
+		t.Fatalf("an apply would change %v", u)
+	}
+	if o, _ := carry(plans, rec.Begins, rec, "t"); len(o) != 1 {
+		t.Fatalf("the tag is no change at the cloud: %+v", o)
+	}
+	for i := range plans[0].drift {
+		plans[0].drift[i].undone = undone[plans[0].drift[i].address]
+	}
+	if o, _ := carry(plans, rec.Begins, rec, "t"); len(o) != 0 {
+		t.Errorf("a tag the apply takes back is open after it: %+v", o)
+	}
+}
+
+// Through whole runs: the alert stays on after the apply, a plan that fails
+// loses nothing, and the word of an owner is carried out at the next run.
+func TestTheRecordKeepsWhatAnApplyLeft(t *testing.T) {
+	w := watchedWorld(t, twoClouds(t))
+	look := func() {
+		t.Helper()
+		_, err := w.watch()
+		must(t, err)
+	}
+	look()
+	// The same resource has a port an apply leaves and a tag it takes back.
+	w.shows = map[string]string{awsKeyName: `{"errored":false,"resource_changes":[{"address":"aws_security_group.main","change":{"actions":["update"],"before":{"ingress":["22"],"arn":"y"},"after":{"ingress":["22"],"arn":"x"}}}],"resource_drift":[{"address":"aws_security_group.main","type":"aws_security_group","change":{"actions":["update"],"before":{"ingress":[]},"after":{"ingress":["22"]}}}]}`}
+	look()
+	w.want("r1", cloudwatch.Difference, "aws_security_group.main changed in place"+atTheCloud+"ingress;")
+	w.buckets[awsKeyName] = stateDoc(awsLineage, 6, 2)
+	w.nothingDiffers()
+	look()
+	w.want("r1", cloudwatch.Difference, "aws_security_group.main "+keptBy+"ingress;")
+	w.failAt = "providers"
+	w.listDrift(map[string]string{awsKeyName: driftShow("aws_route.a", `{}`, `{"gateway_id":"x"}`)})
+	look()
+	if r := w.want("r1", cloudwatch.NotKnown, ""); len(r.Kept) != 1 {
+		t.Errorf("a plan that failed loses what was kept: %+v", r)
+	}
+	w.failAt = ""
+	w.nothingDiffers()
+	look()
+	r := w.want("r1", cloudwatch.Difference, keptBy)
+	r.Accept = &cloudwatch.Accept{By: "an owner"}
+	b, err := json.Marshal(r)
+	must(t, err)
+	w.cms["catalyst/cloud-watch"]["r1"] = string(b)
+	w.now = w.now.Add(-cloudwatch.Every) // at once, not when the cloud is due
+	look()
+	if r := w.want("r1", cloudwatch.NoChange, ""); r.Accept != nil || len(r.Kept) != 0 || len(r.Accepted) != 1 {
+		t.Errorf("the word of the owner was not carried out: %+v", r)
 	}
 }
 

@@ -145,7 +145,7 @@ func (w watched) name() string {
 // due reports whether the cloud is to be planned again at now.
 func (w watched) due(prev cloudwatch.Record, now time.Time) bool {
 	at, err := time.Parse(time.RFC3339, prev.CheckedAt)
-	if err != nil || prev.Provider != w.provider || prev.LeftAt != "" || at.After(now) {
+	if err != nil || prev.Provider != w.provider || prev.LeftAt != "" || at.After(now) || prev.Accept != nil && prev.Accept.By != "" {
 		return true
 	}
 	wait := watchAgain
@@ -278,7 +278,14 @@ func (p *pivot) look(ctx context.Context, w watched, end time.Time, prev *cloudw
 	if prev != nil && prev.Provider != w.provider {
 		prev = nil
 	}
-	rec.Changes, rec.Begins, rec.WatchedSince = compare(plans, prev, cloudwatch.Stamp(p.d.now()))
+	now := cloudwatch.Stamp(p.d.now())
+	prev = p.accept(prev, now)
+	rec.Changes, rec.Begins, rec.WatchedSince = compare(plans, prev, now)
+	rec.Open, rec.Kept = carry(plans, rec.Begins, prev, now)
+	rec.Changes = withKept(rec.Changes, rec.Kept)
+	if prev != nil {
+		rec.Accept, rec.Accepted = prev.Accept, prev.Accepted
+	}
 	rec.Result = cloudwatch.NoChange
 	if len(rec.Changes) > 0 {
 		rec.Result = cloudwatch.Difference

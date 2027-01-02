@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"time"
@@ -71,6 +72,46 @@ type Begin struct {
 	Stood map[string]map[string]string `json:"stood,omitempty"`
 }
 
+// Open is a resource that changed at the cloud after the watch of its state
+// began, and whose change an apply would leave as it is.
+type Open struct {
+	Unit    string `json:"unit,omitempty"`
+	State   string `json:"state"`
+	Address string `json:"address"`
+	// Was is the address the state has for it, under which Begin.Stood lists it.
+	Was   string `json:"was"`
+	Since string `json:"since"`
+	// Prints are the attributes, each with a print of its value.
+	Prints map[string]string `json:"prints"`
+}
+
+// Kept is a change made at the cloud that an apply took into the state. No plan
+// lists it any more although it may still be there, so it stays a difference
+// until an owner accepts it, as a latched alarm stays on until it is
+// acknowledged.
+type Kept struct {
+	Unit       string   `json:"unit,omitempty"`
+	Address    string   `json:"address"`
+	Attributes []string `json:"attributes"`
+	Since      string   `json:"since"`
+}
+
+// Accept is the word of an owner that the changes the record names may stay. He
+// writes it into the record, and the next run carries it out.
+type Accept struct {
+	By string `json:"by"`
+}
+
+// Accepted is an Accept that was carried out, and what it took away.
+type Accepted struct {
+	By      string   `json:"by"`
+	At      string   `json:"at"`
+	Changes []Change `json:"changes"`
+}
+
+// MaxAccepted is how many acceptances a record keeps, the newest last.
+const MaxAccepted = 20
+
 // Finding is a difference with the time it was last seen.
 type Finding struct {
 	At      string   `json:"at"`
@@ -90,6 +131,11 @@ type Record struct {
 	// the watch found at its start, not one that came after it.
 	WatchedSince string  `json:"watchedSince,omitempty"`
 	Begins       []Begin `json:"begins,omitempty"`
+	// Open and Kept are the changes at the cloud nobody took back or accepted.
+	Open     []Open     `json:"open,omitempty"`
+	Kept     []Kept     `json:"kept,omitempty"`
+	Accept   *Accept    `json:"accept,omitempty"`
+	Accepted []Accepted `json:"accepted,omitempty"`
 	// Revision is the revision of the platform the cloud was planned with. A
 	// release that changes the module of a cloud shows as a difference too.
 	Revision string   `json:"revision,omitempty"`
@@ -114,6 +160,7 @@ func (r Record) Next(prev *Record, now time.Time) Record {
 		r.LastDifference = prev.LastDifference
 		if r.Result == NotKnown {
 			r.WatchedSince, r.Begins = prev.WatchedSince, prev.Begins
+			r.Open, r.Kept, r.Accept, r.Accepted = prev.Open, prev.Kept, prev.Accept, prev.Accepted
 		}
 	}
 	if len(r.Changes) > MaxChanges {
@@ -141,7 +188,27 @@ func (r Record) Left(now time.Time) Record {
 		r.Reason += "; its last plan was made at " + r.CheckedAt + " (" + string(r.Result) + ")"
 	}
 	r.Result, r.Changes, r.More, r.WatchedSince, r.Begins = NotKnown, nil, 0, "", nil
+	// A cloud that comes back begins anew and would list these as standing.
+	r.Kept, r.Open = Keep(r.Kept, r.Open), nil
 	return r
+}
+
+// Keep is kept with the changes of open beside it, one entry for each resource.
+func Keep(kept []Kept, open []Open) []Kept {
+	out := slices.Clone(kept)
+	for _, o := range open {
+		names := slices.Collect(maps.Keys(o.Prints))
+		i := slices.IndexFunc(out, func(k Kept) bool { return k.Unit == o.Unit && k.Address == o.Address })
+		if i < 0 {
+			slices.Sort(names)
+			out = append(out, Kept{Unit: o.Unit, Address: o.Address, Attributes: names, Since: o.Since})
+			continue
+		}
+		names = append(names, out[i].Attributes...)
+		slices.Sort(names)
+		out[i].Attributes = slices.Compact(names)
+	}
+	return out
 }
 
 // Stood is how many resources stood changed at the cloud when the watch began.

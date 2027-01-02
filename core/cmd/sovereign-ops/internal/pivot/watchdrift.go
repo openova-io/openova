@@ -62,6 +62,20 @@ type seen struct {
 type fingerprint struct {
 	address, kept string
 	prints        map[string]string
+	// undone are the attributes an apply would change, and so not leave.
+	undone map[string]bool
+}
+
+// news are the attributes of d that did not stand so at the begin b.
+func (d fingerprint) news(b *cloudwatch.Begin) []string {
+	var names []string
+	for name, print := range d.prints {
+		if b == nil || b.Stood[d.kept][name] != print {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // against are the differences of a plan to the begin b of the watch of its
@@ -77,16 +91,10 @@ func (s seen) against(b *cloudwatch.Begin) []cloudwatch.Change {
 		out = append(out, cloudwatch.Change{Address: at + c.Address, Action: c.Action})
 	}
 	for _, d := range s.drift {
-		var names []string
-		for name, print := range d.prints {
-			if b == nil || b.Stood[d.kept][name] != print {
-				names = append(names, name)
-			}
-		}
+		names := d.news(b)
 		if len(names) == 0 {
 			continue
 		}
-		sort.Strings(names)
 		does, said := leftAsIs, atTheCloud+strings.Join(names, ", ")
 		if names[0] == goneMark {
 			does, said = actionWords["forget"], goneAtCloud
@@ -425,10 +433,28 @@ func (p *pivot) watchDrift(ctx context.Context, pack, dir string, show, key []by
 	if err != nil {
 		return nil, err
 	}
+	undone, err := undoneBy(show)
+	if err != nil {
+		return nil, err
+	}
 	// The key of an instance may be any word, so an address is cleaned as every
 	// text that leaves the run.
+	for address, names := range undone {
+		undone[p.red.cleanText(address)] = names
+	}
 	for i := range ds {
 		ds[i].address, ds[i].kept = p.red.cleanText(ds[i].address), p.red.cleanText(ds[i].kept)
 	}
-	return fingerprints(ds, kinds, rules, key)
+	out, err := fingerprints(ds, kinds, rules, key)
+	for i := range out {
+		for name := range out[i].prints {
+			if u, ok := undone[out[i].address]; ok && (u == nil || u[name]) {
+				if out[i].undone == nil {
+					out[i].undone = map[string]bool{}
+				}
+				out[i].undone[name] = true
+			}
+		}
+	}
+	return out, err
 }
