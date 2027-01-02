@@ -272,6 +272,14 @@ check "R14 three consumers have three identities and three parts" \
 render "$TMP/part-gone.yaml" '[]' --set-json 'organizationContexts={"acme":{}}' --set-json "previousContexts=$(list_of "$TMP/part.yaml")"
 check "R14 a removed Organization: the Job deletes the key, never the replicated bucket, and the entry leaves the list" \
   test "$(removal "$TMP/part-gone.yaml" | jq -c 'map(.[1])') $(list_of "$TMP/part-gone.yaml")" = '["remove replicated"] null'
+# A release before this field reads the same entry as a bucket of the consumer's own, at the same binding path.
+BM=$(expected_bucket acme probe media)
+render "$TMP/part-before.yaml" "[$(ctx acme probe media)]"
+render "$TMP/part-after.yaml" "[$PART]" --set-json "previousContexts=$(list_of "$TMP/part-before.yaml")"
+check "R14 after a release that knew no part: its key and binding go first, then the part's own are made, its bucket is kept" \
+  test "$(removal "$TMP/part-after.yaml" | jq -c sort) $(list_of "$TMP/part-after.yaml" | jq -c "[.[\"$BM\"], .[\"$UP\"] | fromjson | .kept // false]")" \
+  = "[[\"\",\"create replicated\"],[\"pre-upgrade\",\"remove $BM\"]] [true,false]"
+check "R14 and both Jobs are on the one binding path" test "$(jobenv "$TMP/part-after.yaml" BINDING_PATH | sort -u)" = mounted/data/acme/shared/binding-media/e1
 
 echo "S  the rendered script against stubs of weed and curl"
 STUB=$TMP/stub

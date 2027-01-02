@@ -102,11 +102,11 @@ func installNamed(name string, parameters map[string]interface{}) applicationIns
 // Application has a bucket and a login of its own.
 func TestInstallOrdersTheBackupOfTheDatabase(t *testing.T) {
 	h, _, sim, base := backupFixture(t, true)
-	for i, name := range []string{"shop-a", "shop-b"} {
-		if rec := intentRequest(h, http.MethodPost, base, installNamed(name, nil), nil); rec.Code != http.StatusCreated {
-			t.Fatalf("install %s: %d %s", name, rec.Code, rec.Body.String())
+	for _, want := range []struct{ name, epoch string }{{"shop-a", "e1"}, {"shop-b", "e2"}} {
+		if rec := intentRequest(h, http.MethodPost, base, installNamed(want.name, nil), nil); rec.Code != http.StatusCreated {
+			t.Fatalf("install %s: %d %s", want.name, rec.Code, rec.Body.String())
 		}
-		wantBackup(t, sim, name, []string{"e1", "e2"}[i])
+		wantBackup(t, sim, want.name, want.epoch)
 	}
 	// The same request again changes nothing, and says what it said before the order.
 	before := len(sim.Commits())
