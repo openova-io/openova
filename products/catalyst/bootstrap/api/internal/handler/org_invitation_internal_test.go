@@ -69,7 +69,7 @@ func (f *intakeFixture) enter(email string) *httptest.ResponseRecorder {
 }
 
 // until writes the person's last day into the record's file and the running
-// object.
+// object, or takes it out when day is "".
 func (f *intakeFixture) until(t *testing.T, email, day string) {
 	t.Helper()
 	zeta := f.dyn.Resource(organizationGVR())
@@ -80,7 +80,9 @@ func (f *intakeFixture) until(t *testing.T, email, day string) {
 	owners, _, _ := unstructured.NestedSlice(obj.Object, "spec", "owners")
 	for _, o := range owners {
 		if m := o.(map[string]interface{}); m["email"] == email {
-			m["invitedUntil"] = day
+			if m["invitedUntil"] = day; day == "" {
+				delete(m, "invitedUntil")
+			}
 		}
 	}
 	if err := unstructured.SetNestedSlice(obj.Object, owners, "spec", "owners"); err != nil {
@@ -328,5 +330,27 @@ func TestInvitation_NoAddressInALogLineOfTheStorefrontSignIn(t *testing.T) {
 	}
 	if strings.Contains(got, person) || strings.Contains(got, strings.ToLower(token)) {
 		t.Errorf("the address or the token stands in a log line:\n%s", got)
+	}
+}
+
+// TestInvitation_OneWithoutALastDayGetsItWhenItIsWithdrawnAndMadeAgain: an
+// invitation of the release before this one looks like a member, so sending it
+// again must not give a member a last day.
+func TestInvitation_OneWithoutALastDayGetsItWhenItIsWithdrawnAndMadeAgain(t *testing.T) {
+	f, _ := invitationFixture(t)
+	const person = "old@example.test"
+	f.invite(t, person)
+	f.until(t, person, "")
+	f.invite(t, person)
+	if day, found, _ := f.invitation(t, "zeta", "tenant-zeta", person); !found || day != "" {
+		t.Fatalf("a person without a last day got %q, %v", day, found)
+	}
+	wantAnswer(t, f.enter(person), http.StatusOK, "")
+	if code, ans := f.member(t, orgmembers.RecordRemove("zeta"), organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: person}); code != http.StatusOK && code != http.StatusAccepted {
+		t.Fatalf("withdraw: %d %v", code, ans)
+	}
+	f.invite(t, person)
+	if day, found, _ := f.invitation(t, "zeta", "tenant-zeta", person); !found || day != orgmembers.LastDay(time.Now()) {
+		t.Errorf("withdrawn and invited, the last day is %q, %v", day, found)
 	}
 }

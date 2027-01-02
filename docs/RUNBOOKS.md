@@ -2545,7 +2545,7 @@ stand at once in the Organization's record (`spec.owners`, `invitedUntil`), whic
 | How long | 14 days; the last day counts whole, in UTC. The Team page shows the day beside the person |
 | Accepting | The invited person signs in to the Organization's console with the invited address. The record loses `invitedUntil`, and only then the person gets the account, the groups and the applications |
 | After the last day | The sign-in is refused with `invitation-ended` and a sentence that says whom to ask. "Invite again" on the Team page gives a new last day. A person who was also added through `/api/v1/org/users` is a member without the invitation and still signs in |
-| Before the last day was written | An invitation made by a release before this one has no last day and counts until it is withdrawn. "Invite again" gives it one |
+| Before the last day was written | An invitation made by a release before this one has no last day and counts until it is withdrawn. "Invite again" gives it none, because in the record it looks like a member: to give it a last day, withdraw it with "Remove" on the Team page, then invite |
 | How often | One address, five times an hour for one Organization; then the answer is 429 with `invited-too-often` and the minutes to wait. Withdrawing gives none back. The count is in the memory of the one `tenant` Pod, so a restart starts it anew |
 | One address | `orgname.PersonAddress` is the one rule for an address everywhere. Two spellings in capitals are one person; an address outside the rule is refused when the invitation is made |
 | Erasure of a person | `tenant` takes part in the erasure: the person leaves every team, and an open invitation for the address leaves the rows and the record. The person who owns an Organization stays, and the report says so, as it says that earlier versions in Git stay |
@@ -2554,7 +2554,7 @@ stand at once in the Organization's record (`spec.owners`, `invitedUntil`), whic
 | Symptom | Cause | Do |
 |---|---|---|
 | The page says "The invitation cannot be accepted yet" | The row was written and the record did not take it, because the API or Git did not answer | "Invite again" |
-| The page says "The invitation is not accepted yet" without a day | The record could not be read, or the invitation is older than the last day | Open the page again; if the day stays away, "Invite again" |
+| The page says "The invitation is not accepted yet" without a day | The record could not be read, or the invitation is older than the last day | Open the page again; if the day stays away, withdraw the invitation with "Remove", then invite |
 | The sign-in answers that the invitation could not be accepted just now | The record could not be written at that moment; nothing was given | Sign in again; if it stays, read the log of `tenant` and of the API for the Organization's id |
 
 #### What each role may change
