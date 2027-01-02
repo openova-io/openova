@@ -15,8 +15,8 @@ func registerPublicCatalyst(r chi.Router, d routeDeps) {
 	// Putting it inside (where it shipped through #3226) made the session
 	// middleware reject every bare-URL visit with 401 {"error":
 	// "unauthenticated"} before HandleOpenBaoSSOInit ever ran, so the
-	// founder-witnessed token form never got bypassed (caught live on
-	// hw133). The handler is self-contained and session-free: it resolves
+	// token form never got bypassed (caught on an
+	// installation). The handler is self-contained and session-free: it resolves
 	// the blueprint from the catalog (empty session token tolerated), asks
 	// Vault for the auth_url, and 302s to Keycloak — falling back to the
 	// app deep-link on any error so it can NEVER 500, and 404ing only when

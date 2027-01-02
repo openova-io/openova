@@ -57,7 +57,6 @@ var walkedRoutes = map[string]routeWalk{
 	"DELETE /organizations/{id}":                            {},
 	"DELETE /tenant/orgs/{id}":                              {},
 	"POST /organizations/{id}/members":                      invite,
-	"POST /tenant/orgs/{id}/members":                        invite,
 	"DELETE /organizations/{id}/members/{userId}":           {},
 	"DELETE /tenant/orgs/{id}/members/{userId}":             {},
 	"POST /organizations/{id}/apps":                         add,

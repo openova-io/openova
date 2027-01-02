@@ -38,7 +38,8 @@ func TestOrganizationSubResourceRoutes_CanonicalAndLegacyAliases(t *testing.T) {
 		// Legacy `/tenant/orgs/{id}/...` aliases still resolve (kept for one
 		// release so any pinned consumer keeps working during rolling deploy).
 		{"legacy list members", "GET", "/tenant/orgs/o1/members", "GET /tenant/orgs/{id}/members"},
-		{"legacy invite member", "POST", "/tenant/orgs/o1/members", "POST /tenant/orgs/{id}/members"},
+		// The invitation's alias had no caller left and is retired (ACC-671).
+		{"retired invite member alias", "POST", "/tenant/orgs/o1/members", ""},
 		{"legacy remove member", "DELETE", "/tenant/orgs/o1/members/u1", "DELETE /tenant/orgs/{id}/members/{userId}"},
 		{"order check", "POST", "/tenant/orgs/o1/order-check", "POST /tenant/orgs/{id}/order-check"},
 		{"legacy install app", "POST", "/tenant/orgs/o1/apps", "POST /tenant/orgs/{id}/apps"},

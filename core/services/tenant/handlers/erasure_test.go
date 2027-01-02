@@ -20,6 +20,8 @@ import (
 )
 
 func (m *memoryTeam) MembershipsAndInvitations(_ context.Context, userID string) ([]store.Member, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	rows := []store.Member{}
 	for _, r := range m.rows {
 		if r.UserID == userID || r.UserID == "" {

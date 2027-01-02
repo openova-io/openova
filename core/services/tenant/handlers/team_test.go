@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,6 +34,8 @@ const teamTestSecret = "team-test-secret"
 // memoryTeam is the store of the team in memory. steps is the order of the
 // writes, with the calls of catalyst-api among them.
 type memoryTeam struct {
+	// mu holds the rows for one call at a time, as a store does.
+	mu    sync.Mutex
 	rows  []store.Member
 	steps []string
 	next  int
@@ -74,6 +77,8 @@ func (m *memoryTeam) GetTenant(_ context.Context, id string) (*store.Tenant, err
 }
 
 func (m *memoryTeam) ListTenantsByOwner(_ context.Context, userID string) ([]store.Tenant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	tenants := []store.Tenant{}
 	for _, r := range m.rows {
 		if r.UserID == userID {
@@ -84,6 +89,8 @@ func (m *memoryTeam) ListTenantsByOwner(_ context.Context, userID string) ([]sto
 }
 
 func (m *memoryTeam) ListMembers(_ context.Context, tenantID string) ([]store.Member, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	rows := []store.Member{}
 	for _, r := range m.rows {
 		if r.TenantID == tenantID {
@@ -94,6 +101,8 @@ func (m *memoryTeam) ListMembers(_ context.Context, tenantID string) ([]store.Me
 }
 
 func (m *memoryTeam) GetMemberRole(_ context.Context, tenantID, userID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, r := range m.rows {
 		if r.TenantID == tenantID && r.UserID == userID {
 			return r.Role, nil
@@ -103,6 +112,8 @@ func (m *memoryTeam) GetMemberRole(_ context.Context, tenantID, userID string) (
 }
 
 func (m *memoryTeam) AddMember(_ context.Context, row *store.Member) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.addFails != nil {
 		return m.addFails
 	}
@@ -114,6 +125,8 @@ func (m *memoryTeam) AddMember(_ context.Context, row *store.Member) error {
 }
 
 func (m *memoryTeam) SetMemberRole(_ context.Context, tenantID, memberID, email, role string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for i := range m.rows {
 		if m.rows[i].ID == memberID && m.rows[i].TenantID == tenantID {
 			m.rows[i].Email, m.rows[i].Role = email, role
@@ -125,6 +138,8 @@ func (m *memoryTeam) SetMemberRole(_ context.Context, tenantID, memberID, email,
 }
 
 func (m *memoryTeam) RemoveMemberByID(_ context.Context, tenantID, memberID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for i, r := range m.rows {
 		if r.ID == memberID && r.TenantID == tenantID {
 			m.rows = append(m.rows[:i:i], m.rows[i+1:]...)
@@ -136,6 +151,8 @@ func (m *memoryTeam) RemoveMemberByID(_ context.Context, tenantID, memberID stri
 }
 
 func (m *memoryTeam) InvitationsOf(_ context.Context, email string) ([]store.Member, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var rows []store.Member
 	for _, r := range m.rows {
 		if r.UserID == "" && r.Email == email {
@@ -146,6 +163,8 @@ func (m *memoryTeam) InvitationsOf(_ context.Context, email string) ([]store.Mem
 }
 
 func (m *memoryTeam) BindInvitation(_ context.Context, tenantID, memberID, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.bindFails != nil {
 		return m.bindFails
 	}
