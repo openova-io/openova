@@ -92,7 +92,7 @@ The application MUST check the signature against the keys at `jwks_uri` (it read
 
 1. Each way in has one switch **per application**. The Application's Blueprint says whether it is for a company's installation or a public product. The start values: in a company's installation `openova` is on and the others are off; in a public product `apple`, `google` and `email_link` are on and the others are off. `sso` has one switch for each company's service.
 2. The switches are data of the realm, kept with the client. They are not settings of the application's chart and need no new delivery.
-3. The application reads them with one call, without a credential: `GET <issuer>/sign-in-options?client_id=<client_id>`. The sign-in service itself answers; there is no further service. An unknown `client_id` gets 404.
+3. The application reads them with one call, without a credential: `GET <sign-in options address>?client_id=<client_id>`. The address reaches the chart as `openova.identity.signInOptionsURL`, beside the issuer; an application MUST take it from there and MUST NOT build it from the issuer or a host name. The platform serves it; which of its parts answers is not part of this contract. An unknown `client_id` gets 404.
 
 ```json
 {
@@ -156,7 +156,9 @@ These acts always need a fresh proof, whatever rule 3 says: **a payout, deleting
 2. The realm asks the person again, although they have a session. For `sso` it asks the company's service for a fresh sign-in; if that service's answer does not prove one by `auth_time`, the realm asks for a second step of its own.
 3. The application accepts the answer only if all of these hold: every check of 2.3; `iss` and `sub` are those of the running session; `auth_time` is not earlier than the moment of the request; `acr` is `two_steps`. It MUST check this in the answer. Having asked is no proof.
 4. One answer is good for the one act under its `state`, once, within 5 minutes.
-5. If the answer is `one_step`, the act is refused and the person is led to `set_up_url`. One exception: a person who deletes their own account and has no second step is accepted with `one_step` and a fresh `auth_time`, so that nobody must set something up in order to leave. Apple and Google may answer such a repeated sign-in without asking the person; this proof is weaker, and no other act accepts it.
+5. If the answer is `one_step`, the act is refused and the person is led to `set_up_url`. Two exceptions:
+   - A person who deletes their own account and has no second step is accepted with `one_step` and a fresh `auth_time`, so that nobody must set something up in order to leave. Apple and Google may answer such a repeated sign-in without asking the person; this proof is weaker, and no other act accepts it.
+   - Ping, for a payout of a person at its level 1 or below: there the fresh `auth_time` together with Ping's own step (its proved number, section 6 rule 2) is the proof, as Ping's own levels say. Above level 1 this rule holds for Ping as for everybody.
 
 An access token, a renewed token or an exchanged token (section 7) is never a proof for a risky act.
 
