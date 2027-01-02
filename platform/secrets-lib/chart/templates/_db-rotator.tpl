@@ -373,12 +373,10 @@ turn() {
     case "$(last "$o")" in 200|204) ;; *) st "$n" error "the change to login $to did not begin: removing db/static-roles/$n failed (HTTP $(last "$o")); login ${held:-$to} stays valid"; BAD=1; return 0 ;; esac
   fi
   jq -n --arg db "$CONN" --arg u "$to" --arg p "$KEEP" '{db_name: $db, username: $u, rotation_period: $p}' > "$WORK_DIR/role.json"
-  i=0
-  while :; do
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
     o="$(bao POST "db/static-roles/$n" "$WORK_DIR/role.json" < /dev/null)" || true
     case "$(last "$o")" in 200|204) break ;; esac
-    i=$((i + 1))
-    if [ "$i" -ge 12 ] || ! mine; then
+    if [ "$i" = 12 ] || ! mine; then
       st "$n" change-unfinished "the change to login $to began at $(mem turn_at) and OpenBao has not set its password (HTTP $(last "$o"): $(body "$o" | jq -r '(.errors // []) | join("; ")' 2>/dev/null | tr '\n\t' '  ' | cut -c1-200)); ${held:+login $held stays valid, and }the next run goes on with it"
       BAD=1; return 0
     fi

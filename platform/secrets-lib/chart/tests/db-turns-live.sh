@@ -309,7 +309,7 @@ open() {
 closed() {
   local n r f p
   sleep 0.5; rm -f "$TMP/open"; for p in "${OPEN[@]}"; do wait "$p" 2>/dev/null || true; done
-  n="$(cat "$TMP"/tries.* | grep -c -x ok || true)"; r="$(cat "$TMP"/tries.* | grep -v -x ok | head -2 || true)"
+  n="$(cat "$TMP"/tries.* | grep -c -x ok || true)"; r="$(cat "$TMP"/tries.* | grep -v -x ok | sed -n 1,2p || true)"
   for f in "$TMP"/tries.*; do [ -s "$f" ] || r="a pod opened no connection"; done
   REFUSED="$(cat "$TMP"/tries.* | grep -c '^refused' || true)"
   if [ -z "$r" ] && [ "$n" -gt 0 ]; then pass "$1: $n new connections, none refused"; else fail "$1: $REFUSED of $((n + REFUSED)) new connections refused: $r"; fi
@@ -482,6 +482,9 @@ skip_ahead 7300; for _ in 1 2; do run rotate one; done
 want "L10 the change is made" "$(state one)" current
 run bind one; sleep 1; take o1 direct; sleep 1; take o2 direct; run rotate one
 if [ "$(who o1)" != "$u" ] && [ "$(who o2)" = "$(who o1)" ]; then pass "L10 the pods took the other login"; else fail "L10 the pods hold $(who o1) and $(who o2)"; fi
+# The memory is lost while the pods hold the second login, and the binder runs again.
+mv "$TMP/s/one.one.cm" "$TMP/cm.kept"; run bind one; mv "$TMP/cm.kept" "$TMP/s/one.one.cm"
+want "L10 the binder leaves a role that exists alone" "$RC $(root a GET db/static-roles/acme.app.appdb | jq -r '.data.username // "none"')" "0 $(who o1)"
 WORD=x2; skip_ahead 7300; run rotate one kill-after-delete; want "L10 a run is cut in one region" "$RC" 137
 skip_ahead 600; run bind one; want "L10 the binder leaves a change under way alone" "$(root a GET db/static-roles/acme.app.appdb | jq -r '.data.username // "none"')" none
 run rotate one; want "L10 the rotator finishes it" "$(state one)" rotated
