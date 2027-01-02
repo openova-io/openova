@@ -136,6 +136,7 @@ func TestTheMoveCopiesEverythingAndEachLaterStartWorksOnTheTables(t *testing.T) 
 // of an older process would make the collections otherwise.
 func TestAnEmptyInstallationMovesToo(t *testing.T) {
 	s := newStage(t)
+	must(t, client.Database(s.name).Drop(t.Context())) // not one collection
 	must(t, s.move().Run(t.Context()))
 	s.inTables()
 	if err := s.store.CreateOwned(t.Context(), &store.Tenant{Slug: "late", OwnerID: "o"}); !store.SaysMoved(err) {
