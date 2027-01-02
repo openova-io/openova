@@ -756,9 +756,10 @@ func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
 	paid := h.paidOf(r.Context(), unpaidOf(tenants, userID))
 	for i := range views {
 		views[i].PaidNotInstalled = views[i].PaidNotInstalled || paid[views[i].ID]
-		// A role that cannot be read stays out: the routes judge it themselves.
+		// Without the role the console would take every button from its owner.
 		if views[i].Role, err = h.teamStore().GetMemberRole(r.Context(), views[i].ID, userID); err != nil {
-			slog.Warn("ListOrgs: the role of the person could not be read", "tenant_id", views[i].ID, "error", err)
+			storeFailed(w, err, "failed to list organizations")
+			return
 		}
 	}
 	respond.OK(w, views)
