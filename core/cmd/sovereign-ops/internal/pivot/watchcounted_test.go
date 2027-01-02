@@ -24,17 +24,17 @@ type countedPack struct {
 
 type countedType struct {
 	// Counted are the attributes a module can set, one in a block as block.name.
-	Counted names `json:"counted"`
+	Counted spacedNames `json:"counted"`
 	// Cloud are the attributes only the cloud sets, which a pack may add.
-	Cloud names `json:"cloud"`
+	Cloud spacedNames `json:"cloud"`
 }
 
-// names stand in the file as one line with spaces.
-type names []string
+// spacedNames stand in the file as one line with spaces.
+type spacedNames []string
 
-func (n names) MarshalText() ([]byte, error) { return []byte(strings.Join(n, " ")), nil }
+func (n spacedNames) MarshalText() ([]byte, error) { return []byte(strings.Join(n, " ")), nil }
 
-func (n *names) UnmarshalText(b []byte) error {
+func (n *spacedNames) UnmarshalText(b []byte) error {
 	*n = strings.Fields(string(b))
 	return nil
 }

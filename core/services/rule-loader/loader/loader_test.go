@@ -530,7 +530,9 @@ func TestSyncLoadsTheObjectives(t *testing.T) {
 		want := []string{"SLOErrorBudgetBurnFast", "SLOErrorBudgetBurnSlow", "SLOIndicatorAbsent"}
 		switch o.Metadata.Name {
 		case "database-archive":
-			want = []string{"DatabaseArchiveFailing", "DatabaseArchiveWaiting"}
+			want = []string{"DatabaseArchiveFailing", "DatabaseArchiveWaiting", "DatabaseWithoutBackup"}
+		case "object-store-places":
+			want = []string{"ObjectStorePlacesLow"}
 		case "event-outbox":
 			want = []string{"EventOutboxStandsStill"}
 		case "provisioning-outbox":
