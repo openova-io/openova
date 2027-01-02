@@ -34,7 +34,7 @@ data:
   # One machine takes one volume server of the object store (slot 18), and that
   # one holds the places for volumes that three hold elsewhere.
   SEAWEEDFS_VOLUME_SERVERS: "1"
-  SEAWEEDFS_VOLUMES_PER_SERVER: "30"
+  SEAWEEDFS_VOLUMES_PER_SERVER: "300"
   # The backup release (slot 34) runs with the object store outside the machine
   # that the pack asks its owner for: the module writes "false" into
   # sovereign-variables for it. Without that word there is nowhere to put a

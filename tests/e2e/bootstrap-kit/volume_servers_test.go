@@ -18,9 +18,16 @@ import (
 const (
 	volumeServersKey    = "SEAWEEDFS_VOLUME_SERVERS"
 	volumesPerServerKey = "SEAWEEDFS_VOLUMES_PER_SERVER"
-	// volumePlaces is what the store had when its writes stopped failing with
-	// "Not enough free volumes" (#6765): three servers with ten places each.
-	volumePlaces = 30
+	// A bucket takes one place at its first write. kitPlaces is what the kit's
+	// own buckets took on SeaweedFS 4.59; an Organization takes one for the
+	// archive of each of its databases: the agent runtime, one website, one
+	// workflow engine.
+	kitPlaces             = 20
+	placesPerOrganization = 3
+	// organizations is for how many of them the shipped places hold.
+	organizations = 80
+	// volumePlaces leaves a place for what the archives grow into (30 GB each).
+	volumePlaces = kitPlaces + placesPerOrganization*organizations + 40
 )
 
 // volumeSetup is the part of the values that sets the volume servers up.

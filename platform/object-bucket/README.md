@@ -18,7 +18,7 @@ For each entry of `buckets` the chart runs one Job (`chart/files/context.sh`) in
 1. It creates the bucket `<name>-<8 hex of sha256 of namespace/name/alias>` when it is absent (the
    digest also takes `consumer.organizationId`, the id an Organization gets once when it is made, so
    a second Organization of the same name never has the bucket name of the first), and sets its storage rule: one volume per growth (spike SVC-250 measured that a new bucket otherwise
-   takes 7 of the kit's 30 volume slots), and a time to live of `retentionDays` when it is above 0.
+   takes 7 places for volumes), and a time to live of `retentionDays` when it is above 0.
    `fs.configure` rewrites the filer's whole rule file with no lock, so the Job reads its rule back
    after a pause and writes it again, up to 5 times, until the filer holds it. SeaweedFS takes a
    time to live of 1 to 255 days, so the render refuses a `retentionDays` above 255.

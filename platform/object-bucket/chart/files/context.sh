@@ -220,7 +220,7 @@ else
       fail "bucket $BUCKET exists without object lock: the objects in it are not locked, it must be deleted and made again"
   fi
 
-  # One volume per growth: a new bucket otherwise takes 7 of the kit's 30 volume slots at its first
+  # One volume per growth: a new bucket otherwise takes 7 places for volumes at its first
   # write, and the sixth bucket cannot be written (spike SVC-250, item 7). The bucket's collection is
   # its name: weed 4.59 refuses -collection on a /buckets/ prefix.
   # fs.configure reads the whole of /etc/seaweedfs/filer.conf, changes it and writes it back with no
