@@ -3,8 +3,10 @@ Function test of bp-ping, as the platform asks of every chart (docs/RUNBOOKS.md 
 it. The Job runs it again until it passes, seven days at most, so a store that comes late is still tested;
 one run ends within functionTest.timeoutSeconds. The Job and its network rule stay until the next test.
 
-It waits until five services that own a store answer that they reach it: three of the databases and
-the cache, with the credentials of this release. Then it asks the user service who has
+It waits until the services that own a store answer that they reach it: the databases ledger, transfer and
+usersvc, offramp as well while the payout service is on, and the two caches, with the credentials of this
+release. The payout service says so after a look into its database and the cache, and asks no provider for
+it. Then the test asks the user service who has
 a phone number nobody has. Without the internal secret the answer must be a refusal (401), with
 it "nobody" (404), which the service can only say after a look into its migrated table.
 
@@ -21,7 +23,8 @@ which is ready only once a Solana node has answered it.
 {{- $args := dict "root" . "component" "function-test" }}
 {{- $bound := int .Values.functionTest.timeoutSeconds }}
 {{- $ready := list }}
-{{- range $name := list "auth" "claim" "ledger" "transfer" "user" }}
+{{- $stores := list "auth" "claim" "ledger" "offramp" "transfer" "user" }}
+{{- range $name := $stores }}
 {{- $service := include "ping.service" (dict "root" $ "name" $name) | fromYaml }}
 {{- if $service.enabled }}
 {{- $ready = append $ready (printf "http://%s%s" (include "ping.name" (dict "root" $ "component" $name)) $service.readiness.path) }}
@@ -47,7 +50,7 @@ spec:
     matchExpressions:
       - key: app.kubernetes.io/component
         operator: In
-        values: [auth, claim, ledger, transfer, user]
+        values: {{ toJson $stores }}
   policyTypes: [Ingress]
   ingress:
     - from:

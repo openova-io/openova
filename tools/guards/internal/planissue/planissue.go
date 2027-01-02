@@ -199,15 +199,7 @@ func (p Program) planAt(base string) (*plan, error) {
 	if shallow, err := p.git(nil, "", "rev-parse", "--is-shallow-repository"); err != nil || shallow != "false" {
 		return nil, errors.Join(errors.New("the whole history of main must be here, it says which identifiers were given: git fetch --unshallow"), err)
 	}
-	file, err := p.git(nil, "", "show", base+":"+planFile)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := p.git(nil, "", "grep", "-E", "^(issue|dropped): ", base, "--", rowsDir)
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 { // no line matches: there is no row yet
-		rows, err = "", nil
-	}
+	file, rows, err := ReadAt(func(args ...string) (string, error) { return p.git(nil, "", args...) }, base)
 	if err != nil {
 		return nil, err
 	}

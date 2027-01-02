@@ -808,6 +808,7 @@ YAML
   # the overlay of a region of a two-region install, as CONTINUUM_ENABLED is
   # (false in today.env): the default value sets must lay the overlay on.
   printf '# the single-region primary: the fixture component is off here\nFIXTURE_ENABLED=false\n' > "$F/tests/fixtures/variables/today.env"
+  printf '# the first region of a two-region install: the fixture component is off here too\nFIXTURE_ENABLED=false\n' > "$F/tests/fixtures/variables/two-region-primary.env"
   printf '# a region of a two-region install: only this overlay switches the fixture component on\nFIXTURE_ENABLED=true\n' > "$F/tests/fixtures/variables/two-region-secondary.env"
   printf '# the model capabilities of a creation: only this overlay switches the fixture model on\nFIXTURE_MODEL_ENABLED=true\n' > "$F/tests/fixtures/variables/model-plane.env"
   ls1() { env -u KIT_VALUE_SETS bash "$0" --list-only --root "$F" "$@" 2>&1; }

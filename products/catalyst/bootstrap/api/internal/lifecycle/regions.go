@@ -195,7 +195,7 @@ var variableClasses = map[string]varClass{
 	"FIRE_CUTOVER_ON_HANDOVER":     classCopied,
 	"HARBOR_PROXY_MIRROR_ENDPOINT": classCopied,
 	"KEYCLOAK_OPEN_BANKING":        classCopied, "MARKETPLACE_ENABLED": classCopied,
-	"MODEL_PLANE_EMBEDDINGS": classCopied, "MODEL_PLANE_OFFER": classCopied, "MODEL_PLANE_TRANSCRIPTION": classCopied,
+	"MODEL_PLANE_CHAT": classCopied, "MODEL_PLANE_EMBEDDINGS": classCopied, "MODEL_PLANE_OFFER": classCopied, "MODEL_PLANE_TRANSCRIPTION": classCopied,
 	"NODE_PACKAGES_VERSION": classCopied,
 	"NOTIFY_OFFER_DOMAIN":   classCopied,
 	"OBJECT_STORAGE_BUCKET": classCopied, "ORG_DNS": classCopied, "ORG_EMAIL": classCopied,

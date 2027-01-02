@@ -733,7 +733,8 @@ jobs:
             echo "sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=$OWNCI_FLIGHT_RUN env=$LABEL deployment_id=$ID candidate_id=$CANDIDATE_ID previous_deployment_id=$PREV_ID previous_wipe_orphans='$LEFTOVERS' preflight='$PREFLIGHT' nodes_requested='$NODES' providers_requested='$PROVIDERS' capabilities='$CAPS' part=$part hold_hours=$HOURS"
             [ -z "$part" ] || echo "# once part one is sealed, from 4 hours before the end of the pause on: the same line with part=two"
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          # A night dispatches that gate itself, once this run has ended.
+          # A night dispatches that gate itself, once this run has ended; with a pause part two as well, from the
+          # same facts, when part one is sealed and the pause ends (scripts/ci-runner/ownci/nightparts.go).
           [ -z "$NIGHT" ] || ownci night ready -night "$NIGHT" -- flight_run="$OWNCI_FLIGHT_RUN" env="$LABEL" deployment_id="$ID" candidate_id="$CANDIDATE_ID" previous_deployment_id="$PREV_ID" \
             previous_wipe_orphans="$LEFTOVERS" preflight="$PREFLIGHT" nodes_requested="$NODES" providers_requested="$PROVIDERS" capabilities="$CAPS" part="$part" hold_hours="$HOURS"
 

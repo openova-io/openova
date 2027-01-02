@@ -29,6 +29,8 @@
 #     guards (CUT_GUARDS below) in a checkout of it, before the coherence check copies an image.
 #     A guard that refuses and one that could not run (a commit older than what a guard calls)
 #     are both exit 1, and the guard is named on stderr. A dry run runs them too.
+#     Either way an image of a chart of products/ that no workflow here builds is refused (exit 1)
+#     without its digest in release-cut's product-images.txt; no dry run: it is signed by that digest.
 #     Either way a commit whose node content is not pinned (or half pinned) while a provider's
 #     profile needs it is refused (exit 1), named with the build that fills the pin.
 #     Then it runs scripts/check-train-coherent.sh in a checkout of the
@@ -296,6 +298,7 @@ guards() {
 # shellcheck disable=SC2016
 CUT_GUARDS='cd tools/guards && go run ./cmd/sovereign-ops-pin
 cd tools/guards && go run ./cmd/release-cut images >&2
+cd tools/guards && go run ./cmd/release-cut product-images >&2
 cd tools/guards && go run ./cmd/release-push
 bash scripts/check-train-coherent.sh --no-ghcr --no-fetch >&2
 cd core/cmd/sovereign-ops && GOTOOLCHAIN=auto CGO_ENABLED=0 go run . release-build --repo ../../.. --commit "$CUT_COMMIT" --version 0.0.0 --before-publish "$CUT_PUBLISHES" >&2
@@ -336,6 +339,11 @@ cmd_cut() {
     rc=0; guards "$sha" || rc=$?
     if [ "$rc" -eq 1 ]; then say "refused: a release guard on $sha (named above); nothing was cut"; exit 1; fi
     [ "$rc" -eq 0 ] || die "the release guards could not run on $sha (exit $rc)"
+  fi
+  if [ "$dry" -eq 0 ]; then
+    rc=0; release_cut product-images -repo "$ROOT" -commit "$sha" -sign -sign-key "${RC_SIGN_KEY:-}" >&2 || rc=$?
+    if [ "$rc" -eq 1 ]; then say "refused: a product image of $sha (named above); no candidate was made"; exit 1; fi
+    [ "$rc" -eq 0 ] || die "the product images of $sha could not be signed (exit $rc)"
   fi
   # A commit of the cut carries its time; a rerun after a lost step gets the same id.
   cut="$(git log -1 --format='%(trailers:key=Candidate-Cut,valueonly)' "$sha")"

@@ -22,6 +22,7 @@ The console uses this service only in the mode `parent`. With `relay` it keeps i
 | Value | Meaning |
 |---|---|
 | `mailMode` | `local` (default), `relay`, `none` or `parent` |
+| `onlyWhenUsed` | `false` (default): the release installs the service. `true`, as kit slot 13g sets it: only with `offer.domain` or in the mode `parent`; elsewhere the release holds nothing |
 | `offer.domain` | parent only: the mail domain it sends its children's notices from, for example `notify.example.org`; empty = it serves no child |
 | `offer.publicRoute` | the HTTPRoute `notification.<sovereign-fqdn>`; renders only with `offer.domain` |
 | `parent.url`, `parent.callerId` | child only: the parent's address, `https://<host>`, and the name under which the parent registered this Sovereign |
@@ -31,6 +32,7 @@ The console uses this service only in the mode `parent`. With `relay` it keeps i
 | `api.namespace` | the namespace of this Sovereign's catalyst-api, `catalyst-system`: the network policy admits the API from there |
 | `adminSubjects` | the identities that may register callers; the default is the account of catalyst-api in `api.namespace` |
 | `parentDomains` | the parent domains of the Sovereign, `[{name: <apex>, role: <primary\|org-pool>}]`: pass the kit's `PARENT_DOMAINS_YAML`. No product may send from one of them, from the Sovereign's own name or from `offer.domain`, nor from a name above or below. With `offer.domain` and an empty list the render stops |
+| `poolDomains` | the kit's `ORG_POOL_DOMAINS`, domains by commas: pool domains that the Sovereign serves, reserved like the parent domains |
 | `senderDomains.reserved` | more domains that no product may send from |
 | `vaultKeys.current`, `vaultKeys.ids` | the key that seals now, and every key that may still open a value |
 | `cnpg.*` | the chart's own CloudNativePG cluster |
@@ -95,10 +97,11 @@ A product may send its own notices from a domain of its Organization. Take a nam
 |---|---|
 | `pending` | a record is `missing`, `different` from the one asked for (also: there are two of them), or `unread` because DNS gave no answer |
 | `verified` | the domain is in use |
-| `taken` | another product sends from it, or it is one of the environment's own |
+| `taken` | another product sends from it; with `"reserved": true` it is one of the environment's own, or lies above or below one |
 | `unusable` | the service cannot open the private key; ask for the next key, or when one waits already remove the domain and name it again |
 
 - The records stay published. They are read again each hour; when one is gone, the notices leave from the environment's sender again. That is an answer of the DNS; while it gives none (no reply, a server that fails or refuses) the domain stays in use for 24 hours after the records were last read, and not longer. No notice is lost in either case, and the domain is in use again once the records are read.
+- A domain may become one of the environment's own after a product has proven it, for example because a sovereign-admin adds it, or the domain above it, as a parent domain. From the moment the service holds the longer list it signs nothing more with that domain: the notices leave from the environment's sender, the state is `taken` with `"reserved": true`, and a next key is refused. Nothing is deleted; the product names another domain, or gives this one back.
 - Another domain replaces the former one and starts again with a new key. The same domain again changes nothing. `DELETE /v1/sender-domain` gives it back.
 - The domain belongs to the service account itself, not to its name. A service account that is deleted and made again names the domain again and publishes the new key; an Organization that takes the name of a deleted one gets nothing of its domain.
 - No SPF record is needed: the envelope sender, where a bounce goes, stays the environment's own, and DMARC passes by the signature.

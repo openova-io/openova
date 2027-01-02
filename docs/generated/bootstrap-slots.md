@@ -42,6 +42,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 13d | 13d-bp-openova-mcp.yaml | bp-openova-mcp | openova-mcp | catalyst-system | bp-openova-mcp | bp-catalyst-platform, bp-keycloak | `suspend=${SECONDARY_HR_SUSPEND:=false}`, `values.multiRegion.enabled=${SOVEREIGN_ENABLE_HOT_STANDBY:-false}` | same |
 | 13e | 13e-bp-catalyst-secondary-edge-routes.yaml | bp-catalyst-secondary-edge | catalyst-secondary-edge | catalyst-system | bp-catalyst-edge-routes | bp-gateway-api, bp-cert-manager, bp-sovereign-tls-vars | `suspend=${SECONDARY_EDGE_SUSPEND:=true}` | same |
 | 13f | 13f-bp-chargeback.yaml | bp-chargeback | chargeback | chargeback | bp-chargeback | bp-reflector, bp-cnpg, bp-catalyst-platform, bp-secrets-store-csi | `suspend=${SECONDARY_HR_SUSPEND:=false}`, `values.multiRegion.enabled=${SOVEREIGN_ENABLE_HOT_STANDBY:-false}` | same |
+| 13g | 13g-bp-notification.yaml | bp-notification | notification | notification | bp-notification | bp-reflector, bp-cnpg, bp-openbao, bp-secrets-store-csi, bp-cilium | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 | 14 | 14-crossplane-claims.yaml | bp-crossplane-claims | crossplane-claims | crossplane-system | bp-crossplane-claims | bp-crossplane | - | same |
 | 15 | 15-external-secrets.yaml | bp-external-secrets | external-secrets | external-secrets-system | bp-external-secrets | bp-cert-manager | - | same |
 | 15a | 15a-external-secrets-stores.yaml | bp-external-secrets-stores | external-secrets-stores | external-secrets-system | bp-external-secrets-stores | bp-external-secrets, bp-openbao | - | same |
@@ -75,7 +76,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 30 | 30-trivy.yaml | bp-trivy | trivy | trivy-system | bp-trivy | bp-cert-manager | - | same |
 | 31 | 31-falco.yaml | bp-falco | falco | falco | bp-falco | bp-cilium | - | same |
 | 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | - | `suspend=${BACKUP_HR_SUSPEND:=false}` | same |
-| 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | storage-ready | `values.enabled=false` | same |
+| 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | storage-ready | `values.enabled=${MODEL_PLANE_CHAT:=false}` | same |
 | 42 | 42-bp-bge.yaml | bp-bge | bge | model-serving | bp-bge | storage-ready, capability-images | `values.enabled=${MODEL_PLANE_EMBEDDINGS:=false}` | same |
 | 49 | 49-bp-cert-manager-powerdns-webhook.yaml | bp-cert-manager-powerdns-webhook | cert-manager-powerdns-webhook | cert-manager | bp-cert-manager-powerdns-webhook | bp-cert-manager, bp-powerdns | - | same |
 | 50 | 50-cluster-autoscaler-source.yaml | (none) | - | - | - | - | - | - |

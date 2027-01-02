@@ -34,15 +34,26 @@ func run(ctx context.Context, bin string, args ...string) ([]byte, error) {
 }
 
 // helmPull fetches the chart r into a new folder under dst and returns the
-// chart's folder. It pulls at the registry the chart is published on.
+// chart's folder. It pulls at the registry the chart is published on, by the
+// digest when r has one. For a pull by digest helm also makes a folder named
+// after the last part of the reference, digest and all, and leaves it empty.
 func helmPull(bin string) func(ctx context.Context, r ref, dst string) (string, error) {
 	return func(ctx context.Context, r ref, dst string) (string, error) {
 		host, repo, err := imageorigin.Origin(fluxsource.ParentRegistry, nil, r.Host, r.Repo)
 		if err != nil {
 			return "", err
 		}
-		if _, err := run(ctx, bin, "pull", "oci://"+host+"/"+repo, "--version", r.Tag, "--untar", "--untardir", dst); err != nil {
+		at, version := "", []string{"--version", r.Tag}
+		if r.Digest != "" {
+			at, version = "@"+r.Digest, nil
+		}
+		args := append([]string{"pull", "oci://" + host + "/" + repo + at}, version...)
+		if _, err := run(ctx, bin, append(args, "--untar", "--untardir", dst)...); err != nil {
 			return "", err
+		}
+		if at != "" {
+			// Remove takes an empty folder alone; one that stays is counted below.
+			_ = os.Remove(filepath.Join(dst, path.Base(repo)+at))
 		}
 		entries, err := os.ReadDir(dst)
 		if err != nil || len(entries) != 1 || !entries[0].IsDir() {

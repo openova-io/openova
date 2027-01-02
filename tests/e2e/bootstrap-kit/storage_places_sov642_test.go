@@ -56,7 +56,7 @@ var spVolumes = []string{
 	"bp-catalyst-platform", "bp-chargeback", "bp-cnpg-pair",
 	"bp-dragonfly", "bp-gitea", "bp-grafana",
 	"bp-harbor", "bp-kagent", "bp-keycloak", "bp-loki", "bp-mimir",
-	"bp-model-gateway", "bp-nats-jetstream", "bp-openbao", "bp-ops-records",
+	"bp-model-gateway", "bp-nats-jetstream", "bp-notification", "bp-openbao", "bp-ops-records",
 	"bp-postgres-shared", "bp-postgres-shared-b", "bp-postgres-shared-c",
 	"bp-powerdns", "bp-powerdns-admin", "bp-seaweedfs",
 	"bp-stalwart-sovereign", "bp-tempo", "bp-valkey", "bp-vllm",

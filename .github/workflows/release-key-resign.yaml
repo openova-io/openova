@@ -135,6 +135,7 @@ jobs:
           ref: ${{ matrix.name }}
           digest: ${{ matrix.digest }}
           sbom-source: ${{ steps.chart.outputs.sbom-source }}
+          findings: report
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
 

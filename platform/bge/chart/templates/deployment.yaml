@@ -29,6 +29,7 @@ metadata:
     {{- include "bp-bge.labels" . | nindent 4 }}
 spec:
   replicas: 1
+  progressDeadlineSeconds: {{ int .Values.progressDeadlineSeconds }}
   selector:
     matchLabels:
       {{- include "bp-bge.selectorLabels" . | nindent 6 }}

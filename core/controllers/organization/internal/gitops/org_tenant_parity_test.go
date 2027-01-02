@@ -141,6 +141,10 @@ func TestOrgTenantRenderMatchesOverlayObjectByObject(t *testing.T) {
 						t.Fatalf("%s: the overlay golden's release has no spec.values", name)
 					}
 					values["global"] = map[string]any{"openbaoListenerStage": "tls"}
+					// The fourth (ACC-669): a release that failed is tried again.
+					for _, step := range []string{"install", "upgrade"} {
+						spec[step].(map[string]any)["strategy"] = map[string]any{"name": "RetryOnFailure", "retryInterval": "5m"}
+					}
 				}
 				// The second deliberate difference: the two stateful objects
 				// are never pruned (a rollback of the hand-over cannot delete
@@ -225,5 +229,44 @@ func TestOrgTenantRenderAbsentWithoutTenant(t *testing.T) {
 		if _, ok := files[SharedHostAppsDir+"/"+doc]; ok {
 			t.Errorf("an Organization without tenant inputs renders %s", doc)
 		}
+	}
+}
+
+// An Organization that waits for its turn keeps the release that Git holds: the
+// render leaves the document out (the commit never removes one) and keeps the
+// Certificate. The form is the same for every Organization and changes with the
+// chart.
+func TestAWaitingOrganizationKeepsItsSignIn(t *testing.T) {
+	forms := map[string]bool{}
+	for name, in := range orgTenantParityInputs(kitKeycloakPin(t)) {
+		tenant := *in.OrgTenant
+		tenant.Form = OrgSignInForm(tenant, "tls")
+		forms[tenant.Form] = true
+		in.OrgTenant = &tenant
+		files, err := Render(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(files[SharedHostAppsDir+"/"+OrgTenantKeycloakDoc]), OrgSignInFormAnnotation+": \""+tenant.Form+"\"") {
+			t.Errorf("%s: the release does not carry its form", name)
+		}
+		tenant.KeepSignIn = true
+		if files, err = Render(in); err != nil {
+			t.Fatal(err)
+		}
+		index := string(files[SharedHostAppsDir+"/kustomization.yaml"])
+		if _, ok := files[SharedHostAppsDir+"/"+OrgTenantKeycloakDoc]; ok || strings.Contains(index, OrgTenantKeycloakDoc) {
+			t.Errorf("%s: an Organization that waits gets a new release", name)
+		}
+		if _, ok := files[SharedHostAppsDir+"/"+OrgTenantCertificateDoc]; !ok || !strings.Contains(index, OrgTenantCertificateDoc) {
+			t.Errorf("%s: an Organization that waits loses its certificate", name)
+		}
+		tenant.KeycloakChartVersion = "99.0.0"
+		if OrgSignInForm(tenant, "tls") == tenant.Form {
+			t.Errorf("%s: another chart is the same form", name)
+		}
+	}
+	if len(forms) != 1 {
+		t.Errorf("the forms of the Organizations differ: %v", forms)
 	}
 }

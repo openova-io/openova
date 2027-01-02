@@ -117,7 +117,7 @@ jq -r -L "$TMP" 'include "lib"; rules("allow-seaweedfs"; "in") | .rule | select(
 {
   ns seaweedfs; echo
   for n in machine-ops gitea harbor velero 'qa-*'; do ns "$n"; echo; done
-  for n in shared-data powerdns powerdns-admin cnpg org-services chargeback ate-system ops-records; do
+  for n in shared-data powerdns powerdns-admin cnpg org-services chargeback ate-system ops-records notification; do
     echo "cnpg.io/podRole=instance $(ns "$n")"
   done
   # The readers of the Secret object-storage that dial this gateway where the
