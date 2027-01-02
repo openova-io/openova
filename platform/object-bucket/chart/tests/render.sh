@@ -733,8 +733,11 @@ touch "$STATE/buckets/replicated"
 : >"$STATE/weed.log"
 check "S16 with the bucket there two runs exit 0" \
   test "$(runs "$TMP/part.yaml" "$TMP/s16a.out"; echo $?) $(runs "$TMP/part.yaml" "$TMP/s16b.out"; echo $?)" = "0 0"
-check "S16 the identity holds its four actions under its part and no right anywhere else" \
-  test "$(cut -d' ' -f1,2 "$STATE/users/$UP" | tr '\n' ',')" = "replicated/acme/probe/* Read,Write,List,Tagging,"
+# WriteAcp: an uploader that names an access list with each write is refused by weed 4.59 without it.
+check "S16 the identity holds its five actions under its part and no right anywhere else" \
+  test "$(cut -d' ' -f1,2 "$STATE/users/$UP" | tr '\n' ',')" = "replicated/acme/probe/* Read,Write,List,Tagging,WriteAcp,"
+check "S16 the access list is named in one call, on the part and never on the bucket" \
+  test "$(grep -F WriteAcp "$STATE/weed.log" | grep -o -e '-buckets=[^ ]*')" = "-buckets=replicated/acme/probe/*"
 check "S16 no call changes the bucket, and the key is made once" \
   bash -c '! grep -q -E "^(s3\.bucket\.(create|versioning|delete)|s3\.bucket\.lock|fs\.configure)" "$1" && [ "$(grep -c "^s3.configure " "$1")" = 1 ]' _ "$STATE/weed.log"
 check "S16 the binding names the replicated bucket and this key" \

@@ -20,7 +20,7 @@
 #                has an object lock the key may set the retention of the objects under that prefix.
 #                With OWN_PREFIX the bucket is the one bp-seaweedfs makes and copies between the regions: the
 #                run changes nothing on it and makes a key that reads, writes, lists and deletes only the keys
-#                under that prefix.
+#                under that prefix. The key may also name an access list with a write under that prefix.
 #   MODE=remove  delete the key and the binding; the bucket and its objects are kept. With
 #                DELETE_BUCKET=true (the Organization was removed) the bucket is deleted with its
 #                objects and its storage rule, and the run ends only when it is gone.
@@ -265,7 +265,9 @@ else
   [ -z "$WRITE_PREFIX" ] || actions=Read,List
   # weed keeps an action as <action>:<bucket>[/<pattern of keys>].
   on=$BUCKET
-  [ -z "$OWN_PREFIX" ] || on="$BUCKET/$OWN_PREFIX*"
+  # An uploader that names an access list with each write (x-amz-acl) is refused without WriteAcp. The image of a
+  # website did so before its media had a key of their own; the action goes when no supported image does.
+  [ -z "$OWN_PREFIX" ] || { on="$BUCKET/$OWN_PREFIX*"; actions=$actions,WriteAcp; }
   wsh /dev/null s3.configure -user="$USER_NAME" -buckets="$on" -actions="$actions" \
     -access_key="$ak" -secret_key="$sk" -apply || fail "make the key of user $USER_NAME: $(oneline "$W/err")"
   if [ -n "$WRITE_PREFIX" ]; then
