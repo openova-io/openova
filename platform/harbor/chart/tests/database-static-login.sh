@@ -14,11 +14,16 @@
 #       (harbor_app or its second login, which take turns when the password
 #       changes, SOV-664), carries the annotations Reloader and the retire gate
 #       read; nothing of the render names Secret harbor-database-secret.
-#       harbor-jobservice, which holds the password the core gave it at its
-#       start, carries the same Reloader annotation.
+#       harbor-jobservice, which holds the login the core gave it at its
+#       start, carries the same Reloader annotation and mounts the same class.
 #   L2  the shim: user name and password from the files, then the image's entrypoint; a
 #       missing file stops the pod with a sentence (run here with the path and
 #       the entrypoint swapped for a scratch directory and a printer).
+#   L2b the job service's start, against a stand-in of the core's Service that
+#       gives each new connection to one of its copies: with an old copy among
+#       them, which still answers with the former and still valid login, it never
+#       starts; when every copy answers with the mounted login it starts. No line
+#       it prints holds the password or the secret it asks with.
 #   L3  own cluster (the kit's default) and the host bridge (the chart alone,
 #       cluster false, sync true): no class, no static login, the password
 #       variable stays.
@@ -116,6 +121,57 @@ rm "$tmp/files/db-username"
 out="$(sh "$tmp/shim.sh" 2>&1)" && rc=0 || rc=$?
 eq "the shim without db-username" "$out rc=$rc" "openova: secret file db-username is not mounted rc=78"
 
+echo "[bp-harbor] L2b: the job service starts with the mounted login or not at all"
+yq -o=json 'select(.kind == "Deployment" and .metadata.name == "harbor-jobservice")' "$tmp/shared.yaml" > "$tmp/job.json"
+eq "the job service's account" "$(jq -r '.spec.template.spec.serviceAccountName' "$tmp/job.json")" harbor-core
+eq "the job service's volume" "$(jq -c '[.spec.template.spec.volumes[] | select(.name == "openova-db")]' "$tmp/job.json")" \
+  '[{"csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"harbor-core-db"}},"name":"openova-db"}]'
+jq '.spec.template.spec.containers[] | select(.name == "jobservice")' "$tmp/job.json" > "$tmp/j.json"
+eq "the job service's mount" "$(jq -c '[.volumeMounts[] | select(.name == "openova-db")]' "$tmp/j.json")" '[{"mountPath":"/var/run/secrets/openova","name":"openova-db","readOnly":true}]'
+eq "the job service keeps its other mounts" "$(jq -c '[.volumeMounts[].mountPath] | sort' "$tmp/j.json")" '["/etc/jobservice/config.yml","/var/log/jobs","/var/run/secrets/openova"]'
+# The stand-ins: curl, which answers as copy (number of the question) modulo the
+# number of copies, and the image's entrypoint, which takes its login from the
+# core as the job service does.
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/curl" <<'EOF'
+#!/bin/sh
+for last in "$@"; do :; done
+[ "$last" = "http://harbor-core:80/api/v2.0/internalconfig" ] || { echo "asked $last" >&2; exit 3; }
+[ "$(cat)" = "Authorization: Harbor-Secret s3cret" ] || exit 22
+n=$(($(cat "$STAND/asked") + 1)); echo "$n" > "$STAND/asked"
+[ -s "$STAND/copies" ] || exit 7
+name="$(sed -n "$((n % $(wc -l < "$STAND/copies") + 1))p" "$STAND/copies")"
+printf '{"postgresql_sslmode":{"editable":false,"value":"require"},"postgresql_password":{"editable":false,"value":"p4ss"},"postgresql_username":{"editable":false,"value":"%s"},"robot_name_prefix":{"editable":true,"value":"harbor_app"}}' "$name"
+EOF
+cat > "$tmp/bin/entrypoint" <<'EOF'
+#!/bin/sh
+echo started
+EOF
+chmod +x "$tmp/bin/curl" "$tmp/bin/entrypoint"
+# The container's own command, or the image's entrypoint where it names none.
+jq -j 'if .command then .args[0] else "exec /harbor/entrypoint.sh\n" end' "$tmp/j.json" \
+  | sed -e "s#/var/run/secrets/openova#$tmp/files#g" -e "s#/harbor/entrypoint.sh#$tmp/bin/entrypoint#" > "$tmp/job.sh"
+# start <login mounted> <login of each copy...>: what the job service prints, and its exit code.
+start() {
+  local own="$1" rc=0; shift
+  printf '%s' "$own" > "$tmp/files/db-username"
+  echo "${FIRST:-0}" > "$tmp/asked"
+  printf '%s\n' "$@" | sed '/^$/d' > "$tmp/copies"
+  STAND="$tmp" PATH="$tmp/bin:$PATH" CORE_URL=http://harbor-core:80 JOBSERVICE_SECRET=s3cret sh "$tmp/job.sh" > "$tmp/said" 2>&1 || rc=$?
+  if grep -qE 'p4ss|s3cret' "$tmp/said"; then fail "the job service prints a secret"; fi
+  echo "$(tr '\n' ' ' < "$tmp/said")rc=$rc"
+}
+held="openova: a copy of the core does not use the database login harbor_app_b yet"
+eq "every copy of the core is replaced" "$(start harbor_app_b harbor_app_b harbor_app_b)" "started rc=0"
+eq "every copy of the core is an old one" "$(start harbor_app_b harbor_app harbor_app)" "$held (question 1); starting again rc=75"
+# The first answers come from the new copy: one question is not enough.
+eq "one of three copies is an old one" "$(start harbor_app_b harbor_app_b harbor_app_b harbor_app)" "$held (question 2); starting again rc=75"
+FIRST=11 eq "no login begins another one's name" "$(start harbor_app harbor_app_b harbor_app_b)" "openova: a copy of the core does not use the database login harbor_app yet (question 1); starting again rc=75"
+eq "the core does not answer" "$(start harbor_app_b "")" "openova: the core does not answer (question 1); starting again rc=75"
+eq "it asks thirty times" "$(start harbor_app_b harbor_app_b > /dev/null; cat "$tmp/asked")" 30
+rm "$tmp/files/db-username"
+eq "the job service without db-username" "$(sh "$tmp/job.sh" 2>&1 || true)" "openova: secret file db-username is not mounted"
+
 echo "[bp-harbor] L3: own cluster and host bridge"
 post true "$tmp/own.yaml"
 # The host bridge is a placement of the chart, not of the kit (slot 19 sets
@@ -126,6 +182,7 @@ for f in own bridge; do
   [ -s "$tmp/$f.json" ] || fail "$f: the render holds no Deployment harbor-core"
   eq "$f: the classes harbor-core-db" "$(yq 'select(.kind == "SecretProviderClass" and .metadata.name == "harbor-core-db") | .metadata.name' "$tmp/$f.yaml" | grep -c . || true)" 0
   eq "$f: the job service's Reloader annotation" "$(jobservice "$tmp/$f.yaml")" -
+  eq "$f: the job service's command and account" "$(yq -o=json 'select(.kind == "Deployment" and .metadata.name == "harbor-jobservice")' "$tmp/$f.yaml" | jq -c '[.spec.template.spec.serviceAccountName, .spec.template.spec.containers[0].command]')" '[null,null]'
   eq "$f: POSTGRESQL_PASSWORD" "$(jq -c '[.spec.template.spec.containers[] | select(.name == "core") | .env[] | select(.name == "POSTGRESQL_PASSWORD") | .valueFrom.secretKeyRef.name]' "$tmp/$f.json")" '["harbor-database-secret"]'
 done
 eq "own: the core's login annotation and command" "$(jq -c '[.spec.template.metadata.annotations["secrets.openova.io/db-login"], (.spec.template.spec.containers[] | select(.name == "core") | .command)]' "$tmp/own.json")" '[null,null]'

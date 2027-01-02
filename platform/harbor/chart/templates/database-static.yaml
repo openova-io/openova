@@ -25,8 +25,10 @@ password's source: the post-render of kit slot 19 mounts the class, starts the
 core through the shim of platform/secrets-lib (openova.envFromFiles: variables
 POSTGRESQL_USERNAME and POSTGRESQL_PASSWORD from the files, then
 /harbor/entrypoint.sh) and removes the two variables that the upstream chart
-sets for them. tests/database-static-login.sh holds the post-render to this
-template.
+sets for them. The job service takes its login from the core; it mounts the
+same class under the same account and does not start while a copy of the core
+still answers with another user name. tests/database-static-login.sh holds the
+post-render to this template.
 */ -}}
 {{- define "bp-harbor.dbStatic" -}}
 {{- $p := .Values.postgres | default dict -}}

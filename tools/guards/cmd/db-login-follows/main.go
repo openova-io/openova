@@ -98,10 +98,11 @@ var consumers = []consumer{
 	{workload: "Harbor core", logins: []string{"slot:harbor/harbor-core/registry", "chart:platform/harbor"},
 		file: kitDir + "/19-harbor.yaml", class: "harbor-core-db", patched: "harbor-core",
 		userFile: kitDir + "/19-harbor.yaml", user: "POSTGRESQL_USERNAME=db-username"},
-	// Reads the core's configuration, password included, once at its start.
+	// Takes user name and password from the core, once at its start, and does not
+	// start while the core answers with another name than the mounted one.
 	{workload: "Harbor job service", logins: []string{"slot:harbor/harbor-core/registry"},
 		file: kitDir + "/19-harbor.yaml", class: "harbor-core-db", patched: "harbor-jobservice",
-		userFile: kitDir + "/19-harbor.yaml", user: "POSTGRESQL_USERNAME=db-username"},
+		userFile: kitDir + "/19-harbor.yaml", user: `login="$(cat /var/run/secrets/openova/db-username)"`},
 	{workload: "Grafana", logins: []string{"slot:grafana/grafana/grafana", "chart:platform/grafana"},
 		file: "platform/grafana/chart/values.yaml", class: "grafana-sso",
 		userFile: "platform/grafana/chart/templates/database-static.yaml", user: `GF_DATABASE_USER: "$__file{/var/run/secrets/openova/db-username}"`},
@@ -322,7 +323,15 @@ func (c consumer) userShown(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, l := range code(raw) {
+	lines := code(raw)
+	if c.patched != "" && c.userFile == c.file {
+		// The patch of another workload in the same file shows nothing for this one.
+		if !patchCarries(lines, c.patched, c.user) {
+			return fmt.Sprintf("no patch of %s in %s holds the line %q", c.patched, c.userFile, c.user), nil
+		}
+		return "", nil
+	}
+	for _, l := range lines {
 		if strings.Contains(l, c.user) {
 			return "", nil
 		}
