@@ -66,6 +66,14 @@ func (w *watchWorld) putLease(_ context.Context, _, _ string, l lease) (string, 
 	return l.version, nil
 }
 
+// patchConfigMap refuses a request whose time has ended, as the API server's client does.
+func (w *watchWorld) patchConfigMap(ctx context.Context, ns, name string, data map[string]string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return w.world.patchConfigMap(ctx, ns, name, data)
+}
+
 type watchTofu struct{ w *watchWorld }
 
 func (f watchTofu) run(ctx context.Context, dir string, env []string, in []byte, args ...string) ([]byte, []byte, int, error) {
@@ -94,7 +102,7 @@ func (w *watchWorld) watch() ([]string, error) { return w.watchCtx(context.Backg
 func (w *watchWorld) watchCtx(ctx context.Context) ([]string, error) {
 	w.t.Helper()
 	w.now = w.now.Add(cloudwatch.Every)
-	d := deps{cluster: w.world, leases: w, tofu: watchTofu{w}, identity: identityFake{w.world}, git: w.git, peer: w.peerLogin,
+	d := deps{cluster: w, leases: w, tofu: watchTofu{w}, identity: identityFake{w.world}, git: w.git, peer: w.peerLogin,
 		now: func() time.Time { return w.now }, identityBin: "provider-identity", lookPath: w.lookPath,
 		login: func(context.Context) (store, string, error) {
 			w.logins++
@@ -293,6 +301,31 @@ func TestAPlanThatFailsIsNotKnown(t *testing.T) {
 			}
 			w.want(other, cloudwatch.NoChange, "")
 		})
+	}
+}
+
+// A program that fails may print any variable it was given. One the pivot kept
+// beside the cloud's key, such as the token of the nodes, is cut too.
+func TestAFailedPlanSaysNoSecretVariable(t *testing.T) {
+	const nodeFix = "NODETOKEN0042FIXTURE"
+	w := watchedWorld(t, twoClouds(t))
+	path := GroupInputsPath("sovereign-base-r1")
+	kept, _ := w.kv[path]["variables"].(string)
+	if !strings.HasPrefix(kept, "{") {
+		t.Fatal("the pivot kept no variables")
+	}
+	w.kv[path]["variables"] = `{"join_token":"` + nodeFix + `",` + kept[1:]
+	w.tofu = func(next func() ([]byte, []byte, int, error), dir string, args []string) ([]byte, []byte, int, error) {
+		if args[0] == "plan" && w.keyOf(dir) == awsKeyName {
+			return nil, []byte("Error: invalid user data: join " + nodeFix + " end"), 1, nil
+		}
+		return next()
+	}
+	ev, err := w.watch()
+	must(t, err)
+	w.want("r1", cloudwatch.NotKnown, "invalid user data")
+	if said := strings.Join(ev, " ") + w.cms["catalyst/cloud-watch"]["r1"]; strings.Contains(said, nodeFix) {
+		t.Errorf("the run says the secret variable: %s", said)
 	}
 }
 
