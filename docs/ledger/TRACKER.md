@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T02:15:04Z` |
+| Last refreshed | `2027-01-02T06:15:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,16 +307,23 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-02T04:50 | [#12089](https://github.com/openova-io/openova/pull/12089) | #7087 | fix(catalog): the new kinds chart stands in the list of char |
+| 2027-01-02T04:49 | [#12086](https://github.com/openova-io/openova/pull/12086) | #7087 | fix(api): the loops of a handler test end with their test |
+| 2027-01-02T04:18 | [#12084](https://github.com/openova-io/openova/pull/12084) | #7087 | fix(org-services): a service waits for its stores, every kit |
 | 2027-01-02T01:36 | [#12083](https://github.com/openova-io/openova/pull/12083) | #11708 | fix(kit): five small repairs go in as one change, so that on |
 | 2027-01-02T01:32 | [#12082](https://github.com/openova-io/openova/pull/12082) | #7087 | feat(catalog): a register for charts that another repository |
 | 2027-01-02T00:47 | [#12081](https://github.com/openova-io/openova/pull/12081) | #7087 | docs(plan): the progress page task carries the commit that f |
+| 2027-01-02T06:03 | [#12080](https://github.com/openova-io/openova/pull/12080) | #7087 | feat(billing): credit has a currency, Organizations get Post |
 | 2027-01-02T01:27 | [#12079](https://github.com/openova-io/openova/pull/12079) | #12069 | feat(api): a wipe that reads every kind, no cloud key in the |
 | 2027-01-01T22:56 | [#12076](https://github.com/openova-io/openova/pull/12076) | #7087 | docs(plan): the ticket of the outside charts' register may c |
+| 2027-01-02T02:48 | [#12075](https://github.com/openova-io/openova/pull/12075) | #11970 | feat(platform): one key and one bucket for each purpose, Git |
 | 2027-01-02T00:08 | [#12074](https://github.com/openova-io/openova/pull/12074) | #7087 | fix(ci): a copied release keeps every proof, a cut-off list  |
 | 2027-01-01T22:55 | [#12073](https://github.com/openova-io/openova/pull/12073) | #12009 | fix(flux): a value that leaves Git leaves an Application, al |
 | 2027-01-01T23:11 | [#12072](https://github.com/openova-io/openova/pull/12072) | #7087 | feat(release): the cut signs a product image that is given b |
 | 2027-01-01T22:31 | [#12071](https://github.com/openova-io/openova/pull/12071) | #12053 | fix(cluster-autoscaler-aws): the record of the cloud calls n |
 | 2027-01-01T21:17 | [#12070](https://github.com/openova-io/openova/pull/12070) | #7087 | docs(plan): the register of charts from other repositories r |
+| 2027-01-02T05:00 | [#12068](https://github.com/openova-io/openova/pull/12068) | #7087 | feat(machines): each region makes and renews the join tokens |
+| 2027-01-02T03:43 | [#12067](https://github.com/openova-io/openova/pull/12067) | #7087 | feat(application): one set of rules for every Application re |
 | 2027-01-01T20:58 | [#12066](https://github.com/openova-io/openova/pull/12066) | #7087 | feat: an Organization gets what its order says, and its owne |
 | 2027-01-01T23:12 | [#12065](https://github.com/openova-io/openova/pull/12065) | #7087 | feat(notification): every parent domain of an installation i |
 | 2027-01-02T00:14 | [#12064](https://github.com/openova-io/openova/pull/12064) | #7087 | feat(ping): real money only with everything in place that ke |
@@ -330,13 +337,6 @@ flowchart LR
 | 2027-01-01T19:43 | [#12056](https://github.com/openova-io/openova/pull/12056) | #7087 | feat(notification): change the key of a sender domain withou |
 | 2027-01-01T21:43 | [#12055](https://github.com/openova-io/openova/pull/12055) | #11635 | fix(catalyst-api): the whole control-plane API is formatted, |
 | 2027-01-01T20:52 | [#12054](https://github.com/openova-io/openova/pull/12054) | #11521 | fix(catalyst-api): publish refuses a chart archive it would  |
-| 2027-01-01T20:08 | [#12053](https://github.com/openova-io/openova/pull/12053) | #7087 | feat(machines): a node pool with bounds drains before it shr |
-| 2027-01-01T21:53 | [#12052](https://github.com/openova-io/openova/pull/12052) | #7087 | feat(iogrid): an install package for ioGrid, the control pla |
-| 2027-01-01T18:46 | [#12051](https://github.com/openova-io/openova/pull/12051) | #7087 | feat(cinova): an install package for Cinova, the service beh |
-| 2027-01-01T17:39 | [#12050](https://github.com/openova-io/openova/pull/12050) | #7087 | feat(ping): an install package for Ping, payments between pe |
-| 2027-01-01T18:42 | [#12049](https://github.com/openova-io/openova/pull/12049) | #7087 | fix(provisioning): each Organization's events leave in order |
-| 2027-01-01T15:08 | [#12048](https://github.com/openova-io/openova/pull/12048) | #7087 | docs(plan): the Valkey catalog item carries its merge commit |
-| 2027-01-01T15:03 | [#12047](https://github.com/openova-io/openova/pull/12047) | #11978 | docs(plan): the three product catalog tickets may add their  |
 
 ---
 

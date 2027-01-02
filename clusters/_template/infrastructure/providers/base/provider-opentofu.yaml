@@ -98,7 +98,8 @@ spec:
 # the file appears succeeds with no hand step. The state of the Workspaces of
 # the ClusterProviderConfig cloud is in the bucket; the bucket's key pair is the
 # copy of the Secret object-storage in this namespace (register entry
-# state-backend-bucket).
+# state-backend-bucket), or the Secret a pack names in STATE_BACKEND_SECRET, where
+# the store is the kit's own and the state has a bucket and a key of its purpose.
 apiVersion: pkg.crossplane.io/v1beta1
 kind: DeploymentRuntimeConfig
 metadata:
@@ -121,7 +122,7 @@ spec:
         # The pod takes the state bucket's key pair as environment, fixed at
         # its start: Reloader (kit slot 28) rolls it when a hand-over or a
         # rotation of the cloud key changes the pair.
-        secret.reloader.stakater.com/reload: object-storage
+        secret.reloader.stakater.com/reload: ${STATE_BACKEND_SECRET:=object-storage}
     spec:
       selector: {}
       template:
@@ -181,12 +182,12 @@ spec:
                 - name: AWS_ACCESS_KEY_ID
                   valueFrom:
                     secretKeyRef:
-                      name: object-storage
+                      name: ${STATE_BACKEND_SECRET:=object-storage}
                       key: access-key
                 - name: AWS_SECRET_ACCESS_KEY
                   valueFrom:
                     secretKeyRef:
-                      name: object-storage
+                      name: ${STATE_BACKEND_SECRET:=object-storage}
                       key: secret-key
                 - name: VAULT_ADDR
                   value: "${OPENBAO_CLIENT_ADDRESS}"

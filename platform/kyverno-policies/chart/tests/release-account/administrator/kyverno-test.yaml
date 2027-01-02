@@ -1,0 +1,41 @@
+# The releases of ../resources.yaml and ../suspended.yaml written by a cluster
+# administrator (user-info.yaml beside this file): the platform's three are
+# admitted as they are listed and suspended; what is not listed is refused, as
+# it is for the platform's writer.
+#
+# Run: kyverno test platform/kyverno-policies/chart/tests/release-account
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: release-account-administrator-test
+policies:
+  - ../policy.yaml
+resources:
+  - ../resources.yaml
+  - ../suspended.yaml
+variables: ../values.yaml
+userinfo: user-info.yaml
+results:
+  - policy: release-account
+    isValidatingPolicy: true
+    kind: HelmRelease
+    resources:
+      - acme/blog
+      - acme/bp-keycloak
+      - acme/vcluster
+      - acme/bp-kagent
+      - acme-suspended/bp-keycloak
+      - acme-suspended/vcluster
+      - acme-suspended/bp-kagent
+    result: pass
+  - policy: release-account
+    isValidatingPolicy: true
+    kind: HelmRelease
+    resources:
+      - acme/no-account
+      - acme-own-repository/bp-keycloak
+      - acme-other-source/vcluster
+      - acme-patched/vcluster
+      - acme-target/vcluster
+      - acme-records/bp-kagent
+    result: fail

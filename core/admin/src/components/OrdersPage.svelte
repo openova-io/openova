@@ -1,7 +1,7 @@
 <script lang="ts">
   import AdminShell from './AdminShell.svelte';
   import { getAdminOrders, type User, type Order } from '../lib/api';
-  import { formatOMR } from '../lib/currency';
+  import { CREDIT_CURRENCY, formatMoney } from '../lib/currency';
 
   let orders = $state<Order[]>([]);
   let loading = $state(true);
@@ -18,9 +18,9 @@
       .catch(e => { error = e?.message || 'Failed to load orders'; loading = false; });
   });
 
-  // #85 — every currency cell in the admin uses the shared `formatOMR`
-  // helper against canonical baisa. The client normalises `amount_omr`
-  // legacy fields to baisa at the API boundary.
+  // #85 — every currency cell in the admin uses the shared `formatMoney`
+  // helper against canonical thousandths. The client normalises `amount_omr`
+  // legacy fields at the API boundary.
 
   function formatDate(iso: string) {
     return new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
@@ -33,7 +33,12 @@
     return 'var(--color-text-dim)';
   }
 
-  let totalBaisa = $derived(filteredOrders.reduce((sum, o) => sum + (typeof o.amount_baisa === 'number' ? o.amount_baisa : 0), 0));
+  // One total for each currency: amounts of two currencies are never added.
+  let total = $derived.by(() => {
+    const sums = new Map<string, number>();
+    for (const o of filteredOrders) sums.set(o.currency, (sums.get(o.currency) ?? 0) + o.amount_baisa);
+    return [...sums].map(([currency, sum]) => formatMoney(sum, currency)).join(', ') || formatMoney(0, CREDIT_CURRENCY);
+  });
 
   const filters = ['all', 'paid', 'pending', 'failed', 'cancelled'];
 </script>
@@ -44,7 +49,7 @@
   <div class="flex items-center justify-between">
     <div>
       <h1 class="text-2xl font-bold text-[var(--color-text-strong)]">Orders</h1>
-      <p class="mt-1 text-sm text-[var(--color-text-dim)]">{filteredOrders.length} order{filteredOrders.length !== 1 ? 's' : ''} &middot; Total: {formatOMR(totalBaisa)}</p>
+      <p class="mt-1 text-sm text-[var(--color-text-dim)]">{filteredOrders.length} order{filteredOrders.length !== 1 ? 's' : ''} &middot; Total: {total}</p>
     </div>
   </div>
 
@@ -106,7 +111,7 @@
                   <span class="text-[var(--color-text-dimmer)]">&mdash;</span>
                 {/if}
               </td>
-              <td class="px-4 py-3 text-right font-medium text-[var(--color-text-strong)]">{formatOMR(order.amount_baisa)}</td>
+              <td class="px-4 py-3 text-right font-medium text-[var(--color-text-strong)]">{formatMoney(order.amount_baisa, order.currency)}</td>
               <td class="px-4 py-3">
                 <span
                   class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium"

@@ -11,7 +11,7 @@
   import { API_BASE } from '../lib/config';
   import { addonsFromOffer, plansToOrder } from '../lib/offer';
   import { agreedPrice, appsOf, changeOrder, changesAnything, endingAddons, OrderKey, refusalOf, type ChangeQuote } from '../lib/planChange';
-  import { formatOMR } from '../lib/currency';
+  import { formatMoney } from '../lib/currency';
   import { openOrgStream } from '../lib/orgStream';
 
   let { org, offer, plans, onOrdered }: {
@@ -110,7 +110,7 @@
         reading += 1;
         orderError = 'The price changed since this page read it. Nothing was ordered; look at the new price and order again.';
       } else if (refusal.missing_baisa > 0) {
-        orderError = `Your credit balance is ${formatOMR(refusal.missing_baisa)} short. Nothing was ordered and your plan stays as it is.`;
+        orderError = `Your credit balance is ${formatMoney(refusal.missing_baisa, agreed.expected_currency)} short. Nothing was ordered and your plan stays as it is.`;
       } else if (refusal.message) {
         orderError = refusal.message;
       } else {
@@ -164,7 +164,7 @@
         <label class="flex cursor-pointer items-center gap-3 rounded-lg border border-[var(--color-border)] p-3 text-sm text-[var(--color-text)]">
           <input type="radio" name="plan" value={plan.sku} bind:group={sku} />
           <span class="flex-1">{plan.name}{plan.sku === current?.sku ? ' (current)' : ''}</span>
-          <span>{formatOMR(plan.price_minor)} / month</span>
+          <span>{formatMoney(plan.price_minor, plan.currency)} / month</span>
         </label>
       {/each}
     </div>
@@ -186,7 +186,7 @@
             onchange={e => { addons = toggled(addons, addon.sku, e.currentTarget.checked); }}
           />
           <span class="flex-1">{addon.name}</span>
-          <span>{formatOMR(addon.price_minor)} / month</span>
+          <span>{formatMoney(addon.price_minor, chosen.currency)} / month</span>
         </label>
       {/each}
     </fieldset>
@@ -239,7 +239,7 @@
       {#if quoteError}
         <span class="text-[var(--color-warn)]">{quoteError}</span>
       {:else if price !== null}
-        To pay now: <strong>{formatOMR(price.amount_baisa)}</strong>
+        To pay now: <strong>{formatMoney(price.amount_baisa, price.currency)}</strong>
       {:else}
         Reading the price…
       {/if}

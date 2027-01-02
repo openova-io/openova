@@ -61,13 +61,13 @@ func (r *Reconciler) unnamedParameters(ctx context.Context, app, org, bp *unstru
 	if s, _, _ := unstructured.NestedString(org.Object, "spec", "slug"); s != "" {
 		orgSlug = s
 	}
-	committed, err := r.committedValues(ctx, orgSlug, app)
+	committed, _, err := r.committedRelease(ctx, orgSlug, app)
 	if err != nil {
 		return nil, nil, err
 	}
 	// The committed values passed the same two steps, so the values are
 	// compared as a chart receives them, before and after the cutover.
-	want := withoutIdentityValues(registry.RewriteValues(spec.Parameters))
+	want := withoutContractValues(registry.RewriteValues(spec.Parameters))
 	have := registry.RewriteValues(committed)
 	for _, path := range unnamed {
 		w, inWant := validate.AtPath(want, path)
@@ -81,10 +81,10 @@ func (r *Reconciler) unnamedParameters(ctx context.Context, app, org, bp *unstru
 	return refused, standing, nil
 }
 
-// committedValues are the values of the Application's release as its region
-// files hold them; nil when no region has a file. The legs of an Application
-// share its parameters, so the first file answers for all.
-func (r *Reconciler) committedValues(ctx context.Context, orgSlug string, app *unstructured.Unstructured) (map[string]interface{}, error) {
+// committedRelease is the chart of the Application's release and its values as
+// its region files hold them; "" and nil when no region has a file. The legs of
+// an Application share both, so the first file answers for all.
+func (r *Reconciler) committedRelease(ctx context.Context, orgSlug string, app *unstructured.Unstructured) (values map[string]interface{}, chart string, err error) {
 	for _, region := range r.Cfg.Regions.IDs() {
 		path := regionfile.AppPath(region, app.GetName())
 		f, err := r.Gitea.GetFile(ctx, orgSlug, r.Cfg.TenantRepoName, "main", path)
@@ -92,26 +92,29 @@ func (r *Reconciler) committedValues(ctx context.Context, orgSlug string, app *u
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", path, err)
+			return nil, "", fmt.Errorf("read %s: %w", path, err)
 		}
 		data, err := f.Decoded()
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", path, err)
+			return nil, "", fmt.Errorf("read %s: %w", path, err)
 		}
 		objs, err := regionfile.Parse(data)
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", path, err)
+			return nil, "", fmt.Errorf("read %s: %w", path, err)
 		}
 		for _, o := range objs {
 			if o.GetKind() != "HelmRelease" || o.GetNamespace() != app.GetNamespace() {
 				continue
 			}
+			if chart == "" {
+				chart, _, _ = unstructured.NestedString(o.Object, "spec", "chart", "spec", "chart")
+			}
 			if values, ok, _ := unstructured.NestedMap(o.Object, "spec", "values"); ok {
-				return values, nil
+				return values, chart, nil
 			}
 		}
 	}
-	return nil, nil
+	return nil, chart, nil
 }
 
 // carries reports whether have holds everything want says. The controller adds

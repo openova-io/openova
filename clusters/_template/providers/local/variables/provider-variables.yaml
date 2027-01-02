@@ -21,6 +21,11 @@ data:
   # local machines have no cloud API, and the object storage runs in the cluster
   # (SOV-679). The empty list says so; without the key the step refuses to begin.
   PROVIDER_API_ENDPOINTS_YAML: '[]'
-  # The kit requests 3755m of its one machine's 4000m, 100m of it the API's
-  # (infra/providers/local/kit-exclude.txt); the default would leave 95m free.
+  # The kit requests 3905m of its one machine's 4000m, 100m of it the API's
+  # (infra/providers/local/kit-exclude.txt); the default would not fit.
   CATALYST_API_CPU_REQUEST: "100m"
+  # One event-bus server with small requests: at the default size the bus requests
+  # 390m, which the one machine has not left (infra/providers/local/kit-exclude.txt).
+  NATS_CLUSTER_ENABLED: "false"
+  NATS_CPU_REQUEST: "20m"
+  NACK_CPU_REQUEST: "10m"

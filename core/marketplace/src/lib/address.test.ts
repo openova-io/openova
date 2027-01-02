@@ -138,6 +138,19 @@ describe('checkAddress', () => {
     expect(await checkAddress('acme', 'one.example', offered)).toEqual({ status: 'taken', reason: AS.taken('acme.one.example') });
   });
 
+  it('tells the owner that his order is paid while it waits for its installation, under any domain', async () => {
+    localStorage.setItem('org-token', 'signed-in');
+    answers['/api/tenant/check-slug/acme'] = taken;
+    const paid = 'Your order for acme.one.example is already paid and waits for its installation. You do not need to pay again.';
+    for (const status of ['pending_payment', 'provisioning', 'failed']) {
+      answers['/api/tenant/orgs'] = held({ status, paid_not_installed: true });
+      for (const tld of offered) expect(await checkAddress('acme', tld, offered)).toEqual({ status: 'taken', reason: paid });
+    }
+    // A colleague hears nothing about the payment.
+    answers['/api/tenant/orgs'] = held({ owner_id: 'u2', status: 'provisioning', paid_not_installed: true });
+    expect(await checkAddress('acme', 'one.example', offered)).toEqual({ status: 'taken', reason: AS.taken('acme.one.example'), colleagues: true });
+  });
+
   it('a name of an Organization that is already paid is taken, also for its owner', async () => {
     localStorage.setItem('org-token', 'signed-in');
     answers['/api/tenant/check-slug/acme'] = taken;
@@ -181,9 +194,14 @@ describe('orderRefusal', () => {
       'Another change of this Organization is still running. Please wait a moment and try again.',
     );
   });
+  it('tells that the catalog does not answer', () => {
+    const unread = 'The applications cannot be checked right now. Please try again.';
+    expect(orderRefusal(refused(502, unread), 'a.b')).toBe(unread);
+  });
   it('keeps the error\'s own message for a code, another status or an unreadable body', () => {
     expect(orderRefusal(refused(503, 'offer-unavailable'), 'a.b')).toBe('503: raw');
     expect(orderRefusal(refused(500, 'some inner fault'), 'a.b')).toBe('500: raw');
+    expect(orderRefusal(refused(502, 'dial tcp internal:8083'), 'a.b')).toBe('502: raw');
     expect(orderRefusal(new RequestError('422: raw', 422, 'not json'), 'a.b')).toBe('422: raw');
   });
 });

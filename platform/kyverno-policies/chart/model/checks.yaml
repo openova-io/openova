@@ -308,6 +308,22 @@ checks:
       the class nested and on the nested node group.
     remediation: >-
       Take the privilege out of the job, or run it in the class ci-nested.
+  - id: release-account
+    title: A release of an Organization runs as the account of its namespace
+    source: kyverno
+    axis: hardening
+    severity: critical
+    mandatory: true
+    ownerSide: sovereign
+    valuesKey: releaseAccount
+    description: >-
+      A HelmRelease in the namespace of an Organization names the account
+      catalyst-release of that namespace and installs into that namespace.
+      Only the releases the platform itself writes there run without it.
+    remediation: >-
+      Install the Application from the console, or write
+      spec.serviceAccountName: catalyst-release into the release and take
+      spec.targetNamespace and spec.storageNamespace out.
   # zero-trust (security)
   - id: cilium-l7-mtls
     title: Workloads must be covered by a Cilium L7 policy

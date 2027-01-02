@@ -458,9 +458,20 @@ func newReconciler(t *testing.T, fg *fakeGitea, objs ...*unstructured.Unstructur
 	scheme := newScheme()
 	listKinds := listKindMap()
 
-	objsAny := make([]runtime.Object, len(objs))
-	for i, o := range objs {
-		objsAny[i] = o
+	objsAny := make([]runtime.Object, 0, 3*len(objs))
+	recorded := map[string]bool{}
+	for _, o := range objs {
+		objsAny = append(objsAny, o)
+		if o.GetKind() == "Application" {
+			// As the platform's own doors leave it: the API wrote the
+			// Application and recorded it (origin.go). A test of a commit by
+			// hand drops the record (dropRecord).
+			objsAny = append(objsAny, recordOf(o))
+			if ns := o.GetNamespace(); !recorded[ns] {
+				recorded[ns] = true
+				objsAny = append(objsAny, standingRecordOf(ns))
+			}
+		}
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, objsAny...)
 	r := New(dyn, fg, fakeClassifier{}, Config{
@@ -468,6 +479,7 @@ func newReconciler(t *testing.T, fg *fakeGitea, objs ...*unstructured.Unstructur
 		// *-A map to the first region, *-B to the second.
 		Regions:                    testRegions,
 		LocalRegionID:              testRegionA,
+		PlatformNamespace:          testPlatformNamespace,
 		GiteaPublicURL:             "https://gitea.test.openova.io",
 		HelmReleaseIntervalSeconds: 600,
 		SourceNamespace:            "flux-system",

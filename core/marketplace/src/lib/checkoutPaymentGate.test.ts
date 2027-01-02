@@ -56,7 +56,7 @@ describe('billing micro-OMR to storefront baisa', () => {
 });
 
 describe('why billing would refuse the order', () => {
-  const worth = (creditBaisa: number): Voucher => ({ kind: 'usable', code: 'V', creditBaisa });
+  const worth = (creditBaisa: number): Voucher => ({ kind: 'usable', code: 'V', creditBaisa, currency: 'OMR' });
   const none: Voucher = { kind: 'none' };
   const unknown: Voucher = { kind: 'refused', problem: 'unknown' };
 
@@ -68,12 +68,12 @@ describe('why billing would refuse the order', () => {
     for (const total of [0, 1, ORDER])
       for (const balance of [-500, 0, 1_000, 2_489, 2_490, ORDER - 1, ORDER, 9_000])
         for (const v of [none, worth(1), worth(2_000), worth(ORDER), worth(9_000), unknown])
-          expect(paymentProblem(total, balance, v) === null, JSON.stringify({ total, balance, v })).toBe(billingTakes(total, balance, v));
+          expect(paymentProblem(total, balance, v, 'OMR') === null, JSON.stringify({ total, balance, v })).toBe(billingTakes(total, balance, v));
   });
 
   it('the voucher it asks for in place of a small one makes the order go through, and one baisa less does not', () => {
     for (const balance of [-500, 0, 1_000]) {
-      const msg = paymentProblem(ORDER, balance, worth(2_000))!;
+      const msg = paymentProblem(ORDER, balance, worth(2_000), 'OMR')!;
       const asked = Math.round(Number(/worth at least OMR (\d+\.\d{3})/.exec(msg)![1]) * 1000);
       expect(asked).toBe(ORDER - balance);
       expect(billingTakes(ORDER, balance, worth(asked))).toBe(true);
@@ -82,20 +82,20 @@ describe('why billing would refuse the order', () => {
   });
 
   it('a figure that could not be read is not zero: no answer, billing decides', () => {
-    expect(paymentProblem(ORDER, null, none)).toBeNull();
-    expect(paymentProblem(ORDER, 0, null)).toBeNull();
+    expect(paymentProblem(ORDER, null, none, 'OMR')).toBeNull();
+    expect(paymentProblem(ORDER, 0, null, 'OMR')).toBeNull();
   });
 
   it('a refused code refuses the order whatever the balance', () => {
-    expect(paymentProblem(ORDER, null, unknown)).toContain('not valid');
-    expect(paymentProblem(ORDER, 9_000, unknown)).toContain('clear the field');
-    expect(paymentProblem(ORDER, 1_000, unknown)).toContain('worth at least OMR 3.490');
+    expect(paymentProblem(ORDER, null, unknown, 'OMR')).toContain('not valid');
+    expect(paymentProblem(ORDER, 9_000, unknown, 'OMR')).toContain('clear the field');
+    expect(paymentProblem(ORDER, 1_000, unknown, 'OMR')).toContain('worth at least OMR 3.490');
   });
 });
 
 describe('the voucher-needed sentence', () => {
   it('names the missing amount in OMR and asks for a voucher for it', () => {
-    const msg = voucherNeededMessage(4_490);
+    const msg = voucherNeededMessage(4_490, 'OMR');
     expect(msg).toContain('OMR 4.490');
     expect(msg.toLowerCase()).toContain('voucher');
     expect(msg).toBe(
@@ -104,35 +104,55 @@ describe('the voucher-needed sentence', () => {
   });
 
   it('offers no card and no other payment instrument', () => {
-    const msg = voucherNeededMessage(1).toLowerCase();
+    const msg = voucherNeededMessage(1, 'OMR').toLowerCase();
     for (const word of ['card', 'stripe', 'apple pay', 'visa', 'mastercard']) {
       expect(msg).not.toContain(word);
     }
   });
 });
 
-describe('checkout payment gate — credit is kept in one currency', () => {
+describe('checkout payment gate — credit pays an offer in its own currency', () => {
   const quote = (currency: string, amount_baisa = ORDER, overage_mode = 'capped') =>
     ({ currency, amount_baisa, overage_mode }) as QuoteResponse;
+  const none: Voucher = { kind: 'none' };
+  const worth = (currency: string, creditBaisa = 20_000): Voucher => ({ kind: 'usable', code: 'V', creditBaisa, currency });
 
-  it('an offer in the currency of the credit is no problem, in whatever case its code is written', () => {
-    for (const code of ['OMR', 'omr', ' Omr ']) expect(creditCurrencyProblem(quote(code), 'OMR')).toBeNull();
-    expect(creditCurrencyProblem(null, 'OMR')).toBeNull();
+  it('credit in the currency of the offer is no problem, in whatever case the offer writes it', () => {
+    for (const code of ['OMR', 'omr', ' Omr ']) expect(creditCurrencyProblem(quote(code), { OMR: 1, USD: 1 }, none)).toBeNull();
+    expect(creditCurrencyProblem(null, { OMR: 1 }, none)).toBeNull();
   });
 
-  it('an offer in another currency: the sentence names both', () => {
-    expect(creditCurrencyProblem(quote('USD'), 'OMR')).toContain('priced in USD, but your credit is kept in OMR');
+  it('credit in another currency only: the sentence names both', () => {
+    expect(creditCurrencyProblem(quote('USD'), { OMR: 1 }, none)).toContain('priced in USD, but your credit is kept in OMR');
+    expect(creditCurrencyProblem(quote('USD'), { OMR: 1, EUR: 1, USD: 0 }, none)).toContain('kept in EUR and OMR');
   });
 
-  it('an order that costs nothing takes no credit, but the usage of a grow order does', () => {
-    expect(creditCurrencyProblem(quote('USD', 0), 'OMR')).toBeNull();
-    expect(creditCurrencyProblem(quote('USD', 0, 'grow'), 'OMR')).not.toBeNull();
+  it('no credit, or credit that was not read, is not credit in another currency', () => {
+    for (const credits of [null, {}, { OMR: 0 }, { OMR: -5 }]) expect(creditCurrencyProblem(quote('USD'), credits, none)).toBeNull();
   });
 
-  it("only billing's own answer says which currency the credit is kept in", () => {
+  it('a voucher in the currency of the offer helps, one in another does not', () => {
+    expect(creditCurrencyProblem(quote('USD'), { OMR: 1 }, worth('USD', 1))).toBeNull();
+    expect(creditCurrencyProblem(quote('USD'), { OMR: 1 }, worth('OMR'))).not.toBeNull();
+    expect(paymentProblem(ORDER, 0, worth('USD'), 'USD')).toBeNull();
+    for (const balance of [null, 0, 9_000])
+      expect(paymentProblem(ORDER, balance, worth('OMR'), 'USD')).toContain('priced in USD, but this voucher gives credit in OMR');
+    expect(paymentProblem(ORDER, 0, worth('OMR'), 'USD')).toContain('worth at least USD 4.49');
+    expect(paymentProblem(ORDER, 9_000, worth('OMR'), 'USD')).toContain('clear the field');
+  });
+
+  it('an order that costs nothing takes no credit, but the usage of a grow order does, in OMR', () => {
+    expect(creditCurrencyProblem(quote('USD', 0), { OMR: 1 }, none)).toBeNull();
+    expect(paymentProblem(0, 0, worth('OMR'), 'USD')).toBeNull();
+    for (const credits of [null, { OMR: 1 }, { USD: 99_000 }])
+      expect(creditCurrencyProblem(quote('USD', 0, 'grow'), credits, none)).toContain('usage beyond the package is paid from credit in OMR');
+    expect(creditCurrencyProblem(quote('OMR', 0, 'grow'), {}, none)).toBeNull();
+  });
+
+  it("billing's own answer brings its sentence", () => {
     const answer = (status: number, body: unknown) => ({ status, body: JSON.stringify(body) });
-    const body = { code: 'credit-currency', credit_currency: 'OMR', quote: quote('USD') };
-    expect(anotherCreditCurrency(answer(409, body))).toEqual({ quote: quote('USD'), creditCurrency: 'OMR' });
+    const body = { code: 'credit-currency', error: 'why', quote: quote('USD') };
+    expect(anotherCreditCurrency(answer(409, body))).toEqual({ quote: quote('USD'), sentence: 'why' });
     expect(anotherCreditCurrency(answer(402, body))).toBeNull();
     expect(anotherCreditCurrency(answer(409, { ...body, code: 'total-changed' }))).toBeNull();
     expect(anotherCreditCurrency(answer(409, { code: 'credit-currency' }))).toBeNull();

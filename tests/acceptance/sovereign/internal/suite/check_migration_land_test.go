@@ -15,7 +15,7 @@ func TestMigrationLand_LandsRollsBackAcceptsAndRefusesAForeignModule(t *testing.
 		t.Fatalf("failed steps: %v", f)
 	}
 	got := migrationSteps(r)
-	for _, id := range []string{"MIG-G02.1", "MIG-G02.2", "MIG-G02.3", "MIG-G02.4", "MIG-G02.5", "MIG-G02.6", "MIG-G02.end-pool", "MIG-G02.end-" + migrationRelease} {
+	for _, id := range []string{"MIG-G02.1", "MIG-G02.2", "MIG-G02.3", "MIG-G02.4", "MIG-G02.5", "MIG-G02.6", "MIG-G02.end-pool", "MIG-G02.end-" + migrationRelease, "MIG-G02.end-" + migrationKinds} {
 		if got[id] != string(Pass) {
 			t.Errorf("step %s: %q", id, got[id])
 		}

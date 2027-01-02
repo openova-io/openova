@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -42,6 +43,26 @@ func (h *Handler) anyPaid(ctx context.Context, orders []store.Tenant) (bool, err
 		}
 	}
 	return false, nil
+}
+
+// paidOf are the ids of those orders that billing says are paid, asked for
+// within one paymentWait. An order without a clear answer is left out: nothing
+// is given away by it, its owner only reads less.
+func (h *Handler) paidOf(ctx context.Context, orders []store.Tenant) map[string]bool {
+	ctx, cancel := context.WithTimeout(ctx, paymentWait)
+	defer cancel()
+	ids := map[string]bool{}
+	for _, t := range orders {
+		paid, err := h.organizationPaid(ctx, t.ID)
+		if err != nil {
+			slog.Warn("the owner is not told whether his order is paid", "tenant_id", t.ID, "error", err)
+			break
+		}
+		if paid {
+			ids[t.ID] = true
+		}
+	}
+	return ids
 }
 
 // organizationPaid asks billing, with this service's own identity, whether an

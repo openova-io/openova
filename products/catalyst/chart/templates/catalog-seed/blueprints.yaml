@@ -6711,6 +6711,38 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-vm-migration-kinds
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  class: platform-component
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: Virtual machine migration, the platform's part
+    summary: The definitions of a migration, the migration controller's rights outside its namespace and the rules for landing a machine.
+  manifests:
+    chart: bp-vm-migration-kinds
+  source:
+    kind: HelmRepository
+    type: oci
+    url: {{ $.Values.catalog.helmRepository.url }}
+    chart: bp-vm-migration-kinds
+    version: 0.1.0
+  topology:
+    supported: [singleton]
+    defaults:
+      single-region: singleton
+      multi-region: singleton
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-vpa
   labels:
     catalyst.openova.io/managed-by: catalog-seed

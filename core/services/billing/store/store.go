@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -112,6 +113,8 @@ type Order struct {
 	// ChangeFailure is why an order that waits and changes a running
 	// Organization is not in force. Set by ListRecentOrders only.
 	ChangeFailure string `json:"change_failure,omitempty"`
+	// Currency is the one of the order's amounts. Set by ListRecentOrders only.
+	Currency string `json:"currency,omitempty"`
 	// DeletedAfterLaunch: the order is paid and its Organization was deleted
 	// after its launch. No money moves by itself; a person decides.
 	DeletedAfterLaunch bool `json:"deleted_after_launch,omitempty"`
@@ -232,9 +235,13 @@ type Settings struct {
 //   - Remain the foreign-key target for past promo_redemptions + orders so
 //     historical analytics and admin order views stay intact
 type PromoCode struct {
-	Code        string `json:"code"`
+	Code string `json:"code"`
+	// CreditOMR is the credit in whole units of Currency, whichever that is.
 	CreditOMR   int    `json:"credit_omr"`
 	Description string `json:"description"`
+	// Currency is the one of the credit. Empty on a write: the one the code
+	// has, CreditCurrency for a new code.
+	Currency string `json:"currency"`
 	// PlanTier is the catalog plan slug (e.g. "s"/"m"/"l"/"xl" — see
 	// core/services/catalog store.Plan.Slug) this voucher targets.
 	// #5223 (UAT row 72): surfaced on the BSS Vouchers issuance form +
@@ -420,13 +427,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	queries = append(queries, erasureMigrations...)
 	queries = append(queries, erasureEndedMigrations...)
 	queries = append(queries, awaitingLaunchMigrations...)
+	queries = append(queries, creditCurrencyMigrations...)
 
-	for _, q := range queries {
-		if _, err := s.db.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("store: migrate: %w", err)
-		}
-	}
-	return nil
+	return runMigrations(ctx, s.db, queries)
 }
 
 // ---------------------------------------------------------------------------
@@ -558,7 +561,7 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		        o.amount_omr, o.amount_baisa, o.status, o.stripe_session_id, o.created_at,
 		        o.promo_code, pc.deleted_at, o.package_sku, o.price_source, o.addon_lines,
 		        o.overage_mode, o.grow_ceiling, o.spend_limit_month, o.prepaid_baisa, o.offer_version, o.org_change,
-		        `+seenWaiting+`, `+seenEnded+`, `+payingBack+`, `+changeFailure+`
+		        `+seenWaiting+`, `+seenEnded+`, `+payingBack+`, `+changeFailure+`, o.currency
 		   FROM orders o
 		   LEFT JOIN promo_codes pc ON pc.code = o.promo_code
 		  WHERE o.id IN (SELECT id FROM orders ORDER BY created_at DESC LIMIT 50)
@@ -581,7 +584,7 @@ func (s *Store) ListRecentOrders(ctx context.Context) ([]Order, error) {
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.TenantID, &o.PlanID, &o.Apps, &o.Addons, &o.Topology,
 			&o.AmountOMR, &o.AmountBaisa, &o.Status, &sessionID, &o.CreatedAt,
 			&promoCode, &promoDeletedAt, &packageSKU, &o.PriceSource, &o.AddonLines,
-			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion, &change, &o.LaunchWaits, &o.DeletedAfterLaunch, &o.PayingBack, &o.ChangeFailure); err != nil {
+			&o.OverageMode, &growCeiling, &spendLimit, &o.PrepaidBaisa, &o.OfferVersion, &change, &o.LaunchWaits, &o.DeletedAfterLaunch, &o.PayingBack, &o.ChangeFailure, &o.Currency); err != nil {
 			return nil, fmt.Errorf("store: scan order: %w", err)
 		}
 		o.StripeSessionID = sessionID.String
@@ -694,9 +697,10 @@ func (s *Store) MarkCreditLedgerTenantDeleted(ctx context.Context, tenantID stri
 func (s *Store) GetRevenueSummary(ctx context.Context) (*RevenueSummary, error) {
 	var rs RevenueSummary
 
-	// Total MRR: sum of amount_omr over the completed orders.
+	// Total MRR: sum of amount_omr over the completed orders in CreditCurrency,
+	// the one currency this figure is shown in.
 	err := s.db.QueryRowContext(ctx,
-		`SELECT COALESCE(SUM(amount_omr), 0) FROM orders WHERE status = 'completed'`,
+		`SELECT COALESCE(SUM(amount_omr), 0) FROM orders WHERE status = 'completed' AND currency = $1`, CreditCurrency,
 	).Scan(&rs.TotalMRR)
 	if err != nil {
 		return nil, fmt.Errorf("store: revenue summary mrr: %w", err)
@@ -779,9 +783,9 @@ func (s *Store) GetPromoCode(ctx context.Context, code string) (*PromoCode, erro
 	var p PromoCode
 	var deletedAt sql.NullTime
 	err := s.db.QueryRowContext(ctx,
-		`SELECT code, credit_omr, description, plan_tier, active, max_redemptions, times_redeemed, created_at, deleted_at
+		`SELECT code, credit_omr, currency, description, plan_tier, active, max_redemptions, times_redeemed, created_at, deleted_at
 		 FROM promo_codes WHERE code = $1 AND deleted_at IS NULL`, code,
-	).Scan(&p.Code, &p.CreditOMR, &p.Description, &p.PlanTier, &p.Active, &p.MaxRedemptions, &p.TimesRedeemed, &p.CreatedAt, &deletedAt)
+	).Scan(&p.Code, &p.CreditOMR, &p.Currency, &p.Description, &p.PlanTier, &p.Active, &p.MaxRedemptions, &p.TimesRedeemed, &p.CreatedAt, &deletedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -801,20 +805,25 @@ func (s *Store) GetPromoCode(ctx context.Context, code string) (*PromoCode, erro
 // resurrects the promo by clearing deleted_at and revoked_by. This matches the admin mental
 // model: "creating" a code that already exists should be idempotent and
 // un-delete the tombstone rather than silently failing because of the PK.
+//
+// An empty p.Currency keeps the currency the code has: a form that does not
+// know of it changes an amount, never its currency. p is set to what is stored.
 func (s *Store) UpsertPromoCode(ctx context.Context, p *PromoCode) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO promo_codes (code, credit_omr, description, plan_tier, active, max_redemptions)
-		 VALUES ($1, $2, $3, $4, $5, $6)
+	err := s.db.QueryRowContext(ctx,
+		`INSERT INTO promo_codes (code, credit_omr, description, plan_tier, active, max_redemptions, currency)
+		 VALUES ($1, $2, $3, $4, $5, $6, COALESCE(NULLIF($7, ''), $8))
 		 ON CONFLICT (code) DO UPDATE
 		 SET credit_omr = EXCLUDED.credit_omr,
 		     description = EXCLUDED.description,
 		     plan_tier = EXCLUDED.plan_tier,
 		     active = EXCLUDED.active,
 		     max_redemptions = EXCLUDED.max_redemptions,
+		     currency = COALESCE(NULLIF($7, ''), promo_codes.currency),
 		     deleted_at = NULL,
-		     revoked_by = ''`,
-		p.Code, p.CreditOMR, p.Description, p.PlanTier, p.Active, p.MaxRedemptions,
-	)
+		     revoked_by = ''
+		 RETURNING currency`,
+		p.Code, p.CreditOMR, p.Description, p.PlanTier, p.Active, p.MaxRedemptions, p.Currency, CreditCurrency,
+	).Scan(&p.Currency)
 	if err != nil {
 		return fmt.Errorf("store: upsert promo %s: %w", p.Code, err)
 	}
@@ -828,7 +837,7 @@ func (s *Store) UpsertPromoCode(ctx context.Context, p *PromoCode) error {
 // #91 — the admin promo list has no state column, so including tombstones
 // here would produce a UI where "delete" appears to do nothing.
 func (s *Store) ListPromoCodes(ctx context.Context) ([]PromoCode, error) {
-	return s.queryPromoCodes(ctx, `SELECT code, credit_omr, description, plan_tier, active, max_redemptions, times_redeemed, created_at, deleted_at, revoked_by
+	return s.queryPromoCodes(ctx, `SELECT code, credit_omr, currency, description, plan_tier, active, max_redemptions, times_redeemed, created_at, deleted_at, revoked_by
 		 FROM promo_codes WHERE deleted_at IS NULL ORDER BY created_at DESC`)
 }
 
@@ -836,7 +845,7 @@ func (s *Store) ListPromoCodes(ctx context.Context) ([]PromoCode, error) {
 // the time (DeletedAt) and the person (RevokedBy). It is the operator's
 // voucher list, which shows the state of each row (BSS-608).
 func (s *Store) ListPromoCodesWithRevoked(ctx context.Context) ([]PromoCode, error) {
-	return s.queryPromoCodes(ctx, `SELECT code, credit_omr, description, plan_tier, active, max_redemptions, times_redeemed, created_at, deleted_at, revoked_by
+	return s.queryPromoCodes(ctx, `SELECT code, credit_omr, currency, description, plan_tier, active, max_redemptions, times_redeemed, created_at, deleted_at, revoked_by
 		 FROM promo_codes ORDER BY created_at DESC`)
 }
 
@@ -850,7 +859,7 @@ func (s *Store) queryPromoCodes(ctx context.Context, query string) ([]PromoCode,
 	for rows.Next() {
 		var p PromoCode
 		var deletedAt sql.NullTime
-		if err := rows.Scan(&p.Code, &p.CreditOMR, &p.Description, &p.PlanTier, &p.Active, &p.MaxRedemptions, &p.TimesRedeemed, &p.CreatedAt, &deletedAt, &p.RevokedBy); err != nil {
+		if err := rows.Scan(&p.Code, &p.CreditOMR, &p.Currency, &p.Description, &p.PlanTier, &p.Active, &p.MaxRedemptions, &p.TimesRedeemed, &p.CreatedAt, &deletedAt, &p.RevokedBy); err != nil {
 			return nil, err
 		}
 		if deletedAt.Valid {
@@ -931,16 +940,16 @@ func (s *Store) RedeemPromoCode(ctx context.Context, customerID, code string) (i
 	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM customers WHERE id = $1 FOR UPDATE`, customerID); err != nil {
 		return 0, fmt.Errorf("store: redeem: lock customer: %w", err)
 	}
-	credit, err := redeemPromoTx(ctx, tx, customerID, code)
+	credit, currency, err := redeemPromoTx(ctx, tx, customerID, code)
 	if err != nil {
 		return 0, err
 	}
 	if credit > 0 {
-		balance, err := walletBalance(ctx, tx, customerID)
+		balance, err := walletBalance(ctx, tx, customerID, currency)
 		if err != nil {
 			return 0, fmt.Errorf("store: redeem: %w", err)
 		}
-		if err := insertWalletCreditedTx(ctx, tx, customerID, credit, balance); err != nil {
+		if err := insertWalletCreditedTx(ctx, tx, customerID, credit, currency, balance); err != nil {
 			return 0, err
 		}
 	}
@@ -953,32 +962,33 @@ func (s *Store) RedeemPromoCode(ctx context.Context, customerID, code string) (i
 // redeemPromoTx records one redemption of code by customerID inside tx. It
 // locks the promo_codes row, so the redemption cap holds under concurrency;
 // refuses with a *PromoCodeError; then writes the redemption row, the counter
-// and the credit row. Nothing is final until the caller commits tx: a caller
-// that rolls back leaves the voucher unredeemed and its credit unwritten.
-func redeemPromoTx(ctx context.Context, tx *sql.Tx, customerID, code string) (int, error) {
-	var credit, maxRedemptions, timesRedeemed int
+// and the credit row, which the database writes in the voucher's currency
+// (creditCurrencyMigrations). Nothing is final until the caller commits tx: a
+// caller that rolls back leaves the voucher unredeemed and its credit unwritten.
+func redeemPromoTx(ctx context.Context, tx *sql.Tx, customerID, code string) (credit int, currency string, err error) {
+	var maxRedemptions, timesRedeemed int
 	var active bool
 	var deletedAt sql.NullTime
-	err := tx.QueryRowContext(ctx,
-		`SELECT credit_omr, active, max_redemptions, times_redeemed, deleted_at
+	err = tx.QueryRowContext(ctx,
+		`SELECT credit_omr, currency, active, max_redemptions, times_redeemed, deleted_at
 		 FROM promo_codes WHERE code = $1 FOR UPDATE`, code,
-	).Scan(&credit, &active, &maxRedemptions, &timesRedeemed, &deletedAt)
+	).Scan(&credit, &currency, &active, &maxRedemptions, &timesRedeemed, &deletedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, &PromoCodeError{Reason: "promo code not found"}
+		return 0, "", &PromoCodeError{Reason: "promo code not found"}
 	}
 	if err != nil {
-		return 0, fmt.Errorf("store: lock promo: %w", err)
+		return 0, "", fmt.Errorf("store: lock promo: %w", err)
 	}
 	// #91 — soft-deleted codes are indistinguishable from non-existent ones at
 	// the API level. Do not leak the tombstone via a more specific error.
 	if deletedAt.Valid {
-		return 0, &PromoCodeError{Reason: "promo code not found"}
+		return 0, "", &PromoCodeError{Reason: "promo code not found"}
 	}
 	if !active {
-		return 0, &PromoCodeError{Reason: "promo code is not active"}
+		return 0, "", &PromoCodeError{Reason: "promo code is not active"}
 	}
 	if maxRedemptions > 0 && timesRedeemed >= maxRedemptions {
-		return 0, &PromoCodeError{Reason: "promo code has reached its redemption limit"}
+		return 0, "", &PromoCodeError{Reason: "promo code has reached its redemption limit"}
 	}
 
 	// Check customer has not already redeemed this code.
@@ -988,33 +998,33 @@ func redeemPromoTx(ctx context.Context, tx *sql.Tx, customerID, code string) (in
 		customerID, code,
 	).Scan(&already)
 	if err != nil {
-		return 0, fmt.Errorf("store: check redemption: %w", err)
+		return 0, "", fmt.Errorf("store: check redemption: %w", err)
 	}
 	if already > 0 {
-		return 0, &PromoCodeError{Reason: "promo code already redeemed by this customer"}
+		return 0, "", &PromoCodeError{Reason: "promo code already redeemed by this customer"}
 	}
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO promo_redemptions (customer_id, code) VALUES ($1, $2)`,
 		customerID, code,
 	); err != nil {
-		return 0, fmt.Errorf("store: record redemption: %w", err)
+		return 0, "", fmt.Errorf("store: record redemption: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE promo_codes SET times_redeemed = times_redeemed + 1 WHERE code = $1`,
 		code,
 	); err != nil {
-		return 0, fmt.Errorf("store: increment redemptions: %w", err)
+		return 0, "", fmt.Errorf("store: increment redemptions: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO credit_ledger (customer_id, amount_omr, reason) VALUES ($1, $2, $3)`,
 		customerID, credit, "promo:"+code,
 	); err != nil {
-		return 0, fmt.Errorf("store: add credit: %w", err)
+		return 0, "", fmt.Errorf("store: add credit: %w", err)
 	}
-	return credit, nil
+	return credit, currency, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1029,10 +1039,6 @@ const (
 	MicroPerBaisa int64 = 1000
 )
 
-// CreditCurrency is the currency the credit ledger is kept in: every row, a
-// voucher's as well as a debit's. A row does not state it.
-const CreditCurrency = "OMR"
-
 // FloorDiv divides a by b (b > 0) and rounds DOWN, also for a negative a:
 // FloorDiv(-1, 1000) is -1, where Go's a/b gives 0. The whole and baisa
 // views of an exact balance are rounded down, so a view never shows more
@@ -1045,9 +1051,10 @@ func FloorDiv(a, b int64) int64 {
 	return q
 }
 
-// GetCreditBalanceMicroOMR returns the balance of a customer exactly, in
-// micro-OMR (1 OMR = 1,000,000 micro-OMR): SUM(amount_omr) * 1,000,000 +
-// SUM(amount_micro_omr) over the customer's rows. Whole-unit rows (voucher
+// GetCreditBalanceMicroOMR returns the balance of a customer in CreditCurrency
+// exactly, in micro-OMR (1 OMR = 1,000,000 micro-OMR): SUM(amount_omr) *
+// 1,000,000 + SUM(amount_micro_omr) over the customer's rows in that currency;
+// CreditBalances answers for every currency. Whole-unit rows (voucher
 // grants, checkouts before exact amounts) count through amount_omr; checkout
 // debits and metering rows carry their exact amount in amount_micro_omr. The
 // checkout compares the order total with this figure, and GET
@@ -1062,8 +1069,8 @@ func (s *Store) GetCreditBalanceMicroOMR(ctx context.Context, customerID string)
 	err := s.db.QueryRowContext(ctx,
 		`SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000
 		                + CAST(SUM(amount_micro_omr) AS BIGINT), 0)
-		 FROM credit_ledger WHERE customer_id = $1`,
-		customerID,
+		 FROM credit_ledger WHERE customer_id = $1 AND currency = $2`,
+		customerID, CreditCurrency,
 	).Scan(&balance)
 	if err != nil {
 		return 0, fmt.Errorf("store: credit balance micro: %w", err)
@@ -1078,23 +1085,25 @@ type CreditEntry struct {
 	ID             string    `json:"id"`
 	AmountOMR      int       `json:"amount_omr"`
 	AmountMicroOMR int64     `json:"amount_micro_omr"`
+	Currency       string    `json:"currency"` // of both amounts, whatever their names say
 	Reason         string    `json:"reason"`
 	OrderID        string    `json:"order_id,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
-// Micro is the exact value of the row in micro-OMR.
+// Micro is the exact value of the row in millionths of its currency.
 func (e CreditEntry) Micro() int64 {
 	return int64(e.AmountOMR)*MicroPerOMR + e.AmountMicroOMR
 }
 
-// ListCreditEntries returns the most recent credit ledger entries for a customer.
+// ListCreditEntries returns the most recent credit ledger entries of a customer,
+// each in its own currency, the history of CreditBalances.
 func (s *Store) ListCreditEntries(ctx context.Context, customerID string, limit int) ([]CreditEntry, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, amount_omr, amount_micro_omr, reason, COALESCE(order_id, ''), created_at
+		`SELECT id, amount_omr, amount_micro_omr, currency, reason, COALESCE(order_id, ''), created_at
 		 FROM credit_ledger WHERE customer_id = $1
 		 ORDER BY created_at DESC LIMIT $2`,
 		customerID, limit,
@@ -1107,7 +1116,7 @@ func (s *Store) ListCreditEntries(ctx context.Context, customerID string, limit 
 	entries := []CreditEntry{}
 	for rows.Next() {
 		var e CreditEntry
-		if err := rows.Scan(&e.ID, &e.AmountOMR, &e.AmountMicroOMR, &e.Reason, &e.OrderID, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.AmountOMR, &e.AmountMicroOMR, &e.Currency, &e.Reason, &e.OrderID, &e.CreatedAt); err != nil {
 			return nil, fmt.Errorf("store: scan credit entry: %w", err)
 		}
 		entries = append(entries, e)
@@ -1188,7 +1197,8 @@ const qWalletRequest = `SELECT id FROM credit_ledger WHERE external_ref = $1 AND
 // balance as balanceAfterMicro and nothing written; and otherwise inserts one
 // credit_ledger row (amount_omr 0, amount_micro_omr = amountMicro,
 // order_id = orderID, external_ref = externalRef). amountMicro must be
-// negative. ErrUnknownOrder when no order has the identifier.
+// negative, in CreditCurrency: the engine settles no invoice in another one.
+// ErrUnknownOrder when no order has the identifier.
 func (s *Store) DebitWallet(ctx context.Context, orderID string, amountMicro int64, reason, externalRef string) (ledgerID string, balanceAfterMicro int64, duplicate bool, err error) {
 	if amountMicro >= 0 {
 		return "", 0, false, fmt.Errorf("store: debit wallet: amount must be negative, got %d", amountMicro)
@@ -1219,7 +1229,7 @@ func (s *Store) DebitWallet(ctx context.Context, orderID string, amountMicro int
 		return "", 0, false, fmt.Errorf("store: debit wallet: lock customer: %w", err)
 	}
 
-	balance, err := walletBalance(ctx, tx, customerID)
+	balance, err := walletBalance(ctx, tx, customerID, CreditCurrency)
 	if err != nil {
 		return "", 0, false, err
 	}
@@ -1276,14 +1286,14 @@ func (s *Store) DebitWallet(ctx context.Context, orderID string, amountMicro int
 	return ledgerID, balance + amountMicro, false, nil
 }
 
-// walletBalance is GetCreditBalanceMicroOMR inside a transaction.
-func walletBalance(ctx context.Context, tx *sql.Tx, customerID string) (int64, error) {
+// walletBalance is what the customer holds in currency, inside a transaction.
+func walletBalance(ctx context.Context, tx *sql.Tx, customerID, currency string) (int64, error) {
 	var bal sql.NullInt64
 	err := tx.QueryRowContext(ctx,
 		`SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000
 		                + CAST(SUM(amount_micro_omr) AS BIGINT), 0)
-		 FROM credit_ledger WHERE customer_id = $1`,
-		customerID,
+		 FROM credit_ledger WHERE customer_id = $1 AND currency = $2`,
+		customerID, currency,
 	).Scan(&bal)
 	if err != nil {
 		return 0, fmt.Errorf("store: wallet balance: %w", err)
@@ -1321,6 +1331,12 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 // order and its debit both land or neither does (#92); the order is the record
 // of what was bought, and no subscription row is written. balanceAfterMicro is
 // the balance after the debit, read under the lock.
+//
+// Credit pays an order in its own currency only (order.Setup.Currency): the
+// balance is the one in that currency, and so is the debit. A voucher in another
+// one cannot help to pay, so it is refused as *CreditCurrencyError, as is a
+// customer who holds credit only in another one. An order that costs nothing
+// takes no credit, and its voucher adds to the credit in the voucher's currency.
 //
 // key makes the checkout happen once (checkout_key.go): it is looked up right
 // after the customer lock, before the tenant's paid order and the voucher, and
@@ -1395,23 +1411,27 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 	if err := refuseOrderTx(ctx, tx, order, key); err != nil {
 		return 0, err
 	}
-	credit := 0
+	currency := cmp.Or(order.Setup.Currency, CreditCurrency)
+	total := order.AmountBaisa * MicroPerBaisa
+	credit, voucherCurrency := 0, currency
 	if order.PromoCode != "" {
-		if credit, err = redeemPromoTx(ctx, tx, order.CustomerID, order.PromoCode); err != nil {
+		if credit, voucherCurrency, err = redeemPromoTx(ctx, tx, order.CustomerID, order.PromoCode); err != nil {
 			var pe *PromoCodeError
 			if errors.As(err, &pe) {
 				return 0, pe
 			}
 			return 0, fmt.Errorf("store: credit-only redeem voucher: %w", err)
 		}
+		if total > 0 && voucherCurrency != currency {
+			return 0, &CreditCurrencyError{Currency: voucherCurrency, Voucher: true}
+		}
 	}
-	balance, err := walletBalance(ctx, tx, order.CustomerID)
+	balance, err := walletBalance(ctx, tx, order.CustomerID, currency)
 	if err != nil {
 		return 0, fmt.Errorf("store: credit-only checkout: %w", err)
 	}
-	total := order.AmountBaisa * MicroPerBaisa
 	if total > balance {
-		return 0, &InsufficientCreditError{MissingMicro: total - balance}
+		return 0, shortOfCredit(ctx, tx, order.CustomerID, balance, total-balance)
 	}
 
 	order.AddonLines = orderAddonLines(order.AddonLines)
@@ -1419,14 +1439,14 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 	// 1. Persist the order.
 	order.OverageMode = orderOverageMode(order.OverageMode)
 	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version, org_change, same_purchase_judged, launch_state)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, true, 'waits')
+		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version, org_change, currency, same_purchase_judged, launch_state)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, true, 'waits')
 		 RETURNING id, created_at`,
 		order.CustomerID, order.TenantID, order.PlanID, order.Apps, order.Addons,
 		orderTopology(order.Topology), order.AmountOMR, order.AmountBaisa, order.Status,
 		nilIfEmpty(order.StripeSessionID), nilIfEmpty(order.PromoCode),
 		nilIfEmpty(order.PackageSKU), order.PriceSource, order.AddonLines,
-		order.OverageMode, nilIfEmptyJSON(order.GrowCeiling), nilIfEmpty(order.SpendLimitMonth), order.PrepaidBaisa, order.OfferVersion, nilIfEmptyJSON(order.Change),
+		order.OverageMode, nilIfEmptyJSON(order.GrowCeiling), nilIfEmpty(order.SpendLimitMonth), order.PrepaidBaisa, order.OfferVersion, nilIfEmptyJSON(order.Change), currency,
 	).Scan(&order.ID, &order.CreatedAt); err != nil {
 		return 0, fmt.Errorf("store: credit-only create order: %w", err)
 	}
@@ -1436,9 +1456,9 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 	//    SpendCredit's own no-op path.
 	if order.AmountBaisa > 0 {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)
-			 VALUES ($1, 0, $2, $3, $4)`,
-			order.CustomerID, -order.AmountBaisa*MicroPerBaisa, "order-payment", order.ID,
+			`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, currency)
+			 VALUES ($1, 0, $2, $3, $4, $5)`,
+			order.CustomerID, -order.AmountBaisa*MicroPerBaisa, "order-payment", order.ID, currency,
 		); err != nil {
 			return 0, fmt.Errorf("store: credit-only spend credit: %w", err)
 		}
@@ -1447,7 +1467,13 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 	// 3. The voucher's credit reaches the engine as the wallet-credited event,
 	//    written after the order so the order is one of its orderIds; the
 	//    balance it reports is the balance after the debit.
-	if err := insertWalletCreditedTx(ctx, tx, order.CustomerID, credit, balance-total); err != nil {
+	credited := balance - total
+	if voucherCurrency != currency { // nothing was debited
+		if credited, err = walletBalance(ctx, tx, order.CustomerID, voucherCurrency); err != nil {
+			return 0, fmt.Errorf("store: credit-only checkout: %w", err)
+		}
+	}
+	if err := insertWalletCreditedTx(ctx, tx, order.CustomerID, credit, voucherCurrency, credited); err != nil {
 		return 0, err
 	}
 
@@ -1504,7 +1530,11 @@ const OrderPlacedSubject = "catalyst.billing.order.placed"
 // Organization's folder (#105), and the values its customer chose per app
 // (#2042). Both are the tenant service's; the values are empty when it did not
 // give them.
+//
+// Currency is the offer's, which every amount of the order is in; empty is
+// CreditCurrency. The event always names it.
 type OrderSetup struct {
+	Currency   string
 	Subdomain  string
 	AppConfigs map[string]map[string]any
 }
@@ -1513,11 +1543,13 @@ type OrderSetup struct {
 type OutboxEvent = outbox.Event
 
 // insertWalletCreditedTx writes the wallet-credited event of a credit of
-// creditOMR whole OMR inside tx. No credit writes no event. A failed read of
+// credit whole units inside tx. No credit writes no event, and neither does
+// credit in another currency than CreditCurrency: the engine settles no invoice
+// from it. A failed read of
 // the customer's orders fails the transaction: an event with an empty order
 // list after a failed read would tell the engine there is nothing to settle.
-func insertWalletCreditedTx(ctx context.Context, tx *sql.Tx, customerID string, creditOMR int, balanceAfterMicro int64) error {
-	if creditOMR <= 0 {
+func insertWalletCreditedTx(ctx context.Context, tx *sql.Tx, customerID string, credit int, currency string, balanceAfterMicro int64) error {
+	if credit <= 0 || currency != CreditCurrency {
 		return nil
 	}
 	rows, err := tx.QueryContext(ctx,
@@ -1542,7 +1574,7 @@ func insertWalletCreditedTx(ctx context.Context, tx *sql.Tx, customerID string, 
 	}
 	payload, err := json.Marshal(WalletCredited{
 		OrderIDs:          ids,
-		AmountMicro:       int64(creditOMR) * MicroPerOMR,
+		AmountMicro:       int64(credit) * MicroPerOMR,
 		BalanceAfterMicro: balanceAfterMicro,
 		Cause:             WalletCreditedCauseVoucher,
 	})
@@ -1558,7 +1590,10 @@ func insertWalletCreditedTx(ctx context.Context, tx *sql.Tx, customerID string, 
 // insertOrderPlacedTx writes the order.placed event of order inside tx, behind
 // every earlier event of the same Organization.
 func insertOrderPlacedTx(ctx context.Context, tx *sql.Tx, order *Order) error {
-	payload, err := json.Marshal(map[string]any{
+	data := map[string]any{
+		// The order's number under the name every event about an order uses.
+		// id is the same number for a reader that is older than order_id.
+		"order_id":     order.ID,
 		"id":           order.ID,
 		"customer_id":  order.CustomerID,
 		"tenant_id":    order.TenantID,
@@ -1568,9 +1603,10 @@ func insertOrderPlacedTx(ctx context.Context, tx *sql.Tx, order *Order) error {
 		"topology":     order.Topology,
 		"amount_omr":   order.AmountOMR,
 		"amount_baisa": order.AmountBaisa,
+		"currency":     cmp.Or(order.Setup.Currency, CreditCurrency),
 		"status":       order.Status,
 		"subdomain":    order.Setup.Subdomain,
-		"app_configs":  order.Setup.AppConfigs,
+		"app_configs":  nil,
 		// Price provenance (#6971), so a downstream BSS hand-over can match
 		// the order's lines against the offer version it was priced from.
 		"price_source":  order.PriceSource,
@@ -1587,7 +1623,12 @@ func insertOrderPlacedTx(ctx context.Context, tx *sql.Tx, order *Order) error {
 		// What the checkout collected for the package and its BSS add-ons,
 		// "" when nothing (#6971); credited on the first BSS statement.
 		"prepaid_amount": events.FormatBaisa(order.PrepaidBaisa),
-	})
+	}
+	payload, err := json.Marshal(data)
+	if err == nil && order.Setup.AppConfigs != nil {
+		data["app_configs"] = storableAppConfigs(order.ID, order.Setup.AppConfigs, outbox.MaxPayload-len(payload))
+		payload, err = json.Marshal(data)
+	}
 	if err != nil {
 		return fmt.Errorf("store: order placed: encode: %w", err)
 	}

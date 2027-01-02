@@ -18,7 +18,7 @@ pattern.
 | `Deployment` (single replica) | The WordPress Pod. initContainers rebuild `wp-content/` from the image on every start (core themes, `openid-connect-generic`, `pg4wp`, the `openova-media-store` mu-plugin — all baked into the runtime image, no install-time egress). |
 | `Service` (ClusterIP, :80) | In-vcluster service for the ingress to target. |
 | `Ingress` (Traefik, host `wordpress.<orgDomain>`) | Customer-facing entry point. cert-manager issues TLS via the operator-supplied `ClusterIssuer`. |
-| `Secret <release>-media-s3` (reflected) | `media.store=s3` (default): the SeaweedFS S3 credentials, reflected by bp-reflector from `seaweedfs/seaweedfs-s3-secret`, mounted as files. Uploads go to the replicated bucket `replicated` under `<org>/<app>/uploads/` (ADR-0015 D6, see §Media store). |
+| `Secret <release>-media-s3` (reflected) | `media.store=s3` (default): the key of the media bucket, reflected by bp-reflector from `seaweedfs/object-storage-replicated`, mounted as files. Uploads go to the replicated bucket `replicated` under `<org>/<app>/uploads/` (ADR-0015 D6, see §Media store). |
 | `PersistentVolumeClaim` (10Gi default, RWO) | LEGACY `media.store=pvc` only (single region): backs `/var/www/html/wp-content` including uploads. `helm.sh/resource-policy: keep`. |
 | `Job <release>-media-migrate` (post-install/upgrade) | Only when a legacy wp-content PVC still exists: copies its `uploads/` into the bucket (idempotent). |
 | `Cluster.postgresql.cnpg.io` (1 instance, 10Gi) | Tenant-isolated Postgres provisioned by bp-cnpg. `bootstrap.initdb.secret` (a replica: `pg_basebackup.secret`) names `<cnpgClusterName>-app-credentials`, the owner password Secret of the database operator: the one Secret of this value, register entry `wordpress-db-owner` (class U, removal SEC-291). In one region (SEC-290) `managed.roles` declares the owner `login: false`, so that Secret opens no session, and `<owner>_app` with login, member of the owner and no `passwordSecret`; superuser access is off. |
@@ -195,8 +195,10 @@ build). Each release renders **only its own half**:
   `muplugins_loaded` (Range, ETag/304; a missing key falls through to the
   WordPress 404).
 - Credentials: never in values. `templates/media-s3-secret.yaml` asks
-  bp-reflector to copy `seaweedfs/seaweedfs-s3-secret` (bp-seaweedfs >= 1.3.1
-  marks it `reflection-allowed`); mounted at `/etc/openova/media-s3/` and read
+  bp-reflector to copy `seaweedfs/object-storage-<bucket>`, the key that
+  bp-seaweedfs makes for that bucket alone (README of bp-seaweedfs, "One key and
+  one bucket for each purpose"). An Application that is upgraded keeps the pair
+  it has until the copy is there. It is mounted at `/etc/openova/media-s3/` and read
   per request, so a credential filled or rotated after start is picked up.
 - Code is immutable: `DISALLOW_FILE_MODS` (themes/plugins come from the image).
 - Migration from a chart <= 0.5.0 install: the legacy `<release>-wp-content`

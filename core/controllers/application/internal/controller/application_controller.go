@@ -320,6 +320,11 @@ type Config struct {
 	// `https://gitea.hfmp.acme.openova.io`).
 	GiteaPublicURL string
 
+	// PlatformNamespace is the namespace the platform runs in, where its API
+	// records what it wrote into an Application (origin.go). Empty: no record
+	// can be read, and an Application that needs one waits.
+	PlatformNamespace string
+
 	// CommitAuthorName / CommitAuthorEmail decorate Gitea commits.
 	CommitAuthorName  string
 	CommitAuthorEmail string
@@ -718,6 +723,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	// (the Org owner identity) into spec.Parameters here — BEFORE the step-6
 	// validation + every render path, which all read spec.Parameters. No-op
 	// for non-WordPress Blueprints and for values the operator set explicitly.
+	own := spec.Parameters // as the Application holds them (step 6.1b)
 	spec.Parameters = injectOrgDerivedParameters(spec.BlueprintName, org, spec.Parameters)
 
 	// 2.6 — the registry the release values of this pass name. Unknown writes
@@ -838,6 +844,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	}
 	if len(refused) > 0 {
 		return r.markFailed(ctx, app, ReasonInvalid, validate.UnnamedMessage(spec.BlueprintName, refused))
+	}
+	// 6.1b (ADR-0078) — the rules of the console's door, for every way in.
+	if reason, message, err := r.judgeOrigin(ctx, app, org, bp, spec.BlueprintName, own); err != nil {
+		return r.markDegraded(ctx, app, ReasonGiteaError, fmt.Sprintf("judge where the Application comes from: %v", err))
+	} else if reason != "" {
+		return r.markFailed(ctx, app, reason, message)
 	}
 
 	// 6.2 — the first install waits for the sign-in its users go to.
@@ -1084,7 +1096,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 				// oidcGate, …) merged OVER the Blueprint manifests.values,
 				// mirroring the non-fanout path so the fan-out HR is
 				// parameter-complete and the SSO gate renders.
-				Values: withoutIdentityValues(imageRegistry.RewriteValues(mergeMaps(fanoutManifestsValues, spec.Parameters))),
+				Values: withoutContractValues(imageRegistry.RewriteValues(mergeMaps(fanoutManifestsValues, spec.Parameters))),
 			})
 			if ferr != nil {
 				// Render-error path — surface as Degraded so the
@@ -1256,7 +1268,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		// placement.Resolve puts the primary first (active-active: every
 		// region is active; the first is named primary).
 		primary := planRegionIDs[0]
-		merged := topo.WithTopologyContract(withoutIdentityValues(imageRegistry.RewriteValues(mergeMaps(bpManifestsValues, spec.Parameters))), topo.TopologyContract{
+		merged := topo.WithTopologyContract(withoutContractValues(imageRegistry.RewriteValues(mergeMaps(bpManifestsValues, spec.Parameters))), topo.TopologyContract{
 			Mode:         plan.Mode,
 			Self:         self,
 			Primary:      primary,
@@ -3892,16 +3904,19 @@ func orgRealmStatus(org *unstructured.Unstructured) (state, realm string, ok boo
 	return state, realm, errState == nil && errRealm == nil
 }
 
-// withoutIdentityValues returns values without openova.identity: the
-// controller is the one writer of that key (resolveOrgIdentity), so a value a
-// Blueprint or an Application's parameters carry never reaches a chart. The
-// input is never changed.
-func withoutIdentityValues(values map[string]interface{}) map[string]interface{} {
+// withoutContractValues returns values without openova.identity and
+// openova.endpoints: the controller is the one writer of both
+// (resolveOrgIdentity, resolveAppEndpoints) and leaves them out when it knows
+// none, so a value a Blueprint or an Application's parameters carry never
+// reaches a chart. The input is never changed.
+func withoutContractValues(values map[string]interface{}) map[string]interface{} {
 	ns, ok := values[topo.TopologyValuesKey].(map[string]interface{})
 	if !ok {
 		return values
 	}
-	if _, has := ns["identity"]; !has {
+	_, identity := ns["identity"]
+	_, published := ns["endpoints"]
+	if !identity && !published {
 		return values
 	}
 	out := make(map[string]interface{}, len(values))
@@ -3910,7 +3925,7 @@ func withoutIdentityValues(values map[string]interface{}) map[string]interface{}
 	}
 	clean := make(map[string]interface{}, len(ns))
 	for k, v := range ns {
-		if k != "identity" {
+		if k != "identity" && k != "endpoints" {
 			clean[k] = v
 		}
 	}

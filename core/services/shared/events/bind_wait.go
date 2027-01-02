@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"time"
+
+	"github.com/openova-io/openova/core/services/shared/boot"
 )
 
 // BindWait is how long a service waits at start for the declared Stream
@@ -13,26 +13,20 @@ import (
 // the JetStream replicas of CATALYST_ORG move and for some seconds the Stream
 // answers "stream is offline" (err_code 10118). A service that exits on that
 // answer is restarted with back-off and goes over the gate's restart limit
-// (FND-G04, hw307 29 Nov 2026: organizations 3 restarts, provisioning 2).
+// (FND-G04; on 29 Nov 2026 organizations had 3 restarts, provisioning 2).
 // The caller keeps its Pod not Ready while it waits. The zero BindWait tries
 // once.
-type BindWait struct {
-	// First is the wait after the first failed attempt. Each later wait
-	// doubles.
-	First time.Duration
-	// Longest caps a single wait.
-	Longest time.Duration
-	// Budget caps the sum of the waits. When it is spent, the last error
-	// is returned and the caller exits.
-	Budget time.Duration
-	// Sleep waits d or until ctx ends. Nil means a timer. Tests pass a
-	// fake clock.
-	Sleep func(ctx context.Context, d time.Duration) error
-}
+type BindWait = boot.Wait
 
-// DefaultBindWait waits 1 s, doubles up to 30 s, and stops after 10
-// minutes in all: a node restart moves the Stream in well under that.
-var DefaultBindWait = BindWait{First: time.Second, Longest: 30 * time.Second, Budget: 10 * time.Minute}
+// DefaultBindWait is the wait of every store a service needs at start.
+var DefaultBindWait = boot.DefaultWait
+
+// ConnectNATSWaiting is ConnectNATS for a service that starts while the
+// broker may be away: it tries again on the bounded back-off of w. Once it is
+// connected, the client reconnects by itself (ConnectNATS).
+func ConnectNATSWaiting(ctx context.Context, url string, w BindWait) (*NATSConn, error) {
+	return boot.Until(ctx, w, "NATS", func(context.Context) (*NATSConn, error) { return ConnectNATS(url) })
+}
 
 // NewMultiSubscriberWaiting is NewMultiSubscriber with retries of the Stream
 // bind, on the bounded back-off of w. A configuration error (no NATS, no
@@ -43,44 +37,19 @@ func NewMultiSubscriberWaiting(ctx context.Context, cfg MultiSubscriberConfig, w
 	if err != nil {
 		return nil, err
 	}
-	sleep := w.Sleep
-	if sleep == nil {
-		sleep = sleepOrDone
-	}
-	next, spent := w.First, time.Duration(0)
-	for attempt := 1; ; attempt++ {
+	// What waiting cannot repair ends the wait as an answer, not as a failure.
+	lacks, err := boot.Until(ctx, w, "stream "+m.stream+" of "+m.group, func(ctx context.Context) (error, error) {
 		err := m.bindStream(ctx)
-		if err == nil {
-			if attempt > 1 {
-				slog.Info("stream bound after waiting", "group", m.group, "stream", m.stream, "attempts", attempt, "waited", spent)
-			}
-			return m, nil
+		if errors.Is(err, errStreamLacksSubject) {
+			return err, nil
 		}
-		d := min(next, w.Longest, w.Budget-spent)
-		if d <= 0 || ctx.Err() != nil || errors.Is(err, errStreamLacksSubject) {
-			if attempt == 1 {
-				return nil, err
-			}
-			return nil, fmt.Errorf("events: %s: stream %s not bound after %d attempts in %s: %w", m.group, m.stream, attempt, spent, err)
-		}
-		slog.Warn("stream unavailable; not ready, binding again", "group", m.group, "stream", m.stream, "attempt", attempt, "retry_in", d, "error", err)
-		if err := sleep(ctx, d); err != nil {
-			return nil, fmt.Errorf("events: %s: wait for stream %s: %w", m.group, m.stream, err)
-		}
-		spent += d
-		// Capped before it doubles again, so a long Budget never overflows
-		// next into a negative wait that would end the loop early.
-		next = min(next*2, w.Longest)
+		return nil, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("events: %s: stream %s not bound after the wait: %w", m.group, m.stream, err)
 	}
-}
-
-func sleepOrDone(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
+	if lacks != nil {
+		return nil, lacks
 	}
+	return m, nil
 }
