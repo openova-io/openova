@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -284,27 +285,28 @@ func (m *move) readMembers(ctx context.Context, ids []string) (map[string]Member
 }
 
 // notThere settles a member whose row is missing after its insert. A person who
-// is a member of the Organization already keeps one row, the one with the higher
-// role: removing a member then always ends that person's access.
+// is a member of the Organization already keeps one row, the one that keptFirst
+// names: removing a member then always ends that person's access.
 func (m *move) notThere(ctx context.Context, was Member) error {
 	sums := &m.report.Members
-	var first, role string
+	var kept Member
 	if was.UserID != "" {
-		err := m.tx.QueryRowContext(ctx, `SELECT id, role FROM organization_members WHERE organization_id = $1 AND user_id = $2`,
-			was.TenantID, was.UserID).Scan(&first, &role)
+		var err error
+		kept, err = scanMember(m.tx.QueryRowContext(ctx, `SELECT `+memberColumns+` FROM organization_members WHERE organization_id = $1 AND user_id = $2`,
+			was.TenantID, was.UserID))
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 	}
-	record := MoveRecord{ID: was.ID, Organization: was.TenantID, Other: first}
-	if first == "" {
+	record := MoveRecord{ID: was.ID, Organization: was.TenantID, Other: kept.ID}
+	if kept.ID == "" {
 		m.fail(sums, foundLost, tableMembers, record)
 		return nil
 	}
-	if rankOf(was.Role) > rankOf(role) {
+	if keptFirst(was, kept) < 0 {
 		written, err := m.write(ctx, []string{was.ID}, func([]string) (string, []any) {
 			return `UPDATE organization_members SET id = $2, email = $3, role = $4, joined_at = $5::timestamptz WHERE id = $1`,
-				[]any{first, was.ID, was.Email, was.Role, moment(was.JoinedAt)}
+				[]any{kept.ID, was.ID, was.Email, was.Role, moment(was.JoinedAt)}
 		})
 		if err != nil {
 			return err
@@ -326,6 +328,13 @@ func (m *move) notThere(ctx context.Context, was Member) error {
 	sums.Merged++
 	m.report.found(foundTwice, tableMembers, record)
 	return nil
+}
+
+// keptFirst orders the rows that one person has in one Organization: the higher
+// role first, and of two equal ones the older row. The move keeps the first, and
+// the documents answer with its role before the move.
+func keptFirst(a, b Member) int {
+	return cmp.Or(cmp.Compare(rankOf(b.Role), rankOf(a.Role)), a.JoinedAt.Compare(b.JoinedAt), cmp.Compare(a.ID, b.ID))
 }
 
 // rankOf orders the roles: owner, then admin, then every other.

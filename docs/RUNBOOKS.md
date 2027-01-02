@@ -2478,7 +2478,7 @@ The records of the Organizations and of their members move from the document sto
 
    | `kind` | Stops the move | It means |
    |---|---|---|
-   | `second_row_of_a_person` | no | a person is a member of one Organization twice. The move keeps one row, with the higher of the two roles (owner, then admin, then every other), and counts the other under `merged`. `id` is the row that came second, `other_id` the one that was there first. If the higher role is not meant, correct it before the move |
+   | `second_row_of_a_person` | no | a person is a member of one Organization twice. The move keeps one row, with the higher of the two roles (owner, then admin, then every other; of two equal ones the older row), and counts the other under `merged`. `id` is the row that came second, `other_id` the one that was there first. If the higher role is not meant, correct it before the move |
    | `refused` | yes | the tables do not take the record as it is; `fields` names what is wrong with it, where that is known |
    | `organization_not_copied` | yes | a member of an Organization that is itself among the findings; settle that one |
    | `different`, `lost`, `rows_too_many` | yes | the copy is not the document. This is a fault of the program or of the database, not of the record: report it with the ids |
