@@ -907,7 +907,10 @@ postgres:
     objectStore:
       bucket: ""
       endpoint: ""
-      # The key is the registry's own Secret (objectstorage-credentials.yaml).
+      # The Secret of the key, with the three REGISTRY_STORAGE_S3_* keys. Empty: the
+      # registry's own (objectstorage-credentials.yaml). The kit names another where
+      # the archives have a bucket and a key of their own (slot 19).
+      secretName: ""
   cluster:
     name: harbor-pg
     # Default to the chart's own targetNamespace. Override via per-Sovereign

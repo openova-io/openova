@@ -34,6 +34,12 @@
 // listeners the render gives and judged with the rest, because a policy reads
 // the owner of a host from them (SEC-648). They count as one more release.
 //
+// The folder before the kit (first.go). Flux builds clusters/_template/bootstrap-secrets
+// before the kit, and the folder of each Flux Kustomization in it: the step that
+// brings an older Flux forward runs there (SEC-656). On an installation that is
+// upgraded the policies of the release before are in force, so its objects are
+// judged like a workload of the kit. They count as one more release.
+//
 // The types (valuetypes.go). Flux substitutes the text kustomize built, which
 // holds no quotes, so a kit value whose substituted text is a JSON object, a
 // JSON list, a number or a boolean reaches the chart in that type, whatever the
@@ -195,6 +201,12 @@ func run(args []string, out, errw io.Writer) int {
 	} else if ok {
 		releases = append(releases, gateways)
 	}
+	first, err := e.renderFirst()
+	if err != nil {
+		say(errw, "kit-policies: %v\n", err)
+		return 2
+	}
+	releases = append(releases, first)
 	var all []obj
 	for _, r := range releases {
 		all = append(all, r.objects...)

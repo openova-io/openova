@@ -38,6 +38,7 @@ var hrdNeedsNewerFlux = map[string][]string{
 	"16a-bp-postgres-shared.yaml":   {"spec.healthCheckExprs: field not declared in schema"},
 	"16c-bp-postgres-shared-b.yaml": {"spec.healthCheckExprs: field not declared in schema"},
 	"16d-bp-postgres-shared-c.yaml": {"spec.healthCheckExprs: field not declared in schema"},
+	"19-harbor.yaml":                {"spec.upgrade.strategy: field not declared in schema"},
 	"27-kyverno.yaml": {
 		"spec.install.strategy: field not declared in schema",
 		"spec.upgrade.strategy: field not declared in schema",

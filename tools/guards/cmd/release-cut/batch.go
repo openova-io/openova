@@ -47,6 +47,7 @@ type held struct {
 	there    bool
 	hash     string // the content hash of the cut that published it; "" when no cut did
 	unsigned bool   // a cut published it and stopped before its signature or attestation
+	digest   string // of its manifest; "" when helm names none
 }
 
 // sitesWriter writes the lockstep sites of a chart at a version (step (b)).

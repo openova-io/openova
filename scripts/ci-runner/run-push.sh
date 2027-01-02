@@ -411,9 +411,10 @@ while [ -s "$chain" ]; do
       inputs="$(printf '%s' "$inputs" | jq -c --arg k "${kv%%=*}" --arg v "${kv#*=}" '. + {($k): $v}')"
     done
     : > "$run/changed.txt"
+    # In two steps: behind a pipe nobody hears that the list was cut off.
     ownci select -repo "$run/src" -changed "$run/changed.txt" -event workflow_dispatch -base-ref main \
-      -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all |
-      awk -F'\t' -v wf="$wf" '$2 == wf' > "$run/selection-all.tsv"
+      -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$run/selection-events.tsv"
+    awk -F'\t' -v wf="$wf" '$2 == wf' "$run/selection-events.tsv" > "$run/selection-all.tsv"
     jq -n --slurpfile repo "$CI/push/repo.json" --argjson inputs "$inputs" --arg wf "$wf" --arg actor "${OWNCI_PUSH_ACTOR:-hatiyildiz}" '{
       ref: "refs/heads/main", inputs: $inputs, workflow: (".github/workflows/" + $wf),
       repository: $repo[0], organization: {login: $repo[0].owner.login}, sender: {login: $actor}}' > "$run/event.json"

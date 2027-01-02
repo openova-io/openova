@@ -556,7 +556,7 @@ func TestTheDayTwoAddOnASovereignThatIsNotAParentLeavesTheRegistrarToTheOperator
 	h := NewWithPDM(silentLogger(), p)
 	add := func(body string) (int, ParentDomain) {
 		w := httptest.NewRecorder()
-		h.AddParentDomain(w, httptest.NewRequest(http.MethodPost, "/api/v1/sovereign/parent-domains", strings.NewReader(body)))
+		h.AddParentDomain(w, adminRequest(http.MethodPost, "/api/v1/sovereign/parent-domains", strings.NewReader(body)))
 		var got ParentDomain
 		_ = json.Unmarshal(w.Body.Bytes(), &got)
 		return w.Code, got

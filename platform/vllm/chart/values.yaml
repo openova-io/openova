@@ -38,7 +38,8 @@ model:
 #   count:             0 to 8. 0 runs on CPU, a smoke test only: it needs a CPU
 #                      build of the image (the default image is a CUDA build).
 #   pool:              required when count is above 0: the node pool, matched on
-#                      the node label catalyst.openova.io/pool. The Pod tolerates
+#                      the node label catalyst.openova.io/pool; "" is any node
+#                      that offers the GPUs. The Pod tolerates
 #                      openova.io/gpu=true:NoSchedule and is split over count
 #                      GPUs (tensor parallel).
 #   memoryUtilization: the share of each GPU's memory vLLM takes (0.5 to 0.98).

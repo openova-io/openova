@@ -96,6 +96,7 @@
                   "name": {"type": "string", "minLength": 1},
                   "vcpu": {"type": "integer", "minimum": 1},
                   "memoryGiB": {"type": "number", "exclusiveMinimum": 0},
+                  "accelerators": {"type": "integer", "minimum": 1, "description": "GPUs of one machine, the count a node offers as nvidia.com/gpu; absent: none. Reader: the create request, which switches the chat model on only with such a worker (PRD-612)."},
                   "roles": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["control-plane", "worker", "virtual-machine"]}, "description": "control-plane and worker: the nodes of the Sovereign's clusters. virtual-machine: a size a virtual machine of an Organization may take; the console's flavor picker offers only these and the install route refuses any other."},
                   "regions": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Region codes where the flavor can be ordered; absent or empty: every region."},
                   "price": {

@@ -202,7 +202,7 @@ rules:
   - {apiGroups: [""], resources: ["nodes"], verbs: ["list"]}
   - {apiGroups: ["apps"], resources: ["deployments", "daemonsets"], verbs: ["list"]}
   # The store's old key goes only when no copy is left: whether these exist here is read by name.
-  - {apiGroups: [""], resources: ["namespaces"], resourceNames: ["org-services", "chargeback", "ops-records"], verbs: ["get"]}
+  - {apiGroups: [""], resources: ["namespaces"], resourceNames: ["org-services", "chargeback", "notification", "ops-records"], verbs: ["get"]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

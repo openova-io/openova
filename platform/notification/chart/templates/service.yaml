@@ -2,6 +2,7 @@
 Global: the console API of the other region of a pair calls the same name; its
 stub without pods is services.notification of bp-catalyst-edge-routes.
 */ -}}
+{{- if include "notification.installed" . }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -29,3 +30,4 @@ spec:
       targetPort: reports
       protocol: TCP
     {{- end }}
+{{- end }}

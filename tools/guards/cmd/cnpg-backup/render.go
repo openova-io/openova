@@ -25,8 +25,22 @@ import (
 // The test pair of the QA fixtures (exempt and fixedName name its template) is
 // judged on its image and its variables only: its replica half has no backup, and
 // a Job of the fixture writes its login when the in-cluster store exists.
+//
+// The databases of a two-region Sovereign are a pair, one half in each region,
+// and only a render with the pair switched on holds them. Each region renders its
+// own half, so the render must hold both halves of every pair it names: without
+// one, the databases of that region were not judged and that is a finding; a
+// render without any pair judged none of them and is an error.
 
 const testPair = "qa-fixtures" // its label openova.io/managed-by
+
+// The labels by which a chart marks the half of a pair, and their two roles.
+const (
+	pairLabel = "catalyst.openova.io/cnpg-pair"
+	roleLabel = "openova.io/cnpg-role"
+)
+
+var pairRoles = []string{"primary", "replica"}
 
 const loginSource = "clusters/_template/bootstrap-secrets/object-storage.yaml"
 
@@ -200,9 +214,24 @@ func readRender(file string) (objects []rendered, err error) {
 	return objects, sc.Err()
 }
 
+// judgePairs returns a finding for each pair the render holds one half of. halves
+// is keyed by <namespace>/<pair>, then by the role of the half.
+func judgePairs(halves map[string]map[string]bool) (findings []string) {
+	for pair, roles := range halves {
+		for _, role := range pairRoles {
+			if !roles[role] {
+				findings = append(findings, "database pair "+pair+": the render holds no "+role+" half, so the database of that region was not judged: render the kit with the pair on for both regions (the value sets of scripts/check-freshprov-image-registry.sh)")
+			}
+		}
+	}
+	sort.Strings(findings)
+	return findings
+}
+
 // checkRender returns the number of Clusters it judged, how many of them are of
 // the test pair, and the findings.
 func checkRender(root, dir string) (clusters, pair int, findings []string, err error) {
+	halves := map[string]map[string]bool{}
 	raw, err := os.ReadFile(filepath.Join(root, loginSource)) // #nosec G304 -- a file of the tree
 	if err != nil {
 		return 0, 0, nil, err
@@ -258,8 +287,14 @@ func checkRender(root, dir string) (clusters, pair int, findings []string, err e
 			}
 			clusters++
 			test := o.Metadata.Labels["openova.io/managed-by"] == testPair
-			if test {
+			if name := o.Metadata.Labels[pairLabel]; test {
 				pair++
+			} else if name != "" {
+				name = o.Metadata.Namespace + "/" + name
+				if halves[name] == nil {
+					halves[name] = map[string]bool{}
+				}
+				halves[name][o.Metadata.Labels[roleLabel]] = true
 			}
 			for _, f := range judgeCluster(s, test, func(secret string) (map[string]bool, bool) {
 				if keys, ok := own[o.Metadata.Namespace+"/"+secret]; ok {
@@ -276,7 +311,10 @@ func checkRender(root, dir string) (clusters, pair int, findings []string, err e
 	if clusters == 0 {
 		return 0, 0, nil, errors.New("the render holds no CloudNativePG Cluster")
 	}
-	return clusters, pair, findings, nil
+	if len(halves) == 0 {
+		return 0, 0, nil, errors.New("the render holds no database of a two-region pair: no value set switches the pair on")
+	}
+	return clusters, pair, append(findings, judgePairs(halves)...), nil
 }
 
 func runRender(root, dir string, out, errw io.Writer) int {
@@ -292,6 +330,6 @@ func runRender(root, dir string, out, errw io.Writer) int {
 		_, _ = fmt.Fprintf(out, "cnpg-backup: %d findings (%d rendered Clusters)\n", len(findings), clusters)
 		return 1
 	}
-	_, _ = fmt.Fprintf(out, "cnpg-backup: each of the %d rendered Clusters of the kit has a pinned image; %d archive with the checksum settings and wait for a login that reaches them with its keys, %d of the test pair are judged on image and settings only\n", clusters, clusters-pair, pair)
+	_, _ = fmt.Fprintf(out, "cnpg-backup: each of the %d rendered Clusters of the kit, both halves of every pair among them, has a pinned image; %d archive with the checksum settings and wait for a login that reaches them with its keys, %d of the test pair are judged on image and settings only\n", clusters, clusters-pair, pair)
 	return 0
 }
