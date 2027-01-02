@@ -2,8 +2,11 @@ package pivot
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +14,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudvalues"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
@@ -163,10 +167,11 @@ func TestUpgradeMakesTheInputsTheSovereignsOwn(t *testing.T) {
 		t.Errorf("before the store's sync: %q, %v", ev, err)
 	}
 	w.syncSecret()
-	if n := settle(t, w); n != 1 {
-		t.Errorf("%d more changes, want the user alone", n)
+	if n := settle(t, w); n != 2 {
+		t.Errorf("%d more changes, want the user and the regions' Secrets", n)
 	}
 	wantOwnInputs(t, w, pullFix)
+	wantLoginInRegions(t, w, pullFix)
 	if n := len(w.repo.Commits()); n != 2 {
 		t.Errorf("%d commits, want 2", n)
 	}
@@ -191,6 +196,42 @@ func TestInputsFollowARotatedLogin(t *testing.T) {
 	w.applyInputs()
 	settle(t, w)
 	wantOwnInputs(t, w, next)
+	wantLoginInRegions(t, w, next)
+}
+
+// wantLoginInRegions: the bootstrap Secret of every region holds l, the login
+// of the base inputs, beside what it held, under the label that renders its
+// readers again.
+func wantLoginInRegions(t *testing.T, w *world, l pullLogin) {
+	t.Helper()
+	if len(w.up) < 2 {
+		t.Fatalf("%d regions", len(w.up))
+	}
+	for name, u := range w.up {
+		d := u.data[bringUpSecret]
+		if d[registryLoginKey] != base64.StdEncoding.EncodeToString([]byte(l.user+":"+l.password)) || d["huawei-region"] != "r" || u.labels[bringup.WatchLabel] != bringup.WatchValue {
+			t.Errorf("region %s: the bootstrap Secret has the keys %v, or not the login of the base inputs", name, slices.Sorted(maps.Keys(d)))
+		}
+	}
+}
+
+// TestARegionWithoutABootstrapSecretStopsNoOther: nothing there reads the login.
+func TestARegionWithoutABootstrapSecretStopsNoOther(t *testing.T) {
+	t.Parallel()
+	w, _, _ := newRotWorld(t, "minted")
+	handedOver(w, oldInputs("origin"))
+	oldSecrets(w)
+	_, _ = w.upRegions(&w.upLog)(context.Background(), nil, kit{self: selfFix, regions: []string{selfFix, peerID}})
+	delete(w.up[selfFix].data, bringUpSecret)
+	p := &pivot{cfg: w.cfg, red: &redactor{}, work: t.TempDir(), d: deps{cluster: w, peer: w.peerLogin, bringUp: w.upRegions(&w.upLog),
+		login: func(context.Context) (store, string, error) { return w, baoTokenFix, nil }}}
+	var err error
+	p.kit, err = readKit(context.Background(), w)
+	must(t, err)
+	said, err := p.shareLogin(context.Background(), pullFix)
+	if err != nil || !strings.HasSuffix(said, " of "+peerID) || w.up[peerID].data[bringUpSecret][registryLoginKey] == "" {
+		t.Errorf("%q, %v", said, err)
+	}
 }
 
 // TestTheLoginWaitsForARunningKeyReplacement: another run has the Lease: the

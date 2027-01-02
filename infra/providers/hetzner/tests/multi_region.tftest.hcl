@@ -2417,6 +2417,24 @@ run "an_added_region_asks_its_own_registry_alone" {
   command = plan
 
   variables {
+    regions = [
+      {
+        code               = "nbg1"
+        cloud_region       = "nbg1"
+        role               = "primary"
+        control_plane_size = "cpx32"
+        worker_size        = "cpx32"
+        worker_count       = 1
+      },
+      {
+        code               = "fsn1"
+        cloud_region       = "fsn1"
+        role               = "secondary"
+        control_plane_size = "cpx32"
+        worker_size        = "cpx32"
+        worker_count       = 1
+      },
+    ]
     catalyst_api_url   = ""
     gitops_repo_url    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
     harbor_robot_token = "OwnLogin0123"
@@ -2440,5 +2458,15 @@ run "an_added_region_asks_its_own_registry_alone" {
   assert {
     condition     = alltrue([for t in nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init))) : !strcontains(t, "parent.example") && !strcontains(t, "openova-bot") && length(regexall("configs[\\\\]*\":{[\\\\]*\"registry.sov.example.test[\\\\]*\":{[\\\\]*\"auth[\\\\]*\":{[\\\\]*\"password[\\\\]*\":[\\\\]*\"OwnLogin0123[\\\\]*\",[\\\\]*\"username[\\\\]*\":[\\\\]*\"robot[$]own", t)) == 1])
     error_message = "A machine of an added region names the parent, or does not log in to the Sovereign's own registry."
+  }
+  assert {
+    condition     = length(nonsensitive(local.secondary_region_cloud_init)) == 1 && length(nonsensitive(local.secondary_region_worker_cloud_init)) == 1
+    error_message = "The run renders no added region."
+  }
+  # The workers the autoscaler of a region makes ask the same registry, so the
+  # region holds that registry's login from its first boot.
+  assert {
+    condition     = alltrue([for t in concat([local.cloud_credentials_secret_yaml_hetzner_primary], values(local.secondary_region_cloud_init)) : strcontains(nonsensitive(t), "registry-login: \"${base64encode("robot$own:OwnLogin0123")}\"")])
+    error_message = "The bootstrap Secret of a region lacks the login of the registry its new workers ask."
   }
 }

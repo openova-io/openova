@@ -101,6 +101,14 @@ Only then is Secret flux-system/harbor-robot-token read.
 {{- end -}}
 
 {{/*
+ownLoginServes: "true" when the region's own pull login is one of the registry
+a new worker asks: the Sovereign has one registry for all its regions.
+*/}}
+{{- define "bp-cluster-autoscaler-hcloud.ownLoginServes" -}}
+{{- if ne (toString .registryPerRegion) "true" -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 workerCloudInitB64: the base64 of the worker cloud-init, from a dict:
   w      the values clusterAutoscalerHcloud.workerCloudInit
   join   the Secret catalyst-infra/k3s-join as lookup returns it
@@ -109,6 +117,8 @@ workerCloudInitB64: the base64 of the worker cloud-init, from a dict:
   pull   the Secret flux-system/ghcr-pull as lookup returns it (read only when
          sovereignConsume is local): the Sovereign's pull login, of which the
          worker's registry file takes the entry of localRegistryHost
+  login  base64 of "user:password" of the registry the worker asks (the value
+         workerRegistryLogin); when it is there, pull is not read
 An empty k3sVersion, or a Secret or key token that is absent, empty or only
 whitespace, FAILS the render: the cloud-init is never rendered with an
 empty token.
@@ -133,6 +143,7 @@ empty token.
 {{- if ne (toString $w.sovereignConsume) "origin" -}}
   {{- $config := index ((.pull | default dict).data | default dict) ".dockerconfigjson" | default "" | b64dec | default "{}" | fromJson -}}
   {{- $login := index ($config.auths | default dict) (toString $w.localRegistryHost) | default dict -}}
+  {{- if .login -}}{{- $login = dict "auth" .login -}}{{- end -}}
   {{- $user = $login.username | default "" -}}
   {{- $robot = $login.password | default "" -}}
   {{- if and $login.auth (not (and $user $robot)) -}}
@@ -141,7 +152,7 @@ empty token.
     {{- $robot = $pair._1 | default "" -}}
   {{- end -}}
   {{- if not (and (trim $user) (trim $robot)) -}}
-    {{- fail "bp-cluster-autoscaler-hcloud: Secret flux-system/ghcr-pull holds no login of the Sovereign's own registry; a worker of an independent Sovereign is never rendered without one" -}}
+    {{- fail "bp-cluster-autoscaler-hcloud: Secret flux-system/ghcr-pull holds no login of the Sovereign's own registry, or a region with its own registry has no key registry-login in flux-system/cloud-credentials yet; a worker of an independent Sovereign is never rendered without one" -}}
   {{- end -}}
 {{- end -}}
 {{- include "bp-cluster-autoscaler-hcloud.workerCloudInitFrom" (dict "w" $w "k3sToken" $k3sToken "harborRobotToken" $robot "pullUser" $user) | b64enc -}}

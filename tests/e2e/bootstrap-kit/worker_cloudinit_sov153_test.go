@@ -176,6 +176,7 @@ func sov153ChartFor(t *testing.T, root string, cluster bool) string {
 			"join":  `lookup "v1" "Secret" "catalyst-infra" "k3s-join"`,
 			"robot": `lookup "v1" "Secret" "flux-system" "harbor-robot-token"`,
 			"pull":  `lookup "v1" "Secret" "flux-system" "ghcr-pull"`,
+			"kept":  `lookup "v1" "Secret" .Release.Namespace "hetzner-node-config"`,
 		} {
 			if strings.Count(s, lookup) != 1 {
 				t.Fatalf("templates/hetzner-node-config-secret.yaml does not read %s once to put the value sov153Cluster.%s in its place", lookup, key)
@@ -486,6 +487,59 @@ func TestWorkerCloudInit_SOV153_NoRobotWithoutOriginLogin(t *testing.T) {
 		})
 		if err == nil || !strings.Contains(err.Error(), "flux-system/ghcr-pull holds no login of the Sovereign's own registry") || strings.Contains(err.Error(), "OwnPassword") {
 			t.Errorf("%s: the render error is %v", name, err)
+		}
+	}
+}
+
+// TestWorkerCloudInit_SOV697_TheLoginIsOfTheRegistryAsked: where every region
+// has its own registry, a new worker asks the first region's, so it brings the
+// login of that one and never the region's own. While that login is not there,
+// the cloud-init in the cluster stays; with none there the render fails.
+func TestWorkerCloudInit_SOV697_TheLoginIsOfTheRegistryAsked(t *testing.T) {
+	bin := sov153Helm(t)
+	root := repoRoot(t)
+	chart, cluster := sov153Chart(t, root), sov153ClusterChart(t, root)
+	vars := sov153Full()
+	vars["SOVEREIGN_CONSUME"], vars["SOVEREIGN_REGISTRY_PER_REGION"] = "local", "true"
+	host := vars["LOCAL_REGISTRY_HOST"]
+	w := sov153SlotValues(t, root, vars)
+	join, regions := sov153Secret(sov153JoinPri), sov153Pull(host, "robot$own", "RegionPassword")
+	worker := func(password string) string {
+		t.Helper()
+		text, err := sov153ProbeTextOf(t, bin, chart, w, map[string]any{"join": join, "pull": sov153Pull(host, "robot$own", password)})
+		if err != nil || strings.Count(text, password) != 1 {
+			t.Fatalf("no worker with the login %s: %v", password, err)
+		}
+		return base64.StdEncoding.EncodeToString([]byte(text))
+	}
+	values := func(w map[string]any, login string, secrets map[string]any) map[string]any {
+		return map[string]any{"clusterAutoscalerHcloud": map[string]any{"workerCloudInit": w, "workerRegistryLogin": login}, "sov153Cluster": secrets}
+	}
+	both := map[string]any{"join": join, "pull": regions}
+	// A changed login renders another document.
+	for _, password := range []string{"FirstPassword", "NextPassword"} {
+		login := base64.StdEncoding.EncodeToString([]byte("robot$own:" + password))
+		sov153NodeConfig(t, bin, cluster, values(w, login, both), worker(password), "chart-rendered")
+	}
+	older := base64.StdEncoding.EncodeToString([]byte("#cloud-config of before"))
+	now := map[string]any{"data": map[string]any{"cloud-init": base64.StdEncoding.EncodeToString([]byte(older))}}
+	sov153NodeConfig(t, bin, cluster, values(w, "", map[string]any{"join": join, "pull": regions, "kept": now}), older, "kept")
+	if _, err := sov153Template(t, bin, cluster, "templates/hetzner-node-config-secret.yaml", values(w, "", both)); err == nil || !strings.Contains(err.Error(), "has no key registry-login") {
+		t.Errorf("without the login the render error is %v", err)
+	}
+	// One registry for all regions: the region's own login is that registry's.
+	vars["SOVEREIGN_REGISTRY_PER_REGION"] = "false"
+	sov153NodeConfig(t, bin, cluster, values(sov153SlotValues(t, root, vars), "", both), worker("RegionPassword"), "chart-rendered")
+
+	// The release takes the login from the key its two writers write.
+	slot := regexp.MustCompile(`(?m)name: cloud-credentials\n\s+valuesKey: registry-login\n\s+targetPath: clusterAutoscalerHcloud\.workerRegistryLogin\n\s+optional: true$`)
+	for name, want := range map[string]*regexp.Regexp{
+		sov153Slot:                        slot,
+		"infra/providers/hetzner/main.tf": regexp.MustCompile(`registry-login: `),
+		"core/cmd/sovereign-ops/internal/pivot/consumeinput.go": regexp.MustCompile(`registryLoginKey = "registry-login"`),
+	} {
+		if !want.Match(sov153Read(t, root, name)) {
+			t.Errorf("%s does not match %s", name, want)
 		}
 	}
 }

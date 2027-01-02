@@ -3,13 +3,16 @@ package pivot
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 
 	yamlv3 "sigs.k8s.io/yaml/goyaml.v3"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudvalues"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -34,7 +37,8 @@ const consumeKey = "SOVEREIGN_CONSUME"
 //     stands beside another password goes out of Git first;
 //  3. once the cluster's Secret carries that password, the user name goes into
 //     Git. The engine API adds a region, and a pool makes a node, only when it
-//     is there.
+//     is there;
+//  4. the bootstrap Secret of every region gets the same login (shareLogin).
 //
 // The line it returns is "" when it changed nothing.
 func (p *pivot) correctInputs(ctx context.Context, o rotateOpts) (string, error) {
@@ -77,7 +81,7 @@ func (p *pivot) correctInputs(ctx context.Context, o rotateOpts) (string, error)
 	applied, _ := p.d.cluster.secret(ctx, baseNamespace, baseSecretName, baseSecretKey)
 	if holdsLogin(applied, login) {
 		if pullUser(doc) == login.user {
-			return "", nil
+			return p.shareLogin(ctx, login)
 		}
 		return p.commitInputs(ctx, func(d map[string]json.RawMessage) error { return setPullUser(d, login.user) },
 			"base inputs: the login of the Sovereign's own registry", "set "+pullUserKey+" in ")
@@ -94,6 +98,49 @@ func (p *pivot) correctInputs(ctx context.Context, o rotateOpts) (string, error)
 			"base inputs: no new node until the new login is in place", "took "+pullUserKey+" of an earlier login out of ")
 	}
 	return p.storeLogin(ctx, o, login)
+}
+
+// registryLoginKey is the key of the bootstrap Secret that holds the login of
+// the registry a new machine asks, as base64 of "user:password".
+const registryLoginKey = "registry-login"
+
+// shareLogin writes the login the base inputs hold into the bootstrap Secret of
+// every region. Each region's own robot login may be of another registry: at
+// its first boot a machine resolves the registry's name to the first region,
+// whose login this is. A release that makes machines by itself reads it from
+// there, and a changed login renders that release again (the Secret's watch
+// label). A region without a bootstrap Secret has no such release. One region
+// that does not answer keeps no other from its login.
+func (p *pivot) shareLogin(ctx context.Context, l pullLogin) (string, error) {
+	if p.d.bringUp == nil {
+		return "", errors.New("the run has no access to the regions' bootstrap Secrets")
+	}
+	if err := p.logIn(ctx); err != nil {
+		return "", err
+	}
+	regs, err := p.d.bringUp(ctx, p.kv, p.kit)
+	if err != nil {
+		return "", err
+	}
+	v := base64.StdEncoding.EncodeToString([]byte(l.user + ":" + l.password))
+	p.red.add(v)
+	ns, name, _ := strings.Cut(bringUpSecret, "/")
+	field := map[string]string{registryLoginKey: registryLoginKey}
+	var wrote []string
+	var failed error
+	for _, g := range regs {
+		w, err := bringup.Write(ctx, g.API, ns, name, field, map[string]string{registryLoginKey: v})
+		if err != nil && !errors.Is(err, bringup.ErrAbsent) {
+			failed = errors.Join(failed, fmt.Errorf("region %s: %w", g.Name, err))
+		}
+		if w {
+			wrote = append(wrote, g.Name)
+		}
+	}
+	if len(wrote) == 0 {
+		return "", failed
+	}
+	return "wrote the login of the own registry into the Secret " + bringUpSecret + " of " + strings.Join(wrote, ", "), failed
 }
 
 // storedInputs is the store's secret inputs, "" when it holds none.

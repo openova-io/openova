@@ -823,6 +823,13 @@ locals {
         "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig"
   EOT
 
+  # The login of the registry a new machine asks, for the workers the
+  # autoscaler of a region makes: a region added to an independent Sovereign
+  # has it from its first minute. Later the Sovereign keeps it
+  # (cloud-key-replacement). No line while the inputs name no such login.
+  registry_login_line = join("", [for u in [lookup(var.variables, "REGISTRY_PULL_USER", "")] :
+  "\n  registry-login: \"${base64encode("${u}:${var.harbor_robot_token}")}\"" if u != "" && !local.node_registry_origin_on])
+
   # cloud-credentials Secret — Hetzner. hcloud-token + the autoscaler keys
   # (network / firewall / ssh-key names) the bp-cluster-autoscaler-hcloud
   # HelmRelease lifts via valuesFrom (#921 / #1778). SOV-153: the worker
@@ -838,7 +845,7 @@ locals {
       hcloud-token: ${var.hcloud_token}
       hcloud-network-name: ${hcloud_network.region["primary"].name}
       hcloud-firewall-name: ${hcloud_firewall.main.name}
-      hcloud-ssh-key-name: ${hcloud_ssh_key.main.name}
+      hcloud-ssh-key-name: ${hcloud_ssh_key.main.name}${local.registry_login_line}
   EOT
 
   # ── Worker cloud-init of the Phase-0 workers. SOV-153: the autoscaler-
@@ -1587,7 +1594,7 @@ locals {
           hcloud-token: ${var.hcloud_token}
           hcloud-network-name: ${hcloud_network.region[k].name}
           hcloud-firewall-name: ${hcloud_firewall.main.name}
-          hcloud-ssh-key-name: ${hcloud_ssh_key.main.name}
+          hcloud-ssh-key-name: ${hcloud_ssh_key.main.name}${local.registry_login_line}
       CREDS
       # kubeconfig PUT-back — secondary region appends `?region=<k>` so
       # catalyst-api stores at <id>-<k>.yaml + phase1Watch spawns a per-region
