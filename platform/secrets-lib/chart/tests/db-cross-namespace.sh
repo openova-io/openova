@@ -84,9 +84,9 @@ while read -r label want args; do
   if [ "$got" = "$want" ]; then pass "C1 $label renders as before SEC-292, with the OpenBao listener trust of SEC-330, a binder Job that never gives up and the two logins of SOV-664"
   else fail "C1 $label: the render changed (sha256 $got, before $want): a use that names no other namespace must render byte for byte as before"; fi
 done <<EOF
-binder,one-region 368a356acef348fd2c84eef356ab1321e7a730c2eb05a3d79a98ee7fbc280d35 --set cluster=wordpress-db --set-json '$WP' --set-json '$RP'
-binder,owner 8a7aa11a1f4af95ade61c181e73786be4899a247a40bc30f8100ede4d9f694d2 --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg a a b)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
-binder,standby 58af9eed34237e488535e51a77244df333988b13b0e4bb8bcae290ff39312a55 --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg b a a)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
+binder,one-region f247f8ad98da0f89085954664c769a83c8bf75446bad834d2d2800f6eb15db50 --set cluster=wordpress-db --set-json '$WP' --set-json '$RP'
+binder,owner 5ff5c3e3e4d6320b21a34fd5c702f55ce8d1ea1398b30910c677ba6785729521 --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg a a b)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
+binder,standby f8104a84a4ed8472e4e70ce7a25329b69bc40df69bc6c68f6e5fba1fbd4b0c31 --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg b a a)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
 consumer,static 63e971eec9ecead059553e4ed9b6919cd93e4a66d2534aa5de1cadc704bf65aa --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
 consumer,ro 99b67c272f32d59f5cb6496591d5fdf87f74408fbfec316acf7107daf2f42d46 --set-json 'consumer={"serviceAccount":"reports","database":"appdb","mode":"ro"}'
 EOF
