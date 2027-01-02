@@ -187,6 +187,11 @@ RUN set -eux; \
     php -l /usr/src/openova-wp-artifacts/mu-plugins/openova-media-store.php; \
     test -s /usr/src/openova-wp-artifacts/mu-plugins/openova-pinned-updates.php; \
     php -l /usr/src/openova-wp-artifacts/mu-plugins/openova-pinned-updates.php
+# The media store writes without an access-control header (media-store-acl-test.php says how it is shown).
+COPY media-store-acl-test.php /tmp/media-store-acl-test.php
+RUN set -eux; \
+    php /tmp/media-store-acl-test.php /usr/src/openova-wp-artifacts/mu-plugins/openova-media-store.php; \
+    rm -rf /tmp/media-store-acl-test.php /tmp/media-store-acl-test
 RUN set -eux; \
     mkdir -p /tmp/uid33probe; \
     chown 33:33 /tmp/uid33probe; \
