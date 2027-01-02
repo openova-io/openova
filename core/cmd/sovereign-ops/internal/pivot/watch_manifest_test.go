@@ -2,6 +2,7 @@ package pivot
 
 import (
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"os"
@@ -17,34 +18,53 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/cloudwatch"
 )
 
-// asked writes down what a watch asks of the API server and of OpenBao.
+// asked writes down what a watch asks of the API server and of OpenBao, and
+// answers the API server's refusal to what is not among the rights may.
 type asked struct {
 	*watchWorld
-	api, bao map[string]bool
+	api, bao, may map[string]bool
+}
+
+func (a asked) ask(right string) error {
+	a.api[right] = true
+	if !a.may[right] {
+		return errors.New(right + ": HTTP 403 forbidden")
+	}
+	return nil
 }
 
 func (a asked) configMap(ctx context.Context, ns, name string) (map[string]string, error) {
-	a.api["get configmaps "+ns+"/"+name] = true
+	if err := a.ask("get configmaps " + ns + "/" + name); err != nil {
+		return nil, err
+	}
 	return a.world.configMap(ctx, ns, name)
 }
 
 func (a asked) patchConfigMap(ctx context.Context, ns, name string, data map[string]string) error {
-	a.api["patch configmaps "+ns+"/"+name] = true
+	if err := a.ask("patch configmaps " + ns + "/" + name); err != nil {
+		return err
+	}
 	return a.world.patchConfigMap(ctx, ns, name, data)
 }
 
 func (a asked) secret(ctx context.Context, ns, name, key string) (string, error) {
-	a.api["get secrets "+ns+"/"+name] = true
+	if err := a.ask("get secrets " + ns + "/" + name); err != nil {
+		return "", err
+	}
 	return a.world.secret(ctx, ns, name, key)
 }
 
 func (a asked) getLease(ctx context.Context, ns, name string) (*lease, error) {
-	a.api["get leases "+ns+"/"+name] = true
+	if err := a.ask("get leases " + ns + "/" + name); err != nil {
+		return nil, err
+	}
 	return a.watchWorld.getLease(ctx, ns, name)
 }
 
 func (a asked) putLease(ctx context.Context, ns, name string, l lease) (string, error) {
-	a.api["update leases "+ns+"/"+name] = true
+	if err := a.ask("update leases " + ns + "/" + name); err != nil {
+		return "", err
+	}
 	return a.watchWorld.putLease(ctx, ns, name, l)
 }
 
@@ -163,42 +183,66 @@ func TestWatchManifest(t *testing.T) {
 	}
 }
 
-// What the service account may do is what a run with the arguments of the
-// CronJob does on two clouds, and nothing more; so too in OpenBao.
+// What the service account may do is what the runs with the arguments of the
+// CronJob do on each kind of kit, and nothing more; so too in OpenBao. The kit of
+// a given server keeps the states in its own store, with their own key pair.
 func TestTheRightsOfTheWatch(t *testing.T) {
 	m := readWatchManifest(t)
 	cfg := config{}
 	fs, _, _ := flags(&cfg, io.Discard)
 	must(t, fs.Parse(m.job.Spec.Template.Spec.Containers[0].Args[1:]))
 
-	w := watchedWorld(t, twoClouds(t))
-	if w.secrets == nil {
-		w.secrets = map[string]map[string]string{}
+	a := asked{api: map[string]bool{}, bao: map[string]bool{}, may: m.rights}
+	for _, k := range []struct {
+		name  string
+		world func(t *testing.T) *world
+		own   bool // the states have a key pair of their own
+		cloud []string
+	}{
+		{"one key pair, two clouds", twoClouds, false, []string{cloudwatch.First, "r1"}},
+		{"the state's own key pair, two clouds", twoClouds, true, []string{cloudwatch.First, "r1"}},
+		{"a given server", func(t *testing.T) *world { return newWorld(t, "given-server", "supplied") }, true, []string{cloudwatch.First}},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			first := k.world(t)
+			first.setOwnKey(ownKeyFix)
+			pair, err := readCreds(context.Background(), first, "", "", first.cfg.bucketCreds, nil, []string{"access-key", "secret-key"})
+			must(t, err)
+			if first.secrets == nil {
+				first.secrets = map[string]map[string]string{}
+			}
+			first.secrets["flux-system/object-storage"] = map[string]string{"s3-access-key": pair["access-key"], "s3-secret-key": pair["secret-key"]}
+			if k.own {
+				delete(first.secrets, "flux-system/object-storage")
+				vars := first.cms["flux-system/sovereign-variables"]
+				vars["STATE_BACKEND_BUCKET"], vars["STATE_BACKEND_SECRET"] = "kit-infrastructure-state", "object-storage-infrastructure-state"
+				first.secrets["crossplane-system/object-storage-infrastructure-state"] = pair
+			}
+			w := watchedWorld(t, first)
+			w.cfg.bucketSecret, w.cfg.statusName = cfg.bucketSecret, cfg.statusName
+			a := asked{w, a.api, a.bao, a.may}
+			w.wrap = func(d deps) deps {
+				login := d.login
+				d.cluster, d.leases = a, a
+				d.login = func(ctx context.Context) (store, string, error) {
+					_, token, err := login(ctx)
+					return a, token, err
+				}
+				return d
+			}
+			_, err = w.watch()
+			must(t, err)
+			for _, cloud := range k.cloud {
+				w.want(cloud, cloudwatch.NoChange, "")
+			}
+		})
 	}
-	pair, err := readCreds(context.Background(), w.world, "", "", w.cfg.bucketCreds, nil, []string{"access-key", "secret-key"})
-	must(t, err)
-	w.secrets["flux-system/object-storage"] = map[string]string{"s3-access-key": pair["access-key"], "s3-secret-key": pair["secret-key"]}
-	w.cfg.bucketSecret, w.cfg.statusName = cfg.bucketSecret, cfg.statusName
-	a := asked{w, map[string]bool{}, map[string]bool{}}
-	w.wrap = func(d deps) deps {
-		login := d.login
-		d.cluster, d.leases = a, a
-		d.login = func(ctx context.Context) (store, string, error) {
-			_, token, err := login(ctx)
-			return a, token, err
-		}
-		return d
-	}
-	_, err = w.watch()
-	must(t, err)
-	w.want(cloudwatch.First, cloudwatch.NoChange, "")
-	w.want("r1", cloudwatch.NoChange, "")
 
 	// The tree is fetched by a stand-in, so its login is taken from the flag.
 	token := strings.Split(cfg.gitTokenSecret, "/")
 	a.api["get secrets "+token[0]+"/"+token[1]] = true
 	if got, want := slices.Sorted(maps.Keys(m.rights)), slices.Sorted(maps.Keys(a.api)); !slices.Equal(got, want) {
-		t.Errorf("the rights of the watch are\n%s\nand a run uses\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		t.Errorf("the rights of the watch are\n%s\nand the runs use\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
 	if cfg.baoRole != "cloud-watch" {
