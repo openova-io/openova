@@ -2093,7 +2093,7 @@ key_parent() { # key_parent LIST: the first reading of the installation DEPLOYME
   local cfg="$GATE_PARENT_KUBECONFIG" cloud
   KEY_WHY="the parent's record of the installation could not be read"
   cloud="$(key_read "$cfg" -n catalyst exec deploy/catalyst-api -- sh -c 'cat "${CATALYST_DEPLOYMENTS_DIR:-/var/lib/catalyst/deployments}/$1.json"' sh "$DEPLOYMENT" \
-    | jq -er '.request | .regions[0].provider // .provider' 2> /dev/null)" || return 1
+    | jq -er '.request | [.regions[0].provider, .provider] | map(select(. != null and . != "")) | first' 2> /dev/null)" || return 1
   key_pack "$cloud" || return
   key_reading "$cloud" "" "" "$cfg" catalyst \
     < <(key_read "$cfg" -n catalyst exec deploy/catalyst-api -- sh -c 'cat "${CATALYST_TOFU_WORKDIR:-/var/lib/catalyst/tofu}/$1/tofu.auto.tfvars.json"' sh "$DEPLOYMENT") || return
@@ -4048,6 +4048,10 @@ STUB
   ends() { rm -rf "$kd/held"; mkdir -p "$kd/held"; cp "$kd/list" "$kd/store/cloud_key_list"; rm -f "$kd/store/.ended"
     ( export PART='' FLIGHT_RUN=flight-1 LABEL="$1" OWNCI_FLIGHT_STORE="$kd/store" KEYS="$kd/held" RUNNER_TEMP="$kd"; bash --noprofile --norc -eo pipefail -c "$kf" ) >> "$kd/all" 2>&1 && [ -e "$kd/store/.ended" ]; }
   ends envone && cmp -s "$kd/list" "$kd/held/standing/cloud-keys-envone.json" && [ "$(stat -c %a "$kd/held/standing" "$kd/held/standing/cloud-keys-envone.json" | paste -sd' ' -)" = '700 600' ] || u="$u end"
+  # A region that names no cloud has the one of the request, as sovereign-lifecycle.sh reads the same record.
+  keys_reset; echo '{"request": {"provider": "aws", "regions": [{"provider": ""}]}}' > "$kd/record"; echo x > "$kd/parent.yaml"
+  ( export GATE_PARENT_KUBECONFIG="$kd/parent.yaml"; cd "$TOOLS" && bash scripts/gate-parent-job.sh cloud-key-first --id "$KID" --store "$kd/store" --run flight-1 ) >> "$kd/all" 2>&1 \
+    && [ "$(jq '.readings | length' "$kd/store/cloud_key_list" 2> /dev/null)" = 1 ] || u="$u empty-provider"
   # The job played again, when the store is gone: the kept list stays. An installation without a list leaves none of before.
   ( export PART='' FLIGHT_RUN=flight-1 LABEL=envone OWNCI_FLIGHT_STORE="$kd/gone" KEYS="$kd/held" RUNNER_TEMP="$kd"; bash --noprofile --norc -eo pipefail -c "$kf" ) >> "$kd/all" 2>&1
   cmp -s "$kd/list" "$kd/held/standing/cloud-keys-envone.json" || u="$u end-again"
