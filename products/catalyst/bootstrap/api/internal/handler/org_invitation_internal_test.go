@@ -290,3 +290,43 @@ func TestInvitation_AnOwnerKeepsTheSignIn(t *testing.T) {
 	putOrgFile(t, f.org, "zeta", f.dyn)
 	wantAnswer(t, f.enter(owner), http.StatusOK, "")
 }
+
+// TestInvitation_NoAddressInALogLineOfTheStorefrontSignIn: a person who comes
+// from the storefront accepts on the hand-over route, and its log names neither
+// the address nor the token, for a refusal and for a sign-in.
+func TestInvitation_NoAddressInALogLineOfTheStorefrontSignIn(t *testing.T) {
+	f, log := invitationFixture(t)
+	const person, host = "invited.person@example.test", "console.zeta.omani.homes"
+	from, secret := orgHandoverTestSetup(t)
+	index, err := newTestTenantIndex(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seedIndex(index, store.TenantRegistration{Host: host, TenantID: "tenant-zeta", TenantKind: store.TenantKindOrg, OrganizationNamespace: "zeta"}); err != nil {
+		t.Fatal(err)
+	}
+	f.h.handoverSigner, f.h.orgJWTSecret, f.h.tenants = from.handoverSigner, secret, index
+	token := mintMemberToken(t, secret, person, time.Now().Add(15*time.Minute))
+	arrive := func(want int, code string) {
+		t.Helper()
+		req, w := orgHandoverRequest(token), httptest.NewRecorder()
+		req.Header.Set("X-Forwarded-Host", host)
+		f.h.AuthOrgHandover(w, req)
+		wantAnswer(t, w, want, code)
+	}
+	f.invite(t, person)
+	f.until(t, person, "2020-01-01")
+	arrive(http.StatusForbidden, orgmembers.InvitationEnded)
+	f.invite(t, person)
+	arrive(http.StatusFound, "")
+	if day, found, _ := f.invitation(t, "zeta", "tenant-zeta", person); !found || day != "" {
+		t.Fatalf("after the sign-in the invitation waits until %q, %v", day, found)
+	}
+	got := strings.ToLower(log.String())
+	if !strings.Contains(got, "session established") || !strings.Contains(got, "org=zeta") {
+		t.Errorf("the log does not say which Organization was entered:\n%s", got)
+	}
+	if strings.Contains(got, person) || strings.Contains(got, strings.ToLower(token)) {
+		t.Errorf("the address or the token stands in a log line:\n%s", got)
+	}
+}

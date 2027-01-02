@@ -220,7 +220,7 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 	setSessionHintCookie(w, scope.Org, sessionHintDomain(r), cookieMaxAge, secure)
 
 	h.log.Info("auth_org_handover: org session established",
-		"email", email, "org", scope.Org, "host", scope.Host)
+		"org", scope.Org, "host", scope.Host)
 
 	http.Redirect(w, r, "/jobs", http.StatusFound)
 }
