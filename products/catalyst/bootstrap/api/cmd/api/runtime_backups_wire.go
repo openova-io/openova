@@ -22,15 +22,17 @@ import (
 // retryMax, and an Organization that fails holds no other back.
 //
 // A database that runs already restarts once when its bucket arrives, and it is
-// the runtime's only instance. So a pass that placed an order waits for spread
-// before the next one: the runtimes of an installation restart one after
-// another, and an order that stood already costs no wait.
+// the runtime's only instance. So a pass ends with the first order it places, and
+// no pass orders again before next, when wake starts one: the runtimes of an
+// installation restart one after another. An order that stood already ends no pass.
 type runtimeBackups struct {
 	deps       func() (intent.Deps, error)
 	list       func(clusterID, kind string) ([]*unstructured.Unstructured, error)
 	synced     func(clusterID, kind string) bool
 	order      func(ctx context.Context, org string) (done, wrote bool, err error)
 	spread     time.Duration
+	next       time.Time
+	wake       chan intent.CacheEvent
 	retryFirst time.Duration
 	retryMax   time.Duration
 	log        *slog.Logger
@@ -54,6 +56,7 @@ func newRuntimeBackups(log *slog.Logger, f *k8scache.Factory, deps func() (inten
 			return binding.OrderRuntimeBackup(ctx, get, org)
 		},
 		spread:     runtimeBackupSpread,
+		wake:       make(chan intent.CacheEvent, 1),
 		retryFirst: environmentRetryFirst,
 		retryMax:   environmentRetryMax,
 		log:        log,
@@ -75,7 +78,7 @@ func (r *runtimeBackups) start(ctx context.Context) {
 	defer stopOrgs()
 	releases, stopReleases := d.Cache.Watch(d.ClusterID, "helmrelease")
 	defer stopReleases()
-	runPasses(ctx, eitherOf(ctx, orgs, releases), r.retryFirst, r.retryMax, r.pass, func(wait time.Duration, err error) {
+	runPasses(ctx, eitherOf(ctx, eitherOf(ctx, orgs, releases), r.wake), r.retryFirst, r.retryMax, r.pass, func(wait time.Duration, err error) {
 		r.log.Warn("agent runtime backups: a pass failed; trying again", "wait", wait.String(), "err", err)
 	})
 }
@@ -113,14 +116,14 @@ func (r *runtimeBackups) cacheSynced() bool {
 	return err == nil && r.synced(d.ClusterID, "organization") && r.synced(d.ClusterID, "helmrelease")
 }
 
-// pass orders the backup of every live Organization that has none yet of this
-// process, and returns the first failure.
+// pass orders the backup of the live Organizations that have none yet of this
+// process, up to the first order it places, and returns the first failure.
 func (r *runtimeBackups) pass(ctx context.Context) error {
 	d, err := r.deps()
 	if err != nil {
 		return err
 	}
-	if !binding.RuntimeBacked(d) {
+	if !binding.RuntimeBacked(d) || time.Now().Before(r.next) {
 		return nil
 	}
 	orgs, err := r.list(d.ClusterID, "organization")
@@ -128,23 +131,25 @@ func (r *runtimeBackups) pass(ctx context.Context) error {
 		return err
 	}
 	var first error
-	wait := false
 	for _, o := range orgs {
 		key := o.GetName() + "/" + intent.OrganizationID(o)
 		if r.ordered[key] || o.GetDeletionTimestamp() != nil {
 			continue
 		}
-		if wait {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(r.spread):
-			}
-		}
 		done, wrote, err := r.order(ctx, o.GetName())
-		r.ordered[key], wait = done, wrote
+		r.ordered[key] = done
 		if err != nil && first == nil {
 			first = err
+		}
+		if wrote {
+			r.next = time.Now().Add(r.spread)
+			time.AfterFunc(r.spread, func() {
+				select {
+				case r.wake <- intent.CacheEvent{}:
+				default:
+				}
+			})
+			break
 		}
 	}
 	return first

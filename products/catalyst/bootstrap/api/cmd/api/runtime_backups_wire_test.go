@@ -64,37 +64,44 @@ func TestRuntimeBackups_Pass(t *testing.T) {
 }
 
 // TestRuntimeBackups_OneAfterAnother — the databases of the runtimes restart with their order, so two orders stand
-// apart; an Organization whose order stood already costs no wait, and the end of the process ends one.
+// apart, whatever happens in the cluster between them; an Organization whose order stood already costs no wait, and
+// one that fails is tried again without a change of its own.
 func TestRuntimeBackups_OneAfterAnother(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var orgs []*unstructured.Unstructured
-		for _, name := range []string{"a", "b", "c", "d"} {
+		for _, name := range []string{"a", "b", "c", "d", "e"} {
 			o := &unstructured.Unstructured{Object: map[string]interface{}{"kind": "Organization"}}
 			o.SetName(name)
 			orgs = append(orgs, o)
 		}
 		r := newRuntimeBackups(nil, nil, func() (intent.Deps, error) { return intent.Deps{Cache: &runtimeReleases{there: true}}, nil }, nil)
 		r.list = func(string, string) ([]*unstructured.Unstructured, error) { return orgs, nil }
-		stands := map[string]bool{"a": true, "c": true}
+		stands, broken := map[string]bool{"a": true, "c": true}, true
 		start, at := time.Now(), map[string]time.Duration{}
 		r.order = func(_ context.Context, name string) (bool, bool, error) {
+			if name == "e" && broken {
+				broken = false
+				return false, false, errors.New("the repository does not answer")
+			}
 			at[name] = time.Since(start)
 			return true, !stands[name], nil
 		}
-		if err := r.pass(context.Background()); err != nil {
-			t.Fatal(err)
+		ctx, cancel := context.WithCancel(context.Background())
+		events := make(chan intent.CacheEvent)
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			runPasses(ctx, eitherOf(ctx, events, r.wake), time.Second, time.Second, r.pass, func(time.Duration, error) {})
+		}()
+		for range 20 {
+			time.Sleep(time.Minute)
+			events <- intent.CacheEvent{}
 		}
-		want := map[string]time.Duration{"a": 0, "b": 0, "c": runtimeBackupSpread, "d": runtimeBackupSpread}
-		if !reflect.DeepEqual(at, want) {
+		cancel()
+		<-ended
+		want := map[string]time.Duration{"a": 0, "b": 0, "c": runtimeBackupSpread, "d": runtimeBackupSpread, "e": 2 * runtimeBackupSpread}
+		if at["e"] -= time.Second; !reflect.DeepEqual(at, want) {
 			t.Errorf("the orders went out at %v, want %v", at, want)
-		}
-
-		r.ordered, stands = map[string]bool{}, map[string]bool{}
-		ctx, cancel := context.WithTimeout(context.Background(), runtimeBackupSpread/2)
-		defer cancel()
-		at = map[string]time.Duration{}
-		if err := r.pass(ctx); !errors.Is(err, context.DeadlineExceeded) || len(at) != 1 {
-			t.Errorf("a process that ends ordered %v with %v, want the first alone", at, err)
 		}
 	})
 }
