@@ -228,6 +228,25 @@ func TestAWatchNamesAChangeByHandOnEitherCloud(t *testing.T) {
 	}
 }
 
+// A resource changed at the cloud that only an output shows is a difference of
+// that cloud and begins no watch; the output alone is none.
+func TestAWatchNamesAResourceThatOnlyAnOutputShows(t *testing.T) {
+	output := `"output_changes":{"x":{"actions":["update"]}}}`
+	w := watchedWorld(t, twoClouds(t))
+	w.secondDiffers(`{"errored":false,"resource_drift":[{"address":"aws_vpc.this","change":{"actions":["update"]}}],` + output)
+	_, err := w.watch()
+	must(t, err)
+	if r := w.want("r1", cloudwatch.Difference, "aws_vpc.this "+keptDrift); r.WatchedSince != "" {
+		t.Error("the watch began with a difference")
+	}
+	w.secondDiffers(`{"errored":false,` + output)
+	_, err = w.watch()
+	must(t, err)
+	if r := w.want("r1", cloudwatch.NoChange, ""); r.WatchedSince == "" {
+		t.Error("an output alone kept the watch from beginning")
+	}
+}
+
 // A difference in a bootstrap unit of a further cloud is one of that cloud.
 func TestAWatchPlansTheUnitsOfAFurtherCloud(t *testing.T) {
 	w := watchedWorld(t, twoClouds(t))
@@ -547,14 +566,21 @@ func TestChangesOf(t *testing.T) {
 		show string
 		want string
 	}{
-		"in place":          {2, showOf("update", "b.b", "a.a"), "a.a changed in place, b.b changed in place"},
-		"created":           {2, showOf("create", "a.a"), "a.a created"},
-		"removed":           {2, showOf("delete", "a.a"), "a.a removed"},
-		"replaced":          {2, showOf("create,delete", "a.a"), "a.a replaced"},
-		"forgotten":         {2, showOf("forget", "a.a"), "a.a left out of the state"},
-		"only read":         {0, showOf("read", "data.a.a"), ""},
-		"the former salt":   {2, salt, ""},
-		"an output":         {2, `{"errored":false,"output_changes":{"x":{"actions":["update"]}}}`, ""},
+		"in place":        {2, showOf("update", "b.b", "a.a"), "a.a changed in place, b.b changed in place"},
+		"created":         {2, showOf("create", "a.a"), "a.a created"},
+		"removed":         {2, showOf("delete", "a.a"), "a.a removed"},
+		"replaced":        {2, showOf("create,delete", "a.a"), "a.a replaced"},
+		"forgotten":       {2, showOf("forget", "a.a"), "a.a left out of the state"},
+		"only read":       {0, showOf("read", "data.a.a"), ""},
+		"the former salt": {2, salt, ""},
+		"an output":       {2, `{"errored":false,"output_changes":{"x":{"actions":["update"]}}}`, ""},
+		"drift and an output": {2, `{"errored":false,"resource_drift":[{"address":"a.a","change":{"actions":["update"]}}],"output_changes":{"x":{"actions":["update"]}}}`,
+			"a.a " + keptDrift},
+		"drift beside a change": {2, `{"errored":false,"resource_drift":[{"address":"a.a","change":{"actions":["update"]}},{"address":"b.b","change":{"actions":["delete"]}}],` +
+			`"resource_changes":[{"address":"a.a","change":{"actions":["update"]}}]}`, "a.a changed in place, b.b " + keptDrift},
+		"drift an apply has nothing to do for": {0, `{"errored":false,"resource_drift":[{"address":"a.a","change":{"actions":["update"]}}]}`, ""},
+		"a renamed address listed as drift": {2, `{"errored":false,"resource_drift":[{"address":"a.b","previous_address":"a.a","change":{"actions":["no-op"]}}],` +
+			`"resource_changes":[{"address":"a.b","previous_address":"a.a","change":{"actions":["no-op"]}}]}`, ""},
 		"a renamed address": {2, `{"errored":false,"resource_changes":[{"address":"a.b","previous_address":"a.a","change":{"actions":["no-op"]}}]}`, ""},
 	} {
 		got, err := changesOf(c.exit, []byte(c.show))
@@ -570,17 +596,21 @@ func TestChangesOf(t *testing.T) {
 	if _, err := changesOf(1, []byte(`{"errored":false}`)); err == nil {
 		t.Error("a plan that exited 1 has an answer")
 	}
+	if _, err := changesOf(2, []byte(`{"errored":false,"resource_drift":[{"change":{"actions":["update"]}}],"output_changes":{"x":{"actions":["update"]}}}`)); err == nil {
+		t.Error("a resource that drifted without a name has an answer")
+	}
 }
 
 // No form in which a program may print a secret leaves the run.
 func TestCleanTextCutsEveryForm(t *testing.T) {
 	r := &redactor{}
 	pem := "-----BEGIN-----\nMIIFixtureLineOne0001\nMIIFixtureLineTwo0002\n-----END-----"
-	r.add("sk/with+signs=\"q\"", pem)
+	r.add("sk/with+signs=\"q\"", pem, `sk<html>&"q"\end`)
 	in := strings.Join([]string{`sk/with+signs="q"`, `sk/with+signs=\"q\"`, "sk%2Fwith%2Bsigns%3D%22q%22",
-		base64.StdEncoding.EncodeToString([]byte(`sk/with+signs="q"`)), "MIIFixtureLineTwo0002 | x"}, " ")
+		base64.StdEncoding.EncodeToString([]byte(`sk/with+signs="q"`)), "MIIFixtureLineTwo0002 | x",
+		`sk<html>&\"q\"\\end`, `sk\u003chtml\u003e\u0026\"q\"\\end`}, " ")
 	out := r.cleanText(in)
-	for _, left := range []string{"with", "MIIFix", base64.StdEncoding.EncodeToString([]byte("sk/with"))[:8]} {
+	for _, left := range []string{"with", "MIIFix", "html", base64.StdEncoding.EncodeToString([]byte("sk/with"))[:8]} {
 		if strings.Contains(out, left) {
 			t.Errorf("%q is left in %q", left, out)
 		}

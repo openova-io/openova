@@ -2420,7 +2420,8 @@ kubectl -n catalyst get configmap cloud-watch -o json | jq -r '.data[]' | jq .
 
 What the watch does not tell:
 
-- It says that a cloud does not differ from what the Sovereign declares, not that nobody touched it. A resource the Sovereign did not create, and a value that its module does not set or is told to ignore, are not compared.
+- It says that a cloud does not differ from what the Sovereign declares, not that nobody touched it. A resource the Sovereign did not create, and a value that its module does not set or is told to ignore, are not compared. One case is named: a resource that changed at the cloud while the plan has something else to change or an output of the module differs. It reads `left as it now is, changed at the cloud since the last apply`: an apply would not take it back.
+- The bootstrap unit of the first cloud is not planned here: its managed Workspace puts a change back by itself.
 - A change that is made and taken back between two plans is not seen. One that a plan saw stays in `lastDifference` after it is gone.
 
 ## §3 — Blueprint authoring

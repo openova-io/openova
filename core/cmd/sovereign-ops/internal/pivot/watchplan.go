@@ -1,6 +1,7 @@
 package pivot
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -27,11 +29,21 @@ var actionWords = map[string]string{
 	"forget":        "left out of the state",
 }
 
+// keptDrift is what an apply would do to a resource that changed at the cloud
+// while the module declares nothing against the change.
+const keptDrift = "left as it now is, changed at the cloud since the last apply"
+
 // changesOf reads a plan for the watch: exit is the code of tofu plan
 // -detailed-exitcode and show the output of tofu show -json of its plan file.
 // It names every resource an apply would touch, one changed in place included:
 // a tag somebody changed by hand is one. classify counts those and lets them
 // pass, because the take-over may change a resource in place.
+//
+// A plan that exits 2 also names each resource that changed at the cloud since
+// the last apply, whatever else explains the exit code: an output that shows a
+// value the module does not set may be the only other trace of such a change. A
+// plan that exits 0 found nothing to do, and a value that only the cloud sets,
+// such as a time or a status, is then no difference.
 //
 // The answer is an error unless the plan explains its own exit code. So a plan
 // that says "something changes" and does not say what is never read as no change.
@@ -49,6 +61,12 @@ func changesOf(exit int, show []byte) ([]cloudwatch.Change, error) {
 				Actions []string `json:"actions"`
 			} `json:"change"`
 		} `json:"resource_changes"`
+		Drift []struct {
+			Address string `json:"address"`
+			Change  struct {
+				Actions []string `json:"actions"`
+			} `json:"change"`
+		} `json:"resource_drift"`
 		Outputs map[string]struct {
 			Actions []string `json:"actions"`
 		} `json:"output_changes"`
@@ -80,6 +98,16 @@ func changesOf(exit int, show []byte) ([]cloudwatch.Change, error) {
 		if a := strings.Join(o.Actions, ","); a != "" && a != "no-op" {
 			explained = true
 		}
+	}
+	for _, c := range plan.Drift {
+		a := strings.Join(c.Change.Actions, ",")
+		if exit != 2 || a == "no-op" || a == "read" || slices.ContainsFunc(out, func(o cloudwatch.Change) bool { return o.Address == c.Address }) {
+			continue // one renamed is listed here too, and one an apply changes is named above
+		}
+		if c.Address == "" {
+			return nil, errors.New("the plan finds a resource changed at the cloud and does not name it")
+		}
+		out = append(out, cloudwatch.Change{Address: c.Address, Action: keptDrift})
 	}
 	switch {
 	case exit == 0 && len(out) > 0:
@@ -262,8 +290,13 @@ func (r *redactor) cleanText(s string) string {
 	for _, v := range r.secrets {
 		all.add(v, url.QueryEscape(v), url.PathEscape(v), base64.StdEncoding.EncodeToString([]byte(v)),
 			base64.RawURLEncoding.EncodeToString([]byte(v)), base64.URLEncoding.EncodeToString([]byte(v)))
-		if b, err := json.Marshal(v); err == nil {
-			all.add(strings.Trim(string(b), `"`))
+		for _, html := range []bool{true, false} { // "<", ">" and "&" are escaped by some programs only
+			var b bytes.Buffer
+			e := json.NewEncoder(&b)
+			e.SetEscapeHTML(html)
+			if e.Encode(v) == nil {
+				all.add(strings.Trim(b.String(), "\"\n"))
+			}
 		}
 		if lines := strings.Split(v, "\n"); len(lines) > 1 {
 			for _, l := range lines {
