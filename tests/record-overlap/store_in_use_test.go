@@ -9,9 +9,25 @@ import (
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
+// endsWith closes what open opens when the test ends. A service on the tables
+// keeps its connections as long as its process lives, and here every start
+// shares the process, and the server's limit, with all later tests.
+func endsWith(t *testing.T, open func() (*sql.DB, error)) func() (*sql.DB, error) {
+	if open == nil {
+		return nil
+	}
+	return func() (*sql.DB, error) {
+		db, err := open()
+		if err == nil {
+			t.Cleanup(func() { _ = db.Close() })
+		}
+		return db, err
+	}
+}
+
 func (s *stage) start(open func() (*sql.DB, error)) *store.InUse {
 	s.t.Helper()
-	u, err := store.ChooseStore(s.t.Context(), client, s.name, &sentTypes{}, open, boot.Wait{})
+	u, err := store.ChooseStore(s.t.Context(), client, s.name, &sentTypes{}, endsWith(s.t, open), boot.Wait{})
 	must(s.t, err)
 	return u
 }

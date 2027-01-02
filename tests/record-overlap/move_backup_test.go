@@ -176,7 +176,7 @@ func TestABackupRestoredBeforeAndAfterTheMoveIsItsSource(t *testing.T) {
 			documents := documentsAt(t, address)
 			start := func() *store.InUse {
 				t.Helper()
-				u, err := store.ChooseStore(t.Context(), documents, s.name, &sentTypes{}, open, boot.Wait{})
+				u, err := store.ChooseStore(t.Context(), documents, s.name, &sentTypes{}, endsWith(t, open), boot.Wait{})
 				must(t, err)
 				return u
 			}
