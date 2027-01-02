@@ -31,14 +31,20 @@ const (
 	joinTokenScope = "machine-join-token-scope"
 	joinTokenMaker = saPrefix + "machine-ops:machine-controller-join-tokens"
 	agentGroup     = "system:bootstrappers:k3s:default-node-token"
+	// machineOpsChart is bp-machine-operations, from the folder of this package.
+	machineOpsChart = "../../../../platform/machine-operations/chart"
 )
 
 func renderJoinTokenScope(t *testing.T) *admissionregistrationv1.ValidatingAdmissionPolicy {
 	t.Helper()
+	// The chart includes the library secrets-lib, and charts/ is gitignored.
+	if out, err := exec.Command("sh", helmDep, "build", machineOpsChart).CombinedOutput(); err != nil {
+		t.Fatalf("sh %s build %s: %v\n%s", helmDep, machineOpsChart, err, out)
+	}
 	var stderr bytes.Buffer
 	// The values the rule reads are the release's namespace alone; the others
 	// are what the chart refuses to render without.
-	cmd := exec.Command("helm", "template", "mo", "../../../../platform/machine-operations/chart", "--namespace", "machine-ops",
+	cmd := exec.Command("helm", "template", "mo", machineOpsChart, "--namespace", "machine-ops",
 		"--show-only", "templates/join-token-scope.yaml", "--set", "enabled=true", "--set", "image=registry.example/catalyst-api:test",
 		"--set", "runner.image=registry.example/machine-runner@sha256:0", "--set", "evidence.endpoint=http://s3.example", "--set", "evidence.region=region-1")
 	cmd.Stderr = &stderr
