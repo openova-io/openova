@@ -1,7 +1,7 @@
 // Package handler — applications_placement_declared_roles_6347.go (#6347 /
 // UAT row 60).
 //
-// THE DEFECT, measured on hw298 (dep 2540d866403f1f7c) AFTER #6345 landed and
+// THE DEFECT, measured on a running installation AFTER #6345 landed and
 // the mothership was rolled to `catalyst-api:8c41df2`:
 //
 //	shared-pg      active-hot-standby → 2 targets  Primary(cluster set) + Standby(cluster set)
@@ -54,8 +54,8 @@
 //
 // AND THE REGION VOCABULARY IS LOAD-BEARING. A target's region comes from the
 // `openova.io/region` node label — the full cluster name
-// `hw-me-east-215-a-rtz-prod` — while a spine Application's `spec.regions[]`
-// carries the bare cloud region `me-east-215-a` (post_handover_spine_apps.go
+// `hw-eu-west-101-a-rtz-prod` — while a spine Application's `spec.regions[]`
+// carries the bare cloud region `eu-west-101-a` (post_handover_spine_apps.go
 // takes them from `RegionSpec.CloudRegion`), and #5482 recorded all three
 // divergent spellings on one Application. Comparing the two raw resolves
 // NOTHING: the fix would read as shipped and change no wire byte. The
@@ -200,13 +200,13 @@ var (
 	placementClusterNameEnvTypes       = map[string]bool{"prod": true, "stg": true, "staging": true, "dev": true, "uat": true}
 )
 
-// normalizePlacementRegion folds a host-cluster name (hw-me-east-215-a-rtz-prod)
-// down to its bare region label (me-east-215-a) so both spellings of one place
+// normalizePlacementRegion folds a host-cluster name (hw-eu-west-101-a-rtz-prod)
+// down to its bare region label (eu-west-101-a) so both spellings of one place
 // compare equal. IDEMPOTENT: a value that is already a bare region comes back
 // unchanged.
 //
 // Detection anchors on the CLOSED token sets, not the segment count — that is
-// what tells the two 4-segment shapes apart: `me-east-215-a` (region: first
+// what tells the two 4-segment shapes apart: `eu-west-101-a` (region: first
 // segment is not a provider, last is not an env_type) versus `hz-fsn-rtz-prod`
 // (cluster: provider first, building-block second-to-last, env_type last). Any
 // value that does not match every anchor is returned VERBATIM — the

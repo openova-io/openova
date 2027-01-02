@@ -392,8 +392,8 @@ func TestEngine_AnotherHostKeyTheSecondTime(t *testing.T) {
 	before := len(e.tofuCalls())
 	req.Credentials[fieldAddress], stranger.key = stranger.addr, s.key
 	_, said, err := e.install(context.Background(), req)
-	if err == nil {
-		t.Fatal("a server with another host key was installed")
+	if err == nil || !strings.Contains(err.Error(), "shows the host key "+stranger.hostKey+" and not the one given") {
+		t.Fatalf("the run to a server with another host key ended with %v", err)
 	}
 	if got := stranger.commands(); got != nil {
 		t.Errorf("commands ran on the other machine: %q", got)

@@ -89,7 +89,7 @@ func failed(text string, evidence ...string) string {
 func newStandIn(t *testing.T) *standIn {
 	t.Helper()
 	outboundtest.StandIns(t)
-	private, signer := newKey(t)
+	private, _ := newKey(t)
 	_, host := newKey(t)
 	s := &standIn{key: private, arch: "x86_64", hostKey: ssh.FingerprintSHA256(host.PublicKey()), got: map[string]string{}, says: map[string]string{
 		"machine-check":   ok(`{"check":"disks","state":"will-change","subject":"a","reason":"gets a file system"}`, `{"check":"room","state":"ok"}`, "fits: the machine can be made fit"),
@@ -99,7 +99,8 @@ func newStandIn(t *testing.T) *standIn {
 		"machine-remove":  ok(`{"check":"data","state":"stated","subject":"a","reason":"the data is still there","repair":"when it is not needed any more: machine-remove --installation=\"`+testID+`\" --erase-data"}`, "removed: the cluster is gone, the data is kept"),
 	}}
 	conf := &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
-		if !bytes.Equal(k.Marshal(), signer.PublicKey().Marshal()) {
+		in, err := ssh.ParsePrivateKey([]byte(s.key)) // a test may have given it another one
+		if err != nil || !bytes.Equal(k.Marshal(), in.PublicKey().Marshal()) {
 			return nil, fmt.Errorf("not this key")
 		}
 		return nil, nil
