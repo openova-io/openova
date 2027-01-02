@@ -107,7 +107,7 @@ func (u *usageBus) acked(n uint64) *jetstream.ConsumerInfo {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var in *jetstream.ConsumerInfo
-		if c, err := u.js.Consumer(u.ctx, "CATALYST_TEST", openova.ModelUsageDurable); err == nil {
+		if c, err := u.js.Consumer(u.ctx, "CATALYST_ORG", openova.ModelUsageDurable); err == nil {
 			in, _ = c.Info(u.ctx)
 		}
 		if in != nil && in.AckFloor.Stream == n && in.NumAckPending == 0 {

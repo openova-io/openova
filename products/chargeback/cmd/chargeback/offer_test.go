@@ -51,7 +51,7 @@ func TestStartOffer_PublishesAtStartOnlyWithTheBus(t *testing.T) {
 	}
 	defer nc.Close()
 	js, _ := jetstream.New(nc)
-	cons, err := js.OrderedConsumer(ctx, "CATALYST_TEST", jetstream.OrderedConsumerConfig{FilterSubjects: []string{offerpub.Subject}})
+	cons, err := js.OrderedConsumer(ctx, "CATALYST_ORG", jetstream.OrderedConsumerConfig{FilterSubjects: []string{offerpub.Subject}})
 	if err != nil {
 		t.Fatal(err)
 	}
