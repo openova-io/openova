@@ -9,15 +9,20 @@ import (
 	"github.com/openova-io/openova/core/services/shared/events"
 )
 
-// tenantDeletedPayload matches the shape emitted by the tenant service on
-// `org.tenant.events` with type `tenant.deleted`. The tenant service writes
-// both the event-envelope TenantID and the inner Data.ID to the same value;
-// we fall back to event.TenantID when the inner id is missing so we never
-// silently drop a delivery.
+// tenantDeletedPayload is the body of `tenant.deleted`, which has two senders
+// (docs/contracts/C3-event-subjects.yaml). In the tenant service's event, ID and
+// the envelope's TenantID are both the id of the Organization's record; the
+// envelope counts when the inner id is missing. In the Organization controller's
+// report both are the slug, and TenantID here is the record's id.
 type tenantDeletedPayload struct {
-	ID   string `json:"id"`
-	Slug string `json:"slug"`
+	ID       string `json:"id"`
+	Slug     string `json:"slug"`
+	TenantID string `json:"tenant_id"`
 }
+
+// organizationController is the source of the event that reports a deletion the
+// control plane carries out.
+const organizationController = "organization-controller"
 
 // TenantConsumer drives the `tenant.deleted` cascade in the billing service.
 //
@@ -70,9 +75,15 @@ func (c *TenantConsumer) handleTenantDeleted(ctx context.Context, event *events.
 	if tenantID == "" {
 		tenantID = event.TenantID
 	}
+	if event.Source == organizationController {
+		// Nothing here is kept by the slug, and the mark of a deletion is for
+		// good: under a name it would also be the next one's who has it. The
+		// tenant service sends the report again with the id of the record.
+		tenantID = payload.TenantID
+	}
 	if tenantID == "" {
 		slog.Warn("billing: tenant.deleted missing tenant id — skipping",
-			"event_id", event.ID)
+			"event_id", event.ID, "slug", payload.Slug)
 		return nil
 	}
 

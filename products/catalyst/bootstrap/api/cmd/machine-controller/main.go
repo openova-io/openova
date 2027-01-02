@@ -2,6 +2,9 @@
 //
 // Flag --controllers names the controllers to run, comma-separated. "inventory" reads
 // every MachineSource and keeps one Machine object per machine the source lists.
+// "join-tokens" makes, renews and takes back every token a machine joins the region's
+// cluster with that ends: the one of the node pools with bounds and the one of an
+// enrolled machine. It has an account of its own, which alone may make such tokens.
 // "operations" creates the MachineRuns of every ScanPolicy's schedule and brings each
 // run to its end with one machine-runner Job per target; it needs the flags
 // --job-namespace, --runner-image, --evidence-endpoint, --evidence-region and
@@ -39,13 +42,14 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/inventory"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/jointoken"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/operations"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 )
 
 // known lists the controllers this binary can run.
-var known = map[string]bool{"inventory": true, "operations": true}
+var known = map[string]bool{"inventory": true, "operations": true, "join-tokens": true}
 
 // parseControllers reads the value of --controllers: one or more known names,
 // comma-separated, each at most once. It returns them sorted.
@@ -58,7 +62,7 @@ func parseControllers(value string) ([]string, error) {
 		case name == "":
 			return nil, fmt.Errorf("--controllers %q: a name is empty", value)
 		case !known[name]:
-			return nil, fmt.Errorf("--controllers %q: %q is not a controller of this binary (known: inventory, operations)", value, name)
+			return nil, fmt.Errorf("--controllers %q: %q is not a controller of this binary (known: inventory, join-tokens, operations)", value, name)
 		case seen[name]:
 			return nil, fmt.Errorf("--controllers %q: %q is named twice", value, name)
 		}
@@ -120,7 +124,7 @@ type controllerFlags struct {
 // the operations controllers it also builds their hold of machines under migration.
 func parseFlags(args []string, now time.Time) (controllerFlags, error) {
 	flags := flag.NewFlagSet("machine-controller", flag.ContinueOnError)
-	value := flags.String("controllers", "", "controllers to run, comma-separated; known: inventory, operations")
+	value := flags.String("controllers", "", "controllers to run, comma-separated; known: inventory, join-tokens, operations")
 	var s operations.Settings
 	flags.StringVar(&s.JobNamespace, "job-namespace", "", "operations: the namespace of the runner Jobs, the controller's own")
 	flags.StringVar(&s.RunnerImage, "runner-image", "", "operations: the machine-runner image, by digest")
@@ -130,7 +134,7 @@ func parseFlags(args []string, now time.Time) (controllerFlags, error) {
 	flags.DurationVar(&s.Retention, "runs-retention", 720*time.Hour, "operations: how long a finished MachineRun is kept")
 	flags.StringVar(&s.VulnerabilityDB, "vulnerability-db-repository", "", "operations: the OCI repository of the vulnerability database; empty: Trivy's own repositories")
 	rematchText := flags.String("rematch-schedule", operations.DefaultRematchSchedule, "operations: when the daily rematch runs are created, five-field cron in UTC")
-	flags.StringVar(&s.OpenBaoAddress, "openbao-address", "", "inventory and operations: the address of OpenBao, for the SSH CA; empty: no first-boot trust (the ConfigMap machine-access holds no key) and no runs over SSH")
+	flags.StringVar(&s.OpenBaoAddress, "openbao-address", "", "the address of OpenBao, for the SSH CA (inventory, operations) and the join secret of an enrolled machine (join-tokens); empty: no first-boot trust (the ConfigMap machine-access holds no key) and no runs over SSH")
 	flags.BoolVar(&s.TestingEnabled, "testing-enabled", false, "operations: whether test runs may start Jobs; off: every test run is refused with testing-disabled")
 	natsURL := flags.String("nats-url", "", "operations: the NATS server whose stream CATALYST_ORG carries "+operations.MigrationSubject+"; a machine under migration gets no Job; empty: none is held")
 	hostedRewrites := flags.String("hosted-rewrites", "", "operations: the rewrites of the registries the Sovereign hosts itself, a JSON object from a registry name to its rules, as its nodes get them; for a machine that joins as a worker")
@@ -195,6 +199,10 @@ func run(args []string) error {
 			&batchv1.Job{}: {Namespaces: map[string]cache.Config{s.JobNamespace: {}}},
 		}}
 	}
+	if len(names) == 1 && names[0] == "join-tokens" {
+		// Its account may read in this one namespace only.
+		options.Cache = cache.Options{DefaultNamespaces: map[string]cache.Config{jointoken.Namespace: {}}}
+	}
 	mgr, err := ctrl.NewManager(cfg, options)
 	if err != nil {
 		return err
@@ -217,6 +225,10 @@ func run(args []string) error {
 			}
 		case "operations":
 			if err := setupOperations(mgr, f); err != nil {
+				return err
+			}
+		case "join-tokens":
+			if err := setupJoinTokens(mgr, s.OpenBaoAddress); err != nil {
 				return err
 			}
 		}
@@ -244,6 +256,29 @@ func enrolEraser(addr string) operations.Eraser {
 	b := modelkeys.NewBao(addr)
 	b.Role = enrolRole
 	return b
+}
+
+// joinRole is the OpenBao role join-tokens logs in with: its policy writes and
+// destroys the join secrets of enrolled machines and reads none.
+const joinRole = "machine-join-tokens"
+
+// setupJoinTokens registers the two makers of join tokens with the manager.
+func setupJoinTokens(mgr ctrl.Manager, openBao string) error {
+	maker := jointoken.Cluster{Client: mgr.GetClient(), CA: func() ([]byte, error) { return os.ReadFile(jointoken.CAFile) }}
+	events := mgr.GetEventRecorderFor("join-tokens") //nolint:staticcheck // SA1019: the events API of the cluster's controllers, as the other ones of the platform
+	if err := mgr.Add(&jointoken.Pools{Cluster: maker, Reader: mgr.GetAPIReader(), Events: events}); err != nil {
+		return fmt.Errorf("set up the join token of the node pools: %w", err)
+	}
+	workers := &jointoken.Workers{Cluster: maker, Events: events}
+	if openBao != "" {
+		vault := modelkeys.NewBao(openBao)
+		vault.Role = joinRole
+		workers.Vault = vault
+	}
+	if err := workers.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the join tokens of enrolled machines: %w", err)
+	}
+	return nil
 }
 
 // migrationHold is the hold of machines under migration read from the NATS server natsURL
@@ -293,8 +328,6 @@ func setupOperations(mgr ctrl.Manager, f controllerFlags) error {
 	if err := (&operations.TestScopeReconciler{RunReconciler: runs}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("set up the test scope controller: %w", err)
 	}
-	// Grants stays unset until the platform has a maker of join secrets that are for one
-	// machine and end: a machine is then checked, and its join is refused with that reason.
 	if err := (&operations.WorkerReconciler{RunReconciler: runs, HostedRewrites: []byte(f.hostedRewrites)}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("set up the worker controller: %w", err)
 	}

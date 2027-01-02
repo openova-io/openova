@@ -54,7 +54,7 @@ set -euo pipefail
 CHART_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$CHART_DIR/../../.." && pwd)"
 PACKS="$REPO/clusters/_template/providers"
-CORAZA_PACKS="huawei aws local hetzner"
+CORAZA_PACKS="huawei aws local hetzner given-server"
 CORAZA="$PACKS/huawei/compositions/waf-coraza.yaml"
 NATIVE="$PACKS/huawei/compositions/waf-native.yaml"
 TMP="$(mktemp -d)"
@@ -68,7 +68,7 @@ for pack in $CORAZA_PACKS; do
     exit 1
   fi
 done
-echo "  PASS (huawei, aws, local, hetzner)"
+echo "  PASS ($CORAZA_PACKS)"
 
 echo "[waf-composition] Case 2: labels and compositeTypeRef match the rendered XRD"
 helm template smoke-cp . --skip-tests --show-only templates/xrds/webapplicationfirewall.yaml \

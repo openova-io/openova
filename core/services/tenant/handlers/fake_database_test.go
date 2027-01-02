@@ -35,6 +35,8 @@ type fakeDatabase struct {
 	ahead atomic.Int64
 	// onInsert, when set, is told each insert after it was stored.
 	onInsert func(collection string)
+	// refuseInsert, when set, makes an insert fail that it says true of.
+	refuseInsert func(collection string) bool
 	// onFind, when set, is told each find after its answer was read and before
 	// it is sent.
 	onFind func(collection string, filter bson.M)
@@ -241,6 +243,9 @@ func (db *fakeDatabase) answer(command string, body bson.M) (bson.M, error) {
 	case "hello", "isMaster", "ismaster", "ping", "endSessions", "createIndexes":
 		return nil, nil
 	case "insert":
+		if refuse := db.refuseInsert; refuse != nil && refuse(name) {
+			return nil, fmt.Errorf("the insert into %s is refused", name)
+		}
 		docs := body["documents"].(bson.A)
 		for i, d := range docs {
 			doc := asMap(d)

@@ -107,11 +107,15 @@ func cld202HostPortPack(storageDriver, apiEndpoints string) map[string]string {
 	}
 }
 
-// cld202LocalPack adds the API's processor request, which must fit the pack's
-// one machine (SVC-620); no substitutes file ever wrote it.
+// cld202LocalPack adds the API's processor request and the size of the event
+// bus, which must fit the pack's one machine (SVC-620); no substitutes file ever
+// wrote them.
 var cld202LocalPack = func() map[string]string {
 	m := cld202HostPortPack("local-path", "[]")
 	m["CATALYST_API_CPU_REQUEST"] = "100m"
+	m["NATS_CLUSTER_ENABLED"] = "false"
+	m["NATS_CPU_REQUEST"] = "20m"
+	m["NACK_CPU_REQUEST"] = "10m"
 	return m
 }()
 

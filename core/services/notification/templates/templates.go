@@ -3,6 +3,7 @@ package templates
 import (
 	"fmt"
 	"html"
+	"strconv"
 	"strings"
 )
 
@@ -287,7 +288,7 @@ func DomainRemovedEmail(orgName, domain string) string {
 // validityHint is optional copy like "Use within 30 days" — kept loose so
 // the operator UI in D28b can compose the hint from MaxRedemptions / end
 // date / campaign name without the template caring about the math.
-func VoucherIssuedEmail(code string, creditOMR int, description, sovereignFQDN, validityHint string) string {
+func VoucherIssuedEmail(code string, credit int, currency, description, sovereignFQDN, validityHint string) string {
 	redeemURL := fmt.Sprintf("https://marketplace.%s/redeem/?code=%s", sovereignFQDN, code)
 	descBlock := ""
 	if description != "" {
@@ -303,7 +304,7 @@ func VoucherIssuedEmail(code string, creditOMR int, description, sovereignFQDN, 
 	}
 	body := fmt.Sprintf(`<h2 style="margin:0 0 16px;color:#18181b;font-size:22px;font-weight:600;">You've been gifted a voucher</h2>
 <p style="margin:0 0 16px;color:#3f3f46;font-size:15px;line-height:1.6;">
-  Someone has gifted you <strong>%d OMR</strong> in credit on OpenOva. Redeem the code below to apply it to your subscription.
+  Someone has gifted you <strong>%d %s</strong> in credit on OpenOva. Redeem the code below to apply it to your subscription.
 </p>
 %s
 <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 auto 24px;">
@@ -316,29 +317,30 @@ func VoucherIssuedEmail(code string, creditOMR int, description, sovereignFQDN, 
 %s
 %s
 <p style="margin:0;color:#71717a;font-size:13px;">If you weren't expecting this voucher, you can safely ignore this email.</p>`,
-		creditOMR, descBlock, brandColor, code, button("Redeem voucher", redeemURL), validityBlock)
+		credit, html.EscapeString(currency), descBlock, brandColor, code, button("Redeem voucher", redeemURL), validityBlock)
 	return layout("You've been gifted a voucher for OpenOva", body)
 }
 
-// PaymentReceivedEmail returns the payment confirmation email HTML.
-// amount is in cents.
-func PaymentReceivedEmail(orgName string, amount int) string {
-	dollars := float64(amount) / 100
-	formatted := fmt.Sprintf("$%.2f", dollars)
-	// Format with comma separators for amounts >= 1000
-	if dollars >= 1000 {
-		parts := strings.SplitN(formatted, ".", 2)
-		intPart := parts[0][1:] // remove $
-		result := ""
-		for i, c := range intPart {
-			if i > 0 && (len(intPart)-i)%3 == 0 {
-				result += ","
-			}
-			result += string(c)
-		}
-		formatted = "$" + result + "." + parts[1]
-	}
+// threeDecimals are the currencies whose unit has a thousand parts (ISO 4217).
+var threeDecimals = map[string]bool{"BHD": true, "IQD": true, "JOD": true, "KWD": true, "LYD": true, "OMR": true, "TND": true}
 
+// money prints an amount in thousandths of the currency's unit: "OMR 13.990",
+// "USD 13.99". A third decimal that is not zero is never left out.
+func money(thousandths int64, currency string) string {
+	whole := strconv.FormatInt(thousandths/1000, 10)
+	for i := len(whole) - 3; i > 0; i -= 3 {
+		whole = whole[:i] + "," + whole[i:]
+	}
+	parts := fmt.Sprintf("%03d", thousandths%1000)
+	if !threeDecimals[currency] {
+		parts = parts[:2] + strings.TrimSuffix(parts[2:], "0")
+	}
+	return currency + " " + whole + "." + parts
+}
+
+// PaymentReceivedEmail returns the payment confirmation email HTML. The amount
+// counts thousandths of the currency's unit.
+func PaymentReceivedEmail(orgName string, thousandths int64, currency string) string {
 	body := fmt.Sprintf(`<h2 style="margin:0 0 16px;color:#18181b;font-size:22px;font-weight:600;">Payment confirmed</h2>
 <p style="margin:0 0 16px;color:#3f3f46;font-size:15px;line-height:1.6;">
   We've received your payment for <strong>%s</strong>.
@@ -363,6 +365,6 @@ func PaymentReceivedEmail(orgName string, amount int) string {
   Thank you for your continued trust in OpenOva. Your subscription is active and up to date.
 </p>
 <p style="margin:0;color:#71717a;font-size:13px;">You can view your billing history in <a href="https://openova.io/billing" style="color:%s;">Account Settings</a>.</p>`,
-		orgName, formatted, orgName, brandColor)
+		orgName, html.EscapeString(money(thousandths, currency)), orgName, brandColor)
 	return layout("Payment Confirmation", body)
 }

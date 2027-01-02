@@ -191,7 +191,7 @@ func TestRecordMetering_InsufficientFunds409(t *testing.T) {
 	h, mock := mockHandler(t)
 	mock.ExpectBegin()
 	mock.ExpectQuery(qLock).WithArgs(testOrderID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust-1"))
-	mock.ExpectQuery(qBalance).WithArgs("cust-1").WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(int64(3000000)))
+	mock.ExpectQuery(qBalance).WithArgs("cust-1", "OMR").WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(int64(3000000)))
 	mock.ExpectQuery(qSeen).WithArgs("req-1", "cust-1").WillReturnError(sql.ErrNoRows)
 	mock.ExpectRollback()
 	wantStatusBody(t, postDebit(t, h, engineToken, debitBody(testOrderID, -4490000, "req-1")), 409,
@@ -206,7 +206,7 @@ func TestRecordMetering_Debit200(t *testing.T) {
 	h, mock := mockHandler(t)
 	mock.ExpectBegin()
 	mock.ExpectQuery(qLock).WithArgs(testOrderID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust-1"))
-	mock.ExpectQuery(qBalance).WithArgs("cust-1").WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(int64(18990000)))
+	mock.ExpectQuery(qBalance).WithArgs("cust-1", "OMR").WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(int64(18990000)))
 	mock.ExpectQuery(qSeen).WithArgs("req-1", "cust-1").WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(qInsert).WithArgs("cust-1", int64(-4490000), "usage:chargeback:2026-12", testOrderID, "req-1").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("ledger-1"))
@@ -224,7 +224,7 @@ func TestRecordMetering_Duplicate200(t *testing.T) {
 	h, mock := mockHandler(t)
 	mock.ExpectBegin()
 	mock.ExpectQuery(qLock).WithArgs(testOrderID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust-1"))
-	mock.ExpectQuery(qBalance).WithArgs("cust-1").WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(int64(14500000)))
+	mock.ExpectQuery(qBalance).WithArgs("cust-1", "OMR").WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(int64(14500000)))
 	mock.ExpectQuery(qSeen).WithArgs("req-1", "cust-1").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("ledger-1"))
 	mock.ExpectRollback()
 	wantStatusBody(t, postDebit(t, h, engineToken, debitBody(testOrderID, -20000000, "req-1")), 200,
@@ -245,14 +245,14 @@ func TestDebitWallet_RequestIDOfAnotherCustomer(t *testing.T) {
 	h, mock := mockHandler(t)
 	mock.ExpectBegin()
 	mock.ExpectQuery(qLock).WithArgs(testOrderID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust-1"))
-	mock.ExpectQuery(qBalance).WithArgs("cust-1").WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(int64(10000000)))
+	mock.ExpectQuery(qBalance).WithArgs("cust-1", "OMR").WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(int64(10000000)))
 	mock.ExpectQuery(qSeen).WithArgs("req-1", "cust-1").WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(qInsert).WithArgs("cust-1", int64(-1000000), "usage:chargeback:2026-12", testOrderID, "req-1").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("ledger-1"))
 	mock.ExpectCommit()
 	mock.ExpectBegin()
 	mock.ExpectQuery(qLock).WithArgs(orderB).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust-2"))
-	mock.ExpectQuery(qBalance).WithArgs("cust-2").WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(int64(10000000)))
+	mock.ExpectQuery(qBalance).WithArgs("cust-2", "OMR").WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(int64(10000000)))
 	mock.ExpectQuery(qSeen).WithArgs("req-1", "cust-2").WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(qInsert).WithArgs("cust-2", int64(-1000000), "usage:chargeback:2026-12", orderB, "req-1").
 		WillReturnError(sql.ErrNoRows)

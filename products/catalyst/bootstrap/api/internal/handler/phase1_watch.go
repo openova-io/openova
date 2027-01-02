@@ -272,17 +272,24 @@ func (h *Handler) runPhase1Watch(dep *Deployment) {
 	// At-most-once guard: runProvisioning (after `tofu apply`) and
 	// PutKubeconfig (after the cloud-init postback) both launch the watch. The
 	// first claims it; the second only starts the links between the regions
-	// when the first came before the end of the apply. After a
+	// when the first came before the end of the apply, and waits for the end of
+	// that watch, because its caller closes the live stream next. After a
 	// kubeconfig-missing end PutKubeconfig clears phase1Started (#538).
 	dep.mu.Lock()
 	if dep.phase1Started {
+		over := dep.phase1Over
 		dep.mu.Unlock()
-		h.log.Info("phase 1 watch already running for this deployment; skipping duplicate launch", "id", dep.ID)
+		h.log.Info("phase 1 watch already started for this deployment; waiting for its end", "id", dep.ID)
 		dep.startRegionLinks()
+		if over != nil {
+			<-over
+		}
 		return
 	}
-	dep.phase1Started = true
+	over := make(chan struct{})
+	dep.phase1Started, dep.phase1Over = true, over
 	dep.mu.Unlock()
+	defer close(over)
 
 	// Wait for the kubeconfig file, whose path PutKubeconfig records when
 	// cloud-init's postback succeeds; the status changes only on a timeout.

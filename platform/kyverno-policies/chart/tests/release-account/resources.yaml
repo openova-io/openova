@@ -1,0 +1,475 @@
+# Inputs of the suite release-account: first what is admitted, then what is
+# refused, last a release outside an Organization's namespace.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: blog
+  namespace: acme
+spec:
+  interval: 10m
+  serviceAccountName: catalyst-release
+  chart:
+    spec:
+      chart: bp-blog
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-blog
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: blog-into-its-own-namespace
+  namespace: acme
+spec:
+  interval: 10m
+  serviceAccountName: catalyst-release
+  targetNamespace: acme
+  storageNamespace: acme
+  chart:
+    spec:
+      chart: bp-blog
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-blog
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: blog-with-a-chart-reference
+  namespace: acme
+spec:
+  interval: 10m
+  serviceAccountName: catalyst-release
+  chartRef: {kind: OCIRepository, name: bp-blog}
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-keycloak
+  namespace: acme
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-keycloak
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-keycloak
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: vcluster
+  namespace: acme
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: vcluster
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: loft
+        namespace: vcluster-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-kagent
+  namespace: acme
+spec:
+  interval: 10m
+  releaseName: bp-kagent-acme
+  storageNamespace: flux-system
+  chart:
+    spec:
+      chart: bp-kagent
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: no-account
+  namespace: acme
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-blog
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-blog
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2beta2
+kind: HelmRelease
+metadata:
+  name: no-account-old-version
+  namespace: acme
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-blog
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-blog
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: empty-account
+  namespace: acme
+spec:
+  interval: 10m
+  serviceAccountName: ""
+  chart:
+    spec:
+      chart: bp-blog
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-blog
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: another-account
+  namespace: acme
+spec:
+  interval: 10m
+  serviceAccountName: default
+  chart:
+    spec:
+      chart: bp-blog
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-blog
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: another-target
+  namespace: acme
+spec:
+  interval: 10m
+  serviceAccountName: catalyst-release
+  targetNamespace: beta
+  chart:
+    spec:
+      chart: bp-blog
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-blog
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: another-store
+  namespace: acme
+spec:
+  interval: 10m
+  serviceAccountName: catalyst-release
+  storageNamespace: flux-system
+  chart:
+    spec:
+      chart: bp-blog
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-blog
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-keycloak
+  namespace: acme-source
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-keycloak
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-keycloak
+        namespace: acme-source
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-keycloak
+  namespace: acme-no-source
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-keycloak
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-keycloak
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-keycloak
+  namespace: acme-chart
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-blog
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-blog
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-keycloak-2
+  namespace: acme-name
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-keycloak
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-keycloak
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: vcluster
+  namespace: acme-patched
+spec:
+  interval: 10m
+  postRenderers:
+    - kustomize:
+        patches:
+          - target: {kind: ConfigMap}
+            patch: '[{"op": "replace", "path": "/kind", "value": "ClusterRole"}]'
+  chart:
+    spec:
+      chart: vcluster
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: loft
+        namespace: vcluster-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: vcluster
+  namespace: acme-target
+spec:
+  interval: 10m
+  targetNamespace: flux-system
+  chart:
+    spec:
+      chart: vcluster
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: loft
+        namespace: vcluster-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-kagent
+  namespace: acme-records
+spec:
+  interval: 10m
+  releaseName: bp-kagent
+  storageNamespace: flux-system
+  chart:
+    spec:
+      chart: bp-kagent
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-keycloak
+  namespace: acme-reference
+spec:
+  interval: 10m
+  chartRef: {kind: OCIRepository, name: bp-keycloak, namespace: flux-system}
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-blog
+  namespace: flux-system
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-blog
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-blog
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: vcluster
+  namespace: acme-chart
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-blog
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: loft
+        namespace: vcluster-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-kagent
+  namespace: acme-chart
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-blog
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-keycloak
+  namespace: acme-own-repository
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-keycloak
+      version: 1.0.0
+      sourceRef:
+        kind: GitRepository
+        name: catalyst-tenant-acme
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: vcluster
+  namespace: acme-own-repository
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: vcluster
+      version: 1.0.0
+      sourceRef:
+        kind: GitRepository
+        name: loft
+        namespace: vcluster-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-kagent
+  namespace: acme-own-repository
+spec:
+  interval: 10m
+  releaseName: bp-kagent-acme-own-repository
+  storageNamespace: flux-system
+  chart:
+    spec:
+      chart: bp-kagent
+      version: 1.0.0
+      sourceRef:
+        kind: GitRepository
+        name: bp-flux
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-keycloak
+  namespace: acme-other-source
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-keycloak
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: another
+        namespace: flux-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: vcluster
+  namespace: acme-other-source
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: vcluster
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: another
+        namespace: vcluster-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-kagent
+  namespace: acme-other-source
+spec:
+  interval: 10m
+  releaseName: bp-kagent-acme-other-source
+  storageNamespace: flux-system
+  chart:
+    spec:
+      chart: bp-kagent
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: another
+        namespace: flux-system

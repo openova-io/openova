@@ -19,7 +19,8 @@ mimir-gateway.mimir.svc:80 (pod port 8080), loki.loki.svc:3100 and
 tempo.tempo.svc:4317; the kubelet of the pod's own node on 10250 (the
 receiver prometheus/kubelet, target the node's address); catalyst-api on 8080
 (the receiver prometheus/catalyst-api); the continuum controller on 9090 (the
-receiver prometheus/continuum); the database instances of the platform
+receiver prometheus/continuum); the provisioning service of namespace
+org-services on 8084 (the receiver prometheus/provisioning); the database instances of the platform
 (label cnpg.io/podRole=instance) on 9187 (the receiver prometheus/cnpg, whose
 namespaces this list repeats); the API server (the pod discovery of those
 receivers, the operator, the hook webhook-gate of slot 19c).
@@ -47,6 +48,8 @@ egress:
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: continuum-controller}}]
     toPorts: [{ports: [{port: "9090", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-provisioning}}]
+    toPorts: [{ports: [{port: "8084", protocol: TCP}]}]
   - toEndpoints:
       - matchLabels: {io.kubernetes.pod.namespace: ate-system, cnpg.io/podRole: instance}
       - matchLabels: {io.kubernetes.pod.namespace: chargeback, cnpg.io/podRole: instance}

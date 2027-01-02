@@ -43,26 +43,17 @@ func notYetAt(field string, at time.Time) bson.E {
 // when an event of the same or a later time was already applied to this
 // application, or when there is no such record.
 func (s *Store) ApplyAppReady(ctx context.Context, tenantID, appID string, at time.Time, tell ...AppResult) (bool, error) {
-	return s.applyAppEvent(ctx, tenantID, appID, at, tell, bson.D{
-		{Key: "$addToSet", Value: bson.D{{Key: "apps", Value: appID}}},
-		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}, {Key: "app_undos." + appID, Value: ""}}},
-	})
+	return s.applyAppEvent(ctx, tenantID, appID, at, tell, appReadyUpdate(appID))
 }
 
 // ApplyAppRemoved takes the application and its state off the record.
 func (s *Store) ApplyAppRemoved(ctx context.Context, tenantID, appID string, at time.Time, tell ...AppResult) (bool, error) {
-	return s.applyAppEvent(ctx, tenantID, appID, at, tell, bson.D{
-		{Key: "$pull", Value: bson.D{{Key: "apps", Value: appID}}},
-		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}, {Key: "app_undos." + appID, Value: ""}}},
-	})
+	return s.applyAppEvent(ctx, tenantID, appID, at, tell, appRemovedUpdate(appID))
 }
 
 // ApplyAppFailed marks the application's state as failed.
 func (s *Store) ApplyAppFailed(ctx context.Context, tenantID, appID string, at time.Time, tell ...AppResult) (bool, error) {
-	return s.applyAppEvent(ctx, tenantID, appID, at, tell, bson.D{
-		{Key: "$set", Value: bson.D{{Key: "app_states." + appID, Value: "failed"}}},
-		{Key: "$unset", Value: bson.D{{Key: "app_undos." + appID, Value: ""}}},
-	})
+	return s.applyAppEvent(ctx, tenantID, appID, at, tell, appFailedUpdate(appID))
 }
 
 // applyAppEvent runs one conditional change for one application: the change
@@ -73,13 +64,9 @@ func (s *Store) applyAppEvent(ctx context.Context, tenantID, appID string, at ti
 		return false, err
 	}
 	defer o.Release()
-	if len(tell) > 0 {
-		update = withField(update, "$push", "app_results", bson.D{{Key: "$each", Value: tell}})
-	}
 	at = eventTime(at)
-	field := appEventTimesField + "." + appID
-	applied, err := o.update(ctx, bson.D{{Key: "_id", Value: tenantID}, notYetAt(field, at)}, func(*Tenant) bson.D {
-		return withField(withField(update, "$set", field, at), "$set", "updated_at", time.Now().UTC())
+	applied, err := o.update(ctx, bson.D{{Key: "_id", Value: tenantID}, notYetAt(appEventTimesField+"."+appID, at)}, func(*Tenant) bson.D {
+		return appEventUpdate(update, appID, at, tell, time.Now().UTC())
 	})
 	if err != nil {
 		return false, fmt.Errorf("store: apply app event %s/%s: %w", tenantID, appID, err)

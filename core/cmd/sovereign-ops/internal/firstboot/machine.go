@@ -26,7 +26,7 @@ import (
 )
 
 // A given machine is one server its owner has already: no cloud made it and
-// nothing says what is on it. Three actions carry the first boot onto it and
+// nothing says what is on it. These actions carry the first boot onto it and
 // off it again (docs/RUNBOOKS.md section 18; the plan and the findings are the
 // contract given-machine.schema.json):
 //
@@ -34,11 +34,13 @@ import (
 //	machine-prepare  looks, and only when nothing is refused makes the machine fit
 //	machine-content  lays the node content onto a machine that is ready
 //	machine-remove   takes away what was put there, from the record of it
+//	machine-encryption  tells how the cluster encrypts between its machines,
+//	                 and changes it (machine_encryption.go)
 //
 // Every change is written to the record before it is made. So a run that broke
 // off is finished by the next one, and a removal undoes also a half-made change.
 
-const machineUsage = "usage: firstboot (machine-check | machine-prepare) --plan <file> | machine-content --want <version> --layer-sha256 <sum> | machine-remove [--installation <id>] [--erase-data]"
+const machineUsage = "usage: firstboot (machine-check | machine-prepare) --plan <file> | machine-content --want <version> --layer-sha256 <sum> | machine-remove [--installation <id>] [--erase-data] | machine-encryption [--turn-on | --rotate-key]"
 
 const (
 	// machineRecord is what the program changed on the machine.
@@ -659,10 +661,12 @@ func machineMain(ctx context.Context, action string, args []string, stderr io.Wr
 	owner := fs.String("installation", "", "machine-remove: only when the machine is this installation's; demanded with --erase-data when the machine names one")
 	want := fs.String("want", "", "machine-content: the version of the node content")
 	layerSum := fs.String("layer-sha256", "", "machine-content: the sum of the content's layer, which comes on the standard input")
+	turnOn := fs.Bool("turn-on", false, "machine-encryption: encrypt between machines, on a cluster of one machine that did not")
+	rotate := fs.Bool("rotate-key", false, "machine-encryption: give a cluster that encrypts with IPsec its next key")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		return nil, errors.New(machineUsage)
 	}
-	if !slices.Contains([]string{"machine-check", "machine-prepare", machineContent, "machine-remove"}, action) {
+	if !slices.Contains([]string{"machine-check", "machine-prepare", machineContent, "machine-remove", machineEncryption}, action) {
 		return nil, errors.New(machineUsage)
 	}
 	ctx, stop := hangUp(ctx)
@@ -678,12 +682,21 @@ func machineMain(ctx context.Context, action string, args []string, stderr io.Wr
 		return nil, errors.New("--installation is empty, so nothing was removed: name the installation that may be removed")
 	}
 	if action == machineContent {
-		if *plan != "" || *erase {
+		if *plan != "" || *erase || *turnOn || *rotate {
 			return nil, errors.New(machineUsage)
 		}
 		return m.content(ctx, os.Stdin, *want, *layerSum)
 	}
 	if *want != "" || *layerSum != "" {
+		return nil, errors.New(machineUsage)
+	}
+	if action == machineEncryption {
+		if *plan != "" || *erase || (*turnOn && *rotate) {
+			return nil, errors.New(machineUsage)
+		}
+		return m.encryption(ctx, *turnOn, *rotate)
+	}
+	if *turnOn || *rotate {
 		return nil, errors.New(machineUsage)
 	}
 	if action == "machine-remove" {

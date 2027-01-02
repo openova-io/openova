@@ -360,7 +360,11 @@ workload role, whose sa/ grant is the caller's own subtree, so machine-runner
 gains nothing for it and no other runner reaches it. catalyst-api writes it
 (producer pattern machine-ops/sa/+/enrol-*: create and update, no read of the
 data), and machine-enrol-erase, of the operations controller, destroys the one
-version an enrol run named once that run has ended, and reads nothing. */ -}}
+version an enrol run named once that run has ended, and reads nothing.
+ADR-0079: the join secret of an enrolled machine that becomes a worker lies
+beside it, at machine-ops/sa/mr-<namespace>/enrol-<machine>/j1, and the runner reads
+it the same way. Policy machine-join-write, of the controller join-tokens alone,
+writes it, reads its versions and destroys one; it never reads the value. */ -}}
 {{- define "openbao.policy.machine-runner" -}}
 path "mounted/data/machine-ops/shared/binding-evidence/*" {
   capabilities = ["read"]
@@ -384,6 +388,17 @@ path "mounted/data/machine-ops/shared/binding-evidence/*" {
 {{ end -}}
 {{- define "openbao.policy.machine-enrol-erase" -}}
 path "mounted/destroy/machine-ops/sa/+/enrol-*" {
+  capabilities = ["update"]
+}
+{{ end -}}
+{{- define "openbao.policy.machine-join-write" -}}
+path "mounted/data/machine-ops/sa/+/+/j1" {
+  capabilities = ["create", "update"]
+}
+path "mounted/metadata/machine-ops/sa/+/+/j1" {
+  capabilities = ["read"]
+}
+path "mounted/destroy/machine-ops/sa/+/+/j1" {
   capabilities = ["update"]
 }
 {{ end -}}
@@ -1107,7 +1122,7 @@ registrar of each Organization's realm into their stores. */ -}}
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
-{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "cloud-watch" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-enrol-erase" "machine-cloud-credential-read" "etcd-snapshot-key" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
+{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "cloud-watch" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-enrol-erase" "machine-join-write" "machine-cloud-credential-read" "etcd-snapshot-key" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
 {{- $on := include "openbao.organizationNamespaces" . | fromJson -}}
 {{- if $pt.peers }}{{ $policies = append $policies "org-birth" }}{{ end -}}
 {{- $bk := .Values.backup | default dict -}}
@@ -1156,10 +1171,12 @@ first and no other name; the policies name the namespace, never the account. */ 
 {{- $roles = append $roles (dict "name" "secrets-birth" "sa" $birthSAs "ns" "*" "policies" (list "secrets-birth") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 {{- /* INF-160: the runner Jobs (service accounts mr-*) and the operations
 controller of bp-machine-operations, both of namespace machine-ops. INF-320:
-its inventory controller, which reads the cloud credential. */ -}}
+its inventory controller, which reads the cloud credential. ADR-0079: its
+controller join-tokens, which writes the join secrets. */ -}}
 {{- $roles = concat $roles (list
   (dict "name" "machine-runner" "sa" "mr-*" "ns" "machine-ops" "policies" (list "machine-runner") "ttl" "15m" "max" "1h" "aud" "openbao")
   (dict "name" "machine-controller" "sa" "machine-controller-operations" "ns" "machine-ops" "policies" (list "machine-evidence-read" "machine-enrol-erase") "ttl" "15m" "max" "1h" "aud" "openbao")
+  (dict "name" "machine-join-tokens" "sa" "machine-controller-join-tokens" "ns" "machine-ops" "policies" (list "machine-join-write") "ttl" "15m" "max" "1h" "aud" "openbao")
   (dict "name" "machine-inventory" "sa" "machine-controller-inventory" "ns" "machine-ops" "policies" (list "machine-cloud-credential-read") "ttl" "15m" "max" "1h" "aud" "openbao")
   (dict "name" "etcd-snapshot-key" "sa" "etcd-snapshot-key" "ns" "kube-system" "policies" (list "etcd-snapshot-key") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
 {{- /* ACC-105: the session pods, service account access-session (in any

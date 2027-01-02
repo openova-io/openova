@@ -1,0 +1,97 @@
+{{- if .Values.enabled }}
+{{- /*
+join-token-scope.yaml — what the account of the controller join-tokens may write
+(ADR-0079). Its Role lets it create and delete Secrets of kube-system, which the
+API server cannot narrow to a name or a type. This rule does, for that account
+alone; every other request passes it by:
+
+  1. in kube-system: a Secret bootstrap-token-<id> of the type
+     bootstrap.kubernetes.io/token with the controller's label, created or
+     deleted, never changed;
+  2. in catalyst-infra: the Secret k3s-join-pools and the ConfigMap join-tokens;
+  3. a token it creates is for the group of joining agents and no other, and
+     ends within 24 hours of its creation. A Secret without the token's second
+     half is let in: it opens nothing, and the controller sends one as a dry run
+     to see whether the name is taken, since it may read no Secret there.
+
+The data of a Secret reach the rule in base64, and the rules of the API server
+have no function that decodes it. So the group is compared in base64, and the
+end, always 20 characters (2027-01-02T03:04:05Z), is decoded by hand: sextets
+are the 6-bit numbers of its 28 characters, and end puts three characters
+together from four of them. An end of any other form is refused.
+
+failurePolicy Fail: a rule that cannot be evaluated refuses the request, of this
+one account. The policy is part of the API server and calls no webhook.
+Evaluated by core/cmd/cert-manager-dynadot-webhook/remotekeyscope/join_token_scope_test.go.
+*/ -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: machine-join-token-scope
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+    app.kubernetes.io/component: join-tokens
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["secrets", "configmaps"]
+  matchConditions:
+    - name: by-the-controller-join-tokens
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:machine-controller-join-tokens'"
+  variables:
+    - name: subject
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: isJoinToken
+      expression: >-
+        request.namespace == 'kube-system' && request.resource.resource == 'secrets' &&
+        variables.subject.metadata.name.startsWith('bootstrap-token-') &&
+        variables.subject.?type.orValue('') == 'bootstrap.kubernetes.io/token' &&
+        variables.subject.metadata.?labels[?'app.kubernetes.io/managed-by'].orValue('') == 'machine-controller-join-tokens'
+    - name: isPublished
+      expression: >-
+        request.namespace == 'catalyst-infra' &&
+        ((request.resource.resource == 'secrets' && variables.subject.metadata.name == 'k3s-join-pools') ||
+        (request.resource.resource == 'configmaps' && variables.subject.metadata.name == 'join-tokens'))
+    - name: sextets
+      expression: >-
+        object.data.expiration.split('').map(c, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'.indexOf(c))
+    - name: end
+      expression: >-
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19].map(n,
+          n % 3 == 0 ? variables.sextets[n / 3 * 4] * 4 + variables.sextets[n / 3 * 4 + 1] / 16 :
+          n % 3 == 1 ? variables.sextets[n / 3 * 4 + 1] % 16 * 16 + variables.sextets[n / 3 * 4 + 2] / 4 :
+          variables.sextets[n / 3 * 4 + 2] % 4 * 64 + variables.sextets[n / 3 * 4 + 3]
+        ).map(b, '-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ'.substring(b - 45, b - 44)).join('')
+  validations:
+    - expression: "variables.isPublished || (variables.isJoinToken && request.operation != 'UPDATE')"
+      reason: Forbidden
+      messageExpression: >-
+        'the controller join-tokens writes its own join tokens only; ' + request.resource.resource + ' ' +
+        request.namespace + '/' + variables.subject.metadata.name + ' is refused'
+    - expression: >-
+        !(variables.isJoinToken && request.operation == 'CREATE') ||
+        object.?data[?'auth-extra-groups'].orValue('') == '{{ b64enc "system:bootstrappers:k3s:default-node-token" }}'
+      reason: Forbidden
+      message: "a join token is for the group of joining agents only"
+    - expression: >-
+        !(variables.isJoinToken && request.operation == 'CREATE') ||
+        (size(object.data.expiration) == 28 && object.data.expiration.endsWith('=') && !object.data.expiration.endsWith('==') &&
+        timestamp(variables.end) <= timestamp(object.metadata.creationTimestamp) + duration('24h'))
+      reason: Forbidden
+      message: "a join token ends within 24 hours of its creation"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: machine-join-token-scope
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+    app.kubernetes.io/component: join-tokens
+spec:
+  policyName: machine-join-token-scope
+  validationActions: ["Deny"]
+{{- end }}

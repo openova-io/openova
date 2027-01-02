@@ -159,15 +159,14 @@ run "the_document_is_one_call_of_the_program" {
   }
 }
 
-# The adapter refuses an installation without a store outside the machine. The
-# module plans one, as the shared contract asks, and even then hands the key of
-# the backups to no store as its administrator's key.
-run "a_plan_without_a_store_outside_gives_no_store_its_login" {
+# An installation without a store outside the machine names the bucket and the key
+# of each purpose, and hands no store its administrator's key.
+run "a_plan_without_a_store_outside_names_the_keys_per_purpose" {
   command = plan
 
   assert {
-    condition     = !strcontains(nonsensitive(output.first_boot_document["region-a"]), "SEAWEEDFS_LOGIN_SECRET")
-    error_message = "The key of the backups must not become the administrator's key of the kit's own store."
+    condition     = can(regex("OBJECT_STORAGE_PURPOSES_MAP[^0-9A-Za-z]+object-storage-purposes[^0-9A-Za-z-]", nonsensitive(output.first_boot_document["region-a"]))) && can(regex("STATE_BACKEND_BUCKET[^0-9A-Za-z]+kit-infrastructure-state[^0-9A-Za-z-]", nonsensitive(output.first_boot_document["region-a"]))) && can(regex("STATE_BACKEND_SECRET[^0-9A-Za-z]+object-storage-infrastructure-state[^0-9A-Za-z-]", nonsensitive(output.first_boot_document["region-a"])))
+    error_message = "Where the store is the kit's own, every reader must use the bucket and the key of its purpose."
   }
 
   assert {
@@ -198,19 +197,60 @@ run "the_backups_go_outside_the_machine" {
   }
 
   assert {
-    condition     = !strcontains(nonsensitive(output.first_boot_document["region-a"]), "SEAWEEDFS_LOGIN_SECRET") && !strcontains(nonsensitive(output.first_boot_document["region-a"]), "contract-test-store")
-    error_message = "The key of the owner's store must not become the administrator's key of the kit's own store, and no login is made for that one."
+    condition     = length(regexall("OBJECT_STORAGE_PURPOSES_MAP|STATE_BACKEND_", nonsensitive(output.first_boot_document["region-a"]))) == 0 && !strcontains(nonsensitive(output.first_boot_document["region-a"]), "contract-test-store")
+    error_message = "With a store outside the machine every reader keeps the bucket and the key its owner gave, and no login is made for the kit's store."
   }
 }
 
-run "a_store_without_its_key_is_refused" {
+run "a_store_without_its_bucket_is_refused" {
+  command = plan
+
+  variables {
+    object_storage_endpoint   = "https://backup.example.test"
+    object_storage_access_key = "the-access-key"
+    object_storage_secret_key = "the-secret-key"
+  }
+
+  expect_failures = [var.object_storage_endpoint]
+}
+
+# A wipe is not given the keys of the owner's store: a destroy plans the module
+# without them.
+run "a_store_without_its_keys_still_plans" {
   command = plan
 
   variables {
     object_storage_endpoint = "https://backup.example.test"
+    object_storage_bucket   = "the-bucket"
+  }
+}
+
+# K3s runs on the machine, and the machine knows no name of a Service: an upload
+# to the kit's own store would fail every twelve hours. The folder stays in the
+# file, because the first boot adds the server's name to it.
+run "the_snapshots_stay_on_the_machine_without_a_store_outside" {
+  command = plan
+
+  assert {
+    condition     = one([for f in yamldecode(nonsensitive(output.first_boot_document["region-a"])).write_files : yamldecode(f.content)["etcd-s3"] == false && yamldecode(f.content)["etcd-snapshot-schedule-cron"] == "0 */12 * * *" && yamldecode(f.content)["etcd-s3-folder"] == "etcd/gs-region-a-rtz-prod" if f.path == "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml"])
+    error_message = "Without a store outside the machine the snapshots of the cluster's state must be taken and stay on its disk."
+  }
+}
+
+run "the_snapshots_go_to_the_store_outside" {
+  command = plan
+
+  variables {
+    object_storage_endpoint   = "https://backup.example.test"
+    object_storage_bucket     = "the-bucket"
+    object_storage_access_key = "the-access-key"
+    object_storage_secret_key = "the-secret-key"
   }
 
-  expect_failures = [var.object_storage_endpoint]
+  assert {
+    condition     = one([for f in yamldecode(nonsensitive(output.first_boot_document["region-a"])).write_files : yamldecode(f.content)["etcd-s3"] if f.path == "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml"]) == true
+    error_message = "With a store outside the machine the snapshots of the cluster's state must go there."
+  }
 }
 
 run "other_ranges_when_the_usual_ones_are_taken" {

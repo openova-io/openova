@@ -67,6 +67,18 @@ nodes in namespace `catalyst-infra`: the HardeningBaseline `nodes` (content
 24.04) and the ScanPolicy `nodes` (every Machine of class `node`, profiles
 `inventory` and `hardening`, each night at 02:00 UTC with a jitter of `2h`).
 
+The third controller runs from the same image as the Deployment
+`machine-controller-join-tokens`, with the command
+`/usr/local/bin/machine-controller --controllers=join-tokens` and an account of
+its own. It makes, renews and takes back the tokens that end, with which the
+machines of node pools with bounds and the enrolled machines of a
+`MachineWorker` join the cluster
+([ADR-0079](../../docs/adr/0079-each-region-makes-the-tokens-its-machines-join-with.md)).
+Its account creates and deletes Secrets in `kube-system` and reads none; the
+ValidatingAdmissionPolicy `machine-join-token-scope` holds it to join tokens of
+its own. How the tokens stand is in the ConfigMap `catalyst-infra/join-tokens`,
+which holds no token.
+
 ## How the inventory works
 
 - A Machine is identified by its namespace, its source and the source's own

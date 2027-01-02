@@ -286,6 +286,18 @@ spec:
       name: object-storage
       valuesKey: s3-endpoint
       targetPath: backup.objectStore.endpoint
+    # Where the platform's object store is the kit's own (slot 18), the bucket and the key of
+    # this purpose: ../bootstrap-secrets/object-storage-purposes.yaml.
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: DATABASE_ARCHIVES_BUCKET
+      targetPath: backup.objectStore.bucket
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: DATABASE_ARCHIVES_SECRET
+      targetPath: backup.objectStore.secretName
+      optional: true
   values:
     global:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
@@ -512,7 +524,11 @@ spec:
 #                      The substitutes SOVEREIGN_ORG_PG_HOST, _SECRET and
 #                      _OWN_CLUSTER of slot 13 move them to 16d; nothing in the
 #                      platform writes them, only a sovereign-admin's own Git.
-# So none of the three has a static role. The gate names the four
+#                      The Organization service then comes along with a
+#                      database and a static role of its own in 16d
+#                      (org_organizations_app, SVC-641); it never used an
+#                      owner login, so the gate does not name it.
+# So the owners of the three have no static role beside them. The gate names the four
 # org-services workloads all the same (billing is two: its Deployment and the
 # CronJob of its daily delete, BSS-639). ownDatabase is "true", and the entry
 # skipped, only with the own Cluster on and no host set. With either

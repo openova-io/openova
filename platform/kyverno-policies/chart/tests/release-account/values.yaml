@@ -1,0 +1,81 @@
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Values
+namespaces:
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme
+      labels:
+        openova.io/organization: acme
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: flux-system
+      labels:
+        kubernetes.io/metadata.name: flux-system
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme-source
+      labels:
+        openova.io/organization: acme-source
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme-suspended
+      labels:
+        openova.io/organization: acme-suspended
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme-no-source
+      labels:
+        openova.io/organization: acme-no-source
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme-chart
+      labels:
+        openova.io/organization: acme-chart
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme-name
+      labels:
+        openova.io/organization: acme-name
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme-patched
+      labels:
+        openova.io/organization: acme-patched
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme-target
+      labels:
+        openova.io/organization: acme-target
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme-records
+      labels:
+        openova.io/organization: acme-records
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme-reference
+      labels:
+        openova.io/organization: acme-reference
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme-own-repository
+      labels:
+        openova.io/organization: acme-own-repository
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: acme-other-source
+      labels:
+        openova.io/organization: acme-other-source

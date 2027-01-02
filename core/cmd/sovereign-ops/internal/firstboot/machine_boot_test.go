@@ -97,7 +97,7 @@ func TestEncryptionBetweenNodesIsOffOnlyOnTheMachineThatCannot(t *testing.T) {
 				if x.Name == "helm" && strings.Contains(line, "encryption.enabled=false") {
 					agent = true
 				}
-				if string(x.Stdin) == ciliumMachineValues {
+				if string(x.Stdin) == ciliumMachineValues(noneMode) {
 					values = i
 				}
 				if strings.HasSuffix(line, "/flux-bootstrap.yaml") {

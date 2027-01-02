@@ -308,6 +308,9 @@ type Storage struct {
 // ObjectStorage holds the object-storage client settings.
 type ObjectStorage struct {
 	ChecksumAlgorithm string `json:"checksumAlgorithm"`
+	// Inside: the object store runs inside the Sovereign, so a request needs
+	// no store outside of it and may name one all the same.
+	Inside bool `json:"inside,omitempty"`
 }
 
 // Network is owned by area NET; fields join with their reader.

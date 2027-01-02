@@ -332,6 +332,8 @@ on:
       - 'products/chargeback/internal/collector/focusfile/testdata/focus-1.0.csv'
       - 'products/vm-migration/chart/Chart.yaml'
       - 'products/vm-migration/deploy/helmrelease.yaml'
+      - 'products/vm-migration/deploy/kinds-helmrelease.yaml'
+      - 'platform/vm-migration-kinds/chart/Chart.yaml'
       - 'scripts/check-live-node-encryption.sh'
       - 'scripts/check-live-nodeports.sh'
       - 'scripts/check-provider-contract.sh'

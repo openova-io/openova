@@ -7,6 +7,7 @@
 // the "Voucher not valid" panel. A rate-limited customer was therefore told their
 // code was bad. 429 now gets its own panel and carries the server's retry window.
 
+import { CREDIT_CURRENCY, formatMoney } from './currency';
 import { rateLimitMessage, type HeaderBag } from './rateLimitNotice';
 
 export const REDEEM_PANELS = [
@@ -53,6 +54,11 @@ export function classifyRedeemPreview(status: number, body: unknown, headers?: H
     return { panel: 'redeem-not-valid', detail: GENERIC_VALIDATE_DETAIL };
   }
   return { panel: 'redeem-valid' };
+}
+
+/** The credit of the voucher the preview names (whole units of its currency), '' without an amount. */
+export function previewCredit(body: { credit_omr?: number; currency?: string } | null): string {
+  return body?.credit_omr == null ? '' : formatMoney(body.credit_omr * 1000, body.currency || CREDIT_CURRENCY);
 }
 
 /** Reveal exactly one panel, hiding the rest. */

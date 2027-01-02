@@ -32,6 +32,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/jointoken"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/operations"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
@@ -386,8 +387,7 @@ func TestOperationsRegistersThePatchControllers(t *testing.T) {
 		t.Errorf("the test scope reconciler has the client %v and the settings %#v", r.Client, r.Settings)
 	}
 
-	// No maker of a join secret that ends is wired yet; a join is refused with that reason.
-	if r, ok := reconciler("machine-worker").(*operations.WorkerReconciler); !ok || r.RunReconciler == nil || r.Grants != nil || string(r.HostedRewrites) != hosted {
+	if r, ok := reconciler("machine-worker").(*operations.WorkerReconciler); !ok || r.RunReconciler == nil || string(r.HostedRewrites) != hosted {
 		t.Errorf("the controller machine-worker reconciles with %#v", reconciler("machine-worker"))
 	}
 
@@ -414,6 +414,53 @@ func TestOperationsRegistersThePatchControllers(t *testing.T) {
 		if got := informers.take(); !reflect.DeepEqual(got, want) {
 			t.Errorf("the controller %q watches %v, not %v", name, got, want)
 		}
+	}
+}
+
+// TestJoinTokensRegistersBothMakers sets up "join-tokens" as main does: the loop of the
+// pools' token, on the leader alone and with a reader past the cache, and the controller of
+// the tokens of enrolled machines, which logs in to OpenBao as its own role. Both take the
+// cluster's certificate from the file every Pod gets.
+func TestJoinTokensRegistersBothMakers(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	skipNameValidation := true
+	mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
+		Scheme: scheme, Logger: logr.Discard(), Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+		Controller: ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
+		NewCache: func(*rest.Config, cache.Options) (cache.Cache, error) {
+			return &informertest.FakeInformers{Scheme: scheme}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordingManager{Manager: mgr}
+	const addr = "https://openbao.openbao.svc.cluster.local:8202"
+	if err := setupJoinTokens(rec, addr); err != nil {
+		t.Fatal(err)
+	}
+	var pools *jointoken.Pools
+	var workers *jointoken.Workers
+	for _, r := range rec.added {
+		switch r := r.(type) {
+		case *jointoken.Pools:
+			pools = r
+		case controller.Controller:
+			workers, _ = reflect.ValueOf(r).Elem().FieldByName("Do").Interface().(*jointoken.Workers)
+		}
+	}
+	if pools == nil || workers == nil || len(rec.added) != 2 {
+		t.Fatalf("join-tokens registers %d runnables, the pools %v and the workers %v", len(rec.added), pools, workers)
+	}
+	if !pools.NeedLeaderElection() || pools.Client == nil || pools.Reader == nil || pools.CA == nil || pools.Events == nil || pools.Now != nil {
+		t.Errorf("the maker of the pools' token is %+v", pools)
+	}
+	vault, _ := workers.Vault.(*modelkeys.Bao)
+	if workers.Client == nil || workers.CA == nil || workers.Events == nil || vault == nil || vault.Role != "machine-join-tokens" || vault.Addr != addr {
+		t.Errorf("the maker of the machines' tokens is %+v with the store %+v", workers, vault)
 	}
 }
 
