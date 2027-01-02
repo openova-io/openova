@@ -1,0 +1,51 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "The names and types of values.yaml, so that a misspelled value or one of another type is refused and never dropped. The limits, and what two values must fit, are in templates/_helpers.tpl, which says them in a sentence. openova, bindings and secrets-lib are written by the platform and by Helm.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "profile": {"type": "string"},
+    "maxmemoryMiB": {"type": "integer"},
+    "volume": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "size": {"type": "string"},
+        "storageClass": {"type": "string"}
+      }
+    },
+    "global": {
+      "type": "object",
+      "properties": {"imageRegistry": {"type": "string"}}
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "tag", "digest"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string", "minLength": 1},
+        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "generatedSecrets": {
+      "type": "object",
+      "properties": {
+        "password": {
+          "type": "object",
+          "properties": {"epoch": {"type": "integer"}}
+        }
+      }
+    },
+    "functionTest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeoutSeconds": {"type": "integer", "minimum": 61, "maximum": 86400}
+      }
+    },
+    "openova": {"type": "object"},
+    "bindings": {},
+    "secrets-lib": {"type": "object"}
+  }
+}

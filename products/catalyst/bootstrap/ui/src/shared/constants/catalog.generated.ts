@@ -46,6 +46,8 @@ export interface BlueprintCardEntry {
   class: BlueprintClass
   /** Support stage (spec.lifecycle). */
   lifecycle: BlueprintLifecycle
+  /** Only on a card whose images no build publishes yet: nobody can install it. */
+  imageState?: 'not-built'
   /** Blueprint semver. */
   version: string | null
   /** Other Blueprint ids this Blueprint depends on. */
@@ -255,6 +257,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "application",
     "lifecycle": "experimental",
+    "imageState": "not-built",
     "version": "0.1.0",
     "depends": [
       "bp-axon"
@@ -867,6 +870,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "application",
     "lifecycle": "experimental",
+    "imageState": "not-built",
     "version": "0.1.0",
     "depends": [
       "bp-valkey-instance",
@@ -1989,6 +1993,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "application",
     "lifecycle": "experimental",
+    "imageState": "not-built",
     "version": "0.1.0",
     "depends": [
       "bp-valkey-instance",
@@ -2879,6 +2884,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
+    "imageState": "not-built",
     "version": "1.0.0",
     "depends": [],
     "shareable": false,
@@ -3404,6 +3410,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "application",
     "lifecycle": "experimental",
+    "imageState": "not-built",
     "version": "0.1.0",
     "depends": [],
     "shareable": false,

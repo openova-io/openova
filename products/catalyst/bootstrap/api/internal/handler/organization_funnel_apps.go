@@ -182,7 +182,7 @@ func (h *Handler) InstallInitialApplications(ctx context.Context, rec store.Orga
 			// Its file is there (an earlier pass), or the Org already holds
 			// its single instance of the Blueprint — idempotent.
 			out.Present = append(out.Present, name)
-		case placementmode.Final(cerr.Code): // no repeat of the request changes it
+		case placementmode.Final(cerr.Code) || instances.OfferFinal(cerr.Code): // no repeat of the request changes it
 			out.Refused = append(out.Refused, orgintake.Waiting{Name: name, Reason: cerr.Code + ": " + cerr.Message})
 		default:
 			// The references do not resolve yet (no Environment or
