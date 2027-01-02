@@ -251,6 +251,9 @@ write_files:
   # GHCR_PULL_DOCKERCONFIGJSON: the pull account's name is the parent's
   # constant, read from the image's defaults; only its token, the part that
   # differs per installation, is in the values file (ghcr_pull_token).
+  # SOV-697: a region added after the hand-over. The login is the one the
+  # Sovereign made for its own registry; it stands under that host and under
+  # the name the platform's own images carry, as the registry's chart keeps it.
   - path: /var/lib/node-firstboot/bootstrap-seed.env
     permissions: '0600'
 %{ endif ~}
@@ -258,14 +261,7 @@ write_files:
       HARBOR_ROBOT_TOKEN=${base64encode(harbor_robot_token)}
       HANDOVER_JWT_PUBLIC_KEY=${base64encode(handover_jwt_public_key)}
 %{ if !(node_content_version != "" && parent_defaults_from_image) ~}
-%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ~}
-  # SOV-697: a region added after the hand-over. The login is the one the
-  # Sovereign made for its own registry; it stands under that host and under
-  # the name the platform's own images carry, as the registry's chart keeps it.
-      GHCR_PULL_DOCKERCONFIGJSON=${base64encode(jsonencode({ auths = { for h in [variables["LOCAL_REGISTRY_HOST"], "ghcr.io/openova-io/openova"] : h => { username = lookup(variables, "REGISTRY_PULL_USER", ""), password = ghcr_pull_token, auth = base64encode("${lookup(variables, "REGISTRY_PULL_USER", "")}:${ghcr_pull_token}") } } }))}
-%{ else ~}
-      GHCR_PULL_DOCKERCONFIGJSON=${base64encode(jsonencode({ auths = { "ghcr.io" = { username = ghcr_pull_username, password = ghcr_pull_token, auth = ghcr_pull_auth_b64 } } }))}
-%{ endif ~}
+      GHCR_PULL_DOCKERCONFIGJSON=${base64encode(lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ? jsonencode({ auths = { for h in [lookup(variables, "LOCAL_REGISTRY_HOST", ""), "ghcr.io/openova-io/openova"] : h => { username = lookup(variables, "REGISTRY_PULL_USER", ""), password = ghcr_pull_token, auth = base64encode("${lookup(variables, "REGISTRY_PULL_USER", "")}:${ghcr_pull_token}") } } }) : jsonencode({ auths = { "ghcr.io" = { username = ghcr_pull_username, password = ghcr_pull_token, auth = ghcr_pull_auth_b64 } } }))}
 %{ endif ~}
       OBJECT_STORAGE_ENDPOINT=${base64encode(object_storage_endpoint)}
       OBJECT_STORAGE_REGION=${base64encode(object_storage_region)}
