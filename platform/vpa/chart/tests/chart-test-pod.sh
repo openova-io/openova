@@ -23,7 +23,7 @@ helm template vpa . --namespace vpa > "$TMP/render.yaml"
 yq 'select(.kind == "Pod" and .metadata.annotations."helm.sh/hook" == "test")' "$TMP/render.yaml" > "$TMP/pod.yaml"
 p() { yq "$1" "$TMP/pod.yaml"; }
 [ "$(p '.spec.containers | length')" = 1 ] || fail "the test Pod does not have one container"
-want="$(yq '."vertical-pod-autoscaler".tests.image | .registry + "/" + .repository + ":" + .tag' values.yaml)"
+want="$(yq 'explode(.) | ."vertical-pod-autoscaler".tests.image | .registry + "/" + .repository + ":" + .tag' values.yaml)"
 [ "$(p '.spec.containers[0].image')" = "$want" ] || fail "the test Pod does not run $want"
 [ "$(p '.spec.containers[0].imagePullPolicy')" = IfNotPresent ] || fail "the pull policy is not IfNotPresent alone: the chart writes the value in another way"
 [ "$(p '.spec.containers[0].command | join(" ")')" = "/bin/sh -c" ] || fail "the test Pod has no shell command"

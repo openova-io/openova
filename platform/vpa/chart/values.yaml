@@ -203,7 +203,7 @@ vertical-pod-autoscaler:
     # harbor-proxy-pull Enforce glob (`*/proxy-*/*`) still admits it — same
     # `proxy-dockerhub/<vendor>/<image>` shape alpine/k8s already used.
     image:
-      registry: harbor.openova.io
+      registry: &registry harbor.openova.io
       repository: proxy-dockerhub/rancher/kubectl
       tag: "v1.31.4"
     resources:
@@ -225,7 +225,7 @@ vertical-pod-autoscaler:
   # another way fails there.
   tests:
     image:
-      registry: harbor.openova.io
+      registry: *registry
       repository: proxy-dockerhub/curlimages/curl
       tag: "8.10.1"
       pullPolicy: |-
