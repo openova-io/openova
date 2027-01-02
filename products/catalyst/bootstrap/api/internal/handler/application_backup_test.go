@@ -73,8 +73,10 @@ func backupFixture(t *testing.T, offered bool, more ...interface{}) (*Handler, *
 	h.SetEndpointPrecheckDeps(deps)
 	bp := sampleWordpressBlueprint()
 	bp.Raw["spec"].(map[string]interface{})["requires"] = append([]interface{}{databaseRequire()}, more...)
-	if err := unstructured.SetNestedMap(bp.Raw, map[string]interface{}{"type": "object"}, "spec", "configSchema", "properties", "backup"); err != nil {
-		t.Fatal(err)
+	for _, open := range []string{"backup", "media"} {
+		if err := unstructured.SetNestedMap(bp.Raw, map[string]interface{}{"type": "object"}, "spec", "configSchema", "properties", open); err != nil {
+			t.Fatal(err)
+		}
 	}
 	h.SetCatalogClient(newFakeCatalog(bp, providerCatalogEntry("bp-object-bucket"), providerCatalogEntry("bp-object-bucket-managed")))
 	if offered {
@@ -221,6 +223,44 @@ func standAt(t *testing.T, client *dynamicfake.FakeDynamicClient, version string
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An Application whose values put its media elsewhere keeps them there: the ordered key would not open that place, and
+// the chart refuses to render the two together. Values that name the very part are no other place.
+func TestAPartElsewhereIsLeftWhereItIs(t *testing.T) {
+	for _, tc := range []struct {
+		field, value string
+		ordered      bool
+	}{
+		{"keyPrefix", "acme/old-name", false},
+		{"bucket", "replicated-two", false},
+		{"endpoint", "https://objects.example.com", false},
+		{"keyPrefix", "/acme/wp-prod/", true},
+		{"bucket", "replicated", true},
+	} {
+		t.Run(tc.field+"="+tc.value, func(t *testing.T) {
+			more := map[string]interface{}{"capability": "object-storage", "contract": "v1", "alias": "media", "replicated": true, "optional": true}
+			h, client, sim, base := backupFixture(t, true, more)
+			standAt(t, client, "0.1.5")
+			media := map[string]interface{}{"s3": map[string]interface{}{tc.field: tc.value}}
+			held := func(name string) bool {
+				_, held, _ := unstructured.NestedMap(sim.fileOf(t, "acme", name).Object, "spec", "parameters", "bindings", "media")
+				return held
+			}
+			rec := intentRequest(h, http.MethodPut, base+"/wp-prod?namespace=acme", applicationUpdateRequest{
+				Parameters: map[string]interface{}{"domain": "shop.acme.com", "replicas": 3, "media": media}}, nil)
+			if rec.Code != http.StatusOK || held("wp-prod") != tc.ordered {
+				t.Fatalf("update: %d %s, a key is ordered: %v, want %v", rec.Code, rec.Body.String(), held("wp-prod"), tc.ordered)
+			}
+			if tc.ordered {
+				return
+			}
+			rec = intentRequest(h, http.MethodPost, base, installNamed("shop", map[string]interface{}{"media": media}), nil)
+			if rec.Code != http.StatusCreated || held("shop") {
+				t.Fatalf("install: %d %s, a key is ordered: %v, want none", rec.Code, rec.Body.String(), held("shop"))
+			}
+		})
 	}
 }
 

@@ -74,6 +74,7 @@ func PlanOrder(ctx context.Context, client dynamic.Interface, d intent.Deps, idx
 //   - app holds the binding of the entry already (the caller sent it);
 //   - app's own values name a bucket for the backup (spec.parameters.backup.objectStore.bucket): its archive stays
 //     where it is;
+//   - app's own values put its part of the replicated bucket anywhere else (ownPart): the key would not open it;
 //   - the entry is a part of the replicated bucket and the standing release of the bucket in the cluster is too old to
 //     know one (knowsParts), which the log says: it would make an empty bucket of the Application's own, and the
 //     Application would leave the objects it has. The Application's next update orders the key;
@@ -87,6 +88,9 @@ func planEntry(ctx context.Context, client dynamic.Interface, d intent.Deps, idx
 		return nil, nil
 	}
 	if req.BackupOf != "" && ownBackup(app) {
+		return nil, nil
+	}
+	if req.Replicated && ownPart(app, req.Alias) {
 		return nil, nil
 	}
 	if req.Replicated {
@@ -188,17 +192,39 @@ func ownBackup(app *unstructured.Unstructured) bool {
 	return own != ""
 }
 
+// ownPart reports whether app's own values (spec.parameters.<alias>.s3) name another store, bucket or prefix than the
+// part an ordered key opens: <namespace>/<Application>/ of the bucket the regions copy.
+func ownPart(app *unstructured.Unstructured, alias string) bool {
+	value := func(field string) string {
+		v, _, _ := unstructured.NestedString(app.Object, "spec", "parameters", alias, "s3", field)
+		return strings.TrimSpace(v)
+	}
+	prefix := strings.Trim(value("keyPrefix"), "/")
+	bucket, endpoint := value("bucket"), value("endpoint")
+	return (bucket != "" && bucket != replicatedBucket) || (endpoint != "" && endpoint != inClusterEndpoint) ||
+		(prefix != "" && prefix != OrganizationNamespace(app.GetNamespace())+"/"+app.GetName())
+}
+
+// The bucket the regions copy and the gateway it is reached at (platform/object-bucket/chart/values.yaml).
+const (
+	replicatedBucket  = "replicated"
+	inClusterEndpoint = "http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333"
+)
+
 // Ordered reports whether o orders anything.
 func (o PlatformOrder) Ordered() bool { return len(o.items) > 0 }
 
 // Put writes the bindings of o into file, the Application's file: each one unless file holds one under its alias,
-// or names a bucket of its own for the backup, by now.
+// or names a place of its own for the backup or for the part, by now.
 func (o PlatformOrder) Put(file *unstructured.Unstructured) error {
 	for _, it := range o.items {
 		if _, held, _ := unstructured.NestedFieldNoCopy(file.Object, "spec", "parameters", "bindings", it.alias); held {
 			continue
 		}
 		if it.binding["backupOf"] != nil && ownBackup(file) {
+			continue
+		}
+		if part, _, _ := unstructured.NestedBool(it.binding, "context", "replicated"); part && ownPart(file, it.alias) {
 			continue
 		}
 		if err := unstructured.SetNestedMap(file.Object, runtime.DeepCopyJSON(it.binding), "spec", "parameters", "bindings", it.alias); err != nil {
