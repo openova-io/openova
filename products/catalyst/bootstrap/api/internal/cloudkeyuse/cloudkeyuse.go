@@ -39,9 +39,20 @@ const StatusDeleted = "deleted"
 // (lifecycle.Custody.Decommissioned), and it holds no key from then on.
 const statusWiped = "wiped"
 
-// Operator reads the parent's own credentials of a provider
-// (provisioner.OperatorCredentials).
-type Operator func(provider string) (map[string]string, error)
+// Operator reads the parent's own credentials of a provider, by the name of
+// the account, "" for the one without (provisioner.OperatorAccounts).
+type Operator func(provider string) (map[string]map[string]string, error)
+
+// isParents reports whether print is the key of any account of the parent. The
+// parent keeps each of them, whichever one an installation was made with.
+func isParents(provider, print string, accounts map[string]map[string]string) bool {
+	for _, access := range accounts {
+		if print == fingerprint(provider, access) {
+			return true
+		}
+	}
+	return false
+}
 
 // Holder is one deployment that has, or had, a cloud key. Keys holds the
 // fingerprint of its key by provider; an empty value says that it has a key
@@ -54,8 +65,8 @@ type Holder struct {
 }
 
 // HolderOf reads a deployment. tofu is the root of the OpenTofu working
-// directories, which still hold the key of a deployment that was created
-// before its fingerprint was recorded.
+// directories, which tell the key of a deployment whose record names no
+// fingerprint.
 func HolderOf(id, status, owner string, req provisioner.Request, tofu string) Holder {
 	return Holder{ID: id, FQDN: req.SovereignFQDN, Owner: owner, Status: status,
 		Shared: req.CloudCredentialShared, Keys: Fingerprints(id, req, tofu)}
@@ -85,7 +96,8 @@ func Kept(s *store.Store) (out []Holder) {
 
 // Fingerprints returns the fingerprint of the key of every provider of req:
 // the recorded one, else the one of the credentials in memory, else the one of
-// the group's variables file. A provider whose file is there and gives no key
+// the group's work folder (its print, else its variables file).
+// A provider whose file is there and gives no key
 // has the empty value; one without any trace of a key is left out.
 func Fingerprints(id string, req provisioner.Request, tofu string) map[string]string {
 	out := map[string]string{}
@@ -109,6 +121,10 @@ func Fingerprints(id string, req provisioner.Request, tofu string) map[string]st
 			continue
 		}
 		out[g.Provider] = ""
+		if print := provisioner.WorkdirOwnPrint(dir); print != "" {
+			out[g.Provider] = print
+			continue
+		}
 		own := keyFields(g.Provider)
 		if cp, err := providers.Get(g.Provider); err == nil && own.KeySecretField != "" {
 			keys := []string{own.KeySecretField}
@@ -137,9 +153,9 @@ func AtCreate(req *provisioner.Request, holders []Holder, operator Operator, may
 			continue
 		}
 		creds, _ := req.CredentialsFor(g.Provider) // an error is a provider without an entry: the operator's key fills it
-		own, err := operator(g.Provider)
+		accounts, err := operator(g.Provider)
 		merged := map[string]string{}
-		for k, v := range own {
+		for k, v := range accounts[req.CloudAccount(g.Provider)] {
 			merged[k] = v
 		}
 		for k, v := range creds {
@@ -148,7 +164,7 @@ func AtCreate(req *provisioner.Request, holders []Holder, operator Operator, may
 			}
 		}
 		print := fingerprint(g.Provider, merged)
-		shared = shared || err != nil || print == "" || print == fingerprint(g.Provider, own)
+		shared = shared || err != nil || print == "" || isParents(g.Provider, print, accounts)
 		if print == "" {
 			continue
 		}
@@ -200,9 +216,8 @@ func Compare(id string, req provisioner.Request, tofu string, holders []Holder, 
 			continue
 		}
 		print := found[p]
-		own, err := operator(p)
-		mine := fingerprint(p, own)
-		same[p] = print == "" || err != nil || print == mine
+		accounts, err := operator(p)
+		same[p] = print == "" || err != nil || isParents(p, print, accounts)
 		elsewhere[p] = print == ""
 		for _, h := range holders {
 			if theirs, has := h.Keys[p]; has && h.Status != statusWiped && h.ID != id && (theirs == print || theirs == "") {
@@ -219,11 +234,18 @@ func Compare(id string, req provisioner.Request, tofu string, holders []Holder, 
 // DeletedRecord is what is kept of a record that is deleted while its
 // Sovereign may still stand: which key it had, under which mark, and whose it
 // was. A key that could not be read is kept with the empty value it has in h,
-// which no key is called alone beside. ok is false when there is nothing to
-// keep: the Sovereign was wiped, or there is no trace of a key.
-func DeletedRecord(h Holder) (rec store.Record, ok bool) {
-	return store.Record{ID: h.ID, Status: StatusDeleted, OwnerEmail: h.Owner, Request: store.RedactedRequest{
-		SovereignFQDN: h.FQDN, CloudCredentialShared: h.Shared, CloudCredentialFingerprint: h.Keys}}, h.Status != statusWiped && len(h.Keys) > 0
+// which no key is called alone beside. last is what its last wipe read, kept
+// with it. ok is false when there is nothing to keep: no reading, and the
+// Sovereign was wiped or there is no trace of a key. Of a wiped one only the
+// reading is kept: its key is free.
+func DeletedRecord(h Holder, last *store.LastReading) (rec store.Record, ok bool) {
+	rec = store.Record{ID: h.ID, Status: StatusDeleted, OwnerEmail: h.Owner, LastReading: last, Request: store.RedactedRequest{SovereignFQDN: h.FQDN}}
+	if h.Status == statusWiped {
+		rec.Status = statusWiped
+		return rec, last != nil
+	}
+	rec.Request.CloudCredentialShared, rec.Request.CloudCredentialFingerprint = h.Shared, h.Keys
+	return rec, last != nil || len(h.Keys) > 0
 }
 
 // fingerprint is cloudkey.Fingerprint of the two fields of creds that the

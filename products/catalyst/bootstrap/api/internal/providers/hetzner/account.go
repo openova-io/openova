@@ -30,10 +30,14 @@ var accountPaths = map[string]string{
 // MatchAccount implements providers.AccountMatcher. The cloud does not name the
 // project of a token, but a token sees the objects of its own project only: one
 // object of the installation that it sees is the proof. When it sees none, only
-// the token the installation was made with fits: its objects are gone.
+// the token the installation was made with fits: its objects are gone. Where that
+// token is not kept either, nothing tells the project (providers.ErrAccountNotRecorded).
 func (p *Provider) MatchAccount(ctx context.Context, creds providers.ProviderCreds, made providers.Made) error {
 	const field = "hcloud_token"
 	token := creds.Get(field)
+	if token == "" && !made.Kept(field) {
+		return errors.Join(&providers.FieldError{Field: field, Message: "no token was given, and the one the installation was made with is not kept"}, providers.ErrAccountNotRecorded)
+	}
 	for _, r := range made.Resources {
 		path, id := accountPaths[r.Type], r.Attribute("id")
 		if path == "" || id == "" || strings.Trim(id, "0123456789") != "" {
@@ -56,7 +60,11 @@ func (p *Provider) MatchAccount(ctx context.Context, creds providers.ProviderCre
 	if made.SameAccess(creds, field) {
 		return nil
 	}
-	return &providers.FieldError{Field: field, Message: "none of the installation's objects is in the project this token opens, and it is not the token the installation was made with"}
+	other := &providers.FieldError{Field: field, Message: "none of the installation's objects is in the project this token opens, and it is not the token the installation was made with"}
+	if !made.Kept(field) {
+		return errors.Join(other, providers.ErrAccountNotRecorded)
+	}
+	return other
 }
 
 func readObject(ctx context.Context, url, token string) (int, error) {

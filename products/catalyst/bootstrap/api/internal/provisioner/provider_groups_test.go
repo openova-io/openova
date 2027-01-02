@@ -110,7 +110,8 @@ func oneProviderShapes() map[string]func() Request {
 // and when ADR-0060 added the four keys of the replacement of the cloud key,
 // each with its default here: 141 bytes,
 // and when INF-642 gave the provider packages of two platforms their own path:
-// 2 bytes each.
+// 2 bytes each, and when ADR-0080 took the two keys of the object storage out:
+// 131 bytes each.
 // Its one provider group holds every region, keeps the request's working
 // directory, and the group's request writes the same document.
 func TestProviderGroups_OneProviderRequestUnchanged_Golden(t *testing.T) {
@@ -122,10 +123,10 @@ func TestProviderGroups_OneProviderRequestUnchanged_Golden(t *testing.T) {
 		request   string
 		regionIdx []int
 	}{
-		"singular":         {"acme-openova-io", "45f1b9ae7ee2e862cfe33423380bd213969c0941a863f0c3c3699440c49020db", 6064, "b207a981f82202415bbd89984b055b16f665700c0821c86b1a432fa10b4dfcee", nil},
-		"one-region":       {"acme-openova-io", "5b18250ff75a434178b2232d92907628b4d04f8b489f6771950d19e88bd5dd92", 6064, "377162ec1584ccd6a8224097af31186d1fab24861bff7e1690b282790abbc0ab", []int{0}},
-		"two-regions":      {"acme-openova-io", "d7aef10a8d4e432ce2ec9a2d92d90691e0edc8218573411ea6837525f43c22f7", 6788, "293cd5975cc90d5575d4368a229ddfe8742951d868589c0229e6220ca5926488", []int{0, 1}},
-		"secondary-layout": {"0123456789abcdef", "fc11edd7c1e85823dd679680b02d4af720ed06ab3fa073571f8bf757f9597e4a", 6572, "1716ddf95741482ed952703672eb5de08eab564b70f3695669a4abb8ee8b2635", []int{0, 1}},
+		"singular":         {"acme-openova-io", "558caf23ce804a6023397021df8d880e22267e0e0ed7eab8ff6a5058ef22f9e0", 5933, "b207a981f82202415bbd89984b055b16f665700c0821c86b1a432fa10b4dfcee", nil},
+		"one-region":       {"acme-openova-io", "815ab0bb353d6c740799dcddac4ab0244a5b912127fbbdcd20f47a08647f7f49", 5933, "377162ec1584ccd6a8224097af31186d1fab24861bff7e1690b282790abbc0ab", []int{0}},
+		"two-regions":      {"acme-openova-io", "b419f47b0f67effbb7c768282b6b457929d9df5ff113a5ef9990c808e11b2c54", 6657, "293cd5975cc90d5575d4368a229ddfe8742951d868589c0229e6220ca5926488", []int{0, 1}},
+		"secondary-layout": {"0123456789abcdef", "64d5b009a471970e3047ede3e3a6ed3011ddec725ca9e91322f2cc046d79021a", 6441, "1716ddf95741482ed952703672eb5de08eab564b70f3695669a4abb8ee8b2635", []int{0, 1}},
 	}
 	shapes := oneProviderShapes()
 	if len(shapes) != len(golden) {

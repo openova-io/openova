@@ -69,6 +69,14 @@ describe('DeleteDeploymentModal, record only', () => {
     expect(error).toContain(`The removal is not complete (HTTP 500): ${note}`)
   })
 
+  it('confirms with the typed domain and shows a long reason whole', async () => {
+    const note = `nothing was deleted: ${'the reason goes on, '.repeat(60)}and this is its end`
+    const error = await deleteRecord({ ...done, storeDeleted: false, localCleaned: false, note }, 422, 'delete-deployment-error')
+    expect(error).toContain(note)
+    const init = vi.mocked(globalThis.fetch).mock.calls.at(-1)?.[1]
+    expect(new Headers(init?.headers).get('X-Confirm-Sovereign-FQDN')).toBe('sov.example')
+  })
+
   it('shows the reason of a refusal as a sentence', async () => {
     const note = 'a wipe of this deployment is running and needs its files'
     const error = await deleteRecord({ ...done, storeDeleted: false, localCleaned: false, note }, 409, 'delete-deployment-error')

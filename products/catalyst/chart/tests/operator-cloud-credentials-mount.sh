@@ -165,6 +165,28 @@ refused "a setting of the cloud calls" "cloud_api_domain is set from the install
 refused "the second setting" "cloud_api_insecure_tls is set from the installation document" --set "$CC.clouds.huawei.epoch=1" --set "$CC.clouds.huawei.keys={cloud_api_insecure_tls}"
 refused "a key named twice" "clouds.huawei.keys names a key twice" --set "$CC.clouds.huawei.epoch=1" --set "$CC.clouds.huawei.keys={access_key,access_key}"
 
+# CLD-603: further accounts of one cloud, each with a name, its own path and epoch.
+ACC="$CC.clouds.huawei.accounts"
+helm template smoke . --namespace parent-ns --show-only "$CLASS" "${TWO[@]}" \
+  --set "$ACC.second.epoch=3" --set "$ACC.second.keys={access_key,secret_key}" \
+  --set "$CC.clouds.aws.accounts.only.epoch=1" --set "$CC.clouds.aws.accounts.only.keys={access_key}" > "$TMP/accounts.yaml"
+yq '.spec.parameters.objects' "$TMP/accounts.yaml" > "$TMP/accounts-objects.yaml"
+yq '.[] | .objectName + " " + .secretPath + " " + .secretKey' "$TMP/accounts-objects.yaml" > "$TMP/accounts"
+{
+  echo "cloud-credential.aws.only.access_key $SA_PATH/cloud-credential.aws.only/e1 access_key"
+  echo "cloud-credential.hetzner.hcloud_token $SA_PATH/cloud-credential.hetzner/e1 hcloud_token"
+  echo "cloud-credential.huawei.access_key $SA_PATH/cloud-credential.huawei/e2 access_key"
+  echo "cloud-credential.huawei.secret_key $SA_PATH/cloud-credential.huawei/e2 secret_key"
+  echo "cloud-credential.huawei.second.access_key $SA_PATH/cloud-credential.huawei.second/e3 access_key"
+  echo "cloud-credential.huawei.second.secret_key $SA_PATH/cloud-credential.huawei.second/e3 secret_key"
+} > "$TMP/accounts-want"
+expect "objects of named accounts" "$(cat "$TMP/accounts")" "$(cat "$TMP/accounts-want")"
+refused "an account without an epoch" "clouds.huawei.accounts.second.epoch must be 1 or more" --set "$ACC.second.keys={access_key}"
+refused "an account without a key" "clouds.huawei.accounts.second.keys names no key" --set "$ACC.second.epoch=1"
+refused "a malformed account" "is no name of an account" --set "$ACC.Second.epoch=1" --set "$ACC.Second.keys={access_key}"
+refused "a setting in an account" "cloud_api_domain is set from the installation document" --set "$ACC.second.epoch=1" --set "$ACC.second.keys={cloud_api_domain}"
+refused "an account's key named twice" "clouds.huawei.accounts.second.keys names a key twice" --set "$ACC.second.epoch=1" --set "$ACC.second.keys={access_key,access_key}"
+
 if [ "$fail" -ne 0 ]; then
   echo "FAIL: the operator's cloud credentials are not delivered as mounted files only (CLD-106)" >&2
   exit 1

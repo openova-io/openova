@@ -90,6 +90,25 @@ func TestRunExitCodes(t *testing.T) {
 	}
 }
 
+// TestTheKeysComeFromTheEnvironment: a document without a key gets it from
+// TF_VAR_<name>; a value of the document wins, and what names the deployment is
+// never taken from the environment.
+func TestTheKeysComeFromTheEnvironment(t *testing.T) {
+	t.Setenv("TF_VAR_huawei_access_key", "from-the-environment")
+	t.Setenv("TF_VAR_huawei_region", "other")
+	t.Setenv("TF_VAR_deployment_id", "another")
+	d, err := readDocument(doc(t, `{"provider":"x","sovereign_fqdn":"t1.omani.works","deployment_id":"0123abcd","huawei_region":"r1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw := d.spec.Creds.Raw; raw["huawei_access_key"] != "from-the-environment" || raw["huawei_region"] != "r1" || d.spec.DeploymentID != "0123abcd" {
+		t.Errorf("the sweep asks with %v for %s", raw, d.spec.DeploymentID)
+	}
+	if _, err := readDocument(doc(t, `{"provider":"x","sovereign_fqdn":"t1.omani.works"}`)); err == nil {
+		t.Error("a document without deployment_id was completed from the environment")
+	}
+}
+
 // The registry the command uses holds an adapter with a leftover lister.
 func TestTheRegisteredAdapterHasALister(t *testing.T) {
 	p, err := providers.Get("huawei")

@@ -196,21 +196,40 @@ type PurgeBucketsConfig struct {
 // SSE log. Pass nil to silence.
 func PurgeBuckets(ctx context.Context, cfg PurgeBucketsConfig, sovereignFQDN, deploymentID string, progress func(msg string)) (int, error) {
 	_ = deploymentID // kept for caller compat; prefix-match supersedes
-	if progress == nil {
-		progress = func(string) {}
+	client, err := bucketClient(cfg, sovereignFQDN)
+	if err != nil {
+		return 0, err
 	}
+	return purgeBucketsByPrefix(ctx, client, sovereignFQDN, progress)
+}
+
+// LeftBuckets reads, after a purge, which buckets of the Sovereign still stand:
+// the last reading of a wipe. It selects by the same name as PurgeBuckets and
+// deletes nothing. An error says that nothing was read.
+func LeftBuckets(ctx context.Context, cfg PurgeBucketsConfig, sovereignFQDN string) ([]string, error) {
+	client, err := bucketClient(cfg, sovereignFQDN)
+	if err != nil {
+		return nil, err
+	}
+	return bucketsOf(ctx, client, sovereignFQDN)
+}
+
+// bucketClient is the client of the Object Storage that cfg names, for calls
+// about the Sovereign sovereignFQDN. It refuses what would reach no storage or
+// select by no name.
+func bucketClient(cfg PurgeBucketsConfig, sovereignFQDN string) (*minio.Client, error) {
 	if strings.TrimSpace(cfg.AccessKey) == "" {
-		return 0, errors.New("object-storage access key is empty")
+		return nil, errors.New("object-storage access key is empty")
 	}
 	if strings.TrimSpace(cfg.SecretKey) == "" {
-		return 0, errors.New("object-storage secret key is empty")
+		return nil, errors.New("object-storage secret key is empty")
 	}
 	endpoint := HetznerObjectStorageEndpoint(cfg.Region)
 	if endpoint == "" {
-		return 0, fmt.Errorf("unknown Hetzner Object Storage region %q (must be fsn1, nbg1, or hel1)", cfg.Region)
+		return nil, fmt.Errorf("unknown Hetzner Object Storage region %q (must be fsn1, nbg1, or hel1)", cfg.Region)
 	}
 	if strings.TrimSpace(sovereignFQDN) == "" {
-		return 0, errors.New("sovereign fqdn is empty")
+		return nil, errors.New("sovereign fqdn is empty")
 	}
 
 	client, err := minio.New(endpoint, &minio.Options{
@@ -220,10 +239,26 @@ func PurgeBuckets(ctx context.Context, cfg PurgeBucketsConfig, sovereignFQDN, de
 		Transport: Transport,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("construct minio client: %w", err)
+		return nil, fmt.Errorf("construct minio client: %w", err)
 	}
+	return client, nil
+}
 
-	return purgeBucketsByPrefix(ctx, client, sovereignFQDN, progress)
+// bucketsOf lists the buckets whose name is that of the Sovereign: its prefix,
+// alone or followed by a dash.
+func bucketsOf(ctx context.Context, client *minio.Client, sovereignFQDN string) ([]string, error) {
+	prefix := BucketNamePrefixForSovereign(sovereignFQDN)
+	all, err := client.ListBuckets(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list buckets: %w", err)
+	}
+	var matched []string
+	for _, b := range all {
+		if b.Name == prefix || strings.HasPrefix(b.Name, prefix+"-") {
+			matched = append(matched, b.Name)
+		}
+	}
+	return matched, nil
 }
 
 // BucketNamePrefixForSovereign returns the prefix that every per-
@@ -252,18 +287,9 @@ func purgeBucketsByPrefix(ctx context.Context, client *minio.Client, sovereignFQ
 	}
 
 	prefix := BucketNamePrefixForSovereign(sovereignFQDN)
-	prefixDash := prefix + "-"
-
-	all, err := client.ListBuckets(ctx)
+	matched, err := bucketsOf(ctx, client, sovereignFQDN)
 	if err != nil {
-		return 0, fmt.Errorf("list buckets: %w", err)
-	}
-
-	var matched []string
-	for _, b := range all {
-		if b.Name == prefix || strings.HasPrefix(b.Name, prefixDash) {
-			matched = append(matched, b.Name)
-		}
+		return 0, err
 	}
 	if len(matched) == 0 {
 		progress(fmt.Sprintf("no buckets matched prefix %s — clean tenant", prefix))

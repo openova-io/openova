@@ -257,6 +257,16 @@
             "mirrorEndpoint": {"type": "string", "minLength": 1}
           }
         },
+        "quota": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "description": "Installation field. The limits of the cloud project that its operator agreed with the cloud, for a cloud whose API does not tell them; a limit the API tells wins. Reader: the check before a creation (infra/providers/huawei, INF-631).",
+          "properties": {
+            "disks": {"type": "integer", "minimum": 0, "description": "The number of disks the project may hold."},
+            "loadBalancers": {"type": "integer", "minimum": 0, "description": "The number of load balancers the project may hold."}
+          }
+        },
         "bootstrap": {
           "type": "object",
           "additionalProperties": false,
