@@ -95,6 +95,8 @@ export function InstancesSection({
   appUID,
   perCluster,
   multiInstance,
+  mayInstall = true,
+  onlyEnvironments,
   notInstallableReason,
 }: {
   blueprint: string
@@ -107,6 +109,10 @@ export function InstancesSection({
    * is treated as multi-instance (button shows once the list resolves).
    */
   multiInstance?: boolean
+  /** Whether the person may install (mayChange); without it no button is offered. */
+  mayInstall?: boolean
+  /** The only Environments the person may install into; undefined = all. */
+  onlyEnvironments?: readonly string[]
   /**
    * SVC-030 — set when the Blueprint cannot be installed (it has no published
    * chart). Both "+ New instance" buttons are then disabled and the reason is
@@ -152,7 +158,7 @@ export function InstancesSection({
             data resolves, and never offer "New instance" for a singleton that
             already has its one instance. Show only once the list has loaded
             AND another instance is actually creatable. */}
-        {!instancesQuery.isPending && (multiInstance !== false || items.length === 0) ? (
+        {mayInstall && !instancesQuery.isPending && (multiInstance !== false || items.length === 0) ? (
           <button
             type="button"
             data-testid="btn-new-instance"
@@ -216,28 +222,30 @@ export function InstancesSection({
           >
             No instances of this Blueprint in this Organization yet.
           </p>
-          <button
-            type="button"
-            data-testid="btn-new-instance-empty"
-            disabled={!!notInstallableReason}
-            title={notInstallableReason}
-            onClick={() => setDialogOpen(true)}
-            className="btn btn-primary"
-            style={{
-              padding: '0.4rem 0.9rem',
-              fontSize: '0.85rem',
-              background: 'var(--color-accent)',
-              color: 'white',
-              border: '0',
-              borderRadius: '6px',
-              cursor: notInstallableReason ? 'not-allowed' : 'pointer',
-              opacity: notInstallableReason ? 0.55 : 1,
-              fontWeight: 600,
-            }}
-            aria-label="Create the first instance of this Blueprint"
-          >
-            + New instance
-          </button>
+          {mayInstall ? (
+            <button
+              type="button"
+              data-testid="btn-new-instance-empty"
+              disabled={!!notInstallableReason}
+              title={notInstallableReason}
+              onClick={() => setDialogOpen(true)}
+              className="btn btn-primary"
+              style={{
+                padding: '0.4rem 0.9rem',
+                fontSize: '0.85rem',
+                background: 'var(--color-accent)',
+                color: 'white',
+                border: '0',
+                borderRadius: '6px',
+                cursor: notInstallableReason ? 'not-allowed' : 'pointer',
+                opacity: notInstallableReason ? 0.55 : 1,
+                fontWeight: 600,
+              }}
+              aria-label="Create the first instance of this Blueprint"
+            >
+              + New instance
+            </button>
+          ) : null}
         </div>
       ) : (
         <table
@@ -372,6 +380,7 @@ export function InstancesSection({
 
       {dialogOpen ? (
         <NewInstanceDialog
+          onlyEnvironments={onlyEnvironments}
           blueprint={blueprint}
           onClose={() => setDialogOpen(false)}
           onCreated={() => {
@@ -521,10 +530,12 @@ export function PerClusterTable({
  */
 export function NewInstanceDialog({
   blueprint,
+  onlyEnvironments,
   onClose,
   onCreated,
 }: {
   blueprint: string
+  onlyEnvironments?: readonly string[]
   onClose: () => void
   onCreated: () => void
 }) {
@@ -564,7 +575,10 @@ export function NewInstanceDialog({
     staleTime: 60_000,
     retry: 1,
   })
-  const environments = useMemo<RefEnvironment[]>(() => envsQuery.data ?? [], [envsQuery.data])
+  const environments = useMemo<RefEnvironment[]>(
+    () => (envsQuery.data ?? []).filter((e) => !onlyEnvironments || onlyEnvironments.includes(e.name)),
+    [envsQuery.data, onlyEnvironments],
+  )
 
   // ADR-0015 D4 — regions from the Sovereign's region registry; the value
   // sent is the canonical id, verbatim.

@@ -51,7 +51,7 @@ func TestAnInvitationGivesNoGrantUntilItIsAccepted(t *testing.T) {
 	f, _, d := newTest(t)
 	ctx := context.Background()
 	putOrgFile(t, f, organization("acme"))
-	if out, err := InviteOrganizationMember(ctx, d, "acme", "t-acme", "Dev@Acme.test", "developer", testUser, gitwrite.ViaAPI); err != nil || out.Noop {
+	if out, err := InviteOrganizationMember(ctx, d, "acme", "t-acme", "Dev@Acme.test", "developer", nil, testUser, gitwrite.ViaAPI); err != nil || out.Noop {
 		t.Fatalf("invite: %+v, %v", out, err)
 	}
 	if got, found := lastDayOf(t, d); !found || got != orgmembers.LastDay(time.Now()) {
@@ -83,7 +83,7 @@ func TestAnInvitationGivesNoGrantUntilItIsAccepted(t *testing.T) {
 		t.Fatalf("accept twice: %+v, %v, %d commits more", out, err, len(f.Commits())-n)
 	}
 	// The Team page's "invite" for a person who is in changes the role alone.
-	if _, err := InviteOrganizationMember(ctx, d, "acme", "t-acme", invited, "admin", testUser, gitwrite.ViaAPI); err != nil {
+	if _, err := InviteOrganizationMember(ctx, d, "acme", "t-acme", invited, "admin", nil, testUser, gitwrite.ViaAPI); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := lastDayOf(t, d); got != "" {
@@ -99,7 +99,7 @@ func TestAnEndedInvitationIsRefusedAndCanBeSentAgain(t *testing.T) {
 	putOrgFile(t, f, organization("acme"))
 	invite := func() {
 		t.Helper()
-		if _, err := InviteOrganizationMember(ctx, d, "acme", "t-acme", invited, "viewer", testUser, gitwrite.ViaAPI); err != nil {
+		if _, err := InviteOrganizationMember(ctx, d, "acme", "t-acme", invited, "viewer", nil, testUser, gitwrite.ViaAPI); err != nil {
 			t.Fatal(err)
 		}
 	}

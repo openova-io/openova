@@ -27,7 +27,7 @@ func TestAgentProjectGateIsWired(t *testing.T) {
 		h      http.Handler
 	}{
 		"install": {http.MethodPost, router},
-		"update":  {http.MethodPut, orgApplicationRoutes(d.h, agentProjectGate(d)).Update},
+		"update":  {http.MethodPut, orgApplicationRoutes(d.h, agentProjectGate(d), environmentGate(d)).Update},
 	} {
 		req := httptest.NewRequest(c.method, "/api/v1/org/applications", strings.NewReader(`{}`))
 		rec := httptest.NewRecorder()

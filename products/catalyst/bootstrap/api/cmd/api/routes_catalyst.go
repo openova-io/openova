@@ -38,6 +38,6 @@ func registerSessionCatalyst(rg chi.Router, d routeDeps) {
 	// route above. A fresh browser hitting bao.<fqdn>/ has NO
 	// catalyst_session cookie, so RequireSession would 401 it before
 	// the shim ever ran (#3374 root cause).
-	rg.Post("/catalyst/v1/apps/instances", h.HandleCreateInstance)
+	rg.Post("/catalyst/v1/apps/instances", environmentGate(d).Instance(h.HandleCreateInstance))
 	rg.Get("/catalyst/v1/catalog/{blueprint}/instances", h.HandleListBlueprintInstances)
 }

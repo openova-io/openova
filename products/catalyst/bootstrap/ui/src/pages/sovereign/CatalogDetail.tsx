@@ -20,6 +20,7 @@ import type { K8sObject } from '@/widgets/architecture-graph/useK8sCacheStream'
 import { ALL_MODES, canonicalizeMode, describeMode } from '@/widgets/topology/modes'
 import { type CatalogEntryEdit } from '@/lib/commerce.api'
 import { InstancesSection } from './AppDetail/InstancesSection'
+import { mayChange, useConsoleScope } from '@/shared/lib/useConsoleScope'
 import { useCatalogAdmin } from '@/shared/lib/useCatalogAdmin'
 import { CatalogInlineField } from './CatalogInlineField'
 import { IconPicker } from './IconPicker'
@@ -148,6 +149,7 @@ export function CatalogDetail() {
   const qualifiedName = name ? `bp-${name}` : ''
   const { deploymentId } = useResolvedDeploymentId()
   const isAdmin = useCatalogAdmin()
+  const scope = useConsoleScope()
   const { theme } = useTheme()
   const qc = useQueryClient()
   // #3668 (founder item §5A) — PER-FIELD inline editing replaces the single
@@ -775,6 +777,8 @@ export function CatalogDetail() {
         <InstancesSection
           blueprint={qualifiedName}
           multiInstance={multiInstance}
+          mayInstall={mayChange(scope)}
+          onlyEnvironments={scope.applications?.all === false ? scope.applications.environments : undefined}
           notInstallableReason={
             cat.version === NO_CHART_VERSION ? NOT_INSTALLABLE_NO_CHART : undefined
           }

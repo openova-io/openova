@@ -56,6 +56,23 @@ describe('SettingsTab', () => {
     expect(screen.getByTestId('settings-tab-uninstall-btn')).toBeTruthy()
   })
 
+  it('offers a reader nothing that changes the Application', () => {
+    render(
+      withProviders(
+        <SettingsTab
+          sovereignId="dep-1"
+          applicationName="wp-prod"
+          namespace="acme"
+          initialApp={sampleApp}
+          mayChange={false}
+          disableNetwork
+        />,
+      ),
+    )
+    expect(screen.getByTestId('settings-tab-intro').textContent).toContain('Your role may read this Application')
+    expect(screen.queryAllByRole('button')).toEqual([])
+  })
+
   it('opens uninstall dialog on click', () => {
     render(
       withProviders(

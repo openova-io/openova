@@ -45,6 +45,11 @@ export interface SettingsTabProps {
    */
   orgScoped?: boolean
   /**
+   * Whether the person may change this Application (mayChange). Without it the
+   * tab shows the parameters and the version and offers no change.
+   */
+  mayChange?: boolean
+  /**
    * spec.parameters of the Application as the page's detail read answers it. The
    * status read of this tab carries none; the uninstall texts name the bound
    * managed databases from it.
@@ -83,6 +88,7 @@ export function SettingsTab({
   applicationName,
   namespace,
   orgScoped = false,
+  mayChange = true,
   parameters,
   initialApp,
   disableNetwork = false,
@@ -149,19 +155,21 @@ export function SettingsTab({
   return (
     <div className="settings-tab" data-testid="app-tab-settings-panel-content">
       <p className="mb-4 text-xs text-[var(--color-text-dim)]" data-testid="settings-tab-intro">
-        Edit parameters and Save them to the Application CR; Upgrade the Blueprint to a new
-        version (a list of available versions opens in a dialog); or Uninstall this
-        Application — the dialog will ask you to Type the application name to confirm.
+        {mayChange
+          ? 'Edit parameters and Save them to the Application CR; Upgrade the Blueprint to a new version (a list of available versions opens in a dialog); or Uninstall this Application — the dialog will ask you to Type the application name to confirm.'
+          : 'Your role may read this Application. An owner of the Organization can give you the right to change Applications in this Environment.'}
       </p>
 
       {/* Parameters editor */}
       <section className="mb-6 rounded-md border border-[var(--color-border)] bg-[var(--color-bg-2)] p-3">
         <h3 className="mb-2 text-sm font-medium text-[var(--color-text-strong)]">Parameters</h3>
-        <p className="mb-3 text-xs text-[var(--color-text-dim)]">
-          Edit values against the Blueprint's <code className="font-mono">configSchema</code>.
-          Click Save to commit the changes to the Application CR; the controller re-renders
-          the manifests. Required fields are marked.
-        </p>
+        {mayChange ? (
+          <p className="mb-3 text-xs text-[var(--color-text-dim)]">
+            Edit values against the Blueprint's <code className="font-mono">configSchema</code>.
+            Click Save to commit the changes to the Application CR; the controller re-renders
+            the manifests. Required fields are marked.
+          </p>
+        ) : null}
         {!blueprintForForm ? (
           <p className="text-xs text-[var(--color-text-dim)]" data-testid="settings-tab-no-blueprint">
             Loading Blueprint…
@@ -173,6 +181,7 @@ export function SettingsTab({
             disabled={busy}
             onSubmit={handleSaveParameters}
             submitLabel="Save"
+            readOnly={!mayChange}
           />
         )}
         {info ? (
@@ -196,70 +205,78 @@ export function SettingsTab({
 
       {/* Upgrade affordance */}
       <section className="mb-4 rounded-md border border-[var(--color-border)] bg-[var(--color-bg-2)] p-3">
-        <h3 className="mb-2 text-sm font-medium text-[var(--color-text-strong)]">Upgrade</h3>
+        <h3 className="mb-2 text-sm font-medium text-[var(--color-text-strong)]">{mayChange ? 'Upgrade' : 'Version'}</h3>
         <p className="mb-3 text-xs text-[var(--color-text-dim)]">
           Currently:{' '}
           <code className="font-mono">
             {blueprintRef?.name ?? '?'}@{blueprintRef?.version ?? '?'}
           </code>
         </p>
-        <button
-          type="button"
-          className="rounded-md border border-[var(--color-accent)] px-3 py-1.5 text-xs text-[var(--color-accent)] hover:bg-[var(--color-accent)]/10"
-          data-testid="settings-tab-upgrade-btn"
-          onClick={() => setUpgradeOpen(true)}
-          disabled={!blueprintRef?.name || !blueprintRef?.version}
-        >
-          Upgrade Blueprint…
-        </button>
+        {mayChange ? (
+          <button
+            type="button"
+            className="rounded-md border border-[var(--color-accent)] px-3 py-1.5 text-xs text-[var(--color-accent)] hover:bg-[var(--color-accent)]/10"
+            data-testid="settings-tab-upgrade-btn"
+            onClick={() => setUpgradeOpen(true)}
+            disabled={!blueprintRef?.name || !blueprintRef?.version}
+          >
+            Upgrade Blueprint…
+          </button>
+        ) : null}
       </section>
 
       {/* Danger zone */}
-      <section className="rounded-md border border-red-500/40 bg-red-500/5 p-3">
-        <h3 className="mb-2 text-sm font-medium text-red-400">Danger zone</h3>
-        <p className="mb-3 text-xs text-[var(--color-text-dim)]">
-          Uninstalling deletes the Application across every region.
-        </p>
-        <RemovalDataNotice parameters={removalParameters} testId="settings-tab-uninstall" />
-        <button
-          type="button"
-          className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/20"
-          data-testid="settings-tab-uninstall-btn"
-          onClick={() => setUninstallOpen(true)}
-        >
-          Uninstall…
-        </button>
-      </section>
+      {mayChange ? (
+        <section className="rounded-md border border-red-500/40 bg-red-500/5 p-3">
+          <h3 className="mb-2 text-sm font-medium text-red-400">Danger zone</h3>
+          <p className="mb-3 text-xs text-[var(--color-text-dim)]">
+            Uninstalling deletes the Application across every region.
+          </p>
+          <RemovalDataNotice parameters={removalParameters} testId="settings-tab-uninstall" />
+          <button
+            type="button"
+            className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/20"
+            data-testid="settings-tab-uninstall-btn"
+            onClick={() => setUninstallOpen(true)}
+          >
+            Uninstall…
+          </button>
+        </section>
+      ) : null}
 
-      <UpgradeDialog
-        open={upgradeOpen}
-        onClose={() => setUpgradeOpen(false)}
-        sovereignId={sovereignId}
-        applicationName={applicationName}
-        namespace={namespace}
-        orgScoped={orgScoped}
-        blueprintName={blueprintRef?.name ?? ''}
-        currentVersion={blueprintRef?.version ?? ''}
-        disableNetwork={disableNetwork}
-        onUpgraded={(v) => {
-          setInfo(`Upgraded to ${v}; controller is reconciling.`)
-          void qc.invalidateQueries({ queryKey: ['application-status'] })
-        }}
-      />
-      <UninstallDialog
-        open={uninstallOpen}
-        onClose={() => setUninstallOpen(false)}
-        sovereignId={sovereignId}
-        applicationName={applicationName}
-        namespace={namespace}
-        orgScoped={orgScoped}
-        parameters={removalParameters}
-        disableNetwork={disableNetwork}
-        onUninstalled={() => {
-          setInfo('Uninstalling; the controller removes it from every region, then the Application is gone.')
-          void qc.invalidateQueries({ queryKey: ['application-status'] })
-        }}
-      />
+      {mayChange ? (
+        <>
+          <UpgradeDialog
+            open={upgradeOpen}
+            onClose={() => setUpgradeOpen(false)}
+            sovereignId={sovereignId}
+            applicationName={applicationName}
+            namespace={namespace}
+            orgScoped={orgScoped}
+            blueprintName={blueprintRef?.name ?? ''}
+            currentVersion={blueprintRef?.version ?? ''}
+            disableNetwork={disableNetwork}
+            onUpgraded={(v) => {
+              setInfo(`Upgraded to ${v}; controller is reconciling.`)
+              void qc.invalidateQueries({ queryKey: ['application-status'] })
+            }}
+          />
+          <UninstallDialog
+            open={uninstallOpen}
+            onClose={() => setUninstallOpen(false)}
+            sovereignId={sovereignId}
+            applicationName={applicationName}
+            namespace={namespace}
+            orgScoped={orgScoped}
+            parameters={removalParameters}
+            disableNetwork={disableNetwork}
+            onUninstalled={() => {
+              setInfo('Uninstalling; the controller removes it from every region, then the Application is gone.')
+              void qc.invalidateQueries({ queryKey: ['application-status'] })
+            }}
+          />
+        </>
+      ) : null}
     </div>
   )
 }

@@ -21,7 +21,8 @@ import (
 // Organization: a viewer and a member of its list, and a person added through
 // the user routes. Every route refuses them, whether it is an Organization's
 // or not, on the Organization's own host and on the Sovereign's; what stays
-// open is open to anyone, and openToAnyone says why. On an Organization route
+// open is open to anyone, and openToAnyone says why, or is a preview, which the
+// contract says writes nothing. On an Organization route
 // it is the role that refuses, so an owner is past the same guard.
 func TestNoContractRouteLetsAReaderChangeAnOrganization(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "otech.example")
@@ -30,7 +31,10 @@ func TestNoContractRouteLetsAReaderChangeAnOrganization(t *testing.T) {
 		t.Fatal(err)
 	}
 	var table struct {
-		Routes []struct{ Component, Method, Path string }
+		Routes []struct {
+			Component, Method, Path string
+			WriteClass              string `yaml:"writeClass"`
+		}
 	}
 	if err := yaml.Unmarshal(data, &table); err != nil {
 		t.Fatal(err)
@@ -76,11 +80,17 @@ func TestNoContractRouteLetsAReaderChangeAnOrganization(t *testing.T) {
 		} else {
 			other++
 		}
+		preview := organizationChanges[key] == previews
+		if preview && route.WriteClass != "none" {
+			t.Errorf("%s is open to readers as a preview, and the contract says it writes: %s", key, route.WriteClass)
+		}
 		for _, person := range []string{"developer", "viewer", "added"} {
 			for _, host := range []string{acmeConsole, "console.otech.example"} {
 				w := ask(router, route.Method, path, host, person)
 				switch {
-				case ofOrganization && (w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "org-admin-required")):
+				case preview && (w.Code == http.StatusForbidden || w.Code == http.StatusUnauthorized):
+					t.Errorf("%s: %s on %s got %d %s, and a preview is open to who may read", key, person, host, w.Code, w.Body)
+				case !preview && ofOrganization && (w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "org-admin-required")):
 					t.Errorf("%s: %s on %s got %d %s, want 403 org-admin-required", key, person, host, w.Code, w.Body)
 				case !ofOrganization && openToAnyone[key] == "" && w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized:
 					t.Errorf("%s: %s on %s got %d %s, want 401 or 403", key, person, host, w.Code, w.Body)

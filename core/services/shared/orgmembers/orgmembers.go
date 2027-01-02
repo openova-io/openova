@@ -3,6 +3,7 @@
 //
 //	tenant service       POST RecordSet, RecordRemove, RecordAccept   body RecordChange
 //	                     GET  RecordRead                              answer RecordPeople
+//	                     GET  RecordEnvironments                      answer OrganizationEnvironments
 //	  -> catalyst-api    commits the record, or reads it
 //
 // The two services are two modules and import this one package, so a path, a
@@ -17,6 +18,8 @@ const (
 	RecordSetPattern    = "/api/v1/internal/organizations/{id}/members"
 	RecordRemovePattern = "/api/v1/internal/organizations/{id}/members/remove"
 	RecordAcceptPattern = "/api/v1/internal/organizations/{id}/members/accept"
+
+	RecordEnvironmentsPattern = "/api/v1/internal/organizations/{id}/environments"
 )
 
 // NoOrganization is the error code of catalyst-api's 404 for an Organization
@@ -63,6 +66,11 @@ type RecordChange struct {
 	// on which the invitation can be accepted (LastDay), and one that waits
 	// already gets a new last day.
 	Joined bool `json:"joined,omitempty"`
+	// Environments are the names of the Environments in which a person of
+	// RoleMember installs, upgrades and removes Applications; the other roles
+	// take none. They replace those of the record; nil leaves them, and a person
+	// whose record names none reads only.
+	Environments *[]string `json:"environments,omitempty"`
 }
 
 // RecordPeople is the answer of RecordRead: whom the record names.
@@ -75,6 +83,14 @@ type RecordPeople struct {
 type RecordPerson struct {
 	Email        string `json:"email"`
 	InvitedUntil string `json:"invited_until,omitempty"`
+	// Environments are those of RecordChange, as the record holds them.
+	Environments []string `json:"environments,omitempty"`
+}
+
+// OrganizationEnvironments is the answer of RecordEnvironments: the names a
+// RecordChange can give.
+type OrganizationEnvironments struct {
+	Environments []string `json:"environments"`
 }
 
 // RecordSet is the address of RecordSetPattern for the Organization slug.
@@ -86,6 +102,12 @@ func RecordSet(slug string) string {
 // Organization slug, whose id is tenantID.
 func RecordRead(slug, tenantID string) string {
 	return RecordSet(slug) + "?tenant_id=" + url.QueryEscape(tenantID)
+}
+
+// RecordEnvironments is the address of RecordEnvironmentsPattern for a GET: the
+// Environments of the Organization slug, whose id is tenantID.
+func RecordEnvironments(slug, tenantID string) string {
+	return "/api/v1/internal/organizations/" + url.PathEscape(slug) + "/environments?tenant_id=" + url.QueryEscape(tenantID)
 }
 
 // RecordRemove is the address of RecordRemovePattern for the Organization slug.

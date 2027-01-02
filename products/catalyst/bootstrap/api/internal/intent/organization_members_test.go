@@ -45,18 +45,18 @@ func TestSetOrganizationMemberWritesTheOwnerListOnce(t *testing.T) {
 			f, _, d := newTest(t)
 			ctx := context.Background()
 			putOrgFile(t, f, organization("acme"))
-			if out, err := SetOrganizationMember(ctx, d, "acme", "t-acme", " Dev@Acme.test ", role, testUser, gitwrite.ViaAPI); err != nil || out.Noop {
+			if out, err := SetOrganizationMember(ctx, d, "acme", "t-acme", " Dev@Acme.test ", role, nil, testUser, gitwrite.ViaAPI); err != nil || out.Noop {
 				t.Fatalf("add: %+v, %v", out, err)
 			}
 			wantRoster(t, f, "acme", "owner@acme.test owner", "dev@acme.test "+role)
-			if out, err := SetOrganizationMember(ctx, d, "acme", "t-acme", "DEV@acme.test", role, testUser, gitwrite.ViaAPI); err != nil || !out.Noop || len(f.Commits()) != 1 {
+			if out, err := SetOrganizationMember(ctx, d, "acme", "t-acme", "DEV@acme.test", role, nil, testUser, gitwrite.ViaAPI); err != nil || !out.Noop || len(f.Commits()) != 1 {
 				t.Fatalf("the same again: %+v, %v, %d commits; want a Noop", out, err, len(f.Commits()))
 			}
 			other := "viewer"
 			if role == "viewer" {
 				other = "admin"
 			}
-			if _, err := SetOrganizationMember(ctx, d, "acme", "t-acme", "dev@ACME.test", other, testUser, gitwrite.ViaAPI); err != nil {
+			if _, err := SetOrganizationMember(ctx, d, "acme", "t-acme", "dev@ACME.test", other, nil, testUser, gitwrite.ViaAPI); err != nil {
 				t.Fatalf("change the role: %v", err)
 			}
 			wantRoster(t, f, "acme", "owner@acme.test owner", "dev@acme.test "+other)
@@ -70,7 +70,7 @@ func TestRemoveOrganizationMemberTakesEntryAndGrantInOneCommit(t *testing.T) {
 	f, _, d := newTest(t)
 	ctx := context.Background()
 	putOrgFile(t, f, organization("acme"))
-	if _, err := SetOrganizationMember(ctx, d, "acme", "t-acme", "dev@acme.test", "developer", testUser, gitwrite.ViaAPI); err != nil {
+	if _, err := SetOrganizationMember(ctx, d, "acme", "t-acme", "dev@acme.test", "developer", nil, testUser, gitwrite.ViaAPI); err != nil {
 		t.Fatal(err)
 	}
 	org, _ := orgFileOf(t, f, "acme")
@@ -115,7 +115,7 @@ func TestOrganizationMemberRefusals(t *testing.T) {
 	ctx := context.Background()
 	putOrgFile(t, f, organization("acme"))
 	set := func(slug, email, role string) error {
-		_, err := SetOrganizationMember(ctx, d, slug, "t-"+slug, email, role, testUser, gitwrite.ViaAPI)
+		_, err := SetOrganizationMember(ctx, d, slug, "t-"+slug, email, role, nil, testUser, gitwrite.ViaAPI)
 		return err
 	}
 	remove := func(slug, email string) error {
@@ -170,7 +170,7 @@ func TestSetOrganizationMemberKeepsAChangeMadeAtTheSameMoment(t *testing.T) {
 		}
 		putOrgFile(t, f, obj)
 	}}
-	if _, err := SetOrganizationMember(context.Background(), d, "acme", "t-acme", "dev@acme.test", "viewer", testUser, gitwrite.ViaAPI); err != nil {
+	if _, err := SetOrganizationMember(context.Background(), d, "acme", "t-acme", "dev@acme.test", "viewer", nil, testUser, gitwrite.ViaAPI); err != nil {
 		t.Fatal(err)
 	}
 	wantRoster(t, f, "acme", "owner@acme.test owner", "other@acme.test admin", "dev@acme.test viewer")

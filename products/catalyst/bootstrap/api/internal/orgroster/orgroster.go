@@ -68,6 +68,9 @@ type Person struct {
 	// InvitedUntil is the last day of an invitation the person has not accepted
 	// yet (orgmembers.Ended), "" for a person who is in.
 	InvitedUntil string `json:"invitedUntil,omitempty"`
+	// Environments are the names of the Environments in which a person with the
+	// role developer changes Applications.
+	Environments []string `json:"environments,omitempty"`
 }
 
 // People returns the persons spec.owners of the Organization org lists. Its
@@ -97,15 +100,28 @@ func PeopleOf(owners []any) []Person {
 		role, _ := entry["role"].(string)
 		until, _ := entry[InvitedUntilField].(string)
 		if e = strings.TrimSpace(e); e != "" {
-			people = append(people, Person{Email: e, Role: strings.ToLower(strings.TrimSpace(role)), InvitedUntil: until})
+			people = append(people, Person{Email: e, Role: strings.ToLower(strings.TrimSpace(role)), InvitedUntil: until, Environments: environmentsOf(entry)})
 		}
 	}
 	return people
 }
 
-// InvitedUntilField is the field of an entry of spec.owners for
-// Person.InvitedUntil.
-const InvitedUntilField = "invitedUntil"
+// The fields of an entry of spec.owners for Person.InvitedUntil and
+// Person.Environments.
+const (
+	InvitedUntilField = "invitedUntil"
+	EnvironmentsField = "environments"
+)
+
+func environmentsOf(entry map[string]any) (names []string) {
+	list, _ := entry[EnvironmentsField].([]any)
+	for _, n := range list {
+		if name, _ := n.(string); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
 
 // Find returns the first entry with this address (orgname.SamePerson).
 func Find(people []Person, email string) (Person, bool) {

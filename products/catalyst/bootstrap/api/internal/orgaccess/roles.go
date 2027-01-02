@@ -23,15 +23,14 @@ const (
 //
 //	owner, admin               read and change
 //	developer, viewer, member  read
+//	developer with Environments  read, and change Applications in those
+//	                             (developer.go)
 //
 // The first four are the roles of spec.owners (the Organization CRD); the Team
 // page's Member is developer. MemberRole is a person added through the user
 // routes. Installing for a person needs admin or owner in that same record
 // (docs/contracts/model-contract.md 2.2), applications.* begins at admin
 // (docs/ARCHITECTURE.md 10.4), and the organizations service asks for the same.
-// docs/GLOSSARY.md gives a developer install rights inside specific
-// Environments only; the record names no Environment for a person, so there is
-// none in which this table could give them.
 //
 // It is the least a request needs. A route may ask for more: the settings of
 // an Organization are its owners' to change.
@@ -45,22 +44,35 @@ var roleRights = map[string]right{
 
 func rightOf(role string) right { return roleRights[strings.ToLower(strings.TrimSpace(role))] }
 
-// needs is the right a request of this method needs. Only GET, HEAD and OPTIONS
-// read; every other method is a change, also one that nobody has thought of.
-func needs(method string) right {
+// needs is the right a request needs. GET, HEAD and OPTIONS read, and so does a
+// preview, which answers what a change would do and makes none (isPreview).
+// Everything else is a change, also a method that nobody has thought of.
+func needs(method, path string) right {
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return rightRead
+	}
+	if isPreview(method, path) {
 		return rightRead
 	}
 	return rightChange
 }
 
-// RefusalOfRequest is the answer to a request of the person with email to a
-// route of the Organization of scope: that of RefusalOf, and 403 when the
-// person's role does not allow what the method does. Status 0 admits it.
-func (a Records) RefusalOfRequest(r *http.Request, scope Scope, email string) (status int, code, detail string) {
+// Admit answers a request of the person with email to a route of the
+// Organization of scope: the refusal of RefusalOf, and 403 when the person's
+// role does not allow what the request does. Status 0 admits admitted, which is
+// r, or for a developer's change r with the Environments it may act in
+// (LimitOf).
+func (a Records) Admit(r *http.Request, scope Scope, email string) (admitted *http.Request, status int, code, detail string) {
 	p, err := a.personOf(r.Context(), scope, email)
-	return a.refusal(scope, p, err, needs(r.Method))
+	needed := needs(r.Method, r.URL.Path)
+	if needed == rightChange {
+		if limit := developerLimit(p, r.Method, r.URL.Path); len(limit) > 0 {
+			return r.WithContext(withLimit(r.Context(), limit)), 0, "", ""
+		}
+	}
+	status, code, detail = a.refusal(scope, p, err, needed)
+	return r, status, code, detail
 }
 
 // refusal is the answer to a person without the right needed. A right that the

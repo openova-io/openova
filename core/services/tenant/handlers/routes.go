@@ -51,6 +51,7 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /organizations/{id}/members", h.ListMembers)
 	mux.HandleFunc("POST /organizations/{id}/members", h.InviteMember)
 	mux.HandleFunc("DELETE /organizations/{id}/members/{userId}", h.RemoveMember)
+	mux.HandleFunc("GET /organizations/{id}/environments", h.ListEnvironments)
 
 	// Authenticated — day-2 app install/uninstall.
 	mux.HandleFunc("POST /organizations/{id}/apps", h.InstallApp)

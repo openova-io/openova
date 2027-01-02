@@ -72,6 +72,7 @@ var walkedRoutes = map[string]routeWalk{
 	"GET /organizations/{id}":                               {},
 	"GET /tenant/orgs/{id}":                                 {},
 	"GET /organizations/{id}/members":                       {},
+	"GET /organizations/{id}/environments":                  {},
 	"GET /tenant/orgs/{id}/members":                         {},
 	"GET /organizations/{id}/apps/{slug}/uninstall-preview": {},
 	"GET /organizations/{id}/backing-services":              {},

@@ -40,8 +40,8 @@ func inviteUntil(entry map[string]interface{}, until string) {
 // InviteOrganizationMember is SetOrganizationMember for a person who has not
 // accepted yet: a new entry, and one that waits already, can be accepted until
 // orgmembers.LastDay. The entry of a person who is in only takes the role.
-func InviteOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email, role string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
-	return setOrganizationMember(ctx, d, slug, tenantID, email, role, orgmembers.LastDay(time.Now()), author, via)
+func InviteOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email, role string, environments *[]string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
+	return setOrganizationMember(ctx, d, slug, tenantID, email, role, orgmembers.LastDay(time.Now()), environments, author, via)
 }
 
 // AcceptOrganizationInvitation makes the invitation of the person with this
@@ -102,11 +102,11 @@ func AcceptOrganizationInvitationHere(ctx context.Context, d Deps, slug, email s
 	return err
 }
 
-// OrganizationPeople returns whom the record of Organization slug names: its
+// readRecord returns the record of Organization slug: its
 // file, or the running Organization while that has none. A record that does not
 // carry tenantID is refused with ErrNotTheOrganization, and an Organization
 // without a record is gitwrite.ErrNotFound.
-func OrganizationPeople(ctx context.Context, d Deps, slug, tenantID string) ([]orgroster.Person, error) {
+func readRecord(ctx context.Context, d Deps, slug, tenantID string) (*unstructured.Unstructured, error) {
 	if err := organizationDeps(d); err != nil {
 		return nil, err
 	}
@@ -131,9 +131,19 @@ func OrganizationPeople(ctx context.Context, d Deps, slug, tenantID string) ([]o
 	if !recordOf(record, tenantID) {
 		return nil, ErrNotTheOrganization
 	}
+	return record, nil
+}
+
+// OrganizationPeople returns whom the record of Organization slug names. Its
+// errors are those of readRecord.
+func OrganizationPeople(ctx context.Context, d Deps, slug, tenantID string) ([]orgroster.Person, error) {
+	record, err := readRecord(ctx, d, slug, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	owners, _, err := unstructured.NestedSlice(record.Object, "spec", "owners")
 	if err != nil {
-		return nil, fmt.Errorf("intent: the owner list of %s: %w", path, err)
+		return nil, fmt.Errorf("intent: the owner list of Organization %s: %w", slug, err)
 	}
 	return orgroster.PeopleOf(owners), nil
 }

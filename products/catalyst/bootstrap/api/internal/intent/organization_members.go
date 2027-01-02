@@ -50,18 +50,21 @@ func (e *MemberGrantError) Error() string {
 //
 // The person is in: an invitation that waited is accepted by it. Who still has
 // to accept is InviteOrganizationMember's.
-func SetOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email, role string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
-	return setOrganizationMember(ctx, d, slug, tenantID, email, role, "", author, via)
+func SetOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email, role string, environments *[]string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
+	return setOrganizationMember(ctx, d, slug, tenantID, email, role, "", environments, author, via)
 }
 
 // setOrganizationMember is SetOrganizationMember, and InviteOrganizationMember
 // with the last day of the invitation in until.
-func setOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email, role, until string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
+func setOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email, role, until string, environments *[]string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
 	email = ownerAddress(email)
 	if slug == "" || tenantID == "" || email == "" || role == "" || role == "owner" {
 		return Outcome{}, fmt.Errorf("%w: a member needs an Organization with its id, an e-mail and a role that is not owner", ErrInvalid)
 	}
 	if err := adoptForMembers(ctx, d, slug, tenantID); err != nil {
+		return Outcome{}, err
+	}
+	if err := checkEnvironments(ctx, d, slug, tenantID, role, environments); err != nil {
 		return Outcome{}, err
 	}
 	return changeMembers(ctx, d, slug, tenantID, email, func(owners []interface{}) ([]interface{}, error) {
@@ -88,11 +91,13 @@ func setOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email, r
 			if _, waits := m[orgroster.InvitedUntilField]; waits {
 				inviteUntil(next, until)
 			}
+			setEnvironments(next, environments)
 			out = append(out, next)
 		}
 		if !found {
 			next := map[string]interface{}{"email": email, "role": role}
 			inviteUntil(next, until)
+			setEnvironments(next, environments)
 			out = append(out, next)
 		}
 		return out, nil

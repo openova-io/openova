@@ -174,10 +174,12 @@ type teamFixture struct {
 	// people is the answer to who the record names; 0 in listing is 200.
 	people  []orgmembers.RecordPerson
 	listing int
-	answer  int
-	body    string
-	token   string
-	url     string
+	// environments is the answer to which Environments acme has, as listing says.
+	environments []string
+	answer       int
+	body         string
+	token        string
+	url          string
 }
 
 func newTeamFixture(t *testing.T) *teamFixture {
@@ -220,6 +222,14 @@ func newTeamFixture(t *testing.T) *teamFixture {
 			_ = json.NewEncoder(w).Encode(orgmembers.RecordPeople{People: f.people})
 		})
 	}
+	address, _, _ := strings.Cut(orgmembers.RecordEnvironments("acme", ""), "?")
+	mux.HandleFunc("GET "+address, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("tenant_id") != "org-a" || r.Header.Get("Authorization") != "Bearer organizations-sa-token" {
+			t.Errorf("the Environments were asked as %s by %q", r.URL, r.Header.Get("Authorization"))
+		}
+		w.WriteHeader(f.listing)
+		_ = json.NewEncoder(w).Encode(orgmembers.OrganizationEnvironments{Environments: f.environments})
+	})
 	catalystAPI := httptest.NewServer(mux)
 	t.Cleanup(catalystAPI.Close)
 	f.url, f.token = catalystAPI.URL, filepath.Join(t.TempDir(), "token")

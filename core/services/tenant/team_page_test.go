@@ -39,11 +39,13 @@ import (
 const teamPageSecret = "team-page-test-secret"
 
 // record is the people an Organization's record names, as catalyst-api keeps
-// them: the address and the role, and for an invitation its last day.
+// them: the address and the role, for an invitation its last day, and of a
+// member the Environments.
 type record struct {
 	mu     sync.Mutex
 	people map[string]string
 	until  map[string]string
+	given  map[string][]string
 }
 
 func (r *record) change(edit func(map[string]string)) {
@@ -96,7 +98,7 @@ func newTeamPage(t *testing.T) *teamPage {
 		func() (*sql.DB, error) { return sql.Open("postgres", address) }, boot.DefaultWait)
 	fatal(err)
 
-	p := &teamPage{record: &record{people: map[string]string{}, until: map[string]string{}}}
+	p := &teamPage{record: &record{people: map[string]string{}, until: map[string]string{}, given: map[string][]string{}}}
 	mux := http.NewServeMux()
 	answer := func(edit func(map[string]string, orgmembers.RecordChange)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +116,14 @@ func newTeamPage(t *testing.T) *teamPage {
 			p.record.until[c.Email] = orgmembers.LastDay(time.Now())
 		}
 		people[c.Email] = c.Role
+		if c.Environments != nil {
+			p.record.given[c.Email] = *c.Environments
+		}
 	}))
+	environments, _, _ := strings.Cut(orgmembers.RecordEnvironments("acme", ""), "?")
+	mux.HandleFunc("GET "+environments, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(orgmembers.OrganizationEnvironments{Environments: []string{"dev", "prod"}})
+	})
 	mux.HandleFunc("POST "+orgmembers.RecordRemove("acme"), answer(func(people map[string]string, c orgmembers.RecordChange) {
 		delete(people, c.Email)
 		delete(p.record.until, c.Email)
@@ -142,7 +151,7 @@ func newTeamPage(t *testing.T) *teamPage {
 		answer := orgmembers.RecordPeople{}
 		p.record.change(func(people map[string]string) {
 			for email := range people {
-				answer.People = append(answer.People, orgmembers.RecordPerson{Email: email, InvitedUntil: p.record.until[email]})
+				answer.People = append(answer.People, orgmembers.RecordPerson{Email: email, InvitedUntil: p.record.until[email], Environments: p.record.given[email]})
 			}
 		})
 		_ = json.NewEncoder(w).Encode(answer)

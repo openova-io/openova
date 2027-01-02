@@ -27,3 +27,19 @@ export function invitationNote({ state, until }: Invitation): string {
   if (state === 'open' && until) return `It can be accepted until ${dayOf(until)}.`;
   return 'The invitation is not accepted yet.';
 }
+
+/**
+ * Whether the person is offered to change the Organization. Of a role that
+ * could not be read nothing is claimed: the service judges every change itself.
+ */
+export function mayChange(org: { role?: string } | null | undefined): boolean {
+  return !org?.role || org.role === 'owner' || org.role === 'admin';
+}
+
+/** What a person with the role member may do. Nothing is claimed of Environments that could not be read. */
+export function environmentsNote(environments: string[] | undefined): string {
+  if (!environments) return '';
+  return environments.length > 0
+    ? `Installs, upgrades and removes applications in ${environments.join(', ')}. Reads everywhere else.`
+    : 'Reads only.';
+}

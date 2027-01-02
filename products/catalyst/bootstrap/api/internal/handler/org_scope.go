@@ -279,20 +279,29 @@ func answersAdmission(w http.ResponseWriter, status int, code, detail string) bo
 // (orgaccess/roles.go). Without claims there is no session gate either
 // (RequireSession without a configuration). An agent token is bound to its
 // Organization by its signature; agenttoken.Restrict says what it may change.
-func memberMayPass(h *Handler, w http.ResponseWriter, r *http.Request) bool {
+// The request it returns is the one to serve.
+func memberMayPass(h *Handler, w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
 	claims := auth.ClaimsFromContext(r.Context())
-	if claims == nil || strings.EqualFold(strings.TrimSpace(claims.Typ), "agent") ||
-		orgaccess.IsSovereignAdmin(claims) || orgaccess.IsIdentityPath(r.URL.Path) {
-		return true
+	if !askTheRecord(claims) || orgaccess.IsIdentityPath(r.URL.Path) {
+		return r, true
 	}
+	records, scope := recordsFor(h, r, claims)
+	r, status, code, detail := records.Admit(r, scope, claims.Email)
+	return r, answersAdmission(w, status, code, detail)
+}
+
+// askTheRecord: the Organization's record says what the person of claims may.
+func askTheRecord(claims *auth.Claims) bool {
+	return claims != nil && !strings.EqualFold(strings.TrimSpace(claims.Typ), "agent") && !orgaccess.IsSovereignAdmin(claims)
+}
+
+// recordsFor returns the records and the Organization of an Organization's request.
+func recordsFor(h *Handler, r *http.Request, claims *auth.Claims) (orgaccess.Records, orgaccess.Scope) {
 	records := orgAccess(h)
-	own, ok := h.resolveOrgScope(r)
-	scope := orgaccess.Scope(own)
-	if !ok {
-		scope = records.ScopeOfSession(claims)
+	if own, ok := h.resolveOrgScope(r); ok {
+		return records, orgaccess.Scope(own)
 	}
-	status, code, detail := records.RefusalOfRequest(r, scope, claims.Email)
-	return answersAdmission(w, status, code, detail)
+	return records, records.ScopeOfSession(claims)
 }
 
 // RequireSovereignAdmin guards a route that acts on any Organization.
@@ -374,7 +383,7 @@ func (h *Handler) OrgScopeGuard(next http.Handler) http.Handler {
 		// whether the person belongs to it, asked on every request so that a
 		// removed person is out at once.
 		if orgaccess.RequestIsOrgSafe(r.Method, r.URL.Path) {
-			if memberMayPass(h, w, r) {
+			if r, ok := memberMayPass(h, w, r); ok {
 				next.ServeHTTP(w, r)
 			}
 			return

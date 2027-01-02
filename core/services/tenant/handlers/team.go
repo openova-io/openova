@@ -106,7 +106,8 @@ func refusedByTheRecord(w http.ResponseWriter, refused *teamRefusal) {
 // ListMembers returns all members of an organization (membership required).
 // The owner's row of an organization that was created here holds no address:
 // the answer names the organization's own one. A row nobody has signed in with
-// carries its invitation (team_invitations.go).
+// carries its invitation (team_invitations.go), and one of the role member its
+// Environments.
 func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, ok := h.requireMembership(w, r, id); !ok {
@@ -136,6 +137,8 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Email string `json:"email"`
 		Role  string `json:"role"`
+		// Environments are those of orgmembers.RecordChange; absent leaves them.
+		Environments *[]string `json:"environments"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
@@ -160,6 +163,10 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if !orgmembers.ValidRole(body.Role) {
 		respond.Error(w, http.StatusBadRequest, "role must be admin, member, or viewer")
+		return
+	}
+	if body.Role != orgmembers.RoleMember && body.Environments != nil {
+		respond.Error(w, http.StatusBadRequest, "environments are given to the role member only")
 		return
 	}
 
@@ -211,7 +218,7 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := recordWait(r)
 	defer cancel()
-	if err := h.TeamRecord.set(ctx, tenant.Subdomain, orgmembers.RecordChange{TenantID: id, Email: email, Role: body.Role, Joined: joined}); err != nil {
+	if err := h.TeamRecord.set(ctx, tenant.Subdomain, orgmembers.RecordChange{TenantID: id, Email: email, Role: body.Role, Joined: joined, Environments: body.Environments}); err != nil {
 		slog.Error("team: the invitation did not reach the organization's record", "tenant_id", id, "error", err)
 		var refused *teamRefusal
 		if !errors.As(err, &refused) {

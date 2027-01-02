@@ -9,6 +9,7 @@
   import { refusedChange } from '../lib/refusedChange';
   import { getAppStateStore } from '../lib/stores/appState.svelte';
   import { path } from '../lib/config';
+  import { mayChange } from '../lib/team';
   import { ADDRESS_UNKNOWN, appAddress } from '../lib/orgAddress';
 
   const ACTIVE_ORG_KEY = 'org-active-org';
@@ -319,8 +320,10 @@
                 data-testid="btn-launch-app"
                 onclick={() => org && launchApp(org)}
               >Launch &rarr;</button>
-              <button class="btn btn-danger-outline" onclick={() => org && openRemoveModal(org.id)}>Remove</button>
-            {:else}
+              {#if mayChange(activeOrg)}
+                <button class="btn btn-danger-outline" onclick={() => org && openRemoveModal(org.id)}>Remove</button>
+              {/if}
+            {:else if mayChange(activeOrg)}
               <button class="btn btn-primary" onclick={() => (modal = { mode: 'add' })}>+ Install</button>
             {/if}
           </div>

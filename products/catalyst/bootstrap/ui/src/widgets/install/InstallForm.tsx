@@ -201,6 +201,8 @@ export interface InstallFormProps {
    * RJSF + configSchema plumbing.
    */
   submitLabel?: string
+  /** Show the values only: no field can be edited and there is no button. */
+  readOnly?: boolean
 }
 
 /**
@@ -216,6 +218,7 @@ export function InstallForm({
   initialFormData,
   disabled,
   submitLabel = 'Install',
+  readOnly = false,
 }: InstallFormProps) {
   const schema = useMemo(() => visibleSchema(extractConfigSchema(blueprint)), [blueprint])
   const uiSchema = useMemo(() => buildUiSchema(schema), [schema])
@@ -230,7 +233,7 @@ export function InstallForm({
         Blueprint <strong>{blueprint.name}</strong>@{blueprint.version} declares no
         configSchema — installing with default parameters.
         <div className="mt-3 flex gap-2">
-          {onPreview ? (
+          {onPreview && !readOnly ? (
             <button
               type="button"
               className="rounded-md border border-[var(--color-border)] px-3 py-1.5 text-xs hover:border-[var(--color-accent)]"
@@ -268,7 +271,7 @@ export function InstallForm({
       formData={formData}
       onChange={(e) => setFormData(e.formData as Record<string, unknown>)}
       onSubmit={(e) => onSubmit((e.formData ?? {}) as Record<string, unknown>)}
-      disabled={disabled}
+      disabled={disabled || readOnly}
     >
       <div className="mt-4 flex gap-2" data-testid="install-form-actions">
         {onPreview ? (
@@ -282,14 +285,16 @@ export function InstallForm({
             Preview
           </button>
         ) : null}
-        <button
-          type="submit"
-          className="rounded-md bg-[var(--color-accent)] px-3 py-1.5 text-xs text-[var(--color-bg)] hover:opacity-90"
-          data-testid="install-form-submit-btn"
-          disabled={disabled}
-        >
-          {submitLabel}
-        </button>
+        {readOnly ? null : (
+          <button
+            type="submit"
+            className="rounded-md bg-[var(--color-accent)] px-3 py-1.5 text-xs text-[var(--color-bg)] hover:opacity-90"
+            data-testid="install-form-submit-btn"
+            disabled={disabled}
+          >
+            {submitLabel}
+          </button>
+        )}
       </div>
     </RJSFForm>
   )

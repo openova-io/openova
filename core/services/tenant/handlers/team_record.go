@@ -125,25 +125,39 @@ func (c TeamRecord) accept(ctx context.Context, slug, tenantID, email string) er
 // people returns whom the record of the Organization slug, whose row is
 // tenantID, names.
 func (c TeamRecord) people(ctx context.Context, slug, tenantID string) ([]orgmembers.RecordPerson, error) {
+	var answer orgmembers.RecordPeople
+	err := c.read(ctx, slug, orgmembers.RecordRead(slug, tenantID), &answer)
+	return answer.People, err
+}
+
+// environments returns the names of the Environments of the Organization slug,
+// whose row is tenantID.
+func (c TeamRecord) environments(ctx context.Context, slug, tenantID string) ([]string, error) {
+	answer := orgmembers.OrganizationEnvironments{Environments: []string{}}
+	err := c.read(ctx, slug, orgmembers.RecordEnvironments(slug, tenantID), &answer)
+	return answer.Environments, err
+}
+
+// read asks for what the record of the Organization slug holds.
+func (c TeamRecord) read(ctx context.Context, slug, path string, answer any) error {
 	if slug == "" {
-		return nil, errNoName
+		return errNoName
 	}
-	status, raw, err := c.send(ctx, http.MethodGet, orgmembers.RecordRead(slug, tenantID), nil)
+	status, raw, err := c.send(ctx, http.MethodGet, path, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if status != http.StatusOK {
 		refusal := answerOf(raw)
 		if refusal.Error == orgmembers.NoOrganization || refusal.Error == orgmembers.NotThisOrganization {
-			return nil, errNotInvited // it names nobody of this Organization
+			return errNotInvited // it names nobody of this Organization
 		}
-		return nil, fmt.Errorf("catalyst-api answered %d %s", status, refusal.code())
+		return fmt.Errorf("catalyst-api answered %d %s", status, refusal.code())
 	}
-	var answer orgmembers.RecordPeople
-	if err := json.Unmarshal(raw, &answer); err != nil {
-		return nil, errors.New("catalyst-api answered no list of people")
+	if json.Unmarshal(raw, answer) != nil {
+		return errors.New("catalyst-api answered 200 without what was asked")
 	}
-	return answer.People, nil
+	return nil
 }
 
 // answerOf reads the answer to a change. A body that is not JSON is an answer

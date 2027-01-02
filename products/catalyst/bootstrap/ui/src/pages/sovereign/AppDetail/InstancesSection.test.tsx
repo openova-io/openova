@@ -135,14 +135,14 @@ function json(body: unknown, status = 200) {
   return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(body) } as unknown as Response)
 }
 
-function renderSection() {
+function renderSection(props: Partial<React.ComponentProps<typeof InstancesSection>> = {}) {
   const rootRoute = createRootRoute({ component: () => <Outlet /> })
   // Mount under a deploymentId-bearing route so useResolvedDeploymentId
   // resolves from the URL (no /sovereign/self round-trip needed for the id).
   const route = createRoute({
     getParentRoute: () => rootRoute,
     path: '/provision/$deploymentId/catalog/$blueprintName',
-    component: () => <InstancesSection blueprint="bp-wordpress" />,
+    component: () => <InstancesSection blueprint="bp-wordpress" {...props} />,
   })
   const appRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -172,6 +172,28 @@ beforeEach(() => installFetch())
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+})
+
+describe('who is offered an installation (ACC-671)', () => {
+  it('a reader sees the list and no button', async () => {
+    renderSection({ mayInstall: false })
+    await screen.findByTestId('sov-instances-empty')
+    expect(screen.queryByTestId('btn-new-instance')).toBeNull()
+    expect(screen.queryByTestId('btn-new-instance-empty')).toBeNull()
+  })
+
+  it('a developer chooses among his Environments alone', async () => {
+    const given = globalThis.fetch
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      /\/refs\/organizations\/acme\/environments/.test(String(input))
+        ? json({ environments: ['dev', 'prod'].map((t) => ({ name: `acme-${t}`, envType: t, organizationRef: 'acme' })) })
+        : given(input, init)) as typeof fetch
+    renderSection({ onlyEnvironments: ['acme-dev'] })
+    fireEvent.click(await screen.findByTestId('btn-new-instance'))
+    const env = (await screen.findByTestId('select-instance-environment')) as HTMLSelectElement
+    await waitFor(() => expect(env.querySelector('option[value="acme-dev"]')).toBeTruthy())
+    expect(env.querySelector('option[value="acme-prod"]')).toBeNull()
+  })
 })
 
 describe('NewInstanceDialog — dropdowns (#3600)', () => {

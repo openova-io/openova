@@ -2524,6 +2524,29 @@ stand at once in the Organization's record (`spec.owners`, `invitedUntil`), whic
 | The page says "The invitation is not accepted yet" without a day | The record could not be read, or the invitation is older than the last day | Open the page again; if the day stays away, "Invite again" |
 | The sign-in answers that the invitation could not be accepted just now | The record could not be written at that moment; nothing was given | Sign in again; if it stays, read the log of `tenant` and of the API for the Organization's id |
 
+#### What each role may change
+
+| Person in the Organization's record | Reads | Changes |
+|---|---|---|
+| owner, admin | everything of the Organization | everything of the Organization; who belongs to it is theirs alone |
+| developer with `environments` | everything of the Organization | installs, upgrades and removes Applications in the named Environments, nothing else |
+| developer without `environments`, viewer, a person added through `/api/v1/org/users` | everything of the Organization | nothing. A preview, which changes nothing, is open to them |
+
+An owner or an administrator names the Environments on the Team page, when inviting a developer or by inviting the same
+person again. The record names them beside the role (`spec.owners[].environments`), and the API reads the record for each
+change, so a right that is taken away is gone with the next request. An invitation that names none leaves the Environments
+of a developer as they are; another role takes them away.
+
+| Answer | Meaning | Do |
+|---|---|---|
+| 403 `org-admin-required` | The role only reads, or the route is no Application route | An owner gives the role admin, or names an Environment for the developer |
+| 403 `outside-environment` | The Application, or one that a new Application would use, is in another Environment or is the platform's | An owner adds that Environment to the person |
+| 400 `environment-required` | The developer has several Environments and the install names none | Name one in the request |
+| 422 `invalid-environment` on an invitation | The Organization has no Environment of that name | Choose from the list on the Team page |
+
+An Environment that is deleted stays named in the record. It gives nothing while it is gone, and counts again when an
+Environment of the same name is made: take it off the person first if that is not wanted.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
@@ -4211,7 +4234,7 @@ From here on, the Sovereign runs autonomously. Sovereign-admins use the Catalyst
 - Monitoring the Sovereign's own observability stack
 - Reviewing audit logs
 
-Everyday Application installs and configurations are done by `org-admins` and `org-developers` within their Organizations — see [`DOD.md`](DOD.md).
+Everyday Application installs and configurations are done by `org-admins` within their Organizations, and by `org-developers` within the Environments an owner gave them (§2.54) — see [`DOD.md`](DOD.md).
 
 ### 9.7 Multi-region topology
 

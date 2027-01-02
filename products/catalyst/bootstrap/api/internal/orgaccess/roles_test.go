@@ -28,8 +28,23 @@ func TestNeeds(t *testing.T) {
 		http.MethodPost: rightChange, http.MethodPut: rightChange, http.MethodPatch: rightChange, http.MethodDelete: rightChange,
 		http.MethodTrace: rightChange, "PURGE": rightChange, "get": rightChange, "": rightChange,
 	} {
-		if got := needs(method); got != want {
+		if got := needs(method, "/api/v1/org/applications/shop"); got != want {
 			t.Errorf("needs(%q) = %d, want %d", method, got, want)
+		}
+	}
+	for request, want := range map[string]right{
+		"POST /api/v1/org/applications/shop/upgrade/preview":      rightRead,
+		"POST /api/v1/org/applications/shop/topology/preview":     rightRead,
+		"PUT /api/v1/org/applications/shop/upgrade/preview":       rightChange,
+		"POST /api/v1/org/applications//upgrade/preview":          rightChange,
+		"POST /api/v1/org/applications/shop/upgrade/preview/more": rightChange,
+		"POST /api/v1/org/applications/shop/backup/preview":       rightChange,
+		"POST /api/v1/org/applications/shop/upgrade":              rightChange,
+		"POST /api/v1/org/users/shop/upgrade/preview":             rightChange,
+	} {
+		method, path, _ := strings.Cut(request, " ")
+		if got := needs(method, path); got != want {
+			t.Errorf("needs(%s) = %d, want %d", request, got, want)
 		}
 	}
 }

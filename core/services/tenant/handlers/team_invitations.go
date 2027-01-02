@@ -104,11 +104,14 @@ const (
 	invitationUnknown = "unknown"
 )
 
-// memberWithInvitation is a row of the list. Invitation is absent for a person
-// who is in.
+// memberWithInvitation is a row of the list with what the record adds to it.
+// Invitation is absent for a person who is in.
 type memberWithInvitation struct {
 	store.Member
 	Invitation *invitation `json:"invitation,omitempty"`
+	// Environments are those in which a person of the role member changes
+	// Applications: none are an empty list. Absent, the record did not answer.
+	Environments *[]string `json:"environments,omitempty"`
 }
 
 type invitation struct {
@@ -117,27 +120,31 @@ type invitation struct {
 	Until string `json:"until,omitempty"`
 }
 
-// withInvitations adds to each row that waits what the record says of it. The
-// list does not wait for a record that is away.
+// withInvitations adds to each row what the record says of it: of one that
+// waits its invitation, of a member the Environments. The list does not wait
+// for a record that is away.
 func (h *Handler) withInvitations(ctx context.Context, tenant *store.Tenant, members []store.Member) []memberWithInvitation {
 	views := make([]memberWithInvitation, len(members))
-	waiting := false
+	ofTheRecord := false
 	for i, m := range members {
 		views[i].Member = m
-		waiting = waiting || m.UserID == ""
+		ofTheRecord = ofTheRecord || m.UserID == "" || m.Role == orgmembers.RoleMember
 	}
-	if !waiting {
+	if !ofTheRecord {
 		return views
 	}
 	ctx, cancel := context.WithTimeout(ctx, peopleTimeout)
 	defer cancel()
 	people, err := h.TeamRecord.people(ctx, tenant.Subdomain, tenant.ID)
 	if err != nil {
-		slog.Warn("team: the list cannot say until when an invitation stands", "tenant_id", tenant.ID, "error", err)
+		slog.Warn("team: the list cannot say what the record holds of its people", "tenant_id", tenant.ID, "error", err)
 	}
 	for i, m := range members {
 		if m.UserID == "" {
 			views[i].Invitation = invitationIn(people, err != nil, m.Email)
+		}
+		if m.Role == orgmembers.RoleMember && err == nil {
+			views[i].Environments = environmentsIn(people, m.Email)
 		}
 	}
 	return views
@@ -160,6 +167,18 @@ func invitationIn(people []orgmembers.RecordPerson, away bool, email string) *in
 		return &invitation{State: invitationOpen, Until: p.InvitedUntil}
 	}
 	return &invitation{State: invitationIncomplete}
+}
+
+// environmentsIn is never nil, and its list never null.
+func environmentsIn(people []orgmembers.RecordPerson, email string) *[]string {
+	given := []string{}
+	for _, p := range people {
+		if orgname.SamePerson(p.Email, email) {
+			given = append(given, p.Environments...)
+			break
+		}
+	}
+	return &given
 }
 
 // claim is what became of the invitations of a person who signed in.

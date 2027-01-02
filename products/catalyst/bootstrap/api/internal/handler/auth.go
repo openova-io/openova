@@ -1211,6 +1211,8 @@ type whoamiResponse struct {
 	// omitempty so the Sovereign-admin whoami shape is byte-unchanged.
 	OrgScoped bool   `json:"orgScoped,omitempty"`
 	Org       string `json:"org,omitempty"`
+	// Applications is absent where the record does not decide or cannot be read.
+	Applications *orgaccess.ApplicationsRight `json:"applications,omitempty"`
 	// RealmAccess is a pointer so `omitempty` actually drops the key when
 	// the operator's session carries no RBAC claims. A struct value would
 	// always serialize as `{}` regardless of omitempty (Go encoding/json
@@ -1322,6 +1324,10 @@ func (h *Handler) HandleWhoami(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.Tier = orgScopedTier
 		resp.RealmAccess = &whoamiRealmAccess{Roles: []string{orgScopedRealmRole}}
+	}
+	if resp.OrgScoped && askTheRecord(claims) {
+		records, scope := recordsFor(h, r, claims)
+		resp.Applications = records.ApplicationsOf(r.Context(), scope, claims.Email)
 	}
 
 	// Sovereign-context enrichment — same precedence as HandleSovereignSelf

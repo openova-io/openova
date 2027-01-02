@@ -756,6 +756,10 @@ func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
 	paid := h.paidOf(r.Context(), unpaidOf(tenants, userID))
 	for i := range views {
 		views[i].PaidNotInstalled = views[i].PaidNotInstalled || paid[views[i].ID]
+		// A role that cannot be read stays out: the routes judge it themselves.
+		if views[i].Role, err = h.teamStore().GetMemberRole(r.Context(), views[i].ID, userID); err != nil {
+			slog.Warn("ListOrgs: the role of the person could not be read", "tenant_id", views[i].ID, "error", err)
+		}
 	}
 	respond.OK(w, views)
 }
@@ -774,6 +778,9 @@ type tenantWithConsoleHost struct {
 	// PaidNotInstalled: its order is paid and it is not installed yet. Of an
 	// order whose launch has not arrived only ListOrgs says it, to its owner.
 	PaidNotInstalled bool `json:"paid_not_installed,omitempty"`
+	// Role is the caller's in the Organization, by which the console offers a
+	// change only to who may make it (ACC-671). Only ListOrgs says it.
+	Role string `json:"role,omitempty"`
 	// Message says when a new Organization starts.
 	Message string `json:"message,omitempty"`
 }

@@ -143,7 +143,7 @@ func (a Records) ownersOf(ctx context.Context, scope Scope) (people []orgroster.
 // RefusalOf is the answer to a person who may not enter the Organization of
 // scope: 403 when it does not list them with a role of roleRights, 503 when its
 // record could not be read. Status 0 admits them; what they may do there is
-// RefusalOfRequest's. The caller has the person's sign-in: an invitation that
+// Admit's. The caller has the person's sign-in: an invitation that
 // waited is accepted here.
 func (a Records) RefusalOf(ctx context.Context, scope Scope, email string) (status int, code, detail string) {
 	p, err := a.personOf(ctx, scope, email)

@@ -145,10 +145,13 @@ export const logoutAll = () =>
 export const getMyOrgs = () => request<Org[]>('/organizations');
 export const getOrg = (id: string) => request<Org>(`/organizations/${id}`);
 export const getMembers = (orgId: string) => request<Member[]>(`/organizations/${orgId}/members`);
-export const inviteMember = (orgId: string, email: string, role: string) =>
-  request<Member>(`/organizations/${orgId}/members`, { method: 'POST', body: JSON.stringify({ email, role }) });
+/** `environments` replaces the Environments of a member; left out, the person keeps those of the record. */
+export const inviteMember = (orgId: string, email: string, role: string, environments?: string[]) =>
+  request<Member>(`/organizations/${orgId}/members`, { method: 'POST', body: JSON.stringify({ email, role, environments }) });
 export const removeMember = (orgId: string, memberId: string) =>
   request<{ status: string }>(`/organizations/${orgId}/members/${encodeURIComponent(memberId)}`, { method: 'DELETE' });
+export const getEnvironments = (orgId: string) =>
+  request<{ environments: string[] }>(`/organizations/${orgId}/environments`).then((answer) => answer.environments ?? []);
 export const updateOrg = (orgId: string, patch: { name?: string }) =>
   request<Org>(`/organizations/${orgId}`, { method: 'PUT', body: JSON.stringify(patch) });
 export const deleteOrg = (orgId: string) =>
@@ -410,10 +413,14 @@ export interface Org {
   pending_order?: { order_id: string; package_sku?: string; ordered_at?: string };
   /** Why, in words for the User; read only beside the status "deletion_failed". */
   status_message?: string;
+  /** The role of the signed-in person in it; absent when it could not be read. */
+  role?: string;
 }
 export interface Member { id: string; user_id: string; email: string; role: string; joined_at: string;
   /** Only while nobody has signed in with the address yet. */
   invitation?: Invitation;
+  /** Of a person with the role member: where the person changes Applications. Absent when it could not be read. */
+  environments?: string[];
 }
 export interface Domain { id: string; type: 'subdomain' | 'byod'; domain: string; tld: string; subdomain: string; dns_status: string; }
 export interface CreditEntry {

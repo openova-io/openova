@@ -41,6 +41,10 @@ var memberRoles = map[string]string{
 // whose grant would replace one that is not of this team answers 409
 // "access-recorded-elsewhere" (intent.MemberGrantError).
 //
+// "environments" names the Environments in which a member changes Applications;
+// without the field the record keeps them. One that is not the Organization's,
+// or one for another role, answers 422 "invalid-environment".
+//
 // tenant_id is the id of the Organization on which the organizations service
 // checked the asking person's right, and the name in the address is no proof
 // of it: a record that carries another id or none, and the platform's own
@@ -48,9 +52,9 @@ var memberRoles = map[string]string{
 func (rt *Route) HandleSetMember(w http.ResponseWriter, r *http.Request) {
 	rt.changeMember(w, r, func(d intent.Deps, slug string, req orgmembers.RecordChange) (intent.Outcome, error) {
 		if !req.Joined {
-			return intent.InviteOrganizationMember(r.Context(), d, slug, req.TenantID, req.Email, memberRoles[req.Role], gitwrite.Identity{}, gitwrite.ViaEvent)
+			return intent.InviteOrganizationMember(r.Context(), d, slug, req.TenantID, req.Email, memberRoles[req.Role], req.Environments, gitwrite.Identity{}, gitwrite.ViaEvent)
 		}
-		return intent.SetOrganizationMember(r.Context(), d, slug, req.TenantID, req.Email, memberRoles[req.Role], gitwrite.Identity{}, gitwrite.ViaEvent)
+		return intent.SetOrganizationMember(r.Context(), d, slug, req.TenantID, req.Email, memberRoles[req.Role], req.Environments, gitwrite.Identity{}, gitwrite.ViaEvent)
 	}, func(req orgmembers.RecordChange) string {
 		if memberRoles[req.Role] == "" {
 			return fmt.Sprintf("the role %q is not admin, member or viewer", req.Role)
@@ -95,8 +99,8 @@ func (rt *Route) HandleAcceptMember(w http.ResponseWriter, r *http.Request) {
 
 // onlyAnAddress refuses a body that says more than whom it is about.
 func onlyAnAddress(req orgmembers.RecordChange) string {
-	if req.Role != "" || req.Joined {
-		return "this change takes an address alone, no role"
+	if req.Role != "" || req.Joined || req.Environments != nil {
+		return "this change takes an address alone, no role and no Environment"
 	}
 	return ""
 }
@@ -125,9 +129,33 @@ func (rt *Route) HandleListMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := orgmembers.RecordPeople{People: make([]orgmembers.RecordPerson, 0, len(people))}
 	for _, p := range people {
-		answer.People = append(answer.People, orgmembers.RecordPerson{Email: p.Email, InvitedUntil: p.InvitedUntil})
+		answer.People = append(answer.People, orgmembers.RecordPerson{Email: p.Email, InvitedUntil: p.InvitedUntil, Environments: p.Environments})
 	}
 	writeJSON(w, http.StatusOK, answer)
+}
+
+// HandleListEnvironments answers the names of the Organization's Environments,
+// from which the Team page lets an owner choose:
+//
+//	GET /api/v1/internal/organizations/{id}/environments?tenant_id=...
+//
+// Its callers and refusals are those of HandleListMembers.
+func (rt *Route) HandleListEnvironments(w http.ResponseWriter, r *http.Request) {
+	slug, ok := rt.team(w, r, http.MethodGet)
+	if !ok {
+		return
+	}
+	d, err := intent.OrganizationsReady(r.Context(), rt.orgs)
+	if err != nil {
+		intent.WriteRefusal(w, err)
+		return
+	}
+	names, err := intent.OrganizationEnvironments(r.Context(), d, slug, r.URL.Query().Get("tenant_id"))
+	if err != nil {
+		refuseMember(w, slug, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, orgmembers.OrganizationEnvironments{Environments: names})
 }
 
 // team admits the organizations service and returns the name of the
@@ -196,7 +224,10 @@ func (rt *Route) changeMember(w http.ResponseWriter, r *http.Request, change fun
 // refuseMember answers what the record of Organization slug refuses.
 func refuseMember(w http.ResponseWriter, slug string, err error) {
 	var grant *intent.MemberGrantError
+	var environment *intent.EnvironmentError
 	switch {
+	case errors.As(err, &environment):
+		refuse(w, http.StatusUnprocessableEntity, "invalid-environment", environment.Detail+"; nothing was committed")
 	case errors.As(err, &grant):
 		refuse(w, http.StatusConflict, "access-recorded-elsewhere", grant.Detail)
 	case errors.Is(err, gitwrite.ErrNotFound):

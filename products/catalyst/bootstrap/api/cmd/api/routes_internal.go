@@ -183,6 +183,7 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// ACC-666: an invitation has a last day. The record names it to the Team
 	// page, and the first sign-in of the invited person accepts it.
 	r.Get("/api/v1/internal/organizations/{id}/members", d.orgIntake.HandleListMembers)
+	r.Get("/api/v1/internal/organizations/{id}/environments", d.orgIntake.HandleListEnvironments)
 	r.Post("/api/v1/internal/organizations/{id}/members/accept", d.orgIntake.HandleAcceptMember)
 	// CTL-207: the deletion of an Organization when its tenant is deleted.
 	r.Delete("/api/v1/internal/organizations/{id}", d.orgIntake.HandleDelete)
