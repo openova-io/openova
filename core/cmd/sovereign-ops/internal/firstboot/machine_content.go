@@ -2,6 +2,7 @@ package firstboot
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -83,6 +84,9 @@ func (m *machine) content(ctx context.Context, layer io.Reader, want, sum string
 	if err := checkSums(got.sums, m.text(contentSums)); err != nil {
 		return nil, fmt.Errorf("the node content: %w", err)
 	}
+	if got.arch == "" {
+		return nil, errors.New("the node content does not name the processor kind it is for (" + contentArch + "), so it is not used")
+	}
 	if v := strings.TrimSpace(string(got.version)); v != want {
 		return nil, fmt.Errorf("the node content is %q, not %q", v, want)
 	}
@@ -92,10 +96,11 @@ func (m *machine) content(ctx context.Context, layer io.Reader, want, sum string
 	return []string{contentReady + ": " + want}, nil
 }
 
-// unpacked are the sums of the files of a layer and its version file, which is
-// not on the machine yet.
+// unpacked are the sums of the files of a layer, the processor kind it is for
+// and its version file, which is not on the machine yet.
 type unpacked struct {
 	sums    map[string]string
+	arch    string
 	version []byte
 }
 
@@ -131,6 +136,21 @@ func (m *machine) unpack(ctx context.Context, in io.Reader) (unpacked, error) {
 			}
 			s := sha256.Sum256(got.version)
 			got.sums[p] = hex.EncodeToString(s[:])
+			continue
+		case p == contentArch:
+			// The artifact's layer is in the order of the names, so this file comes
+			// before the programs and none of another kind is laid.
+			data, err := io.ReadAll(io.LimitReader(tr, sumsLimit))
+			if err != nil {
+				return got, err
+			}
+			got.arch = strings.TrimSpace(string(data))
+			if err := wrongArch(got.arch, m.arch); err != nil {
+				return got, err
+			}
+			if got.sums[p], err = m.lay(p, bytes.NewReader(data), 0o644); err != nil {
+				return got, err
+			}
 			continue
 		}
 		if got.sums[p], err = m.lay(p, tr, h.FileInfo().Mode().Perm()&0o755); err != nil {

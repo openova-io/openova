@@ -10,7 +10,8 @@
 # archive's version file is unpacked under a temporary name, every installed
 # file and that temporary file are checked against the node content's own
 # manifest (usr/local/share/node-content/SHA256SUMS, inside the signed
-# archive), the version it names must be the one asked, the disk is
+# archive), the processor kind and the version it names must be this machine's
+# and the one asked, the disk is
 # generalized, and only then is the temporary file synced and renamed to the
 # mark (a rename is atomic) and the directory synced. The mark is then put in
 # the content location as node-content/<version>/<this machine's id>.built
@@ -35,6 +36,7 @@ runcmd:
   - [cp, /usr/local/share/node-content/SHA256SUMS, /var/tmp/node-content/SHA256SUMS]
   - [sed, -i, -e, "s, etc/node-content/version$, etc/node-content/version.partial,", /var/tmp/node-content/SHA256SUMS]
   - [env, --chdir=/, sha256sum, --check, --strict, --quiet, /var/tmp/node-content/SHA256SUMS]
+  - dpkg --print-architecture | grep --quiet --line-regexp --fixed-strings --file=/etc/node-content/architecture
   - [grep, --quiet, --line-regexp, --fixed-strings, "${content_version}", /etc/node-content/version.partial]
   - [rm, -rf, /var/tmp/node-content]
   - [cloud-init, clean, --logs]

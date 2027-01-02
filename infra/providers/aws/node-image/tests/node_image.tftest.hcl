@@ -120,13 +120,14 @@ run "build_is_encrypted_closed_and_generic" {
       ["[sha256sum, --check, --strict, /var/tmp/node-content/content.sha256]", "[tar, \"--transform=s,etc/node-content/version$,etc/node-content/version.partial,\", -xzf, /var/tmp/node-content/content.tar.gz, -C, /]"],
       ["[tar, \"--transform=s,etc/node-content/version$,etc/node-content/version.partial,\", -xzf, /var/tmp/node-content/content.tar.gz, -C, /]", "[sed, -i, -e, \"s, etc/node-content/version$, etc/node-content/version.partial,\", /var/tmp/node-content/SHA256SUMS]"],
       ["[sed, -i, -e, \"s, etc/node-content/version$, etc/node-content/version.partial,\", /var/tmp/node-content/SHA256SUMS]", "[env, --chdir=/, sha256sum, --check, --strict, --quiet, /var/tmp/node-content/SHA256SUMS]"],
-      ["[env, --chdir=/, sha256sum, --check, --strict, --quiet, /var/tmp/node-content/SHA256SUMS]", "[grep, --quiet, --line-regexp, --fixed-strings, \"${var.content_version}\", /etc/node-content/version.partial]"],
+      ["[env, --chdir=/, sha256sum, --check, --strict, --quiet, /var/tmp/node-content/SHA256SUMS]", "dpkg --print-architecture | grep --quiet --line-regexp --fixed-strings --file=/etc/node-content/architecture"],
+      ["dpkg --print-architecture | grep --quiet --line-regexp --fixed-strings --file=/etc/node-content/architecture", "[grep, --quiet, --line-regexp, --fixed-strings, \"${var.content_version}\", /etc/node-content/version.partial]"],
       ["[grep, --quiet, --line-regexp, --fixed-strings, \"${var.content_version}\", /etc/node-content/version.partial]", "[cloud-init, clean, --logs]"],
       ["[cloud-init, clean, --logs]", "[find, /etc/ssh, -name, \"ssh_host_*\", -delete]"],
       ["[find, /etc/ssh, -name, \"ssh_host_*\", -delete]", "[sync, /etc/node-content/version.partial]"],
       ] : index([for l in split("\n", split("runcmd:\n", local.build_user_data)[1]) : trimprefix(l, "  - ") if l != ""], pair[0]) < index([for l in split("\n", split("runcmd:\n", local.build_user_data)[1]) : trimprefix(l, "  - ") if l != ""], pair[1])
     ]) && strcontains(local.build_user_data, "${var.content_sha256}  /var/tmp/node-content/content.tar.gz") && !strcontains(local.build_user_data, "sh, -c") && !strcontains(local.build_user_data, "encoding:") && !strcontains(lower(local.build_user_data), lower(var.content_image))
-    error_message = "Before its mark the build does not fetch the content, check its digest, install it, check every installed file against the content's manifest and the version asked, and generalize the disk, in that order; or it uses an inline shell line, an encoded block, or names the content registry."
+    error_message = "Before its mark the build does not fetch the content, check its digest, install it, check every installed file against the content's manifest, the processor kind and the version asked, and generalize the disk, in that order; or it uses an inline shell line, an encoded block, or names the content registry."
   }
   assert {
     condition = length([for s in concat(
@@ -169,6 +170,43 @@ run "a_manifest_not_of_the_signed_digest_is_refused" {
 
   variables {
     content_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  }
+
+  expect_failures = [terraform_data.content_verified]
+}
+
+# The artifact of two processor kinds: content_digest is its index, and the
+# manifest file must be the one the index names for the build machine's kind.
+run "an_index_that_names_the_manifest_is_taken" {
+  command = plan
+
+  variables {
+    content_index_path = "tests/index.fixture.json"
+    content_digest     = "sha256:99c396af807fe48505c94fc3fcabaef27d251b2b51773cf9c95d6917d30ead95"
+  }
+
+  assert {
+    condition     = length(terraform_data.content_verified) == 1 && terraform_data.content_verified[0].triggers_replace[0] == var.content_digest
+    error_message = "The signature is not verified for the digest of the index."
+  }
+}
+
+run "an_index_not_of_the_signed_digest_is_refused" {
+  command = plan
+
+  variables {
+    content_index_path = "tests/index.fixture.json"
+  }
+
+  expect_failures = [terraform_data.content_verified]
+}
+
+run "the_manifest_of_the_other_kind_is_refused" {
+  command = plan
+
+  variables {
+    content_index_path = "tests/index-other-kind.fixture.json"
+    content_digest     = "sha256:2e229e14972aa9050e86c01a8761270f4537c41ec9e858930ca46c88c5f46127"
   }
 
   expect_failures = [terraform_data.content_verified]

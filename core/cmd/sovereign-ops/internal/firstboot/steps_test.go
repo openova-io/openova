@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -148,6 +149,7 @@ func newTestBoot(t *testing.T, logURL string, change func(Values)) (*boot, *fake
 	}
 	put(t, root, defaultValues, string(data))
 	put(t, root, contentVersion, "v1\n")
+	put(t, root, contentArch, runtime.GOARCH+"\n")
 	put(t, root, k3sKubeconfig, nodeKubeconfig)
 	put(t, root, nodeLog, "boot log line\n")
 	put(t, root, etcdBackup, etcdFile)
@@ -160,7 +162,7 @@ func newTestBoot(t *testing.T, logURL string, change func(Values)) (*boot, *fake
 	f := &fakeRunner{fail: map[string]int{}}
 	var log bytes.Buffer
 	b := &boot{root: root, values: filepath.Join(root, defaultValues), r: f, log: &log,
-		sleep: func(context.Context, time.Duration) error { return nil }, self: "/usr/local/bin/sovereign-ops",
+		sleep: func(context.Context, time.Duration) error { return nil }, self: "/usr/local/bin/sovereign-ops", arch: runtime.GOARCH,
 		hostname: func() (string, error) { return "cp-test", nil }}
 	return b, f, &log
 }

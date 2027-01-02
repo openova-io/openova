@@ -191,8 +191,10 @@ resource "aws_s3_bucket_policy" "content" {
 # .github/workflows/build-node-content.yaml signs the artifact with on main
 # (through .github/actions/sign-and-attest); tests/node_image.tftest.hcl
 # fails when the copy differs. The preconditions bind the archive to the
-# signed digest, as release-publish (layer) binds a layer: the manifest file
-# is the signed digest, it has exactly one layer, and that layer is the
+# signed digest, as release-publish (layer) binds a layer: the index file is
+# the signed digest and names the manifest file for the processor of the build
+# machine (an artifact of one kind has no index: its manifest file is the
+# signed digest), the manifest has exactly one layer, and that layer is the
 # archive whose sha256 the build machine checks. A missing cosign, a
 # signature that does not verify or a file that is not the signed one stops
 # the stage before the upload, and the build machine, which needs the upload,
@@ -209,8 +211,15 @@ resource "terraform_data" "content_verified" {
 
   lifecycle {
     precondition {
-      condition     = filesha256(var.content_manifest_path) == trimprefix(var.content_digest, "sha256:")
-      error_message = "The manifest file is not the artifact of content_digest, the digest whose signature is verified."
+      condition     = filesha256(var.content_index_path != "" ? var.content_index_path : var.content_manifest_path) == trimprefix(var.content_digest, "sha256:")
+      error_message = "The index file (or, without one, the manifest file) is not the artifact of content_digest, the digest whose signature is verified."
+    }
+    precondition {
+      condition = var.content_index_path == "" || try(
+        [for m in jsondecode(file(var.content_index_path)).manifests : m.digest if m.platform.os == "linux" && m.platform.architecture == "amd64"],
+        []
+      ) == ["sha256:${filesha256(var.content_manifest_path)}"]
+      error_message = "The manifest file is not the one that the index names for linux/amd64, the processor of the build machine."
     }
     precondition {
       condition     = length(try(jsondecode(file(var.content_manifest_path)).layers, [])) == 1

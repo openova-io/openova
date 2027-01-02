@@ -1,1 +1,52 @@
-[]
+[
+  {
+    "image": "ghcr.io/openova-io/openova/node-content",
+    "package": "stdlib",
+    "version": "v1.26.11",
+    "repair": "1.26.12, 1.27.5",
+    "accepted": "2027-01-02",
+    "until": "2027-01-31",
+    "by": "hatiyildiz",
+    "reason": "Helm 3.22.2 is the newest release of its line, and its authors build it with this version. The entry goes when a newer Helm release is pinned in infra/node-content."
+  },
+  {
+    "image": "ghcr.io/openova-io/openova/node-content",
+    "package": "golang.org/x/net",
+    "version": "v0.60.0",
+    "repair": "0.62.0",
+    "accepted": "2027-01-02",
+    "until": "2027-01-31",
+    "by": "hatiyildiz",
+    "reason": "Helm 3.22.2 is the newest release of its line, and its authors build it with this version. The entry goes when a newer Helm release is pinned in infra/node-content."
+  },
+  {
+    "image": "ghcr.io/openova-io/openova/node-content",
+    "package": "golang.org/x/net",
+    "version": "v0.60.0",
+    "repair": "0.64.0",
+    "accepted": "2027-01-02",
+    "until": "2027-01-31",
+    "by": "hatiyildiz",
+    "reason": "Helm 3.22.2 is the newest release of its line, and its authors build it with this version. The entry goes when a newer Helm release is pinned in infra/node-content."
+  },
+  {
+    "image": "ghcr.io/openova-io/openova/node-content",
+    "package": "stdlib",
+    "version": "v1.26.10",
+    "repair": "1.26.12, 1.27.5",
+    "accepted": "2027-01-02",
+    "until": "2027-01-31",
+    "by": "hatiyildiz",
+    "reason": "K3s 1.35.10 is built with this version. K3s is a kernel component and is raised in a release of its own. The entry goes when a newer K3s is pinned in infra/node-content."
+  },
+  {
+    "image": "ghcr.io/openova-io/openova/node-content",
+    "package": "github.com/klauspost/compress",
+    "version": "v1.20.0",
+    "repair": "1.20.2",
+    "accepted": "2027-01-02",
+    "until": "2027-01-31",
+    "by": "hatiyildiz",
+    "reason": "K3s 1.35.10 is built with this version. K3s is a kernel component and is raised in a release of its own. The entry goes when a newer K3s is pinned in infra/node-content."
+  }
+]

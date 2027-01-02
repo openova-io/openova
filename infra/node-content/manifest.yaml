@@ -3,19 +3,29 @@
 #
 # The artifact is an OCI image (FROM scratch) whose file tree is laid onto the root of the
 # build VM when the node disk image is captured. It is built by
-# .github/workflows/build-node-content.yaml from infra/node-content/Containerfile.
+# .github/workflows/build-node-content.yaml from infra/node-content/Containerfile. One
+# digest names it for both processor kinds, linux/amd64 and linux/arm64: each has its own
+# tree, and /etc/node-content/architecture in the tree names the kind it is for. What lays
+# the content on a machine, or builds a node image of it, refuses another kind by that name.
+# A cloud machine that carries the tree of the other kind cannot start the programs in it:
+# neither the first-boot program nor K3s runs there.
 #
 # Every input below is pinned by its sha256 checksum. The Containerfile carries the same URLs
 # and checksums (the build verifies each download with sha256sum -c); the workflow fails when
 # a URL, a checksum, the content version, the fetch image or the builder image here differs
-# from the Containerfile. Nine inputs are pinned: the seven files below by sha256 and two
-# images by digest (the fetch image and the program's builder image). The program is not an
-# input: it is built from this tree.
+# from the Containerfile. The files below are pinned by sha256 and two images by digest (the
+# fetch image and the program's builder image). The program is not an input: it is built from
+# this tree.
+#
+# A file that is one and the same on every processor kind has its url and sha256 directly. A
+# file that is not names both kinds, amd64 and arm64, each with the sum its authors publish
+# for it. A file for one kind alone fails the test TestTheNodeContentIsPinnedForBothKinds
+# (core/cmd/sovereign-ops/internal/firstboot).
 #
 # One k3s version per artifact: the one a Sovereign installs today (the providers' k3s_version
 # default). A new k3s version is a new content version and a new artifact. So is a first-boot
 # program that a pack calls in a new way: the last number rises.
-contentVersion: v1.35.10-k3s1-8
+contentVersion: v1.35.10-k3s1-9
 k3sVersion: v1.35.10+k3s1
 
 # The image the build downloads and verifies the inputs in. A build tool only: nothing of it
@@ -24,21 +34,34 @@ fetchImage: docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084
 
 inputs:
   - name: k3s
-    url: https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s
-    sha256: 5cd49f0faca5b2ea4355d4761e7b1445b8aa05cd50e612fd9c370551db49e5e2
     path: /usr/local/bin/k3s
+    amd64:
+      url: https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s
+      sha256: 5cd49f0faca5b2ea4355d4761e7b1445b8aa05cd50e612fd9c370551db49e5e2
+    arm64:
+      url: https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-arm64
+      sha256: 0c780ef4b6275bd27c77ed64a647fa1d859b1bd60597ad420f3243c261e5ffb6
   - name: k3s-airgap-images
-    url: https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-airgap-images-amd64.tar.zst
-    sha256: c10a9f07c357cfc41488f29c15872621ac8664c9864b3d1148a10155c9a1c2ff
-    path: /var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst
+    amd64:
+      url: https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-airgap-images-amd64.tar.zst
+      sha256: c10a9f07c357cfc41488f29c15872621ac8664c9864b3d1148a10155c9a1c2ff
+      path: /var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst
+    arm64:
+      url: https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-airgap-images-arm64.tar.zst
+      sha256: 60236f6ff33231eab0572af562d70d2e55a815f9bdb5a13a827d7f7840d6ea54
+      path: /var/lib/rancher/k3s/agent/images/k3s-airgap-images-arm64.tar.zst
   - name: k3s-install-script
     url: https://raw.githubusercontent.com/k3s-io/k3s/v1.35.10%2Bk3s1/install.sh
     sha256: 8598e002e61d658fed7b7542fc6d2c66d8da6eae69e088830105d2ee1ffb6d91
     path: /usr/local/share/node-content/k3s-install.sh
   - name: helm
-    url: https://get.helm.sh/helm-v3.18.4-linux-amd64.tar.gz
-    sha256: f8180838c23d7c7d797b208861fecb591d9ce1690d8704ed1e4cb8e2add966c1
     path: /usr/local/bin/helm
+    amd64:
+      url: https://get.helm.sh/helm-v3.22.2-linux-amd64.tar.gz
+      sha256: ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd
+    arm64:
+      url: https://get.helm.sh/helm-v3.22.2-linux-arm64.tar.gz
+      sha256: 1206981b10ab2ec836a94c9b9041712baf465d58bf89841d57366d4e04c80e7d
   - name: cilium-chart
     url: https://helm.cilium.io/cilium-1.20.4.tgz
     sha256: 505abff8385811df1a949776fc42e9f10697989a332acc86d6e8933efcb855ed
@@ -60,7 +83,7 @@ inputs:
 # the artifact follows the program.
 program:
   source: core/cmd/sovereign-ops
-  builderImage: docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb
+  builderImage: docker.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef
   path: /usr/local/bin/sovereign-ops
   # The first content version whose program reads its first-boot document from an object
   # (sovereign-ops firstboot run --document). A pack that boots a node that way refuses an
@@ -113,3 +136,4 @@ capturePackages:
 artifact:
   image: ghcr.io/openova-io/openova/node-content
   versionFile: /etc/node-content/version
+  architectureFile: /etc/node-content/architecture

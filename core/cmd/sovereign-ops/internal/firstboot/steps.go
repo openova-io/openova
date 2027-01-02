@@ -27,9 +27,11 @@ const (
 	runDir         = stateDir + "/run"
 	defaultValues  = stateDir + "/values.json"
 	contentVersion = "/etc/node-content/version"
-	k3sKubeconfig  = "/etc/rancher/k3s/k3s.yaml"
-	catalystDir    = "/var/lib/catalyst"
-	nodeLog        = "/var/log/cloud-init-output.log"
+	// contentArch names the processor kind the content was built for.
+	contentArch   = "/etc/node-content/architecture"
+	k3sKubeconfig = "/etc/rancher/k3s/k3s.yaml"
+	catalystDir   = "/var/lib/catalyst"
+	nodeLog       = "/var/log/cloud-init-output.log"
 	// failMarkDir holds the marks of a failed or completed first boot when
 	// user data names no mark command: today's path on disk, a constant of
 	// the program, so the new form of user data leaves fail_mark_cmd out.
@@ -46,6 +48,7 @@ type boot struct {
 	log    io.Writer
 	sleep  func(context.Context, time.Duration) error
 	self   string // this program, started again for the work that outlives the boot
+	arch   string // the machine's processor kind, as Go names it
 	before func(step string) error
 	// hostname names this node; its etcd snapshots go to a folder of that
 	// name, and the post-back compares it with the
@@ -106,17 +109,30 @@ func (b *boot) logf(format string, a ...any) {
 }
 
 // checkContent refuses a node whose image carries another content version
-// than the values were written for, before any step changes anything.
+// than the values were written for, or the content of another processor kind,
+// before any step changes anything.
 func (b *boot) checkContent(want string) error {
-	data, err := os.ReadFile(b.path(contentVersion)) // #nosec G304 -- the image's content version file
-	have := strings.TrimSpace(string(data))
-	if err != nil {
-		have = "missing"
+	if have := b.contentMark(contentVersion); have != want {
+		return fmt.Errorf("node-content mismatch: image=%s want=%s", have, want)
 	}
-	if have == want {
+	return wrongArch(b.contentMark(contentArch), b.arch)
+}
+
+// contentMark is the one word of a mark of the content, or that it is missing.
+func (b *boot) contentMark(file string) string {
+	data, err := os.ReadFile(b.path(file)) // #nosec G304 -- a mark of the image's content
+	if err != nil {
+		return "missing"
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// wrongArch refuses content that was built for have on a machine that is arch.
+func wrongArch(have, arch string) error {
+	if have == arch {
 		return nil
 	}
-	return fmt.Errorf("node-content mismatch: image=%s want=%s", have, want)
+	return fmt.Errorf("node-content architecture mismatch: the content is for %s and this machine is %s, so K3s is not started: give the machine the node content for %s", have, arch, arch)
 }
 
 // runSteps runs every step not marked done, in order.

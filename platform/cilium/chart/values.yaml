@@ -712,23 +712,21 @@ catalystOverlay:
     image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.30.0"
 
   # The Coraza filter file on every edge node (templates/coraza-filter.yaml):
-  # coraza-proxy-wasm 0.6.0 (Coraza 3.3.3, Core Rule Set 4.14.0), the file
-  # /plugin.wasm of its image, placed at
+  # coraza-proxy-wasm 0.6.0 (Coraza 3.3.3, Core Rule Set 4.14.0), which the
+  # placer image carries (core/cmd/sovereign-ops/Containerfile), placed at
   # <hostPath>/coraza-proxy-wasm-<version>.wasm only when its SHA-256 is
   # sha256. cilium-envoy mounts hostPath read-only (cilium.envoy
   # .extraHostPathMounts, the same path). No front listener is written here.
   corazaFilter:
     enabled: true
     version: "0.6.0"
-    # ghcr.io/corazawaf/coraza-proxy-wasm:0.6.0 through the registry mirror,
-    # by the digest of its image index (one linux/amd64 image).
-    image: "harbor.openova.io/proxy-ghcr/corazawaf/coraza-proxy-wasm@sha256:d66f944831428ea27039207fa4019bea55f9ea0a876d7b0dc8cc7c9e385fa4b1"
-    # SHA-256 of /plugin.wasm in that image, 18565738 bytes: the module of the
-    # coraza-proxy-wasm 0.6.0 release.
+    # SHA-256 of the module of the coraza-proxy-wasm 0.6.0 release, 18565738
+    # bytes. Version and SHA-256 are those of the placer image's Containerfile.
     sha256: "f36e710529167482df820b790981230092da098d26d21aebb16f1d9c8c4e26d5"
     hostPath: /var/lib/openova/coraza-filter
-    # The program that places the file. The sovereign-ops build moves this tag
-    # with its other pins.
+    # The image that carries the file and the program that places it, built for
+    # linux/amd64 and linux/arm64. The sovereign-ops build moves this tag with its
+    # other pins.
     placer:
       repository: "ghcr.io/openova-io/openova/sovereign-ops"
       tag: "a502bd8"  # sovereign-ops pin

@@ -24,14 +24,19 @@
 #
 # Both stages use the base of alpine 3.20.10, the last release of 3.20, pinned by its digest.
 # bash, python3 and curl come from the Alpine archive of that release. kubectl is the release
-# binary of dl.k8s.io; the fetch stage stops when its SHA-256 is not the published one,
-# https://dl.k8s.io/release/v1.35.10/bin/linux/amd64/kubectl.sha256.
+# binary of dl.k8s.io for the processor of the image; the fetch stage stops when its SHA-256 is
+# not the published one, https://dl.k8s.io/release/v1.35.10/bin/linux/<amd64 or arm64>/kubectl.sha256.
 
 # ---------- Stage 1: kubectl, checked against its published SHA-256 ----------
 FROM docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc AS fetch
-RUN apk add --no-cache curl \
-    && curl -fsSL --retry 3 -o /kubectl https://dl.k8s.io/release/v1.35.10/bin/linux/amd64/kubectl \
-    && echo "c49a28f1f4efc4d475ed05f47f2ce8e563bf7bef69ed77fe1b924ea6d83b6327  /kubectl" | sha256sum -c - \
+RUN case "$(apk --print-arch)" in \
+      x86_64) arch=amd64 sum=c49a28f1f4efc4d475ed05f47f2ce8e563bf7bef69ed77fe1b924ea6d83b6327 ;; \
+      aarch64) arch=arm64 sum=283f1be6a46b3695b625e25030106b8ffe18bd0d3a900f5b65c259ca407f04f5 ;; \
+      *) echo "no kubectl is pinned for $(apk --print-arch)" >&2; exit 1 ;; \
+    esac \
+    && apk add --no-cache curl \
+    && curl -fsSL --retry 3 -o /kubectl "https://dl.k8s.io/release/v1.35.10/bin/linux/${arch}/kubectl" \
+    && echo "${sum}  /kubectl" | sha256sum -c - \
     && chmod 0755 /kubectl
 
 # ---------- Stage 2: the runtime ----------

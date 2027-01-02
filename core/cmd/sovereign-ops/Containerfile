@@ -8,6 +8,14 @@
 # files together), and provider-identity, which credential-install of
 # ownership-pivot runs in mode minted (SOV-420).
 #
+# It also carries one data file, the Coraza filter of the edge, a WebAssembly
+# module that is the same on every processor. Its authors publish it in an
+# image for linux/amd64 alone, so the DaemonSet coraza-filter of bp-cilium
+# places it from this image, which is built for both (INF-643). Version and
+# SHA-256 are those of catalystOverlay.corazaFilter in
+# platform/cilium/chart/values.yaml: change both files together
+# (platform/cilium/chart/tests/coraza-filter.sh compares them).
+#
 # One image index serves linux/amd64 and linux/arm64. The compilers run on the
 # build machine's own platform and compile for the one being built; TARGETARCH
 # has no default, because a default wins over the platform being built.
@@ -75,12 +83,31 @@ RUN apk add --no-cache ca-certificates curl tar \
     && install -D -m 0755 /tmp/tofu /out/tofu \
     && /out/tofu version
 
+FROM --platform=$BUILDPLATFORM docker.io/library/alpine:3.20 AS coraza
+ARG CORAZA_FILTER_VERSION=0.6.0
+ARG CORAZA_FILTER_SHA256=f36e710529167482df820b790981230092da098d26d21aebb16f1d9c8c4e26d5
+ARG CORAZA_FILTER_ZIP_SHA256=cca4e3c75cf6b2e615907f936a1b6dcd0955250e0fb7d3b1c2ecef807d84603c
+ARG CORAZA_FILTER_LICENSE_SHA256=c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+RUN apk add --no-cache ca-certificates curl \
+    && f="coraza-proxy-wasm-${CORAZA_FILTER_VERSION}" \
+    && curl -fsSL --retry 3 -o /tmp/filter.zip \
+        "https://github.com/corazawaf/coraza-proxy-wasm/releases/download/${CORAZA_FILTER_VERSION}/${f}.zip" \
+    && curl -fsSL --retry 3 -o /tmp/LICENSE \
+        "https://raw.githubusercontent.com/corazawaf/coraza-proxy-wasm/${CORAZA_FILTER_VERSION}/LICENSE" \
+    && echo "${CORAZA_FILTER_ZIP_SHA256}  /tmp/filter.zip" | sha256sum -c - \
+    && echo "${CORAZA_FILTER_LICENSE_SHA256}  /tmp/LICENSE" | sha256sum -c - \
+    && unzip -q /tmp/filter.zip coraza-proxy-wasm.wasm -d /tmp \
+    && echo "${CORAZA_FILTER_SHA256}  /tmp/coraza-proxy-wasm.wasm" | sha256sum -c - \
+    && install -D -m 0444 /tmp/coraza-proxy-wasm.wasm "/out/${f}.wasm" \
+    && install -m 0444 /tmp/LICENSE "/out/${f}.LICENSE"
+
 FROM docker.io/library/alpine:3.20
 RUN apk add --no-cache ca-certificates git helm cosign \
     && git --version && helm version --short && cosign version
 COPY --from=tofu /out/tofu /usr/local/bin/tofu
 COPY --from=build /out/sovereign-ops /usr/local/bin/sovereign-ops
 COPY --from=identity /out/provider-identity /usr/local/bin/provider-identity
+COPY --from=coraza /out/ /usr/local/share/coraza/
 # UID 65534 is nobody; the numeric form satisfies runAsNonRoot.
 USER 65534:65534
 ENTRYPOINT ["/usr/local/bin/sovereign-ops"]

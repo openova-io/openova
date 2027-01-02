@@ -83,7 +83,13 @@ variable "content_digest" {
 
 variable "content_manifest_path" {
   type        = string
-  description = "Local path of the artifact's manifest, as the registry served it for content_digest: it names the archive as the only layer."
+  description = "Local path of the manifest of the artifact for amd64, as the registry served it: it names the archive as the only layer."
+}
+
+variable "content_index_path" {
+  type        = string
+  description = "Local path of the artifact's index, as the registry served it for content_digest: it names the manifest of content_manifest_path for linux/amd64. Empty for an artifact of one processor kind, whose manifest is content_digest itself."
+  default     = ""
 }
 
 variable "base_image_id" {

@@ -2,6 +2,10 @@
 # first boot fetches nothing (infra/node-content/manifest.yaml holds the pinned inputs,
 # infra/node-content/Containerfile the assembly).
 #
+# The artifact is one image index with the content for amd64 and the content for arm64. Both are
+# assembled on the machine of the run: the fetch stage only downloads and copies, and the
+# program is cross-compiled, so nothing is emulated.
+#
 # Every run builds the artifact TWICE from nothing (no cache) and compares the two digests: a
 # difference fails the run, so an input or a build step that is not reproducible is caught
 # before anything is published. The first-boot program is built from the tree of the run
@@ -62,7 +66,7 @@ jobs:
   build:
     name: Build twice, compare, publish on main
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: write
@@ -70,7 +74,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # The manifest and the Containerfile carry the same values: every input URL and sha256,
+      # The manifest and the Containerfile carry the same values: every URL and sha256 of an
+      # input (of a file for each processor kind, where an input has one),
       # the content version, the fetch image and the program's source and builder image. A
       # value in one and not in the other fails here, before a build.
       - name: Check the manifest and the Containerfile agree
@@ -80,22 +85,26 @@ jobs:
           c=infra/node-content/Containerfile
           fail=0
           inputs="$(grep -c '^  - name: ' "$m")"
+          files="$(grep -cE '^ {4,}url: ' "$m")"
           values=0
-          for v in $(grep -E '^    (url|sha256): ' "$m" | sed -E 's/^    (url|sha256): //'); do
+          for v in $(grep -E '^ {4,}(url|sha256): ' "$m" | sed -E 's/^ +(url|sha256): //'); do
             values=$((values + 1))
             if ! grep -qF -- "$v" "$c"; then
               echo "::error file=$c::$v is in $m and not in $c"
               fail=1
             fi
           done
-          if [ "$values" != $((inputs * 2)) ]; then
-            echo "::error file=$m::$inputs inputs but $values url and sha256 values"
+          # An input has one file, or one for amd64 and one for arm64; the test
+          # TestTheNodeContentIsPinnedForBothKinds says which inputs need the two.
+          kinds="$(grep -cE '^    (amd64|arm64):$' "$m" || true)"
+          if [ "$values" != $((files * 2)) ] || [ "$files" != $((inputs + kinds / 2)) ]; then
+            echo "::error file=$m::$inputs inputs and $kinds files of one kind, but $files urls and $values url and sha256 values"
             fail=1
           fi
           wgets="$(grep -c 'wget -q -O ' "$c")"
-          sums="$(grep -cE '^      [0-9a-f]{64} ' "$c")"
-          if [ "$wgets" != "$inputs" ] || [ "$sums" != "$inputs" ]; then
-            echo "::error file=$c::$inputs inputs in $m, $wgets downloads and $sums checksums in $c"
+          sums="$(grep -cE '^ {6,}[0-9a-f]{64} ' "$c")"
+          if [ "$wgets" != "$files" ] || [ "$sums" != "$files" ]; then
+            echo "::error file=$c::$files files in $m, $wgets downloads and $sums checksums in $c"
             fail=1
           fi
           version="$(sed -n -E 's/^contentVersion: //p' "$m")"
@@ -104,11 +113,13 @@ jobs:
           builder="$(sed -n -E '/^program:/,/^[a-z]/s/^  builderImage: //p' "$m")"
           grep -qF "echo ${version} > /out/etc/node-content/version" "$c" || { echo "::error file=$c::content version ${version} is not the version file"; fail=1; }
           grep -qF "org.opencontainers.image.version=\"${version}\"" "$c" || { echo "::error file=$c::content version ${version} is not the version label"; fail=1; }
-          grep -qx "FROM ${fetch} AS assemble" "$c" || { echo "::error file=$c::the fetch image is not ${fetch}"; fail=1; }
+          mark="$(sed -n -E 's/^  architectureFile: //p' "$m")"
+          grep -qF "echo \"\${TARGETARCH}\" > /out${mark:-/the mark of the manifest};" "$c" || { echo "::error file=$c::the processor kind is not written to ${mark:-the architectureFile of the manifest}"; fail=1; }
+          grep -qx "FROM --platform=\$BUILDPLATFORM ${fetch} AS assemble" "$c" || { echo "::error file=$c::the fetch image is not ${fetch}"; fail=1; }
           for image in "${fetch}" "${builder}"; do
             grep -qE '@sha256:[0-9a-f]{64}$' <<< "${image}" || { echo "::error file=$m::${image:-an image} is not pinned by digest"; fail=1; }
           done
-          grep -qx "FROM ${builder} AS program" "$c" || { echo "::error file=$c::the program's builder image is not ${builder}"; fail=1; }
+          grep -qx "FROM --platform=\$BUILDPLATFORM ${builder} AS program" "$c" || { echo "::error file=$c::the program's builder image is not ${builder}"; fail=1; }
           grep -qx "WORKDIR /src/${source}" "$c" || { echo "::error file=$c::the program is not built from ${source}"; fail=1; }
           test -f "${source}/go.mod" || { echo "::error file=$m::${source:-the program source} has no go.mod in this tree"; fail=1; }
           grep -qx "  image: ${IMAGE}" "$m" || { echo "::error file=$m::the artifact image is not ${IMAGE}"; fail=1; }
@@ -129,7 +140,7 @@ jobs:
           done < <(sed -n -E '/^firstbootDefaults:/,/^[a-z]/{/^  sources:/,/^  [a-z]/s/^    - //p}' "$m")
           test "$n" -gt 0 || { echo "::error file=$m::firstbootDefaults lists no sources"; fail=1; }
           test "$fail" = 0
-          echo "manifest and Containerfile agree: ${inputs} inputs, content ${version}, program built from ${source} in ${builder}"
+          echo "manifest and Containerfile agree: ${inputs} inputs in ${files} files, content ${version}, program built from ${source} in ${builder}"
 
       - name: Compute short SHA
         id: vars
@@ -157,7 +168,7 @@ jobs:
           set -euo pipefail
           build() {
             start="$(date +%s)"
-            docker buildx build --no-cache --pull --platform linux/amd64 \
+            docker buildx build --no-cache --pull --platform linux/amd64,linux/arm64 \
               --provenance=false --sbom=false \
               --file infra/node-content/Containerfile \
               --output "type=image,name=${IMAGE}:${TAG},push=$2,oci-mediatypes=true,rewrite-timestamp=true" \
@@ -181,17 +192,34 @@ jobs:
       # The artifact's defaults file holds exactly the constants of the parent, with the
       # values of the tree of the run: the program the artifact carries checks the file the
       # artifact carries against this checkout. The build reads public sources only.
+      # The content for arm64 carries the same defaults, its own mark, and programs for its
+      # own processor: the machine field of the ELF header is 62 for amd64 and 183 for arm64.
       - name: Check the artifact's defaults against the repository
         run: |
           set -euo pipefail
-          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
             --file infra/node-content/Containerfile \
             --output "type=local,dest=${RUNNER_TEMP}/content" \
             "${GITHUB_WORKSPACE}"
-          "${RUNNER_TEMP}/content/usr/local/bin/sovereign-ops" firstboot defaults \
-            --repo "${GITHUB_WORKSPACE}" \
-            --check "${RUNNER_TEMP}/content/etc/node-content/firstboot-defaults.json"
-          (cd "${RUNNER_TEMP}/content" && sha256sum -c --quiet usr/local/share/node-content/SHA256SUMS)
+          own="$(dpkg --print-architecture)"
+          for kind in amd64:62 arm64:183; do
+            arch="${kind%:*}" machine="${kind#*:}"
+            content="${RUNNER_TEMP}/content/linux_${arch}"
+            "${RUNNER_TEMP}/content/linux_${own}/usr/local/bin/sovereign-ops" firstboot defaults \
+              --repo "${GITHUB_WORKSPACE}" \
+              --check "${content}/etc/node-content/firstboot-defaults.json"
+            (cd "${content}" && sha256sum -c --quiet usr/local/share/node-content/SHA256SUMS)
+            test "$(cat "${content}/etc/node-content/architecture")" = "${arch}"
+            n=0
+            for f in "${content}"/usr/local/bin/*; do
+              if [ "$(head -c 4 "$f" | od -An -tx1 | tr -d ' ')" != 7f454c46 ]; then continue; fi
+              n=$((n + 1))
+              got="$(od -An -tu2 -j18 -N2 "$f" | tr -d ' ')"
+              test "${got}" = "${machine}" || { echo "::error::${f##*/} in the content for ${arch} is for the ELF machine ${got}"; exit 1; }
+            done
+            test "$n" -ge 3 || { echo "::error::only ${n} programs in the content for ${arch}"; exit 1; }
+            echo "the content for ${arch}: its defaults, sums and mark, and ${n} programs for its processor"
+          done
 
       - name: Sign and attest the artifact
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -199,6 +227,7 @@ jobs:
         with:
           ref: ${{ env.IMAGE }}
           digest: ${{ steps.build.outputs.digest }}
+          platforms: linux/amd64,linux/arm64
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
 

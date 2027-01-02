@@ -43,9 +43,11 @@
 // node artifacts. Each
 // reference is resolved to a digest at the registry it is published on, never
 // at a pull-through project of the parent (package imageorigin): one that
-// cannot be fails the build, and all such are named. An image that a DaemonSet of the
-// kit runs is built for linux/amd64 and linux/arm64, else it fails the build too
-// (nodeplatforms.go). An image of release.OnDemand
+// cannot be fails the build, and all such are named. Every image that the kit
+// installs is built for linux/amd64 and linux/arm64, else it fails the build too,
+// save those that nodeplatforms.go names with their reason; when its registry does
+// not tell, an image of a DaemonSet fails the build and any other is a note.
+// An image of release.OnDemand
 // is listed with its origin and size and is fetched there alone. An OpenTofu provider package is
 // asked for at the origin the cutover copies it from, by its listed digest, and
 // holds a zip for linux/amd64 and linux/arm64, or its pack's list says why not
@@ -133,7 +135,7 @@ const usage = "usage: release-build --commit <sha> --version <V> [--channel stab
 // Main runs release-build with the registries, helm and git of this machine.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	rs := newResolver()
-	return mainWith(ctx, args, stderr, deps{resolve: rs.Resolve, fetch: helmPull("helm"), render: helmTemplate("helm"), download: rs.Download, platforms: readPlatforms})
+	return mainWith(ctx, args, stderr, deps{resolve: rs.Resolve, fetch: helmPull("helm"), render: helmTemplate("helm"), download: rs.Download, platforms: readPlatforms()})
 }
 
 // mainWith parses the flags, extracts the commit and runs the build with d.
@@ -326,7 +328,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	sort.Strings(keys)
 	var arts []release.Artifact
 	images := append([]found(nil), kit.images...)
-	onNodes := append([]found(nil), kit.onNodes...)
+	onNodes, installed := slices.Clone(kit.onNodes), slices.Clone(kit.images)
 	for n, key := range keys {
 		j := jobs[key]
 		j.later = m.below(v["REGISTRY_PATH_RELEASE"])
@@ -366,7 +368,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		}
 		images = append(images, found...)
 		if len(j.slots) > 0 {
-			onNodes = append(onNodes, j.onNodes...)
+			onNodes, installed = append(onNodes, j.onNodes...), append(installed, found...)
 		}
 	}
 	arts, problems = resolveAll(ctx, d, m, joined(images), m.path, release.KindImage, arts, problems)
@@ -376,8 +378,8 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		return nil, err
 	}
 	tofu := askTofuOrigin(ctx, d, packages)
-	lacking, notes := judgePlatforms(ctx, d, m, onNodes)
-	notes = append(notes, tofu.notes...)
+	judged := judgePlatforms(ctx, d, m, onNodes, installed)
+	notes := append(judged.notes, tofu.notes...)
 	var refused []string
 	if len(problems) > 0 {
 		sort.Strings(problems)
@@ -386,9 +388,9 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if bad := append(tofu.absent, tofu.unread...); len(bad) > 0 {
 		refused = append(refused, fmt.Sprintf("%d faults of the listed OpenTofu provider packages at their origin:\n  %s", len(bad), strings.Join(bad, "\n  ")))
 	}
-	if len(lacking) > 0 {
+	if lacking := append(judged.lacking, judged.unread...); len(lacking) > 0 {
 		sort.Strings(lacking)
-		refused = append(refused, fmt.Sprintf("%d images of the DaemonSets would keep a node of the kit from Ready, which runs %s:\n  %s",
+		refused = append(refused, fmt.Sprintf("%d images of the kit do not run on every machine, which may be %s:\n  %s",
 			len(lacking), strings.Join(nodePlatforms, " or "), strings.Join(lacking, "\n  ")))
 	}
 	if len(refused) > 0 {

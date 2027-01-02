@@ -243,6 +243,12 @@ accepted:
     path: products/catalyst/bootstrap/api/internal/meshagents/meshagents.go
     reason: not changed in 30 days; owed (read by
       products/catalyst/chart/tests/mesh-agent-status-rbac.sh:40)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: core/cmd/sovereign-ops/Containerfile
+    reason: platform/cilium/chart/tests/coraza-filter.sh reads which filter the
+      image carries, for a change of the chart; a change of the Containerfile
+      starts build-sovereign-ops.yaml, whose Go test
+      TestTheFilterComesFromAnImageOfThisRepository compares the same lines
   - workflow: .github/workflows/check-guard-selftests.yaml
     path: scripts/check-sibling-chart-builds.py
     reason: not changed in 30 days; owed (read by

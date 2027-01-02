@@ -1,7 +1,7 @@
 // Package fileplace is the subcommand file-place: it places one file at a
 // path on the node, and only a file whose SHA-256 is the pinned one.
 //
-//	sovereign-ops file-place --from /plugin.wasm --sha256 <hex> --to /host/dir/filter.wasm [--every 1h]
+//	sovereign-ops file-place --from /usr/local/share/coraza/filter.wasm --sha256 <hex> --to /host/dir/filter.wasm [--every 1h]
 //	sovereign-ops file-place --self --to /shared/sovereign-ops
 //
 // The source is hashed before anything is written: a source of another
