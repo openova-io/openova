@@ -499,6 +499,12 @@ type Request struct {
 	// entry (RefuseServerOnlyCredentials).
 	CredentialsByProvider map[string]map[string]string `json:"credentialsByProvider,omitempty"`
 
+	// CloudAccounts names, by provider, the account of the parent that the
+	// installation is created in (CLD-603, operator_accounts.go). A provider
+	// without an entry uses the account without a name. It is a name, never a
+	// key, and stays in the record: the retry, the wipe and the cleaner read it.
+	CloudAccounts map[string]string `json:"cloudAccounts,omitempty"`
+
 	// Legacy singular fields. When Regions is non-empty Validate()
 	// derives these from Regions[0] so writeTfvars()'s single-region
 	// apply path keeps working unchanged. When Regions is empty the
@@ -1467,7 +1473,8 @@ func (r *Request) providerSpec() providers.ProvisionSpec {
 			AccessKey: r.ObjectStorageAccessKey,
 			SecretKey: r.ObjectStorageSecretKey,
 		},
-		DNSEdgeOnly: r.DNSEdgeOnly,
+		DNSEdgeOnly:   r.DNSEdgeOnly,
+		SharedConsole: !consoleIsolationEnabled(*r),
 	}
 	for i, rs := range regions {
 		role := "secondary"
@@ -1517,7 +1524,8 @@ var ServerOnlyCredentialKeys = []string{"access_key", "secret_key", "project_id"
 // when an entry of CredentialsByProvider does. The create handler calls it on
 // the decoded body before it stamps anything, so a body never chooses the
 // keys, or the region and with it the endpoints, that the operator's
-// credentials are used against.
+// credentials are used against. The accounts that the body names are checked
+// with it (refuseNamedAccounts).
 func RefuseServerOnlyCredentials(r *Request) *providers.FieldError {
 	const serverOnly = "server-only: set from the operator's configuration, never from a request"
 	for _, key := range ServerOnlyCredentialKeys {
@@ -1532,7 +1540,7 @@ func RefuseServerOnlyCredentials(r *Request) *providers.FieldError {
 			}
 		}
 	}
-	return nil
+	return refuseNamedAccounts(r)
 }
 
 // RedactedMarker is the value a stored deployment record holds in place of
@@ -2373,10 +2381,6 @@ func CloudCredentialsDir() string {
 // SetCloudCredentialsDir sets the directory CloudCredentialsDir returns.
 func SetCloudCredentialsDir(dir string) { cloudCredentialsDir.Store(&dir) }
 
-// credentialFile is the name of one operator credential file:
-// cloud-credential.<provider>.<key>.
-var credentialFile = regexp.MustCompile(`^cloud-credential\.([a-z0-9-]+)\.([a-z0-9_]+)$`)
-
 // credentialsDirFlag is the flag.Value of --cloud-credentials-dir; its zero
 // value prints "", so flag.PrintDefaults shows the default.
 type credentialsDirFlag struct{ registered bool }
@@ -2409,42 +2413,17 @@ func RegisterFlags(set *flag.FlagSet) {
 // none. A file with the prefix but not of that form, or unreadable, is an
 // error that names it; so is a file of a key of CloudCallKeys, which only the
 // installation document sets (it is not read). The other files are still read.
+// The files of a named account (operator_accounts.go) are read and checked too
+// and are not among the answer: who names no account never gets one of them.
 func ReadOperatorCredentials(dir string) (map[string]map[string]string, error) {
+	all, err := readOperatorFiles(dir)
 	out := map[string]map[string]string{}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return out, nil
-	}
-	if err != nil {
-		return out, fmt.Errorf("operator credentials: %w", err)
-	}
-	var errs []error
-	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), "cloud-credential.") {
-			continue
-		}
-		name := credentialFile.FindStringSubmatch(e.Name())
-		if name == nil {
-			errs = append(errs, fmt.Errorf("operator credentials: file %s is not named cloud-credential.<provider>.<key>", e.Name()))
-			continue
-		}
-		if slices.Contains(CloudCallKeys, name[2]) {
-			errs = append(errs, fmt.Errorf("operator credentials: file %s is refused: %s is set from the installation document, never from a file", e.Name(), name[2]))
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, e.Name())) //nolint:gosec // a file of the operator's own credential directory
-		if err != nil {
-			errs = append(errs, fmt.Errorf("operator credentials: %w", err))
-			continue
-		}
-		if value := strings.TrimSpace(string(data)); value != "" {
-			if out[name[1]] == nil {
-				out[name[1]] = map[string]string{}
-			}
-			out[name[1]][name[2]] = value
+	for provider, accounts := range all {
+		if access := accounts[""]; access != nil {
+			out[provider] = access
 		}
 	}
-	return out, errors.Join(errs...)
+	return out, err
 }
 
 // OperatorCredentials returns the operator's credentials of provider, by key,
@@ -2507,14 +2486,17 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 	// (loaded once at New()) onto the Request, mirroring the GHCR/Harbor
 	// pattern above: every key the request leaves empty is filled, so the
 	// pre-flight hooks still receive signing credentials on any code path
-	// that reaches Provision() without the handler's stamp. The map is
-	// copied first, so the caller's request is not changed.
-	req.Credentials = maps.Clone(req.Credentials)
-	for key, value := range p.OperatorCredentials[strings.ToLower(strings.TrimSpace(req.Provider))] {
-		if strings.TrimSpace(req.Credential(key)) == "" {
-			req.SetCredential(key, value)
-		}
+	// that reaches Provision() without the handler's stamp. A named account
+	// is read now, and the run ends here when the parent holds it no longer.
+	// The maps are replaced and the lists that Validate writes into copied: the
+	// caller's request, which others read meanwhile, is not changed.
+	if _, err := fillOperatorAccess(&req, func(provider string) (map[string]string, error) {
+		return p.OperatorCredentials[strings.ToLower(strings.TrimSpace(provider))], nil
+	}); err != nil {
+		return nil, err
 	}
+	req.Credentials = maps.Clone(req.Credentials)
+	req.Regions, req.ParentDomains = slices.Clone(req.Regions), slices.Clone(req.ParentDomains)
 
 	if err := req.Validate(); err != nil {
 		return nil, err
@@ -2546,6 +2528,17 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		case events <- Event{Time: time.Now().UTC().Format(time.RFC3339), Phase: phase, Level: level, Message: msg}:
 		default:
 		}
+	}
+
+	// CLD-608: every wait for the cloud of this run draws from one budget, and
+	// no line of the page and no error names the project at the cloud.
+	ctx = WithWaitBudget(ctx, time.Now())
+	if names := p.projectNames(req); len(names) > 0 {
+		send := emit
+		emit = func(phase, level, msg string) { send(phase, level, withoutNames(names, msg)) }
+		defer func() {
+			err = withoutProjectNames(names, err)
+		}()
 	}
 
 	// The provider groups of the request (ProviderGroups): one for a
@@ -2705,11 +2698,22 @@ func (p *Provisioner) provisionOne(ctx context.Context, req Request, minted *min
 	// Write tofu.auto.tfvars.json — OpenTofu auto-loads any *.auto.tfvars.json
 	// in the working directory at apply time.
 	// Mode minted: from the child request, refused if they hold an account value.
-	if err := writeTfvars(deployDir, minted.child(req)); err != nil {
+	// The keys of the cloud are not among them: the run gets those by its
+	// environment (keyedRun).
+	child := minted.child(req)
+	ctx, done, err := p.keyedRun(ctx, child, deployDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer done()
+	if err := writeTfvars(deployDir, child); err != nil {
 		return nil, nil, fmt.Errorf("write tfvars: %w", err)
 	}
-	if err := minted.guard(deployDir); err != nil {
+	if err := minted.guard(deployDir, keysOfRun(ctx).vars); err != nil {
 		return nil, nil, err
+	}
+	if err := writeAccessPrints(deployDir, child, keysOfRun(ctx).vars); err != nil {
+		return nil, nil, fmt.Errorf("write %s: %w", accessFile, err)
 	}
 
 	inState, preCreated, err := p.preflightDir(ctx, req, deployDir, emit)
@@ -2830,6 +2834,8 @@ func (p *Provisioner) applyDir(ctx context.Context, req Request, deployDir, modu
 	// worst-case (6 retries × exponential), but most provs settle by
 	// retry #3 (~10 min). The 30m wipe-min-life-protection threshold
 	// (handler/wipe.go) is bumped via env override per #914 if needed.
+	// CLD-608: the pauses are at most 46.5 minutes, together with those of the
+	// pre-flight and of the other provider groups (WithWaitBudget).
 	// CLD-605: the schedule is NextTry's, and what the apply created before the
 	// refusal stays in the state, so the next plan asks only for the rest.
 	pauseFor := p.pause
@@ -2852,7 +2858,11 @@ func (p *Provisioner) applyDir(ctx context.Context, req Request, deployDir, modu
 		errStr := err.Error()
 		class := classifyApplyError(req.Provider, errStr)
 		now := time.Now()
-		if backoff, again := NextTry(ctx, attempt, now); again && class.Retryable {
+		backoff, again := time.Duration(0), false
+		if class.Retryable { // only a wait that follows takes from the run's budget
+			backoff, again = NextTry(ctx, attempt, now)
+		}
+		if again {
 			// Wave 5.145 — stop early when the same resource address keeps
 			// failing despite the per-retry name salt: the cloud's capacity for
 			// it is unhealthy, and the remaining backoffs would be spent on a
@@ -2860,7 +2870,7 @@ func (p *Provisioner) applyDir(ctx context.Context, req Request, deployDir, modu
 			if stuck := failed.record(class); len(stuck) > 0 {
 				return nil, nil, fmt.Errorf("%s: %d resource address(es) failed in 3 or more consecutive attempts despite the per-retry name salt — %v. The cloud's capacity for that zone and flavor is unhealthy. Retry later, or try another zone or flavor (deployment_id=%s)", class.Reason, len(stuck), stuck, req.DeploymentID)
 			}
-			emit("tofu-apply", "warn", NextTryNotice(class.Reason, cloudAnswer(errStr), attempt, now, backoff))
+			emit("tofu-apply", "warn", NextTryNotice(ctx, class.Reason, cloudAnswer(errStr), attempt, now, backoff))
 			if werr := pauseFor(ctx, backoff); werr != nil {
 				return nil, nil, fmt.Errorf("tofu apply: %w (the wait for the next try ended: %w)", err, werr)
 			}
@@ -2990,7 +3000,17 @@ func (p *Provisioner) destroyDir(ctx context.Context, req Request, deployDir str
 	}
 	// #3140: the wipe-time req is often reconstructed without the topology,
 	// so the variables of the create are kept and checked against the record
-	// before any tofu command (settleDestroyVariables).
+	// before any tofu command (settleDestroyVariables). The keys of the cloud
+	// come from req (keyedRun).
+	ctx, done, err := p.keyedRun(ctx, req, deployDir)
+	if err != nil {
+		emit("tofu-destroy", "error", err.Error())
+		return err
+	}
+	defer done()
+	if err := writeAccessPrints(deployDir, req, keysOfRun(ctx).vars); err != nil {
+		return fmt.Errorf("write %s: %w", accessFile, err)
+	}
 	if err := settleDestroyVariables(deployDir, req, place, emit); err != nil {
 		emit("tofu-destroy", "error", err.Error())
 		return err
@@ -3220,14 +3240,16 @@ func (p *Provisioner) runTofu(ctx context.Context, deployDir string, args []stri
 	cmd.WaitDelay = tofuStopTime
 	cmd.Dir = deployDir
 	cmd.Env = append(os.Environ(),
-		// HCLOUD_TOKEN must be in the environment for the hcloud provider —
-		// OpenTofu's variable system does NOT pass tfvars to the provider's
-		// auth flow, only to the module's variable references. So we duplicate
-		// it as both a tfvar (module references it) AND env (provider auth).
-		// The tfvar value is what gets serialized; we keep it short-lived.
 		"TF_INPUT=false",
 		"TF_IN_AUTOMATION=true",
 	)
+	// The keys of the cloud and the key of the state reach the command here and
+	// by no file (ADR-0080).
+	keys, err := runEnv(ctx)
+	if err != nil {
+		return err
+	}
+	cmd.Env = append(cmd.Env, keys...)
 	// #3126 — point OpenTofu at the shared, persistent provider plugin
 	// cache so providers are fetched from github release-assets ONCE and
 	// reused on every subsequent prov (the per-deployment workdir is
@@ -3402,8 +3424,13 @@ func (p *Provisioner) tofuOutput(ctx context.Context, deployDir string, args ...
 	if p.tofu != nil {
 		return p.tofu.Output(ctx, deployDir, args)
 	}
+	keys, err := runEnv(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Env = append(os.Environ(), keys...)
 	if cliConfig != "" {
-		cmd.Env = append(os.Environ(), cliConfig)
+		cmd.Env = append(cmd.Env, cliConfig)
 	}
 	return cmd.Output()
 }
@@ -3827,15 +3854,11 @@ func variablesDocument(req Request, place *groupPlace) ([]byte, error) {
 		// the new Sovereign so Phase 1 (Flux reconciling bp-harbor +
 		// bp-velero) finds them already present.
 		//
-		// Persistence boundary: the tofu.auto.tfvars.json file containing
-		// these values is mode 0600 on the catalyst-api Pod's encrypted
-		// PVC and is wiped by the Destroy() flow on `tofu destroy`. The
-		// in-cluster K8s Secret on the new Sovereign is the only durable
-		// destination. The credentials NEVER live in the public openova
-		// monorepo — that would violate docs/INVIOLABLE-PRINCIPLES.md #10.
+		// Persistence boundary: the pair of keys is not in this document. Like
+		// every key of the cloud, the run gets it by its environment (keyedRun,
+		// ADR-0080), and the in-cluster Secret on the new Sovereign is its only
+		// durable destination.
 		"object_storage_region":      req.ObjectStorageRegion,
-		"object_storage_access_key":  req.ObjectStorageAccessKey,
-		"object_storage_secret_key":  req.ObjectStorageSecretKey,
 		"object_storage_bucket_name": req.ObjectStorageBucket,
 	}
 
@@ -3902,6 +3925,9 @@ func variablesDocument(req Request, place *groupPlace) ([]byte, error) {
 		return nil, fmt.Errorf("%s variables: %w", req.Provider, err)
 	}
 	if err := mergeAdapterVariables(vars, own); err != nil {
+		return nil, err
+	}
+	if err := dropKeyVariables(vars, req); err != nil {
 		return nil, err
 	}
 
@@ -3971,8 +3997,9 @@ var legacyOriginByName = map[string]string{
 
 // OriginRegistryByProvider holds, per provider name, the address at which a
 // new Sovereign of that provider reaches the registry of the parent, where
-// that is not legacyOriginRegistry. A provider adapter adds its address from
-// init(). Work package SOV-940 deletes it.
+// that is not legacyOriginRegistry. No adapter adds one: every provider's
+// nodes read the parent by its public name and check its certificate
+// (SEC-646). Work package SOV-940 deletes it.
 var OriginRegistryByProvider = map[string]string{}
 
 // SettableKitKeys holds the kit keys that a create request may set in
@@ -4126,11 +4153,9 @@ func readOwnVariables(ctx context.Context) (upstream.Variables, bool, error) {
 // (OwnVariables) when it has one, which must say SOVEREIGN_MODE mothership;
 // else by legacyOwnVariables. Every proxy name gets its origin address in
 // ORIGIN_PROXY_ENDPOINTS_JSON (SOV-135): with a document of its own, the
-// parent's own registry, the one Served makes the child's. That replaces the
-// in-cloud address its provider names (OriginRegistryByProvider, as the
-// Huawei projectRegistry SOV-940 deletes): the child of such a parent pulls
-// every proxy name from that parent, never from its provider's address; a
-// parent without a document keeps the provider's in-cloud address. The kit
+// parent's own registry, the one Served makes the child's; without one,
+// legacyOriginRegistry, unless its provider names another address
+// (OriginRegistryByProvider, which no adapter does). The kit
 // keys of the request (kitKeys, SOV-761) are added to it: a contract key there
 // is refused, and upstream.FromMap refuses a key that is not a kit key. For a
 // parent without a document, CATALOG_URL becomes the address of the kit at the
@@ -4632,7 +4657,7 @@ func unitVariables(dir string) (map[string]bool, error) {
 // bootstrap state in deployDir, keeping empty values. No state, or a state
 // without that output, has no fact.
 func stateFacts(deployDir string) (map[string]json.RawMessage, error) {
-	raw, err := os.ReadFile(filepath.Clean(filepath.Join(deployDir, stateFile)))
+	raw, err := ReadWorkFile(filepath.Join(deployDir, stateFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]json.RawMessage{}, nil
 	}
@@ -4683,8 +4708,10 @@ func tfvarsValues(path string) (map[string]json.RawMessage, error) {
 
 // prepareBootstrapUnit stages unit's module into its folder of deployDir and
 // writes the unit's variables file there from sources, in order (the first
-// source holding a variable gives its value). It returns the unit's folder.
-func prepareBootstrapUnit(modulePath, deployDir, unit string, sources ...map[string]json.RawMessage) (string, error) {
+// source holding a variable gives its value). keys are the variables the run
+// gives the unit by its environment: none of them is written. It returns the
+// unit's folder.
+func prepareBootstrapUnit(modulePath, deployDir, unit string, keys map[string]string, sources ...map[string]json.RawMessage) (string, error) {
 	unitDir, err := stageUnit(modulePath, deployDir, unit)
 	if err != nil {
 		return "", err
@@ -4696,6 +4723,9 @@ func prepareBootstrapUnit(modulePath, deployDir, unit string, sources ...map[str
 	values := map[string]json.RawMessage{}
 	var missing []string
 	for name, hasDefault := range vars {
+		if _, given := keys[name]; given {
+			continue
+		}
 		found := false
 		for _, src := range sources {
 			if v, ok := src[name]; ok {
@@ -4736,7 +4766,7 @@ func (p *Provisioner) applyBootstrapUnits(ctx context.Context, modulePath, deplo
 		return err
 	}
 	for _, u := range units {
-		unitDir, err := prepareBootstrapUnit(modulePath, deployDir, u, facts, base)
+		unitDir, err := prepareBootstrapUnit(modulePath, deployDir, u, keysOfRun(ctx).names(), facts, base)
 		if err != nil {
 			return fmt.Errorf("bootstrap unit %s: %w", u, err)
 		}
@@ -4758,8 +4788,8 @@ func (p *Provisioner) applyBootstrapUnits(ctx context.Context, modulePath, deplo
 // the bootstrap module. A unit without a state (a workdir of a prov that
 // stopped before it, or of an older release) is skipped. The unit's
 // variables are written again before its destroy: the facts, then the
-// deployment's variables file as Destroy left it (so a credential renewed
-// there is used), then the unit's kept file.
+// deployment's variables file as Destroy left it, then the unit's kept file;
+// a key of the cloud comes from the run's environment alone.
 func (p *Provisioner) destroyBootstrapUnits(ctx context.Context, modulePath, deployDir string, units []string, emit func(string, string, string)) error {
 	for i := len(units) - 1; i >= 0; i-- {
 		u := units[i]
@@ -4782,7 +4812,7 @@ func (p *Provisioner) destroyBootstrapUnits(ctx context.Context, modulePath, dep
 		if err != nil {
 			return fmt.Errorf("bootstrap unit %s: %w", u, err)
 		}
-		if _, err := prepareBootstrapUnit(modulePath, deployDir, u, facts, base, kept); err != nil {
+		if _, err := prepareBootstrapUnit(modulePath, deployDir, u, keysOfRun(ctx).names(), facts, base, kept); err != nil {
 			return fmt.Errorf("bootstrap unit %s: %w", u, err)
 		}
 		emit("tofu-destroy", "info", "Destroying bootstrap unit "+u)

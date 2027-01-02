@@ -159,8 +159,8 @@ schema cannot state. Runs on every render, serving or not.
 {{- fail "bp-vllm: gpu.count must be a whole number from 0 to 8" }}
 {{- end }}
 {{- if or (gt (int $g.count) 0) (hasKey $g "pool") }}
-{{- if not (regexMatch "^[a-z][a-z0-9-]{0,40}$" (toString ($g.pool | default ""))) }}
-{{- fail "bp-vllm: gpu.pool must name the GPU node pool (^[a-z][a-z0-9-]{0,40}$) when gpu.count is above 0" }}
+{{- if not (and (kindIs "string" $g.pool) (regexMatch "^([a-z][a-z0-9-]{0,40})?$" $g.pool)) }}
+{{- fail "bp-vllm: gpu.pool must name the GPU node pool (^[a-z][a-z0-9-]{0,40}$) when gpu.count is above 0, or be \"\" for any node that offers the GPUs" }}
 {{- end }}
 {{- end }}
 {{- if hasKey $g "memoryUtilization" }}

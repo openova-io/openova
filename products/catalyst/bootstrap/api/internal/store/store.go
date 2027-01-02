@@ -120,6 +120,9 @@ type Record struct {
 	// wipe leaves none.
 	DisksLeft bool `json:"disksLeft,omitempty"`
 
+	// LastReading: what the last wipe read after its destroy. nil: none ran.
+	LastReading *LastReading `json:"lastReading,omitempty"`
+
 	// KeysSealed: the secret store may hold the keys given for this deployment
 	// (provisioner.KeptKeys). It is the only trace of them in the record, and it
 	// goes after their removal was confirmed.
@@ -453,6 +456,9 @@ type RedactedRequest struct {
 	// it speaks of (package cloudkeyuse); a tombstone keeps both.
 	CloudCredentialShared      *bool             `json:"cloudCredentialShared,omitempty"`
 	CloudCredentialFingerprint map[string]string `json:"cloudCredentialFingerprint,omitempty"`
+	// The names of the parent's accounts the installation was made in, by
+	// provider (CLD-603); a record without one uses the account without a name.
+	CloudAccounts map[string]string `json:"cloudAccounts,omitempty"`
 	// DNSEdgeOnly (NET-186): kept so that an apply after a restart writes the
 	// switch again; a record saved without the key restores it off.
 	DNSEdgeOnly bool `json:"dnsEdgeOnly,omitempty"`
@@ -525,6 +531,7 @@ func Redact(req provisioner.Request) RedactedRequest {
 		CloudIdentity:           req.CloudIdentity,
 
 		CloudCredentialShared: req.CloudCredentialShared, CloudCredentialFingerprint: maps.Clone(req.CloudCredentialFingerprint),
+		CloudAccounts:      maps.Clone(req.CloudAccounts),
 		DNSEdgeOnly:        req.DNSEdgeOnly,
 		NodeContentDigest:  req.NodeContentDigest,
 		NodeContentVersion: req.NodeContentVersion,
@@ -632,6 +639,7 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		CloudIdentity:           r.CloudIdentity,
 
 		CloudCredentialShared: r.CloudCredentialShared, CloudCredentialFingerprint: maps.Clone(r.CloudCredentialFingerprint),
+		CloudAccounts:      maps.Clone(r.CloudAccounts),
 		DNSEdgeOnly:        r.DNSEdgeOnly,
 		NodeContentDigest:  r.NodeContentDigest,
 		NodeContentVersion: r.NodeContentVersion,

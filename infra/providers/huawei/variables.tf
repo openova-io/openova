@@ -192,7 +192,7 @@ variable "cloud_installation" {
 
 variable "registry_mirror_endpoint" {
   type        = string
-  description = "The registry mirror of the installation (spec.registry.mirrorEndpoint of the installation document), the substitute HARBOR_PROXY_MIRROR_ENDPOINT. Empty: the installation has none."
+  description = "The registry mirror of the installation (spec.registry.mirrorEndpoint of the installation document), the substitute HARBOR_PROXY_MIRROR_ENDPOINT. Empty: the installation has none. An http:// address is accepted and not handed on: the substitute is then empty (SEC-646)."
   default     = null
   validation {
     condition     = try(var.registry_mirror_endpoint == "", false) || can(regex("^https?://[^\\s/]+$", var.registry_mirror_endpoint))

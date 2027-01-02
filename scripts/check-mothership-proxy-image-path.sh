@@ -174,7 +174,8 @@
 # release-fill.yaml. Asking the cache for a layer is what fills it, so a
 # release that was walked once lies ready for the first create. The address is the
 # one the tree of --root gives a new installation (projectRegistry of its
-# provider's adapter); the variables document is the one of the module's test with that
+# provider's adapter; a tree without one: legacyOriginRegistry, the parent's
+# public name); the variables document is the one of the module's test with that
 # address in it. A name without a proxy at the parent keeps its own registry.
 # The login is the pull-only one of a node; any other user name is refused (exit
 # 2), so that a robot that may push never travels this way.
@@ -195,6 +196,7 @@ PROBE_FILL_MAX_BYTES="${PROBE_FILL_MAX_BYTES:-16777216}"
 MIRROR_TF="${MIRROR_TF:-${REPO_ROOT}/infra/providers/huawei/main.tf}"
 MODULE_REL="$(dirname "${MIRROR_TF#"${REPO_ROOT}"/}")"   # the module folder, under the repository root
 CACHE_SOURCE="products/catalyst/bootstrap/api/internal/providers/$(basename "$(dirname "$MIRROR_TF")")/origin_registry.go"
+PARENT_SOURCE="products/catalyst/bootstrap/api/internal/provisioner/provisioner.go"
 # shellcheck source=scripts/lib/image-origin.sh
 . "${SCRIPT_DIR}/lib/image-origin.sh"
 FIRST_PARTY_RE='^(ghcr\.io|[a-z0-9.-]+/proxy-ghcr)/openova-io/'
@@ -539,7 +541,7 @@ if [ "$MODE" = "self-test" ]; then
   HWDOC="${WORK}/doc-huawei.json"; HWTF="${P}/huawei/main.tf"
   hw="$(node_map "$HWDOC" "$HWTF" 1)"
   r() { rp "$hw" "$1"; }
-  o="http://registry.parent.example.test:5000"
+  o="https://origin.parent.example.test"
   expect "ghcr bare -> the origin's proxy-ghcr"   0 0 "^OK $o/proxy-ghcr/cloudnative-pg/postgresql 16$" "$(r ghcr.io/cloudnative-pg/postgresql:16)"
   expect "private catalyst -> hosted project"     0 0 "^OK $o/openova-io/openova/catalyst-api 1e45db8$" "$(r ghcr.io/openova-io/openova/catalyst-api:1e45db8)"
   expect "harbor host -> its origin, at the root" 0 0 "^OK $o/proxy-ghcr/cloudnative-pg/postgresql 16$" "$(r harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16)"
@@ -618,6 +620,10 @@ if [ "$MODE" = "self-test" ]; then
   echo "package fixture" > "$fr/$CACHE_SOURCE"
   out="$(fill ghcr.io/healthy/app:16)"; rc=$?
   expect "  a tree that names no cache -> exit 2, no pass" 2 "$rc" "^IMAGE-PATH FAIL 0/0: no address of the cache" "$out"
+  rm -f "$fr/$CACHE_SOURCE"; mkdir -p "$fr/$(dirname "$PARENT_SOURCE")"
+  echo "const legacyOriginRegistry = \"http://127.0.0.1:${fport}\"" > "$fr/$PARENT_SOURCE"
+  out="$(fill ghcr.io/healthy/app:16)"; rc=$?
+  expect "  a tree whose provider names no address of its own -> the parent's name" 0 "$rc" "^IMAGE-PATH PASS 1 images" "$out"
   out="$(PROBE_FILL_WAIT=2s pr ghcr.io/neverfill/app:1)"; rc=$?
   expect "layers not cached yet and never filled -> FAIL" 1 "$rc" "^IMAGE-PATH FAIL 1/1: ghcr.io/neverfill/app:1 (NEVER FILLED)$" "$out"
   out="$(PROBE_FILL_WAIT=1s pr ghcr.io/getfill/app:1)"; rc=$?
@@ -802,6 +808,7 @@ YAML
   # the overlay of a region of a two-region install, as CONTINUUM_ENABLED is
   # (false in today.env): the default value sets must lay the overlay on.
   printf '# the single-region primary: the fixture component is off here\nFIXTURE_ENABLED=false\n' > "$F/tests/fixtures/variables/today.env"
+  printf '# the first region of a two-region install: the fixture component is off here too\nFIXTURE_ENABLED=false\n' > "$F/tests/fixtures/variables/two-region-primary.env"
   printf '# a region of a two-region install: only this overlay switches the fixture component on\nFIXTURE_ENABLED=true\n' > "$F/tests/fixtures/variables/two-region-secondary.env"
   printf '# the model capabilities of a creation: only this overlay switches the fixture model on\nFIXTURE_MODEL_ENABLED=true\n' > "$F/tests/fixtures/variables/model-plane.env"
   ls1() { env -u KIT_VALUE_SETS bash "$0" --list-only --root "$F" "$@" 2>&1; }
@@ -1045,7 +1052,8 @@ if [ "$FILL" = "1" ]; then
   [ "${HARBOR_ROBOT_USER:-$(node_user "$MIRROR_TF")}" = "$(node_user "$MIRROR_TF")" ] \
     || { echo "IMAGE-PATH FAIL 0/0: --fill reads with the node's pull-only login ($(node_user "$MIRROR_TF")), HARBOR_ROBOT_USER names another one"; exit 2; }
   cache="$(sed -n -E 's/^const projectRegistry = "(https?:\/\/[^"\/]+)"$/\1/p' "${LIST_ROOT}/${CACHE_SOURCE}" 2>/dev/null)"
-  [ -n "$cache" ] || { echo "IMAGE-PATH FAIL 0/0: no address of the cache (projectRegistry) in ${CACHE_SOURCE} of the tree given by --root"; exit 2; }
+  [ -n "$cache" ] || cache="$(sed -n -E 's/^const legacyOriginRegistry = "(https?:\/\/[^"\/]+)"$/\1/p' "${LIST_ROOT}/${PARENT_SOURCE}" 2>/dev/null)"
+  [ -n "$cache" ] || { echo "IMAGE-PATH FAIL 0/0: no address of the cache in the tree given by --root (projectRegistry in ${CACHE_SOURCE}, legacyOriginRegistry in ${PARENT_SOURCE})"; exit 2; }
   tftest_document "$(dirname "$MIRROR_TF")/tests/multi_region.tftest.hcl" > "${WORK}/module-doc.json" \
     && fill_document "${WORK}/module-doc.json" "$cache" | jq -s -e '{variables: (.[0] | objects)}' > "${WORK}/fill.json" \
     || { echo "IMAGE-PATH FAIL 0/0: could not build the variables document of a new installation from the module's test"; exit 2; }

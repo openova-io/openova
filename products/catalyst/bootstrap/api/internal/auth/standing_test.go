@@ -10,6 +10,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/endedsessions/endedsessionstest"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store/supportsessions"
 )
 
 // standingDesk is the sign-in server of a test: its answer, and what it was
@@ -21,14 +22,14 @@ type standingDesk struct {
 	clock   time.Time
 }
 
-func (d *standingDesk) standing() *Standing {
+func (d *standingDesk) standing(t *testing.T) *Standing {
 	d.clock = time.Now()
 	st := NewStanding(func(_ context.Context, p Person) (string, error) {
 		d.asked = append(d.asked, p)
 		return d.refusal, d.err
-	}, nil)
+	}, nil, nil, supportsessions.Directory(t.TempDir()))
 	st.now = func() time.Time { return d.clock }
-	return st
+	return atRest(t, st)
 }
 
 func ownPayload(changes payload) payload {
@@ -44,7 +45,7 @@ func TestValidateToken_RefusesAPersonWithoutStanding(t *testing.T) {
 	desk := &standingDesk{}
 	store := endedsessionstest.NewMemory()
 	cfg := &Config{LocalPublicKey: &key.PublicKey, LocalKeyID: "own-kid", LocalIssuer: testOwnIssuer,
-		Ended: endedsessions.New(store), Standing: desk.standing()}
+		Ended: endedsessions.New(store), Standing: desk.standing(t)}
 	raw := signedJWT(t, key, `{"alg":"RS256","kid":"own-kid"}`, ownPayload(nil).json(t))
 	validate := func() error {
 		_, err := cfg.ValidateToken(t.Context(), raw)
@@ -84,7 +85,7 @@ func TestCheckStanding_AnOutageChangesNothing(t *testing.T) {
 		return signedJWT(t, key, `{"alg":"RS256"}`, ownPayload(payload{"jti": id}).json(t))
 	}
 	desk := &standingDesk{err: errors.New("down")}
-	st := desk.standing()
+	st := desk.standing(t)
 	if err := CheckStanding(t.Context(), st, nil, token("j-1")); err != nil {
 		t.Errorf("never answered about: %v; want admitted", err)
 	}
@@ -108,7 +109,7 @@ func TestCheckStanding_ARealmTokenIsRefusedNotEnded(t *testing.T) {
 		"realm_access": map[string]any{"roles": []string{"offline_access", "catalyst-owner", "catalyst-admin"}}}.json(t))
 	desk := &standingDesk{refusal: "the user lost the role"}
 	store := endedsessionstest.NewMemory()
-	if err := CheckStanding(t.Context(), desk.standing(), endedsessions.New(store), raw); !errors.Is(err, ErrNoStanding) {
+	if err := CheckStanding(t.Context(), desk.standing(t), endedsessions.New(store), raw); !errors.Is(err, ErrNoStanding) {
 		t.Fatalf("%v; want ErrNoStanding", err)
 	}
 	if n := store.Len(); n != 0 {
@@ -161,7 +162,8 @@ func TestStanding_AsksOnceForManyRequests(t *testing.T) {
 	st := NewStanding(func(ctx context.Context, _ Person) (string, error) {
 		asked.Add(1)
 		return "", ctx.Err()
-	}, nil)
+	}, nil, nil, supportsessions.Directory(t.TempDir()))
+	atRest(t, st)
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
 	var wg sync.WaitGroup

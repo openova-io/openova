@@ -19,6 +19,7 @@ const groupMembersPage = 100
 // kcUser is the part of a Keycloak user this file reads.
 type kcUser struct {
 	ID            string              `json:"id"`
+	Username      string              `json:"username"`
 	Email         string              `json:"email"`
 	EmailVerified bool                `json:"emailVerified"`
 	Enabled       bool                `json:"enabled"`
@@ -62,6 +63,53 @@ func (u kcUser) address() string { return strings.ToLower(strings.TrimSpace(u.Em
 var errAddressNotProven = errors.New("keycloak: the account with this owner's e-mail address has not proven that it owns the mailbox, " +
 	"so it gets no access: a sovereign-admin gives that account its own address back or removes it, and the owner then gets an account of their own")
 
+// errProgramsAddress refuses an owner whose address the account of a program
+// carries. A program is no person: its account gets no person's right, and it is
+// left as it is, because switching it off stops the program.
+var errProgramsAddress = errors.New("keycloak: the account of a program (a client that signs in by itself) carries this owner's e-mail address: " +
+	"it is left as it is, and this owner gets no access until an administrator of that sign-in realm takes the address off the program's account")
+
+// programUser begins the user name Keycloak gives the account of a client that
+// signs in by itself. The client's id follows, in lower case.
+const programUser = "service-account-"
+
+// programs reports whether the account belongs to a program. The user name alone
+// is no evidence, a person may carry one that looks like it: the client has to
+// name the account as its own.
+func (k *LiveKeycloak) programs(ctx context.Context, tok, realm string, u kcUser) (bool, error) {
+	id, looks := strings.CutPrefix(strings.ToLower(u.Username), programUser)
+	if !looks || id == "" {
+		return false, nil
+	}
+	// The search finds the id in any case, and longer ones that contain it.
+	for first := 0; ; first += groupMembersPage {
+		var clients []struct {
+			ID              string `json:"id"`
+			ClientID        string `json:"clientId"`
+			ServiceAccounts bool   `json:"serviceAccountsEnabled"`
+		}
+		if err := k.adminGet(ctx, tok, realm+"/clients?search=true&clientId="+url.QueryEscape(id)+
+			"&first="+strconv.Itoa(first)+"&max="+strconv.Itoa(groupMembersPage), &clients); err != nil {
+			return false, err
+		}
+		for _, c := range clients {
+			if !c.ServiceAccounts || !strings.EqualFold(c.ClientID, id) {
+				continue
+			}
+			var own kcUser
+			if err := k.adminGet(ctx, tok, realm+"/clients/"+url.PathEscape(c.ID)+"/service-account-user", &own); err != nil {
+				return false, err
+			}
+			if own.ID == u.ID {
+				return true, nil
+			}
+		}
+		if len(clients) < groupMembersPage {
+			return false, nil
+		}
+	}
+}
+
 // accountError is the refusal of one account. It says whose, so the caller can
 // go on with everybody else.
 type accountError struct {
@@ -91,7 +139,8 @@ func ownerEmails(org *orgapi.Organization) []string {
 // required action for the same reason: sign-in is by PIN, not by password.
 //
 // An account whose address is not verified is nobody's on the roster: it loses
-// the group, and an owner's place is refused to it (errAddressNotProven).
+// the group, and an owner's place is refused to it (errAddressNotProven). The
+// account of a program is no person's: the same holds for it (errProgramsAddress).
 //
 // Every account is judged, also after one was refused: who leaves the roster is
 // removed first, and one owner's refusal holds nobody else's place or removal.
@@ -131,8 +180,15 @@ func (k *LiveKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, e
 	have := map[string]bool{}
 	for _, m := range members {
 		if want[m.address()] && m.EmailVerified {
-			have[m.address()] = true
-			continue
+			program, err := k.programs(ctx, tok, realm, m)
+			if err != nil {
+				// Whose account it is was not answered: it stays as it is.
+				refuse(m.address(), err)
+			}
+			if !program {
+				have[m.address()] = true
+				continue
+			}
 		}
 		if _, err := k.adminDo(ctx, tok, http.MethodDelete, membershipPath(realm, m.ID, groupID), nil); err != nil {
 			refuse(m.address(), err)
@@ -186,8 +242,8 @@ func (k *LiveKeycloak) accounts(ctx context.Context, tok, list string) ([]kcUser
 }
 
 // ensureUser returns the id of the account with this e-mail and creates the
-// account when there is none. An account that has not proven the address is
-// refused, never adopted.
+// account when there is none. An account that has not proven the address and a
+// program's are refused, never adopted.
 func (k *LiveKeycloak) ensureUser(ctx context.Context, tok, realm, email string) (string, error) {
 	id, err := k.userIDByEmail(ctx, tok, realm, email)
 	if err != nil || id != "" {
@@ -216,7 +272,8 @@ func (k *LiveKeycloak) ensureUser(ctx context.Context, tok, realm, email string)
 }
 
 // userIDByEmail returns the id of the account with exactly this e-mail, or "".
-// It fails with errAddressNotProven when that account's address is not verified.
+// It fails with errAddressNotProven when that account's address is not verified,
+// and with errProgramsAddress when the account is a program's.
 func (k *LiveKeycloak) userIDByEmail(ctx context.Context, tok, realm, email string) (string, error) {
 	var users []kcUser
 	if err := k.adminGet(ctx, tok, realm+"/users?exact=true&email="+url.QueryEscape(email), &users); err != nil {
@@ -225,6 +282,11 @@ func (k *LiveKeycloak) userIDByEmail(ctx context.Context, tok, realm, email stri
 	for _, u := range users {
 		if !strings.EqualFold(u.Email, email) {
 			continue
+		}
+		if program, err := k.programs(ctx, tok, realm, u); err != nil {
+			return "", err
+		} else if program {
+			return "", errProgramsAddress
 		}
 		if !u.EmailVerified {
 			return "", errAddressNotProven

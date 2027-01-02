@@ -13,8 +13,8 @@
 #      update) and writes and deletes the console route (httproutes create,
 #      update, delete). A verb missing here passes every unit test (the fake
 #      client grants everything) and fails on a cluster. The issued Secret it
-#      copies into the other regions it reads under its Role in that Secret's
-#      namespace; the ClusterRole reads no Secret (case 2b).
+#      copies into the other regions it reads under a Role of the Organization's own
+#      tree, by name; the ClusterRole reads no Secret (case 2b).
 #   2. catalyst-api's ClusterRole (cutover-driver) grants none of the write verbs
 #      its deleted console writers used: certificates create and delete,
 #      gateways patch and update, httproutes create and delete, namespaces
@@ -95,8 +95,13 @@ granted "$TMP/org.yaml" cert-manager.io certificaterequests/status update
 granted "$TMP/org.yaml" acme.cert-manager.io orders list
 granted "$TMP/org.yaml" acme.cert-manager.io challenges list
 granted "$TMP/org.yaml" cert-manager.io clusterissuers get
-# The issued Secret, copied into the other regions: get in its namespace alone.
-granted "$TMP/org-tls.yaml" "" secrets get
+# The issued Secret goes with the Organization. To read it, the controller has a
+# right by its name, from the Organization's own tree: none here.
+granted "$TMP/org-tls.yaml" "" secrets delete
+if [ "$(verbs_of "$TMP/org-tls.yaml" "" secrets)" != delete ]; then
+  echo "FAIL: the Role of the certificates' namespace grants more on Secrets than delete"
+  fail=1
+fi
 granted "$TMP/org.yaml" gateway.networking.k8s.io gateways get update
 granted "$TMP/org.yaml" gateway.networking.k8s.io httproutes get create update delete
 granted "$TMP/org.yaml" compose.openova.io webapplicationfirewalls get list watch update

@@ -105,7 +105,7 @@ type fleetSovereignSummary struct {
 	ID           string `json:"id"`
 	FQDN         string `json:"fqdn,omitempty"`
 	Region       string `json:"region,omitempty"`
-	Health       string `json:"health"`            // green | yellow | red | unknown
+	Health       string `json:"health"` // green | yellow | red | unknown
 	ProviderType string `json:"providerType,omitempty"`
 	CreatedAt    string `json:"createdAt,omitempty"`
 
@@ -179,14 +179,14 @@ type fleetSovereignDetail struct {
 
 // fleetApplicationRow — one row of GET /fleet/applications.
 type fleetApplicationRow struct {
-	Sovereign  fleetSovereignSummary  `json:"sovereign"`
-	App        fleetApplicationIdent  `json:"app"`
-	Regions    []string               `json:"regions"`
-	Topology   string                 `json:"topology"`
-	DRPosture  string                 `json:"drPosture"`
-	Status     string                 `json:"status,omitempty"`
-	Org        string                 `json:"org,omitempty"`
-	Namespace  string                 `json:"namespace,omitempty"`
+	Sovereign fleetSovereignSummary `json:"sovereign"`
+	App       fleetApplicationIdent `json:"app"`
+	Regions   []string              `json:"regions"`
+	Topology  string                `json:"topology"`
+	DRPosture string                `json:"drPosture"`
+	Status    string                `json:"status,omitempty"`
+	Org       string                `json:"org,omitempty"`
+	Namespace string                `json:"namespace,omitempty"`
 }
 
 // fleetApplicationIdent — identity triplet on a fleetApplicationRow.
@@ -207,10 +207,10 @@ type fleetApplicationIdent struct {
 // is satisfied without relying on row-level `sovereign.id` tokens
 // that disappear when the list is empty (qa-loop iter-15 Fix #58).
 type fleetApplicationsResponse struct {
-	Items        []fleetApplicationRow         `json:"items"`
-	Applications []fleetApplicationRow         `json:"applications"`
-	Sovereigns   []fleetApplicationSovereign   `json:"sovereigns"`
-	Total        int                           `json:"total"`
+	Items        []fleetApplicationRow       `json:"items"`
+	Applications []fleetApplicationRow       `json:"applications"`
+	Sovereigns   []fleetApplicationSovereign `json:"sovereigns"`
+	Total        int                         `json:"total"`
 }
 
 // fleetApplicationSovereign — per-Sovereign rollup carried on the
@@ -219,17 +219,17 @@ type fleetApplicationsResponse struct {
 // rollup to spot Sovereigns with zero applications without walking
 // the flat row list.
 type fleetApplicationSovereign struct {
-	ID    string `json:"id"`
-	FQDN  string `json:"fqdn,omitempty"`
-	Apps  int    `json:"apps"`
+	ID   string `json:"id"`
+	FQDN string `json:"fqdn,omitempty"`
+	Apps int    `json:"apps"`
 }
 
 // ── DR posture vocabulary ────────────────────────────────────────────
 
 const (
-	drPostureNone         = "—"
-	drPostureActive       = "DR active"
-	drPostureAlert        = "DR alert"
+	drPostureNone          = "—"
+	drPostureActive        = "DR active"
+	drPostureAlert         = "DR alert"
 	drPostureMisconfigured = "Misconfigured"
 )
 
@@ -340,9 +340,9 @@ func (h *Handler) HandleFleetApplications(w http.ResponseWriter, r *http.Request
 	sovs := h.collectFleetSovereigns(r.Context())
 	// #5485 defect 6 — collapse duplicate records of the SAME Sovereign
 	// (same FQDN) to one canonical entry BEFORE the per-Sov fan-out.
-	// Live-caught on hw291: the handover-imported record (hex id,
-	// cloudRegion "me-east-215-a") and a chroot-synthesised ghost
-	// (cluster-shaped id + region "hw-me-east-215-a-rtz-prod") both
+	// Seen on a live Sovereign: the handover-imported record (hex id,
+	// the cloud's own region name) and a chroot-synthesised ghost
+	// (cluster-shaped id + the cluster name as its region) both
 	// resolved to the same cluster, so every application was emitted
 	// twice under a dual region key — 140 items / 70 unique names.
 	sovs = canonicalFleetSovereigns(sovs)
@@ -854,7 +854,7 @@ func (h *Handler) collectApplicationsForSovereign(
 	// `apps.openova.io/Application` CR, but the ~65 platform / bootstrap-kit
 	// components run as HelmReleases with NO companion Application CR. The
 	// Application-CR list alone therefore returned an empty / partial table
-	// (caught live on hw173 7bb723da8da06047: `/fleet/applications` →
+	// (seen on a live Sovereign: `/fleet/applications` →
 	// total:0 on a cluster running 65 HelmReleases). The per-app placement +
 	// AppDetail paths already source from HelmReleases via h.k8sCache
 	// (synthesiseAppFromHelmRelease, derivePlacementTargets); the fleet

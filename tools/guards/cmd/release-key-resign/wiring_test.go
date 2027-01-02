@@ -176,7 +176,7 @@ func TestWorkflowWiring(t *testing.T) {
 	_, signs := step(t, sign, "uses", "./.github/actions/sign-and-attest")
 	same(t, "the signing step", signs, yamlMap{"name": "Sign with the release key and attest", "uses": "./.github/actions/sign-and-attest",
 		"with": yamlMap{"ref": "${{ matrix.name }}", "digest": "${{ matrix.digest }}", "sbom-source": "${{ steps.chart.outputs.sbom-source }}",
-			"release-key": "${{ secrets.RELEASE_COSIGN_KEY }}", "release-key-password": "${{ secrets.RELEASE_COSIGN_PASSWORD }}"}})
+			"findings": "report", "release-key": "${{ secrets.RELEASE_COSIGN_KEY }}", "release-key-password": "${{ secrets.RELEASE_COSIGN_PASSWORD }}"}})
 	same(t, "if of verify", verify["if"], "${{ !cancelled() && needs.list.result == 'success' }}")
 	same(t, "needs of verify", verify["needs"], []any{"list", "sign"})
 	_, check := step(t, verify, "name", "Verify every listed digest against keys/release-cosign.pub")

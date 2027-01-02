@@ -444,6 +444,7 @@ func TestTLSRepeat_ACostlyFailureIsBounded(t *testing.T) {
 // nothing it kept in memory.
 func newReconcilerLike(r *Reconciler) *Reconciler {
 	again := *r
+	again.signIns = nil
 	return &again
 }
 

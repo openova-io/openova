@@ -108,6 +108,7 @@ var installationFields = map[string]bool{
 	"spec.registry":         true,
 	"spec.naming":           true,
 	"spec.services":         true,
+	"spec.quota":            true,
 }
 
 // Profile is a cloud profile, an installation document or an effective
@@ -148,6 +149,7 @@ type Spec struct {
 	Naming               *Naming       `json:"naming,omitempty"`
 	Capabilities         Capabilities  `json:"capabilities"`
 	Services             *Services     `json:"services,omitempty"`
+	Quota                *Quota        `json:"quota,omitempty"`
 	Machines             *Machines     `json:"machines,omitempty"`
 	Day2                 Day2          `json:"day2"`
 }
@@ -245,12 +247,15 @@ func (c Compute) MinWorkers() int {
 
 // Flavor is one machine size.
 type Flavor struct {
-	Name      string   `json:"name"`
-	VCPU      int      `json:"vcpu"`
-	MemoryGiB float64  `json:"memoryGiB"`
-	Roles     []string `json:"roles"`
-	Regions   []string `json:"regions,omitempty"`
-	Price     *Price   `json:"price,omitempty"`
+	Name      string  `json:"name"`
+	VCPU      int     `json:"vcpu"`
+	MemoryGiB float64 `json:"memoryGiB"`
+	// Accelerators is how many GPUs one machine has, 0 when the profile
+	// states none.
+	Accelerators int      `json:"accelerators,omitempty"`
+	Roles        []string `json:"roles"`
+	Regions      []string `json:"regions,omitempty"`
+	Price        *Price   `json:"price,omitempty"`
 }
 
 // RoleVirtualMachine is the flavor role of the sizes a virtual machine of an
@@ -389,6 +394,13 @@ type IdentityConsole struct {
 // Registry holds the registry mirror of an installation.
 type Registry struct {
 	MirrorEndpoint string `json:"mirrorEndpoint"`
+}
+
+// Quota holds the limits of the installation's cloud project that were agreed
+// with the cloud and that its API does not tell. A limit the API tells wins.
+type Quota struct {
+	Disks         *int `json:"disks,omitempty"`
+	LoadBalancers *int `json:"loadBalancers,omitempty"`
 }
 
 // Bootstrap holds limits of the boot data.

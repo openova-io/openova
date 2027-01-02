@@ -120,7 +120,9 @@ assert_arg "--client-id=hubble-ui"
 assert_arg "--redirect-url=https://hubble.${fqdn}/oauth2/callback"
 assert_arg "--upstream=http://hubble-ui.kube-system.svc.cluster.local:80"
 assert_arg "kc_idp_hint=catalyst-pin"
-echo "  PASS (issuer + client + redirect + upstream + kc_idp_hint)"
+assert_arg "--cookie-refresh=5m"
+grep -q '"access.token.lifespan": "900"' <<<"$cm_reg" || { echo "FAIL: the renewal of 5 minutes is set against a token of 900 seconds" >&2; exit 1; }
+echo "  PASS (issuer + client + redirect + upstream + kc_idp_hint + session renewal)"
 
 # ── Case 4: ssoBridgeSync=false → chart-managed fallback still works ──────
 # The single-region / no-bridge path is unchanged by #5416: the chart mints
