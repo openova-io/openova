@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T05:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2027-01-02T05:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -321,6 +321,7 @@ flowchart LR
 | 2027-01-01T23:11 | [#12072](https://github.com/openova-io/openova/pull/12072) | #7087 | feat(release): the cut signs a product image that is given b |
 | 2027-01-01T22:31 | [#12071](https://github.com/openova-io/openova/pull/12071) | #12053 | fix(cluster-autoscaler-aws): the record of the cloud calls n |
 | 2027-01-01T21:17 | [#12070](https://github.com/openova-io/openova/pull/12070) | #7087 | docs(plan): the register of charts from other repositories r |
+| 2027-01-02T05:00 | [#12068](https://github.com/openova-io/openova/pull/12068) | #7087 | feat(machines): each region makes and renews the join tokens |
 | 2027-01-02T03:43 | [#12067](https://github.com/openova-io/openova/pull/12067) | #7087 | feat(application): one set of rules for every Application re |
 | 2027-01-01T20:58 | [#12066](https://github.com/openova-io/openova/pull/12066) | #7087 | feat: an Organization gets what its order says, and its owne |
 | 2027-01-01T23:12 | [#12065](https://github.com/openova-io/openova/pull/12065) | #7087 | feat(notification): every parent domain of an installation i |
@@ -336,7 +337,6 @@ flowchart LR
 | 2027-01-01T21:43 | [#12055](https://github.com/openova-io/openova/pull/12055) | #11635 | fix(catalyst-api): the whole control-plane API is formatted, |
 | 2027-01-01T20:52 | [#12054](https://github.com/openova-io/openova/pull/12054) | #11521 | fix(catalyst-api): publish refuses a chart archive it would  |
 | 2027-01-01T20:08 | [#12053](https://github.com/openova-io/openova/pull/12053) | #7087 | feat(machines): a node pool with bounds drains before it shr |
-| 2027-01-01T21:53 | [#12052](https://github.com/openova-io/openova/pull/12052) | #7087 | feat(iogrid): an install package for ioGrid, the control pla |
 
 ---
 
