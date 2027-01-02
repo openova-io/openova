@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
@@ -103,34 +104,92 @@ func signIn(t *testing.T, o store.Organizations, email, person string) string {
 }
 
 // An earlier release wrote a row for each invitation, so an address can have two
-// open ones with different roles. The person gets the role of the older one,
-// before the move and after it, also where the newer row took the space of a
-// deleted one.
+// open ones with different roles. The person gets the role of the newer one,
+// before the move and after it, also where that row took the space of a deleted
+// one.
 func TestAnInvitedPersonGetsTheSameRoleAfterTheMove(t *testing.T) {
-	for _, reused := range []bool{false, true} {
+	for i := range 8 {
+		reused, moved, older, newer := i&1 > 0, i&2 > 0, "viewer", "admin"
+		if i&4 > 0 {
+			older, newer = newer, older
+		}
+		t.Run(fmt.Sprintf("%s then %s, space reused %v, moved %v", older, newer, reused, moved), func(t *testing.T) {
+			s := newStage(t)
+			s.organization("org-1", 0)
+			add := func(email, role string, at int64) string {
+				m := &store.Member{TenantID: "org-1", Email: email, Role: role, JoinedAt: time.UnixMilli(at).UTC()}
+				must(t, s.store.AddMember(t.Context(), m))
+				return m.ID
+			}
+			left := add("left@example.com", "member", 1000)
+			add("invited@example.com", older, 2000)
+			if reused { // a member left, and the database cleaned up, as it does by itself
+				must(t, s.store.RemoveMemberByID(t.Context(), "org-1", left))
+				s.run(`VACUUM ` + s.oldTable("members"))
+			}
+			add("invited@example.com", newer, 3000)
+			from := s.store
+			if moved {
+				must(t, s.move().Run(t.Context()))
+				from = s.inTables()
+			}
+			if role := signIn(t, from, "invited@example.com", "user-9"); role != newer {
+				t.Errorf("the invited person signs in as %q, want the role of the newer invitation, %s", role, newer)
+			}
+		})
+	}
+}
+
+// Of several open invitations that came with the move, one more changes the one
+// that counts at the sign-in.
+func TestAnInvitationAfterTheMoveCountsAtTheSignIn(t *testing.T) {
+	s := newStage(t)
+	s.organization("org-1", 0)
+	for i, role := range []string{"viewer", "admin"} {
+		must(t, s.store.AddMember(t.Context(), &store.Member{TenantID: "org-1", Email: "invited@example.com", Role: role,
+			JoinedAt: time.UnixMilli(int64(1000 + i)).UTC()}))
+	}
+	must(t, s.move().Run(t.Context()))
+	now := s.inTables()
+	must(t, now.AddMember(t.Context(), &store.Member{TenantID: "org-1", Email: "invited@example.com", Role: "member"}))
+	if role := signIn(t, now, "invited@example.com", "user-9"); role != "member" {
+		t.Errorf("the invited person signs in as %q, want the role of the last invitation, member", role)
+	}
+}
+
+// The last act of an administrator counts, before the move and after it. The
+// calls are those of an earlier release: each addition of a person wrote a row,
+// and a removal ("-") took one of them away. An owner stays the owner.
+func TestTheLastWordOfAnAdministratorCounts(t *testing.T) {
+	for _, c := range []struct{ name, calls, want string }{
+		{"added as viewer, then as admin", "viewer admin", "admin"},
+		{"added as admin, then as viewer", "admin viewer", "viewer"},
+		{"added twice as admin, removed, added again as viewer", "admin admin - viewer", "viewer"},
+		{"the owner, added as viewer", "owner viewer", "owner"},
+	} {
 		for _, moved := range []bool{false, true} {
-			t.Run(fmt.Sprintf("space reused %v, moved %v", reused, moved), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s, moved %v", c.name, moved), func(t *testing.T) {
 				s := newStage(t)
 				s.organization("org-1", 0)
-				add := func(email, role string, at int64) string {
-					m := &store.Member{TenantID: "org-1", Email: email, Role: role, JoinedAt: time.UnixMilli(at).UTC()}
-					must(t, s.store.AddMember(t.Context(), m))
-					return m.ID
+				for i, role := range strings.Fields(c.calls) {
+					if role == "-" {
+						_, err := s.docs.Collection("members").DeleteOne(t.Context(),
+							bson.D{{Key: "tenant_id", Value: "org-1"}, {Key: "user_id", Value: "user-9"}})
+						must(t, err)
+						continue
+					}
+					must(t, s.store.AddMember(t.Context(), &store.Member{TenantID: "org-1", UserID: "user-9", Email: "person@example.com",
+						Role: role, JoinedAt: time.UnixMilli(int64(1000 + i)).UTC()}))
 				}
-				left := add("left@example.com", "member", 1000)
-				add("invited@example.com", "viewer", 2000)
-				if reused { // a member left, and the database cleaned up, as it does by itself
-					must(t, s.store.RemoveMemberByID(t.Context(), "org-1", left))
-					s.run(`VACUUM ` + s.oldTable("members"))
-				}
-				add("invited@example.com", "admin", 3000)
 				from := s.store
 				if moved {
 					must(t, s.move().Run(t.Context()))
 					from = s.inTables()
 				}
-				if role := signIn(t, from, "invited@example.com", "user-9"); role != "viewer" {
-					t.Errorf("the invited person signs in as %q, want the role of the older invitation, viewer", role)
+				role, err := from.GetMemberRole(t.Context(), "org-1", "user-9")
+				must(t, err)
+				if role != c.want {
+					t.Errorf("the person is %q, want %q", role, c.want)
 				}
 			})
 		}
@@ -138,14 +197,16 @@ func TestAnInvitedPersonGetsTheSameRoleAfterTheMove(t *testing.T) {
 }
 
 // An older record can hold two rows of one person. The person has the same role
-// before the move and after it, in whatever order the rows were written.
+// before the move and after it, in whatever order the rows were written: the
+// owner's, otherwise the one of the newer row.
 func TestAPersonWithTwoRowsHasTheSameRoleAfterTheMove(t *testing.T) {
 	for _, c := range []struct{ older, newer, want string }{
 		{"viewer", "admin", "admin"},
-		{"admin", "viewer", "admin"},
+		{"admin", "viewer", "viewer"},
 		{"admin", "owner", "owner"},
-		{"member", "viewer", "member"},
-		{"viewer", "member", "viewer"},
+		{"owner", "viewer", "owner"},
+		{"member", "viewer", "viewer"},
+		{"viewer", "member", "member"},
 	} {
 		for _, newerFirst := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s then %s, newer written first %v", c.older, c.newer, newerFirst), func(t *testing.T) {

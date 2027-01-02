@@ -115,7 +115,7 @@ type Organizations interface {
 	ListMembers(ctx context.Context, tenantID string) ([]Member, error)
 	GetMemberRole(ctx context.Context, tenantID, userID string) (string, error)
 	// InvitationsOf returns the member rows written for an address whose person
-	// has not signed in yet, in every Organization, the oldest first: where one
+	// has not signed in yet, in every Organization, the newest first: where one
 	// Organization has several, the person gets the role of the first.
 	InvitationsOf(ctx context.Context, email string) ([]Member, error)
 }

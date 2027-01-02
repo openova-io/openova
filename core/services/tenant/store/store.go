@@ -999,6 +999,11 @@ func oldestFirst() *options.FindOptionsBuilder {
 	return options.Find().SetSort(bson.D{{Key: "joined_at", Value: 1}, {Key: "_id", Value: 1}})
 }
 
+// newestFirst is oldestFirst from its other end.
+func newestFirst() *options.FindOptionsBuilder {
+	return options.Find().SetSort(bson.D{{Key: "joined_at", Value: -1}, {Key: "_id", Value: -1}})
+}
+
 // ListMembers returns all members for a tenant, the oldest first.
 func (s *Store) ListMembers(ctx context.Context, tenantID string) ([]Member, error) {
 	members, err := findAll[Member](ctx, s.members(), bson.D{{Key: "tenant_id", Value: tenantID}}, oldestFirst())
@@ -1068,14 +1073,15 @@ func (o *LockedOrganization) RemoveMemberByID(ctx context.Context, tenantID, mem
 }
 
 // InvitationsOf returns the rows written for an address whose person has not
-// signed in yet, the oldest first. The address is compared as it stands. An
+// signed in yet, the newest first. The address is compared as it stands. An
 // earlier release wrote a row for each invitation, so an Organization can have
-// several for one address: the person gets the role of the first.
+// several for one address: the person gets the role of the first, which is the
+// last one an administrator gave.
 func (s *Store) InvitationsOf(ctx context.Context, email string) ([]Member, error) {
 	if email == "" {
 		return nil, nil
 	}
-	members, err := findAll[Member](ctx, s.members(), invitationsFilter(email), oldestFirst())
+	members, err := findAll[Member](ctx, s.members(), invitationsFilter(email), newestFirst())
 	if err != nil {
 		return nil, fmt.Errorf("store: list invitations: %w", err)
 	}

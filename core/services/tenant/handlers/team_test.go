@@ -365,6 +365,59 @@ func TestTeam_InvitingAMemberAgainChangesTheRoleAndNoRowIsAdded(t *testing.T) {
 	f.wantSteps("record viewer@example.test", "role r-viewer admin")
 }
 
+// One person may hold several rows with several addresses. Each takes the role
+// and keeps its address, and the record has the role under every address; a row
+// that kept the old role could give it back to the person. Nobody else changes.
+func TestTeam_ARoleIsSetOnEveryRowOfThePerson(t *testing.T) {
+	twice := func(f *teamFixture, second string) {
+		f.team.rows = append(f.team.rows,
+			store.Member{ID: "r-a", TenantID: "org-a", UserID: "u-two", Email: "A@example.test", Role: orgmembers.RoleAdmin},
+			store.Member{ID: "r-b", TenantID: "org-a", UserID: "u-two", Email: "b@example.test", Role: second},
+			store.Member{ID: "r-open", TenantID: "org-a", Email: "b@example.test", Role: orgmembers.RoleAdmin},
+			store.Member{ID: "r-none", TenantID: "org-a", UserID: "u-two", Role: orgmembers.RoleAdmin},
+			store.Member{ID: "r-refused", TenantID: "org-a", UserID: "u-two", Email: "c@localhost", Role: orgmembers.RoleAdmin},
+			store.Member{ID: "r-other", TenantID: "org-a", UserID: "u-three", Email: "d@example.test", Role: orgmembers.RoleAdmin},
+			store.Member{ID: "r-waits", TenantID: "org-a", Email: "e@example.test", Role: orgmembers.RoleAdmin})
+	}
+	for _, asked := range []string{"a@example.test", "b@example.test"} {
+		t.Run(asked, func(t *testing.T) {
+			f := newTeamFixture(t)
+			twice(f, orgmembers.RoleAdmin)
+			code, body := f.invite(asked, orgmembers.RoleViewer)
+			if code != http.StatusCreated || !strings.Contains(body, asked) {
+				t.Fatalf("%d %s, want 201 with the row of %s", code, body, asked)
+			}
+			got := map[string]string{}
+			for _, m := range f.team.rows[3:] {
+				got[m.ID] = strings.ToLower(m.Email) + " " + m.Role
+			}
+			want := map[string]string{
+				"r-a": "a@example.test viewer", "r-b": "b@example.test viewer", "r-open": "b@example.test viewer",
+				"r-none": " viewer", "r-refused": "c@localhost viewer",
+				"r-other": "d@example.test admin", "r-waits": "e@example.test admin",
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the rows are %v, want %v", got, want)
+			}
+			recorded := map[string]string{}
+			for _, c := range f.changes {
+				recorded[c.Change.Email] = c.Change.Role
+			}
+			if want := map[string]string{"a@example.test": "viewer", "b@example.test": "viewer"}; !reflect.DeepEqual(recorded, want) {
+				t.Errorf("the record took %v, want %v", recorded, want)
+			}
+		})
+	}
+	t.Run("the other row is the owner's", func(t *testing.T) {
+		f := newTeamFixture(t)
+		twice(f, store.RoleOwner)
+		if code, body := f.invite("a@example.test", orgmembers.RoleViewer); code != http.StatusConflict {
+			t.Errorf("%d %s, want 409", code, body)
+		}
+		f.wantSteps()
+	})
+}
+
 func TestTeam_WhatTheRecordDoesNotTakeIsNotShownAsDone(t *testing.T) {
 	t.Run("refused invitation leaves no row", func(t *testing.T) {
 		f := newTeamFixture(t)

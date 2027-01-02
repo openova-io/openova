@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -658,25 +659,36 @@ func TestADatabaseThatDoesNotAnswerEndsTheStart(t *testing.T) {
 	}
 }
 
-// A person with two rows in one Organization keeps one, with the higher role.
-func TestTwoRowsOfAPersonBecomeOneWithTheHigherRole(t *testing.T) {
-	for _, c := range []struct {
-		roles []string // in the order of their ids
+// A person with two rows in one Organization keeps one: the owner's, otherwise
+// the newest. The move reads the rows in the order of their ids, which says
+// nothing about their age.
+func TestTwoRowsOfAPersonBecomeTheOwnersOrTheNewest(t *testing.T) {
+	type rows struct {
+		roles []string // the oldest first
 		keeps int
-	}{
+	}
+	for i, c := range slices.Repeat([]rows{
 		{[]string{"viewer", "admin"}, 1},
-		{[]string{"admin", "viewer"}, 0},
+		{[]string{"admin", "viewer"}, 1},
 		{[]string{"admin", "owner"}, 1},
 		{[]string{"owner", "admin"}, 0},
-		{[]string{"member", "viewer"}, 0},
-		{[]string{"viewer", "owner", "admin"}, 1}, // the better one comes, then a lesser one
+		{[]string{"member", "viewer"}, 1},
+		{[]string{"admin", "viewer", "member"}, 2},
+		{[]string{"viewer", "owner", "admin"}, 1},
 		{[]string{"viewer", "admin", "owner"}, 2},
-	} {
+	}, 2) {
+		newestRead := i >= 8 // the newest has the first id
+		place := func(i int) int {
+			if newestRead {
+				return len(c.roles) - 1 - i
+			}
+			return i
+		}
 		for _, apart := range []int{0, 600} { // in one batch, and in two
 			if apart > 0 && len(c.roles) < 3 {
-				continue // the three rows take the better one and keep the better one
+				continue // three rows replace the kept one and keep it
 			}
-			t.Run(fmt.Sprintf("%s, %d apart", strings.Join(c.roles, " "), apart), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s, newest read first %v, %d apart", strings.Join(c.roles, " "), newestRead, apart), func(t *testing.T) {
 				var log bytes.Buffer
 				old := slog.Default()
 				slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
@@ -689,10 +701,10 @@ func TestTwoRowsOfAPersonBecomeOneWithTheHigherRole(t *testing.T) {
 						{Key: "email", Value: id + "@example.com"}, {Key: "role", Value: role}, {Key: "joined_at", Value: bson.DateTime(1000 + at)}}
 				}
 				for i, role := range c.roles {
-					s.insert("members", row(fmt.Sprintf("%d-same", i), "same", role, i))
+					s.insert("members", row(fmt.Sprintf("%d-same", place(i)), "same", role, i))
 					var between []any
 					for j := range apart {
-						between = append(between, row(fmt.Sprintf("%d-z-%d", i, j), fmt.Sprintf("other-%d-%d", i, j), "member", 0))
+						between = append(between, row(fmt.Sprintf("%d-z-%d", place(i), j), fmt.Sprintf("other-%d-%d", i, j), "member", 0))
 					}
 					if between != nil {
 						_, err := s.docs.Collection("members").InsertMany(t.Context(), between)
@@ -714,7 +726,7 @@ func TestTwoRowsOfAPersonBecomeOneWithTheHigherRole(t *testing.T) {
 						of = append(of, m)
 					}
 				}
-				id := fmt.Sprintf("%d-same", c.keeps)
+				id := fmt.Sprintf("%d-same", place(c.keeps))
 				if len(of) != 1 || of[0].ID != id || of[0].Role != c.roles[c.keeps] || of[0].Email != id+"@example.com" ||
 					of[0].JoinedAt.UnixMilli() != int64(1000+c.keeps) {
 					t.Errorf("the rows are %+v, want the one of %s whole", of, id)

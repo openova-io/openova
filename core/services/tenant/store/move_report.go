@@ -109,7 +109,7 @@ var findings = map[string]struct {
 	foundRefused:      {"The tables do not take this record as it is.", true},
 	foundDifferent:    {"The copy is not the same as the document in the fields named.", true},
 	foundLost:         {"The record was written and is not there.", true},
-	foundTwice:        {"The person is a member of this Organization twice. The move keeps one row, with the higher of the two roles; other_id is the row that was there first.", false},
+	foundTwice:        {"The person is a member of this Organization twice. The move keeps one row, the owner's, otherwise the newest; other_id is the row that was there first.", false},
 	foundWithoutOwn:   {"The Organization of this member could not be copied, so the member was not either.", true},
 	foundMore:         {"The tables hold more rows than were copied.", true},
 	foundOrphan:       {"The Organization of this member does not exist. The move leaves the member out.", false},

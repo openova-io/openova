@@ -681,7 +681,7 @@ func theOrderOfTheRows(t *testing.T, s Subject) {
 	}
 	same(t, "the Organizations of one name", got, organizations)
 
-	// The newest is written first, and the last two are of one moment.
+	// Written in neither order, and two are of one moment.
 	at := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	add := func(organization, email, id string, hour int) {
 		must(t, s.AddMember(t.Context(), &store.Member{ID: id, TenantID: organization, Email: email, Role: "member",
@@ -699,11 +699,11 @@ func theOrderOfTheRows(t *testing.T, s Subject) {
 	for i, row := range []struct {
 		id   string
 		hour int
-	}{{"row-4", 3}, {"row-3", 2}, {"row-2", 1}, {"row-1", 1}} {
+	}{{"row-3", 2}, {"row-1", 1}, {"row-4", 3}, {"row-2", 1}} {
 		add(organizations[i], invitedAddress, row.id, row.hour)
 		add(organizations[5], row.id+"@example.com", "team-"+row.id, row.hour)
 	}
-	same(t, "the invitations of an address", ids(s.InvitationsOf(t.Context(), invitedAddress)), []string{"row-1", "row-2", "row-3", "row-4"})
+	same(t, "the invitations of an address", ids(s.InvitationsOf(t.Context(), invitedAddress)), []string{"row-4", "row-3", "row-2", "row-1"})
 	same(t, "the rows of an Organization", ids(s.ListMembers(t.Context(), organizations[5])),
 		[]string{"team-row-1", "team-row-2", "team-row-3", "team-row-4"})
 }

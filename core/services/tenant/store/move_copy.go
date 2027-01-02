@@ -330,22 +330,18 @@ func (m *move) notThere(ctx context.Context, was Member) error {
 	return nil
 }
 
-// keptFirst orders the rows that one person has in one Organization: the higher
-// role first, and of two equal ones the older row. The move keeps the first, and
-// the documents answer with its role before the move.
+// keptFirst orders the rows that one person has in one Organization: an owner's
+// row first, otherwise the newest. The last act of an administrator counts, so a
+// role that was taken back stays taken back. The move keeps the first, and the
+// documents answer with its role before the move.
 func keptFirst(a, b Member) int {
-	return cmp.Or(cmp.Compare(rankOf(b.Role), rankOf(a.Role)), a.JoinedAt.Compare(b.JoinedAt), cmp.Compare(a.ID, b.ID))
-}
-
-// rankOf orders the roles: owner, then admin, then every other.
-func rankOf(role string) int {
-	switch role {
-	case RoleOwner:
-		return 2
-	case "admin":
+	if owns := a.Role == RoleOwner; owns != (b.Role == RoleOwner) {
+		if owns {
+			return -1
+		}
 		return 1
 	}
-	return 0
+	return cmp.Or(b.JoinedAt.Compare(a.JoinedAt), cmp.Compare(b.ID, a.ID))
 }
 
 // withoutOrganization sorts the members whose Organization is not in the

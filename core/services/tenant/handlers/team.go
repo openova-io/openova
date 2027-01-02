@@ -243,7 +243,7 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows := rowsOf(members, email)
+	rows, emails := everyRow(members, rowsOfPerson(members, email))
 	// The owner's own row may hold no address; the organization does.
 	if hasOwner(rows) || sameEmail(tenant.OwnerEmail, email) {
 		respond.Error(w, http.StatusConflict, "this person is the owner of the organization")
@@ -255,6 +255,7 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	invited := &store.Member{TenantID: id, Email: email, Role: body.Role, JoinedAt: time.Now().UTC()}
 	isNew := len(rows) == 0
 	if isNew {
+		emails = []string{email}
 		// An address the identity server refuses would hold up the sign-in of
 		// the whole organization.
 		if reason := orgname.CheckAddress(email); reason != "" {
@@ -269,7 +270,7 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := recordWait(r)
 	defer cancel()
-	if err := h.TeamRecord.set(ctx, tenant.Subdomain, id, email, body.Role); err != nil {
+	if err := h.setInRecord(ctx, tenant, emails, body.Role); err != nil {
 		slog.Error("team: the invitation did not reach the organization's record", "tenant_id", id, "error", err)
 		var refused *teamRefusal
 		if !errors.As(err, &refused) {
@@ -292,18 +293,39 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Every row of the person takes the role, each under its own address: one
+	// that kept the old role could give it back to the person.
 	for i := range rows {
-		if err := team.SetMemberRole(ctx, id, rows[i].ID, email, body.Role); err != nil {
+		address := rows[i].Email
+		if sameEmail(address, email) {
+			address = email
+		}
+		if err := team.SetMemberRole(ctx, id, rows[i].ID, address, body.Role); err != nil {
 			slog.Error("team: the row did not take the new role", "tenant_id", id, "error", err)
 			notWritten(ctx, w, id, err, "failed to change the member's role")
 			return
 		}
-		rows[i].Email, rows[i].Role = email, body.Role
+		rows[i].Email, rows[i].Role = address, body.Role
 	}
 	if !isNew {
 		invited = &rows[0]
 	}
 	respond.JSON(w, http.StatusCreated, invited)
+}
+
+// setInRecord gives a person the role under each of their addresses, the one
+// that was asked for first. Another one that the identity server refuses is left
+// out: nobody signs in with it, and it would hold up the whole organization.
+func (h *Handler) setInRecord(ctx context.Context, tenant *store.Tenant, emails []string, role string) error {
+	for i, email := range emails {
+		if i > 0 && orgname.CheckAddress(email) != "" {
+			continue
+		}
+		if err := h.TeamRecord.set(ctx, tenant.Subdomain, tenant.ID, email, role); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RemoveMember takes a person off an organization and out of its record
@@ -342,19 +364,7 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	// Every row of the person goes, and every address they hold: a row that
 	// stayed would keep the console open for somebody the page no longer shows,
 	// and an address that stayed in the record would keep the applications open.
-	var emails []string
-	for i := 0; i < len(rows); i++ {
-		email, ok := plainEmail(rows[i].Email)
-		if !ok || slices.Contains(emails, email) {
-			continue
-		}
-		emails = append(emails, email)
-		for _, m := range rowsOf(members, email) {
-			if !containsRow(rows, m.ID) {
-				rows = append(rows, m)
-			}
-		}
-	}
+	rows, emails := everyRow(members, rows)
 	if hasOwner(rows) {
 		respond.Error(w, http.StatusForbidden, "cannot remove the owner")
 		return
@@ -412,6 +422,38 @@ func rowsOf(members []store.Member, email string) []store.Member {
 		}
 	}
 	return rows
+}
+
+// rowsOfPerson returns the rows with the address, and then the others of the
+// people who have them: an older record may hold a person twice.
+func rowsOfPerson(members []store.Member, email string) []store.Member {
+	rows := rowsOf(members, email)
+	for _, row := range rows {
+		for _, m := range members {
+			if row.UserID != "" && m.UserID == row.UserID && !containsRow(rows, m.ID) {
+				rows = append(rows, m)
+			}
+		}
+	}
+	return rows
+}
+
+// everyRow adds to the rows of a person each row with one of their addresses,
+// and returns these addresses in the order of the rows.
+func everyRow(members, rows []store.Member) (all []store.Member, emails []string) {
+	for i := 0; i < len(rows); i++ {
+		email, ok := plainEmail(rows[i].Email)
+		if !ok || slices.Contains(emails, email) {
+			continue
+		}
+		emails = append(emails, email)
+		for _, m := range rowsOf(members, email) {
+			if !containsRow(rows, m.ID) {
+				rows = append(rows, m)
+			}
+		}
+	}
+	return rows, emails
 }
 
 func containsRow(rows []store.Member, id string) bool {
