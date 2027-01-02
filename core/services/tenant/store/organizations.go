@@ -105,16 +105,18 @@ type Organizations interface {
 
 	GetTenant(ctx context.Context, id string) (*Tenant, error)
 	// TenantsBySlug returns every record that has the name slug; an empty list
-	// says that the name is free.
+	// says that the name is free. The oldest is the first.
 	TenantsBySlug(ctx context.Context, slug string) ([]Tenant, error)
 	ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenant, error)
 	ListOwnedOrganizations(ctx context.Context, ownerID string) ([]Tenant, error)
 	ListAllTenants(ctx context.Context, offset, limit int) ([]Tenant, int64, error)
 	SearchTenants(ctx context.Context, query string) ([]Tenant, error)
+	// ListMembers returns every row of an Organization, the oldest first.
 	ListMembers(ctx context.Context, tenantID string) ([]Member, error)
 	GetMemberRole(ctx context.Context, tenantID, userID string) (string, error)
 	// InvitationsOf returns the member rows written for an address whose person
-	// has not signed in yet, in every Organization.
+	// has not signed in yet, in every Organization, the newest first: where one
+	// Organization has several, the person gets the role of the first.
 	InvitationsOf(ctx context.Context, email string) ([]Member, error)
 }
 

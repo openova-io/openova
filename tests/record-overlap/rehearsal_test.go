@@ -22,6 +22,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/tenant/store"
 	"github.com/openova-io/openova/core/services/tenant/store/storetest"
 )
@@ -162,7 +163,7 @@ func isResult(t *testing.T, r store.RehearsalReport, want string) {
 		t.Fatalf("the report is %s, want %s and its times", said, want)
 	}
 	for name, sums := range map[string]store.MoveSums{"organizations": r.Organizations, "members": r.Members} {
-		if sums.Read != sums.Copied+sums.LeftOut+sums.Failed && want != store.RehearsalNotFinished {
+		if sums.Read != sums.Copied+sums.LeftOut+sums.Merged+sums.Failed && want != store.RehearsalNotFinished {
 			t.Errorf("the sums of the %s do not add up: %+v", name, sums)
 		}
 	}
@@ -179,8 +180,8 @@ func finding(r store.RehearsalReport, kind, table string) *store.MoveFinding {
 
 // The team moves whole: invitations that wait, also two of one address as an
 // older record may hold them, and one that its person has taken. A person who
-// already is in an Organization takes no second row of it, which would stop the
-// move.
+// already is in an Organization takes no second row of it, which the move would
+// have to merge.
 func TestTheInvitationsMove(t *testing.T) {
 	s := newStage(t)
 	s.organization("org-1", 1)
@@ -323,9 +324,10 @@ func TestEveryPlantedDifferenceIsInTheReport(t *testing.T) {
 			return store.MoveRecord{ID: id, Organization: "org-1", Fields: []string{"joined_at"}}
 		}, "refused", members, false},
 		"the same person twice": {func(s *stage) store.MoveRecord {
+			there := s.memberID("org-1", "user-0") // asked before the person has two rows
 			s.insert("members", member("second", bson.E{Key: "tenant_id", Value: "org-1"}))
-			return store.MoveRecord{ID: "second", Organization: "org-1", Other: s.memberID("org-1", "user-0")}
-		}, "second_row_of_a_person", members, false},
+			return store.MoveRecord{ID: "second", Organization: "org-1", Other: there}
+		}, "second_row_of_a_person", members, true},
 
 		"a member of an organization that is gone": {func(s *stage) store.MoveRecord {
 			s.insert("members", member("orphan", bson.E{Key: "tenant_id", Value: "gone"}))
@@ -581,17 +583,18 @@ func TestDocumentsThatDoNotAnswerEndTheRehearsal(t *testing.T) {
 	s.nothingLeft()
 }
 
-// childVariable makes this program a process that only rehearses (TestMain).
+// childVariable makes this program a process that only rehearses or moves
+// (TestMain).
 const childVariable = "RECORD_OVERLAP_REHEARSE"
 
-type childOrder struct{ URI, Name, Address string }
+type childOrder struct{ Does, URI, Name, Address string }
 
 type childAnswer struct {
 	Report store.RehearsalReport
 	Heap   uint64 // the most that was in use at a time
 }
 
-func rehearseAsAProcess(order string) int {
+func asAProcess(order string) int {
 	var o childOrder
 	if err := json.Unmarshal([]byte(order), &o); err != nil {
 		fmt.Println(err)
@@ -601,6 +604,14 @@ func rehearseAsAProcess(order string) int {
 	if err != nil {
 		fmt.Println(err)
 		return 1
+	}
+	if o.Does == "move" {
+		if err := (store.Move{Client: c, Name: o.Name, Tables: func() (*sql.DB, error) { return sql.Open("postgres", o.Address) },
+			Documents: behind, Begin: true, Wait: boot.DefaultWait}).Run(context.Background()); err != nil {
+			fmt.Println(err)
+			return 1
+		}
+		return 0
 	}
 	r := store.NewRehearsal(c, o.Name, func() (*sql.DB, error) { return sql.Open("postgres", o.Address) })
 	over := make(chan struct{})
@@ -622,9 +633,11 @@ func rehearseAsAProcess(order string) int {
 	return 0
 }
 
-func (s *stage) child() *exec.Cmd {
+func (s *stage) child() *exec.Cmd { return s.childThat("rehearse") }
+
+func (s *stage) childThat(does string) *exec.Cmd {
 	s.t.Helper()
-	order, err := json.Marshal(childOrder{documentsURI, s.name, s.address})
+	order, err := json.Marshal(childOrder{does, documentsURI, s.name, s.address})
 	must(s.t, err)
 	self, err := os.Executable()
 	must(s.t, err)

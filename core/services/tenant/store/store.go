@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -846,7 +847,7 @@ func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenan
 		{Key: "_id", Value: bson.D{{Key: "$in", Value: tenantIDs}}},
 		{Key: "status", Value: bson.D{{Key: "$ne", Value: "deleted"}}},
 	}
-	opts := options.Find().SetSort(bson.D{{Key: "name", Value: 1}})
+	opts := options.Find().SetSort(bson.D{{Key: "name", Value: 1}, {Key: "_id", Value: 1}})
 	tenants, err := findAll[Tenant](ctx, s.tenants(), filter, opts)
 	if err != nil {
 		return nil, fmt.Errorf("store: list tenants by owner: %w", err)
@@ -991,9 +992,21 @@ func (o *LockedOrganization) AddMember(ctx context.Context, m *Member) error {
 	return nil
 }
 
-// ListMembers returns all members for a tenant.
+// oldestFirst is the order of member rows. Without it the document database
+// answers in the order of its disk, which changes when the space of a deleted
+// row is used again.
+func oldestFirst() *options.FindOptionsBuilder {
+	return options.Find().SetSort(bson.D{{Key: "joined_at", Value: 1}, {Key: "_id", Value: 1}})
+}
+
+// newestFirst is oldestFirst from its other end.
+func newestFirst() *options.FindOptionsBuilder {
+	return options.Find().SetSort(bson.D{{Key: "joined_at", Value: -1}, {Key: "_id", Value: -1}})
+}
+
+// ListMembers returns all members for a tenant, the oldest first.
 func (s *Store) ListMembers(ctx context.Context, tenantID string) ([]Member, error) {
-	members, err := findAll[Member](ctx, s.members(), bson.D{{Key: "tenant_id", Value: tenantID}})
+	members, err := findAll[Member](ctx, s.members(), bson.D{{Key: "tenant_id", Value: tenantID}}, oldestFirst())
 	if err != nil {
 		return nil, fmt.Errorf("store: list members for %s: %w", tenantID, err)
 	}
@@ -1060,12 +1073,15 @@ func (o *LockedOrganization) RemoveMemberByID(ctx context.Context, tenantID, mem
 }
 
 // InvitationsOf returns the rows written for an address whose person has not
-// signed in yet. The address is compared as it stands.
+// signed in yet, the newest first. The address is compared as it stands. An
+// earlier release wrote a row for each invitation, so an Organization can have
+// several for one address: the person gets the role of the first, which is the
+// last one an administrator gave.
 func (s *Store) InvitationsOf(ctx context.Context, email string) ([]Member, error) {
 	if email == "" {
 		return nil, nil
 	}
-	members, err := findAll[Member](ctx, s.members(), invitationsFilter(email))
+	members, err := findAll[Member](ctx, s.members(), invitationsFilter(email), newestFirst())
 	if err != nil {
 		return nil, fmt.Errorf("store: list invitations: %w", err)
 	}
@@ -1079,8 +1095,8 @@ func invitationsFilter(email string) bson.D {
 // BindInvitation gives an invitation of a tenant to the person who signed in
 // with its address. One that is already bound stays with its person, and one
 // that was withdrawn is not written again. A person who is in the Organization
-// already keeps that row: a second one would stop the move of the records into
-// the tables, which take a person once (move_copy.go).
+// already keeps that row: the tables take a person once, and the move would
+// have to choose between the two (move_copy.go).
 func (s *Store) BindInvitation(ctx context.Context, tenantID, memberID, userID string) error {
 	o, err := s.LockOrganization(ctx, tenantID)
 	if err != nil {
@@ -1182,18 +1198,20 @@ func (o *LockedOrganization) deleteMembersWithoutTenant(ctx context.Context, ten
 	return res.DeletedCount, true, nil
 }
 
-// GetMemberRole returns the role for a user in a tenant, or empty string if not a member.
+// GetMemberRole returns the role for a user in a tenant, or empty string if not
+// a member. An older record can have two rows of one person: the answer is the
+// role of the row that the move keeps.
 func (s *Store) GetMemberRole(ctx context.Context, tenantID, userID string) (string, error) {
 	filter := bson.D{
 		{Key: "tenant_id", Value: tenantID},
 		{Key: "user_id", Value: userID},
 	}
-	m, err := findOne[Member](ctx, s.members(), filter)
+	rows, err := findAll[Member](ctx, s.members(), filter)
 	if err != nil {
 		return "", fmt.Errorf("store: get member role: %w", err)
 	}
-	if m == nil {
+	if len(rows) == 0 {
 		return "", nil
 	}
-	return m.Role, nil
+	return slices.MinFunc(rows, keptFirst).Role, nil
 }

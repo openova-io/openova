@@ -51,8 +51,9 @@ var openers = []string{storePath + ".New", storePath + ".NewTables"}
 // A program opens neither of the two stores itself. Which one holds the
 // Organizations is what the marker of the move says, and store.ChooseStore asks
 // it: a program that opened one of them by name would work past the marker, on
-// records that nobody reads. The rehearsal of the move (store.Rehearsal) writes
-// into the tables inside the store's package and takes back what it wrote.
+// records that nobody reads. The move (store.Move, commands.go) writes into the
+// tables inside the store's package before any service works on them, and its
+// rehearsal (store.Rehearsal) takes back what it wrote.
 func TestNoWriteOfTheStoreOutsideItsPackage(t *testing.T) {
 	fset := token.NewFileSet()
 	pkgs, exports := goList(t)

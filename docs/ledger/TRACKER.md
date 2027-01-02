@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T10:15:05Z` |
+| Last refreshed | `2027-01-02T11:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-02T10:43 | [#12096](https://github.com/openova-io/openova/pull/12096) | #7087 | fix(acceptance): a migration release whose chart is not on t |
+| 2027-01-02T10:46 | [#12095](https://github.com/openova-io/openova/pull/12095) | #7087 | docs(plan): the Valkey card task carries its merge commit (S |
 | 2027-01-02T10:00 | [#12093](https://github.com/openova-io/openova/pull/12093) | #7087 | feat(application): an Application takes only the settings it |
 | 2027-01-02T08:39 | [#12092](https://github.com/openova-io/openova/pull/12092) | #7087 | fix(continuum): a lost region that answers again is demoted  |
 | 2027-01-02T08:29 | [#12090](https://github.com/openova-io/openova/pull/12090) | #7087 | feat(team): an invitation from the Team page lets the invite |
@@ -335,8 +337,6 @@ flowchart LR
 | 2027-01-02T00:14 | [#12064](https://github.com/openova-io/openova/pull/12064) | #7087 | feat(ping): real money only with everything in place that ke |
 | 2027-01-01T20:36 | [#12063](https://github.com/openova-io/openova/pull/12063) | #11594 | fix(local-pack): the kits carry slot 17, the record of ended |
 | 2027-01-01T21:45 | [#12062](https://github.com/openova-io/openova/pull/12062) | #7087 | fix(catalyst-api): a removed access ends every support sessi |
-| 2027-01-01T23:09 | [#12061](https://github.com/openova-io/openova/pull/12061) | #7087 | feat(organization): accounts follow their people, sign-outs  |
-| 2027-01-01T17:24 | [#12060](https://github.com/openova-io/openova/pull/12060) | #7087 | fix(kit): the platform slot declares the namespace its relea |
 
 ---
 

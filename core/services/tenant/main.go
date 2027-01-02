@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -28,9 +28,12 @@ import (
 )
 
 func main() {
+	if args := os.Args[1:]; len(args) > 0 {
+		os.Exit(runCommand(args))
+	}
+
 	// Configuration from environment.
-	mongoURI := getEnv("MONGODB_URI", "mongodb://ferretdb:27017")
-	mongoDBName := getEnv("MONGODB_DB", "tenants")
+	mongoURI, mongoDBName := documentsURI(), documentsName()
 	// NATS_URL — canonical event bus per ADR-0001 §6. On Sovereigns this
 	// is wired to nats-jetstream.nats-system.svc.cluster.local:4222 by
 	// the chart. NATS is the only event bus: when this is empty the
@@ -66,7 +69,8 @@ func main() {
 	go func() { served <- srv.Serve(ln) }()
 
 	// The client of MongoDB (FerretDB); it dials when it is used.
-	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
+	moved := make(chan struct{})
+	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI).SetMonitor(store.WhenMoved(func() { close(moved) })))
 	if err != nil {
 		slog.Error("failed to configure the MongoDB client", "error", err)
 		os.Exit(1)
@@ -182,27 +186,10 @@ func main() {
 	go inUse.SendEvents(context.Background(), natsConn)
 	s.beside(inUse.Rehearsal().Run)
 
-	if err := <-served; err != nil {
-		slog.Error("server error", "error", err)
+	if err := untilMoved(srv, served, moved); err != nil {
+		slog.Error("the service ends", "error", err)
 		os.Exit(1)
 	}
-}
-
-// organizationsDatabase opens the database that the Organizations move into, nil
-// when the chart gives the service none (chart: organization.yaml volume
-// organizations-db). A part of it is not none: it opens nothing, and the service
-// does not start.
-func organizationsDatabase() func() (*sql.DB, error) {
-	d := store.Database{
-		Host:          os.Getenv("ORGANIZATIONS_DB_HOST"),
-		Port:          getEnv("ORGANIZATIONS_DB_PORT", "5432"),
-		Name:          os.Getenv("ORGANIZATIONS_DB_NAME"),
-		CredentialDir: os.Getenv("ORGANIZATIONS_DB_CREDENTIAL_DIR"),
-	}
-	if d.Host == "" && d.Name == "" && d.CredentialDir == "" {
-		return nil
-	}
-	return d.Open
 }
 
 // redeliverFor is how long the broker offers an event again that this service
@@ -277,6 +264,28 @@ type startup struct {
 // rehearsed once it is ready, and it works on its store whatever becomes of the
 // rehearsal.
 func (*startup) beside(run func(context.Context)) { go run(context.Background()) }
+
+// lastAnswers is how long the requests under way have when the service ends
+// because the Organizations have moved.
+const lastAnswers = 10 * time.Second
+
+var errMovedAway = errors.New("the Organizations have moved into their own database while this process worked on the documents: " +
+	"it takes no more requests, and its next start works on the new store")
+
+// untilMoved returns when the server ends, or when a write of this process was
+// refused because the Organizations have moved: it chose its store before that,
+// and every later change would be refused as well.
+func untilMoved(srv *http.Server, served <-chan error, moved <-chan struct{}) error {
+	select {
+	case err := <-served:
+		return err
+	case <-moved:
+		ctx, cancel := context.WithTimeout(context.Background(), lastAnswers)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		return errMovedAway
+	}
+}
 
 // start gives gate its handler at once, then binds the provision-events and
 // members-cleanup subscribers to the Organization stream, each waiting on w

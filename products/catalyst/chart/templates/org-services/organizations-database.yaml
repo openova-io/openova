@@ -1,10 +1,11 @@
 {{- /*
 The Organizations' own database on the bundled Cluster org-pg, and the login of
-the Organization service at it (decision record 0049, step 1). At each
+the Organization service at it (decision record 0049). At each
 start the service reads here which store holds its records: the document store,
 until a marker in this database says that they were moved. Without the marker it
 rehearses their move into this database in a transaction that it takes back
-(docs/RUNBOOKS.md 2.49).
+(docs/RUNBOOKS.md 2.49); orgPostgres.moveOrganizations makes the move, before the
+service starts (2.50).
 
 A CNPG `Database`, as in platform/postgres/chart/templates/database.yaml, and
 not an entry of orgPostgres.cluster.additionalDatabases: that list is SQL of
@@ -57,6 +58,82 @@ ServiceAccount organizations as files. No Kubernetes Secret holds it.
 {{- .Values.orgPostgres.organizationsDatabase | default "org_organizations" -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+{{- /* That connection as environment of a container. User and password are the files
+`username` and `password` of the folder, never an environment value. */ -}}
+{{- define "catalyst.organizationsConnectionEnv" -}}
+{{- with include "catalyst.organizationsConnection" . -}}
+- name: ORGANIZATIONS_DB_HOST
+  valueFrom:
+    configMapKeyRef:
+      name: org-services-config
+      key: POSTGRES_HOST
+- name: ORGANIZATIONS_DB_PORT
+  valueFrom:
+    configMapKeyRef:
+      name: org-services-config
+      key: POSTGRES_PORT
+- name: ORGANIZATIONS_DB_NAME
+  value: {{ . | quote }}
+- name: ORGANIZATIONS_DB_CREDENTIAL_DIR
+  value: /var/run/secrets/organizations-db
+{{- end -}}
+{{- end -}}
+{{- /* Both stores, for the two short programs that look at both (organization.yaml, the
+init container; organizations-erase-old-documents.yaml): the document database, the
+PostgreSQL database in which it keeps its collections (ferretdb.yaml), and the
+connection above. The program knows four of the six sslmodes; "prefer" and "allow"
+stand for the one that each of them tries first. */ -}}
+{{- define "catalyst.organizationsStoresEnv" -}}
+- name: MONGODB_URI
+  valueFrom:
+    configMapKeyRef:
+      name: org-services-config
+      key: MONGODB_URI
+- name: MONGODB_DB
+  value: "tenants"
+- name: DOCUMENTS_DB_HOST
+  valueFrom:
+    configMapKeyRef:
+      name: org-services-config
+      key: POSTGRES_HOST
+- name: DOCUMENTS_DB_PORT
+  valueFrom:
+    configMapKeyRef:
+      name: org-services-config
+      key: POSTGRES_PORT
+- name: DOCUMENTS_DB_NAME
+  value: {{ .Values.orgServices.ferretdb.postgresDatabase | default "org_documents" | quote }}
+- name: DOCUMENTS_DB_SSLMODE
+  {{- $mode := .Values.orgServices.ferretdb.sslmode | default "disable" }}
+  value: {{ get (dict "prefer" "require" "allow" "disable") $mode | default $mode | quote }}
+- name: DOCUMENTS_DB_CREDENTIAL_DIR
+  value: /var/run/secrets/org-documents-database
+{{- with include "catalyst.organizationsConnectionEnv" . }}
+{{ . }}
+{{- end }}
+{{- end -}}
+{{- define "catalyst.organizationsStoresMounts" -}}
+- name: documents-database-login
+  mountPath: /var/run/secrets/org-documents-database
+  readOnly: true
+{{- if include "catalyst.organizationsConnection" . }}
+- name: organizations-db
+  mountPath: /var/run/secrets/organizations-db
+  readOnly: true
+{{- end }}
+{{- end -}}
+{{- /* The login of the database behind the documents, the one FerretDB uses (ferretdb.yaml). */ -}}
+{{- define "catalyst.documentsLoginVolume" -}}
+- name: documents-database-login
+  secret:
+    secretName: {{ .Values.orgPostgres.credentialSecret | default (printf "%s-app" (.Values.orgPostgres.cluster.name | default "org-pg")) }}
+    defaultMode: 0440
+    items:
+      - key: username
+        path: username
+      - key: password
+        path: password
 {{- end -}}
 {{- /* The role that owns it. The Cluster's shared owner is refused: it owns the other services' databases. */ -}}
 {{- define "catalyst.organizationsRole" -}}
