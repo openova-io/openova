@@ -711,8 +711,9 @@ var ftbNoTest = map[string]bool{
 }
 
 // ftbRender renders the chart in dir with the release's values, and with
-// functionTest.timeoutSeconds bound where bound is not 0.
-func ftbRender(t *testing.T, helmBin, dir string, r ftbRelease, bound int) ([]map[string]any, error) {
+// functionTest.timeoutSeconds bound where bound is not 0. sets are "path=value",
+// set last and in order, as Flux sets the valuesFrom entries with a targetPath.
+func ftbRender(t *testing.T, helmBin, dir string, r ftbRelease, bound int, sets ...string) ([]map[string]any, error) {
 	t.Helper()
 	given, err := ftbSwitchOn(r.Name, r.Values)
 	if err != nil {
@@ -740,6 +741,9 @@ func ftbRender(t *testing.T, helmBin, dir string, r ftbRelease, bound int) ([]ma
 	}
 	if bound != 0 {
 		args = append(args, "--set", fmt.Sprintf("functionTest.timeoutSeconds=%d", bound))
+	}
+	for _, s := range sets {
+		args = append(args, "--set", s)
 	}
 	out, err := exec.Command(helmBin, args...).Output() //nolint:gosec // helm on PATH or HELM_BIN, arguments from the kit
 	if err != nil {

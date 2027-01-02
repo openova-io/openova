@@ -22,9 +22,11 @@
 #      Deployment nor the SecretProviderClass renders.
 #   6. Kit slot 10 sets sso.mountedCopy and sso.skipExternalSecret, no
 #      sso.externalSecret, and waits for bp-secrets-store-csi.
-#   7. The register has no entry gitea-oauth-source; the one class U entry of
-#      namespace gitea is gitea-admin, the admin credential of the upstream
-#      pod, which is not in the route table of SEC-335.
+#   7. The register has no entry gitea-oauth-source; the class U entries of
+#      namespace gitea are gitea-admin, the admin credential of the upstream
+#      pod, which is not in the route table of SEC-335, and
+#      gitea-chart-settings, the upstream chart's scripts and settings, which
+#      hold no credential.
 # Case 0 asserts that the render holds the Deployment the cases read.
 # On the chart before SEC-342 every case fails but 0, 5 and the first control
 # of 4 (no files: no kubectl call), which hold there too.
@@ -142,8 +144,8 @@ check "6 kit slot 10 waits for bp-secrets-store-csi" \
 
 check "7 the register has no entry gitea-oauth-source" \
   "$(yq e '[.entries[] | select(.id == "gitea-oauth-source")] | length' "${register}")" 0
-check "7 the one class U entry of namespace gitea is the admin credential's" \
-  "$(yq e '[.entries[] | select(.namespace == "gitea" and .class == "U") | .id] | to_json(0)' "${register}")" '["gitea-admin"]'
+check "7 the class U entries of namespace gitea are the admin credential's and the chart settings'" \
+  "$(yq e '[.entries[] | select(.namespace == "gitea" and .class == "U") | .id] | to_json(0)' "${register}")" '["gitea-admin","gitea-chart-settings"]'
 
 if [ "${failures}" -ne 0 ]; then echo "[sso-mounted-render] ${failures} case(s) FAILED"; exit 1; fi
 echo "[sso-mounted-render] all cases PASS"

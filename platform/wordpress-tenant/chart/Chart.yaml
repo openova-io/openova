@@ -494,6 +494,11 @@ name: bp-wordpress-tenant
 #   write-once material reaches every region's own OpenBao with no operator
 #   values. seed.secretStoreRefs still overrides. 0.6.0's media store is
 #   unchanged. tests/shared-secrets-render.sh S6/S8.
+# After 0.6.22: the media store opens with the key of its own bucket. The
+#   reflected Secret comes from seaweedfs/object-storage-<bucket> with the keys
+#   s3-access-key and s3-secret-key. An upgrade writes the live pair under these
+#   names until the reflector has laid the bucket's key (media-s3-secret.yaml);
+#   no object moves. tests/uninstall-owned-secrets.sh U3.
 version: 0.6.22
 appVersion: "6"
 description: |

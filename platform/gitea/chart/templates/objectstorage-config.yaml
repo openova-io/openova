@@ -9,7 +9,7 @@ SeaweedFS S3 via Gitea's env-to-app.ini mechanism, which maps
   GITEA__storage__MINIO_ENDPOINT / MINIO_BUCKET / MINIO_LOCATION /
   MINIO_BASE_PATH / MINIO_USE_SSL
 plus the access/secret keys (sourced via secretKeyRef from the reflected
-seaweedfs-s3-secret — see objectstorage-secret.yaml). Per-section
+Secret of the bucket's own key — see objectstorage-secret.yaml). Per-section
 [storage.lfs] / [storage.packages] etc. inherit the default [storage]
 section unless overridden, so setting the default `storage` section to minio
 routes ALL blob classes to S3 (Gitea keeps SQLite/leveldb METADATA — issue/
@@ -59,8 +59,8 @@ data:
   # Credential env entries are bound by the overlay via secretKeyRef against
   # the reflected Secret — recorded here as the source mapping (Secret name +
   # keys), NOT the values.
-  _accessKeySecretRef: {{ printf "%s:%s" $secret ($os.sourceSecret.accessKeyIdKey | default "admin_access_key_id") | quote }}
-  _secretKeySecretRef: {{ printf "%s:%s" $secret ($os.sourceSecret.secretAccessKeyKey | default "admin_secret_access_key") | quote }}
+  _accessKeySecretRef: {{ printf "%s:%s" $secret ($os.sourceSecret.accessKeyIdKey | default "s3-access-key") | quote }}
+  _secretKeySecretRef: {{ printf "%s:%s" $secret ($os.sourceSecret.secretAccessKeyKey | default "s3-secret-key") | quote }}
   # Per-class routing record (all eligible classes inherit the [storage]
   # default unless a class is explicitly false here, in which case the
   # overlay sets GITEA__storage.<class>__STORAGE_TYPE=local for that one).
