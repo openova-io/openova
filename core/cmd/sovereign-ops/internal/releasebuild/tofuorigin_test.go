@@ -128,7 +128,8 @@ func (o *origin) deps(t *testing.T) deps {
 		return others(ctx, r)
 	}
 	d.platforms = func(_ context.Context, r ref, digest string) ([]string, error) {
-		if digest != r.Digest {
+		// The images of the kit's charts are named by tag; a package never is.
+		if r.Digest != "" && digest != r.Digest || strings.Contains(r.Repo, "tofu-providers") && r.Digest == "" {
 			t.Errorf("the platforms of %s were asked by the digest %s", r, digest)
 		}
 		if has, ok := o.has[r.Repo]; ok {

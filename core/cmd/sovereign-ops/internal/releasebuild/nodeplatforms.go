@@ -12,24 +12,77 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 )
 
-// A DaemonSet of the kit runs on every node, so a machine whose processor one
-// of its images does not know never becomes Ready. The build reads the
-// platforms of each such image at its origin and refuses one that lacks a
-// platform of nodePlatforms, so that it is found at the cut and not on the
-// node. The DaemonSets of a Blueprint that no slot installs are not judged:
-// they come with what an Organization installs, not with the node.
+// A machine of a Sovereign is of one of nodePlatforms, and every image that the
+// kit installs must run on each. The build reads the platforms of each such
+// image at its origin and refuses one that lacks a platform, so that it is
+// found at the cut and not on the node; release-chart does the same for the
+// chart of a pull request. An image of a DaemonSet runs on every node, and a
+// node without it never becomes Ready: nothing excuses it. Any other image may
+// stand in onePlatform until its row delivers it. The images of a Blueprint
+// that no slot installs are not judged: they come with what an Organization
+// installs, not with the kit.
 
 // nodePlatforms are what a machine of a Sovereign may be.
 var nodePlatforms = []string{"linux/amd64", "linux/arm64"}
 
-// onePlatform are the images of other projects that a DaemonSet of the kit
-// runs and that lack a platform of nodePlatforms, by their repository at their
-// origin, each with its reason. An image of this repository never stands here:
-// it is built for both (tools/guards/cmd/node-platforms). An entry is refused
-// by TestOnePlatformNamesWhatTheKitRuns once no DaemonSet runs it.
-var onePlatform = map[string]string{
-	"ghcr.io/corazawaf/coraza-proxy-wasm": "the project publishes linux/amd64 alone; the image holds one WebAssembly file, " +
-		"which is the same on every processor, and the DaemonSet coraza-filter places it on the node by starting that image",
+// exception says why an image lacks a platform of nodePlatforms and which row
+// of docs/ledger/plan.yaml ends that.
+type exception struct{ reason, row string }
+
+// oneKindBuild is the reason of this project's own images that are not built for
+// both yet; those of the DaemonSets are.
+const oneKindBuild = "its build makes linux/amd64 alone"
+
+// onePlatform are the images that the kit installs outside its DaemonSets and
+// that lack a platform of nodePlatforms, by their repository at their origin.
+// An entry goes with the change that builds its image for both: the build
+// names one that is no longer needed.
+var onePlatform = map[string]exception{
+	"docker.io/michaelf34/infinity":                                        {"a model server; the image that the kit pins was measured without linux/arm64", "PRD-611"},
+	"ghcr.io/openova-io/chargeback":                                        {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/chargeback-docrender":                              {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova-mcp":                                       {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/access-browser":                            {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/access-controller":                         {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/access-db-proxy":                           {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/access-frame-renderer":                     {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/access-session-agent":                      {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/access-tool-db-desktop":                    {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/access-tool-psql":                          {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/admin":                                     {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/application-controller":                    {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/axon":                                      {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/capability-probe":                          {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/catalyst-api":                              {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/catalyst-catalog":                          {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/catalyst-ui":                               {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/conformance":                               {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/console":                                   {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/continuum-controller":                      {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/environment-controller":                    {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/guacd":                                     {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/keycloak-fapi-consent":                     {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/machine-runner":                            {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/marketplace":                               {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/model-granite-embedding-107m-multilingual": {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/model-mmarco-mminilmv2-l12-h384-v1":        {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/model-whisper-large-v3-turbo":              {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/organization-controller":                   {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/projector":                                 {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/services-alert-relay":                      {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/services-auth":                             {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/services-billing":                          {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/services-catalog":                          {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/services-domain":                           {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/services-gateway":                          {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/services-model-meter":                      {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/services-notification":                     {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/services-provisioning":                     {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/services-rule-loader":                      {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/services-tenant":                           {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/openova/useraccess-controller":                     {oneKindBuild, "INF-633"},
+	"ghcr.io/openova-io/ops-records":                                       {oneKindBuild, "INF-633"},
+	"ghcr.io/speaches-ai/speaches":                                         {"a model server; the image that the kit pins was measured without linux/arm64", "PRD-611"},
 }
 
 // nodeImages returns the images of the containers and init containers of every
@@ -92,50 +145,50 @@ func readPlatforms(ctx context.Context, r ref, digest string) ([]string, error) 
 	return got, nil
 }
 
-// judgePlatforms returns one problem for each image of list, once, that lacks
-// a platform of nodePlatforms or whose platforms cannot be read, and one note
-// for each that onePlatform names. An image that cannot be resolved is a
-// problem of resolveAll and is left out here.
-func judgePlatforms(ctx context.Context, d deps, m mapper, list []found) (problems, notes []string) {
+// platformFaults are the findings of judgePlatforms: the images that lack a
+// platform, those whose platforms cannot be read, and what onePlatform names.
+type platformFaults struct{ lacking, unread, notes []string }
+
+// judgePlatforms judges each image of onNodes and of installed once. Only an
+// image that is not in onNodes may stand in onePlatform. An image that cannot
+// be resolved is a problem of resolveAll and is left out here, and so is one
+// without a digest yet, which a pull request builds after its merge.
+func judgePlatforms(ctx context.Context, d deps, m mapper, onNodes, installed []found) platformFaults {
+	var out platformFaults
 	seen := map[string]bool{}
-	for _, f := range list {
-		if seen[f.value] {
-			continue
-		}
-		seen[f.value] = true
+	for i, f := range slices.Concat(onNodes, installed) {
 		r, err := parseRef(f.value)
 		if err == nil {
 			r, err = m.origin(r)
 		}
-		if err != nil {
+		if err != nil || seen[r.String()] {
 			continue
 		}
-		if why := onePlatform[r.Host+"/"+r.Repo]; why != "" {
-			notes = append(notes, fmt.Sprintf("not built for %s: %s: %s", strings.Join(nodePlatforms, " and "), r, why))
-			continue
-		}
+		seen[r.String()] = true
 		digest, err := d.resolve(ctx, r)
-		if err != nil {
+		if err != nil || digest == "" {
 			continue
+		}
+		var listed exception
+		if i >= len(onNodes) {
+			listed = onePlatform[r.Host+"/"+r.Repo]
 		}
 		got, err := d.platforms(ctx, r, digest)
-		if err != nil {
-			problems = append(problems, f.where+": the platforms of "+err.Error())
-			continue
-		}
-		if len(got) == 0 {
-			problems = append(problems, fmt.Sprintf("%s: %s is an image of one platform, not an index of %s", f.where, r, strings.Join(nodePlatforms, " and ")))
-			continue
-		}
-		var lacks []string
-		for _, p := range nodePlatforms {
-			if !slices.Contains(got, p) {
-				lacks = append(lacks, p)
-			}
-		}
-		if len(lacks) > 0 {
-			problems = append(problems, fmt.Sprintf("%s: %s lacks %s", f.where, r, strings.Join(lacks, " and ")))
+		lacks := slices.DeleteFunc(slices.Clone(nodePlatforms), func(p string) bool { return slices.Contains(got, p) })
+		both := strings.Join(nodePlatforms, " and ")
+		switch {
+		case err == nil && len(lacks) == 0 && listed.row != "":
+			out.notes = append(out.notes, fmt.Sprintf("built for %s: %s: take its entry (%s) out of onePlatform", both, r, listed.row))
+		case err == nil && len(lacks) == 0:
+		case listed.row != "":
+			out.notes = append(out.notes, fmt.Sprintf("not built for %s: %s: %s (%s)", both, r, listed.reason, listed.row))
+		case err != nil:
+			out.unread = append(out.unread, f.where+": the platforms of "+err.Error())
+		case len(got) == 0:
+			out.lacking = append(out.lacking, fmt.Sprintf("%s: %s is an image of one platform, not an index of %s", f.where, r, both))
+		default:
+			out.lacking = append(out.lacking, fmt.Sprintf("%s: %s lacks %s", f.where, r, strings.Join(lacks, " and ")))
 		}
 	}
-	return problems, notes
+	return out
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -27,12 +28,16 @@ const chartUsage = "usage: release-chart --tree <folder> --chart <chart folder> 
 // request's chart is published after its merge only. Its dependencies must be
 // in charts/ (scripts/helm-dep.sh build).
 //
+// An image of a chart that a slot installs runs on every machine of
+// nodePlatforms, as release-build judges it. Platforms that the registry does
+// not tell are named and pass here: release-build alone stops on them.
+//
 // An image no registry holds is a problem, as it is for release-build. With
 // --base, which the check of a pull request alone gives, an image that the
 // change since that commit raises to a new version and that a workflow of the
 // tree builds after the merge is named and passes (raised.go).
 func ChartCheck(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
-	return chartCheck(ctx, args, stderr, deps{resolve: newResolver().Resolve, render: helmTemplate("helm")})
+	return chartCheck(ctx, args, stderr, deps{resolve: newResolver().Resolve, render: helmTemplate("helm"), platforms: readPlatforms})
 }
 
 func chartCheck(ctx context.Context, args []string, stderr io.Writer, d deps) ([]string, error) {
@@ -97,6 +102,11 @@ func chartCheck(ctx context.Context, args []string, stderr io.Writer, d deps) ([
 		}
 	}
 	arts, problems := resolveAll(ctx, d, m, images, m.path, release.KindImage, nil, problems)
+	var judged platformFaults
+	if j != nil && len(j.slots) > 0 {
+		judged = judgePlatforms(ctx, d, m, j.onNodes, images)
+		problems = append(problems, judged.lacking...)
+	}
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		return nil, fmt.Errorf("the release cannot take the chart %s, %d problems:\n  %s", chart.Name, len(problems), strings.Join(problems, "\n  "))
@@ -108,7 +118,7 @@ func chartCheck(ctx context.Context, args []string, stderr io.Writer, d deps) ([
 	if len(j.slots) == 0 {
 		how = "its defaults"
 	}
-	return append([]string{fmt.Sprintf("%s: rendered with %s, %d image(s), each with a digest at its registry", chart.Name, how, len(arts)-len(raised.later))}, raised.later...), nil
+	return append([]string{fmt.Sprintf("%s: rendered with %s, %d image(s), each with a digest at its registry", chart.Name, how, len(arts)-len(raised.later))}, slices.Concat(raised.later, judged.notes, judged.unread)...), nil
 }
 
 // jobOf returns the job release-build makes of the chart name: every slot that

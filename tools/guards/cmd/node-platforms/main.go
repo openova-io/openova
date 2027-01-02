@@ -26,9 +26,11 @@
 // Any of these is a finding (exit 1). It stops (exit 2) when the render or a
 // workflow cannot be read, or the render holds no such image.
 //
-// Not covered, by design: what a registry holds (release-build reads that for
-// every DaemonSet, the images of other projects included); an image that only
-// a Deployment or a Job runs, which the scheduler can keep off a node.
+// Not covered, by design: what a registry holds, and an image that only a
+// Deployment or a Job runs, which the scheduler can keep off a node.
+// release-build reads both for every image that the kit installs, the images
+// of other projects included (core/cmd/sovereign-ops/internal/releasebuild,
+// nodeplatforms.go).
 //
 // Usage, from tools/guards:
 //

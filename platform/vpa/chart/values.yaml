@@ -214,6 +214,37 @@ vertical-pod-autoscaler:
         cpu: 200m
         memory: 256Mi
 
+  # The chart's own test (`helm test`): a Pod that asks the webhook and the three
+  # metrics Services of the ConfigMap's test_all.py and wants 200 of each. Its
+  # authors publish the Pod's image for linux/amd64 alone (INF-643), and the
+  # chart has no value for another command. So the Pod runs an image that the kit
+  # uses anyway and that is built for linux/amd64 and linux/arm64, and the
+  # command stands below the pull policy: the chart writes that value as it is,
+  # as the last line before volumeMounts. tests/chart-test-pod.sh reads the Pod
+  # of the pinned chart and runs the script; a chart that writes the value in
+  # another way fails there.
+  tests:
+    image:
+      registry: harbor.openova.io
+      repository: proxy-dockerhub/curlimages/curl
+      tag: "8.10.1"
+      pullPolicy: |-
+        IfNotPresent
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {cpu: 100m, memory: 64Mi}
+              command: [/bin/sh, -c]
+              args:
+                - |
+                  n=0
+                  for url in $(grep -oE 'https?://[^"]+' /tests/test_all.py); do
+                    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert /admission-controller-tls-secret/ca.crt "$url")
+                    echo "$code $url"
+                    [ "$code" = 200 ] || exit 1
+                    n=$((n + 1))
+                  done
+                  [ "$n" = 4 ] || { echo "$n addresses in test_all.py, want 4"; exit 1; }
+
   # RBAC — chart manages its own ClusterRole + ServiceAccount.
   rbac:
     create: true

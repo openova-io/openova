@@ -321,7 +321,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	sort.Strings(keys)
 	var arts []release.Artifact
 	images := append([]found(nil), kit.images...)
-	onNodes := append([]found(nil), kit.onNodes...)
+	onNodes, installed := slices.Clone(kit.onNodes), slices.Clone(kit.images)
 	for n, key := range keys {
 		j := jobs[key]
 		j.later = m.below(v["REGISTRY_PATH_RELEASE"])
@@ -351,7 +351,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		}
 		images = append(images, found...)
 		if len(j.slots) > 0 {
-			onNodes = append(onNodes, j.onNodes...)
+			onNodes, installed = append(onNodes, j.onNodes...), append(installed, found...)
 		}
 	}
 	arts, problems = resolveAll(ctx, d, m, joined(images), m.path, release.KindImage, arts, problems)
@@ -361,8 +361,8 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		return nil, err
 	}
 	tofu := askTofuOrigin(ctx, d, packages)
-	lacking, notes := judgePlatforms(ctx, d, m, onNodes)
-	notes = append(notes, tofu.notes...)
+	judged := judgePlatforms(ctx, d, m, onNodes, installed)
+	notes := append(judged.notes, tofu.notes...)
 	var refused []string
 	if len(problems) > 0 {
 		sort.Strings(problems)
@@ -371,9 +371,9 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if bad := append(tofu.absent, tofu.unread...); len(bad) > 0 {
 		refused = append(refused, fmt.Sprintf("%d faults of the listed OpenTofu provider packages at their origin:\n  %s", len(bad), strings.Join(bad, "\n  ")))
 	}
-	if len(lacking) > 0 {
+	if lacking := append(judged.lacking, judged.unread...); len(lacking) > 0 {
 		sort.Strings(lacking)
-		refused = append(refused, fmt.Sprintf("%d images of the DaemonSets would keep a node of the kit from Ready, which runs %s:\n  %s",
+		refused = append(refused, fmt.Sprintf("%d images of the kit do not run on every machine, which may be %s:\n  %s",
 			len(lacking), strings.Join(nodePlatforms, " or "), strings.Join(lacking, "\n  ")))
 	}
 	if len(refused) > 0 {

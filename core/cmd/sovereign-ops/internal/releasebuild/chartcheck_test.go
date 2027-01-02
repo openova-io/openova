@@ -1,6 +1,8 @@
 package releasebuild
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +15,12 @@ import (
 // changed, in a copy of the fixture tree. The registry holds no chart: a pull
 // request's chart is published after its merge only.
 func checkFixture(t *testing.T, chart string, edit func(tree, dir string)) (string, error) {
+	t.Helper()
+	return checkFixtureOn(t, chart, edit, func(ref) ([]string, error) { return nodePlatforms, nil })
+}
+
+// checkFixtureOn is checkFixture with the platforms the registry tells.
+func checkFixtureOn(t *testing.T, chart string, edit func(tree, dir string), platforms func(ref) ([]string, error)) (string, error) {
 	t.Helper()
 	tree := fixtureTree(t)
 	dir := filepath.Join(t.TempDir(), "chart")
@@ -30,6 +38,7 @@ func checkFixture(t *testing.T, chart string, edit func(tree, dir string)) (stri
 	}
 	d := testDeps(reg, "")
 	d.fetch = nil
+	d.platforms = func(_ context.Context, r ref, _ string) ([]string, error) { return platforms(r) }
 	ev, err := chartCheck(t.Context(), []string{"--tree", tree, "--chart", dir}, io.Discard, d)
 	return strings.Join(ev, "\n"), err
 }
@@ -76,6 +85,23 @@ func TestChartCheckNamesWhatTheReleaseCannotTake(t *testing.T) {
 				t.Errorf("got %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+// An image of one platform alone is refused in the change that brings it, when a
+// slot installs the chart; platforms the registry does not tell are named only.
+func TestChartCheckRefusesAnImageOfOnePlatform(t *testing.T) {
+	amd := func(ref) ([]string, error) { return []string{"linux/amd64"}, nil }
+	_, err := checkFixtureOn(t, "bp-alpha-1.0.0", nil, amd)
+	if err == nil || !strings.Contains(err.Error(), "quay.io/fixture/standby:4.5 lacks linux/arm64") {
+		t.Errorf("a slot's chart: %v", err)
+	}
+	if _, err := checkFixtureOn(t, "bp-gamma-0.3.0", nil, amd); err != nil {
+		t.Errorf("a Blueprint no slot installs: %v", err)
+	}
+	got, err := checkFixtureOn(t, "bp-alpha-1.0.0", nil, func(r ref) ([]string, error) { return nil, fmt.Errorf("%s: too many requests", r) })
+	if err != nil || !strings.Contains(got, "the platforms of quay.io/fixture/standby:4.5: too many requests") {
+		t.Errorf("not told: %q, %v", got, err)
 	}
 }
 
