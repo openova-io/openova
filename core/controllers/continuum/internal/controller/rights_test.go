@@ -77,7 +77,8 @@ func TestRights_GivenBackOnlyWhenTheWriterIsSeenToWait(t *testing.T) {
 func TestRights_GoesBackToTheLastWriterAfterRegionLoss(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	m := transition.Member{Name: "dr-pg", Namespace: "acme", App: "pg", Stateful: true, Regions: []string{"a", "b"}}
-	k, g := m.Key(), transition.Group{Members: []transition.Member{m}}
+	o := transition.Member{Name: "dr-docs", Namespace: "acme", App: "docs", Stateful: true, Regions: []string{"a", "b"}}
+	k, g := m.Key(), transition.Group{Members: []transition.Member{m, o}}
 	p := transition.Policy{RegionLoss: DefaultRegionLoss}
 	rec := &transition.Record{ID: "a-to-b-1", From: "a", To: "b", Outcome: transition.OutcomeTransitioning}
 	res := transition.Result{Record: rec, Commit: &transition.Commit{Member: k, Region: "a", Fields: regionfile.TransitionFields{Primary: "b"}}}
@@ -87,16 +88,22 @@ func TestRights_GoesBackToTheLastWriterAfterRegionLoss(t *testing.T) {
 	}{{DefaultRegionLoss - time.Second, "b"}, {DefaultRegionLoss, "a"}} {
 		w := newWitness(func() time.Time { return start })
 		w.held[k] = Right{Regions: "b", Generation: 2, Since: start}
+		w.held[o.Key()] = w.held[k]
+		files := map[string]transition.FileView{
+			"a": {Exists: true, Fields: regionfile.TransitionFields{Primary: "a", PeerStandby: true}},
+			"b": {Exists: true, Fields: regionfile.TransitionFields{Primary: "a"}}}
+		waits := transition.MemberStatus{Observed: true, AppliedPrimary: "a", DB: transition.DBStatus{Found: true, RunningPrimary: transition.False}}
 		v := transition.View{Now: start.Add(tc.since),
-			Files: map[string]map[string]transition.FileView{k: {
-				"a": {Exists: true, Fields: regionfile.TransitionFields{Primary: "a", PeerStandby: true}},
-				"b": {Exists: true, Fields: regionfile.TransitionFields{Primary: "a"}}}},
+			Files: map[string]map[string]transition.FileView{k: files, o.Key(): files},
 			Regions: map[string]transition.RegionView{"b": {Reachable: true, Members: map[string]transition.MemberStatus{
-				k: {Observed: true, AppliedPrimary: "a", DB: transition.DBStatus{Found: true, RunningPrimary: transition.False}}}}}}
+				k: waits, o.Key(): waits}}}}
 		c := &Controller{Region: "a", Rights: w}
 		why := c.takeRights(context.Background(), WriterHold{Region: "a", Term: 1}, g, rec, v, p, res)
 		if got := w.held[k].Regions; got != tc.want || (why == "") != (tc.want == "a") {
 			t.Errorf("%s after it was taken: with %q, want %q (%s)", tc.since, got, tc.want, why)
+		}
+		if got := w.held[o.Key()].Regions; got != tc.want {
+			t.Errorf("%s after it was taken: the other database of the group is with %q, want %q", tc.since, got, tc.want)
 		}
 	}
 }

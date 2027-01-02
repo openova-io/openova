@@ -737,13 +737,15 @@ func (e evaluator) eval(s step) evalResult {
 			if why := notDemoted(m, from, to, e.v); why != "" {
 				return evalResult{msg: fmt.Sprintf("waiting: the database of %s is demoted in %s only when no other region runs a primary: %s", m.App, from, why), interruption: note}
 			}
+			// One that answers and whose Flux is behind its file shows a state of
+			// before: what it applies next can still make it a primary.
+			for _, r := range m.Regions {
+				if why := e.unapplied(m, r); r != from && why != "" {
+					return evalResult{msg: why, interruption: note}
+				}
+			}
 		}
 		if restoring && last != "" && f.Fields.Primary == from {
-			if r := e.takeBack(m, from, last); r != "" {
-				res := e.commit(m, from, regionfile.TransitionFields{Primary: r}, "its demotion token is outdated: follow that region again until it is demoted once more")
-				res.interruption = note
-				return res
-			}
 			// Named with the token already: it stays the newest one until the
 			// database has used it.
 			if last = e.renew(m, from, last); last != f.Fields.PromotionToken && ms.DB.RunningPrimary == False {
@@ -751,6 +753,11 @@ func (e evaluator) eval(s step) evalResult {
 				r := e.commit(m, from, fields, "promote with the token of the newest demotion")
 				r.interruption = note
 				return r
+			}
+			if r := e.takeBack(m, from, last); r != "" {
+				res := e.commit(m, from, regionfile.TransitionFields{Primary: r}, "its demotion token is outdated: follow that region again until it is demoted once more")
+				res.interruption = note
+				return res
 			}
 		}
 		// A region that does not answer is never named the primary.

@@ -143,7 +143,7 @@ func (c *Controller) takeRights(ctx context.Context, judged WriterHold, g transi
 	taken := map[string]string{}
 	for i, n := range needs {
 		key := n.Member.Key()
-		if held[i].Regions == n.Region || taken[key] == n.Region || held[i].Generation == 0 && !transition.Ruled(n.Member, v) {
+		if n.Has(held[i].Regions) || taken[key] == n.Region || held[i].Generation == 0 && !transition.Ruled(n.Member, v) {
 			continue
 		}
 		c.know(WriterHold{}, key, "") // read again if the answer does not come

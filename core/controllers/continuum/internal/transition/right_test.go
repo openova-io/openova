@@ -85,7 +85,6 @@ func TestRight_GoesBackToTheLastWriter(t *testing.T) {
 		db             DBStatus
 		silent, unread bool
 		rec            *Record
-		region, token  string
 		names          string
 		holds          string
 	}
@@ -133,6 +132,61 @@ func TestRight_GoesBackToTheLastWriter(t *testing.T) {
 		}
 		if why := needs[0].Refused(s.holds); (why == "") != tc.back || needs[0].Returns(s.holds) != tc.back {
 			t.Errorf("%s: goes back %t, want %t (%q)", name, needs[0].Returns(s.holds), tc.back, why)
+		}
+	}
+}
+
+// A loss move takes the right for the whole group, so it goes back for the whole
+// group when the move goes on as a planned one: else a register names a region that
+// was never promoted, and the files follow it when that region falls silent.
+func TestRight_GoesBackForTheWholeGroup(t *testing.T) {
+	regions := []string{"a", "b"}
+	pg := Member{Name: "dr-pg", Namespace: "acme", App: "pg", Stateful: true, Regions: regions}
+	docs := Member{Name: "dr-docs", Namespace: "acme", App: "docs", Stateful: true, Regions: regions}
+	web := Member{Name: "dr-web", Namespace: "acme", App: "web", Regions: regions}
+	g := Group{Members: []Member{pg, docs, web}}
+	type state struct {
+		rec     *Record
+		docs    string // the primary that docs' file in b names
+		docsRun Tri
+		holds   string
+	}
+	for name, tc := range map[string]struct {
+		change        func(*state)
+		needs         int
+		has, returned bool
+	}{
+		"b holds docs and never used it":     {func(*state) {}, 2, false, true},
+		"b runs docs":                        {func(s *state) { s.docsRun = True }, 2, false, false},
+		"the register names both":            {func(s *state) { s.holds = "a+b" }, 2, true, false},
+		"the register was never written":     {func(s *state) { s.holds = "" }, 2, true, false},
+		"a holds docs already":               {func(s *state) { s.holds = "a" }, 2, true, false},
+		"docs is promoted in b by its file":  {func(s *state) { s.docs = "b" }, 1, false, false},
+		"the move does not wait for a token": {func(s *state) { s.rec.LossMode = true }, 1, false, false},
+		"no move is under way":               {func(s *state) { s.rec.Outcome = OutcomeConverged }, 1, false, false},
+	} {
+		s := state{docs: "a", docsRun: False, holds: "b", rec: &Record{ID: "a-to-b-1", From: "a", To: "b", Outcome: OutcomeTransitioning}}
+		tc.change(&s)
+		in := func(p string) FileView {
+			return FileView{Exists: true, Fields: regionfile.TransitionFields{Primary: p}}
+		}
+		st := func(run Tri) MemberStatus {
+			return MemberStatus{Observed: true, AppliedPrimary: "a", DB: DBStatus{Found: true, RunningPrimary: run}}
+		}
+		v := View{Files: map[string]map[string]FileView{
+			pg.Key(): {"a": in("a"), "b": in("a")}, docs.Key(): {"a": in("a"), "b": in(s.docs)}, web.Key(): {"a": in("a"), "b": in("a")}},
+			Regions: map[string]RegionView{"b": {Reachable: true, Members: map[string]MemberStatus{pg.Key(): st(False), docs.Key(): st(s.docsRun)}}}}
+		needs := RightNeeds(g, s.rec, v, Result{Record: s.rec, Commit: &Commit{Member: pg.Key(), App: "pg", Region: "a", Fields: regionfile.TransitionFields{Primary: "b"}}})
+		if len(needs) != tc.needs {
+			t.Errorf("%s: needs %+v, want %d", name, needs, tc.needs)
+			continue
+		}
+		if tc.needs == 1 {
+			continue
+		}
+		n := needs[1]
+		if n.Member.App != "docs" || n.Region != "a" || n.Has(s.holds) != tc.has || n.Returns(s.holds) != tc.returned || (n.Refused(s.holds) == "") != (tc.has || tc.returned) {
+			t.Errorf("%s: %+v: has %t, goes back %t, refused %q", name, n, n.Has(s.holds), n.Returns(s.holds), n.Refused(s.holds))
 		}
 	}
 }

@@ -45,6 +45,16 @@ type RightNeed struct {
 	// last writer confirmed is then still all there is, and it is demoted as in a
 	// planned move. Without this neither region could ever go on.
 	Unused []string
+	// Keeps: Region wrote the member last, and another member of its group goes on
+	// now. A loss move takes the right for the whole group, so it goes back for the
+	// whole group: a register that still names the other region when the move is over
+	// would make that one the writer as soon as it is silent (Adopt).
+	Keeps bool
+}
+
+// Has reports that the register says already what n needs.
+func (n RightNeed) Has(holds string) bool {
+	return holds == n.Region || n.Keeps && (holds == "" || slices.Contains(strings.Split(holds, "+"), n.Region))
 }
 
 // RightNeeds lists what res needs. stored is the record as last written.
@@ -84,17 +94,38 @@ func RightNeeds(g Group, stored *Record, v View, res Result) []RightNeed {
 		// the writer may confirm alone.
 		out = append(out, RightNeed{Member: m, Region: cm.Region, Unused: unused})
 	}
+	if len(out) == 0 || is == was || loss || !rec.InFlight() {
+		return out
+	}
+	for _, o := range g.Members {
+		r := rec.writer(o)
+		if !o.Stateful || o.Key() == m.Key() {
+			continue
+		}
+		if slices.ContainsFunc(o.Regions, func(x string) bool { return x != r && v.Files[o.Key()][x].Fields.Primary == x }) {
+			continue // promoted there already: its own commits say what it needs
+		}
+		out = append(out, RightNeed{Member: o, Region: r, Keeps: true, Unused: rec.unusedRight(o, r, v)})
+	}
 	return out
 }
 
-// unusedRight are the regions of m that show that they did not become its primary
-// by this move, which has not promoted m yet, where region wrote m last (nil =
-// none, or another region did).
-func (r *Record) unusedRight(m Member, region string, v View) (out []string) {
-	if !r.InFlight() || r.did(PhaseDataPrimary, m) {
-		return nil
+// writer is the region that wrote m last by the record of this move.
+func (r *Record) writer(m Member) string {
+	o, ok := r.LastWriters[m.Key()]
+	switch {
+	case r.did(PhaseDataPrimary, m):
+		return r.To
+	case ok:
+		return o.Region
 	}
-	if o, ok := r.LastWriters[m.Key()]; ok && o.Region != region || !ok && r.From != region {
+	return r.From
+}
+
+// unusedRight are the regions of m that show that they did not become its primary
+// by this move, where region wrote m last (nil = none, or another region did).
+func (r *Record) unusedRight(m Member, region string, v View) (out []string) {
+	if !r.InFlight() || r.writer(m) != region {
 		return nil
 	}
 	for _, x := range m.Regions {
@@ -117,7 +148,7 @@ func (n RightNeed) Returns(holds string) bool {
 // ("" = it may). holds is "" when nothing was ever recorded.
 func (n RightNeed) Refused(holds string) string {
 	switch {
-	case n.Token || slices.Contains(strings.Split(holds, "+"), n.Region) || n.Returns(holds):
+	case n.Token || n.Has(holds) || slices.Contains(strings.Split(holds, "+"), n.Region) || n.Returns(holds):
 		return ""
 	case holds == "" && !n.Promotes:
 		return ""

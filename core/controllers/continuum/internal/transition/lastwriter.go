@@ -193,8 +193,9 @@ func (e evaluator) outdatedIn(m Member, tok string) string {
 
 // takeBack is the region that next has to follow again: next is named the primary
 // of m with tok, which is outdated, and there is no newer one to give it, so it
-// can never promote; one that shows that it used tok did. Its name is taken back before the region that gave tok is
-// named, to be demoted once more: never two files that each name their own region.
+// can never promote; one that shows that it used tok did. Its name is taken back
+// before the region that gave tok is named, to be demoted once more: never two
+// files that each name their own region.
 func (e evaluator) takeBack(m Member, next, tok string) string {
 	r := e.outdatedIn(m, tok)
 	if ms, rv := e.obs(m, next); r == "" || r == next || e.file(m, next).Fields.PromotionToken != tok || !rv.Reachable || !ms.DB.Found || ms.DB.RunningPrimary != False || ms.DB.LastPromotionToken == tok || e.unapplied(m, next) != "" {
@@ -213,14 +214,21 @@ func (r *Record) namedAgain(m Member, region string) bool {
 	return o.Region == region && o.Demotion.Attempts > 0
 }
 
-// seen keeps what a region that answers again shows in this very evaluation: it
-// runs the primary of a member, so it did promote, whatever its database shows
-// once its Flux has demoted it. A demotion can end without a token, and then
-// nothing in its status tells it from a region that never promoted.
+// seen keeps what a region shows in this very evaluation: it runs the primary of a
+// member, so it did promote, whatever its database shows once it was lost and its
+// Flux has demoted it. A demotion can end without a token, and then nothing in its
+// status tells it from a region that never promoted. It is asked of a region that
+// answers again and of the region this move leaves, which an earlier move named.
 func (r *Record) seen(g Group, v View) {
 	for _, m := range g.Members {
-		o, ok := r.LastWriters[m.Key()]
-		if rv := v.Regions[o.Region]; ok && o.Unsure && rv.Reachable && rv.Members[m.Key()].DB.RunningPrimary == True {
+		o, owed := r.LastWriters[m.Key()]
+		if !owed {
+			continue
+		}
+		if f := v.Files[m.Key()][r.From].Fields; o.Region != r.From && f.Primary == r.From && f.PromotionToken == "" && v.Regions[r.From].Members[m.Key()].AppliedPrimary == r.From {
+			o = LastWriter{Region: r.From, Unsure: true}
+		}
+		if rv := v.Regions[o.Region]; o.Unsure && rv.Reachable && rv.Members[m.Key()].DB.RunningPrimary == True {
 			o.Unsure, o.Given, o.Prior = false, "", nil
 			r.setLastWriter(m, o)
 		}
@@ -290,7 +298,7 @@ func (e evaluator) tokenOf(m Member, next string) (token string, ok bool, wait e
 		// It writes, or was demoted by this move after it wrote: from here on it
 		// is known to be the last writer. A promotion without a token clears the
 		// one its status shows, and would look as if it had never used it.
-		e.rec.setLastWriter(m, LastWriter{Region: r, Shown: o.Shown})
+		e.rec.setLastWriter(m, LastWriter{Region: r})
 		return "", true, evalResult{}
 	}
 	leave := regionfile.TransitionFields{Primary: next}

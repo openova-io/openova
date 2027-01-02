@@ -20,6 +20,11 @@ type delays struct {
 	// with a token ends. unknown: a region that answers again does not show yet
 	// whether its databases run a primary.
 	flux, promotion, unknown int
+	// replay: a region whose Flux stood still applies every file it missed, one
+	// after the other. Flux itself goes to the newest one, so the random orders do
+	// without it: a region that applies a file, an older one and the first again
+	// looks up to date in between, and no state tells that it is not.
+	replay bool
 	// restart: the controller starts anew. noCommit, noRecord: the commit, or the
 	// whole outcome, of an evaluation does not reach Git. Each is the part of the
 	// ticks in which it happens.
@@ -122,7 +127,7 @@ func (x *delayed) rights(g Group, rec *Record, v View, p Policy, res Result) Res
 			}
 		}
 		for _, n := range needs {
-			if k := n.Member.Key(); x.right[k] != n.Region && (x.right[k] != "" || Ruled(n.Member, v)) {
+			if k := n.Member.Key(); !n.Has(x.right[k]) && (x.right[k] != "" || Ruled(n.Member, v)) {
 				x.right[k], x.taken[k] = n.Region, v.Now
 			}
 		}
@@ -152,7 +157,12 @@ func (x *delayed) flux() {
 		if x.delays.flux > 0 && x.rnd.Intn(4) == 0 {
 			x.lag[r] = x.rnd.Intn(x.delays.flux + 1)
 		}
-		x.at[r] = max(x.at[r], len(x.git[r])-1-x.lag[r])
+		for to := len(x.git[r]) - 1 - x.lag[r]; x.at[r] < to; {
+			x.at[r]++
+			if x.replay && !maps.Equal(x.git[r][x.at[r]], x.git[r][x.at[r]-1]) {
+				break
+			}
+		}
 	}
 }
 
@@ -502,6 +512,61 @@ func TestDelays_RandomOrders(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Orders that failed once, each of them for a reason of its own.
+func TestDelays_KeptOrders(t *testing.T) {
+	for _, tc := range []struct {
+		why   string
+		delay delays
+		seed  int64
+		order string // regions|plain moved three|tick:kind-region ...
+	}{
+		{"the right of the second database stayed with a region that answered again", delays{fenced: true}, 50285,
+			"a b|moved|1:desire-b 18:desire-b 29:down-b 42:up-b 52:down-b 69:up-b 70:down-a 86:up-a"},
+		{"the same after many losses", delayNamed(t, "right, all"), 50649,
+			"a b|three|1:down-b 2:up-b 19:down-a 37:up-a 38:down-a 41:up-a 48:desire-a 53:desire-a 54:down-a 68:up-a 74:down-b 92:up-b 102:down-b 104:up-b 112:down-b 113:up-b"},
+		{"a region that was seen to run without a token was not kept as the last writer", delayNamed(t, "interrupted"), 52020,
+			"a b|plain three|1:down-a 11:late-a 17:up-a 18:down-a 20:up-a 31:down-b 47:up-b 49:down-b 50:up-b 51:ontime-a 61:desire-b 62:down-b 72:desire-a 79:up-b"},
+		{"a third region applied an older file after the token was read", delays{flux: 4, replay: true}, 6,
+			"a b c|plain|1:desire-c 37:desire-a 43:desire-c 46:down-c 60:desire-b 85:desire-c 88:up-c"},
+		{"a third region did, while Flux there stood still", delays{flux: 4, replay: true}, 51205,
+			"a b c|plain reboot|1:desire-a 12:desire-c 19:desire-b 21:desire-a 26:late-a 30:desire-c 31:desire-c 49:down-a 52:desire-c 68:desire-a 73:up-a 76:ontime-a"},
+		{"the new primary used its token and was demoted again", delays{flux: 4, replay: true}, 50052,
+			"a b c||1:desire-b 17:desire-c 28:down-c 32:down-b 38:desire-b 47:up-b 47:up-c"},
+	} {
+		t.Run(tc.why, func(t *testing.T) {
+			o := orderOf(t, tc.order)
+			if bad := o.runDelayed(t, tc.delay, tc.seed); len(bad) > 0 {
+				t.Errorf("%s\n%s", o, strings.Join(bad, "\n"))
+			}
+		})
+	}
+}
+
+func delayNamed(t *testing.T, name string) delays {
+	i := slices.IndexFunc(everyDelay, func(d delays) bool { return d.name == name })
+	if i < 0 {
+		t.Fatal(name)
+	}
+	return everyDelay[i]
+}
+
+func orderOf(t *testing.T, s string) order {
+	t.Helper()
+	p := strings.Split(s, "|")
+	o := order{regions: strings.Fields(p[0]), plain: strings.Contains(p[1], "plain"), moved: strings.Contains(p[1], "moved"),
+		three: strings.Contains(p[1], "three"), reboot: strings.Contains(p[1], "reboot")}
+	for _, e := range strings.Fields(p[2]) {
+		at, rest, _ := strings.Cut(e, ":")
+		kind, r, _ := strings.Cut(rest, "-")
+		n, err := strconv.Atoi(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.evs = append(o.evs, event{n, kind, r})
+	}
+	return o
 }
 
 // No region is ever silent, only the Primary is changed again and again while
