@@ -22,9 +22,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
-	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgmembers"
 	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/core/services/shared/respond"
@@ -105,75 +103,10 @@ func refusedByTheRecord(w http.ResponseWriter, refused *teamRefusal) {
 	respond.JSON(w, refused.status, map[string]string{"error": refused.message, "code": codeRefusedByTheRecord})
 }
 
-// plainEmail returns the address in the one form rows and record share. A
-// display name or a list is no address here, and neither is one with a letter
-// outside ASCII: some of those become an ASCII letter in lower case, and the
-// address then would be another person's.
-func plainEmail(raw string) (string, bool) {
-	raw = strings.TrimSpace(raw)
-	if !ascii(raw) {
-		return "", false
-	}
-	email := strings.ToLower(raw)
-	return email, orgname.PlainAddress(email)
-}
-
-func ascii(s string) bool {
-	return !strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII })
-}
-
-// sameEmail compares without regard to the case of ASCII letters alone.
-func sameEmail(a, b string) bool {
-	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
-	return a == b || ascii(a) && ascii(b) && strings.EqualFold(a, b)
-}
-
-// claimInvitations gives the signed-in person the rows that were written for
-// their address before they had an account here. The address is the one the
-// sign-in proved. A person who already is in an Organization keeps that row.
-// claimed: a row was given, or taken by somebody else in the same moment.
-//
-// Only a sign-in of the auth service claims, and only its tokens name their
-// sign-in (sid): the subject of a token that another service made for one call
-// (shared/auth.MintOrgAccessToken) is not the person's id here, and a row bound
-// to it would be lost for the person.
-func (h *Handler) claimInvitations(ctx context.Context, userID string) (claimed bool, err error) {
-	claims, ok := middleware.ClaimsFromContext(ctx)
-	if !ok {
-		return false, nil
-	}
-	if sid, _ := claims["sid"].(string); sid == "" || claims["typ"] != "session" {
-		return false, nil
-	}
-	raw, _ := claims["email"].(string)
-	email, ok := plainEmail(raw)
-	if !ok {
-		return false, nil
-	}
-	team := h.teamStore()
-	invitations, err := team.InvitationsOf(ctx, email)
-	if err != nil {
-		return claimed, err
-	}
-	for _, invitation := range invitations {
-		role, err := team.GetMemberRole(ctx, invitation.TenantID, userID)
-		if err != nil {
-			return claimed, err
-		}
-		if role != "" {
-			continue
-		}
-		if err := team.BindInvitation(ctx, invitation.TenantID, invitation.ID, userID); err != nil {
-			return claimed, err
-		}
-		claimed = true
-	}
-	return claimed, nil
-}
-
 // ListMembers returns all members of an organization (membership required).
 // The owner's row of an organization that was created here holds no address:
-// the answer names the organization's own one.
+// the answer names the organization's own one. A row nobody has signed in with
+// carries its invitation (team_invitations.go).
 func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, ok := h.requireMembership(w, r, id); !ok {
@@ -188,7 +121,7 @@ func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 			members[i].Email = tenant.OwnerEmail
 		}
 	}
-	respond.OK(w, members)
+	respond.OK(w, h.withInvitations(r.Context(), tenant, members))
 }
 
 // InviteMember adds a person to an organization, or gives a member another
@@ -212,7 +145,7 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "email is required")
 		return
 	}
-	email, ok := plainEmail(body.Email)
+	email, ok := orgname.PersonAddress(body.Email)
 	if !ok {
 		respond.Error(w, http.StatusBadRequest, "email must be a plain e-mail address")
 		return
@@ -245,9 +178,18 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := rowsOf(members, email)
 	// The owner's own row may hold no address; the organization does.
-	if hasOwner(rows) || sameEmail(tenant.OwnerEmail, email) {
+	if hasOwner(rows) || orgname.SamePerson(tenant.OwnerEmail, email) {
 		respond.Error(w, http.StatusConflict, "this person is the owner of the organization")
 		return
+	}
+
+	// A role for a person who is in is no invitation, and has no limit.
+	joined := hasJoined(rows)
+	if !joined {
+		if wait := h.invitations.wait(id, email, time.Now()); wait > 0 {
+			tooManyInvitations(w, wait)
+			return
+		}
 	}
 
 	// The row belongs to the person with this address, who takes it at the first
@@ -269,7 +211,7 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := recordWait(r)
 	defer cancel()
-	if err := h.TeamRecord.set(ctx, tenant.Subdomain, id, email, body.Role); err != nil {
+	if err := h.TeamRecord.set(ctx, tenant.Subdomain, orgmembers.RecordChange{TenantID: id, Email: email, Role: body.Role, Joined: joined}); err != nil {
 		slog.Error("team: the invitation did not reach the organization's record", "tenant_id", id, "error", err)
 		var refused *teamRefusal
 		if !errors.As(err, &refused) {
@@ -291,6 +233,9 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 		refusedByTheRecord(w, refused)
 		return
 	}
+	if !joined {
+		h.invitations.sent(id, email, time.Now())
+	}
 
 	for i := range rows {
 		if err := team.SetMemberRole(ctx, id, rows[i].ID, email, body.Role); err != nil {
@@ -303,7 +248,7 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	if !isNew {
 		invited = &rows[0]
 	}
-	respond.JSON(w, http.StatusCreated, invited)
+	respond.JSON(w, http.StatusCreated, h.withInvitations(ctx, tenant, []store.Member{*invited})[0])
 }
 
 // RemoveMember takes a person off an organization and out of its record
@@ -344,7 +289,7 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	// and an address that stayed in the record would keep the applications open.
 	var emails []string
 	for i := 0; i < len(rows); i++ {
-		email, ok := plainEmail(rows[i].Email)
+		email, ok := orgname.PersonAddress(rows[i].Email)
 		if !ok || slices.Contains(emails, email) {
 			continue
 		}
@@ -407,7 +352,7 @@ func (h *Handler) readTeam(ctx context.Context, w http.ResponseWriter, id string
 func rowsOf(members []store.Member, email string) []store.Member {
 	var rows []store.Member
 	for _, m := range members {
-		if sameEmail(m.Email, email) {
+		if orgname.SamePerson(m.Email, email) {
 			rows = append(rows, m)
 		}
 	}

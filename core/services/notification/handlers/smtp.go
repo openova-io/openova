@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/services/shared/mailsettings"
+	"github.com/openova-io/openova/core/services/shared/orgname"
 )
 
 // defaultBaseBackoff is the FIRST wait between retries when the SMTP
@@ -242,11 +243,27 @@ func parseRetryBackoff(raw string) time.Duration {
 // If the circuit breaker is open (defaultBreakerTrip consecutive 503
 // 5.5.1 responses within BreakerWindow), Send returns ErrCircuitOpen
 // immediately for the duration of BreakerCooldown.
+//
+// The recipient stands in no log line and in no error of Send, which the
+// consumer logs: the mail may invite a person who never answers.
 func (m *Mailer) Send(to, subject, htmlBody string) error {
+	if err := m.send(to, subject, htmlBody); err != nil {
+		return sendError{err}
+	}
+	return nil
+}
+
+// sendError is an error of a mail without the addresses in its text, which a
+// mail server repeats in its answer.
+type sendError struct{ error }
+
+func (e sendError) Error() string { return orgname.RedactedError(e.error) }
+func (e sendError) Unwrap() error { return e.error }
+
+func (m *Mailer) send(to, subject, htmlBody string) error {
 	if open, untilWall := m.breakerStateNow(); open {
 		slog.Warn(
 			"smtp circuit breaker open; skipping send",
-			"to", to,
 			"subject", subject,
 			"reopensIn", untilWall.String(),
 		)
@@ -327,12 +344,11 @@ func (m *Mailer) Send(to, subject, htmlBody string) error {
 		if m.breakerRecordRateLimit() {
 			slog.Warn(
 				"smtp circuit breaker tripped during retry; abandoning send",
-				"to", to,
 				"subject", subject,
 				"trip", m.breakerTripCount(),
 				"window", m.breakerWindowDuration().String(),
 			)
-			return fmt.Errorf("smtp send to %s: circuit opened after %d attempts: %w", to, attempt, errors.Join(lastErr, ErrCircuitOpen))
+			return fmt.Errorf("smtp send: circuit opened after %d attempts: %w", attempt, errors.Join(lastErr, ErrCircuitOpen))
 		}
 
 		if attempt == maxRetries {
@@ -346,15 +362,14 @@ func (m *Mailer) Send(to, subject, htmlBody string) error {
 		}
 		slog.Warn(
 			"smtp rate-limit backoff (exponential)",
-			"to", to,
 			"subject", subject,
 			"backoff", backoff.String(),
 			"retry", fmt.Sprintf("%d/%d", attempt, maxRetries),
-			"error", err.Error(),
+			"error", orgname.RedactedError(err),
 		)
 		sleep(backoff)
 	}
-	return fmt.Errorf("smtp send to %s: rate-limited after %d attempts: %w", to, maxRetries, lastErr)
+	return fmt.Errorf("smtp send: rate-limited after %d attempts: %w", maxRetries, lastErr)
 }
 
 // breakerStateNow reports whether the breaker is currently open. When

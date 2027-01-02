@@ -39,6 +39,10 @@ const REFUSALS = new Map([
     'This address does not belong to this Organization. Use another address, or ask an owner of the Organization to add you.',
   ],
   [
+    'invitation-ended',
+    'Your invitation to this Organization has ended. Ask an owner or an administrator of the Organization to invite you again.',
+  ],
+  [
     // The code is used up by then.
     'org-membership-unavailable',
     'We could not check your access to this Organization. Wait a moment, then request a new code.',

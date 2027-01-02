@@ -1,0 +1,186 @@
+package handler
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/openova-io/openova/core/services/shared/orgmembers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
+)
+
+// invitationFixture is an installation with the Organization zeta, whose
+// record names nobody but its owner, and the log of the handler.
+func invitationFixture(t *testing.T) (*intakeFixture, *bytes.Buffer) {
+	t.Helper()
+	f := newIntakeFixture(t)
+	f.controllerRan(t, "zeta")
+	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-1", "m")), false); code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, ans)
+	}
+	installTokenReviewReactor(t, f.core, orgintake.OrganizationsServiceAccount, orgintake.Audience)
+	f.h.SetSovereignDepsFactory(func() (*sovereignDeps, error) { return &sovereignDeps{dyn: f.dyn}, nil })
+	var log bytes.Buffer
+	f.h.log = slog.New(slog.NewTextHandler(&log, nil))
+	return f, &log
+}
+
+// invitation is the last day the service's reading route gives the person.
+func (f *intakeFixture) invitation(t *testing.T, slug, tenantID, email string) (day string, found bool, code int) {
+	t.Helper()
+	r := chi.NewRouter()
+	r.Get(orgmembers.RecordSetPattern, f.rt.HandleListMembers)
+	req := httptest.NewRequest(http.MethodGet, orgmembers.RecordRead(slug, tenantID), nil)
+	req.Header.Set("Authorization", organizationsBearer)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	var people orgmembers.RecordPeople
+	if err := json.Unmarshal(rec.Body.Bytes(), &people); err != nil {
+		t.Fatalf("the answer is not JSON: %q", rec.Body)
+	}
+	for _, p := range people.People {
+		if p.Email == email {
+			return p.InvitedUntil, true, rec.Code
+		}
+	}
+	return "", false, rec.Code
+}
+
+func (f *intakeFixture) enter(email string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/auth/pin/verify", nil)
+	if admitToOrg(f.h, w, r, orgaccess.Scope{Org: "zeta", TenantID: "tenant-zeta", Namespace: "zeta"}, email) {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w
+}
+
+// until writes the person's last day into the record's file and the running
+// object.
+func (f *intakeFixture) until(t *testing.T, email, day string) {
+	t.Helper()
+	zeta := f.dyn.Resource(organizationGVR())
+	obj, err := zeta.Get(t.Context(), "zeta", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners, _, _ := unstructured.NestedSlice(obj.Object, "spec", "owners")
+	for _, o := range owners {
+		if m := o.(map[string]interface{}); m["email"] == email {
+			m["invitedUntil"] = day
+		}
+	}
+	if err := unstructured.SetNestedSlice(obj.Object, owners, "spec", "owners"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zeta.Update(t.Context(), obj, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	putOrgFile(t, f.org, "zeta", f.dyn)
+}
+
+func TestInvitation_TheFirstSignInAcceptsItAndAnEndedOneIsRefused(t *testing.T) {
+	f, log := invitationFixture(t)
+	const person = "invited.person@example.test"
+	invite := orgmembers.RecordChange{TenantID: "tenant-zeta", Email: person, Role: orgmembers.RoleViewer}
+	send := func() {
+		t.Helper()
+		if code, ans := f.member(t, orgmembers.RecordSet("zeta"), organizationsBearer, invite); code != http.StatusOK && code != http.StatusAccepted {
+			t.Fatalf("invite: %d %v", code, ans)
+		}
+	}
+	send()
+	if day, found, code := f.invitation(t, "zeta", "tenant-zeta", person); !found || code != http.StatusOK || day != orgmembers.LastDay(time.Now()) {
+		t.Fatalf("the Team page reads %q, %v, %d", day, found, code)
+	}
+	if _, found, code := f.invitation(t, "zeta", "tenant-other", person); found || code != http.StatusConflict {
+		t.Fatalf("another Organization's id reads the record: %v, %d", found, code)
+	}
+
+	f.until(t, person, time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly))
+	refused := f.enter(person)
+	wantAnswer(t, refused, http.StatusForbidden, orgmembers.InvitationEnded)
+	if !strings.Contains(refused.Body.String(), orgmembers.InvitationEndedText) {
+		t.Errorf("the refusal has no sentence: %s", refused.Body)
+	}
+	open := &auth.Claims{Email: person, Tier: orgScopedTier, Org: "zeta"}
+	wantAnswer(t, guarded(f.h, orgScopeGuardTestHandler, http.MethodGet, "/api/v1/org/applications", sovereignHost, open), http.StatusForbidden, orgmembers.InvitationEnded)
+
+	send()
+	wantAnswer(t, f.enter(strings.ToUpper(person)), http.StatusOK, "")
+	if day, found, _ := f.invitation(t, "zeta", "tenant-zeta", person); !found || day != "" {
+		t.Fatalf("after the sign-in the invitation waits until %q, %v", day, found)
+	}
+	n := f.orgCommits()
+	wantAnswer(t, f.enter(person), http.StatusOK, "")
+	if f.orgCommits() != n {
+		t.Errorf("the second sign-in committed %d times", f.orgCommits()-n)
+	}
+	if got := strings.ToLower(log.String()); strings.Contains(got, person) {
+		t.Errorf("the address stands in a log line:\n%s", got)
+	}
+}
+
+// TestInvitation_TheServiceAcceptsForThePerson: the same through the route of
+// the organizations service, for a person who signs in to the storefront first.
+func TestInvitation_TheServiceAcceptsForThePerson(t *testing.T) {
+	f, _ := invitationFixture(t)
+	const person = "dev@example.test"
+	accept := func() (int, map[string]any) {
+		return f.member(t, orgmembers.RecordAccept("zeta"), organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: person})
+	}
+	if code, ans := accept(); code != http.StatusNotFound || ans["error"] != orgmembers.NotInvited {
+		t.Fatalf("not invited: %d %v", code, ans)
+	}
+	set := func(joined bool) {
+		t.Helper()
+		if code, ans := f.member(t, orgmembers.RecordSet("zeta"), organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: person, Role: orgmembers.RoleViewer, Joined: joined}); code != http.StatusOK && code != http.StatusAccepted {
+			t.Fatalf("set: %d %v", code, ans)
+		}
+	}
+	set(false)
+	f.until(t, person, "2020-01-01")
+	if code, ans := accept(); code != http.StatusConflict || ans["error"] != orgmembers.InvitationEnded || ans["detail"] != orgmembers.InvitationEndedText {
+		t.Fatalf("ended: %d %v", code, ans)
+	}
+	set(false)
+	if code, ans := accept(); code != http.StatusAccepted {
+		t.Fatalf("accept: %d %v", code, ans)
+	}
+	if code, ans := accept(); code != http.StatusOK || ans["status"] != "present" {
+		t.Fatalf("accept twice: %d %v", code, ans)
+	}
+	set(true)
+	if day, found, _ := f.invitation(t, "zeta", "tenant-zeta", person); !found || day != "" {
+		t.Fatalf("a person who is in waits until %q, %v", day, found)
+	}
+	if code, ans := f.member(t, orgmembers.RecordAccept("zeta"), organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: person, Role: "admin"}); code != http.StatusUnprocessableEntity {
+		t.Fatalf("an acceptance with a role: %d %v", code, ans)
+	}
+}
+
+// TestInvitation_NoAddressInARefusedBody: the decoder repeats a field name it
+// does not know, and a caller may have put an address there.
+func TestInvitation_NoAddressInARefusedBody(t *testing.T) {
+	f, _ := invitationFixture(t)
+	r := chi.NewRouter()
+	r.Post(orgmembers.RecordSetPattern, f.rt.HandleSetMember)
+	req := httptest.NewRequest(http.MethodPost, orgmembers.RecordSet("zeta"), strings.NewReader(`{"dev@example.test": 1}`))
+	req.Header.Set("Authorization", organizationsBearer)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "dev@example.test") {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+}

@@ -122,7 +122,9 @@ Consistency first for a new realm: it is Ready only after it was read back.
 - An application of a customer's Organization gets its realm, its client and its secret without a hand, and opens for the
   people of that Organization only.
 - The Organization page of `spec.owners` is the list of who may sign in. An invitation on the console's Team page writes the
-  person and the role into that list, and a removal there takes the entry out, so the account comes and goes with it.
+  person, the role and the last day of the invitation into that list (`invitedUntil`). The sign-in to the Organization's
+  console by that day takes the day away; only then does the person get the account. A removal there takes the entry out,
+  and the account goes with it.
 - A customer of an Organization's application who becomes an owner cannot sign in at first. The account made by the
   application is switched off until the Organization gives it another address and switches it on again, or removes it. An
   account that has the address as its user name too can only be removed, because a user name is not changed in this realm.

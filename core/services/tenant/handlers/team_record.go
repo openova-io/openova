@@ -78,10 +78,10 @@ func (a recordAnswer) sentence() string {
 	return "the change of the team was refused"
 }
 
-// set makes the record of the Organization slug, whose row is tenantID, name
-// the person with the role.
-func (c TeamRecord) set(ctx context.Context, slug, tenantID, email, role string) error {
-	status, answer, err := c.post(ctx, slug, orgmembers.RecordSet(slug), orgmembers.RecordChange{TenantID: tenantID, Email: email, Role: role})
+// set makes the record of the Organization slug name the person with the role:
+// as an invitation, or for one who joined as a member.
+func (c TeamRecord) set(ctx context.Context, slug string, change orgmembers.RecordChange) error {
+	status, answer, err := c.post(ctx, slug, orgmembers.RecordSet(slug), change)
 	if err != nil {
 		return err
 	}
@@ -101,6 +101,62 @@ func (c TeamRecord) remove(ctx context.Context, slug, tenantID, email string) er
 	return recordError(status, answer)
 }
 
+// The two answers to an acceptance that asking again does not change.
+var (
+	errNotInvited      = errors.New("the organization's record does not name this person")
+	errInvitationEnded = errors.New("the invitation has ended")
+)
+
+// accept makes the invited person one who is in, in the record of the
+// Organization slug, whose row is tenantID.
+func (c TeamRecord) accept(ctx context.Context, slug, tenantID, email string) error {
+	status, answer, err := c.post(ctx, slug, orgmembers.RecordAccept(slug), orgmembers.RecordChange{TenantID: tenantID, Email: email})
+	switch {
+	case err != nil:
+		return err
+	case answer.Error == orgmembers.InvitationEnded:
+		return errInvitationEnded
+	case answer.Error == orgmembers.NotInvited, answer.Error == orgmembers.NoOrganization, answer.Error == orgmembers.NotThisOrganization:
+		return errNotInvited
+	}
+	return recordError(status, answer)
+}
+
+// people returns whom the record of the Organization slug, whose row is
+// tenantID, names.
+func (c TeamRecord) people(ctx context.Context, slug, tenantID string) ([]orgmembers.RecordPerson, error) {
+	if slug == "" {
+		return nil, errNoName
+	}
+	status, raw, err := c.send(ctx, http.MethodGet, orgmembers.RecordRead(slug, tenantID), nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		refusal := answerOf(raw)
+		if refusal.Error == orgmembers.NoOrganization || refusal.Error == orgmembers.NotThisOrganization {
+			return nil, errNotInvited // it names nobody of this Organization
+		}
+		return nil, fmt.Errorf("catalyst-api answered %d %s", status, refusal.code())
+	}
+	var answer orgmembers.RecordPeople
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return nil, errors.New("catalyst-api answered no list of people")
+	}
+	return answer.People, nil
+}
+
+// answerOf reads the answer to a change. A body that is not JSON is an answer
+// without a code of its own.
+func answerOf(raw []byte) (answer recordAnswer) {
+	if json.Unmarshal(raw, &answer) != nil {
+		return recordAnswer{}
+	}
+	return answer
+}
+
+var errNoName = errors.New("the organization has no name in the record")
+
 // recordError reads an answer. Any error but a teamRefusal may pass.
 func recordError(status int, answer recordAnswer) error {
 	switch {
@@ -118,39 +174,49 @@ func recordError(status int, answer recordAnswer) error {
 }
 
 func (c TeamRecord) post(ctx context.Context, slug, path string, change orgmembers.RecordChange) (int, recordAnswer, error) {
-	var answer recordAnswer
 	if slug == "" {
-		return 0, answer, errors.New("the organization has no name in the record")
+		return 0, recordAnswer{}, errNoName
 	}
 	if change.TenantID == "" {
-		return 0, answer, errors.New("the change names no organization id")
-	}
-	raw, err := os.ReadFile(c.TokenFile)
-	if err != nil {
-		return 0, answer, fmt.Errorf("read the ServiceAccount token: %w", err)
-	}
-	token := strings.TrimSpace(string(raw))
-	if token == "" {
-		return 0, answer, errors.New("the ServiceAccount token is empty")
+		return 0, recordAnswer{}, errors.New("the change names no organization id")
 	}
 	payload, err := json.Marshal(change)
 	if err != nil {
-		return 0, answer, fmt.Errorf("encode the change: %w", err)
+		return 0, recordAnswer{}, fmt.Errorf("encode the change: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.URL, "/")+path, bytes.NewReader(payload))
+	status, raw, err := c.send(ctx, http.MethodPost, path, payload)
 	if err != nil {
-		return 0, answer, fmt.Errorf("build the request: %w", err)
+		return 0, recordAnswer{}, err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	return status, answerOf(raw), nil
+}
+
+// send asks catalyst-api as this service.
+func (c TeamRecord) send(ctx context.Context, method, path string, payload []byte) (int, []byte, error) {
+	raw, err := os.ReadFile(c.TokenFile)
+	if err != nil {
+		return 0, nil, fmt.Errorf("read the ServiceAccount token: %w", err)
+	}
+	token := strings.TrimSpace(string(raw))
+	if token == "" {
+		return 0, nil, errors.New("the ServiceAccount token is empty")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.URL, "/")+path, bytes.NewReader(payload))
+	if err != nil {
+		return 0, nil, fmt.Errorf("build the request: %w", err)
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := recordClient.Do(req)
 	if err != nil {
-		return 0, answer, fmt.Errorf("ask catalyst-api: %w", err)
+		return 0, nil, fmt.Errorf("ask catalyst-api: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	// A body that is not JSON is an answer without a code of its own.
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxRecordAnswer)).Decode(&answer); err != nil {
-		answer = recordAnswer{}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRecordAnswer))
+	if err != nil {
+		return 0, nil, fmt.Errorf("read the answer of catalyst-api: %w", err)
 	}
-	return resp.StatusCode, answer, nil
+	return resp.StatusCode, body, nil
 }

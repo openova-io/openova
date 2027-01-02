@@ -650,6 +650,20 @@ func invitations(t *testing.T, s Subject) {
 	must(t, s.BindInvitation(t.Context(), one.ID, second.ID, "user-3")) // not of that Organization
 	is(t, "whose the other row is", row(t, s, two.ID, second.ID).UserID, "")
 
+	// An erasure reads the rows of one person and everybody's invitations.
+	erasable, err := s.MembershipsAndInvitations(t.Context(), "user-2")
+	must(t, err)
+	var ids []string
+	for _, m := range erasable {
+		if m.UserID != "" && m.UserID != "user-2" {
+			t.Errorf("the row of %s is another person's", m.UserID)
+		}
+		ids = append(ids, m.ID)
+	}
+	if len(ids) != 4 || !slices.Contains(ids, first.ID) || !slices.Contains(ids, second.ID) {
+		t.Errorf("the rows of a person and the invitations: %q, want the person's one and the three that wait", ids)
+	}
+
 	// Who is in the Organization keeps that row and takes no second one.
 	again := invite(t, s, one.ID, "user-2-again@example.com")
 	must(t, s.BindInvitation(t.Context(), one.ID, again.ID, "user-2"))

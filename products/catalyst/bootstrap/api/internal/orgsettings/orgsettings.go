@@ -32,6 +32,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -128,13 +129,8 @@ func roleIn(obj *unstructured.Unstructured, claims *auth.Claims) string {
 		email = strings.TrimSpace(claims.Email)
 	}
 	owners, _, _ := unstructured.NestedSlice(obj.Object, "spec", "owners")
-	for _, o := range owners {
-		entry, _ := o.(map[string]any)
-		listed, _ := entry["email"].(string)
-		role, _ := entry["role"].(string)
-		if email != "" && role != "" && strings.EqualFold(strings.TrimSpace(listed), email) {
-			return strings.ToLower(role)
-		}
+	if role := orgroster.RoleOf(orgroster.PeopleOf(owners), email); role != "" {
+		return role
 	}
 	return "member"
 }
@@ -236,7 +232,7 @@ func (rt *Route) Put(w http.ResponseWriter, r *http.Request) {
 		rt.refuse(w, tenant, err)
 		return
 	}
-	rt.Log.Info("org-settings: committed", "org", current.GetName(), "change_id", out.ChangeID, "noop", out.Noop, "actor", actor(claims))
+	rt.Log.Info("org-settings: committed", "org", current.GetName(), "change_id", out.ChangeID, "noop", out.Noop)
 	var applied any
 	if obj := intent.Object(d, out); obj != nil {
 		applied = settingsOf(obj, claims)

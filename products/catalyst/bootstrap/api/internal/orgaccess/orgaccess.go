@@ -20,6 +20,7 @@ import (
 
 	"k8s.io/client-go/dynamic"
 
+	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -48,6 +49,10 @@ type Records struct {
 	// Organization's slug in one.
 	Registrations func() []store.TenantRegistration
 	SlugOfHost    func(host string) string
+	// Accept makes the invitation of the person with email in the Organization
+	// object of that name a membership (intent.AcceptOrganizationInvitationHere).
+	// Nil accepts nothing.
+	Accept func(ctx context.Context, name, email string) error
 }
 
 // RoleOf returns the role of the person with email in the Organization of
@@ -56,28 +61,39 @@ type Records struct {
 // POST /api/v1/org/users. An error means the first half could not be read: a
 // role beside it is one the person has, and they may have a higher one.
 func (a Records) RoleOf(ctx context.Context, scope Scope, email string) (string, error) {
+	p, err := a.personOf(ctx, scope, email)
+	return p.role, err
+}
+
+// person is what the record of an Organization says about one address.
+type person struct {
+	// role is RoleOf's answer, entry the person's entry of spec.owners and
+	// object the name of the Organization object that holds it.
+	role   string
+	entry  orgroster.Person
+	object string
+}
+
+func (a Records) personOf(ctx context.Context, scope Scope, email string) (person, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
-		return "", nil
+		return person{}, nil
 	}
-	role, err := a.ownerRole(ctx, scope, email)
-	if role != "" {
-		return role, nil
+	people, object, err := a.ownersOf(ctx, scope)
+	p := person{role: orgroster.RoleOf(people, email), object: object}
+	p.entry, _ = orgroster.Find(people, email)
+	if p.role != "" {
+		return p, nil
 	}
 	if s := a.Users; s != nil && scope.TenantID != "" {
 		for _, u := range s.List(scope.TenantID) {
-			if u.State != store.UPSDeleted && strings.EqualFold(strings.TrimSpace(u.Email), email) {
-				return MemberRole, err
+			if u.State != store.UPSDeleted && orgname.SamePerson(u.Email, email) {
+				p.role = MemberRole
+				break
 			}
 		}
 	}
-	return "", err
-}
-
-// ownerRole is the role spec.owners gives this person.
-func (a Records) ownerRole(ctx context.Context, scope Scope, email string) (string, error) {
-	people, err := a.OwnersOf(ctx, scope)
-	return orgroster.RoleOf(people, email), err
+	return p, err
 }
 
 // OwnersOf returns the people spec.owners lists. The object has the name of the
@@ -85,9 +101,15 @@ func (a Records) ownerRole(ctx context.Context, scope Scope, email string) (stri
 // name in the provisioning record, which also carries the first owner until the
 // object exists: a new customer arrives on the console before it does.
 func (a Records) OwnersOf(ctx context.Context, scope Scope) ([]orgroster.Person, error) {
+	people, _, err := a.ownersOf(ctx, scope)
+	return people, err
+}
+
+// ownersOf is OwnersOf with the name of the object that answered.
+func (a Records) ownersOf(ctx context.Context, scope Scope) (people []orgroster.Person, object string, err error) {
 	dyn, err := a.Cluster()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	name := strings.ToLower(strings.TrimSpace(scope.Namespace))
 	if name == "" {
@@ -96,34 +118,39 @@ func (a Records) OwnersOf(ctx context.Context, scope Scope) ([]orgroster.Person,
 	if name != "" {
 		people, err := orgroster.People(ctx, dyn, name)
 		if !errors.Is(err, orgroster.ErrNotFound) {
-			return people, err
+			return people, name, err
 		}
 	}
 	if a.Provisioning == nil || scope.TenantID == "" {
-		return nil, nil
+		return nil, "", nil
 	}
 	rec, ok := a.Provisioning.Get(scope.TenantID)
 	if !ok {
-		return nil, nil
+		return nil, "", nil
 	}
 	if slug := strings.ToLower(strings.TrimSpace(rec.Subdomain)); slug != "" && slug != name {
 		people, err := orgroster.People(ctx, dyn, slug)
 		if !errors.Is(err, orgroster.ErrNotFound) {
-			return people, err
+			return people, slug, err
 		}
 	}
 	if first := strings.TrimSpace(rec.AdminEmail); first != "" {
-		return []orgroster.Person{{Email: first, Role: "owner"}}, nil
+		return []orgroster.Person{{Email: first, Role: "owner"}}, "", nil
 	}
-	return nil, nil
+	return nil, "", nil
 }
 
 // RefusalOf is the answer to a person who may not enter the Organization of
 // scope: 403 when it does not list them with a role of roleRights, 503 when its
 // record could not be read. Status 0 admits them; what they may do there is
-// RefusalOfRequest's.
+// RefusalOfRequest's. The caller has the person's sign-in: an invitation that
+// waited is accepted here.
 func (a Records) RefusalOf(ctx context.Context, scope Scope, email string) (status int, code, detail string) {
-	return a.refusal(ctx, scope, email, rightRead)
+	p, err := a.personOf(ctx, scope, email)
+	if status, code, detail = a.refusal(scope, p, err, rightRead); status != 0 || p.entry.InvitedUntil == "" || a.Accept == nil {
+		return status, code, detail
+	}
+	return a.acceptInvitation(ctx, scope, p, email)
 }
 
 // ScopeOfSession is the Organization a session names, for a request whose host

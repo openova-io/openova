@@ -70,6 +70,7 @@ GET /api/v1/flows/{deploymentId}/stream handler.(*Handler).HandleFlowStream-fm 3
 GET /api/v1/handover/public-key handler.(*Handler).GetHandoverPublicKey-fm 3
 GET /api/v1/internal/mail-domain/records-status notifydomain.(*StatusRoute).HandleStatus-fm 1
 GET /api/v1/internal/organizations/{id} orgintake.(*Route).HandleExists-fm 1
+GET /api/v1/internal/organizations/{id}/members orgintake.(*Route).HandleListMembers-fm 1
 GET /api/v1/internal/organizations/{id}/stream orgstream.(*Route).HandleStream-fm 1
 GET /api/v1/migration/source-providers/{name}/machines migration.(*Route).SourceMachines-fm 3
 GET /api/v1/ops/incidents *opsproxy.Proxy 3
@@ -244,6 +245,7 @@ POST /api/v1/internal/jobs/import handler.(*Handler).HandleJobsImport-fm 2
 POST /api/v1/internal/organizations orgintake.(*Route).HandleCreate-fm 1
 POST /api/v1/internal/organizations/{id}/applications orgintake.(*Route).HandleApplications-fm 1
 POST /api/v1/internal/organizations/{id}/members orgintake.(*Route).HandleSetMember-fm 1
+POST /api/v1/internal/organizations/{id}/members/accept orgintake.(*Route).HandleAcceptMember-fm 1
 POST /api/v1/internal/organizations/{id}/members/remove orgintake.(*Route).HandleRemoveMember-fm 1
 POST /api/v1/internal/organizations/{org}/products/{product}/items productdoor.(*Door).HandleItem-fm 1
 POST /api/v1/internal/region-logins/renew crossregion.(*LoginRoute).HandleRenew-fm 1

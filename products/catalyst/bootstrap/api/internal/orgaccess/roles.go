@@ -1,9 +1,11 @@
 package orgaccess
 
 import (
-	"context"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/openova-io/openova/core/services/shared/orgmembers"
 )
 
 // right is what a role may do with an Organization; the zero value is nothing.
@@ -57,13 +59,15 @@ func needs(method string) right {
 // route of the Organization of scope: that of RefusalOf, and 403 when the
 // person's role does not allow what the method does. Status 0 admits it.
 func (a Records) RefusalOfRequest(r *http.Request, scope Scope, email string) (status int, code, detail string) {
-	return a.refusal(r.Context(), scope, email, needs(r.Method))
+	p, err := a.personOf(r.Context(), scope, email)
+	return a.refusal(scope, p, err, needs(r.Method))
 }
 
 // refusal is the answer to a person without the right needed. A right that the
-// record would have to give is not refused while the record cannot be read.
-func (a Records) refusal(ctx context.Context, scope Scope, email string, needed right) (status int, code, detail string) {
-	role, err := a.RoleOf(ctx, scope, email)
+// record would have to give is not refused while the record cannot be read: err
+// is the one of that reading.
+func (a Records) refusal(scope Scope, p person, err error, needed right) (status int, code, detail string) {
+	role := p.role
 	switch {
 	case rightOf(role) >= needed:
 		return 0, "", ""
@@ -73,6 +77,10 @@ func (a Records) refusal(ctx context.Context, scope Scope, email string, needed 
 	case rightOf(role) >= rightRead:
 		a.Log.Warn("org membership: change refused, the role reads only", "org", scope.Org, "role", role)
 		return http.StatusForbidden, "org-admin-required", "your role in this Organization may read; a change needs its owner or an administrator"
+	}
+	if orgmembers.Ended(p.entry.InvitedUntil, time.Now()) {
+		a.Log.Warn("org membership: refused, the invitation has ended", "org", scope.Org)
+		return http.StatusForbidden, orgmembers.InvitationEnded, orgmembers.InvitationEndedText
 	}
 	a.Log.Warn("org membership: refused, not an owner or member", "org", scope.Org, "role", role)
 	return http.StatusForbidden, "org-membership-required", "you are not an owner or member of this Organization"

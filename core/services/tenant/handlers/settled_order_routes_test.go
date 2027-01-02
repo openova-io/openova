@@ -274,7 +274,8 @@ func handlerOver(t *testing.T, db *fakeDatabase, settled bool) (*Handler, *start
 	t.Cleanup(platform.Close)
 	starts := &startCounter{}
 	h := &Handler{
-		Pool: testPool, Store: storeOver(t, db), Producer: starts, InternalReviewer: billingCalls{},
+		invitations: newInvitationLimit(),
+		Pool:        testPool, Store: storeOver(t, db), Producer: starts, InternalReviewer: billingCalls{},
 		Catalog: catalog.New(platform.URL), Offer: catalog.NewOffer(platform.URL),
 		ProvisioningURL: platform.URL, BillingURL: platform.URL, JWTSecret: testSecret, TeamRecord: recordThatAgrees(t),
 	}

@@ -321,7 +321,7 @@ func (r *Reconciler) gitPeople(ctx context.Context, org *orgapi.Organization, gr
 	var open []string
 	seen := map[string]bool{}
 	refused, expected, found := 0, 0, 0
-	for _, o := range org.Spec.Owners {
+	for _, o := range org.Spec.People() {
 		email := strings.ToLower(strings.TrimSpace(o.Email))
 		if email == "" || seen[email] {
 			continue

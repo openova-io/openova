@@ -28,6 +28,7 @@ func (f *intakeFixture) member(t *testing.T, path, bearer string, change orgmemb
 	r := chi.NewRouter()
 	r.Post(orgmembers.RecordSetPattern, f.rt.HandleSetMember)
 	r.Post(orgmembers.RecordRemovePattern, f.rt.HandleRemoveMember)
+	r.Post(orgmembers.RecordAcceptPattern, f.rt.HandleAcceptMember)
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(intakeJSON(t, change)))
 	if bearer != "" {
 		req.Header.Set("Authorization", bearer)

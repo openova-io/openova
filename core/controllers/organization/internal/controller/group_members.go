@@ -122,8 +122,9 @@ func (e *accountError) Unwrap() error { return e.Err }
 
 // ownerEmails returns the e-mail of every entry of the owner roster of org.
 func ownerEmails(org *orgapi.Organization) []string {
-	emails := make([]string, 0, len(org.Spec.Owners))
-	for _, o := range org.Spec.Owners {
+	people := org.Spec.People()
+	emails := make([]string, 0, len(people))
+	for _, o := range people {
 		emails = append(emails, o.Email)
 	}
 	return emails

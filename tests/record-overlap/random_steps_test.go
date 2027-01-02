@@ -301,6 +301,16 @@ func (s *side) state(ctx context.Context, t *testing.T) string {
 	for _, m := range ms {
 		who = append(who, m.UserID+"/"+m.Email+"/"+m.Role)
 	}
+	// What an erasure reads: one person's rows and every open invitation.
+	erasable, err := s.o.MembershipsAndInvitations(ctx, "user-1")
+	if err != nil {
+		return "ERASABLE " + err.Error()
+	}
+	for _, m := range erasable {
+		if m.TenantID == s.id {
+			who = append(who, "erasable "+m.UserID+"/"+m.Email+"/"+m.Role)
+		}
+	}
 	slices.Sort(who)
 	text := "none"
 	if o != nil {

@@ -41,6 +41,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -48,6 +49,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
@@ -236,6 +238,13 @@ func orgAccess(h *Handler) orgaccess.Records {
 				return nil, errors.New("no client for the Organization objects")
 			}
 			return deps.dyn, nil
+		},
+		Accept: func(ctx context.Context, name, email string) error {
+			d, err := intent.OrganizationsReady(ctx, h.orgIntent)
+			if err != nil {
+				return err
+			}
+			return intent.AcceptOrganizationInvitationHere(ctx, d, name, email)
 		},
 	}
 }

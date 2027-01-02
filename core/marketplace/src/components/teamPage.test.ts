@@ -105,7 +105,7 @@ afterEach(() => {
 describe('the page', () => {
   it('says what an invitation gives and what a removal takes', async () => {
     await open();
-    expect(text()).toContain('A person you invite signs in to this console and to the applications of the Organization with the invited e-mail address. Removing the person here takes both away.');
+    expect(text()).toContain('A person you invite accepts by signing in to this console with the invited e-mail address. From then on the person can also sign in to the applications of the Organization. Removing the person here takes both away.');
   });
 });
 
@@ -185,6 +185,7 @@ describe('an invitation', () => {
     ['the limit of the plan', { status: 409, body: { upgrade_suggestion: 'm' } }, 'Your plan does not include more members. Please upgrade the plan to invite more people.', 1],
     ['the record refuses the person', { status: 409, body: { code: 'refused-by-the-record', error: 'This person already has access.' } }, 'This person already has access.', 1],
     ['the record was not reached', { status: 502, body: { code: 'invitation-incomplete', error: 'words of the server' } }, `${NEW} is on the list, but cannot sign in to the applications yet. Please remove the person below and send the invitation again.`, 2],
+    ['invited too often', { status: 429, body: { code: 'invited-too-often', minutes: 12, error: 'words of the server' } }, `${NEW} was invited several times within an hour. You can invite the person again in 12 minutes.`, 1],
     ['refused', { status: 403, body: { error: 'words of the server' } }, 'Only the owner or an admin of this Organization can invite people.', 1],
     ['the service failed', { status: 500, body: { error: 'words of the server' } }, 'The invitation failed. Please look at the members below before you try again.', 2],
     ['the gateway got no answer', { status: 502, body: 'words of the server' }, UNCLEAR, 2],
@@ -231,6 +232,32 @@ describe('an invitation', () => {
     expect(button().disabled).toBe(false);
     await invite();
     expect(made(`POST ${MEMBERS}`)).toHaveLength(1);
+  });
+
+  it('says until when it can be accepted, or that it ended, and is sent again', async () => {
+    const waiting = (id: string, email: string, invitation: unknown) => ({ ...person(id, email, 'viewer'), invitation });
+    members = { status: 200, body: [OWNER, waiting('m-2', NEW, { state: 'ended', until: '2026-12-31' }),
+      waiting('m-3', 'open@one.example', { state: 'open', until: '2027-01-16' }),
+      waiting('m-4', 'half@one.example', { state: 'incomplete' }), waiting('m-5', 'away@one.example', { state: 'unknown' })] };
+    await open();
+    expect(list()).toContain('The invitation ended on 31 December 2026.');
+    expect(list()).toContain('It can be accepted until 16 January 2027.');
+    expect(list()).toContain('The invitation cannot be accepted yet. Please invite the person again.');
+    expect(list()).toContain('The invitation is not accepted yet.');
+    const again = [...document.querySelectorAll<HTMLButtonElement>('button[aria-label$=" again"]')];
+    expect(again.map((b) => b.getAttribute('aria-label'))).toEqual([NEW, 'open@one.example', 'half@one.example', 'away@one.example'].map((a) => `Invite ${a} again`));
+
+    invitation = { status: 201, body: waiting('m-2', NEW, { state: 'open', until: '2027-01-20' }) };
+    again[0].click();
+    await settle();
+    expect(made(`POST ${MEMBERS}`)).toEqual([{ call: `POST ${MEMBERS}`, body: { email: NEW, role: 'viewer' } }]);
+    expect(list().match(/new@one\.example/g)).toHaveLength(1);
+    expect(list()).not.toContain('31 December');
+    expect(statuses()).toContain(`${NEW} is invited as viewer. It can be accepted until 20 January 2027.`);
+
+    // The form sends it again too, in another role.
+    await invite(NEW.toUpperCase(), 'admin');
+    expect(made(`POST ${MEMBERS}`)).toHaveLength(2);
   });
 
   it('has a label at each field', async () => {

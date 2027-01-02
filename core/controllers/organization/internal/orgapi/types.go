@@ -324,6 +324,22 @@ type OrganizationGrowCeiling struct {
 type OrganizationOwner struct {
 	Email string `json:"email"`
 	Role  string `json:"role"` // owner|admin|developer|viewer
+	// InvitedUntil is the last day of an invitation the person has not accepted
+	// yet; absent, the person is in.
+	InvitedUntil string `json:"invitedUntil,omitempty"`
+}
+
+// People are the entries of spec.owners who are in. Who has not accepted the
+// invitation yet has no account, no group and no grant: every projection of the
+// roster takes the people from here.
+func (s *OrganizationSpec) People() []OrganizationOwner {
+	people := make([]OrganizationOwner, 0, len(s.Owners))
+	for _, o := range s.Owners {
+		if o.InvitedUntil == "" {
+			people = append(people, o)
+		}
+	}
+	return people
 }
 
 // OrganizationIdentity holds federation config; preserves unknown

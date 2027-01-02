@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -40,7 +41,7 @@ type UsersView struct {
 // Shows reports whether the session may see the person with email: everybody
 // for an administrator, themselves for anybody else.
 func (v UsersView) Shows(email string) bool {
-	return v.CanManage || strings.EqualFold(strings.TrimSpace(email), v.self)
+	return v.CanManage || orgname.SamePerson(email, v.self)
 }
 
 // UsersOf reads the people of the Organization registered as t, as far as the
@@ -79,6 +80,6 @@ func (a Records) RefusalOfUserManager(ctx context.Context, claims *auth.Claims, 
 	case view.CanManage:
 		return 0, "", ""
 	}
-	a.Log.Warn("org users: change refused, not an administrator of the Organization", "tenant", t.TenantID, "email", claims.Email)
+	a.Log.Warn("org users: change refused, not an administrator of the Organization", "tenant", t.TenantID)
 	return http.StatusForbidden, "org-admin-required", "only an administrator of this Organization may add or remove its users"
 }

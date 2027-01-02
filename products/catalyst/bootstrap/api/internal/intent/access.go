@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 )
 
 // accessKind is the cache's kind name of a UserAccess.
@@ -103,9 +104,16 @@ func OwnerGrant(obj *unstructured.Unstructured) bool {
 // <slug> with the role of the owner's role (ownerRole), and the labels of
 // OrganizationLabel, openova.io/sovereign and OwnerGrantLabel. No owner
 // reference: a file is committed before the Organization has a UID. Two
-// entries of one address are one grant, with the role of the later entry. It
-// is nil when org is not an Organization with a slug.
+// entries of one address are one grant, with the role of the later entry. An
+// invitation nobody has accepted yet gives none. It is nil when org is not an
+// Organization with a slug.
 func OwnerGrants(org *unstructured.Unstructured) []*unstructured.Unstructured {
+	return ownerGrants(org, false)
+}
+
+// ownerGrants is OwnerGrants, with invited also of the people who have not
+// accepted their invitation yet.
+func ownerGrants(org *unstructured.Unstructured, invited bool) []*unstructured.Unstructured {
 	if org == nil || org.GetKind() != "Organization" {
 		return nil
 	}
@@ -121,6 +129,9 @@ func OwnerGrants(org *unstructured.Unstructured) []*unstructured.Unstructured {
 		m, _ := o.(map[string]interface{})
 		email, _ := m["email"].(string)
 		role, _ := m["role"].(string)
+		if _, waits := m[orgroster.InvitedUntilField]; waits && !invited {
+			continue
+		}
 		g := &unstructured.Unstructured{Object: map[string]interface{}{
 			"apiVersion": "access.openova.io/v1alpha1",
 			"kind":       "UserAccess",

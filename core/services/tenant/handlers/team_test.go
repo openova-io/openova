@@ -167,14 +167,22 @@ type teamFixture struct {
 	team    *memoryTeam
 	handler http.Handler
 	changes []recordedChange
+	// accepted are the acceptances, answered with acceptance and acceptanceBody.
+	accepted       []recordedChange
+	acceptance     int
+	acceptanceBody string
+	// people is the answer to who the record names; 0 in listing is 200.
+	people  []orgmembers.RecordPerson
+	listing int
 	answer  int
 	body    string
 	token   string
+	url     string
 }
 
 func newTeamFixture(t *testing.T) *teamFixture {
 	t.Helper()
-	f := &teamFixture{t: t, answer: http.StatusAccepted, team: &memoryTeam{lock: make(chan struct{}, 1), rows: []store.Member{
+	f := &teamFixture{t: t, answer: http.StatusAccepted, acceptance: http.StatusAccepted, listing: http.StatusOK, team: &memoryTeam{lock: make(chan struct{}, 1), rows: []store.Member{
 		{ID: "r-owner", TenantID: "org-a", UserID: "u-owner", Email: "owner@example.test", Role: "owner"},
 		{ID: "r-admin", TenantID: "org-a", UserID: "u-admin", Email: "admin@example.test", Role: "admin"},
 		{ID: "r-viewer", TenantID: "org-a", UserID: "u-viewer", Email: "Viewer@Example.test", Role: "viewer"},
@@ -197,11 +205,26 @@ func newTeamFixture(t *testing.T) *teamFixture {
 			_, _ = w.Write([]byte(f.body))
 		})
 	}
+	for _, slug := range []string{"acme", "beta"} {
+		mux.HandleFunc("POST "+orgmembers.RecordAccept(slug), func(w http.ResponseWriter, r *http.Request) {
+			var change orgmembers.RecordChange
+			if err := json.NewDecoder(r.Body).Decode(&change); err != nil {
+				t.Errorf("body of an acceptance: %v", err)
+			}
+			f.accepted = append(f.accepted, recordedChange{r.URL.Path, r.Header.Get("Authorization"), change})
+			w.WriteHeader(f.acceptance)
+			_, _ = w.Write([]byte(f.acceptanceBody))
+		})
+		mux.HandleFunc("GET "+orgmembers.RecordSet(slug), func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(f.listing)
+			_ = json.NewEncoder(w).Encode(orgmembers.RecordPeople{People: f.people})
+		})
+	}
 	catalystAPI := httptest.NewServer(mux)
 	t.Cleanup(catalystAPI.Close)
-	f.token = filepath.Join(t.TempDir(), "token")
+	f.url, f.token = catalystAPI.URL, filepath.Join(t.TempDir(), "token")
 	f.giveToken("organizations-sa-token\n")
-	h := &Handler{team: f.team, TeamRecord: TeamRecord{URL: catalystAPI.URL, TokenFile: f.token}}
+	h := &Handler{team: f.team, invitations: newInvitationLimit(), TeamRecord: TeamRecord{URL: catalystAPI.URL, TokenFile: f.token}}
 	f.handler = middleware.JWTAuth([]byte(teamTestSecret), nil)(h.Routes())
 	return f
 }

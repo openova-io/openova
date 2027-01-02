@@ -1,4 +1,5 @@
 import { API_BASE, CHECKOUT_URL, MARKETPLACE_HOME_URL, path } from './config';
+import type { Invitation } from './team';
 import { plansFromOffer, type Plan } from './offer';
 import { endBothSessions } from './signOut';
 import { CREDIT_CURRENCY } from './currency';
@@ -410,7 +411,10 @@ export interface Org {
   /** Why, in words for the User; read only beside the status "deletion_failed". */
   status_message?: string;
 }
-export interface Member { id: string; user_id: string; email: string; role: string; joined_at: string; }
+export interface Member { id: string; user_id: string; email: string; role: string; joined_at: string;
+  /** Only while nobody has signed in with the address yet. */
+  invitation?: Invitation;
+}
 export interface Domain { id: string; type: 'subdomain' | 'byod'; domain: string; tld: string; subdomain: string; dns_status: string; }
 export interface CreditEntry {
   id: string;

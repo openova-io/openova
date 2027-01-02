@@ -180,6 +180,9 @@ func main() {
 		"group", "tenant-members-cleanup")
 
 	go inUse.SendEvents(context.Background(), natsConn)
+	go takePartInErasures(context.Background(), natsConn, &handlers.ErasureRequestConsumer{
+		Store: inUse.Organizations(nil), Record: teamRecord, Publisher: natsConn, Source: eventSource(h.SovereignFQDN),
+	})
 	s.beside(inUse.Rehearsal().Run)
 
 	if err := <-served; err != nil {

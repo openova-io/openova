@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 )
 
 // ErrOrganizationOwner is the refusal of a member change that names a person
@@ -46,7 +47,16 @@ func (e *MemberGrantError) Error() string {
 // does not carry it is refused with ErrNotTheOrganization. Two changes at the
 // same moment are ordered by the file's blob SHA: the later one reads again.
 // The person's grant follows from the list (CommitOwnerGrants).
+//
+// The person is in: an invitation that waited is accepted by it. Who still has
+// to accept is InviteOrganizationMember's.
 func SetOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email, role string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
+	return setOrganizationMember(ctx, d, slug, tenantID, email, role, "", author, via)
+}
+
+// setOrganizationMember is SetOrganizationMember, and InviteOrganizationMember
+// with the last day of the invitation in until.
+func setOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email, role, until string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
 	email = ownerAddress(email)
 	if slug == "" || tenantID == "" || email == "" || role == "" || role == "owner" {
 		return Outcome{}, fmt.Errorf("%w: a member needs an Organization with its id, an e-mail and a role that is not owner", ErrInvalid)
@@ -75,10 +85,15 @@ func SetOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email, r
 				next[k] = v
 			}
 			next["role"] = role
+			if _, waits := m[orgroster.InvitedUntilField]; waits {
+				inviteUntil(next, until)
+			}
 			out = append(out, next)
 		}
 		if !found {
-			out = append(out, map[string]interface{}{"email": email, "role": role})
+			next := map[string]interface{}{"email": email, "role": role}
+			inviteUntil(next, until)
+			out = append(out, next)
 		}
 		return out, nil
 	}, checkMemberGrant, author, via)
@@ -241,7 +256,7 @@ func ownerEntryIs(o interface{}, email string) bool {
 // write over it. No two people of a list share a name (ownerGrantName). What
 // the schema refuses is a *SchemaError, as for a new Organization.
 func checkMemberGrant(ctx context.Context, d Deps, org *unstructured.Unstructured, slug, email string) error {
-	if err := checkOwnerGrants(OwnerGrants(org)); err != nil {
+	if err := checkOwnerGrants(ownerGrants(org, true)); err != nil {
 		return err
 	}
 	content, _, err := d.Git.Read(ctx, gitwrite.FleetIntent(d.FQDN), OfferRepo, AccessPath(d.FQDN, ownerGrantName(slug, email)))

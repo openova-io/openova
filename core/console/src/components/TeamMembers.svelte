@@ -3,6 +3,7 @@
   // A component of its own, so that an $effect can follow the Organization:
   // PortalShell hands it only to its snippet, and a snippet cannot hold one.
   import { getMembers, inviteMember, removeMember, type Org, type Member } from '../lib/api';
+  import { invitationNote } from '../lib/team';
   import { mayHaveLanded, refusedInvitation, refusedRemoval } from '../lib/refusedChange';
 
   let { org }: { org: Org | null } = $props();
@@ -47,16 +48,16 @@
 
   // An owner's row that was restored carries no mail address; the Organization does.
   const addressOf = (m: Member) => m.email || (m.role === 'owner' ? (org?.owner_email ?? '') : '');
-  const known = (email: string) => members.some((m) => addressOf(m).toLowerCase() === email.toLowerCase());
+  const sameAddress = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  // A person who has not accepted yet can be invited again.
+  const isMember = (email: string) => members.some((m) => !m.invitation && sameAddress(addressOf(m), email));
 
   async function handleInvite() {
     if (sending) return; // the page says that it is being sent
     inviteError = '';
     inviteDone = '';
-    const id = orgId;
     const email = inviteEmail.trim();
-    const role = inviteRole;
-    if (!id) {
+    if (!orgId) {
       inviteError = 'This page has not loaded your Organization yet. Please wait a moment and try again.';
       return;
     }
@@ -64,18 +65,28 @@
       inviteError = 'Please enter the mail address of the person.';
       return;
     }
-    if (known(email)) {
+    if (isMember(email)) {
       inviteError = `${email} is already a member of this Organization.`;
       return;
     }
+    await send(email, inviteRole);
+    if (inviteDone && inviteEmail.trim() === email) inviteEmail = '';
+  }
+
+  async function send(email: string, role: string) {
+    if (sending) return;
+    const id = orgId;
+    inviteError = '';
+    inviteDone = '';
     sending = { email, role };
     try {
       const member = await inviteMember(id, email, role);
       // A list that is not there yet, or was not read, is read with the new member in it.
-      if (list === 'loaded') members = [...members, member];
+      if (list === 'loaded') members = [...members.filter((m) => !sameAddress(addressOf(m), email)), member];
       else void loadMembers(id);
-      inviteDone = `${email} is now in your team as ${role}.`;
-      if (inviteEmail.trim() === email) inviteEmail = '';
+      inviteDone = member.invitation
+        ? `${email} is invited as ${role}. ${invitationNote(member.invitation)}`
+        : `${email} is now in your team as ${role}.`;
     } catch (e) {
       inviteError = refusedInvitation(e, email);
       // The answer does not say whether the person was added: the list does.
@@ -123,10 +134,26 @@
       <div aria-hidden="true" class="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--color-accent)]/10 text-xs font-bold text-[var(--color-accent)]">
         {(email[0] ?? '?').toUpperCase()}
       </div>
-      <span class="text-sm text-[var(--color-text)]">{email || 'No mail address'}</span>
+      <div>
+        <span class="text-sm text-[var(--color-text)]">{email || 'No mail address'}</span>
+        {#if member?.invitation}
+          <p class="text-xs text-[var(--color-text-dim)]">Invited. {invitationNote(member.invitation)}</p>
+        {/if}
+      </div>
     </div>
     <div class="flex items-center gap-3">
       <span class="rounded-full bg-[var(--color-bg)] px-3 py-1 text-xs text-[var(--color-text-dim)]">{waiting ? 'Inviting…' : role}</span>
+      {#if member?.invitation && email}
+        <button
+          type="button"
+          onclick={() => void send(email, role)}
+          aria-disabled={sending !== null}
+          aria-label={`Invite ${email} again`}
+          class="rounded-lg border border-[var(--color-border)] px-3 py-1 text-xs text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] aria-disabled:opacity-50"
+        >
+          Invite again
+        </button>
+      {/if}
       {#if member && member.role !== 'owner'}
         <button
           type="button"
@@ -200,7 +227,9 @@
   {#if members.length > 0 || sending}
     <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]" data-testid="members">
       {#each members as member}
-        {@render row(addressOf(member), member.role, false, member)}
+        {#if !sending || !sameAddress(addressOf(member), sending.email)}
+          {@render row(addressOf(member), member.role, false, member)}
+        {/if}
       {/each}
       {#if sending}
         {@render row(sending.email, sending.role, true, null)}

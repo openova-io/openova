@@ -147,6 +147,9 @@ type Handler struct {
 	// TeamRecord writes a change of a team into the Organization's record
 	// (team_record.go).
 	TeamRecord TeamRecord
+	// invitations limits how often one person is invited (team_invitations.go);
+	// WorkOn makes it.
+	invitations *invitationLimit
 
 	// Pool is the installation's domain pool: the domains a customer's address
 	// can be made in. The storefront offers exactly these (the
@@ -240,7 +243,9 @@ func (h *Handler) requireMembership(w http.ResponseWriter, r *http.Request, tena
 			return "", false
 		case failed != nil:
 			err = failed
-		case claimed:
+		case claimed.notTaken(w, tenantID):
+			return "", false
+		case claimed.taken:
 			role, err = memberRole(r.Context(), h.teamStore(), tenantID, userID)
 		}
 	}

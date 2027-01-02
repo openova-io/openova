@@ -943,7 +943,7 @@ Where it is read: a sovereign-admin sees the sentence on the Organization's page
 | `RealmFailed` with "is not this Organization's" or "was made by another administrator" | A realm or a `<org>-broker` client of that name exists that the controller did not make | It is left as it is on purpose. Find out whose it is, then remove or rename it |
 | Hop 2 returns 200 with an HTML login form | The realm's browser flow is not the controller's | Same condition; the next pass binds the flow again |
 | Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | The secret of the client `<org>-broker` and the one the identity provider holds differ | The next pass writes the identity provider again from the client |
-| After the PIN the person gets Keycloak's error page in the realm of the Organization | The person is not in `spec.owners` of the Organization. An invitation on the console's Team page writes that list; a person invited before it did is only on the page | Invite the person again on the Team page (the row takes the chosen role); the account follows within seconds |
+| After the PIN the person gets Keycloak's error page in the realm of the Organization | The person is not in `spec.owners` of the Organization. An invitation on the console's Team page writes that list; a person invited before it did is only on the page. Or the person has not accepted the invitation yet: the account comes with the first sign-in to the Organization's console | The Team page says which of the two it is (2.54). Invite the person again there where it says so; after the acceptance the account follows within seconds |
 | id_token has no `groups` claim → app authz fails | The application's client was registered without the scope `groups` | Correct the application's registration (`sso.openova.io/app-registration`); the realm has the scope |
 | The Organization is not Ready, reason `KeycloakGroupMembersFailed`, "has not proven that it owns the mailbox" with an address | An account of the `sovereign` realm carries the address of an owner, but the address was never verified. It may be another person's account, so it gets no access | A sovereign-admin opens the account in the realm `sovereign` and finds out whose it is. Give the account its own address back, or remove it; the owner then gets a new account and signs in with the code sent to the mailbox. Do not tick "Email verified" without proof that the account is the owner's. Until it is settled this owner has no account in the Organization's realm either; nobody else waits for it: other owners get their access and people who left lose theirs |
 | `RealmFailed` with "an account that an application of the Organization made already holds this address" | An application of the Organization registered a customer in the realm under the address of an owner. The controller switches that account off, removes its link to the Sovereign's sign-in (`sovereign-broker`) and ends its sessions, the offline ones too, so that the owner does not land in it and nothing of it opens anything. It does so at every pass, also when somebody else switched the account off. It neither takes the account over nor removes it. Its holder cannot sign in until the Organization acts; a customer who becomes an owner waits for the Organization in the same way | See "An account that holds an owner's address" below. The owner's account follows at the pass after it is settled |
@@ -2501,6 +2501,28 @@ The service never guesses. Where it has a connection to the new database, it doe
 | `is not in the form this release knows` | a later release made this marker. Go back to that release. Never change or delete the table |
 | `the tables are not there` | the marker is there and the records are not. Restore the database; never delete the marker to get the service up, because the documents are an old state from the move on |
 | `is configured in part only` | the environment of the Deployment is not as the chart renders it: reconcile the release |
+
+### 2.54 An invitation to an Organization
+
+An owner or an administrator invites on the Team page of the Organization's console. The person, the role and the last day
+stand at once in the Organization's record (`spec.owners`, `invitedUntil`), which alone says how long an invitation counts.
+
+| What | How it is |
+|---|---|
+| How long | 14 days; the last day counts whole, in UTC. The Team page shows the day beside the person |
+| Accepting | The invited person signs in to the Organization's console with the invited address. The record loses `invitedUntil`, and only then the person gets the account, the groups and the applications |
+| After the last day | The sign-in is refused with `invitation-ended` and a sentence that says whom to ask. "Invite again" on the Team page gives a new last day |
+| Before the last day was written | An invitation made by a release before this one has no last day and counts until it is withdrawn. "Invite again" gives it one |
+| How often | One address, five times an hour for one Organization; then the answer is 429 with `invited-too-often` and the minutes to wait. Withdrawing gives none back. The count is in the memory of the one `tenant` Pod, so a restart starts it anew |
+| One address | `orgname.PersonAddress` is the one rule for an address everywhere. Two spellings in capitals are one person; an address outside the rule is refused when the invitation is made |
+| Erasure of a person | `tenant` takes part in the erasure: the person leaves every team, and an open invitation for the address leaves the rows and the record. The person who owns an Organization stays, and the report says so, as it says that earlier versions in Git stay |
+| Logs | No log line names the invited address, the mail service's neither. Search by the id of the Organization |
+
+| Symptom | Cause | Do |
+|---|---|---|
+| The page says "The invitation cannot be accepted yet" | The row was written and the record did not take it, because the API or Git did not answer | "Invite again" |
+| The page says "The invitation is not accepted yet" without a day | The record could not be read, or the invitation is older than the last day | Open the page again; if the day stays away, "Invite again" |
+| The sign-in answers that the invitation could not be accepted just now | The record could not be written at that moment; nothing was given | Sign in again; if it stays, read the log of `tenant` and of the API for the Organization's id |
 
 ## §3 — Blueprint authoring
 

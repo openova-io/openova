@@ -19,6 +19,6 @@ type storeInUse interface {
 // out of the outbox that would be an order of this service.
 func (h *Handler) WorkOn(s storeInUse) (*ConsumerHandler, *MembersCleanupConsumer) {
 	broker := h.Producer
-	h.Store, h.Producer = s, s.Events()
+	h.Store, h.Producer, h.invitations = s, s.Events(), newInvitationLimit()
 	return &ConsumerHandler{Store: s, Producer: broker}, &MembersCleanupConsumer{Store: s, Producer: broker}
 }

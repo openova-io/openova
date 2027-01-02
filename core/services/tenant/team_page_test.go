@@ -39,10 +39,11 @@ import (
 const teamPageSecret = "team-page-test-secret"
 
 // record is the people an Organization's record names, as catalyst-api keeps
-// them: the address and the role.
+// them: the address and the role, and for an invitation its last day.
 type record struct {
 	mu     sync.Mutex
 	people map[string]string
+	until  map[string]string
 }
 
 func (r *record) change(edit func(map[string]string)) {
@@ -95,7 +96,7 @@ func newTeamPage(t *testing.T) *teamPage {
 		func() (*sql.DB, error) { return sql.Open("postgres", address) }, boot.DefaultWait)
 	fatal(err)
 
-	p := &teamPage{record: &record{people: map[string]string{}}}
+	p := &teamPage{record: &record{people: map[string]string{}, until: map[string]string{}}}
 	mux := http.NewServeMux()
 	answer := func(edit func(map[string]string, orgmembers.RecordChange)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -108,8 +109,44 @@ func newTeamPage(t *testing.T) *teamPage {
 			w.WriteHeader(http.StatusAccepted)
 		}
 	}
-	mux.HandleFunc("POST "+orgmembers.RecordSet("acme"), answer(func(people map[string]string, c orgmembers.RecordChange) { people[c.Email] = c.Role }))
-	mux.HandleFunc("POST "+orgmembers.RecordRemove("acme"), answer(func(people map[string]string, c orgmembers.RecordChange) { delete(people, c.Email) }))
+	mux.HandleFunc("POST "+orgmembers.RecordSet("acme"), answer(func(people map[string]string, c orgmembers.RecordChange) {
+		if _, named := people[c.Email]; (!named || p.record.until[c.Email] != "") && !c.Joined {
+			p.record.until[c.Email] = orgmembers.LastDay(time.Now())
+		}
+		people[c.Email] = c.Role
+	}))
+	mux.HandleFunc("POST "+orgmembers.RecordRemove("acme"), answer(func(people map[string]string, c orgmembers.RecordChange) {
+		delete(people, c.Email)
+		delete(p.record.until, c.Email)
+	}))
+	mux.HandleFunc("POST "+orgmembers.RecordAccept("acme"), func(w http.ResponseWriter, r *http.Request) {
+		var change orgmembers.RecordChange
+		if err := json.NewDecoder(r.Body).Decode(&change); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		status, code := http.StatusAccepted, ""
+		p.record.change(func(people map[string]string) {
+			if _, named := people[change.Email]; !named {
+				status, code = http.StatusNotFound, orgmembers.NotInvited
+			} else if orgmembers.Ended(p.record.until[change.Email], time.Now()) {
+				status, code = http.StatusConflict, orgmembers.InvitationEnded
+			} else {
+				delete(p.record.until, change.Email)
+			}
+		})
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+	})
+	mux.HandleFunc("GET "+orgmembers.RecordSet("acme"), func(w http.ResponseWriter, _ *http.Request) {
+		answer := orgmembers.RecordPeople{}
+		p.record.change(func(people map[string]string) {
+			for email := range people {
+				answer.People = append(answer.People, orgmembers.RecordPerson{Email: email, InvitedUntil: p.record.until[email]})
+			}
+		})
+		_ = json.NewEncoder(w).Encode(answer)
+	})
 	catalystAPI := httptest.NewServer(mux)
 	t.Cleanup(catalystAPI.Close)
 	token := filepath.Join(t.TempDir(), "token")
@@ -250,6 +287,44 @@ func TestTheTeamPage_ShowsInvitesAndRemoves(t *testing.T) {
 	}
 	if after := slices.Sorted(maps.Keys(list())); !slices.Equal(after, before) || p.record.names()["new@one.example"] != "" {
 		t.Errorf("after the removal the page shows %q and the record %v", after, p.record.names())
+	}
+}
+
+// An invitation that ended is refused with a sentence, and can be sent again
+// (ACC-666): against the routes and the tables the service runs with.
+func TestTheTeamPage_AnInvitationEndsAndIsSentAgain(t *testing.T) {
+	p := newTeamPage(t)
+	members := "/organizations/" + p.org + "/members"
+	invite := func() {
+		t.Helper()
+		if code, answer := p.ask(t, "owner", http.MethodPost, members, `{"email":"new@one.example","role":"viewer"}`); code != http.StatusCreated {
+			t.Fatalf("the invitation: %d %s", code, answer)
+		}
+	}
+	shows := func(want string) {
+		t.Helper()
+		if code, answer := p.ask(t, "owner", http.MethodGet, members, ""); code != http.StatusOK || !strings.Contains(answer, want) {
+			t.Errorf("the page: %d %s, want %s", code, answer, want)
+		}
+	}
+	end := func(day time.Time) {
+		p.record.change(func(map[string]string) { p.record.until["new@one.example"] = day.UTC().Format(time.DateOnly) })
+	}
+	invite()
+	shows(`"invitation":{"state":"open","until":"` + orgmembers.LastDay(time.Now()) + `"}`)
+	end(time.Now().AddDate(0, 0, -1))
+	shows(`"invitation":{"state":"ended"`)
+	if code, answer := p.ask(t, "new", http.MethodGet, members, ""); code != http.StatusForbidden || !strings.Contains(answer, orgmembers.InvitationEndedText) {
+		t.Errorf("one day after: %d %s, want 403 with the sentence", code, answer)
+	}
+	invite()
+	shows(`"invitation":{"state":"open"`)
+	end(time.Now())
+	if code, answer := p.ask(t, "new", http.MethodGet, members, ""); code != http.StatusOK {
+		t.Errorf("on the last day: %d %s", code, answer)
+	}
+	if code, answer := p.ask(t, "owner", http.MethodGet, members, ""); code != http.StatusOK || strings.Contains(answer, `"invitation"`) {
+		t.Errorf("after the acceptance: %d %s", code, answer)
 	}
 }
 

@@ -105,7 +105,7 @@ func (s *Store) SeedSuperadmin(ctx context.Context, email, name, password string
 			slog.Error("failed to promote user to superadmin", "error", err)
 			return false
 		}
-		slog.Info("promoted existing user to superadmin", "email", email)
+		slog.Info("promoted existing user to superadmin")
 		return true
 	}
 
