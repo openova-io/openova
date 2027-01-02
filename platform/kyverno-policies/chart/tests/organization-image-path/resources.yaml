@@ -49,7 +49,7 @@ metadata:
 spec:
   containers:
     - name: c-0
-      image: "docker.io/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      image: "hub.example.com/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 ---
 apiVersion: v1
 kind: Pod
@@ -259,7 +259,7 @@ spec:
     - name: c-0
       image: "registry.example.test/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     - name: c-1
-      image: "docker.io/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      image: "hub.example.com/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 ---
 apiVersion: v1
 kind: Pod
@@ -275,7 +275,7 @@ spec:
       image: "registry.example.test/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   initContainers:
     - name: initc-0
-      image: "docker.io/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      image: "hub.example.com/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 ---
 apiVersion: v1
 kind: Pod
@@ -291,7 +291,7 @@ spec:
       image: "registry.example.test/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   ephemeralContainers:
     - name: ephemeralc-0
-      image: "docker.io/library/busybox@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      image: "hub.example.com/library/busybox@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 ---
 apiVersion: v1
 kind: Pod
@@ -329,4 +329,4 @@ metadata:
 spec:
   containers:
     - name: c-0
-      image: "docker.io/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      image: "hub.example.com/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
