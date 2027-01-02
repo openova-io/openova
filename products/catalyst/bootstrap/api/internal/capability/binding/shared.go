@@ -70,6 +70,7 @@ type SharedBinding struct {
 	Path           string                 `json:"path"`
 	Namespace      string                 `json:"-"` // the consumer namespace: the key of the Context in the section
 	Context        map[string]interface{} `json:"-"`
+	platform       bool                   // the platform's own (runtime.go), of no Application
 }
 
 // SharedBindings returns every binding of apps that holds a Context, Applications and aliases by name. The Context
@@ -238,12 +239,16 @@ func InstanceRelease(p capability.Placement, version string) *unstructured.Unstr
 // OrgState is what a Reader answers of an Organization at the moment it is asked: whether it is alive (its record
 // exists and is not being deleted) and its own Application records. Removed: the call that asks removes the
 // Organization, so its section becomes the mark of a removed Organization. Foreign names the records of its repository
-// that carry another identity than the Organization's, with the reason: they are never projected.
+// that carry another identity than the Organization's, with the reason: they are never projected. ID is the
+// Organization's identity, and Platform holds the bindings the platform itself orders for it (runtime.go).
 type OrgState struct {
-	Alive   bool
-	Removed bool
-	Apps    []*unstructured.Unstructured
-	Foreign []string
+	Alive    bool
+	Removed  bool
+	Apps     []*unstructured.Unstructured
+	Foreign  []string
+	ID       string
+	Platform []SharedBinding
+	dry      bool // the caller does not know the identity
 }
 
 // Reader answers an Organization's state fresh at each call, from the repository as it is then (OrgReader).
@@ -297,7 +302,15 @@ func OrgReader(d intent.Deps, org string, gone []string) Reader {
 		if err := yaml.Unmarshal(raw, &record.Object); err != nil {
 			return OrgState{}, fmt.Errorf("the record of Organization %s: %w", org, err)
 		}
-		st, id := OrgState{Alive: true}, intent.OrganizationID(&record)
+		id := intent.OrganizationID(&record)
+		st := OrgState{Alive: true, ID: id}
+		if RuntimeBacked(d) {
+			b, err := runtimeBackup(org, id)
+			if err != nil {
+				return OrgState{}, fmt.Errorf("the backup of the agent runtime of Organization %s: %w", org, err)
+			}
+			st.Platform = []SharedBinding{b}
+		}
 		for _, a := range all {
 			switch {
 			case drop[a.GetName()]:
@@ -315,10 +328,10 @@ func OrgReader(d intent.Deps, org string, gone []string) Reader {
 // Context included (the epoch admit orders by is in it).
 func stateKey(s OrgState) string {
 	var rows [][]interface{}
-	for _, b := range SharedBindings(s.Apps) {
+	for _, b := range s.bindings() {
 		rows = append(rows, []interface{}{b.Application, b.Alias, b.Capability, b.Implementation, b.Path, b.Namespace, b.Context})
 	}
-	raw, _ := json.Marshal(map[string]interface{}{"alive": s.Alive, "removed": s.Removed, "bindings": rows})
+	raw, _ := json.Marshal(map[string]interface{}{"alive": s.Alive, "removed": s.Removed, "id": s.ID, "bindings": rows})
 	return string(raw)
 }
 
@@ -610,15 +623,18 @@ func readDocs(ctx context.Context, w gitwrite.Writer, fqdn string, placements []
 func (b *built) place(org string, st OrgState, bs []SharedBinding) error {
 	for i := range b.docs {
 		bd := &b.docs[i]
+		held, _ := bd.doc.sections[org].(map[string]interface{})
 		in := bs
+		if st.Alive {
+			in = standing(bd.p, org, held, st.ID, st.dry, in)
+		}
 		if bd.tooOld {
 			var old []Refused
-			in, old = withoutBackups(bd.p, bs)
+			in, old = withoutBackups(bd.p, in)
 			b.left = append(b.left, old...)
 		}
 		in, left := admit(bd.p, bd.doc, org, in)
 		b.left = append(b.left, left...)
-		held, _ := bd.doc.sections[org].(map[string]interface{})
 		switch sec := Section(in, bd.p.Blueprint); {
 		case len(sec) > 0:
 			bd.doc.sections[org] = sec
@@ -647,7 +663,7 @@ func DryProject(ctx context.Context, w gitwrite.Writer, fqdn, org string, placem
 		return nil, nil, nil, err
 	}
 	bs, refused := Trusted(org, SharedBindings(apps))
-	if err := b.place(org, OrgState{Alive: true}, bs); err != nil {
+	if err := b.place(org, OrgState{Alive: true, dry: true}, bs); err != nil {
 		return nil, nil, nil, err
 	}
 	docs = map[string]map[string]interface{}{}
@@ -673,7 +689,7 @@ func projectOnce(ctx context.Context, w gitwrite.Writer, fqdn, org string, place
 	var bs []SharedBinding
 	var refused []Refused
 	if st.Alive {
-		bs, refused = Trusted(org, SharedBindings(st.Apps))
+		bs, refused = Trusted(org, st.bindings())
 	}
 	if err := b.place(org, st, bs); err != nil {
 		return gitwrite.Result{}, st, nil, nil, err

@@ -42,6 +42,10 @@ func Trusted(org string, bs []SharedBinding) ([]SharedBinding, []Refused) {
 			reason[i] = fmt.Sprintf("consumer.namespace %q is not the namespace of Organization %s", b.Namespace, want)
 			continue
 		}
+		if reserved(b) {
+			reason[i] = fmt.Sprintf("the alias %s on %s is the platform's own", b.Alias, b.Implementation)
+			continue
+		}
 		if err := CheckContext(b.Implementation, b.Context); err != nil {
 			reason[i] = fmt.Sprintf("the chart of %s refuses it: %v", b.Implementation, err)
 			continue

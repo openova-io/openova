@@ -103,6 +103,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
+	"github.com/openova-io/openova/core/controllers/pkg/orgruntime"
 	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
 )
 
@@ -247,6 +248,13 @@ func isKitKagent(obj client.Object) bool {
 	return obj != nil && obj.GetNamespace() == kitKagentNamespace && obj.GetName() == kitKagentName
 }
 
+// isKitObjectStore reports whether obj is the release that makes buckets in the
+// installation's own object store: with it the database of every Organization's
+// agent runtime has an archive.
+func isKitObjectStore(obj client.Object) bool {
+	return obj != nil && obj.GetNamespace() == orgruntime.KitNamespace && obj.GetName() == orgruntime.ObjectStore
+}
+
 // helmReleaseChanged passes what readinessChanged passes, and an update of the
 // kit's Keycloak HelmRelease that changes its chart version, the one source of
 // the version of every Organization's own Keycloak, or of the agent platform's
@@ -264,6 +272,9 @@ func helmReleaseChanged() predicate.Funcs {
 		if isKitKagent(e.ObjectNew) {
 			return agentRuntimeSourceOf(e.ObjectOld) != agentRuntimeSourceOf(e.ObjectNew)
 		}
+		if isKitObjectStore(e.ObjectNew) {
+			return false // only whether it is there counts
+		}
 		if e.ObjectNew.GetName() == gitops.AgentRuntimeChart && heldBy(e.ObjectOld) != heldBy(e.ObjectNew) {
 			return true
 		}
@@ -280,10 +291,10 @@ func (r *Reconciler) organizationsForHelmRelease(ctx context.Context, obj client
 	if isKitKeycloak(obj) {
 		return r.organizationsWithOwnSignIn(ctx, "the kit's Keycloak HelmRelease")
 	}
-	if isKitKagent(obj) {
+	if isKitKagent(obj) || isKitObjectStore(obj) {
 		all, err := r.everyOrganization(ctx)
 		if err != nil {
-			r.Log.Error(err, "list organizations for a change of the agent platform's HelmRelease")
+			r.Log.Error(err, "list organizations for a change of an installation's HelmRelease", "release", obj.GetName())
 		}
 		return all
 	}
