@@ -79,6 +79,22 @@ function Cloud({ c }: { c: CloudFinding }) {
           <Stood stood={c.stood} />
         </details>
       ) : null}
+      {c.waits.length > 0 ? (
+        <details className="mt-1" data-testid={`cloud-watch-${c.cloud}-waits`}>
+          <summary className="cursor-pointer py-1">Declared and not applied, accepted by an owner: {c.waits.length}</summary>
+          <p>
+            The Sovereign declares these resources otherwise than they stand at the cloud, and an owner accepted that they
+            wait for an apply. They are named as a difference again when what an apply would change is something else.
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-5">
+            {c.waits.map((address) => (
+              <li key={address} className="break-all font-mono text-[var(--color-text-strong)]">
+                {address}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       {c.result !== 'difference' && c.last ? (
         <details className="mt-1" data-testid={`cloud-watch-${c.cloud}-last`}>
           <summary className="cursor-pointer py-1">A difference was last seen on {timeOf(c.last.at)}</summary>

@@ -30,6 +30,8 @@ export interface CloudFinding {
   /** '' while the watch of this cloud has not begun. */
   watchedSince: string
   stood: readonly CloudStood[]
+  /** Declared and not applied: an owner accepted that these wait. */
+  waits: readonly string[]
   changes: readonly CloudChange[]
   /** How many more resources differ than `changes` names. */
   more: number
@@ -64,6 +66,17 @@ function stoodOf(v: unknown): CloudStood[] {
   })
 }
 
+/** The addresses whose declared change an owner accepted until an apply, in the same order. */
+function waitsOf(v: unknown): string[] {
+  return (Array.isArray(v) ? v : []).flatMap((b) => {
+    const begin = record(b)
+    const unit = text(begin?.unit)
+    return Object.keys(record(begin?.waits) ?? {})
+      .sort()
+      .map((address) => (unit ? `${unit}: ${address}` : address))
+  })
+}
+
 /** The findings, or null while the Sovereign does not watch its clouds yet. */
 export function parseCloudWatch(raw: unknown): CloudFinding[] | null {
   const view = record(raw)
@@ -79,6 +92,7 @@ export function parseCloudWatch(raw: unknown): CloudFinding[] | null {
       checkedAt: text(r.checkedAt),
       watchedSince: text(r.watchedSince),
       stood: stoodOf(r.begins),
+      waits: waitsOf(r.begins),
       changes: changesOf(r.changes),
       more: count(r.more),
       reason: text(r.reason),

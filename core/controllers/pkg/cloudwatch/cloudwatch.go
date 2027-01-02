@@ -72,6 +72,20 @@ type Begin struct {
 	// the state: for each address the names of the attributes, each with a print
 	// of its value. The print cannot be turned back without the state.
 	Stood map[string]map[string]string `json:"stood,omitempty"`
+	// Waits are the changes the module declares and nobody applied, which an owner
+	// accepted until an apply: for each address a print of the change.
+	Waits map[string]string `json:"waits,omitempty"`
+}
+
+// Waiting is a change the module declares and nobody applied. An owner can
+// accept it, for a cloud may have nothing that applies it. Print stands for what
+// the apply would change, so another change is a difference again.
+type Waiting struct {
+	Unit    string `json:"unit,omitempty"`
+	State   string `json:"state"`
+	Address string `json:"address"`
+	Action  string `json:"action"`
+	Print   string `json:"print"`
 }
 
 // Open is a resource that changed at the cloud after the first plan of its state,
@@ -98,8 +112,9 @@ type Kept struct {
 	Since      string   `json:"since"`
 }
 
-// Accept is the word of an owner that the changes the record names may stay. He
-// writes it into the record, and the next run carries it out.
+// Accept is the word of an owner that the changes the record names may stay, or
+// may wait for an apply. He writes it into the record, and the next run carries
+// it out.
 type Accept struct {
 	By string `json:"by"`
 }
@@ -134,8 +149,10 @@ type Record struct {
 	WatchedSince string  `json:"watchedSince,omitempty"`
 	Begins       []Begin `json:"begins,omitempty"`
 	// Open and Kept are the changes at the cloud nobody took back or accepted.
-	Open     []Open     `json:"open,omitempty"`
-	Kept     []Kept     `json:"kept,omitempty"`
+	Open []Open `json:"open,omitempty"`
+	Kept []Kept `json:"kept,omitempty"`
+	// Waiting are the declared changes among Changes.
+	Waiting  []Waiting  `json:"waiting,omitempty"`
 	Accept   *Accept    `json:"accept,omitempty"`
 	Accepted []Accepted `json:"accepted,omitempty"`
 	// Revision is the revision of the platform the cloud was planned with. A
@@ -163,6 +180,7 @@ func (r Record) Next(prev *Record, now time.Time) Record {
 		if r.Result == NotKnown {
 			r.WatchedSince, r.Begins = prev.WatchedSince, prev.Begins
 			r.Open, r.Kept, r.Accept, r.Accepted = prev.Open, prev.Kept, prev.Accept, prev.Accepted
+			r.Waiting = prev.Waiting
 		}
 	}
 	if len(r.Changes) > MaxChanges {
@@ -191,7 +209,7 @@ func (r Record) Left(now time.Time) Record {
 	}
 	r.Result, r.Changes, r.More, r.WatchedSince, r.Begins = NotKnown, nil, 0, "", nil
 	// A cloud that comes back begins anew and would list these as standing.
-	r.Kept, r.Open = Keep(r.Kept, r.Open), nil
+	r.Kept, r.Open, r.Waiting = Keep(r.Kept, r.Open), nil, nil
 	return r
 }
 

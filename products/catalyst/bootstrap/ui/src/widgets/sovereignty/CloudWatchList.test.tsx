@@ -75,6 +75,17 @@ describe('CloudWatchList', () => {
     expect(screen.queryByTestId('cloud-watch-first-stood')).toBeNull()
   })
 
+  it('lists what an owner lets wait for an apply', async () => {
+    const begins = [
+      { state: 's', since: AT, waits: { 'aws_b.x': '02', 'aws_a.x': '01' } },
+      { unit: 'edge', state: 's', since: AT, waits: { 'aws_c.x': '03' } },
+    ]
+    draw({ watches: true, clouds: [{ ...calm, begins }, differs] })
+    const box = await screen.findByTestId('cloud-watch-first-waits')
+    expect(within(box).getAllByRole('listitem', { hidden: true }).map((li) => li.textContent)).toEqual(['aws_a.x', 'aws_b.x', 'edge: aws_c.x'])
+    expect(screen.queryByTestId('cloud-watch-r2-waits')).toBeNull()
+  })
+
   it.each([
     ['a plan that failed', { ...differs, result: 'not-known', changes: undefined, reason: 'the key was refused' }, /not known.*the key was refused/],
     ['a result of a later release', { ...calm, cloud: 'r2', result: 'something' }, /not known/],

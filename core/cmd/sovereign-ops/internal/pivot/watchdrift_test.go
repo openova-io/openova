@@ -52,21 +52,8 @@ func realPlans(t *testing.T) (map[string]block, map[string]json.RawMessage) {
 // address and its attribute, although most of the plans exit 0. What stood when
 // the watch began is none, nor is what moves without a hand.
 func TestTheWatchSeesWhatAHandChanged(t *testing.T) {
-	kinds, plans := realPlans(t)
-	rules, err := packRules(filepath.Join(repoRoot, "infra", "providers", "aws"))
-	must(t, err)
 	look := func(scene string) seen {
-		exit := 0
-		if strings.Contains(scene, "tag") {
-			exit = 2 // the module declares the tags
-		}
-		declared, err := changesOf(exit, plans[scene])
-		must(t, err)
-		ds, err := driftOf(plans[scene])
-		must(t, err)
-		prints, err := fingerprints(ds, kinds, rules, []byte("key"))
-		must(t, err)
-		return seen{state: "s1", declared: declared, drift: prints}
+		return realLook(t, "s1", scene)
 	}
 	_, begins, since := compare([]seen{look("calm")}, nil, "t0")
 	if since != "t0" || len(begins) != 1 || len(begins[0].Stood) != 2 || begins[0].Stood["aws_security_group.region"]["ingress"] == "" || begins[0].Stood["aws_route_table.public"]["route"] == "" {
@@ -83,7 +70,9 @@ func TestTheWatchSeesWhatAHandChanged(t *testing.T) {
 		"calm stopped":    "aws_instance.cp " + left + "instance_state",
 		"calm tag":        group + "changed in place" + atTheCloud + "tags, tags_all",
 		"calm hop":        table + left + "route", // to a machine, as the platform's own, and outside the pods' range
-		"calm node":       "",                     // the route the cloud controller writes for a node
+		"calm userpolicy": "aws_iam_user_policy_attachments_exclusive.obj changed in place" + atTheCloud + "policy_arns",
+		"calm userinline": "aws_iam_user_policies_exclusive.obj changed in place" + atTheCloud + "policy_names",
+		"calm node":       "", // the route the cloud controller writes for a node
 		"calm volume":     "",
 		"calm moved":      "",
 		"bare":            "",
@@ -215,13 +204,22 @@ func realLook(t *testing.T, state, scene string) seen {
 	kinds, plans := realPlans(t)
 	rules, err := packRules(filepath.Join(repoRoot, "infra", "providers", "aws"))
 	must(t, err)
-	declared, err := changesOf(map[bool]int{true: 2}[strings.Contains(scene, "tag")], plans[scene])
+	exit := 0
+	if strings.Contains(scene, "tag") || strings.Contains(scene, "user") || strings.Contains(scene, "fresh") {
+		exit = 2 // the module declares these
+	}
+	declared, err := changesOf(exit, plans[scene])
 	must(t, err)
 	ds, err := driftOf(plans[scene])
 	must(t, err)
 	prints, err := fingerprints(ds, kinds, rules, []byte(state))
 	must(t, err)
-	return seen{state: state, declared: declared, drift: prints}
+	undone, err := undoneBy(plans[scene])
+	must(t, err)
+	markUndone(prints, undone)
+	waits, err := (&pivot{red: &redactor{}}).waitsOf(plans[scene], prints, []byte(state))
+	must(t, err)
+	return seen{state: state, declared: declared, drift: prints, waits: waits}
 }
 
 // A port opened by hand, an apply that changes nothing, and a plan that lists
@@ -289,6 +287,9 @@ func TestAnApplyDoesNotEndADifference(t *testing.T) {
 	rec = nil
 	want("s1", "calm", "")
 	tagged := realLook(t, "s1", "calm tag")
+	for i := range tagged.drift {
+		tagged.drift[i].undone = nil
+	}
 	plans := []seen{tagged}
 	undone, err := undoneBy([]byte(`{"resource_changes":[{"address":"aws_security_group.region","change":{"actions":["update"],
 		"before":{"tags":{"by":"hand"},"ingress":["22"],"tags_all":{"by":"hand"}},"after":{"tags":{},"ingress":["22"]}}}]}`))

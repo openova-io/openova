@@ -139,6 +139,9 @@ func (p *pivot) watchPlan(ctx context.Context, pack, dir string, t target, vars 
 	if s.drift, err = p.watchDrift(ctx, pack, dir, show, key); err != nil {
 		return nil, err
 	}
+	if s.waits, err = p.waitsOf(show, s.drift, key); err != nil {
+		return nil, err
+	}
 	after, err := p.pull(ctx, t)
 	if err != nil {
 		return nil, err

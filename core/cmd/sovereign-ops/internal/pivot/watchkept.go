@@ -84,11 +84,25 @@ func withKept(changes []cloudwatch.Change, kept []cloudwatch.Kept) []cloudwatch.
 	return append(out, changes...)
 }
 
+// waitingOf are the declared changes the record names, for an owner to accept.
+func waitingOf(plans []seen, begins []cloudwatch.Begin) []cloudwatch.Waiting {
+	var out []cloudwatch.Waiting
+	for i, s := range plans {
+		for _, c := range s.waiting(&begins[i]) {
+			if print := s.waits[c.Address]; print != "" {
+				out = append(out, cloudwatch.Waiting{Unit: s.unit, State: s.state, Address: c.Address, Action: c.Action, Print: print})
+			}
+		}
+	}
+	return out
+}
+
 // accept is prev after the word of an owner that stands in it: what the record
-// named to him as left by an apply is no difference any more. The kept changes
-// go, and the open ones stand from now on as if they had at the begin, each with
-// its value, so another value is a difference again. A word without a name is
-// not carried out. What the module declares otherwise stays.
+// named to him is no difference any more. The kept changes go, and the open ones
+// stand from now on as if they had at the begin, each with its value, so another
+// value is a difference again. A change that is declared and not applied waits:
+// it counts again when it is another one, and after an apply that left it. A
+// word without a name is not carried out.
 func (p *pivot) accept(prev *cloudwatch.Record, now string) *cloudwatch.Record {
 	if prev == nil || prev.Accept == nil {
 		return prev
@@ -117,7 +131,7 @@ func (p *pivot) accept(prev *cloudwatch.Record, now string) *cloudwatch.Record {
 		r.Begins[i].Stood = stood
 		done = cloudwatch.Keep(done, []cloudwatch.Open{o})
 	}
-	r.Kept = nil
+	r.Kept, r.Waiting = nil, nil
 	a := cloudwatch.Accepted{By: string(by[:min(len(by), maxName)]), At: now}
 	for _, k := range done {
 		at := k.Address
@@ -126,9 +140,84 @@ func (p *pivot) accept(prev *cloudwatch.Record, now string) *cloudwatch.Record {
 		}
 		a.Changes = append(a.Changes, cloudwatch.Change{Address: at, Action: strings.Join(k.Attributes, ", ")})
 	}
+	for _, c := range prev.Waiting {
+		i := slices.IndexFunc(r.Begins, func(b cloudwatch.Begin) bool { return b.Unit == c.Unit && b.State == c.State })
+		if i < 0 {
+			continue
+		}
+		waits := map[string]string{c.Address: c.Print}
+		for address, print := range r.Begins[i].Waits {
+			if address != c.Address {
+				waits[address] = print
+			}
+		}
+		r.Begins[i].Waits = waits
+		at := c.Address
+		if c.Unit != "" {
+			at = c.Unit + ": " + at
+		}
+		a.Changes = append(a.Changes, cloudwatch.Change{Address: at, Action: "would be " + c.Action})
+	}
 	r.Accepted = append(slices.Clone(prev.Accepted), a)
 	r.Accepted = r.Accepted[max(0, len(r.Accepted)-cloudwatch.MaxAccepted):]
 	return &r
+}
+
+// waitsOf has a print of each change an apply of the plan show would make, by its
+// address: its action, every value it would write with the one that stands there
+// now, and what the drift says of attributes it would put back. So whatever
+// somebody does to them afterwards makes another print. Of a resource that would
+// go only its id counts, for the rest may move by itself.
+func (p *pivot) waitsOf(show []byte, drift []fingerprint, key []byte) (map[string]string, error) {
+	var plan struct {
+		Changes []struct {
+			Address string `json:"address"`
+			Change  struct {
+				Actions []string               `json:"actions"`
+				Before  map[string]interface{} `json:"before"`
+				After   map[string]interface{} `json:"after"`
+			} `json:"change"`
+		} `json:"resource_changes"`
+	}
+	if err := json.Unmarshal(show, &plan); err != nil {
+		return nil, errors.New("the changes of the plan cannot be read") // err may quote the plan
+	}
+	parts := map[string][]string{}
+	for _, c := range plan.Changes {
+		a := strings.Join(c.Change.Actions, ",")
+		if actionWords[a] == "" {
+			continue
+		}
+		at := p.red.cleanText(c.Address)
+		parts[at] = append(parts[at], a)
+		if a != "create" && a != "update" {
+			parts[at] = append(parts[at], textOf(c.Change.Before["id"]))
+		}
+		names := map[string]interface{}{}
+		maps.Copy(names, c.Change.After)
+		if a == "update" {
+			maps.Copy(names, c.Change.Before) // one that is not known before the apply is not in After
+		}
+		for _, name := range slices.Sorted(maps.Keys(names)) {
+			is, will := textOf(plain(c.Change.Before[name])), textOf(plain(c.Change.After[name]))
+			if is != will {
+				parts[at] = append(parts[at], name, is, will)
+			}
+		}
+	}
+	for _, d := range drift {
+		if _, ok := parts[d.address]; !ok {
+			continue
+		}
+		for _, name := range slices.Sorted(maps.Keys(d.undone)) {
+			parts[d.address] = append(parts[d.address], name, d.prints[name])
+		}
+	}
+	out := map[string]string{}
+	for at, of := range parts {
+		out[at] = printOf(key, append([]string{"waits", at}, of...)...)
+	}
+	return out, nil
 }
 
 // undoneBy is, for each resource an apply of the plan would touch, the

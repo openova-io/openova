@@ -31,8 +31,16 @@
     "counted": "force_destroy id name path permissions_boundary tags tags_all",
     "cloud": "arn unique_id"
    },
+   "aws_iam_user_policies_exclusive": {
+    "counted": "policy_names user_name",
+    "cloud": ""
+   },
    "aws_iam_user_policy": {
     "counted": "id name name_prefix policy user",
+    "cloud": ""
+   },
+   "aws_iam_user_policy_attachments_exclusive": {
+    "counted": "policy_arns user_name",
     "cloud": ""
    },
    "aws_instance": {

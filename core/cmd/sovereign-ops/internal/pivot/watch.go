@@ -283,6 +283,7 @@ func (p *pivot) look(ctx context.Context, w watched, end time.Time, prev *cloudw
 	rec.Changes, rec.Begins, rec.WatchedSince = compare(plans, prev, now)
 	rec.Open, rec.Kept = carry(plans, rec.Begins, prev, now)
 	rec.Changes = withKept(rec.Changes, rec.Kept)
+	rec.Waiting = waitingOf(plans, rec.Begins)
 	if prev != nil {
 		rec.Accept, rec.Accepted = prev.Accept, prev.Accepted
 	}
@@ -324,10 +325,18 @@ func sentence(r cloudwatch.Record) string {
 	return "not known: " + r.Reason
 }
 
-// stood says how many resources the first plan of each state found changed.
-func stood(r cloudwatch.Record) string {
+// stood says what the record holds beside the differences: how many resources the
+// first plan of each state found changed, and how many changes were accepted.
+func stood(r cloudwatch.Record) (said string) {
 	if n := r.Stood(); n > 0 {
-		return fmt.Sprintf("; %d resources already stood changed at the cloud at the first look, and the record names them", n)
+		said = fmt.Sprintf("; %d resources already stood changed at the cloud at the first look, and the record names them", n)
 	}
-	return ""
+	n := 0
+	for _, b := range r.Begins {
+		n += len(b.Waits)
+	}
+	if n > 0 {
+		said += fmt.Sprintf("; %d declared changes wait for an apply, which an owner accepted", n)
+	}
+	return said
 }

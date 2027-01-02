@@ -57,6 +57,20 @@ type seen struct {
 	state    string // stands for the state the plan was made on
 	declared []cloudwatch.Change
 	drift    []fingerprint
+	// waits has a print of each declared change, by its address (waitsOf).
+	waits map[string]string
+}
+
+// accepted says that an owner accepted the declared change at address as it is
+// now: it may wait for an apply.
+func (s seen) accepted(b *cloudwatch.Begin, address string) bool {
+	print := s.waits[address]
+	return print != "" && b != nil && b.Waits[address] == print
+}
+
+// waiting are the declared changes of s that no owner accepted.
+func (s seen) waiting(b *cloudwatch.Begin) []cloudwatch.Change {
+	return slices.DeleteFunc(slices.Clone(s.declared), func(c cloudwatch.Change) bool { return s.accepted(b, c.Address) })
 }
 
 // fingerprint is the drift of one resource: for each attribute that stands
@@ -81,18 +95,22 @@ func (d fingerprint) news(b *cloudwatch.Begin) []string {
 }
 
 // against are the differences of a plan to the begin b of its state: what the
-// module declares otherwise, and drift that did not stand at the begin.
+// module declares otherwise, and drift that did not stand at the begin. What an
+// owner accepted is none, and its print covers what the apply would put back.
 func (s seen) against(b *cloudwatch.Begin) []cloudwatch.Change {
 	at := ""
 	if s.unit != "" {
 		at = s.unit + ": "
 	}
 	var out []cloudwatch.Change
-	for _, c := range s.declared {
+	for _, c := range s.waiting(b) {
 		out = append(out, cloudwatch.Change{Address: at + c.Address, Action: c.Action})
 	}
 	for _, d := range s.drift {
 		names := d.news(b)
+		if s.accepted(b, d.address) {
+			names = slices.DeleteFunc(names, func(name string) bool { return d.undone[name] })
+		}
 		if len(names) == 0 {
 			continue
 		}
@@ -134,7 +152,7 @@ func (s seen) begin() cloudwatch.Begin {
 // from the first plan of a state, also from one that holds a declared change: a
 // port opened after that plan stays a difference when the declared change goes
 // away without an apply. Only the time of the begin waits for a plan that would
-// change nothing declared. After an apply the state is another one and begins
+// change nothing declared but what an owner accepted. After an apply the state is another one and begins
 // again. since is when the watch of the whole cloud began: empty while one of its
 // states waits for that time.
 func compare(plans []seen, prev *cloudwatch.Record, now string) (changes []cloudwatch.Change, begins []cloudwatch.Begin, since string) {
@@ -146,7 +164,10 @@ func compare(plans []seen, prev *cloudwatch.Record, now string) (changes []cloud
 				b = prev.Begins[i]
 			}
 		}
-		if b.Since == "" && len(s.declared) == 0 {
+		// An accepted change that no plan holds any more is a new one if it comes back.
+		b.Waits = maps.Clone(b.Waits)
+		maps.DeleteFunc(b.Waits, func(address, _ string) bool { return !s.accepted(&b, address) })
+		if b.Since == "" && len(s.waiting(&b)) == 0 {
 			b.Since = now
 		}
 		changes = append(changes, s.against(&b)...)
@@ -481,6 +502,12 @@ func (p *pivot) watchDrift(ctx context.Context, pack, dir string, show, key []by
 		ds[i].address, ds[i].kept = p.red.cleanText(ds[i].address), p.red.cleanText(ds[i].kept)
 	}
 	out, err := fingerprints(ds, kinds, rules, key)
+	markUndone(out, undone)
+	return out, err
+}
+
+// markUndone marks what an apply would change, undone as undoneBy gives it.
+func markUndone(out []fingerprint, undone map[string]map[string]bool) {
 	for i := range out {
 		for name := range out[i].prints {
 			if u, ok := undone[out[i].address]; ok && (u == nil || u[name]) {
@@ -491,5 +518,4 @@ func (p *pivot) watchDrift(ctx context.Context, pack, dir string, show, key []by
 			}
 		}
 	}
-	return out, err
 }
