@@ -59,8 +59,7 @@ type Deps struct {
 	// with 503 intent-not-configured; an edit that keeps the flavor reads no profile.
 	MachineFlavors func(ctx context.Context) ([]string, error)
 	// EndSessions begins to end every session a person holds (email address or the sign-in server's
-	// subject), before a change or revoke of the person's grant, or of the
-	// person's place on a team, is committed. An error refuses the
+	// subject), before a change or revoke of the person's grant is committed. An error refuses the
 	// change: nothing would end the sessions. settle says how the commit went: made ends the sessions,
 	// else they stay. Without settle they end too, for nobody can say that the right still stands. Nil
 	// ends none.

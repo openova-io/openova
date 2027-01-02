@@ -3,13 +3,15 @@ package intent
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 )
 
 // acmeWith is Organization acme with its owner and one more entry for each
@@ -133,50 +135,129 @@ func TestRemoveOrganizationMemberDeletesAGrantUnderAnEarlierName(t *testing.T) {
 	}
 }
 
-// A removal and another role end the sessions of the person, after the commit;
-// an invitation, a repetition and a refusal end none.
-func TestAMemberChangeEndsThePersonsSessions(t *testing.T) {
+// A team change ends only what the person holds in that Organization: whoever
+// the address belongs to, the sessions of the person stay, for they are those
+// of the whole Sovereign and of every other Organization.
+func TestATeamChangeLeavesSessionsOutsideTheOrganization(t *testing.T) {
 	f, _, d := newTest(t)
 	ctx := context.Background()
 	putOrgFile(t, f, organization("acme"))
-	ended, commits := recordEnded(&d, f)
-	set := func(email, role string) error {
-		_, err := SetOrganizationMember(ctx, d, "acme", "t-acme", email, role, testUser, gitwrite.ViaAPI)
-		return err
+	record, asked := endedsessions.New(endedsessions.Directory(t.TempDir())), 0
+	d.EndSessions = func(_ context.Context, person string) (func(context.Context, bool), error) {
+		asked++
+		return func(ctx context.Context, made bool) {
+			if made {
+				if err := record.EndPerson(ctx, person); err != nil {
+					t.Error(err)
+				}
+			}
+		}, nil
 	}
-	remove := func(id string) error {
-		_, err := RemoveOrganizationMember(ctx, d, "acme", id, "dev@acme.test", testUser, gitwrite.ViaAPI)
-		return err
+	const person = "operator@sovereign.test"
+	began := time.Now().Add(-time.Minute)
+	sessions := map[string]endedsessions.Session{}
+	for _, of := range []string{"of the Sovereign", "of another Organization", "of a support entry"} {
+		sessions[of] = endedsessions.Session{ID: of, Persons: []string{person}, IssuedAt: began}
 	}
-	if err := errors.Join(set("Dev@acme.test", "admin"), set("dev@acme.test", "admin")); err != nil {
-		t.Fatal(err)
+	set := func(role string) func() (Outcome, error) {
+		return func() (Outcome, error) {
+			return SetOrganizationMember(ctx, d, "acme", "t-acme", person, role, testUser, gitwrite.ViaEvent)
+		}
 	}
-	if set("owner@acme.test", "viewer") == nil || remove("t-beta") == nil || len(*ended) != 0 {
-		t.Fatalf("ended %q before any right was taken", *ended)
+	for _, step := range []struct {
+		name   string
+		change func() (Outcome, error)
+	}{
+		{"an invitation", set("viewer")},
+		{"another role", set("developer")},
+		{"a removal", func() (Outcome, error) {
+			return RemoveOrganizationMember(ctx, d, "acme", "t-acme", person, testUser, gitwrite.ViaEvent)
+		}},
+		{"a second invitation", set("admin")},
+	} {
+		if out, err := step.change(); err != nil || out.Noop {
+			t.Fatalf("%s: %+v, %v", step.name, out, err)
+		}
+		for of, session := range sessions {
+			if err := record.Check(ctx, session); err != nil {
+				t.Errorf("after %s the session %s: %v", step.name, of, err)
+			}
+		}
 	}
-	n := len(f.Commits())
-	if err := errors.Join(set("dev@acme.test", "viewer"), remove("t-acme"), remove("t-acme")); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(*ended, []string{"dev@acme.test", "dev@acme.test"}) || !reflect.DeepEqual(*commits, []int{n + 1, n + 2}) {
-		t.Errorf("ended %q at commits %v; want the person once for the role and once for the removal", *ended, *commits)
+	if asked != 0 {
+		t.Errorf("the sessions of the person were asked to end %d times; want never", asked)
 	}
 }
 
-// A person whose sessions cannot be ended now keeps the place and the role:
-// nothing is committed, and asking again is what helps.
-func TestAMemberChangeIsNotMadeWhenTheSessionsCannotBeEnded(t *testing.T) {
-	f, _, d := newTest(t)
-	ctx := context.Background()
-	putOrgFile(t, f, acmeWith(t, "dev@acme.test admin"))
-	d.EndSessions = func(context.Context, string) (func(context.Context, bool), error) {
-		return nil, errors.New("the record is away")
+// endedBetween deletes the Organization's file once the first commit is made,
+// as the end of the Organization does, while its object still stands.
+type endedBetween struct {
+	*flux
+	once sync.Once
+	t    *testing.T
+}
+
+func (g *endedBetween) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
+	res, err := g.flux.Commit(ctx, c)
+	g.once.Do(func() { deleteOrgFile(g.t, g.flux) })
+	return res, err
+}
+
+// deleteOrgFile deletes the file of Organization acme; Flux has not pruned the
+// object yet.
+func deleteOrgFile(t *testing.T, f *flux) {
+	t.Helper()
+	if _, err := f.Writer.Commit(context.Background(), gitwrite.Change{Scope: orgScope, Repo: OfferRepo, Summary: "Delete Organization acme",
+		ChangeID: gitwrite.NewChangeID(), Via: gitwrite.ViaAPI,
+		Files: []gitwrite.FileChange{{Path: orgDir + "/acme.yaml", Op: gitwrite.OpDelete}}}); err != nil {
+		t.Error(err)
 	}
-	n := len(f.Commits())
-	_, lower := SetOrganizationMember(ctx, d, "acme", "t-acme", "dev@acme.test", "viewer", testUser, gitwrite.ViaAPI)
-	_, remove := RemoveOrganizationMember(ctx, d, "acme", "t-acme", "dev@acme.test", testUser, gitwrite.ViaAPI)
-	if !errors.Is(lower, ErrNotReady) || !errors.Is(remove, ErrNotReady) || len(f.Commits()) != n {
-		t.Errorf("another role: %v, removal: %v, %d commits; want ErrNotReady twice and none", lower, remove, len(f.Commits())-n)
+}
+
+func wantNoOrganization(t *testing.T, f *flux, err error) {
+	t.Helper()
+	if !errors.Is(err, gitwrite.ErrNotFound) {
+		t.Errorf("answer %v, want that of an Organization that is gone", err)
+	}
+	if _, _, err := f.Read(context.Background(), orgScope, OfferRepo, orgDir+"/acme.yaml"); !errors.Is(err, gitwrite.ErrNotFound) {
+		t.Errorf("the file of the Organization that ended is there again: %v; commits %v", err, commitSummaries(f))
+	}
+}
+
+// The Organization ends while the removal waits for its first commit, and its
+// object, not applied from a file yet, still stands: the second pass writes
+// nothing.
+func TestARemovalWritesNothingForAnOrganizationThatEndedMeanwhile(t *testing.T) {
+	f, c, d := newTest(t)
+	f.off, d.SyncWait = true, 50*time.Millisecond
+	org := acmeWith(t, "dev@acme.test admin")
+	putOrgFile(t, f, org)
+	c.set(org)
+	d.Git = &endedBetween{flux: f, t: t}
+	_, err := RemoveOrganizationMember(context.Background(), d, "acme", "t-acme", "dev@acme.test", testUser, gitwrite.ViaEvent)
+	wantNoOrganization(t, f, err)
+	if n := len(f.Commits()); n != 2 {
+		t.Errorf("commits %v; want the removal and the end", commitSummaries(f))
+	}
+}
+
+// After the end of the Organization, while the object that came from its file
+// still stands, a team change writes nothing.
+func TestATeamChangeAfterTheOrganizationsEndWritesNothing(t *testing.T) {
+	for how, change := range memberChanges {
+		t.Run(how, func(t *testing.T) {
+			f, c, d := newTest(t)
+			org := acmeWith(t, "dev@acme.test viewer")
+			org.SetAnnotations(map[string]string{ChangeIDAnnotation: gitwrite.NewChangeID()})
+			putOrgFile(t, f, org)
+			c.set(org)
+			deleteOrgFile(t, f)
+			_, err := change(context.Background(), d, "acme", "t-acme")
+			wantNoOrganization(t, f, err)
+			if n := len(f.Commits()); n != 1 {
+				t.Errorf("commits %v; want the end alone", commitSummaries(f))
+			}
+		})
 	}
 }
 

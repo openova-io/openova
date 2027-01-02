@@ -555,18 +555,12 @@ func DeleteAccess(ctx context.Context, d Deps, name string, author gitwrite.Iden
 // person.
 func endSessionsOf(ctx context.Context, d Deps, grant *unstructured.Unstructured, sha string) (settle func(Outcome, error), err error) {
 	person, _, _ := unstructured.NestedString(grant.Object, "spec", "user", "keycloakSubject")
-	return endSessionsOfPerson(ctx, d, person, AccessPath(d.FQDN, grant.GetName()), sha)
-}
-
-// endSessionsOfPerson is endSessionsOf for a person given by name, whose right
-// lies in the file path with blob sha.
-func endSessionsOfPerson(ctx context.Context, d Deps, person, path, sha string) (settle func(Outcome, error), err error) {
 	if d.EndSessions == nil || person == "" {
 		return func(Outcome, error) {}, nil
 	}
 	ended, err := d.EndSessions(ctx, person)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the sessions of the person cannot be ended now, so nothing is changed: %w", ErrNotReady, err)
+		return nil, fmt.Errorf("%w: the sessions of the person cannot be ended now, so the grant is not changed: %w", ErrNotReady, err)
 	}
 	return func(out Outcome, err error) {
 		ctx := context.WithoutCancel(ctx)
@@ -574,7 +568,7 @@ func endSessionsOfPerson(ctx context.Context, d Deps, person, path, sha string) 
 			ended(ctx, err == nil && !out.Noop)
 			return
 		}
-		_, now, err := d.Git.Read(ctx, gitwrite.FleetIntent(d.FQDN), OfferRepo, path)
+		_, now, err := d.Git.Read(ctx, gitwrite.FleetIntent(d.FQDN), OfferRepo, AccessPath(d.FQDN, grant.GetName()))
 		if err == nil || errors.Is(err, gitwrite.ErrNotFound) {
 			ended(ctx, err != nil || now != sha)
 		}

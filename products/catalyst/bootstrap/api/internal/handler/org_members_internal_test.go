@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/core/services/shared/orgmembers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
 )
 
@@ -118,6 +120,66 @@ func TestInternalOrgMembers_AnInvitationReachesTheRecordAndARemovalLeavesIt(t *t
 			t.Fatalf("%s is recorded as %q, want viewer", email, got)
 		}
 	}
+}
+
+// TestInternalOrgMembers_TheNextRequestHasTheRoleOfNow: a session that stays
+// open gives its person, at the next request, what the record of that
+// Organization gives now. The person's place in another Organization, and the
+// session of a sovereign-admin with the same address, stay as they were.
+func TestInternalOrgMembers_TheNextRequestHasTheRoleOfNow(t *testing.T) {
+	f := newIntakeFixture(t)
+	for _, slug := range []string{"zeta", "beta"} {
+		f.controllerRan(t, slug)
+		if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order(slug, "order-"+slug, "m")), false); code != http.StatusCreated {
+			t.Fatalf("create %s: %d %v", slug, code, ans)
+		}
+	}
+	installTokenReviewReactor(t, f.core, orgintake.OrganizationsServiceAccount, orgintake.Audience)
+	f.h.SetSovereignDepsFactory(func() (*sovereignDeps, error) { return &sovereignDeps{dyn: f.dyn}, nil })
+	const person = "dev@example.test"
+	change := func(slug, role string) {
+		t.Helper()
+		path := orgmembers.RecordSet(slug)
+		if role == "" {
+			path = orgmembers.RecordRemove(slug)
+		}
+		if code, ans := f.member(t, path, organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-" + slug, Email: person, Role: role}); code != http.StatusOK && code != http.StatusAccepted {
+			t.Fatalf("%s in %s: %d %v", role, slug, code, ans)
+		}
+	}
+	// The same claims throughout: nobody signs in again.
+	in := map[string]*auth.Claims{}
+	for _, slug := range []string{"zeta", "beta"} {
+		in[slug] = &auth.Claims{Email: person, Tier: orgScopedTier, Org: slug}
+	}
+	admin := &auth.Claims{Email: person, Tier: "admin", RealmAccess: auth.RealmAccess{Roles: []string{"catalyst-admin"}}}
+	want := func(when, method string, claims *auth.Claims, status int, code string) {
+		t.Helper()
+		w := guarded(f.h, orgScopeGuardTestHandler, method, "/api/v1/org/applications", sovereignHost, claims)
+		if w.Code != status || !strings.Contains(w.Body.String(), code) {
+			t.Errorf("%s, %s in %q: %d %s; want %d %s", when, method, claims.Org, w.Code, w.Body.String(), status, code)
+		}
+	}
+	elsewhere := func(when string) {
+		t.Helper()
+		want(when, http.MethodPost, in["beta"], http.StatusOK, "ok")
+		want(when, http.MethodPost, admin, http.StatusOK, "ok")
+	}
+
+	change("beta", orgmembers.RoleAdmin)
+	change("zeta", orgmembers.RoleAdmin)
+	want("as Admin", http.MethodPost, in["zeta"], http.StatusOK, "ok")
+	change("zeta", orgmembers.RoleViewer)
+	want("as Viewer", http.MethodPost, in["zeta"], http.StatusForbidden, "org-admin-required")
+	want("as Viewer", http.MethodGet, in["zeta"], http.StatusOK, "ok")
+	elsewhere("after another role in zeta")
+	change("zeta", "")
+	want("removed", http.MethodGet, in["zeta"], http.StatusForbidden, "org-membership-required")
+	want("removed", http.MethodPost, in["zeta"], http.StatusForbidden, "org-membership-required")
+	elsewhere("after the removal from zeta")
+	change("zeta", orgmembers.RoleViewer)
+	want("invited again", http.MethodGet, in["zeta"], http.StatusOK, "ok")
+	elsewhere("after the second invitation to zeta")
 }
 
 // TestInternalOrgMembers_OnlyTheOrganizationsServiceMayCall — a team is

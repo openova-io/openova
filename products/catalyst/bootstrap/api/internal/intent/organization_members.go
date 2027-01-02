@@ -51,6 +51,9 @@ func SetOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email, r
 	if slug == "" || tenantID == "" || email == "" || role == "" || role == "owner" {
 		return Outcome{}, fmt.Errorf("%w: a member needs an Organization with its id, an e-mail and a role that is not owner", ErrInvalid)
 	}
+	if err := adoptForMembers(ctx, d, slug, tenantID); err != nil {
+		return Outcome{}, err
+	}
 	return changeMembers(ctx, d, slug, tenantID, email, func(owners []interface{}) ([]interface{}, error) {
 		var out []interface{}
 		found := false
@@ -83,10 +86,11 @@ func SetOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email, r
 
 // RemoveOrganizationMember takes the person with this e-mail off the record of
 // Organization slug and deletes the file of the person's grant in the same
-// commit, so that neither the Organization's sign-in nor a grant is left, and
-// ends the person's sessions. A person who is not on the list and has no grant
-// is a Noop. An owner is refused with ErrOrganizationOwner, and a record that
-// does not carry tenantID with ErrNotTheOrganization.
+// commit, so that neither the Organization's sign-in nor a grant is left. A
+// person who is not on the list and has no grant is a Noop. An owner is refused
+// with ErrOrganizationOwner, and a record that does not carry tenantID with
+// ErrNotTheOrganization. An Organization that ended, also between the two
+// passes, is gitwrite.ErrNotFound, and nothing is written for it.
 func RemoveOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
 	email = ownerAddress(email)
 	if slug == "" || tenantID == "" || email == "" {
@@ -105,6 +109,9 @@ func RemoveOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email
 		}
 		return out, nil
 	}
+	if err := adoptForMembers(ctx, d, slug, tenantID); err != nil {
+		return Outcome{}, err
+	}
 	out, err := changeMembers(ctx, d, slug, tenantID, email, drop, nil, author, via)
 	if err != nil || out.Noop {
 		return out, err
@@ -112,6 +119,7 @@ func RemoveOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email
 	// CommitOwnerGrants may have committed the person's grant between the read
 	// and the commit above. It cannot after it, because its commit needs the
 	// Organization's file as it read it; so one more pass finds what is left.
+	// It adopts nothing: a file that is gone now was deleted.
 	if rest, err := changeMembers(ctx, d, slug, tenantID, email, drop, nil, author, via); err != nil || !rest.Noop {
 		return rest, err
 	}
@@ -120,10 +128,13 @@ func RemoveOrganizationMember(ctx context.Context, d Deps, slug, tenantID, email
 
 // changeMembers commits the record of Organization slug with the owner list
 // change makes of the present one, and with it the deletion of the grant of
-// the person with this e-mail when the new list does not hold the person. A
-// change of a person who had an entry or a grant before ends that person's
-// sessions, as a changed or revoked grant does: begun before the commit, and
-// without that nothing is committed.
+// the person with this e-mail when the new list does not hold the person. The
+// record needs its file (adoptForMembers).
+//
+// A team change ends only what the person holds in that Organization, and no
+// session: those belong to the person on the whole Sovereign. The routes of the
+// Organization ask its record for the role at every request (orgaccess.Records).
+//
 // check, when given, sees the Organization with the new list before the commit
 // and refuses it with an error.
 //
@@ -135,13 +146,7 @@ func changeMembers(ctx context.Context, d Deps, slug, tenantID, email string,
 	check func(ctx context.Context, d Deps, org *unstructured.Unstructured, slug, email string) error,
 	author gitwrite.Identity, via gitwrite.Via,
 ) (Outcome, error) {
-	if err := organizationDeps(d); err != nil {
-		return Outcome{}, err
-	}
 	scope, path := gitwrite.FleetIntent(d.FQDN), OrganizationPath(d.FQDN, slug)
-	if err := adoptForMembers(ctx, d, slug, tenantID); err != nil {
-		return Outcome{}, err
-	}
 	for try := 0; ; try++ {
 		content, sha, err := d.Git.Read(ctx, scope, OfferRepo, path)
 		if err != nil {
@@ -158,7 +163,6 @@ func changeMembers(ctx context.Context, d Deps, slug, tenantID, email string,
 		if err != nil {
 			return Outcome{}, fmt.Errorf("intent: the owner list of %s: %w", path, err)
 		}
-		had := listed(owners, email)
 		next, err := change(owners)
 		if err != nil {
 			return Outcome{}, err
@@ -175,15 +179,8 @@ func changeMembers(ctx context.Context, d Deps, slug, tenantID, email string,
 		if err != nil {
 			return Outcome{}, err
 		}
-		settle := func(Outcome, error) {}
-		if had || len(deletes) > 0 {
-			if settle, err = endSessionsOfPerson(ctx, d, email, path, sha); err != nil {
-				return Outcome{}, err
-			}
-		}
 		out, err := Submit(ctx, d, scope, OfferRepo, []*unstructured.Unstructured{obj}, deletes, organizationPathOf(d.FQDN),
 			organizationSummary("Update", slug), author, via, sha, nil)
-		settle(out, err)
 		if gitwrite.IsConflict(err) && try < updateRetries {
 			continue
 		}
@@ -203,19 +200,31 @@ func recordOf(org *unstructured.Unstructured, tenantID string) bool {
 	return tenantID != "" && labels[TenantIDLabel] == tenantID && labels[PlatformScopeLabel] != "platform"
 }
 
-// adoptForMembers is adoptWithoutFile for a member change: a live Organization
-// without a file is compared with tenantID first, so that a refused change
-// commits no adoption either.
+// adoptForMembers gives the live Organization its file before a member change,
+// when it has none yet. It is compared with tenantID first, so that a refused
+// change commits no adoption either. An object that came from a file (it
+// carries the identifier of its commit) is not adopted: its file was deleted,
+// and the object goes when Flux prunes it. That is gitwrite.ErrNotFound.
 func adoptForMembers(ctx context.Context, d Deps, slug, tenantID string) error {
-	live := d.Cache.Get(d.ClusterID, "organization", "", slug)
-	if live != nil && live.GetDeletionTimestamp() == nil && !recordOf(live, tenantID) {
-		_, _, err := d.Git.Read(ctx, gitwrite.FleetIntent(d.FQDN), OfferRepo, OrganizationPath(d.FQDN, slug))
-		if errors.Is(err, gitwrite.ErrNotFound) {
-			return ErrNotTheOrganization
-		}
+	if err := organizationDeps(d); err != nil {
 		return err
 	}
-	return adoptWithoutFile(ctx, d, slug)
+	live := d.Cache.Get(d.ClusterID, "organization", "", slug)
+	if live == nil || live.GetDeletionTimestamp() != nil {
+		return nil
+	}
+	_, _, err := d.Git.Read(ctx, gitwrite.FleetIntent(d.FQDN), OfferRepo, OrganizationPath(d.FQDN, slug))
+	if !errors.Is(err, gitwrite.ErrNotFound) {
+		return err
+	}
+	if !recordOf(live, tenantID) {
+		return ErrNotTheOrganization
+	}
+	if live.GetAnnotations()[ChangeIDAnnotation] != "" {
+		return err
+	}
+	_, err = adoptOrganizations(ctx, d, []*unstructured.Unstructured{live}, true)
+	return err
 }
 
 // ownerEntryIs reports whether entry o of an owner list names the person with
