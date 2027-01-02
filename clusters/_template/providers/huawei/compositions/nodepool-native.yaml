@@ -12,14 +12,21 @@
 # definition's patterns keep `$`, `%`, `{` and `\` out of every value). The last
 # entry is no field of the pool: sovereign_consume is where the region pulls
 # from now, so a node born after the switch never asks the origin, whatever the
-# inputs of the bootstrap say. The
+# inputs of the bootstrap say. min_replicas and max_replicas are the pool's
+# minReplicas and maxReplicas; a pool that gives neither keeps the -1 of the
+# base below, the module's word for a fixed number of nodes (ADR-0066). The
 # variable files are the module's, in its order: the facts, the bootstrap
 # module's secret inputs (the cloud credential) and inputs. The join token is
-# Secret k3s-join of the pool's namespace. A node takes labels, taints and the
-# token when it joins: the definition refuses a change of labels or taints,
+# Secret k3s-join of the pool's namespace. The machines of a pool with bounds
+# join with another one, which ends: the last two patches add it and its end to
+# the environment of such a pool alone, from the Secret k3s-join-pools, which the
+# controller join-tokens of bp-machine-operations makes in each region and renews
+# (ADR-0079). A Workspace that names that Secret is how the controller knows that
+# the region needs the token.
+# A node takes labels, taints and the token when it joins: the definition refuses a change of labels or taints,
 # and a new token reaches only the nodes that join after it. The pool's
 # outputs node_names and cloud_ids become status.nodeNames and
-# status.cloudIds. Deleting the NodePool deletes the Workspace, which destroys
+# status.cloudIds; both stay empty for a pool with bounds. Deleting the NodePool deletes the Workspace, which destroys
 # the pool's instances, never the bootstrap workers.
 apiVersion: apiextensions.crossplane.io/v1
 kind: Composition
@@ -68,6 +75,10 @@ spec:
                       value: "{}"
                     - key: node_taints
                       value: "[]"
+                    - key: min_replicas
+                      value: "-1"
+                    - key: max_replicas
+                      value: "-1"
                     - key: sovereign_consume
                       value: "${SOVEREIGN_CONSUME:=origin}"
                   varFiles:
@@ -136,6 +147,54 @@ spec:
                     string:
                       type: Convert
                       convert: ToJson
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.minReplicas
+                toFieldPath: spec.forProvider.vars[6].value
+                transforms:
+                  - type: convert
+                    convert:
+                      toType: string
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.maxReplicas
+                toFieldPath: spec.forProvider.vars[7].value
+                transforms:
+                  - type: convert
+                    convert:
+                      toType: string
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.maxReplicas
+                toFieldPath: spec.forProvider.env[1]
+                transforms:
+                  - type: convert
+                    convert:
+                      toType: string
+                  - type: match
+                    match:
+                      patterns:
+                        - type: regexp
+                          regexp: "^[0-9]"
+                          result:
+                            name: TF_VAR_join_token
+                            secretKeyRef:
+                              name: k3s-join-pools
+                              key: token
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.maxReplicas
+                toFieldPath: spec.forProvider.env[2]
+                transforms:
+                  - type: convert
+                    convert:
+                      toType: string
+                  - type: match
+                    match:
+                      patterns:
+                        - type: regexp
+                          regexp: "^[0-9]"
+                          result:
+                            name: TF_VAR_join_token_expires
+                            secretKeyRef:
+                              name: k3s-join-pools
+                              key: expires
               - type: ToCompositeFieldPath
                 fromFieldPath: status.atProvider.outputs.node_names
                 toFieldPath: status.nodeNames

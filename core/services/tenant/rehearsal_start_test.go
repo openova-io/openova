@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/tenant/handlers"
 )
@@ -34,13 +35,16 @@ func started(t *testing.T, js *fakeJetStream) (s *startup, healthz string) {
 			time.Sleep(time.Millisecond)
 		}
 	}()
+	gate := &boot.Gate{}
+	srv := &http.Server{Handler: gate, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
 	var ready atomic.Bool
-	s, err = start(ln, routes(&handlers.Handler{}, nil, nil, "*", &ready), &ready, nc,
+	s, err = start(gate, routes(&handlers.Handler{}, nil, nil, "*", &ready), &ready, nc,
 		events.BindWait{First: time.Millisecond, Longest: time.Millisecond, Budget: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.server.Close() })
 	return s, "http://" + ln.Addr().String() + "/healthz"
 }
 

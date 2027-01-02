@@ -1,0 +1,103 @@
+{{- if .Values.enabled }}
+{{- $name := "machine-controller-join-tokens" }}
+# Access of the controller join-tokens. In kube-system it creates and deletes
+# Secrets and reads none, so it never sees the token of anybody else; the policy
+# of join-token-scope.yaml narrows that to the join tokens it makes itself. In
+# catalyst-infra it keeps the one Secret the pools read and the record beside
+# it, lists the Workspaces of the pools and answers the MachineWorkers.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+    app.kubernetes.io/component: join-tokens
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: kube-system
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+    app.kubernetes.io/component: join-tokens
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: catalyst-infra
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+    app.kubernetes.io/component: join-tokens
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [k3s-join-pools]
+    verbs: [get, update, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [join-tokens]
+    verbs: [get, update]
+  # The API server cannot narrow a creation by name; the policy does.
+  - apiGroups: [""]
+    resources: [secrets, configmaps]
+    verbs: [create]
+  - apiGroups: [opentofu.m.upbound.io]
+    resources: [workspaces]
+    verbs: [list]
+  - apiGroups: [machines.openova.io]
+    resources: [machineworkers]
+    verbs: [get, list, watch]
+  - apiGroups: [machines.openova.io]
+    resources: [machineworkers/status]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+# Leader election.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+    app.kubernetes.io/component: join-tokens
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [{{ $name }}]
+    verbs: [get, update]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+{{- range list "kube-system" "catalyst-infra" .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ . }}
+  labels:
+    {{- include "bp-machine-operations.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: join-tokens
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}

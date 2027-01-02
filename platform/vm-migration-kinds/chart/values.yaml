@@ -1,0 +1,8 @@
+namespace: vm-migration-system   # string. The namespace bp-vm-migration is installed in. One installation per cluster.
+landing:                      # The block landing of products/vm-migration/chart/values.yaml, from the same optional
+                              #   ConfigMap provider-values-vm-migration. The keys below are read here; the others are
+                              #   the product's.
+  enabled: false              # boolean. false: a new Migration is refused.
+  moduleSource: ""            # string. The one module a landing Workspace may run. Keep it set when enabled turns
+                              #   false: the rule admits the writes of a rollback on a landed machine only for it.
+  varFiles: []                # list. The ConfigMaps of catalyst-infra the controller may read are those named here.

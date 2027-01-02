@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-12-31
 Amends: [ADR-0016](0016-cloud-abstraction-contract.md) in one point, for the reference cloud: its consequence "Version 1 of `NodePool` has a fixed number of nodes: no autoscaling". Everything else of that record stands.
-Amended by: [ADR-0074](0074-a-node-pool-with-bounds-leaves-nothing-that-lasts-in-the-cloud.md) in two points: decision 3 for the token a machine of a group joins with, and decision 6 for what a wipe proves
+Amended by: [ADR-0074](0074-a-node-pool-with-bounds-leaves-nothing-that-lasts-in-the-cloud.md) in two points: decision 3 for the token a machine of a group joins with, and decision 6 for what a wipe proves; [ADR-0079](0079-each-region-makes-the-tokens-its-machines-join-with.md): each region makes that token
 
 ## Context
 

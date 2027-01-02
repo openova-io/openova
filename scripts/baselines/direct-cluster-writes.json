@@ -50,6 +50,27 @@
       "reason": "the removal of a joined machine, which a person ordered in Git: the evictions of its Pods, the deletion of its Node, the login data of Machine.status that ended, and the finalizer of the MachineWorker; all carry out the order, none is intent, and none goes to Git"
     },
     {
+      "count": 5,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/jointoken/pools.go",
+      "reason": "the controller join-tokens keeps the record of the region's pool tokens (a ConfigMap of ids, ends and the last failure) and the Secret the node pools read the living one from; a token is made in the cluster, ends within a day and is never intent, and a secret never goes to Git"
+    },
+    {
+      "count": 3,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/jointoken/token.go",
+      "reason": "the controller join-tokens makes and removes the bootstrap tokens of the region, and asks by a dry run that stores nothing whether one is still there; each ends within a day, is never intent, and a secret never goes to Git"
+    },
+    {
+      "count": 1,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/jointoken/workers.go",
+      "reason": "the controller join-tokens writes into the status of a MachineWorker which join secret it made for the machine and when it ends; an observation, never intent, and never in Git"
+    },
+    {
       "count": 1,
       "metric": "K",
       "owner": "INF",
@@ -202,6 +223,13 @@
       "owner": "CTL",
       "path": "products/catalyst/bootstrap/api/internal/intent/platform_ownership.go",
       "reason": "gives the ownership of an old writer's values to Flux: a patch of metadata.managedFields alone, which no file in Git can hold; it changes no value"
+    },
+    {
+      "count": 3,
+      "metric": "K",
+      "owner": "SEC",
+      "path": "products/catalyst/bootstrap/api/internal/intent/record.go",
+      "reason": "the record of what the platform itself wrote into an Application's file, as digests in one ConfigMap per Application, and one per Organization that says what stood there is recorded (ADR-0078): it proves the writer to the application-controller, so it lies where no commit reaches; it is evidence about a commit, never intent, and never goes to Git"
     }
   ],
   "counts": {

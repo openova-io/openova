@@ -6,7 +6,6 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -18,6 +17,7 @@ import (
 	"github.com/lib/pq"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
@@ -45,19 +45,51 @@ type InUse struct {
 //
 // The choice holds as long as the process. The marker is written by a start of
 // the service, and every later start reads it.
-func ChooseStore(ctx context.Context, client *mongo.Client, dbName string, out Events, open func() (*sql.DB, error)) (*InUse, error) {
-	return choose(ctx, client, dbName, out, open, firstChoicePause)
+//
+// The stores may come up after the service: w is the wait for each that it asks.
+func ChooseStore(ctx context.Context, client *mongo.Client, dbName string, out Events, open func() (*sql.DB, error), w boot.Wait) (*InUse, error) {
+	u := &InUse{name: StoreDocuments, events: out, rehearsal: NewRehearsal(client, dbName, open)}
+	if open != nil {
+		// What waiting cannot repair ends the wait as an answer, not as a failure.
+		refused, err := boot.Until(ctx, w, "the marker of the organizations' store", func(ctx context.Context) (refused, err error) {
+			if u.db, err = markedTables(ctx, open); settled(err) {
+				return err, nil
+			}
+			return nil, err
+		})
+		if err = errors.Join(refused, err); err != nil {
+			return nil, fmt.Errorf("the database that says which store holds the Organizations gave no answer that can be used; "+
+				"the service does not guess: %w", err)
+		}
+	}
+	if u.db != nil {
+		tables := NewTables(u.db)
+		u.name, u.source, u.events = StoreTables, tables, tables.Events()
+		u.rehearsal.nothingLeft()
+		return u, nil
+	}
+
+	if _, err := boot.Until(ctx, w, "MongoDB", func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, client.Ping(ctx, nil)
+	}); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, documentsLimit)
+	defer cancel()
+	// Without its index a write that arrives late could undo a newer one, and an
+	// order be launched twice: do not serve then.
+	if err := PrepareDatabase(ctx, client, dbName); err != nil {
+		return nil, err
+	}
+	u.source = New(client, dbName)
+	return u, nil
 }
 
 const (
-	// firstChoicePause is the pause after the first question for the marker. It
-	// doubles, so that the questions (connects) end within about two and a half
-	// minutes, also when none of them is answered.
-	firstChoicePause = 2 * time.Second
-	// choiceLimit ends one question, and choiceLockWait its wait for a move that
-	// is under way.
-	choiceLimit    = 15 * time.Second
-	choiceLockWait = "10s"
+	// choiceLockWait is how long one question for the marker waits for a move
+	// that is under way. It ends before boot.Until ends the attempt (10 s), so
+	// that the log names the move.
+	choiceLockWait = "8s"
 
 	documentsLimit = 10 * time.Second
 
@@ -81,43 +113,15 @@ var (
 	errInPart        = errors.New("store: the connection to the database of the organizations is configured in part only")
 )
 
-func choose(ctx context.Context, client *mongo.Client, dbName string, out Events, open func() (*sql.DB, error), pause time.Duration) (*InUse, error) {
-	u := &InUse{name: StoreDocuments, events: out, rehearsal: NewRehearsal(client, dbName, open)}
-	if open != nil {
-		err := tryAgain(ctx, pause, func() (err error) {
-			if u.db, err = markedTables(ctx, open); err != nil {
-				slog.Warn("the marker that says which store holds the organizations was not read", "error", err)
-			}
-			return err
-		})
-		if err != nil {
-			return nil, fmt.Errorf("the database that says which store holds the Organizations gave no answer that can be used; "+
-				"the service does not guess: %w", err)
-		}
-	}
-	if u.db != nil {
-		tables := NewTables(u.db)
-		u.name, u.source, u.events = StoreTables, tables, tables.Events()
-		u.rehearsal.nothingLeft()
-		return u, nil
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, documentsLimit)
-	defer cancel()
-	// Without its index a write that arrives late could undo a newer one, and an
-	// order be launched twice: do not serve then.
-	if err := PrepareDatabase(ctx, client, dbName); err != nil {
-		return nil, err
-	}
-	u.source = New(client, dbName)
-	return u, nil
+// settled says of an answer about the database that it would be the same the
+// next time.
+func settled(err error) bool {
+	return errors.Is(err, errUnknownMarker) || errors.Is(err, errTablesGone) || errors.Is(err, errInPart)
 }
 
 // markedTables reads the marker and returns the open database when it is there,
 // nil when it is not.
 func markedTables(ctx context.Context, open func() (*sql.DB, error)) (_ *sql.DB, err error) {
-	ctx, cancel := context.WithTimeout(ctx, choiceLimit)
-	defer cancel()
 	db, err := open()
 	if err != nil {
 		return nil, err
