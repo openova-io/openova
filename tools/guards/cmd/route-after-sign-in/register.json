@@ -47,6 +47,11 @@
       "why": "Without its databases the chart renders no route and no program; the programs read the keys of the sign-in from files of OpenBao and no Pod starts without them; the back office has one route, to its gate, which the chart refuses without an https issuer and a group."
     },
     {
+      "blueprint": "bp-project-stage",
+      "public": true,
+      "why": "A staging shows a landed change to whoever knows its address and has no sign-in of its own: the chart brings no installer, no volume, no database and no secret, renders nothing without an image, and the image is one of the Organization itself."
+    },
+    {
       "blueprint": "bp-qa-app",
       "public": true,
       "why": "A static page for the platform's own checks: nothing to install, no sign-in, no data, and its Ingress is off by default."
