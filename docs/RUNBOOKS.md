@@ -2293,6 +2293,60 @@ tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSche
 
 **A machine that never answers again** keeps its `MachineWorker` in Removing; its Node is gone already. When the machine is destroyed, delete its Machine from the source that lists it: the `MachineWorker` then goes, and nothing was read on the machine. When the Machine is deleted while its Node still answers, the Pods move away first, as their disruption budgets allow; then the Node goes, and the files of the cluster and the login of the platform stay on the machine.
 
+### 2.53 Bringing an Organization's database back from its backup
+
+Every database of an Organization archives its changes and takes a base backup once a day into a bucket of its own ([ADR-0083](adr/0083-the-platform-orders-the-backup-of-every-database-of-an-organization.md)). This section restores one into a new, empty Cluster beside the running one. Nothing of the running database is changed.
+
+| Database | Release | Cluster | Login |
+|---|---|---|---|
+| An Application's own | the Application's name | as `kubectl -n <namespace> get cluster` lists it | Secret `<release>-backup-store` |
+| The Organization's agent runtime | `bp-kagent` | `bp-kagent-postgres` | Secret `bp-kagent-backup-store` |
+
+1. **Is there a backup?** The Cluster's condition `ContinuousArchiving` is `True` and one backup is completed:
+   ```
+   kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.conditions[?(@.type=="ContinuousArchiving")].status}{"\n"}{.spec.imageName}{"\n"}{.spec.storage.size}{"\n"}'
+   kubectl -n <namespace> get backups
+   ```
+   No `spec.backup` at all: the database has no order. An Application gets one with its next update. Then `kubectl -n <namespace> get application <release> -o yaml` shows the binding `backup` under `spec.parameters.bindings`; its notice says when the bucket lies inside this cluster. Where the Sovereign offers no object storage there is no binding, and the log of the API says so.
+2. **Which archive?** One key per life of the database; the value is the `destinationPath`:
+   ```
+   kubectl -n <namespace> get configmap <cluster>-archives -o yaml
+   kubectl -n <namespace> get secret <release>-backup-store -o jsonpath='{.data.endpoint}' | base64 -d
+   ```
+3. **Restore into an empty Cluster.** The image and the size are those of step 1; `database` and `owner` are those of the running Cluster (`spec.bootstrap.initdb`). `targetTime` is optional; without it the restore goes to the last archived change. Never give the restored Cluster a `backup` section with the archive it reads from.
+   ```yaml
+   apiVersion: postgresql.cnpg.io/v1
+   kind: Cluster
+   metadata: {name: <cluster>-restored, namespace: <namespace>}
+   spec:
+     instances: 1
+     imageName: <image>
+     storage: {size: <size>}
+     env:
+       - {name: AWS_REQUEST_CHECKSUM_CALCULATION, value: when_required}
+       - {name: AWS_RESPONSE_CHECKSUM_VALIDATION, value: when_required}
+     bootstrap:
+       recovery:
+         source: archive
+         database: <database>
+         owner: <owner>
+         recoveryTarget: {targetTime: "<YYYY-MM-DD HH:MM:SS+00>"}
+     externalClusters:
+       - name: archive
+         barmanObjectStore:
+           destinationPath: <destinationPath>
+           serverName: <archive>
+           endpointURL: <endpoint>
+           s3Credentials:
+             accessKeyId: {name: <release>-backup-store, key: s3-access-key}
+             secretAccessKey: {name: <release>-backup-store, key: s3-secret-key}
+             region: {name: <release>-backup-store, key: s3-region}
+   ```
+4. **Read a known row** in it, one that you know from before the time you chose: `kubectl -n <namespace> exec <cluster>-restored-1 -c postgres -- psql -d <database> -c "<query>"`. A Cluster that is ready proves nothing about its content.
+5. **Use it or remove it.** To bring single rows back, dump them from the restored Cluster into the running one. Delete the restored Cluster afterwards; its volume goes with it, the archive stays.
+
+A Pod of the restore that cannot reach the store: the policy `allow-database-archive` of the namespace opens the way for Pods with the label `cnpg.io/cluster`. An Application that has been removed: §2.38.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
