@@ -31,11 +31,12 @@ import (
 // file: what it wrote is lost where the new primary was promoted before.
 
 // Silent are the regions to ask once more right before cm is written: where it
-// promotes a database without a token, those that did not answer in v. The writes
-// of the record and of the register lie between that look and the commit. If one
-// answers now, cm is not written, and the next tick plans on what it shows.
+// names its own region the primary, those that did not answer in v. The writes of
+// the record and of the register lie between that look and the commit. If one
+// answers now, cm is not written, and the next tick plans on what it shows. That
+// holds with a token too: a third region can run a primary that was lost before.
 func Silent(g Group, cm *Commit, v View) (out []string) {
-	if cm == nil || cm.Fields.Primary != cm.Region || cm.Fields.PromotionToken != "" {
+	if cm == nil || cm.Fields.Primary != cm.Region {
 		return nil
 	}
 	for _, m := range g.Members {

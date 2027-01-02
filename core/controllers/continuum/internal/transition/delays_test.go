@@ -82,6 +82,7 @@ type delayed struct {
 	frozen   map[string]bool                  // region → its Flux applies nothing new
 	apart    map[string]bool                  // region → it runs on while it does not answer
 	coming   map[string]bool                  // region → it answers again inside the next tick
+	returned map[string]bool                  // the regions that did so in this tick
 	hidden   map[string]int                   // region → ticks in which RunningPrimary is Unknown
 	pending  map[string]int                   // member@region → ticks until its promotion with a token ends
 	rows     map[string]map[string]history    // member → region → its rows
@@ -310,7 +311,8 @@ func (x *delayed) put(tick int, rec *Record, c Commit) {
 		}
 		return n
 	}
-	if x.down[r].IsZero() && c.Fields.Primary != f.Primary && ms.AppliedPrimary != f.Primary {
+	// This commit was decided while a region that returned in this tick was silent.
+	if x.down[r].IsZero() && !x.returned[r] && c.Fields.Primary != f.Primary && ms.AppliedPrimary != f.Primary {
 		x.bad = append(x.bad, fmt.Sprintf("tick %d: %s in %s is to name %s while Flux there has not applied %s", tick, c.App, r, c.Fields.Primary, f.Primary))
 	}
 	if c.Fields.Primary == r && rec.InFlight() {
@@ -399,13 +401,13 @@ func (o order) runDelayed(t *testing.T, d delays, seed int64) []string {
 				}
 			}
 			s.gaps, s.promotions, _ = NextGaps(s.gaps, s.promotions, g, s.rec, v, res.Commit)
-			was := maps.Clone(x.coming)
+			x.returned = maps.Clone(x.coming)
 			for _, r := range o.regions {
 				if x.coming[r] {
 					x.answers(r)
 				}
 			}
-			answers := func(r string) bool { return was[r] }
+			answers := func(r string) bool { return x.returned[r] }
 			if slices.ContainsFunc(Silent(g, res.Commit, v), answers) {
 				res.Commit = nil
 			}

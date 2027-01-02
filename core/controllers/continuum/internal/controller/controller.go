@@ -658,8 +658,8 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 	// then, as after a commit that failed: the next tick plans on both.
 	for _, r := range transition.Silent(g, res.Commit, view) {
 		if c.observeRegion(ctx, r, targetsIn[r], c.now()).Reachable {
-			st.message = fmt.Sprintf("%s: region %s answers again: %s is not promoted without a token, the next step is planned on what %s shows", res.Commit.App, r, res.Commit.Region, r)
-			c.log().Info("a silent region answered right before a promotion without a token; nothing is committed", "group", g.ID, "member", res.Commit.Member, "region", r)
+			st.message = fmt.Sprintf("%s: region %s answers again: %s is not promoted yet, the next step is planned on what %s shows", res.Commit.App, r, res.Commit.Region, r)
+			c.log().Info("a silent region answered right before a promotion; nothing is committed", "group", g.ID, "member", res.Commit.Member, "region", r)
 			return c.statusAll(ctx, members, st)
 		}
 	}
