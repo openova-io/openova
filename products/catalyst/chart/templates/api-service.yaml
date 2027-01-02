@@ -2,6 +2,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: catalyst-api
+  # {{/*
   # #5289 multi-region: publish catalyst-api as a Cilium ClusterMesh global
   # Service so region-b's bp-catalyst-edge-routes stub (same name+namespace,
   # zero local backends) resolves to THIS single region-a pod over the mesh.
@@ -10,6 +11,7 @@ metadata:
   # parse Helm brace directives. The annotation is an inert no-op without a clustermesh
   # (single-region Sovereign / Catalyst-Zero mothership) and only takes effect
   # where a mesh exists (2-region Sovereign) — so it is safe to always emit.
+  # */}}
   annotations:
     # single-region backend
     service.cilium.io/global: "true"

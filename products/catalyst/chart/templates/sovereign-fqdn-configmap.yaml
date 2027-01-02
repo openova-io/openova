@@ -46,6 +46,7 @@ metadata:
     catalyst.openova.io/sovereign: {{ .Values.global.sovereignFQDN | quote }}
 data:
   fqdn: {{ .Values.global.sovereignFQDN | quote }}
+  {{- /*
   # lbIP — Sovereign's load-balancer public IPv4. Consumed by
   # catalyst-api's SOVEREIGN_LB_IP env (api-deployment.yaml) so the
   # multi-domain Day-2 add-domain flow can pre-register glue records
@@ -54,7 +55,9 @@ data:
   # empty string — catalyst-api treats that as "no glue registration"
   # and falls back to plain set_ns. Operators on legacy Sovereigns
   # without this value wired set the env via per-cluster overlay.
+  */}}
   lbIP: {{ .Values.global.sovereignLBIP | default "" | quote }}
+  {{- /*
   # consoleLBIP — the dedicated console-ELB public IPv4 (#4053 gateway
   # isolation). Consumed by the organization-controller's
   # CATALYST_TENANT_CONSOLE_LB_IPV4 env (organization-controller-deployment.yaml)
@@ -65,7 +68,9 @@ data:
   # Sovereign → the controller falls back to lbIP above so the record still
   # resolves. Operators on a Sovereign provisioned before this key wire it via
   # the per-Sovereign overlay (same channel as lbIP).
+  */}}
   consoleLBIP: {{ .Values.global.sovereignConsoleLBIP | default "" | quote }}
+  {{- /*
   # selfDeploymentId — the catalyst-api deployment-record id this Sovereign
   # was provisioned under on the contabo orchestrator. Stamped into the
   # values block by the orchestrator's per-Sovereign overlay writer
@@ -77,7 +82,9 @@ data:
   #
   # Empty until the per-Sovereign overlay carries it — UI then surfaces
   # the 503 deployment-id-not-yet-stamped state instead of looping.
+  */}}
   selfDeploymentId: {{ .Values.global.sovereignSelfDeploymentId | default "" | quote }}
+  {{- /*
   # configuredRegions — comma-separated Hetzner regions the operator
   # declared at provision time (qa-loop iter-16 Fix #88, Path B). The
   # provisioner currently materialises only the first as a live
@@ -95,11 +102,13 @@ data:
   # if-guard above gates the whole resource on global.sovereignFQDN),
   # so the env stays empty there with optional=true and the dashboard
   # multi-region row renders zero extra chips on the mothership.
+  */}}
   {{- $cfg := default (list) .Values.sovereign.configuredRegions }}
   {{- if and (eq (len $cfg) 0) (and .Values.qaFixtures .Values.qaFixtures.enabled) }}
   {{-   $cfg = default (list) .Values.qaFixtures.configuredRegions }}
   {{- end }}
   configuredRegions: {{ join "," $cfg | quote }}
+  {{- /*
   # qaApplications — comma-separated literal applicationRef names
   # the chroot Sovereign's /compliance/scorecard surface emits via
   # `appRefs[]` (qa-loop iter-16 Fix #167). Read by the catalyst-api
@@ -114,11 +123,13 @@ data:
   #   3. empty string — catalyst-api handler.appRefsFromEnv then
   #      falls back to its built-in default (`qa-wordpress,qa-wp`),
   #      so the matrix tokens still resolve.
+  */}}
   {{- $apps := default (list) .Values.sovereign.qaApplications }}
   {{- if and (eq (len $apps) 0) (and .Values.qaFixtures .Values.qaFixtures.enabled) }}
   {{-   $apps = default (list) .Values.qaFixtures.applications }}
   {{- end }}
   qaApplications: {{ join "," $apps | quote }}
+  {{- /*
   # regionsJson — canonical multi-region RegionSpec[] JSON. Threaded
   # in from the mothership prov body's `regions` array via
   # .Values.sovereign.regionsJson (operator-set during provision).
@@ -143,18 +154,22 @@ data:
   # passes as it is (toJson would quote it a second time). Caught
   # on t132 chart 1.4.147 — env var rendered as
   # `[map[cloudRegion:hel1 ...]]` despite PR #1551 single-quote fix.
+  */}}
   {{- $regions := default (list) .Values.sovereign.regionsJson }}
   regionsJson: {{ ternary $regions (toJson $regions) (kindIs "string" $regions) | quote }}
+  {{- /*
   # D22 (settings empty values) — operator-identity + control-plane + gitops
   # fields chrootEnsureDeployment reads to populate the deployment record so
   # the Sovereign Console Settings page renders real values instead of `—`.
   # All four are optional (empty default) — operator wires them per
   # Sovereign via .Values.sovereign.{orgEmail,orgName,controlPlaneIP,gitopsRepoURL}
   # OR via cloud-init postBuild substitute (mirrors regionsJson pattern).
+  */}}
   orgEmail: {{ default "" .Values.sovereign.orgEmail | quote }}
   orgName: {{ default "" .Values.sovereign.orgName | quote }}
   controlPlaneIP: {{ default "" .Values.sovereign.controlPlaneIP | quote }}
   gitopsRepoURL: {{ default "" .Values.sovereign.gitopsRepoURL | quote }}
+  {{- /*
   # D31 active-hot-standby — Sovereign-level opt-in for the cross-
   # region CNPG ReplicaCluster shape on CNPG-backed tenant apps. Read
   # by the catalyst-api Organization-tenant pipeline (sme_tenant_gitops.go
@@ -173,9 +188,11 @@ data:
   # operator overrides from the envsubst placeholders
   # SOVEREIGN_ENABLE_HOT_STANDBY / SOVEREIGN_PRIMARY_REGION /
   # SOVEREIGN_REPLICA_REGION the per-Sovereign overlay carries.
+  */}}
   enableHotStandby: {{ default "" .Values.sovereign.enableHotStandby | quote }}
   primaryRegion: {{ default "" .Values.sovereign.primaryRegion | quote }}
   replicaRegion: {{ default "" .Values.sovereign.replicaRegion | quote }}
+  {{- /*
   # G93.2 (Refs #2667) — bcpTopology is the operator-visible enum
   # string ("single-region" | "active-hotstandby" | "active-active")
   # the application-controller reads to pick the right
@@ -187,5 +204,6 @@ data:
   # empty/multi-region case. Default "" keeps existing single-knob
   # behaviour for legacy Sovereigns where the cloud-init template
   # predates G93.1.
+  */}}
   bcpTopology: {{ default "" .Values.sovereign.bcpTopology | quote }}
 {{- end }}

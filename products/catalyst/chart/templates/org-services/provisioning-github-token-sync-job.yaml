@@ -90,6 +90,7 @@ metadata:
     catalyst.openova.io/component: provisioning-github-token-sync
   annotations:
     helm.sh/hook: post-install,post-upgrade
+    {{- /*
     # Weight 15 < the Job's weight 20 (#4447). The SA + both RBAC pairs MUST
     # be created (and authorizer-effective) BEFORE the Job pod starts polling.
     # Helm applies a lower-weight hook batch fully and waits for it Ready
@@ -100,6 +101,7 @@ metadata:
     # token never lands → the provisioning service hangs Init:0/1 forever (the
     # #4447 fresh-prov failure; sibling of the gitea-flux-auth-sync collapse
     # fixed in #4452, which this Job missed).
+    */}}
     helm.sh/hook-weight: "15"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 ---
@@ -199,6 +201,7 @@ metadata:
     app.kubernetes.io/managed-by: flux
   annotations:
     helm.sh/hook: post-install,post-upgrade
+    {{- /*
     # Weight 20 — STRICTLY GREATER than this Job's own SA + RBAC (weight 15,
     # #4447). Helm installs hooks in ascending weight batches and waits for
     # each batch Ready before the next, so weight-15 RBAC is created AND
@@ -216,6 +219,7 @@ metadata:
     # weight can sequence this after the mint. The guard against the mint
     # landing a beat late is the bounded poll loop in the container args
     # (#3763): the Job WAITS for a non-empty token rather than FATAL-on-empty.
+    */}}
     helm.sh/hook-weight: "20"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 spec:

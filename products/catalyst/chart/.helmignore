@@ -54,3 +54,9 @@ templates/ui-deployment-kustomize.yaml
 # folder of that name at any depth, and so dropped templates/tests/, the
 # function test of the release (docs/RUNBOOKS.md section 4.5).
 /tests/
+
+# Notes for a reader of the source. No template reads them, and Helm stores every
+# packaged file with each release, in the one Secret that is capped at 1 MiB (#6004).
+/CRDS.md
+/.helmignore
+_README.txt

@@ -133,6 +133,7 @@ spec:
   description: "Baseline default-deny for catalyst-system — allow gateway ingress + control-plane egress only."
   endpointSelector: {}
   ingress:
+    {{- /*
     # 1. Allow ingress from cilium-gateway in kube-system. Every public
     #    Console / API / Admin / Marketplace request enters via the
     #    Cilium Gateway listener (port 443) in kube-system and is
@@ -145,6 +146,7 @@ spec:
     #    public traffic is dropped at the catalyst-system ingress hook
     #    and envoy answers 503 (connection timeout) after it accepted the
     #    request. Guard: tools/guards/cmd/reserved-identity-selector.
+    */}}
     - fromEntities:
         - ingress
     # 2. Allow ingress from same-namespace Pods (catalyst-api ↔
@@ -161,6 +163,7 @@ spec:
         - host
         - remote-node
         - kube-apiserver
+    {{- /*
     # 4. Allow ingress from operator-tunable adjacent namespaces.
     #    Defaults cover three load-bearing senders:
     #
@@ -210,6 +213,7 @@ spec:
     #
     #    Operators may extend or shrink this list via
     #    `.Values.security.baselineCnp.allowedIngressNamespaces`.
+    */}}
     - fromEndpoints:
         - matchExpressions:
             - key: k8s:io.kubernetes.pod.namespace
@@ -243,12 +247,14 @@ spec:
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: catalyst-system
+    {{- /*
     # 3b. ADR-0015 D7/D8 (Refs #7067): the PEER regions' Continuum
     #     observers (continuum-<region-id> ClusterMesh Service, :8082).
     #     Rule 3 matches the LOCAL cluster only (Cilium selects local
     #     endpoints unless the cluster label is named), so the Serving
     #     probe could never read a cross-region synchronous standby and
     #     every two-region app stayed Ready=Unknown (live hw307).
+    */}}
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: catalyst-system
@@ -260,6 +266,7 @@ spec:
         - ports:
             - port: "8082"
               protocol: TCP
+    {{- /*
     # 3c. SEC-061: the Keycloak Pods of EVERY region, on their HTTP port
     #     8080. Service keycloak/keycloak is a ClusterMesh global Service
     #     with local affinity (bp-keycloak values, keycloak.service):
@@ -269,6 +276,7 @@ spec:
     #     region's Keycloak. Rule 4 names the keycloak namespace of the
     #     LOCAL cluster only, the trap of rule 3b, so without this rule
     #     that call is dropped and the sign-in still answers 502.
+    */}}
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: keycloak
@@ -280,6 +288,7 @@ spec:
         - ports:
             - port: "8080"
               protocol: TCP
+    {{- /*
     # 3d. CTL-801 (decision record 0027 R2): the Gitea Pods of EVERY
     #     region, on their HTTP port 3000. Each region's Git server has its
     #     own database; the controllers and catalyst-api create every
@@ -287,6 +296,7 @@ spec:
     #     ClusterMesh stub Service gitea-<region-id>, before the push mirror
     #     (core/controllers/pkg/gitea/followers.go). Rule 4 names the gitea
     #     namespace of the LOCAL cluster only, the trap of rule 3b.
+    */}}
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: gitea
@@ -298,6 +308,7 @@ spec:
         - ports:
             - port: "3000"
               protocol: TCP
+    {{- /*
     # 3e. ACC-204: the access controller of namespace guacamole (bp-guacamole),
     #     on its internal port 8081 only, of this region's cluster: the
     #     finding disposition route of catalyst-api forwards there
@@ -305,6 +316,7 @@ spec:
     #     Rule 4 does not name guacamole, so without this rule the forward is
     #     dropped. The controller's side admits catalyst-api alone on that
     #     port (allow-guacamole of bp-network-policies).
+    */}}
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: guacamole
@@ -313,6 +325,7 @@ spec:
         - ports:
             - port: "8081"
               protocol: TCP
+    {{- /*
     # 3f. The state of Axon (bp-axon), GET /stats on its admin port 3001:
     #     the route /api/v1/sovereign/simulation-credential of catalyst-api
     #     tells there whether the stored model credential works
@@ -321,6 +334,7 @@ spec:
     #     every cluster, as rule 3c does. Rule 4 does not name axon:
     #     without this rule the call is dropped and the route answers 503
     #     axon-unavailable. Axon's side admits catalyst-api alone there.
+    */}}
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: axon
@@ -333,11 +347,13 @@ spec:
             - port: "3001"
               protocol: TCP
 
+    {{- /*
     # 3g. The incidents and judgements of the Operations page (bp-ops-records),
     #     its console port 8081: catalyst-api passes /ops through to it
     #     (opsproxy). Rule 4 does not name ops-records: without this rule the
     #     connection is dropped and the page never loads. The other side admits
     #     catalyst-api alone there.
+    */}}
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: ops-records
@@ -371,6 +387,7 @@ spec:
 {{- range $allowedPlatform }}
                 - {{ . | quote }}
 {{- end }}
+    {{- /*
     # 5. World egress — catalyst-api MAY call out to public APIs
     #    (Dynadot for parent-domain registration, S3 for backup seed,
     #    GitHub for blueprint fetch, ghcr/harbor pulls) on TCP/443
@@ -432,6 +449,7 @@ spec:
     #    on the port of the listener (443 or 8443). The address of a cloud's
     #    load balancer is outside the cluster, so it is the entity world; a
     #    node's address is host or remote-node, admitted above.
+    */}}
     - toEntities:
         - world
       toPorts:
@@ -449,6 +467,7 @@ spec:
             - port: "8443"
               protocol: TCP
 specs:
+  {{- /*
   # The signer key set of agent tokens. The controller of the model gateway
   # (Deployment agentgateway of namespace model-gateway, kit slot 81a) fetches
   # GET /api/v1/auth/signers.jwks from catalyst-api (auth.jwksURL of
@@ -464,6 +483,7 @@ specs:
   # every pod and port of catalyst-system to a whole namespace, and these need
   # two workloads reaching one workload on one port. Test:
   # tests/model-gateway-signers-ingress.sh.
+  */}}
   - description: "model-gateway -> catalyst-api:8080: the controller for the signer key set of agent tokens, the proxy for the role of the person behind a token."
     endpointSelector:
       matchLabels:
@@ -502,12 +522,14 @@ specs:
           - ports:
               - port: "8080"
                 protocol: TCP
+  {{- /*
   # The organization-controller runs in one region. It keeps the registrar of
   # each Organization's realm in the OpenBao of every region (ADR-0069), and the
   # id and the secret of each product's Git client in that of the region whose
   # Git server issued them (SVC-638). Behind no value: it removes a realm's
   # registrar also while perOrgRealmEnabled is off. The cluster key admits the
   # peer region's Pods. Test: tests/org-git-client-peers.sh.
+  */}}
   - description: "organization-controller -> OpenBao of every region, the registrar of each Organization's realm and a product's Git client."
     endpointSelector:
       matchLabels:

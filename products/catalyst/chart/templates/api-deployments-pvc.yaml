@@ -1,3 +1,4 @@
+# {{/*
 # PVC backing the catalyst-api flat-file deployment store.
 #
 # One JSON record per deployment id (16-char hex), checked in by the
@@ -13,6 +14,7 @@
 # HA upgrade would need RWX (NFS / CephFS) or a different persistence
 # layer. The PVC is in the same namespace as the Deployment so the
 # claim binding resolves locally.
+# */}}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -26,9 +28,11 @@ spec:
   resources:
     requests:
       storage: 1Gi
+  # {{/*
   # storageClassName intentionally omitted — clusters that have a
   # default StorageClass (Hetzner Cloud Volumes via hcloud-csi, k3s
   # local-path-provisioner, OpenEBS, ...) bind via the default. Per
   # docs/INVIOLABLE-PRINCIPLES.md #4 the SC is a runtime parameter,
   # not a hardcoded code value; operators with a non-default SC can
   # override via Kustomize patch in their cluster overlay.
+  # */}}

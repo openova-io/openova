@@ -1,3 +1,4 @@
+# {{/*
 # PVC backing the catalyst-api k8scache disk-snapshot loop (issue #321).
 #
 # Per ADR-0001 §5.1 the catalyst-api Pod restarts up to 6 times in a
@@ -23,6 +24,7 @@
 # separate work item: the Indexer itself is in-process, so each
 # replica would maintain its own snapshot — the disk artifact is
 # strictly a cold-start mitigation, not a shared cache.
+# */}}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -36,9 +38,11 @@ spec:
   resources:
     requests:
       storage: 5Gi
+  # {{/*
   # storageClassName intentionally omitted — clusters that have a
   # default StorageClass (Hetzner Cloud Volumes via hcloud-csi, k3s
   # local-path-provisioner, OpenEBS, ...) bind via the default. Per
   # docs/INVIOLABLE-PRINCIPLES.md #4 the SC is a runtime parameter,
   # not a hardcoded code value; operators with a non-default SC
   # override via Kustomize patch in their cluster overlay.
+  # */}}

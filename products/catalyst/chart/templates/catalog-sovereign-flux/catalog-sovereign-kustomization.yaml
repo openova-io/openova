@@ -103,6 +103,7 @@ spec:
   # openAPIV3Schema; there is no Ready condition to gate on, and one
   # invalid CR must not block reconciling the rest.
   wait: {{ $kt.wait | default false }}
+  {{- /*
   # force: true — #3668 §9.4 Helm→Flux ownership adoption. SSA with force
   # makes kustomize-controller the authoritative field-manager of the
   # Blueprint CR, so a chart `helm upgrade` (which re-renders the
@@ -110,6 +111,7 @@ spec:
   # ownership-stripped so Flux's apply does not re-introduce Helm's
   # field-manager; combined with helm.sh/resource-policy:keep on the seed
   # CRs, the edit is durable across upgrades.
+  */}}
   force: {{ $kt.force | default true }}
   sourceRef:
     kind: GitRepository

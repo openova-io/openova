@@ -201,6 +201,7 @@ metadata:
     # the provisioning Pod stays Running across reinstalls without a
     # restart-storm.
     helm.sh/resource-policy: keep
+    {{- /*
     # Reflector mirror into `catalyst-system` (TBD-C18, issue #1745):
     # the catalyst-api Pod (in catalyst-system) reads GITHUB_TOKEN via
     # secretKeyRef to source CATALYST_GITOPS_TOKEN — the real Gitea
@@ -214,11 +215,13 @@ metadata:
     # Pattern mirrors org-services-secrets.yaml's reflector block (same chart,
     # same destination namespace) — see that file for the field-by-
     # field rationale.
+    */}}
     reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
     reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "catalyst-system"
     reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
     reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "catalyst-system"
     {{- if $annotCutover }}
+    {{- /*
     # bp-self-sovereign-cutover Step 09 has stamped this Secret. Preserve
     # the token-source + token-minted-at annotations on EVERY branch
     # (#3376) so a reconcile that falls through to the bootstrap branch
@@ -227,6 +230,7 @@ metadata:
     # contract. The $cutoverOwned data branch additionally re-emits the
     # existing token bytes verbatim; here we only guarantee the annotation
     # survives.
+    */}}
     catalyst.openova.io/token-source: "self-sovereign-cutover-step-09"
     {{- if $preservedMintedAt }}
     catalyst.openova.io/token-minted-at: {{ $preservedMintedAt | quote }}
@@ -241,6 +245,7 @@ data:
   # guard prevents.
   {{ $destKey }}: {{ $existingTokenB64 | quote }}
   {{- else }}
+  {{- /*
   # First-install bootstrap (issue #3122): emit the REAL Gitea PAT from
   # catalyst-gitea-token verbatim under the env-name the provisioning
   # service + catalyst-api read. Unlike the pre-#3122 gitea admin
@@ -248,6 +253,7 @@ data:
   # gitops push authenticates (Gitea rejects password-auth for git ops).
   # bp-self-sovereign-cutover Step 09 later mints its own per-Sovereign
   # token and takes ownership via the cutover annotation above.
+  */}}
   {{ $destKey }}: {{ $bootstrapTokenB64 | quote }}
   {{- end }}
 {{- end }}

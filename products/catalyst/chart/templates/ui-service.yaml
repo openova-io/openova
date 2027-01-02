@@ -2,12 +2,14 @@ apiVersion: v1
 kind: Service
 metadata:
   name: catalyst-ui
+  # {{/*
   # #5289 multi-region: publish catalyst-ui as a Cilium ClusterMesh global
   # Service so region-b's bp-catalyst-edge-routes stub resolves to this
   # region-a pod over the mesh. UNCONDITIONAL plain YAML — this file is ALSO
   # consumed raw by the mothership catalyst-platform kustomization, which cannot
   # parse Helm brace directives. The annotation is an inert no-op without a clustermesh
   # (single-region / mothership) and only takes effect where a mesh exists.
+  # */}}
   annotations:
     # single-region backend
     service.cilium.io/global: "true"

@@ -17,12 +17,14 @@ spec:
     spec:
       serviceAccountName: gateway
       automountServiceAccountToken: false
+      {{- /*
       # CTL-710, SEC-639: the gateway's own ServiceAccount token, made for
       # this one route (the audience): the gateway presents it to catalyst-api to relay
       # the state stream of an Organization (GET /api/v1/internal/
       # organizations/{id}/stream), which admits only this ServiceAccount
       # after a TokenReview. The kubelet rotates it; the gateway reads it at
       # every connection.
+      */}}
       volumes:
         - name: catalyst-api-token
           projected:
@@ -92,12 +94,14 @@ spec:
                   name: org-services-config
                   key: NOTIFICATION_URL
             - name: RATE_LIMIT_RPM
+              {{- /*
               # A single console tab polls /tenant/orgs + /provisioning/jobs
               # every 1.5s during active work (=80 rpm) plus incidental
               # /catalog/* + /provisioning/backing-services calls; 120 rpm
               # was tight enough that a logged-in user saw intermittent
               # 429s during normal use (issue #106). 600 rpm = 10 req/s
               # per IP, still tight enough to throttle abuse.
+              */}}
               value: "600"
             # The ranges the platform's Gateway calls this service from: the
             # Pod ranges of every region of the installation. From there the

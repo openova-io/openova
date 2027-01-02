@@ -1,3 +1,4 @@
+# {{/*
 # ClusterRole granting catalyst-api the verbs needed to drive the
 # self-sovereignty cutover endpoint (issue #792, #830 P0 Bug 1).
 #
@@ -29,7 +30,11 @@
 #
 # Per the dual-mode contract (api-deployment.yaml comment), this file is
 # consumed by BOTH Helm and Kustomize — NO Helm directives anywhere.
+# The pairs `{{/*` and its end stand behind a `#`: a plain comment for
+# Kustomize, and for Helm a template comment, so that this text is not stored
+# a second time, in the manifest of each release (#6004).
 # ClusterRole is cluster-scoped so namespace is omitted by design.
+# */}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -38,6 +43,7 @@ metadata:
     app.kubernetes.io/name: catalyst-api
     app.kubernetes.io/component: cutover-driver-rbac
 rules:
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # CREATE verbs — MUST be in their own Rule WITHOUT resourceNames.
   # Per feedback_rbac_create_no_resourcenames.md this split is
@@ -45,6 +51,7 @@ rules:
   # at every POST because the apiserver has no resource name to match
   # the rule against on the create path.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["create"]
@@ -54,6 +61,7 @@ rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["create"]
+  # {{/*
   # Namespace CREATE — #3663 (Refs #3598), folded into #3376.
   # The create-from-catalog + Organization-create handlers call
   # ensureOrgNamespace
@@ -71,14 +79,17 @@ rules:
   # its own Rule WITHOUT resourceNames per
   # feedback_rbac_create_no_resourcenames.md — a POST has no resource name
   # to match, so create+resourceNames 403s.
+  # */}}
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["create"]
+  # {{/*
   # `pods/exec` is NEVER a rule of this ClusterRole: it would be command
   # execution in every Pod of the Sovereign. The one exec catalyst-api makes
   # (the agent status read of the mesh step) has a Role in the agents'
   # namespace only: role-mesh-agent-status.yaml.
   # tests/mesh-agent-status-rbac.sh fails if a ClusterRole names it.
+  # */}}
 
   # ───────────────────────────────────────────────────────────────
   # READ verbs — get/list/watch on the resources the handler reads.
@@ -105,6 +116,7 @@ rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["delete", "patch", "update"]
+  # {{/*
   # qa-loop iter-7 Fix #34 follow-up — Sovereign Console mutation
   # surface (PR #1229) added PUT/POST/DELETE semantics on every
   # workload kind. The cutover-driver SA needs apiserver verbs to
@@ -113,6 +125,7 @@ rules:
   # and delete. Per ADR-0001 §5 the in-cluster fallback runs as
   # this SA, so without these verbs every mutation surfaces as 403
   # (TC-215, TC-218, TC-243, TC-247 in iter-7 matrix).
+  # */}}
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
     verbs: ["update", "patch", "delete"]
@@ -129,6 +142,7 @@ rules:
     resources: ["cronjobs"]
     verbs: ["update", "patch", "delete", "create"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # #5359 — secondary-region kubeconfig bridge. On every cutover run
   # start (cutover.go runCutover) the engine materializes the
@@ -145,6 +159,7 @@ rules:
   # is already granted by the k8scache read rule above (required
   # alongside update/patch/delete for the named rule to be usable).
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
@@ -153,6 +168,7 @@ rules:
     resourceNames: ["cutover-secondary-kubeconfigs"]
     verbs: ["get", "update", "patch", "delete"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # TokenReview — required by HandleCutoverInternalTrigger to
   # validate the in-cluster auto-trigger Job's projected SA token
@@ -173,10 +189,12 @@ rules:
   # `resourceNames`. TokenReview is a virtual sub-resource of
   # authentication.k8s.io — there is no name to scope to.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["authentication.k8s.io"]
     resources: ["tokenreviews"]
     verbs: ["create"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # SOVEREIGN ENDPOINT READS — backing the chroot Sovereign Console
   # at console.<sov-fqdn>. Handlers (`HandleSovereignCloud`,
@@ -188,6 +206,7 @@ rules:
   # Nodes().List call (handler's err branch falls through to an
   # empty response).
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: [""]
     resources:
       - nodes
@@ -204,6 +223,7 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources: ["servicecidrs"]
     verbs: ["get", "list"]
+  # {{/*
   # NetworkPolicy (networking.k8s.io) — TBD-A14 (t24 zero-touch, 2026-05-18,
   # issue #1843). Without these read verbs the chroot in-cluster fallback
   # (k8sCache.Factory reflector + the /networking-policies aggregator) gets
@@ -215,6 +235,7 @@ rules:
   # (k8s NetworkPolicy = baseline L3/L4, CiliumNetworkPolicy = tier-3 L7).
   # Read-only verbs only — NetworkPolicies are authored by the qa-fixtures
   # chart + customer overlays, never by catalyst-api at runtime.
+  # */}}
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
     verbs: ["get", "list", "watch"]
@@ -228,6 +249,7 @@ rules:
     resources: ["helmreleases"]
     verbs: ["get", "list", "watch"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # §5a GENERIC RECONCILER INGESTION (issue #3646) — the honest /jobs
   # canvas reader (internal/helmwatch/reconcilers.go
@@ -252,6 +274,7 @@ rules:
   # reader only OBSERVES; the §5c retry path's create/patch on cronjobs
   # stays in its own rule above (feedback_rbac_create_no_resourcenames).
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["batch"]
     resources: ["cronjobs"]
     verbs: ["get", "list", "watch"]
@@ -259,6 +282,7 @@ rules:
     resources: ["kustomizations"]
     verbs: ["get", "list", "watch"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # USER ACCESS CRD — backs /users on the chroot Sovereign Console.
   # The mother-side handlers (ListUserAccess, CreateUserAccess,
@@ -274,6 +298,7 @@ rules:
   # `create` MUST be in its own rule WITHOUT resourceNames per
   # feedback_rbac_create_no_resourcenames.md.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["access.openova.io"]
     resources: ["useraccesses"]
     verbs: ["create"]
@@ -281,6 +306,7 @@ rules:
     resources: ["useraccesses"]
     verbs: ["get", "list", "watch", "update", "patch", "delete"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # K8SCACHE DATA PLANE — chroot Sovereign-side k8scache.Factory
   # registers the local cluster via rest.InClusterConfig() and
@@ -300,6 +326,7 @@ rules:
   #     networks, volumes
   #   - vcluster.com/v1alpha1: vclusters
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: [""]
     resources:
       - configmaps
@@ -307,12 +334,14 @@ rules:
       - pods
       - secrets
     verbs: ["get", "list", "watch"]
+  # {{/*
   # #4114 — publish the runtime handover signer's public JWK into the
   # catalyst-handover-jwt-public Secret on boot so off-pod consumers
   # (the agenity openova-mcp RS256 bearer verifier) trust the same key
   # catalyst-api signs sessions with. Narrowly scoped to that one Secret
   # via resourceNames; get is already granted by the rule above but is
   # required alongside patch/update for a named-resource rule to apply.
+  # */}}
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames: ["catalyst-handover-jwt-public"]
@@ -337,6 +366,7 @@ rules:
   - apiGroups: ["authorization.k8s.io"]
     resources: ["subjectaccessreviews"]
     verbs: ["create"]
+  # {{/*
   # PodMetrics + NodeMetrics — required for the Sovereign Dashboard's
   # `color_by=utilization` overlay. Without this rule the dynamic
   # client returns 403 on every metrics.k8s.io list and the dashboard
@@ -345,10 +375,12 @@ rules:
   # the only thing standing between the dashboard and a working
   # gradient was this RBAC rule. (#1084 follow-up — the chart-side
   # half of the treemap utilization fix.)
+  # */}}
   - apiGroups: ["metrics.k8s.io"]
     resources: ["pods", "nodes"]
     verbs: ["get", "list", "watch"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # NEW KINDS added by EPIC-1 W (#1139) + EPIC-4 R (#1167):
   #   - wgpolicyk8s.io/v1alpha2 PolicyReports + ClusterPolicyReports
@@ -360,6 +392,7 @@ rules:
   # to catalyst-api's k8scache.DefaultKinds MUST get a matching rule
   # in this ClusterRole — the chroot SovereignClient uses this SA.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["wgpolicyk8s.io"]
     resources: ["policyreports", "clusterpolicyreports"]
     verbs: ["get", "list", "watch"]
@@ -367,12 +400,14 @@ rules:
     resources: ["events"]
     verbs: ["get", "list", "watch"]
 
+  # {{/*
   # qa-loop iter-8 Fix #41 — ClusterPolicy CR read access so the
   # compliance aggregator's `clusterpolicy` SubscribeKind ingest path
   # populates per-policy Severity / Rule list metadata for the
   # PolicyDrilldownPage (TC-026 cluster-B). Read-only — the aggregator
   # never mutates ClusterPolicies; that's owned by Kyverno + the
   # qa-fixtures chart's policy bundle.
+  # */}}
   - apiGroups: ["kyverno.io"]
     resources: ["clusterpolicies", "policies"]
     verbs: ["get", "list", "watch"]
@@ -383,6 +418,7 @@ rules:
   - apiGroups: ["policies.kyverno.io"]
     resources: ["validatingpolicies", "mutatingpolicies", "namespacedvalidatingpolicies", "namespacedmutatingpolicies"]
     verbs: ["get", "list", "watch"]
+  # {{/*
   # CMP-042 — the ComplianceModel object of each cluster (k8scache kind
   # `compliancemodel`, a module kind of bp-kyverno-policies). The read model
   # scores a cluster only with that cluster's object; without this rule the
@@ -390,14 +426,17 @@ rules:
   # chart renders the object and nothing in the cluster edits it.
   # CMP-081 — the ComplianceDecision objects, read-only too: catalyst-api writes
   # them to Git, and each region's Kustomization applies them.
+  # */}}
   - apiGroups: ["compliance.openova.io"]
     resources: ["compliancemodels", "compliancedecisions"]
     verbs: ["get", "list", "watch"]
+  # {{/*
   # CMP-091 — the six report kinds of the scanner (k8scache kinds
   # vulnerabilityreport and the five beside it, module kinds of bp-trivy). The
   # read model judges vulnerabilities from the cached reports (rule V) and
   # route R12 lists them; without this rule the informers are refused.
   # Read-only: the scanner writes the reports.
+  # */}}
   - apiGroups: ["aquasecurity.github.io"]
     resources: ["vulnerabilityreports", "configauditreports", "exposedsecretreports", "rbacassessmentreports", "clusterrbacassessmentreports", "clustercompliancereports"]
     verbs: ["get", "list", "watch"]
@@ -449,11 +488,13 @@ rules:
   - apiGroups: ["compose.openova.io"]
     resources: ["virtualmachines"]
     verbs: ["get", "list", "watch"]
+  # {{/*
   # NET-259 — the WebApplicationFirewall of bp-crossplane-claims (k8scache
   # kind webapplicationfirewall, ADR-0038). The firewall routes and the
   # Firewalls page read it through the state stream; without this rule the
   # informer is refused and every Gateway reads "no web application firewall
   # in the path". Read-only: a choice is one Git commit and Flux applies it.
+  # */}}
   - apiGroups: ["compose.openova.io"]
     resources: ["webapplicationfirewalls"]
     verbs: ["get", "list", "watch"]
@@ -464,21 +505,25 @@ rules:
   - apiGroups: ["compose.openova.io"]
     resources: ["postgresinstances", "objectbuckets"]
     verbs: ["get", "list", "watch"]
+  # {{/*
   # ACC-121 — the k8scache informers of bp-guacamole's access kinds
   # (accesstarget, accessgrant). The access routes read targets, grants and
   # the phase of a grant from them; they write only to Git (gitwrite scope
   # fleet-intent), and Flux applies. ACC-122 adds accesssession, which the
   # Sessions page of the console lists. Read-only: the access controller
   # writes the status and the sessions.
+  # */}}
   - apiGroups: ["access.openova.io"]
     resources: ["accesstargets", "accessgrants", "accesssessions"]
     verbs: ["get", "list", "watch"]
+  # {{/*
   # MIG-152, MIG-153 — the k8scache informers of bp-vm-migration's kinds
   # (sourceprovider, networkmap, storagemap, migrationplan, migration). The
   # Sources, Plans and Migrations pages of the console list them, and the
   # actions of a migration read its live status; without this rule the
   # informers are refused and every list answers 404. Read-only: the intent
   # routes of the migration area write to Git, and Flux applies.
+  # */}}
   - apiGroups: ["migration.openova.io"]
     resources: ["sourceproviders", "networkmaps", "storagemaps", "migrationplans", "migrations"]
     verbs: ["get", "list", "watch"]
@@ -491,6 +536,7 @@ rules:
     resourceNames: ["sovereign-base"]
     verbs: ["get"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # APPLICATION CRD — backs slice I (#1152) install-flow handler +
   # slice T+O+P (#1160) AppDetail PUT/DELETE/topology-preview/upgrade-
@@ -505,6 +551,7 @@ rules:
   # `create` MUST be in its own rule WITHOUT resourceNames per
   # feedback_rbac_create_no_resourcenames.md.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["apps.openova.io"]
     resources: ["applications"]
     verbs: ["create"]
@@ -512,6 +559,7 @@ rules:
     resources: ["applications"]
     verbs: ["get", "list", "watch", "update", "patch", "delete"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # CONTINUUM CRD — backs EPIC-6 slice U-DR-1 (#1162) Continuum DR UI
   # handlers (POST switchover, POST failback, POST failback/approve,
@@ -519,6 +567,7 @@ rules:
   # omantel iter-1: TC-099 returned HTTP 500 with body
   #   "continuums.dr.openova.io is forbidden: ..."
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["dr.openova.io"]
     resources: ["continuums"]
     verbs: ["create"]
@@ -526,6 +575,7 @@ rules:
     resources: ["continuums"]
     verbs: ["get", "list", "watch", "update", "patch", "delete"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # QA-loop iter-2 Fix #17 — additional CRDs the generic /k8s/{kind}
   # surface needs to enumerate. These live alongside the per-CRD
@@ -540,9 +590,11 @@ rules:
   # Blueprint CRD — published blueprint records (already used by
   # HandleBlueprintListCuratable etc.; the k8scache surface needs
   # explicit list+watch verbs).
+  # */}}
   - apiGroups: ["catalyst.openova.io"]
     resources: ["blueprints", "environments"]
     verbs: ["get", "list", "watch"]
+  # {{/*
   # Sovereign object of this cluster (NET-213): GET /api/v1/sovereign/self
   # (internal/sovself) answers its status.regionSeparation and the message
   # of the condition RegionSeparation. The informer cache lists and watches
@@ -550,9 +602,11 @@ rules:
   # PUT /api/v1/catalog/policy waits there for its commit to be applied
   # (an informer cannot list by resourceNames). Read only: the catalogue
   # choices reach the object as a commit that Flux applies.
+  # */}}
   - apiGroups: ["catalyst.openova.io"]
     resources: ["sovereigns"]
     verbs: ["get", "list", "watch"]
+  # {{/*
   # No write verb on blueprints (SVC-205): stage blueprints of the intent
   # lock is deny, Git owns every Blueprint and Flux writes it. A catalogue
   # edit commits to Git (catalog_edit_git.go, catalog_iac_edit.go).
@@ -560,6 +614,7 @@ rules:
   # intent lock is deny, Git owns every EnvironmentPolicy and Flux writes
   # it. A policy's mode is a commit to the policy values document in Git
   # (internal/compliance/mode.go), never a write of this kind. Read only.
+  # */}}
   - apiGroups: ["catalyst.openova.io"]
     resources: ["environmentpolicies"]
     verbs: ["get", "list", "watch"]
@@ -569,6 +624,7 @@ rules:
     resources: ["organizations"]
     verbs: ["get", "list", "watch"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # QA-loop iter-3 Fix #18 — RBAC kinds surfaced through the
   # /k8s/{kind} generic surface. The Sovereign Console's RBAC pane
@@ -585,10 +641,12 @@ rules:
   # UserAccess CR reconciliation loop, not through direct ClusterRole/
   # ClusterRoleBinding writes.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles", "clusterrolebindings"]
     verbs: ["get", "list", "watch"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # QA-loop iter-4 Fix #24 — CustomResourceDefinitions surfaced
   # through the /k8s/{kind} generic surface. The Sovereign Console's
@@ -605,10 +663,12 @@ rules:
   # through Flux + the blueprint catalog (HelmRelease → CRD), not
   # through direct apiextensions writes.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
     verbs: ["get", "list", "watch"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # QA-loop iter-11 Fix #48 — Networking GVRs (Cilium NetworkPolicy
   # tier-3 micro-segmentation + Gateway API + ClusterMesh metadata)
@@ -623,6 +683,7 @@ rules:
   # authored by the qa-fixtures chart + customer overlays, never
   # by catalyst-api at runtime.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["cilium.io"]
     resources:
       - "ciliumnetworkpolicies"
@@ -633,12 +694,14 @@ rules:
       - "ciliumidentities"
       - "ciliumexternalworkloads"
     verbs: ["get", "list", "watch"]
+  # {{/*
   # #5014 — driver-side deny-egress backstop: runCutoverStep reaps the
   # step-08 hold policy on ANY step exit (success/fail/watch-loss/deadline)
   # because the Job's TERM/EXIT trap cannot run on a SIGKILLed pod and a
   # watch-loss abandons the Job — the leaked CCNP froze CSI attaches 3x on
   # one Sovereign (2026-07-12). delete is resourceNames-scoped to the ONE hold
   # policy object; the read-only posture above is otherwise unchanged.
+  # */}}
   - apiGroups: ["cilium.io"]
     resources: ["ciliumclusterwidenetworkpolicies"]
     resourceNames: ["cutover-egress-block"]
@@ -653,11 +716,13 @@ rules:
     resources: ["virtualclusters"]
     verbs: ["get", "list", "watch"]
 
+  # {{/*
   # #3188 many-to-many Data-instances (PR #3348): the instances endpoint
   # enumerates live CNPG Clusters + Databases cluster-wide; without
   # these the list 403s and the card renders empty (caught live on
   # one Sovereign — API 0 rows with 7 clusters running). dr.openova.io
   # cnpgpairs quiets the topology informer's forbidden spam.
+  # */}}
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters", "databases"]
     verbs: ["get", "list", "watch"]
@@ -668,11 +733,13 @@ rules:
     resources: ["resourcequotas"]
     resourceNames: ["plan-storage"]
     verbs: ["get"]
+  # {{/*
   # CMP-111 — rule B of the compliance model reads the backup objects from
   # the informer cache: the scheduled backups and backups of the database
   # operator and the schedules, backups and storage locations of the backup
   # tool. Without this rule their informers are refused and every subject
   # reads as covered by no schedule. Read-only: the operators write them.
+  # */}}
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["scheduledbackups", "backups"]
     verbs: ["get", "list", "watch"]
@@ -683,6 +750,7 @@ rules:
     resources: ["cnpgpairs", "continuums"]
     verbs: ["get", "list", "watch"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # Issue #3978 (Refs #3970) — rich per-kind cloud-list (`/cloud?view=list`)
   # reconciler kinds. Each kind below was registered in
@@ -703,6 +771,7 @@ rules:
   # desired-state CRs are authored by their own controllers / Flux / the
   # Application reconciler, never by catalyst-api at runtime.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["get", "list", "watch"]
@@ -713,6 +782,7 @@ rules:
     resources: ["gitrepositories"]
     verbs: ["get", "list", "watch"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # Issue #3996 / #3999 — RECONCILER-MANAGEMENT ACTIONS (reconcile /
   # suspend / resume) on the Cloud view's Reconciliation lens. The
@@ -749,6 +819,7 @@ rules:
   # get/list/watch above; RBAC rules merge additively so only the
   # missing verbs/kinds are added here.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
     verbs: ["patch"]
@@ -769,6 +840,7 @@ rules:
       - helmcharts
     verbs: ["get", "list", "watch"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # Issue #4921 — Organization CR mint. The STSTenantRegistered → STSDone
   # finalisation (org_tenant_org_cr.go createOrgOrganizationCR) CREATEs the
@@ -784,10 +856,12 @@ rules:
   # delete, gateways patch and update, httproutes create and delete, namespaces
   # delete. tests/org-console-tls-rbac.sh asserts this role holds none of them.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["orgs.openova.io"]
     resources: ["organizations"]
     verbs: ["create"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # Issue #6867 — ORGANIZATION SUSPEND / RESUME on an explicit billing
   # command (PR #6905). The sovereign-admin API merge-patches
@@ -797,10 +871,12 @@ rules:
   # 502 `organization-cr-patch-failed` because this ClusterRole had
   # get/list/watch/create/delete on organizations but never PATCH.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["orgs.openova.io"]
     resources: ["organizations"]
     verbs: ["patch", "update"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # Issue #5426 — ORGANIZATION DELETE. The create verb above landed with
   # #4921; the matching DELETE never did, so the teardown half of the
@@ -841,10 +917,12 @@ rules:
   # `delete` needs no resourceNames (the DELETE addresses one named CR,
   # and pinning names here would break every future Org slug).
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["orgs.openova.io"]
     resources: ["organizations"]
     verbs: ["delete"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # Secrets DELETE, cluster-wide. Granted by #5364/#5649 for the console
   # orphan reaper, which CTL-204 deleted with the rest of catalyst-api's
@@ -854,10 +932,12 @@ rules:
   # deletes a delivery's pull Secret in the namespace of the release, which no
   # name-scoped rule of this role covers.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["delete"]
 
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # Issue #5635 (APP half) — PER-ORG APP SURFACE CROSS-REGION PROJECTION.
   # reconcileOrgAppSurfaceAcrossRegions (org_app_surface_mesh.go), run inside
@@ -891,12 +971,14 @@ rules:
   # is inside that Org's OWN zone `<slug>.<parent>`; it creates nothing when
   # no secondary region is registered, and it deletes nothing ever.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["create"]
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["create"]
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # CUTOVER ENGINE LEASE — #6289.
   # The cutover engine had no Lease and no leader election: during a
@@ -910,18 +992,21 @@ rules:
   # renewal stops the engine. `create` MUST stay in its own Rule without
   # resourceNames (feedback_rbac_create_no_resourcenames.md).
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["create"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "update", "delete"]
+  # {{/*
   # ───────────────────────────────────────────────────────────────
   # THE REPORT OF THE PARENT'S ACCESS (SOV-727).
   # GET /cutover/status tells the owner whether the account that the parent
   # signs in with is still there. It asks for that one name: no list, no
   # watch, no other account, no write.
   # ───────────────────────────────────────────────────────────────
+  # */}}
   - apiGroups: [""]
     resources: ["serviceaccounts"]
     resourceNames: ["parent-bootstrap"]

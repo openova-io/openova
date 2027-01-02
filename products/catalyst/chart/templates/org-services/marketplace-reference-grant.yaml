@@ -39,11 +39,13 @@ spec:
     - group: ""
       kind: Service
       name: console
+    {{- /*
     # Issue #868: marketplace HTTPRoute /api/* now cross-namespace
     # backendRefs to org-services/gateway:8080 (replacing the dead
     # catalyst-system/marketplace-api Service). The gateway Pod fronts
     # services-auth (PIN signin), services-catalog, services-tenant,
     # services-billing, services-provisioning — the entire Organization BSS API.
+    */}}
     - group: ""
       kind: Service
       name: gateway

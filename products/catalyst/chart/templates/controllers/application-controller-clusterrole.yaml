@@ -56,18 +56,21 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
+  {{- /*
   # qa-loop iter-8 Fix #42 bug 3: the controller upserts host-cluster
   # Flux v1 GitRepository + Kustomization CRs in flux-system so Flux
   # picks up the per-Application manifests we commit to Gitea. Without
   # these grants, ensureHostFluxBootstrap() returns 403 and the
   # Application reaches Ready=True from the controller's POV but no
   # Pod is ever scheduled.
+  */}}
   - apiGroups: ["source.toolkit.fluxcd.io"]
     resources: ["gitrepositories"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- /*
   # qa-loop iter-11 Fix #45 Cluster-B: the controller observes the
   # downstream HelmRelease's status.conditions[Ready] to roll up the
   # Application.status.phase. Read-only — controller never writes
@@ -90,9 +93,11 @@ rules:
   # --as=system:serviceaccount:catalyst-system:catalyst-application-controller`
   # → "no"). Add create/update/patch/delete so the fan-out actually
   # lands the rendered HRs.
+  */}}
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- /*
   # #3375 DoD-3 / #4082 — the per-app Continuum DR contract the controller
   # mints for every DR-capable Application (one dr-<app> CR per app, so
   # `kubectl get continuums.dr.openova.io -A` shows a per-app roster). The
@@ -106,9 +111,11 @@ rules:
   # which 403s without `delete` on this CR — the Application then wedges at
   # Degraded/RenderError forever (caught live on omantel.biz dep
   # 4635277cae4ffed9 with the agenity singleton). Mirror deploy/rbac.yaml.
+  */}}
   - apiGroups: ["dr.openova.io"]
     resources: ["continuums"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- /*
   # #5955 — the Application readiness gate observes the BACKING resources a
   # chart installs, because a Flux HelmRelease reporting Ready=True only means
   # Helm applied the manifests and the apiserver accepted them. Anything that
@@ -136,6 +143,7 @@ rules:
   # mutates backing objects (Flux owns those writes). Without this grant the
   # #5955 gate can only ever report Ready=Unknown / BackingReadinessUnverifiable
   # — correct, but useless.
+  */}}
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters"]
     verbs: ["get", "list", "watch"]

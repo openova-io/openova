@@ -1,4 +1,5 @@
 {{- if and .Values.ingress .Values.ingress.marketplace .Values.ingress.marketplace.enabled -}}
+{{- /*
 # The caller check of the organizations service's internal routes (SEC-620).
 # /tenant/internal/ admits only billing: the service posts the caller's
 # projected token to the TokenReview API and accepts the account billing.
@@ -8,6 +9,7 @@
 # seeing that needs the list of this namespace's Pods. That is the whole grant.
 # The token the service calls with is the projected volume kube-api-access of
 # organization.yaml.
+*/}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
