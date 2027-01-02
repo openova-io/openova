@@ -41,12 +41,20 @@ type world struct {
 	// untokened: promotions without the token of the last writer, whose region
 	// was up.
 	untokened []string
-	// lossRace: a region that was lost comes back while the move away from it is
-	// still promoting. That move promotes without a token whatever the region
-	// says then, so its promotions are not judged; lossMove says that the next
-	// commit is of such a move, and byLoss which members it promoted.
-	lossRace, lossMove bool
-	byLoss             map[string]bool
+	// unsafe: commits that name a region the primary while another region that
+	// answers runs one, or without the token of the last writer although its
+	// region answers or has not been silent for the whole of RegionLoss by now.
+	// Each fails the test at once, unless collect is set.
+	unsafe  []string
+	collect bool
+	// silent: member → its last promotion was committed without a token while
+	// the region of the last writer did not answer. That region may be back when
+	// Flux applies the commit: nothing in Git can take it back by then.
+	silent map[string]bool
+	// named: member → the region that was last named its primary. While it does
+	// not answer nobody can tell whether it promoted, so it counts as the last
+	// writer.
+	named map[string]string
 	// stale: member → regions that run a primary while another region was the
 	// last to be promoted, and have not been demoted since. Such a region follows
 	// nobody: were it the writer in the end, the other one's writes are lost.
@@ -62,7 +70,7 @@ type world struct {
 
 func newWorld(t *testing.T, regions []string, members []Member, primary string) *world {
 	w := &world{t: t, now: time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC), regions: regions,
-		down: map[string]time.Time{}, byLoss: map[string]bool{}, stale: map[string]map[string]bool{}, files: map[string]map[string]FileView{},
+		down: map[string]time.Time{}, silent: map[string]bool{}, named: map[string]string{}, stale: map[string]map[string]bool{}, files: map[string]map[string]FileView{},
 		live: map[string]map[string]*MemberStatus{}, stateful: map[string]bool{},
 		interrupt: map[string]int{}, writer: map[string]string{}, newest: map[string]string{}, reboot: map[string]*RebootStatus{},
 		standby: map[string]*StandbyStream{}, members: map[string]Member{}, clocks: map[string]map[string]StandbyClock{}}
@@ -157,20 +165,38 @@ func (w *world) reading(k, r string) *StandbyStream {
 func (w *world) commit(c Commit) {
 	// The machine must never promote a region while a reachable peer is
 	// still a writable CNPG primary: assert the token discipline at commit.
-	if w.stateful[c.Member] && c.Fields.Primary == c.Region {
-		w.byLoss[c.Member] = w.lossRace && w.lossMove
-	}
-	if w.stateful[c.Member] && c.Fields.Primary == c.Region && !w.byLoss[c.Member] {
+	f := w.files[c.Member][c.Region]
+	if w.stateful[c.Member] && c.Fields.Primary == c.Region && f.Fields.Primary != c.Region {
 		for r, ms := range w.live[c.Member] {
-			if r == c.Region || w.down[r] != (time.Time{}) {
-				continue
-			}
-			if ms.DB.Primary {
-				w.t.Fatalf("committed primary=%s to %s while %s is still the CNPG primary", c.Region, c.Region, r)
+			if r != c.Region && w.down[r].IsZero() && ms.DB.Primary {
+				w.unsafe = append(w.unsafe, fmt.Sprintf("%s: %s is named the primary while %s runs one", c.App, c.Region, r))
 			}
 		}
+		last := w.writer[c.Member]
+		if n := w.named[c.Member]; n != "" && n != c.Region && !w.down[n].IsZero() {
+			last = n
+		}
+		w.named[c.Member] = c.Region
+		untokened := c.Fields.PromotionToken == "" && last != c.Region
+		since := w.down[last]
+		lost := !since.IsZero() && w.now.Sub(since) > policy.RegionLoss
+		w.silent[c.Member] = untokened && lost
+		if w.silent[c.Member] && w.down[c.Region].IsZero() && w.live[c.Member][c.Region].DB.Primary {
+			// Its Flux is late and it runs a primary still: it writes on.
+			w.writer[c.Member], w.newest[c.Member] = c.Region, ""
+			delete(w.stale[c.Member], c.Region)
+		}
+		switch {
+		case !untokened || lost:
+		case since.IsZero():
+			w.unsafe = append(w.unsafe, fmt.Sprintf("%s: %s is named the primary without the token of %s, which answers", c.App, c.Region, last))
+		default:
+			w.unsafe = append(w.unsafe, fmt.Sprintf("%s: %s is named the primary without the token of %s, silent for only %s", c.App, c.Region, last, w.now.Sub(since)))
+		}
+		if len(w.unsafe) > 0 && !w.collect {
+			w.t.Fatal(w.unsafe, commitsString(append(w.commits, c)))
+		}
 	}
-	f := w.files[c.Member][c.Region]
 	f.Fields = c.Fields
 	w.files[c.Member][c.Region] = f
 	w.commits = append(w.commits, c)
@@ -211,7 +237,7 @@ func (w *world) apply() {
 				if tok != "" && tok != w.newest[k] {
 					continue // older than what this standby holds: refused for good
 				}
-				if last := w.writer[k]; tok == "" && last != r && w.down[last].IsZero() && !w.byLoss[k] {
+				if last := w.writer[k]; tok == "" && last != r && w.down[last].IsZero() && !w.silent[k] {
 					w.untokened = append(w.untokened, fmt.Sprintf("%s in %s without the token of %s", k, r, last))
 				}
 				w.writer[k], w.newest[k] = r, ""

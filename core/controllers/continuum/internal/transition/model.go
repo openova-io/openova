@@ -18,12 +18,17 @@
 //	              (restored last, bottom-up)                  primary Ready, Application Serving not False,
 //	                                                          gateway not reported unreachable
 //
-// Two things outside a transition can break a phase, and both are handled
+// Three things outside a transition can break a phase, and all are handled
 // here, level-triggered like the rest:
 //
 //   - a demotion that does not complete (the old primary's instance restarts
 //     while CNPG applies it and comes back as a standby with no token) is
 //     issued again: traffic-off is run a second time (Demotion);
+//   - the region of the old primary is lost: a member is then promoted without
+//     a token, but only while that region does not answer. Each such commit is
+//     decided on the look of its own tick, also in a move that replaces the one
+//     away from the lost region, and the caller asks the silent regions once more
+//     right before it writes the commit (Silent, lastwriter.go);
 //   - a move and the reboot agent (kured) take turns: a move does not start
 //     until each region of the move holds its reboot agent, and no step runs
 //     while that agent drains a node of those regions, each wait bounded by
@@ -312,6 +317,9 @@ type DBStatus struct {
 	// when one does, False when the instances are reported and none does,
 	// Unknown when none is reported.
 	RunningPrimary Tri `json:"runningPrimary"`
+	// Unread: the region answers and could not read its Cluster, or the
+	// HelmRelease that names it. That is not "there is none".
+	Unread bool `json:"unread,omitempty"`
 	// Switching — status.switchReplicaClusterStatus.inProgress: CNPG is
 	// demoting the Cluster (fenced, waiting for the shutdown to read the
 	// token).
@@ -425,8 +433,9 @@ type Record struct {
 	From      string `json:"from"`
 	To        string `json:"to"`
 	StartedAt string `json:"startedAt"`
-	// LossMode — the old primary's region was lost and the policy allowed
-	// promotion without a demotion token.
+	// LossMode — the old primary's region is lost and the policy allows
+	// promotion without a demotion token. It ends when that region answers
+	// again before every member was promoted (goesOnPlanned).
 	LossMode bool `json:"lossMode,omitempty"`
 	// Tokens: member key → the CNPG demotion token read in traffic-off. Kept
 	// so data-primary can commit it even if the old region vanishes after
@@ -437,6 +446,11 @@ type Record struct {
 	// writes go to From with that token before From is demoted; the entry goes
 	// once they are there (handOver).
 	HandOver map[string]string `json:"handOver,omitempty"`
+	// HandOverFrom: member key → the region whose demotion gave that token.
+	HandOverFrom map[string]string `json:"handOverFrom,omitempty"`
+	// LastWriters: member key → the region that wrote it last, for a member that
+	// the move away from that region has promoted nowhere yet (LastWriter).
+	LastWriters map[string]LastWriter `json:"lastWriters,omitempty"`
 	// Demotions: member key → its demotion issued again (see Demotion).
 	Demotions map[string]Demotion `json:"demotions,omitempty"`
 	// RebootWaitSince — when the move began waiting for a region's reboot

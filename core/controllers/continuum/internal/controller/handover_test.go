@@ -407,7 +407,9 @@ func TestHandOver_AStuckMoveOnMainEndsWhenThePrimaryIsSetBack(t *testing.T) {
 	}
 	want(regionB)
 	w.rounds(t, 40)
-	if w.commitsOn(mainLease) != n+1 || w.s.dbs[regionB].lastProm != "tok-"+regionA {
+	// Region A applied the file of the stuck move first and went back from there:
+	// this demotion is its second one.
+	if tok := w.s.dbs[regionA].demTok; w.commitsOn(mainLease) != n+1 || tok == "" || w.s.dbs[regionB].lastProm != tok {
 		t.Fatalf("want one more commit on main, the mark, and the move made: %d, %+v", w.commitsOn(mainLease)-n, w.s.dbs[regionB])
 	}
 }
