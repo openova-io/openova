@@ -217,7 +217,7 @@ ipsec_case() {
   else
     echo "render yes $out" >> "$f"
     (umask 077; { secret 1; echo ---; cat "$WORK/render.yaml"; } > "$m")
-    image=$(sed -n 's/^[[:space:]]*image:[[:space:]]*"\{0,1\}\([^"]*\/cilium\/cilium:[^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "$m" | head -1)
+    image=$(awk '$1 == "image:" && $2 ~ /\/cilium\/cilium:/ {gsub(/"/, "", $2); print $2; exit}' "$m")
     if up 2>> "$f" && wait_for 120 have_key 1 && no_wireguard_device; then
       echo "up yes, both agents have the key 1, no WireGuard device" >> "$f"
       pods "$image" | "$ENGINE" exec -i "$CP" kubectl apply -f - > /dev/null
