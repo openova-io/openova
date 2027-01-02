@@ -37,9 +37,10 @@ type runtimeBackups struct {
 	ordered    map[string]bool // <Organization>/<identity>
 }
 
-// runtimeBackupSpread is the wait between two orders: longer than the restart of
-// one small database takes.
-const runtimeBackupSpread = time.Minute
+// runtimeBackupSpread is the wait between two orders: longer than one restart
+// takes, in which the database operator waits up to three minutes for the sessions
+// of its clients to end.
+const runtimeBackupSpread = 5 * time.Minute
 
 func newRuntimeBackups(log *slog.Logger, f *k8scache.Factory, deps func() (intent.Deps, error), get intent.DepsFunc) *runtimeBackups {
 	return &runtimeBackups{
