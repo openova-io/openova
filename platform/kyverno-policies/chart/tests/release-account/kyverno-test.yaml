@@ -1,0 +1,67 @@
+# Suite of the policy release-account (templates/baseline/30-release-account.yaml):
+# a release in an Organization's namespace runs as the account of that namespace
+# and writes into it alone; the platform's own three run without the account.
+# Here the platform's writer asks (user-info.yaml), in administrator/ a cluster
+# administrator, in somebody/ a person of the Organization, and in no-writer/ the
+# background scan, which has no requester.
+#
+# values.yaml gives the labels of the namespaces. policy.yaml is the render of
+# the template with the chart defaults; tests/suites-current.sh fails when it is
+# not the current render. The CLI has no old object: an update is proven by
+# core/cmd/cert-manager-dynadot-webhook/remotekeyscope/release_account_test.go.
+# Run: kyverno test platform/kyverno-policies/chart/tests/release-account
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: release-account-test
+policies:
+  - policy.yaml
+resources:
+  - resources.yaml
+variables: values.yaml
+userinfo: user-info.yaml
+results:
+  - policy: release-account
+    isValidatingPolicy: true
+    kind: HelmRelease
+    resources:
+      - acme/blog
+      - acme/blog-into-its-own-namespace
+      - acme/blog-with-a-chart-reference
+      - acme/bp-keycloak
+      - acme/vcluster
+      - acme/bp-kagent
+    result: pass
+  - policy: release-account
+    isValidatingPolicy: true
+    kind: HelmRelease
+    resources:
+      - acme/no-account
+      - acme/no-account-old-version
+      - acme/empty-account
+      - acme/another-account
+      - acme/another-target
+      - acme/another-store
+      - acme-source/bp-keycloak
+      - acme-no-source/bp-keycloak
+      - acme-chart/bp-keycloak
+      - acme-chart/vcluster
+      - acme-chart/bp-kagent
+      - acme-name/bp-keycloak-2
+      - acme-patched/vcluster
+      - acme-target/vcluster
+      - acme-records/bp-kagent
+      - acme-reference/bp-keycloak
+      - acme-own-repository/bp-keycloak
+      - acme-own-repository/vcluster
+      - acme-own-repository/bp-kagent
+      - acme-other-source/bp-keycloak
+      - acme-other-source/vcluster
+      - acme-other-source/bp-kagent
+    result: fail
+  - policy: release-account
+    isValidatingPolicy: true
+    kind: HelmRelease
+    resources:
+      - flux-system/bp-blog
+    result: skip

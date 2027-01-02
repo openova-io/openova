@@ -1,0 +1,9 @@
+# The requester of kyverno-test.yaml beside this file: a cluster administrator.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: UserInfo
+metadata:
+  name: cluster-administrator
+userInfo:
+  username: system:admin
+  groups:
+    - system:masters

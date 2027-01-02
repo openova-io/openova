@@ -1,7 +1,7 @@
 # A wave of the worked example: the database tier, then the first
 # application tier, cut over in one night with at most five machines in
 # flight, after which the gateway of extension vlan210 may move. Every object
-# must pass the generated definitions in chart/crds (examples_test.go).
+# must pass the generated definitions in platform/vm-migration-kinds/chart/crds (examples_test.go).
 apiVersion: migration.openova.io/v1alpha1
 kind: MigrationWave
 metadata:

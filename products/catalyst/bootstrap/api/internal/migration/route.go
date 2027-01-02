@@ -476,7 +476,7 @@ func usableRange(v any) bool {
 }
 
 // celRules are the rules of the migration kinds' CRDs
-// (products/vm-migration/chart/crds).
+// (platform/vm-migration-kinds/chart/crds).
 var celRules = []celRule{
 	named(sourceProvider.Name),
 	typed(sourceProvider.Name, "spec", "spec.", "vsphere", "url", true),
