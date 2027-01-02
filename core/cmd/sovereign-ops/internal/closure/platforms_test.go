@@ -182,15 +182,17 @@ func TestCopiesOnlyThePlatformsOfTheNodes(t *testing.T) {
 		t.Errorf("the release does not verify: %v", err)
 	}
 
-	// A second run writes nothing, and reads nothing at another registry; so does one of every platform (a later release's).
+	// A second run writes nothing, and reads nothing at another registry, which it asks for the three attachments of the
+	// platform it holds alone; so does one of every platform (a later release's).
 	for _, more := range [][]string{{"--platforms", "linux/amd64"}, nil} {
 		for _, f := range []*fake{r.dest, r.first, r.second} {
 			f.clearLog()
 		}
 		ev = r.mustRun(t, version, r.dest, more...)
 		_, writes := r.dest.log()
-		if n := r.first.tries("") + r.second.tries(""); !has(ev, ": 0 artifacts copied by digest, 6 were present already") || len(writes) != 0 || n != 0 {
-			t.Errorf("a second run with %q: %q, wrote %q, asked the other registry %d times", more, ev, writes, n)
+		n := r.first.tries("") + r.second.tries("") - r.first.tries("HEAD /v2/"+toolAt+"/manifests/"+attachmentTag(r.of["linux/amd64"][0], "."))
+		if !has(ev, ": 0 artifacts copied by digest, 6 were present already") || len(writes) != 0 || n != 0 {
+			t.Errorf("a second run with %q: %q, wrote %q, asked the other registry %d times more", more, ev, writes, n)
 		}
 	}
 

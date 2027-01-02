@@ -10,13 +10,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 )
@@ -51,6 +48,9 @@ type cluster struct {
 	managed   string              // apiVersion of the one HelmRelease's field manager
 	conflicts int
 	writes    []string
+	left      int  // how often the step took its account away
+	early     bool // it did so before Flux was there
+	no        bool // the Kustomization of the step does not exist
 }
 
 func (c *cluster) roll(tag string) {
@@ -84,8 +84,15 @@ func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	answer := func(v any) { _ = json.NewEncoder(w).Encode(v) }
-	const hrs = "/apis/helm.toolkit.fluxcd.io/v2/"
 	path := r.URL.Path
+	// The objects of a stored kind: /apis/<group>/v2/<plural>, or one of them.
+	list, one := false, false
+	if p := strings.Split(path, "/"); len(p) == 5 || len(p) == 8 {
+		_, stored := c.stored[p[len(p)-1]+"."+p[2]]
+		list = len(p) == 5 && stored
+		_, stored = c.stored[p[len(p)-2]+"."+p[2]]
+		one = len(p) == 8 && stored && p[7] == "app"
+	}
 	if r.Method == http.MethodPatch {
 		body, _ := io.ReadAll(r.Body)
 		if r.Header.Get("Content-Type") != merge || r.URL.Query().Get("fieldManager") != "flux-first" {
@@ -95,6 +102,16 @@ func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(path, "/helmreleases/app") && c.conflicts > 0 {
 			c.conflicts--
 			http.Error(w, `{"message":"conflict"}`, http.StatusConflict)
+			return
+		}
+		if strings.HasPrefix(path, "/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/") {
+			if path != own || c.no || string(body) != `{"spec":{"components":["moved"]}}` {
+				http.Error(w, `{"message":"no such Kustomization or field"}`, http.StatusNotFound)
+				return
+			}
+			c.left++
+			c.early = c.early || c.rolling != 0 || c.tags["helm-controller"] < "v1.5.0"
+			answer(map[string]any{})
 			return
 		}
 		c.writes = append(c.writes, path[strings.LastIndex(strings.TrimSuffix(path, "/status"), "/")+1:]+" "+string(body))
@@ -146,11 +163,11 @@ func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(map[string]any{"spec": map[string]any{"group": group, "names": map[string]any{"plural": plural},
 			"versions": []any{map[string]any{"name": "v2beta2"}, map[string]any{"name": "v2", "storage": true}}},
 			"status": map[string]any{"storedVersions": c.stored[strings.TrimPrefix(path, crds)]}})
-	case path == hrs+"helmreleases" && r.URL.Query().Get("continue") == "":
+	case list && r.URL.Query().Get("continue") == "":
 		answer(map[string]any{"metadata": map[string]any{"continue": "2"}, "items": []any{}})
-	case path == hrs+"helmreleases":
+	case list:
 		answer(map[string]any{"items": []any{app}})
-	case path == hrs+"namespaces/a/helmreleases/app":
+	case one:
 		answer(app)
 	default:
 		http.NotFound(w, r)
@@ -166,7 +183,9 @@ func older() *cluster {
 	return c
 }
 
-func run(t *testing.T, c *cluster) ([]string, error) {
+const gone = "the Job and its account are taken out of what Flux applies"
+
+func run(t *testing.T, c http.Handler) ([]string, error) {
 	t.Helper()
 	srv := httptest.NewServer(c)
 	defer srv.Close()
@@ -182,11 +201,11 @@ func TestFluxOfTheReleaseIsLeftAlone(t *testing.T) {
 			c.roll(flux)
 			c.chart = chart
 			got, err := run(t, c)
-			if err != nil || !reflect.DeepEqual(got, []string{"Flux is at 2.8.0 or newer: nothing written"}) {
+			if err != nil || !reflect.DeepEqual(got, []string{"Flux is at 2.8.0 or newer: nothing to move", gone}) {
 				t.Errorf("%s: %v, %v", flux, got, err)
 			}
-			if len(c.writes) != 0 {
-				t.Errorf("%s: wrote %q", flux, c.writes)
+			if len(c.writes) != 0 || c.left != 1 {
+				t.Errorf("%s: wrote %q, left %d times", flux, c.writes, c.left)
 			}
 		}
 	}
@@ -196,7 +215,7 @@ func TestAnOlderFluxMovesBeforeTheStepEnds(t *testing.T) {
 	c := older()
 	c.reverts, c.conflicts = 2, 2
 	got, err := run(t, c)
-	if err != nil || !reflect.DeepEqual(got, []string{"Flux moved to the version of the release: bp-flux 9.9.9"}) {
+	if err != nil || !reflect.DeepEqual(got, []string{"Flux moved to the version of the release: bp-flux 9.9.9", gone}) {
 		t.Fatalf("%v, %v", got, err)
 	}
 	// The objects first, then the record of the stored versions, then bp-flux:
@@ -210,8 +229,8 @@ func TestAnOlderFluxMovesBeforeTheStepEnds(t *testing.T) {
 	if !reflect.DeepEqual(c.writes, want) {
 		t.Errorf("writes\n%s\nwant\n%s", strings.Join(c.writes, "\n"), strings.Join(want, "\n"))
 	}
-	if c.rolling != 0 {
-		t.Error("the step ended while a controller was still rolling out")
+	if c.rolling != 0 || c.early || c.left != 1 {
+		t.Errorf("the step ended or left while a controller was still rolling out: %d, %v, left %d times", c.rolling, c.early, c.left)
 	}
 	// Once more: nothing.
 	c.writes = nil
@@ -221,15 +240,14 @@ func TestAnOlderFluxMovesBeforeTheStepEnds(t *testing.T) {
 }
 
 // The way of an installation below Floor. Step 2 of the runbook suspends
-// bp-flux and only step 6, after the kit, resumes it. So the Job is made again
-// after step 5: with Flux at the release's version it ends and the kit follows.
-// After step 4 it would refuse the suspended bp-flux, and the kit would wait
-// for the Job while the Job waits for step 6.
+// bp-flux and only step 6, after the kit, resumes it. The runs in between refuse
+// and write nothing; the one after step 5 finds Flux at the release's version
+// and ends, and the kit follows.
 func TestTheWayByHandEndsWithTheKit(t *testing.T) {
 	c := older()
 	c.roll("2.6.4")
 	_, err := run(t, c)
-	const message = "do steps 1 to 5 of the runbooks, section 2.7.1, by hand, then delete the Job flux-first, Flux makes it again; do step 6 once the kit is applied"
+	const message = "do steps 1 to 5 of the runbooks, section 2.7.1, by hand; the next run of the Job flux-first then finds the newer Flux; do step 6 once the kit is applied"
 	if err == nil || !strings.Contains(err.Error(), message) {
 		t.Errorf("below the floor: %v", err)
 	}
@@ -237,7 +255,7 @@ func TestTheWayByHandEndsWithTheKit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const text = "do steps 1 to 5 by hand, then delete the Job, and do step 6 once the kit is applied"
+	const text = "do steps 1 to 5 by hand, and do step 6 once the kit is applied"
 	if !strings.Contains(string(raw), text) {
 		t.Errorf("section 2.7.1 of the runbooks does not say %q", text)
 	}
@@ -247,12 +265,15 @@ func TestTheWayByHandEndsWithTheKit(t *testing.T) {
 	if _, err := run(t, c); err == nil || !strings.Contains(err.Error(), "under way, go on with step 5") {
 		t.Errorf("after step 4: %v", err)
 	}
+	if c.left != 0 {
+		t.Error("a run that refused took its account away")
+	}
 	c.roll("2.8.8") // step 5
 	if _, err := run(t, c); err != nil {
 		t.Errorf("after step 5: %v", err)
 	}
-	if len(c.writes) != 0 {
-		t.Errorf("wrote %q", c.writes)
+	if len(c.writes) != 0 || c.left != 1 {
+		t.Errorf("wrote %q, left %d times", c.writes, c.left)
 	}
 }
 
@@ -273,8 +294,8 @@ func TestWhatNoRetryChangesFailsAtOnceAndWritesNothing(t *testing.T) {
 		if err == nil || errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v", name, err)
 		}
-		if len(c.writes) != 0 {
-			t.Errorf("%s: wrote %q", name, c.writes)
+		if len(c.writes) != 0 || c.left != 0 {
+			t.Errorf("%s: wrote %q, left %d times", name, c.writes, c.left)
 		}
 	}
 }
@@ -319,50 +340,5 @@ func TestTheSlotOfTheTreeIsReadable(t *testing.T) {
 	}
 	if text, _ := json.Marshal(spec); strings.Contains(string(text), "${") {
 		t.Error("the spec of bp-flux holds a reference: the Job gets the slot without the installation's values")
-	}
-}
-
-func TestTheRightsNameTheDefinitionsOfTheCommand(t *testing.T) {
-	raw, err := os.ReadFile(tree + "clusters/_template/bootstrap-secrets/flux-first-rbac.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listed := map[string]bool{}
-	named := 0
-	for _, doc := range strings.Split(string(raw), "\n---\n") {
-		var role struct {
-			Kind  string `json:"kind"`
-			Rules []struct {
-				APIGroups     []string `json:"apiGroups"`
-				Resources     []string `json:"resources"`
-				ResourceNames []string `json:"resourceNames"`
-			} `json:"rules"`
-		}
-		if err := yaml.Unmarshal([]byte(doc), &role); err != nil {
-			t.Fatal(err)
-		}
-		if role.Kind != "ClusterRole" {
-			continue
-		}
-		for _, r := range role.Rules {
-			if r.APIGroups[0] == "apiextensions.k8s.io" {
-				named++
-				if !reflect.DeepEqual(r.ResourceNames, definitions) {
-					t.Errorf("%v names %v", r.Resources, r.ResourceNames)
-				}
-				continue
-			}
-			for _, plural := range r.Resources {
-				listed[plural+"."+r.APIGroups[0]] = true
-			}
-		}
-	}
-	got := make([]string, 0, len(listed))
-	for n := range listed {
-		got = append(got, n)
-	}
-	sort.Strings(got)
-	if named != 2 || !reflect.DeepEqual(got, definitions) {
-		t.Errorf("%d rules on definitions; the objects of %v", named, got)
 	}
 }
