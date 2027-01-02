@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T12:30:05Z` |
+| Last refreshed | `2027-01-02T12:45:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-02T12:32 | [#12101](https://github.com/openova-io/openova/pull/12101) | #12094 | test(provisioning): the stored example order is sent with th |
 | 2027-01-02T10:43 | [#12096](https://github.com/openova-io/openova/pull/12096) | #7087 | fix(acceptance): a migration release whose chart is not on t |
 | 2027-01-02T10:46 | [#12095](https://github.com/openova-io/openova/pull/12095) | #7087 | docs(plan): the Valkey card task carries its merge commit (S |
 | 2027-01-02T10:00 | [#12093](https://github.com/openova-io/openova/pull/12093) | #7087 | feat(application): an Application takes only the settings it |
@@ -336,7 +337,6 @@ flowchart LR
 | 2027-01-01T20:58 | [#12066](https://github.com/openova-io/openova/pull/12066) | #7087 | feat: an Organization gets what its order says, and its owne |
 | 2027-01-01T23:12 | [#12065](https://github.com/openova-io/openova/pull/12065) | #7087 | feat(notification): every parent domain of an installation i |
 | 2027-01-02T00:14 | [#12064](https://github.com/openova-io/openova/pull/12064) | #7087 | feat(ping): real money only with everything in place that ke |
-| 2027-01-01T20:36 | [#12063](https://github.com/openova-io/openova/pull/12063) | #11594 | fix(local-pack): the kits carry slot 17, the record of ended |
 
 ---
 
