@@ -287,7 +287,8 @@ func TestAnApplyDoesNotEndADifference(t *testing.T) {
 	// What the module declares otherwise is taken back by the apply.
 	rec = nil
 	want("s1", "calm", "")
-	plans := []seen{realLook(t, "s1", "calm tag")}
+	tagged := realLook(t, "s1", "calm tag")
+	plans := []seen{tagged}
 	undone, err := undoneBy([]byte(`{"resource_changes":[{"address":"aws_security_group.region","change":{"actions":["update"],
 		"before":{"tags":{"by":"hand"},"ingress":["22"],"tags_all":{"by":"hand"}},"after":{"tags":{},"ingress":["22"]}}}]}`))
 	must(t, err)
@@ -297,9 +298,8 @@ func TestAnApplyDoesNotEndADifference(t *testing.T) {
 	if o, _ := carry(plans, rec.Begins, rec, "t"); len(o) != 1 {
 		t.Fatalf("the tag is no change at the cloud: %+v", o)
 	}
-	drift := plans[0].drift
-	for i := range drift {
-		drift[i].undone = undone[drift[i].address]
+	for i := range tagged.drift {
+		tagged.drift[i].undone = undone[tagged.drift[i].address]
 	}
 	if o, _ := carry(plans, rec.Begins, rec, "t"); len(o) != 0 {
 		t.Errorf("a tag the apply takes back is open after it: %+v", o)

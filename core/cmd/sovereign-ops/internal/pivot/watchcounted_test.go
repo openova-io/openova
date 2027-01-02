@@ -106,7 +106,7 @@ func TestWhatCountsIsKnownForEachLockedProvider(t *testing.T) {
 			t.Fatalf("%s: no resource type found", pack)
 		}
 		if dir != "" {
-			raw, err := os.ReadFile(filepath.Join(dir, pack+".json"))
+			raw, err := os.ReadFile(filepath.Join(dir, pack+".json")) // #nosec G304 -- the folder the developer names
 			must(t, err)
 			kinds, err := parseSchemas(raw)
 			must(t, err)
