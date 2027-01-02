@@ -134,7 +134,8 @@ parentDomains: []
 # own (kube-system) stops the render. Empty (the default): no object.
 cloudDrivers: []
 
-# The DNS names of the cloud's API that the provider pod of crossplane-system
+# The DNS names of the cloud's API that the watch of the clouds (pods
+# cloud-watch of catalyst) plans with, and that the provider pod of crossplane-system
 # (label pkg.crossplane.io/provider=provider-opentofu) reads for the
 # Workspaces that run the cloud's OpenTofu providers (the CloudAdoption
 # Workspaces of bp-crossplane-claims), a list: each entry a lower-case DNS

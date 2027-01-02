@@ -29,6 +29,11 @@ const (
 	watchBudget = 50 * time.Minute
 	watchCloud  = 15 * time.Minute
 	watchHeld   = watchBudget + 10*time.Minute
+	// A cloud without a change is planned again each cloudwatch.Every, any other
+	// one each watchAgain. A run may begin this much before the time has passed,
+	// because a plan is recorded at its end.
+	watchAgain = time.Hour
+	watchEarly = 15 * time.Minute
 	// maxReason is the length of a reason in the record, in characters.
 	maxReason = 500
 )
@@ -136,6 +141,19 @@ func (w watched) name() string {
 	return "cloud group " + w.cloud + " (" + w.provider + ")"
 }
 
+// due reports whether the cloud is to be planned again at now.
+func (w watched) due(prev cloudwatch.Record, now time.Time) bool {
+	at, err := time.Parse(time.RFC3339, prev.CheckedAt)
+	if err != nil || prev.Provider != w.provider || at.After(now) {
+		return true
+	}
+	wait := watchAgain
+	if prev.Result == cloudwatch.NoChange {
+		wait = cloudwatch.Every
+	}
+	return now.Sub(at) >= wait-watchEarly
+}
+
 // watchAll plans one cloud after the other and records each as soon as it is
 // known, so that a run that is stopped leaves what it found.
 func (p *pivot) watchAll(ctx context.Context) ([]string, error) {
@@ -153,12 +171,15 @@ func (p *pivot) watchAll(ctx context.Context) ([]string, error) {
 	end := p.d.now().Add(watchBudget)
 	var evidence []string
 	for _, w := range clouds {
-		rec := p.look(ctx, w, end)
 		var prev *cloudwatch.Record
 		if was, err := cloudwatch.Parse(w.cloud, old[w.cloud]); err == nil {
 			prev = &was
 		}
-		rec = rec.Next(prev, p.d.now())
+		if prev != nil && !w.due(*prev, p.d.now()) {
+			evidence = append(evidence, w.name()+": planned at "+prev.CheckedAt+" ("+string(prev.Result)+"), not due yet")
+			continue
+		}
+		rec := p.look(ctx, w, end).Next(prev, p.d.now())
 		b, err := json.Marshal(rec)
 		if err != nil {
 			return evidence, err

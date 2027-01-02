@@ -125,6 +125,7 @@ jq -r -L "$TMP" 'include "lib"; rules("allow-seaweedfs"; "in") | .rule | select(
   echo "app.kubernetes.io/name=openbao-backup $(ns openbao)"
   echo "app.kubernetes.io/name=openbao-restore-drill $(ns openbao)"
   echo "$(ns crossplane-system) pkg.crossplane.io/provider=provider-opentofu"
+  echo "app.kubernetes.io/name=cloud-watch $(ns catalyst)"
   echo "app.kubernetes.io/name=access-controller $(ns guacamole)"
   echo "app.kubernetes.io/name=access-frame-renderer $(ns guacamole)"
   echo "io.cilium.k8s.namespace.labels.openova.io/tier In corporate,org"

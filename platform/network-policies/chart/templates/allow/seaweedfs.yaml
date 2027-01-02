@@ -13,7 +13,8 @@ every reader of that Secret: Harbor and Velero (slots 19 and
 namespace; the snapshot and the restore drill of OpenBao (slot 08,
 backup-snapshot.yaml and restore-drill.yaml, each by its label); and the
 provider pod of Crossplane, whose Workspaces keep their state there
-(clusters/_template/infrastructure/base/provider-config-cloud.yaml). Further,
+(clusters/_template/infrastructure/base/provider-config-cloud.yaml), and the
+pods of the CronJob cloud-watch of catalyst, which read those states. Further,
 the CNPG backups of the QA fixtures in namespace
 qa-omantel (products/catalyst qa-fixtures, cnpgBackupEndpointURL); and the
 namespaces of the Organizations, by their label openova.io/tier: the media of
@@ -54,7 +55,7 @@ ingress:
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: cnpg, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: org-services, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: chargeback, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: ate-system, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: ops-records, cnpg.io/podRole: instance}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao-backup}}, {matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao-restore-drill}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system, pkg.crossplane.io/provider: provider-opentofu}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao-backup}}, {matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao-restore-drill}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system, pkg.crossplane.io/provider: provider-opentofu}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, app.kubernetes.io/name: cloud-watch}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-frame-renderer}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]

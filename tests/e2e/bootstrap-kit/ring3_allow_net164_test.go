@@ -269,6 +269,11 @@ var n164Edges = []n164Edge{
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8202},
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8202, peer: true},
+	// The watch of the clouds reads the keys in this region's OpenBao and the
+	// states at the S3 gateway, where that is the store.
+	{from: "catalyst/app.kubernetes.io/name=cloud-watch", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
+	{from: "catalyst/app.kubernetes.io/name=cloud-watch", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8202},
+	{from: "catalyst/app.kubernetes.io/name=cloud-watch", to: "seaweedfs", port: 8333},
 	// catalyst-system: callers in, the control plane's dials out.
 	{from: "entity:ingress", to: "catalyst-system", port: 8080},
 	{from: "entity:host", to: "catalyst-system", port: 8080},
@@ -421,6 +426,9 @@ var n164EgressOnly = []n164Edge{
 var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
+	// The watch of the clouds reads the store of this region alone.
+	{from: "catalyst/app.kubernetes.io/name=cloud-watch", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
+	{from: "catalyst", to: "seaweedfs", port: 8333},
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao", port: 8200, peer: true},
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8201, peer: true},
 	{from: "org-services", to: "keycloak", port: 8080},

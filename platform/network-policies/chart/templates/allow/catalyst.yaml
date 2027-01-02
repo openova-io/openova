@@ -52,6 +52,14 @@ the ClusterMesh global Service External Secrets reads): step ownership-pivot
 writes the cloud's values into the store of every region (SOV-420). The
 receiving side is the stores' own: allow/openbao.yaml admits the step of
 either region, peer-trust.yaml of bp-openbao admits it from a peer region.
+The pods of the CronJob cloud-watch (clusters/_template/infrastructure/base/
+cloud-watch.yaml) plan every cloud of the Sovereign and change nothing: OpenBao
+of this region on 8200, the object storage that holds the states, or the S3
+gateway of SeaweedFS on 8333 where that is the store, and the clouds' APIs by
+name, one rule on 443 for each entry of the chart value cloudApiNames (the
+allow file of crossplane-system checks the entries). Empty, the default: no rule
+for a cloud's API (a row of audit/intended-denials.yaml). They run only after the
+cutover, so they name no origin registry.
 The pods of step egress-block-test are selected by no rule for an outside
 host: during the deny-egress hold they must find every host of
 egressTest.callHomeAssertion.hosts and egressTest.blockedDomains closed, and
@@ -84,6 +92,17 @@ pods:
           - matchName: {{ . | quote }}
           {{- end }}
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - matchLabels: {app.kubernetes.io/name: cloud-watch}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
+      {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 6 }}
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
+      {{- range (.Values.cloudApiNames | default list) }}
+      - toFQDNs: [{ {{- ternary "matchPattern" "matchName" (hasPrefix "*" .) }}: {{ . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- end }}
   - matchLabels: {cutover.openova.io/step: harbor-prewarm}
     egress:
       {{- include "network-policies.closureEgress" . | nindent 6 }}

@@ -77,6 +77,9 @@
 #       openbao, policies sovereign-ops and tofu-state, 15m / 1h, written after
 #       its policy; no job identity renders the policy and no role; a first
 #       entry without a namespace fails the render.
+#       SOV-693: policy cloud-watch has exactly read, of the variables of the
+#       clouds' units, of the key in use of each cloud and of the hand-over
+#       inputs; role cloud-watch binds service account cloud-watch beside it.
 #   C10 SEC-225 (shell, yq and jq): each entry of birthReaders renders policy
 #       secrets-birth-readers-<ns> (create, nothing else, at each reader path
 #       below openova/apps/) before role secrets-birth-readers-<ns> (service
@@ -541,6 +544,25 @@ check "C9 no job identity: the policy sovereign-ops and no role" \
   test "$(ops_named "$TMP/sovops-none.yaml" sovereign-ops)" = "write sys/policies/acl/sovereign-ops"
 check "C9 the render refuses a first job identity without a namespace" \
   refused 'stateKey.jobIdentities: the first entry has no namespace for role sovereign-ops' --set-json 'stateKey.jobIdentities=[{"serviceAccount":"sovereign-ops"}]'
+
+# The watch of the clouds (SOV-693): it reads and has no other right.
+cat > "$TMP/want-cloudwatch.hcl" <<'EOF'
+path "secret/data/catalyst/tofu/sovereign-base-*" {
+  capabilities = ["read"]
+}
+path "secret/data/catalyst/cloud/+/sovereign" {
+  capabilities = ["read"]
+}
+path "secret/data/openova/apps/catalyst-infra/sovereign-base-secret-inputs/*" {
+  capabilities = ["read"]
+}
+EOF
+check "C9 policy cloud-watch: read of the units' variables, of the key in use of each cloud and of the hand-over inputs, nothing else" \
+  same_policy "$TMP/default.yaml" cloud-watch "$TMP/want-cloudwatch.hcl"
+check "C9 role cloud-watch binds cloud-watch of catalyst, audience openbao, policies cloud-watch and tofu-state, 15m / 1h" \
+  same_role "$TMP/default.yaml" cloud-watch '{"audience":"openbao","bound_service_account_names":["cloud-watch"],"bound_service_account_namespaces":["catalyst"],"max_ttl":"1h","policies":["cloud-watch","tofu-state"],"ttl":"15m"}'
+check "C9 no job identity: the policy cloud-watch and no role" \
+  test "$(ops_named "$TMP/sovops-none.yaml" cloud-watch)" = "write sys/policies/acl/cloud-watch"
 
 # ── C10 the write-through of a seed Job to its readers (SEC-225) ──────────
 BR='birthReaders=[{"namespace":"powerdns","readers":["external-dns/powerdns-api-credentials","catalyst/powerdns-api-credentials"]},{"namespace":"keycloak","readers":["org-a/sso-client"]}]'

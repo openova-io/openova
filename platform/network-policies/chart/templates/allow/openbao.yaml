@@ -29,7 +29,8 @@ region logs in at every region's store for the zone-transfer key; the Pods of th
 catalyst (label cutover.openova.io/step=ownership-pivot; their egress rule is
 in allow/catalyst.yaml), which write the cloud's values into the store of
 every region (SOV-420; peer-trust.yaml lines 142 to 147 admit them from the
-peer region), of either region; the rule admits no other Pod of catalyst;
+peer region), of either region, and the Pods of the CronJob cloud-watch in
+catalyst, of this region; the rules admit no other Pod of catalyst;
 the Organizations by their label openova.io/tier, of either region (the
 birth roles org-birth-<tier> and org-birth-peer-<region>,
 templates/_config.tpl line 915). The gateway serves bao.<sovereign FQDN>
@@ -71,7 +72,7 @@ rule above covers their write of the two ConfigMaps.
 {{- define "allow.openbao.rules" }}
 {{- $both := dict "key" "io.cilium.k8s.policy.cluster" "operator" "Exists" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: notification}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}, {matchLabels: {io.kubernetes.pod.namespace: platform}}, {matchLabels: {io.kubernetes.pod.namespace: ate-system}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}, {matchLabels: {io.kubernetes.pod.namespace: ops-records}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: notification}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}, {matchLabels: {io.kubernetes.pod.namespace: platform}}, {matchLabels: {io.kubernetes.pod.namespace: ate-system}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}, {matchLabels: {io.kubernetes.pod.namespace: ops-records}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, app.kubernetes.io/name: cloud-watch}}]
     toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - fromEndpoints:
       {{- range list "external-secrets-system" "openbao" "chargeback" "gitea" "harbor" "keycloak" "powerdns" }}

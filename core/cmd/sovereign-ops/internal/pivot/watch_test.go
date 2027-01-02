@@ -30,6 +30,8 @@ type watchWorld struct {
 	// waits lets a program wait until its time has ended.
 	waits  string
 	logins int
+	// wrap puts its own programs around those of a run.
+	wrap func(deps) deps
 }
 
 // watchedWorld is the world w after its pivot and its cutover.
@@ -101,6 +103,9 @@ func (w *watchWorld) watchCtx(ctx context.Context) ([]string, error) {
 			}
 			return w.world, baoTokenFix, nil
 		}}
+	if w.wrap != nil {
+		d = w.wrap(d)
+	}
 	kv, buckets, bucket := maps.Clone(w.kv), maps.Clone(w.buckets), string(w.bucket)
 	ev, err := watch(ctx, w.cfg, d, "cloud-watch-1")
 	for path := range w.kv {
@@ -355,6 +360,47 @@ func TestAWatchPlansWithTheKeyOfToday(t *testing.T) {
 	}
 	if w.want("r1", cloudwatch.NoChange, "").WatchedSince != since {
 		t.Error("another key began another watch")
+	}
+}
+
+// A run looks at each cloud by its own time: one without a change each three
+// hours, one that differs or is not known each hour.
+func TestWhenACloudIsDue(t *testing.T) {
+	now := time.Date(2027, 1, 2, 12, 17, 0, 0, time.UTC)
+	w := watched{cloud: "r1", provider: "aws"}
+	for _, tc := range []struct {
+		result   cloudwatch.Result
+		provider string
+		ago      time.Duration
+		want     bool
+	}{
+		{cloudwatch.NoChange, "aws", 30 * time.Minute, false},
+		{cloudwatch.NoChange, "aws", 2 * time.Hour, false},
+		{cloudwatch.NoChange, "aws", cloudwatch.Every - 10*time.Minute, true},
+		{cloudwatch.Difference, "aws", 30 * time.Minute, false},
+		{cloudwatch.Difference, "aws", 55 * time.Minute, true},
+		{cloudwatch.NotKnown, "aws", 30 * time.Minute, false},
+		{cloudwatch.NotKnown, "aws", 55 * time.Minute, true},
+		{cloudwatch.NoChange, "huawei", time.Minute, true},
+		{cloudwatch.NoChange, "aws", -time.Hour, true},
+	} {
+		prev := cloudwatch.Record{Cloud: "r1", Provider: tc.provider, Result: tc.result, CheckedAt: cloudwatch.Stamp(now.Add(-tc.ago))}
+		if got := w.due(prev, now); got != tc.want {
+			t.Errorf("%s at %s, %s ago: due %t, want %t", tc.result, tc.provider, tc.ago, got, tc.want)
+		}
+	}
+
+	ww := watchedWorld(t, twoClouds(t))
+	_, err := ww.watch()
+	must(t, err)
+	before := ww.cms["catalyst/cloud-watch"][cloudwatch.First]
+	ww.secondDiffers(showOf("update", "aws_vpc.this"))
+	ww.tofuArgs = nil
+	ww.now = ww.now.Add(30*time.Minute - cloudwatch.Every) // watch adds Every
+	ev, err := ww.watch()
+	must(t, err)
+	if len(ww.tofuArgs) != 0 || len(ev) != 2 || !strings.Contains(ev[1], "not due yet") || ww.cms["catalyst/cloud-watch"][cloudwatch.First] != before {
+		t.Errorf("half an hour later: %q, %d programs", ev, len(ww.tofuArgs))
 	}
 }
 
