@@ -8,8 +8,9 @@
 #   FQDN must be a NEW incremented env (hw<NNN>.<tld>) — never reuse a failed number.
 #
 # Requires: COOK (catalyst_session cookie) OR BEARER (owner RS256 JWT) for the
-# deployments check, + HW_TFVARS (path to tofu.auto.tfvars.json with Huawei
-# AK/SK and harbor_robot_token — check 7 walks every Phase-1 image through the
+# deployments check, + HW_TFVARS (path to tofu.auto.tfvars.json with
+# harbor_robot_token; the file holds no key of the cloud (ADR-0080), so export
+# TF_VAR_huawei_access_key and TF_VAR_huawei_secret_key beside it — check 7 walks every Phase-1 image through the
 # mothership proxy with it, #6778). Check 3 calls the cloud at
 # <service>.<regions[0].cloud_region>.<cloud_api_domain> of that document
 # (scripts/cloud-api-inputs.sh): a document without both is refused, before the
@@ -104,7 +105,7 @@ elif [ -n "${HW_TFVARS:-}" ] && [ -s "${HW_TFVARS}" ]; then
   orph=$(python3 - "$HW_TFVARS" "$BASTION_EIP" "vpc.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" "$KEEP_EIPS" <<'PY' 2>/dev/null
 import sys,json,hashlib,hmac,datetime,urllib.request,ssl,os
 t=json.load(open(sys.argv[1])); bastion=sys.argv[2]; host=sys.argv[3]; kept=sorted({a.strip() for a in sys.argv[4].split(",") if a.strip()}); keep={bastion,*kept}
-ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
+ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak') or os.environ.get('TF_VAR_huawei_access_key'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk') or os.environ.get('TF_VAR_huawei_secret_key')
 proj=t.get('huawei_project_id') or t.get('project_id')
 uri=f"/v1/{proj}/publicips"
 now=datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%SZ'); ch=f"host:{host}\nx-sdk-date:{now}\n"; sh="host;x-sdk-date"
@@ -177,10 +178,10 @@ else:
   #     FQDN and NOT bastion-*. A foreign live Sovereign in the project = DO NOT FIRE.
   stem=$(printf '%s' "$FQDN" | tr '.' '-')
   foreign=$(python3 - "$HW_TFVARS" "$stem" "${PREFLIGHT_PROTECTED:-}" "ecs.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY' 2>/dev/null
-import sys,json,hashlib,hmac,datetime,urllib.request,ssl
+import sys,json,hashlib,hmac,datetime,urllib.request,ssl,os
 t=json.load(open(sys.argv[1])); stem=sys.argv[2]; host=sys.argv[4]
 prot=[p.strip() for p in sys.argv[3].split(",") if p.strip()]
-ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
+ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak') or os.environ.get('TF_VAR_huawei_access_key'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk') or os.environ.get('TF_VAR_huawei_secret_key')
 proj=t.get('huawei_project_id') or t.get('project_id')
 uri=f"/v1/{proj}/cloudservers/detail"
 now=datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%SZ'); ch=f"host:{host}\nx-sdk-date:{now}\n"; sh="host;x-sdk-date"
@@ -202,9 +203,9 @@ PY
   #     consumes 2 VPCs; the cloud's quota is 5. Require >=2 free so tofu-init
   #     never quota-reclaims a live VPC. Override quota via PREFLIGHT_VPC_QUOTA.
   vused=$(python3 - "$HW_TFVARS" "vpc.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY' 2>/dev/null
-import sys,json,hashlib,hmac,datetime,urllib.request,ssl
+import sys,json,hashlib,hmac,datetime,urllib.request,ssl,os
 t=json.load(open(sys.argv[1])); host=sys.argv[2]
-ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
+ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak') or os.environ.get('TF_VAR_huawei_access_key'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk') or os.environ.get('TF_VAR_huawei_secret_key')
 proj=t.get('huawei_project_id') or t.get('project_id')
 uri=f"/v1/{proj}/vpcs"
 now=datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%SZ'); ch=f"host:{host}\nx-sdk-date:{now}\n"; sh="host;x-sdk-date"
@@ -227,9 +228,9 @@ PY
   #     the refuse-to-fire half: require PREFLIGHT_EVS_HEADROOM (default 120)
   #     free of PREFLIGHT_EVS_QUOTA (default 400).
   eused=$(python3 - "$HW_TFVARS" "evs.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY' 2>/dev/null
-import sys,json,hashlib,hmac,datetime,urllib.request,ssl
+import sys,json,hashlib,hmac,datetime,urllib.request,ssl,os
 t=json.load(open(sys.argv[1])); host=sys.argv[2]
-ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
+ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak') or os.environ.get('TF_VAR_huawei_access_key'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk') or os.environ.get('TF_VAR_huawei_secret_key')
 proj=t.get('huawei_project_id') or t.get('project_id')
 total=0; marker=""
 for _ in range(10):
@@ -271,7 +272,7 @@ PY
 import sys,json,os,base64,hmac,hashlib,ssl,socket,urllib.request,urllib.error
 from email.utils import formatdate
 t=json.load(open(sys.argv[1]))
-ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
+ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak') or os.environ.get('TF_VAR_huawei_access_key'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk') or os.environ.get('TF_VAR_huawei_secret_key')
 host=sys.argv[2]
 stub=os.environ.get("OBS_STUB_FILE")  # test hook (#5078): canned ListAllMyBuckets XML, no network
 if stub:

@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,7 +15,8 @@ var _ providers.AccountMatcher = (*Provider)(nil)
 
 // MatchAccount implements providers.AccountMatcher. The arn of a resource names
 // the account it stands in; GetCallerIdentity, which no policy can deny, names
-// the one of the key. A state without an arn is matched by the key itself.
+// the one of the key. A state without an arn is matched by the key itself; where
+// that key is not kept, nothing tells the account (providers.ErrAccountNotRecorded).
 func (p *Provider) MatchAccount(ctx context.Context, creds providers.ProviderCreds, made providers.Made) error {
 	status, body, _, err := p.callerIdentity(ctx, creds)
 	if err != nil {
@@ -51,7 +53,11 @@ func (p *Provider) MatchAccount(ctx context.Context, creds providers.ProviderCre
 	if made.SameAccess(creds, credAccessKey) {
 		return nil
 	}
-	return &providers.FieldError{Field: credAccessKey, Message: "the installation's state names no account, and this is not the access key it was made with"}
+	other := &providers.FieldError{Field: credAccessKey, Message: "the installation's state names no account, and this is not the access key it was made with"}
+	if !made.Kept(credAccessKey) {
+		return errors.Join(other, providers.ErrAccountNotRecorded)
+	}
+	return other
 }
 
 // isAccount reports whether s is an account id: twelve digits.

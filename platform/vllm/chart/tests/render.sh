@@ -151,6 +151,9 @@ dep "${SERVE[@]}" "${OCI[@]}" "${GPU[@]}" --set model.quantization=fp8 > "$TMP/g
 dep "${SERVE[@]}" "${OCI[@]}" --set gpu.count=1 --set gpu.pool=gpu-a > "$TMP/gpu1.yaml"
 args "$TMP/gpu1.yaml" | grep -F -- '--tensor-parallel-size 1 --gpu-memory-utilization 0.9 --disable-log-requests' >/dev/null || fail "one GPU does not run at the default share 0.9: $(args "$TMP/gpu1.yaml")"
 [ "$(yq "$c.resources.limits.\"nvidia.com/gpu\"" "$TMP/gpu1.yaml")" = "1" ] || fail "gpu.count 1 does not take one GPU"
+dep "${SERVE[@]}" "${OCI[@]}" --set gpu.count=1 --set gpu.pool= > "$TMP/any.yaml"
+[ "$(yq '.spec.template.spec.nodeSelector' "$TMP/any.yaml")" = "null" ] || fail "gpu.pool \"\" still selects a node pool"
+[ "$(yq '.spec.template.spec.tolerations | length' "$TMP/any.yaml") $(yq "$c.resources.limits.\"nvidia.com/gpu\"" "$TMP/any.yaml")" = "1 1" ] || fail "gpu.pool \"\" loses the GPU or its toleration"
 
 echo "[render] Case 5: the API key is a file of the secret store, read as vLLM's config file; its logger stays quiet"
 render "${HF[@]}" "${KEY[@]}" --set hubToken.secretProviderClass=vllm-hub-token > "$TMP/key.yaml"

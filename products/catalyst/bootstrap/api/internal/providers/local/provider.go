@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -353,7 +354,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		ProviderPurge: map[string][]string{},
 	}
 
-	// Step 1: tofu destroy.
+	// Step 1: tofu destroy, with all that the wipe was given: no file holds a key.
 	events := make(chan provisioner.Event, 32)
 	done := make(chan struct{})
 	go func() {
@@ -367,7 +368,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		DeploymentID:  spec.DeploymentID,
 		SovereignFQDN: spec.SovereignFQDN,
 		Recorded:      &spec.Recorded,
-		Credentials:   map[string]string{credRunnerSocket: spec.Creds.Get(credRunnerSocket)},
+		Credentials:   maps.Clone(spec.Creds.Raw),
 	}, events)
 	close(events)
 	<-done
@@ -381,7 +382,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	if err != nil {
 		out.Errors = append(out.Errors, "sweep and verification not run: "+err.Error())
 		out.NotEmpty = true
-		out.KindsNotRead = append(leftovers{}.kinds(), "images")
+		out.KindsNotRead = leftovers{}.kinds()
 		out.WipedAt = time.Now().UTC()
 		return out, nil
 	}
@@ -405,9 +406,11 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 
 	// Step 3: the verification.
 	left, err = e.leftovers(ctx, prefix)
-	out.KindsRead, out.KindsNotRead = leftovers{}.kinds(), []string{"images"}
+	// The node image is no object of a deployment: every Sovereign of the driver
+	// uses the same one, and the module keeps it on purpose (keep_locally).
+	out.KindsRead = leftovers{}.kinds()
 	if err != nil {
-		out.KindsRead, out.KindsNotRead = nil, append(leftovers{}.kinds(), "images")
+		out.KindsRead, out.KindsNotRead = nil, leftovers{}.kinds()
 		out.Errors = append(out.Errors, "verify the wipe of "+prefix+": "+err.Error())
 	} else if left.count() == 0 {
 		out.VerifiedZeroOrphans = true

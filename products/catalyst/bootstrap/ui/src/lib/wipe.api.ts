@@ -42,6 +42,45 @@ export interface DeploymentCloud {
 /** The interval between two reads of the deployment while its wipe runs. */
 export const WIPE_POLL_MS = 3000
 
+/**
+ * The sentence of a wipe or a delete that was refused, whole: the server puts
+ * the one step that is left at its beginning and the reasons after it. A wipe
+ * answers with message, a record-only delete with note; anything else is shown
+ * as it came, and only such a text is cut.
+ */
+export function refusalText(status: number, text: string): string {
+  try {
+    const { note, message } = JSON.parse(text) as { note?: unknown; message?: unknown }
+    if (typeof note === 'string' && note) return `${status < 500 ? 'Nothing was removed' : 'The removal is not complete'} (HTTP ${status}): ${note}`
+    if (typeof message === 'string' && message) return `HTTP ${status}: ${message}`
+  } catch {
+    // Not JSON: a plain-text refusal.
+  }
+  return `HTTP ${status}: ${text.slice(0, 2000)}`
+}
+
+/** Whether the answer names the closing of the record as the step that is left (providergroup.CloseByHand). */
+export function namesClosing(deploymentId: string, text: string): boolean {
+  return text.includes(`DELETE /api/v1/deployments/${deploymentId} `)
+}
+
+/**
+ * Closes the record alone: DELETE /api/v1/deployments/{id}, confirmed with the
+ * installation's domain. Nothing is removed at the cloud, and text says what
+ * the server did or why it did not.
+ */
+export async function closeRecord(deploymentId: string, confirmed: string): Promise<{ closed: boolean; text: string }> {
+  const res = await fetch(`${API_BASE}/v1/deployments/${encodeURIComponent(deploymentId)}`, {
+    method: 'DELETE',
+    headers: { Accept: 'application/json', 'X-Confirm-Sovereign-FQDN': confirmed.trim() },
+    credentials: 'include',
+  })
+  const text = await res.text()
+  if (!res.ok) return { closed: false, text: refusalText(res.status, text) }
+  const { note } = JSON.parse(text) as { note?: string }
+  return { closed: true, text: note ? `The record is closed: ${note}` : 'The record is closed.' }
+}
+
 /** GET /api/v1/deployments/{id}; an answer that is not 200 is thrown. */
 async function readDeployment(deploymentId: string): Promise<Record<string, unknown>> {
   const res = await fetch(`${API_BASE}/v1/deployments/${encodeURIComponent(deploymentId)}`, {

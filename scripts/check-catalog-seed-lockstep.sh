@@ -76,6 +76,10 @@
 # the version as it stands. Every other missing tag still fails. The flag is
 # refused on any event other than pull_request: on main and in the release's
 # hard gate every pin must already be published.
+#
+# The one other exception is a chart that another repository builds (SVC-370):
+# a missing tag whose chart and version platform/_catalog/external.yaml
+# registers is reported as GHCR WAIT, because the next release cut copies it.
 
 set -euo pipefail
 
@@ -85,6 +89,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CHART_SEED="${REPO_ROOT}/products/catalyst/chart/templates/catalog-seed/blueprints.yaml"
 PLATFORM_DIR="${REPO_ROOT}/platform"
 UNPUBLISHED_REGISTER="${REPO_ROOT}/scripts/expected-unpublished-catalog-seed-pins.yaml"
+EXTERNAL_REGISTER="${REPO_ROOT}/platform/_catalog/external.yaml"
 
 CHECK_GHCR=""
 GHCR_ORG="openova-io"
@@ -385,6 +390,20 @@ if [ -n "${CHECK_GHCR}" ]; then
     esac
   done
 
+  # The charts that another repository builds (SVC-370), as `repository|version`. The release cut
+  # copies a registered chart to ghcr.io/<org>, so until the next cut its pin resolves to nothing:
+  # the pin waits for that cut and is no defect. The parser is judged against the number of entries,
+  # as the one above; without the file there is no entry.
+  external=""
+  if [ -f "${EXTERNAL_REGISTER}" ]; then
+    external_rows="$(yq eval '.entries | select(tag == "!!seq") | length' "${EXTERNAL_REGISTER}" 2>/dev/null || true)"
+    external="$(yq eval '.entries[] | .repository + "|" + .version' "${EXTERNAL_REGISTER}" 2>/dev/null || true)"
+    if [ "$(printf '%s\n' "$external" | grep -c . || true)" != "${external_rows}" ]; then
+      echo "ERROR: parsed $(printf '%s\n' "$external" | grep -c . || true) of the '${external_rows}' entries of ${EXTERNAL_REGISTER#${REPO_ROOT}/} — yq cannot read the register of the charts that another repository builds." >&2
+      exit 2
+    fi
+  fi
+
   # Rendered seed rows, as `name|visibility|source.chart|source.version`.
   # Parsed with awk, not yq: `yq eval-all 'select(.kind == "Blueprint")'` over
   # this ~6000-line/80-document stream takes ~3 minutes. See the header of
@@ -397,6 +416,7 @@ if [ -n "${CHECK_GHCR}" ]; then
   ghcr_ok=0
   ghcr_unmeasured=0
   ghcr_this_merge=0
+  ghcr_wait=0
   seen_charts=""
   TAGCACHE="$TMP/tagcache"
   mkdir -p "$TAGCACHE"
@@ -509,6 +529,9 @@ if [ -n "${CHECK_GHCR}" ]; then
     if [ "$published" -eq 1 ]; then
       ghcr_ok=$((ghcr_ok + 1))
       echo "  GHCR OK   ${bp_name}: ${src_chart}:${src_ver}"
+    elif sed 's#^.*/##' <<<"$external" | grep -qxF -- "${src_chart}|${src_ver}"; then
+      echo "  GHCR WAIT ${bp_name}: ${src_chart}:${src_ver} — registered in platform/_catalog/external.yaml, the next release cut copies it"
+      ghcr_wait=$((ghcr_wait + 1))
     elif [ -n "${PR_BASE_SHA}" ] && published_by_this_merge "$src_chart" "$src_ver"; then
       echo "  GHCR NEW  ${bp_name}: ${src_chart}:${src_ver} — not on ghcr.io/${GHCR_ORG} yet, published by this merge: ${reason}"
       ghcr_this_merge=$((ghcr_this_merge + 1))
@@ -559,7 +582,11 @@ if [ -n "${CHECK_GHCR}" ]; then
   if [ -n "${PR_BASE_SHA}" ]; then
     this_merge_note=" ${ghcr_this_merge} published by this merge (base ${PR_BASE_SHA});"
   fi
-  echo "GHCR-checked ${ghcr_checked} seed pin(s) (${ghcr_ok} resolved); ${ghcr_waived} declared known-gap(s);${this_merge_note} ${ghcr_fail} failure(s); ${ghcr_unmeasured} not measured."
+  wait_note=""
+  if [ "$ghcr_wait" -gt 0 ]; then
+    wait_note=" ${ghcr_wait} waiting for the next release cut;"
+  fi
+  echo "GHCR-checked ${ghcr_checked} seed pin(s) (${ghcr_ok} resolved); ${ghcr_waived} declared known-gap(s);${this_merge_note}${wait_note} ${ghcr_fail} failure(s); ${ghcr_unmeasured} not measured."
   if [ "$ghcr_fail" -gt 0 ]; then
     echo
     echo "FAIL: ${ghcr_fail} catalog-seed pin(s) reference a chart version that does NOT"
@@ -589,11 +616,14 @@ if [ -n "${CHECK_GHCR}" ]; then
     echo "This is not a verdict on those pins; run the check again."
     exit 2
   fi
+  except=""
   if [ "$ghcr_this_merge" -gt 0 ]; then
-    echo "PASS: every catalog-seed delivery pin resolves to a published GHCR tag, except ${ghcr_this_merge} that the release of this pull request's merge publishes."
-  else
-    echo "PASS: every catalog-seed delivery pin resolves to a published GHCR tag."
+    except=", except ${ghcr_this_merge} that the release of this pull request's merge publishes"
   fi
+  if [ "$ghcr_wait" -gt 0 ]; then
+    except="${except:+${except} and}${except:-, except} ${ghcr_wait} that the next release cut copies"
+  fi
+  echo "PASS: every catalog-seed delivery pin resolves to a published GHCR tag${except}."
 fi
 
 if [ "$fail" -ne 0 ]; then

@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
-// ConfirmFQDNHeader is the request header that confirms the wipe of a
-// Sovereign that has been handed over. Its value is the Sovereign's FQDN.
-const ConfirmFQDNHeader = "X-Confirm-Sovereign-FQDN"
+// ConfirmFQDNHeader is providergroup.ConfirmFQDNHeader.
+const ConfirmFQDNHeader = providergroup.ConfirmFQDNHeader
 
 // ErrConfirmFQDNRequired is the "error" value of the 412 answer.
 const ErrConfirmFQDNRequired = "confirm-fqdn-required"

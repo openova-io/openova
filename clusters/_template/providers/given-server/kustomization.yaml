@@ -1,7 +1,8 @@
 # The overlay of the provider pack given-server. The Flux Kustomization
 # provider-pack (clusters/_template/root/base-primary/provider-pack.yaml)
 # applies this folder: the storage driver of the pack and its class, slot 55f
-# (bp-lvm-localpv). A bootstrap-kit entry is the release part of a slot file
+# (bp-lvm-localpv), and the pack's values document for a shared slot, under
+# values/, which the slot reads through an optional valuesFrom. A bootstrap-kit entry is the release part of a slot file
 # of the shared kit, named where it lies, and builds because Flux builds with
 # the load option LoadRestrictionsNone; its source part is listed by sources/,
 # never by the shared kit, so no cloud's render holds anything of it. The
@@ -13,3 +14,4 @@ kind: Kustomization
 resources:
   - sources
   - ../../bootstrap-kit/55f-bp-lvm-localpv.yaml
+  - values/provider-values-bp-system-upgrade-controller.yaml

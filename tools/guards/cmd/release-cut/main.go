@@ -98,6 +98,8 @@
 //
 // refuses an image of ours that a chart of products/ names and no workflow here builds, unless by the
 // digest that product-images.txt lists; -sign, of a cut that is no dry run, signs them (productimages.go).
+// So it does with the charts of platform/_catalog/external.yaml, which another repository builds, and
+// their images; -sign first copies such a chart to our registry when it is not there (external.go).
 //
 //	cd tools/guards && go run ./cmd/release-cut image-paths [-repo <dir>] [-commit <commit>]
 //

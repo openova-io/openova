@@ -2,7 +2,7 @@ package huawei
 
 import (
 	"context"
-	"errors"
+	"fmt"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
@@ -15,7 +15,7 @@ var _ providers.AccountMatcher = (*Provider)(nil)
 func (p *Provider) MatchAccount(ctx context.Context, creds providers.ProviderCreds, made providers.Made) error {
 	const project = "project_id"
 	if made.Access[project] == "" {
-		return errors.New("the installation's work folder does not name the project it was made in")
+		return fmt.Errorf("the installation's work folder does not name the project it was made in: %w", providers.ErrAccountNotRecorded)
 	}
 	if !made.SameAccess(creds, project) {
 		return &providers.FieldError{Field: project, Message: "this is another project than the one the installation was made in"}
