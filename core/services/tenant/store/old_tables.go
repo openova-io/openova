@@ -95,11 +95,9 @@ func (o oldTables) refusing(ctx context.Context, q query) (n int, err error) {
 
 var errNoOldTables = errors.New("store: the document database does not list the tables of the organizations and the members")
 
-// movingLock is the key of the advisory lock that a move holds alone while it
+// moving is the name of the advisory lock that a move holds alone while it
 // copies. Each write on the documents shares it until its transaction ends.
-func (o oldTables) movingLock() string {
-	return `hashtextextended(` + pq.QuoteLiteral("organizations are moving "+o.schema) + `, 0)`
-}
+func (o oldTables) moving() string { return "organizations are moving " + o.schema }
 
 // gate lets a write ask, from the commit of tx on, whether a move runs, and be
 // refused at once when one does. It never waits for the move: a write that waits
@@ -109,7 +107,7 @@ func (o oldTables) movingLock() string {
 // The gate may stay when a move is taken back. The lock ends with the session
 // that holds it, so also a move that is killed leaves the documents open.
 func (o oldTables) gate(ctx context.Context, tx *sql.Tx) error {
-	return o.trigger(ctx, tx, gateTrigger, `IF NOT pg_try_advisory_xact_lock_shared(`+o.movingLock()+`) THEN
+	return o.trigger(ctx, tx, gateTrigger, `IF NOT pg_try_advisory_xact_lock_shared(hashtextextended(`+pq.QuoteLiteral(o.moving())+`, 0)) THEN
 			RAISE EXCEPTION USING MESSAGE = `+pq.QuoteLiteral(beingMoved)+`; END IF;
 		RETURN NULL;`)
 }

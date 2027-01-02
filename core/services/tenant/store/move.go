@@ -190,7 +190,7 @@ func (m Move) closed(ctx context.Context, old *sql.DB) (bool, error) {
 	if err != nil || len(tables.both()) == 0 {
 		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(`+tables.movingLock()+`)`); err != nil {
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, tables.moving()); err != nil {
 		return false, fmt.Errorf("store: wait for the end of a move: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `LOCK TABLE `+strings.Join(tables.both(), ", ")+` IN SHARE ROW EXCLUSIVE MODE`); err != nil {
@@ -311,7 +311,7 @@ func (m Move) move(ctx context.Context, old *sql.DB, report *RehearsalReport) er
 	if err != nil {
 		return err
 	}
-	if _, err := refusal.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+tables.movingLock()+`)`); err != nil {
+	if _, err := refusal.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, tables.moving()); err != nil {
 		return fmt.Errorf("store: wait for the writes on the old tables: %w", err)
 	}
 
