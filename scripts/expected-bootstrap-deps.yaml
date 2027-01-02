@@ -418,7 +418,10 @@ slots:
     # (placement.yaml) — the generator adds the bp-rtz-vcluster runtime edge
     # (the vc-rtz Secret doesn't exist until that HR is Ready). Same pattern as
     # loki/mimir/tempo declaring bp-mgmt-vcluster.
-    depends_on: [bp-flux, bp-cert-manager, storage-ready]
+    # bp-external-secrets, bp-openbao: the chart renders the SecretStore, PushSecrets
+    # and ExternalSecrets of the key of each bucket, and the store trusts the
+    # listener CA of OpenBao. No cycle: neither waits for an object store.
+    depends_on: [bp-flux, bp-cert-manager, storage-ready, bp-external-secrets, bp-openbao]
     wave: W2.K1
   - slot: 19
     name: bp-harbor
@@ -935,6 +938,21 @@ slots:
       - bp-reflector
       - bp-catalyst-platform
       - bp-secrets-store-csi
+    wave: present
+
+  # ---- Slot 13g — bp-notification (ADR-0044, SVC-677), the notification
+  # service. Its own CNPG (bp-cnpg, and bp-reflector for the archive's key),
+  # its keys and database login from OpenBao through the CSI driver, and its
+  # CiliumNetworkPolicy. Not bp-catalyst-platform: in the mode `parent` the
+  # first sign-in code of the console goes through this service.
+  - slot: "13g"
+    name: bp-notification
+    depends_on:
+      - bp-reflector
+      - bp-cnpg
+      - bp-openbao
+      - bp-secrets-store-csi
+      - bp-cilium
     wave: present
 
   # ---- Slot 62 — bp-continuum (ADR-0015 D8 topology transitions).

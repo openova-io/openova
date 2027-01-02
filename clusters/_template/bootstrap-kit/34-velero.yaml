@@ -161,6 +161,33 @@ spec:
       name: object-storage
       valuesKey: s3-secret-key
       targetPath: objectStorage.s3.secretKey
+    # Where the platform's object store is the kit's own (slot 18), the bucket and the key of
+    # this purpose: ../bootstrap-secrets/object-storage-purposes.yaml.
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: CLUSTER_BACKUPS_BUCKET
+      targetPath: velero.configuration.backupStorageLocation[0].bucket
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: CLUSTER_BACKUPS_SECRET
+      targetPath: velero.configuration.backupStorageLocation[0].credential.name
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: CLUSTER_BACKUPS_SECRET
+      targetPath: velero.credentials.existingSecret
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: CLUSTER_BACKUPS_SECRET
+      targetPath: objectStorage.credentialsSecretName
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: SECRETS_ARE_MADE
+      targetPath: objectStorage.useExistingSecret
+      optional: true
     # The request checksum of the cloud's object store (see the head of this
     # file): the kit key as the ConfigMap holds it. Flux sets it with Helm's
     # --set parser into the location that spec.values below defines, so an

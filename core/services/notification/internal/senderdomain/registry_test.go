@@ -346,6 +346,81 @@ func TestTheEnvironmentsDomainsAreNobodys(t *testing.T) {
 	f.want(f.later(stall), "taken found found")
 }
 
+// A domain a product has proven and sends from becomes one of the environment's
+// own. However the two are written and whichever lies below the other: the
+// product sends nothing more from it, reads why before any check, and gets no
+// further key; it can still give the domain back. Where the environment gives
+// the domain up, the product sends from it again.
+func TestAProvenDomainTheEnvironmentTakes(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ proven, reserved string }{
+		{"mail.example.com", "mail.example.com"},
+		{"mail.example.com", "example.com"},
+		{"example.com", "pool.example.com"},
+		{"Mail.Example.com.", "mail.EXAMPLE.com"},
+		{"mail.example.com", " example.com. "},
+		{"mail.xn--bcher-kva.example", "XN--BCHER-KVA.example"},
+	} {
+		t.Run(tc.proven+" under "+tc.reserved, func(t *testing.T) {
+			f := newFixture(t)
+			named := f.put(stall, tc.proven)
+			f.zone.publish(named)
+			if s := f.later(stall); s.State != Verified || s.Reserved {
+				t.Fatalf("not proven: %+v", s)
+			}
+			f.sends(stall, named.Domain)
+
+			f.Registry = f.registry("cloud.example.org", tc.reserved)
+			f.sends(stall, "")
+			s, err := f.Get(ctx, stall)
+			if err != nil || s.State != Taken || !s.Reserved {
+				t.Errorf("before a check: %+v, %v", s, err)
+			}
+			if s := f.later(stall); s.State != Taken || !s.Reserved {
+				t.Errorf("after a check: %+v", s)
+			}
+			// The check wrote it down: a replica that holds the former list still
+			// does not sign with the domain either.
+			if g, err := f.of(ctx, stall.ID, stall.Account); err != nil || g.state != Taken {
+				t.Errorf("the row after a check: %s, %v", g.state, err)
+			}
+			f.clock.add(KeyPause)
+			if _, err := f.NewKey(ctx, stall); !errors.Is(err, ErrReserved) {
+				t.Errorf("the next key: %v", err)
+			}
+			if _, err := f.Put(ctx, stall, tc.proven); !errors.Is(err, ErrReserved) {
+				t.Errorf("named again: %v", err)
+			}
+			f.sends(stall, "")
+
+			f.Registry = f.registry("cloud.example.org", "")
+			if s := f.later(stall); s.State != Verified || s.Reserved {
+				t.Errorf("given up: %+v", s)
+			}
+			f.sends(stall, named.Domain)
+
+			f.Registry = f.registry(tc.reserved)
+			if err := f.Remove(ctx, stall); err != nil {
+				t.Errorf("remove: %v", err)
+			}
+			if _, err := f.Get(ctx, stall); !errors.Is(err, ErrNotFound) {
+				t.Errorf("removed: %v", err)
+			}
+		})
+	}
+}
+
+// Taken by another product is not taken by the environment: the two read apart.
+func TestTakenByAnotherProductIsNotReserved(t *testing.T) {
+	f := newFixture(t)
+	f.zone.publish(f.put(shop, "mail.example.com"))
+	f.later(shop)
+	f.zone.publish(f.put(stall, "mail.example.com"))
+	if s := f.later(stall); s.State != Taken || s.Reserved {
+		t.Errorf("%+v", s)
+	}
+}
+
 func TestADomainOutlivesADNSFailureForADay(t *testing.T) {
 	f := newFixture(t)
 	f.zone.publish(f.put(shop, "mail.example.com"))

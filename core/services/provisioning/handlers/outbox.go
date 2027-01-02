@@ -30,11 +30,13 @@ package handlers
 //     answer to it waits any more (consume), so the broker delivers it again;
 //   - the start of a process (RunOutbox);
 //   - a notice of Handler.Wake: the broker's or the store's connection is back;
-//   - the next event this process sends after one was refused: the broker takes
-//     events again (sentAgain);
-//   - the refusal itself: it asks for one more look outboxRetry later
-//     (tryAgainLater). A broker can refuse and take events again while its
-//     connection stays, and then nobody gives a notice.
+//   - the next event of the same Organization (record);
+//   - the refusal itself: it sets a pause that grows with each one, and RunOutbox
+//     tries again after it (outbox_pause.go). A broker can refuse and take events
+//     again while its connection stays, and then nobody gives a notice.
+//
+// An outbox that could not be read is read again in the same way (tryAgainLater),
+// and when the next event leaves (sentAgain).
 
 import (
 	"cmp"
@@ -62,21 +64,48 @@ type outboxStore interface {
 	FinishOutgoing(ctx context.Context, id, outcome string) error
 	MarkWaiting(ctx context.Context) error
 	ForgetOutgoing(ctx context.Context, before time.Time) (int64, error)
+	PauseOf(ctx context.Context, organization string) (*store.Pause, error)
+	KeepPause(ctx context.Context, p store.Pause) error
+	EndPause(ctx context.Context, organization string) error
+	OldestWaiting(ctx context.Context) (time.Time, error)
 }
 
-// Wake asks RunOutbox to look at the outbox. It holds one notice: a notice that
-// comes while a look is under way is answered by one more look. The zero value
-// takes no notice.
-type Wake chan struct{}
+// Wake asks RunOutbox to look at the outbox. It holds one notice, the widest of
+// those that came: a notice that comes while a look is under way is answered by
+// one more look. The zero value takes no notice.
+type Wake chan reach
+
+// reach is what a notice asks for.
+type reach int
+
+const (
+	endedPauses reach = iota // the Organizations whose pause has ended
+	dueEvents                // every Organization whose events are not paused
+	everyEvent               // every Organization
+)
 
 // NewWake returns a Wake that holds a notice until RunOutbox takes it.
 func NewWake() Wake { return make(Wake, 1) }
 
-// Notice never waits.
-func (w Wake) Notice() {
-	select {
-	case w <- struct{}{}:
-	default:
+// Notice says that the broker or the store is back: every waiting event is tried
+// now, whatever pause it has. It never waits.
+func (w Wake) Notice() { w.ask(everyEvent) }
+
+func (w Wake) look()   { w.ask(dueEvents) }
+func (w Wake) paused() { w.ask(endedPauses) }
+
+func (w Wake) ask(r reach) {
+	for w != nil {
+		select {
+		case w <- r:
+			return
+		default:
+		}
+		select {
+		case held := <-w:
+			r = max(r, held)
+		default:
+		}
 	}
 }
 
@@ -138,9 +167,6 @@ const (
 	storeTimeout   = 10 * time.Second
 	// outboxSenders is how many Organizations are served at the same time.
 	outboxSenders = 8
-	// outboxRetry is the pause after a refusal. An event leaves within one minute
-	// of the broker taking events again: this pause, and the look that follows.
-	outboxRetry = 30 * time.Second
 )
 
 // ending says what an event tells: the end of a Job, the end of a provision, or
@@ -239,7 +265,7 @@ func (h *Handler) record(ctx context.Context, event *events.Event, tells []endin
 		return fmt.Errorf("%s of %s is not kept: %w", event.Type, event.TenantID, err)
 	}
 	if h.unkept.any() {
-		h.Wake.Notice() // the store takes rows again
+		h.Wake.look() // the store takes rows again
 	}
 	if err := h.sendOrganization(ctx, event.TenantID); err != nil {
 		slog.Warn("an event has not left yet; it is kept and sent again", "type", event.Type,
@@ -254,7 +280,7 @@ func (h *Handler) record(ctx context.Context, event *events.Event, tells []endin
 // one is given here: the store may have come back since the refusal.
 func (h *Handler) persist(what string, keep func() error) {
 	if !h.keep(keeping{what, keep}) {
-		h.Wake.Notice()
+		h.Wake.look()
 	}
 }
 
@@ -271,16 +297,37 @@ func (h *Handler) keep(k keeping) bool {
 // sendOrganization writes the ends the waiting events of one Organization tell,
 // then sends the events in their order and stops at the first that does not
 // leave. nil: none waits.
-func (h *Handler) sendOrganization(ctx context.Context, organization string) (err error) {
-	defer func() {
-		if err != nil {
-			h.held.Store(true)
-			h.tryAgainLater()
-		}
-	}()
+func (h *Handler) sendOrganization(ctx context.Context, organization string) error {
+	return h.sendInOrder(ctx, organization, false)
+}
+
+// sendInOrder is sendOrganization, which a patient caller does only when the
+// pause after the last refusal has passed. Before that it writes the ends, sends
+// nothing and answers pausedError.
+func (h *Handler) sendInOrder(ctx context.Context, organization string, patient bool) (err error) {
 	lock, _ := h.sending.LoadOrStore(organization, &sync.Mutex{})
 	lock.(*sync.Mutex).Lock()
 	defer lock.(*sync.Mutex).Unlock()
+	var event string // the one that is tried
+	var pause *store.Pause
+	defer func() {
+		if errors.As(err, new(pausedError)) {
+			return
+		}
+		if err != nil {
+			h.held.Store(true)
+			err = fmt.Errorf("%w; the next try is in %s", err, h.refused(ctx, organization, event, pause).Round(time.Millisecond))
+			return
+		}
+		h.pauses.forget(organization)
+		if pause != nil {
+			ctx, cancel := context.WithTimeout(ctx, pauseTimeout)
+			defer cancel()
+			if err := h.outbox().EndPause(ctx, organization); err != nil {
+				slog.Warn("the pause of an event that has left stays; it holds nothing up", "tenant_id", organization, "error", err)
+			}
+		}
+	}()
 
 	listCtx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
@@ -288,9 +335,14 @@ func (h *Handler) sendOrganization(ctx context.Context, organization string) (er
 		return err
 	}
 	rows, err := h.outbox().WaitingOutgoing(listCtx, organization)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	stored, err := h.outbox().PauseOf(listCtx, organization)
 	if err != nil {
 		return err
 	}
+	pause = h.pauses.newest(organization, stored)
 	told := rows[:0]
 	for _, row := range rows {
 		news, err := h.writeEnd(listCtx, &row)
@@ -298,13 +350,22 @@ func (h *Handler) sendOrganization(ctx context.Context, organization string) (er
 			err = h.outbox().FinishOutgoing(listCtx, row.ID, store.OutgoingWithdrawn)
 		}
 		if err != nil {
+			event = row.ID
 			return fmt.Errorf("event %s: %w", row.ID, err)
 		}
 		if news {
 			told = append(told, row)
 		}
 	}
+	if len(told) == 0 {
+		return nil
+	}
+	if left := h.pausedFor(pause, told[0].ID); patient && left > 0 {
+		h.pauses.begin(*pause, left, h.Wake.paused)
+		return pausedError{left}
+	}
 	for i := range told {
+		event = told[i].ID
 		if err := h.send(ctx, &told[i]); err != nil {
 			return fmt.Errorf("event %s: %w", told[i].ID, err)
 		}
@@ -332,22 +393,22 @@ func (h *Handler) send(ctx context.Context, row *store.Outgoing) error {
 	return nil
 }
 
-// sentAgain gives a notice when an event has left after another one did not.
-// Each notice is paid for by a row that is finished, so an event that is refused
-// for ever cannot keep RunOutbox busy.
+// sentAgain asks for a look when an event has left after another one did not, or
+// after the outbox could not be read. A refused event keeps its pause: one that
+// is refused for ever is not tried each time another one leaves.
 func (h *Handler) sentAgain() {
 	if h.held.CompareAndSwap(true, false) {
-		h.Wake.Notice()
+		h.Wake.look()
 	}
 }
 
-// tryAgainLater asks for one look after a pause. However many events are refused
-// meanwhile, one look is on its way; while nothing is refused, none is.
+// tryAgainLater asks for one look after a pause, when the store did not answer.
+// However often it is asked meanwhile, one look is on its way.
 func (h *Handler) tryAgainLater() {
 	if h.retrying.CompareAndSwap(false, true) {
-		time.AfterFunc(cmp.Or(h.retryAfter, outboxRetry), func() {
+		time.AfterFunc(h.pauseAfter(int(h.unread.Add(1))), func() {
 			h.retrying.Store(false)
-			h.Wake.Notice()
+			h.Wake.look()
 		})
 	}
 }
@@ -394,26 +455,33 @@ func (h *Handler) writeEnd(ctx context.Context, row *store.Outgoing) (bool, erro
 }
 
 // RunOutbox sends what waits in the outbox, at once and then at every notice of
-// Wake, until ctx ends. The first look finds what an earlier process left. What
-// is finished long ago is removed beside it (forgetDaily).
+// Wake, until ctx ends. The first look finds what an earlier process left, and
+// keeps to the pauses it left. What is finished long ago is removed beside it
+// (forgetDaily).
 func (h *Handler) RunOutbox(ctx context.Context) {
 	h.forgetDaily(ctx, cmp.Or(h.forgetAfter, forgetFirst))
-	for {
+	for asked := dueEvents; ; {
 		for _, k := range h.unkept.take() {
 			h.keep(k)
 		}
 		h.unkept.tried()
-		h.sendWaiting(ctx)
+		if asked == endedPauses {
+			h.sendEach(ctx, h.pauses.takeEnded(), true)
+		} else {
+			h.sendAll(ctx, asked == dueEvents)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-h.Wake:
+		case asked = <-h.Wake:
 		}
 	}
 }
 
-// sendWaiting goes once through every Organization with a waiting event.
-func (h *Handler) sendWaiting(ctx context.Context) {
+// sendWaiting tries every Organization with a waiting event once.
+func (h *Handler) sendWaiting(ctx context.Context) { h.sendAll(ctx, false) }
+
+func (h *Handler) sendAll(ctx context.Context, patient bool) {
 	listCtx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
 	err := h.markEarlier(listCtx)
@@ -427,6 +495,13 @@ func (h *Handler) sendWaiting(ctx context.Context) {
 		slog.Error("the outbox cannot be read; it is read again later", "error", err)
 		return
 	}
+	if !h.unkept.any() {
+		h.unread.Store(0)
+	}
+	h.sendEach(ctx, waiting, patient)
+}
+
+func (h *Handler) sendEach(ctx context.Context, waiting []string, patient bool) {
 	var all sync.WaitGroup
 	free := make(chan struct{}, outboxSenders)
 	for _, organization := range waiting {
@@ -434,7 +509,7 @@ func (h *Handler) sendWaiting(ctx context.Context) {
 		all.Add(1)
 		go func() {
 			defer func() { <-free; all.Done() }()
-			if err := h.sendOrganization(ctx, organization); err != nil {
+			if err := h.sendInOrder(ctx, organization, patient); err != nil && !errors.As(err, new(pausedError)) {
 				slog.Warn("events of an Organization wait for the broker", "tenant_id", organization, "error", err)
 			}
 		}()

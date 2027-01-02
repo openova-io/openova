@@ -1,6 +1,6 @@
 # The worked example of the design: one vCenter provider, its network and
 # storage maps, a warm plan of two machines and one run of it. Every object
-# must pass the generated definitions in chart/crds (crd_validation_test.go).
+# must pass the generated definitions in platform/vm-migration-kinds/chart/crds (crd_validation_test.go).
 apiVersion: migration.openova.io/v1alpha1
 kind: SourceProvider
 metadata:

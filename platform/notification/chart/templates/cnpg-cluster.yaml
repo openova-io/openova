@@ -9,9 +9,10 @@ superuser login over the network: the binder runs as the superuser inside
 the primary instance (local socket).
 
 helm.sh/resource-policy keep: an uninstall never drops the notices.
-Always rendered: a cluster that does not serve CloudNativePG's API is
+Rendered with the service: a cluster that does not serve CloudNativePG's API is
 refused (notification.validate), since the service has no other store.
 */ -}}
+{{- if include "notification.installed" . }}
 {{- $c := .Values.cnpg.cluster }}
 {{- $instances := int ($c.instances | default 1) }}
 {{- $db := .Values.cnpg.database }}
@@ -72,4 +73,5 @@ spec:
 {{- with include "notification.cnpgBackupSchedule" $backup }}
 ---
 {{ . }}
+{{- end }}
 {{- end }}

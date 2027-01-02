@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"regexp"
 	"slices"
@@ -18,11 +19,20 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/outbound"
 )
 
+// dialTimeout is the time a server has to answer. One that gives no answer is
+// given up after exactly this time, however it kept silent. Shorter in tests.
+var dialTimeout = 30 * time.Second
+
+// noAnswer is what a person reads about a server that gives no answer. A closed
+// port, a machine that is silent and a port on which no SSH service answers read
+// the same: what to look at is the same.
+const noAnswer = "the server does not answer: check that it is switched on, that the address and the port are right, that its SSH service listens on that port, and that its firewall and its network let this installation in"
+
 const (
-	dialTimeout = 30 * time.Second
 	// maxOutput bounds what is kept of a command's output.
 	maxOutput = 1 << 20
 	// programOnMachine is where the node content puts the first-boot program,
@@ -61,13 +71,19 @@ type machine struct {
 // look come through here. outbound checks the address that is dialled. Only the
 // pinned host key is trusted.
 func dial(ctx context.Context, l login) (*machine, error) {
-	d := outbound.Dialer(net.Dialer{Timeout: dialTimeout, KeepAliveConfig: keepAlive})
+	end := time.Now().Add(dialTimeout)
+	d := outbound.Dialer(net.Dialer{Deadline: end, KeepAliveConfig: keepAlive})
 	conn, err := d.DialContext(ctx, "tcp", l.addr)
-	if err != nil {
+	switch {
+	case errors.Is(err, outbound.ErrUnknown):
 		return nil, fmt.Errorf("the server was not reached: %w", err)
+	case err != nil:
+		// Also an address of this installation, which outbound refused: neither
+		// the words nor the time may tell that one stands there. The log says it.
+		return nil, silent(ctx, end, err)
 	}
 	unhook := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	_ = conn.SetDeadline(time.Now().Add(dialTimeout))
+	_ = conn.SetDeadline(end)
 	offered := ""
 	c, chans, reqs, err := ssh.NewClientConn(conn, l.addr, &ssh.ClientConfig{
 		User:    l.user,
@@ -94,7 +110,12 @@ func dial(ctx context.Context, l login) (*machine, error) {
 		case strings.Contains(err.Error(), "unable to authenticate"):
 			return nil, fmt.Errorf("%w of the user %q at %s", errRefusedKey, l.user, l.addr)
 		}
-		return nil, fmt.Errorf("the SSH session to %s did not open: %w", l.addr, err)
+		// A server that showed its key, or whose SSH shares no algorithm with
+		// this program, did answer.
+		if _, spoke := errors.AsType[*ssh.AlgorithmNegotiationError](err); spoke || offered != "" {
+			return nil, fmt.Errorf("the SSH session to %s did not open: %w", l.addr, err)
+		}
+		return nil, silent(ctx, end, err)
 	}
 	_ = conn.SetDeadline(time.Time{})
 	m := &machine{c: ssh.NewClient(c, chans, reqs), stop: unhook}
@@ -102,6 +123,20 @@ func dial(ctx context.Context, l login) (*machine, error) {
 		m.sudo = "sudo -n "
 	}
 	return m, nil
+}
+
+// silent is the end of a try that got no answer. It waits until end, so the time
+// it takes tells no more than the sentence does.
+func silent(ctx context.Context, end time.Time, cause error) error {
+	t := time.NewTimer(time.Until(end))
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+	}
+	slog.Warn("given-server: the server does not answer", "err", cause)
+	return &providers.NoAnswer{Text: noAnswer, Cause: cause}
 }
 
 func (m *machine) close() {

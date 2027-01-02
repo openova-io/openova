@@ -299,7 +299,6 @@ func TestJudge(t *testing.T) {
 	api := podSpec{ns: "n", name: "api", uid: "u1", node: "w", kind: "StatefulSet", owner: "api", since: stamp(t0)}
 	web := podSpec{ns: "n", name: "web", uid: "u2", node: "x", kind: "StatefulSet", owner: "web"}
 	ds := podSpec{ns: "n", name: "ds", uid: "u3", node: "w", kind: "DaemonSet", owner: "ds", since: stamp(t0)}
-	set := func(p podSpec, f func(*podSpec)) podSpec { f(&p); return p }
 	for _, tc := range []struct {
 		name          string
 		before, after snapshot
@@ -327,9 +326,49 @@ func TestJudge(t *testing.T) {
 		{"the stale-ready DaemonSet pod is not back", snap(ds), snap(set(ds, func(p *podSpec) { p.since = stamp(t0.Add(-time.Minute)) })), false,
 			[]string{"FAIL n/DaemonSet/ds runs 0 of 1 ready pods after the restart"}},
 	} {
-		lines, pass := judge(tc.before, tc.after, "w", t0)
+		// No pod was read at back: every restart is one since then.
+		lines, pass := judge(tc.before, snapshot{}, tc.after, "w", t0)
 		if pass != tc.pass || !reflect.DeepEqual(lines, tc.lines) {
 			t.Errorf("%s: pass %v, want %v\n got %q\nwant %q", tc.name, pass, tc.pass, lines, tc.lines)
+		}
+	}
+}
+
+// TestJudgeStillRestarting holds both directions of the rule: restarts that had
+// ended when the region was back are no fault of it, and a container that the
+// restart broke is one.
+func TestJudgeStillRestarting(t *testing.T) {
+	web := podSpec{ns: "n", name: "web", uid: "u1", node: "w", kind: "StatefulSet", owner: "web", since: stamp(t0)}
+	moved := func(restarts int, f func(*podSpec)) podSpec {
+		p := web
+		p.uid, p.node, p.restarts = "u2", "x", restarts
+		if f != nil {
+			f(&p)
+		}
+		return p
+	}
+	const bad = "FAIL n/StatefulSet/web/main: 1 bad pods after the restart, 0 before: n/web on x, "
+	const gone = "FAIL n/StatefulSet/web runs 0 of 1 ready pods after the restart"
+	unready := func(p *podSpec) { p.notReady = true }
+	for _, tc := range []struct {
+		name        string
+		back, after snapshot
+		lines       []string
+	}{
+		{"restarted while its store was away, then ran", snap(moved(6, nil)), snap(moved(6, nil)), nil},
+		{"still restarting, ready at the reading", snap(moved(6, nil)), snap(moved(7, nil)), []string{bad + "7 restarts"}},
+		{"passes the bound after the region was back", snap(moved(3, nil)), snap(moved(4, nil)), []string{bad + "4 restarts"}},
+		{"one restart under the bound", snap(moved(0, nil)), snap(moved(1, nil)), nil},
+		{"waits in CrashLoopBackOff, its count at rest", snap(moved(6, nil)),
+			snap(moved(6, func(p *podSpec) { p.crash, p.notReady = true, true })), []string{bad + "6 restarts, CrashLoopBackOff", gone}},
+		{"never ready again, its count at rest", snap(moved(6, unready)), snap(moved(6, unready)), []string{gone}},
+		{"never ready again without a restart", snap(moved(0, unready)), snap(moved(0, unready)), []string{gone}},
+		{"made again since the region was back, above the bound", snap(moved(6, nil)),
+			snap(moved(4, func(p *podSpec) { p.uid = "u3" })), []string{bad + "4 restarts"}},
+	} {
+		lines, pass := judge(snap(web), tc.back, tc.after, "w", t0)
+		if pass != (tc.lines == nil) || !reflect.DeepEqual(lines, tc.lines) {
+			t.Errorf("%s: pass %v\n got %q\nwant %q", tc.name, pass, lines, tc.lines)
 		}
 	}
 }

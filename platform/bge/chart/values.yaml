@@ -48,6 +48,15 @@ port: 7997
 imagePullSecrets:
   - name: ghcr-pull
 
+# The seconds the Deployment may take to its first ready Pod: the pull of the
+# server's image and of the model images, and the start. The kubelet's pull is
+# no progress to Kubernetes, so the time runs from the creation of the Pod.
+# Flux ends an install as failed the moment this time is over, whatever time
+# the install has left: keep it at least as long as the release's install and
+# upgrade timeouts. Kubernetes' own default of 600 is shorter than a first
+# start on a slow line.
+progressDeadlineSeconds: 1800
+
 resources:
   requests:
     cpu: "2"

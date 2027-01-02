@@ -217,7 +217,7 @@
     "serviceDefaults": {"$ref": "#/definitions/service"},
     "services": {
       "type": "object",
-      "propertyNames": {"pattern": "^[a-z][a-z0-9-]*$"},
+      "propertyNames": {"enum": ["auth", "back-office", "claim", "compliance", "config", "earn-vault", "fx", "gamification", "ledger", "notify", "offramp", "token", "transfer", "user", "wallet", "web", "web-claim"]},
       "additionalProperties": {
         "allOf": [
           {"$ref": "#/definitions/service"},

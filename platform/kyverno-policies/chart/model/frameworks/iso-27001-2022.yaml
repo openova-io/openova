@@ -20,7 +20,7 @@ controls:
     checks: [secret-not-in-env, exposed-secret-none]
   - id: A.8.2
     title: Workloads and roles hold no more privilege than they need
-    checks: [ci-job-privilege, rbac-no-critical, runasnonroot-readonlyrootfs, useraccess-boundary]
+    checks: [ci-job-privilege, rbac-no-critical, release-account, runasnonroot-readonlyrootfs, useraccess-boundary]
   - id: A.8.8
     title: Vulnerabilities of images are tracked and fixed within their deadlines
     checks: [vuln-critical-within-deadline, vuln-high-within-deadline]

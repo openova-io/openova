@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
@@ -76,7 +77,8 @@ func (r Request) recordedRegions() []RegionSpec {
 // objects of the state only in the cloud regions it names. It refuses the
 // destroy (ErrDestroyRefused) when that file names other cloud regions than
 // the deployment's record. The file of the create is kept for every adapter;
-// only the credentials of the request replace the ones in it. A directory
+// only the credentials of the request replace the ones in it. No key of the
+// cloud is written: the run gets those by its environment. A directory
 // without the file gets one written from the record's regions. No region ever
 // comes from the cloud profile's defaults: a file and a record that both name
 // none are a refusal.
@@ -208,6 +210,11 @@ func completeVariables(vars map[string]any, req Request, recorded []RegionSpec, 
 	if err != nil {
 		return err
 	}
+	keys, err := requestKeyVariables(req)
+	if err != nil {
+		return err
+	}
+	required = slices.DeleteFunc(slices.Clone(required), func(name string) bool { return keys[name] != "" })
 	held, _ := vars["regions"].([]any)
 	complete := len(held) > 0
 	for _, name := range required {
@@ -310,12 +317,16 @@ func refreshCredentials(vars map[string]any, req Request) error {
 	if err != nil {
 		return fmt.Errorf("%s variables: %w", req.Provider, err)
 	}
+	keys, err := keyVariables(adapter, profile)
+	if err != nil {
+		return err
+	}
 	given := map[string]bool{}
 	for _, value := range spec.Creds.Raw {
 		given[value] = true
 	}
 	for key, value := range own {
-		if s := text(value); s != "" && given[s] {
+		if s := text(value); s != "" && given[s] && keys[key] == "" {
 			vars[key] = value
 		}
 	}

@@ -77,7 +77,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -86,9 +85,9 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudsweep"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/removal"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wipereport"
 )
 
 const (
@@ -417,7 +416,7 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 	defer release()
 	if dep != nil {
 		dep.mu.Lock()
-		stands, owner := t.stands(dep), dep.OwnerEmail
+		stands, owner, last := t.stands(dep), dep.OwnerEmail, dep.lastReading
 		req = dep.Request
 		dep.mu.Unlock()
 		if !stands {
@@ -431,9 +430,13 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 		if err := t.endKeys(h, dep); err != nil {
 			return fmt.Errorf("nothing was reaped: %w", err)
 		}
-		if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, t.Status, owner, req, tofuWorkDir)); ok && h.store != nil && reason != "failed-too-long" {
+		kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, t.Status, owner, req, tofuWorkDir), last)
+		if reason == "failed-too-long" {
+			kept, ok = wipereport.Closed(id, req.SovereignFQDN, last), last != nil
+		}
+		if ok && h.store != nil {
 			if err := h.store.KeepDeleted(kept); err != nil {
-				return fmt.Errorf("nothing was reaped: the fingerprint of the cloud key could not be kept: %w", err)
+				return fmt.Errorf("nothing was reaped: what stays of the record could not be kept: %w", err)
 			}
 		}
 	}
@@ -453,11 +456,11 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 
 	h.Provisioning.End(id) // no run of it is left when its state goes
 	// Tofu workdir, then the directories of any further provider groups.
-	addErr("remove tofu workdir", os.RemoveAll(filepath.Join(tofuWorkDir, id)))
+	addErr("remove tofu workdir", provisioner.RemoveWorkdir(filepath.Join(tofuWorkDir, id)))
 	groups := provisioner.ProviderGroups(&req)
 	for k := 1; k < len(groups); k++ {
 		dir := providergroup.Dir(tofuWorkDir, id, req, groups[k])
-		addErr("remove tofu workdir "+filepath.Base(dir), os.RemoveAll(dir))
+		addErr("remove tofu workdir "+filepath.Base(dir), provisioner.RemoveWorkdir(dir))
 	}
 
 	// The kubeconfigs, the clients of every region (helmwatch.Bridge stops connecting) and, last, the record.
@@ -613,9 +616,15 @@ func (h *Handler) failedDeploymentInfraAlive(ctx context.Context, dep *Deploymen
 // The model key is ended first; one that stands holds the reap, not the destroy.
 func (h *Handler) destroyFailedDeploymentInfra(ctx context.Context, dep *Deployment, tofuWorkDir string) error {
 	endModelKey(h, dep)
-	return providergroup.Destroy(ctx, dep.ID, dep.Request.SovereignFQDN, dep.Result != nil, janitorCalls(h.log, dep, tofuWorkDir), h.buildActivePrefixes(), func(msg string) {
+	read, err := providergroup.Destroy(ctx, dep.ID, dep.Request.SovereignFQDN, dep.Result != nil, janitorCalls(h.log, dep, tofuWorkDir), h.buildActivePrefixes(), func(msg string) {
 		h.log.Info("[JANITOR] failed-reap destroy: " + msg)
 	})
+	if err == nil {
+		dep.mu.Lock()
+		dep.lastReading = read
+		dep.mu.Unlock()
+	}
+	return err
 }
 
 // modelKeyEnds: only a wiped or failed deployment ends its key; a Sovereign that stands (ready, handed over, adopted) keeps it, also in a ghost reap.
@@ -630,20 +639,9 @@ func endModelKey(h *Handler, dep *Deployment) string {
 	return provisioner.EndModelKey(&dep.mu, &dep.Request, dep.ID, func(_, _, msg string) { h.log.Error("[JANITOR] "+msg, "id", dep.ID) }, func() { h.persistDeployment(dep) })
 }
 
-// janitorWipeCredsRaw is the wipe handler's body-less credential resolution
-// (providergroup.Credentials) for the janitor's background probe + destroy: the
-// record, then the durable per-deployment variables file on the PVC (#5135 —
-// the failed dep's workdir still exists precisely BECAUSE gateFailedReap
-// preserved it), then the operator's configuration (#5193).
-func (h *Handler) janitorWipeCredsRaw(cp providers.CloudProvider, providerName string, dep *Deployment, tofuWorkDir string) map[string]string {
-	creds, fe := providergroup.CallCredentials(cp, providerName, nil, dep.Request, filepath.Join(tofuWorkDir, dep.ID))
-	if fe != nil {
-		h.log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", dep.ID, "err", fe.Error())
-	}
-	return creds
-}
-
-// janitorCalls is janitorWipeCredsRaw per provider group of dep, in the group's own directory.
+// janitorCalls is the wipe handler's body-less credential resolution (providergroup.CallCredentials) for the background
+// probe and destroy, per provider group of dep, in the group's own directory: of a failed deployment that stands because
+// gateFailedReap preserved it (#5135).
 func janitorCalls(log *slog.Logger, dep *Deployment, tofuWorkDir string) []providergroup.Call {
 	calls := providergroup.Calls(dep.ID, dep.Request, tofuWorkDir, nil, providergroup.CallCredentials)
 	for _, c := range calls {
@@ -775,11 +773,12 @@ func (h *Handler) buildActivePrefixes() map[string]struct{} {
 // cleanCloudOrphans runs the orphan sweep of every provider (cloudsweep.Pass.Run)
 // over the records of this handler.
 func (h *Handler) cleanCloudOrphans(tofuWorkDir string) ([]cloudsweep.Swept, cloudsweep.Standing) {
+	return cloudPass(h, tofuWorkDir).Run()
+}
+
+func cloudPass(h *Handler, tofuWorkDir string) cloudsweep.Pass {
 	return cloudsweep.Pass{
-		Log: h.log, Store: h.store, Destructive: janitorDestructive(), Protected: h.buildActivePrefixes,
-		Credentials: func(cp providers.CloudProvider, name string) (map[string]string, bool) {
-			return h.sweepCredentials(cp, name, tofuWorkDir)
-		},
+		Log: h.log, Store: h.store, Destructive: janitorDestructive(), Protected: h.buildActivePrefixes, Root: tofuWorkDir,
 		InMemory: func(add func(cloudsweep.Record)) {
 			h.deployments.Range(func(_, v any) bool {
 				if dep, ok := v.(*Deployment); ok && dep != nil {
@@ -791,41 +790,7 @@ func (h *Handler) cleanCloudOrphans(tofuWorkDir string) ([]cloudsweep.Swept, clo
 				return true
 			})
 		},
-	}.Run()
-}
-
-// sweepCredentials returns the credentials the project-wide sweep of provider
-// name runs under: those of the first record of that provider, by id, whose
-// credentials (janitorWipeCredsRaw) hold every field its cloud profile marks
-// required, else the operator's configuration alone (#4466: the last wipe
-// deletes its own variables file). ok is false when neither resolves. A record
-// counts when one of its provider groups is of provider name, and the
-// credentials are that group's own (providergroup.CallFor), never another provider's.
-func (h *Handler) sweepCredentials(cp providers.CloudProvider, name, tofuWorkDir string) (map[string]string, bool) {
-	var deps []*Deployment
-	h.deployments.Range(func(_, v any) bool {
-		if dep, ok := v.(*Deployment); ok && dep != nil && providergroup.IndexOf(&dep.Request, name) >= 0 {
-			deps = append(deps, dep)
-		}
-		return true
-	})
-	slices.SortFunc(deps, func(a, b *Deployment) int { return strings.Compare(a.ID, b.ID) })
-	for _, dep := range deps {
-		groups := provisioner.ProviderGroups(&dep.Request)
-		c := providergroup.CallFor(dep.ID, dep.Request, groups, providergroup.IndexOf(&dep.Request, name), tofuWorkDir, nil, cp, providergroup.CallCredentials)
-		if c.Err != nil {
-			h.log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", dep.ID, "err", c.Err.Error())
-		}
-		if providergroup.MissingCredential(name, c.Request.Installation, c.Creds) == nil {
-			return c.Creds, true
-		}
 	}
-	creds, fe := providergroup.CallCredentials(cp, name, nil, provisioner.Request{}, "")
-	if fe != nil {
-		h.log.Warn("[JANITOR] the orphan sweep of the operator's account gets no installation", "provider", name, "err", fe.Error())
-		return nil, false
-	}
-	return creds, providergroup.MissingCredential(name, "", creds) == nil
 }
 
 // cleanOrphanTofuWorkdirs walks tofuWorkDir and deletes any sub-dir
@@ -858,7 +823,7 @@ func (h *Handler) cleanOrphanTofuWorkdirs(tofuWorkDir string, activeIDs map[stri
 			continue
 		}
 		path := filepath.Join(tofuWorkDir, id)
-		if err := os.RemoveAll(path); err == nil {
+		if err := provisioner.RemoveWorkdir(path); err == nil {
 			deleted++
 			h.log.Info("[JANITOR] orphan tofu workdir deleted",
 				"dir", id,

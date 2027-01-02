@@ -1,0 +1,89 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: release-account
+  labels:
+    app.kubernetes.io/name: bp-kyverno
+    app.kubernetes.io/component: compliance-policy
+    catalyst.openova.io/policy-tier: compliance
+    catalyst.openova.io/policy-domain: workload-security
+  annotations:
+    policies.kyverno.io/title: A release of an Organization runs as the account of its namespace
+    policies.kyverno.io/category: catalyst-workload-security
+    policies.kyverno.io/severity: critical
+    policies.kyverno.io/subject: HelmRelease
+    # Changes with the reports controller's read of helmreleases, so an
+    # upgrade that grants it makes Kyverno check the permissions again.
+    catalyst.openova.io/reports-read-checksum: "8c2fd3702f454b3d"
+    policies.kyverno.io/description: >-
+      A HelmRelease in the namespace of an Organization names the account
+      catalyst-release of that namespace and installs into that namespace. Only
+      the releases the platform itself writes there run without it, and only the
+      platform and a cluster administrator write them.
+spec:
+  # HARDCODED Deny — NOT the bootstrap-window helper. See the header comment.
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      # Every served version.
+      - apiGroups: ["helm.toolkit.fluxcd.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["helmreleases"]
+  matchConditions:
+    - name: in-the-namespace-of-an-organization
+      expression: "'openova.io/organization' in namespaceObject.?metadata.?labels.orValue({})"
+    # Without an old object the API server gives null and the engine an empty one.
+    - name: writes-the-spec
+      expression: >-
+        oldObject == null || !has(oldObject.metadata) || object.?spec != oldObject.?spec
+  variables:
+    - name: ns
+      expression: "object.metadata.?namespace.orValue('')"
+    - name: account
+      expression: "object.?spec.?serviceAccountName.orValue('')"
+    # The namespaces it writes into: its objects, and the records of the release.
+    - name: target
+      expression: "object.?spec.?targetNamespace.orValue('')"
+    - name: storage
+      expression: "object.?spec.?storageNamespace.orValue('')"
+    - name: releaseName
+      expression: "object.?spec.?releaseName.orValue('')"
+    - name: chart
+      expression: "object.?spec.?chart.?spec.?chart.orValue('')"
+    # Kind, namespace and name; no part may hold a slash.
+    - name: source
+      expression: >-
+        object.?spec.?chart.?spec.?sourceRef.?kind.orValue('') + '/' +
+        object.?spec.?chart.?spec.?sourceRef.?namespace.orValue('') + '/' +
+        object.?spec.?chart.?spec.?sourceRef.?name.orValue('')
+    - name: byThePlatform
+      expression: >-
+        request.?userInfo.?username.orValue('') in ['', 'system:serviceaccount:flux-system:kustomize-controller'] ||
+        'system:masters' in request.?userInfo.?groups.orValue([])
+    - name: ofThePlatform
+      expression: >-
+        variables.byThePlatform &&
+        size(object.?spec.?postRenderers.orValue([])) == 0 && (
+        (object.metadata.name == 'bp-keycloak' && variables.chart == 'bp-keycloak' && variables.source == 'HelmRepository/flux-system/bp-keycloak' && variables.storage == '') ||
+        (object.metadata.name == 'vcluster' && variables.chart == 'vcluster' && variables.source == 'HelmRepository/vcluster-system/loft' && variables.storage == '') ||
+        (object.metadata.name == 'bp-kagent' && variables.chart == 'bp-kagent' && variables.source == 'HelmRepository/flux-system/bp-flux' && variables.storage == 'flux-system' && variables.releaseName == 'bp-kagent-' + variables.ns))
+  validations:
+    - expression: "variables.ofThePlatform || variables.account == 'catalyst-release'"
+      messageExpression: >-
+        'The release ' + object.metadata.name + ' is refused: ' +
+        (object.metadata.name in ['bp-keycloak', 'vcluster', 'bp-kagent'] ?
+        'the platform writes the release of this name itself. By hand only a cluster administrator (group system:masters) changes it, and its chart, its source and the place of its records stay as the platform gives them, without postRenderers.' :
+        'it runs as ' + (variables.account == '' ? 'no account' : 'the account ' + variables.account) +
+        ', and a release of an Organization runs as catalyst-release. Install the Application from the console, or write spec.serviceAccountName: catalyst-release.')
+      message: A release in the namespace of an Organization runs as the account catalyst-release.
+    - expression: >-
+        (variables.target == '' || variables.target == variables.ns) &&
+        (variables.ofThePlatform || variables.storage == '' || variables.storage == variables.ns)
+      messageExpression: >-
+        'The release ' + object.metadata.name + ' is refused: it writes into another namespace than ' + variables.ns +
+        '. Take spec.targetNamespace and spec.storageNamespace out.'
+      message: A release in the namespace of an Organization writes into that namespace alone.

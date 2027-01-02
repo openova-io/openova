@@ -35,6 +35,7 @@ import (
 
 func newParentDomainsRouter(h *Handler) *chi.Mux {
 	r := chi.NewRouter()
+	r.Use(adminSession)
 	r.Get("/api/v1/sovereign/parent-domains", h.ListParentDomains)
 	r.Post("/api/v1/sovereign/parent-domains", h.AddParentDomain)
 	r.Delete("/api/v1/sovereign/parent-domains/{name}", h.DeleteParentDomain)

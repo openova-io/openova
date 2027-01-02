@@ -111,7 +111,7 @@ func refuseWorkspacePatches(r *MigrationReconciler) {
 		Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
 			if _, ok := obj.(*unstructured.Unstructured); ok {
 				return apierrors.NewForbidden(schema.GroupResource{Group: landing.GVK.Group, Resource: "workspaces"}, obj.GetName(),
-					fmt.Errorf("ValidatingAdmissionPolicy 'vm-migration-landing-module' denied request: module address not allowed in %s", testNS))
+					fmt.Errorf("ValidatingAdmissionPolicy 'vm-migration-landing-workspaces' denied request: module address not allowed in %s", testNS))
 			}
 			return cl.Patch(ctx, obj, p, opts...)
 		},

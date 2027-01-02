@@ -24,7 +24,7 @@ name: Test — Bootstrap API (Go)
 #                                                     CRDs (ACC-121); the routes of
 #                                                     internal/accessintent check their
 #                                                     rules too (ACC-202)
-#   products/vm-migration/chart/crds/**               the migration CRDs, whose schemas
+#   platform/vm-migration-kinds/chart/crds/**               the migration CRDs, whose schemas
 #                                                     the routes of internal/migration
 #                                                     validate against (MIG-151)
 #   products/vm-migration/api/v1alpha1/testdata/examples.yaml
@@ -102,6 +102,8 @@ on:
       - 'scripts/check-agent-installable.sh'
       - 'infra/providers/_contract/**'
       - 'infra/providers/*/profile.yaml'
+      # The test of cmd/cloud-tenant-check reads the installation document the guide shows (CLD-604).
+      - 'docs/RUNBOOKS.md'
       - 'core/controllers/organization/internal/gitops/**'
       - 'core/controllers/pkg/orgsignin/**'
       - 'platform/*/chart/**'
@@ -114,7 +116,7 @@ on:
       - 'products/continuum/chart/values.yaml'
       - 'platform/crossplane-claims/chart/templates/crds/**'
       - 'platform/guacamole/chart/crds/**'
-      - 'products/vm-migration/chart/crds/**'
+      - 'platform/vm-migration-kinds/chart/crds/**'
       - 'products/vm-migration/api/v1alpha1/testdata/examples.yaml'
       - 'products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml'
       - 'docs/contracts/c5-upstream-variables.schema.json'
@@ -151,6 +153,8 @@ on:
       - 'scripts/check-agent-installable.sh'
       - 'infra/providers/_contract/**'
       - 'infra/providers/*/profile.yaml'
+      # The test of cmd/cloud-tenant-check reads the installation document the guide shows (CLD-604).
+      - 'docs/RUNBOOKS.md'
       - 'core/controllers/organization/internal/gitops/**'
       - 'core/controllers/pkg/orgsignin/**'
       - 'platform/*/chart/**'
@@ -163,7 +167,7 @@ on:
       - 'products/continuum/chart/values.yaml'
       - 'platform/crossplane-claims/chart/templates/crds/**'
       - 'platform/guacamole/chart/crds/**'
-      - 'products/vm-migration/chart/crds/**'
+      - 'platform/vm-migration-kinds/chart/crds/**'
       - 'products/vm-migration/api/v1alpha1/testdata/examples.yaml'
       - 'products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml'
       - 'docs/contracts/c5-upstream-variables.schema.json'

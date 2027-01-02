@@ -25,3 +25,10 @@ maintainers:
 annotations:
   # The chart wraps no upstream chart: it renders one Job of our own image.
   catalyst.openova.io/no-upstream: "true"
+  # At its default values (no capability switched on, consume: origin) the
+  # chart renders nothing on purpose: the hook renders only on a Sovereign that
+  # reads its own registry and has a capability switched on. The smoke render
+  # and scripts/check-chart-annotations.sh (GUARD 2) refuse a default render
+  # under 5 lines unless the chart carries this annotation. The switched-on
+  # render is covered by tests/capability-images-render.sh.
+  catalyst.openova.io/smoke-render-mode: "default-off"

@@ -146,10 +146,10 @@ func TestCloudCall_TheTableOfTheCallSites(t *testing.T) {
 		}, []string{usedA, usedB, noneNamed, noneNamed, noneNamed, noneNamed, noDomain, notFound}},
 		{"wipe, list of servers, liveness, janitor destroy (handler wipe.go and janitor.go: StampRecordCloudCall of the record)", func(s situation) (string, string, error) {
 			creds := map[string]string{}
-			return stamped(creds, StampRecordCloudCall(context.Background(), "huawei", s.named, creds))
+			return stamped(creds, StampRecordCloudCall(context.Background(), "huawei", "", s.named, creds))
 		}, deployment},
 		{"retry (handler retry.go: RecordInstallation of the record, then Provision)", func(s situation) (string, string, error) {
-			name, err := RecordInstallation(context.Background(), "huawei", s.named)
+			name, err := RecordInstallation(context.Background(), "huawei", "", s.named)
 			if err != nil {
 				return "", "", err
 			}
@@ -162,11 +162,11 @@ func TestCloudCall_TheTableOfTheCallSites(t *testing.T) {
 		}, deployment},
 		{"sweep of the operator's account (handler janitor.go: StampRecordCloudCall, no record)", func(s situation) (string, string, error) {
 			creds := map[string]string{}
-			return stamped(creds, StampRecordCloudCall(context.Background(), "huawei", "", creds))
+			return stamped(creds, StampRecordCloudCall(context.Background(), "huawei", "", "", creds))
 		}, []string{usedA, two, usedB, usedA, zero, two, noDomain, usedA}},
 		{"destroy of an old workdir (the installation of the wipe, then its variables)", func(s situation) (string, string, error) {
 			creds := map[string]string{}
-			name, err := DeploymentCloudCall(context.Background(), "huawei", s.named, creds)
+			name, err := DeploymentCloudCall(context.Background(), "huawei", "", s.named, creds)
 			if err != nil {
 				return "", "", err
 			}

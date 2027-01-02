@@ -62,6 +62,13 @@ while read -r name ns; do
   if [[ "$got" =~ :[0-9]+\.[0-9][^:/@]*@sha256:[0-9a-f]{64}$ ]]; then pass "$name names one image version and its digest"; else fail "$name: '$got' is not a version with its digest"; fi
 done < "$TMP/names"
 
+# A Secret named for the archives carries all four references; the registry keeps its own.
+render "${BUCKET[@]}" "${ENDPOINT[@]}" "${REGION[@]}" --set "$P.objectStore.secretName=archives-login" --set objectStorage.enabled=true > "$TMP/named.yaml"
+got="$(q "$CLUSTERS | .spec | [.backup.barmanObjectStore.s3Credentials[].name, .projectedVolumeTemplate.sources[].secret.name] | join(\" \")" "$TMP/named.yaml" | sort -u)"
+if [ "$got" = "archives-login archives-login archives-login archives-login" ]; then pass "the archives take the Secret named for them"; else fail "with a Secret named for the archives they read '$got'"; fi
+got="$(q 'select(.kind == "Secret" and .stringData.REGISTRY_STORAGE_S3_REGION != null) | .metadata.name' "$TMP/named.yaml")"
+if [ "$got" = harbor-objectstorage-credentials ]; then pass "the registry keeps its own Secret"; else fail "the registry's Secret is '$got'"; fi
+
 render > "$TMP/off.yaml"
 if [ "$(q "$CLUSTERS | .metadata.name" "$TMP/off.yaml" | wc -l)" -eq "$(wc -l < "$TMP/names")" ] &&
   [ -z "$(q "$CLUSTERS | select(.spec | has(\"backup\")) | .metadata.name" "$TMP/off.yaml")" ] &&

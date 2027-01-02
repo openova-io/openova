@@ -28,3 +28,26 @@ func newWiringGit(log *slog.Logger, getenv func(string) string) crossregion.GitW
 	log.Warn("wiring between regions: the commit library is not configured; a wiring that Git holds is not changed", "err", err)
 	return nil
 }
+
+// newParentDomainList builds the steps that put an added parent domain into the
+// installation's list (SVC-677), with the same commit library. It is nil where
+// there is no Sovereign of its own, whose kit would read a list. A Sovereign
+// without the commit library keeps the steps, which then refuse every new
+// domain: one that no service knows would be open to any product as a sender.
+func newParentDomainList(log *slog.Logger, getenv func(string) string) *lifecycle.ParentDomainList {
+	fqdn := strings.TrimSpace(getenv("SOVEREIGN_FQDN"))
+	if fqdn == "" {
+		return nil
+	}
+	list := &lifecycle.ParentDomainList{FQDN: fqdn, Log: log}
+	cfg, err := intentGitConfig(getenv)
+	if err == nil {
+		var git gitwrite.Writer
+		if git, err = gitwrite.New(cfg); err == nil {
+			list.Git = git
+			return list
+		}
+	}
+	log.Warn("parent domains: the commit library is not configured; no domain can be added", "err", err)
+	return list
+}

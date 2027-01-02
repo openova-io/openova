@@ -24,9 +24,9 @@
 //	          its record names a model key that may still be valid (AIP-623)
 //	500     — not everything could be removed: the record stays and this
 //	          Sovereign finishes the removal by itself, or a second DELETE
-//	422     — deployment has been adopted by a customer; refuse so the
-//	          handover breadcrumb stays intact; or the id is the Sovereign's
-//	          own or one of its regions'
+//	422     — deployment has been adopted by a customer and its account is
+//	          still known, or the closing is not confirmed (lifecycle.JudgeClose);
+//	          or the id is the Sovereign's own or one of its regions'
 
 package handler
 
@@ -49,24 +49,8 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/removal"
 )
 
-// noteAppend joins a new note fragment onto an existing one with "; ".
-func noteAppend(existing, add string) string {
-	if existing == "" {
-		return add
-	}
-	return existing + "; " + add
-}
-
 // deleteDeploymentResponse is the wire shape of DELETE /api/v1/deployments/{id}.
-type deleteDeploymentResponse struct {
-	DeploymentID  string `json:"deploymentId"`
-	SovereignFQDN string `json:"sovereignFQDN,omitempty"`
-	StoreDeleted  bool   `json:"storeDeleted"`
-	PDMReleased   bool   `json:"pdmReleased,omitempty"`
-	Mode          string `json:"mode"`
-	Note          string `json:"note,omitempty"`
-	lifecycle.RecordFiles
-}
+type deleteDeploymentResponse = lifecycle.RecordDeleted
 
 // destroyedTerminalStatus reports whether a deployment's infra is already
 // gone (wiped or failed-before-materialising). Refs #3728 — the
@@ -106,29 +90,20 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
 		return
 	}
-	// The files under an own id are this Sovereign's access to its own regions.
-	if own || h.chrootServesDeployment(dep) {
-		writeJSON(w, http.StatusUnprocessableEntity, deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")), Mode: "record-only",
-			Note: "nothing was deleted: this id belongs to the Sovereign you are signed in to or to one of its regions, not to an installation created from it"})
-		return
-	}
-
 	dep.mu.Lock()
 	status := dep.Status
 	fqdn := dep.Request.SovereignFQDN
 	adopted := dep.AdoptedAt != nil
-	owner, req := dep.OwnerEmail, dep.Request
+	owner, req, last := dep.OwnerEmail, dep.Request, dep.lastReading
 	wiping, run, seen := dep.wipeInFlight, dep.removal, reapTarget{ID: id, Status: status, FinishedAt: dep.FinishedAt}
 	dep.mu.Unlock()
-	out := deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only"}
-
-	// Adopted deployments are customer-owned Sovereigns: the handover
-	// breadcrumb stays, the customer Sovereign's own admin surface removes it.
-	if adopted {
-		out.Note = "deployment has been adopted by a customer; the breadcrumb record is protected and cannot be deleted here"
-		writeJSON(w, http.StatusUnprocessableEntity, out)
+	// The files under an own id are this Sovereign's access to its own regions; a parent's own record is not closed either.
+	if name := removal.OwnInstallation(ids...); own || h.chrootServesDeployment(dep) || name.ID(id) || name.Request(req) {
+		writeJSON(w, http.StatusUnprocessableEntity, deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")), Mode: "record-only",
+			Note: "nothing was deleted: this id belongs to the Sovereign you are signed in to or to one of its regions, not to an installation created from it"})
 		return
 	}
+	out := deleteDeploymentResponse{DeploymentID: id, SovereignFQDN: fqdn, Mode: "record-only"}
 
 	// runProvisioning may still Commit the row of a deployment in flight.
 	if isInFlightStatus(status) {
@@ -149,10 +124,17 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	// The record of an adopted one stays, unless nothing tells its account any more and the person confirms.
+	closes, refused := lifecycle.JudgeClose(r, lifecycle.CloseAsk{ID: id, Request: req, Status: status, Adopted: adopted, Admin: callerIsSovereignAdmin(r), Workdirs: h.tofuWorkDir(), Last: last})
+	if refused != "" {
+		out.Note = refused
+		writeJSON(w, http.StatusUnprocessableEntity, out)
+		return
+	}
 	// The record is the one place that names a model key that may still be valid. No wipe and no pass of the janitor
 	// closes the record of an unknown account (providergroup.ErrAccountUnknown), so this step ends the key itself.
 	standing := req.ModelKeyStanding
-	if destroyedTerminalStatus(status) {
+	if closes || destroyedTerminalStatus(status) {
 		standing = provisioner.EndModelKeyOfRequest(&dep.mu, &dep.Request, id, func(_, _, msg string) { h.log.Error("delete-deployment: "+msg, "id", id) }, func() { h.persistDeployment(dep) })
 	}
 	if standing != "" {
@@ -171,7 +153,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The Sovereign may still run with its cloud key: the key's fingerprint and mark outlive the record (package cloudkeyuse).
-	if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, provisioner.New().WorkDir)); ok && h.store != nil {
+	if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, provisioner.New().WorkDir), last); ok && h.store != nil {
 		if err := h.store.KeepDeleted(kept); err != nil {
 			h.log.Error("delete-deployment: the fingerprint of the cloud key was not kept; nothing was deleted", "id", id, "err", err)
 			out.Note = "nothing was deleted: the fingerprint of the cloud key could not be kept: " + err.Error()
@@ -180,6 +162,14 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if closes { // as a wipe that could not prove the account empty leaves it: the name goes back, after a restart too
+		dep.mu.Lock()
+		if seen.stands(dep) {
+			dep.Status, dep.disksLeft, seen.Status = "failed", true, "failed"
+		}
+		dep.mu.Unlock()
+		h.persistDeployment(dep)
+	}
 	// The note comes first: from here on the removal ends, whatever stops this process or the notification service.
 	callers := notifyRegistrar(h)
 	if err := seen.endHold(h, dep); err != nil {
@@ -195,7 +185,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	h.Provisioning.End(id)                          // only now: before the hold is ended this may be a retry's run, which a refused removal leaves alone
 	out.PDMReleased, out.Note = releasePool(h, dep) // while the record stands, so an interrupted one is asked again
 	files, note, err := removeDeployment(h, id)
-	out.RecordFiles, out.Note = files, noteAppend(out.Note, note)
+	out.RecordFiles, out.Note = files, lifecycle.ClosingNote(closes, out.PDMReleased, status, out.Note, note)
 	if err != nil {
 		callers.End(id, finishRemoval(h, id))
 		writeJSON(w, http.StatusInternalServerError, out)
