@@ -408,6 +408,7 @@ func TestEngine_AnotherHostKeyTheSecondTime(t *testing.T) {
 // prepared is finished by the next one, which boots the same document.
 func TestEngine_GoesOnAfterABreak(t *testing.T) {
 	e, s := newEngine(t), newStandIn(t)
+	s.oneRecord(t) // the broken run leaves the record of its preparation on the server
 	s.brokenLayer = true
 	req := s.request(testID, "sov.example.test")
 	if _, _, err := e.install(context.Background(), req); err == nil {
