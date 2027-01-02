@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +17,67 @@ import (
 // Cluster, with what it installs.
 var atRunTime = map[string]string{
 	"core/controllers/organization/internal/gitops/org_agent_runtime.go": "the agent runtime of every Organization (bp-kagent)",
+}
+
+// otherObjects names every other Go source that writes a HelmRelease or a database Cluster, with the reason why
+// nobody judges a backup there. Found by their trait (writesObject), so a new one is a finding until it stands in
+// atRunTime or here.
+var otherObjects = map[string]string{
+	"core/controllers/pkg/render/manifests.go":                                "the release of an Application: its Blueprint orders the backup (rule 4)",
+	"core/controllers/application/internal/render/fanout.go":                  "the same release, once for each region",
+	"core/controllers/organization/internal/gitops/org_tenant.go":             "bp-keycloak of an Organization, whose chart brings no Cluster",
+	"core/controllers/organization/internal/gitops/manifests.go":              "the vcluster of an Organization, no database",
+	"core/controllers/pkg/upstream/rings/rings.go":                            "the target of a patch, no release",
+	"products/catalyst/bootstrap/api/internal/capability/binding/shared.go":   "the shared instance of a bucket implementation, whose chart brings no Cluster",
+	"products/catalyst/bootstrap/api/internal/handler/organization_gitops.go": "the first Applications of an Organization, installed as Applications: their Blueprints order the backup (rule 4)",
+}
+
+// writesObject finds a Go source that writes a HelmRelease or a database Cluster: in a text, in a map or by SetKind.
+var writesObject = regexp.MustCompile(`(?m)^\s*kind:\s*["']?HelmRelease\b|"kind":\s*"HelmRelease"|SetKind\("HelmRelease"\)|^\s*apiVersion:\s*["']?postgresql\.cnpg\.io/|"apiVersion":\s*"postgresql\.cnpg\.io/|SetAPIVersion\("postgresql\.cnpg\.io/`)
+
+// judgeSources returns every Go source of core/, platform/ and products/ that writes such an object and stands in
+// neither list, and every entry of other that no such source needs.
+func judgeSources(root string, judged, other map[string]string) (findings []string) {
+	found := map[string]bool{}
+	for _, top := range []string{"core", "platform", "products"} {
+		err := filepath.WalkDir(filepath.Join(root, top), func(p string, d fs.DirEntry, err error) error {
+			switch {
+			case os.IsNotExist(err) && p == filepath.Join(root, top):
+				return nil
+			case err != nil:
+				return err
+			case d.IsDir() && (d.Name() == "node_modules" || d.Name() == "testdata" || d.Name() == "tests"):
+				return filepath.SkipDir
+			case d.IsDir() || filepath.Ext(p) != ".go" || strings.HasSuffix(p, "_test.go"):
+				return nil
+			}
+			raw, err := os.ReadFile(p) // #nosec G304 -- a file of the tree
+			if err != nil || !writesObject.Match(raw) {
+				return err
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			found[filepath.ToSlash(rel)] = true
+			return nil
+		})
+		if err != nil {
+			findings = append(findings, top+": not read to the end, so nobody judges its sources: "+err.Error())
+		}
+	}
+	for path := range found {
+		if judged[path] == "" && other[path] == "" {
+			findings = append(findings, path+": writes a HelmRelease or a database Cluster at run time, and nobody says whether it brings a database: name it in atRunTime, which judges its backup, or in otherObjects with the reason")
+		}
+	}
+	for path := range other {
+		if !found[path] {
+			findings = append(findings, path+": stands in otherObjects without need: it writes no HelmRelease and no Cluster")
+		}
+	}
+	sort.Strings(findings)
+	return findings
 }
 
 var (

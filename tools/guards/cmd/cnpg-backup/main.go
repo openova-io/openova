@@ -47,7 +47,9 @@
 //     never archives. The test pair of fixedName is left out;
 //
 //  10. a release with a Cluster that a controller makes at run time (atRunTime)
-//     gives it bucket, endpoint and region too.
+//     gives it bucket, endpoint and region too. Every Go source that writes a
+//     HelmRelease or a Cluster is found by that trait and stands in atRunTime or,
+//     with the reason, in otherObjects.
 //
 // With -render <dir> it judges the Clusters of the kit's render instead (see
 // render.go).
@@ -524,6 +526,7 @@ func main() {
 		os.Exit(2)
 	}
 	findings = append(findings, judgeRunTime(*root, atRunTime)...)
+	findings = append(findings, judgeSources(*root, atRunTime, otherObjects)...)
 	for _, f := range findings {
 		fmt.Println("FAIL", f)
 	}

@@ -91,3 +91,28 @@ func TestNoDatabaseIsLeftOut(t *testing.T) {
 		t.Errorf("noKit names %v: every database has an archive and a backup (decision record 0083)", noKit)
 	}
 }
+
+// A source that writes a release or a database at run time is found by what it writes, in each form the tree knows.
+func TestSourcesAreFoundByTheirTrait(t *testing.T) {
+	const p = "core/x/new.go"
+	for name, text := range map[string]string{
+		"a release in a text":   "const r = `\nkind: HelmRelease\n`\n",
+		"a release in a map":    "var r = map[string]any{\"kind\": \"HelmRelease\"}\n",
+		"a release by its kind": "func f() { o.SetKind(\"HelmRelease\") }\n",
+		"a Cluster in a text":   "const r = `\napiVersion: postgresql.cnpg.io/v1\nkind: Cluster\n`\n",
+		"a Cluster in a map":    "var r = map[string]any{\"apiVersion\": \"postgresql.cnpg.io/v1\"}\n",
+	} {
+		root := tree(t, map[string]string{p: text, "core/x/new_test.go": text, "core/x/reader.go": "var k = Kind{Group: \"postgresql.cnpg.io\", Kind: \"Cluster\"}\n"})
+		if got := judgeSources(root, nil, nil); len(got) != 1 || !strings.Contains(got[0], p+": writes a HelmRelease or a database Cluster") {
+			t.Errorf("%s: findings %q", name, got)
+		}
+		for where, lists := range map[string][2]map[string]string{"atRunTime": {{p: "why"}, nil}, "otherObjects": {nil, {p: "why"}}} {
+			if got := judgeSources(root, lists[0], lists[1]); len(got) != 0 {
+				t.Errorf("%s, named in %s: findings %q", name, where, got)
+			}
+		}
+	}
+	if got := judgeSources(t.TempDir(), nil, map[string]string{p: "why"}); len(got) != 1 || !strings.Contains(got[0], "without need") {
+		t.Errorf("an entry nothing needs: findings %q", got)
+	}
+}
