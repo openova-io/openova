@@ -361,7 +361,8 @@ func TestOwnFetchRuns(t *testing.T) {
 					t.Fatalf("%v\n%s", err, out)
 				}
 				for file, want := range map[string]string{"k3s.sh": files["k3s-install"], "k3s": files["k3s"]} {
-					if got, err := os.ReadFile(filepath.Join(dir, file)); string(got) != want { // #nosec G304 -- a file of the test
+					got, err := os.ReadFile(filepath.Join(dir, file)) // #nosec G304 -- a file of the test
+					if string(got) != want {
 						t.Errorf("%s is %q (%v), want %q\n%s", file, got, err, want, out)
 					}
 				}
