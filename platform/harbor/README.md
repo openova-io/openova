@@ -388,7 +388,8 @@ pre-upgrade hooks, only when the running version differs):
    with the label `catalyst.openova.io/before-harbor`. An attempt within 24 hours
    uses a completed one again, because the attempt before may have migrated the
    schema; an older one is left alone and a new one is made. Backups that failed
-   stay as objects: delete them by that label when the cause is repaired.
+   stay as objects: delete those whose phase is `failed` when the cause is
+   repaired, never the completed one. It is the way back.
 2. It runs the new image of the session store once, on the node of the running
    store. Harbor opens a session for every request, so while the one store Pod is
    replaced the registry answers 503, also to pulls. After the cutover the nodes
@@ -413,8 +414,10 @@ restart `harbor-jobservice` once.
 
 **A green release does not say that the migration went well.** Kit slot 19
 upgrades with `disableWait: true` and ignores a failed function test. Once the
-hooks have passed, Helm hands over the new objects and the HelmRelease is Ready;
-neither Helm nor Flux rolls back or tries again when the new core then fails. Look yourself:
+hooks have passed, Helm hands over the new objects and the HelmRelease is Ready,
+also when the new core then fails. An upgrade that failed is made again after 10
+minutes, without a last try, and is never rolled back (`RetryOnFailure`, INF-648): an old
+core would not start on the migrated schema. Look yourself:
 `kubectl -n harbor rollout status deployment/harbor-core`, and the HelmRelease's
 condition `TestSuccess`. While the new core fails, the old copies of
 `harbor-core` stay, because a roll removes none before a new one is Ready; one
@@ -429,78 +432,12 @@ says in its log decides:
 Do not go back with `helm rollback` alone once the schema is migrated: old cores
 stop with the message above.
 
-**The way back is a restore to the recorded time.** It loses what the registry's
-database recorded after it (projects, robots, rules, pushes), every session and
-every queued job. The images of later pushes stay in the object store without a
-record. After the cutover this registry is the only source of images and charts, so nothing
-below may pull from it while it is down: steps 1 to 4 run while what is
-left of the registry still answers, and step 6 takes the old chart from the
-cluster. These steps have not been rehearsed on an installation.
-
-1. Hold the release: `flux suspend helmrelease bp-harbor -n flux-system`. (A plain
-   `kubectl patch` of `spec.suspend` is undone when Flux applies the kit again.)
-2. See that these images are on the nodes (`crictl images` on the node; the
-   kubelet removes unused ones only when the disk is nearly full):
-   - on the node of `harbor-redis-0`: the old `redis-photon`;
-   - on the nodes that ran them before the upgrade: the old `harbor-core`,
-     `harbor-jobservice`, `registry-photon`, `harbor-registryctl`,
-     `harbor-portal` and `nginx-photon`. One node that has them all is enough:
-     cordon the others until the registry serves again.
-   - on the node of the database's Pod: the PostgreSQL image and CloudNativePG's
-     own. They are there, since that Pod runs from them.
-
-   Fetch a missing one now while the registry still answers, or carry it over from
-   another node or a machine with outside access (`ctr -n k8s.io images export`
-   and `import`).
-3. Create a second CloudNativePG Cluster from the backup, in the namespace of the
-   first and never over it: the shared database holds other applications too. The
-   recovery needs its target. **Without `recoveryTarget` it replays the archive to
-   its end, the migration included.**
-
-   ```yaml
-   apiVersion: postgresql.cnpg.io/v1
-   kind: Cluster
-   metadata:
-     name: harbor-before
-     namespace: <namespace in the record>
-   spec:
-     instances: 1
-     imageName: <spec.imageName of the Cluster in the record>
-     storage: {size: <at least that Cluster's>}
-     affinity:
-       # The node of the running database's Pod: it holds both images.
-       nodeSelector: {kubernetes.io/hostname: <node>}
-     bootstrap:
-       recovery:
-         backup: {name: <backup in the record>}
-         recoveryTarget:
-           targetTime: "<metadata.creationTimestamp of the record>"
-   ```
-
-   PostgreSQL ends with `recovery ended before configured recovery target was
-   reached` when the archive does not reach that time yet: run
-   `select pg_switch_wal()` on the writing Cluster, wait for the segment, create
-   the second Cluster again. If the archive has a gap after the backup, restore to
-   the end of the backup itself: in place of `targetTime`,
-   `targetImmediate: true` and `backupID: <status.backupId of the Backup>`.
-4. In its Pod, check `select * from schema_migrations` in the database `registry`:
-   171 and not dirty. If it says more, the record is of a later attempt: take the
-   record before it. Then dump it: `pg_dump --format=custom registry`.
-5. Scale `harbor-core` and `harbor-jobservice` to 0, in both regions of a shared
-   database. From here on the registry is down. Load the dump on the writing
-   Cluster with `pg_restore --clean --if-exists --create -d postgres`: that
-   replaces the database `registry` as a whole, so nothing of the newer schema stays.
-6. Go back to the revision that Helm keeps in the cluster, not to a chart from the
-   registry: `helm history harbor -n flux-system` (Flux keeps the release in the
-   HelmRelease's namespace), take the last revision with the old APP VERSION, then
-   `helm rollback harbor <revision> -n flux-system`. The old store finds its own
-   directory and starts.
-7. When the registry serves again, set the old chart version of `bp-harbor` in the
-   installation's Git repository, then
-   `flux resume helmrelease bp-harbor -n flux-system`. Resumed earlier, Flux goes
-   forward to the new version again. Uncordon the nodes.
-8. Take the label `catalyst.openova.io/before-harbor` off the Backup, so that the
-   next upgrade makes a new one, and delete the second Cluster.
+**The way back is a restore to the recorded time**, then `helm rollback`. The steps
+with their commands, the way out when one of them fails, and the times are in
+[the runbook, 2.43](../../docs/RUNBOOKS.md#243-the-registry-does-not-come-up-after-its-upgrade).
+It loses what the registry's database recorded after that time (projects, robots,
+rules, pushes), every session and every queued job. The images of later pushes stay
+in the object store without a record.
 
 **Two regions on one database** (the shared layout; two regions with a registry
 each upgrade independently). Each region's release upgrades by itself, and the
@@ -512,11 +449,11 @@ records**: the later one may already hold the migration. Until the other region 
 its new version too, its old cores go on with the connections they have, but one
 that restarts does not come up: let both regions take the release at the same time.
 A region that has no Cluster yet, because its database pair is not switched on, is
-refused with both names: switch the pair on first. When Flux has used up its tries
-by then, `flux reconcile helmrelease bp-harbor -n flux-system --reset` starts again.
+refused with both names: switch the pair on first. Flux then upgrades by itself
+with its next try.
 
 `platform/harbor/tests/upgrade-filled-registry.sh` proves an upgrade on a real
-registry: `fill` before it, `verify` after it.
+registry: `fill` before it, `verify` after it, and `back` after the way back.
 
 ### Pull-mirror policy
 

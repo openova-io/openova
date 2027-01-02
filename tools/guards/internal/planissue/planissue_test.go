@@ -460,6 +460,30 @@ func TestWithoutTheNamesNothingRuns(t *testing.T) {
 	}
 }
 
+func TestRows(t *testing.T) {
+	const file = "epics:\n- id: FND-001\n  title: no task\npackages:\n- id: FND-002\n  title: a\n  touches:\n  - a: b\n    dropped: true\n# a remark\n  dropped: false\n- id: CTL-S1\n  size: S\nlater:\n- id: FND-003\n"
+	line := func(id, text string) string { return "0a1b:" + rowsDir + "/" + id + ".yaml:" + text + "\n" }
+	rows, err := Rows(file, line("FND-004", "id: FND-004")+line("FND-004", "delivers: \"a: b\""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 || rows["FND-002"]["dropped"] != "false" || rows["CTL-S1"]["size"] != "S" || rows["FND-004"]["delivers"] != "\"a: b\"" {
+		t.Errorf("rows %q", rows)
+	}
+	for name, c := range map[string][2]string{
+		"no list":             {"epics:\n", ""},
+		"twice in the file":   {file[:len(file)-len("later:\n- id: FND-003\n")] + "- id: FND-002\n", ""},
+		"in both places":      {file, line("FND-002", "id: FND-002")},
+		"the id of another":   {file, line("FND-004", "id: FND-005")},
+		"no id":               {file, line("FND-004", "title: a")},
+		"a name that is none": {file, line("notes", "id: FND-004")},
+	} {
+		if rows, err := Rows(c[0], c[1]); err == nil {
+			t.Errorf("%s: no error, rows %q", name, rows)
+		}
+	}
+}
+
 func TestStandingRowsKeepIDPointsAndState(t *testing.T) {
 	files := map[string]string{"scripts/plan.py": own(t, "scripts/plan.py")}
 	for _, f := range []string{planFile, "docs/ledger/gates.yaml", "docs/ledger/plan/unbooked.yaml"} {

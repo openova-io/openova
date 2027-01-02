@@ -161,8 +161,8 @@ rules:
     resources: ["events"]
     verbs: ["create", "patch"]
   # No rule for Secrets: the controller gets the few it reads by name, under
-  # the Roles of organization-controller-secrets-role.yaml and
-  # organization-controller-console-tls-secret-role.yaml, and its client keeps
+  # the Roles of organization-controller-secrets-role.yaml and of each
+  # Organization's own tree, and its client keeps
   # no cache of Secrets (organization/cmd/main.go managerOptions), so it never
   # lists or watches them.
   # #3687 (fold #3669): the controller reads back the vCluster

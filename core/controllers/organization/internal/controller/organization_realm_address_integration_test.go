@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -706,8 +707,9 @@ func TestIntegrationALinkUnderAnotherAddress(t *testing.T) {
 
 // TestIntegrationAnOwnersAddressGoesToAnotherPerson: a sovereign-admin gives an
 // owner's address to another person. The Organization's roster names the address
-// as before, and the owner's account is linked to the first person still. The
-// pass parts them: the first person has no way in, the second has.
+// as before, and the owner's account is the first person's. The pass sets it
+// aside: the first person has no way in, the second has an account of their own.
+// Once the roster names the first person's new address, their account goes on.
 func TestIntegrationAnOwnersAddressGoesToAnotherPerson(t *testing.T) {
 	e := newOrgRealmIT(t)
 	const slug = "it-handedon"
@@ -725,13 +727,35 @@ func TestIntegrationAnOwnersAddressGoesToAnotherPerson(t *testing.T) {
 	e.in(e.sovereign).edit("users/"+mustUser(t, e, itOwner).ID, func(u map[string]any) { u["email"] = "moved@marks.example" })
 	e.in(e.sovereign).raw(http.MethodPost, "users", e.personOf("successor", itOwner, true))
 
-	e.ensure(want)
+	waits := func() {
+		t.Helper()
+		var open *RealmOpenError
+		if _, err := e.realms.EnsureRealm(e.ctx, want); !errors.As(err, &open) || !strings.Contains(err.Error(), "1 of the members' accounts") || strings.Contains(err.Error(), "@") {
+			t.Errorf("the pass says %v, want one account that waits", err)
+		}
+	}
+	waits()
 	if claims, _ := e.signIn(t, slug, "blog", "blog-test", "first", itPassword); claims != nil {
 		t.Errorf("the first person signed in as %v with %v", claims["sub"], claims["groups"])
 	}
 	claims, page := e.signIn(t, slug, "blog", "blog-test", "successor", itPassword)
 	if claims["email"] != itOwner || !sameGroups(claims["groups"], realmGroupAdmins) {
 		t.Errorf("the second person signed in as %v with %v: %.300s", claims["email"], claims["groups"], page)
+	}
+	if claims["sub"] == account.ID {
+		t.Error("the second person landed in the first person's account")
+	}
+	waits()
+	if wrote, _ := e.realms.pass(e.ctx, want); len(wrote) > 0 {
+		t.Errorf("a pass over an account that waits wrote %v", wrote)
+	}
+	want.Members = append(want.Members, RealmMember{Email: "moved@marks.example", Group: realmGroupOps})
+	e.ensure(want)
+	for person, email := range map[string]string{"first": "moved@marks.example", "successor": itOwner} {
+		claims, page := e.signIn(t, slug, "blog", "blog-test", person, itPassword)
+		if claims["email"] != email || (claims["sub"] == account.ID) != (person == "first") {
+			t.Errorf("%s signed in as %v %v: %.300s", person, claims["sub"], claims["email"], page)
+		}
 	}
 	e.settled(want)
 }
@@ -774,5 +798,234 @@ func TestIntegrationTheOnlyOwnersNewAddressIsTaken(t *testing.T) {
 	in("after the next pass")
 	if now := e.account(t, slug, itCustomer); now.ID != customer.ID || !now.Enabled {
 		t.Errorf("the customer's account: %+v, was %+v", now, customer)
+	}
+}
+
+// TestIntegrationAProgramWithAnOwnersAddress: the client "Robot" signs in by
+// itself, and its account carries an owner's address, in the Organization's realm
+// or in the Sovereign's. The program goes on, the owner does not land in its
+// account, and the owner gets in once the address is off it.
+func TestIntegrationAProgramWithAnOwnersAddress(t *testing.T) {
+	e := newOrgRealmIT(t)
+	const slug = "it-program"
+	e.drop(slug)
+	dev := RealmMember{Email: itDev, Group: realmGroupOps}
+	e.ensure(OrganizationRealm{Slug: slug, Members: []RealmMember{dev}})
+	e.blog(t, slug)
+	want := OrganizationRealm{Slug: slug, Members: []RealmMember{dev, {Email: itOwner, Group: realmGroupAdmins}}}
+	signsIn := func(realm string) {
+		t.Helper()
+		if _, err := NewLiveKeycloak(e.addr, realm, "Robot", "robot-test").serviceAccountToken(e.ctx); err != nil {
+			t.Errorf("the program does not sign in to %s any more: %v", realm, err)
+		}
+	}
+	programWithTheAddress := func(realm string) string {
+		e.serviceClient(realm, "Robot", "robot-test")
+		id := e.accountOf(realm, "Robot")
+		e.in(realm).edit("users/"+id, func(u map[string]any) { u["email"], u["emailVerified"] = itOwner, true })
+		return id
+	}
+	account := func(realm, id string) (read string) {
+		var u map[string]any
+		e.in(realm).get("users/"+id, &u)
+		return fmt.Sprint(u)
+	}
+
+	inRealm := programWithTheAddress(slug)
+	e.person(itOwner, itPassword)
+	was := account(slug, inRealm)
+	for _, pass := range []string{"first", "second"} {
+		if _, err := e.realms.EnsureRealm(e.ctx, want); !errors.Is(err, errProgramsAddress) || !strings.Contains(err.Error(), itOwner) {
+			t.Fatalf("the %s pass: %v", pass, err)
+		}
+		if now := account(slug, inRealm); now != was {
+			t.Errorf("after the %s pass the program's account is %s, was %s", pass, now, was)
+		}
+		signsIn(slug)
+		if claims, _ := e.signIn(t, slug, "blog", "blog-test", itOwner, itPassword); claims != nil {
+			t.Errorf("after the %s pass the owner signed in as %v", pass, claims["sub"])
+		}
+	}
+	e.in(slug).edit("users/"+inRealm, func(u map[string]any) { u["email"] = "" })
+	e.ensure(want)
+	if groups, in := e.signsIn(t, slug, itOwner, itPassword); !in || !sameGroups(groups, realmGroupAdmins) {
+		t.Errorf("the owner signed in %v with %v", in, groups)
+	}
+
+	e.in(e.sovereign).raw(http.MethodDelete, "users/"+mustUser(t, e, itOwner).ID, nil)
+	inSovereign := programWithTheAddress(e.sovereign)
+	was = account(e.sovereign, inSovereign)
+	if err := e.ownerJoins(slug, itOwner); !errors.Is(err, errProgramsAddress) {
+		t.Errorf("a program of the Sovereign was taken for the owner: %v", err)
+	}
+	if now := account(e.sovereign, inSovereign); now != was {
+		t.Errorf("the program's account at the Sovereign is %s, was %s", now, was)
+	}
+	if groups := e.groupsOf(e.sovereign); groups[itOwner] != "" {
+		t.Errorf("the program is in the group %s", groups[itOwner])
+	}
+	signsIn(e.sovereign)
+}
+
+// TestIntegrationAWronglyEnteredOwner: an owner is entered with a customer's
+// address and taken out again. The Organization says that an account waits until
+// it is on; its holder can neither see nor change the mark, and an account that
+// an application had switched off stays as it was.
+func TestIntegrationAWronglyEnteredOwner(t *testing.T) {
+	e := newOrgRealmIT(t)
+	const slug, blocked = "it-wrongowner", "blocked@mail.example"
+	e.drop(slug)
+	dev := RealmMember{Email: itDev, Group: realmGroupOps}
+	right := OrganizationRealm{Slug: slug, Members: []RealmMember{dev}}
+	e.ensure(right)
+	a := e.in(slug)
+	a.raw(http.MethodPost, "users", e.personOf(itCustomer, itCustomer, true))
+	a.raw(http.MethodPost, "users", e.personOf("blocked", blocked, true))
+	customer, other := e.account(t, slug, itCustomer), e.account(t, slug, blocked)
+	a.edit("users/"+other.ID, func(u map[string]any) { u["enabled"] = false })
+	before := e.account(t, slug, blocked)
+	status := func(want OrganizationRealm) (string, error) {
+		t.Helper()
+		name, err := e.realms.EnsureRealm(e.ctx, want)
+		var open *RealmOpenError
+		if err != nil && (!errors.As(err, &open) || name != slug) {
+			return "", err
+		}
+		return fmt.Sprint(err), nil
+	}
+
+	wrong := OrganizationRealm{Slug: slug, Members: []RealmMember{dev, {Email: itCustomer, Group: realmGroupAdmins}, {Email: blocked, Group: realmGroupAdmins}}}
+	if _, err := status(wrong); !errors.Is(err, errAddressTaken) {
+		t.Fatalf("the wrong owner was not refused: %v", err)
+	}
+	for _, pass := range []string{"first", "second"} {
+		said, err := status(right)
+		if err != nil || !strings.Contains(said, "1 of the accounts") || strings.Contains(said, "@") {
+			t.Errorf("the %s pass after the owner was taken out says %q, %v", pass, said, err)
+		}
+		if now := e.account(t, slug, itCustomer); now.ID != customer.ID || now.Enabled || !slices.Equal(now.Attributes[switchedOffAttribute], []string{slug}) {
+			t.Errorf("after the %s pass the customer's account is %+v", pass, now)
+		}
+	}
+
+	a.edit("users/"+customer.ID, func(u map[string]any) { u["enabled"] = true })
+	a.raw(http.MethodPost, "clients", map[string]any{"clientId": itSelfClient, "publicClient": true, "directAccessGrantsEnabled": true})
+	read, write := e.ownAccount(t, slug, itCustomer)
+	if strings.Contains(read, switchedOffAttribute) {
+		t.Errorf("the holder sees the mark: %s", read)
+	}
+	code := write(map[string]any{switchedOffAttribute: []string{"no"}})
+	if now := e.account(t, slug, itCustomer); !slices.Equal(now.Attributes[switchedOffAttribute], []string{slug}) {
+		t.Errorf("the holder changed the mark (%d): %+v", code, now)
+	}
+	if said, err := status(right); err != nil || said != "<nil>" {
+		t.Errorf("the account is on again and the Organization says %q, %v", said, err)
+	}
+	if now := e.account(t, slug, itCustomer); now.ID != customer.ID || !now.Enabled || !now.EmailVerified || len(now.Attributes[switchedOffAttribute]) > 0 {
+		t.Errorf("the customer's account is %+v, was %+v", now, customer)
+	}
+	if code := e.passwordAnswer(t, slug, itCustomer); code != http.StatusOK {
+		t.Errorf("the customer's password answers %d", code)
+	}
+	if now := e.account(t, slug, blocked); !reflect.DeepEqual(now, before) {
+		t.Errorf("the account an application switched off is %+v, was %+v", now, before)
+	}
+	e.settled(right)
+}
+
+// TestIntegrationAPersonsAddressChanges: a member's address changes at the
+// Sovereign and on the roster. The member signs in to the same account with the
+// new address and the role of the roster, whatever came between the two changes.
+func TestIntegrationAPersonsAddressChanges(t *testing.T) {
+	const moved = "moved@marks.example"
+	// atSovereign changes the person there; waits is a pass that leaves the
+	// account set aside, which the Organization says.
+	atSovereign := func(e *orgRealmIT, t *testing.T, from string, change map[string]any) {
+		e.in(e.sovereign).edit("users/"+mustUser(t, e, from).ID, func(u map[string]any) { maps.Copy(u, change) })
+	}
+	waits := func(e *orgRealmIT, t *testing.T, want OrganizationRealm) {
+		t.Helper()
+		for range 2 {
+			var open *RealmOpenError
+			if _, err := e.realms.EnsureRealm(e.ctx, want); !errors.As(err, &open) || !strings.Contains(err.Error(), setAsideAttribute) {
+				t.Errorf("the pass says %v, want the account set aside", err)
+			}
+		}
+	}
+	for name, between := range map[string]func(e *orgRealmIT, t *testing.T, slug string, was OrganizationRealm){
+		"nothing": nil,
+		"a pass": func(e *orgRealmIT, _ *testing.T, _ string, was OrganizationRealm) {
+			_, _ = e.realms.EnsureRealm(e.ctx, was)
+			_, _ = e.realms.EnsureRealm(e.ctx, was)
+		},
+		"a sign-in": func(e *orgRealmIT, t *testing.T, slug string, _ OrganizationRealm) {
+			_, _ = e.signIn(t, slug, "blog", "blog-test", "first", itPassword)
+		},
+		"a sign-in, a pass and a sign-in": func(e *orgRealmIT, t *testing.T, slug string, was OrganizationRealm) {
+			_, _ = e.signIn(t, slug, "blog", "blog-test", "first", itPassword)
+			_, _ = e.realms.EnsureRealm(e.ctx, was)
+			if claims, _ := e.signIn(t, slug, "blog", "blog-test", "first", itPassword); claims != nil {
+				t.Errorf("the roster does not name the person, who signed in as %v", claims["email"])
+			}
+			_, _ = e.realms.EnsureRealm(e.ctx, was)
+		},
+		"the roster first": func(e *orgRealmIT, t *testing.T, slug string, was OrganizationRealm) {
+			atSovereign(e, t, moved, map[string]any{"email": itOwner})
+			waits(e, t, OrganizationRealm{Slug: slug, Members: []RealmMember{was.Members[0], {Email: moved, Group: realmGroupAdmins}}})
+			if claims, _ := e.signIn(t, slug, "blog", "blog-test", "first", itPassword); claims != nil {
+				t.Errorf("the roster does not name the person, who signed in as %v", claims["email"])
+			}
+			atSovereign(e, t, itOwner, map[string]any{"email": moved})
+		},
+		"a pass while nobody has proven the address": func(e *orgRealmIT, t *testing.T, _ string, was OrganizationRealm) {
+			atSovereign(e, t, moved, map[string]any{"emailVerified": false})
+			waits(e, t, was)
+			atSovereign(e, t, moved, map[string]any{"emailVerified": true})
+		},
+		"an account switched off by hand": func(e *orgRealmIT, t *testing.T, slug string, was OrganizationRealm) {
+			id := e.account(t, slug, itOwner).ID
+			e.in(slug).edit("users/"+id, func(u map[string]any) { u["enabled"] = false })
+			waits(e, t, was)
+			e.ensure(OrganizationRealm{Slug: slug, Members: []RealmMember{was.Members[0], {Email: moved, Group: realmGroupAdmins}}})
+			if back := e.account(t, slug, moved); back.ID != id || back.Enabled || len(back.Attributes[setAsideAttribute])+len(back.Attributes[offBeforeAttribute]) > 0 {
+				t.Errorf("the account came back as %+v, want it off still", back)
+			}
+			e.in(slug).edit("users/"+id, func(u map[string]any) { u["enabled"] = true })
+		},
+		"an account for the new address": func(e *orgRealmIT, _ *testing.T, slug string, _ OrganizationRealm) {
+			account := e.personOf(moved, moved, true)
+			account["attributes"] = map[string]any{organizationAttribute: []string{slug}}
+			e.in(slug).raw(http.MethodPost, "users", account)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newOrgRealmIT(t)
+			const slug = "it-newaddress"
+			e.drop(slug)
+			dev := RealmMember{Email: itDev, Group: realmGroupOps}
+			was := OrganizationRealm{Slug: slug, Members: []RealmMember{dev, {Email: itOwner, Group: realmGroupAdmins}}}
+			e.ensure(was)
+			e.blog(t, slug)
+			e.in(e.sovereign).raw(http.MethodPost, "users", e.personOf("first", itOwner, true))
+			before, _ := e.signIn(t, slug, "blog", "blog-test", "first", itPassword)
+			if before["sub"] == nil {
+				t.Fatal("precondition: the owner does not sign in")
+			}
+			e.in(e.sovereign).edit("users/"+mustUser(t, e, itOwner).ID, func(u map[string]any) { u["email"] = moved })
+			if between != nil {
+				between(e, t, slug, was)
+			}
+			now := OrganizationRealm{Slug: slug, Members: []RealmMember{dev, {Email: moved, Group: realmGroupAdmins}}}
+			e.ensure(now)
+			e.settled(now)
+			claims, page := e.signIn(t, slug, "blog", "blog-test", "first", itPassword)
+			if claims["sub"] != before["sub"] || claims["email"] != moved || !sameGroups(claims["groups"], realmGroupAdmins) {
+				t.Errorf("signed in as %v %v with %v, want the account %v: %.300s", claims["sub"], claims["email"], claims["groups"], before["sub"], page)
+			}
+			if _, found := e.userOf(slug, itOwner); found {
+				t.Error("an account with the old address stands")
+			}
+			e.settled(now)
+		})
 	}
 }

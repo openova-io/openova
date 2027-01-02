@@ -372,6 +372,58 @@ data:
       if [ -n "${v}" ]; then printf '%s' "${v}"; else printf '%s' "${SOVEREIGN_FQDN_FALLBACK:-}"; fi
     }
 
+    # What holds for every client this bridge writes, in every realm, whatever
+    # the client asks for. A token lives at most as long as the realm lets one
+    # live (accessTokenLifespan, the same 900 seconds in bp-keycloak and in the
+    # organization-controller): a longer wish, none, or a value that is no number
+    # of seconds becomes that. Keycloak tells an application of a sign-out at an
+    # address inside the cluster only, never at a public one. An empty attribute
+    # removes what the client held.
+    KC_TOKEN_SECONDS=900
+    KC_LIMITS_JQ='
+      def limited($max): .frontchannelLogout = false
+        | .attributes = ((.attributes // {})
+          | .["access.token.lifespan"] |= (tostring
+              | if test("^[0-9]{1,6}\\z") and (tonumber | . > 0 and . <= $max) then . else ($max | tostring) end)
+          | .["backchannel.logout.url"] |= (if type == "string"
+              and test("^https?://[a-z0-9]([a-z0-9.-]*[a-z0-9])?\\.svc(\\.cluster\\.local)?(:[0-9]{1,5})?(/|\\z)")
+              then . else "" end));'
+
+    kc_default_scopes() {
+      # $1 = realm, $2 = the client as Keycloak holds it, $3 = template file.
+      # The default scopes carry the claims, and Keycloak ignores them in a PUT of
+      # a client that exists (26.3.3): they are set one by one. A template that
+      # names none leaves them. A name that the realm has not is passed over, as
+      # Keycloak does for a new client. The scope basic (the claim sub) stays on a
+      # client that has it.
+      local realm="$1" plan scopes verb name sid base
+      base="${KC_ADDR%/}/admin/realms/${realm}"
+      plan="$(jq -rn --slurpfile t "$3" --slurpfile c <(printf '%s' "$2") '
+        ($t[0].defaultClientScopes // null) as $want
+        | ($c[0].defaultClientScopes // []) as $have | ($c[0].optionalClientScopes // []) as $optional
+        | if $want == null then empty else
+            (($want - $have)[] | (select(IN($optional[])) | "free " + .), "add " + .),
+            (($have - $want - ["basic"])[] | "drop " + .) end')" || return 1
+      [ -n "${plan}" ] || return 0
+      base="${base}/clients/$(printf '%s' "$2" | jq -r '.id')"
+      scopes="$(curl --max-time 20 --connect-timeout 7 -fsS \
+        -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
+        "${KC_ADDR%/}/admin/realms/${realm}/client-scopes" \
+        | jq -c 'if type == "array" then map({key: .name, value: .id}) | from_entries else error("not a list") end')" || return 1
+      while read -r verb name; do
+        sid="$(printf '%s' "${scopes}" | jq -r --arg n "${name}" '.[$n] // empty')" || return 1
+        [ -n "${sid}" ] || continue
+        case "${verb}" in
+          free) set -- DELETE optional ;;
+          add) set -- PUT default ;;
+          drop) set -- DELETE default ;;
+        esac
+        curl --max-time 20 --connect-timeout 7 -fsS -X "$1" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
+          "${base}/$2-client-scopes/${sid}" >/dev/null || return 1
+      done <<<"${plan}"
+    }
+
     upsert_client() {
       # $1 = clientId, $2 = sovereignFQDN
       local cid="$1" fqdn="$2"
@@ -422,7 +474,7 @@ data:
             "pkce.code.challenge.method": "",
             "access.token.lifespan": "900",
             "post.logout.redirect.uris": ("https://" + $host + "/*"),
-            "backchannel.logout.url":    ("https://" + $host + "/oauth2/logout")
+            "backchannel.logout.url":    ""
           }
         }' > "${template_path}"
 
@@ -432,9 +484,16 @@ data:
           -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients/${kc_id}/client-secret" \
           | jq -r '.value // empty')"
-        # PUT update — preserve KC's id, merge in template.
-        local updated
-        updated="$(jq -s '.[0] * .[1]' "${template_path}" <(printf '%s' "${existing}") )"
+        # PUT update — preserve KC's id, merge in template. A client that an
+        # earlier pass made (the template's own name) gets every setting a new one
+        # gets. Any other is the realm import's: that states its settings, and the
+        # template only fills in what it leaves out. The limits hold for both.
+        local updated made
+        made="$(printf '%s' "${existing}" | jq --slurpfile t "${template_path}" '.name == $t[0].name')"
+        updated="$(jq -s --argjson made "${made:-false}" --argjson max "${KC_TOKEN_SECONDS}" \
+          "${KC_LIMITS_JQ} (if \$made then .[1] * .[0] else .[0] * .[1] end) | limited(\$max)" \
+          "${template_path}" <(printf '%s' "${existing}") )" || {
+          warn "client ${cid}: its settings could not be built"; return 1; }
         printf '%s' "${updated}" > "${template_path}.updated"
         curl --max-time 20 --connect-timeout 7 -fsS -X PUT \
           -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
@@ -442,6 +501,9 @@ data:
           --data-binary "@${template_path}.updated" \
           "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients/${kc_id}" >/dev/null || {
           warn "PUT client ${cid} failed"; return 1; }
+        if [ "${made}" = true ] && ! kc_default_scopes "${KC_REALM}" "${existing}" "${template_path}"; then
+          warn "client ${cid}: its client scopes could not be set; retry next tick"; return 1
+        fi
       else
         # POST new; KC will mint its own secret. We then retrieve it.
         curl --max-time 20 --connect-timeout 7 -fsS -X POST \
@@ -897,6 +959,15 @@ data:
         and ((.["post.logout.redirect.uris"] // "+") | type == "string"
           and (. == "+" or (split("##") | length > 0 and all(.[]; exact)))))'
 
+    # Where Keycloak tells an application of a sign-out, in every realm: a
+    # Service of the namespace that registers ($ns), or any Service of the
+    # cluster for a platform namespace ($ns is empty). Keycloak calls the address
+    # itself, so an Organization never names one of another namespace.
+    APP_REG_SIGN_OUT_JQ='
+      (.attributes // {}) | .["backchannel.logout.url"] // "" | type == "string" and (. == ""
+        or test("^https?://[a-z0-9]([a-z0-9-]*[a-z0-9])?\\." + (if $ns == "" then "[a-z0-9-]+" else $ns end)
+          + "\\.svc(\\.cluster\\.local)?(:[0-9]{1,5})?(/[^?#*\\\\\\s]*)?\\z"))'
+
     # The fields of the bundle of a client without a secret.
     APP_REG_PUBLIC_BUNDLE_KEYS='["client_id", "public_client", "issuer_url", "realm",
       "authorize_url", "token_url", "userinfo_url", "end_session_url"]'
@@ -976,7 +1047,6 @@ data:
         and when("access.token.lifespan"; type == "string" and test("^[0-9]+\\z"))
         and when("access.token.signed.response.alg"; type == "string" and test("^(RS|PS|ES)(256|384|512)\\z"))
         and when("pkce.code.challenge.method"; . == "S256")
-        and when("backchannel.logout.url"; exact)
         and when("post.logout.redirect.uris"; type == "string"
           and (. == "+" or (split("##") | length > 0 and all(.[]; exact)))))'
 
@@ -1014,6 +1084,10 @@ data:
       if [ "${request}" = "registration" ]; then
         printf '%s' "${client}" | jq -e "${APP_REG_ORIGINS_JQ}" >/dev/null 2>&1 || {
           APP_REG_DENY="data.client.json names an origin that is not exact (allowed in webOrigins: https://<host>[:port] in lower case, without a path; no chrome-extension address in webOrigins or redirectUris; publicClient is true, false or absent)"; return 1; }
+        local own_ns="${ns}"
+        app_reg_platform_namespace "${ns}" && own_ns=""
+        printf '%s' "${client}" | jq -e --arg ns "${own_ns}" "${APP_REG_SIGN_OUT_JQ}" >/dev/null 2>&1 || {
+          APP_REG_DENY="data.client.json names a sign-out address that is not a Service of its own namespace (allowed in the attribute backchannel.logout.url: http://<service>.<namespace>.svc.cluster.local[:port]/<path>)"; return 1; }
         if printf '%s' "${client}" | jq -e '.publicClient == true' >/dev/null 2>&1; then
           printf '%s' "${client}" | jq -e "${APP_REG_PUBLIC_CLIENT_JQ}" >/dev/null 2>&1 || {
             APP_REG_DENY="data.client.json asks for a client without a secret and does not state all it must: standardFlowEnabled true; implicitFlowEnabled, directAccessGrantsEnabled and serviceAccountsEnabled false; attribute pkce.code.challenge.method S256; exact https redirectUris without a wildcard; webOrigins; and no other grant"; return 1; }
@@ -1293,10 +1367,11 @@ data:
       # secret. For a client without one, and for every client in the realm of an
       # Organization, it states the three grants of the attributes as well, so
       # that one of them set in Keycloak does not stay; in that realm also the
-      # grants that a registration there may leave out.
+      # grants that a registration there may leave out. The limits of every
+      # client (KC_LIMITS_JQ) are stated as well.
       local template_path="/tmp/app-reg-${realm}-${cid}.json"
       printf '%s' "${client_json}" | jq -c --arg a "${APP_REG_OWNER_ATTR}" --arg ns "${cm_ns}" --argjson own "${own}" \
-        'del(.id) | .publicClient = (.publicClient == true)
+        --argjson max "${KC_TOKEN_SECONDS}" "${KC_LIMITS_JQ}"'del(.id) | limited($max) | .publicClient = (.publicClient == true)
           | .fullScopeAllowed = false | .attributes = ((.attributes // {})
           | with_entries(select(.key | startswith("bp-sso-bridge.") | not)) | .[$a] = $ns)
           | if $own then . += {directAccessGrantsEnabled: false, implicitFlowEnabled: false,
@@ -1325,6 +1400,8 @@ data:
           --data-binary "@${template_path}.updated" \
           "${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}" >/dev/null || {
           warn "app-registration[${cid}]: PUT client in realm ${realm} failed"; return 1; }
+        kc_default_scopes "${realm}" "${existing}" "${template_path}" || {
+          warn "app-registration[${cid}]: the client scopes in realm ${realm} could not be set; deferring to next tick"; return 1; }
         log "app-registration[${cid}]: updated existing client in realm ${realm} (kc_id=${kc_id})"
         printf '%s' "${existing}" | jq -e --argjson public "${public}" '(.publicClient // false) == $public' >/dev/null 2>&1 \
           || log "app-registration[${cid}]: publicClient of the client in realm ${realm} is now ${public}"

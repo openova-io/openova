@@ -510,18 +510,19 @@ gate() {
   yq '{"resources": ["all.yaml"], "patches": .spec.postRenderers[0].kustomize.patches}' "$d/hr.yaml" > "$d/kustomization.yaml"
   kubectl kustomize "$d" > "$d.yaml" || fail "the post-render patch of slot 13c does not apply"
 }
-flags='select(.kind == "Deployment") | .metadata.name as $n | .spec.template.spec.containers[0].args[] |
+flags='select(.kind == "Deployment" and (.spec.template.spec.containers[0].args[] | test("^--pass-authorization-header"))) |
+  .metadata.name as $n | .spec.template.spec.containers[0].args[] |
   select(test("^--(pass-authorization-header|cookie-refresh)")) | $n + " " + .'
 gate gate
-same "the gates' bearer and refresh flags" "$(yq -N "$flags" "$TMP/gate.yaml")" "$(printf '%s\n' "oidc-gate-guacamole --pass-authorization-header=true" "oidc-gate-guacamole --cookie-refresh=5m")"
+same "the gates' bearer and refresh flags" "$(yq -N "$flags" "$TMP/gate.yaml")" "$(printf '%s\n' "oidc-gate-guacamole --cookie-refresh=5m" "oidc-gate-guacamole --pass-authorization-header=true")"
 # On a pair of regions, the regional gate of each region (ACC-250) serves
 # that region's host under that region's client, with the same flags.
 gate gate-pair -e 's/\${SOVEREIGN_ENABLE_CNPG_PAIR:=false}/true/' -e 's/\${SOVEREIGN_REGION_CANONICAL_LABEL:-}/region-a/g' \
   -e 's/\${SOVEREIGN_REGIONS_JSON:-}/[{"cloudRegion":"region-a"},{"cloudRegion":"region-b"}]/'
 same "the gates' bearer and refresh flags on a pair of regions" "$(yq -N "$flags" "$TMP/gate-pair.yaml")" "$(printf '%s\n' \
-  "oidc-gate-guacamole --pass-authorization-header=true" "oidc-gate-guacamole --cookie-refresh=5m" \
-  "oidc-gate-guacamole-region --pass-authorization-header=true" "oidc-gate-guacamole-region --cookie-refresh=5m" \
-  "oidc-gate-guacamole-region-region-b --pass-authorization-header=true" "oidc-gate-guacamole-region-region-b --cookie-refresh=5m")"
+  "oidc-gate-guacamole --cookie-refresh=5m" "oidc-gate-guacamole --pass-authorization-header=true" \
+  "oidc-gate-guacamole-region --cookie-refresh=5m" "oidc-gate-guacamole-region --pass-authorization-header=true" \
+  "oidc-gate-guacamole-region-region-b --cookie-refresh=5m" "oidc-gate-guacamole-region-region-b --pass-authorization-header=true")"
 same "the regional gates' hosts" "$(yq -N 'select(.kind == "HTTPRoute" and (.metadata.name | test("^oidc-gate-guacamole-region"))) | .spec.hostnames[]' "$TMP/gate-pair.yaml")" \
   "$(printf '%s\n' guacamole-region-a.t1.omani.works guacamole-region-b.t1.omani.works)"
 same "the regional gates' clients" "$(yq -N 'select(.metadata.name | test("^oidc-gate-guacamole-region.*-sso-registration$")) | .data["client.json"] | from_json | .clientId' "$TMP/gate-pair.yaml" | sort)" \

@@ -2,12 +2,16 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
 )
@@ -248,5 +252,36 @@ func TestSignInHoldOnTheRealm(t *testing.T) {
 				t.Fatalf("reason %q message %q err %v; want held %v", reason, message, err, c.held)
 			}
 		})
+	}
+}
+
+// A reading that fails is neither "ready" nor "there is none": nothing is
+// installed, the page names the sign-in, and the next pass that can read goes on.
+func TestAFailedReadingOfTheSignInHoldsTheApplication(t *testing.T) {
+	fg := newFakeGitea()
+	fg.orgsExist["acme"] = true
+	r := newReconciler(t, fg, siteNaming(namesOwn()), makeEnv("acme-prod", "acme", "prod"), orgBornBy("tenant-created-event", "t-1"),
+		makeBlueprint("bp-site", "1.2.3", nil, []string{"single-region"}))
+	if _, err := r.Dynamic.Resource(FluxHelmReleaseGVR).Namespace("acme").Create(context.Background(), signInRelease("True", ""), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	away := true
+	r.Dynamic.(*dynamicfake.FakeDynamicClient).PrependReactor("get", "helmreleases", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if away && a.(clienttesting.GetAction).GetName() == orgsignin.Release {
+			return true, nil, errors.New("the answer did not come")
+		}
+		return false, nil, nil
+	})
+	reconcileFromCluster(t, r, "acme", "site")
+	if _, reason, message := readPhaseAndReason(t, readApp(t, r, "acme", "site")); reason != ReasonSignInUnknown || !strings.Contains(message, "the answer did not come") {
+		t.Fatalf("reason %q message %q; want %s", reason, message, ReasonSignInUnknown)
+	}
+	if _, ok := fg.get("acme", "catalyst-tenant", "main", siteFile); ok {
+		t.Fatal("the release was committed although the sign-in could not be read")
+	}
+	away = false
+	reconcileFromCluster(t, r, "acme", "site")
+	if _, ok := fg.get("acme", "catalyst-tenant", "main", siteFile); !ok {
+		t.Fatal("the sign-in can be read again and the Application was not installed")
 	}
 }

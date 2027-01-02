@@ -1,6 +1,7 @@
 package gitops
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -93,7 +94,9 @@ var secretReaderPlans = []string{"s", "m", "l", "xl", "flexi"}
 
 // An Organization's tree gives the provisioning service one Secret by name, the
 // Organization's own kubeconfig, by get, in the Organization's namespace and in
-// flux-system; and it gives no other subject a Secret. The right in the
+// flux-system. It gives the organization-controller three, each by name: the
+// two copies it judges and the certificate of the Organization's console. No
+// other subject gets a Secret. The provisioning service's right in the
 // Organization's namespace stands in the shared tree and in the baseline copy,
 // of which each region applies one; the right in flux-system stands beside the
 // Secret it names, in the boundary tree that every region applies.
@@ -101,14 +104,27 @@ func TestSecretReaders_AreTheProvisioningServiceByName(t *testing.T) {
 	t.Parallel()
 	for _, plan := range secretReaderPlans {
 		for _, slug := range []string{"acme", "bob"} {
-			tree := esoRender(t, slug, plan)
+			tree, err := Render(Inputs{Slug: slug, PlanSlug: plan, OpenBaoListenerStage: "tls",
+				ConsoleCertificate: "certificate-of-" + slug, ConsoleCertificateNamespace: "kube-system"})
+			if err != nil {
+				t.Fatal(err)
+			}
 			got, cluster := secretRules(t, tree)
 			name, who := "tenant-"+slug+"-kubeconfig", "ServiceAccount org-services/provisioning"
+			file, controller := "vcluster/"+controllerSecretsRBACDoc, "ServiceAccount catalyst-system/catalyst-organization-controller"
 			want := []secretRule{
+				{file, controller, "flux-system", name, "get"},
+				{file, controller, "kube-system", "certificate-of-" + slug, "get"},
+				{file, controller, slug, "ghcr-pull", "get"},
 				{SharedHostAppsDir + "/" + provisioningRBACDoc, who, slug, name, "get"},
 				{"vcluster/" + kubeconfigMirrorDoc, who, "flux-system", name, "get"},
 				{RegionBaselineHostAppsDir + "/" + provisioningRBACDoc, who, slug, name, "get"},
 			}
+			byPlace := func(a, b secretRule) int {
+				return strings.Compare(a.file+" "+a.namespace, b.file+" "+b.namespace)
+			}
+			slices.SortFunc(got, byPlace)
+			slices.SortFunc(want, byPlace)
 			if len(got) != len(want) {
 				t.Fatalf("plan %s, Organization %s: the tree gives %d rights to Secrets, want %d:\n%+v", plan, slug, len(got), len(want), got)
 			}
