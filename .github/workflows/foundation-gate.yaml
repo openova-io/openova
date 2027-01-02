@@ -96,6 +96,8 @@ name: foundation-gate
 # part=two runs the job part_two alone, on the machine of the job, without a login to the installation that works: the suite
 # waits as the owner for the end of the cutover, judges the checks of part two and joins both parts into ONE record,
 # which is committed only for a complete cutover and only when gate-parent-job.sh joined finds that it carries part one on.
+# Whether that record is complete is said by the program that part one's workflow judges with, which the sealed record names
+# (gate-parent-job.sh judge and complete), also when the candidate is older than the rule: then the run says so.
 # Empty: one whole run, as before.
 # The nightly record (AIP-135): the schedule runs the jobs above at 23:00 UTC on the environment that
 # the repository variable GATE_NIGHTLY_ENV names, the Sovereign that holds the sign-in of the
@@ -239,6 +241,8 @@ on:
       ACCEPTANCE_PARENT_KUBECONFIG:
         required: false
       ACCEPTANCE_OWNER_MAILBOX: # part two alone: the gate's own mailbox, which gets the owner's sign-in code (base64 of its file)
+        required: false
+      ACCEPTANCE_CLOUD_KEY_LIST: # a standing installation's list of its cloud's keys for SOV-G20 and SOV-G21: ids and times, no key (base64)
         required: false
       RELEASE_WRITER_KEY:
         required: false
@@ -800,6 +804,20 @@ jobs:
           umask 077
           printf '%s' "$KA" | base64 -d > "$GATE_LOGIN_DIR/a.yaml"
           printf '%s' "$KB" | base64 -d > "$GATE_LOGIN_DIR/b.yaml"
+      # Checks SOV-G20 and SOV-G21 compare it. A flight keeps it in its store, a standing installation in the memory of the
+      # machine that gates it; without that machine it is a secret of the environment gate.
+      - name: The list of the cloud keys (never echoed)
+        id: cloud_keys
+        env:
+          GATE_CLOUD_KEY_LIST_BASE64: ${{ secrets.ACCEPTANCE_CLOUD_KEY_LIST }}
+          STANDING_RUN: ${{ inputs.standing_run }}
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          STORE: /dev/shm/ownci-train/flight
+        run: |
+          set -euo pipefail
+          standing=""
+          [ "$STANDING_RUN" != true ] || standing="/dev/shm/ownci-train/standing/cloud-keys-$GATE_ENV.json"
+          bash scripts/gate-parent-job.sh cloud-key-list --out "$GATE_LOGIN_DIR/cloud-keys.json" --store "$STORE" --run "$FLIGHT_RUN" --standing "$standing" >> "$GITHUB_OUTPUT"
       - name: "Parent execution: the parent kubeconfig (never echoed)"
         if: steps.mode.outputs.execution == 'parent'
         env:
@@ -879,6 +897,7 @@ jobs:
           ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested || steps.requested.outputs.providers }}
           ACCEPT_API_PORT_OUTSIDE: ${{ needs.outside.outputs.outcome }}
           ACCEPT_PEER_PORTS_OUTSIDE: ${{ needs.outside.outputs.peer }}
+          ACCEPT_CLOUD_KEY_LIST: ${{ steps.cloud_keys.outputs.file }} # empty: no list, SOV-G20 and SOV-G21 say so and prove nothing
           # The body of the request for the child of gate check SOV-G15. The path is relative to the
           # checkout of the commit under test, where the suite runs in both executions; the Job on the
           # parent gets every ACCEPT_* but the listed paths (scripts/gate-parent-job.sh). Only a run that
@@ -959,7 +978,7 @@ jobs:
             # The wait of the step before ended in a state that runs the suite, with the same inputs in
             # every state (the suite is the candidate's and may be older than this workflow).
             plan_outputs "$HOSTED_CHAIN" "$HOSTED_CHAIN_STATE" || exit 1
-            bash scripts/acceptance-sovereign.sh "$ENV_LABEL" --record 2>&1 | bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" redact stream | tee "$RUNNER_TEMP/acceptance.log"
+            bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" cloud-key-run --out "$RUNNER_TEMP/hosted-keys" -- bash scripts/acceptance-sovereign.sh "$ENV_LABEL" --record 2>&1 | bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" redact stream | tee "$RUNNER_TEMP/acceptance.log"
             rc=${PIPESTATUS[0]}
           fi
           set -e
@@ -968,6 +987,23 @@ jobs:
           echo "suite exit code: $rc"
           # Exit code 4: the discovery could not reach the Sovereign after its retries (NOT MEASURED).
           if [ "$rc" = 4 ]; then echo "not_measured=true" >> "$GITHUB_OUTPUT"; fi
+      # The readings this run took (gate-parent-job.sh) go back to where the list came from, whatever the suite said: the next
+      # run carries them on. A run that took none, or whose list was lost, changes nothing there.
+      - name: The list of the cloud keys keeps the readings of this run
+        if: always() && steps.cloud_keys.outputs.file != ''
+        env:
+          STANDING_RUN: ${{ inputs.standing_run }}
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          STORE: /dev/shm/ownci-train/flight
+        run: |
+          set -euo pipefail
+          standing=""
+          [ "$STANDING_RUN" != true ] || standing="/dev/shm/ownci-train/standing/cloud-keys-$GATE_ENV.json"
+          for f in "$RUNNER_TEMP/parent-live/files/cloud-keys.json" "$RUNNER_TEMP/hosted-keys/cloud-keys.json"; do
+            [ -s "$f" ] || continue
+            bash scripts/gate-parent-job.sh cloud-key-keep --from "$f" --store "$STORE" --run "$FLIGHT_RUN" --standing "$standing" \
+              || echo "::warning::The readings of the cloud keys that this run took are not kept (the summary says why): the next run carries on the list of before."
+          done
       - name: "Sign-in check FND-G07: Node for the probe"
         if: steps.mode.outputs.execution == 'hosted' && steps.run.outputs.not_measured != 'true'
         continue-on-error: true # without Node the next step records no result, and FND-G07 is a FAIL
@@ -1581,6 +1617,8 @@ jobs:
       result: ${{ steps.one_record.outputs.result || steps.suite.outputs.plan_result || 'FAIL' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # the program that part one names is built from the history (gate-parent-job.sh judge)
       - name: Check out the commit under test
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1597,6 +1635,16 @@ jobs:
           python-version: '3.11'
       - name: Install PyYAML
         run: pip install --quiet pyyaml
+      # Before the sealed record is opened: a list that is refused here costs no installation, part two can come again.
+      - name: The list of the cloud keys (never echoed)
+        id: cloud_keys
+        env:
+          GATE_CLOUD_KEY_LIST_BASE64: ${{ secrets.ACCEPTANCE_CLOUD_KEY_LIST }}
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          STORE: /dev/shm/ownci-train/flight
+        run: |
+          set -euo pipefail
+          bash scripts/gate-parent-job.sh cloud-key-list --out /dev/shm/ownci-train/part-two/cloud-keys.json --store "$STORE" --run "$FLIGHT_RUN" >> "$GITHUB_OUTPUT"
       - name: "Part two: open the sealed record of part one"
         id: sealed
         env:
@@ -1610,6 +1658,9 @@ jobs:
           PART="$RUNNER_TEMP/part-two"
           { echo "PART=$PART"; echo "PART_KEYS=/dev/shm/ownci-train/part-two"; } >> "$GITHUB_ENV"
           p="$(bash scripts/gate-parent-job.sh unseal --out "$PART/one" --deployment "$DEPLOYMENT_ID" --candidate "$CANDIDATE_ID" --store "$STORE" --run "$FLIGHT_RUN")"
+          # Before the wait of hours: the program that part one's workflow judges with, or nothing is judged.
+          bash scripts/gate-parent-job.sh judge --partial "$p" --candidate candidate --out "$PART/judge"
+          { echo '### The program that judges the one record'; echo; cat "$PART/judge/about"; } >> "$GITHUB_STEP_SUMMARY"
           sha="$(cat "$PART/one/partial_sha256")" # the one seal: the suite compares the bytes it reads with it
           { echo "partial=$p"; echo "sha256=$sha"; echo "born=$(jq -r '.provision.created_at // ""' "$p")"; } >> "$GITHUB_OUTPUT"
       - name: "Part two: the gate's mailbox and the logins that must be refused (never echoed)"
@@ -1624,7 +1675,7 @@ jobs:
             if [ -z "${!v}" ]; then echo "::error::A secret of part two is not set: $v (ACCEPTANCE_KUBECONFIG_A, _B, ACCEPTANCE_OWNER_MAILBOX)"; exit 2; fi
           done
           umask 077; mkdir -p "$PART_KEYS/old"
-          find "$PART_KEYS" -type f -exec shred -fu -- {} + # of a part two that was killed
+          find "$PART_KEYS" -type f ! -path "$PART_KEYS/cloud-keys.json" -exec shred -fu -- {} + # of a part two that was killed; the list is this run's
           # Each old login gets the name of the region that part one read with it: the partial record holds its digest.
           for v in KA KB; do
             printf '%s' "${!v}" | base64 -d > "$PART_KEYS/login"
@@ -1650,6 +1701,7 @@ jobs:
           ACCEPT_PREVIOUS_DEPLOYMENT_ID: ${{ inputs.previous_deployment_id }}
           ACCEPT_PREVIOUS_WIPE_ORPHANS: ${{ inputs.previous_wipe_orphans }}
           ACCEPT_CHAIN_WAIT: 7h
+          ACCEPT_CLOUD_KEY_LIST: ${{ steps.cloud_keys.outputs.file }}
           ACCEPT_PARTIAL: ${{ steps.sealed.outputs.partial }}
           ACCEPT_PARTIAL_SHA256: ${{ steps.sealed.outputs.sha256 }}
           MORE_CAPABILITIES: ${{ inputs.capabilities }}
@@ -1696,7 +1748,8 @@ jobs:
           cp "$1" "$rec"
           echo "file=$rec" >> "$GITHUB_OUTPUT"
           python3 scripts/acceptance-gate.py validate-record "$rec" || { echo "::error::The record is not valid; it is not committed."; exit 1; }
-          "$PART/sovereign-acceptance" record-complete --manifest "$PART/gates.json" "$rec" || { echo "::error::The record does not name every check it owes; it is not committed."; exit 1; }
+          # The program of part one's workflow judges, as in a whole run, never the candidate's: that one may be older than the rule.
+          bash scripts/gate-parent-job.sh complete --judge "$PART/judge" --manifest "$PART/gates.json" "$rec" || { echo "::error::The record is not judged complete (the reason is above); it is not committed."; exit 1; }
           bash scripts/gate-parent-job.sh joined "$PARTIAL" "$rec" || { echo "::error::The record does not carry part one on; it is not committed."; exit 1; }
           bash scripts/gate-parent-job.sh plan "$CHAIN" "$rec" >> "$GITHUB_OUTPUT"
       - name: "Part two: shred the mailbox and the logins"

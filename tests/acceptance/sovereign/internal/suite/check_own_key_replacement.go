@@ -113,6 +113,8 @@ type ownKeyReading struct {
 
 // ownKeyList is the file that ownKeyListEnv names.
 type ownKeyList struct {
+	// DeploymentID is the installation whose cloud user the readings are of.
+	DeploymentID string `json:"deploymentId"`
 	// FirstKeyID is the id of the key the Sovereign was created with.
 	FirstKeyID string          `json:"firstKeyId"`
 	Readings   []ownKeyReading `json:"readings"`
@@ -173,7 +175,7 @@ func (c ownKeyReplacementCheck) Run(ctx context.Context, cc *CheckContext, rec S
 		if listed {
 			read = "the cloud lists it as switched on"
 			good = checkStep(rec, ownKeyReplacementID, 3, "the cloud's list of the user's keys still holds the first key", func(ev Evidence) error {
-				list, err := c.list()
+				list, err := c.list(cc)
 				if err != nil {
 					return err
 				}
@@ -208,7 +210,7 @@ func (c ownKeyReplacementCheck) Run(ctx context.Context, cc *CheckContext, rec S
 			if due.IsZero() {
 				return errors.New("the two waits are not known")
 			}
-			list, err := c.list()
+			list, err := c.list(cc)
 			if err != nil {
 				return err
 			}
@@ -406,8 +408,11 @@ func ownKeyWaits(status, vars map[string]any, ev Evidence) (time.Time, error) {
 	return due, nil
 }
 
-// list reads the file with the readings, the oldest first.
-func (c ownKeyCheck) list() (*ownKeyList, error) {
+// list reads the file with the readings, the oldest first. It must be the list
+// of the installation under test: another one's keys may be in the best order
+// and say nothing of this one's. And it must have seen that installation's first
+// key: both checks compare what became of it.
+func (c ownKeyCheck) list(cc *CheckContext) (*ownKeyList, error) {
 	at := strings.TrimSpace(c.env(ownKeyListEnv))
 	if at == "" {
 		return nil, fmt.Errorf("%s names no file with the cloud's list of the user's keys", ownKeyListEnv)
@@ -419,6 +424,14 @@ func (c ownKeyCheck) list() (*ownKeyList, error) {
 	var l ownKeyList
 	if err := json.Unmarshal(raw, &l); err != nil {
 		return nil, fmt.Errorf("%s: %w", ownKeyListEnv, err)
+	}
+	switch {
+	case cc.Deploy == nil || cc.Deploy.ID == "":
+		return nil, errors.New("the run does not know which installation it judges, so no list of keys is its own")
+	case l.DeploymentID == "":
+		return nil, fmt.Errorf("%s does not name its installation (deploymentId)", ownKeyListEnv)
+	case l.DeploymentID != cc.Deploy.ID:
+		return nil, fmt.Errorf("%s is the list of the installation %q, and this run judges %q", ownKeyListEnv, l.DeploymentID, cc.Deploy.ID)
 	}
 	if len(l.Readings) == 0 {
 		return nil, fmt.Errorf("%s holds no reading", ownKeyListEnv)
@@ -439,6 +452,17 @@ func (c ownKeyCheck) list() (*ownKeyList, error) {
 				return nil, fmt.Errorf("%s: the reading of %s has a key without its id or its state", ownKeyListEnv, r.At)
 			}
 		}
+	}
+	// A first key that no reading ever showed is not missing now because it was
+	// ended, and not unchanged either: the id is wrong, or nobody looked at the
+	// keys while the Sovereign was created.
+	if l.FirstKeyID == "" {
+		return nil, fmt.Errorf("%s does not name the first key", ownKeyListEnv)
+	}
+	if !slices.ContainsFunc(l.Readings, func(r ownKeyReading) bool {
+		return slices.ContainsFunc(r.Keys, func(k ownKeyEntry) bool { return k.KeyID == l.FirstKeyID })
+	}) {
+		return nil, fmt.Errorf("no reading of %s ever listed the first key, so its absence shows no end", ownKeyListEnv)
 	}
 	slices.SortStableFunc(l.Readings, func(a, b ownKeyReading) int { return a.at.Compare(b.at) })
 	return &l, nil
@@ -477,9 +501,6 @@ func ownKeyShow(r ownKeyReading) string {
 
 // ownKeyUntouched asserts that a first key which is left is still switched on.
 func ownKeyUntouched(l *ownKeyList, now time.Time, ev Evidence) error {
-	if l.FirstKeyID == "" {
-		return fmt.Errorf("%s does not name the first key", ownKeyListEnv)
-	}
 	r, err := l.last(now)
 	if err != nil {
 		return err
@@ -493,9 +514,6 @@ func ownKeyUntouched(l *ownKeyList, now time.Time, ev Evidence) error {
 
 // ownKeyListed asserts clause 4.
 func ownKeyListed(l *ownKeyList, status map[string]any, now, due time.Time, ev Evidence) error {
-	if l.FirstKeyID == "" {
-		return fmt.Errorf("%s does not name the first key", ownKeyListEnv)
-	}
 	replaced, _ := ownKeyTime(status, ownKeyReplacedAt)
 	for _, r := range l.Readings {
 		if r.SignedWith == l.FirstKeyID && !r.at.Before(replaced) {

@@ -84,6 +84,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /machine-controller ./
 # and goes out only as JSON on standard input and output (CLD-107).
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /provider-identity ./cmd/provider-identity \
     && upx -q --best --lzma /provider-identity
+# creation-key-inspect: lists the keys of the cloud user that a deployment was
+# created with, for the gate; it is given the deployment's id and finds the key
+# in this Pod (FND-719).
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /creation-key-inspect ./cmd/creation-key-inspect \
+    && upx -q --best --lzma /creation-key-inspect
 # cloud-controller: keeps the members of the Sovereign's load balancers in
 # step with its nodes, from inside the Sovereign. The chart
 # bp-huawei-cloud-controller runs it from this image with the command
@@ -158,6 +163,7 @@ COPY --from=build /catalyst-api /catalyst-api
 COPY --from=build /catalyst-dns /usr/local/bin/catalyst-dns
 COPY --from=build /machine-controller /usr/local/bin/machine-controller
 COPY --from=build /provider-identity /usr/local/bin/provider-identity
+COPY --from=build /creation-key-inspect /usr/local/bin/creation-key-inspect
 COPY --from=build /cloud-controller /usr/local/bin/cloud-controller
 
 # Bundle the canonical OpenTofu module(s). provisioner.stageModule() copies the

@@ -66,7 +66,7 @@ func (c sharedKeyKeptCheck) Run(ctx context.Context, cc *CheckContext, rec StepR
 		if done.IsZero() {
 			return errors.New("the cutover is not complete")
 		}
-		list, err := c.list()
+		list, err := c.list(cc)
 		if err != nil {
 			return err
 		}

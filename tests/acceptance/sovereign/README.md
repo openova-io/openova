@@ -574,13 +574,16 @@ run names in the variable `ACCEPT_CLOUD_KEY_LIST`, because the suite holds no
 cloud key:
 
 ```json
-{"firstKeyId": "<the key the Sovereign was created with>",
+{"deploymentId": "<the installation under test>",
+ "firstKeyId": "<the key the Sovereign was created with>",
  "readings": [{"at": "2027-01-01T10:00:00Z", "signedWith": "<key id>",
                "keys": [{"keyId": "<key id>", "active": true}]}]}
 ```
 
-Take one reading before the cutover and add one before every run; never take one
-out. A key id is not a secret, but the record shows only its last four
+The first reading is from before the cutover, and every run adds its own; none is
+ever taken out. Both checks refuse a list that names another installation than the one the
+run judges, one that does not name the first key, and one in which no reading ever
+showed it: its absence would show no end. A key id is not a secret, but the record shows only its last four
 characters. For SOV-G20 the run makes a cloud user of its own with one key and
 the rights of decision record 0060, creates the Sovereign with
 `cloudCredentialShared: false`, and removes the user with the Sovereign. After
@@ -596,6 +599,60 @@ mark, is never ended: SOV-G20 is then **SKIP** at any age and says that the key
 is kept. Giving the list is how a run says that it proves SOV-G20: without it the
 check never passes. It is then **SKIP** with what was not proven, or red when the
 Sovereign's own record shows a fault. The check ends no key itself.
+
+The gate run hands the list over by itself, in part one, in part two and in a
+whole run. Where it takes the list from depends on the run alone: a flight never
+falls back to the list of the standing installation.
+
+| Installation | Where the list lies |
+|---|---|
+| Fresh, in a flight | The fact `cloud_key_list` of the flight store: begun by the flight with the first reading, before the cutover, and written again by part one and by a whole run with the readings they took |
+| Standing, gated by the repository's own runner | The file `/dev/shm/ownci-train/standing/cloud-keys-<env>.json` of the machine that gates it, beside the installation's logins. The end of the flight's gate lays it there, and every run adds its readings. It is in memory: a restart of the machine loses it, and the first reading cannot be taken again |
+| Any other run without a flight | The secret `ACCEPTANCE_CLOUD_KEY_LIST` of the environment `gate`: the file in base64, at most 48 KB, which is what such a secret holds |
+
+A flight without a list of its own says so in its summary and goes on without one.
+The list grows with every reading. The gate hands it on in files, never as an
+argument or a variable, and packs it into the Secret of its Job; a list that is too
+long for that Secret (1 MiB, some ten thousand readings) stops the run with a
+sentence. A fact of the flight store holds 1 MiB, about 5,000 readings.
+
+No person takes a reading. `scripts/gate-parent-job.sh` takes them, with the key
+that the installation uses at that moment: the engine's program
+`provider-identity own-key-inspect` asks the cloud, in the engine's own Pod, and
+gets the key through a pipe. Only the fields above are kept.
+
+For the first reading the gate sends no key, only the deployment's id. The engine's
+program `creation-key-inspect` finds the key in the Pod, where no file holds it
+(ADR-0080), compares it with the print that the creation left in the work folder,
+and asks the cloud only with the key that fits. A key that is gone, is another one
+or cannot be told is named in the summary, and there is no list. The engine keeps a
+key it was given only until the installation is ready, so this reading belongs into
+the flight.
+
+| Reading | Who takes it | With which key |
+|---|---|---|
+| The first one, before the cutover | `cloud-key-first`, in the flight, as soon as the installation has its clusters | The one it was created with, from the parent's engine |
+| Right before the suite, and every half hour while it runs | The Job on the parent, or `cloud-key-run` in a run without one | The one the first region uses now |
+
+Every run that judges SOV-G21 thus brings the reading of two hours after the
+cutover itself: a whole run that comes earlier waits for the rest of the two
+hours. Part two of a gate run takes none, because the logins it has are the old
+ones, which must be refused: an installation that is judged in two parts proves
+both checks in a later run, once it stands. The first key is never asked with
+once its replacement is recorded.
+
+A reading that fails is tried three times, then named in the summary with its
+reason, and the list stays as it was; a last reading older than an hour is
+refused by the checks. A cloud whose pack cannot read its own keys (`ownKey.api:
+none` in its profile) is named as not measured, and its key is not looked at.
+
+`gate-parent-job.sh cloud-key-list` refuses a list with any other field, without the id of its
+installation, with a key id that is not 8 to 32 capital letters and digits (no
+secret half of a key has that form) or with no reading. The run then ends before it judges anything, and nothing of the list is
+printed. In a Job on the parent only the container that runs the suite can read
+the list. Where a cloud gives no such list, the run says so, names both checks and
+goes on, and neither can pass by a comparison it did not make: SOV-G20 ends as
+described above, SOV-G21 fails where the key is shared.
 
 **The pre-flight numbers.** The value of `--preflight` is one line:
 

@@ -623,6 +623,9 @@ jobs:
     needs: [rules, flight]
     if: ${{ github.event_name == 'workflow_dispatch' && needs.rules.outputs.wipe == 'true' }}
     runs-on: ubuntu-latest
+    environment: gate # the login of the gate on the parent, for the first reading of the cloud keys
+    permissions:
+      contents: read
     timeout-minutes: 300
     env:
       ID: ${{ needs.flight.outputs.deployment_id }}
@@ -661,6 +664,18 @@ jobs:
             bash scripts/sovereign-lifecycle.sh kubeconfig "$ID" "$r" > "$RUN/key/$r.yaml" \
               || { echo "::error::the mothership gives no kubeconfig of region $r of $ID"; exit 1; }
           done
+      # Checks SOV-G20 and SOV-G21 want a reading from before the cutover, and nothing can take it later. The parent's engine
+      # asks the cloud; no key comes to this machine. A flight without the reading goes on: both checks then say so.
+      - name: "The first reading of the cloud keys, before the cutover (never echoed)"
+        env:
+          KP: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$KP" | base64 -d > "$RUN/key/parent.yaml" || true # an installation is being built: this step never ends its flight
+          GATE_PARENT_KUBECONFIG="$RUN/key/parent.yaml" bash scripts/gate-parent-job.sh cloud-key-first --id "$ID" --store "$OWNCI_FLIGHT_STORE" --run "$OWNCI_FLIGHT_RUN" \
+            || echo "::warning::The first reading of the cloud keys was not taken (the summary says why): SOV-G20 and SOV-G21 cannot pass for $ID."
+          shred -fu -- "$RUN/key/parent.yaml"
       - name: Wait until the deployment is ready
         id: wait
         run: bash scripts/sovereign-lifecycle.sh wait-ready "$ID"

@@ -96,10 +96,12 @@ func TestDispatchRecordComplete(t *testing.T) {
 		"a record not in JSON":  {[]string{"--manifest", m, file("text.json", `PASS`)}, 2},
 		"no such record":        {[]string{"--manifest", m, filepath.Join(dir, "none.json")}, 2},
 		"no such manifest":      {[]string{"--manifest", filepath.Join(dir, "none.json"), whole}, 2},
-		"no manifest is named":  {[]string{whole}, 2},
-		"no record is named":    {[]string{"--manifest", m}, 2},
-		"two records":           {[]string{"--manifest", m, whole, whole}, 2},
-		"an unknown flag":       {[]string{"--force", "--manifest", m, whole}, 2},
+		"no check in the manifest": {[]string{"--manifest", file("empty.json",
+			`{"schema": "openova.io/gates/v1", "checks": []}`), file("claims.json", `{"run_in": "cloud", "result": "PASS", "checks": []}`)}, 2},
+		"no manifest is named": {[]string{whole}, 2},
+		"no record is named":   {[]string{"--manifest", m}, 2},
+		"two records":          {[]string{"--manifest", m, whole, whole}, 2},
+		"an unknown flag":      {[]string{"--force", "--manifest", m, whole}, 2},
 	} {
 		if got := dispatch(append([]string{"record-complete"}, c.args...)); got != c.want {
 			t.Errorf("%s: exit code %d, want %d", name, got, c.want)
