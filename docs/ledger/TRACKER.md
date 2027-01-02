@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T13:45:05Z` |
+| Last refreshed | `2027-01-02T14:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-02T13:59 | [#12107](https://github.com/openova-io/openova/pull/12107) | #7087 | docs(plan): record what an accelerator node of each cloud ca |
 | 2027-01-02T13:33 | [#12103](https://github.com/openova-io/openova/pull/12103) | #7087 | docs(plan): the accelerator spike's ticket, revision 2 |
 | 2027-01-02T12:52 | [#12102](https://github.com/openova-io/openova/pull/12102) | #7087 | docs(contracts): the sign-in contract, version 1 |
 | 2027-01-02T12:32 | [#12101](https://github.com/openova-io/openova/pull/12101) | #12094 | test(provisioning): the stored example order is sent with th |
@@ -336,7 +337,6 @@ flowchart LR
 | 2027-01-01T22:31 | [#12071](https://github.com/openova-io/openova/pull/12071) | #12053 | fix(cluster-autoscaler-aws): the record of the cloud calls n |
 | 2027-01-01T21:17 | [#12070](https://github.com/openova-io/openova/pull/12070) | #7087 | docs(plan): the register of charts from other repositories r |
 | 2027-01-02T05:00 | [#12068](https://github.com/openova-io/openova/pull/12068) | #7087 | feat(machines): each region makes and renews the join tokens |
-| 2027-01-02T03:43 | [#12067](https://github.com/openova-io/openova/pull/12067) | #7087 | feat(application): one set of rules for every Application re |
 
 ---
 
