@@ -23,12 +23,13 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/pkg/orgruntime"
 )
 
 // The installation's own release of the agent platform
 // (clusters/_template/bootstrap-kit/86-bp-kagent.yaml): the shared Substrate.
 const (
-	kitKagentNamespace = "flux-system"
+	kitKagentNamespace = orgruntime.KitNamespace
 	kitKagentName      = gitops.AgentRuntimeChart
 )
 
@@ -57,9 +58,12 @@ type agentRuntime struct {
 	reason, message string
 }
 
-// readAgentRuntime reads the installation's release of the agent platform. Its
-// absence and an inexact version are answers; any other failed read is an error.
-func (r *Reconciler) readAgentRuntime(ctx context.Context) (agentRuntime, error) {
+// readAgentRuntime reads the installation's release of the agent platform, and
+// whether the installation makes buckets in its own object store, for the archive
+// of the runtime's database. An absent release and an inexact version are
+// answers; any other failed read is an error. organizationID is the identity of
+// the Organization the inputs are for.
+func (r *Reconciler) readAgentRuntime(ctx context.Context, organizationID string) (agentRuntime, error) {
 	hr := watchObject(helmReleaseGVK)
 	key := client.ObjectKey{Namespace: kitKagentNamespace, Name: kitKagentName}
 	switch err := r.runtimeReader().Get(ctx, key, hr); {
@@ -71,6 +75,14 @@ func (r *Reconciler) readAgentRuntime(ctx context.Context) (agentRuntime, error)
 	}
 	r.agentPlatform.mark()
 	in := agentRuntimeSourceOf(hr)
+	in.OrganizationID = organizationID
+	store := client.ObjectKey{Namespace: orgruntime.KitNamespace, Name: orgruntime.ObjectStore}
+	switch err := r.runtimeReader().Get(ctx, store, watchObject(helmReleaseGVK)); {
+	case err == nil:
+		in.Archive = true
+	case !apierrors.IsNotFound(err):
+		return agentRuntime{}, fmt.Errorf("read the HelmRelease %s: %w", store, err)
+	}
 	if err := in.Validate(); err != nil {
 		return agentRuntime{reason: agentRuntimeVersionUnknown, message: fmt.Sprintf(
 			"The agent runtime is installed in the version of the HelmRelease %s, and that release cannot be followed: %v.", agentRuntimePlatformForHuman, err)}, nil
@@ -86,7 +98,8 @@ func (r *Reconciler) runtimeReader() client.Reader {
 }
 
 // agentRuntimeSourceOf is the chart version and the chart source a HelmRelease
-// states, with the defaults of its schema for the source's kind and namespace.
+// states, with the defaults of its schema for the source's kind and namespace, and
+// the region it runs in.
 func agentRuntimeSourceOf(obj client.Object) gitops.AgentRuntimeInputs {
 	in := gitops.AgentRuntimeInputs{ChartVersion: chartVersionOf(obj), PlatformNamespace: kitKagentNamespace, PlatformName: kitKagentName}
 	u, ok := obj.(*unstructured.Unstructured)
@@ -103,6 +116,7 @@ func agentRuntimeSourceOf(obj client.Object) gitops.AgentRuntimeInputs {
 	in.SourceKind = field("kind", defaultHelmSourceKind)
 	in.SourceName = field("name", "")
 	in.SourceNamespace = field("namespace", u.GetNamespace())
+	in.ArchiveRegion, _, _ = unstructured.NestedString(u.Object, "spec", "values", "cnpg", "backup", "region")
 	return in
 }
 

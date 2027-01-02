@@ -201,7 +201,7 @@ func TestRules(t *testing.T) {
 		{name: "a slot without the region", change: map[string]string{k: cut(slot, "        region: r\n")},
 			want: []string{"no backup.region"}},
 		{name: "a chart outside the kit", change: map[string]string{k: strings.Replace(slot, "chart: bp-x", "chart: bp-y", 1)},
-			want: []string{"no kit release installs"}},
+			want: []string{"no kit release installs and no Blueprint describes"}},
 		{name: "a named chart outside the kit", change: map[string]string{k: strings.Replace(slot, "chart: bp-x", "chart: bp-y", 1)}, noKit: map[string]string{"bp-x": "why"}},
 		{name: "a noKit entry nothing needs", noKit: map[string]string{"bp-x": "why"},
 			want: []string{"stands in noKit without need"}},

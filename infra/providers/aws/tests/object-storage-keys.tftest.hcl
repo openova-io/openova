@@ -158,6 +158,11 @@ run "the_first_key_alone" {
   }
 
   assert {
+    condition     = length(aws_iam_user_policy_attachments_exclusive.obj.policy_arns) == 0 && join(",", aws_iam_user_policies_exclusive.obj.policy_names) == aws_iam_user_policy.obj.name && aws_iam_user_policy_attachments_exclusive.obj.user_name == aws_iam_user.obj.name && aws_iam_user_policies_exclusive.obj.user_name == aws_iam_user.obj.name
+    error_message = "The user of the object storage must have its one policy and no other: without both lists a policy somebody adds to it stands in no plan."
+  }
+
+  assert {
     condition     = length(terraform_data.object_storage_key_made_beside) == 0
     error_message = "An installation with one key, generation 1, must hold no record: it would be a change of every installation that exists."
   }

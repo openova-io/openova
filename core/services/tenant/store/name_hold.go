@@ -6,12 +6,15 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // TenantsBySlug returns every record that has the name slug. There is more than
-// one only while two orders of the same moment sort out whose name it is.
+// one only while two orders of the same moment sort out whose name it is; the
+// oldest is the first.
 func (s *Store) TenantsBySlug(ctx context.Context, slug string) ([]Tenant, error) {
-	named, err := findAll[Tenant](ctx, s.tenants(), bson.D{{Key: "slug", Value: slug}})
+	named, err := findAll[Tenant](ctx, s.tenants(), bson.D{{Key: "slug", Value: slug}},
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}))
 	if err != nil {
 		return nil, fmt.Errorf("store: read the records named %s: %w", slug, err)
 	}

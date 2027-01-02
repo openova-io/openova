@@ -84,6 +84,7 @@ spec:
         list: buckets
         namespaceValue: seaweedfs.namespace
         secondKey: true
+        replicatedPart: true
     - blueprint: bp-object-bucket-managed
       namespace: catalyst-infra
       sharedInstance: bp-object-bucket-managed

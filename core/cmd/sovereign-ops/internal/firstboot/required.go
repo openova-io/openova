@@ -59,5 +59,8 @@ func checkRequired(v Values) error {
 	if m := v.missing(); len(m) > 0 {
 		return fmt.Errorf("values: missing required keys: %s", strings.Join(m, ", "))
 	}
+	if err := checkOwnLogin(v); err != nil {
+		return err
+	}
 	return checkRoles(v)
 }

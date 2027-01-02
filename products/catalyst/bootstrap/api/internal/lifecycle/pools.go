@@ -161,6 +161,7 @@ type PoolsRoute struct {
 	// names its machine at the cloud, and it holds the record of the join token
 	// of the pools with bounds.
 	Clients func() (kubernetes.Interface, error)
+	K3s     *OwnK3s // whether the own registry holds the k3s of a new machine
 }
 
 // Pool is one committed pool.
@@ -352,6 +353,7 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 	}
 	content, sha, err := k.Git.Read(ctx, scope, FleetRepo, file)
 	var out []byte
+	makes := true // the change can make a machine
 	switch {
 	case errors.Is(err, gitwrite.ErrNotFound):
 		if req.Flavor == nil {
@@ -404,11 +406,18 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 			kitKeyRefuse(w, http.StatusConflict, "fixed-at-creation", "maxReplicas", fmt.Sprintf("pool %s was created with %s, and whether a pool has bounds is fixed at creation; add a new pool and remove this one", name, poolSize(spec.replicas, spec.bounds)))
 			return
 		}
+		makes = *req.Replicas > spec.replicas || bounds != nil && bounds.Max > spec.bounds.Max
 		if out, err = setPoolSize(content, spec, *req.Replicas, bounds, change.ChangeID); err != nil {
 			kitKeyRefuse(w, http.StatusConflict, "bad-document", "", file+": "+err.Error())
 			return
 		}
 		change.Summary = fmt.Sprintf("pools: set %s/%s to %s", region, name, poolSize(*req.Replicas, bounds))
+	}
+	if makes {
+		if f := k.K3s.refuseMissing(ctx, ""); f != nil {
+			f.send(w)
+			return
+		}
 	}
 	change.Files = []gitwrite.FileChange{{Path: file, Op: gitwrite.OpUpsert, Content: out, IfMatch: sha}}
 	if bounds != nil {

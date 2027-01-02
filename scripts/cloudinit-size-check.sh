@@ -455,6 +455,8 @@ fixture_worker_hetzner() {
     origin_registry_scheme       = "https"
     origin_registry_host         = "registry.example.test"
     registry_path_node_artifacts = "openova-io/node-artifacts"
+    consume_local                = false
+    own_registry_address         = ""
     enable_unattended_upgrades = true
     enable_fail2ban            = true
 HCL
@@ -470,6 +472,8 @@ fixture_worker_huawei() {
     origin_registry_scheme       = "https"
     origin_registry_host         = "registry.example.test"
     registry_path_node_artifacts = "openova-io/node-artifacts"
+    consume_local                = false
+    own_registry_address         = ""
     region                     = "me-east-215-a"
     enable_unattended_upgrades = true
     enable_fail2ban            = true
@@ -492,6 +496,8 @@ fixture_worker_aws() {
     machine_resolver           = ""
     label_key_prefix           = "plat.example-labels"
     state_dir                  = "/var/lib/platdata"
+    consume_local                = false
+    registry_path_node_artifacts = "openova-io/node-artifacts"
     worker_files_url           = "https://plat-boot-0123456789abcdef.s3.test-region-a.provider.test/worker"
     registries_region          = "test-region-a"
     registries_sha256          = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

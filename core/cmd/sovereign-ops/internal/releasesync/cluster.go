@@ -65,7 +65,7 @@ func (a *apiServer) Nodes(ctx context.Context) ([]Node, error) {
 	if len(body) > nodeListLimit {
 		return nil, fmt.Errorf("GET %s: the answer is larger than %d bytes, so it is not read", path, nodeListLimit)
 	}
-	if err := status(path, resp.StatusCode, body); err != nil {
+	if err := status("GET "+path, resp.StatusCode, body); err != nil {
 		return nil, err
 	}
 	var list struct {
@@ -101,7 +101,7 @@ func (a *apiServer) Nodes(ctx context.Context) ([]Node, error) {
 
 // status turns an answer that is not 2xx into an error: 429 and 5xx may be
 // retried, every other code is a failure that names the API server's message.
-func status(path string, code int, body []byte) error {
+func status(call string, code int, body []byte) error {
 	if code >= 200 && code < 300 {
 		return nil
 	}
@@ -109,7 +109,7 @@ func status(path string, code int, body []byte) error {
 		Message string `json:"message"`
 	}
 	_ = json.Unmarshal(body, &st)
-	err := fmt.Errorf("GET %s: HTTP %d %s", path, code, st.Message)
+	err := fmt.Errorf("%s: HTTP %d %s", call, code, st.Message)
 	if code == http.StatusTooManyRequests || code >= 500 {
 		return ops.Transient(err)
 	}

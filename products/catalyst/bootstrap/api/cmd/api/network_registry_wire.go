@@ -115,6 +115,7 @@ func setK8sCache(srv *http.Server, log *slog.Logger, h *handler.Handler, ended *
 	envs.controlPlaneDone = controlPlaneDone
 	go envs.start(context.Background())
 	go newPlatformApplications(log, f, apps.deps, handler.PlatformApplications, controlPlaneDone).start(context.Background())
+	go newRuntimeBackups(log, f, apps.deps, apps.get).start(context.Background())
 	access := newAccessIntent(log, f, endingSessions(apps.deps, ended, standing))
 	h.SetAccessIntent(access.get)
 	go access.start(context.Background())

@@ -13,7 +13,8 @@
 #   2. The Organization service gets user and password of that role, and of no
 #      other, as two files of one read-only CSI volume: OpenBao's static role
 #      of its own ServiceAccount, which the binder is told to set up. The
-#      service mounts no Secret, and billing keeps the shared login.
+#      service mounts no Secret, and billing keeps the shared login
+#      (organizations-move.sh holds what the init container gets).
 #   3. Host, port and name are plain settings; the name is the Database's.
 #   4. With a server elsewhere in the place of the bundled Cluster, without the
 #      CNPG API or with the marketplace off there is no Database, no role and no
@@ -95,7 +96,7 @@ for r in one two; do
     "$(q "${roles}"' | map([.metadata.namespace, (.data | to_entries | map([.key, (.value | from_json | sort_keys(.))]))])' "${f}")" \
     '[["org-services",[["org-services.organizations.org_organizations",{"database":"org_organizations","role":"org_organizations","serviceAccount":"organizations"}]]]]'
   check "2 the binder runs once" "$(q "${binder}"' | length' "${f}")" 1
-  check "2 the pod mounts no Secret" "$(q "${pod}"' | [(.volumes // [])[] | select(has("secret"))] | length' "${f}")" 0
+  check "2 the service mounts no Secret" "$(q "${pod}"' | [.volumes[] | select(has("secret")) | .name] - ["documents-database-login"] + [.containers[].volumeMounts[] | select(.name == "documents-database-login") | .name] | length' "${f}")" 0
   check "2 its read-only mount" "$(q "${pod}"' | [.containers[0].volumeMounts[] | select(.name == "organizations-db")] | sort_keys(..)' "${f}")" \
     '[{"mountPath":"/var/run/secrets/organizations-db","name":"organizations-db","readOnly":true}]'
   check "2 no environment value takes the login from a Secret" \
@@ -133,8 +134,8 @@ done
 render "${tmp}/cred.yaml" "${on[@]}" "${cnpg[@]}" --set orgPostgres.credentialSecret=other-login
 check "5 the service keeps its own login" \
   "$(q "${pod}"' | [.volumes[] | select(.name == "organizations-db") | .csi.volumeAttributes.secretProviderClass]' "${tmp}/cred.yaml")" '["organizations-db"]'
-check "5 the pod does not name the other Secret" \
-  "$(q "${pod}"' | [.. | select(tag == "!!str") | select(. == "other-login")] | length' "${tmp}/cred.yaml")" 0
+check "5 the service does not name the other Secret" \
+  "$(q "${pod}"' | [.containers[] | .. | select(tag == "!!str") | select(. == "other-login")] | length' "${tmp}/cred.yaml")" 0
 
 if "$helm" template smoke "${chart_dir}" "${base[@]}" "${on[@]}" "${cnpg[@]}" \
   --set orgPostgres.organizationsRole=org >/dev/null 2>"${tmp}/err"; then
@@ -154,7 +155,7 @@ for host in shared-pg-c-rw shared-pg-c-mesh-rw; do
   check "7 ${host}: the class reads the copy of the login, into two files" \
     "$(q "${spc}"' | map([.metadata.namespace, .spec.parameters.roleName, (.spec.parameters.objects | from_yaml), (.spec | has("secretObjects"))])' "${f}")" \
     '[["org-services","workload",[{"objectName":"username","secretPath":"secret/data/openova/apps/shared-data/db.static/org-services/organizations/org_organizations","secretKey":"username"},{"objectName":"password","secretPath":"secret/data/openova/apps/shared-data/db.static/org-services/organizations/org_organizations","secretKey":"password"}],false]]'
-  for part in "${pod}"' | [.volumes, .serviceAccountName, .containers[0].volumeMounts]' "${follow}" "${pod}"' | .containers[0].env | '"${dbenv}"; do
+  for part in "${pod}"' | [[.volumes[] | select(.name != "documents-database-login")], .serviceAccountName, .containers[0].volumeMounts]' "${follow}" "${pod}"' | .containers[0].env | '"${dbenv}"; do
     check "7 ${host}: the pod has the connection it has beside the bundled Cluster" "$(q "${part}" "${f}")" "$(q "${part}" "${tmp}/one.yaml")"
   done
   check "7 ${host}: the host is the shared instance" \

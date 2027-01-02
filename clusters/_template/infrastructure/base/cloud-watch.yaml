@@ -1,0 +1,377 @@
+# The Sovereign looks at its own clouds: `sovereign-ops watch-clouds`
+# (core/cmd/sovereign-ops/internal/pivot/watch.go).
+#
+# A run starts each half hour and plans every cloud of the Sovereign that is due,
+# the first one and each further one: a cloud without a change after three hours,
+# a cloud that differs, is not known or was never planned after one. So a new
+# cloud, and every cloud after the cutover, is planned within the half hour. It
+# plans on that cloud's own state with the key that is in use now, and writes what
+# it found to the ConfigMap catalyst/cloud-watch, one key for each cloud:
+#
+#   no-change   the cloud is as the Sovereign declares it
+#   difference  a plan would change something: the addresses of the resources
+#   not-known   the cloud could not be planned, or not wholly: the reason
+#
+# It applies nothing, writes no state and takes no lock of one. The watch of a
+# cloud begins with the first plan without a change (watchedSince). The record
+# is an observation, so it is not in Git. Who reads it: the control-plane API
+# (products/catalyst/bootstrap/api/internal/cloudwatch), for the console and for
+# the metric catalyst_cloud_watch; the alert on that metric
+# (clusters/_template/sovereign-region/observability/cloud-drift.yaml); and step
+# 5 of the gate check SOV-G04.
+#
+# A Job on a schedule and no event, because no cloud tells a Sovereign of a
+# change that somebody makes at it by hand. Three hours leave the clouds' call
+# limits alone; the API reads a finding older than nine hours as not known.
+#
+# Before the cutover is complete the run ends at once: until then the parent owns
+# the clouds. One run at a time: it holds the Lease catalyst/cloud-watch, which
+# frees itself after a run that was killed. What a run finds does not fail its
+# Job; one that could not look or could not write does.
+#
+# Its service account reads by name, and writes the record and the Lease alone.
+# Both are created here, so it needs no right to create one; Flux never writes
+# over them (kustomize.toolkit.fluxcd.io/ssa: IfNotPresent). Its role in OpenBao,
+# cloud-watch, reads the inputs and the keys of the clouds and the key of the
+# states (platform/openbao/chart/templates/_config.tpl). It holds no kubeconfig of
+# a further region.
+#
+# Primary region only, and the image tag and the providers as in
+# credential-rotation.yaml, whose notes on the volumes hold here too.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cloud-watch
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: cloud-watch
+    app.kubernetes.io/part-of: sovereign-ops
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cloud-watch
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: cloud-watch
+    app.kubernetes.io/part-of: sovereign-ops
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+---
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata:
+  name: cloud-watch
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: cloud-watch
+    app.kubernetes.io/part-of: sovereign-ops
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+---
+# The kit's crossplane-system/opentofu-cli-config, for the Pods of this file.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cloud-watch-tofu-cli
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: cloud-watch
+    app.kubernetes.io/part-of: sovereign-ops
+data:
+  .tofurc: |
+    provider_installation {
+      oci_mirror {
+        repository_template = "${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers-2}/$${namespace}/$${type}"
+        include             = ["registry.opentofu.org/*/*"]
+      }
+    }
+    oci_default_credentials {
+      docker_style_config_files = ["/etc/opentofu/oci/config.json"]
+    }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cloud-watch
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: cloud-watch
+    app.kubernetes.io/part-of: sovereign-ops
+spec:
+  schedule: "17,47 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1200
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        # The CronJob controller creates the Job with these labels only; the
+        # policy flux-managed admits it by this label.
+        app.kubernetes.io/managed-by: flux
+        app.kubernetes.io/name: cloud-watch
+        app.kubernetes.io/part-of: sovereign-ops
+    spec:
+      backoffLimit: 2
+      # More than the 50 minutes a run gives itself and the time to start.
+      activeDeadlineSeconds: 7200
+      podFailurePolicy:
+        rules:
+          - action: FailJob
+            onExitCodes:
+              containerName: watch-clouds
+              operator: In
+              values: [1]
+      template:
+        metadata:
+          labels:
+            # The allow rules of the namespace select the Pods by this name.
+            app.kubernetes.io/name: cloud-watch
+            app.kubernetes.io/part-of: sovereign-ops
+        spec:
+          serviceAccountName: cloud-watch
+          # The node may hold no login for the registry of this image.
+          imagePullSecrets:
+            - name: ghcr-pull
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: watch-clouds
+              image: ghcr.io/openova-io/openova/sovereign-ops
+              args:
+                - watch-clouds
+                - --status-configmap=self-sovereign-cutover-status
+                - --workdir=/work
+                - --tree-dir=/tree
+                - --tofu-cli-config=/etc/opentofu/cli/.tofurc
+                # SEC-330: the address of the listener stage; the CA is read
+                # only when it is https.
+                - --openbao-addr=${OPENBAO_CLIENT_ADDRESS}
+                - --openbao-ca-file=/etc/openbao-listener-ca/ca.crt
+                - --openbao-role=cloud-watch
+                - --openbao-jwt=/var/run/secrets/openbao/token
+                - --bucket-credentials-secret=flux-system/object-storage
+                - --git-url=http://gitea-http.gitea.svc.cluster.local:3000
+                - --repo=openova/sovereign-regions
+                - --git-token-secret=catalyst-system/catalyst-gitea-token/token
+              env:
+                - name: TMPDIR
+                  value: /tmp
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 512Mi
+                  ephemeral-storage: 1Gi
+                limits:
+                  memory: 2Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              terminationMessagePolicy: FallbackToLogsOnError
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                - name: tree
+                  mountPath: /tree
+                - name: tofu-cli
+                  mountPath: /etc/opentofu/cli
+                  readOnly: true
+                - name: tofu-oci-login
+                  mountPath: /etc/opentofu/oci
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+                - name: openbao-token
+                  mountPath: /var/run/secrets/openbao
+                  readOnly: true
+                - name: openbao-listener-ca
+                  mountPath: /etc/openbao-listener-ca
+                  readOnly: true
+          volumes:
+            - name: openbao-listener-ca
+              configMap:
+                name: openbao-listener-ca
+                optional: true
+            # The variables, the keys and the plans: in memory.
+            - name: work
+              emptyDir:
+                medium: Memory
+                sizeLimit: 512Mi
+            # The packs' trees and their providers (no credential), on the disk.
+            - name: tree
+              emptyDir:
+                sizeLimit: 4Gi
+            - name: tofu-cli
+              configMap:
+                name: cloud-watch-tofu-cli
+            - name: tofu-oci-login
+              secret:
+                secretName: ghcr-pull
+                optional: true
+                items:
+                  - key: .dockerconfigjson
+                    path: config.json
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 64Mi
+            - name: openbao-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      audience: openbao
+                      expirationSeconds: 3600
+                      path: token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cloud-watch
+  namespace: catalyst
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [self-sovereign-cutover-status]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [cloud-watch]
+    verbs: [get, patch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [cloud-watch]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cloud-watch
+  namespace: catalyst
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cloud-watch
+subjects:
+  - kind: ServiceAccount
+    name: cloud-watch
+    namespace: catalyst
+---
+# What the Sovereign is, and the key pair of the bucket that holds the states.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cloud-watch
+  namespace: flux-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [sovereign-variables, sovereign-release]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [object-storage]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cloud-watch
+  namespace: flux-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cloud-watch
+subjects:
+  - kind: ServiceAccount
+    name: cloud-watch
+    namespace: catalyst
+---
+# Where the platform's object store is the kit's own, the states have a key pair
+# of their own (INF-646), and the run reads this copy of it instead. No other
+# installation has this Secret; the Role is then without effect.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cloud-watch
+  namespace: crossplane-system
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [object-storage-infrastructure-state]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cloud-watch
+  namespace: crossplane-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cloud-watch
+subjects:
+  - kind: ServiceAccount
+    name: cloud-watch
+    namespace: catalyst
+---
+# The plain inputs of the first cloud.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cloud-watch
+  namespace: catalyst-infra
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [sovereign-base-inputs]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cloud-watch
+  namespace: catalyst-infra
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cloud-watch
+subjects:
+  - kind: ServiceAccount
+    name: cloud-watch
+    namespace: catalyst
+---
+# The login of the Sovereign's own Git server, which holds the modules.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cloud-watch
+  namespace: catalyst-system
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [catalyst-gitea-token]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cloud-watch
+  namespace: catalyst-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cloud-watch
+subjects:
+  - kind: ServiceAccount
+    name: cloud-watch
+    namespace: catalyst

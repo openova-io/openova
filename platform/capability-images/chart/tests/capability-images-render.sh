@@ -52,7 +52,18 @@ is '[.spec.template.spec.containers[0].envFrom[].configMapRef.name] | join(" ")'
 is '.spec.template.spec.containers[0].env[] | select(.name == "RELEASE_CAPABILITIES") | .value' \
   "SPEECH=true,OFF=false,EMBED=on,UNREAD="
 is '.spec.podFailurePolicy.rules[0].onExitCodes.containerName == .spec.template.spec.containers[0].name' true
+is '.spec.template.spec.dnsPolicy' null
+is '[.spec.template.spec.volumes[].name] | join(" ")' "tmp registry registry-chain"
 echo "[capability-images-render] PASS: a capability that is on renders the hook"
+
+# In an added region the program reads the writer region's registry: by the
+# node's resolvers and with the region's pull login.
+render --set consume=local --set capabilities=SPEECH=true --set fill=true --set pullSecret=kit-pull
+is '.spec.template.spec.dnsPolicy' Default
+is '.spec.template.spec.volumes[] | select(.name == "writer") | .secret.secretName + " " + .secret.items[0].key + " " + .secret.items[0].path' \
+  "kit-pull .dockerconfigjson config.json"
+is '.spec.template.spec.containers[0].volumeMounts[] | select(.name == "writer") | .mountPath' /var/run/release-sync/writer
+echo "[capability-images-render] PASS: an added region reads from the writer region"
 
 if helm template capability-images "$CHART_DIR" --set consume=local --set capabilities=A=true > "$OUT" 2>&1; then
   fail "a hook without an image tag is rendered"

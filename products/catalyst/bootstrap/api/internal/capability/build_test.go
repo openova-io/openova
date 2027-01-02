@@ -242,6 +242,15 @@ func TestKeepsAccountBindings(t *testing.T) {
 	}
 }
 
+// TestKeepsReplicatedParts: only a chart released after the last one that reads a part as a bucket of its own.
+func TestKeepsReplicatedParts(t *testing.T) {
+	for version, want := range map[string]bool{"0.1.5": true, "0.1.10": true, "0.2.0": true, "0.1.4": false, "0.1.3": false, "": false} {
+		if got := KeepsReplicatedParts(version); got != want {
+			t.Errorf("KeepsReplicatedParts(%q) = %v, want %v", version, got, want)
+		}
+	}
+}
+
 // TestKeepsBackupBindings — SEC-631: the last released managed bucket refuses a backup's binding, a later one writes it.
 func TestKeepsBackupBindings(t *testing.T) {
 	for version, want := range map[string]bool{"0.1.2": true, "0.2.0": true, "1.0.0": true, "0.1.1": false, "0.0.9": false, "": false, "latest": false} {

@@ -1,0 +1,30 @@
+{{- if and .Values.wordpress.enabled (eq (include "bp-wordpress-tenant.mediaStore" .) "s3") }}
+{{- with include "bp-wordpress-tenant.mediaBindingPath" . }}
+{{- /*
+The website's own key of its media, as two files and never as a Secret object:
+bp-object-bucket of this region makes it and writes it to the binding's path,
+and the CSI driver mounts it. A Pod waits until the path is written.
+*/}}
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ include "bp-wordpress-tenant.mediaKeyClass" $ }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "bp-wordpress-tenant.labels" $ | nindent 4 }}
+    catalyst.openova.io/component: wordpress-media-store
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ (($.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" $) | quote }}
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: access-key-id
+        secretPath: {{ . }}
+        secretKey: access-key-id
+      - objectName: secret-access-key
+        secretPath: {{ . }}
+        secretKey: secret-access-key
+{{- end }}
+{{- end }}

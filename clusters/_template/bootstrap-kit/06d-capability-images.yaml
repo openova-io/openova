@@ -46,6 +46,9 @@ spec:
         namespace: flux-system
   values:
     consume: ${SOVEREIGN_CONSUME:=origin}
+    # A region added after the hand-over takes them from the writer region's registry.
+    fill: ${SOVEREIGN_REGISTRY_FILL:=false}
+    pullSecret: ${REGISTRY_PULL_SECRET:=ghcr-pull}
     runningVersion: "${RELEASE_RUNNING_VERSION:=}"
     capabilities: "MODEL_PLANE_EMBEDDINGS=${MODEL_PLANE_EMBEDDINGS:=false},MODEL_PLANE_TRANSCRIPTION=${MODEL_PLANE_TRANSCRIPTION:=false}"
     image:

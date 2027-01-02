@@ -237,6 +237,8 @@ type: application
 # After 1.2.79: postgres.backup.objectStore.secretName names another Secret for the
 #   archives of the registry's database (kit slot 19, where they have a bucket and
 #   a key of their own). Empty, the default: the registry's own, as before.
+# After 1.2.79: crossRegion.fill and .filled: in a region added after the hand-over
+#   the two pins of the registry's name wait until the region's registry is filled.
 version: 1.2.79
 appVersion: "2.16.0"
 # 1.2.23 (G117.5 #2744, 2026-06-02): SSO defense-in-depth via Harbor's

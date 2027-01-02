@@ -560,13 +560,23 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), append(moves.Live(), cur)...)
 		var out intent.Outcome
 		var committed *unstructured.Unstructured // the file as committed: both answers carry its parameters
+		var backup binding.PlatformOrder
+		if err == nil {
+			backup, err = backupOrders(r.Context(), h, client, d).Plan(r.Context(), cur, target)
+		}
 		if err == nil {
 			out, err = intent.UpdateApplication(r.Context(), d, cur.GetNamespace(), cur.GetName(), strings.Trim(r.Header.Get("If-Match"), `" `),
 				func(f *unstructured.Unstructured) error {
 					applicationUpdatePatch(f, body)
 					committed = f
+					if err := backup.Put(f); err != nil {
+						return err
+					}
 					return moves.Consumer(f)
 				}, intentAuthor(r.Context()), gitwrite.ViaAPI, moves.Providers()...)
+		}
+		if err == nil {
+			err = backupOrders(r.Context(), h, client, d).Section(r.Context(), committed, backup, out.ChangeID)
 		}
 		if err != nil {
 			h.log.Warn("application update: commit failed", "depId", depID, "name", name, "err", err)

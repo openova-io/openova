@@ -721,6 +721,21 @@ path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive/*" {
 }
 {{ end -}}
 
+{{- /* SOV-693 — the watch of the clouds (CronJob cloud-watch): read alone, of the
+variables of each cloud's units, of the key in use of each cloud (not the
+previous, minted or next one beside it) and of the first cloud's secret inputs. */ -}}
+{{- define "openbao.policy.cloud-watch" -}}
+path "{{ .kv }}/data/catalyst/tofu/sovereign-base-*" {
+  capabilities = ["read"]
+}
+path "{{ .kv }}/data/catalyst/cloud/+/sovereign" {
+  capabilities = ["read"]
+}
+path "{{ .kv }}/data/{{ .apps }}/catalyst-infra/sovereign-base-secret-inputs/*" {
+  capabilities = ["read"]
+}
+{{ end -}}
+
 {{- /* SEC-229 — the hand-over's cloud values: create, update and read at each
 reader path <reader namespace>/<value name> of handoverReaders, below the apps
 prefix (the form of SEC-197), nothing on metadata. The reader reads its own
@@ -1114,7 +1129,7 @@ registrar of each Organization's realm into their stores. */ -}}
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
-{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-enrol-erase" "machine-join-write" "machine-cloud-credential-read" "etcd-snapshot-key" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
+{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "cloud-watch" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-enrol-erase" "machine-join-write" "machine-cloud-credential-read" "etcd-snapshot-key" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
 {{- $on := include "openbao.organizationNamespaces" . | fromJson -}}
 {{- if $pt.peers }}{{ $policies = append $policies "org-birth" }}{{ end -}}
 {{- $bk := .Values.backup | default dict -}}
@@ -1217,6 +1232,8 @@ without a namespace fails the render. */ -}}
 {{- $hns := toString ((index . 0).namespace) -}}
 {{- if not (regexMatch $dns $hns) }}{{ fail (printf "stateKey.jobIdentities: the first entry has no namespace for role sovereign-ops (got %q)" $hns) }}{{ end -}}
 {{- $roles = append $roles (dict "name" "sovereign-ops" "sa" "sovereign-ops" "ns" $hns "policies" (list "sovereign-ops" "tofu-state") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- /* SOV-693: the watch of the clouds, in the same namespace. */ -}}
+{{- $roles = append $roles (dict "name" "cloud-watch" "sa" "cloud-watch" "ns" $hns "policies" (list "cloud-watch" "tofu-state") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 {{- end -}}
 {{- /* SEC-192: one role per producer identity, and the simulation back end's
 own role axon-credential (15 minutes, at most 15 minutes). */ -}}

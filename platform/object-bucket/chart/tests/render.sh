@@ -259,6 +259,28 @@ gone "$TMP/org-pair-gone.yaml" "$TMP/org-pair.yaml" '{"acme":{}}'
 check "R13 a removed Organization: the bucket goes with its own Context alone, the second key's Job deletes the key" \
   test "$(removal "$TMP/org-pair-gone.yaml" | jq -c 'map(.[1]) | sort') $(list_of "$TMP/org-pair-gone.yaml")" = "[\"remove $B1\",\"remove true $B1\"] null"
 
+# R14 The key of the consumer's own part of the replicated bucket (replicated: true).
+PART=$(ctx acme probe media ',"replicated":true')
+render "$TMP/part.yaml" "[$PART]"
+UP=probe-$(printf 'acme/probe/media/replicated' | sha256sum | cut -c1-8)
+check "R14 the Job names the replicated bucket, an identity of its own, its path and the consumer's own part" \
+  test "$(for v in BUCKET USER_NAME BINDING_PATH OWN_PREFIX VERSIONING OBJECT_LOCK; do jobenv "$TMP/part.yaml" $v; done | tr '\n' ' ')" \
+  = "replicated $UP mounted/data/acme/shared/binding-media/e1 acme/probe/ false false "
+render "$TMP/parts.yaml" "[$PART,$(ctx acme site media ',"replicated":true'),$(ctx beta probe media ',"replicated":true')]"
+check "R14 three consumers have three identities and three parts" \
+  test "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "USER_NAME" or .name == "OWN_PREFIX") | .value' "$TMP/parts.yaml" | sort -u | wc -l | tr -d ' ')" = 6
+render "$TMP/part-gone.yaml" '[]' --set-json 'organizationContexts={"acme":{}}' --set-json "previousContexts=$(list_of "$TMP/part.yaml")"
+check "R14 a removed Organization: the Job deletes the key, never the replicated bucket, and the entry leaves the list" \
+  test "$(removal "$TMP/part-gone.yaml" | jq -c 'map(.[1])') $(list_of "$TMP/part-gone.yaml")" = '["remove replicated"] null'
+# A release before this field reads the same entry as a bucket of the consumer's own, at the same binding path.
+BM=$(expected_bucket acme probe media)
+render "$TMP/part-before.yaml" "[$(ctx acme probe media)]"
+render "$TMP/part-after.yaml" "[$PART]" --set-json "previousContexts=$(list_of "$TMP/part-before.yaml")"
+check "R14 after a release that knew no part: its key and binding go first, then the part's own are made, its bucket is kept" \
+  test "$(removal "$TMP/part-after.yaml" | jq -c sort) $(list_of "$TMP/part-after.yaml" | jq -c "[.[\"$BM\"], .[\"$UP\"] | fromjson | .kept // false]")" \
+  = "[[\"\",\"create replicated\"],[\"pre-upgrade\",\"remove $BM\"]] [true,false]"
+check "R14 and both Jobs are on the one binding path" test "$(jobenv "$TMP/part-after.yaml" BINDING_PATH | sort -u)" = mounted/data/acme/shared/binding-media/e1
+
 echo "S  the rendered script against stubs of weed and curl"
 STUB=$TMP/stub
 mkdir -p "$STUB/bin"
@@ -394,6 +416,16 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+case $url in
+"http://$SEAWEEDFS_FILER/buckets/"*)
+  # The filer, as 4.59 answers: the first write of a bucket takes a place on the volume servers.
+  echo "$method ${url#"http://$SEAWEEDFS_FILER"}" >>"$STATE/filer.log"
+  [ "$method" = PUT ] || { [ -e "$STATE/fail-filer-delete" ] && printf 500 || printf 204; exit 0; }
+  if [ -e "$STATE/no-place" ]; then
+    echo '{"error":"rpc error: code = Unknown desc = failed to find writable volumes for collection:b replication:000 ttl: error: No writable volumes and no free volumes left for {}"}' >"$out"; printf 500
+  else printf 201; fi
+  exit 0 ;;
+esac
 path=${url#"$OPENBAO_ADDR"/v1/}
 echo "$method $path" >>"$STATE/curl.log"
 if [ "$path" = auth/kubernetes/login ]; then
@@ -699,6 +731,55 @@ check "S13 a second key of a bucket without a lock: two runs exit 0" \
   test "$(runs "$TMP/second-open.yaml" "$TMP/s13p.out"; echo $?) $(runs "$TMP/second-open.yaml" "$TMP/s13q.out"; echo $?)" = "0 0"
 check "S13 and the key writes under its prefix and sets no retention" \
   test "$(cut -d' ' -f1,2 "$STATE/users/$(jobenv "$TMP/second-open.yaml" USER_NAME)" | tr '\n' ',')" = "$B1 Read,List,$B1/pictures/* Write,"
+
+# S16 A part of the replicated bucket: nothing changes on the bucket, the key acts under its part alone.
+KVP=$STATE/kv/acme/shared/binding-media/e1
+reset_state
+check "S16 the replicated bucket is not made yet: the run fails" fails runs "$TMP/part.yaml" "$TMP/s16.out"
+check "S16 it says so and makes no bucket, no key and no binding" \
+  test "$(tail -n 1 "$TMP/s16.out")" = "OBJECT-BUCKET fail acme/probe/media bucket replicated is not made yet: bp-seaweedfs makes it" \
+  -a -z "$(ls -A "$STATE/buckets" "$STATE/users" | grep -v :)" -a ! -e "$KVP"
+touch "$STATE/buckets/replicated"
+: >"$STATE/weed.log"
+check "S16 with the bucket there two runs exit 0" \
+  test "$(runs "$TMP/part.yaml" "$TMP/s16a.out"; echo $?) $(runs "$TMP/part.yaml" "$TMP/s16b.out"; echo $?)" = "0 0"
+# WriteAcp: an uploader that names an access list with each write is refused by weed 4.59 without it.
+check "S16 the identity holds its five actions under its part and no right anywhere else" \
+  test "$(cut -d' ' -f1,2 "$STATE/users/$UP" | tr '\n' ',')" = "replicated/acme/probe/* Read,Write,List,Tagging,WriteAcp,"
+check "S16 the access list is named in one call, on the part and never on the bucket" \
+  test "$(grep -F WriteAcp "$STATE/weed.log" | grep -o -e '-buckets=[^ ]*')" = "-buckets=replicated/acme/probe/*"
+check "S16 no call changes the bucket, and the key is made once" \
+  bash -c '! grep -q -E "^(s3\.bucket\.(create|versioning|delete)|s3\.bucket\.lock|fs\.configure)" "$1" && [ "$(grep -c "^s3.configure " "$1")" = 1 ]' _ "$STATE/weed.log"
+check "S16 the binding names the replicated bucket and this key" \
+  test "$(jq -r '.data.bucket + " " + .data["access-key-id"]' "$KVP")" = "replicated $(head -n 1 "$STATE/users/$UP" | cut -d' ' -f3)"
+check "S16 a removal that asks for the bucket too is refused before it changes anything" fails runs "$TMP/part.yaml" "$TMP/s16c.out" MODE=remove DELETE_BUCKET=true
+check "S16 and the bucket, the key and the binding stay" test -e "$STATE/buckets/replicated" -a -e "$STATE/users/$UP" -a -e "$KVP"
+check "S16 remove deletes the key and the binding and keeps the bucket" \
+  test "$(runs "$TMP/part.yaml" "$TMP/s16d.out" MODE=remove; echo $?)" = 0 -a ! -e "$STATE/users/$UP" -a ! -e "$KVP" -a -e "$STATE/buckets/replicated"
+
+# S17 A store with no place for volumes left accepts a bucket and refuses its first write: the run fails and says so.
+reset_state
+touch "$STATE/no-place"
+check "S17 the store has no place left: the run fails" fails runs "$TMP/one.yaml" "$TMP/s17.out"
+check "S17 it names the bucket, the cause and the setting" \
+  grep -q -x -F -e "OBJECT-BUCKET fail acme/probe/objects bucket $B1 cannot be written: the object store has no place for volumes left (SEAWEEDFS_VOLUMES_PER_SERVER): $(printf '%s' '{"error":"rpc error: code = Unknown desc = failed to find writable volumes for collection:b replication:000 ttl: error: No writable volumes and no free volumes left for {}"} ')" "$TMP/s17.out"
+check "S17 and no key and no binding is made" test -z "$(ls -A "$STATE/users")" -a ! -e "$KV"
+rm -f "$STATE/no-place"
+: >"$STATE/filer.log"
+check "S17 places were added: the next run exits 0 and makes the binding" \
+  test "$(runs "$TMP/one.yaml" "$TMP/s17a.out"; echo $?)" = 0 -a -e "$KV"
+check "S17 it wrote one object in the bucket and deleted it" \
+  test "$(tr '\n' ',' <"$STATE/filer.log")" = "PUT /buckets/$B1/.place,DELETE /buckets/$B1/.place,"
+touch "$STATE/no-place"
+check "S17 a kept bucket that can no longer be written: the run fails" fails runs "$TMP/one.yaml" "$TMP/s17b.out"
+rm -f "$STATE/no-place"
+touch "$STATE/fail-filer-delete"
+check "S17 the object is not deleted: the run fails" fails runs "$TMP/one.yaml" "$TMP/s17c.out"
+rm -f "$STATE/fail-filer-delete"
+: >"$STATE/filer.log"
+touch "$STATE/buckets/replicated"
+runs "$TMP/part.yaml" "$TMP/s17d.out" || true
+check "S17 a part of the replicated bucket writes nothing in it" test ! -s "$STATE/filer.log"
 
 # S14 The lock of a bucket is what weed says in its own words about this bucket: enabled or disabled. A
 # read that fails, or that answers anything else, is neither, and the run stops before it makes a key.

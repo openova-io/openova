@@ -13,8 +13,9 @@
 # entry is no field of the pool: sovereign_consume is where the region pulls
 # from now, so a node born after the switch never asks the origin, whatever the
 # inputs of the bootstrap say. The
-# variable files are the module's, in its order: the facts and the bootstrap
-# module's inputs; the engine asks for no credential. The join token is
+# variable files are the module's, in its order: the facts, the bootstrap
+# module's secret inputs (the login of the Sovereign's own registry) and its
+# inputs; the engine asks for no credential. The join token is
 # Secret k3s-join of the pool's namespace. A node takes labels, taints and the
 # token when it joins: the definition refuses a change of labels or taints,
 # and a new token reaches only the nodes that join after it. The pool's
@@ -76,6 +77,11 @@ spec:
                       configMapKeyRef:
                         name: infrastructure-facts
                         key: facts.auto.tfvars.json
+                    - source: SecretKey
+                      format: JSON
+                      secretKeyRef:
+                        name: sovereign-base-secret-inputs
+                        key: secret.auto.tfvars.json
                     - source: ConfigMapKey
                       format: JSON
                       configMapKeyRef:

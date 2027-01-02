@@ -201,6 +201,28 @@ temporal:
     dockerize: false
     elasticsearchTool: false
 
+# ── Scheduled backup (decision record 0036, B1 database row) ────────────
+# The write-ahead log archive and a base backup every day of the Cluster this
+# chart renders. On as soon as objectStore.bucket is set. The Blueprint orders
+# it (spec.requires, the entry with backupOf; docs/adr/0053 and 0083): the
+# application controller sets region, bucket, endpoint and secretName, and the
+# login opens the bucket of this database alone. With a bucket the other three
+# are required: a half-wired installation fails its render. The block stood
+# under catalystOverlay.cnpg before; what is set there holds where this one sets nothing.
+backup:
+  # Six fields, the first is the second. Empty: every day at 02:00, "0 0 2 * * *".
+  schedule: ""
+  # Backups and archive older than this are removed by the operator. Empty: "30d".
+  retentionPolicy: ""
+  # The Sovereign's region name, the first part of the path.
+  region: ""
+  objectStore:
+    bucket: ""
+    endpoint: ""
+    # A Secret in the Cluster's namespace with the keys s3-access-key,
+    # s3-secret-key and s3-region.
+    secretName: object-storage
+
 # ─── Catalyst overlay: CNPG-backed Postgres ──────────────────────────────
 # The bp-cnpg `Cluster` CR rendered by templates/cnpg-cluster.yaml. The
 # resulting `bp-temporal-pg-rw` Service is what
@@ -210,22 +232,6 @@ temporal:
 # `existingSecret`.
 catalystOverlay:
   cnpg:
-    # The daily backup and the write-ahead log archive of the Cluster (decision
-    # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
-    # passes bucket and endpoint from Secret flux-system/object-storage.
-    backup:
-      # Six fields, the first is the second: every day at 02:00.
-      schedule: "0 0 2 * * *"
-      # Backups and archive older than this are removed by the operator.
-      retentionPolicy: "30d"
-      # The Sovereign's region name, the first part of the path. Required with a bucket.
-      region: ""
-      objectStore:
-        bucket: ""
-        endpoint: ""
-        # A Secret in the Cluster's namespace with the keys s3-access-key,
-        # s3-secret-key and s3-region.
-        secretName: object-storage
     enabled: true
     instances: 1
     storage:

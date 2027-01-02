@@ -1,0 +1,284 @@
+{
+ "aws": {
+  "provider": "registry.opentofu.org/hashicorp/aws",
+  "version": "5.100.0",
+  "types": {
+   "aws_eip": {
+    "counted": "address associate_with_private_ip customer_owned_ipv4_pool domain id instance ipam_pool_id network_border_group network_interface public_ipv4_pool tags tags_all timeouts.delete timeouts.read timeouts.update vpc",
+    "cloud": "allocation_id arn association_id carrier_ip customer_owned_ip private_dns private_ip ptr_record public_dns public_ip"
+   },
+   "aws_eip_association": {
+    "counted": "allocation_id allow_reassociation id instance_id network_interface_id private_ip_address public_ip",
+    "cloud": ""
+   },
+   "aws_iam_access_key": {
+    "counted": "id pgp_key status user",
+    "cloud": "create_date encrypted_secret encrypted_ses_smtp_password_v4 key_fingerprint secret ses_smtp_password_v4"
+   },
+   "aws_iam_instance_profile": {
+    "counted": "id name name_prefix path role tags tags_all",
+    "cloud": "arn create_date unique_id"
+   },
+   "aws_iam_role": {
+    "counted": "assume_role_policy description force_detach_policies id inline_policy.name inline_policy.policy managed_policy_arns max_session_duration name name_prefix path permissions_boundary tags tags_all",
+    "cloud": "arn create_date unique_id"
+   },
+   "aws_iam_role_policy": {
+    "counted": "id name name_prefix policy role",
+    "cloud": ""
+   },
+   "aws_iam_user": {
+    "counted": "force_destroy id name path permissions_boundary tags tags_all",
+    "cloud": "arn unique_id"
+   },
+   "aws_iam_user_policies_exclusive": {
+    "counted": "policy_names user_name",
+    "cloud": ""
+   },
+   "aws_iam_user_policy": {
+    "counted": "id name name_prefix policy user",
+    "cloud": ""
+   },
+   "aws_iam_user_policy_attachments_exclusive": {
+    "counted": "policy_arns user_name",
+    "cloud": ""
+   },
+   "aws_instance": {
+    "counted": "ami associate_public_ip_address availability_zone capacity_reservation_specification.capacity_reservation_preference capacity_reservation_specification.capacity_reservation_target.capacity_reservation_id capacity_reservation_specification.capacity_reservation_target.capacity_reservation_resource_group_arn cpu_core_count cpu_options.amd_sev_snp cpu_options.core_count cpu_options.threads_per_core cpu_threads_per_core credit_specification.cpu_credits disable_api_stop disable_api_termination ebs_block_device.delete_on_termination ebs_block_device.device_name ebs_block_device.encrypted ebs_block_device.iops ebs_block_device.kms_key_id ebs_block_device.snapshot_id ebs_block_device.tags ebs_block_device.tags_all ebs_block_device.throughput ebs_block_device.volume_size ebs_block_device.volume_type ebs_optimized enable_primary_ipv6 enclave_options.enabled ephemeral_block_device.device_name ephemeral_block_device.no_device ephemeral_block_device.virtual_name get_password_data hibernation host_id host_resource_group_arn iam_instance_profile id instance_initiated_shutdown_behavior instance_market_options.market_type instance_market_options.spot_options.instance_interruption_behavior instance_market_options.spot_options.max_price instance_market_options.spot_options.spot_instance_type instance_market_options.spot_options.valid_until instance_type ipv6_address_count ipv6_addresses key_name launch_template.id launch_template.name launch_template.version maintenance_options.auto_recovery metadata_options.http_endpoint metadata_options.http_protocol_ipv6 metadata_options.http_put_response_hop_limit metadata_options.http_tokens metadata_options.instance_metadata_tags monitoring network_interface.delete_on_termination network_interface.device_index network_interface.network_card_index network_interface.network_interface_id placement_group placement_partition_number private_dns_name_options.enable_resource_name_dns_a_record private_dns_name_options.enable_resource_name_dns_aaaa_record private_dns_name_options.hostname_type private_ip root_block_device.delete_on_termination root_block_device.encrypted root_block_device.iops root_block_device.kms_key_id root_block_device.tags root_block_device.tags_all root_block_device.throughput root_block_device.volume_size root_block_device.volume_type secondary_private_ips security_groups source_dest_check subnet_id tags tags_all tenancy timeouts.create timeouts.delete timeouts.read timeouts.update user_data user_data_base64 user_data_replace_on_change volume_tags vpc_security_group_ids",
+    "cloud": "arn instance_lifecycle instance_state outpost_arn password_data primary_network_interface_id private_dns public_dns public_ip spot_instance_request_id"
+   },
+   "aws_internet_gateway": {
+    "counted": "id tags tags_all timeouts.create timeouts.delete timeouts.update vpc_id",
+    "cloud": "arn owner_id"
+   },
+   "aws_key_pair": {
+    "counted": "id key_name key_name_prefix public_key tags tags_all",
+    "cloud": "arn fingerprint key_pair_id key_type"
+   },
+   "aws_lb": {
+    "counted": "access_logs.bucket access_logs.enabled access_logs.prefix client_keep_alive connection_logs.bucket connection_logs.enabled connection_logs.prefix customer_owned_ipv4_pool desync_mitigation_mode dns_record_client_routing_policy drop_invalid_header_fields enable_cross_zone_load_balancing enable_deletion_protection enable_http2 enable_tls_version_and_cipher_suite_headers enable_waf_fail_open enable_xff_client_port enable_zonal_shift enforce_security_group_inbound_rules_on_private_link_traffic id idle_timeout internal ip_address_type ipam_pools.ipv4_ipam_pool_id load_balancer_type minimum_load_balancer_capacity.capacity_units name name_prefix preserve_host_header security_groups subnet_mapping.allocation_id subnet_mapping.ipv6_address subnet_mapping.private_ipv4_address subnet_mapping.subnet_id subnets tags tags_all timeouts.create timeouts.delete timeouts.update xff_header_processing_mode",
+    "cloud": "arn arn_suffix dns_name vpc_id zone_id"
+   },
+   "aws_lb_listener": {
+    "counted": "alpn_policy certificate_arn default_action.authenticate_cognito.authentication_request_extra_params default_action.authenticate_cognito.on_unauthenticated_request default_action.authenticate_cognito.scope default_action.authenticate_cognito.session_cookie_name default_action.authenticate_cognito.session_timeout default_action.authenticate_cognito.user_pool_arn default_action.authenticate_cognito.user_pool_client_id default_action.authenticate_cognito.user_pool_domain default_action.authenticate_oidc.authentication_request_extra_params default_action.authenticate_oidc.authorization_endpoint default_action.authenticate_oidc.client_id default_action.authenticate_oidc.client_secret default_action.authenticate_oidc.issuer default_action.authenticate_oidc.on_unauthenticated_request default_action.authenticate_oidc.scope default_action.authenticate_oidc.session_cookie_name default_action.authenticate_oidc.session_timeout default_action.authenticate_oidc.token_endpoint default_action.authenticate_oidc.user_info_endpoint default_action.fixed_response.content_type default_action.fixed_response.message_body default_action.fixed_response.status_code default_action.forward.stickiness.duration default_action.forward.stickiness.enabled default_action.forward.target_group.arn default_action.forward.target_group.weight default_action.order default_action.redirect.host default_action.redirect.path default_action.redirect.port default_action.redirect.protocol default_action.redirect.query default_action.redirect.status_code default_action.target_group_arn default_action.type id load_balancer_arn mutual_authentication.advertise_trust_store_ca_names mutual_authentication.ignore_client_certificate_expiry mutual_authentication.mode mutual_authentication.trust_store_arn port protocol routing_http_request_x_amzn_mtls_clientcert_header_name routing_http_request_x_amzn_mtls_clientcert_issuer_header_name routing_http_request_x_amzn_mtls_clientcert_leaf_header_name routing_http_request_x_amzn_mtls_clientcert_serial_number_header_name routing_http_request_x_amzn_mtls_clientcert_subject_header_name routing_http_request_x_amzn_mtls_clientcert_validity_header_name routing_http_request_x_amzn_tls_cipher_suite_header_name routing_http_request_x_amzn_tls_version_header_name routing_http_response_access_control_allow_credentials_header_value routing_http_response_access_control_allow_headers_header_value routing_http_response_access_control_allow_methods_header_value routing_http_response_access_control_allow_origin_header_value routing_http_response_access_control_expose_headers_header_value routing_http_response_access_control_max_age_header_value routing_http_response_content_security_policy_header_value routing_http_response_server_enabled routing_http_response_strict_transport_security_header_value routing_http_response_x_content_type_options_header_value routing_http_response_x_frame_options_header_value ssl_policy tags tags_all tcp_idle_timeout_seconds timeouts.create timeouts.update",
+    "cloud": "arn"
+   },
+   "aws_lb_target_group": {
+    "counted": "connection_termination deregistration_delay health_check.enabled health_check.healthy_threshold health_check.interval health_check.matcher health_check.path health_check.port health_check.protocol health_check.timeout health_check.unhealthy_threshold id ip_address_type lambda_multi_value_headers_enabled load_balancing_algorithm_type load_balancing_anomaly_mitigation load_balancing_cross_zone_enabled name name_prefix port preserve_client_ip protocol protocol_version proxy_protocol_v2 slow_start stickiness.cookie_duration stickiness.cookie_name stickiness.enabled stickiness.type tags tags_all target_failover.on_deregistration target_failover.on_unhealthy target_group_health.dns_failover.minimum_healthy_targets_count target_group_health.dns_failover.minimum_healthy_targets_percentage target_group_health.unhealthy_state_routing.minimum_healthy_targets_count target_group_health.unhealthy_state_routing.minimum_healthy_targets_percentage target_health_state.enable_unhealthy_connection_termination target_health_state.unhealthy_draining_interval target_type vpc_id",
+    "cloud": "arn arn_suffix load_balancer_arns"
+   },
+   "aws_lb_target_group_attachment": {
+    "counted": "availability_zone id port target_group_arn target_id",
+    "cloud": ""
+   },
+   "aws_nat_gateway": {
+    "counted": "allocation_id connectivity_type id private_ip secondary_allocation_ids secondary_private_ip_address_count secondary_private_ip_addresses subnet_id tags tags_all timeouts.create timeouts.delete timeouts.update",
+    "cloud": "association_id network_interface_id public_ip"
+   },
+   "aws_route": {
+    "counted": "carrier_gateway_id core_network_arn destination_cidr_block destination_ipv6_cidr_block destination_prefix_list_id egress_only_gateway_id gateway_id id local_gateway_id nat_gateway_id network_interface_id route_table_id timeouts.create timeouts.delete timeouts.update transit_gateway_id vpc_endpoint_id vpc_peering_connection_id",
+    "cloud": "instance_id instance_owner_id origin state"
+   },
+   "aws_route_table": {
+    "counted": "id propagating_vgws route tags tags_all timeouts.create timeouts.delete timeouts.update vpc_id",
+    "cloud": "arn owner_id"
+   },
+   "aws_route_table_association": {
+    "counted": "gateway_id id route_table_id subnet_id timeouts.create timeouts.delete timeouts.update",
+    "cloud": ""
+   },
+   "aws_s3_bucket": {
+    "counted": "acceleration_status acl bucket bucket_prefix cors_rule.allowed_headers cors_rule.allowed_methods cors_rule.allowed_origins cors_rule.expose_headers cors_rule.max_age_seconds force_destroy grant.id grant.permissions grant.type grant.uri id lifecycle_rule.abort_incomplete_multipart_upload_days lifecycle_rule.enabled lifecycle_rule.expiration.date lifecycle_rule.expiration.days lifecycle_rule.expiration.expired_object_delete_marker lifecycle_rule.id lifecycle_rule.noncurrent_version_expiration.days lifecycle_rule.noncurrent_version_transition.days lifecycle_rule.noncurrent_version_transition.storage_class lifecycle_rule.prefix lifecycle_rule.tags lifecycle_rule.transition.date lifecycle_rule.transition.days lifecycle_rule.transition.storage_class logging.target_bucket logging.target_prefix object_lock_configuration.object_lock_enabled object_lock_configuration.rule.default_retention.days object_lock_configuration.rule.default_retention.mode object_lock_configuration.rule.default_retention.years object_lock_enabled policy replication_configuration.role replication_configuration.rules.delete_marker_replication_status replication_configuration.rules.destination.access_control_translation.owner replication_configuration.rules.destination.account_id replication_configuration.rules.destination.bucket replication_configuration.rules.destination.metrics.minutes replication_configuration.rules.destination.metrics.status replication_configuration.rules.destination.replica_kms_key_id replication_configuration.rules.destination.replication_time.minutes replication_configuration.rules.destination.replication_time.status replication_configuration.rules.destination.storage_class replication_configuration.rules.filter.prefix replication_configuration.rules.filter.tags replication_configuration.rules.id replication_configuration.rules.prefix replication_configuration.rules.priority replication_configuration.rules.source_selection_criteria.sse_kms_encrypted_objects.enabled replication_configuration.rules.status request_payer server_side_encryption_configuration.rule.apply_server_side_encryption_by_default.kms_master_key_id server_side_encryption_configuration.rule.apply_server_side_encryption_by_default.sse_algorithm server_side_encryption_configuration.rule.bucket_key_enabled tags tags_all timeouts.create timeouts.delete timeouts.read timeouts.update versioning.enabled versioning.mfa_delete website.error_document website.index_document website.redirect_all_requests_to website.routing_rules",
+    "cloud": "arn bucket_domain_name bucket_regional_domain_name hosted_zone_id region website_domain website_endpoint"
+   },
+   "aws_s3_bucket_ownership_controls": {
+    "counted": "bucket id rule.object_ownership",
+    "cloud": ""
+   },
+   "aws_s3_bucket_policy": {
+    "counted": "bucket id policy",
+    "cloud": ""
+   },
+   "aws_s3_bucket_public_access_block": {
+    "counted": "block_public_acls block_public_policy bucket id ignore_public_acls restrict_public_buckets",
+    "cloud": ""
+   },
+   "aws_s3_bucket_server_side_encryption_configuration": {
+    "counted": "bucket expected_bucket_owner id rule.apply_server_side_encryption_by_default.kms_master_key_id rule.apply_server_side_encryption_by_default.sse_algorithm rule.bucket_key_enabled",
+    "cloud": ""
+   },
+   "aws_s3_object": {
+    "counted": "acl bucket bucket_key_enabled cache_control checksum_algorithm content content_base64 content_disposition content_encoding content_language content_type etag force_destroy id key kms_key_id metadata object_lock_legal_hold_status object_lock_mode object_lock_retain_until_date override_provider.default_tags.tags server_side_encryption source source_hash storage_class tags tags_all website_redirect",
+    "cloud": "arn checksum_crc32 checksum_crc32c checksum_crc64nvme checksum_sha1 checksum_sha256 version_id"
+   },
+   "aws_security_group": {
+    "counted": "description egress id ingress name name_prefix revoke_rules_on_delete tags tags_all timeouts.create timeouts.delete vpc_id",
+    "cloud": "arn owner_id"
+   },
+   "aws_subnet": {
+    "counted": "assign_ipv6_address_on_creation availability_zone availability_zone_id cidr_block customer_owned_ipv4_pool enable_dns64 enable_lni_at_device_index enable_resource_name_dns_a_record_on_launch enable_resource_name_dns_aaaa_record_on_launch id ipv6_cidr_block ipv6_native map_customer_owned_ip_on_launch map_public_ip_on_launch outpost_arn private_dns_hostname_type_on_launch tags tags_all timeouts.create timeouts.delete vpc_id",
+    "cloud": "arn ipv6_cidr_block_association_id owner_id"
+   },
+   "aws_vpc": {
+    "counted": "assign_generated_ipv6_cidr_block cidr_block enable_dns_hostnames enable_dns_support enable_network_address_usage_metrics id instance_tenancy ipv4_ipam_pool_id ipv4_netmask_length ipv6_cidr_block ipv6_cidr_block_network_border_group ipv6_ipam_pool_id ipv6_netmask_length tags tags_all",
+    "cloud": "arn default_network_acl_id default_route_table_id default_security_group_id dhcp_options_id ipv6_association_id main_route_table_id owner_id"
+   },
+   "aws_vpc_endpoint": {
+    "counted": "auto_accept dns_options.dns_record_ip_type dns_options.private_dns_only_for_inbound_resolver_endpoint id ip_address_type policy private_dns_enabled resource_configuration_arn route_table_ids security_group_ids service_name service_network_arn service_region subnet_configuration.ipv4 subnet_configuration.ipv6 subnet_configuration.subnet_id subnet_ids tags tags_all timeouts.create timeouts.delete timeouts.update vpc_endpoint_type vpc_id",
+    "cloud": "arn cidr_blocks dns_entry network_interface_ids owner_id prefix_list_id requester_managed state"
+   },
+   "aws_vpc_peering_connection": {
+    "counted": "accepter.allow_remote_vpc_dns_resolution auto_accept id peer_owner_id peer_region peer_vpc_id requester.allow_remote_vpc_dns_resolution tags tags_all timeouts.create timeouts.delete timeouts.update vpc_id",
+    "cloud": "accept_status"
+   },
+   "aws_vpc_security_group_egress_rule": {
+    "counted": "cidr_ipv4 cidr_ipv6 description from_port ip_protocol prefix_list_id referenced_security_group_id security_group_id tags to_port",
+    "cloud": "arn id security_group_rule_id tags_all"
+   },
+   "aws_vpc_security_group_ingress_rule": {
+    "counted": "cidr_ipv4 cidr_ipv6 description from_port ip_protocol prefix_list_id referenced_security_group_id security_group_id tags to_port",
+    "cloud": "arn id security_group_rule_id tags_all"
+   }
+  }
+ },
+ "hetzner": {
+  "provider": "registry.opentofu.org/hetznercloud/hcloud",
+  "version": "1.66.0",
+  "types": {
+   "hcloud_firewall": {
+    "counted": "apply_to.label_selector apply_to.server id labels name rule.description rule.destination_ips rule.direction rule.port rule.protocol rule.source_ips",
+    "cloud": ""
+   },
+   "hcloud_load_balancer": {
+    "counted": "algorithm.type delete_protection id labels load_balancer_type location name network_zone target.server_id target.type target.use_private_ip",
+    "cloud": "ipv4 ipv6 network_id network_ip"
+   },
+   "hcloud_load_balancer_network": {
+    "counted": "enable_public_interface ip load_balancer_id network_id subnet_id",
+    "cloud": "id"
+   },
+   "hcloud_load_balancer_service": {
+    "counted": "destination_port health_check.http.domain health_check.http.path health_check.http.response health_check.http.status_codes health_check.http.tls health_check.interval health_check.port health_check.protocol health_check.retries health_check.timeout http.certificates http.cookie_lifetime http.cookie_name http.redirect_http http.sticky_sessions http.timeout_idle id listen_port load_balancer_id protocol proxyprotocol",
+    "cloud": ""
+   },
+   "hcloud_load_balancer_target": {
+    "counted": "id ip label_selector load_balancer_id server_id type use_private_ip",
+    "cloud": ""
+   },
+   "hcloud_network": {
+    "counted": "delete_protection expose_routes_to_vswitch id ip_range labels name",
+    "cloud": ""
+   },
+   "hcloud_network_subnet": {
+    "counted": "id ip_range network_id network_zone type vswitch_id",
+    "cloud": "gateway"
+   },
+   "hcloud_server": {
+    "counted": "allow_deprecated_images backups datacenter delete_protection firewall_ids id ignore_remote_firewall_ids image iso keep_disk labels location name network.alias_ips network.ip network.network_id network.subnet_id placement_group_id public_net.ipv4 public_net.ipv4_enabled public_net.ipv6 public_net.ipv6_enabled rebuild_protection rescue server_type shutdown_before_deletion ssh_keys timeouts.create user_data",
+    "cloud": "backup_window ipv4_address ipv6_address ipv6_network primary_disk_size status"
+   },
+   "hcloud_ssh_key": {
+    "counted": "labels name public_key",
+    "cloud": "fingerprint id"
+   },
+   "hcloud_volume": {
+    "counted": "automount delete_protection format id labels location name server_id size",
+    "cloud": "linux_device"
+   },
+   "hcloud_volume_attachment": {
+    "counted": "automount id server_id volume_id",
+    "cloud": ""
+   }
+  }
+ },
+ "huawei": {
+  "provider": "registry.opentofu.org/huaweicloud/huaweicloud",
+  "version": "1.91.0",
+  "types": {
+   "huaweicloud_cce_cluster": {
+    "counted": "alias annotations authenticating_proxy_ca authenticating_proxy_cert authenticating_proxy_private_key authentication_mode auto_pay auto_renew billing_mode charging_mode cluster_type cluster_version component_configurations.configurations component_configurations.name container_network_cidr container_network_type custom_san delete_all delete_efs delete_eni delete_evs delete_net delete_obs delete_sfs description eip enable_distribute_management encryption_config.kms_key_id encryption_config.mode eni_subnet_cidr eni_subnet_id enterprise_project_id extend_param extend_params.cluster_az extend_params.cpu_manager_policy extend_params.dec_master_flavor extend_params.docker_umask_mode extend_params.dss_master_volumes extend_params.fix_pool_mask flavor_id hibernate highway_subnet_id id ipv6_enable kube_proxy_mode labels lts_reclaim_policy masters.availability_zone multi_az name period period_unit region security_group_id service_network_cidr subnet_id support_istio tags timeouts.create timeouts.delete timeouts.update timezone vpc_id",
+    "cloud": "category certificate_clusters certificate_users kube_config_raw status"
+   },
+   "huaweicloud_cce_node_pool": {
+    "counted": "auto_renew availability_zone charging_mode cluster_id data_volumes.dss_pool_id data_volumes.extend_param data_volumes.extend_params data_volumes.hw_passthrough data_volumes.iops data_volumes.kms_key_id data_volumes.size data_volumes.throughput data_volumes.volumetype ecs_group_id enable_force_new enterprise_project_id extend_param extend_params.agency_name extend_params.docker_base_size extend_params.kube_reserved_mem extend_params.market_type extend_params.max_pods extend_params.nic_threshold extend_params.node_image_id extend_params.node_multi_queue extend_params.postinstall extend_params.preinstall extend_params.security_reinforcement_type extend_params.spot_price extend_params.system_reserved_mem extension_scale_groups.metadata.name extension_scale_groups.spec.autoscaling.enable extension_scale_groups.spec.autoscaling.extension_priority extension_scale_groups.spec.autoscaling.max_node_count extension_scale_groups.spec.autoscaling.min_node_count extension_scale_groups.spec.az extension_scale_groups.spec.capacity_reservation_specification.id extension_scale_groups.spec.capacity_reservation_specification.preference extension_scale_groups.spec.flavor flavor_id hostname_config.type id ignore_initial_node_count initial_node_count initialized_conditions key_pair label_policy_on_existing_nodes labels max_node_count max_pods min_node_count name os partition password period period_unit pod_security_groups postinstall preinstall priority region root_volume.dss_pool_id root_volume.extend_param root_volume.extend_params root_volume.hw_passthrough root_volume.iops root_volume.kms_key_id root_volume.size root_volume.throughput root_volume.volumetype runtime scale_down_cooldown_time scall_enable security_groups storage.groups.cce_managed storage.groups.name storage.groups.selector_names storage.groups.virtual_spaces.lvm_lv_type storage.groups.virtual_spaces.lvm_path storage.groups.virtual_spaces.name storage.groups.virtual_spaces.runtime_lv_type storage.groups.virtual_spaces.size storage.selectors.match_label_count storage.selectors.match_label_metadata_cmkid storage.selectors.match_label_metadata_encrypted storage.selectors.match_label_size storage.selectors.match_label_volume_type storage.selectors.name storage.selectors.type subnet_id subnet_list tag_policy_on_existing_nodes tags taint_policy_on_existing_nodes taints.effect taints.key taints.value timeouts.create timeouts.delete timeouts.update type",
+    "cloud": "billing_mode current_node_count status"
+   },
+   "huaweicloud_compute_instance": {
+    "counted": "admin_pass agency_name agent_list auto_pay auto_renew auto_terminate_time availability_zone bandwidth.charge_mode bandwidth.extend_param bandwidth.id bandwidth.share_type bandwidth.size charging_mode data_disks.data_image_id data_disks.delete_on_termination data_disks.dss_pool_id data_disks.iops data_disks.kms_key_id data_disks.pass_through data_disks.size data_disks.snapshot_id data_disks.throughput data_disks.type delete_disks_on_termination delete_eip_on_termination description eip_id eip_type enable_jumbo_frame enclave_options.enabled enterprise_project_id flavor_id flavor_name hostname id image_id image_name include_data_disks_on_update include_publicips_on_update key_pair metadata name network.access_network network.fixed_ip_v4 network.fixed_ip_v6 network.ipv6_enable network.port network.source_dest_check network.uuid period period_unit power_action private_key region scheduler_hints.deh_id scheduler_hints.fault_domain scheduler_hints.group scheduler_hints.tenancy security_group_ids security_groups spot_duration spot_duration_count spot_maximum_price stop_before_destroy system_disk_dss_pool_id system_disk_iops system_disk_kms_key_id system_disk_size system_disk_throughput system_disk_type system_pass_through tags timeouts.create timeouts.delete timeouts.update user_data user_id",
+    "cloud": "access_ip_v4 access_ip_v6 created_at expired_time public_ip status system_disk_id updated_at volume_attached"
+   },
+   "huaweicloud_elb_ipgroup": {
+    "counted": "description enterprise_project_id id ip_list.description ip_list.ip name region",
+    "cloud": "created_at listener_ids updated_at"
+   },
+   "huaweicloud_elb_listener": {
+    "counted": "access_policy advanced_forwarding_enabled ca_certificate cps default_pool_id description enable_member_retry enable_quic_upgrade force_delete forward_eip forward_elb forward_host forward_port forward_proto forward_request_port forward_tls_certificate forward_tls_cipher forward_tls_protocol gzip_enable http2_enable id idle_timeout ip_group ip_group_enable loadbalancer_id max_connection name nat64_enable port_ranges.end_port port_ranges.start_port protection_reason protection_status protocol protocol_port proxy_protocol_enable quic_listener_id real_ip region request_timeout response_timeout security_policy_id server_certificate sni_certificate sni_match_algo ssl_early_data_enable tags timeouts.create timeouts.delete timeouts.update tls_ciphers_policy transparent_client_ip_enable",
+    "cloud": "created_at enterprise_project_id updated_at"
+   },
+   "huaweicloud_elb_loadbalancer": {
+    "counted": "auto_pay auto_renew autoscaling_enabled availability_zone backend_subnets bandwidth_charge_mode bandwidth_id bandwidth_size charging_mode cross_vpc_backend deletion_protection_enable description enable_force_new enterprise_project_id force_delete gw_flavor_id id iptype ipv4_address ipv4_eip_id ipv4_subnet_id ipv6_address ipv6_bandwidth_id ipv6_network_id l4_flavor_id l7_flavor_id loadbalancer_type min_l7_flavor_id name period period_unit protection_reason protection_status region sharetype tags timeouts.create timeouts.delete timeouts.update vpc_id waf_failure_action",
+    "cloud": "charge_mode created_at elb_virsubnet_type frozen_scene guaranteed ipv4_eip ipv4_port_id ipv6_eip ipv6_eip_id operating_status public_border_group updated_at"
+   },
+   "huaweicloud_elb_member": {
+    "counted": "address id name pool_id protocol_port region subnet_id timeouts.create weight",
+    "cloud": "created_at instance_id ip_version member_type operating_status reason status updated_at"
+   },
+   "huaweicloud_elb_monitor": {
+    "counted": "domain_name enabled http_method id interval max_retries max_retries_down name pool_id port protocol region status_code timeout url_path",
+    "cloud": "created_at updated_at"
+   },
+   "huaweicloud_elb_pool": {
+    "counted": "any_port_enable az_affinity.az_minimum_healthy_member_count az_affinity.az_minimum_healthy_member_percentage az_affinity.az_unhealthy_fallback_strategy az_affinity.enable cascade_delete connection_drain_enabled connection_drain_timeout deletion_protection_enable description enable_force_new id ip_version lb_method listener_id loadbalancer_id minimum_healthy_member_count name persistence.cookie_name persistence.timeout persistence.type protection_reason protection_status protocol public_border_group region slow_start_duration slow_start_enabled timeouts.create timeouts.delete timeouts.update type vpc_id",
+    "cloud": "created_at enterprise_project_id monitor_id updated_at"
+   },
+   "huaweicloud_kps_keypair": {
+    "counted": "description encryption_type id key_file kms_key_id kms_key_name name private_key public_key region scope timeouts.create timeouts.delete timeouts.update user_id",
+    "cloud": "created_at fingerprint is_managed"
+   },
+   "huaweicloud_nat_gateway": {
+    "counted": "auto_renew charging_mode description enterprise_project_id id name ngport_ip_address period period_unit region session_conf.icmp_session_expire_time session_conf.tcp_session_expire_time session_conf.tcp_time_wait_time session_conf.udp_session_expire_time spec subnet_id tags timeouts.create timeouts.delete timeouts.update vpc_id",
+    "cloud": "billing_info bps_max created_at dnat_rules_limit pps_max snat_rule_public_ip_limit status"
+   },
+   "huaweicloud_nat_snat_rule": {
+    "counted": "cidr description floating_ip_id global_eip_id id nat_gateway_id network_id region source_type subnet_id timeouts.create timeouts.delete timeouts.update",
+    "cloud": "created_at floating_ip_address freezed_ip_address global_eip_address status"
+   },
+   "huaweicloud_networking_secgroup": {
+    "counted": "delete_default_rules description enterprise_project_id id name region tags timeouts.delete",
+    "cloud": "created_at rules updated_at"
+   },
+   "huaweicloud_networking_secgroup_rule": {
+    "counted": "action description direction ethertype id port_range_max port_range_min ports priority protocol region remote_address_group_id remote_group_id remote_ip_prefix security_group_id timeouts.delete",
+    "cloud": ""
+   },
+   "huaweicloud_networking_vip": {
+    "counted": "id ip_address ip_version name network_id region subnet_id timeouts.create timeouts.delete",
+    "cloud": "device_owner mac_address status"
+   },
+   "huaweicloud_obs_bucket": {
+    "counted": "acl bucket bucket_key_enabled cors_rule.allowed_headers cors_rule.allowed_methods cors_rule.allowed_origins cors_rule.expose_headers cors_rule.max_age_seconds encryption enterprise_project_id force_destroy id kms_data_encryption kms_key_id kms_key_project_id lifecycle_rule.abort_incomplete_multipart_upload.days lifecycle_rule.enabled lifecycle_rule.expiration.days lifecycle_rule.name lifecycle_rule.noncurrent_version_expiration.days lifecycle_rule.noncurrent_version_transition.days lifecycle_rule.noncurrent_version_transition.storage_class lifecycle_rule.prefix lifecycle_rule.transition.days lifecycle_rule.transition.storage_class logging.agency logging.target_bucket logging.target_prefix multi_az parallel_fs policy policy_format quota region sse_algorithm storage_class tags user_domain_names versioning website.error_document website.index_document website.redirect_all_requests_to website.routing_rules",
+    "cloud": "bucket_domain_name bucket_version storage_info"
+   },
+   "huaweicloud_vpc": {
+    "counted": "block_service_endpoint_states cidr description enhanced_local_route enterprise_project_id id name region secondary_cidr secondary_cidrs tags timeouts.create timeouts.delete",
+    "cloud": "routes status"
+   },
+   "huaweicloud_vpc_eip": {
+    "counted": "auto_pay auto_renew bandwidth.charge_mode bandwidth.id bandwidth.name bandwidth.share_type bandwidth.size charging_mode enterprise_project_id id name period period_unit publicip.ip_address publicip.ip_version publicip.port_id publicip.type region tags timeouts.create timeouts.delete timeouts.update",
+    "cloud": "address associate_id associate_type created_at instance_id instance_type ipv6_address port_id private_ip status updated_at"
+   },
+   "huaweicloud_vpc_peering_connection": {
+    "counted": "description id name peer_tenant_id peer_vpc_id region timeouts.create timeouts.delete vpc_id",
+    "cloud": "status"
+   },
+   "huaweicloud_vpc_route": {
+    "counted": "description destination id nexthop region route_table_id timeouts.create timeouts.delete type vpc_id",
+    "cloud": "route_table_name"
+   },
+   "huaweicloud_vpc_subnet": {
+    "counted": "availability_zone cidr description dhcp_domain_name dhcp_enable dhcp_ipv6_lease_time dhcp_lease_time dns_list gateway_ip id ipv6_enable name ntp_server_address primary_dns region secondary_dns tags timeouts.create timeouts.delete vpc_id",
+    "cloud": "ipv4_subnet_id ipv6_cidr ipv6_gateway ipv6_subnet_id subnet_id"
+   }
+  }
+ }
+}

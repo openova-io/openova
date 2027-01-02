@@ -364,7 +364,7 @@ run "hetzner_render_is_valid" {
   # user data that cloud-init keeps under /var/lib/cloud (it holds the seal key)
   # and turns cloud-init off for later boots, which would write it again.
   assert {
-    condition     = yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 3] == "find /var/lib/cloud -maxdepth 3 -type f \\( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \\) -exec shred -u {} +\ntouch /etc/cloud/cloud-init.disabled\n" && length(regexall("/var/lib/cloud", output.rendered_cloud_init)) == 1
+    condition     = yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 3] == "find /var/lib/cloud -maxdepth 3 -type f \\( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \\) -exec shred -u {} +\ntouch /etc/cloud/cloud-init.disabled\n" && length(regexall("/var/lib/cloud", replace(output.rendered_cloud_init, "$(sha256sum </var/lib/cloud/instance/user-data.txt)", ""))) == 1
     error_message = "SEC-164: the runcmd item before the two completion items must shred obj.pkl, user-data* and cloud-config.txt under /var/lib/cloud and then touch /etc/cloud/cloud-init.disabled."
   }
 
@@ -972,5 +972,139 @@ run "image_form_huawei" {
   assert {
     condition     = length(output.image_form.seal_steps) == 1 && jsonencode(output.image_form.runcmd) == jsonencode([["sovereign-ops", "firstboot", "run", "--want=${output.image_form.want}"]]) && jsonencode(sort([for f in output.image_form.values.seal_files : "/run/node-firstboot/seal/${f.name}"])) == jsonencode([for p in output.image_form.kept_paths : p if startswith(p, "/run/node-firstboot/seal/")]) && alltrue([for f in output.image_form.values.seal_files : f.permissions == "0400" && f.owner == "100:1000"])
     error_message = "The image form's runcmd must be one call of the first-boot program with the content version (the seal install, a step of the shell form, is the program's), and seal_files must name the staged seal key files with the owner and mode they are installed with; got ${jsonencode(output.image_form.runcmd)}, seal_files ${jsonencode(output.image_form.values.seal_files)}."
+  }
+}
+
+# SOV-697: the first machine of a region added after the hand-over asks the
+# Sovereign's own registry alone, with the Sovereign's own login.
+run "own_boot_hetzner" {
+  command = plan
+
+  variables {
+    provider_name = "hetzner"
+    own_boot      = true
+  }
+
+  # The trait, not a list of addresses: the own registry, the object store the
+  # installation was given, the cloud's own interface, a name inside the cluster, or a node-local or
+  # documentation address. Anything else is somebody else's.
+  assert {
+    condition     = alltrue([for form, b in output.own_boot : length(b.hosts) > 0 && alltrue([for h in b.hosts : can(regex("^(registry\\.render-test\\.example\\.test|iam\\.region-1\\.example-cloud\\.test|s3\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|[$].*|10\\.0\\.1\\.2(:[0-9]+)?)$", h))])])
+    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${jsonencode({ for form, b in output.own_boot : form => b.hosts })}."
+  }
+
+  assert {
+    condition     = length(output.own_boot) == 2 && alltrue([for form, b in output.own_boot : b.parent == 0])
+    error_message = "The first boot of an added region holds the parent's host or login."
+  }
+
+  assert {
+    condition     = alltrue([for form, b in output.own_boot : b.login_steps == 0 && length(b.login_files) > 0 && alltrue([for p in b.login_files : can(regex("/(registries\\.yaml|bootstrap-seed\\.env|values\\.json)$", p))])])
+    error_message = "The login of the own registry stands outside the seed, the registry file and the values of the image form: ${jsonencode({ for form, b in output.own_boot : form => b.login_files })}."
+  }
+
+  assert {
+    condition     = alltrue([for form, b in output.own_boot : jsonencode([for h in sort(keys(b.seed.auths)) : "${h} ${b.seed.auths[h].username} ${base64decode(b.seed.auths[h].auth)}"]) == jsonencode(["ghcr.io/openova-io/openova robot$render-own robot$render-own:RenderOwnPassword0123", "registry.render-test.example.test robot$render-own robot$render-own:RenderOwnPassword0123"])])
+    error_message = "The seed's pull login must be the Sovereign's own, for its own registry."
+  }
+
+  # Both forms hold one script, which waits for the own registry and takes no
+  # other address; no step hands it one.
+  assert {
+    condition     = output.own_boot.shell.oci_fetch == output.own_boot.image.oci_fetch && !strcontains(output.own_boot.shell.oci_fetch, "FALLBACK") && length(regexall("sh oci_fetch [^\n]*http", join("\n", output.own_boot.shell.runcmd))) == 0
+    error_message = "The two copies of the own registry's oci_fetch differ, or a step names another address."
+  }
+
+  assert {
+    condition     = length([for c in output.own_boot.shell.runcmd : c if strcontains(c, "echo \"first-boot document: release 2026.12.31, consume local, sha256 $(sha256sum </var/lib/cloud/instance/user-data.txt)\"")]) == 1
+    error_message = "The log must name the document this machine booted, once."
+  }
+
+  # The login of the kit's source is there before that source.
+  assert {
+    condition     = length(output.own_secret.made) == 1 && try(output.own_secret.made[0] < output.own_secret.source[0], false) && output.own_secret.source_ref
+    error_message = "The first boot must make the login of the kit's source before that source, and the source must name it."
+  }
+
+  # A region that is not the first begins with an empty registry only when it
+  # is added after the hand-over (ADR-0086).
+  assert {
+    condition = jsonencode(output.follower_fill) == jsonencode({
+      local  = ["SOVEREIGN_REGISTRY_PER_REGION: \"true\"", "SOVEREIGN_REGISTRY_FILL: \"true\"", "RELEASE_SYNC_DNS_POLICY: \"Default\"", "RELEASE_SYNC_SCHEDULE: \"*/10 * * * *\""]
+      origin = ["SOVEREIGN_REGISTRY_PER_REGION: \"true\""]
+    })
+    error_message = "The kit's values of a region that is not the first: ${jsonencode(output.follower_fill)}."
+  }
+
+  assert {
+    condition     = output.own_boot.shell.bytes <= output.rendered_bytes
+    error_message = "The document of an added region (${output.own_boot.shell.bytes} bytes) is larger than the first region's (${output.rendered_bytes})."
+  }
+}
+
+# SOV-697: the first machine of a region added after the hand-over asks the
+# Sovereign's own registry alone, with the Sovereign's own login.
+run "own_boot_huawei" {
+  command = plan
+
+  variables {
+    provider_name = "huawei"
+    own_boot      = true
+  }
+
+  # The trait, not a list of addresses: the own registry, the object store the
+  # installation was given, the cloud's own interface, a name inside the cluster, or a node-local or
+  # documentation address. Anything else is somebody else's.
+  assert {
+    condition     = alltrue([for form, b in output.own_boot : length(b.hosts) > 0 && alltrue([for h in b.hosts : can(regex("^(registry\\.render-test\\.example\\.test|iam\\.region-1\\.example-cloud\\.test|s3\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|[$].*|10\\.0\\.1\\.2(:[0-9]+)?)$", h))])])
+    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${jsonencode({ for form, b in output.own_boot : form => b.hosts })}."
+  }
+
+  assert {
+    condition     = length(output.own_boot) == 2 && alltrue([for form, b in output.own_boot : b.parent == 0])
+    error_message = "The first boot of an added region holds the parent's host or login."
+  }
+
+  assert {
+    condition     = alltrue([for form, b in output.own_boot : b.login_steps == 0 && length(b.login_files) > 0 && alltrue([for p in b.login_files : can(regex("/(registries\\.yaml|bootstrap-seed\\.env|values\\.json)$", p))])])
+    error_message = "The login of the own registry stands outside the seed, the registry file and the values of the image form: ${jsonencode({ for form, b in output.own_boot : form => b.login_files })}."
+  }
+
+  assert {
+    condition     = alltrue([for form, b in output.own_boot : jsonencode([for h in sort(keys(b.seed.auths)) : "${h} ${b.seed.auths[h].username} ${base64decode(b.seed.auths[h].auth)}"]) == jsonencode(["ghcr.io/openova-io/openova robot$render-own robot$render-own:RenderOwnPassword0123", "registry.render-test.example.test robot$render-own robot$render-own:RenderOwnPassword0123"])])
+    error_message = "The seed's pull login must be the Sovereign's own, for its own registry."
+  }
+
+  # Both forms hold one script, which waits for the own registry and takes no
+  # other address; no step hands it one.
+  assert {
+    condition     = output.own_boot.shell.oci_fetch == output.own_boot.image.oci_fetch && !strcontains(output.own_boot.shell.oci_fetch, "FALLBACK") && length(regexall("sh oci_fetch [^\n]*http", join("\n", output.own_boot.shell.runcmd))) == 0
+    error_message = "The two copies of the own registry's oci_fetch differ, or a step names another address."
+  }
+
+  assert {
+    condition     = length([for c in output.own_boot.shell.runcmd : c if strcontains(c, "echo \"first-boot document: release 2026.12.31, consume local, sha256 $(sha256sum </var/lib/cloud/instance/user-data.txt)\"")]) == 1
+    error_message = "The log must name the document this machine booted, once."
+  }
+
+  # The login of the kit's source is there before that source.
+  assert {
+    condition     = length(output.own_secret.made) == 1 && try(output.own_secret.made[0] < output.own_secret.source[0], false) && output.own_secret.source_ref
+    error_message = "The first boot must make the login of the kit's source before that source, and the source must name it."
+  }
+
+  # A region that is not the first begins with an empty registry only when it
+  # is added after the hand-over (ADR-0086).
+  assert {
+    condition = jsonencode(output.follower_fill) == jsonencode({
+      local  = ["SOVEREIGN_REGISTRY_PER_REGION: \"true\"", "SOVEREIGN_REGISTRY_FILL: \"true\"", "RELEASE_SYNC_DNS_POLICY: \"Default\"", "RELEASE_SYNC_SCHEDULE: \"*/10 * * * *\""]
+      origin = ["SOVEREIGN_REGISTRY_PER_REGION: \"true\""]
+    })
+    error_message = "The kit's values of a region that is not the first: ${jsonencode(output.follower_fill)}."
+  }
+
+  assert {
+    condition     = output.own_boot.shell.bytes <= output.rendered_bytes
+    error_message = "The document of an added region (${output.own_boot.shell.bytes} bytes) is larger than the first region's (${output.rendered_bytes})."
   }
 }

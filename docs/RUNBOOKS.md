@@ -1101,7 +1101,7 @@ Until SOV-724, a fresh install from this tree ran k3s **v1.34.13+k3s1**, the def
 6. **Agents.** When every server runs `v1.34.13+k3s1`, move the agents one at a time the same way, with `systemctl restart k3s-agent` in place of `systemctl restart k3s`. Wait until the agent is `Ready` at `v1.34.13+k3s1` before the next one.
 7. **Compare.** `kubectl get nodes` shows every node at `v1.34.13+k3s1`. `flux get kustomizations -A` and `flux get helmreleases -A` show every object Ready. `kubectl get pods -A` shows no Pod in `CrashLoopBackOff` or `ImagePullBackOff`. Then delete `/root/k3s-v1.34.13` and `/root/k3s-v1.33` on every node.
 
-The key `K3S_VERSION` of the region's variables document (`flux-system/sovereign-variables`) keeps the release of the install: no file of the kit reads it on a running region, and this procedure does not change it.
+The key `K3S_VERSION` of the region's variables document (`flux-system/sovereign-variables`) keeps the release of the install; this procedure does not change it. On an independent Sovereign set it to the new release afterwards: new machines install the version it names (§2.52).
 
 No step goes back in place: Kubernetes does not support a downgrade of its minor. Before the first server restarts in step 5, nothing has changed. After it, the way back is the snapshot of step 3 with the 1.33 binary: put `/root/k3s-v1.33` back as `/usr/local/bin/k3s` on every node that moved, stop k3s on every server, run `k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>` on the server that took it, delete `/var/lib/rancher/k3s/server/db` on the other servers and start k3s on each. Every write after the snapshot is lost. Until a CI job runs these steps, the train's upgrade proof on a Sovereign is their test.
 
@@ -1751,7 +1751,9 @@ With one replica each pod delete is an outage of the store. Its length was not m
 
 ### 2.30 A database does not archive
 
-Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still answers, but it cannot be restored to a point after its last archived segment, and PostgreSQL keeps every segment until the volume is full. Act before that.
+Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`, for the databases of the platform and of every Organization. The database still answers, but it cannot be restored to a point after its last archived segment, and PostgreSQL keeps every segment until the volume is full. Act before that.
+
+The alert `DatabaseWithoutBackup` says that no base backup was completed for two days, or never one. `kubectl -n <namespace> get backups` shows a failed one with its reason: go on with step 1. No backup at all and no `spec.backup` in the Cluster: the database has no order for one, §2.53 step 1.
 
 1. Read the reason in the log of the primary (the condition `ContinuousArchiving` of the Cluster gives only an exit status):
    ```
@@ -2108,7 +2110,7 @@ Alert `EventOutboxStandsStill`. An event that a service wrote with its own chang
    P=$(kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}')
    kubectl -n <namespace> exec $P -c postgres -- psql -d <database> -c "select id, subject, created_at, attempts, last_error from event_outbox where published_at is null order by created_at, id limit 5"
    ```
-2. `attempts` stays 0: the relay does not run. Look at the pods of the service that owns the database (billing for `org_billing`) and at their log.
+2. `attempts` stays 0: the relay does not run. Look at the pods of the service that owns the database (billing for `org_billing`, the Organization service for `org_organizations`) and at their log.
 3. `attempts` grows: `last_error` is the event bus's own answer. No responders or a timeout: repair the bus or the path to it. A refusal of the subject: the stream does not carry it, or the service may not publish it.
 4. Never delete the row and never set `published_at` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign.
 5. The proof: the query of step 1 returns no row, and the alert ends by itself.
@@ -2456,7 +2458,7 @@ Whether the free quota is enough depends on the size of the installation. The cr
 
 ### 2.49 Will the move of the Organizations succeed
 
-A later release moves the records of the Organizations and of their members from the document store into a PostgreSQL database of their own ([decision record 0049](adr/0049-organization-records-change-in-one-postgresql-transaction.md)). This release rehearses it: after each start, once it is ready, the Organization service copies every record into that database, compares each copy with its document, and takes all of it back in the same transaction. No record changes, no store is switched, and the service does not wait for it. A rehearsal ends after ten minutes at the latest. Which store the service works on is not the rehearsal's affair: see "Which store holds the Organizations" below.
+The records of the Organizations and of their members move from the document store into a PostgreSQL database of their own ([decision record 0049](adr/0049-organization-records-change-in-one-postgresql-transaction.md)). A sovereign-admin turns that on (2.50). Until then the service rehearses it: after each start, once it is ready, the Organization service copies every record into that database, compares each copy with its document, and takes all of it back in the same transaction. No record changes, no store is switched, and the service does not wait for it. A rehearsal ends after ten minutes at the latest. Which store the service works on is not the rehearsal's affair: see "Which store holds the Organizations" below.
 
 1. Read the result in the log of the service: one line for each finding, and the end as the last line.
    ```
@@ -2468,17 +2470,17 @@ A later release moves the records of the Organizations and of their members from
    | `result` | It means | Do |
    |---|---|---|
    | `would_succeed` | every record was copied and found again as it was | nothing; `duration_seconds` is about how long the move will take |
-   | `would_fail` | at least one finding has `stops_the_move: true`, or the tables hold records that no move put there | step 3, before the release that moves |
+   | `would_fail` | at least one finding has `stops_the_move: true`, or the tables hold records that no move put there | step 3, before the move is turned on |
    | `not_finished` | the database or the documents did not answer, another rehearsal was under way, or the time was over; it says nothing about the move | mend what `reason` names, then step 5 |
    | `not_run` | the service has no database to rehearse in, or the marker says the move was made | see step 4 for the first. For the second nothing, unless `store_in_use` is still `documents`: then step 5 |
    | `running` | it has not ended | read again |
 
    `store_in_use` is the store this process chose at its start. `store_marked` is what the marker in the new database says: `documents` until the move was made, and empty when it could not be read.
-3. `findings` names each kind with its full `count` and the first 100 records by their ids. For each table, `read` is `copied` + `left_out` + `failed`.
+3. `findings` names each kind with its full `count` and the first 100 records by their ids. For each table, `read` is `copied` + `left_out` + `merged` + `failed`.
 
    | `kind` | Stops the move | It means |
    |---|---|---|
-   | `second_row_of_a_person` | yes | a person is a member of one Organization twice. `id` is the row that does not fit, `other_id` the one that was copied. Nothing chooses between them for you: compare their roles |
+   | `second_row_of_a_person` | no | a person is a member of one Organization twice. The move keeps one row, the owner's, otherwise the newest, because the last act of an administrator counts, and counts the other under `merged`. `id` is the row that came second, `other_id` the one that was there first. If that row's role is not the one meant, set the role on the Team page before the move: it is then set on every row of the person |
    | `refused` | yes | the tables do not take the record as it is; `fields` names what is wrong with it, where that is known |
    | `organization_not_copied` | yes | a member of an Organization that is itself among the findings; settle that one |
    | `different`, `lost`, `rows_too_many` | yes | the copy is not the document. This is a fault of the program or of the database, not of the record: report it with the ids |
@@ -2490,17 +2492,242 @@ A later release moves the records of the Organizations and of their members from
 5. To rehearse again, restart the service: `kubectl -n org-services rollout restart deploy/organizations`.
 6. Each rehearsal writes the records into the database's log before it takes them back, so they pass through its archive too. They stay there as long as the archive keeps its log.
 
-**Which store holds the Organizations.** The marker of a finished move, the one row of the table `organizations_moved` in the new database, says it. The service reads it once, at each start, before it serves: with the marker it works on PostgreSQL, without it on the documents. Nothing in this release writes the marker, so an installation stays on the documents. Its log says `the store of the organizations is chosen`, with `store_in_use`. A marker that appears while the service runs is taken at the next start.
+**Which store holds the Organizations.** The marker of a finished move, the one row of the table `organizations_moved` in the new database, says it. The service reads it once, at each start, before it serves: with the marker it works on PostgreSQL, without it on the documents. Only the move writes the marker (2.50), so without it an installation stays on the documents. Its log says `the store of the organizations is chosen`, with `store_in_use`. A process that began on the documents before the move is refused its next write; it then ends, and its next start works on PostgreSQL.
 
 The service never guesses. Where it has a connection to the new database, it does not start before that database has said which store is true. It asks again with a growing pause for ten minutes in all, not Ready and without a restart, then ends with `the service does not start`, and the pod begins again. The sentence names the cause:
 
 | The log says | Do |
 |---|---|
 | no connection, no answer, or no login | bring the database of step 4 back; the service then starts by itself |
-| `a move of the organizations is under way` | wait for its end |
+| `a move of the organizations is under way` | wait for its end, ten minutes at most |
 | `is not in the form this release knows` | a later release made this marker. Go back to that release. Never change or delete the table |
 | `the tables are not there` | the marker is there and the records are not. Restore the database; never delete the marker to get the service up, because the documents are an old state from the move on |
 | `is configured in part only` | the environment of the Deployment is not as the chart renders it: reconcile the release |
+
+### 2.50 Moving the Organizations into their own database
+
+The value `orgPostgres.moveOrganizations: true` of the platform chart makes the move at the next start of the Organization service, in its init container `move-organizations`, before the service serves. It is off unless you set it. **There is no way back to the documents**: from the move on they are an old state, a fault is repaired forward, and turning the value off again undoes nothing.
+
+Before you turn it on, all of this is true:
+
+1. The installation has run the release that knows both stores, the one with the rehearsal, before this upgrade. The kit rolls a failed upgrade back by itself, and it must lead to an image that reads the marker. An older image shows the state at the move and is refused every change.
+2. The rehearsal (2.49) says `would_succeed` on this installation, and its `duration_seconds` is far below ten minutes, the limit of the move.
+3. A backup of the database cluster that holds both stores was restored once into a new cluster, and the service started on it and found no difference.
+4. A fresh backup was completed after the last upgrade and before the move. It is there against damage; restoring it gives up every change since.
+
+Nobody can change an Organization while the move runs: a change is refused with the sentence `are being moved`, and nothing of it is written. The storefront's Organization pages do not answer until the service serves again: about the duration of the rehearsal.
+
+Read the result in the log of the init container:
+```
+kubectl -n org-services logs deploy/organizations -c move-organizations --tail=-1
+```
+
+| The log says | It means | Do |
+|---|---|---|
+| `the move of the organizations` with `result` `moved` | PostgreSQL is the store | look for `store_in_use` `tables` in the log of the service |
+| `result` `not_moved`, then `was taken back whole` | nothing changed, the service runs on the documents; `reason` and `findings` say why, as in 2.49 | settle it, then restart the service: each start tries again |
+| `are closed and the move has not come to its end` | it stopped between its two commits. Neither store takes changes, and no record is lost | nothing: the next start goes on and ends it, also with the value off. If it stays, `reason` names what stands in the way |
+| `no longer gives the service its connection` | the Organizations have moved, and the connection to their database was taken out of the chart's values | give it back: `orgPostgres.cluster.enabled: true`, or `orgPostgres.externalHost` on a shared instance in the namespace `orgPostgres.sharedNamespace` |
+| `the database that this installation names does not hold them` | the move has ended, and the database in the values has no marker of it: it is another one, or it was made again empty. The service does not start, and nothing was copied | name the right database: `orgPostgres.organizationsDatabase`, and the instance under `orgPostgres`. If the values are right, its content is lost: restore it from its backup |
+| `gave no answer that can be used`, `does not answer` | a database is not there, or the marker has an unknown form. The start waited ten minutes, or ended at once at such a marker; the Pod begins again | as in 2.49, "Which store holds the Organizations" |
+
+**After the move.** The two old tables refuse every write, of every release, with a sentence that says so. The CronJob `organizations-erase-old-documents` erases every hour the old documents of Organizations that were deleted and of members who were removed, and is the one writer that the refusal lets through. The rest of the old documents goes one release later. The events of the Organizations now leave through the outbox of their database: 2.41 is its alert.
+
+**A restored backup.** A backup holds both databases at one moment, so it also holds the truth about the store. One from before the move brings back the documents as the store and no marker; one from after it brings back marker, tables and refusal. Restore the cluster whole.
+
+**One of the two databases alone.** The old tables keep a sign that the move has ended, and a backup carries it. With the sign there, a start that finds the database of the Organizations without its marker, empty or another one, ends with the sentence in the table, with the value on or off. It never copies the old documents again, because they miss every change since the move. So carry the Organizations over to another instance first, with their marker (the table `organizations_moved`), and change the values afterwards. Old documents that were restored alone get the refusal and the sign back at the next start.
+
+### 2.51 A cloud differs from what the Sovereign declares
+
+After the cutover the Sovereign plans each of its clouds by itself, every three hours, on that cloud's own state with the key in use (CronJob `catalyst/cloud-watch`, command `sovereign-ops watch-clouds`). It applies nothing and writes no state. The console shows what it found under Settings, Cloud credentials, "Changes at your clouds", to a session of tier owner. The same record is the ConfigMap `catalyst/cloud-watch`, one key for each cloud: `first`, then the name of each further cloud group.
+
+```
+kubectl -n catalyst get configmap cloud-watch -o json | jq -r '.data[]' | jq .
+```
+
+**`CloudDiffers`: something differs from what the Sovereign declares, or changed at the cloud since the first look.** `changes` names each resource and what an apply would do to it, `changed in place` included. `changed at the cloud since the last apply: ingress` names the attributes that somebody changed there. With `left as it now is` in front an apply would not take it back: a port opened in a firewall is one, because the Sovereign declares nothing against it.
+
+**When the watch begins.** With the first plan that would change nothing (`watchedSince`). Without it the watch has not begun: something declared is not applied, and no owner accepted that it waits (step 5). What already stood otherwise at the cloud is taken from the very first plan, also from one that holds such a change, and listed once: `begins[].stood` names the resources and their attributes, and the console shows them as "Already changed at the cloud at the first look". Compare each firewall and route table it names with the cloud itself once: the list shows the same names with and without a port that was open before. Some entries are the Sovereign's own: a firewall whose rules were made after it, a route table whose routes were. After that only what is new or other is a difference. The record holds a print of each value, never the value.
+
+**An apply does not end a difference.** An apply takes a change made by hand into the state: the port stays open and no plan lists it again. So the watch keeps it. It reads `left as it now is, and an apply took the change at the cloud into the state: ingress`, and `CloudDiffers` stays on until an owner accepts it (step 5), also when somebody has closed the port since. This is a latched alarm with an acknowledgement: the cloud alone cannot end it. An attribute that the apply itself put back is not kept. The watch of what comes later begins again with the new state.
+
+**Before a planned change of a cloud** (a release that changes its module, a new input) plan it at once (step 4) and read the answer. A change that somebody made after the last look and that the apply takes into the state is otherwise named nowhere.
+
+1. Compare `revision` with the release that runs. After a release that changes the module of a cloud, the resources that the release changes show here until the change is applied, or until an owner accepts that it waits (step 5). Anything else was done beside the Sovereign.
+2. Find in the cloud's own audit log who changed the named resource, and when.
+3. Take the change back at the cloud, or declare it. For the first cloud a declared change is applied as a planned change of the base, and the apply ends the difference. A further cloud has no Workspace, so nothing applies a change there: take back at the cloud what was done by hand, and accept with step 5 what a release declares. A change made by hand that may stay is accepted with step 5 too.
+4. **Plan at once.** The cloud is planned again within an hour and a half. To plan it now, set `checkedAt` back and start a run. Everything else in the entry stays, so a port that is still open is still named:
+   ```
+   CLOUD=first
+   kubectl -n catalyst get configmap cloud-watch -o json | jq --arg c "$CLOUD" '{data: {($c): (.data[$c] | fromjson | .checkedAt = "2000-01-01T00:00:00Z" | tojson)}}' > entry.json
+   kubectl -n catalyst patch configmap cloud-watch --type merge --patch-file entry.json
+   JOB=cloud-watch-$(date +%s)
+   kubectl -n catalyst create job --from=cronjob/cloud-watch "$JOB"
+   kubectl -n catalyst logs -f --pod-running-timeout=5m "job/$JOB"
+   kubectl -n catalyst delete job "$JOB"
+   ```
+   Each run has a name of its own, so a second one is never refused as already existing. Delete the Job after its end, as above.
+5. **Accept what the record names.** Only for changes that may stay as they are. Write the name of the owner who accepts them into the entry, and start a run as in step 4:
+   ```
+   kubectl -n catalyst get configmap cloud-watch -o json | jq --arg c "$CLOUD" --arg by "<name of the owner>" '{data: {($c): (.data[$c] | fromjson | .accept = {by: $by} | tojson)}}' > entry.json
+   kubectl -n catalyst patch configmap cloud-watch --type merge --patch-file entry.json
+   ```
+   The run moves these changes to `accepted`, with the name and the time; the last 20 acceptances stay there. Read `changes` in `entry.json` first: these are the ones it accepts, and nothing newer. Another value of the same attribute is a difference again. Without a name nothing is accepted.
+
+   **The name is typed text and no proof of who accepted.** Nothing checks it, and the platform switches on no audit log of the API server that would tell who wrote it. Who may accept is whoever may write this ConfigMap: with `kubectl`, every identity that may patch ConfigMaps in the namespace `catalyst`, so whoever holds the cluster's administrator login, and by their rights the service accounts of this watch and of the API. The console cannot: the object belongs to a Flux Kustomization, and the resource browser refuses to write it with `managed-by-git`, to an owner too. So write the real name, and keep the reason where you keep your own decisions.
+
+   A change that an apply would make is accepted as one that waits. `CloudDiffers` ends and the watch begins, but the change stays named: in `begins[].waits`, in the run's own line, and in the console as "Declared and not applied, accepted by an owner". It is a difference again when the apply would change something else, when the declaration went away and comes back, and after an apply of that state that left it. When `more` is set, `waiting` in the entry names all of these.
+
+Do not delete the entry of a cloud that is still in the list: that also deletes the begin and the differences, and an open port then reads as "no change".
+
+**`CloudNotKnown`: for four hours the Sovereign could not say whether that cloud differs.** `reason` says why: a key that the cloud refuses, a state that another program wrote during the plan, a state that the Sovereign has not taken over, or a last plan older than nine hours. For the last one read the last Job of the CronJob. `AccessDenied` with the name of a right means that the cloud key in use may not read one of the resources: give the key's identity that right at the cloud (`infra/providers/<cloud>/README.md` lists what it needs), and the next plan ends the state. On AWS `iam:ListAttachedUserPolicies` and `iam:ListUserPolicies` are two that a key made for an earlier release can lack. Not known never counts as no change.
+
+A cloud that leaves the Sovereign's list of clouds keeps its entry: `reason` and `leftAt` say since when nobody watches it, and `lastDifference` what was last seen there. If the list lost it by mistake, put it back; the next run plans it and begins a new watch. If the cloud was given up on purpose, delete its key of the record, and the alert ends: `kubectl -n catalyst patch configmap cloud-watch --type merge -p '{"data":{"<name of the cloud>":null}}'`.
+
+What the watch does not tell:
+
+- A resource the Sovereign did not create is not seen: a new machine, a new firewall, a new bucket beside its own.
+- Of a resource the Sovereign created, every attribute is compared that a module could set, also one that its module does not set or is told to ignore. An attribute that only the cloud sets (a time, a status, a counter) is not, because it moves by itself. Each provider's own schema says which is which; the few exceptions stand in `spec.watch` of `infra/providers/<cloud>/pack.yaml`.
+
+  | Changed by hand | AWS | Huawei Cloud | Hetzner |
+  |---|---|---|---|
+  | A rule added to a firewall of the Sovereign | seen | seen (exception) | seen |
+  | A route added to a network of the Sovereign | seen, but not one to a machine for a /24 of the pods' ranges: the cloud controller writes those | seen (exception) for the network's own table, not for a further route table | not seen |
+  | A policy attached to a role of the Sovereign | seen | the Sovereign creates no role | no roles |
+  | A policy attached to the user of the Sovereign's bucket key, or written into it | seen, once the two lists below are applied | no such user | no such user |
+  | A policy on a bucket of the Sovereign | seen | seen | seen |
+  | A machine stopped | seen (exception) | seen (exception) | seen (exception) |
+  | A tag or label | seen | seen | seen |
+  | A volume attached to a machine | not seen, the storage driver does it all the time | not seen | not seen |
+
+  The AWS column was tried with its real provider against a stand-in for the cloud, but for the bucket; the rest follows from the providers' schemas. Nodes that a node pool or an autoscaler made are not among these resources.
+- The policies of the bucket key's user on AWS are two resources of the module, `aws_iam_user_policy_attachments_exclusive.obj` and `aws_iam_user_policies_exclusive.obj`. An apply takes a policy that somebody added away again. A cloud that an earlier release made does not have them yet: both are named as `created` and the cloud differs, until an apply makes them (the first cloud) or an owner accepts that they wait (step 5; a further cloud has no other way). **Until they are applied a policy added to that user is not seen**, before the acceptance and after it: look at the user in the cloud's own console. **Look at the user BEFORE the first apply: it takes away whatever was added to that user and names none of it.** Before the hand-over an apply has to come first, because the take-over and the zero-change check refuse a plan that creates something. A second access key that somebody makes for that user is not seen on any installation.
+- The order of a list is not compared. A change that stood at the begin, is taken back and comes again with the same value is no difference.
+- After a release with another version of a provider an attribute may be read for the first time and show as a difference. Step 5 above accepts it.
+- The bootstrap unit of the first cloud is not planned here: its managed Workspace puts a change back by itself.
+- A change that is made and taken back between two plans is not seen. One that a plan saw stays in `lastDifference` after it is gone.
+
+### 2.52 A region or a node added after the hand-over
+
+An independent Sovereign grows without its parent. The first machine of a region added after the cutover, and each node that joins a pool, ask the Sovereign's own registry alone: for the k3s program, the charts and manifests of the first boot, and every image. They log in with the account the Sovereign made in that registry for pulling.
+
+**Where the login stands.** In the inputs of the base Workspace: the password in the secret inputs (`harbor_robot_token`, `ghcr_pull_token`), the user as `REGISTRY_PULL_USER` in the `variables` document of `sovereign-base-inputs.yaml`. The user is there only while the password beside it is the own registry's. The cutover writes both and takes every value of the parent out of these inputs.
+
+**A Sovereign that was cut over by an earlier release** gets the same after its upgrade, without a hand: the CronJob `cloud-key-replacement` runs every ten minutes and its step corrects the inputs; the login reaches them within two hours. It also writes the login into the bootstrap Secret of every region. If its line says `NOT confirmed in <region>`, the first region holds no kubeconfig of that region; the other regions have the login, and the job tries that one again at each run. Until then the API refuses a new region.
+
+**Who can add a region:** every independent Sovereign, also one that began with one region. The added region gets a registry of its own, whatever layout the others have ([ADR-0086](adr/0086-the-registry-of-an-added-region-is-filled-from-the-writer-region.md)).
+
+**How its registry is filled.** It begins empty. Until it holds the whole running release, the region's nodes and Pods pull from the registry of the writer region. `release-sync` runs there every ten minutes, copies the release from the writer region, reads every artifact back by its digest and then writes the mark. Only then are the nodes and Pods led to the region's own registry. Nobody starts any of this. With the added region's kubeconfig:
+
+- `kubectl -n flux-system get configmap registry-filled -o yaml`: `filled: true` under `values.yaml` is the mark; `{}` means that the region still pulls from the writer region.
+- The log of the newest Job of the CronJob `release-sync` in `flux-system` says why there is no mark yet: the gateway has no address, the own registry does not answer, or the artifact that is not copied. A cut copy goes on at the next run.
+- Keep the writer region up until the mark is there.
+
+**What a second region of a Sovereign that began with one does not bring:** the first region's databases and Git server are not replicated to it by adding it, and the two clusters are not connected by a mesh. It is a cluster of its own with the platform on it.
+
+**When the writer region's pull login is made anew, or the writer moves,** the login in an added region whose kubeconfig the first region does not hold stays the old one. What the region already has keeps working; `release-sync` there fails at the next release and names the refused login. Write the new login into the region's pull Secret in `flux-system` (`REGISTRY_PULL_SECRET` of its variables document, `ghcr-pull` unless it says otherwise).
+
+| The API answers 409 | Meaning | What to do |
+|---|---|---|
+| `login-not-ready` | The base inputs do not hold the own registry's login yet: after an upgrade, or while its account is made anew | Wait up to two hours. Still refused: read the log of the last Job of `cloud-key-replacement` |
+| `k3s-not-copied` | The own registry does not hold the k3s the change needs. A new region, a new or larger node pool and a Kubernetes upgrade ask for it; nothing was changed | Upgrade the Sovereign to a release whose k3s is the version the answer names: a release brings its k3s with it. Then ask again |
+| `no-secondary` | The Sovereign has more than one region and no variables document says `SOVEREIGN_REGION_ROLE: secondary`. The document of a new region is made from such a one | Put the role right in the Sovereign's repository, then ask again |
+| `mesh-name-taken` | The code of the new region gives the ClusterMesh name another region has. On some clouds the name leaves out digits, so two codes that differ only in digits give one name | Choose another code |
+| `version-not-ready` | After a Kubernetes upgrade the base inputs still name the version before it | Wait up to two hours: the same CronJob writes the version of `K3S_VERSION` into the inputs |
+| `node-content-too-old` | The cloud boots its control planes from a machine image, and the pinned image's first boot still asks addresses outside the Sovereign | Build the image of the named node content in the Sovereign's own account (module `node-image` of the pack), write its digest and version into `node_content_digest` and `node_content_version` of the base inputs |
+
+A node pool is refused by its own plan in the same case (its Workspace is not Synced and names the missing value); its next reconcile after the login is there makes the node. On AWS a pool also needs the fact `pool_files`. A base that an earlier release applied does not give it; one more apply of the base does, as adding a region does.
+
+**What a machine does while the own registry does not answer:** it waits and asks again every 15 seconds. It never asks the parent or a public address. The serial console of the machine, or `/var/log/cloud-init-output.log` on it, says what it waits for:
+
+- a control plane: `oci_fetch: <artifact>:<tag>: the own registry does not serve it yet`; from a machine image: the program's line with the artifact it waits for;
+- a worker: `own registry <host> does not give k3s <tag>`.
+
+If the tag is one the own registry never had, waiting does not help: upgrade the Sovereign to a release that brings this k3s. `k3s_version` in the base inputs follows `K3S_VERSION` of the region's variables document; do not change it by hand.
+
+**Which document a machine booted.** A control plane logs one line, `first-boot document: release <version>, consume <origin or local>, sha256 <digest>`. Compare the digest with the machine's user data (on a cloud whose control plane boots from a machine image: with the document that image reads). `consume origin` on a machine made after the cutover means that it was rendered from inputs of an earlier time.
+
+**Machines that stand already** are not changed by any of this: no pack replaces a machine because its inputs changed. They follow the switch of their registry file that the cutover made. A machine that is replaced gets the new first boot.
+
+**Proof on an installation:** add a region and one node to a pool, then read on each new machine `journalctl -u k3s -u k3s-agent | grep -i pull` and `/var/log/cloud-init-output.log`: the own registry or a neighbouring node, no other host.
+
+### 2.53 Bringing an Organization's database back from its backup
+
+Every database of an Organization archives its changes and takes a base backup once a day into a bucket of its own ([ADR-0083](adr/0083-the-platform-orders-the-backup-of-every-database-of-an-organization.md)). This section restores one into a new, empty Cluster beside the running one. Nothing of the running database is changed.
+
+| Database | Release | Cluster | Login |
+|---|---|---|---|
+| An Application's own | the Application's name | as `kubectl -n <namespace> get cluster` lists it | Secret `<release>-backup-store` |
+| The Organization's agent runtime | `bp-kagent` | `bp-kagent-postgres` | Secret `bp-kagent-backup-store` |
+
+1. **Is there a backup?** The Cluster's condition `ContinuousArchiving` is `True` and one backup is completed:
+   ```
+   kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.conditions[?(@.type=="ContinuousArchiving")].status}{"\n"}{.spec.imageName}{"\n"}{.spec.storage.size}{"\n"}'
+   kubectl -n <namespace> get backups
+   ```
+   No `spec.backup` at all: the database has no order. An Application gets one with its next update. Then `kubectl -n <namespace> get application <release> -o yaml` shows the binding `backup` under `spec.parameters.bindings`; its notice says when the bucket lies inside this cluster. Where the Sovereign offers no object storage there is no binding and no backup: the alert `DatabaseWithoutBackup` names the database, an hour after its install and for as long as it has none. The log of the API says it once, at the install or the update (`an Application runs without a binding its Blueprint orders`). Give the Sovereign an object store, then update the Application.
+   A website or a workflow engine whose values named a bucket of their own keeps it: `database.backup` and `catalystOverlay.cnpg.backup` are read on, and the platform orders nothing there.
+2. **Which archive?** One key per life of the database; the value is the `destinationPath`:
+   ```
+   kubectl -n <namespace> get configmap <cluster>-archives -o yaml
+   kubectl -n <namespace> get secret <release>-backup-store -o jsonpath='{.data.endpoint}' | base64 -d
+   ```
+3. **Restore into an empty Cluster.** The image and the size are those of step 1; `database` and `owner` are those of the running Cluster (`spec.bootstrap.initdb`). `targetTime` is optional; without it the restore goes to the last archived change. Never give the restored Cluster a `backup` section with the archive it reads from.
+   ```yaml
+   apiVersion: postgresql.cnpg.io/v1
+   kind: Cluster
+   metadata: {name: <cluster>-restored, namespace: <namespace>}
+   spec:
+     instances: 1
+     imageName: <image>
+     storage: {size: <size>}
+     env:
+       - {name: AWS_REQUEST_CHECKSUM_CALCULATION, value: when_required}
+       - {name: AWS_RESPONSE_CHECKSUM_VALIDATION, value: when_required}
+     bootstrap:
+       recovery:
+         source: archive
+         database: <database>
+         owner: <owner>
+         recoveryTarget: {targetTime: "<YYYY-MM-DD HH:MM:SS+00>"}
+     externalClusters:
+       - name: archive
+         barmanObjectStore:
+           destinationPath: <destinationPath>
+           serverName: <archive>
+           endpointURL: <endpoint>
+           s3Credentials:
+             accessKeyId: {name: <release>-backup-store, key: s3-access-key}
+             secretAccessKey: {name: <release>-backup-store, key: s3-secret-key}
+             region: {name: <release>-backup-store, key: s3-region}
+   ```
+4. **Read a known row** in it, one that you know from before the time you chose: `kubectl -n <namespace> exec <cluster>-restored-1 -c postgres -- psql -d <database> -c "<query>"`. A Cluster that is ready proves nothing about its content.
+5. **Use it or remove it.** To bring single rows back, dump them from the restored Cluster into the running one. Delete the restored Cluster afterwards; its volume goes with it, the archive stays.
+
+A Pod of the restore that cannot reach the store: the policy `allow-database-archive` of the namespace opens the way for Pods with the label `cnpg.io/cluster`. An Application that has been removed: §2.38.
+
+### 2.54 The object store runs out of places
+
+Alert `ObjectStorePlacesLow`: more than four of five places for volumes are taken. When none is left, a new bucket accepts no object, a new database has no backup, and a full volume gets no successor. Reading goes on.
+
+What takes a place: each bucket one at its first write, and one more for each 30 GB. A place costs no disk until it is written.
+
+| What | Places |
+|---|---|
+| The platform's own buckets | about 20 |
+| One Application with a database (its archive) | 1 |
+| An Organization with the agent runtime, one website and one workflow engine | 3 |
+| Shipped: 3 servers with 100 each, or 1 server with 300 on a given machine | 300 |
+
+So the shipped number holds 80 such Organizations and keeps 40 places for their growth. An Organization that installs more databases takes one more for each.
+
+1. **How many are taken?** In Grafana, over the metrics store: `sum(SeaweedFS_volumeServer_volumes{type="volume"})` of `sum(SeaweedFS_volumeServer_max_volumes)`; by bucket: `sum by (collection) (SeaweedFS_volumeServer_volumes)`.
+2. **Is it the number or the disk?** A server takes no new volume either when its disk is nearly full, whatever the number says: `kubectl -n seaweedfs exec seaweedfs-volume-0 -- df -h /data`. A full disk needs a larger disk, not more places.
+3. **Raise the number** in the Sovereign's own Git repository: `SEAWEEDFS_VOLUMES_PER_SERVER` under `spec.postBuild.substitute` of the Kustomization that applies the bootstrap kit (slot 18 reads it; the default is 100, and a value there wins over the one of the provider pack). It counts for each server; `SEAWEEDFS_VOLUME_SERVERS` says how many there are. 200 for three servers doubles the store. The number is never lowered under the places that are taken.
+4. Flux applies it, and the volume servers restart one after another. A bucket whose volume lies on the one that restarts does not answer for that moment; an archive tries again by itself.
+5. **Done** when `sum(SeaweedFS_volumeServer_max_volumes)` shows the new number. The alert ends by itself.
+
+The store was full before anybody looked: the Job that makes the bucket of an Application fails with `the object store has no place for volumes left (SEAWEEDFS_VOLUMES_PER_SERVER)`. Raise the number; the Job tries again by itself, within five minutes.
 
 ## §3 — Blueprint authoring
 

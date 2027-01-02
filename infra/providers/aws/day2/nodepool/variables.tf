@@ -179,7 +179,7 @@ variable "k3s_server_url" {
 
 variable "node_label_files_json" {
   type        = string
-  description = "JSON object: region code to the region label file its nodes read at their first boot: url, sha256 and instance_profile, the profile whose role may read it. Empty for facts recorded before the pack wrote these files: the nodes then join without the label openova.io/region and the plan warns."
+  description = "JSON object: region code to the region label file its nodes read at their first boot: url, sha256 and instance_profile, the profile whose role may read it, and pool_files, the address below which a pool of a region on its own registry keeps its node registry file. Empty for facts recorded before the pack wrote these files: the nodes then join without the label openova.io/region and the plan warns."
   default     = "{}"
 }
 
@@ -285,6 +285,13 @@ variable "registry_mirror_yaml" {
     condition     = var.registry_mirror_yaml != ""
     error_message = "registry_mirror_yaml must not be empty: it is the body of the node registry file."
   }
+}
+
+variable "harbor_robot_token" {
+  type        = string
+  description = "Password of the pull login the Sovereign made for its own registry, of the user variables.REGISTRY_PULL_USER. Read once the region consumes its own registry; before that the node registry file is registry_mirror_yaml."
+  sensitive   = true
+  default     = ""
 }
 
 variable "variables" {

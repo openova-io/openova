@@ -93,7 +93,7 @@ func TestAgentWorkersWatch(t *testing.T) {
 		t.Fatal("the controller did not start within 20s")
 	}
 
-	if rt, err := r.readAgentRuntime(ctx); rt.inputs != nil || err != nil {
+	if rt, err := r.readAgentRuntime(ctx, ""); rt.inputs != nil || err != nil {
 		t.Fatalf("without the platform: %+v, %v", rt, err)
 	}
 	select {
@@ -106,7 +106,7 @@ func TestAgentWorkersWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 { // every reconcile reads the release; the watch begins once
-		if rt, err := r.readAgentRuntime(ctx); rt.inputs == nil || err != nil {
+		if rt, err := r.readAgentRuntime(ctx, ""); rt.inputs == nil || err != nil {
 			t.Fatalf("with the platform: %+v, %v", rt, err)
 		}
 	}

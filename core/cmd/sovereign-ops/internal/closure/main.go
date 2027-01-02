@@ -14,7 +14,7 @@ import (
 
 const usage = "usage: closure-copy (--version <v> | --channel <c>) --to <host> --release-path <path> " +
 	"(--from <host> [--candidate <id> --candidate-kit <address>] [--proxy-projects <json> [--public-origins <json>] [--xpkg-path <path>]] [--platforms <os/arch>,... [--whole <file>] [--whole-out <file>]] [--node-platforms <os/arch>,...] [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only [--node-platforms <os/arch>,...]) " +
-	"[--capabilities <NAME>=<value>,...] [--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"
+	"[--capabilities <NAME>=<value>,...] [--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir> | --to-auth-file <file>] [--to-dial <host>:<port>]"
 
 // Workers is how many artifacts a run copies at once.
 const Workers = 8
@@ -24,6 +24,7 @@ type config struct {
 	version, channel, from, to, fromScheme, toScheme, fromCA, toCA, releasePath string
 	setChannel, packRepo, packPath, gitCreds, toLoginDir, listCharts            string
 	candidate, candidateKit, proxyProjects, publicOrigins, xpkgPath             string
+	toDial, toAuthFile                                                          string
 	platforms, whole, wholeOut, nodePlatforms, capabilities                     string
 	verifyOnly                                                                  bool
 	authFiles                                                                   []string
@@ -63,6 +64,8 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.packPath, "pack-path", "", "the Sovereign's own provider pack, when the release lists more than one")
 	fs.StringVar(&c.gitCreds, "git-credentials", "", "a directory with the files username and password for --pack-repo")
 	fs.StringVar(&c.toLoginDir, "to-login-dir", "", "a directory with the files username and password for --to")
+	fs.StringVar(&c.toAuthFile, "to-auth-file", "", "a Docker configuration whose login of --to is used for --to alone, where --from has the same name and another login")
+	fs.StringVar(&c.toDial, "to-dial", "", "the <host>:<port> where --to is reached, when its name leads to another registry; its certificate is still that of --to")
 	fs.Var((*files)(&c.authFiles), "auth-file", "a Docker configuration with registry logins (repeatable)")
 	fs.StringVar(&c.listCharts, "list-charts", "", "write the release's chart pins (<chart>\\t<tag> per line) to this file and copy nothing")
 	fs.StringVar(&c.candidate, "candidate", "", "the id of the release when it is a candidate that is not promoted; any other value names none")
@@ -80,7 +83,8 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		(c.packPath != "" && c.packRepo == "") || (c.gitCreds != "" && c.packRepo == "") || (c.packRepo != "" && c.gitCreds == "") ||
 		((c.publicOrigins != "" || c.xpkgPath != "") && c.proxyProjects == "") ||
 		((c.whole != "" || c.wholeOut != "") && c.platforms == "") || (c.platforms != "" && c.listCharts != "") ||
-		(c.listCharts != "" && (c.setChannel != "" || c.packRepo != ""))
+		(c.listCharts != "" && (c.setChannel != "" || c.packRepo != "")) ||
+		(c.toLoginDir != "" && c.toAuthFile != "")
 	if c.verifyOnly {
 		bad = bad || c.from != "" || c.candidate != "" || c.candidateKit != "" || c.proxyProjects != "" || c.platforms != "" || c.setChannel != "" || c.packRepo != ""
 	} else {
@@ -130,6 +134,34 @@ func (c config) staged(from *registry, logins map[string]string, log io.Writer) 
 	return cand, nil
 }
 
+// target is the registry of --to: with the login of --to-login-dir or
+// --to-auth-file when one is given, else the one held for its host, and dialled
+// at --to-dial when its name leads elsewhere.
+func (c config) target(logins map[string]string) (*registry, error) {
+	login := logins[c.to]
+	switch {
+	case c.toLoginDir != "":
+		l, err := loginDir(c.toLoginDir)
+		if err != nil {
+			return nil, err
+		}
+		login = l
+	case c.toAuthFile != "":
+		own, err := loginsOf([]string{c.toAuthFile})
+		if err != nil {
+			return nil, err
+		}
+		if login = own[c.to]; login == "" {
+			return nil, fmt.Errorf("the login file %s holds no login of %s", c.toAuthFile, c.to)
+		}
+	}
+	r, err := newRegistry(c.to, c.toScheme, c.toCA, login)
+	if err != nil {
+		return nil, err
+	}
+	return r, r.reachedAt(c.toDial)
+}
+
 // Main runs closure-copy with the release key of the environment variable
 // RELEASE_PUBLIC_KEY_B64.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -146,13 +178,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	toLogin := logins[c.to]
-	if c.toLoginDir != "" {
-		if toLogin, err = loginDir(c.toLoginDir); err != nil {
-			return nil, err
-		}
-	}
-	to, err := newRegistry(c.to, c.toScheme, c.toCA, toLogin)
+	to, err := c.target(logins)
 	if err != nil {
 		return nil, err
 	}

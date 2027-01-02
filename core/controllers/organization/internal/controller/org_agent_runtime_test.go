@@ -122,7 +122,7 @@ func TestAgentRuntimeFollowsTheInstallationsPlatform(t *testing.T) {
 	if c := runtimeCondOf(t, r); c.Status != "False" || c.Reason != agentRuntimeInstalling || !strings.Contains(c.Message, version) {
 		t.Fatalf("before Flux made the release: %+v", c)
 	}
-	rt, err := r.readAgentRuntime(ctx)
+	rt, err := r.readAgentRuntime(ctx, "")
 	if err != nil || rt.inputs == nil || rt.inputs.ChartVersion != version || rt.inputs.SourceName != source || rt.inputs.SourceNamespace != "flux-system" {
 		t.Fatalf("read %+v %v, the kit pins %s from %s", rt, err, version, source)
 	}

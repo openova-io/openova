@@ -17,6 +17,7 @@
 #     retentionDays: 0                          context field; 0 = objects never expire
 #     bucketOf: <alias>                         own field of this chart: a second key, no bucket
 #     writePrefix: <name>/                      own field of this chart, only with bucketOf
+#     replicated: false                         own field of this chart: true = a part of the replicated bucket
 #
 # objectLock: true makes the bucket with S3 Object Lock, so an object put with a retain-until instant
 # in compliance mode cannot have its version deleted or its retention shortened through S3 before
@@ -35,6 +36,12 @@
 # only the keys that begin with writePrefix; where that bucket has the lock, the key may set the retention
 # of the objects under writePrefix and of no other. That Context must be in this release; versioning,
 # objectLock and retentionDays belong to it and are refused here.
+#
+# replicated: true gives a consumer whose objects must be in every region a key of its own in the bucket
+# seaweedfs.replicatedBucket: the Context makes no bucket, its key reads, lists, writes and deletes only the
+# keys that begin with <consumer.namespace>/<name>/. Each region's Job makes that region's key. versioning,
+# objectLock and retentionDays are refused: the bucket is not this consumer's. When the Context goes its key
+# and its binding are deleted; its objects stay, also when the Organization is removed.
 buckets: []
 
 # The Organizations' Contexts on this shared instance: <Organization> -> <consumer namespace> ->
@@ -60,6 +67,8 @@ seaweedfs:
   # (slot 18, s3.httpsPort 0); the contract allows http for a service name of the cluster.
   s3Endpoint: http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333
   region: us-east-1
+  # The bucket bp-seaweedfs makes in every region and copies between them (its buckets and mirror).
+  replicatedBucket: replicated
   # PEM bundle written as ca.crt; empty while the endpoint is HTTP.
   caBundle: ""
   # The kit's SeaweedFS image: weed shell and curl.

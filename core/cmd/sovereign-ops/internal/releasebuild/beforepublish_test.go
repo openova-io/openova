@@ -82,7 +82,7 @@ func TestBeforePublishJudgesTheWholeRelease(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := strings.Join(lines, "\n")
-			for _, want := range []string{"release.yaml lists 15 artifacts: 2 chart, 7 image,", "nothing is written",
+			for _, want := range []string{"release.yaml lists 18 artifacts: 2 chart, 7 image,", "nothing is written",
 				"not judged here: the digest of the chart bp-gamma 0.3.0, which only this cut publishes",
 				"not judged here: the chart bp-extra 1.0.0, which this cut publishes and no slot"} {
 				if !strings.Contains(text, want) {

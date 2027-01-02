@@ -21,8 +21,9 @@ import (
 //
 // Without an origin it copies nothing: the medium of the release brings the
 // images, and the run fails, saying so, until it is loaded. A Sovereign that
-// still reads the origin has nothing to do. It takes no arguments and the
-// environment of release-sync.
+// still reads the origin has nothing to do. In a region whose registry is filled
+// from the writer region's (fill.go) the writer's is the origin. It takes no
+// arguments and the environment of release-sync.
 func CapabilityImagesMain(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	return production.capabilityImages(ctx, args, stderr)
 }
@@ -38,7 +39,7 @@ func (w wiring) capabilityImages(ctx context.Context, args []string, stderr io.W
 	if c.Running == "" {
 		return nil, errors.New("RELEASE_RUNNING_VERSION is empty: the version this Sovereign runs is unknown, so the images of its capabilities are not known either")
 	}
-	cl, done, err := w.closure(stderr)
+	cl, done, err := w.closure(ctx, stderr)
 	if err != nil {
 		return nil, err
 	}

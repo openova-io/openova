@@ -63,6 +63,7 @@ on:
       - 'docs/SYSTEM-DESIGN.md'
       - 'products/catalyst/bootstrap/ui/e2e/gate/assurance/lib.ts'
       - 'platform/self-sovereign-cutover/chart/**'
+      - 'platform/opentelemetry/chart/values.yaml'
       - 'docs/adr/0033-access-plane.md'
       - 'core/cmd/sovereign-ops/internal/firstboot/testdata/*-2-primary/flux-bootstrap.yaml'
       - 'infra/node-content/manifest.yaml'

@@ -690,10 +690,16 @@ locals {
       local_registry_host  = var.variables["LOCAL_REGISTRY_HOST"]
       origin_registry_host = var.variables["ORIGIN_REGISTRY_HOST"]
     }))
-    configs = {
+    # An independent Sovereign's node logs in to its own registry, with the
+    # login the Sovereign made (REGISTRY_PULL_USER; contract C5). Without that
+    # user the token beside it is not this registry's, and no login is written.
+    configs = merge({
       for h in distinct([for n, p in local.node_registry_projects : regex("^[a-z]+://([^/]+)", local.node_registry_origin[n])[0] if local.node_registry_origin_on && p != ""]) :
       h => { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } }
-    }
+      }, {
+      for u in [lookup(var.variables, "REGISTRY_PULL_USER", "")] :
+      var.variables["LOCAL_REGISTRY_HOST"] => { auth = { password = var.harbor_robot_token, username = u } } if !local.node_registry_origin_on && u != ""
+    })
   })
 
   # cloud-credentials Secret: the AWS key of the deployment, in the shape every
@@ -905,21 +911,23 @@ locals {
   worker_label_file     = { for code, label in local.region_label : code => "node-label+:\n  - openova.io/region=${label}\n" }
   worker_label_url      = { for code, path in local.worker_label_path : code => "${local.worker_files_url}/${path}" }
   worker_user_data = { for name, m in local.workers : name => replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
-    cp_private_ip     = local.control_plane_ip[m.region]
-    node_ip           = m.ip
-    region            = local.cloud_region
-    zone              = local.zone_b[m.region]
-    k3s_token         = random_password.k3s_agent_token[m.region].result
-    k3s_release_url   = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
-    k3s_version       = var.k3s_version
-    worker_files_url  = local.worker_files_url
-    registries_region = aws_s3_bucket.boot.region
-    registries_sha256 = sha256(local.registry_mirror_yaml_aws)
-    label_path        = local.worker_label_path[m.region]
-    label_sha256      = sha256(local.worker_label_file[m.region])
-    machine_resolver  = ""
-    label_key_prefix  = local.tag_key_prefix
-    state_dir         = local.state_dir
+    cp_private_ip                = local.control_plane_ip[m.region]
+    node_ip                      = m.ip
+    region                       = local.cloud_region
+    zone                         = local.zone_b[m.region]
+    k3s_token                    = random_password.k3s_agent_token[m.region].result
+    k3s_release_url              = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
+    k3s_version                  = var.k3s_version
+    worker_files_url             = local.worker_files_url
+    consume_local                = !local.node_registry_origin_on
+    registry_path_node_artifacts = lookup(var.variables, "REGISTRY_PATH_NODE_ARTIFACTS", "node-artifacts")
+    registries_region            = aws_s3_bucket.boot.region
+    registries_sha256            = sha256(local.registry_mirror_yaml_aws)
+    label_path                   = local.worker_label_path[m.region]
+    label_sha256                 = sha256(local.worker_label_file[m.region])
+    machine_resolver             = ""
+    label_key_prefix             = local.tag_key_prefix
+    state_dir                    = local.state_dir
   }), "/(?m)^[ ]*#( |$).*\n/", "") }
 
   # EC2 takes at most this many bytes of user data: the profile's limit, the
@@ -1011,6 +1019,20 @@ resource "aws_iam_user_policy" "obj" {
       },
     ]
   })
+}
+
+# That user has this one policy and no other. Without these two a policy that
+# somebody attaches to it, or writes into it, stands in no plan: the module would
+# read only the policy it made. An apply takes such a policy away again. They
+# read iam:ListAttachedUserPolicies and iam:ListUserPolicies (README.md).
+resource "aws_iam_user_policy_attachments_exclusive" "obj" {
+  user_name   = aws_iam_user.obj.name
+  policy_arns = []
+}
+
+resource "aws_iam_user_policies_exclusive" "obj" {
+  user_name    = aws_iam_user.obj.name
+  policy_names = [aws_iam_user_policy.obj.name]
 }
 
 # ── Machines ─────────────────────────────────────────────────────────────────

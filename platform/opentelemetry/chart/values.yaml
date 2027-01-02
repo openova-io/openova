@@ -265,14 +265,23 @@ opentelemetry-collector:
                   target_label: namespace
                 - source_labels: [__meta_kubernetes_pod_name]
                   target_label: pod
-      # The metrics port of the platform's database instances on this node
-      # (CNPG, 9187): the archiver's state, from which the rules of
+      # The metrics port of every database instance on this node (CNPG, 9187),
+      # the platform's and the Organizations': the archiver's state, from which
+      # the rules of
       # clusters/_template/sovereign-region/observability/database-archive.yaml
       # say that a database does not archive, and the age of the oldest event of
-      # an outbox (event-outbox.yaml beside it). The namespaces are the ones a kit
-      # slot installs a database in; the allow file of this namespace
-      # (platform/network-policies) opens the port to the same list. The label
-      # cluster is the name of the database Cluster.
+      # an outbox (event-outbox.yaml beside it). The instances are found by the
+      # operator's label in any namespace, so that a new Organization is read
+      # without a change here. A Pod that a vCluster syncs is left out: it
+      # carries the labels its Organization writes. The allow file of this
+      # namespace (platform/network-policies) opens the port to the same
+      # instances. The label cluster is the name of the database Cluster.
+      #
+      # An instance reports some 300 series. The namespaces named in the last
+      # rule, where a kit slot installs a database, send them all; an
+      # Organization's database sends the ones an alert reads, about 16, so
+      # that 240 of them (80 Organizations with three each) stay far below the
+      # limit of series of platform/mimir/chart/values.yaml.
       prometheus/cnpg:
         config:
           scrape_configs:
@@ -281,20 +290,6 @@ opentelemetry-collector:
               metrics_path: /metrics
               kubernetes_sd_configs:
                 - role: pod
-                  namespaces:
-                    names:
-                      - ate-system
-                      - chargeback
-                      - cnpg
-                      - gitea
-                      - harbor
-                      - newapi
-                      - notification
-                      - ops-records
-                      - org-services
-                      - powerdns
-                      - powerdns-admin
-                      - shared-data
                   selectors:
                     - role: pod
                       field: "spec.nodeName=${env:OTEL_K8S_NODE_NAME}"
@@ -303,12 +298,52 @@ opentelemetry-collector:
                 - source_labels: [__meta_kubernetes_pod_container_port_number]
                   regex: "9187"
                   action: keep
+                - source_labels: [__meta_kubernetes_pod_labelpresent_vcluster_loft_sh_managed_by]
+                  regex: "true"
+                  action: drop
                 - source_labels: [__meta_kubernetes_namespace]
                   target_label: namespace
                 - source_labels: [__meta_kubernetes_pod_name]
                   target_label: pod
                 - source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster]
                   target_label: cluster
+              metric_relabel_configs:
+                - source_labels: [namespace, __name__]
+                  regex: "(ate-system|chargeback|cnpg|gitea|harbor|newapi|notification|ops-records|org-services|powerdns|powerdns-admin|shared-data);.+|.+;(cnpg_pg_stat_archiver_.+|cnpg_collector_pg_wal_archive_status|cnpg_collector_last_available_backup_timestamp|cnpg_outbox_.+)"
+                  action: keep
+      # The metrics port of the object store's volume servers on this node
+      # (bp-seaweedfs, 9327): how many places for volumes they have and how many
+      # are taken, from which
+      # clusters/_template/sovereign-region/observability/object-store-places.yaml
+      # warns before the last one is. The allow files of this namespace and of
+      # seaweedfs (platform/network-policies) open the port. Of some 375 series
+      # of a server two names are sent, the second with one series per bucket.
+      prometheus/seaweedfs:
+        config:
+          scrape_configs:
+            - job_name: seaweedfs
+              scrape_interval: 60s
+              metrics_path: /metrics
+              kubernetes_sd_configs:
+                - role: pod
+                  namespaces:
+                    names: [seaweedfs]
+                  selectors:
+                    - role: pod
+                      field: "spec.nodeName=${env:OTEL_K8S_NODE_NAME}"
+                      label: "app.kubernetes.io/component=volume"
+              relabel_configs:
+                - source_labels: [__meta_kubernetes_pod_container_port_number]
+                  regex: "9327"
+                  action: keep
+                - source_labels: [__meta_kubernetes_namespace]
+                  target_label: namespace
+                - source_labels: [__meta_kubernetes_pod_name]
+                  target_label: pod
+              metric_relabel_configs:
+                - source_labels: [__name__]
+                  regex: SeaweedFS_volumeServer_max_volumes|SeaweedFS_volumeServer_volumes
+                  action: keep
     # The refused logins of every PostgreSQL cluster (CNPG), also of one in the
     # namespace of an Organization: PostgreSQL reports them in its log alone.
     # The instance manager writes one JSON record for each line of PostgreSQL's
@@ -370,7 +405,7 @@ opentelemetry-collector:
     service:
       pipelines:
         metrics:
-          receivers: [otlp, prometheus, prometheus/kubelet, prometheus/catalyst-api, prometheus/cnpg, prometheus/continuum, prometheus/provisioning]
+          receivers: [otlp, prometheus, prometheus/kubelet, prometheus/catalyst-api, prometheus/cnpg, prometheus/continuum, prometheus/provisioning, prometheus/seaweedfs]
           processors: [memory_limiter, batch]
           exporters: [otlp_http/mimir]
         # What the logs pipeline counts, on its way to the same metric store.

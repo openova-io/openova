@@ -34,11 +34,12 @@ func ReadRelease(ctx context.Context, args []string, stderr io.Writer) (*release
 	if err != nil {
 		return nil, err
 	}
-	host, scheme, ca := c.from, c.fromScheme, c.fromCA
+	var src *registry
 	if c.verifyOnly {
-		host, scheme, ca = c.to, c.toScheme, c.toCA
+		src, err = c.target(logins)
+	} else {
+		src, err = newRegistry(c.from, c.fromScheme, c.fromCA, logins[c.from])
 	}
-	src, err := newRegistry(host, scheme, ca, logins[host])
 	if err != nil {
 		return nil, err
 	}

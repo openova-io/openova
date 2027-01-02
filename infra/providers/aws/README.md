@@ -50,6 +50,15 @@ identity that makes the pool needs `iam:PassRole` for the workers' role, as
 the one that runs this module does. A pool that has only older facts joins without the
 label, and its plan warns.
 
+A day-2 pool of a region on the Sovereign's own registry has a registry file of
+its own, `worker/pools/<region>/<pool>.yaml` in the same bucket: it holds the
+login of that registry, which user data may not. The pool's module writes it
+(so the identity that makes the pool needs `s3:PutObject`, `s3:GetObject`,
+`s3:PutObjectTagging`, `s3:GetObjectTagging` and `s3:DeleteObject` below
+`worker/pools/`), its nodes read it with the workers' role, and the address
+comes from the same fact (`pool_files`). Facts of an older pack have none: the
+pool's plan is refused until the pack was applied once more.
+
 A control plane's user data is one call of the first-boot program of its
 machine image, about 300 bytes. It names an object (its address, the region of
 its bucket, its sha256), and the object holds the render, the image form of
@@ -105,7 +114,15 @@ resources and what the provider calls to create, read back and delete them:
 - the instance profiles: `iam:CreateInstanceProfile`,
   `iam:TagInstanceProfile`, `iam:GetInstanceProfile`,
   `iam:AddRoleToInstanceProfile`, `iam:RemoveRoleFromInstanceProfile`,
-  `iam:DeleteInstanceProfile`.
+  `iam:DeleteInstanceProfile`;
+- the policies of the object storage's user (`aws_iam_user.obj`), beside the
+  rights to make and delete that user, its one policy and its keys:
+  `iam:ListAttachedUserPolicies` and `iam:ListUserPolicies`, and to take away
+  what somebody added, `iam:DetachUserPolicy` and `iam:DeleteUserPolicy`. The
+  two that read are needed at every plan and every apply once the user's two
+  exclusive lists are in the state. Without them the plan ends with
+  `AccessDenied`, and the watch of the clouds says "not known" with that reason
+  (`docs/RUNBOOKS.md` 2.51).
 
 A node pool with bounds (`day2/nodepool/scaling.tf`, ADR-0068) needs these
 beside them. A Sovereign without such a pool calls two of them, at its wipe:

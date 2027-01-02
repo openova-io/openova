@@ -544,6 +544,10 @@ func TestConfigFrom(t *testing.T) {
 	if _, err := ConfigFrom(from(m)); err != nil {
 		t.Errorf("pull before push: %v", err)
 	}
+	m["ROBOT_PERMISSIONS"] = strings.Replace(m["ROBOT_PERMISSIONS"], `"openova-io"`, `"*"`, 1)
+	if c, err := ConfigFrom(from(m)); err != nil || !strings.Contains((&run{c: c}).held("robot$x", 1), "push and pull every project of ") {
+		t.Errorf("every project: %v", err)
+	}
 	if _, err := ConfigFrom(from(nil)); err == nil || err.Error() != "the variables "+strings.Join(envNames, ", ")+" are empty" {
 		t.Errorf("no variables: %v", err)
 	}
@@ -575,7 +579,6 @@ func TestConfigFrom(t *testing.T) {
 		`[]`,
 		`[{"kind":"project","namespace":"openova-io","access":[` + pp + `]},{"kind":"project","namespace":"other","access":[` + pp + `]}]`,
 		`[{"kind":"system","namespace":"openova-io","access":[` + pp + `]}]`,
-		`[{"kind":"project","namespace":"*","access":[` + pp + `]}]`,
 		`[{"kind":"project","namespace":"","access":[` + pp + `]}]`,
 		`[{"kind":"project","namespace":"openova-io","access":[{"resource":"repository","action":"pull"}]}]`,
 		`[{"kind":"project","namespace":"openova-io","access":[` + pp + `,{"resource":"repository","action":"delete"}]}]`,
@@ -583,7 +586,7 @@ func TestConfigFrom(t *testing.T) {
 	} {
 		m := env()
 		m["ROBOT_PERMISSIONS"] = p
-		if _, err := ConfigFrom(from(m)); err == nil || err.Error() != "ROBOT_PERMISSIONS must be one permission of kind project on one named project with the access repository push and repository pull, and nothing else" {
+		if _, err := ConfigFrom(from(m)); err == nil || err.Error() != "ROBOT_PERMISSIONS must be one permission of kind project on one named project, or on *, with the access repository push and repository pull, and nothing else" {
 			t.Errorf("permissions %s: %v", p, err)
 		}
 	}

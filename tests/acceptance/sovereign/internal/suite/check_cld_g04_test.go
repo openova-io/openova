@@ -816,7 +816,7 @@ func TestCLDG04Templates(t *testing.T) {
 	outputs := map[string]string{"node_names": "status.nodeNames", "cloud_ids": "status.cloudIds"}
 	same := func(a, b any) bool { return string(g04JSON(t, a)) == string(g04JSON(t, b)) }
 	declared := regexp.MustCompile(`(?m)^(variable|output) "([a-z0-9_]+)"`)
-	for pack, files := range map[string][]any{"local": {facts, inputs}, "huawei": {facts, secret, inputs}, "aws": {facts, secret, inputs}} {
+	for pack, files := range map[string][]any{"local": {facts, secret, inputs}, "huawei": {facts, secret, inputs}, "aws": {facts, secret, inputs}} {
 		t.Run(pack, func(t *testing.T) {
 			// Both clouds have bounds (ADR-0066, ADR-0068); -1 is a pool
 			// without them. The token its machines join with ends, and

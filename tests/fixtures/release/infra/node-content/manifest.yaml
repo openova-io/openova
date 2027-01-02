@@ -12,3 +12,12 @@ inputs:
   - name: flux-install
     url: https://github.com/fixture/flux2/releases/download/v2.1.0/install.yaml
     sha256: f0ef7220768ad00fb7c0a59e0ed18f658ba6892948633a4669c0541c160f6bac
+  - name: k3s
+    url: https://github.com/fixture/k3s/releases/download/v1.32.9%2Bk3s1/k3s
+    sha256: b237ac880edfbe0b46863d79524c433ca722cf1340a0aaacd45ceaed64255130
+  - name: helm
+    url: https://get.helm.example.test/helm-v3.1.0-linux-amd64.tar.gz
+    sha256: 65710decf301ea8c28da68ffac5c1da5d7b8d6bccdd64f051132dde8ebec7f55
+  - name: cilium-chart
+    url: https://helm.cilium.example.test/cilium-1.0.1.tgz
+    sha256: a142842fc37ad6b05ba895be8a4aef85c189415116ba90ab5112a9324201da47

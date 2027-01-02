@@ -70,7 +70,7 @@ for p in $PURPOSES; do
     wsh /dev/null s3.bucket.create -name "$b" || fail "create bucket $b: $(oneline "$W/err")"
     made=$((made + 1))
   fi
-  # One volume per growth: a new bucket otherwise takes 7 of the 30 volume places at its first write.
+  # One volume per growth: a new bucket otherwise takes 7 volume places at its first write.
   # fs.configure writes the whole rule file back without a lock, so a run of another Job can lose this
   # rule; it is read back here, and the next run writes it again.
   if [ "$b" != "${b#kit-}" ] && ! rule_holds; then

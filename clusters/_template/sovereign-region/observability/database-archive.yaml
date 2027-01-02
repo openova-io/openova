@@ -1,4 +1,5 @@
-# Alerts on the WAL archive of every database cluster of the platform. A
+# Alerts on the WAL archive of every database cluster, the platform's and the
+# Organizations'. A
 # database that stops archiving still answers its callers: it can no longer be
 # restored to a point in time, and PostgreSQL keeps every WAL segment on the
 # volume until the volume is full. The state is therefore alerted and not only
@@ -12,13 +13,20 @@
 #                            minutes: the archiver is stuck or too slow, or the
 #                            instance is the head of a replica cluster, which
 #                            reports no archiver statistics
+#   DatabaseWithoutBackup    no base backup was completed in the last two days, or
+#                            never one (the time is 0 then): the daily backup
+#                            fails, or the database has no order for one, as on a
+#                            Sovereign without an object store. The head of a
+#                            replica cluster has its backup at its source and is
+#                            left out: it reports no archiver statistics
 #
 # The series come from the receiver prometheus/cnpg of the collector
 # (platform/opentelemetry/chart/values.yaml), which reads the metrics port of
 # each instance: cnpg_pg_stat_archiver_* from the operator's default queries,
-# which the primary alone reports, and cnpg_collector_pg_wal_archive_status from
-# the instance manager. A database in the namespace of an Organization is not
-# read, so no alert speaks for it.
+# which the primary alone reports, and cnpg_collector_pg_wal_archive_status and
+# cnpg_collector_last_available_backup_timestamp from the instance manager. It finds the instances in every namespace, so the
+# database of an Organization's Application or agent runtime raises the same
+# alerts as one of the platform, and the alert names its namespace.
 #
 # What to do on an alert: docs/RUNBOOKS.md, "A database does not archive".
 #
@@ -68,6 +76,20 @@
             },
             "annotations": {
               "summary": "More than ten WAL segments of the database {{ $labels.namespace }}/{{ $labels.cluster }} have waited for the archive for 15 minutes."
+            }
+          },
+          {
+            "alert": "DatabaseWithoutBackup",
+            "expr": "time() - max by (namespace, cluster) (cnpg_collector_last_available_backup_timestamp) > 172800 and max by (namespace, cluster) (cnpg_pg_stat_archiver_archived_count) >= 0",
+            "for": "1h",
+            "labels": {
+              "severity": "warning",
+              "namespace": "{{ $labels.namespace }}",
+              "entity_kind": "Cluster",
+              "entity_name": "{{ $labels.cluster }}"
+            },
+            "annotations": {
+              "summary": "The database {{ $labels.namespace }}/{{ $labels.cluster }} has no base backup of the last two days: it cannot be restored to its present state."
             }
           }
         ]

@@ -68,7 +68,8 @@ output "seal_kind" {
 # the NAT gateway), with the security group of the region. They read the region
 # label file of first-boot.tf at their first boot, as the workers do:
 # node_label_files_json gives its address, its sha256 and the instance profile
-# that may read it.
+# that may read it, and pool_files, the address below which a pool of a region
+# on its own registry writes its nodes' registry file.
 output "day2_facts" {
   description = "Facts of the unit modules: VPC, private subnet, security group, k3s server address and region label file per region code, the key pair, the machine image and the prefix of resource names."
   value = {
@@ -84,6 +85,7 @@ output "day2_facts" {
       url              = local.worker_label_url[code]
       sha256           = sha256(local.worker_label_file[code])
       instance_profile = aws_iam_instance_profile.node.name
+      pool_files       = "${local.worker_files_url}/pools"
     } })
   }
 }

@@ -110,7 +110,7 @@ func TestEveryCopyKnowsTheCapabilities(t *testing.T) {
 				copies = append(copies, args)
 				return nil, nil
 			}}
-		cl, done, err := w.closure(io.Discard)
+		cl, done, err := w.closure(context.Background(), io.Discard)
 		if err != nil {
 			t.Fatal(err)
 		}

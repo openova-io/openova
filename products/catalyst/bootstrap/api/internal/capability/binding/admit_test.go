@@ -461,7 +461,7 @@ func TestTwoConcurrentAddsTheLaterIsLeftAsTheVisibleHalfState(t *testing.T) {
 		}
 	}}
 	version := func(context.Context, string) (string, error) { return "1.0.0", nil }
-	r := WriteSectionsOf(ctx, intent.Deps{Git: race, FQDN: sharedFQDN}, idx, "acme", acme[31], version, "change-1", sharedAuthor)
+	r := WriteSectionsOf(ctx, intent.Deps{Git: race, FQDN: sharedFQDN}, idx, "acme", acme[31:32], version, "change-1", sharedAuthor)
 	if r == nil || r.Status != 409 || r.Code != SharedInstanceFull || !strings.Contains(r.Message, "the Organization's file is committed") {
 		t.Fatalf("acme's second commit after bravo's: %+v; want 409 %s, the record committed", r, SharedInstanceFull)
 	}

@@ -78,6 +78,10 @@ var runtimeLayers = map[string]string{
 		"(platform/sovereign-tls-vars/chart/templates/firewall-kustomizations.yaml), from clusters/_template/sovereign-firewall/ports/, once the " +
 		"console Gateway's firewall answers on every edge node, read by slot 12a through an optional valuesFrom: consoleGateway.frontReady, " +
 		"the ports of that Gateway, which turns no image on",
+	// Written at run time in a region added after the hand-over (ADR-0086).
+	"ConfigMap flux-system/registry-filled": "core/cmd/sovereign-ops/internal/releasesync/fill.go (MarkFilled), once the region's own registry " +
+		"holds the running release, read by slot 19 through an optional valuesFrom: crossRegion.filled, which lets the two pins of the registry's " +
+		"name render; the one image of both is releaseSyncLogin.image, which the chart's login Job already renders, so it turns no image on the build misses",
 	// Written at run time by catalyst-api's capability binding (Project) once an Organization binds the shared object storage.
 	"ConfigMap flux-system/bp-object-bucket-organization-contexts": "products/catalyst/bootstrap/api/internal/capability/binding/shared.go " +
 		"(Project, ContextsConfigMap of sharedInstance bp-object-bucket in platform/_capabilities/object-storage.yaml), committed into the " +

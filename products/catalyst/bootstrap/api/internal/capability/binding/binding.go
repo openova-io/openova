@@ -150,9 +150,15 @@ func Resolve(ctx context.Context, client dynamic.Interface, idx capability.Index
 		if err := req.CheckBackupOf(); err != nil {
 			return nil, refuse("backup-not-supported", "%v", err)
 		}
+		if err := req.CheckReplicated(sel.Implementation); err != nil {
+			return nil, refuse("replicated-not-supported", "%v", err)
+		}
 		requested := sel.Implementation
 		if requested == "" && req.BackupOf != "" {
 			requested = backupImplementation(reg.Offer(sel.Capability))
+		}
+		if req.Replicated {
+			requested = capability.ReplicatedImplementation
 		}
 		impl, err := reg.Resolve(sel.Capability, requested)
 		if errors.Is(err, capability.ErrWrongCapability) {
@@ -236,6 +242,13 @@ func ContextEntry(r *Resolved, consumerBlueprint, consumerApp, consumerNS, conte
 	}
 	for k, v := range r.Context {
 		e[k] = v
+	}
+	if r.Replicated {
+		// The part has no settings of its own: the store keeps them on the whole bucket.
+		for k := range r.Context {
+			delete(e, k)
+		}
+		e["replicated"] = true
 	}
 	return e
 }

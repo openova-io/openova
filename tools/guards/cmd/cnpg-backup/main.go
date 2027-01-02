@@ -14,8 +14,11 @@
 //     backup.region. A chart leaves the section out without a bucket, so a
 //     release that lacks these installs a database without a backup, silently;
 //
-//  4. a chart with a Cluster that no kit release installs stands in noKit, with
-//     the reason: nothing in the kit turns its backup on;
+//  4. a chart with a Cluster that no kit release installs is backed up with every
+//     Application of it: its Blueprint orders a bucket for its own database
+//     (spec.requires, object-storage with backupOf), and the Cluster takes the
+//     archive from .Values.backup, where that binding sets it (decision record
+//     0083). One that cannot stands in noKit, with the reason;
 //
 //  5. the archive belongs to one life of the database, not to its name: the
 //     section's serverName comes from a define that reads the live Cluster
@@ -41,7 +44,12 @@
 //  9. a Cluster with a backup section mounts a key of the store's login Secret by
 //     spec.projectedVolumeTemplate, not optional, so that no instance starts
 //     before the login is there: an instance that does not find it at its start
-//     never archives. The test pair of fixedName is left out.
+//     never archives. The test pair of fixedName is left out;
+//
+//  10. a release with a Cluster that a controller makes at run time (atRunTime)
+//     gives it bucket, endpoint and region too. Every Go source that writes a
+//     HelmRelease or a Cluster is found by that trait and stands in atRunTime or,
+//     with the reason, in otherObjects.
 //
 // With -render <dir> it judges the Clusters of the kit's render instead (see
 // render.go).
@@ -51,9 +59,9 @@
 // It reads the text of platform/, products/ and core/ */templates/ and
 // clusters/_template/bootstrap-kit/; for rule 8 every YAML, helper and OpenTofu
 // file of platform/, products/, core/, clusters/ and infra/ outside the tests.
-// Not seen: a Cluster inside a packed
-// dependency (charts/*.tgz), one whose apiVersion or kind is computed, and the
-// values an Organization's own install passes (its release is made at run time).
+// Not seen: a Cluster inside a packed dependency (charts/*.tgz), one whose
+// apiVersion or kind is computed, and whether an Organization's own install got
+// the binding its Blueprint orders (tests of the API and of the controllers).
 // Run from tools/guards: go run ./cmd/cnpg-backup [-root <tree>] [-render <dir>]. Exit 0 every
 // Cluster is covered, 1 a finding, 2 nothing was judged.
 package main
@@ -84,11 +92,9 @@ var noInstance = map[string]string{
 	"bp-postgres-shared-retire": "runs the retire gate of the owner logins only",
 }
 
-// noKit names a chart with a Cluster that no kit release installs.
-var noKit = map[string]string{
-	"bp-temporal":         "installed by choice, not by the kit: its backup is on when the installer gives it the bucket",
-	"bp-wordpress-tenant": "installed per Organization: an Organization's namespace holds no key of the object store, as the one key opens the whole bucket (decision record 0036, B5)",
-}
+// noKit names a chart with a Cluster whose backup neither a kit release nor its
+// Blueprint turns on, with the reason. It is empty: every database has one.
+var noKit = map[string]string{}
 
 // fixedName names a template whose Cluster may keep a fixed archive name, with
 // the reason (rules 5, 6 and 9).
@@ -479,14 +485,23 @@ func run(root string, exempt, noKit map[string]string) (findings []string, summa
 			findings = append(findings, judgeSlot(kitDir+"/"+filepath.Base(p), doc)...)
 		}
 	}
-	for name := range with {
-		if !installed[name] && noKit[name] == "" {
-			findings = append(findings, name+": a chart with a CloudNativePG Cluster that no kit release installs: nothing turns its backup on; name it in noKit with the reason")
+	var ordered []string
+	needless := map[string]bool{}
+	for _, c := range charts {
+		if !with[c.name] || installed[c.name] {
+			continue
+		}
+		missing := judgeOrdered(c)
+		switch {
+		case len(missing) == 0:
+			ordered, needless[c.name] = append(ordered, c.name), true
+		case noKit[c.name] == "":
+			findings = append(findings, missing...)
 		}
 	}
 	for name := range noKit {
-		if !with[name] || installed[name] {
-			findings = append(findings, name+": stands in noKit without need: it has no Cluster, or a kit release installs it")
+		if !with[name] || installed[name] || needless[name] {
+			findings = append(findings, name+": stands in noKit without need: it has no Cluster, or a kit release or its Blueprint turns its backup on")
 		}
 	}
 	for path := range exempt {
@@ -495,7 +510,7 @@ func run(root string, exempt, noKit map[string]string) (findings []string, summa
 		}
 	}
 	sort.Strings(findings)
-	return findings, fmt.Sprintf("%d Cluster templates in %d charts, %d kit releases; %d exempt, %d charts outside the kit", clusters, len(with), releases, len(exempt), len(noKit)), nil
+	return findings, fmt.Sprintf("%d Cluster templates in %d charts, %d kit releases; %d exempt, %d without a backup; %s", clusters, len(with), releases, len(exempt), len(noKit), describe(ordered)), nil
 }
 
 func main() {
@@ -510,6 +525,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "cnpg-backup: nothing was judged:", err)
 		os.Exit(2)
 	}
+	findings = append(findings, judgeRunTime(*root, atRunTime)...)
+	findings = append(findings, judgeSources(*root, atRunTime, otherObjects)...)
 	for _, f := range findings {
 		fmt.Println("FAIL", f)
 	}

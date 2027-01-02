@@ -86,6 +86,11 @@ var places = []place{
 		`name: openbao-listener-ca\n\s+mountPath: /etc/openbao-listener-ca\n`:        3,
 		`- name: openbao-listener-ca\n\s+configMap:\n\s+name: openbao-listener-ca\n`: 3,
 	}},
+	{infra + "base/cloud-watch.yaml", regexp.MustCompile(`--openbao-addr=(\S+)`), 1, map[string]int{
+		`- --openbao-ca-file=` + regexp.QuoteMeta(caFile):                            1,
+		`name: openbao-listener-ca\n\s+mountPath: /etc/openbao-listener-ca\n`:        1,
+		`- name: openbao-listener-ca\n\s+configMap:\n\s+name: openbao-listener-ca\n`: 1,
+	}},
 	{infra + "base/sovereign-base-secret-inputs.yaml", regexp.MustCompile(`(?m)^\s+server: "?([^"\s]+)`), 1, storeTrust},
 	{infra + "base/tofu-state-token.yaml", regexp.MustCompile(`(?m)^\s+server: "?([^"\s]+)`), 1, storeTrust},
 	{infra + "providers/base/provider-opentofu.yaml", regexp.MustCompile(`(?m)^\s+address\s+= "([^"]+)"|- name: VAULT_ADDR\n\s+value: "([^"]+)"`), 2, map[string]int{

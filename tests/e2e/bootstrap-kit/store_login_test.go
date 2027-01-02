@@ -512,7 +512,7 @@ func TestStorePurposes_TheStateOfTheInfrastructure(t *testing.T) {
 	if bucket != "the-given-bucket" || !slices.Equal(secrets, slices.Repeat([]string{"object-storage"}, 3)) {
 		t.Errorf("with a store outside the state is in %q with the Secrets %v", bucket, secrets)
 	}
-	const secret = "object-storage-infrastructure-state"
+	const secret = spStateSecret
 	bucket, secrets = state(map[string]string{"STATE_BACKEND_BUCKET": "kit-infrastructure-state", "STATE_BACKEND_SECRET": secret})
 	if bucket != "kit-infrastructure-state" || !slices.Equal(secrets, slices.Repeat([]string{secret}, 3)) {
 		t.Errorf("with the kit's own store the state is in %q with the Secrets %v", bucket, secrets)
@@ -565,26 +565,41 @@ func TestStorePurposes_EveryReaderReachesTheStore(t *testing.T) {
 		}
 	}
 	root := repoRoot(t)
-	pods := 0
-	for _, o := range cldObjects(t, root, []string{ppTree + "/infrastructure/base"}, cldToday(t, root)) {
+	// A Pod opens the state when it passes spStateFlag, whatever its account is
+	// called; that account then needs the state's own key pair too.
+	var pods []string
+	objects := cldObjects(t, root, []string{ppTree + "/infrastructure/base"}, cldToday(t, root))
+	may := spStateAccounts(t, objects)
+	for _, o := range objects {
 		template := ppGet(o.applied, "spec", "template")
 		if o.applied["kind"] == "CronJob" {
 			template = ppGet(o.applied, "spec", "jobTemplate", "spec", "template")
 		}
 		pod, ok := template.(map[string]any)
-		if !ok || ppGet(pod, "spec", "serviceAccountName") != "sovereign-ops" {
+		if !ok || !strings.Contains(fmt.Sprint(pod), spStateFlag) {
 			continue
 		}
-		pods++
+		pods = append(pods, fmt.Sprint(ppGet(o.applied, "metadata", "name")))
+		if account := fmt.Sprintf("%v/%v", ppGet(o.applied, "metadata", "namespace"), ppGet(pod, "spec", "serviceAccountName")); !may[account] {
+			t.Errorf("%s opens the state as %s, which may not read %s/%s: where the store is the kit's own the run ends there", stID(o.applied), account, spStateNamespace, spStateSecret)
+		}
 		from := fmt.Sprintf("%v/app.kubernetes.io/name=%v", ppGet(o.applied, "metadata", "namespace"), ppGet(pod, "metadata", "labels", "app.kubernetes.io/name"))
 		if !edges[from] {
 			t.Errorf("%s: no edge of a ring test takes its Pod (%s) to the S3 gateway", stID(o.applied), from)
 		}
 	}
-	if pods != 3 {
-		t.Errorf("%d workloads of sovereign-ops in the infrastructure of the kit, want the two CronJobs and the Job on request", pods)
+	// The name of the Job on request ends in the value that asks for it.
+	for _, known := range []string{"credential-rotation", "credential-rotation-", "cloud-key-replacement", "cloud-watch"} {
+		if !slices.ContainsFunc(pods, func(pod string) bool {
+			return pod == known || strings.HasSuffix(known, "-") && strings.HasPrefix(pod, known)
+		}) {
+			t.Errorf("the workloads of the kit's infrastructure that open the state are %v, without %s: the search finds too little", pods, known)
+		}
 	}
-	steps := spStateSteps(t, root)
+	steps, account := spStateSteps(t, root)
+	if !may[account] {
+		t.Errorf("the steps %v open the state as %s, which may not read %s/%s", steps, account, spStateNamespace, spStateSecret)
+	}
 	for _, step := range steps {
 		if !edges["catalyst/cutover.openova.io/step="+step] {
 			t.Errorf("no edge of a ring test takes the Pod of step %s to the S3 gateway", step)
@@ -597,13 +612,71 @@ func TestStorePurposes_EveryReaderReachesTheStore(t *testing.T) {
 	}
 }
 
+// spStateFlag is the flag of every command of sovereign-ops that opens the state
+// of the infrastructure. Where the store is the kit's own, the command reads the
+// Secret spStateSecret instead of the one the flag names.
+const (
+	spStateFlag      = "--bucket-credentials-secret"
+	spStateNamespace = "crossplane-system"
+	spStateSecret    = "object-storage-infrastructure-state"
+)
+
+// spStateAccounts are the service accounts, as namespace/name, that a Role among
+// objects lets read the state's own key pair.
+func spStateAccounts(t *testing.T, objects []cldObject) map[string]bool {
+	t.Helper()
+	type rbac struct {
+		Kind     string
+		Metadata struct{ Name, Namespace string }
+		Rules    []struct {
+			Resources     []string
+			ResourceNames []string `yaml:"resourceNames"`
+			Verbs         []string
+		}
+		RoleRef  struct{ Kind, Name string } `yaml:"roleRef"`
+		Subjects []struct{ Kind, Name, Namespace string }
+	}
+	roles, accounts := map[string]bool{}, map[string]bool{}
+	var bindings []rbac
+	for _, o := range objects {
+		if kind := o.applied["kind"]; kind != "Role" && kind != "RoleBinding" || ppGet(o.applied, "metadata", "namespace") != spStateNamespace {
+			continue
+		}
+		b, err := yaml.Marshal(o.applied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r rbac
+		if err := yaml.Unmarshal(b, &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Kind == "RoleBinding" {
+			bindings = append(bindings, r)
+			continue
+		}
+		for _, rule := range r.Rules {
+			if slices.Contains(rule.Resources, "secrets") && slices.Contains(rule.ResourceNames, spStateSecret) && slices.Contains(rule.Verbs, "get") {
+				roles[r.Metadata.Name] = true
+			}
+		}
+	}
+	for _, b := range bindings {
+		for _, s := range b.Subjects {
+			if b.RoleRef.Kind == "Role" && roles[b.RoleRef.Name] && s.Kind == "ServiceAccount" {
+				accounts[s.Namespace+"/"+s.Name] = true
+			}
+		}
+	}
+	return accounts
+}
+
 // spStateSteps are the steps of the cutover that get the login of the state:
 // each file of its chart, the tests aside, that passes the flag to a command.
-func spStateSteps(t *testing.T, root string) []string {
+// account is the one they all run as.
+func spStateSteps(t *testing.T, root string) (steps []string, account string) {
 	t.Helper()
 	chart := filepath.Join(root, "platform", "self-sovereign-cutover", "chart")
 	name := regexp.MustCompile(`(?m)^  stepName: (\S+)$`)
-	var steps []string
 	err := filepath.WalkDir(chart, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -615,13 +688,16 @@ func spStateSteps(t *testing.T, root string) []string {
 			return nil
 		}
 		b, err := os.ReadFile(path) //nolint:gosec // a chart file of this repository
-		if err != nil || !strings.Contains(string(b), "--bucket-credentials-secret") {
+		if err != nil || !strings.Contains(string(b), spStateFlag) {
 			return err
 		}
 		m := name.FindAllStringSubmatch(string(b), -1)
 		if len(m) != 1 {
-			t.Errorf("%s passes --bucket-credentials-secret and names %d steps, want one: no edge can be asked for its Pod", path, len(m))
+			t.Errorf("%s passes %s and names %d steps, want one: no edge can be asked for its Pod", path, spStateFlag, len(m))
 			return nil
+		}
+		if !strings.Contains(string(b), "serviceAccountName: {{ .Values.ownershipPivot.serviceAccountName }}\n") {
+			t.Errorf("%s does not run as the account of ownershipPivot: its right to the state is not asked for", path)
 		}
 		steps = append(steps, m[0][1])
 		return nil
@@ -629,5 +705,13 @@ func spStateSteps(t *testing.T, root string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return steps
+	b, err := os.ReadFile(filepath.Join(chart, "values.yaml")) //nolint:gosec // the chart's own values
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]any
+	if err := yaml.Unmarshal(b, &values); err != nil {
+		t.Fatal(err)
+	}
+	return steps, fmt.Sprintf("catalyst/%v", ppGet(values, "ownershipPivot", "serviceAccountName"))
 }

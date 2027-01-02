@@ -19,7 +19,8 @@ the cutover's steps ownership-pivot, which writes it there, and parent-release,
 which reads it before the parent is asked to erase its copy
 (cutover.openova.io/step, createCutoverJob), and the runs credential-rotation and
 cloud-key-replacement (infrastructure/base/credential-rotation.yaml), which plan
-with it; the rule admits no other Pod of catalyst. Further,
+with it; and the pods of the CronJob cloud-watch of catalyst, which read those
+states; the rule admits no other Pod of catalyst. Further,
 the CNPG backups of the QA fixtures in namespace
 qa-omantel (products/catalyst qa-fixtures, cnpgBackupEndpointURL); and the
 namespaces of the Organizations, by their label openova.io/tier: the media of
@@ -39,6 +40,8 @@ namespace and its pod label, never a namespace as a whole. In, on the filer
 8888 and 18888, under two regions: the filer.sync pods of the peer region's
 SeaweedFS (bp-seaweedfs templates/filer-sync.yaml), by the key
 io.cilium.k8s.policy.cluster. The kubelet probes 8333, 8888, 9333 and 8080.
+The collector of namespace opentelemetry reads the metrics port 9327 (how many
+places for volumes are taken); it serves numbers alone.
 Every other workload reaches its buckets through the S3 gateway, with its own
 key.
 Out: the filer of the peer region's SeaweedFS on 8888 and 18888 (filer.sync);
@@ -60,12 +63,14 @@ ingress:
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: cnpg, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: org-services, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: chargeback, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: ate-system, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: ops-records, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: notification, cnpg.io/podRole: instance}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao-backup}}, {matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao-restore-drill}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system, pkg.crossplane.io/provider: provider-opentofu}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, cutover.openova.io/step: ownership-pivot}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, cutover.openova.io/step: parent-release}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, app.kubernetes.io/name: credential-rotation}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, app.kubernetes.io/name: cloud-key-replacement}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao-backup}}, {matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao-restore-drill}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system, pkg.crossplane.io/provider: provider-opentofu}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, cutover.openova.io/step: ownership-pivot}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, cutover.openova.io/step: parent-release}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, app.kubernetes.io/name: credential-rotation}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, app.kubernetes.io/name: cloud-key-replacement}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst, app.kubernetes.io/name: cloud-watch}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-frame-renderer}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs, app.kubernetes.io/component: filer-sync}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "9327", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8333", protocol: TCP}, {port: "8888", protocol: TCP}, {port: "9333", protocol: TCP}, {port: "8080", protocol: TCP}]}]
 egress:

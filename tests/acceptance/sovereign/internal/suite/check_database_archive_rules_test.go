@@ -20,8 +20,8 @@ type databaseArchiveAlert struct {
 	name, expr, wait, severity string
 }
 
-// databaseArchiveWant are the two states that end without a usable archive: an
-// archiver that fails, and one that does not keep up.
+// databaseArchiveWant are the states that end without a usable backup: an archiver
+// that fails, one that does not keep up, and no base backup.
 var databaseArchiveWant = []databaseArchiveAlert{
 	{
 		"DatabaseArchiveFailing",
@@ -32,6 +32,11 @@ var databaseArchiveWant = []databaseArchiveAlert{
 		"DatabaseArchiveWaiting",
 		"max by (namespace, cluster) (cnpg_collector_pg_wal_archive_status{value='ready'}) > 10",
 		"15m", "warning",
+	},
+	{
+		"DatabaseWithoutBackup",
+		"time() - max by (namespace, cluster) (cnpg_collector_last_available_backup_timestamp) > 172800 and max by (namespace, cluster) (cnpg_pg_stat_archiver_archived_count) >= 0",
+		"1h", "warning",
 	},
 }
 
@@ -96,6 +101,7 @@ func TestDatabaseArchiveRulesCheckFails(t *testing.T) {
 		"the failing alert is only a warning": {`"severity": "critical"`, `"severity": "warning"`},
 		"the waiting alert is gone":           {`"alert": "DatabaseArchiveWaiting"`, `"alert": "Other"`},
 		"the wait is a day":                   {`"for": "15m"`, `"for": "1d"`},
+		"a missing backup raises nothing":     {`"alert": "DatabaseWithoutBackup"`, `"alert": "Other"`},
 		"the alert names no database":         {`"entity_name": "{{ $labels.cluster }}"`, `"entity_name": "database"`},
 		"an unknown field":                    {`"interval": "1m",`, `"interval": "1m", "limit": 1,`},
 	} {

@@ -3,9 +3,10 @@ package crossregion
 import "strings"
 
 // RegistryPerRegionKey is "true" on every region of a multi-region Sovereign
-// installed since ADR-0048: each region has a registry of its own. The value is
-// fixed at installation; an installation without the key keeps one Harbor
-// database and one session store for all its regions.
+// installed since ADR-0048, and on every region added after the hand-over
+// (ADR-0086): the region has a registry of its own. The value is fixed when the
+// region is made; the regions of an installation without the key keep one
+// Harbor database and one session store.
 const RegistryPerRegionKey = "SOVEREIGN_REGISTRY_PER_REGION"
 
 // sharedRegistryKeys are the kit substitutes that tie a second region's Harbor

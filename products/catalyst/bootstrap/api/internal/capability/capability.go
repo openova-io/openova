@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/openova-io/openova/core/controllers/pkg/orgruntime"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 )
 
@@ -70,6 +71,9 @@ type Requirement struct {
 	// of this entry holds; empty: the bucket is the Application's own. The binding of a backup lies in the backup
 	// tier of the store, which no Pod's role reads (docs/adr/0053). CheckBackupOf says which kinds offer it.
 	BackupOf string `json:"backupOf,omitempty" yaml:"backupOf,omitempty"`
+	// Replicated asks for the Application's own part, <namespace>/<Application>/, of the bucket the store copies
+	// between the regions, instead of a bucket of its own (docs/adr/0083). CheckReplicated says what offers it.
+	Replicated bool `json:"replicated,omitempty" yaml:"replicated,omitempty"`
 }
 
 // accountCapability is the one kind whose binding can belong to one service account, and bp-postgres
@@ -84,6 +88,10 @@ var lastWithoutAccounts = []int{0, 2, 55}
 // database's backup. Its shared instance is written once and stays on its version until somebody updates it.
 var lastWithoutBackups = []int{0, 1, 1}
 
+// lastWithoutParts is the last released chart of bp-object-bucket that does not know replicated: it reads such an
+// entry as a bucket of the consumer's own.
+var lastWithoutParts = []int{0, 1, 4}
+
 // KeepsAccountBindings reports whether bp-postgres at this version keeps a binding for one service
 // account. A version it cannot read does not.
 func KeepsAccountBindings(version string) bool { return releasedAfter(version, lastWithoutAccounts) }
@@ -91,6 +99,10 @@ func KeepsAccountBindings(version string) bool { return releasedAfter(version, l
 // KeepsBackupBindings reports whether bp-object-bucket-managed at this version writes the binding of a
 // database's backup. A version it cannot read does not.
 func KeepsBackupBindings(version string) bool { return releasedAfter(version, lastWithoutBackups) }
+
+// KeepsReplicatedParts reports whether bp-object-bucket at this version gives a consumer the key of its own part of
+// the replicated bucket. A version it cannot read does not.
+func KeepsReplicatedParts(version string) bool { return releasedAfter(version, lastWithoutParts) }
 
 // releasedAfter reports whether version, a chart's x.y.z, is later than last; one it cannot read is not.
 func releasedAfter(version string, last []int) bool {
@@ -152,6 +164,26 @@ func (r Requirement) CheckBackupOf() error {
 	return nil
 }
 
+// ReplicatedImplementation is the one implementation that gives a part of the replicated bucket: the store in the
+// cluster is what copies it between the regions.
+const ReplicatedImplementation = orgruntime.ObjectStore
+
+// CheckReplicated refuses a requires entry for a part of the replicated bucket whose kind is no bucket, or that
+// also orders the backup of a database. implementation is the one resolved ("" before it is).
+func (r Requirement) CheckReplicated(implementation string) error {
+	switch {
+	case !r.Replicated:
+		return nil
+	case r.Capability != backupCapability:
+		return fmt.Errorf("%q asks for a part of the replicated bucket, and the capability %s has none; only %s does", r.Alias, r.Capability, backupCapability)
+	case r.BackupOf != "":
+		return fmt.Errorf("%q asks for a part of the replicated bucket, and the backup of the database %s has a bucket of its own", r.Alias, r.BackupOf)
+	case implementation != "" && implementation != ReplicatedImplementation:
+		return fmt.Errorf("%q asks for a part of the replicated bucket, and %s has none; choose %s", r.Alias, implementation, ReplicatedImplementation)
+	}
+	return nil
+}
+
 // ConsumerNamespace is the Placement namespace of an implementation whose instance lives in the consumer's
 // own namespace (bp-postgres).
 const ConsumerNamespace = "consumer"
@@ -178,7 +210,8 @@ type Placement struct {
 // and whether versioning excludes a retention; and its rules over the whole document: the values key of its own
 // list of Contexts and of its namespace, the most Contexts one release holds (0: no maximum) with the end of
 // its message, whether two Contexts of one consumer namespace and alias (one binding path) are refused, and
-// whether a Context can be a second key of the bucket of another one (bucketOf, writePrefix).
+// whether a Context can be a second key of the bucket of another one (bucketOf, writePrefix) or the key of the
+// consumer's own part of the bucket that is copied between the regions (replicated).
 type ContextRule struct {
 	Epoch             string `json:"epoch"`
 	RetentionLimit    string `json:"retentionLimit,omitempty"`
@@ -189,6 +222,7 @@ type ContextRule struct {
 	MaxReason         string `json:"maxReason,omitempty"`
 	OneBindingPerStem bool   `json:"oneBindingPerStem,omitempty"`
 	SecondKey         bool   `json:"secondKey,omitempty"`
+	ReplicatedPart    bool   `json:"replicatedPart,omitempty"`
 }
 
 // Shared reports whether the implementation has one shared instance in a fixed namespace.

@@ -201,7 +201,8 @@ func checkObjective(w obsObjective, data []byte) error {
 
 // TestObservabilityObjectives: the folder holds exactly the files of the
 // declared objectives, the alerts on the databases' archives
-// (check_database_archive_rules_test.go), the alert on a waiting audit record
+// (check_database_archive_rules_test.go), the one on the object store's places
+// (check_object_store_places_rules_test.go), the alert on a waiting audit record
 // (check_audit_record_rules_test.go) and the folder crds, and each objective
 // passes checkObjective.
 func TestObservabilityObjectives(t *testing.T) {
@@ -213,7 +214,7 @@ func TestObservabilityObjectives(t *testing.T) {
 	for _, e := range entries {
 		files = append(files, e.Name())
 	}
-	names := []string{"crds", databaseArchiveRules, auditRecordRules, regionLossRules, eventOutboxRules, provisioningOutboxRules}
+	names := []string{"crds", databaseArchiveRules, auditRecordRules, regionLossRules, eventOutboxRules, provisioningOutboxRules, objectStorePlacesRules, cloudDriftRules}
 	for _, w := range obsWant {
 		names = append(names, w.name+".yaml")
 	}

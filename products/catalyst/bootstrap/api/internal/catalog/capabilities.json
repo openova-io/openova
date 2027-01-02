@@ -108,7 +108,8 @@
             "retentionLimit": "the most the in-cluster implementation offers",
             "list": "buckets",
             "namespaceValue": "seaweedfs.namespace",
-            "secondKey": true
+            "secondKey": true,
+            "replicatedPart": true
           }
         },
         {
