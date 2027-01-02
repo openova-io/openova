@@ -14,7 +14,9 @@
 # A pool has no rollout: only replicas changes; zone, flavor, labels and
 # taints are fixed at creation (a new pool replaces it). A node takes the
 # join token of Secret k3s-join when it joins, so a new token reaches only
-# the nodes added later. The names state-canary and sovereign-base, and the
+# the nodes added later. A pool with bounds (minReplicas, maxReplicas in
+# the place of a fixed number) joins with the token of Secret
+# k3s-join-pools, which ends within a day and is renewed by the region. The names state-canary and sovereign-base, and the
 # name of any Workspace of the namespace, are not a pool's. Deleting it
 # destroys the pool's instances, never the bootstrap workers, which the base
 # Workspace writes.

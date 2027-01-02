@@ -818,9 +818,14 @@ func TestCLDG04Templates(t *testing.T) {
 	declared := regexp.MustCompile(`(?m)^(variable|output) "([a-z0-9_]+)"`)
 	for pack, files := range map[string][]any{"local": {facts, inputs}, "huawei": {facts, secret, inputs}, "aws": {facts, secret, inputs}} {
 		t.Run(pack, func(t *testing.T) {
-			// Only AWS has bounds (ADR-0068); -1 is a pool without them.
+			// Both clouds have bounds (ADR-0066, ADR-0068); -1 is a pool
+			// without them. The token its machines join with ends, and
+			// reaches the environment of a pool with bounds alone (ADR-0079).
 			fields := maps.Clone(every)
-			if pack == "aws" {
+			join := map[string]string{}
+			if pack != "local" {
+				join["spec.forProvider.env[1]"] = "TF_VAR_join_token token"
+				join["spec.forProvider.env[2]"] = "TF_VAR_join_token_expires expires"
 				fields["min_replicas"] = field{from: "spec.minReplicas", initial: "-1", transforms: toString}
 				fields["max_replicas"] = field{from: "spec.maxReplicas", initial: "-1", transforms: toString}
 			}
@@ -928,6 +933,14 @@ func TestCLDG04Templates(t *testing.T) {
 						t.Errorf("patch %d writes %s, the variable %q, from %s with transforms %s; want from %q with %s", i, to, key, from, g04JSON(t, p.Get("transforms")), f.from, g04JSON(t, f.transforms))
 					}
 					seen[key]++
+				case p.Str("type") == "FromCompositeFieldPath" && from == "spec.maxReplicas" && join[to] != "":
+					name, key, _ := strings.Cut(join[to], " ")
+					entry := map[string]any{"name": name, "secretKeyRef": map[string]any{"name": "k3s-join-pools", "key": key}}
+					want := append(slices.Clone(toString), map[string]any{"type": "match", "match": map[string]any{"patterns": []any{map[string]any{"type": "regexp", "regexp": "^[0-9]", "result": entry}}}})
+					if !same(p.Get("transforms"), want) || !module["variable "+strings.TrimPrefix(name, "TF_VAR_")] {
+						t.Errorf("patch %d writes %s with transforms %s; want %s, a variable of the module", i, to, g04JSON(t, p.Get("transforms")), g04JSON(t, want))
+					}
+					seen[to]++
 				case p.Str("type") == "FromCompositeFieldPath" && from == "metadata.name" && to == "metadata.name" && p.Get("transforms") == nil:
 					seen["name"]++
 				case p.Str("type") == "CombineFromComposite" && to == "metadata.annotations[crossplane.io/external-name]" &&
@@ -940,7 +953,7 @@ func TestCLDG04Templates(t *testing.T) {
 					t.Errorf("patch %d is none the Composition wants: %s", i, g04JSON(t, p))
 				}
 			}
-			for _, k := range append(slices.Sorted(maps.Keys(fields)), "name", "external-name", "status.atProvider.outputs.node_names", "status.atProvider.outputs.cloud_ids") {
+			for _, k := range append(append(slices.Sorted(maps.Keys(fields)), slices.Sorted(maps.Keys(join))...), "name", "external-name", "status.atProvider.outputs.node_names", "status.atProvider.outputs.cloud_ids") {
 				if seen[k] != 1 {
 					t.Errorf("%d patches of %s; want 1", seen[k], k)
 				}

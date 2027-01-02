@@ -1,0 +1,113 @@
+{{- if .Values.enabled }}
+# The controller join-tokens (ADR-0079): makes, renews and takes back the join
+# tokens that end, the one of this region's node pools with bounds and the one of
+# each enrolled machine that joins as a worker. It has an account of its own, so
+# no other controller may make a token that lets a machine into the cluster. One
+# replica; leader election on the Lease machine-controller-join-tokens keeps a
+# second copy idle.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: machine-controller-join-tokens
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+    app.kubernetes.io/component: join-tokens
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bp-machine-operations
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: join-tokens
+  template:
+    metadata:
+      labels:
+        {{- include "bp-machine-operations.labels" . | nindent 8 }}
+        app.kubernetes.io/component: join-tokens
+    spec:
+      serviceAccountName: machine-controller-join-tokens
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: machine-controller
+          image: {{ include "bp-machine-operations.image" . | quote }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/local/bin/machine-controller
+            - --controllers=join-tokens
+            {{- with include "mops.openbao.storeAddress" $ }}
+            - {{ printf "--openbao-address=%s" . | quote }}
+            {{- end }}
+          {{- if include "mops.openbao.storeAddress" $ }}
+          env:
+            # The CA of the OpenBao listener: the controller dials the store
+            # over HTTPS trusting it and nothing else.
+            - name: CATALYST_OPENBAO_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
+          {{- end }}
+          ports:
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 48Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          {{- if include "mops.openbao.storeAddress" $ }}
+          volumeMounts:
+            # The token the controller logs in to OpenBao with (role
+            # machine-join-tokens): it writes and destroys the join secret of an
+            # enrolled machine and reads none.
+            - name: openbao-token
+              mountPath: /var/run/secrets/openova-token
+              readOnly: true
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
+          {{- end }}
+      {{- if include "mops.openbao.storeAddress" $ }}
+      volumes:
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 600
+                  path: token
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
+      {{- end }}
+{{- end }}
