@@ -19,6 +19,10 @@
 # fit, from the requests the charts render (not measured on the pack): the controller,
 # its webhook and its certificate controller request 50m each, 150m; slot 15a's
 # webhook gate Job requests 10m while it runs: 3605m + 150m = 3755m of 4000m.
+# Two roots of kit-roots.txt came since, by the requests the charts render (not measured on
+# the pack): bp-valkey 100m, 3855m; bp-nats-jetstream 50m at the size this pack gives it in
+# provider-variables.yaml (server 20m, its reloader 10m, the client box 10m, the stream
+# controller 10m): 3905m. At its default size, three servers, it requests 390m and does not fit.
 bp-harbor
 bp-powerdns
 bp-seaweedfs

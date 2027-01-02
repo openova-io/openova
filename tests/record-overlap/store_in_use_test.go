@@ -5,12 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
 func (s *stage) start(open func() (*sql.DB, error)) *store.InUse {
 	s.t.Helper()
-	u, err := store.ChooseStore(s.t.Context(), client, s.name, &sentTypes{}, open)
+	u, err := store.ChooseStore(s.t.Context(), client, s.name, &sentTypes{}, open, boot.Wait{})
 	must(s.t, err)
 	return u
 }

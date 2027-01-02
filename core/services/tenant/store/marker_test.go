@@ -9,6 +9,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/tenant/store"
 	"github.com/openova-io/openova/core/services/tenant/store/storetest"
 )
@@ -27,7 +28,7 @@ func chosen(t *testing.T, address string) choice {
 	documents, err := mongo.Connect(options.Client().ApplyURI("mongodb://127.0.0.1:1").SetServerSelectionTimeout(time.Second))
 	must(t, err)
 	t.Cleanup(func() { _ = documents.Disconnect(t.Context()) })
-	u, err := store.ChooseStore(t.Context(), documents, "tenants", nil, func() (*sql.DB, error) { return storetest.Pool(t, address), nil })
+	u, err := store.ChooseStore(t.Context(), documents, "tenants", nil, func() (*sql.DB, error) { return storetest.Pool(t, address), nil }, boot.DefaultWait)
 	return choice{u, err}
 }
 

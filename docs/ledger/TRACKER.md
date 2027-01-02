@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T03:30:04Z` |
+| Last refreshed | `2027-01-02T04:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -318,6 +318,7 @@ flowchart LR
 | 2027-01-01T23:11 | [#12072](https://github.com/openova-io/openova/pull/12072) | #7087 | feat(release): the cut signs a product image that is given b |
 | 2027-01-01T22:31 | [#12071](https://github.com/openova-io/openova/pull/12071) | #12053 | fix(cluster-autoscaler-aws): the record of the cloud calls n |
 | 2027-01-01T21:17 | [#12070](https://github.com/openova-io/openova/pull/12070) | #7087 | docs(plan): the register of charts from other repositories r |
+| 2027-01-02T03:43 | [#12067](https://github.com/openova-io/openova/pull/12067) | #7087 | feat(application): one set of rules for every Application re |
 | 2027-01-01T20:58 | [#12066](https://github.com/openova-io/openova/pull/12066) | #7087 | feat: an Organization gets what its order says, and its owne |
 | 2027-01-01T23:12 | [#12065](https://github.com/openova-io/openova/pull/12065) | #7087 | feat(notification): every parent domain of an installation i |
 | 2027-01-02T00:14 | [#12064](https://github.com/openova-io/openova/pull/12064) | #7087 | feat(ping): real money only with everything in place that ke |
@@ -336,7 +337,6 @@ flowchart LR
 | 2027-01-01T18:46 | [#12051](https://github.com/openova-io/openova/pull/12051) | #7087 | feat(cinova): an install package for Cinova, the service beh |
 | 2027-01-01T17:39 | [#12050](https://github.com/openova-io/openova/pull/12050) | #7087 | feat(ping): an install package for Ping, payments between pe |
 | 2027-01-01T18:42 | [#12049](https://github.com/openova-io/openova/pull/12049) | #7087 | fix(provisioning): each Organization's events leave in order |
-| 2027-01-01T15:08 | [#12048](https://github.com/openova-io/openova/pull/12048) | #7087 | docs(plan): the Valkey catalog item carries its merge commit |
 
 ---
 

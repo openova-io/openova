@@ -10,7 +10,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"github.com/openova-io/openova/core/services/shared/boot"
 )
+
+// sixTries is a start that asks a store connects times.
+var sixTries = boot.Wait{First: time.Millisecond, Longest: time.Millisecond, Budget: (connects - 1) * time.Millisecond}
 
 // A database that is configured and gives no answer ends the start: without the
 // marker nobody knows which store is true.
@@ -33,7 +41,7 @@ func TestTheServiceDoesNotGuessItsStore(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			tried := 0
-			u, err := choose(t.Context(), noDocuments(t), "tenants", nil, func() (*sql.DB, error) { tried++; return c.open() }, time.Millisecond)
+			u, err := ChooseStore(t.Context(), noDocuments(t), "tenants", nil, func() (*sql.DB, error) { tried++; return c.open() }, sixTries)
 			if u != nil || err == nil || !strings.Contains(err.Error(), "does not guess") || strings.Contains(err.Error(), "quoted") {
 				t.Errorf("the choice is %+v, %v", u, err)
 			}
@@ -49,8 +57,22 @@ func TestTheServiceDoesNotGuessItsStore(t *testing.T) {
 func TestWithoutADatabaseTheDocumentsAreTheStore(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	u, err := ChooseStore(ctx, noDocuments(t), "tenants", nil, nil)
+	u, err := ChooseStore(ctx, noDocuments(t), "tenants", nil, nil, boot.DefaultWait)
 	if u != nil || err == nil || strings.Contains(err.Error(), "does not guess") {
+		t.Errorf("the choice is %+v, %v", u, err)
+	}
+}
+
+// The document store may come up after the service: the start asks it again until
+// its wait is spent.
+func TestTheStartWaitsForTheDocuments(t *testing.T) {
+	client, err := mongo.Connect(options.Client().ApplyURI("mongodb://127.0.0.1:1").SetServerSelectionTimeout(10 * time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
+	u, err := ChooseStore(t.Context(), client, "tenants", nil, nil, sixTries)
+	if u != nil || err == nil || !strings.Contains(err.Error(), "MongoDB: not reached after 6 attempts") {
 		t.Errorf("the choice is %+v, %v", u, err)
 	}
 }
@@ -90,7 +112,7 @@ func TestALoginThatSeesNoSchemaIsNoAnswer(t *testing.T) {
 	q := address.Query()
 	q.Set("search_path", "no_such_schema")
 	address.RawQuery = q.Encode()
-	u, err := choose(t.Context(), noDocuments(t), "tenants", nil, func() (*sql.DB, error) { return sql.Open("postgres", address.String()) }, time.Millisecond)
+	u, err := ChooseStore(t.Context(), noDocuments(t), "tenants", nil, func() (*sql.DB, error) { return sql.Open("postgres", address.String()) }, sixTries)
 	if u != nil || err == nil || !strings.Contains(err.Error(), "does not guess") || !strings.Contains(err.Error(), "sees no schema") {
 		t.Errorf("the choice is %+v, %v", u, err)
 	}

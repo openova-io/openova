@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/tenant/handlers"
 )
@@ -132,7 +133,10 @@ func TestStartIsNotReadyWhileTheStreamIsAwayAndReadyOnceBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
+	gate := &boot.Gate{}
+	srv := &http.Server{Handler: gate, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
 	var ready atomic.Bool
 	type result struct {
 		s   *startup
@@ -141,7 +145,7 @@ func TestStartIsNotReadyWhileTheStreamIsAwayAndReadyOnceBound(t *testing.T) {
 	done := make(chan result, 1)
 	w := events.BindWait{First: 5 * time.Millisecond, Longest: 5 * time.Millisecond, Budget: time.Minute}
 	go func() {
-		s, err := start(ln, routes(&handlers.Handler{}, nil, nil, "*", &ready), &ready, nc, w)
+		s, err := start(gate, routes(&handlers.Handler{}, nil, nil, "*", &ready), &ready, nc, w)
 		done <- result{s, err}
 	}()
 
@@ -186,7 +190,6 @@ func TestStartIsNotReadyWhileTheStreamIsAwayAndReadyOnceBound(t *testing.T) {
 		t.Cleanup(func() {
 			r.s.prov.Close()
 			r.s.members.Close()
-			_ = r.s.server.Close()
 		})
 	case <-time.After(10 * time.Second):
 		t.Fatal("start did not return in 10s once the stream was back")

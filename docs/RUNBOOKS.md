@@ -2458,7 +2458,7 @@ A later release moves the records of the Organizations and of their members from
 
 **Which store holds the Organizations.** The marker of a finished move, the one row of the table `organizations_moved` in the new database, says it. The service reads it once, at each start, before it serves: with the marker it works on PostgreSQL, without it on the documents. Nothing in this release writes the marker, so an installation stays on the documents. Its log says `the store of the organizations is chosen`, with `store_in_use`. A marker that appears while the service runs is taken at the next start.
 
-The service never guesses. Where it has a connection to the new database, it does not start before that database has said which store is true. It asks six times in about two and a half minutes, then ends with `the service does not start`, and the pod begins again. The sentence names the cause:
+The service never guesses. Where it has a connection to the new database, it does not start before that database has said which store is true. It asks again with a growing pause for ten minutes in all, not Ready and without a restart, then ends with `the service does not start`, and the pod begins again. The sentence names the cause:
 
 | The log says | Do |
 |---|---|
