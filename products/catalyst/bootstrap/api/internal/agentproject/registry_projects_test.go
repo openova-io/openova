@@ -2,7 +2,6 @@ package agentproject
 
 import (
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,8 +18,7 @@ import (
 // Every text under registryProjects counts as the path of a project but for
 // the keys named here, so a new key of the chart is held without a change.
 func TestEveryProjectOfTheRegistryIsReserved(t *testing.T) {
-	platform := filepath.Join("..", "..", "..", "..", "..", "..", "platform")
-	raw, err := os.ReadFile(filepath.Join(platform, "harbor", "chart", "values.yaml"))
+	raw, err := os.ReadFile("../../../../../../platform/harbor/chart/values.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +63,7 @@ func TestEveryProjectOfTheRegistryIsReserved(t *testing.T) {
 		}
 	}
 
-	policy, err := os.ReadFile(filepath.Join(platform, "kyverno-policies", "chart", "templates", "organization-image-path-admission.yaml"))
+	policy, err := os.ReadFile("../../../../../../platform/kyverno-policies/chart/templates/organization-image-path-admission.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
