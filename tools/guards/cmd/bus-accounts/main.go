@@ -18,6 +18,7 @@
 //
 //	cd tools/guards && go run ./cmd/bus-accounts           write both files
 //	cd tools/guards && go run ./cmd/bus-accounts -check    write nothing; exit 1 when a committed file differs
+//	                                                       or a client of the bus has no account (clients.go)
 //
 // It refuses (exit 2): a producer or a consumer of the register without an account; an account or a
 // reader without a subject of the register; a subject with two publishers that sharedPublishers does
@@ -25,8 +26,9 @@
 // a subject that is a wildcard; two accounts of one component that publish; two accounts of one
 // workload; a durable name that its source file does not hold; and an account that no chart uses.
 //
-// Exit codes: 0 written or in sync; 1 -check found a committed file stale or absent; 2 an input is
-// missing, cannot be read, or breaks a rule above. It reads YAML with yq (v4).
+// Exit codes: 0 written or in sync; 1 -check found a committed file stale or absent, or a client of the
+// bus without an account; 2 an input is missing, cannot be read, or breaks a rule above. It reads YAML
+// with yq (v4).
 package main
 
 import (
@@ -617,12 +619,23 @@ func run(root string, check bool, out, errOut io.Writer) int {
 			_, _ = fmt.Fprintf(out, "%s written\n", f.path)
 		}
 	}
+	if check {
+		unsigned, _, err := clients(os.DirFS(root), noClients)
+		if err != nil {
+			_, _ = fmt.Fprintln(errOut, "bus-accounts:", err)
+			return 2
+		}
+		for _, w := range unsigned {
+			_, _ = fmt.Fprintln(errOut, "bus-accounts:", w)
+			code = 1
+		}
+	}
 	return code
 }
 
 func main() {
 	root := flag.String("root", "../..", "the repository's root")
-	check := flag.Bool("check", false, "write nothing; exit 1 when a committed file differs")
+	check := flag.Bool("check", false, "write nothing; exit 1 when a committed file differs or a client of the bus has no account")
 	flag.Parse()
 	os.Exit(run(*root, *check, os.Stdout, os.Stderr))
 }

@@ -8,6 +8,11 @@ package bootstrapkit
 // namespace and the service account of every signing Pod to
 // docs/contracts/C3-bus-accounts.yaml, and its volume to the path of that account.
 //
+// A client is found by the address of the bus and never by its own word: each
+// container that holds the address, in an argument, a variable or a
+// configuration it reads, names an account, and so does each template that reads
+// a value with the address (bus_clients_sec664_test.go).
+//
 // Every kit that installs a service with an account on the message bus installs
 // the bus, and installs it first.
 //
@@ -157,12 +162,17 @@ func TestEveryServiceSignsInWithTheAccountTheContractNames(t *testing.T) {
 	// account -> namespace/service account, by the contract.
 	want := map[string]string{}
 	contract := readYAMLDocs(t, filepath.Join(root, "docs/contracts/C3-bus-accounts.yaml"))[0]
+	// The server itself, and the controller whose login stands in an Account object, by the contract too.
+	other := map[string]bool{kiString(contract, "server", "namespace") + "/" + kiString(contract, "server", "serviceAccount"): true}
 	for _, key := range []string{"accounts", "platformAccounts"} {
 		list, _ := contract[key].([]any)
 		for _, item := range list {
 			a, _ := item.(map[string]any)
 			// The JetStream controller states its login in an Account object, and an
 			// account that no program opens has no Pod.
+			if a["name"] == "stream-controller" {
+				other[kiString(a, "namespace")+"/"+kiString(a, "serviceAccount")] = true
+			}
 			if a["connects"] == false || a["name"] == "stream-controller" {
 				continue
 			}
@@ -171,79 +181,48 @@ func TestEveryServiceSignsInWithTheAccountTheContractNames(t *testing.T) {
 	}
 
 	got := map[string]string{}
-	charts := busCharts(t, root)
-	for _, release := range kit {
-		chart := kiString(release, "metadata", "name")
-		dir := charts[kiString(release, "spec", "chart", "spec", "chart")]
-		if kiString(release, "kind") != "HelmRelease" || dir == "" {
-			continue
-		}
-		if values, _ := kiAt(release, "spec.values").(map[string]any); values["onlyWhenUsed"] == true {
-			values["onlyWhenUsed"] = false // the mail service runs only where a mail way is set
-		}
-		ensureChartDeps(t, bin, dir)
-		docs, own := kitRender(t, bin, release, dir, kit)
+	judge := func(chart, own string, docs []map[string]any) {
 		paths := map[string]string{} // namespace/class -> the objects it mounts
 		for _, d := range docs {
 			if kiString(d, "kind") == "SecretProviderClass" {
 				paths[busNamespace(d, own)+"/"+kiString(d, "metadata", "name")] = kiString(d, "spec", "parameters", "objects")
 			}
 		}
-		for _, d := range docs {
-			pod, ok := kiAt(d, "spec.template.spec").(map[string]any)
-			if !ok {
+		clients, loose := busClients(docs)
+		for _, l := range loose {
+			t.Errorf("%s: %s holds the address of the bus, and no container of the release reads it: name who signs in with it", chart, l)
+		}
+		for _, c := range clients {
+			ns := busNamespace(c.doc, own)
+			who := ns + "/" + kiString(c.pod, "serviceAccountName")
+			if c.account == "" {
+				if !other[who] {
+					t.Errorf("%s: %s holds the address of the bus and names no account", chart, c.where)
+				}
 				continue
 			}
-			account := busAccountOf(pod)
-			if account == "" {
-				continue
+			if want[c.account] != who {
+				t.Errorf("%s: %s signs in as %q and runs as %s; the contract gives that account to %q", chart, c.where, c.account, who, want[c.account])
 			}
-			ns := busNamespace(d, own)
-			who := ns + "/" + kiString(pod, "serviceAccountName")
-			if want[account] != who {
-				t.Errorf("%s: %s/%s signs in as %q and runs as %s; the contract gives that account to %q", chart, kiString(d, "kind"), kiString(d, "metadata", "name"), account, who, want[account])
-			}
-			place := "/for/" + who + "/bus-" + account + "/e"
+			place := "/for/" + who + "/bus-" + c.account + "/e"
 			mounts := false
-			volumes, _ := pod["volumes"].([]any)
+			volumes, _ := c.pod["volumes"].([]any)
 			for _, v := range volumes {
-				v, _ := v.(map[string]any)
 				mounts = mounts || strings.Contains(paths[ns+"/"+kiString(v, "csi", "volumeAttributes", "secretProviderClass")], place)
 			}
 			if !mounts {
-				t.Errorf("%s: the Pod of %q mounts no class with the path %s", chart, account, place)
+				t.Errorf("%s: %s mounts no class with the path %s", chart, c.where, place)
 			}
-			got[account] = who
+			got[c.account] = who
 		}
 	}
+	rendered := busRenders(t, bin, root, kit, judge)
+	t.Logf("judged %s", strings.Join(rendered, ", "))
 	for account, who := range want {
 		if got[account] == "" {
 			t.Errorf("the contract gives the account %q to %s and no rendered Pod signs in with it", account, who)
 		}
 	}
-}
-
-// busAccountOf is the account a Pod signs in with, "" without one. falcosidekick
-// takes it in the address, every other program by its name.
-func busAccountOf(pod map[string]any) string {
-	containers, _ := pod["containers"].([]any)
-	for _, c := range containers {
-		c, _ := c.(map[string]any)
-		env, _ := c["env"].([]any)
-		for _, e := range env {
-			e, _ := e.(map[string]any)
-			if e["name"] == "NATS_USER" {
-				return kiString(e, "value")
-			}
-		}
-		for _, a := range fbStrings(c["args"]) {
-			if _, rest, ok := strings.Cut(a, "nats://"); ok && strings.Contains(rest, ":$NATS_PASSWORD@") {
-				name, _, _ := strings.Cut(rest, ":")
-				return name
-			}
-		}
-	}
-	return ""
 }
 
 func busNamespace(d map[string]any, own string) string {

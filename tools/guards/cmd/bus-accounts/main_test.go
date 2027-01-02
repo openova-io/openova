@@ -2,10 +2,8 @@ package main
 
 import (
 	"bytes"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -209,82 +207,5 @@ func TestTheTree(t *testing.T) {
 		if s := strings.Trim(line, ` -"`); strings.HasPrefix(s, "catalyst.") && strings.ContainsAny(s, "*>") && !patterns[s] {
 			t.Errorf("a right over subjects of the register is a wildcard that no account names: %s", s)
 		}
-	}
-}
-
-// Every program that opens the bus signs in with its account.
-func TestEveryConnectionSignsIn(t *testing.T) {
-	root, found := "../../../..", 0
-	for _, top := range []string{"core", "products", "platform"} {
-		err := filepath.WalkDir(filepath.Join(root, top), func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() && (d.Name() == "node_modules" || d.Name() == "natstest") {
-				return filepath.SkipDir
-			}
-			if filepath.Ext(p) != ".go" || strings.HasSuffix(p, "_test.go") {
-				return nil
-			}
-			// The projector reads streams of its own and no installation runs it.
-			if strings.HasSuffix(p, "core/cmd/projector/internal/nats/consumer.go") {
-				return nil
-			}
-			text, err := os.ReadFile(p) // #nosec G304 G122 -- a file of this repository's tree
-			if err != nil {
-				return err
-			}
-			opens := strings.Count(string(text), "nats.Connect(")
-			found += opens
-			if signs := strings.Count(string(text), "ignIn()"); signs < opens {
-				t.Errorf("%s opens the bus %d times and signs in %d times", p, opens, signs)
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if found < 10 {
-		t.Errorf("found %d connections to the bus, want the services', the controllers' and catalyst-api's", found)
-	}
-}
-
-// Every check, test and script that runs the bus's own tool in the toolbox signs in.
-func TestEveryUseOfTheToolboxSignsIn(t *testing.T) {
-	root := "../../../.."
-	runs := regexp.MustCompile(`(?:deploy/|deployment/|pod/)nats[a-z-]*-box`)
-	found := 0
-	for _, top := range []string{"core", "products", "platform", "scripts", "tests", "tools", "clusters", "infra", ".github"} {
-		err := filepath.WalkDir(filepath.Join(root, top), func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() && d.Name() == "node_modules" {
-				return filepath.SkipDir
-			}
-			// A test's fake of the toolbox reads no bus.
-			if d.IsDir() || d.Type()&fs.ModeSymlink != 0 || strings.HasSuffix(p, "_test.go") {
-				return nil
-			}
-			text, err := os.ReadFile(p) // #nosec G304 G122 -- a file of this repository's tree
-			if err != nil {
-				return err
-			}
-			if !runs.Match(text) {
-				return nil
-			}
-			found++
-			if !strings.Contains(string(text), "NATS_SIGNIN_FILE") || !strings.Contains(string(text), `--inbox-prefix "_INBOX_$NATS_USER"`) {
-				t.Errorf("%s runs the tool of the bus without the account of the toolbox", p)
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if found < 2 {
-		t.Errorf("found %d users of the toolbox, want the two checks that read an event", found)
 	}
 }
