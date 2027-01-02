@@ -324,8 +324,9 @@ func TestEveryPlantedDifferenceIsInTheReport(t *testing.T) {
 			return store.MoveRecord{ID: id, Organization: "org-1", Fields: []string{"joined_at"}}
 		}, "refused", members, false},
 		"the same person twice": {func(s *stage) store.MoveRecord {
+			there := s.memberID("org-1", "user-0") // asked before the person has two rows
 			s.insert("members", member("second", bson.E{Key: "tenant_id", Value: "org-1"}))
-			return store.MoveRecord{ID: "second", Organization: "org-1", Other: s.memberID("org-1", "user-0")}
+			return store.MoveRecord{ID: "second", Organization: "org-1", Other: there}
 		}, "second_row_of_a_person", members, true},
 
 		"a member of an organization that is gone": {func(s *stage) store.MoveRecord {
