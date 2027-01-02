@@ -41,6 +41,7 @@ on:
       - 'platform/guacamole/chart/**'
       - 'platform/kagent/chart/**'
       - 'platform/kyverno-policies/chart/**'
+      - 'platform/machine-operations/chart/**'
       - 'platform/kagent/chart/**'
       - 'platform/kyverno/chart/**'
       - 'platform/openbao/chart/**'

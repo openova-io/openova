@@ -1,6 +1,5 @@
-# Read by scripts/check-no-nodeports.sh only. At its defaults this chart renders nothing (its five
-# definitions sit in crds/), so the guard renders it a second time with these values and its
-# definitions, and scans that render for a NodePort. The values are those of ci/test-values.yaml,
+# Read by scripts/check-no-nodeports.sh only. At its defaults this chart renders nothing
+# (images.controller is empty), so the guard renders it a second time with these values and scans that render for a NodePort. The values are those of ci/test-values.yaml,
 # so the render still succeeds once templates that require them arrive.
 registryHost: registry.example.test
 writerRegion: region-a

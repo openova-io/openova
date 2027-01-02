@@ -16,13 +16,17 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/jointoken"
 	// The packs register their node pool limits.
 	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/all"
 )
@@ -45,13 +49,13 @@ func plWriter(t *testing.T) *fake.Writer {
 }
 
 type plCase struct {
-	pack    string
-	primary string // "" when the API does not know the primary region
-	git     bool
-	// noJoinToken: nothing makes the join token of pools with bounds.
-	noJoinToken bool
-	nodes       []*corev1.Node // of the cluster this API runs in
-	noNodes     bool           // they cannot be read
+	pack       string
+	primary    string // "" when the API does not know the primary region
+	git        bool
+	joinTokens *jointoken.Record // the maker of the join token's record; nil: one that works
+	noMaker    bool              // nothing makes the join token of pools with bounds
+	nodes      []*corev1.Node    // of the cluster this API runs in
+	noNodes    bool              // they cannot be read
 }
 
 var (
@@ -63,10 +67,26 @@ func plServe(t *testing.T, g gitwrite.Writer, c plCase, claims *auth.Claims, met
 	t.Helper()
 	route := &PoolsRoute{FQDN: kkFQDN, Pack: c.pack, Primary: func() (string, bool) { return c.primary, c.primary != "" }}
 	route.Clients = func() (kubernetes.Interface, error) {
-		if c.noNodes {
-			return nil, errors.New("no way to the cluster")
-		}
 		cs := k8sfake.NewSimpleClientset()
+		if !c.noMaker {
+			rec := c.joinTokens
+			if rec == nil {
+				rec = &jointoken.Record{SeenAt: metav1.Now()}
+			}
+			text, err := json.Marshal(rec)
+			if err != nil {
+				return nil, err
+			}
+			if err := cs.Tracker().Add(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: jointoken.Namespace, Name: jointoken.RecordConfigMap},
+				Data: map[string]string{jointoken.RecordKey: string(text)}}); err != nil {
+				return nil, err
+			}
+		}
+		if c.noNodes {
+			cs.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("no way to the cluster")
+			})
+		}
 		for _, n := range c.nodes {
 			if err := cs.Tracker().Add(n); err != nil {
 				return nil, err
@@ -76,9 +96,6 @@ func plServe(t *testing.T, g gitwrite.Writer, c plCase, claims *auth.Claims, met
 	}
 	if c.git {
 		route.Git = g
-	}
-	if !c.noJoinToken {
-		route.JoinTokenEnds = func() bool { return true }
 	}
 	router := chi.NewRouter()
 	router.Get("/api/v1/sovereign/pools", route.List)

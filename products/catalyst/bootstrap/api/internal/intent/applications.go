@@ -430,7 +430,7 @@ func commitFiles(ctx context.Context, d Deps, org string, files []appFile, msg s
 		ws = append(ws, waitTarget{kind: "application", namespace: obj.GetNamespace(), name: obj.GetName(), wantID: out.ChangeID})
 	}
 	change.Files = append(change.Files, extra...)
-	res, err := commitApplications(ctx, d.Git, org, change)
+	res, err := commitApplications(ctx, d, org, change)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -732,7 +732,7 @@ func adopt(ctx context.Context, d Deps, org string, live []*unstructured.Unstruc
 				extra = append(extra, *mark)
 			}
 		}
-		out, err = commitFiles(ctx, d, org, files, msg, gitwrite.Identity{}, gitwrite.ViaController, wait, extra...)
+		out, err = commitFiles(asFound(ctx), d, org, files, msg, gitwrite.Identity{}, gitwrite.ViaController, wait, extra...)
 		var conflict *gitwrite.ConflictError
 		if errors.As(err, &conflict) && conflict.Path == EpochsPath && try < updateRetries {
 			continue

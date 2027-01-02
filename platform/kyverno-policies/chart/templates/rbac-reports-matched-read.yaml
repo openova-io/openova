@@ -1,5 +1,5 @@
 {{- /*
-The reports controller's READ of the kinds three ValidatingPolicies MATCH.
+The reports controller's READ of the kinds five ValidatingPolicies MATCH.
 
 Kyverno v1.19 marks a ValidatingPolicy ready only when the reports controller,
 which scans the existing objects in the background, can get, list and watch
@@ -19,7 +19,7 @@ The engine's chart binds the Kubernetes role `view` to the reports controller,
 and `view` does not grant persistentvolumes. HelmReleases
 reach `view` only through Flux's own `flux-view` role (Flux's install manifest
 aggregates it), which neither Kyverno chart renders, so substrate-stays-on-host
-gets its read here too instead of from another Blueprint's RBAC, and so does
+and release-account get their read here too instead of from another Blueprint's RBAC, and so does
 route-host-ownership for the kinds of the Gateway API. dns-name-ownership also
 matches the status of a Service: the controller asks for a subresource by its
 own name, `services/status`, and it is granted here by that name.
@@ -39,7 +39,8 @@ policy changes, so on a running Sovereign a new grant must change the policy.
 {{- $substrate := .Values.compliancePolicies.substrateOnHost.enabled }}
 {{- $routeHosts := .Values.compliancePolicies.routeHostOwnership.enabled }}
 {{- $dnsNames := .Values.compliancePolicies.dnsNameOwnership.enabled }}
-{{- if or $localPath $substrate $routeHosts $dnsNames }}
+{{- $releaseAccount := .Values.compliancePolicies.releaseAccount.enabled }}
+{{- if or $localPath $substrate $routeHosts $dnsNames $releaseAccount }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -56,8 +57,9 @@ rules:
     resources: ["persistentvolumes"]
     verbs: ["get", "list", "watch"]
   {{- end }}
-  {{- if $substrate }}
-  # substrate-stays-on-host (baseline/22-substrate-on-host.yaml)
+  {{- if or $substrate $releaseAccount }}
+  # substrate-stays-on-host (baseline/22-substrate-on-host.yaml) and
+  # release-account (baseline/30-release-account.yaml)
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
     verbs: ["get", "list", "watch"]

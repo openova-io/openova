@@ -123,6 +123,26 @@ func TestCredentialsFromSecrets(t *testing.T) {
 	_, err = w.run()
 	wantErr(t, err, "read the bucket's key pair: read ", "secrets/object-storage: HTTP 404")
 
+	// A pack whose platform store is the kit's own: the run reads the state's own
+	// bucket and key pair, and the shared login never.
+	w = newWorld(t, "local", "minted")
+	secrets(w)
+	delete(w.secrets, "flux-system/object-storage")
+	vars := w.cms["flux-system/sovereign-variables"]
+	vars["STATE_BACKEND_BUCKET"], vars["STATE_BACKEND_SECRET"] = "kit-infrastructure-state", "object-storage-infrastructure-state"
+	w.secrets["crossplane-system/object-storage-infrastructure-state"] = map[string]string{"access-key": "state-ak", "secret-key": "state-sk"}
+	p, cleanup, err := openRun(context.Background(), w.cfg, deps{cluster: w, identityBin: "provider-identity", lookPath: w.lookPath}, &redactor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if p.bucket["access-key"] != "state-ak" || p.bucket["secret-key"] != "state-sk" || !strings.Contains(backendHCL(p.kit, "k", "f"), `= "kit-infrastructure-state"`) {
+		t.Error("the state does not go to its own bucket with its own key pair")
+	}
+	delete(w.secrets, "crossplane-system/object-storage-infrastructure-state")
+	_, _, err = openRun(context.Background(), w.cfg, deps{cluster: w, identityBin: "provider-identity", lookPath: w.lookPath}, &redactor{})
+	wantErr(t, err, "read the bucket's key pair: read ", "secrets/object-storage-infrastructure-state: HTTP 404")
+
 	// The local pack has no cloud key: the run reads no Secret for it.
 	w = newWorld(t, "local", "minted")
 	secrets(w)

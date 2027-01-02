@@ -129,7 +129,16 @@ func cldSubstitute(s string, vars map[string]string) (string, error) {
 			b.WriteByte('$')
 			i++
 		case strings.HasPrefix(s[i:], "${"):
-			end := strings.IndexByte(s[i:], '}')
+			// The } of this variable: its default may hold a further ${...}.
+			end, inner := strings.IndexByte(s[i:], '}'), i+2
+			for end >= 0 && strings.Count(s[inner:i+end], "${") > strings.Count(s[inner:i+end], "}") {
+				next := strings.IndexByte(s[i+end+1:], '}')
+				if next < 0 {
+					end = -1
+					break
+				}
+				end += next + 1
+			}
 			if end < 0 {
 				return "", errors.New("a ${ without its }")
 			}
@@ -140,7 +149,11 @@ func cldSubstitute(s string, vars map[string]string) (string, error) {
 			if v, ok := vars[m[1]]; ok && (v != "" || m[2] == "") {
 				b.WriteString(v)
 			} else {
-				b.WriteString(m[3])
+				fallback, err := cldSubstitute(m[3], vars)
+				if err != nil {
+					return "", err
+				}
+				b.WriteString(fallback)
 			}
 			i += end
 		default:

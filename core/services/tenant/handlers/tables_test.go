@@ -16,6 +16,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/store"
 	"github.com/openova-io/openova/core/services/tenant/store/storetest"
@@ -60,7 +61,7 @@ func TestTheServiceOverTheTables(t *testing.T) {
 	}))
 	t.Cleanup(watched.Close)
 	broker := &recordingProducer{}
-	inUse, err := store.ChooseStore(t.Context(), documents, "tenants", broker, func() (*sql.DB, error) { return sql.Open("postgres", address) })
+	inUse, err := store.ChooseStore(t.Context(), documents, "tenants", broker, func() (*sql.DB, error) { return sql.Open("postgres", address) }, boot.DefaultWait)
 	if err != nil {
 		t.Fatal(err)
 	}

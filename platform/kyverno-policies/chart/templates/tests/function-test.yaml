@@ -55,6 +55,7 @@ functionTest.image overrides it.
   "baseline/28-route-host-ownership.yaml"
   "baseline/29-ci-job-privilege.yaml"
   "baseline/29-dns-name-ownership.yaml"
+  "baseline/30-release-account.yaml"
   "mutate/00-stamp-cilium-enforced-label.yaml"
   "mutate/01-inject-gitea-source-secretref.yaml" }}
 {{- $names := list }}

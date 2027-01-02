@@ -72,7 +72,7 @@ func TestMigrationCopy_InstallsTheReleaseCopiesTheDiskAndLeavesNothing(t *testin
 		t.Fatalf("failed steps: %v", f)
 	}
 	got := migrationSteps(r)
-	for _, id := range []string{"MIG-G01.1", "MIG-G01.2", "MIG-G01.3", "MIG-G01.4", "MIG-G01.5", "MIG-G01.end-pool", "MIG-G01.end-" + migrationRelease,
+	for _, id := range []string{"MIG-G01.1", "MIG-G01.2", "MIG-G01.3", "MIG-G01.4", "MIG-G01.5", "MIG-G01.end-pool", "MIG-G01.end-" + migrationRelease, "MIG-G01.end-" + migrationKinds,
 		"MIG-G01.end-" + migrationProvider, "MIG-G01.end-" + migrationStorageMap, "MIG-G01.end-" + migrationNetworkMap, "MIG-G01.end-" + migrationPlan} {
 		if got[id] != string(Pass) {
 			t.Errorf("step %s: %q", id, got[id])
@@ -86,6 +86,9 @@ func TestMigrationCopy_InstallsTheReleaseCopiesTheDiskAndLeavesNothing(t *testin
 	}
 	if !strings.Contains(c.release, `writerRegion: "region-b"`) || strings.Contains(c.release, "${") {
 		t.Errorf("the release applied does not write in region-b with every variable set:\n%s", c.release)
+	}
+	if !strings.Contains(c.kinds, "\n    namespace: "+migrationNS+"\n") || strings.Contains(c.kinds, "${") {
+		t.Errorf("the platform's part applied is not for the product's namespace:\n%s", c.kinds)
 	}
 	chart, err := os.ReadFile(filepath.Join(migrationRepo, migrationChartFile))
 	if err != nil {
@@ -185,7 +188,7 @@ func TestMigrationCopy_FailuresNameTheirCauseAndCleanUp(t *testing.T) {
 		{"a read of the release fails during the wait", func(c *migrationCluster) {
 			reads := 0
 			c.fault = func(call string) string {
-				if strings.HasPrefix(call, "get "+resHelmRelease+" ") {
+				if strings.HasPrefix(call, "get "+resHelmRelease+" "+migrationRelease+" ") {
 					if reads++; reads > 1 {
 						return "etcdserver: request timed out"
 					}
@@ -328,6 +331,13 @@ func migrationRepoWith(t *testing.T, chart string, pinned bool) string {
 	}
 	repo := t.TempDir()
 	files := map[string]string{migrationReleaseFile: string(release)}
+	for _, name := range []string{migrationKindsReleaseFile, migrationKindsChartFile} {
+		raw, err := os.ReadFile(filepath.Clean(filepath.Join(migrationRepo, name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = string(raw)
+	}
 	if chart != "" {
 		files[migrationChartFile] = chart
 	}
