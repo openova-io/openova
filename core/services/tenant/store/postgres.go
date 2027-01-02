@@ -33,7 +33,8 @@ import (
 type Tables struct {
 	db          *sql.DB
 	unannounced seenAnnouncements
-	clock       func() time.Time // nil: the machine's
+	teams       organizationLocks // LockTeam
+	clock       func() time.Time  // nil: the machine's
 }
 
 // NewTables is the store on the database db, whose tables CreateSchema made.

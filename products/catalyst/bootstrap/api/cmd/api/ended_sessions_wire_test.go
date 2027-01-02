@@ -381,9 +381,11 @@ func TestMainAsksForThePersonsStanding(t *testing.T) {
 
 // TestSetK8sCacheGivesTheAccessRoutesTheRecord: the access routes take their
 // dependencies through endingSessions, with the record that main made, and what
-// an earlier run left open is taken up.
+// an earlier run left open is taken up. The Organization routes do not: a team
+// change ends only what the person holds in that Organization, which is asked
+// at every request, and the record of ended sessions is the whole Sovereign's.
 func TestSetK8sCacheGivesTheAccessRoutesTheRecord(t *testing.T) {
-	found, resumed := false, false
+	found, resumed, organizations, ending := false, false, false, false
 	ast.Inspect(parsedFunc(t, "network_registry_wire.go", "setK8sCache"), func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok && types.ExprString(call) == "standing.Resume(ended)" {
 			resumed = true
@@ -393,10 +395,19 @@ func TestSetK8sCacheGivesTheAccessRoutesTheRecord(t *testing.T) {
 				found = found || passes(arg, "endingSessions", "ended") && passes(arg, "endingSessions", "standing")
 			}
 		}
+		if call, ok := n.(*ast.CallExpr); ok && isIdent(call.Fun, "newOrganizationIntent") {
+			organizations = true
+			for _, arg := range call.Args {
+				ending = ending || types.ExprString(arg) != "log" && types.ExprString(arg) != "f" && types.ExprString(arg) != "apps.deps"
+			}
+		}
 		return true
 	})
 	if !found {
 		t.Error("newAccessIntent does not get endingSessions(..., ended, standing): a revoked grant ends no session")
+	}
+	if !organizations || ending {
+		t.Errorf("newOrganizationIntent called: %v, with more than apps.deps: %v; a team change ends no session outside its Organization", organizations, ending)
 	}
 	if !resumed {
 		t.Error("nothing resumes the endings that an earlier run left open")

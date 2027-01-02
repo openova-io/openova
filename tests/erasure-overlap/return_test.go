@@ -81,7 +81,7 @@ func (p provider) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !strings.HasSuffix(r.URL.Hostname(), "googleapis.com") {
 		return p.next.RoundTrip(r)
 	}
-	body := `{"access_token":"a","id":"g-1","email":"` + email + `","name":"Lin"}`
+	body := `{"access_token":"a","id":"g-1","email":"` + email + `","verified_email":true,"name":"Lin"}`
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: r}, nil
 }
 

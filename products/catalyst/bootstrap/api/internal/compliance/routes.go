@@ -31,6 +31,11 @@ const (
 // defaultHeartbeat is the ping interval of the stream when Target gives none.
 const defaultHeartbeat = 15 * time.Second
 
+// orgStreamLimit ends the stream of an Organization when Target gives no
+// limit: the same as maxRelay of the Organization gateway's stream. The
+// browser connects again, and OrgScopeGuard judges the person again.
+const orgStreamLimit = 15 * time.Minute
+
 // Target is what one request of the posture routes reads.
 type Target struct {
 	Cluster   string                   // the cluster the request's Sovereign id resolves to, as for every compliance route
@@ -38,6 +43,7 @@ type Target struct {
 	Stream    *Stream                  // the frames of route R19
 	Modes     func() map[string]string // the mode, enforce or audit, of each policy object of the cluster's engine, by name
 	Heartbeat time.Duration            // the interval of the stream's ping comment
+	OrgLimit  time.Duration            // the longest life of one connection to an Organization's stream
 	Clusters  func() []string          // every cluster of the request's Sovereign the API holds: its regions (routes R1 to R4, R18 and the stream read them; R13 lists the others as not delivered); nil: the request's cluster only
 
 	// ModesIn is Modes for any region of the request (R6, CMP-072); nil: none is read.
@@ -127,6 +133,9 @@ func (d Deps) target(w http.ResponseWriter, r *http.Request) (Target, bool) {
 	}
 	if t.Heartbeat <= 0 {
 		t.Heartbeat = defaultHeartbeat
+	}
+	if t.OrgLimit <= 0 {
+		t.OrgLimit = orgStreamLimit
 	}
 	return t, true
 }
