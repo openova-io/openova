@@ -40,13 +40,13 @@ func TestMain(m *testing.M) {
 	in, _ := io.ReadAll(os.Stdin)
 	_ = os.WriteFile(filepath.Join(dir, "asked"), in, 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "args"), []byte(strings.Join(os.Args[1:], " ")), 0o600)
-	if raw, err := os.ReadFile(filepath.Join(dir, "exit")); err == nil {
+	if raw, err := os.ReadFile(filepath.Join(dir, "exit")); err == nil { //nolint:gosec // the folder of this test
 		code, _ := strconv.Atoi(string(raw))
 		_, _ = os.Stdout.Write(in)
 		_, _ = os.Stderr.Write(in)
 		os.Exit(code)
 	}
-	out, _ := os.ReadFile(filepath.Join(dir, "answer"))
+	out, _ := os.ReadFile(filepath.Join(dir, "answer")) //nolint:gosec // the folder of this test
 	_, _ = os.Stdout.Write(out)
 	os.Exit(0)
 }
