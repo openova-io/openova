@@ -12,6 +12,160 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      gateway:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          host:
+            type: string
+      sso:
+        type: object
+        properties:
+          sovereignFqdn:
+            type: string
+      listenerStage:
+        type: string
+      openbao:
+        type: object
+        properties:
+          server:
+            type: object
+            properties:
+              ha:
+                type: object
+                properties:
+                  replicas:
+                    type: integer
+                  disruptionBudget:
+                    type: object
+                    properties:
+                      enabled:
+                        type: boolean
+              affinity:
+                type: string
+          csi:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              image:
+                type: object
+                properties:
+                  registry:
+                    type: string
+                  repository:
+                    type: string
+                  tag:
+                    type: string
+              resources:
+                type: object
+                properties:
+                  requests:
+                    type: object
+                    properties:
+                      cpu:
+                        type:
+                        - string
+                        - number
+                      memory:
+                        type:
+                        - string
+                        - number
+                  limits:
+                    type: object
+                    properties:
+                      cpu:
+                        type:
+                        - string
+                        - number
+                      memory:
+                        type:
+                        - string
+                        - number
+              pod:
+                type: object
+                properties:
+                  tolerations:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        operator:
+                          type: string
+      peerTrust:
+        type: object
+        properties:
+          selfRegion:
+            type: string
+          regions:
+            type: string
+          birthNamespaces:
+            type: array
+            items:
+              type: string
+      birthReaders:
+        type: array
+        items:
+          type: object
+          properties:
+            namespace:
+              type: string
+            readers:
+              type: array
+              items:
+                type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      backup:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          bucket:
+            type: string
+          bucketSecretName:
+            type: string
+      restoreDrill:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      pki:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          regionRole:
+            type: string
+          domain:
+            type: string
+          primaryRegion:
+            type: string
+      seal:
+        type: object
+        properties:
+          stanza:
+            type: string
 
   # placementSchema aligned with spec.topology below (#4212 Seam 3). The
   # application-controller validates an Application's spec.placement against

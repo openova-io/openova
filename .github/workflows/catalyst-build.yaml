@@ -48,6 +48,7 @@ on:
       - 'core/services/shared/go.sum'
       - 'core/services/shared/auth/**'
       - 'core/services/shared/middleware/**'
+      - 'core/services/shared/orgmembers/**'
       - 'core/services/shared/orgname/**'
       - 'core/services/shared/orgslug/**'
       - 'core/services/shared/respond/**'

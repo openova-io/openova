@@ -154,7 +154,7 @@ func UpdatePlatformApplication(ctx context.Context, d Deps, live *unstructured.U
 			was, _, _ := unstructured.NestedFieldNoCopy(before.Object, "spec", field)
 			is, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", field)
 			if !reflect.DeepEqual(was, is) {
-				if err := check(d, obj); err != nil {
+				if err := check(d, obj, before); err != nil {
 					return Outcome{}, err
 				}
 				break

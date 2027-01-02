@@ -149,8 +149,7 @@ func TestPlatformWrittenParametersAreKnown(t *testing.T) {
 			t.Fatalf("%s: no Blueprint %s", writer, blueprint)
 		}
 		schema, _ := spec["configSchema"].(map[string]interface{})
-		visibility, _ := spec["visibility"].(string)
-		if u := validate.Unnamed(schema, visibility, params, validate.PlatformParameters(blueprint, spec)); len(u) > 0 {
+		if u := validate.Unnamed(schema, params, validate.PlatformParameters(blueprint, spec)); len(u) > 0 {
 			t.Errorf("%s writes parameters of %s that nothing names: %v", writer, blueprint, u)
 		}
 	}

@@ -22,6 +22,8 @@ type Answer = { status: number; body?: unknown } | 'no answer';
 let organizations: Answer | Promise<Answer>;
 let members: Answer | Promise<Answer>;
 let invitation: Answer | Promise<Answer>;
+let removal: Answer | Promise<Answer>;
+let confirmed: string[];
 let calls: Array<{ call: string; body?: unknown }>;
 let page: ReturnType<typeof mount>;
 
@@ -68,11 +70,15 @@ beforeEach(() => {
   organizations = { status: 200, body: [ORG] };
   members = { status: 200, body: [OWNER] };
   invitation = { status: 201, body: person('m-2', NEW, 'viewer') };
+  removal = { status: 200, body: { status: 'removed' } };
+  confirmed = [];
+  vi.stubGlobal('confirm', (question: string) => confirmed.push(question) > 0);
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'https://x').pathname;
     const method = init?.method ?? 'GET';
     calls.push({ call: `${method} ${path}`, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     const answer = await (method === 'POST' ? invitation
+      : method === 'DELETE' ? removal
       : path === '/api/auth/me' ? { status: 200, body: { user: USER } }
       : path === '/api/organizations' ? organizations
       : path === MEMBERS ? members
@@ -97,9 +103,9 @@ afterEach(() => {
 });
 
 describe('the page', () => {
-  it('says that an invitation is not yet a sign-in to the applications', async () => {
+  it('says what an invitation gives and what a removal takes', async () => {
     await open();
-    expect(text()).toContain('An invitation here does not yet give a sign-in to the applications of the Organization');
+    expect(text()).toContain('A person you invite signs in to this console and to the applications of the Organization with the invited e-mail address. Removing the person here takes both away.');
   });
 });
 
@@ -177,6 +183,8 @@ describe('an invitation', () => {
     ['already a member', { status: 409, body: { error: 'words of the server' } }, `${NEW} is already a member of this Organization.`, 1],
     ['the address is not valid', { status: 400, body: { error: 'words of the server' } }, `The mail address ${NEW} was not accepted. Please check it and try again.`, 1],
     ['the limit of the plan', { status: 409, body: { upgrade_suggestion: 'm' } }, 'Your plan does not include more members. Please upgrade the plan to invite more people.', 1],
+    ['the record refuses the person', { status: 409, body: { code: 'refused-by-the-record', error: 'This person already has access.' } }, 'This person already has access.', 1],
+    ['the record was not reached', { status: 502, body: { code: 'invitation-incomplete', error: 'words of the server' } }, `${NEW} is on the list, but cannot sign in to the applications yet. Please remove the person below and send the invitation again.`, 2],
     ['refused', { status: 403, body: { error: 'words of the server' } }, 'Only the owner or an admin of this Organization can invite people.', 1],
     ['the service failed', { status: 500, body: { error: 'words of the server' } }, 'The invitation failed. Please look at the members below before you try again.', 2],
     ['the gateway got no answer', { status: 502, body: 'words of the server' }, UNCLEAR, 2],
@@ -229,5 +237,73 @@ describe('an invitation', () => {
     await open();
     expect(field<HTMLInputElement>('Mail address')?.type).toBe('email');
     expect(field('Role')?.tagName).toBe('SELECT');
+  });
+});
+
+describe('a removal', () => {
+  const VIEWER = person('m-2', NEW, 'viewer');
+  const removeButtons = () => [...document.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove"]')];
+  const remove = async () => {
+    removeButtons()[0].click();
+    await settle();
+  };
+
+  it('names the row of the person, is asked about first and takes the person off the list', async () => {
+    members = { status: 200, body: [OWNER, VIEWER] };
+    await open();
+    expect(removeButtons().map((b) => b.getAttribute('aria-label'))).toEqual([`Remove ${NEW}`]);
+    await remove();
+    expect(confirmed).toEqual([`Remove ${NEW} from this Organization? The person can then no longer sign in to it or to its applications.`]);
+    expect(calls.filter((c) => c.call.startsWith('DELETE'))).toEqual([{ call: `DELETE ${MEMBERS}/m-2`, body: undefined }]);
+    expect(list()).not.toContain(NEW);
+    expect(list()).toContain('owner@one.example');
+    expect(statuses()).toContain(`${NEW} is no longer in your team.`);
+  });
+
+  it('that is not confirmed sends nothing', async () => {
+    members = { status: 200, body: [OWNER, VIEWER] };
+    vi.stubGlobal('confirm', () => false);
+    await open();
+    await remove();
+    expect(calls.filter((c) => c.call.startsWith('DELETE'))).toEqual([]);
+    expect(list()).toContain(NEW);
+  });
+
+  it('is sent once, also after a second click', async () => {
+    members = { status: 200, body: [OWNER, VIEWER] };
+    const sent = later();
+    removal = sent.answer;
+    await open();
+    await remove();
+    await remove();
+    expect(text()).toContain('Removing…');
+    expect(made(`DELETE ${MEMBERS}/m-2`)).toHaveLength(1);
+    sent.give({ status: 200, body: { status: 'removed' } });
+    await settle();
+    expect(list()).not.toContain(NEW);
+  });
+
+  it('is offered for a member without an address, in words, and never for an owner', async () => {
+    members = { status: 200, body: [OWNER, person('m-3', '', 'member')] };
+    await open();
+    expect(removeButtons().map((b) => b.getAttribute('aria-label'))).toEqual(['Remove the member without a mail address']);
+  });
+
+  it.each<[string, Answer, string]>([
+    ['another change runs', { status: 503, body: { code: 'organization-busy' } }, 'Another change of this Organization is still running. Please wait a moment and try again.'],
+    ['the record was not reached', { status: 502, body: { error: 'words of the server' } }, `It is not certain that ${NEW} was removed. Please look at the members below and remove the person again.`],
+    ['no answer', 'no answer', `It is not certain that ${NEW} was removed. Please look at the members below and remove the person again.`],
+    ['the record refuses', { status: 409, body: { code: 'refused-by-the-record', error: 'This person is an owner.' } }, 'This person is an owner.'],
+    ['not allowed', { status: 403, body: { error: 'words of the server' } }, 'Only the owner or an admin of this Organization can remove people, and an owner cannot be removed.'],
+    ['already gone', { status: 404, body: { error: 'words of the server' } }, `${NEW} is no longer a member of this Organization.`],
+  ])('%s: its sentence is announced and the list is read again', async (_, answer, sentence) => {
+    members = { status: 200, body: [OWNER, VIEWER] };
+    removal = answer;
+    await open();
+    await remove();
+    expect(alerts()).toEqual([sentence]);
+    expect(text()).not.toMatch(/words of the server|no longer in your team/);
+    expect(list()).toContain(NEW);
+    expect(made(`GET ${MEMBERS}`)).toHaveLength(2);
   });
 });

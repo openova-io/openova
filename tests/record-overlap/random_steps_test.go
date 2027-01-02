@@ -234,18 +234,26 @@ func randomStep(r *rand.Rand) (string, func(ctx context.Context, s *side) string
 		user := fmt.Sprintf("user-%d", runIdx)
 		return "members " + user, func(ctx context.Context, s *side) string {
 			role, err := s.o.GetMemberRole(ctx, s.id, user)
-			if rec, _ := s.o.GetTenant(ctx, s.id); rec == nil {
-				return "gone"
-			}
 			if role == "" {
 				return role + nameOf(err) + nameOf(s.o.AddMember(ctx, &store.Member{TenantID: s.id, UserID: user, Role: "viewer", Email: user + "@example.com"}))
 			}
-			return role + nameOf(s.o.RemoveMember(ctx, s.id, user, func(string) error {
-				if fail {
-					return errRefused
-				}
-				return nil
-			}))
+			m := s.member(ctx, func(m store.Member) bool { return m.UserID == user })
+			if fail {
+				return role + nameOf(s.o.SetMemberRole(ctx, s.id, m.ID, m.Email, "admin"))
+			}
+			return role + nameOf(s.o.RemoveMemberByID(ctx, s.id, m.ID))
+		}
+	case 20:
+		user := fmt.Sprintf("user-%d", runIdx)
+		return "invitation " + user, func(ctx context.Context, s *side) string {
+			m := s.member(ctx, func(m store.Member) bool { return m.UserID == "" })
+			switch {
+			case m.ID == "":
+				return "invite " + nameOf(s.o.AddMember(ctx, &store.Member{TenantID: s.id, Role: "member", Email: "invited@example.com"}))
+			case fail:
+				return "withdraw " + nameOf(s.o.RemoveMemberByID(ctx, s.id, m.ID))
+			}
+			return "bind " + nameOf(s.o.BindInvitation(ctx, s.id, m.ID, user))
 		}
 	case 19:
 		return "all members", func(ctx context.Context, s *side) string {
@@ -269,6 +277,15 @@ func randomStep(r *rand.Rand) (string, func(ctx context.Context, s *side) string
 		}})
 		return say(s, o, err)
 	}
+}
+
+// member is the first member row that is, the empty one for none.
+func (s *side) member(ctx context.Context, is func(store.Member) bool) store.Member {
+	all, err := s.o.ListMembers(ctx, s.id)
+	if i := slices.IndexFunc(all, is); err == nil && i >= 0 {
+		return all[i]
+	}
+	return store.Member{}
 }
 
 func (s *side) state(ctx context.Context, t *testing.T) string {

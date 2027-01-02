@@ -13,6 +13,68 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      clusterAutoscalerHcloud:
+        type: object
+        properties:
+          workerCloudInit:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              k3sVersion:
+                type: string
+              localRegistryHost:
+                type: string
+              sovereignConsume:
+                type: string
+              registryProxyProjectsJson:
+                type: string
+              originRegistryScheme:
+                type: string
+              originRegistryHost:
+                type: string
+              registryPathNodeArtifacts:
+                type: string
+              originProxyEndpointsJson:
+                type: string
+          cloudInit:
+            type: string
+      cluster-autoscaler:
+        type: object
+        properties:
+          autoscalingGroups:
+            type: array
+            items:
+              type: object
+              properties:
+                name:
+                  type: string
+                instanceType:
+                  type: string
+                region:
+                  type: string
+                minSize:
+                  type: integer
+                maxSize:
+                  type: integer
+          extraEnv:
+            type: object
+            properties:
+              HCLOUD_NETWORK:
+                type: string
+              HCLOUD_FIREWALL:
+                type: string
+              HCLOUD_SSH_KEY:
+                type: string
   placementSchema:
     modes: [single-region]
     default: single-region

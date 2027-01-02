@@ -943,7 +943,7 @@ Where it is read: a sovereign-admin sees the sentence on the Organization's page
 | `RealmFailed` with "is not this Organization's" or "was made by another administrator" | A realm or a `<org>-broker` client of that name exists that the controller did not make | It is left as it is on purpose. Find out whose it is, then remove or rename it |
 | Hop 2 returns 200 with an HTML login form | The realm's browser flow is not the controller's | Same condition; the next pass binds the flow again |
 | Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | The secret of the client `<org>-broker` and the one the identity provider holds differ | The next pass writes the identity provider again from the client |
-| After the PIN the person gets Keycloak's error page in the realm of the Organization | The person is not in `spec.owners` of the Organization. An invitation on the console's Team page is not that list | Add the person to `spec.owners`; the account follows within seconds |
+| After the PIN the person gets Keycloak's error page in the realm of the Organization | The person is not in `spec.owners` of the Organization. An invitation on the console's Team page writes that list; a person invited before it did is only on the page | Invite the person again on the Team page (the row takes the chosen role); the account follows within seconds |
 | id_token has no `groups` claim → app authz fails | The application's client was registered without the scope `groups` | Correct the application's registration (`sso.openova.io/app-registration`); the realm has the scope |
 | The Organization is not Ready, reason `KeycloakGroupMembersFailed`, "has not proven that it owns the mailbox" with an address | An account of the `sovereign` realm carries the address of an owner, but the address was never verified. It may be another person's account, so it gets no access | A sovereign-admin opens the account in the realm `sovereign` and finds out whose it is. Give the account its own address back, or remove it; the owner then gets a new account and signs in with the code sent to the mailbox. Do not tick "Email verified" without proof that the account is the owner's. Until it is settled this owner has no account in the Organization's realm either; nobody else waits for it: other owners get their access and people who left lose theirs |
 | `RealmFailed` with "an account that an application of the Organization made already holds this address" | An application of the Organization registered a customer in the realm under the address of an owner. The controller switches that account off, removes its link to the Sovereign's sign-in (`sovereign-broker`) and ends its sessions, the offline ones too, so that the owner does not land in it and nothing of it opens anything. It does so at every pass, also when somebody else switched the account off. It neither takes the account over nor removes it. Its holder cannot sign in until the Organization acts; a customer who becomes an owner waits for the Organization in the same way | See "An account that holds an owner's address" below. The owner's account follows at the pass after it is settled |
@@ -2694,6 +2694,15 @@ The console form is generated from `configSchema` — never hand-written. JSON S
 
 The form shows what a customer sets, and nothing else. Give each such setting a `title`, a `default` equal to the chart's value and its limits; the form writes the limits of a number under the field, and a `pattern` needs a `description` that says in words what it allows, because the refusal of the order repeats it. A setting that the platform fills carries `x-catalyst-ui-hint: hidden`: the form leaves it out, and the API still checks it. The API refuses a value beyond a limit with a sentence made of the title, the limit and the value (`core/controllers/pkg/validate`), so the form is a help and never the boundary.
 
+The schema names every setting an installer may use. A setting it does not name is refused by its name, in the console and over Git alike, and a Blueprint without a schema offers none. An object that takes names of the installer's own choice, such as labels, says so and says why; the guard `blueprint-settings` is red for an object that leaves the question open:
+
+```yaml
+podLabels:
+  type: object
+  additionalProperties: {type: string}
+  x-catalyst-open-keys: "labels are the installer's own"
+```
+
 An agent whose token is limited to a project (`docs/contracts/model-contract.md` section 2.4) sets the number of instances: an integer that this schema declares under `properties` with the name `replicas` or `instances`. Any other parameter, of whatever type, opens to it with the extension key on that very property:
 
 ```yaml
@@ -3764,6 +3773,27 @@ First read the condition's message: it names the step and what it waits for. To 
 
 **A region is lost during the upgrade.** A surviving region that still runs the earlier version does not promote a group that carries the mark, also when the policy allows it. Upgrade Continuum in the surviving region: it then reads the lease branch and acts by the group's policy. Do not delete the mark for this while any region runs the newer version.
 
+**A lost region answers again while the group moves away from it.** Nothing is to be done by hand. An Application whose database is not promoted yet moves on as in a planned move: Continuum demotes the database in the returned region and promotes the new one with that demotion's token. `status.transition.lossMode` is then false. The step waits until Flux in the returned region has applied the region file; the condition's message says "answers again" and names the region. If it waits longer than the phase timeout, read that region's Flux first.
+
+A region counts as lost only when it has been silent for the whole of `regionLossSeconds` without a break, measured again at each promotion. One missed answer after its return is no loss, and a region that answers once and falls silent again is waited for from the start. When Continuum itself restarts during such a move, it counts from its own start: the next promotion without a token comes at most `regionLossSeconds` later. That is on purpose. Waiting costs time; a promotion too early costs what the other region has written.
+
+Some messages of a move are about a region that answers. None of them needs a commit by hand; where Continuum waits, a commit would not be applied there either.
+
+- *"region ... has not applied primary=..."* Flux in that region is late or stands still. Continuum changes the primary in a region's file again only after the change before has arrived there. Read Flux in that region.
+- *"does not show whether it runs as a primary"* or *"does not show whether it promoted"*. The region's database cluster reports no instance, or could not be read. Nobody is promoted on that. Bring its Pods back, or read why the region's API refuses the read. If the region falls silent instead, it is judged by `regionLossSeconds` as above.
+- *"answers again and is demoted in ..."* the other region was given the right to go on alone and did not use it. Continuum waits until `regionLossSeconds` have passed since then, gives the right back and demotes the last writer.
+- *"promote with the token of the newest demotion"* is a commit, no wait: the last writer was demoted once more after the new primary was named, and Continuum replaced the token by itself.
+- *"its demotion token is outdated: follow that region again ..."* is a commit, no wait: as above, but that last demotion ended without a token. Continuum takes the name back and demotes the last writer once more.
+
+Three limits remain, and in each of them writes of the returned region can be lost:
+
+1. *The promotion is already committed.* A promotion committed while the region was lost stands, also when the region answers before Flux has applied that commit. The database in the returned region becomes a replica, and writes that region had not sent before the loss are not in the new primary.
+2. *The returned region accepts writes until its own Flux applies its region file.* Nothing stops its old primary before that. What users write there in that time is lost for each Application whose database was already promoted in the other region. For an Application that was not promoted yet nothing is lost: its database is demoted first, and the new primary waits for its last write.
+
+3. *The write of the promotion was already sent.* Continuum asks a silent region once more right before it writes a promotion, with a token or without one, and writes nothing when it answers. A request that has left Continuum cannot be called back: where the Git server completes it late, and the region answers meanwhile, the promotion stands as in the first limit.
+
+To keep the time of the second limit short, read Flux in the returned region first: `flux get kustomizations -A` there shows whether it has applied the newest commit.
+
 **Blocked, "region files disagree on the primary".** Continuum promotes nothing, because the files do not say where the writer is; the message names the recorded move that does not explain them. One cause is a lease branch put back to an older state. What ends it is one commit that names the right region. The wrong region is promoted without a demotion token, and writes are lost, so read the databases first, not the files and not the console.
 
 *Read.* In every region of the placement, with that region's own access, for the database of each Application of the group:
@@ -3791,7 +3821,7 @@ A database is the running primary when `status.instancesReportedState.<pod>.isPr
 
 If the group is `TransitionFailed` after case 1 and the message still speaks of the recorded move, Continuum could not read the running primary at that moment. Read the databases again. When the named region is still the only one that runs a primary, delete the group's lease file `continuum/transitions/<group>.yaml` on the branch that holds it: `continuum-leases`, or `main` when the file there names no `moved-to-continuum-leases`. Never delete it while the region files disagree.
 
-**Do not leave the upgrade half done.** While one region still runs the earlier version and the lease on `main` is not yet marked, that region follows an outdated record as it always did, and the protection above does not hold. Upgrade Continuum in every region of the Sovereign in one go, and start no move of a Primary in between.
+**Do not leave the upgrade half done.** While one region still runs the earlier version and the lease on `main` is not yet marked, that region follows an outdated record as it always did, and the protection above does not hold. Upgrade Continuum in every region of the Sovereign in one go, and start no move of a Primary in between. The same holds for each later version: no planned move during a rolling upgrade of the controller. An earlier and a newer Continuum that act in turns on one move follow different rules for its tokens, and the earlier one does not keep what the newer one recorded about the last writer.
 
 Required pattern: lease-based failover with cloud-witness. DMZ data plane over public IPs with WireGuard encryption (never RFC1918 tunnels depending on cloud-provider VPC peering).
 

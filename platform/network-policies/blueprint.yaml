@@ -20,6 +20,50 @@ spec:
   configSchema:
     type: object
     properties:
+      registryHost:
+        type: string
+      sovereignFQDN:
+        type: string
+      parentNotifyURL:
+        type: string
+      originRegistry:
+        type: string
+      releaseKit:
+        type: string
+      cloudAPIDomain:
+        type: string
+      dragonflyUpstreamRegistry:
+        type:
+        - 'null'
+        - string
+      providerAPICIDRs:
+        type: array
+        items:
+          type: string
+      parentDomains:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            role:
+              type: string
+      meshPeers:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            port:
+              type: integer
+            ips:
+              type: array
+              items:
+                type: string
+      objectStorageEndpoint:
+        type: string
       enabled:
         type: boolean
         default: true

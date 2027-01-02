@@ -50,6 +50,30 @@ var openToAViewer = map[string]string{
 	"POST /api/v1/sovereigns/{id}/access/sessions/{namespace}/{name}/findings/{findingId}/disposition": "a person answers a finding; the handler decides who",
 }
 
+// acmeConsole is the console host of the Organization acme.
+const acmeConsole = "console.acme.otech.example"
+
+// acmeDeps are the dependencies of a router that knows the Organization acme,
+// whose record lists owners.
+func acmeDeps(owners ...any) routeDeps {
+	index := handler.NewTenantIndex()
+	index.Replace([]store.TenantRegistration{
+		{Host: acmeConsole, TenantID: "id-acme", TenantKind: store.TenantKindOrg},
+		{Host: "console.otech.example", TenantID: "id-otech", TenantKind: store.TenantKindOTECH},
+	})
+	acme := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "orgs.openova.io/v1", "kind": "Organization",
+		"metadata": map[string]any{"name": "acme"},
+		"spec":     map[string]any{"owners": owners},
+	}}
+	d := goldenDeps()
+	d.h = handler.New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d.h.SetTenantIndex(index)
+	d.h.SetSovereignDepsFactory(handler.SovereignDepsWith(dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(), map[schema.GroupVersionResource]string{orgroster.Resource: "OrganizationList"}, acme)))
+	return d
+}
+
 // TestMutatingRoutesRefuseWithoutAuthority calls every mutating route of
 // catalyst-api in contract C9 as (1) a signed-in stranger on an Organization's
 // console host and (2) a viewer on the Sovereign's own host, which is what any
@@ -72,22 +96,7 @@ func TestMutatingRoutesRefuseWithoutAuthority(t *testing.T) {
 		t.Fatalf("parse %s: %v", contractPath, err)
 	}
 
-	index := handler.NewTenantIndex()
-	index.Replace([]store.TenantRegistration{
-		{Host: "console.acme.otech.example", TenantID: "id-acme", TenantKind: store.TenantKindOrg},
-		{Host: "console.otech.example", TenantID: "id-otech", TenantKind: store.TenantKindOTECH},
-	})
-	acme := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "orgs.openova.io/v1", "kind": "Organization",
-		"metadata": map[string]any{"name": "acme"},
-		"spec":     map[string]any{"owners": []any{map[string]any{"email": "owner@acme.example", "role": "owner"}}},
-	}}
-	d := goldenDeps()
-	d.h = handler.New(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	d.h.SetTenantIndex(index)
-	d.h.SetSovereignDepsFactory(handler.SovereignDepsWith(dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
-		runtime.NewScheme(), map[schema.GroupVersionResource]string{orgroster.Resource: "OrganizationList"}, acme)))
-	router := buildRouter(d)
+	router := buildRouter(acmeDeps(map[string]any{"email": "owner@acme.example", "role": "owner"}))
 
 	param := regexp.MustCompile(`\{[^}]+\}`)
 	call := func(method, path, host string, claims *auth.Claims) int {

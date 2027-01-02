@@ -14,6 +14,32 @@ spec:
   owner:
     team: platform
     contact: platform@openova.io
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      kured:
+        type: object
+        properties:
+          configuration:
+            type: object
+            properties:
+              startTime:
+                type: string
+              endTime:
+                type: string
+              timeZone:
+                type: string
+      nodePatchConfig:
+        type: object
+        properties:
+          image:
+            type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
   placementSchema:
     modes: [single-region, active-active]
     default: active-active           # runs on every node of every region's cluster

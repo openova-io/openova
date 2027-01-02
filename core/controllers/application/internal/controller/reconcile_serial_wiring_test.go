@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
@@ -24,15 +25,27 @@ import (
 
 // wiringCache is the manager's cache in the wiring test: fake informers the
 // test drives, list reads answered by an indexed fake client, and a record of
-// the indexes SetupWithManager registers and of the sources that finished
-// starting (a source calls WaitForCacheSync right after it adds its handler).
+// the indexes SetupWithManager registers and of the handlers its sources added.
 type wiringCache struct {
 	*informertest.FakeInformers
 	reader client.Reader
 
-	mu      sync.Mutex
-	indexes []string
-	synced  int
+	mu       sync.Mutex
+	indexes  []string
+	handlers int
+}
+
+// countedInformer adds the handlers of sources that start side by side one by one.
+type countedInformer struct {
+	*controllertest.FakeInformer
+	of *wiringCache
+}
+
+func (i countedInformer) AddEventHandler(h toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
+	i.of.mu.Lock()
+	defer i.of.mu.Unlock()
+	i.of.handlers++
+	return i.FakeInformer.AddEventHandler(h)
 }
 
 func (c *wiringCache) IndexField(_ context.Context, obj client.Object, field string, _ client.IndexerFunc) error {
@@ -46,17 +59,17 @@ func (c *wiringCache) List(ctx context.Context, list client.ObjectList, opts ...
 	return c.reader.List(ctx, list, opts...)
 }
 
-func (c *wiringCache) WaitForCacheSync(context.Context) bool {
+func (c *wiringCache) GetInformer(ctx context.Context, obj client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.synced++
-	return true
+	i, err := c.FakeInformerFor(ctx, obj)
+	return countedInformer{i, c}, err
 }
 
 func (c *wiringCache) sources() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.synced
+	return c.handlers
 }
 
 // passes is the keys the run loop read, in order (one GET per pass start).
@@ -135,9 +148,9 @@ func TestSetupWithManager_WiresEveryWatch(t *testing.T) {
 		}
 	}()
 	deadline := time.Now().Add(10 * time.Second)
-	for wc.sources() < len(kinds) {
+	for wc.sources() < len(kinds)+1 { // the recorder of the Blueprints' settings has one of its own
 		if time.Now().After(deadline) {
-			t.Fatalf("%d of %d sources started", wc.sources(), len(kinds))
+			t.Fatalf("%d of %d sources started", wc.sources(), len(kinds)+1)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

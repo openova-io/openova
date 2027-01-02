@@ -31,6 +31,74 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      objectStorage:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          useExistingSecret:
+            type: boolean
+          credentialsSecretName:
+            type: string
+          s3:
+            type: object
+            properties:
+              accessKey:
+                type: string
+              secretKey:
+                type: string
+      velero:
+        type: object
+        properties:
+          backupsEnabled:
+            type: boolean
+          credentials:
+            type: object
+            properties:
+              useSecret:
+                type: boolean
+              existingSecret:
+                type: string
+          configuration:
+            type: object
+            properties:
+              backupStorageLocation:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                    provider:
+                      type: string
+                    bucket:
+                      type: string
+                    default:
+                      type: boolean
+                    accessMode:
+                      type: string
+                    credential:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        key:
+                          type: string
+                    config:
+                      type: object
+                      properties:
+                        region:
+                          type: string
+                        s3Url:
+                          type: string
+                        s3ForcePathStyle:
+                          type: string
+                        checksumAlgorithm:
+                          type: string
   placementSchema:
     modes: [single-region]
     default: single-region

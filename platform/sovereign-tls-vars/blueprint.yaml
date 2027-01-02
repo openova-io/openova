@@ -19,6 +19,38 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          sovereignFQDN:
+            type: string
+      parentZones:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            role:
+              type: string
+      consoleGateway:
+        type: object
+        properties:
+          httpsPort:
+            type: integer
+          httpPort:
+            type: integer
+      sharedGateway:
+        type: object
+        properties:
+          httpsPort:
+            type: integer
+          httpPort:
+            type: integer
   placementSchema:
     modes: [single-region, active-active]
     default: active-active           # runs on every region's control plane, like bp-cilium

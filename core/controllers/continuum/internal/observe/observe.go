@@ -189,20 +189,20 @@ func targetNamespace(hr *unstructured.Unstructured) string {
 
 // releases finds the member's HelmReleases in this region. An empty result
 // carries the reason.
-func (o *Observer) releases(ctx context.Context, t Target) ([]unstructured.Unstructured, string) {
+func (o *Observer) releases(ctx context.Context, t Target) (found []unstructured.Unstructured, why string, unread bool) {
 	var hrs []unstructured.Unstructured
 	if t.HelmRelease != "" {
 		ns, name, _ := strings.Cut(t.HelmRelease, "/")
 		hr, err := o.Dyn.Resource(HelmReleaseGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			return nil, fmt.Sprintf("HelmRelease %s: %v", t.HelmRelease, err)
+			return nil, fmt.Sprintf("HelmRelease %s: %v", t.HelmRelease, err), !apierrors.IsNotFound(err)
 		}
-		return append(hrs, *hr), ""
+		return append(hrs, *hr), "", false
 	}
 	sel := fmt.Sprintf("%s=%s,%s=%s", LabelApp, t.App, LabelRegion, o.Region)
 	l, err := o.Dyn.Resource(HelmReleaseGVR).Namespace("").List(ctx, metav1.ListOptions{LabelSelector: sel})
 	if err != nil {
-		return nil, "list HelmReleases: " + err.Error()
+		return nil, "list HelmReleases: " + err.Error(), true
 	}
 	for _, hr := range l.Items {
 		if hr.GetNamespace() == t.Namespace || targetNamespace(&hr) == t.Namespace {
@@ -211,9 +211,9 @@ func (o *Observer) releases(ctx context.Context, t Target) ([]unstructured.Unstr
 	}
 	sort.Slice(hrs, func(i, j int) bool { return hrs[i].GetName() < hrs[j].GetName() })
 	if len(hrs) == 0 {
-		return nil, "no HelmRelease labelled " + sel
+		return nil, "no HelmRelease labelled " + sel, false
 	}
-	return hrs, ""
+	return hrs, "", false
 }
 
 // ServingOf runs the functional probe (pkg/serving — the same one the
@@ -223,7 +223,7 @@ func (o *Observer) releases(ctx context.Context, t Target) ([]unstructured.Unstr
 // region that does not hold the Application still gets a Serving verdict: the
 // writer region's application-controller asks for it over /v1/serving.
 func (o *Observer) ServingOf(ctx context.Context, t Target, path string) serving.Verdict {
-	hrs, why := o.releases(ctx, t)
+	hrs, why, _ := o.releases(ctx, t)
 	if len(hrs) == 0 {
 		return serving.Verdict{Status: "Unknown", Reason: serving.ReasonServingProbeUnverifiable,
 			Message: "region " + o.Region + ": " + why}
@@ -250,9 +250,10 @@ func (o *Observer) ServingOf(ctx context.Context, t Target, path string) serving
 
 func (o *Observer) observeOne(ctx context.Context, t Target, reads *sync.WaitGroup) transition.MemberStatus {
 	ms := transition.MemberStatus{Serving: transition.Unknown}
-	hrs, why := o.releases(ctx, t)
+	hrs, why, unread := o.releases(ctx, t)
 	if len(hrs) == 0 {
 		ms.ReleaseMessage = why
+		ms.DB.Unread = t.Stateful && unread
 		return ms
 	}
 	ms.Observed = true
@@ -292,7 +293,10 @@ func (o *Observer) observeOne(ctx context.Context, t Target, reads *sync.WaitGro
 func (o *Observer) observeDB(ctx context.Context, hr *unstructured.Unstructured, reads *sync.WaitGroup) transition.DBStatus {
 	sel := "app.kubernetes.io/instance=" + releaseName(hr)
 	l, err := o.Dyn.Resource(CNPGClusterGVR).Namespace(targetNamespace(hr)).List(ctx, metav1.ListOptions{LabelSelector: sel})
-	if err != nil || len(l.Items) == 0 {
+	if err != nil {
+		return transition.DBStatus{Unread: !apierrors.IsNotFound(err)} // not found: no such kind, so no Cluster
+	}
+	if len(l.Items) == 0 {
 		return transition.DBStatus{}
 	}
 	items := l.Items

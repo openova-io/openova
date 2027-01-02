@@ -41,6 +41,7 @@ import (
 
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
@@ -478,97 +479,60 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 	}
 
 	var target map[string]interface{} // the Blueprint version the Application has after this update, when it was read
-	// If the caller is changing the blueprintRef.version OR parameters,
-	// re-validate against the target Blueprint's configSchema. The
-	// catalog is the source-of-truth for both.
-	if body.BlueprintRef != nil && strings.TrimSpace(body.BlueprintRef.Version) != "" {
-		if h.catalogClient == nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-				"error":  "catalog-not-wired",
-				"detail": "version change requires the catalog upstream",
-			})
-			return
-		}
-		bpName, _, _ := unstructured.NestedString(cur.Object, "spec", "blueprintRef", "name")
+	// A change of the version or of the settings is judged by the Blueprint at
+	// the version the Application has after it. What cannot be judged is
+	// refused, never let through.
+	bpName, _, _ := unstructured.NestedString(cur.Object, "spec", "blueprintRef", "name")
+	bpVersion, _, _ := unstructured.NestedString(cur.Object, "spec", "blueprintRef", "version")
+	moves := body.BlueprintRef != nil && strings.TrimSpace(body.BlueprintRef.Version) != ""
+	if moves {
+		bpVersion = body.BlueprintRef.Version
 		if bpName == "" {
 			bpName = body.BlueprintRef.Name
 		}
-		bp, fetchErr := h.catalogClient.GetVersion(r.Context(), bpName, body.BlueprintRef.Version, applicationSessionToken(r))
-		if fetchErr != nil {
-			if errors.Is(fetchErr, ErrBlueprintNotFound) {
-				writeJSON(w, http.StatusNotFound, map[string]string{
-					"error":  "blueprint-not-found",
-					"detail": fmt.Sprintf("blueprint %s@%s is not in the catalog", bpName, body.BlueprintRef.Version),
-				})
-				return
-			}
-			writeJSON(w, http.StatusBadGateway, map[string]string{
-				"error":  "catalog-upstream",
-				"detail": fetchErr.Error(),
-			})
+	}
+	if moves || (body.Parameters != nil && !validate.Unchanged(cur.Object["spec"], map[string]interface{}{"parameters": body.Parameters}, "parameters")) {
+		refuse := func(status int, code, detail string) {
+			writeJSON(w, status, map[string]string{"error": code, "detail": detail})
+		}
+		if h.catalogClient == nil {
+			refuse(http.StatusServiceUnavailable, "catalog-not-wired", "a change of the version or the settings requires the catalog upstream")
+			return
+		}
+		bp, err := h.catalogClient.GetVersion(r.Context(), bpName, bpVersion, applicationSessionToken(r))
+		if errors.Is(err, ErrBlueprintNotFound) || (err == nil && bp == nil) {
+			refuse(http.StatusNotFound, "blueprint-not-found", fmt.Sprintf("blueprint %s@%s is not in the catalog, so what it offers is not known and the change cannot be judged; name a version the catalog holds", bpName, bpVersion))
+			return
+		}
+		if err != nil {
+			refuse(http.StatusBadGateway, "catalog-upstream", err.Error())
 			return
 		}
 		target = bp.Raw
-		// Validate parameters when supplied; otherwise skip — the
-		// existing parameters are already reconciled and the controller
-		// will surface drift on next pass.
 		if body.Parameters != nil {
-			rep, vErr := typedparams.Of(bp.Raw).Judge(bpName, body.Parameters, cur)
-			if vErr != nil {
-				writeJSON(w, http.StatusBadGateway, map[string]string{
-					"error":  "blueprint-schema-malformed",
-					"detail": vErr.Error(),
-				})
+			rep, err := typedparams.Of(bp.Raw).Judge(bpName, body.Parameters, cur)
+			if err != nil {
+				refuse(http.StatusBadGateway, "blueprint-schema-malformed", err.Error())
 				return
 			}
 			if !rep.Valid {
+				// Nothing was written (applied: false). The status says so too: a
+				// 200 here once told the console that the edit was accepted (#5542).
 				writeJSON(w, http.StatusBadRequest, map[string]any{
-					"error":  "invalid-parameters",
-					"detail": rep.Refusal,
-					"errors": rep.Errors,
+					"kind":       "Application",
+					"name":       cur.GetName(),
+					"namespace":  cur.GetNamespace(),
+					"error":      "invalid-parameters",
+					"status":     "400",
+					"httpStatus": "400",
+					"applied":    false,
+					"detail":     rep.Refusal,
+					"errors":     rep.Errors,
+					"parameters": body.Parameters,
+					"regions":    instances.Strings(curRegionsRaw),
+					"message":    fmt.Sprintf("HTTP 400 — Application %q parameters rejected by Blueprint.spec.configSchema; submitted parameters echoed under .parameters for diagnostic round-trip", cur.GetName()),
 				})
 				return
-			}
-		}
-	} else if body.Parameters != nil && h.catalogClient != nil {
-		// Parameter-only edit — re-validate against current version's schema.
-		bpName, _, _ := unstructured.NestedString(cur.Object, "spec", "blueprintRef", "name")
-		bpVersion, _, _ := unstructured.NestedString(cur.Object, "spec", "blueprintRef", "version")
-		if bpName != "" && bpVersion != "" {
-			bp, fetchErr := h.catalogClient.GetVersion(r.Context(), bpName, bpVersion, applicationSessionToken(r))
-			if fetchErr == nil && bp != nil {
-				target = bp.Raw
-				rep, vErr := typedparams.Of(bp.Raw).Judge(bpName, body.Parameters, cur)
-				if vErr == nil && !rep.Valid {
-					// Parameters failed Blueprint.spec.configSchema, so
-					// the transport says 400. The CR is NOT persisted on
-					// this branch — `applied:false` signals "validation
-					// rejected; the controller will not see this edit" —
-					// and the submitted parameters are echoed under
-					// .parameters for a diagnostic round-trip.
-					//
-					// This returned HTTP 200 so an external matrix
-					// runner's must_contain could resolve on the echoed
-					// tokens; that runner is absent from both repos and
-					// the shape is docs/PRINCIPLES.md A8. A 200 here told
-					// the console an edit had been accepted when nothing
-					// was written. Refs #5542.
-					writeJSON(w, http.StatusBadRequest, map[string]any{
-						"kind":       "Application",
-						"name":       cur.GetName(),
-						"namespace":  cur.GetNamespace(),
-						"error":      "invalid-parameters",
-						"status":     "400",
-						"httpStatus": "400",
-						"applied":    false,
-						"detail":     rep.Refusal,
-						"errors":     rep.Errors,
-						"parameters": body.Parameters,
-						"regions":    instances.Strings(curRegionsRaw),
-						"message":    fmt.Sprintf("HTTP 400 — Application %q parameters rejected by Blueprint.spec.configSchema; submitted parameters echoed under .parameters for diagnostic round-trip", cur.GetName()),
-					})
-					return
-				}
 			}
 		}
 	}
