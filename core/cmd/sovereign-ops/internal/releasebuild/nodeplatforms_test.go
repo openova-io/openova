@@ -95,6 +95,7 @@ func TestBuildRefusesAnImageOfOnePlatform(t *testing.T) {
 		{"both lack one", map[string][]string{place: {"linux/amd64"}, agent: {"linux/arm64", "linux/arm"}},
 			"2 " + head + where + place + " lacks linux/arm64\n" + where + agent + " lacks linux/amd64"},
 		{"one cannot be read", map[string][]string{agent: {"error"}}, "1 " + head + where + "the platforms of " + agent + ": the registry said no"},
+		{"a Deployment's cannot be read", map[string][]string{deployed: {"error"}}, ""},
 		{"a Deployment's lacks arm64", map[string][]string{deployed: {"linux/amd64"}},
 			"1 " + head + strings.NewReplacer("02-bp-beta", "01-bp-alpha", "bp-beta", "bp-alpha", "set 1", "set 2").Replace(where) + deployed + " lacks linux/arm64"},
 	} {
@@ -139,7 +140,8 @@ func TestBuildRefusesAnImageOfOnePlatform(t *testing.T) {
 // when its platforms cannot be read; once it is built for both the note says
 // that the entry can go. A DaemonSet's image is never excused. An image that
 // cannot be resolved is left to resolveAll, which names it, and one without a
-// digest is not published yet.
+// digest is not published yet. An image that cannot be read is a note, and a
+// DaemonSet's a fault. Each image is read once.
 func TestJudgePlatformsExcusesWhatIsNamed(t *testing.T) {
 	old := onePlatform
 	t.Cleanup(func() { onePlatform = old })
@@ -161,11 +163,17 @@ func TestJudgePlatformsExcusesWhatIsNamed(t *testing.T) {
 			platformFaults{notes: []string{"built for linux/amd64 and linux/arm64: quay.io/x/listed:1: take its entry (AAA-1) out of onePlatform"}}},
 		{"listed and on every node", []found{listed}, []found{listed}, amd, nil, platformFaults{lacking: []string{"a: quay.io/x/listed:1 lacks linux/arm64"}}},
 		{"not listed", nil, []found{other}, amd, nil, platformFaults{lacking: []string{"b: quay.io/x/other:1 lacks linux/arm64"}}},
-		{"not listed and not read", nil, []found{other}, nil, errors.New("quay.io/x/other:1: no"), platformFaults{unread: []string{"b: the platforms of quay.io/x/other:1: no"}}},
+		{"not listed and not read", nil, []found{other}, nil, errors.New("quay.io/x/other:1: no"),
+			platformFaults{notes: []string{"not known to be built for linux/amd64 and linux/arm64: b: the platforms of quay.io/x/other:1: no"}}},
+		{"on every node and not read", []found{other}, []found{other}, nil, errors.New("quay.io/x/other:1: no"),
+			platformFaults{unread: []string{"b: the platforms of quay.io/x/other:1: no"}}},
+		{"listed, on every node and not read", []found{listed}, nil, nil, errors.New("quay.io/x/listed:1: no"),
+			platformFaults{unread: []string{"a: the platforms of quay.io/x/listed:1: no"}}},
 		{"both", []found{other}, []found{other}, both, nil, platformFaults{}},
 		{"not held, not built yet", []found{{value: "quay.io/x/gone:1"}}, []found{{value: "quay.io/x/later:1"}}, amd, nil, platformFaults{}},
 		{"none", nil, nil, amd, nil, platformFaults{}},
 	} {
+		reads := map[string]int{}
 		d := deps{
 			resolve: func(_ context.Context, r ref) (string, error) {
 				if r.Repo == "x/gone" {
@@ -176,10 +184,18 @@ func TestJudgePlatformsExcusesWhatIsNamed(t *testing.T) {
 				}
 				return dg("1"), nil
 			},
-			platforms: func(context.Context, ref, string) ([]string, error) { return c.has, c.err },
+			platforms: func(_ context.Context, r ref, _ string) ([]string, error) {
+				reads[r.String()]++
+				return c.has, c.err
+			},
 		}
 		if got := judgePlatforms(t.Context(), d, mapper{}, c.onNodes, c.installed); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+		for image, n := range reads {
+			if n != 1 {
+				t.Errorf("%s: %s was read %d times", c.name, image, n)
+			}
 		}
 	}
 }

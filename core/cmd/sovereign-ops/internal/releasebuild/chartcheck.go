@@ -30,14 +30,15 @@ const chartUsage = "usage: release-chart --tree <folder> --chart <chart folder> 
 //
 // An image of a chart that a slot installs runs on every machine of
 // nodePlatforms, as release-build judges it. Platforms that the registry does
-// not tell are named and pass here: release-build alone stops on them.
+// not tell are named and pass here: release-build alone stops on them, for an
+// image of a DaemonSet.
 //
 // An image no registry holds is a problem, as it is for release-build. With
 // --base, which the check of a pull request alone gives, an image that the
 // change since that commit raises to a new version and that a workflow of the
 // tree builds after the merge is named and passes (raised.go).
 func ChartCheck(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
-	return chartCheck(ctx, args, stderr, deps{resolve: newResolver().Resolve, render: helmTemplate("helm"), platforms: readPlatforms})
+	return chartCheck(ctx, args, stderr, deps{resolve: newResolver().Resolve, render: helmTemplate("helm"), platforms: readPlatforms()})
 }
 
 func chartCheck(ctx context.Context, args []string, stderr io.Writer, d deps) ([]string, error) {

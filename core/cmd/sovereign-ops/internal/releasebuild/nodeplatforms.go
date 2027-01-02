@@ -17,8 +17,10 @@ import (
 // image at its origin and refuses one that lacks a platform, so that it is
 // found at the cut and not on the node; release-chart does the same for the
 // chart of a pull request. An image of a DaemonSet runs on every node, and a
-// node without it never becomes Ready: nothing excuses it. Any other image may
-// stand in onePlatform until its row delivers it. The images of a Blueprint
+// node without it never becomes Ready: nothing excuses it, and one whose
+// platforms cannot be read stops the build too. Any other image may stand in
+// onePlatform until its row delivers it, and one whose platforms cannot be read
+// is a note: its registry missed an answer. The images of a Blueprint
 // that no slot installs are not judged: they come with what an Organization
 // installs, not with the kit.
 
@@ -136,17 +138,22 @@ type yamlRaw []byte
 
 func (r *yamlRaw) UnmarshalJSON(b []byte) error { *r = slices.Clone(b); return nil }
 
-// readPlatforms asks the origin of r for the platforms of its index.
-func readPlatforms(ctx context.Context, r ref, digest string) ([]string, error) {
-	got, err := closure.Platforms(ctx, imageorigin.Endpoint(r.Host), r.Repo, digest, imageorigin.DockerLogins()[r.Host])
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", r, err)
+// readPlatforms returns what asks the origin of an image for the platforms of
+// its index, for one run.
+func readPlatforms() func(context.Context, ref, string) ([]string, error) {
+	x, logins := closure.NewIndexReader(), imageorigin.DockerLogins()
+	return func(ctx context.Context, r ref, digest string) ([]string, error) {
+		got, err := x.Platforms(ctx, imageorigin.Endpoint(r.Host), r.Repo, digest, logins[r.Host])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r, err)
+		}
+		return got, nil
 	}
-	return got, nil
 }
 
 // platformFaults are the findings of judgePlatforms: the images that lack a
-// platform, those whose platforms cannot be read, and what onePlatform names.
+// platform, those of a DaemonSet whose platforms cannot be read, and the notes:
+// what onePlatform names, and every other image that cannot be read.
 type platformFaults struct{ lacking, unread, notes []string }
 
 // judgePlatforms judges each image of onNodes and of installed once. Only an
@@ -182,6 +189,8 @@ func judgePlatforms(ctx context.Context, d deps, m mapper, onNodes, installed []
 		case err == nil && len(lacks) == 0:
 		case listed.row != "":
 			out.notes = append(out.notes, fmt.Sprintf("not built for %s: %s: %s (%s)", both, r, listed.reason, listed.row))
+		case err != nil && i >= len(onNodes):
+			out.notes = append(out.notes, "not known to be built for "+both+": "+f.where+": the platforms of "+err.Error())
 		case err != nil:
 			out.unread = append(out.unread, f.where+": the platforms of "+err.Error())
 		case len(got) == 0:

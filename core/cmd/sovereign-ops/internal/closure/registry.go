@@ -145,7 +145,8 @@ func (r *registry) String() string { return r.host }
 type statusError struct {
 	method, what string
 	code         int
-	said         string // the registry's own reason, "" when its answer has none
+	said         string        // the registry's own reason, "" when its answer has none
+	after        time.Duration // what its Retry-After asks to wait, 0 for none
 }
 
 func (e *statusError) Error() string {
@@ -177,14 +178,14 @@ func classified(e *statusError) error {
 // the registry rests for the time its Retry-After names (places.go).
 func (r *registry) refused(method, what string, resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-	err := classified(&statusError{method, what, resp.StatusCode, reason(b)})
+	after, given := time.Duration(0), resp.Header.Get("Retry-After")
+	if n, nerr := strconv.Atoi(given); nerr == nil {
+		after = time.Duration(min(n, 1<<20)) * time.Second
+	} else if t, terr := http.ParseTime(given); terr == nil {
+		after = time.Until(t)
+	}
+	err := classified(&statusError{method: method, what: what, code: resp.StatusCode, said: reason(b), after: after})
 	if resp.StatusCode == http.StatusTooManyRequests {
-		after, given := time.Duration(0), resp.Header.Get("Retry-After")
-		if n, nerr := strconv.Atoi(given); nerr == nil {
-			after = time.Duration(min(n, 1<<20)) * time.Second
-		} else if t, terr := http.ParseTime(given); terr == nil {
-			after = time.Until(t)
-		}
 		r.rest(after, err)
 	}
 	return err

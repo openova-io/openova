@@ -43,9 +43,11 @@
 // node artifacts. Each
 // reference is resolved to a digest at the registry it is published on, never
 // at a pull-through project of the parent (package imageorigin): one that
-// cannot be fails the build, and all such are named. An image that a DaemonSet of the
-// kit runs is built for linux/amd64 and linux/arm64, else it fails the build too
-// (nodeplatforms.go). An image of release.OnDemand
+// cannot be fails the build, and all such are named. Every image that the kit
+// installs is built for linux/amd64 and linux/arm64, else it fails the build too,
+// save those that nodeplatforms.go names with their reason; when its registry does
+// not tell, an image of a DaemonSet fails the build and any other is a note.
+// An image of release.OnDemand
 // is listed with its origin and size and is fetched there alone. An OpenTofu provider package is
 // asked for at the origin the cutover copies it from, by its listed digest, and
 // holds a zip for linux/amd64 and linux/arm64, or its pack's list says why not
@@ -133,7 +135,7 @@ const usage = "usage: release-build --commit <sha> --version <V> [--channel stab
 // Main runs release-build with the registries, helm and git of this machine.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	rs := newResolver()
-	return mainWith(ctx, args, stderr, deps{resolve: rs.Resolve, fetch: helmPull("helm"), render: helmTemplate("helm"), download: rs.Download, platforms: readPlatforms})
+	return mainWith(ctx, args, stderr, deps{resolve: rs.Resolve, fetch: helmPull("helm"), render: helmTemplate("helm"), download: rs.Download, platforms: readPlatforms()})
 }
 
 // mainWith parses the flags, extracts the commit and runs the build with d.
