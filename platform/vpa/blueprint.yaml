@@ -15,6 +15,9 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region

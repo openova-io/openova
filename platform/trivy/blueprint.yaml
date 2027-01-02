@@ -23,6 +23,20 @@ spec:
           clusters: [A]
           roles:
             A: singleton
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      trivy-operator:
+        type: object
+        properties:
+          trivy:
+            type: object
+            properties:
+              dbRegistry:
+                type: string
+              dbRepository:
+                type: string
   placementSchema:
     modes: [single-region]
     default: single-region

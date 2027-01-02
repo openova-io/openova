@@ -11,6 +11,86 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      closureCopy:
+        type: object
+        properties:
+          version:
+            type: string
+          candidate:
+            type: string
+          candidateKit:
+            type: string
+          proxyProjectsJSON:
+            type: string
+          xpkgPath:
+            type: string
+          capabilities:
+            type: string
+      tofuProviders:
+        type: object
+        properties:
+          localPath:
+            type: string
+      sovereign:
+        type: object
+        properties:
+          fqdn:
+            type: string
+          harborInternalURL:
+            type: string
+          harborPublicURL:
+            type: string
+          giteaInternalURL:
+            type: string
+          giteaPublicURL:
+            type: string
+      harbor:
+        type: object
+        properties:
+          adminSecretRef:
+            type: object
+            properties:
+              name:
+                type: string
+      egressTest:
+        type: object
+        properties:
+          enforceCIDRBlock:
+            type: boolean
+          allowIntraClusterCIDRs:
+            type: array
+            items:
+              type: string
+          localRegistryHostSubstr:
+            type: string
+      upstream:
+        type: object
+        properties:
+          harborProxyMirrorEndpoint:
+            type: string
+      trigger:
+        type: object
+        properties:
+          fireCutoverOnHandover:
+            type: boolean
+      secondaryRegions:
+        type: object
+        properties:
+          replicaRegion:
+            type: string
+          mirrorToSecondaryGitea:
+            type: boolean
+          prewarmSecondaryHarbor:
+            type: boolean
   manifests:
     chart: bp-self-sovereign-cutover
 

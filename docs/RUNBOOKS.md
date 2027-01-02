@@ -2419,6 +2419,7 @@ Whether the free quota is enough depends on the size of the installation. The cr
    Commit the result to the parent's own Git, which is not public.
 2. The key, as a named account: into the parent's secret store, with one more entry `installation` that holds the name of the document (`site-b`), and the account's name and entries under `catalystApi.cloudCredentials.clouds.huawei.accounts` (`products/catalyst/chart/values.yaml` says how). A creation then names the account in `cloudAccounts` and brings no key.
 3. Delete the file with the key.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
@@ -2530,6 +2531,15 @@ spec:
 The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
 
 The form shows what a customer sets, and nothing else. Give each such setting a `title`, a `default` equal to the chart's value and its limits; the form writes the limits of a number under the field, and a `pattern` needs a `description` that says in words what it allows, because the refusal of the order repeats it. A setting that the platform fills carries `x-catalyst-ui-hint: hidden`: the form leaves it out, and the API still checks it. The API refuses a value beyond a limit with a sentence made of the title, the limit and the value (`core/controllers/pkg/validate`), so the form is a help and never the boundary.
+
+The schema names every setting an installer may use. A setting it does not name is refused by its name, in the console and over Git alike, and a Blueprint without a schema offers none. An object that takes names of the installer's own choice, such as labels, says so and says why; the guard `blueprint-settings` is red for an object that leaves the question open:
+
+```yaml
+podLabels:
+  type: object
+  additionalProperties: {type: string}
+  x-catalyst-open-keys: "labels are the installer's own"
+```
 
 An agent whose token is limited to a project (`docs/contracts/model-contract.md` section 2.4) sets the number of instances: an integer that this schema declares under `properties` with the name `replicas` or `instances`. Any other parameter, of whatever type, opens to it with the extension key on that very property:
 

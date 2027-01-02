@@ -189,11 +189,11 @@ spec:
                     # #3370 — relaxed from '^[a-z]+-[a-z]+-[a-z]+-[a-z]+$'
                     # (4 letter-only labels): the old pattern rejected
                     # BOTH the instance-create default region key
-                    # ("primary") AND every real kom4dc region label
-                    # (me-east-215-a — digits), so no console-created
+                    # ("primary") AND every region label that holds a
+                    # digit, so no console-created
                     # Application CR could ever pass admission on a
                     # real apiserver. Same relax the Continuum CRD took
-                    # in #3195 G6 for the kom4dc digit codes.
+                    # in #3195 G6 for region codes with digits.
                     pattern: '^[a-z][a-z0-9-]{0,62}$'
                 parameters:
                   type: object
@@ -448,6 +448,15 @@ spec:
                     digest:
                       type: string
                       description: OCI artifact digest for reproducibility.
+                releasedSettings:
+                  type: array
+                  description: >-
+                    Digests of the parameters the application-controller
+                    released last, at the version installedBlueprint names.
+                    They tell a parameter that stands from one that was
+                    changed (ADR-0085).
+                  items:
+                    type: string
                 conditions:
                   type: array
                   items:

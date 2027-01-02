@@ -215,7 +215,8 @@ func TestNoPublishedParameterIsAnAddress(t *testing.T) {
 	for _, bp := range publishedAll(t) {
 		schema, _, _ := unstructured.NestedMap(bp.Object, "spec", "configSchema")
 		for _, at := range settable(schema, nil) {
-			if strings.Contains(at, "any value") || address.MatchString(at) {
+			// The first step of these is the name of an upstream chart.
+			if strings.Contains(at, "any value") || address.MatchString(strings.TrimPrefix(at, "stunner-gateway-operator.")) {
 				t.Errorf("%s: an agent may set %s", bp.GetName(), at)
 			}
 		}

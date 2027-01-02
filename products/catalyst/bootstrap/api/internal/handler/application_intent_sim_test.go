@@ -333,15 +333,19 @@ func TestApplicationUpdateChecksTheParametersAgainstTheBlueprintBeforeTheCommit(
 	if _, err := bps.Update(context.Background(), bp, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	// A display-name edit leaves spec.parameters.replicas at 2, which the
-	// Blueprint now refuses.
-	rec := intentRequest(h, http.MethodPut, base+"/wp-prod?namespace=acme", applicationUpdateRequest{DisplayName: "Shop"}, nil)
+	// The Blueprint allows one replica now; the Application runs two.
+	rec := intentRequest(h, http.MethodPut, base+"/wp-prod?namespace=acme", applicationUpdateRequest{Parameters: map[string]interface{}{"domain": "shop.acme.com", "replicas": 3}}, nil)
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `"error":"schema-invalid"`) ||
 		!strings.Contains(rec.Body.String(), `"path":"spec.parameters.replicas"`) {
 		t.Fatalf("update: %d %s; want 422 schema-invalid on spec.parameters.replicas", rec.Code, rec.Body.String())
 	}
 	if n := len(sim.Commits()); n != 0 {
 		t.Fatalf("%d commits; want none", n)
+	}
+	// What stands already stops no change of something else.
+	rec = intentRequest(h, http.MethodPut, base+"/wp-prod?namespace=acme", applicationUpdateRequest{DisplayName: "Shop"}, nil)
+	if rec.Code != http.StatusOK || len(sim.Commits()) != 1 {
+		t.Fatalf("a new display name: %d %s, %d commits; want 200 and one commit", rec.Code, rec.Body.String(), len(sim.Commits()))
 	}
 }
 

@@ -18,6 +18,36 @@ spec:
   owner:
     team: platform
     contact: platform@openova.io
+  # What an installer may set. Every other value of the chart belongs to the platform.
+  configSchema:
+    type: object
+    properties:
+      matrix-synapse:
+        type: object
+        title: Chat server
+        properties:
+          serverName:
+            type: string
+            title: Server name
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+            maxLength: 253
+            description: "The name behind the colon of every user and room. It cannot change after the first start."
+          publicServerName:
+            type: string
+            title: Public address
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+            maxLength: 253
+            description: "The DNS name a chat client connects to."
+          persistence:
+            type: object
+            title: Storage
+            properties:
+              size:
+                type: string
+                title: Storage for media
+                pattern: '^[1-9][0-9]{0,4}(Mi|Gi)$'
+                default: 10Gi
+                description: "Disk for the pictures and files of the rooms. It can grow, never shrink."
   placementSchema:
     modes: [single-region]
     default: single-region

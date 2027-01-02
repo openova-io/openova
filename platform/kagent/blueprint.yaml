@@ -22,6 +22,78 @@ spec:
   owner:
     team: ai-platform
     contact: ai-platform@openova.io
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      cluster:
+        type: boolean
+      clusterSubstrate:
+        type: boolean
+      namespaceAdmission:
+        type: object
+        properties:
+          ownRegistryHost:
+            type: string
+      clusterCRDs:
+        type: boolean
+      clusterAtelet:
+        type: boolean
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      cnpg:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+      gvisor:
+        type: object
+        properties:
+          archive:
+            type: object
+            properties:
+              ownSource:
+                type: string
+              registryHost:
+                type: string
+              ownRegistryHost:
+                type: string
+      substrate:
+        type: object
+        properties:
+          ateApi:
+            type: object
+            properties:
+              authorization:
+                type: object
+                properties:
+                  bootstrapOwners:
+                    type: array
+                    items:
+                      type: string
+          postgres:
+            type: object
+            properties:
+              clientCertificates:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
   placementSchema:
     modes: [single-region]
     default: single-region

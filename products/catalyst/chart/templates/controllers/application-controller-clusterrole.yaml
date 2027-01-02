@@ -11,6 +11,7 @@ Least-privilege grants (CC3 audit, #1095):
   environments:get/list/watch                                  yes    parent ref read
   organizations:get/list/watch                                 yes    grandparent ref read
   blueprints:get/list/watch                                    yes    blueprint ref read
+  blueprints/status:update                                     yes    what each version offers, recorded
   events:create/patch                                          yes    controller-runtime emits Events
   Note: HelmRelease/Kustomization writes go to Gitea via HTTP API
   (CATALYST_GITEA_TOKEN), NOT to the K8s API.
@@ -44,6 +45,11 @@ rules:
   - apiGroups: ["catalyst.openova.io"]
     resources: ["blueprints"]
     verbs: ["get", "list", "watch"]
+  # The record of what each version of a Blueprint offers
+  # (status.acceptedSettings): an Application of an older version is judged by it.
+  - apiGroups: ["catalyst.openova.io"]
+    resources: ["blueprints/status"]
+    verbs: ["update"]
   # Leases: no cluster-wide grant. The one Lease of the leader election is
   # granted in the controller's own namespace only
   # (application-controller-leader-election-role.yaml).

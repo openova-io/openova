@@ -81,13 +81,11 @@ func TestDefaultedParameters_PostgresActiveHotStandby_StampsPrimaryRegion(t *tes
 			"primary is unschedulable forever (#5639)", region)
 	}
 
-	// Mode and region MUST live in the SAME topology object: the
-	// application-controller merges Blueprint manifests.values with
-	// spec.parameters SHALLOWLY, so a region emitted under a separate
-	// top-level key would be dropped before it reaches HelmRelease.spec.values.
+	// Mode and region live in the same topology object: the chart reads the
+	// region there, and it reads no top-level `primary`.
 	if _, stray := got["primary"]; stray {
 		t.Fatalf("region was emitted as a TOP-LEVEL `primary` key; it must sit "+
-			"inside `topology` or the shallow mergeMaps drops it: %#v", got)
+			"inside `topology`, where the chart reads it: %#v", got)
 	}
 }
 

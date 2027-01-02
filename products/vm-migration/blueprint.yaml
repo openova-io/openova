@@ -12,6 +12,38 @@ spec:
   card:
     title: Virtual machine migration
     summary: Moves virtual machines from VMware into the Sovereign's cloud with their addresses.
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      registryHost:
+        type: string
+      writerRegion:
+        type: string
+      sovereignFQDN:
+        type: string
+      events:
+        type: object
+        properties:
+          natsURL:
+            type: string
+      worker:
+        type: object
+        properties:
+          deadlineSeconds:
+            type: integer
+          pool:
+            type: string
+      validation:
+        type: object
+        properties:
+          databaseNamePattern:
+            type: string
+      snapshots:
+        type: object
+        properties:
+          staleAfterMinutes:
+            type: integer
   manifests:
     chart: bp-vm-migration
   # The console pages of the migration area (sources with their logins, plans

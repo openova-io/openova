@@ -159,6 +159,7 @@ spec:
             description: The reserved public IPv4 address of the relay's load balancer.
           serviceAnnotations:
             type: object
+            x-catalyst-open-keys: annotations of a Kubernetes object, whose keys the cluster's other parts define
             additionalProperties:
               type: string
             default: {}
@@ -234,6 +235,18 @@ spec:
   visibility: unlisted
   class: ai-service
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      organizationName:
+        type: string
+      timeZone:
+        type: string
+      language:
+        type: string
+      modelAlias:
+        type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -371,6 +384,35 @@ spec:
   visibility: unlisted
   class: ai-service
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      secondary:
+        type: boolean
+      generatedSecrets:
+        type: object
+        properties:
+          model-credential:
+            type: object
+            properties:
+              delivery:
+                type: string
+              epoch:
+                type: integer
+              serviceAccount:
+                type: string
+              sharedAcrossRegions:
+                type: boolean
+              key:
+                type: string
+              placeholder:
+                type: boolean
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -418,6 +460,18 @@ spec:
     required: [home, enabled, embedding]
     additionalProperties: false
     properties:
+      image:
+        type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      networkPolicy:
+        type: object
+        properties:
+          enabled:
+            type: boolean
       home:
         type: boolean
         description: Set by the kit slot from MODEL_PLANE_HOME. Workloads render only when home and enabled are both true.
@@ -435,7 +489,7 @@ spec:
             description: A model image of the Sovereign's registry by digest, or a model of the hub.
           revision:
             type: string
-            pattern: ^[a-f0-9]{40}$
+            pattern: ^([a-f0-9]{40})?$
             description: Required when source starts with hf://. The exact commit.
           servedName:
             type: string
@@ -455,7 +509,7 @@ spec:
             pattern: ^((oci://)?[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$
           revision:
             type: string
-            pattern: ^[a-f0-9]{40}$
+            pattern: ^([a-f0-9]{40})?$
           servedName:
             type: string
             pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
@@ -592,6 +646,9 @@ spec:
     contract: v1
     alias: database
     optional: true
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   manifests:
     chart: bp-capability-probe
   source:
@@ -626,6 +683,288 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      catalog:
+        type: object
+        properties:
+          helmRepository:
+            type: object
+            properties:
+              url:
+                type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      consoleGateway:
+        type: object
+        properties:
+          httpsPort:
+            type: integer
+          httpPort:
+            type: integer
+      sso:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          realm:
+            type: string
+          clientId:
+            type: string
+          skipClientUpsert:
+            type: boolean
+      keycloakHostBridge:
+        type: object
+        properties:
+          realmName:
+            type: string
+      orgPostgres:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          externalHost:
+            type: ["null", string]
+          credentialSecret:
+            type: ["null", string]
+          cluster:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              instances:
+                type: integer
+      multiRegion:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          sovereignFQDN:
+            type: string
+          sovereignLBIP:
+            type: string
+          sovereignConsoleLBIP:
+            type: ["null", string]
+          sovereignSelfDeploymentId:
+            type: string
+          cloud:
+            type: object
+            properties:
+              provider:
+                type: string
+              installation:
+                type: string
+          defaultStorageClass:
+            type: string
+          orgDNS:
+            type: string
+          wildcardCertIssuer:
+            type: string
+          sovereignMode:
+            type: string
+          orgPoolDomains:
+            type: string
+          imageRegistry:
+            type: string
+      ingress:
+        type: object
+        properties:
+          gateway:
+            type: object
+            properties:
+              parentRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+          hosts:
+            type: object
+            properties:
+              console:
+                type: object
+                properties:
+                  host:
+                    type: string
+              admin:
+                type: object
+                properties:
+                  host:
+                    type: string
+              marketplace:
+                type: object
+                properties:
+                  host:
+                    type: string
+              api:
+                type: object
+                properties:
+                  host:
+                    type: string
+      parentZones:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            role:
+              type: string
+      orgServices:
+        type: object
+        properties:
+          provisioning:
+            type: object
+            properties:
+              tenantParentDomain:
+                type: string
+          gateway:
+            type: object
+            properties:
+              trustedProxies:
+                type: array
+                items:
+                  type: string
+      wildcardCert:
+        type: object
+        properties:
+          useStaging:
+            type: boolean
+      catalystApi:
+        type: object
+        properties:
+          notification:
+            type: object
+            properties:
+              offerDomain:
+                type: string
+              parentURL:
+                type: string
+              mailMode:
+                type: string
+          modelGateway:
+            type: object
+            properties:
+              offer:
+                type: boolean
+          fireCutoverOnHandover:
+            type: boolean
+          cutoverReleaseAfterHours:
+            type: integer
+          avoidControlPlane:
+            type: boolean
+          resources:
+            type: object
+            properties:
+              requests:
+                type: object
+                properties:
+                  cpu:
+                    type: [string, number]
+      sovereign:
+        type: object
+        properties:
+          regionsJson:
+            type: string
+          regionId:
+            type: string
+          orgEmail:
+            type: string
+          orgName:
+            type: string
+          controlPlaneIP:
+            type: string
+          gitopsRepoURL:
+            type: string
+          enableHotStandby:
+            type: string
+          primaryRegion:
+            type: string
+          replicaRegion:
+            type: string
+          bcpTopology:
+            type: string
+          configuredRegions:
+            type: array
+            items:
+              type: string
+          qaApplications:
+            type: array
+            items:
+              type: string
+      qaFixtures:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          testSessionEnabled:
+            type: boolean
+          namespace:
+            type: string
+          appName:
+            type: string
+          sovereignRef:
+            type: string
+          organization:
+            type: string
+          continuumName:
+            type: string
+          cnpgPairName:
+            type: string
+          primaryRegion:
+            type: string
+          standbyRegion:
+            type: string
+          cnpgPairPrimaryRegion:
+            type: ["null", string]
+          cnpgPairReplicaRegion:
+            type: string
+          pdmZone:
+            type: string
+          sovereignFQDN:
+            type: string
+          cnpgPrimaryClusterName:
+            type: string
+          cnpgReplicaClusterName:
+            type: string
+          cnpgPrimaryRegion:
+            type: string
+          cnpgReplicaRegion:
+            type: ["null", string]
+          cnpgImage:
+            type: string
+          cnpgStorageClass:
+            type: ["null", string]
+          cnpgStorageSize:
+            type: string
+          kyvernoEnforceMode:
+            type: string
+      agentTokens:
+        type: object
+        properties:
+          callers:
+            type: string
   manifests:
     chart: bp-catalyst-platform
   source:
@@ -693,6 +1032,23 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      cert-manager:
+        type: object
+        properties:
+          prometheus:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              servicemonitor:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
   manifests:
     chart: bp-cert-manager
   source:
@@ -738,6 +1094,15 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
   manifests:
     chart: bp-cert-manager-issuers
   source:
@@ -783,6 +1148,56 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      powerdns:
+        type: object
+        properties:
+          host:
+            type: string
+      ownZone:
+        type: object
+        properties:
+          zone:
+            type: string
+          host:
+            type: string
+          parentDomains:
+            type: array
+            items:
+              type: object
+              properties:
+                name:
+                  type: string
+                role:
+                  type: string
+          regions:
+            type: object
+            properties:
+              role:
+                type: string
+              json:
+                type: string
+              self:
+                type: string
+              writer:
+                type: string
+      clusterIssuer:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          email:
+            type: string
+          acmeServer:
+            type: string
   manifests:
     chart: bp-cert-manager-powerdns-webhook
   source:
@@ -831,6 +1246,108 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          imageRegistry:
+            type: string
+      sovereignFqdn:
+        type: string
+      multiRegion:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          peerClusters:
+            type: array
+            items:
+              type: string
+      cnpg:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          cluster:
+            type: object
+            properties:
+              instances:
+                type: integer
+              affinity:
+                type: object
+                properties:
+                  topologyKey:
+                    type: string
+      forwardAuth:
+        type: object
+        properties:
+          header:
+            type: string
+      httpRoute:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      adapter:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          billingHook:
+            type: object
+            properties:
+              walletProvider:
+                type: string
+              url:
+                type: string
+      docrender:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      enforcement:
+        type: object
+        properties:
+          transport:
+            type: string
+      nats:
+        type: object
+        properties:
+          url:
+            type: string
+      smtp:
+        type: object
+        properties:
+          existingSecret:
+            type: string
+      config:
+        type: object
+        properties:
+          operatorEmails:
+            type: string
+          profile:
+            type: string
+          cloudApiEndpointTemplate:
+            type: string
+          cloudApiInsecureTls:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -894,6 +1411,211 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      cilium:
+        type: object
+        properties:
+          k8sServiceHost:
+            type: string
+          MTU:
+            type: integer
+          resources:
+            type: object
+            properties:
+              limits:
+                type: object
+                properties:
+                  memory:
+                    type: [string, number]
+          ipv4NativeRoutingCIDR:
+            type: string
+          envoyConfig:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          l7Proxy:
+            type: boolean
+          podAnnotations:
+            type: object
+            additionalProperties:
+              type: string
+            x-catalyst-open-keys: annotations of a Kubernetes object, whose keys the cluster's other parts define
+          prometheus:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              serviceMonitor:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+          hubble:
+            type: object
+            properties:
+              metrics:
+                type: object
+                properties:
+                  enabled:
+                    type: [array, "null"]
+                    items:
+                      type: string
+                  serviceMonitor:
+                    type: object
+                    properties:
+                      enabled:
+                        type: boolean
+              relay:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+              ui:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+          bgpControlPlane:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          clustermeshProxy:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              hostPort:
+                type: integer
+          cluster:
+            type: object
+            properties:
+              name:
+                type: string
+              id:
+                type: integer
+          gatewayAPI:
+            type: object
+            properties:
+              hostNetwork:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+                  nodes:
+                    type: object
+                    properties:
+                      matchLabels:
+                        type: object
+                        additionalProperties:
+                          type: string
+                        x-catalyst-open-keys: a label selector, whose keys are the labels of other objects
+          nodeIPAM:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          tolerations:
+            type: array
+            items:
+              type: object
+              properties:
+                key:
+                  type: string
+                operator:
+                  type: string
+                effect:
+                  type: string
+          envoy:
+            type: object
+            properties:
+              tolerations:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    key:
+                      type: string
+                    operator:
+                      type: string
+                    effect:
+                      type: string
+          cni:
+            type: object
+            properties:
+              exclusive:
+                type: boolean
+          routingMode:
+            type: string
+          autoDirectNodeRoutes:
+            type: boolean
+          ipam:
+            type: object
+            properties:
+              mode:
+                type: string
+          endpointRoutes:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          kubeProxyReplacement:
+            type: boolean
+          k8sServicePort:
+            type: integer
+          encryption:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+      catalystOverlay:
+        type: object
+        properties:
+          hubbleUI:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              hostname:
+                type: ["null", string]
+              sovereignFQDN:
+                type: string
+              gatewayRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  namespace:
+                    type: string
+                  port:
+                    type: integer
+              auth:
+                type: string
+              serviceRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  namespace:
+                    type: string
+                  port:
+                    type: integer
+              oauth2Proxy:
+                type: object
+                properties:
+                  keycloakInternalURL:
+                    type: string
+              crossRegion:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+                  role:
+                    type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -982,7 +1704,9 @@ spec:
     properties:
       bindings:
         type: object
-        description: Written by the application controller from the bound capabilities.
+        additionalProperties: true
+        x-catalyst-open-keys: written by the platform's API when the Application is bound to a capability, each under the name the consumer gave it
+        description: Written by the platform's API when the Application is bound to a capability.
         x-catalyst-ui-hint: hidden
       cache:
         type: object
@@ -1127,6 +1851,68 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      clusterAutoscalerHcloud:
+        type: object
+        properties:
+          workerCloudInit:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              k3sVersion:
+                type: string
+              localRegistryHost:
+                type: string
+              sovereignConsume:
+                type: string
+              registryProxyProjectsJson:
+                type: string
+              originRegistryScheme:
+                type: string
+              originRegistryHost:
+                type: string
+              registryPathNodeArtifacts:
+                type: string
+              originProxyEndpointsJson:
+                type: string
+          cloudInit:
+            type: string
+      cluster-autoscaler:
+        type: object
+        properties:
+          autoscalingGroups:
+            type: array
+            items:
+              type: object
+              properties:
+                name:
+                  type: string
+                instanceType:
+                  type: string
+                region:
+                  type: string
+                minSize:
+                  type: integer
+                maxSize:
+                  type: integer
+          extraEnv:
+            type: object
+            properties:
+              HCLOUD_NETWORK:
+                type: string
+              HCLOUD_FIREWALL:
+                type: string
+              HCLOUD_SSH_KEY:
+                type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1178,6 +1964,11 @@ spec:
   configSchema:
     type: object
     properties:
+      cloudnative-pg:
+        type: object
+        properties:
+          replicaCount:
+            type: integer
       instances:
         type: integer
         default: 3
@@ -1242,8 +2033,91 @@ spec:
   lifecycle: experimental
   configSchema:
     type: object
-    required: [primary, replica, image]
     properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      cnpgPair:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          enabled:
+            type: boolean
+          side:
+            type: string
+          primary:
+            type: object
+            properties:
+              region:
+                type: string
+              demoted:
+                type: boolean
+          replica:
+            type: object
+            properties:
+              region:
+                type: string
+              promoted:
+                type: boolean
+          distributed:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              primary:
+                type: string
+              promotionToken:
+                type: string
+          networkPolicy:
+            type: object
+            properties:
+              crossRegionPeerClusters:
+                type: array
+                items:
+                  type: string
+          application:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              helmRelease:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  namespace:
+                    type: string
+          continuum:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              primaryRegion:
+                type: string
+              hotStandbyRegion:
+                type: string
+          image:
+            type: object
+            properties:
+              repository:
+                type: string
+              tag:
+                type: string
       primary:
         type: object
         required: [region]
@@ -1381,6 +2255,25 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      sovereignFQDN:
+        type: string
+      region:
+        type: string
+      release:
+        type: string
+      image:
+        type: object
+        properties:
+          repository:
+            type: string
+          tag:
+            type: string
+          digest:
+            type: string
   manifests:
     chart: ./chart
   source:
@@ -1453,7 +2346,9 @@ spec:
     properties:
       bindings:
         type: object
-        description: Written by the application controller from the bound capabilities.
+        additionalProperties: true
+        x-catalyst-open-keys: written by the platform's API when the Application is bound to a capability, each under the name the consumer gave it
+        description: Written by the platform's API when the Application is bound to a capability.
       models:
         type: object
         required: [embed, chat]
@@ -1694,6 +2589,9 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   manifests:
     chart: bp-crossplane
   source:
@@ -1738,6 +2636,9 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   manifests:
     chart: bp-crossplane-claims
   source:
@@ -1794,6 +2695,32 @@ spec:
           clusters: [A]
           roles:
             A: singleton
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      external-dns:
+        type: object
+        properties:
+          txtOwnerId:
+            type: string
+          txtPrefix:
+            type: string
+          domainFilters:
+            type: array
+            items:
+              type: string
+          regions:
+            type: object
+            properties:
+              role:
+                type: string
+              json:
+                type: string
+              self:
+                type: string
+              writer:
+                type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1826,6 +2753,9 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1884,6 +2814,27 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      peerStores:
+        type: object
+        properties:
+          selfRegion:
+            type: string
+          regions:
+            type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1929,6 +2880,9 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1995,7 +2949,9 @@ spec:
     properties:
       bindings:
         type: object
-        description: Written by the application controller from the bound capabilities.
+        additionalProperties: true
+        x-catalyst-open-keys: written by the platform's API when the Application is bound to a capability, each under the name the consumer gave it
+        description: Written by the platform's API when the Application is bound to a capability.
       definitions:
         type: object
         required: [profile, host, ledger]
@@ -2073,13 +3029,16 @@ spec:
                         minItems: 1
                         items:
                           type: string
-                          pattern: ^https://[^\s]{1,2000}$
+                          maxLength: 2008
+                          pattern: ^https://[^\s]+$
                       jwksUri:
                         type: string
-                        pattern: ^https://[^\s]{1,2000}$
+                        maxLength: 2008
+                        pattern: ^https://[^\s]+$
                       webhook:
                         type: string
-                        pattern: ^https://[^\s]{1,2000}$
+                        maxLength: 2008
+                        pattern: ^https://[^\s]+$
                       certificates:
                         type: array
                         items:
@@ -2112,11 +3071,13 @@ spec:
             description: The portal's sign-in client in the Organization's realm.
           trialURL:
             type: string
-            pattern: ^https://[^\s]{1,2000}$
+            maxLength: 2008
+            pattern: ^https://[^\s]+$
             description: The sandbox the portal's trial calls; empty leaves the trial out.
           platformURL:
             type: string
-            pattern: ^https://[^\s]{1,2000}$
+            maxLength: 2008
+            pattern: ^https://[^\s]+$
             description: The Sovereign console whose Application route the bank admin's approval commits through.
           sovereign:
             type: string
@@ -2214,6 +3175,23 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      flux2:
+        type: object
+        properties:
+          kustomizeController:
+            type: object
+            properties:
+              container:
+                type: object
+                properties:
+                  additionalArgs:
+                    type: array
+                    items:
+                      type: string
   manifests:
     chart: bp-flux
   source:
@@ -2259,6 +3237,9 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -2304,6 +3285,112 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          sovereignFQDN:
+            type: string
+      platformRepos:
+        type: object
+        properties:
+          follower:
+            type: boolean
+          regionId:
+            type: string
+          writerRegionId:
+            type: string
+      mirror:
+        type: object
+        properties:
+          followers:
+            type: string
+      secretRegions:
+        type: object
+        properties:
+          selfRegion:
+            type: string
+          regions:
+            type: string
+          regionRole:
+            type: string
+      sso:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          sovereignFqdn:
+            type: string
+          mountedCopy:
+            type: boolean
+          skipExternalSecret:
+            type: boolean
+      postgres:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          cluster:
+            type: object
+            properties:
+              instances:
+                type: integer
+              storageClass:
+                type: string
+          host:
+            type: string
+      gateway:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          host:
+            type: string
+      gitea:
+        type: object
+        properties:
+          gitea:
+            type: object
+            properties:
+              config:
+                type: object
+                properties:
+                  server:
+                    type: object
+                    properties:
+                      DOMAIN:
+                        type: string
+                      ROOT_URL:
+                        type: string
   placementSchema:
     modes: [singleton, active-hot-standby]
     default: singleton
@@ -2386,6 +3473,125 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      runner:
+        type: object
+        properties:
+          name:
+            type: string
+          capacity:
+            type: integer
+          shutdownMinutes:
+            type: integer
+          requests:
+            type: object
+            properties:
+              cpuMillis:
+                type: integer
+              memoryMiB:
+                type: integer
+              ephemeralStorageMiB:
+                type: integer
+          limits:
+            type: object
+            properties:
+              cpuMillis:
+                type: integer
+              memoryMiB:
+                type: integer
+              ephemeralStorageMiB:
+                type: integer
+          storage:
+            type: object
+            properties:
+              sizeGiB:
+                type: integer
+              className:
+                type: string
+      gitea:
+        type: object
+        properties:
+          instanceURL:
+            type: string
+          publicHost:
+            type: string
+      registration:
+        type: object
+        properties:
+          name:
+            type: string
+          epoch:
+            type: integer
+      openbao:
+        type: object
+        properties:
+          address:
+            type: string
+      jobs:
+        type: object
+        properties:
+          label:
+            type: string
+          timeoutMinutes:
+            type: integer
+          nodePool:
+            type: string
+          requests:
+            type: object
+            properties:
+              cpuMillis:
+                type: integer
+              memoryMiB:
+                type: integer
+              ephemeralStorageMiB:
+                type: integer
+          limits:
+            type: object
+            properties:
+              cpuMillis:
+                type: integer
+              memoryMiB:
+                type: integer
+              ephemeralStorageMiB:
+                type: integer
+          services:
+            type: object
+            properties:
+              countedPerJob:
+                type: integer
+              requests:
+                type: object
+                properties:
+                  cpuMillis:
+                    type: integer
+                  memoryMiB:
+                    type: integer
+                  ephemeralStorageMiB:
+                    type: integer
+              limits:
+                type: object
+                properties:
+                  cpuMillis:
+                    type: integer
+                  memoryMiB:
+                    type: integer
+                  ephemeralStorageMiB:
+                    type: integer
+      quota:
+        type: object
+        properties:
+          podsAboveCapacity:
+            type: integer
+      network:
+        type: object
+        properties:
+          jobHosts:
+            type: array
+            items:
+              type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -2468,6 +3674,67 @@ spec:
   configSchema:
     type: object
     properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      gateway:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          host:
+            type: string
+      sso:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          sovereignFqdn:
+            type: string
+          mountedCopy:
+            type: boolean
+          skipExternalSecret:
+            type: boolean
+      database:
+        type: object
+        properties:
+          staticLogin:
+            type: boolean
+          topology:
+            type: object
+            properties:
+              crossRegion:
+                type: boolean
+              primaryRegion:
+                type: string
+              replicaRegion:
+                type: string
+      grafana:
+        type: object
+        properties:
+          envFromSecrets:
+            type: array
+            items:
+              type: object
+              properties:
+                name:
+                  type: string
+                optional:
+                  type: boolean
       adminUser:
         type: string
         default: admin
@@ -2509,6 +3776,58 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          imageRegistry:
+            type: string
+      access:
+        type: object
+        properties:
+          sovereignFQDN:
+            type: string
+          regionID:
+            type: string
+          crossRegion:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              regions:
+                type: string
+              role:
+                type: string
+              writerRegion:
+                type: string
+              peerClusters:
+                type: array
+                items:
+                  type: string
+          session:
+            type: object
+            properties:
+              admissionPolicy:
+                type: boolean
+              basePolicy:
+                type: boolean
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
   placementSchema:
     modes: [single-region, active-hot-standby]
     default: single-region
@@ -2591,6 +3910,210 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      crossRegion:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          regionLocal:
+            type: boolean
+          role:
+            type: string
+          peerClusters:
+            type: array
+            items:
+              type: string
+      secretRegions:
+        type: object
+        properties:
+          selfRegion:
+            type: string
+          regions:
+            type: string
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      gateway:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          host:
+            type: string
+          backendService:
+            type: string
+      sso:
+        type: object
+        properties:
+          mountedCopy:
+            type: boolean
+          skipExternalSecret:
+            type: boolean
+          enabled:
+            type: boolean
+          sovereignFqdn:
+            type: string
+      postgres:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          cluster:
+            type: object
+            properties:
+              instances:
+                type: integer
+              storageClass:
+                type: string
+              enabled:
+                type: boolean
+          databaseSecretSync:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+      objectStorage:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          useExistingSecret:
+            type: boolean
+          credentialsSecretName:
+            type: string
+          s3:
+            type: object
+            properties:
+              accessKey:
+                type: string
+              secretKey:
+                type: string
+      registryProjects:
+        type: object
+        properties:
+          proxyProjectsJSON:
+            type: string
+          paths:
+            type: object
+            properties:
+              charts:
+                type: string
+              release:
+                type: string
+              providerPacks:
+                type: string
+              tofuProviders:
+                type: string
+              nodeArtifacts:
+                type: string
+          xpkgPath:
+            type: string
+          vulnDBPath:
+            type: string
+          origin:
+            type: object
+            properties:
+              host:
+                type: string
+              scheme:
+                type: string
+      pullRobot:
+        type: object
+        properties:
+          host:
+            type: string
+          originHost:
+            type: string
+          consume:
+            type: string
+          secretName:
+            type: string
+          regionKey:
+            type: string
+      harbor:
+        type: object
+        properties:
+          externalURL:
+            type: string
+          redis:
+            type: object
+            properties:
+              type:
+                type: string
+              external:
+                type: object
+                properties:
+                  addr:
+                    type: string
+          database:
+            type: object
+            properties:
+              external:
+                type: object
+                properties:
+                  host:
+                    type: string
+                  existingSecret:
+                    type: string
+          persistence:
+            type: object
+            properties:
+              imageChartStorage:
+                type: object
+                properties:
+                  disableredirect:
+                    type: boolean
+                  type:
+                    type: string
+                  s3:
+                    type: object
+                    properties:
+                      existingSecret:
+                        type: string
+                      v4auth:
+                        type: boolean
+                      secure:
+                        type: boolean
+                      storageclass:
+                        type: string
+                      rootdirectory:
+                        type: string
+                      bucket:
+                        type: string
+                      region:
+                        type: string
+                      regionendpoint:
+                        type: string
   placementSchema:
     modes: [singleton, active-hot-standby]
     default: singleton
@@ -2678,6 +4201,15 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      hcloudCcm:
+        type: object
+        properties:
+          hcloudToken:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -2867,6 +4399,7 @@ spec:
             x-catalyst-ui-hint: hidden
           podLabels:
             type: object
+            x-catalyst-open-keys: labels of a Kubernetes object, whose keys the platform's own rules define
             default: {}
             additionalProperties:
               type: string
@@ -2916,6 +4449,8 @@ spec:
           maxLength: 253
       bindings:
         type: object
+        additionalProperties: true
+        x-catalyst-open-keys: written by the platform's API when the Application is bound to a capability, each under the name the consumer gave it
         default: {}
         description: Written by the platform from the bound databases.
         x-catalyst-ui-hint: hidden
@@ -2959,12 +4494,14 @@ spec:
             description: "Needed unless there is a class: the name under which you stored its password, never the password itself."
           podLabels:
             type: object
+            x-catalyst-open-keys: labels of a Kubernetes object, whose keys the platform's own rules define
             minProperties: 1
             additionalProperties:
               type: string
             description: "Needed. Labels of its pods, for the network policies: app.kubernetes.io/instance with the name of its release is enough."
           clientLabels:
             type: object
+            x-catalyst-open-keys: labels of a Kubernetes object, whose keys the platform's own rules define
             default: {}
             additionalProperties:
               type: string
@@ -3011,6 +4548,7 @@ spec:
             description: "Needed unless there is a class: the name under which you stored that password, never the password itself."
           podLabels:
             type: object
+            x-catalyst-open-keys: labels of a Kubernetes object, whose keys the platform's own rules define
             minProperties: 1
             additionalProperties:
               type: string
@@ -3223,6 +4761,20 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          imageRegistry:
+            type: string
+      k8sWsProxy:
+        type: object
+        properties:
+          enabled:
+            type: boolean
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3273,6 +4825,78 @@ spec:
   visibility: unlisted
   class: ai-service
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      cluster:
+        type: boolean
+      clusterSubstrate:
+        type: boolean
+      namespaceAdmission:
+        type: object
+        properties:
+          ownRegistryHost:
+            type: string
+      clusterCRDs:
+        type: boolean
+      clusterAtelet:
+        type: boolean
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      cnpg:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+      gvisor:
+        type: object
+        properties:
+          archive:
+            type: object
+            properties:
+              ownSource:
+                type: string
+              registryHost:
+                type: string
+              ownRegistryHost:
+                type: string
+      substrate:
+        type: object
+        properties:
+          ateApi:
+            type: object
+            properties:
+              authorization:
+                type: object
+                properties:
+                  bootstrapOwners:
+                    type: array
+                    items:
+                      type: string
+          postgres:
+            type: object
+            properties:
+              clientCertificates:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3321,8 +4945,103 @@ spec:
   lifecycle: supported
   configSchema:
     type: object
-    required: [realmName]
     properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      sovereignFQDN:
+        type: string
+      secretRegions:
+        type: object
+        properties:
+          selfRegion:
+            type: string
+          regions:
+            type: string
+          regionRole:
+            type: string
+      parentZones:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            role:
+              type: string
+      sovereignRealm:
+        type: object
+        properties:
+          name:
+            type: string
+          ownerEmail:
+            type: string
+          host:
+            type: string
+      gateway:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          host:
+            type: string
+      keycloak:
+        type: object
+        properties:
+          statefulsetAnnotations:
+            type: object
+            properties:
+              bp-keycloak.openova.io/admin-password-mount:
+                type: string
+              secretproviderclass.reloader.stakater.com/reload:
+                type: string
+          fapi:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          postgresql:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              primary:
+                type: object
+                properties:
+                  pdb:
+                    type: object
+                    properties:
+                      create:
+                        type: boolean
+          externalDatabase:
+            type: object
+            properties:
+              host:
+                type: string
+              port:
+                type: integer
+              user:
+                type: string
+              database:
+                type: string
+              existingSecret:
+                type: string
+              existingSecretPasswordKey:
+                type: string
       realmName:
         type: string
         description: Keycloak realm name (e.g. org-<orgslug>).
@@ -3402,6 +5121,86 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      kserve:
+        type: object
+        properties:
+          kserve:
+            type: object
+            properties:
+              controller:
+                type: object
+                properties:
+                  replicaCount:
+                    type: integer
+                  resources:
+                    type: object
+                    properties:
+                      requests:
+                        type: object
+                        properties:
+                          cpu:
+                            type: [string, number]
+                          memory:
+                            type: [string, number]
+                      limits:
+                        type: object
+                        properties:
+                          cpu:
+                            type: [string, number]
+                          memory:
+                            type: [string, number]
+                  gateway:
+                    type: object
+                    properties:
+                      domain:
+                        type: string
+                      urlScheme:
+                        type: string
+      kserveOverlay:
+        type: object
+        properties:
+          networkPolicy:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          serviceMonitor:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              interval:
+                type: string
+              scrapeTimeout:
+                type: string
+              path:
+                type: string
+              namespace:
+                type: string
+              labels:
+                type: object
+                additionalProperties:
+                  type: string
+                x-catalyst-open-keys: labels of a Kubernetes object, whose keys the platform's own rules define
+          hpa:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              minReplicas:
+                type: integer
+              maxReplicas:
+                type: integer
+              targetCPUUtilizationPercentage:
+                type: integer
+              targetMemoryUtilizationPercentage:
+                type: integer
+              targetDeployment:
+                type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3474,6 +5273,9 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3519,6 +5321,22 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      compliancePolicies:
+        type: object
+        properties:
+          sovereignConsume:
+            type: string
+      imageVerification:
+        type: object
+        properties:
+          localRegistryHost:
+            type: string
+          registryPullSecret:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3647,6 +5465,107 @@ spec:
     rolesFromGroup:
       sovereign-admins: admin
     silentLogin: true
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      litmus:
+        type: object
+        properties:
+          frontend:
+            type: object
+            properties:
+              replicas:
+                type: integer
+              resources:
+                type: object
+                properties:
+                  requests:
+                    type: object
+                    properties:
+                      cpu:
+                        type: [string, number]
+                      memory:
+                        type: [string, number]
+                  limits:
+                    type: object
+                    properties:
+                      cpu:
+                        type: [string, number]
+                      memory:
+                        type: [string, number]
+          server:
+            type: object
+            properties:
+              replicas:
+                type: integer
+              authServer:
+                type: object
+                properties:
+                  resources:
+                    type: object
+                    properties:
+                      requests:
+                        type: object
+                        properties:
+                          cpu:
+                            type: [string, number]
+                          memory:
+                            type: [string, number]
+                      limits:
+                        type: object
+                        properties:
+                          cpu:
+                            type: [string, number]
+                          memory:
+                            type: [string, number]
+              graphqlServer:
+                type: object
+                properties:
+                  resources:
+                    type: object
+                    properties:
+                      requests:
+                        type: object
+                        properties:
+                          cpu:
+                            type: [string, number]
+                          memory:
+                            type: [string, number]
+                      limits:
+                        type: object
+                        properties:
+                          cpu:
+                            type: [string, number]
+                          memory:
+                            type: [string, number]
+          mongodb:
+            type: object
+            properties:
+              persistence:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+                  size:
+                    type: string
+              resources:
+                type: object
+                properties:
+                  requests:
+                    type: object
+                    properties:
+                      cpu:
+                        type: [string, number]
+                      memory:
+                        type: [string, number]
+                  limits:
+                    type: object
+                    properties:
+                      cpu:
+                        type: [string, number]
+                      memory:
+                        type: [string, number]
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3682,6 +5601,41 @@ spec:
   visibility: listed
   class: application
   lifecycle: experimental
+  configSchema:
+    type: object
+    properties:
+      livekit-server:
+        type: object
+        title: Media server
+        properties:
+          livekit:
+            type: object
+            title: Server
+            properties:
+              log_level:
+                type: string
+                title: Log level
+                enum: [debug, info, warn, error]
+                default: info
+                description: How much the server writes to its log.
+              room:
+                type: object
+                title: Rooms
+                properties:
+                  max_participants:
+                    type: integer
+                    title: Participants per room
+                    minimum: 0
+                    maximum: 10000
+                    default: 0
+                    description: Most participants of one room; 0 sets no limit.
+                  empty_timeout:
+                    type: integer
+                    title: Seconds before an empty room closes
+                    minimum: 1
+                    maximum: 86400
+                    default: 300
+                    description: How long a room stays open while nobody is in it.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3804,6 +5758,35 @@ spec:
   visibility: listed
   class: application
   lifecycle: experimental
+  configSchema:
+    type: object
+    properties:
+      matrix-synapse:
+        type: object
+        title: Chat server
+        properties:
+          serverName:
+            type: string
+            title: Server name
+            pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
+            maxLength: 253
+            description: The name behind the colon of every user and room. It cannot change after the first start.
+          publicServerName:
+            type: string
+            title: Public address
+            pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
+            maxLength: 253
+            description: The DNS name a chat client connects to.
+          persistence:
+            type: object
+            title: Storage
+            properties:
+              size:
+                type: string
+                title: Storage for media
+                pattern: ^[1-9][0-9]{0,4}(Mi|Gi)$
+                default: 10Gi
+                description: Disk for the pictures and files of the rooms. It can grow, never shrink.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3882,6 +5865,17 @@ spec:
     protocolMapper: oidc
     groupsClaim: groups
     silentLogin: true
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      alertRelay:
+        type: object
+        properties:
+          sovereignFQDN:
+            type: string
+          regionId:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3915,6 +5909,118 @@ spec:
   visibility: unlisted
   class: ai-service
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      crdsAndController:
+        type: boolean
+      secondary:
+        type: boolean
+      auth:
+        type: object
+        properties:
+          issuer:
+            type: string
+          audience:
+            type: string
+          jwksURL:
+            type: string
+      backends:
+        type: object
+        properties:
+          simulation:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+          selfhosted:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+          stub:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+          upstream:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+          embedding:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+          rerank:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+          transcription:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+      aliases:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            backend:
+              type: string
+            upstreamModel:
+              type: string
+            firstByteTimeoutSeconds:
+              type: integer
+            requestTimeoutSeconds:
+              type: integer
+      meter:
+        type: object
+        properties:
+          replicas:
+            type: integer
+          spoolSize:
+            type: string
+          natsURL:
+            type: string
+          eventSource:
+            type: string
+      publish:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          hostname:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -4055,6 +6161,50 @@ spec:
   visibility: unlisted
   class: ai-service
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      guardrails:
+        type: object
+        properties:
+          replicas:
+            type: integer
+          llm:
+            type: object
+            properties:
+              endpoint:
+                type: string
+              model:
+                type: string
+              engine:
+                type: string
+              apiKey:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+                  secretName:
+                    type: string
+                  secretKey:
+                    type: string
+          resources:
+            type: object
+            properties:
+              requests:
+                type: object
+                properties:
+                  cpu:
+                    type: [string, number]
+                  memory:
+                    type: [string, number]
+              limits:
+                type: object
+                properties:
+                  cpu:
+                    type: [string, number]
+                  memory:
+                    type: [string, number]
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -4101,6 +6251,68 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      onlyWhenUsed:
+        type: boolean
+      mailMode:
+        type: string
+      offer:
+        type: object
+        properties:
+          domain:
+            type: string
+      parent:
+        type: object
+        properties:
+          url:
+            type: string
+          callerId:
+            type: string
+      parentDomains:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            role:
+              type: string
+      poolDomains:
+        type: string
+      cnpg:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          imageRegistry:
+            type: string
+          sovereignFQDN:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -4168,6 +6380,15 @@ spec:
     isolationLevel: namespace
   depends:
   - blueprint: bp-seaweedfs
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
   manifests:
     chart: bp-object-bucket
   source:
@@ -4215,6 +6436,9 @@ spec:
     maxPerOrg: 0
     namingTemplate: "{{ "{{" }}.AppName{{ "}}" }}-{{ "{{" }}.InstanceID{{ "}}" }}"
     isolationLevel: namespace
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   manifests:
     chart: bp-object-bucket-managed
   source:
@@ -4249,6 +6473,152 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      gateway:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          host:
+            type: string
+      sso:
+        type: object
+        properties:
+          sovereignFqdn:
+            type: string
+      listenerStage:
+        type: string
+      openbao:
+        type: object
+        properties:
+          server:
+            type: object
+            properties:
+              ha:
+                type: object
+                properties:
+                  replicas:
+                    type: integer
+                  disruptionBudget:
+                    type: object
+                    properties:
+                      enabled:
+                        type: boolean
+              affinity:
+                type: string
+          csi:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              image:
+                type: object
+                properties:
+                  registry:
+                    type: string
+                  repository:
+                    type: string
+                  tag:
+                    type: string
+              resources:
+                type: object
+                properties:
+                  requests:
+                    type: object
+                    properties:
+                      cpu:
+                        type: [string, number]
+                      memory:
+                        type: [string, number]
+                  limits:
+                    type: object
+                    properties:
+                      cpu:
+                        type: [string, number]
+                      memory:
+                        type: [string, number]
+              pod:
+                type: object
+                properties:
+                  tolerations:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        operator:
+                          type: string
+      peerTrust:
+        type: object
+        properties:
+          selfRegion:
+            type: string
+          regions:
+            type: string
+          birthNamespaces:
+            type: array
+            items:
+              type: string
+      birthReaders:
+        type: array
+        items:
+          type: object
+          properties:
+            namespace:
+              type: string
+            readers:
+              type: array
+              items:
+                type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      backup:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          bucket:
+            type: string
+          bucketSecretName:
+            type: string
+      restoreDrill:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      pki:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          regionRole:
+            type: string
+          domain:
+            type: string
+          primaryRegion:
+            type: string
+      seal:
+        type: object
+        properties:
+          stanza:
+            type: string
   placementSchema:
     modes: [singleton, active-passive]
     default: singleton
@@ -4329,6 +6699,9 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -4388,6 +6761,9 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -4420,6 +6796,9 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -4466,6 +6845,51 @@ spec:
   visibility: unlisted
   class: ai-service
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      cnpg:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+      networkPolicy:
+        type: object
+        properties:
+          mcpCallers:
+            type: array
+            items:
+              type: object
+              properties:
+                namespace:
+                  type: string
+                podLabels:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  x-catalyst-open-keys: labels of a Kubernetes object, whose keys the platform's own rules define
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          imageRegistry:
+            type: string
+          sovereignFQDN:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -4592,7 +7016,9 @@ spec:
     properties:
       bindings:
         type: object
-        description: Written by the application controller from the bound capabilities.
+        additionalProperties: true
+        x-catalyst-open-keys: written by the platform's API when the Application is bound to a capability, each under the name the consumer gave it
+        description: Written by the platform's API when the Application is bound to a capability.
         x-catalyst-ui-hint: hidden
       cache:
         type: object
@@ -4732,6 +7158,7 @@ spec:
             description: The address of a provider named in vendors, https and a host alone.
       vendors:
         type: object
+        x-catalyst-open-keys: each provider stands under a name the installer chooses; propertyNames bounds it
         description: The outside providers of this installation and every host outside the cluster, each under a name of your choice. products/ping/README.md explains an entry.
         propertyNames:
           pattern: ^[a-z][a-z0-9-]{0,29}$
@@ -4768,6 +7195,7 @@ spec:
               description: "What those services call on port 443: a host outside the cluster, or the setting that holds its address. A name inside the cluster is refused."
             credentials:
               type: object
+              x-catalyst-open-keys: the names of a provider's variables; propertyNames holds the closed list
               minProperties: 1
               propertyNames:
                 pattern: ^((DEVNET_|MAINNET_)?SOLANA_RPC_URL|BACK_OFFICE_ADMIN_TOKEN|GITHUB_RELEASE_TOKEN|[A-Z]{2,20}_(ACCESS_TOKEN|ACCOUNT_SID|API_KEY|API_PASSWORD|APP_ID|APP_SECRET|AUTH_TOKEN|FROM_NUMBER|MID|PHONE_NUMBER_ID|PROFILE_ID|SECRET_KEY|SIGNING_SECRET|USERNAME|VERIFY_SID|WEBHOOK_SECRET|WEBHOOK_SECRET_HASH))$
@@ -5126,6 +7554,9 @@ spec:
     maxPerOrg: 0
     namingTemplate: "{{ "{{" }}.AppName{{ "}}" }}-{{ "{{" }}.InstanceID{{ "}}" }}"
     isolationLevel: namespace
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   manifests:
     chart: bp-postgres-managed
   source:
@@ -5159,6 +7590,106 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      postgres:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          cluster:
+            type: object
+            properties:
+              instances:
+                type: integer
+      api:
+        type: object
+        properties:
+          host:
+            type: string
+          uiRedirectHost:
+            type: string
+          gateway:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+      dnsdist:
+        type: object
+        properties:
+          hostPortMode:
+            type: boolean
+          edgeNodesOnly:
+            type: boolean
+      anycast:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      zones:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            role:
+              type: string
+      delegatedZone:
+        type: object
+        properties:
+          issuer:
+            type: string
+          name:
+            type: string
+          lbIP:
+            type: string
+          consoleLBIP:
+            type: string
+          registryPerRegion:
+            type: boolean
+      regions:
+        type: object
+        properties:
+          role:
+            type: string
+          json:
+            type: string
+          self:
+            type: string
+          writer:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -5220,6 +7751,75 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      gateway:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          host:
+            type: string
+      sso:
+        type: object
+        properties:
+          sovereignFqdn:
+            type: string
+          mountedCopy:
+            type: boolean
+          skipExternalSecret:
+            type: boolean
+      postgres:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          cluster:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+      multiRegion:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      databaseSecret:
+        type: object
+        properties:
+          name:
+            type: string
+      sharedDatabase:
+        type: object
+        properties:
+          topology:
+            type: object
+            properties:
+              crossRegion:
+                type: boolean
+              primaryRegion:
+                type: string
+              replicaRegion:
+                type: string
   manifests:
     chart: bp-powerdns-admin
     databaseClusters:
@@ -5296,6 +7896,9 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -5341,6 +7944,15 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -5374,6 +7986,100 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      crossRegion:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          self:
+            type: string
+          configuredRegions:
+            type: array
+            items:
+              type: string
+          peerClusters:
+            type: array
+            items:
+              type: string
+      seaweedfs:
+        type: object
+        properties:
+          volume:
+            type: object
+            properties:
+              replicas:
+                type: integer
+              dataDirs:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                    type:
+                      type: string
+                    size:
+                      type: string
+                    storageClass:
+                      type: string
+                    maxVolumes:
+                      type: integer
+          s3:
+            type: object
+            properties:
+              credentials:
+                type: object
+                properties:
+                  admin:
+                    type: object
+                    properties:
+                      accessKey:
+                        type: string
+                      secretKey:
+                        type: string
+              createBuckets:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+      seaweedfsOverlay:
+        type: object
+        properties:
+          storageClasses:
+            type: array
+            items:
+              type: object
+              properties:
+                name:
+                  type: string
+                enabled:
+                  type: boolean
+                provisioner:
+                  type: string
+      purposeKeys:
+        type: object
+        properties:
+          platformEndpoint:
+            type: string
+          applicationBuckets:
+            type: object
+            properties:
+              qa-fixtures:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
   placementSchema:
     modes: [single-region, active-active]
     default: single-region
@@ -5430,7 +8136,17 @@ spec:
   lifecycle: experimental
   configSchema:
     type: object
-    properties: {}
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
   placementSchema:
     modes: [single-region, active-active]
     default: active-active
@@ -5480,6 +8196,86 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      closureCopy:
+        type: object
+        properties:
+          version:
+            type: string
+          candidate:
+            type: string
+          candidateKit:
+            type: string
+          proxyProjectsJSON:
+            type: string
+          xpkgPath:
+            type: string
+          capabilities:
+            type: string
+      tofuProviders:
+        type: object
+        properties:
+          localPath:
+            type: string
+      sovereign:
+        type: object
+        properties:
+          fqdn:
+            type: string
+          harborInternalURL:
+            type: string
+          harborPublicURL:
+            type: string
+          giteaInternalURL:
+            type: string
+          giteaPublicURL:
+            type: string
+      harbor:
+        type: object
+        properties:
+          adminSecretRef:
+            type: object
+            properties:
+              name:
+                type: string
+      egressTest:
+        type: object
+        properties:
+          enforceCIDRBlock:
+            type: boolean
+          allowIntraClusterCIDRs:
+            type: array
+            items:
+              type: string
+          localRegistryHostSubstr:
+            type: string
+      upstream:
+        type: object
+        properties:
+          harborProxyMirrorEndpoint:
+            type: string
+      trigger:
+        type: object
+        properties:
+          fireCutoverOnHandover:
+            type: boolean
+      secondaryRegions:
+        type: object
+        properties:
+          replicaRegion:
+            type: string
+          mirrorToSecondaryGitea:
+            type: boolean
+          prewarmSecondaryHarbor:
+            type: boolean
   manifests:
     chart: bp-self-sovereign-cutover
   source:
@@ -5530,7 +8326,45 @@ spec:
   lifecycle: experimental
   configSchema:
     type: object
-    properties: {}
+    properties:
+      enabled:
+        type: boolean
+      tunnel:
+        type: array
+        items:
+          type: object
+          properties:
+            nodeAddress:
+              type: string
+            tunnelAddress:
+              type: string
+            listenPort:
+              type: integer
+            mtu:
+              type: integer
+            routeMTU:
+              type: integer
+            peers:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  publicKey:
+                    type: string
+                  endpoint:
+                    type: string
+                  nodeCIDR:
+                    type: string
+                  podCIDR:
+                    type: string
+                  tunnelAddress:
+                    type: string
+                  gatewayAddress:
+                    type: string
+                  keepalive:
+                    type: integer
   placementSchema:
     modes: [single-region, active-active]
     default: active-active
@@ -5589,6 +8423,18 @@ spec:
     required: [home, enabled, model, startup]
     additionalProperties: false
     properties:
+      image:
+        type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      networkPolicy:
+        type: object
+        properties:
+          enabled:
+            type: boolean
       home:
         type: boolean
         description: Set by the kit slot from SECONDARY_EDGE_SUSPEND (true in the region that serves the model plane, the primary). Workloads render only when home and enabled are both true.
@@ -5606,7 +8452,7 @@ spec:
             description: A model image of the Sovereign's registry by digest, or a model of the hub.
           revision:
             type: string
-            pattern: ^[a-f0-9]{40}$
+            pattern: ^([a-f0-9]{40})?$
             description: Required when source starts with hf://. The exact commit.
           servedName:
             type: string
@@ -5677,6 +8523,22 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          registryMirror:
+            type: string
+      sovereign:
+        type: object
+        properties:
+          fqdn:
+            type: string
   manifests:
     chart: bp-sso-bridge
   source:
@@ -5729,6 +8591,23 @@ spec:
   visibility: listed
   class: application
   lifecycle: experimental
+  configSchema:
+    type: object
+    properties:
+      webmail:
+        type: object
+        title: Webmail
+        properties:
+          persistence:
+            type: object
+            title: Storage
+            properties:
+              size:
+                type: string
+                title: Storage for webmail settings
+                pattern: ^[1-9][0-9]{0,4}(Mi|Gi)$
+                default: 1Gi
+                description: Disk for the webmail's settings and address books. It can grow, never shrink.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -5805,6 +8684,38 @@ spec:
   visibility: unlisted
   class: network-security-service
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      stunner-gateway-operator:
+        type: object
+        properties:
+          dataplane:
+            type: object
+            properties:
+              spec:
+                type: object
+                properties:
+                  replicas:
+                    type: integer
+                  resources:
+                    type: object
+                    properties:
+                      requests:
+                        type: object
+                        properties:
+                          cpu:
+                            type: [string, number]
+                          memory:
+                            type: [string, number]
+                      limits:
+                        type: object
+                        properties:
+                          cpu:
+                            type: [string, number]
+                          memory:
+                            type: [string, number]
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -5857,6 +8768,37 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      k3s:
+        type: object
+        properties:
+          version:
+            type: string
+          agentConcurrency:
+            type: string
+          window:
+            type: object
+            properties:
+              timeZone:
+                type: string
+      gatewayAdmission:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      nodePackages:
+        type: object
+        properties:
+          version:
+            type: string
+          window:
+            type: object
+            properties:
+              timeZone:
+                type: string
   placementSchema:
     modes: [single-region, active-active]
     default: active-active
@@ -5924,6 +8866,9 @@ spec:
     protocolMapper: oidc
     groupsClaim: groups
     silentLogin: true
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -6035,6 +8980,20 @@ spec:
           clusters: [A]
           roles:
             A: singleton
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      trivy-operator:
+        type: object
+        properties:
+          trivy:
+            type: object
+            properties:
+              dbRegistry:
+                type: string
+              dbRepository:
+                type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -6074,6 +9033,27 @@ spec:
     valuesKey: keyspaces
     needs: [name, index]
     produces: [credentialSecret]
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -6212,6 +9192,9 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -6244,6 +9227,30 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      vclusterHelmRepo:
+        type: object
+        properties:
+          name:
+            type: string
+          namespace:
+            type: string
+          type:
+            type: string
+          url:
+            type: string
+          secretRef:
+            type: object
+            properties:
+              name:
+                type: string
+          interval:
+            type: string
+          createNamespace:
+            type: boolean
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -6305,6 +9312,74 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      objectStorage:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          useExistingSecret:
+            type: boolean
+          credentialsSecretName:
+            type: string
+          s3:
+            type: object
+            properties:
+              accessKey:
+                type: string
+              secretKey:
+                type: string
+      velero:
+        type: object
+        properties:
+          backupsEnabled:
+            type: boolean
+          credentials:
+            type: object
+            properties:
+              useSecret:
+                type: boolean
+              existingSecret:
+                type: string
+          configuration:
+            type: object
+            properties:
+              backupStorageLocation:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                    provider:
+                      type: string
+                    bucket:
+                      type: string
+                    default:
+                      type: boolean
+                    accessMode:
+                      type: string
+                    credential:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        key:
+                          type: string
+                    config:
+                      type: object
+                      properties:
+                        region:
+                          type: string
+                        s3Url:
+                          type: string
+                        s3ForcePathStyle:
+                          type: string
+                        checksumAlgorithm:
+                          type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -6688,6 +9763,38 @@ spec:
   card:
     title: Virtual machine migration
     summary: Moves virtual machines from VMware into the Sovereign's cloud with their addresses.
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      registryHost:
+        type: string
+      writerRegion:
+        type: string
+      sovereignFQDN:
+        type: string
+      events:
+        type: object
+        properties:
+          natsURL:
+            type: string
+      worker:
+        type: object
+        properties:
+          deadlineSeconds:
+            type: integer
+          pool:
+            type: string
+      validation:
+        type: object
+        properties:
+          databaseNamePattern:
+            type: string
+      snapshots:
+        type: object
+        properties:
+          staleAfterMinutes:
+            type: integer
   manifests:
     chart: bp-vm-migration
   source:
@@ -6726,6 +9833,12 @@ spec:
   card:
     title: Virtual machine migration, the platform's part
     summary: The definitions of a migration, the migration controller's rights outside its namespace and the rules for landing a machine.
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      namespace:
+        type: string
   manifests:
     chart: bp-vm-migration-kinds
   source:
@@ -6759,6 +9872,9 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region

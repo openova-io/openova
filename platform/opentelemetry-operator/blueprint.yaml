@@ -14,6 +14,9 @@ spec:
   owner:
     team: platform
     contact: platform@openova.io
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region

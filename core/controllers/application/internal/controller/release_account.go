@@ -52,23 +52,18 @@ func (r *Reconciler) commitReleaseAccount(ctx context.Context, namespace, org, r
 func (r *Reconciler) unnamedParameters(ctx context.Context, app, org, bp *unstructured.Unstructured, orgRef string, spec appSpec, registry upstream.ImageRegistry) (refused, standing []string, err error) {
 	bpSpec, _, _ := unstructured.NestedMap(bp.Object, "spec")
 	schema, _ := bpSpec["configSchema"].(map[string]interface{})
-	visibility, _ := bpSpec["visibility"].(string)
-	unnamed := validate.Unnamed(schema, visibility, spec.Parameters, validate.PlatformParameters(spec.BlueprintName, bpSpec))
+	unnamed := validate.Unnamed(schema, spec.Parameters, validate.PlatformParameters(spec.BlueprintName, bpSpec))
 	if len(unnamed) == 0 {
 		return nil, nil, nil
 	}
-	orgSlug := orgRef
-	if s, _, _ := unstructured.NestedString(org.Object, "spec", "slug"); s != "" {
-		orgSlug = s
-	}
-	committed, _, err := r.committedRelease(ctx, orgSlug, app)
+	committed, err := r.committedRelease(ctx, organizationSlug(org, orgRef), app)
 	if err != nil {
 		return nil, nil, err
 	}
 	// The committed values passed the same two steps, so the values are
 	// compared as a chart receives them, before and after the cutover.
 	want := withoutContractValues(registry.RewriteValues(spec.Parameters))
-	have := registry.RewriteValues(committed)
+	have := registry.RewriteValues(committed.values)
 	for _, path := range unnamed {
 		w, inWant := validate.AtPath(want, path)
 		h, inHave := validate.AtPath(have, path)
@@ -81,10 +76,16 @@ func (r *Reconciler) unnamedParameters(ctx context.Context, app, org, bp *unstru
 	return refused, standing, nil
 }
 
-// committedRelease is the chart of the Application's release and its values as
-// its region files hold them; "" and nil when no region has a file. The legs of
-// an Application share both, so the first file answers for all.
-func (r *Reconciler) committedRelease(ctx context.Context, orgSlug string, app *unstructured.Unstructured) (values map[string]interface{}, chart string, err error) {
+// release is the version of the chart of an Application's release and its values.
+type release struct {
+	version string
+	values  map[string]interface{}
+}
+
+// committedRelease is the release of the Application as its region files hold
+// it; the zero release when no region has a file. The legs of an Application
+// share both fields, so the first file answers for all.
+func (r *Reconciler) committedRelease(ctx context.Context, orgSlug string, app *unstructured.Unstructured) (out release, err error) {
 	for _, region := range r.Cfg.Regions.IDs() {
 		path := regionfile.AppPath(region, app.GetName())
 		f, err := r.Gitea.GetFile(ctx, orgSlug, r.Cfg.TenantRepoName, "main", path)
@@ -92,29 +93,30 @@ func (r *Reconciler) committedRelease(ctx context.Context, orgSlug string, app *
 			continue
 		}
 		if err != nil {
-			return nil, "", fmt.Errorf("read %s: %w", path, err)
+			return release{}, fmt.Errorf("read %s: %w", path, err)
 		}
 		data, err := f.Decoded()
 		if err != nil {
-			return nil, "", fmt.Errorf("read %s: %w", path, err)
+			return release{}, fmt.Errorf("read %s: %w", path, err)
 		}
 		objs, err := regionfile.Parse(data)
 		if err != nil {
-			return nil, "", fmt.Errorf("read %s: %w", path, err)
+			return release{}, fmt.Errorf("read %s: %w", path, err)
 		}
 		for _, o := range objs {
 			if o.GetKind() != "HelmRelease" || o.GetNamespace() != app.GetNamespace() {
 				continue
 			}
-			if chart == "" {
-				chart, _, _ = unstructured.NestedString(o.Object, "spec", "chart", "spec", "chart")
+			if out.version == "" {
+				out.version, _, _ = unstructured.NestedString(o.Object, "spec", "chart", "spec", "version")
 			}
 			if values, ok, _ := unstructured.NestedMap(o.Object, "spec", "values"); ok {
-				return values, chart, nil
+				out.values = values
+				return out, nil
 			}
 		}
 	}
-	return nil, chart, nil
+	return out, nil
 }
 
 // carries reports whether have holds everything want says. The controller adds

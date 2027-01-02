@@ -396,6 +396,13 @@ func makeOrg(name string) *unstructured.Unstructured {
 	return u
 }
 
+// anySetting is the schema of a Blueprint that takes every setting, for the
+// tests that are not about which settings a Blueprint offers.
+func anySetting() map[string]interface{} {
+	return map[string]interface{}{"type": "object", "additionalProperties": true}
+}
+
+// makeBlueprint without a configSchema gives a Blueprint that takes every setting.
 func makeBlueprint(name, version string, configSchema map[string]interface{}, placementModes []string) *unstructured.Unstructured {
 	return makeBlueprintWithVCluster(name, version, configSchema, placementModes, "")
 }
@@ -415,9 +422,10 @@ func makeBlueprintWithVCluster(name, version string, configSchema map[string]int
 			"title": name,
 		},
 	}
-	if configSchema != nil {
-		spec["configSchema"] = configSchema
+	if configSchema == nil {
+		configSchema = anySetting()
 	}
+	spec["configSchema"] = configSchema
 	if placementModes != nil || vcluster != "" {
 		ps := map[string]interface{}{}
 		if placementModes != nil {
