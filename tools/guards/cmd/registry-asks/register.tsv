@@ -42,6 +42,7 @@ origin	2	scripts/ci-runner/run-push.sh	pulls this repository's published charts 
 origin	8	scripts/ci-runner/shims/sign-and-attest.action.yaml	the same action for this repository's own runner
 origin	1	scripts/gate-parent-job.sh	reads the digest of the image it builds, at the repository it pushes to
 origin	1	tools/guards/cmd/model-images/pack.go	reads one layer of the public busybox image, by digest, at docker.io
+origin	1	tools/guards/cmd/release-cut/external.go	copies a registered chart of another repository, by its digest, to this repository's charts at ghcr.io
 origin	2	tools/guards/cmd/release-cut/registry.go	reads this repository's published charts at ghcr.io
 origin	1	tools/guards/cmd/release-key-resign/main.go	pulls a chart of its matrix to sign it, at the name the matrix gives
 origin	4	tools/guards/cmd/release-publish/main.go	publishes a release at ghcr.io and reads it back

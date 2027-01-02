@@ -145,9 +145,8 @@ jobs:
       contents: read
       packages: read
     env:
-      # The bastion Harbor front door. harbor.openova.io resolves to the bastion
-      # EIP 212.72.24.20 publicly; from the kom4dc nodes the SAME Harbor is
-      # reached over the local EIP (NAT-bypass) per registries.yaml.
+      # The bastion Harbor front door: the public name by which the nodes of every
+      # installation read it too, per registries.yaml.
       HARBOR_HOST: harbor.openova.io
       # Hosted project the registries.yaml `openova-io/openova/(.*)` rewrite
       # points the nodes at. skopeo pushes `harbor.openova.io/openova-io/...`.

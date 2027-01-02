@@ -57,10 +57,19 @@
 # verification, each on the digest of that platform's image. Then it signs the
 # index, which is what a deployment names, and attests every platform's bill
 # there too, because the copy to a Sovereign carries what lies beside the
-# index. Last it scans every platform's image for known faults with Trivy and
-# prints what it found; a finding does not fail the build, a platform that was
-# not scanned does. An entry of the index for unknown/unknown is a build record
-# and no image. An image for one platform is signed and attested as before.
+# index. An entry of the index for unknown/unknown is a build record and no
+# image. An image for one platform is signed and attested as before.
+#
+# The findings of the image scan (docs/adr/0077). Before anything is signed, the
+# action scans every platform's image of such an index with Trivy and prints
+# what it found. A finding of severity HIGH or CRITICAL for which a repaired
+# version of the package exists holds the image back: the action fails, names
+# the platform, the package, its version and the version with the repair, and
+# signs nothing. An entry of accepted-findings.json beside this file lets one
+# such finding pass until its day, 30 days at most. A platform that was not
+# scanned, or an entry that is not in its form, fails the action too. The
+# version of the scanner stands in this file only; security-scan.yaml reads it
+# from here.
 #
 # Inputs:
 #   ref     the image name without tag and without digest, for example
@@ -75,6 +84,11 @@
 #   platforms
 #           optional. The platforms the build was told to publish, for example
 #           linux/amd64,linux/arm64. The action fails when the image lacks one.
+#   findings
+#           optional. hold, the default: a finding holds the image back by the rule
+#           above. report: findings are printed only. It is for the signing again of
+#           images that are published already (release-key-resign.yaml), never for
+#           a build.
 #   release-key
 #           ${{ secrets.RELEASE_COSIGN_KEY }}, the private half of the release
 #           key pair.
@@ -115,6 +129,12 @@ inputs:
       example linux/amd64,linux/arm64. An image that lacks one is refused.
     required: false
     default: ""
+  findings:
+    description: |
+      Optional. hold: a finding of the image scan stops the build by the rule
+      of docs/adr/0077. report: for images that are published already.
+    required: false
+    default: hold
   release-key:
     description: |
       The private half of the release key pair, secrets.RELEASE_COSIGN_KEY.
@@ -136,8 +156,13 @@ runs:
         REF: ${{ inputs.ref }}
         DIGEST: ${{ inputs.digest }}
         SBOM_SOURCE: ${{ inputs.sbom-source }}
+        FINDINGS: ${{ inputs.findings }}
       run: |
         set -euo pipefail
+        if [ "$FINDINGS" != hold ] && [ "$FINDINGS" != report ]; then
+          echo "::error::sign-and-attest: the input findings must be hold or report; it is '$FINDINGS'"
+          exit 1
+        fi
         if [ -z "$REF" ] || [[ "$REF" == *@* ]] || [[ "$REF" =~ [[:space:]] ]]; then
           echo "::error::sign-and-attest: the input ref must be an image name without a digest; it is '$REF'"
           exit 1
@@ -154,6 +179,148 @@ runs:
         fi
         echo "sign-and-attest: ${REF}@${DIGEST}"
 
+    - name: Read the platforms
+      id: platforms
+      shell: bash
+      env:
+        REF: ${{ inputs.ref }}
+        DIGEST: ${{ inputs.digest }}
+        SBOM_SOURCE: ${{ inputs.sbom-source }}
+        PLATFORMS: ${{ inputs.platforms }}
+      run: |
+        set -euo pipefail
+        image="${REF}@${DIGEST}"
+
+        # The platforms of the pushed image, one line "<platform> <digest>" each; no line when it
+        # is one image and no index. A file (a chart) has no platforms.
+        list="${RUNNER_TEMP}/platforms-${DIGEST#sha256:}.txt"
+        : > "$list"
+        if [ -z "$SBOM_SOURCE" ]; then
+          raw="${RUNNER_TEMP}/manifest-${DIGEST#sha256:}.json"
+          docker buildx imagetools inspect --raw "$image" > "$raw"
+          if [ "sha256:$(sha256sum < "$raw" | cut -d' ' -f1)" != "$DIGEST" ]; then
+            echo "::error::sign-and-attest: the registry did not serve the manifest of ${image}: its bytes have another digest"
+            exit 1
+          fi
+          jq -r '.manifests[]? | (.platform // {} | [.os, .architecture, .variant] | map(select(. != null and . != "")) | join("/")) as $p
+            | select($p != "unknown/unknown") | "\(if $p == "" then "unnamed" else $p end) \(.digest)"' "$raw" > "$list"
+          if jq -e 'has("manifests")' "$raw" > /dev/null && [ ! -s "$list" ]; then
+            echo "::error::sign-and-attest: ${image} is an index without an image for any platform"
+            exit 1
+          fi
+          for platform in ${PLATFORMS//,/ }; do
+            if ! grep -qF -e "${platform} sha256:" "$list"; then
+              echo "::error::sign-and-attest: ${image} has no image for ${platform}, which this build publishes; it has: $(cut -d' ' -f1 "$list" | tr '\n' ' ')"
+              exit 1
+            fi
+          done
+        fi
+
+        # An image for one platform is not scanned and is signed by its own digest.
+        if [ "$(wc -l < "$list")" -gt 1 ]; then
+          echo "platforms=${list}" >> "$GITHUB_OUTPUT"
+        fi
+
+    # The one place that names the scanner's version and checksum: security-scan.yaml reads both lines.
+    - name: Install Trivy
+      if: steps.platforms.outputs.platforms != ''
+      shell: bash
+      env:
+        TRIVY_VERSION: 0.76.1
+        TRIVY_TARBALL_SHA256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/trivy-bin"
+        curl -sSfL --retry 3 -o "$RUNNER_TEMP/trivy.tar.gz" \
+          "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+        echo "${TRIVY_TARBALL_SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP/trivy-bin" trivy
+
+    - name: Scan every platform
+      if: steps.platforms.outputs.platforms != ''
+      shell: bash
+      env:
+        REF: ${{ inputs.ref }}
+        LIST: ${{ steps.platforms.outputs.platforms }}
+        FINDINGS: ${{ inputs.findings }}
+        ACCEPTED: ${{ github.workspace }}/.github/actions/sign-and-attest/accepted-findings.json
+        TRIVY_NO_PROGRESS: 'true'
+        TRIVY_DISABLE_TELEMETRY: 'true'
+        TRIVY_SKIP_VERSION_CHECK: 'true'
+      run: |
+        set -euo pipefail
+        today="$(date -u +%F)"
+
+        # The accepted findings. Without the file nothing is accepted; an entry that is not in
+        # its form stops the build instead of being passed over.
+        accepted="${RUNNER_TEMP}/accepted-findings.json"
+        echo '[]' > "$accepted"
+        if [ -e "$ACCEPTED" ]; then
+          if ! wrong="$(jq -nr --arg today "$today" --slurpfile file "$ACCEPTED" '
+              def day: . as $text | (try (strptime("%Y-%m-%d") | mktime) catch null)
+                | if . != null and strftime("%Y-%m-%d") == $text then . / 86400 else null end;
+              if ($file | length) != 1 or ($file[0] | type) != "array" then "it is not one list"
+              else $file[0] | to_entries[] | "entry \(.key + 1): " as $at | .value
+                | if type != "object" or keys != ["accepted", "by", "image", "package", "reason", "repair", "until", "version"]
+                    or any(.[]; type != "string" or (test("[^ ]") | not))
+                  then $at + "it needs image, package, version, repair, accepted, until, by and reason, each a text, and nothing else"
+                  else (.accepted | day) as $from | (.until | day) as $to
+                    | if $from == null or $to == null then $at + "accepted and until are days, YYYY-MM-DD"
+                      elif .accepted > $today then $at + "accepted is \(.accepted), and today is \($today) (UTC)"
+                      elif $to < $from or $to - $from > 30 then $at + "until is at most 30 days after accepted"
+                      else empty end
+                  end
+              end')"; then
+            wrong="it is not JSON"
+          fi
+          if [ -n "$wrong" ]; then
+            echo "::error::sign-and-attest: accepted-findings.json: $(head -n 1 <<< "$wrong")"
+            exit 1
+          fi
+          cp "$ACCEPTED" "$accepted"
+        fi
+
+        held=no
+        while read -r platform child <&3; do
+          report="${RUNNER_TEMP}/scan-${child#sha256:}.json"
+          if ! "$RUNNER_TEMP/trivy-bin/trivy" image --image-src remote --platform "$platform" --cache-dir "$RUNNER_TEMP/trivy-cache" \
+              --scanners vuln --format json --timeout 20m --output "$report" "${REF}@${child}" \
+            || ! jq -e --arg child "$child" '.SchemaVersion and (.ArtifactName | endswith($child))' "$report" > /dev/null; then
+            echo "::error::sign-and-attest: ${platform} of ${REF} (${child}) was not scanned"
+            exit 1
+          fi
+          # One line for each package, version, severity and repair: what the rule says of it, then the text.
+          jq -r --arg at "$platform" --arg image "$REF" --arg today "$today" --slurpfile accepted "$accepted" '
+            [.Results[]? | .Vulnerabilities[]? | .FixedVersion //= ""]
+            | "said scanned \($at): \(length) findings",
+              (group_by([.PkgName, .InstalledVersion, .Severity, .FixedVersion])[] | length as $count | .[0]
+                | . as $f | ([$accepted[0][] | select(.image == $image and .package == $f.PkgName
+                    and .version == $f.InstalledVersion and .repair == $f.FixedVersion) | .until] | max) as $until
+                | (if (.Severity | IN("HIGH", "CRITICAL") | not) or .FixedVersion == "" then "free"
+                   elif $until != null and $until >= $today then "free" else "held" end)
+                  + " \($at) \(.PkgName) \(.InstalledVersion) \(.Severity) \($count)"
+                  + (if .FixedVersion == "" then "" else ", repaired in \(.FixedVersion)" end)
+                  + (if $until == null then "" elif $until >= $today then ", accepted until \($until)"
+                     else ", its exception ended on \($until)" end))' "$report" > "${report}.said"
+          while read -r mark text <&4; do
+            case "$mark" in
+              said) echo "sign-and-attest: ${text}" ;;
+              held)
+                echo "  ${text}"
+                if [ "$FINDINGS" = hold ]; then
+                  echo "::error::sign-and-attest: ${REF} is held back: ${text}"
+                  held=yes
+                fi
+                ;;
+              *) echo "  ${text}" ;;
+            esac
+          done 4< "${report}.said"
+        done 3< "$LIST"
+        if [ "$held" = yes ]; then
+          echo "::error::sign-and-attest: nothing was signed. Build the image with the repaired version, or accept the finding for 30 days at most in .github/actions/sign-and-attest/accepted-findings.json; the rule is docs/adr/0077"
+          exit 1
+        fi
+
     - name: Install cosign
       uses: sigstore/cosign-installer@v3
       with:
@@ -166,13 +333,12 @@ runs:
         syft-version: v1.43.0
 
     - name: Sign, attest and verify
-      id: sign
       shell: bash
       env:
         REF: ${{ inputs.ref }}
         DIGEST: ${{ inputs.digest }}
         SBOM_SOURCE: ${{ inputs.sbom-source }}
-        PLATFORMS: ${{ inputs.platforms }}
+        LIST: ${{ steps.platforms.outputs.platforms }}
         SYFT: ${{ steps.syft.outputs.cmd }}
         ISSUER: https://token.actions.githubusercontent.com
         RELEASE_KEY: ${{ inputs.release-key }}
@@ -310,32 +476,7 @@ runs:
           fi
         }
 
-        # The platforms of the pushed image, one line "<platform> <digest>" each; no line when it
-        # is one image and no index. A file (a chart) has no platforms.
-        list="${RUNNER_TEMP}/platforms-${DIGEST#sha256:}.txt"
-        : > "$list"
-        if [ -z "$SBOM_SOURCE" ]; then
-          raw="${RUNNER_TEMP}/manifest-${DIGEST#sha256:}.json"
-          docker buildx imagetools inspect --raw "$image" > "$raw"
-          if [ "sha256:$(sha256sum < "$raw" | cut -d' ' -f1)" != "$DIGEST" ]; then
-            echo "::error::sign-and-attest: the registry did not serve the manifest of ${image}: its bytes have another digest"
-            exit 1
-          fi
-          jq -r '.manifests[]? | (.platform // {} | [.os, .architecture, .variant] | map(select(. != null and . != "")) | join("/")) as $p
-            | select($p != "unknown/unknown") | "\(if $p == "" then "unnamed" else $p end) \(.digest)"' "$raw" > "$list"
-          if jq -e 'has("manifests")' "$raw" > /dev/null && [ ! -s "$list" ]; then
-            echo "::error::sign-and-attest: ${image} is an index without an image for any platform"
-            exit 1
-          fi
-          for platform in ${PLATFORMS//,/ }; do
-            if ! grep -qF -e "${platform} sha256:" "$list"; then
-              echo "::error::sign-and-attest: ${image} has no image for ${platform}, which this build publishes; it has: $(cut -d' ' -f1 "$list" | tr '\n' ' ')"
-              exit 1
-            fi
-          done
-        fi
-
-        if [ "$(wc -l < "$list")" -le 1 ]; then
+        if [ -z "$LIST" ]; then
           sign_image
           write_bill "${SBOM_SOURCE:-registry:${image}}"
           attest_bill "$sbom" 1
@@ -354,49 +495,9 @@ runs:
           verify_image
           bills+=("$sbom")
           image="${REF}@${DIGEST}"
-        done 3< "$list"
+        done 3< "$LIST"
         sign_image
         for at in "${!bills[@]}"; do
           attest_bill "${bills[$at]}" $((at + 1))
         done
         verify_image
-        echo "platforms=${list}" >> "$GITHUB_OUTPUT"
-
-    # The version and the checksum are those of .github/workflows/security-scan.yaml.
-    - name: Install Trivy
-      if: steps.sign.outputs.platforms != ''
-      shell: bash
-      env:
-        TRIVY_VERSION: 0.76.1
-        TRIVY_TARBALL_SHA256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
-      run: |
-        set -euo pipefail
-        mkdir -p "$RUNNER_TEMP/trivy-bin"
-        curl -sSfL --retry 3 -o "$RUNNER_TEMP/trivy.tar.gz" \
-          "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-        echo "${TRIVY_TARBALL_SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
-        tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP/trivy-bin" trivy
-
-    - name: Scan every platform
-      if: steps.sign.outputs.platforms != ''
-      shell: bash
-      env:
-        REF: ${{ inputs.ref }}
-        LIST: ${{ steps.sign.outputs.platforms }}
-        TRIVY_NO_PROGRESS: 'true'
-        TRIVY_DISABLE_TELEMETRY: 'true'
-        TRIVY_SKIP_VERSION_CHECK: 'true'
-      run: |
-        set -euo pipefail
-        while read -r platform child <&3; do
-          report="${RUNNER_TEMP}/scan-${child#sha256:}.json"
-          if ! "$RUNNER_TEMP/trivy-bin/trivy" image --image-src remote --platform "$platform" --cache-dir "$RUNNER_TEMP/trivy-cache" \
-              --scanners vuln --format json --timeout 20m --output "$report" "${REF}@${child}" \
-            || ! jq -e --arg child "$child" '.SchemaVersion and (.ArtifactName | endswith($child))' "$report" > /dev/null; then
-            echo "::error::sign-and-attest: ${platform} of ${REF} (${child}) was not scanned"
-            exit 1
-          fi
-          jq -r --arg at "$platform" '[.Results[]? | .Vulnerabilities[]?]
-            | "sign-and-attest: scanned \($at): \(length) known faults",
-              (group_by([.PkgName, .InstalledVersion, .Severity])[] | "  \($at) \(.[0].PkgName) \(.[0].InstalledVersion) \(.[0].Severity) \(length)")' "$report"
-        done 3< "$LIST"

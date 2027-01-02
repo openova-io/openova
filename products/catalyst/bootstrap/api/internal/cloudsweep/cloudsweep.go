@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -87,14 +88,74 @@ type Pass struct {
 	Destructive bool
 	// Protected returns the 8-character id prefixes no sweep may touch.
 	Protected func() map[string]struct{}
-	// Credentials resolves what the sweep of a provider runs under.
-	Credentials func(cp providers.CloudProvider, name string) (map[string]string, bool)
+	// Root is the root of the OpenTofu working directories.
+	Root string
 	// InMemory calls add for each record in memory.
 	InMemory func(add func(Record))
 }
 
+// accounts returns the accounts of provider name that a pass looks at, each by
+// its name: the one without a name, every one that the parent holds, and every
+// one that a record in memory names.
+func (p Pass) accounts(name string) []string {
+	held, err := provisioner.OperatorAccounts(name)
+	if err != nil {
+		p.Log.Warn("[JANITOR] not every credential file of the parent was read", "provider", name, "err", err.Error())
+	}
+	out := append([]string{""}, slices.Collect(maps.Keys(held))...)
+	p.InMemory(func(r Record) { out = append(out, r.Request.CloudAccount(name)) })
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// Credentials returns the credentials that the sweep of one account of provider
+// name runs under: those of the first record of that account, by id, whose
+// credentials hold every field its cloud profile marks required, else the files
+// of the account alone (#4466: the last wipe deletes its own variables file). ok
+// is false when neither resolves. A record counts when one of its provider
+// groups is of provider name, and the credentials are that group's own
+// (providergroup.CallFor), never another provider's or another account's.
+func (p Pass) Credentials(cp providers.CloudProvider, name, account string) (map[string]string, bool) {
+	var recs []Record
+	p.InMemory(func(r Record) {
+		if providergroup.IndexOf(&r.Request, name) >= 0 && r.Request.CloudAccount(name) == account {
+			recs = append(recs, r)
+		}
+	})
+	slices.SortFunc(recs, func(a, b Record) int { return strings.Compare(a.ID, b.ID) })
+	for _, r := range recs {
+		groups := provisioner.ProviderGroups(&r.Request)
+		c := providergroup.CallFor(r.ID, r.Request, groups, providergroup.IndexOf(&r.Request, name), p.Root, nil, cp, providergroup.CallCredentials)
+		if c.Err != nil {
+			p.Log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", r.ID, "err", c.Err.Error())
+		}
+		if providergroup.MissingCredential(name, c.Request.Installation, c.Creds) == nil {
+			return c.Creds, true
+		}
+	}
+	var bare provisioner.Request
+	if account != "" {
+		bare.CloudAccounts = map[string]string{name: account}
+	}
+	creds, fe := providergroup.CallCredentials(cp, name, nil, bare, "")
+	if fe != nil {
+		p.Log.Warn("[JANITOR] the orphan sweep of the operator's account gets no installation", "provider", name, "account", account, "err", fe.Error())
+		return nil, false
+	}
+	return creds, providergroup.MissingCredential(name, "", creds) == nil
+}
+
+// place is how a pass names one account of a provider.
+func place(name, account string) string {
+	if account == "" {
+		return name
+	}
+	return name + ", account " + account
+}
+
 // Run runs the project-wide orphan sweep of every registered provider whose
-// adapter implements providers.OrphanSweeper. It returns the count of each kind
+// adapter implements providers.OrphanSweeper, once in every account of it
+// (accounts). It returns the count of each kind
 // in the order the sweepers name them, and the installations in memory whose
 // record must stay: something of them is still there, a sweep failed, or one of
 // their providers was not searched for them. A provider without a sweeper, or
@@ -104,7 +165,7 @@ type Pass struct {
 func (p Pass) Run() ([]Swept, Standing) {
 	var out []Swept
 	stand := Standing{}
-	skipped := map[string]string{}           // provider to why nobody looked there
+	skipped := map[string]string{}           // place to why nobody looked there
 	answered := map[string]map[string]bool{} // provider to the ids its sweep answered for
 	for _, name := range providers.Names() {
 		sweeper, ok, err := providers.As[providers.OrphanSweeper](name)
@@ -113,45 +174,14 @@ func (p Pass) Run() ([]Swept, Standing) {
 			continue
 		}
 		cp, _ := providers.Get(name)
-		creds, ok := p.Credentials(cp, name)
-		if !ok {
-			skipped[name] = "no credentials for this provider"
-			continue
-		}
-		protected := p.Protected() // #4454: protect by DEFAULT
-		ended := p.ended(name, protected)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		res, err := sweeper.SweepOrphans(ctx, providers.SweepInput{
-			Creds:        providers.ProviderCreds{Raw: creds},
-			ProtectedIDs: protected,
-			Ended:        ended,
-			Destructive:  p.Destructive,
-			Progress:     func(msg string) { p.Log.Info("[JANITOR] " + msg) },
-		})
-		cancel()
-		if err != nil {
-			p.Log.Warn("[JANITOR] orphan sweep error", "provider", name, "err", err.Error())
-		}
 		answered[name] = map[string]bool{}
-		for _, e := range ended {
-			answered[name][e.ID] = true
-			if err != nil {
-				stand.add(e.ID, name+": the sweep did not end well", false)
+		for _, account := range p.accounts(name) {
+			creds, ok := p.Credentials(cp, name, account)
+			if !ok {
+				skipped[place(name, account)] = "no credentials for this provider"
+				continue
 			}
-			if why := res.NotSearched[e.ID]; why != "" {
-				stand.add(e.ID, name+": not searched: "+why, false)
-			}
-			if items := res.Remaining[e.ID]; len(items) > 0 {
-				stand.add(e.ID, name+": "+strings.Join(items, ", "), true)
-			}
-		}
-		for _, kind := range sweeper.SweepKinds() {
-			i := slices.IndexFunc(out, func(k Swept) bool { return k.Kind == kind })
-			if i < 0 {
-				out = append(out, Swept{Kind: kind})
-				i = len(out) - 1
-			}
-			out[i].Count += res.Deleted[kind]
+			p.sweep(name, account, creds, sweeper, answered[name], stand, &out)
 		}
 	}
 	p.InMemory(func(r Record) {
@@ -160,21 +190,61 @@ func (p Pass) Run() ([]Swept, Standing) {
 		}
 		for _, g := range provisioner.ProviderGroups(&r.Request) {
 			if !answered[g.Provider][r.ID] {
-				why := cmp.Or(skipped[g.Provider], "the search did not ask for this installation")
-				stand.add(r.ID, cmp.Or(g.Provider, "no provider in the record")+": not searched: "+why, false)
+				at := place(g.Provider, r.Request.CloudAccount(g.Provider))
+				why := cmp.Or(skipped[at], skipped[g.Provider], "the search did not ask for this installation")
+				stand.add(r.ID, cmp.Or(at, "no provider in the record")+": not searched: "+why, false)
 			}
 		}
 	})
 	return out, stand
 }
 
-// ended returns, by id, the installations of provider name whose record says
+// sweep runs the sweep of one account and adds what it says to answered, stand
+// and out.
+func (p Pass) sweep(name, account string, creds map[string]string, sweeper providers.OrphanSweeper, answered map[string]bool, stand Standing, out *[]Swept) {
+	protected := p.Protected() // #4454: protect by DEFAULT
+	ended, at := p.ended(name, account, protected), place(name, account)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	res, err := sweeper.SweepOrphans(ctx, providers.SweepInput{
+		Creds:        providers.ProviderCreds{Raw: creds},
+		ProtectedIDs: protected,
+		Ended:        ended,
+		Destructive:  p.Destructive,
+		Progress:     func(msg string) { p.Log.Info("[JANITOR] " + msg) },
+	})
+	cancel()
+	if err != nil {
+		p.Log.Warn("[JANITOR] orphan sweep error", "provider", name, "account", account, "err", err.Error())
+	}
+	for _, e := range ended {
+		answered[e.ID] = true
+		if err != nil {
+			stand.add(e.ID, at+": the sweep did not end well", false)
+		}
+		if why := res.NotSearched[e.ID]; why != "" {
+			stand.add(e.ID, at+": not searched: "+why, false)
+		}
+		if items := res.Remaining[e.ID]; len(items) > 0 {
+			stand.add(e.ID, at+": "+strings.Join(items, ", "), true)
+		}
+	}
+	for _, kind := range sweeper.SweepKinds() {
+		i := slices.IndexFunc(*out, func(k Swept) bool { return k.Kind == kind })
+		if i < 0 {
+			*out = append(*out, Swept{Kind: kind})
+			i = len(*out) - 1
+		}
+		(*out)[i].Count += res.Deleted[kind]
+	}
+}
+
+// ended returns, by id, the installations of one account of provider name whose record says
 // "wiped", with the end of their wipe and the regions they had there: the only
 // ones whose marked remains a sweep removes. The store is read as well as the
 // memory, which drops a wiped record a minute after its wipe. An installation
 // whose prefix is protected has not ended. A domain is not its own when a record
 // that is not wiped has the same one, or when a record could not be read.
-func (p Pass) ended(name string, protected map[string]struct{}) []providers.EndedInstallation {
+func (p Pass) ended(name, account string, protected map[string]struct{}) []providers.EndedInstallation {
 	records := map[string]Record{}
 	add := func(r Record) { records[r.ID] = r }
 	allRead := true
@@ -208,7 +278,7 @@ func (p Pass) ended(name string, protected map[string]struct{}) []providers.Ende
 			continue
 		}
 		k := providergroup.IndexOf(&r.Request, name)
-		if k < 0 {
+		if k < 0 || r.Request.CloudAccount(name) != account {
 			continue
 		}
 		fqdn := r.Request.SovereignFQDN

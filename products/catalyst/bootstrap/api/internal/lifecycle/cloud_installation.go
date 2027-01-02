@@ -81,7 +81,7 @@ func installationDocuments(ctx context.Context, req *provisioner.Request) ([]*un
 		if i == 0 {
 			stored = req.Installation
 		}
-		cm, err := cloudInstallationConfigMap(ctx, group.Provider, stored)
+		cm, err := cloudInstallationConfigMap(ctx, group.Provider, req.CloudAccount(group.Provider), stored)
 		if err != nil {
 			return nil, fmt.Errorf("the document of %s: %w", group.Provider, err)
 		}
@@ -253,8 +253,8 @@ func sameInstallation(live, want *unstructured.Unstructured) bool {
 
 // cloudInstallationConfigMap builds the ConfigMap of the deployment's
 // installation document; nil when the pack requires none.
-func cloudInstallationConfigMap(ctx context.Context, provider, stored string) (*unstructured.Unstructured, error) {
-	name, _, err := provisioner.DeploymentInstallation(ctx, provider, stored)
+func cloudInstallationConfigMap(ctx context.Context, provider, account, stored string) (*unstructured.Unstructured, error) {
+	name, _, err := provisioner.DeploymentInstallation(ctx, provider, account, stored)
 	if err != nil || name == "" {
 		return nil, err
 	}

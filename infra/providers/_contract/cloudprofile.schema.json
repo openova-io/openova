@@ -96,6 +96,7 @@
                   "name": {"type": "string", "minLength": 1},
                   "vcpu": {"type": "integer", "minimum": 1},
                   "memoryGiB": {"type": "number", "exclusiveMinimum": 0},
+                  "accelerators": {"type": "integer", "minimum": 1, "description": "GPUs of one machine, the count a node offers as nvidia.com/gpu; absent: none. Reader: the create request, which switches the chat model on only with such a worker (PRD-612)."},
                   "roles": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["control-plane", "worker", "virtual-machine"]}, "description": "control-plane and worker: the nodes of the Sovereign's clusters. virtual-machine: a size a virtual machine of an Organization may take; the console's flavor picker offers only these and the install route refuses any other."},
                   "regions": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Region codes where the flavor can be ordered; absent or empty: every region."},
                   "price": {
@@ -255,6 +256,16 @@
           "description": "Installation field. Reader: adapter TfVars (CLD-161).",
           "properties": {
             "mirrorEndpoint": {"type": "string", "minLength": 1}
+          }
+        },
+        "quota": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "description": "Installation field. The limits of the cloud project that its operator agreed with the cloud, for a cloud whose API does not tell them; a limit the API tells wins. Reader: the check before a creation (infra/providers/huawei, INF-631).",
+          "properties": {
+            "disks": {"type": "integer", "minimum": 0, "description": "The number of disks the project may hold."},
+            "loadBalancers": {"type": "integer", "minimum": 0, "description": "The number of load balancers the project may hold."}
           }
         },
         "bootstrap": {

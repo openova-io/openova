@@ -21,7 +21,7 @@ The Blueprint's `configSchema` (`blueprint.yaml`) is the chart's parameters; the
 
 A `source` is never a floating reference: `oci://<host>/<path>@sha256:<64 hex>` (the scheme may be left out), or `hf://<owner>/<name>` with `revision`, the 40-character commit. Both models come from the same kind of source.
 
-Outside the schema: `image`, `port` (7997), `resources` (2 to 4 CPUs, 5 to 8Gi of memory), `imagePullSecrets` (`ghcr-pull`), `hubToken.secretProviderClass`, `networkPolicy`, `functionTest`.
+Outside the schema: `image`, `port` (7997), `resources` (2 to 4 CPUs, 5 to 8Gi of memory), `imagePullSecrets` (`ghcr-pull`), `progressDeadlineSeconds`, `hubToken.secretProviderClass`, `networkPolicy`, `functionTest`.
 
 **Model image.** An `oci://` model is an image of the Sovereign's registry with one layer over `scratch`: the model's files, readable by every user, in `/model`, and a statically linked `/bin/cp` (for example busybox's). An init container runs `/bin/cp -R /model/. /models/<embedding|reranker>`; the kubelet pulls the image, so the Pod needs no egress for it, and the server reads the weights read-only with the hub switched off. The bootstrap kit uses this form: `tools/guards/cmd/model-images` lists its model images with the revision and the checksum of every file, and builds them; the workflow `mirror-model-images.yaml` publishes and signs them. They are images of the release, so the cutover copies them into the Sovereign's own registry while the capability is on; switched on later, slot 06d fetches them first.
 
@@ -31,6 +31,7 @@ Outside the schema: `image`, `port` (7997), `resources` (2 to 4 CPUs, 5 to 8Gi o
 
 - One replica. The Pod runs as user 10001 with a read-only root file system, all capabilities dropped and no service-account token; its caches are on a `/tmp` emptyDir.
 - The start-up probe allows 300 seconds before its first failure counts. Measured cold start with both default models: about 50 seconds.
+- `progressDeadlineSeconds` (1800) bounds the way to the first ready Pod, the image pulls included. Flux ends an install as failed when it is over, so it is at least as long as the release's install and upgrade timeouts.
 - The network policy (on by default) admits the serving port only from namespace `model-gateway` and from the release's function test, and lets the Pods send to cluster DNS, to the server's port and, with `hubEgress`, to TCP 443 of public addresses (10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12 and 192.168.0.0/16 excepted).
 - Function test: `helm test` sends one text to `POST /v1/embeddings` and passes when the vector has `embedding.dimensions` numbers.
 - Tests: `chart/tests/render.sh` (the rules at render), `chart/tests/function-test-render.sh` (the test hook), `chart/tests/model-load.sh` (a real run of the image: fetch from the hub, copy from model images pulled by digest from a registry, and an embedding of the declared length from each).

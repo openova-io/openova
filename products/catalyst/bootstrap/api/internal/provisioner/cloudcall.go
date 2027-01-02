@@ -151,11 +151,11 @@ func RequestCloudCall(body, creds map[string]string, p *cloudprofile.Profile) *p
 // RecordInstallation is DeploymentInstallation for a provider whose pack
 // profile can be read; for any other provider it returns stored, which the
 // engine refuses on its own (the retry).
-func RecordInstallation(ctx context.Context, provider, stored string) (string, error) {
+func RecordInstallation(ctx context.Context, provider, account, stored string) (string, error) {
 	if _, err := EffectiveProfile(provider, ""); err != nil {
 		return stored, nil
 	}
-	name, _, err := DeploymentInstallation(ctx, provider, stored)
+	name, _, err := DeploymentInstallation(ctx, provider, account, stored)
 	return name, err
 }
 
@@ -165,11 +165,11 @@ func RecordInstallation(ctx context.Context, provider, stored string) (string, e
 // credentials of a provider without a readable pack profile are not stamped:
 // its adapter refuses what they lack. Any error is on "installation" and the
 // map is then not stamped (the wipe, the janitor, the operator's sweep).
-func StampRecordCloudCall(ctx context.Context, provider, stored string, creds map[string]string) *providers.FieldError {
+func StampRecordCloudCall(ctx context.Context, provider, account, stored string, creds map[string]string) *providers.FieldError {
 	if _, err := EffectiveProfile(provider, ""); err != nil {
 		return nil
 	}
-	_, err := DeploymentCloudCall(ctx, provider, stored, creds)
+	_, err := DeploymentCloudCall(ctx, provider, account, stored, creds)
 	return installationError(err)
 }
 
@@ -190,7 +190,9 @@ func installationError(err error) *providers.FieldError {
 // into the variables file tofu.auto.tfvars.json of workdir. The adapter's
 // TfVars, run on credentials whose every key holds a marker, names the
 // variable that carries each key; a key no variable carries, or a file that
-// is missing or unreadable, yields nothing.
+// is missing or unreadable, yields nothing. The engine writes the credentials
+// there that are no key of the cloud: a project, a region, the address of a
+// server (ADR-0080).
 func WorkdirCredentials(cp providers.CloudProvider, keys []string, workdir string) map[string]string {
 	data, err := os.ReadFile(filepath.Join(workdir, "tofu.auto.tfvars.json")) //nolint:gosec // the deployment's own workdir under the tofu root, as before
 	if err != nil {
@@ -200,22 +202,14 @@ func WorkdirCredentials(cp providers.CloudProvider, keys []string, workdir strin
 	if json.Unmarshal(data, &file) != nil {
 		return nil
 	}
-	const marker = "\x00credential:"
-	marked := make(map[string]string, len(keys))
-	for _, k := range keys {
-		marked[k] = marker + k
-	}
-	vars, err := cp.TfVars(providers.ProvisionSpec{Creds: providers.ProviderCreds{Raw: marked}}, nil)
+	vars, err := credentialVariables(cp, keys)
 	if err != nil {
 		return nil
 	}
 	out := map[string]string{}
-	for v, val := range vars {
-		s, _ := val.(string)
-		if k, ok := strings.CutPrefix(s, marker); ok {
-			if fv, _ := file[v].(string); strings.TrimSpace(fv) != "" {
-				out[k] = strings.TrimSpace(fv)
-			}
+	for v, k := range vars {
+		if fv, _ := file[v].(string); strings.TrimSpace(fv) != "" {
+			out[k] = strings.TrimSpace(fv)
 		}
 	}
 	return out
@@ -228,13 +222,14 @@ func WorkdirCredentials(cp providers.CloudProvider, keys []string, workdir strin
 //  1. stored, the installation the deployment record keeps from its create;
 //  2. none, when the pack of provider requires no installation document;
 //  3. the server's configuration, the setting InstallationSetting beside the
-//     operator's region;
+//     operator's region, in the files of account ("" for the one without a
+//     name);
 //  4. the single installation document of provider on the parent.
 //
 // Zero documents or more than one is refused with a sentence that says how
 // many were found. It is never a guess by region: two installations may name
 // the same regions.
-func DeploymentInstallation(ctx context.Context, provider, stored string) (string, string, error) {
+func DeploymentInstallation(ctx context.Context, provider, account, stored string) (string, string, error) {
 	if name := strings.TrimSpace(stored); name != "" {
 		return name, "the deployment record", nil
 	}
@@ -245,12 +240,12 @@ func DeploymentInstallation(ctx context.Context, provider, stored string) (strin
 	if !pack.Spec.RequiresInstallation {
 		return "", "the pack profile", nil
 	}
-	operator, _ := OperatorCredentials(provider)
+	operator, _ := OperatorAccess(provider, account)
 	if name := strings.TrimSpace(operator[InstallationSetting]); name != "" {
 		return name, "the server's configuration", nil
 	}
 	refuse := func(detail string) error {
-		return &providers.FieldError{Field: "installation", Message: fmt.Sprintf("the deployment record and the server's configuration (cloud-credential.%s.%s) name no installation, and %s", pack.Metadata.Name, InstallationSetting, detail)}
+		return &providers.FieldError{Field: "installation", Message: fmt.Sprintf("the deployment record and the server's configuration (%s) name no installation, and %s", CredentialFileName(pack.Metadata.Name, account, InstallationSetting), detail)}
 	}
 	if ListInstallations == nil {
 		return "", "", refuse("the installation documents of the parent cannot be listed here")
@@ -281,8 +276,8 @@ func DeploymentInstallation(ctx context.Context, provider, stored string) (strin
 // installation under InstallationSetting (removed for a pack that needs
 // none), so that a tofu command on the deployment's workdir that an adapter
 // runs uses the same one. It returns the installation.
-func DeploymentCloudCall(ctx context.Context, provider, stored string, creds map[string]string) (string, error) {
-	name, _, err := DeploymentInstallation(ctx, provider, stored)
+func DeploymentCloudCall(ctx context.Context, provider, account, stored string, creds map[string]string) (string, error) {
+	name, _, err := DeploymentInstallation(ctx, provider, account, stored)
 	if err != nil {
 		return "", err
 	}
@@ -331,6 +326,9 @@ func RegenerateInstallationVariables(path string, req Request) error {
 		return err
 	}
 	own["provider_api_cidrs"] = append([]string{}, profile.Spec.Network.APICIDRs...)
+	if err := dropKeyVariables(own, req); err != nil {
+		return err
+	}
 	changed := false
 	for key, value := range own {
 		if _, held := vars[key]; !held {

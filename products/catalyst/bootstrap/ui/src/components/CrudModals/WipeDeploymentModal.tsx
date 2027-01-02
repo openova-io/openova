@@ -36,7 +36,9 @@ import {
   useWipeProfile,
   type DeploymentCloud,
   type WipeReport,
+  refusalText,
 } from '@/lib/wipe.api'
+import { RefusedWipe } from './RefusedWipe'
 
 export type { WipeReport } from '@/lib/wipe.api'
 
@@ -188,7 +190,7 @@ export function WipeDeploymentModal({
       )
       if (!res.ok) {
         const text = await res.text()
-        setError(`HTTP ${res.status}: ${text.slice(0, 400)}`)
+        setError(refusalText(res.status, text))
         return
       }
       const finished = await awaitWipeReport(deploymentId, () => live.current)
@@ -258,12 +260,7 @@ export function WipeDeploymentModal({
           testIdPrefix="wipe-deployment"
         />
         {error ? (
-          <pre
-            data-testid="wipe-deployment-error"
-            style={{ marginTop: 8, padding: 8, fontSize: 11, background: 'var(--color-bg-2)', color: 'var(--color-danger)', borderRadius: 4, overflowX: 'auto' }}
-          >
-            {error}
-          </pre>
+          <RefusedWipe deploymentId={deploymentId} confirmed={confirmText} error={error} testId="wipe-deployment-error" />
         ) : null}
       </ModalShell>
     )

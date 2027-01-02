@@ -72,11 +72,15 @@ spec:
   # 1800 seconds and the install and upgrade timeouts are the same 30m
   # (docs/RUNBOOKS.md section 4.5), because the first start pulls the server's
   # image, 779 MB, and both model images, 586 MB, before the server can answer:
-  # at 2.3 MB/s, the rate one creation measured, the image alone takes 5.6
-  # minutes. A release that runs out of time is uninstalled and starts again,
-  # and slot 85 and the hand-over wait for it. The test itself runs against a
-  # started server: 5m. Where the release serves nothing the chart renders no
-  # test and no Pod to wait for.
+  # at 2.3 MB/s, the rate one creation measured, the images take 9.9 minutes,
+  # and the server's start-up probe then allows 5 minutes: 14.9 together. The
+  # chart's progressDeadlineSeconds is 1800 too, because Flux ends an install
+  # as failed when the Deployment's progress deadline is over, and Kubernetes'
+  # own default is 10 minutes. TestModelPlaneEmbeddings_FirstStartFitsTheInstall
+  # compares these times. A release that runs out of time is uninstalled and
+  # starts again, and slot 85 and the hand-over wait for it. The test itself
+  # runs against a started server: 5m. Where the release serves nothing the
+  # chart renders no test and no Pod to wait for.
   install:
     timeout: 30m
     remediation:

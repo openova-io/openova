@@ -31,7 +31,9 @@
 #
 # Env:
 #   KUBECONFIG   — the Sovereign kubeconfig (region-a control-plane).
-#   HW_TFVARS    — tfvars json with huawei_access_key/secret_key/project_id and the
+#   TF_VAR_huawei_access_key, TF_VAR_huawei_secret_key — the cloud's key; the tfvars
+#                  of an installation hold none (ADR-0080).
+#   HW_TFVARS    — tfvars json with huawei_project_id and the
 #                  cloud API: cloud_api_domain and regions[0].cloud_region, required,
 #                  no default (scripts/cloud-api-inputs.sh). The ECS API is called at
 #                  ecs.<cloud region>.<cloud API domain>.
@@ -58,10 +60,10 @@ esac
 # with the bastion + non-region-a servers filtered OUT. Fails closed.
 discover_region_a() {
   python3 - "$HW_TFVARS" "$REGION_A_TOKEN" "$BASTION_EIP" "ecs.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY'
-import sys,json,hashlib,hmac,datetime,ssl,urllib.request
+import sys,json,os,hashlib,hmac,datetime,ssl,urllib.request
 tf=json.load(open(sys.argv[1])); tok=sys.argv[2]; beip=sys.argv[3]; host=sys.argv[4]
-ak=tf.get("huawei_access_key") or tf.get("huawei_ak")
-sk=tf.get("huawei_secret_key") or tf.get("huawei_sk")
+ak=tf.get("huawei_access_key") or tf.get("huawei_ak") or os.environ.get("TF_VAR_huawei_access_key")
+sk=tf.get("huawei_secret_key") or tf.get("huawei_sk") or os.environ.get("TF_VAR_huawei_secret_key")
 proj=tf.get("huawei_project_id")
 uri=f"/v1/{proj}/cloudservers/detail"
 now=datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
@@ -91,10 +93,10 @@ PY
 # ecs_action <json-action-body> — POST signed action to the ECS action API.
 ecs_action() {
   python3 - "$HW_TFVARS" "$1" "ecs.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY'
-import sys,json,hashlib,hmac,datetime,ssl,urllib.request
+import sys,json,os,hashlib,hmac,datetime,ssl,urllib.request
 tf=json.load(open(sys.argv[1])); body=sys.argv[2].encode(); host=sys.argv[3]
-ak=tf.get("huawei_access_key") or tf.get("huawei_ak")
-sk=tf.get("huawei_secret_key") or tf.get("huawei_sk")
+ak=tf.get("huawei_access_key") or tf.get("huawei_ak") or os.environ.get("TF_VAR_huawei_access_key")
+sk=tf.get("huawei_secret_key") or tf.get("huawei_sk") or os.environ.get("TF_VAR_huawei_secret_key")
 proj=tf.get("huawei_project_id")
 uri=f"/v1/{proj}/cloudservers/action"
 now=datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")

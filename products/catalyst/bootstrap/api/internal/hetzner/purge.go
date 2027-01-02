@@ -1063,6 +1063,9 @@ func (b hetznerListBody) into(key string, entries any) error {
 	if !ok {
 		return fmt.Errorf("the answer holds no %s key", key)
 	}
+	if string(raw) == "null" {
+		return fmt.Errorf("the answer holds no list of %s", key)
+	}
 	return json.Unmarshal(raw, entries)
 }
 
