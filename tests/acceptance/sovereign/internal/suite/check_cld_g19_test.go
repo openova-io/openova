@@ -571,7 +571,7 @@ func TestCLDG19Contracts(t *testing.T) {
 	for _, tt := range []struct {
 		pack  string
 		offer bool
-	}{{"huawei", true}, {"local", false}, {"hetzner", false}, {"no-such-pack", false}} {
+	}{{"huawei", true}, {"local", false}, {"hetzner", false}, {"given-server", false}, {"no-such-pack", false}} {
 		got, err := cldG19Offers(cldG04Repo, tt.pack)
 		if err != nil || got == nil || slices.Contains(got, cldG19Offer) != tt.offer {
 			t.Errorf("the pack %s offers %q, %v; want postgresinstance offered: %t", tt.pack, got, err, tt.offer)

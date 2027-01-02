@@ -183,8 +183,10 @@ type Deployment struct {
 	// `tofu apply` returns (the LB reconcile is the slowest part of
 	// Phase 0), so PutKubeconfig wins. A guard ensures the loser is
 	// a no-op rather than racing two informers against the same
-	// HelmRelease list.
+	// HelmRelease list: it waits on phase1Over, which is closed when the
+	// watch that was started last has returned.
 	phase1Started bool
+	phase1Over    chan struct{}
 
 	// jobsBridge — per-deployment helmwatch → Job/Execution/LogLine
 	// bridge (issue #205, sub of epic #204). Allocated on first

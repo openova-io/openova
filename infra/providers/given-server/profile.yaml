@@ -6,10 +6,10 @@
 # written nowhere: the record of a deployment keeps the fields that are not
 # secret, and a removal asks for the key again.
 #
-# The object store is asked for, not offered: the backups, the database archives
-# and the images of the installation need one outside the server. The store of
-# the kit serves none of them yet: it has one administrator's key and no key of
-# its own per purpose.
+# The object store is inside the Sovereign (objectStorage.inside): the store of
+# the kit, with a bucket and a key for each purpose, on the server's own disks.
+# The owner may name one outside the server instead, with all five fields. What
+# is lost with the server without one: docs/RUNBOOKS.md section 18.1.
 apiVersion: catalyst.openova.io/v1alpha1
 kind: CloudProfile
 metadata:
@@ -31,11 +31,11 @@ spec:
       - {key: server_selinux_permissive, label: "true lets the installation set SELinux to permissive", secret: false, required: false, pattern: "^(true|false)$"}
       - {key: server_pod_cidr, label: "Range for the Pods, when 10.42.0.0/16 is taken in your network", secret: false, required: false}
       - {key: server_service_cidr, label: "Range for the Services, 10.96.0.0/16 to 10.111.0.0/16, when 10.96.0.0/16 is taken", secret: false, required: false}
-      - {key: object_storage_endpoint, label: "Object store outside the server for the backups, the database archives and the images, https address", secret: false, required: true}
-      - {key: object_storage_region, label: Region of that object store, secret: false, required: true}
-      - {key: object_storage_bucket, label: Bucket of that object store, secret: false, required: true}
-      - {key: object_storage_access_key, label: Access key of that object store, secret: true, required: true}
-      - {key: object_storage_secret_key, label: Secret key of that object store, secret: true, required: true}
+      - {key: object_storage_endpoint, label: "Object store on another machine, https address. Leave the five fields empty to keep everything on this server: its data and its backups are then lost with it", secret: false, required: false}
+      - {key: object_storage_region, label: Region of that object store, secret: false, required: false}
+      - {key: object_storage_bucket, label: Bucket of that object store, secret: false, required: false}
+      - {key: object_storage_access_key, label: Access key of that object store, secret: true, required: false}
+      - {key: object_storage_secret_key, label: Secret key of that object store, secret: true, required: false}
   regions:
     - {code: site-1, label: "Where the server stands", location: "Where the server stands", zones: [site-1a], defaultZone: site-1a}
   compute:
@@ -47,7 +47,7 @@ spec:
     defaults: {controlPlaneFlavor: whole-server, workerFlavor: whole-server}
     minWorkerCount: 0
   storage: {defaultClass: lvm-data, driver: local.csi.openebs.io}
-  objectStorage: {checksumAlgorithm: ""}
+  objectStorage: {inside: true, checksumAlgorithm: ""}
   network:
     loadBalancer: {mode: external-hostport}
   seal: {kind: static-node-file}
@@ -60,7 +60,7 @@ spec:
   identity:
     mode: supplied
     ownKey: {api: none, keysPerIdentity: 0, keyIdField: "", keySecretField: ""}
-    # The object store is the owner's: he makes its key, and no call ends it.
+    # A store outside the server is the owner's: he makes its key, and no call ends it.
     objectStorageKey: {source: owner, keyIdField: object_storage_access_key, keySecretField: object_storage_secret_key}
     console:
       accessKeysURL: ""

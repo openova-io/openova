@@ -266,6 +266,8 @@ metadata:
     catalyst.openova.io/curation: openova-public
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
+  annotations:
+    catalyst.openova.io/image-state: not-built
 spec:
   version: 0.1.0
   class: application
@@ -937,6 +939,8 @@ metadata:
     catalyst.openova.io/curation: openova-public
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
+  annotations:
+    catalyst.openova.io/image-state: not-built
 spec:
   version: 0.1.0
   class: application
@@ -2713,6 +2717,8 @@ metadata:
     catalyst.openova.io/curation: openova-public
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
+  annotations:
+    catalyst.openova.io/image-state: not-built
 spec:
   version: 0.1.0
   class: application
@@ -4042,6 +4048,8 @@ metadata:
     catalyst.openova.io/curation: openova-public
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
+  annotations:
+    catalyst.openova.io/image-state: not-built
 spec:
   version: 1.0.0
   card:
@@ -4514,6 +4522,8 @@ metadata:
     catalyst.openova.io/curation: openova-public
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
+  annotations:
+    catalyst.openova.io/image-state: not-built
 spec:
   version: 0.1.0
   class: application
@@ -6122,7 +6132,7 @@ spec:
   card:
     title: Valkey
     summary: A Valkey server of your own, for caches, sessions, queues and rate limits. It speaks the Redis protocol and is reached only from your own namespace, with a password.
-    description: "One Valkey server with one address. Profile cache keeps data in memory only and evicts the least recently used keys when it is full. Profile durable writes an append-only file each second to a volume and refuses writes when it is full. There is no replica and no failover: when the server's machine is lost, profile cache starts empty, and profile durable starts again from its volume, which a storage class that is local to a machine keeps on that machine."
+    description: "One Valkey server with one address. Profile cache keeps data in memory only and evicts the least recently used keys when it is full. Profile durable writes an append-only file each second to a volume and refuses writes when it is full. There is no replica and no failover: when the server's machine is lost, profile cache starts empty, and profile durable starts again from its volume, which a storage class that is local to a machine keeps on that machine. The Application that uses the server has to name it as something it depends on (spec.dependsOn); without that its address does not answer."
     icon: valkey.svg
     license: BSD-3-Clause
     tags: [valkey, redis, cache, data]
@@ -6132,24 +6142,73 @@ spec:
   lifecycle: experimental
   configSchema:
     type: object
+    additionalProperties: false
+    if:
+      required: [profile]
+      properties:
+        profile:
+          enum: [durable]
+    else:
+      properties:
+        volume:
+          properties:
+            size:
+              pattern: ^$
+            storageClass:
+              pattern: ^$
     properties:
       profile:
         type: string
+        title: Profile
         enum: [cache, durable]
         default: cache
-        description: "cache = in memory only, the least recently used keys are evicted when\nit is full. durable = an append-only file on a volume, writes are\nrefused when it is full. Choose it at the order: it cannot be changed\nlater.\n"
+        description: "cache = in memory only, the least recently used keys are evicted when it is full. durable = an append-only file on a volume, writes are refused when it is full. Choose it at the order: it cannot be changed later."
       maxmemoryMiB:
         type: integer
-        minimum: 0
+        title: Memory for data in MiB
         default: 0
-        description: "How much data the server holds, in MiB. 0 takes the default of the\nprofile: 192 for cache, 1024 for durable. The smallest other value\nis 48.\n"
+        maximum: 65536
+        if:
+          not:
+            enum: [0]
+        then:
+          minimum: 48
+        description: "How much data the server holds. 0 takes the default of the profile: 192 for cache, 1024 for durable. Any other value is from 48 to 65536."
       volume:
         type: object
+        title: Volume
+        additionalProperties: false
         properties:
           size:
             type: string
-            default: 5Gi
-            description: "Size of the volume of profile durable. Give it at least three\ntimes the memory: the append-only file grows before it is\nrewritten.\n"
+            title: Size of the volume
+            pattern: ^([1-9][0-9]{0,2}Gi)?$
+            default: ""
+            description: "Only for profile durable, which takes 5Gi when this is empty. From 1Gi to 999Gi, a whole number followed by Gi, and at least three times the memory for data: the append-only file grows before it is rewritten. It cannot be changed later."
+          storageClass:
+            type: string
+            title: Storage class of the volume
+            maxLength: 253
+            pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
+            default: ""
+            description: Only for profile durable. The name of a storage class the cluster has; empty takes its default class. A class that is local to a machine keeps the data on that machine. It cannot be changed later.
+      generatedSecrets:
+        type: object
+        title: Password
+        additionalProperties: false
+        properties:
+          password:
+            type: object
+            title: Password
+            additionalProperties: false
+            properties:
+              epoch:
+                type: integer
+                title: Number of the password
+                minimum: 1
+                maximum: 9999
+                default: 1
+                description: "The platform makes the password: 32 random letters and digits. Raise this number by one for a new one. The server restarts with it; restart the clients after that."
   placementSchema:
     modes: [singleton]
     default: singleton

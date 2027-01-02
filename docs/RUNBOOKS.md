@@ -5175,24 +5175,39 @@ adapter reaches the machine over SSH, and the first-boot program does every
 change on it (`core/cmd/sovereign-ops/internal/firstboot/machine.go`, contract
 `core/cmd/sovereign-ops/internal/firstboot/given-machine.schema.json`).
 
-**What works today:** the actions on the machine (18.3) and the pack with tests
-against a stand-in machine. No real server has been installed with it. One thing
-is missing before the console can: the engine does not yet hand the planned
-document to the adapter, so an installation ends before anything on the server is
-changed. On an arm64 server the installation ends at the first
+**What works today:** the actions on the machine (18.3), and the whole run of the
+engine, from the request to the end of the first boot, in tests against a
+stand-in machine (`internal/providers/given-server/install_engine_test.go`). No
+real server has been installed with it. On an arm64 server the installation ends at the first
 look until the node content is built for arm64.
 
 ### 18.1 What one machine means
 
 - **When the machine is lost, the installation is lost up to its last backup.**
   The same is true when a data disk without a mirror is lost. There is no second
-  machine that takes over. Keep the backups outside the machine.
-- **An object store outside the machine is required.** The backups, the archives
-  of every database, the snapshots of the cluster's state and the images of the
-  registry lie there. The console and the API refuse an installation without one.
-  The kit's own store has a key for each of these purposes, but it lies on the same
-  disks, so they do not accept it in its place. Make a bucket and a key that
-  reaches only this bucket.
+  machine that takes over. With everything on the machine there is no such backup.
+- **An object store outside the machine is asked of nobody.** Without one the
+  archives of the databases, the snapshots of the secret store, the images and
+  the state of the infrastructure lie in the kit's own store, each with a bucket
+  and a key of its own, and the snapshots of the cluster's state lie in K3s's
+  folder. All of it is on the machine's disks. That repairs a deleted table or a
+  broken cluster state; it does not survive the machine. The backup release
+  (`bp-velero`) does not run then: on the same disks its backup is none.
+- **A second place, given at the installation,** is an S3 store on another machine:
+  make a bucket there and a key that reaches only this bucket, and fill in the
+  five fields (18.5). Everything named above then lies there, and the backup
+  release runs. An address that is the machine itself is refused.
+- **A second place for a running installation** exists for the snapshots of the
+  cluster's state only. On the machine, as root, set in
+  `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml` the lines `etcd-s3: true`,
+  `etcd-s3-endpoint` (the host, without `https://`), `etcd-s3-region`,
+  `etcd-s3-bucket`, `etcd-s3-access-key` and `etcd-s3-secret-key`, and take out a
+  line `etcd-s3-insecure`. Leave `etcd-s3-folder` as it is and the file readable by
+  root alone. Then `systemctl restart k3s`, and prove it with
+  `k3s etcd-snapshot save` and `k3s etcd-snapshot ls`, which names the upload. The
+  data of the Applications and of the databases is not in these snapshots: no step
+  moves it out of a running installation yet. Who needs that gives the second
+  place at the installation.
 - Two named disks are not a mirror: the first holds the control plane's store
   and the images, the second the Pods' files and the volumes. Losing either one
   is a loss. For a mirror let the disk controller make one and name its disk.
@@ -5444,14 +5459,14 @@ anything is. Run it again after a run that broke off.
 | Host key | On the server's own console: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, the part `SHA256:...`. Another key ends the run: nothing is accepted at first sight |
 | User, key | `root`, or a user with `sudo` without a password. A key made for this only, without a passphrase. Take it off the server after the installation |
 | Disks | One or two empty ones, `ls -l /dev/disk/by-id` |
-| Object store | Required: address, region, bucket and keys of a store **outside** the server, for the backups, the database archives and the images (18.1) |
+| Object store | Nothing, and everything stays on this server; or all five of a store on **another** machine: address, region, bucket and the two keys (18.1) |
 
 - **The key is written nowhere.** It stays in the memory of the parent's API until
   the installation is handed over or the API restarts, because a retry needs it.
   After that a removal asks for it again. A janitor that was switched to delete
   (`CATALYST_JANITOR_DESTRUCTIVE=true`) can use it meanwhile to take a failed
   installation off the server. The keys of
-  the object store are kept as every pack keeps a cloud's keys: in the variables
+  an object store outside the server are kept as every pack keeps a cloud's keys: in the variables
   and the state of the deployment at the parent.
 - **When the run says that the server needs a restart:** restart it, wait until it
   answers, then `POST /api/v1/deployments/{id}/phases/tofu-apply/retry`. The same
@@ -5466,8 +5481,9 @@ anything is. Run it again after a run that broke off.
 - **A wipe that cannot finish forgets nothing.** When the server does not answer,
   the key is missing or something is left, the parent keeps the deployment's
   record, state and name: repair the cause and ask for the wipe again. It needs
-  the server's key and, after a restart of the parent, the object store's two
-  keys as well. Another address or host key than the recorded one is refused.
+  the server's key and nothing else: a store outside the server is its owner's, a
+  wipe leaves it as it is and does not ask for its keys. Another address or host
+  key than the recorded one is refused.
 - **Encryption between nodes** follows the machine's kernel: see 18.6.
 
 ### 18.6 Encryption between the machines
