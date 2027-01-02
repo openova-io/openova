@@ -699,8 +699,10 @@ func veleroValues(t *testing.T, slot []byte, keys map[string]string) (file, vers
 				return "", "", fmt.Sprintf("could not resolve ConfigMap chart values reference 'flux-system/%s' with key '%s': key not found", f.Name, f.ValuesKey)
 			}
 			v = veleroStrval(s)
+		case f.Kind == "ConfigMap" && strings.HasPrefix(f.Name, "${OBJECT_STORAGE_PURPOSES_MAP:=") && f.Optional:
+			continue // no cloud's kit holds this ConfigMap; tests/e2e/bootstrap-kit/store_login_test.go judges the other kind
 		default:
-			t.Fatalf("valuesFrom %s/%s key %s: the case knows the keys of Secret object-storage and of ConfigMap sovereign-variables", f.Kind, f.Name, f.ValuesKey)
+			t.Fatalf("valuesFrom %s/%s key %s: the case knows the keys of Secret object-storage and of ConfigMap sovereign-variables, and the optional map of the store's purposes", f.Kind, f.Name, f.ValuesKey)
 		}
 		if err := veleroSet(hr.Spec.Values, f.TargetPath, v); err != nil {
 			t.Fatalf("valuesFrom targetPath %s: %v", f.TargetPath, err)

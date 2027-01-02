@@ -252,6 +252,9 @@ check, the address of the sanctions list. Nobody can name them all, so the chart
   word is free and the rest is closed. A credential reaches a service as <NAME>_FILE, and our code
   reads only the names it knows.
 - services: those whose code calls a provider or checks its calls.
+- programs: the services of Ping, every one that `services` may name. An entry with another name would run
+  a program that no rule, no test and no table of this chart knows. Like the next line it is no part of an
+  order.
 - env, builds, secrets: the plain variables and the generated credentials of a service. No order carries
   them, so values.schema.json alone holds the same. What an installation chooses, and every credential, has
   another place. Each of env has the one text of values.yaml, compared before the template runs; the two
@@ -293,7 +296,17 @@ The card and values.schema.json hold the same; chart/tests/render.sh compares th
   "inside" `(^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$`
   "providerAddress" `^[A-Z]{2,20}_API_BASE_URL$`
   "credential" `^((DEVNET_|MAINNET_)?SOLANA_RPC_URL|BACK_OFFICE_ADMIN_TOKEN|GITHUB_RELEASE_TOKEN|[A-Z]{2,20}_(ACCESS_TOKEN|ACCOUNT_SID|API_KEY|API_PASSWORD|APP_ID|APP_SECRET|AUTH_TOKEN|FROM_NUMBER|MID|PHONE_NUMBER_ID|PROFILE_ID|SECRET_KEY|SIGNING_SECRET|USERNAME|VERIFY_SID|WEBHOOK_SECRET|WEBHOOK_SECRET_HASH))$`
-  "services" (list "auth" "claim" "compliance" "config" "earn-vault" "fx" "gamification" "notify" "offramp" "wallet" "web-claim")) -}}
+  "services" (list "auth" "claim" "compliance" "config" "earn-vault" "fx" "gamification" "notify" "offramp" "wallet" "web-claim")
+  "programs" (list "auth" "back-office" "claim" "compliance" "config" "earn-vault" "fx" "gamification" "ledger" "notify" "offramp" "token" "transfer" "user" "wallet" "web" "web-claim")) -}}
+{{- end }}
+
+{{- /*
+ping.live: "true" when the money is real, else nothing. settings.SOLANA_CLUSTER alone says it, with the
+word mainnet-beta: ping.settings takes VENDORS_LIVE with no other network. What an installation then needs
+stands in templates/validate.yaml and ping.claimLinks. Argument: the root.
+*/ -}}
+{{- define "ping.live" -}}
+{{- if eq (toString (include "ping.settings" . | fromJson).SOLANA_CLUSTER) "mainnet-beta" }}true{{ end -}}
 {{- end }}
 
 {{- /*
@@ -346,7 +359,13 @@ escrow on the network of the server, or nothing; and paused, per service that ca
 it is told. Three words and no switch per service: transfer opened before wallet accepts a transfer
 whose money wallet then refuses. Links are made where the escrow has an address and nowhere else, and it
 takes all three services to get their money out again, so the render refuses wallet and open without one of
-these four. Argument: the root.
+these four.
+
+On the main network it refuses both words, and the address of the escrow as well, because an image that
+does not know the pause opens links as soon as it sees the address. A claim stands in the cache and nowhere
+else, the cache writes its file once a second, and this chart makes no backup of it: a claim that is lost
+there leaves real money in the escrow that nobody can claim. No value lifts this. A chart that keeps claims
+in a database does. Argument: the root.
 */ -}}
 {{- define "ping.claimLinks" -}}
 {{- $words := dict
@@ -357,6 +376,11 @@ these four. Argument: the root.
 {{- if not (hasKey $words $word) }}{{ fail "bp-ping: claimLinks is none of closed, wallet and open" }}{{ end -}}
 {{- $cluster := (include "ping.settings" . | fromJson).SOLANA_CLUSTER -}}
 {{- $program := get (get .Values.solana.networks $cluster) "CLAIM_ESCROW_PROGRAM_ID" -}}
+{{- if include "ping.live" . -}}
+{{- $lost := "a claim stands in the cache alone, which writes to its volume once a second, and this chart makes no backup of it: a claim that is lost there leaves real money that nobody can claim" -}}
+{{- if ne $word "closed" }}{{ fail (printf "bp-ping: claimLinks is %s, and that cannot go with settings.SOLANA_CLUSTER mainnet-beta: %s" $word $lost) }}{{ end -}}
+{{- if $program }}{{ fail (printf "bp-ping: solana.networks.mainnet-beta.CLAIM_ESCROW_PROGRAM_ID cannot go with settings.SOLANA_CLUSTER mainnet-beta: an image that does not know claimLinks opens links as soon as it sees the address, and %s" $lost) }}{{ end -}}
+{{- end -}}
 {{- if and (ne $word "closed") (not $program) }}{{ fail (printf "bp-ping: claimLinks is %s, and solana.networks.%s has no CLAIM_ESCROW_PROGRAM_ID: links may hold money here, and nothing could pay them out" $word $cluster) }}{{ end -}}
 {{- range $name := list "claim" "transfer" "wallet" -}}
 {{- if and (ne $word "closed") (not (include "ping.service" (dict "root" $ "name" $name) | fromYaml).enabled) }}{{ fail (printf "bp-ping: claimLinks is %s, and services.%s is off: transfer begins a link, wallet puts its money aside and claim pays it out" $word $name) }}{{ end -}}

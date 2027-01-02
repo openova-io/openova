@@ -36,10 +36,12 @@
 #    listener of its stage, by the pods as by the birth Job.
 # L  What an order may name under settings and vendors: closed lists, the same in the card, in the
 #    schema and in the helper. Every name that once slipped through is refused in each of the three.
-#    The plain variables and the generated credentials of a service are closed too, in schema and helper.
+#    The plain variables, the generated credentials and the names of the services are closed too, in
+#    schema and helper.
 # T  The text of an order is no template.
 # S  The sign-in: a fixed code for the test phones alone, never outside production.
-# E  The refusals.
+# E  The refusals. With real money, which one value says: each thing that has to be in place, taken away
+#    alone, is refused live or not, bound or not, and the same values are taken on the test network.
 # X  Payments for other products: off, nothing of it; on, an identity, a database login and network
 #    rules of its own, the owner of the database only where the tables are made, and to the letter
 #    what the program reads. Its test plays one shop, by the public name and with its token alone;
@@ -146,10 +148,12 @@ ALWAYS="CORS_ALLOWED_ORIGINS= DEVNET_PING_MINT=$(value .solana.always.DEVNET_PIN
 lines() { echo "$*" | tr ' ' '\n' | grep -v '^CORS_ALLOWED_ORIGINS=$' | LC_ALL=C sort; }
 is "M10 the settings of an order that names none, whole: the test network, and no money leaves a treasury" "$(settings min | LC_ALL=C sort)" \
   "$(lines "$ALWAYS" VENDORS_LIVE=false SOLANA_CLUSTER=devnet SOLANA_RPC_URL=https://api.devnet.solana.com "$(value '.solana.networks.devnet | to_entries | map(.key + "=" + .value) | join(" ")')")"
-render live "${BOUND[@]}" "${ORDER[@]}" --set-string settings.VENDORS_LIVE=true,settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25
+# No order is live without the list of sanctions: see E.
+LIST=(--set-json 'vendors.acme-list={"enabled":true,"services":["compliance"],"hosts":["list.example.com"]}')
+render live "${BOUND[@]}" "${ORDER[@]}" "${LIST[@]}" --set-string settings.VENDORS_LIVE=true,settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25
 is "M10 of a live order on the main network, whole: nothing of the test network but under its own name" "$(settings live | LC_ALL=C sort)" \
   "$(lines "$ALWAYS" VENDORS_LIVE=true SOLANA_CLUSTER=mainnet-beta SOLANA_RPC_URL=https://api.mainnet-beta.solana.com SOLANA_USDC_MINT=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v MIN_APP_BUILD_IOS=364 MIN_APP_BUILD_ANDROID=25)"
-render node "${BOUND[@]}" "${ORDER[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MAINNET_SOLANA_RPC_URL=https://node.example.com,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25
+render node "${BOUND[@]}" "${ORDER[@]}" "${LIST[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MAINNET_SOLANA_RPC_URL=https://node.example.com,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25
 is "M10 a node of the order's own is that of the server's work too" "$(settings node | grep SOLANA_RPC_URL= | LC_ALL=C sort | tr '\n' ' ')" "DEVNET_SOLANA_RPC_URL=https://api.devnet.solana.com MAINNET_SOLANA_RPC_URL=https://node.example.com SOLANA_RPC_URL=https://node.example.com "
 is "M8 nothing has the address of the payout service" "$(grep -c -E 'OFFRAMP_SERVICE_URL|ping-offramp' "$TMP/min.yaml" || true)" 0
 is "M7 the birth Job writes the three values something reads" "$(grep -o 'default/sa/[^ ]* [0-9]* 0 - self' "$TMP/min.yaml" | tr '\n' '|')" "default/sa/ping/ping-internal/e1 48 0 - self|default/sa/ping-auth/ping-sign-seed-a/e1 64 0 - self|default/sa/ping-auth/ping-sign-seed-b/e1 64 0 - self|"
@@ -370,7 +374,7 @@ is "V5 the longest name an instance can have gives no label over 63 characters" 
 is "V5 payouts with test providers render" "$(helm template ping "$CHART" -f "$CI" --set services.offramp.enabled=true >/dev/null 2>&1 && echo yes)" yes
 LIVE=settings.OFFRAMP_TREASURY_USDC_ADDRESS=ExampLeTreasuryAddress1111111111111111111111,settings.VENDORS_LIVE=true,settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25
 for live in true false; do
-  no_cache "services.offramp.enabled cannot go with settings.SOLANA_CLUSTER mainnet-beta" --set cache.instance=ping-data-rtz-a,cache.authInstance=ping-auth-rtz-a --set-string "$LIVE,settings.VENDORS_LIVE=$live" --set services.offramp.enabled=true
+  no_cache "services.offramp.enabled cannot go with settings.SOLANA_CLUSTER mainnet-beta" --set cache.instance=ping-data-rtz-a,cache.authInstance=ping-auth-rtz-a "${LIST[@]}" --set-string "$LIVE,settings.VENDORS_LIVE=$live" --set services.offramp.enabled=true
 done
 yq ea -o=json -I=0 '[select(. != null)]' "$TMP/on.yaml" >"$TMP/printed.json"
 is "V6 no text of ours changes when an install cuts its last line break; the script of the library may" "$(jq -rn --slurpfile a "$TMP/printed.json" --slurpfile b "$TMP/on.raw.json" '
@@ -591,7 +595,7 @@ helper '{}' >/dev/null; yq '.names' "$TMP/out" >"$TMP/names.json" 2>/dev/null ||
 BARE='def put($d): if type == "object" then (if has("$ref") then $d[.["$ref"] | ltrimstr("#/definitions/")] | put($d) else map_values(put($d)) end) elif type == "array" then map(put($d)) else . end; .definitions as $d | put($d) | walk(if type == "object" then del(.description, .default) else . end) | .properties'
 SHARED='{settings, vendors, hosts, testPhones, cache, groups: .gate.properties.allowedGroups}'
 is "L1 the form of the card is as narrow as the schema of the values" "$(diff <(jq -S "$BARE | $SHARED" "$TMP/schema.json") <(jq -S "$BARE | $SHARED" "$CHART/values.schema.json") | sed -n '1,20p')" ""
-is "L1 the helper holds the same lists" "$(jq -S . "$TMP/names.json")" "$(jq -S "$BARE"' | {settings: (.settings.properties | map_values(.pattern)), address: .settings.properties.SOLANA_RPC_URL.pattern, inside: .settings.properties.SOLANA_RPC_URL.not.pattern, providerAddress: (.settings.patternProperties | keys[0]), credential: .vendors.additionalProperties.properties.credentials.propertyNames.pattern, services: .vendors.additionalProperties.properties.services.items.enum} + (.serviceDefaults.properties | {env: (.env.properties | map_values(.const // empty)), builds: (.env.properties | map_values(.pattern // empty)), secrets: .secrets.propertyNames.enum})' "$CHART/values.schema.json")"
+is "L1 the helper holds the same lists" "$(jq -S . "$TMP/names.json")" "$(jq -S "$BARE"' | {settings: (.settings.properties | map_values(.pattern)), address: .settings.properties.SOLANA_RPC_URL.pattern, inside: .settings.properties.SOLANA_RPC_URL.not.pattern, providerAddress: (.settings.patternProperties | keys[0]), credential: .vendors.additionalProperties.properties.credentials.propertyNames.pattern, services: .vendors.additionalProperties.properties.services.items.enum, programs: .services.propertyNames.enum} + (.serviceDefaults.properties | {env: (.env.properties | map_values(.const // empty)), builds: (.env.properties | map_values(.pattern // empty)), secrets: .secrets.propertyNames.enum})' "$CHART/values.schema.json")"
 is "L1 and one list of words for hosts inside the cluster, for each address and each host" "$(jq -r "$BARE | [(.settings | .properties, .patternProperties | .[] | select(.pattern | startswith(\"^(https:\"))), .vendors.additionalProperties.properties.hosts.items] | (length | tostring) + \" \" + (map(.not.pattern) | unique | length | tostring)" "$CHART/values.schema.json")" "5 1"
 is "L1 all three are closed" "$(jq -c "$BARE | [.settings.additionalProperties, (.settings.patternProperties | length), .vendors.additionalProperties.additionalProperties, .serviceDefaults.properties.env.additionalProperties]" "$CHART/values.schema.json")" "[false,1,false,false]"
 # Each once came through, or belongs to a kind that did: what weakens a check, the addresses of our
@@ -744,6 +748,60 @@ for live in true false; do
   refused "services.offramp.enabled cannot go with settings.SOLANA_CLUSTER mainnet-beta" "${MAIN[@]}" --set-string "settings.VENDORS_LIVE=$live"
 done
 render real -f "$CI" "${REAL[@]}"
+# needs <message> <helm flags>: what these flags take away or open is refused when the money is real, and
+# taken on the test network.
+needs() {
+  local msg=$1; shift
+  refused "$msg" "${MAIN[@]}" --set services.offramp.enabled=false "$@"
+  refused "$msg" "${REAL[@]}" "$@"
+  refused "$msg" "${REAL[@]}" --skip-schema-validation --set bindings=null "$@"
+  ok "E  on the test network this is taken: ${*: -1}" helm template ping "$CHART" -f "$CI" "$@" --output-dir "$TMP/taken"
+}
+RULES="so the money is real: without the"
+needs "networkPolicy.enabled is off, and settings.SOLANA_CLUSTER is mainnet-beta, $RULES network rules" --set networkPolicy.enabled=false
+needs "networkPolicy.enabled is off" --set networkPolicy.enabled=null
+needs "networkPolicy.denyOthers is off, and settings.SOLANA_CLUSTER is mainnet-beta, $RULES refusal of all other traffic" --set networkPolicy.denyOthers=false
+needs "networkPolicy.denyOthers is off" --set networkPolicy.denyOthers=null
+for wide in world all ingress,world ingress,cluster; do
+  needs "networkPolicy.gatewayEntities names more than ingress" --set "networkPolicy.gatewayEntities={$wide}"
+done
+for wide in '{"ipBlock":{"cidr":"0.0.0.0/0"}}' '{"namespaceSelector":{}}' '{"podSelector":{}}' '{"namespaceSelector":{"matchLabels":{"team":"stores"}}}' \
+  '{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"stores"}}},{"ipBlock":{"cidr":"0.0.0.0/0"}}' \
+  '{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"stores"}},"ipBlock":{"cidr":"0.0.0.0/0"}}'; do
+  needs "is not one namespace, named by the label kubernetes.io/metadata.name" --set-json "networkPolicy.stores=[$wide]"
+done
+ok "E  with real money one namespace is taken as a store" helm template ping "$CHART" -f "$CI" "${REAL[@]}" --output-dir "$TMP/taken" \
+  --set-json 'networkPolicy.stores=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"stores"}},"podSelector":{"matchLabels":{"app":"db"}}}]'
+needs "services.compliance is off or has no pod, and settings.SOLANA_CLUSTER is mainnet-beta, so the money is real: nothing would check the persons" --set services.compliance.enabled=false
+needs "services.compliance is off or has no pod" --set services.compliance.replicas=0
+refused "services.compliance is off or has no pod" "${REAL[@]}" --set serviceDefaults.enabled=false
+refused '"compliance" is not an entry of services' "${REAL[@]}" --set services.compliance=null
+needs "no entry of vendors that is on opens a host for compliance" --set vendors.acme-list.enabled=false
+needs "no entry of vendors that is on opens a host for compliance" --set 'vendors.acme-list.services={config}'
+needs "services.compliance.secrets has no COMPLIANCE_SERVICE_TOKEN" --set services.compliance.secrets.COMPLIANCE_SERVICE_TOKEN=null
+# The payout service is refused there anyway. Its check stands for the day that refusal goes.
+for name in claim wallet offramp; do
+  on=()
+  if [ "$name" = offramp ]; then on=(--set services.offramp.enabled=true); fi
+  needs_on=("${on[@]}" --set "services.$name.calls={auth,notify}")
+  refused "services.$name.calls does not name compliance, and settings.SOLANA_CLUSTER is mainnet-beta" "${REAL[@]}" "${needs_on[@]}"
+  refused "services.$name.calls does not name compliance" "${MAIN[@]}" --set services.offramp.enabled=false "${needs_on[@]}"
+  ok "E  on the test network $name may go without" helm template ping "$CHART" -f "$CI" "${needs_on[@]}" --output-dir "$TMP/taken"
+  for token in null sign-seed-a; do
+    refused "services.$name.secrets has not the COMPLIANCE_SERVICE_TOKEN of services.compliance" "${REAL[@]}" "${on[@]}" --set "services.$name.secrets.COMPLIANCE_SERVICE_TOKEN=$token"
+  done
+done
+ok "E  a service that is off pays nobody, so it names nobody" helm template ping "$CHART" -f "$CI" "${REAL[@]}" --set services.claim.enabled=false --set 'services.claim.calls={notify}' --output-dir "$TMP/taken"
+# The list of the services takes no unknown name, on either network, bound or not.
+is "E  the list of the services is the seventeen of the values" "$(jq -c .programs "$TMP/names.json")" "$(value '.services | keys | tostring')"
+OTHER=$(value '.services.fx | .image += {tag: "0.0.0-test", digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"} | tojson')
+for name in miner fx2 Claim; do
+  refused "meet the specifications of the schema" --set-json "services.$name=$OTHER"
+  for where in "${MAIN[*]}" "--set bindings=null" "--set services.$name.enabled=false"; do
+    # shellcheck disable=SC2086  # each word is a flag of its own
+    refused "services.$name is not a service of Ping: the chart takes auth, back-office, claim," --skip-schema-validation --set-json "services.$name=$OTHER" $where
+  done
+done
 closed services.offramp.env.VENDORS_LIVE yes-live "services.offramp.env.VENDORS_LIVE is not a setting of this chart" "${MAIN[@]}"
 closed services.offramp.env.VENDORS_LIVE_FILE /tmp/live "services.offramp.env.VENDORS_LIVE_FILE is not a setting of this chart" "${MAIN[@]}"
 closed serviceDefaults.env.VENDORS_LIVE yes-live ".env.VENDORS_LIVE is not a setting of this chart" "${MAIN[@]}"

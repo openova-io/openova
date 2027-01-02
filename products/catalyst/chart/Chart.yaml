@@ -4113,6 +4113,9 @@ name: bp-catalyst-platform
 #   push grant on secret/openova/apps/*); bp-self-sovereign-cutover 0.1.207
 #   (secondary ghcr-pull keeps the Reflector annotations); bp-reflector (sized
 #   from hw307 OOMKill evidence).
+# After 1.4.2835: the database of the test fixtures archives with the key of its
+#   own bucket (seaweedfs/object-storage-qa-fixtures), which the kit's object
+#   store makes where the fixtures are on. No change without qaFixtures.
 version: 1.4.2835
 # 1.4.1481 — #6293: catalog-seed advances bp-self-sovereign-cutover
 #   0.1.186 -> 0.1.187, the release that stops step-06 from patching five

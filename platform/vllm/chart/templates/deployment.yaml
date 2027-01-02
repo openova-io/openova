@@ -20,7 +20,8 @@ arguments at INFO, which would print the key, so with a key the server runs
 with the logging config of templates/configmap.yaml, which keeps that one
 logger at WARNING.
 
-GPU (gpu.count above 0): the Pod runs on the pool gpu.pool, tolerates
+GPU (gpu.count above 0): the Pod runs on the pool gpu.pool ("": on any node
+that offers the GPUs), tolerates
 openova.io/gpu=true:NoSchedule, takes gpu.count GPUs of one node and splits the
 model over them (--tensor-parallel-size). gpu.count 0 runs on CPU (--device
 cpu), a smoke test only.
@@ -68,8 +69,10 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       {{- if gt $count 0 }}
+      {{- with .Values.gpu.pool }}
       nodeSelector:
-        catalyst.openova.io/pool: {{ .Values.gpu.pool | quote }}
+        catalyst.openova.io/pool: {{ . | quote }}
+      {{- end }}
       tolerations:
         - key: openova.io/gpu
           operator: Equal

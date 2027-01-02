@@ -1,8 +1,8 @@
 {{- if .Values.qaFixtures.enabled }}
 {{- /*
   Per-namespace S3 credential Secret for CNPG barman-cloud uploads.
-  Sourced from the cluster-wide `seaweedfs-s3-secret` (deployed by
-  bp-seaweedfs); a one-shot Job copies the admin keys into the
+  Sourced from `object-storage-qa-fixtures`, the key that bp-seaweedfs makes
+  for the bucket of these fixtures alone; a one-shot Job copies it into the
   `qa-cnpg-backup-s3` Secret in `.Values.qaFixtures.namespace` so
   cluster-primary's spec.backup.barmanObjectStore.s3Credentials
   resolves locally. Closes TC-338 (qa-loop iter-8 Cluster-A).
@@ -47,7 +47,7 @@ roleRef:
   name: qa-cnpg-backup-s3-seeder
   apiGroup: rbac.authorization.k8s.io
 ---
-# Reads seaweedfs-s3-secret in `seaweedfs` ns; needs cluster-scoped
+# Reads object-storage-qa-fixtures in `seaweedfs` ns; needs cluster-scoped
 # read for that Secret. Scoped via resourceNames to the single Secret
 # the Job copies (no broader Secret read across the cluster).
 apiVersion: rbac.authorization.k8s.io/v1
@@ -60,7 +60,7 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames:
-      - {{ .Values.qaFixtures.cnpgBackupSourceSecretName | default "seaweedfs-s3-secret" | quote }}
+      - {{ .Values.qaFixtures.cnpgBackupSourceSecretName | default "object-storage-qa-fixtures" | quote }}
     verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -85,7 +85,7 @@ roleRef:
   HR to wedge at "post-install: timed out waiting for the condition" after
   15m on a fresh Sovereign provision (prov #20 wedge, 2026-05-11):
 
-    1. Job polls `seaweedfs/seaweedfs-s3-secret` for 120s (60×2s)
+    1. Job polls the source Secret in `seaweedfs` for 120s (60×2s)
     2. bp-seaweedfs is bootstrap-kit slot 18 — it provisions AFTER
        bp-catalyst-platform (slot 13) reaches Ready, so the source Secret
        cannot exist while this Job is blocking the install
@@ -102,7 +102,7 @@ roleRef:
   Fix: drop helm.sh/hook annotations so this becomes a regular release
   resource. Helm applies it (with `disableWait: true` on the HR) without
   waiting for completion. The Job's wait loop runs concurrently with
-  bp-seaweedfs install in slot 18; once seaweedfs-s3-secret materialises,
+  bp-seaweedfs install in slot 18; once the source Secret materialises,
   the Job seeds qa-cnpg-backup-s3 naturally. cluster-primary's barman-cloud
   retries its S3 connection until the Secret is present — no chart-install
   blocker.
@@ -147,7 +147,7 @@ spec:
             - |
               set -eu
               SRC_NS="{{ .Values.qaFixtures.cnpgBackupSourceSecretNamespace | default "seaweedfs" }}"
-              SRC_NAME="{{ .Values.qaFixtures.cnpgBackupSourceSecretName | default "seaweedfs-s3-secret" }}"
+              SRC_NAME="{{ .Values.qaFixtures.cnpgBackupSourceSecretName | default "object-storage-qa-fixtures" }}"
               DST_NS="{{ .Values.qaFixtures.namespace | default "qa-omantel" }}"
               DST_NAME="{{ .Values.qaFixtures.cnpgBackupS3SecretName | default "qa-cnpg-backup-s3" }}"
               # Fix #138 (chart 1.4.138): Job is no longer a post-install
@@ -157,8 +157,8 @@ spec:
                 kubectl -n "$SRC_NS" get secret "$SRC_NAME" >/dev/null 2>&1 && break
                 sleep 2
               done
-              AKID=$(kubectl -n "$SRC_NS" get secret "$SRC_NAME" -o jsonpath='{.data.admin_access_key_id}')
-              SAKB=$(kubectl -n "$SRC_NS" get secret "$SRC_NAME" -o jsonpath='{.data.admin_secret_access_key}')
+              AKID=$(kubectl -n "$SRC_NS" get secret "$SRC_NAME" -o jsonpath='{.data.s3-access-key}')
+              SAKB=$(kubectl -n "$SRC_NS" get secret "$SRC_NAME" -o jsonpath='{.data.s3-secret-key}')
               if [ -z "$AKID" ] || [ -z "$SAKB" ]; then
                 echo "source S3 keys empty; cannot seed CNPG backup credentials"
                 exit 1

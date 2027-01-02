@@ -1,0 +1,22 @@
+# The values of the provider pack given-server for bp-system-upgrade-controller:
+# the document that the release of kit slot 04a
+# (clusters/_template/bootstrap-kit/04a-bp-system-upgrade-controller.yaml) reads
+# through an optional spec.valuesFrom entry. The release's own values win over it.
+#
+# etcdSnapshotKey: the object store outside the machine has a key pair that its
+# owner names (object_storage_access_key and object_storage_secret_key in
+# infra/providers/given-server/main.tf), and first boot writes it into the k3s
+# file of the control-plane node. A new pair must reach that file before the
+# first one ends (ADR-0060, decision 3). Until a new pair is published the Plan
+# starts no Job.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-values-bp-system-upgrade-controller
+  namespace: flux-system
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  values.yaml: |
+    etcdSnapshotKey:
+      enabled: true

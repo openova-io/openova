@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# The Git server's version and who may make an account on it. CI runs every
+# The Git server's version and who may make an account or an organization on it. CI runs every
 # chart/tests/*.sh as `bash <script> <chart dir>`. It needs helm and yq.
 #
 # Cases:
 #   1. every container of the Gitea Deployment that runs Gitea and the bundle
 #      CronJob run one image, a rootless Gitea of WANT
 #   2. app.ini as the kit delivers it: an account is made by single sign-on
-#      only, the sign-on makes it by itself, and links keep the public address
+#      only, the sign-on makes it by itself, an organization is made by an
+#      administrator only, and links keep the public address
 #   3. the call of the upstream init script that writes app.ini reaches
 #      `gitea config edit-ini` with the options that command has
 set -euo pipefail
@@ -49,6 +50,7 @@ has service ALLOW_ONLY_EXTERNAL_REGISTRATION=true
 has service REQUIRE_SIGNIN_VIEW=true
 if grep -q DISABLE_REGISTRATION "$TMP/section"; then fail "app.ini [service] sets DISABLE_REGISTRATION"; fi
 has oauth2_client ENABLE_AUTO_REGISTRATION=true
+has admin DISABLE_REGULAR_ORG_CREATION=true
 has server PUBLIC_URL_DETECTION=legacy
 has server ROOT_URL=https://gitea.example.test
 
@@ -69,4 +71,4 @@ v='.spec.template.spec.volumes[] | select(.name == "app-ini-command") | .configM
 mode=$(yq "$v | .defaultMode" "$TMP/deploy.yaml")
 case "$mode" in 365|0555|0o555) ;; *) fail "the command is mounted with mode $mode, want 0555" ;; esac
 
-echo "PASS: the Git server runs $WANT and accounts are made by single sign-on only"
+echo "PASS: the Git server runs $WANT and accounts are made by single sign-on only, organizations by the platform"

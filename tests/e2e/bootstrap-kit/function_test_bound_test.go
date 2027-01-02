@@ -371,8 +371,8 @@ func TestFunctionTestBound_KitHoldsTheBound(t *testing.T) {
 // model-gateway/<sovereign-fqdn>/<region-id>) or inside a list (bp-seaweedfs
 // refuses a StorageClass without a provisioner). It also switches on what an
 // installation may leave off (the database pair, the models), so that the test
-// of such a component is rendered and read too. A component the kit fixes at
-// off has no variable: ftbSwitchedOn holds it.
+// of such a component is rendered and read too. A release that installs only
+// where the Sovereign uses it has no variable: ftbSwitchedOn holds it.
 var ftbSovereign = map[string]string{
 	"SOVEREIGN_FQDN":                   "t1.example.org",
 	"SOVEREIGN_REGION_KEY":             "region-a",
@@ -386,6 +386,7 @@ var ftbSovereign = map[string]string{
 	"SOVEREIGN_PRIMARY_REGION":         "region-a",
 	"SOVEREIGN_REPLICA_REGION":         "region-b",
 	"CONTINUUM_ENABLED":                "true",
+	"MODEL_PLANE_CHAT":                 "true",
 	"MODEL_PLANE_EMBEDDINGS":           "true",
 	"MODEL_PLANE_TRANSCRIPTION":        "true",
 }
@@ -422,11 +423,12 @@ func TestFunctionTestBound_ModelServersHaveTimeForTheirFirstStart(t *testing.T) 
 // values: the switch and the literal the slot sets it to, which is false for a
 // release an overlay switches on, and true for one that installs only where the
 // Sovereign uses it. The chart is rendered with the other value, so that its
-// function test is read too.
+// function test is read too. The chat model is not among them any more: a
+// variable of the Sovereign switches it on (MODEL_PLANE_CHAT in ftbSovereign).
 var ftbSwitchedOn = map[string]struct {
 	key  string
 	slot bool
-}{"bp-vllm": {"enabled", false}, "bp-notification": {"onlyWhenUsed", true}}
+}{"bp-notification": {"onlyWhenUsed", true}}
 
 // ftbSwitchOn returns values with the switch of the release name turned, and
 // values itself for a release that has none. It fails where the slot does not
@@ -709,8 +711,9 @@ var ftbNoTest = map[string]bool{
 }
 
 // ftbRender renders the chart in dir with the release's values, and with
-// functionTest.timeoutSeconds bound where bound is not 0.
-func ftbRender(t *testing.T, helmBin, dir string, r ftbRelease, bound int) ([]map[string]any, error) {
+// functionTest.timeoutSeconds bound where bound is not 0. sets are "path=value",
+// set last and in order, as Flux sets the valuesFrom entries with a targetPath.
+func ftbRender(t *testing.T, helmBin, dir string, r ftbRelease, bound int, sets ...string) ([]map[string]any, error) {
 	t.Helper()
 	given, err := ftbSwitchOn(r.Name, r.Values)
 	if err != nil {
@@ -738,6 +741,9 @@ func ftbRender(t *testing.T, helmBin, dir string, r ftbRelease, bound int) ([]ma
 	}
 	if bound != 0 {
 		args = append(args, "--set", fmt.Sprintf("functionTest.timeoutSeconds=%d", bound))
+	}
+	for _, s := range sets {
+		args = append(args, "--set", s)
 	}
 	out, err := exec.Command(helmBin, args...).Output() //nolint:gosec // helm on PATH or HELM_BIN, arguments from the kit
 	if err != nil {
@@ -1009,26 +1015,23 @@ spec:
 		t.Errorf("B5 leaving out the bare variables changes the release's own values: %v", withVars)
 	}
 
-	// B5 a release the kit installs switched off: its switch is the literal
-	// false in the slot, never a variable, and only the copy is switched on.
-	off := map[string]any{"enabled": false, "n": 2}
-	if on, err := ftbSwitchOn("bp-vllm", off); err != nil || on["enabled"] != true || on["n"] != 2 || off["enabled"] != false {
-		t.Errorf("B5 a release switched off is not rendered switched on: %v %v (the slot's values: %v)", on, err, off)
+	// B5 a release that installs only where the Sovereign uses it: its switch is
+	// a literal in the slot, never a variable, and only the copy is turned.
+	slot := map[string]any{"onlyWhenUsed": true, "n": 2}
+	if on, err := ftbSwitchOn("bp-notification", slot); err != nil || on["onlyWhenUsed"] != false || on["n"] != 2 || slot["onlyWhenUsed"] != true {
+		t.Errorf("B5 a release that installs only where it is used is not rendered installed: %v %v (the slot's values: %v)", on, err, slot)
 	}
-	for _, bad := range []any{"${ANY_SWITCH:=false}", "false", true, nil} {
-		if _, err := ftbSwitchOn("bp-vllm", map[string]any{"enabled": bad}); err == nil {
-			t.Errorf("B5 a slot that sets enabled: %v passes as installed switched off", bad)
-		}
-	}
-	if on, err := ftbSwitchOn("bp-notification", map[string]any{"onlyWhenUsed": true}); err != nil || on["onlyWhenUsed"] != false {
-		t.Errorf("B5 a release that installs only where it is used is not rendered installed: %v %v", on, err)
-	}
-	for _, bad := range []any{"${ANY_SWITCH:=true}", false, nil} {
+	for _, bad := range []any{"${ANY_SWITCH:=true}", "true", false, nil} {
 		if _, err := ftbSwitchOn("bp-notification", map[string]any{"onlyWhenUsed": bad}); err == nil {
 			t.Errorf("B5 a slot that sets onlyWhenUsed: %v passes as installed switched off", bad)
 		}
 	}
-	if same, err := ftbSwitchOn("bp-other", off); err != nil || same["enabled"] != false {
-		t.Errorf("B5 a release without an entry in ftbSwitchedOn is switched on: %v %v", same, err)
+	// The chat model has a variable of the Sovereign now and no entry: its
+	// values stay the slot's own, as those of every release without an entry.
+	off := map[string]any{"enabled": false, "n": 2}
+	for _, name := range []string{"bp-vllm", "bp-other"} {
+		if same, err := ftbSwitchOn(name, off); err != nil || same["enabled"] != false {
+			t.Errorf("B5 %s, a release without an entry in ftbSwitchedOn, is switched on: %v %v", name, same, err)
+		}
 	}
 }

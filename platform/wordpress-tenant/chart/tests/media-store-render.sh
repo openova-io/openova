@@ -11,7 +11,7 @@
 #       (endpoint, bucket=replicated, prefix=<ns>/<fullname>, credentials DIR);
 #       credentials come from a mounted Secret volume, never an env literal;
 #       DISALLOW_FILE_MODS is defined; the reflected credentials Secret
-#       reflects seaweedfs/seaweedfs-s3-secret; the NetworkPolicy admits
+#       reflects seaweedfs/object-storage-replicated; the NetworkPolicy admits
 #       egress to the seaweedfs namespace on 8333.
 #   M2  active-hot-standby, self = primary AND self = standby: M1's no-PVC +
 #       S3 contract hold in BOTH regions' renders (each region talks to its
@@ -103,7 +103,7 @@ if len(secrets) != 1:
     errs.append(f"want 1 media-s3 Secret, got {len(secrets)}")
 else:
     ann = secrets[0]["metadata"].get("annotations", {})
-    if ann.get("reflector.v1.k8s.emberstack.com/reflects") != "seaweedfs/seaweedfs-s3-secret":
+    if ann.get("reflector.v1.k8s.emberstack.com/reflects") != "seaweedfs/object-storage-replicated":
         errs.append(f"media Secret reflects = {ann.get('reflector.v1.k8s.emberstack.com/reflects')!r}")
     if any(v for v in (secrets[0].get("data") or {}).values()):
         errs.append("media Secret carries non-empty committed data")
