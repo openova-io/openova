@@ -33,9 +33,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TRIVY_VERSION: 0.76.1
-  # SHA-256 of trivy_0.76.1_Linux-64bit.tar.gz, from the release's checksums file.
-  TRIVY_TARBALL_SHA256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
   TRIVY_NO_PROGRESS: 'true'
   TRIVY_DISABLE_TELEMETRY: 'true'
   TRIVY_SKIP_VERSION_CHECK: 'true'
@@ -55,9 +52,13 @@ jobs:
       - name: Self-test of the comparison
         run: python3 scripts/scan-baseline.py --self-test
 
+      # The version and the checksum are those of the signing action, which scans the images.
       - name: Install Trivy
         run: |
           set -euo pipefail
+          pins=.github/actions/sign-and-attest/action.yaml
+          TRIVY_VERSION="$(sed -n 's/^ *TRIVY_VERSION: //p' "$pins")"
+          TRIVY_TARBALL_SHA256="$(sed -n 's/^ *TRIVY_TARBALL_SHA256: //p' "$pins")"
           mkdir -p "$RUNNER_TEMP/trivy-bin"
           curl -sSfL -o "$RUNNER_TEMP/trivy.tar.gz" \
             "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"

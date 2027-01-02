@@ -254,6 +254,10 @@ that never started ends it; the time in its text is the time it was queued. A tr
 `OWNCI_WAIT_LIMIT` (12 hours): the poll calls `ownci settle` for a head whose run has ended, and
 the newest result counts again, or `error` where there is none.
 
+A run that is killed between its post and its second look may leave its older green over a check that a newer
+try has begun meanwhile. Each poll looks for that (`ownci settle`, with `-alive` while a run of the head goes
+on) and posts the wait again. It reads the statuses only of a head on which something waits.
+
 **A result that is not in the ledger.** When a try reports without the ledger, nobody can tell later
 whether an older run's green stands over its red. The commit then says so itself, in one status for
 each workflow, `ownci ledger (<workflow file>)`, which the gate judges like every other (for an
@@ -285,6 +289,17 @@ place on the machine back, when its last status is written. A start of a round a
 the end of a round wait in the same way. The two calls the poll makes itself (`ownci supersede`, `ownci settle`)
 do not wait: they are refused at once and the poll goes on. The next poll calls `ownci settle` again; a mark of an
 old head that was refused is not written again.
+
+**The list of checks is whole, or the round is red.** When `ownci select` or the copy of its list cannot be written
+to the end (a full disk), no check runs and `ci-gate` is `error`: run the head again once there is room. The list
+gets its name `selection-all.tsv` only when it is whole, and its last line counts the lines before it. `ownci settle`, which
+judges a head long after its run, calls a list without that end unknown (one of an older runner, or of a machine that
+died): `ci-gate` is then red or `pending`, never `success`, and a new run of the head ends it.
+
+On a pull request a job may not take a name that begins like one of the runner's own marks (`ownci ledger`,
+`ownci secret-leak`; upper and lower case are one), nor one whose matrix values could complete such a name. Its workflow
+does not run (mode `refused`), each of its checks is `error` with the name of the job, and every other workflow runs.
+A push, a dispatch and `run-main.sh` post no status at the head and take the name as it is.
 
 **What `ci-gate` judges.** The round, not the page. `ownci gate -select <run folder>/selection-all.tsv` takes every job
 selected for the head and wants two things of each: a status at the head that is `success`, and a green result in the
@@ -794,7 +809,7 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   installation from zero per night going: the flight, the gate, the count of the red tests a round of
   a pull request had left out, the removal. Its record is `/var/lib/ci/night`, its configuration
   `/etc/ownci/night` (without it no night starts; the one that runs is still ended by its record), its units `ownci-night-<date>-<bits>-<step>`. The steps
-  are dispatches of `release-flight.yaml` (`night=<id>`), `release-gate.yaml` and `release-night-end.yaml`; the
+  are dispatches of `release-flight.yaml` (`night=<id>`), `release-gate.yaml` (twice, `part=one` and `part=two`, when the flight pauses before its release) and `release-night-end.yaml`; the
   input `night` and the last workflow are never given by hand. It removes only the deployment that holds the mark of the night:
   `docs/RUNBOOKS.md` section 0.10.
 - **Flight store (`ownci flight`).** The small facts a flight hands to the gate dispatch after

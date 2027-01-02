@@ -679,6 +679,19 @@ Target, not built. No policy of the tree carries a mapping to a framework contro
 
 Every Sovereign exports its audit log to a customer-specified SIEM. Default: OpenSearch in the Sovereign itself; customers may push to external Splunk, Datadog SIEM, etc.
 
+### 9.1 The findings of the image scan
+
+Each image that is published for more than one platform is scanned in its build, before it is signed. A finding of the image scan stops the build when both hold:
+
+- its severity is HIGH or CRITICAL;
+- a repaired version of the package exists.
+
+The build then names the platform, the package, its version and the version with the repair, and signs nothing. Every other finding is printed only.
+
+The way on is to build the image with the repaired version. Where that cannot be done yet, whoever maintains the image writes an exception into `.github/actions/sign-and-attest/accepted-findings.json`, in a pull request: the image, the package, its version, the repaired version, the day, the last day, the reason and who answers for it. An exception holds for 30 days at most; the day after its last day the finding stops the build again. For longer, a new pull request writes a new entry with a new reason. An entry that is not in its form stops the build.
+
+The step that applies this is `.github/actions/sign-and-attest/action.yaml`; the record of the rule, with what it does not cover, is [ADR-0077](adr/0077-which-finding-of-the-image-scan-stops-a-build.md).
+
 ---
 
 ## 10. Threat model summary
