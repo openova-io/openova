@@ -34,6 +34,7 @@ on:
       - 'core/controllers/pkg/natsbus/**'
       - 'core/controllers/pkg/offer/**'
       - 'core/controllers/pkg/orgdns/**'
+      - 'core/controllers/pkg/orgruntime/**'
       - 'core/controllers/pkg/projectmark/**'
       - 'core/controllers/pkg/regionfile/**'
       - 'core/controllers/pkg/regionlocal/**'
