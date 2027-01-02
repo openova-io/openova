@@ -4937,11 +4937,10 @@ adapter reaches the machine over SSH, and the first-boot program does every
 change on it (`core/cmd/sovereign-ops/internal/firstboot/machine.go`, contract
 `core/cmd/sovereign-ops/internal/firstboot/given-machine.schema.json`).
 
-**What works today:** the actions on the machine (18.3) and the pack with tests
-against a stand-in machine. No real server has been installed with it. One thing
-is missing before the console can: the engine does not yet hand the planned
-document to the adapter, so an installation ends before anything on the server is
-changed. On an arm64 server the installation ends at the first
+**What works today:** the actions on the machine (18.3), and the whole run of the
+engine, from the request to the end of the first boot, in tests against a
+stand-in machine (`internal/providers/given-server/install_engine_test.go`). No
+real server has been installed with it. On an arm64 server the installation ends at the first
 look until the node content is built for arm64.
 
 ### 18.1 What one machine means

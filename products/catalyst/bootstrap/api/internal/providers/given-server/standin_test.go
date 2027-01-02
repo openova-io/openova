@@ -69,9 +69,11 @@ type standIn struct {
 	noSudo        bool
 	brokenLayer   bool              // machine-content reads half and ends
 	says          map[string]string // action -> the result line
-	mu            sync.Mutex
-	ran           []string          // every command, in order
-	got           map[string]string // action or file -> its standard input
+	// program, when set, is asked before says; "" leaves the answer to says.
+	program func(action, input string) string
+	mu      sync.Mutex
+	ran     []string          // every command, in order
+	got     map[string]string // action or file -> its standard input
 }
 
 func ok(evidence ...string) string {
@@ -180,6 +182,8 @@ func (s *standIn) exec(command string, stdin io.Reader) (string, uint32) {
 		keep(strings.TrimPrefix(bare, "cat > "), 0)
 		return "", 0
 	case strings.HasPrefix(bare, "if ") && strings.Contains(bare, recordOnMachine):
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		if s.record == "" {
 			return "null\n", 0
 		}
@@ -203,6 +207,11 @@ func (s *standIn) exec(command string, stdin io.Reader) (string, uint32) {
 		keep(action, 0)
 	}
 	line := s.says[action]
+	if s.program != nil {
+		if own := s.program(action, s.input(action)); own != "" {
+			line = own
+		}
+	}
 	if strings.Contains(line, `"result":"failed"`) {
 		return line, 1
 	}

@@ -498,6 +498,22 @@ func parse(t *testing.T, doc string) *Profile {
 	return p
 }
 
+// TestObjectStorageInside: a pack says itself that its object store is inside
+// the Sovereign; a pack that says nothing needs one outside.
+func TestObjectStorageInside(t *testing.T) {
+	said := func(value string) string {
+		return strings.Replace(demoProfile, "objectStorage: {checksumAlgorithm: \"\"}", "objectStorage: {checksumAlgorithm: \"\""+value+"}", 1)
+	}
+	if loadDemo(t, demoProfile).Spec.ObjectStorage.Inside {
+		t.Error("a pack that says nothing counts as one that brings its store")
+	}
+	if !loadDemo(t, said(", inside: true")).Spec.ObjectStorage.Inside {
+		t.Error("the pack's word is not read")
+	}
+	_, err := Load(fixtureDir(t, said(", inside: some")))
+	wantField(t, err, ErrBadValue, "spec.objectStorage.inside")
+}
+
 func TestMergeRejectsNonInstallationField(t *testing.T) {
 	pack := loadDemo(t, demoPackProfile)
 	_, err := Merge(pack, parse(t, installation+"  storage: {defaultClass: other, driver: other}\n"))
@@ -506,6 +522,9 @@ func TestMergeRejectsNonInstallationField(t *testing.T) {
 	wantField(t, err, ErrNotInstallationField, "spec.compute.minWorkerCount")
 	_, err = Merge(pack, parse(t, strings.Replace(installation, "  network: {apiCIDRs: [\"192.0.2.0/24\"]}\n", "  network: {loadBalancer: {mode: external-hostport}}\n", 1)))
 	wantField(t, err, ErrNotInstallationField, "spec.network.loadBalancer")
+	// Whether the store is inside the Sovereign is the pack's to say.
+	_, err = Merge(pack, parse(t, installation+"  objectStorage: {checksumAlgorithm: \"\", inside: true}\n"))
+	wantField(t, err, ErrNotInstallationField, "spec.objectStorage")
 	_, err = Merge(pack, parse(t, strings.Replace(installation, "extends: demo", "extends: nothere", 1)))
 	wantField(t, err, ErrUnknownPack, "spec.extends")
 	_, err = Merge(pack, parse(t, strings.Replace(installation, "  extends: demo\n", "", 1)))

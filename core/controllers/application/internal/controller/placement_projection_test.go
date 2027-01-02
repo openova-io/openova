@@ -142,6 +142,11 @@ func TestNormalizeRegion(t *testing.T) {
 		{"hz-fsn-rtz-prod", "fsn"},
 		{"hz-hel-rtz-prod", "hel"},
 		{"hz-fsn-rtz-stg", "fsn"},
+		// A provider whose own name holds a dash, and the pack on containers.
+		{"given-server-site-1-rtz-prod", "site-1"},
+		{"given-server-home-rtz-prod", "home"},
+		{"local-site-1-rtz-prod", "site-1"},
+		{"given-server-rtz-prod", "given-server-rtz-prod"},
 		// Already-bare regions — passed through unchanged (idempotent).
 		{"me-east-215-a", "me-east-215-a"},
 		{"me-east-215-b", "me-east-215-b"},

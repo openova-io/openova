@@ -1,0 +1,58 @@
+# infra-given-server-tofu.yaml - the module of the pack for a server that exists already.
+#
+# The module infra/providers/given-server makes no resource: it plans the first-boot
+# document from the shared template infra/providers/_shared/cloudinit-control-plane.tftpl.
+# A change of the module, the shared template or the module contract runs its fmt, validate
+# and tests here. No machine is reached.
+name: infra-given-server-tofu
+
+on:
+  pull_request:
+    paths:
+      - 'infra/providers/given-server/**'
+      - 'infra/providers/_shared/**'
+      - 'infra/providers/_contract/**'
+      - '.github/workflows/infra-given-server-tofu.yaml'
+  push:
+    branches: [main]
+    paths:
+      - 'infra/providers/given-server/**'
+      - 'infra/providers/_shared/**'
+      - 'infra/providers/_contract/**'
+      - '.github/workflows/infra-given-server-tofu.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  module:
+    name: given-server module validate fmt test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: infra/providers/given-server
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install OpenTofu
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+        with:
+          # The version of the other packs' workflows.
+          tofu_version: 1.11.6
+          # The plain binary, as the acceptance job of work-package.yaml.
+          tofu_wrapper: false
+
+      - name: tofu init (no backend)
+        run: tofu init -backend=false -input=false -no-color
+
+      - name: tofu fmt -check
+        run: tofu fmt -check -recursive
+
+      - name: tofu validate
+        run: tofu validate -no-color
+
+      - name: tofu test
+        run: tofu test -no-color

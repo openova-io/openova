@@ -279,7 +279,7 @@ func TestCloudIdentity_ARetryNeverMintsTwice(t *testing.T) {
 // Mode by pack: minted only on a pack that can mint, an unknown mode never.
 func TestCloudIdentity_ModeByPack(t *testing.T) {
 	for _, mode := range []string{"", CredentialModeSupplied, CredentialModeMinted, "rotated"} {
-		for _, pack := range []string{"local", "huawei", "hetzner"} {
+		for _, pack := range []string{"local", "huawei", "hetzner", "given-server"} {
 			fe := RefuseCredentialMode(&Request{Provider: pack, CloudCredentialMode: mode})
 			if refused := mode == "rotated" || mode == CredentialModeMinted && pack != "local"; (fe != nil) != refused || fe != nil && fe.Field != "cloudCredentialMode" {
 				t.Errorf("mode %q on %s: %v, want refused %t", mode, pack, fe, refused)

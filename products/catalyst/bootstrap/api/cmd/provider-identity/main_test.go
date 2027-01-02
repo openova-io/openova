@@ -531,7 +531,7 @@ func TestLocalPackThroughTheCommand(t *testing.T) {
 	if r := cmd(signed(k2, `,"keyId":"`+k2.KeyID+`"`), "revoke", "--provider", "local"); r.code != 0 || len(d.volumes) != 0 {
 		t.Fatalf("revoke of the last key: %+v, volumes left %v", r, d.volumes)
 	}
-	for _, pack := range []string{"huawei", "hetzner"} {
+	for _, pack := range []string{"huawei", "hetzner", "given-server"} {
 		for verb, in := range map[string]string{"mint": op + where + `,"requestId":"m"}`, "rotate": op + where + `,"requestId":"r"}`, "revoke": op + `,"keyId":"k"}`} {
 			if r := cmd(in, verb, "--provider", pack); r.code != 4 || r.stdout != "" {
 				t.Fatalf("%s on %s: %+v", verb, pack, r)
