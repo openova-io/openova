@@ -37,6 +37,7 @@ variables {
   variables = {
     LOCAL_REGISTRY_HOST          = "registry.sov.example.test"
     SOVEREIGN_CONSUME            = "origin"
+    REGISTRY_PULL_USER           = "robot$own"
     REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"ghcr.io\":\"proxy-ghcr\",\"xpkg.upbound.io\":\"\"}"
     ORIGIN_REGISTRY_SCHEME       = "https"
     ORIGIN_REGISTRY_HOST         = "registry.parent.example.test"
@@ -104,8 +105,10 @@ run "the_node_carries_the_machines_identifier" {
 }
 
 # The start data of the group stands as long as the group: the token in it is
-# the one that ends, and neither the region's agent token nor the login of the
-# parent registry is in it.
+# the one that ends, and neither the region's agent token nor a login of the
+# parent registry is in it. The login of the Sovereign's own registry is: it
+# may pull and nothing else, and this cloud gives a machine no other place to
+# read it from.
 run "the_start_data_holds_no_lasting_token" {
   command = plan
 
@@ -114,8 +117,12 @@ run "the_start_data_holds_no_lasting_token" {
     error_message = "The machines of the group do not join with join_token."
   }
   assert {
-    condition     = !strcontains(one(huaweicloud_as_configuration.pool[0].instance_config).user_data, var.k3s_token) && !strcontains(one(huaweicloud_as_configuration.pool[0].instance_config).user_data, var.harbor_robot_token) && !strcontains(one(huaweicloud_as_configuration.pool[0].instance_config).user_data, "robot$openova-bot")
-    error_message = "The start data of the group holds a token that has no end."
+    condition     = !strcontains(one(huaweicloud_as_configuration.pool[0].instance_config).user_data, var.k3s_token) && !strcontains(one(huaweicloud_as_configuration.pool[0].instance_config).user_data, "robot$openova-bot")
+    error_message = "The start data of the group holds the region's agent token or the parent's login."
+  }
+  assert {
+    condition     = length(regexall(var.harbor_robot_token, one(huaweicloud_as_configuration.pool[0].instance_config).user_data)) == 1 && strcontains(one(huaweicloud_as_configuration.pool[0].instance_config).user_data, "\"configs\":{\"registry.sov.example.test\":{\"auth\":{\"password\":\"robottoken0123\",\"username\":\"robot$own\"}}}")
+    error_message = "The machines of the group do not log in to the own registry, or hold the login twice."
   }
 }
 

@@ -92,6 +92,14 @@ eq "$(count "$SEED" follower)" 0 "seed Jobs of the follower"
 eq "$(count "$PS" follower)" 0 "PushSecrets of the follower"
 echo "  PASS"
 
+echo "[admin-password-store] Case 3b: a region added after the hand-over births its own"
+render added -f "$TMP/follower.values" --set crossRegion.role=secondary --set crossRegion.regionLocal=true --set crossRegion.fill=true
+eq "$(count "$SEED" added)" 1 "seed Jobs of the added region"
+eq "$(count "$PS" added)" 0 "PushSecrets of the added region"
+eq "$(q "$SEED | .spec.template.spec.containers[0].env[] | select(.name == \"SELF_REGION\" or .name == \"PEERS\") | .name + \"=\" + .value" added | tr '\n' ' ')" \
+  "SELF_REGION=r2 PEERS= " "seed Job regions of the added region"
+echo "  PASS"
+
 echo "[admin-password-store] Case 4: refused inputs"
 refuse "harborAdmin.password is set" --set harborAdmin.password=x
 refuse "harborAdmin.reflectionAllowedNamespaces is set" --set harborAdmin.reflectionAllowedNamespaces=catalyst

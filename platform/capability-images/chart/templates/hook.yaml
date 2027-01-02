@@ -50,6 +50,9 @@ spec:
       # The identity, the registry logins and the environment are those of
       # release-sync (slot 06c), which copies whole releases the same way.
       serviceAccountName: release-sync
+      {{- if .Values.fill }}
+      dnsPolicy: Default
+      {{- end }}
       restartPolicy: Never
       imagePullSecrets:
         - name: ghcr-pull
@@ -95,6 +98,11 @@ spec:
             - name: registry-chain
               mountPath: /var/run/release-sync/registry-chain
               readOnly: true
+            {{- if .Values.fill }}
+            - name: writer
+              mountPath: /var/run/release-sync/writer
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -112,4 +120,13 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+        {{- if .Values.fill }}
+        - name: writer
+          secret:
+            secretName: {{ required "pullSecret is required with fill" .Values.pullSecret }}
+            optional: true
+            items:
+              - key: .dockerconfigjson
+                path: config.json
+        {{- end }}
 {{- end }}

@@ -180,6 +180,9 @@ type Region struct {
 	API  API
 }
 
+// ErrAbsent is a bring-up Secret that the region does not have.
+var ErrAbsent = errors.New("does not exist")
+
 func secretPath(ns, name string) string { return "/api/v1/namespaces/" + ns + "/secrets/" + name }
 
 // apiError is the error of an answer that is not 2xx; 429 and 5xx may be
@@ -235,7 +238,7 @@ func Values(ctx context.Context, api API, ns, name string, keys map[string]strin
 		return nil, err
 	}
 	if obj == nil {
-		return nil, fmt.Errorf("the bring-up Secret %s/%s does not exist", ns, name)
+		return nil, fmt.Errorf("the bring-up Secret %s/%s %w", ns, name, ErrAbsent)
 	}
 	data, _ := obj["data"].(map[string]interface{})
 	out := map[string]string{}
@@ -259,7 +262,7 @@ func Write(ctx context.Context, api API, ns, name string, keys, key map[string]s
 		return false, err
 	}
 	if obj == nil {
-		return false, fmt.Errorf("the bring-up Secret %s/%s does not exist", ns, name)
+		return false, fmt.Errorf("the bring-up Secret %s/%s %w", ns, name, ErrAbsent)
 	}
 	data, _ := obj["data"].(map[string]interface{})
 	if data == nil {

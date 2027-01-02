@@ -152,6 +152,23 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+// TestPullUserIsWrittenOnlyWhenSet: a document without a login of its own is
+// byte for byte the one before the key existed.
+func TestPullUserIsWrittenOnlyWhenSet(t *testing.T) {
+	for _, m := range []map[string]string{example(), with(example(), PullUserKey, "")} {
+		if _, there := mustFromMap(t, m).ToMap()[PullUserKey]; there {
+			t.Errorf("%s is written while it is empty", PullUserKey)
+		}
+	}
+	const user = "robot$t42-pull"
+	if got := mustFromMap(t, with(example(), PullUserKey, user)).ToMap()[PullUserKey]; got != user {
+		t.Errorf("%s = %q, want %q", PullUserKey, got, user)
+	}
+	if _, err := FromMap(with(example(), PullUserKey, "robot\n\"x\": y")); err == nil {
+		t.Errorf("%s takes a value that breaks the document it is written into", PullUserKey)
+	}
+}
+
 // The hours before the parent lets go stand in a document only when they are
 // not 0, so the document of an installation without them is unchanged.
 func TestParentReleaseAfterHoursIsWrittenOnlyWhenNotZero(t *testing.T) {

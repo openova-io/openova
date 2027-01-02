@@ -28,6 +28,7 @@ func newPoolsRoute(log *slog.Logger, getenv func(string) string) *lifecycle.Pool
 			return r.ID, ok
 		},
 		Clients: jobauth.InCluster,
+		K3s:     &lifecycle.OwnK3s{Clients: jobauth.InCluster},
 	}
 	cfg, err := intentGitConfig(getenv)
 	var client *gitwrite.Client

@@ -3,6 +3,15 @@
 # chart renders nothing. Any other value: its own registry.
 consume: origin
 
+# True in a region added after the hand-over: its own registry is filled from
+# the one of the writer region, which has the same name. The hook then resolves
+# that name with its node's resolvers, where it is the writer region's, and
+# reads that registry with the region's pull login. Kit slot 06d fills it with
+# SOVEREIGN_REGISTRY_FILL.
+fill: false
+# The Secret of that login in the release's namespace.
+pullSecret: ghcr-pull
+
 # The release that runs; `sovereign-ops capability-images` refuses to run
 # without one. Here it only makes a new release a new Job.
 runningVersion: ""

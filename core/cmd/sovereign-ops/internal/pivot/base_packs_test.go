@@ -174,7 +174,7 @@ func wantConsumeLocal(t *testing.T, w *world) {
 	must(t, yaml.Unmarshal(w.gitFile("sovereign-base-inputs.yaml"), &cm))
 	var in struct{ Variables map[string]string }
 	must(t, json.Unmarshal([]byte(cm.Data[inputsKey]), &in))
-	if want := map[string]string{"SOVEREIGN_CONSUME": "local", "LOCAL_REGISTRY_HOST": "registry.example.test"}; !maps.Equal(in.Variables, want) {
+	if want := map[string]string{"SOVEREIGN_CONSUME": "local", "LOCAL_REGISTRY_HOST": "registry.example.test", "REGISTRY_PULL_USER": pullFix.user}; !maps.Equal(in.Variables, want) {
 		t.Errorf("the committed inputs have the variables %v, want %v", in.Variables, want)
 	}
 }

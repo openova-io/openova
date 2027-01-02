@@ -30,6 +30,7 @@ provider "huaweicloud" {
     vpc = "https://vpc.${local.cloud_region}.${var.cloud_api_domain}"
     evs = "https://evs.${local.cloud_region}.${var.cloud_api_domain}"
     ims = "https://ims.${local.cloud_region}.${var.cloud_api_domain}"
+    elb = "https://elb.${local.cloud_region}.${var.cloud_api_domain}"
 
     # The scaling group of a pool with bounds (scaling.tf).
     autoscaling = "https://as.${local.cloud_region}.${var.cloud_api_domain}"

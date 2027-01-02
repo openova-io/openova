@@ -15,7 +15,7 @@
 # One k3s version per artifact: the one a Sovereign installs today (the providers' k3s_version
 # default). A new k3s version is a new content version and a new artifact. So is a first-boot
 # program that a pack calls in a new way: the last number rises.
-contentVersion: v1.35.10-k3s1-8
+contentVersion: v1.35.10-k3s1-9
 k3sVersion: v1.35.10+k3s1
 
 # The image the build downloads and verifies the inputs in. A build tool only: nothing of it
@@ -68,6 +68,12 @@ program:
   # written in the pack (infra/providers/aws/main.tf, node_content_document_since); its tests
   # hold the two equal and hold contentVersion above to it.
   readsDocumentSince: v1.35.10-k3s1-2
+  # The first content version whose program boots a machine from the Sovereign's own registry
+  # alone: a region added after the hand-over. An older program asks upstream addresses for
+  # Helm and the network chart and gives the node no login of that registry. The engine API
+  # refuses to add a region on an older version (internal/lifecycle/regions.go,
+  # ownBootContent); its test holds the two equal.
+  bootsFromOwnRegistrySince: v1.35.10-k3s1-9
 
 # The defaults of first boot: the constants of the parent (its address, the pull user, the
 # origin registry, the GitOps repository's address and the release source), in the format of

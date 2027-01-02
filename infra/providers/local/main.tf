@@ -319,14 +319,17 @@ locals {
   ])
 
   worker_user_data = { for name, m in local.workers : name => templatefile("${path.module}/cloudinit-worker.tftpl", {
-    cp_private_ip        = local.control_plane_ip[m.region]
-    node_ip              = m.ip
-    region               = m.region
-    k3s_token            = random_password.k3s_agent_token[m.region].result
-    k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
-    k3s_version          = var.k3s_version
-    registry_mirror_yaml = local.registry_mirror_yaml
-    machine_resolver     = local.machine_resolver_step
+    cp_private_ip                = local.control_plane_ip[m.region]
+    node_ip                      = m.ip
+    region                       = m.region
+    k3s_token                    = random_password.k3s_agent_token[m.region].result
+    k3s_release_url              = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
+    k3s_version                  = var.k3s_version
+    registry_mirror_yaml         = local.registry_mirror_yaml
+    machine_resolver             = local.machine_resolver_step
+    consume_local                = local.consume_local
+    own_registry                 = local.own_registry
+    registry_path_node_artifacts = lookup(var.variables, "REGISTRY_PATH_NODE_ARTIFACTS", "node-artifacts")
   }) }
 }
 
@@ -336,7 +339,7 @@ locals {
   # While the Sovereign consumes its origin the file is the body given
   # (registry_mirror_yaml). After the switch (the pivot writes
   # SOVEREIGN_CONSUME local into the inputs) every address in it is the
-  # Sovereign's own registry, so the login a pod brings goes nowhere else, and
+  # Sovereign's own registry, so a login goes nowhere else, and
   # "*" leaves no name to a public address. ghcr.io has two rules, the hosted
   # project and proxy-ghcr, as in the other packs (#4049): containerd applies
   # them in no fixed order, so no name may match both.
@@ -354,7 +357,12 @@ locals {
     merge(local.own_endpoint, { for k, v in { rewrite = lookup(local.own_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => v if p != "" || n == "ghcr.io" }) },
     { (local.own_registry) = local.own_endpoint, "*" = local.own_endpoint },
   )
-  registry_mirror_yaml = local.consume_local ? jsonencode({ mirrors = local.own_mirrors }) : var.registry_mirror_yaml
+  # The login the Sovereign made for its own registry (contract C5). Without its
+  # user the token is not this registry's, and no login is written.
+  own_configs = { for u in [lookup(var.variables, "REGISTRY_PULL_USER", "")] :
+    local.own_registry => { auth = { password = var.harbor_robot_token, username = u } } if u != ""
+  }
+  registry_mirror_yaml = local.consume_local ? jsonencode({ configs = local.own_configs, mirrors = local.own_mirrors }) : var.registry_mirror_yaml
 }
 
 # ── Machine image ────────────────────────────────────────────────────────────

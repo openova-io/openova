@@ -56,7 +56,9 @@ func jsonMap(vars map[string]string, key string) (map[string]string, error) {
 // renderRegistries derives /etc/rancher/k3s/registries.yaml: every proxied
 // upstream host, the local registry, the origin registry when the
 // Sovereign consumes from it, and "*" pull through the local registry; the
-// origin's proxy hosts get the pull login. The document is one JSON line,
+// origin's proxy hosts get the pull login. A Sovereign that consumes its own
+// registry gives that one host the login the Sovereign made (ownLogin), and no
+// other host is named with a login. The document is one JSON line,
 // the form the packs' jsonencode wrote. While the Sovereign consumes from the
 // origin, the origin comes first and the local registry last: containerd asks
 // the addresses in list order for each request and waits its dial time on one
@@ -112,6 +114,9 @@ func renderRegistries(v Values) (string, error) {
 			}
 			configs[h[1]] = auth
 		}
+	}
+	if user, password, ok := v.ownLogin(); ok {
+		configs[local] = map[string]any{"auth": map[string]string{"username": user, "password": password}}
 	}
 	mirrors[local] = map[string]any{"endpoint": []string{localURL}}
 	if _, proxied := projects[vars["ORIGIN_REGISTRY_HOST"]]; originOn && !proxied {

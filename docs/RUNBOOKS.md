@@ -1101,7 +1101,7 @@ Until SOV-724, a fresh install from this tree ran k3s **v1.34.13+k3s1**, the def
 6. **Agents.** When every server runs `v1.34.13+k3s1`, move the agents one at a time the same way, with `systemctl restart k3s-agent` in place of `systemctl restart k3s`. Wait until the agent is `Ready` at `v1.34.13+k3s1` before the next one.
 7. **Compare.** `kubectl get nodes` shows every node at `v1.34.13+k3s1`. `flux get kustomizations -A` and `flux get helmreleases -A` show every object Ready. `kubectl get pods -A` shows no Pod in `CrashLoopBackOff` or `ImagePullBackOff`. Then delete `/root/k3s-v1.34.13` and `/root/k3s-v1.33` on every node.
 
-The key `K3S_VERSION` of the region's variables document (`flux-system/sovereign-variables`) keeps the release of the install: no file of the kit reads it on a running region, and this procedure does not change it.
+The key `K3S_VERSION` of the region's variables document (`flux-system/sovereign-variables`) keeps the release of the install; this procedure does not change it. On an independent Sovereign set it to the new release afterwards: new machines install the version it names (§2.52).
 
 No step goes back in place: Kubernetes does not support a downgrade of its minor. Before the first server restarts in step 5, nothing has changed. After it, the way back is the snapshot of step 3 with the 1.33 binary: put `/root/k3s-v1.33` back as `/usr/local/bin/k3s` on every node that moved, stop k3s on every server, run `k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>` on the server that took it, delete `/var/lib/rancher/k3s/server/db` on the other servers and start k3s on each. Every write after the snapshot is lost. Until a CI job runs these steps, the train's upgrade proof on a Sovereign is their test.
 
@@ -2503,6 +2503,50 @@ The service never guesses. Where it has a connection to the new database, it doe
 | `is not in the form this release knows` | a later release made this marker. Go back to that release. Never change or delete the table |
 | `the tables are not there` | the marker is there and the records are not. Restore the database; never delete the marker to get the service up, because the documents are an old state from the move on |
 | `is configured in part only` | the environment of the Deployment is not as the chart renders it: reconcile the release |
+
+### 2.52 A region or a node added after the hand-over
+
+An independent Sovereign grows without its parent. The first machine of a region added after the cutover, and each node that joins a pool, ask the Sovereign's own registry alone: for the k3s program, the charts and manifests of the first boot, and every image. They log in with the account the Sovereign made in that registry for pulling.
+
+**Where the login stands.** In the inputs of the base Workspace: the password in the secret inputs (`harbor_robot_token`, `ghcr_pull_token`), the user as `REGISTRY_PULL_USER` in the `variables` document of `sovereign-base-inputs.yaml`. The user is there only while the password beside it is the own registry's. The cutover writes both and takes every value of the parent out of these inputs.
+
+**A Sovereign that was cut over by an earlier release** gets the same after its upgrade, without a hand: the CronJob `cloud-key-replacement` runs every ten minutes and its step corrects the inputs; the login reaches them within two hours. It also writes the login into the bootstrap Secret of every region. If its line says `NOT confirmed in <region>`, the first region holds no kubeconfig of that region; the other regions have the login, and the job tries that one again at each run. Until then the API refuses a new region.
+
+**Who can add a region:** every independent Sovereign, also one that began with one region. The added region gets a registry of its own, whatever layout the others have ([ADR-0086](adr/0086-the-registry-of-an-added-region-is-filled-from-the-writer-region.md)).
+
+**How its registry is filled.** It begins empty. Until it holds the whole running release, the region's nodes and Pods pull from the registry of the writer region. `release-sync` runs there every ten minutes, copies the release from the writer region, reads every artifact back by its digest and then writes the mark. Only then are the nodes and Pods led to the region's own registry. Nobody starts any of this. With the added region's kubeconfig:
+
+- `kubectl -n flux-system get configmap registry-filled -o yaml`: `filled: true` under `values.yaml` is the mark; `{}` means that the region still pulls from the writer region.
+- The log of the newest Job of the CronJob `release-sync` in `flux-system` says why there is no mark yet: the gateway has no address, the own registry does not answer, or the artifact that is not copied. A cut copy goes on at the next run.
+- Keep the writer region up until the mark is there.
+
+**What a second region of a Sovereign that began with one does not bring:** the first region's databases and Git server are not replicated to it by adding it, and the two clusters are not connected by a mesh. It is a cluster of its own with the platform on it.
+
+**When the writer region's pull login is made anew, or the writer moves,** the login in an added region whose kubeconfig the first region does not hold stays the old one. What the region already has keeps working; `release-sync` there fails at the next release and names the refused login. Write the new login into the region's pull Secret in `flux-system` (`REGISTRY_PULL_SECRET` of its variables document, `ghcr-pull` unless it says otherwise).
+
+| The API answers 409 | Meaning | What to do |
+|---|---|---|
+| `login-not-ready` | The base inputs do not hold the own registry's login yet: after an upgrade, or while its account is made anew | Wait up to two hours. Still refused: read the log of the last Job of `cloud-key-replacement` |
+| `k3s-not-copied` | The own registry does not hold the k3s the change needs. A new region, a new or larger node pool and a Kubernetes upgrade ask for it; nothing was changed | Upgrade the Sovereign to a release whose k3s is the version the answer names: a release brings its k3s with it. Then ask again |
+| `no-secondary` | The Sovereign has more than one region and no variables document says `SOVEREIGN_REGION_ROLE: secondary`. The document of a new region is made from such a one | Put the role right in the Sovereign's repository, then ask again |
+| `mesh-name-taken` | The code of the new region gives the ClusterMesh name another region has. On some clouds the name leaves out digits, so two codes that differ only in digits give one name | Choose another code |
+| `version-not-ready` | After a Kubernetes upgrade the base inputs still name the version before it | Wait up to two hours: the same CronJob writes the version of `K3S_VERSION` into the inputs |
+| `node-content-too-old` | The cloud boots its control planes from a machine image, and the pinned image's first boot still asks addresses outside the Sovereign | Build the image of the named node content in the Sovereign's own account (module `node-image` of the pack), write its digest and version into `node_content_digest` and `node_content_version` of the base inputs |
+
+A node pool is refused by its own plan in the same case (its Workspace is not Synced and names the missing value); its next reconcile after the login is there makes the node. On AWS a pool also needs the fact `pool_files`. A base that an earlier release applied does not give it; one more apply of the base does, as adding a region does.
+
+**What a machine does while the own registry does not answer:** it waits and asks again every 15 seconds. It never asks the parent or a public address. The serial console of the machine, or `/var/log/cloud-init-output.log` on it, says what it waits for:
+
+- a control plane: `oci_fetch: <artifact>:<tag>: the own registry does not serve it yet`; from a machine image: the program's line with the artifact it waits for;
+- a worker: `own registry <host> does not give k3s <tag>`.
+
+If the tag is one the own registry never had, waiting does not help: upgrade the Sovereign to a release that brings this k3s. `k3s_version` in the base inputs follows `K3S_VERSION` of the region's variables document; do not change it by hand.
+
+**Which document a machine booted.** A control plane logs one line, `first-boot document: release <version>, consume <origin or local>, sha256 <digest>`. Compare the digest with the machine's user data (on a cloud whose control plane boots from a machine image: with the document that image reads). `consume origin` on a machine made after the cutover means that it was rendered from inputs of an earlier time.
+
+**Machines that stand already** are not changed by any of this: no pack replaces a machine because its inputs changed. They follow the switch of their registry file that the cutover made. A machine that is replaced gets the new first boot.
+
+**Proof on an installation:** add a region and one node to a pool, then read on each new machine `journalctl -u k3s -u k3s-agent | grep -i pull` and `/var/log/cloud-init-output.log`: the own registry or a neighbouring node, no other host.
 
 ### 2.53 Bringing an Organization's database back from its backup
 

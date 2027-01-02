@@ -52,12 +52,14 @@
 package seedrepo
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/upstream/rings"
@@ -236,7 +238,7 @@ func readRoot(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwr
 		return seedRoot{}, fmt.Errorf("read OCIRepository flux-system/catalog: %w", err)
 	}
 	if cat != nil {
-		if err := add("source-catalog.yaml", clean(cat, changeID)); err != nil {
+		if err := add("source-catalog.yaml", withPullSecret(clean(cat, changeID), vars)); err != nil {
 			return seedRoot{}, err
 		}
 	}
@@ -270,6 +272,19 @@ func readRoot(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwr
 		return seedRoot{}, err
 	}
 	return built, nil
+}
+
+// withPullSecret names the kit's pull Secret in the source catalog where the
+// first boot of an independent Sovereign's machine named its own: the kit has
+// rendered that Secret by now, and it alone follows a new login of the registry.
+func withPullSecret(cat, vars map[string]interface{}) map[string]interface{} {
+	spec, _ := cat["spec"].(map[string]interface{})
+	if secret, _ := spec["secretRef"].(map[string]interface{}); secret["name"] == firstboot.KitPullSecret {
+		data, _ := vars["data"].(map[string]interface{})
+		name, _ := data["REGISTRY_PULL_SECRET"].(string)
+		spec["secretRef"] = map[string]interface{}{"name": cmp.Or(name, "ghcr-pull")}
+	}
+	return cat
 }
 
 // cleanConfigMap returns the ConfigMap name as it is committed: cleaned,

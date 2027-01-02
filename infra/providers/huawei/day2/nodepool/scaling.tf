@@ -11,10 +11,12 @@
 # it joins with ends.
 #
 # The boot data of a group stands in the cloud as long as the group, not only
-# until a machine has joined. So it holds nothing that lasts: join_token ends
+# until a machine has joined. So it holds no login of another: join_token ends
 # within a day, and a region that still logs in to the parent registry gets no
-# such pool. A new token is new boot data, so the group moves to a new
-# configuration with it.
+# such pool. The one login in it is the Sovereign's for its own registry, which
+# may pull and nothing else; this cloud gives a machine no other place to read
+# it from. A new token or a new login is new boot data, so the group moves to a
+# new configuration with it.
 
 locals {
   scaled = local.bounded ? 1 : 0
@@ -104,6 +106,10 @@ resource "huaweicloud_as_configuration" "pool" {
     precondition {
       condition     = local.join_token_ends
       error_message = "join_token_expires is \"${var.join_token_expires}\"; a pool with min_replicas and max_replicas needs the end of join_token, a time after this plan (${plantimestamp()}) and at most 24 hours after it. A token that has ended is replaced by a new one."
+    }
+    precondition {
+      condition     = local.keeps_login
+      error_message = local.refusal_login
     }
     precondition {
       condition     = !local.node_registry_origin_on || var.harbor_robot_token == ""

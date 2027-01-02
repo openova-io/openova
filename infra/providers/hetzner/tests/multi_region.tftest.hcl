@@ -1722,6 +1722,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "REGISTRY_PATH_XPKG"                 = "proxy-xpkg"
       "REGISTRY_PROXY_PROJECTS_JSON"       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"public.ecr.aws\":\"proxy-ecr\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"proxy-xpkg\"}"
       "REGISTRY_PULL_SECRET"               = "ghcr-pull"
+      "REGISTRY_PULL_USER"                 = ""
       "REGISTRY_SCHEME"                    = "https"
       "RELEASE_AUTO"                       = "false"
       "RELEASE_CHANNEL"                    = "candidate"
@@ -2404,5 +2405,68 @@ run "without_console_isolation_the_gateway_serves_the_applications" {
   assert {
     condition     = length(hcloud_load_balancer.secondary_console) == 0 && alltrue([for r in jsondecode(output.network_registry).regions : r.consoleAddress == r.edgeAddress])
     error_message = "Without console isolation no console balancer exists and consoleAddress is the gateway's own address."
+  }
+}
+
+# SOV-697: a region added after the hand-over, from the inputs the cutover
+# leaves behind: the own registry, the login the Sovereign made for it, nothing
+# of the parent. Every address in the first boot of each machine is the
+# Sovereign's, the cloud's own or node-local (the trait, not a list of the
+# addresses of today), and each machine logs in to the own registry.
+run "an_added_region_asks_its_own_registry_alone" {
+  command = plan
+
+  variables {
+    regions = [
+      {
+        code               = "nbg1"
+        cloud_region       = "nbg1"
+        role               = "primary"
+        control_plane_size = "cpx32"
+        worker_size        = "cpx32"
+        worker_count       = 1
+      },
+      {
+        code               = "fsn1"
+        cloud_region       = "fsn1"
+        role               = "secondary"
+        control_plane_size = "cpx32"
+        worker_size        = "cpx32"
+        worker_count       = 1
+      },
+    ]
+    catalyst_api_url   = ""
+    gitops_repo_url    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
+    harbor_robot_token = "OwnLogin0123"
+    ghcr_pull_token    = "OwnLogin0123"
+    variables = merge(jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).variables, {
+      SOVEREIGN_CONSUME           = "local"
+      REGISTRY_HOST               = "registry.sov.example.test"
+      REGISTRY_PULL_USER          = "robot$own"
+      ORIGIN_REGISTRY_HOST        = ""
+      ORIGIN_PROXY_ENDPOINTS_JSON = "{}"
+      ORIGIN_PARENT_FQDN          = ""
+      ORIGIN_PARENT_API_URL       = ""
+      ORIGIN_PARENT_NOTIFY_URL    = ""
+    })
+  }
+
+  assert {
+    condition     = length(nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init)))) > 0 && alltrue([for t in nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init))) : alltrue([for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : can(regex("^(registry\\.sov\\.example\\.test|auth\\.test\\.example\\.com|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|10\\.[0-9.]+(:[0-9]+)?|[$].*|[a-z0-9]+\\.your-objectstorage\\.com)$", m[0]))])])
+    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${nonsensitive(jsonencode(distinct(flatten([for t in nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init))) : [for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : m[0]]]))))}."
+  }
+  assert {
+    condition     = alltrue([for t in nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init))) : !strcontains(t, "parent.example") && !strcontains(t, "openova-bot") && length(regexall("configs[\\\\]*\":{[\\\\]*\"registry.sov.example.test[\\\\]*\":{[\\\\]*\"auth[\\\\]*\":{[\\\\]*\"password[\\\\]*\":[\\\\]*\"OwnLogin0123[\\\\]*\",[\\\\]*\"username[\\\\]*\":[\\\\]*\"robot[$]own", t)) == 1])
+    error_message = "A machine of an added region names the parent, or does not log in to the Sovereign's own registry."
+  }
+  assert {
+    condition     = length(nonsensitive(local.secondary_region_cloud_init)) == 1 && length(nonsensitive(local.secondary_region_worker_cloud_init)) == 1
+    error_message = "The run renders no added region."
+  }
+  # The workers the autoscaler of a region makes ask the same registry, so the
+  # region holds that registry's login from its first boot.
+  assert {
+    condition     = alltrue([for t in concat([local.cloud_credentials_secret_yaml_hetzner_primary], values(local.secondary_region_cloud_init)) : strcontains(nonsensitive(t), "registry-login: \"${base64encode("robot$own:OwnLogin0123")}\"")])
+    error_message = "The bootstrap Secret of a region lacks the login of the registry its new workers ask."
   }
 }
