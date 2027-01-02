@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/catalog/handlers"
 	"github.com/openova-io/openova/core/services/catalog/store"
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
@@ -26,16 +28,26 @@ func main() {
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8082")
 
-	// Connect to MongoDB (FerretDB).
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	// Serve first: the Pod is not Ready and is not restarted while the service
+	// waits for its stores (shared/boot).
+	ln, err := net.Listen("tcp", ":"+port)
+	if err != nil {
+		slog.Error("failed to listen", "port", port, "error", err)
+		os.Exit(1)
+	}
+	gate, served := &boot.Gate{}, make(chan error, 1)
+	srv := &http.Server{Handler: gate, ReadHeaderTimeout: 10 * time.Second}
+	go func() { served <- srv.Serve(ln) }()
 
+	// Connect to MongoDB (FerretDB).
 	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
 	if err != nil {
 		slog.Error("failed to connect to MongoDB", "error", err)
 		os.Exit(1)
 	}
-	if err := client.Ping(ctx, nil); err != nil {
+	if _, err := boot.Until(context.Background(), boot.DefaultWait, "MongoDB", func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, client.Ping(ctx, nil)
+	}); err != nil {
 		slog.Error("failed to ping MongoDB", "error", err)
 		os.Exit(1)
 	}
@@ -83,7 +95,8 @@ func main() {
 	)
 
 	slog.Info("starting catalog service", "port", port)
-	if err := http.ListenAndServe(":"+port, handler); err != nil {
+	gate.Handle(handler)
+	if err := <-served; err != nil {
 		slog.Error("server error", "error", err)
 		os.Exit(1)
 	}

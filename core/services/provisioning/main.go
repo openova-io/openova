@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/provisioning/handlers"
 	"github.com/openova-io/openova/core/services/provisioning/store"
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
@@ -42,10 +44,18 @@ func main() {
 	catalystAPIURL := getEnv("CATALYST_API_URL", handlers.DefaultCatalystAPIURL)
 	catalystAPITokenFile := getEnv("CATALYST_API_TOKEN_FILE", handlers.DefaultServiceAccountIdentityFile)
 
-	// Connect to MongoDB (FerretDB).
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	// Serve first: the Pod is not Ready and is not restarted while the service
+	// waits for its stores (shared/boot).
+	ln, err := net.Listen("tcp", ":"+port)
+	if err != nil {
+		slog.Error("failed to listen", "port", port, "error", err)
+		os.Exit(1)
+	}
+	gate, served := &boot.Gate{}, make(chan error, 1)
+	srv := &http.Server{Handler: gate, ReadHeaderTimeout: 10 * time.Second}
+	go func() { served <- srv.Serve(ln) }()
 
+	// Connect to MongoDB (FerretDB).
 	// The outbox looks at what waits when the store or the broker is back.
 	wake := handlers.NewWake()
 	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI).SetServerMonitor(store.WhenBack(wake.Notice)))
@@ -53,7 +63,9 @@ func main() {
 		slog.Error("failed to connect to MongoDB", "error", err)
 		os.Exit(1)
 	}
-	if err := client.Ping(ctx, nil); err != nil {
+	if _, err := boot.Until(context.Background(), boot.DefaultWait, "MongoDB", func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, client.Ping(ctx, nil)
+	}); err != nil {
 		slog.Error("failed to ping MongoDB", "error", err)
 		os.Exit(1)
 	}
@@ -72,7 +84,7 @@ func main() {
 	// to prevent).
 	var natsConn *events.NATSConn
 	if natsURL != "" {
-		nc, err := events.ConnectNATS(natsURL)
+		nc, err := events.ConnectNATSWaiting(context.Background(), natsURL, boot.DefaultWait)
 		if err != nil {
 			slog.Error("failed to connect to NATS", "url", natsURL, "error", err)
 			os.Exit(1)
@@ -146,7 +158,7 @@ func main() {
 	// `catalyst.tenant.app_install_requested`,
 	// `catalyst.tenant.app_uninstall_requested`, and
 	// `catalyst.billing.order.placed` per ADR-0001 §6.
-	subscriber, err := events.NewMultiSubscriber(events.MultiSubscriberConfig{
+	subscriber, err := events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
 		NATS:  natsConn,
 		Group: "provisioning",
 		EventTypes: []string{
@@ -160,7 +172,7 @@ func main() {
 		// A day-2 change catalyst-api answers transiently is redelivered
 		// until Day2GiveUpAfter has passed (runDay2Job).
 		RedeliverFor: handlers.Day2GiveUpAfter,
-	})
+	}, boot.DefaultWait)
 	if err != nil {
 		slog.Error("failed to create event subscriber", "error", err)
 		os.Exit(1)
@@ -224,7 +236,8 @@ func main() {
 	)
 
 	slog.Info("starting provisioning service", "port", port)
-	if err := http.ListenAndServe(":"+port, handler); err != nil {
+	gate.Handle(handler)
+	if err := <-served; err != nil {
 		slog.Error("server error", "error", err)
 		os.Exit(1)
 	}

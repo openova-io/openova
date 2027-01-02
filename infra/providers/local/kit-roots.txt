@@ -42,3 +42,9 @@ bp-vcluster-helmrepo
 # D0.1 never passes. bp-catalyst-platform names no dependsOn on it, so no release of this list
 # brings the slot in. One Pod (100m CPU) and its Helm test in each region.
 bp-valkey
+# Slot 07 runs NATS, the only event bus. The services of bp-catalyst-platform that publish or
+# read events (billing, domain, notification, organizations, provisioning) connect to it at
+# start (NATS_URL of org-services-config) and are not Ready without it; Kubernetes restarts
+# them for ever. bp-catalyst-platform names no dependsOn on it, so no release of this list
+# brings the slot in. One server here, not three: provider-variables.yaml of this pack.
+bp-nats-jetstream

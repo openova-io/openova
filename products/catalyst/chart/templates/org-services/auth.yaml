@@ -126,9 +126,10 @@ spec:
             limits:
               cpu: 500m
               memory: 128Mi
+          # The service answers /healthz 503 while it waits for its stores; an
+          # open port keeps the wait from being a restart (gate check FND-G04).
           livenessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: 8081
             initialDelaySeconds: 5
             periodSeconds: 10

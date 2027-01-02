@@ -14,7 +14,8 @@
 //  2. drains the first worker of region A (<region-a>-w1), within 300 s;
 //  3. restarts its machine (docker restart) and makes the node schedulable;
 //  4. waits, within 600 s, until the region is back (see back below);
-//  5. waits 180 s, writes the pods to restart-after.json and judges them (see judge);
+//  5. writes the pods to restart-back.json, waits 180 s, writes them to
+//     restart-after.json and judges them (see judge);
 //  6. restarts catalyst-api and waits for its rollout, within 300 s;
 //  7. forwards the console's port to catalyst-api and waits for /readyz, within 120 s;
 //  8. runs the suite on the four checks every 15 s until each prints PASS, within 300 s.
@@ -32,12 +33,18 @@
 // pods without an owner are not counted: a drain removes them for good.
 //
 // Judge: the pod rules of check FND-G04, as a change, since the pack does not
-// start clean. A container in CrashLoopBackOff, or with more than maxRestarts
-// restarts, is bad; for every owner and container, the pods after the restart
-// may not hold more bad pods than before, and a container of a pod that stayed
-// on the node is allowed the one restart the node restart gave it. Every owner
-// must also run as many ready pods after the restart as before, by the same
-// rule of ready.
+// start clean. After the restart a container is bad when it is in
+// CrashLoopBackOff, or when it has more than maxRestarts restarts and is still
+// restarting: its count rose in the 180 s after the region was back. The count
+// alone is no verdict: it covers the whole life of a pod, so a pod the drain
+// moved while its store was away keeps the restarts of those minutes for good,
+// also when it has run since. Before the restart there is one reading only, and
+// a container in CrashLoopBackOff or above maxRestarts is bad. For every owner
+// and container, the pods after the restart may not hold more bad pods than
+// before, and a container of a pod that stayed on the node is allowed the one
+// restart the node restart gave it. Every owner must also run as many ready
+// pods after the restart as before, by the same rule of ready: a pod that never
+// comes back fails there, whatever its count.
 //
 // Exit codes: 0 pass, 1 a refusal or a failure, 2 usage.
 package main
@@ -461,6 +468,13 @@ func (t *tool) restart(ctx context.Context, c config) error {
 	}
 	say(w, "back after %s: node %s reported Ready, every HelmRelease is Ready, %d owners run their ready pods again\n",
 		t.now().Sub(since).Round(time.Second), p.node, len(want))
+	back, err := t.readPods(ctx, p.kc)
+	if err == nil {
+		err = writeSnapshot(filepath.Join(c.dir, "restart-back.json"), back)
+	}
+	if err != nil {
+		return fmt.Errorf("no snapshot of region %s when it was back: %w", c.regionA, err)
+	}
 	t.sleep(t.lim.settle)
 	after, err := t.readPods(ctx, p.kc)
 	if err == nil {
@@ -469,9 +483,9 @@ func (t *tool) restart(ctx context.Context, c config) error {
 	if err != nil {
 		return fmt.Errorf("no snapshot of region %s after the restart: %w", c.regionA, err)
 	}
-	lines, pass := judge(before, after, p.node, since)
-	say(w, "restarted node %s: %d pods before, %d after; a container in CrashLoopBackOff or above %d restarts is bad\n",
-		p.node, len(before.Pods), len(after.Pods), maxRestarts)
+	lines, pass := judge(before, back, after, p.node, since)
+	say(w, "restarted node %s: %d pods before, %d after; a container in CrashLoopBackOff, or above %d restarts and restarted in the last %s, is bad\n",
+		p.node, len(before.Pods), len(after.Pods), maxRestarts, secs(t.lim.settle))
 	for _, l := range lines {
 		say(w, "%s\n", l)
 	}
