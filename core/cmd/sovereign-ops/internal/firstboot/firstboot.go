@@ -40,6 +40,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -105,7 +106,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 			return nil, err
 		}
 		defer done()
-		b := &boot{root: *root, values: vals, doc: doc, r: execRunner{log: log}, log: log, sleep: sleepCtx, self: self, hostname: os.Hostname}
+		b := &boot{root: *root, values: vals, doc: doc, r: execRunner{log: log}, log: log, sleep: sleepCtx, self: self, arch: runtime.GOARCH, hostname: os.Hostname}
 		if *docFile != "" {
 			b.docBody = func() ([]byte, error) { return readDocument(*docFile, os.Stdin) }
 		}

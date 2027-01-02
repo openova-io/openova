@@ -10,10 +10,12 @@ ENV container=docker \
 # The Ubuntu mirrors apt may use, in the order apt-mirrors.sh tries them; each serves the release
 # pockets and the security pocket, and the first that answers is the source list of the image.
 # The Azure mirror comes first: GitHub's hosted runners run in Azure and their own images use it.
-# The two hosts of the base image's own source list follow. Another list is a build argument:
+# The two hosts of the base image's own source list follow. These three hold amd64 alone, and
+# the last one holds the other processors, arm64 among them, and no amd64: a machine takes the
+# first that serves its own. Another list is a build argument:
 # --build-arg APT_MIRRORS="http://<mirror>/ubuntu ...". Plain http: the base image has no CA
 # certificates yet, and apt checks the signature of every list it fetches.
-ARG APT_MIRRORS="http://azure.archive.ubuntu.com/ubuntu http://archive.ubuntu.com/ubuntu http://security.ubuntu.com/ubuntu"
+ARG APT_MIRRORS="http://azure.archive.ubuntu.com/ubuntu http://archive.ubuntu.com/ubuntu http://security.ubuntu.com/ubuntu http://ports.ubuntu.com/ubuntu-ports"
 COPY apt-mirrors.sh /usr/local/sbin/apt-mirrors.sh
 
 # Packages that an Ubuntu server cloud image carries and the container base lacks. Every

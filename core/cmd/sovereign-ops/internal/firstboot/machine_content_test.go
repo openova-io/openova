@@ -25,6 +25,7 @@ func sumOf(data string) string {
 
 func goodLayer() []layerFile {
 	files := []layerFile{
+		{path: "etc/node-content/architecture", data: "arm64\n"}, // the stand-in's kind
 		{path: "etc/node-content/version", data: "v9-k3s1-1\n"},
 		{path: "usr/local/bin/k3s", data: "the engine"},
 		{path: "usr/local/bin/sovereign-ops", data: "the program of the release"},
@@ -108,7 +109,7 @@ func TestTheNodeContentIsLaidOnAPreparedMachineOnly(t *testing.T) {
 func TestContentThatIsNotWholeLeavesNoMark(t *testing.T) {
 	good := goodLayer()
 	other := slices.Clone(good)
-	other[1].data = "another engine"
+	other[2].data = "another engine"
 	outside := append(slices.Clone(good), layerFile{path: "etc/passwd", data: "x"})
 	upwards := append(slices.Clone(good), layerFile{path: "usr/local/bin/../../../etc/shadow", data: "x"})
 	extra := append(slices.Clone(good), layerFile{path: "usr/local/bin/ctr", data: "x"})
@@ -126,7 +127,7 @@ func TestContentThatIsNotWholeLeavesNoMark(t *testing.T) {
 		"a path upwards":          {files: upwards},
 		"a file nobody listed":    {files: extra},
 		"a link":                  {files: link},
-		"a missing file":          {files: good[:1]},
+		"a missing file":          {files: good[:2]},
 		"another version":         {raw: whole, sum: sum, want: "v8-k3s1-1"},
 		"no list, only a version": {files: good[:0]},
 	} {
@@ -149,6 +150,55 @@ func TestContentThatIsNotWholeLeavesNoMark(t *testing.T) {
 			}
 			if _, err := s.m.content(context.Background(), strings.NewReader(whole), "v9-k3s1-1", sum); err != nil {
 				t.Fatalf("the next run did not finish it: %v", err)
+			}
+		})
+	}
+}
+
+// laidAgain is the good layer with other marks and their sums.
+func laidAgain(arch string) []layerFile {
+	files := goodLayer()
+	list := ""
+	files[0].data = arch
+	if arch == "" {
+		files = files[1:]
+	}
+	for _, f := range files[:len(files)-1] {
+		list += sumOf(f.data) + "  " + f.path + "\n"
+	}
+	files[len(files)-1].data = list
+	return files
+}
+
+// The content of another processor kind is refused by name before one of its
+// files is laid: also the program that reads it stays the one that runs.
+func TestContentOfAnotherProcessorKindIsNotLaid(t *testing.T) {
+	for name, c := range map[string]struct{ arch, want string }{
+		"another kind": {"amd64\n", "the content is for amd64 and this machine is arm64"},
+		"no kind":      {"", "does not name the processor kind"},
+		"an empty one": {"\n", "the content is for  and this machine is arm64"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStandIn(t)
+			s.ready(testPlan(diskA, diskB))
+			s.put("/usr/local/bin/sovereign-ops", "the program that runs")
+			before := s.state()
+			layer, sum := packed(t, laidAgain(c.arch))
+			out, err := s.m.content(context.Background(), strings.NewReader(layer), "v9-k3s1-1", sum)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("%v, %v", out, err)
+			}
+			if s.m.exists(contentVersion) {
+				t.Fatal("the mark that the content is whole is there")
+			}
+			if c.arch != "" {
+				if d := diff(before, s.state()); len(d) > 0 {
+					t.Fatalf("laid: %v", d)
+				}
+			}
+			layer, sum = packed(t, goodLayer())
+			if _, err := s.m.content(context.Background(), strings.NewReader(layer), "v9-k3s1-1", sum); err != nil {
+				t.Fatalf("the right content after it: %v", err)
 			}
 		})
 	}

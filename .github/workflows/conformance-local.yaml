@@ -255,7 +255,10 @@ jobs:
           if ! yq --version 2> /dev/null | grep -E ' v4\.44\.3$' > /dev/null; then
             d="$RUNNER_TEMP/yq-tool"
             mkdir -p "$d"
-            wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+            arch="$(dpkg --print-architecture)"
+            case "$arch" in amd64) sum=a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7 ;; arm64) sum=0e7e1524f68d91b3ff9b089872d185940ab0fa020a5a9052046ef10547023156 ;; esac
+            wget -qO "$d/yq" "https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_${arch}"
+            echo "$sum  $d/yq" | sha256sum -c -
             sudo install -m 0755 "$d/yq" "/usr/local/bin/.yq.$$"
             sudo mv -f "/usr/local/bin/.yq.$$" /usr/local/bin/yq
           fi
@@ -277,14 +280,18 @@ jobs:
           mkdir -p "$d"
           # Renamed into place, and only when the machine does not have this version: see yq above.
           if ! cosign version 2> /dev/null | grep -E '^GitVersion:[[:space:]]+v2\.4\.1$' > /dev/null; then
-            wget -qO "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
-            echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
+            arch="$(dpkg --print-architecture)"
+            case "$arch" in amd64) sum=8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b ;; arm64) sum=3b2e2e3854d0356c45fe6607047526ccd04742d20bd44afb5be91fa2a6e7cb4a ;; esac
+            wget -qO "$d/cosign" "https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-${arch}"
+            echo "$sum  $d/cosign" | sha256sum -c -
             sudo install -m 0755 "$d/cosign" "/usr/local/bin/.cosign.$$"
             sudo mv -f "/usr/local/bin/.cosign.$$" /usr/local/bin/cosign
           fi
           if ! oras version 2> /dev/null | grep -E '^Version:[[:space:]]+1\.2\.2$' > /dev/null; then
-            wget -qO "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
-            echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
+            arch="$(dpkg --print-architecture)"
+            case "$arch" in amd64) sum=bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d ;; arm64) sum=edd7195cbb8ba56c29ede413eefa10c8026201d63326017cd315841b4063aa56 ;; esac
+            wget -qO "$d/oras.tgz" "https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_${arch}.tar.gz"
+            echo "$sum  $d/oras.tgz" | sha256sum -c -
             tar -xzf "$d/oras.tgz" -C "$d" oras
             sudo install -m 0755 "$d/oras" "/usr/local/bin/.oras.$$"
             sudo mv -f "/usr/local/bin/.oras.$$" /usr/local/bin/oras
@@ -492,7 +499,7 @@ jobs:
           set -euo pipefail
           ctx="$RUNNER_TEMP/conformance"
           mkdir -p "$ctx/scripts"
-          (cd tests/acceptance/sovereign && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$ctx/sovereign-acceptance" ./cmd/sovereign-acceptance)
+          (cd tests/acceptance/sovereign && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags='-s -w' -o "$ctx/sovereign-acceptance" ./cmd/sovereign-acceptance)
           cp scripts/check-live-nodeports.sh "$ctx/scripts/check-live-nodeports.sh"
           python3 scripts/acceptance-gate.py export > "$ctx/gates.json"
           docker build --provenance=false --sbom=false --file tests/acceptance/sovereign/Containerfile \
@@ -830,21 +837,27 @@ jobs:
           # is written in place ("Text file busy"), each is renamed into place, and only when
           # the machine does not have its version.
           if ! yq --version 2> /dev/null | grep -E ' v4\.44\.3$' > /dev/null; then
-            wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
-            echo "a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7  $d/yq" | sha256sum -c -
+            arch="$(dpkg --print-architecture)"
+            case "$arch" in amd64) sum=a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7 ;; arm64) sum=0e7e1524f68d91b3ff9b089872d185940ab0fa020a5a9052046ef10547023156 ;; esac
+            wget -qO "$d/yq" "https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_${arch}"
+            echo "$sum  $d/yq" | sha256sum -c -
             sudo install -m 0755 "$d/yq" "/usr/local/bin/.yq.$$"
             sudo mv -f "/usr/local/bin/.yq.$$" /usr/local/bin/yq
           fi
           yq --version | grep -F v4.44.3
           if ! cosign version 2> /dev/null | grep -E '^GitVersion:[[:space:]]+v2\.4\.1$' > /dev/null; then
-            wget -qO "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
-            echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
+            arch="$(dpkg --print-architecture)"
+            case "$arch" in amd64) sum=8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b ;; arm64) sum=3b2e2e3854d0356c45fe6607047526ccd04742d20bd44afb5be91fa2a6e7cb4a ;; esac
+            wget -qO "$d/cosign" "https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-${arch}"
+            echo "$sum  $d/cosign" | sha256sum -c -
             sudo install -m 0755 "$d/cosign" "/usr/local/bin/.cosign.$$"
             sudo mv -f "/usr/local/bin/.cosign.$$" /usr/local/bin/cosign
           fi
           if ! oras version 2> /dev/null | grep -E '^Version:[[:space:]]+1\.2\.2$' > /dev/null; then
-            wget -qO "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
-            echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
+            arch="$(dpkg --print-architecture)"
+            case "$arch" in amd64) sum=bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d ;; arm64) sum=edd7195cbb8ba56c29ede413eefa10c8026201d63326017cd315841b4063aa56 ;; esac
+            wget -qO "$d/oras.tgz" "https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_${arch}.tar.gz"
+            echo "$sum  $d/oras.tgz" | sha256sum -c -
             tar -xzf "$d/oras.tgz" -C "$d" oras
             sudo install -m 0755 "$d/oras" "/usr/local/bin/.oras.$$"
             sudo mv -f "/usr/local/bin/.oras.$$" /usr/local/bin/oras

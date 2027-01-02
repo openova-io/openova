@@ -68,13 +68,23 @@ and asserts these addresses (runs `procedure_step_1_build`,
      with the commit the pin line was built from.
    - With a read login to the registry (the host part of `<content_image>`:
      `skopeo login <registry> --username <user> --password-stdin`, or
-     `--src-creds` on the copy), `skopeo copy
-     docker://<content_image>@<content_digest> dir:<folder>` writes
-     `<folder>/manifest.json`, `<folder>/version` and one file per blob,
-     named by the blob's digest without `sha256:`.
-   - `content_manifest_path`: `<folder>/manifest.json`. Its sha256 IS the
-     digest: `sha256sum <folder>/manifest.json` prints `<hex>` of
-     `content_digest`; step 1 checks the same and stops on a difference.
+     `--src-creds` on both commands), `skopeo copy --override-os linux
+     --override-arch amd64 docker://<content_image>@<content_digest>
+     dir:<folder>` writes `<folder>/manifest.json`, `<folder>/version` and
+     one file per blob, named by the blob's digest without `sha256:`. Then
+     `skopeo inspect --raw docker://<content_image>@<content_digest> >
+     <folder>/index.json` writes the artifact's index: the content is built
+     for amd64 and for arm64, and the digest is the one of the index.
+   - `content_index_path`: `<folder>/index.json`. Its sha256 IS the digest:
+     `sha256sum <folder>/index.json` prints `<hex>` of `content_digest`;
+     step 1 checks the same and stops on a difference. Content older than
+     `v1.35.10-k3s1-9` is for amd64 alone and has no index: leave the input
+     empty there, and the sha256 of the manifest is the digest.
+   - `content_manifest_path`: `<folder>/manifest.json`, the manifest that the
+     index names for `linux/amd64`, the processor of the build machine; step 1
+     checks that too. The build machine itself refuses content that names no
+     processor kind or another one than its own, so content older than
+     `v1.35.10-k3s1-9` is captured with the module of its own release.
    - `content_sha256`: the digest of the manifest's one layer without
      `sha256:`, `jq -r '.layers[0].digest' <folder>/manifest.json` with the
      prefix removed. `content_path`: `<folder>/<content_sha256>`, the layer
