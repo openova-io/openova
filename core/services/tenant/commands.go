@@ -12,6 +12,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
@@ -62,7 +63,7 @@ func move(ctx context.Context) error {
 	}
 	defer func() { _ = client.Disconnect(context.WithoutCancel(ctx)) }()
 	return store.Move{Client: client, Name: documentsName(), Tables: organizationsDatabase(), Documents: documentsDatabase().Open,
-		Begin: begin == "true"}.Run(ctx)
+		Begin: begin == "true", Wait: boot.DefaultWait}.Run(ctx)
 }
 
 func documentsURI() string  { return getEnv("MONGODB_URI", "mongodb://ferretdb:27017") }

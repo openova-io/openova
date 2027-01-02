@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
+
+	"github.com/openova-io/openova/core/services/shared/boot"
 )
 
 // Move makes the tables the store of the Organizations (docs/adr/0049, step 6).
@@ -47,9 +49,8 @@ type Move struct {
 	// Begin lets a move begin. One that has passed its first commit is brought
 	// to its end without it.
 	Begin bool
-	// Pause is the first pause between two questions to a database that does not
-	// answer; 0 is that of the service.
-	Pause time.Duration
+	// Wait is the wait for each database that it asks.
+	Wait boot.Wait
 }
 
 const (
@@ -95,22 +96,12 @@ var (
 // neither takes changes. A move that was taken back whole is none: the
 // documents are still the store, and the log names what stopped it.
 func (m Move) Run(ctx context.Context) error {
-	if m.Pause == 0 {
-		m.Pause = firstConnectPause
-	}
 	if m.Tables == nil {
 		return m.withoutTables(ctx)
 	}
-	var tables *sql.DB
-	err := tryAgain(ctx, m.Pause, func() (err error) {
-		tables, err = markedTables(ctx, m.Tables)
-		if err != nil {
-			slog.Warn("the marker of the move was not read", "error", err)
-		}
-		return err
-	})
+	tables, err := waitForMarker(ctx, m.Wait, m.Tables)
 	if err != nil {
-		return fmt.Errorf("the database that says which store holds the Organizations gave no answer that can be used: %w", err)
+		return err
 	}
 	if tables != nil {
 		_ = tables.Close()
@@ -131,10 +122,8 @@ func (m Move) Run(ctx context.Context) error {
 		slog.Info("the organizations are not moved: the move is not turned on")
 		return nil
 	}
-	if err := tryAgain(ctx, m.Pause, func() error {
-		ping, cancel := context.WithTimeout(ctx, documentsLimit)
-		defer cancel()
-		return m.Client.Ping(ping, nil)
+	if _, err := boot.Until(ctx, m.Wait, "MongoDB", func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, m.Client.Ping(ctx, nil)
 	}); err != nil {
 		return fmt.Errorf("the document database does not answer: %w", err)
 	}
@@ -184,7 +173,7 @@ func (m Move) withoutTables(ctx context.Context) error {
 }
 
 func (m Move) openDocuments(ctx context.Context) (*sql.DB, error) {
-	db, err := reach(ctx, m.Pause, m.Documents)
+	db, err := until(ctx, m.Wait, "the PostgreSQL database behind the documents", func(ctx context.Context) (*sql.DB, error) { return answering(ctx, m.Documents) })
 	if err != nil {
 		return nil, fmt.Errorf("the PostgreSQL database behind the documents does not answer, so nobody knows whether the Organizations have moved: %w", err)
 	}
@@ -290,9 +279,9 @@ func (m Move) move(ctx context.Context, old *sql.DB, report *RehearsalReport) er
 	if err := m.collections(ctx); err != nil {
 		return err
 	}
-	db, err := reach(ctx, m.Pause, m.Tables)
+	db, err := until(ctx, m.Wait, "the database of the organizations", func(ctx context.Context) (*sql.DB, error) { return answering(ctx, m.Tables) })
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNotReached, err)
 	}
 	defer func() { _ = db.Close() }()
 

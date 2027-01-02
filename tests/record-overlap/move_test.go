@@ -21,6 +21,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
@@ -30,7 +31,8 @@ func behind() (*sql.DB, error) { return sql.Open("postgres", os.Getenv(dsnVariab
 
 // move is the move of this installation, turned on.
 func (s *stage) move() store.Move {
-	return store.Move{Client: client, Name: s.name, Tables: s.open, Documents: behind, Begin: true, Pause: time.Millisecond}
+	sixTries := boot.Wait{First: time.Millisecond, Longest: time.Millisecond, Budget: 5 * time.Millisecond}
+	return store.Move{Client: client, Name: s.name, Tables: s.open, Documents: behind, Begin: true, Wait: sixTries}
 }
 
 // refusals is how many of the old tables refuse every write.

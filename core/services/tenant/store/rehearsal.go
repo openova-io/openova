@@ -210,21 +210,26 @@ func (r *Rehearsal) attempt(ctx context.Context, report *RehearsalReport) error 
 // reach opens the database and waits for its first answer. Only this is tried
 // again: the database may come up after the service.
 func reach(ctx context.Context, pause time.Duration, open func() (*sql.DB, error)) (db *sql.DB, err error) {
-	err = tryAgain(ctx, pause, func() error {
-		opened, err := open()
-		if err != nil {
-			return err
-		}
-		opened.SetMaxOpenConns(1)
-		if err := opened.PingContext(ctx); err != nil {
-			_ = opened.Close()
-			return err
-		}
-		db = opened
-		return nil
+	err = tryAgain(ctx, pause, func() (err error) {
+		db, err = answering(ctx, open)
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errNotReached, err)
+	}
+	return db, nil
+}
+
+// answering opens the database and returns it once it has answered.
+func answering(ctx context.Context, open func() (*sql.DB, error)) (*sql.DB, error) {
+	db, err := open()
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 	return db, nil
 }

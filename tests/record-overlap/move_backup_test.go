@@ -19,6 +19,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/tenant/store"
 	"github.com/openova-io/openova/core/services/tenant/store/storetest"
 )
@@ -175,7 +176,7 @@ func TestABackupRestoredBeforeAndAfterTheMoveIsItsSource(t *testing.T) {
 			documents := documentsAt(t, address)
 			start := func() *store.InUse {
 				t.Helper()
-				u, err := store.ChooseStore(t.Context(), documents, s.name, &sentTypes{}, open)
+				u, err := store.ChooseStore(t.Context(), documents, s.name, &sentTypes{}, open, boot.Wait{})
 				must(t, err)
 				return u
 			}

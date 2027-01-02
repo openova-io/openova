@@ -52,16 +52,9 @@ type InUse struct {
 func ChooseStore(ctx context.Context, client *mongo.Client, dbName string, out Events, open func() (*sql.DB, error), w boot.Wait) (*InUse, error) {
 	u := &InUse{name: StoreDocuments, events: out, rehearsal: NewRehearsal(client, dbName, open)}
 	if open != nil {
-		// What waiting cannot repair ends the wait as an answer, not as a failure.
-		refused, err := boot.Until(ctx, w, "the marker of the organizations' store", func(ctx context.Context) (refused, err error) {
-			if u.db, err = markedTables(ctx, open); settled(err) {
-				return err, nil
-			}
+		var err error
+		if u.db, err = waitForMarker(ctx, w, open); err != nil {
 			return nil, err
-		})
-		if err = errors.Join(refused, err); err != nil {
-			return nil, fmt.Errorf("the database that says which store holds the Organizations gave no answer that can be used; "+
-				"the service does not guess: %w", err)
 		}
 	}
 	if u.db != nil {
@@ -119,6 +112,30 @@ var (
 // next time.
 func settled(err error) bool {
 	return errors.Is(err, errUnknownMarker) || errors.Is(err, errTablesGone) || errors.Is(err, errInPart)
+}
+
+// until is boot.Until for a store of the Organizations. What waiting cannot
+// repair (settled) ends the wait as an answer, not as a failure.
+func until[T any](ctx context.Context, w boot.Wait, what string, ask func(ctx context.Context) (T, error)) (T, error) {
+	var refused error
+	got, err := boot.Until(ctx, w, what, func(ctx context.Context) (T, error) {
+		got, err := ask(ctx)
+		if settled(err) {
+			refused, err = err, nil
+		}
+		return got, err
+	})
+	return got, errors.Join(refused, err)
+}
+
+// waitForMarker is markedTables for a start: the database may come up after it.
+func waitForMarker(ctx context.Context, w boot.Wait, open func() (*sql.DB, error)) (*sql.DB, error) {
+	db, err := until(ctx, w, "the marker of the organizations' store", func(ctx context.Context) (*sql.DB, error) { return markedTables(ctx, open) })
+	if err != nil {
+		return nil, fmt.Errorf("the database that says which store holds the Organizations gave no answer that can be used; "+
+			"the service does not guess: %w", err)
+	}
+	return db, nil
 }
 
 // markedTables reads the marker and returns the open database when it is there,

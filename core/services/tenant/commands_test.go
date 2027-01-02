@@ -52,9 +52,9 @@ func TestTheServiceEndsWhenTheOrganizationsHaveMoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	served := make(chan error, 1)
-	s := &startup{served: served, server: &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(
-		func(http.ResponseWriter, *http.Request) { close(began); <-goOn })}}
-	go func() { served <- s.server.Serve(ln) }()
+	srv := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(
+		func(http.ResponseWriter, *http.Request) { close(began); <-goOn })}
+	go func() { served <- srv.Serve(ln) }()
 
 	answered := make(chan error, 1)
 	go func() {
@@ -66,7 +66,7 @@ func TestTheServiceEndsWhenTheOrganizationsHaveMoved(t *testing.T) {
 	}()
 	<-began
 	moved, ended := make(chan struct{}), make(chan error, 1)
-	go func() { ended <- s.untilMoved(moved) }()
+	go func() { ended <- untilMoved(srv, served, moved) }()
 	select {
 	case err := <-ended:
 		t.Fatalf("the service ended before anything moved: %v", err)

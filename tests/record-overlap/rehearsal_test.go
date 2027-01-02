@@ -22,6 +22,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/tenant/store"
 	"github.com/openova-io/openova/core/services/tenant/store/storetest"
 )
@@ -573,7 +574,7 @@ func asAProcess(order string) int {
 	}
 	if o.Does == "move" {
 		if err := (store.Move{Client: c, Name: o.Name, Tables: func() (*sql.DB, error) { return sql.Open("postgres", o.Address) },
-			Documents: behind, Begin: true}).Run(context.Background()); err != nil {
+			Documents: behind, Begin: true, Wait: boot.DefaultWait}).Run(context.Background()); err != nil {
 			fmt.Println(err)
 			return 1
 		}
