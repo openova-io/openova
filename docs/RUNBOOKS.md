@@ -2401,13 +2401,16 @@ An independent Sovereign grows without its parent. The first machine of a region
 
 **Where the login stands.** In the inputs of the base Workspace: the password in the secret inputs (`harbor_robot_token`, `ghcr_pull_token`), the user as `REGISTRY_PULL_USER` in the `variables` document of `sovereign-base-inputs.yaml`. The user is there only while the password beside it is the own registry's. The cutover writes both and takes every value of the parent out of these inputs.
 
-**A Sovereign that was cut over by an earlier release** gets the same after its upgrade, without a hand: the CronJob `cloud-key-replacement` runs every ten minutes and its step corrects the inputs; the login reaches them within two hours. Until then the API refuses a new region.
+**A Sovereign that was cut over by an earlier release** gets the same after its upgrade, without a hand: the CronJob `cloud-key-replacement` runs every ten minutes and its step corrects the inputs; the login reaches them within two hours. It also writes the login into the bootstrap Secret of every region. If its line says `NOT confirmed in <region>`, the first region holds no kubeconfig of that region; the other regions have the login, and the job tries that one again at each run. Until then the API refuses a new region.
+
+**Who can add a region with this release:** only a Sovereign that began with two or more regions before each region had its own registry (ADR-0048), whose regions share one. Every other Sovereign gets `region-registry-empty` or `no-secondary` below. Node pools can be added and made larger everywhere.
 
 | The API answers 409 | Meaning | What to do |
 |---|---|---|
 | `login-not-ready` | The base inputs do not hold the own registry's login yet: after an upgrade, or while its account is made anew | Wait up to two hours. Still refused: read the log of the last Job of `cloud-key-replacement` |
 | `k3s-not-copied` | The own registry does not hold the k3s the change needs. A new region, a new or larger node pool and a Kubernetes upgrade ask for it; nothing was changed | Upgrade the Sovereign to a release whose k3s is the version the answer names: a release brings its k3s with it. Then ask again |
 | `region-registry-empty` | The Sovereign began with two or more regions, so each has its own registry, and nothing fills the one of an added region | No region can be added with this release; the node pools of the regions that stand can grow |
+| `no-secondary` | The Sovereign began with one region. The document of a new region is made from that of a region with the role secondary, and there is none | No region can be added with this release; the node pools of the region can grow |
 | `version-not-ready` | After a Kubernetes upgrade the base inputs still name the version before it | Wait up to two hours: the same CronJob writes the version of `K3S_VERSION` into the inputs |
 | `node-content-too-old` | The cloud boots its control planes from a machine image, and the pinned image's first boot still asks addresses outside the Sovereign | Build the image of the named node content in the Sovereign's own account (module `node-image` of the pack), write its digest and version into `node_content_digest` and `node_content_version` of the base inputs |
 
