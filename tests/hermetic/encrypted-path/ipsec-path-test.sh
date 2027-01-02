@@ -92,7 +92,7 @@ ipsec_self_test() {
   ok "$(ipsec_verdict no 0 yes "$good" "$good" "$bad")" ERROR "a path that never came up is an error"
   ok "$(ipsec_verdict yes 1 yes "$good" "$good" "$bad")" FAIL "fails when one fetch did not arrive"
   ok "$(ipsec_verdict yes 0 no "$good" "$good" "$bad")" FAIL "fails when an agent did not take the next key"
-  ok "$(ipsec_verdict yes 0 yes "$bad" "$good" "$bad")" FAIL "fails when the first agent sent readable packets"
+  ok "$(ipsec_verdict yes 0 yes "${good/readable=0/readable=1}" "$good" "$bad")" FAIL "fails when the first agent sent readable packets"
   ok "$(ipsec_verdict yes 0 yes "$good" "$bad" "$bad")" FAIL "fails when the second agent sent readable packets"
   ok "$(ipsec_verdict yes 0 yes "$good" "${good/inner=0/inner=1}" "$bad")" FAIL "fails on one packet between the Pods outside IPsec"
   ok "$(ipsec_verdict yes 0 yes "$good" "${good/esp=900/esp=0}" "$bad")" FAIL "fails when an agent sent no IPsec packet"

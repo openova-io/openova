@@ -44,7 +44,7 @@ permissions:
 
 jobs:
   node-encryption-detector:
-    name: Detector self-test (20 cases, both directions)
+    name: Detector self-test (21 cases, both directions)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -154,12 +154,12 @@ func (c *cluster) Run(ctx context.Context, x Cmd) ([]byte, error) {
 			updated--
 		}
 		return answer(object{"metadata": object{"generation": 2}, "status": object{"observedGeneration": 2, "updatedNumberScheduled": updated, "desiredNumberScheduled": len(c.nodes)}})
-	case strings.Contains(line, "get secret "+ipsecKeyFile+" --ignore-not-found"):
+	case strings.Contains(line, "get secret "+ipsecKeys+" --ignore-not-found"):
 		if c.secret == nil {
 			return nil, nil
 		}
-		return []byte("secret/" + ipsecKeyFile + "\n"), nil
-	case strings.Contains(line, "get secret "+ipsecKeyFile):
+		return []byte("secret/" + ipsecKeys + "\n"), nil
+	case strings.Contains(line, "get secret "+ipsecKeys):
 		if c.secret == nil {
 			return nil, nil
 		}
@@ -170,7 +170,7 @@ func (c *cluster) Run(ctx context.Context, x Cmd) ([]byte, error) {
 			Metadata struct{ Name, ResourceVersion string }
 			Data     map[string][]byte
 		}
-		if err := json.Unmarshal(x.Stdin, &s); err != nil || s.Metadata.Name != ipsecKeyFile {
+		if err := json.Unmarshal(x.Stdin, &s); err != nil || s.Metadata.Name != ipsecKeys {
 			c.t.Fatalf("%s: %v", x.Stdin, err)
 		}
 		if line == "create -f -" && c.secret != nil || line == "replace -f -" && (c.race || s.Metadata.ResourceVersion != "7") {
@@ -411,10 +411,10 @@ type noKeyYet struct {
 
 func (n *noKeyYet) Run(ctx context.Context, c Cmd) ([]byte, error) {
 	out, err := n.fakeRunner.Run(ctx, c)
-	if slices.Contains(c.Args, "--ignore-not-found") && slices.Contains(c.Args, ipsecKeyFile) && n.made == nil {
+	if slices.Contains(c.Args, "--ignore-not-found") && slices.Contains(c.Args, ipsecKeys) && n.made == nil {
 		return nil, err
 	}
-	if bytes.Contains(c.Stdin, []byte(ipsecKeyFile)) && err == nil {
+	if bytes.Contains(c.Stdin, []byte(ipsecKeys)) && err == nil {
 		n.made = append(n.made, c.Stdin)
 	}
 	return out, err

@@ -480,6 +480,7 @@ region-a${t}cilium-2${t}node-2${t}kubernetes.io/os=linux${t}IPSEC-KEY-3${t}MISSI
   st_case "IPsec: an agent without a key" 1 "${ipsec/IPSEC-KEY-3/NO-IPSEC-KEY}"
   st_case "IPsec: an agent with a key of WireGuard" 1 "${ipsec/IPSEC-KEY-3/WIREGUARD-KEY}"
   st_case "IPsec: an agent that is not ready" 1 "${ipsec/IPSEC-KEY-3/AGENT-NOT-READY(not-ready/waiting)}"
+  st_case "IPsec: an agent whose region says WireGuard" 1 "${ipsec/ipsec${t}default:x/true${t}default:x}"
   st_case "IPsec in two regions" 1 "${ipsec/region-a/region-b}"
   st_case "IPsec in one region, WireGuard in the other" 1 "$ipsec"$'\n'"$(sed -n 2p <<< "$GOLDEN_SNAPSHOT")"
   st_case "IPsec and WireGuard on at once" 1 "$(sed 's/\ttrue\tdefault/\ttrue+ipsec\tdefault/' <<< "$GOLDEN_SNAPSHOT")"
