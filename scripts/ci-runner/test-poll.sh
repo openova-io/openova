@@ -17,6 +17,8 @@
 #      runs on another main is stopped first; every poll starts that queue.
 #  11. a candidate the standing installation may take starts the unit ownci-standing, once; a dry poll does not.
 #  12. the next step of the night is asked for once a poll, never in a dry one, and its fault stops no run.
+#  13. a head whose run goes on, and one whose installs are held, is looked at for an older green over a check
+#      that runs (ownci settle -alive); the end of a wait is asked for only once the run has ended.
 # Prints each case; exits 1 on any failure. Takes a few seconds (it needs flock, jq and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -92,6 +94,7 @@ if [ "$1" = standing ]; then
   exit 3
 fi
 if [ "$1" = night ]; then echo "$*" >> "$LAB/nights"; [ ! -e "$LAB/night-red" ]; exit; fi
+if [ "$1" = settle ]; then echo "$*" >> "$LAB/settled"; [ ! -e "$LAB/settle-red" ]; exit; fi
 [ "$1" = supersede ] || exit 0
 if [ -e "$LAB/end" ]; then
   rm "$LAB/end"
@@ -328,6 +331,47 @@ two
 poll OWNCI_POLL_DRY=1
 [ ! -s "$LAB/nights" ]
 verdict "12 ... and a dry poll asks nothing" $?
+
+# 13: what the poll asks ownci settle for.
+fresh
+old 11 aaaaaaaaaaa1
+pulls "11 aaaaaaaaaaa1 wp/X-1"
+: > "$LAB/settled"
+poll
+[ ! -s "$LAB/settled" ]
+verdict "13 a head without a ledger is not looked at" $?
+mkdir -p "$LAB/ci/ledger"
+: > "$LAB/ci/ledger/aaaaaaaaaaa1.tsv"
+poll OWNCI_POLL_DRY=1
+[ ! -s "$LAB/settled" ]
+verdict "13 ... nor by a dry poll" $?
+alive="settle -repo openova-io/openova -sha aaaaaaaaaaa1 -alive"
+poll
+[ "$(cat "$LAB/settled")" = "$alive" ]
+verdict "13 a run goes on: an older green over a check that runs is looked for, and no wait is ended" $?
+: > "$LAB/units"
+: > "$LAB/ci/11/aaaaaaaaaaa1/.done"
+echo conformance-local.yaml > "$LAB/ci/11/aaaaaaaaaaa1/.install-held"
+echo 11 > "$LAB/ci/queue/host.hold"
+: > "$LAB/settled"
+poll
+[ "$(cat "$LAB/settled")" = "$alive" ]
+verdict "13 the installs are held: the same" $?
+rm "$LAB/ci/queue/host.hold" "$LAB/ci/11/aaaaaaaaaaa1/.install-held"
+mkdir -p "$LAB/ci/11/aaaaaaaaaaa1/run-1"
+: > "$LAB/ci/11/aaaaaaaaaaa1/run-1/selection-all.tsv"
+: > "$LAB/settled"
+poll
+[ "$(cat "$LAB/settled")" = "settle -repo openova-io/openova -sha aaaaaaaaaaa1 -select $LAB/ci/11/aaaaaaaaaaa1/run-1/selection-all.tsv -limit 12h" ]
+verdict "13 the run has ended: a wait that is too old ends" $?
+old 12 aaaaaaaaaaa2
+: > "$LAB/ci/ledger/aaaaaaaaaaa2.tsv"
+pulls "11 aaaaaaaaaaa1 wp/X-1" "12 aaaaaaaaaaa2 wp/X-2"
+: > "$LAB/settled"
+: > "$LAB/settle-red"
+poll && [ "$(grep -c -E -e '-sha aaaaaaaaaaa1 -select|-sha aaaaaaaaaaa2 -alive' "$LAB/settled")" = 2 ]
+verdict "13 ... and one that fails for a head keeps no other head from it" $?
+rm "$LAB/settle-red"
 
 [ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
 exit "$rc"

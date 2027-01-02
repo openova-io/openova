@@ -60,7 +60,10 @@
 // names it, or the artifact is refused (a tampered artifact is never written).
 // Beside each artifact it
 // copies the cosign attachments the origin holds for that digest (the tags
-// sha256-<hex>.sig, .att and .sbom), then sets the tags release.yaml lists.
+// sha256-<hex>.sig, .att and .sbom), for an image of several platforms also those
+// of each platform's manifest, then sets the tags release.yaml lists. An image of
+// which the release key signed one platform must hold the signature and the bill of
+// materials of each, or it is refused (attachments.go).
 // A tag on --to that holds another digest is refused: a tag of a release
 // never moves; only an image's tag moves between the whole image and a cut of
 // it for some platforms. Eight artifacts are copied at once; a transient failure
@@ -79,7 +82,8 @@
 // fetches later what is missing.
 //
 // Then it checks on --to that every digest is there, that each listed tag
-// holds its digest, and that the bill and the kit verify there with the key.
+// holds its digest, that the bill and the kit verify there with the key, and that
+// no image lacks the signature or the bill of materials of one of its platforms.
 // --verify-only does only that check, reading the bill from --to, and writes
 // nothing.
 //
@@ -568,30 +572,14 @@ func (o Options) copyOne(ctx context.Context, it item) result {
 		if as == it.Digest {
 			o.logf("closure-copy: copied %s", it)
 		} else {
-			o.logf("closure-copy: copied %s for %s as %s, without its signature attachments: they name the whole image", it, platformList(o.Platforms), as)
+			o.logf("closure-copy: copied %s for %s as %s, without the signature attachments of the whole image", it, platformList(o.Platforms), as)
 		}
 	}
 	atts := 0
-	for _, s := range attachmentSuffixes {
-		if it.unknown != nil || as != it.Digest {
-			break
-		}
-		t := attachmentTag(it.Digest, s)
-		d, err := o.attachment(ctx, it.src, t)
-		if err != nil {
+	if it.unknown == nil {
+		if atts, err = o.carryAll(ctx, it, as); err != nil {
 			return result{err: err}
 		}
-		if d == "" {
-			continue
-		}
-		if err := o.copyManifest(ctx, it.src, it.Path, d); err != nil {
-			return result{err: fmt.Errorf("the attachment %s: %w", t, err)}
-		}
-		// An attachment follows the origin: cosign rewrites the tag when it adds a signature.
-		if err := o.tag(ctx, it.Path, t, d, d, true); err != nil {
-			return result{err: err}
-		}
-		atts++
 	}
 	for _, t := range it.Tags {
 		if err := o.tag(ctx, it.Path, t, as, it.Digest, false); err != nil {
@@ -705,13 +693,15 @@ func (o Options) tag(ctx context.Context, repo, t, d, whole string, move bool) e
 }
 
 // verifyAll holds that --to has every item by digest, an image with every
-// manifest its index lists, every listed tag at its digest, and the signed items'
-// signatures. An image may be there as a cut of its index instead, proven against
+// manifest its index lists, every listed tag at its digest, the signed items'
+// signatures, and for an image whose platforms the release key signed the signature
+// and the bill of materials of each (provable). An image may be there as a cut of its index instead, proven against
 // the bill's digest and with the platforms of --node-platforms that the release
-// has it for. It names every miss, and returns what it says of the cuts.
+// has it for. It names every miss, and returns what it says of the cuts and of these signatures.
 func (o Options) verifyAll(ctx context.Context, items []item) (string, error) {
 	var bad []error
 	cuts := map[string]int{} // how many images are held for which platforms alone
+	var proof provable
 	for _, it := range items {
 		miss := func(err error) {
 			bad = append(bad, missed{it.Path, err})
@@ -732,6 +722,9 @@ func (o Options) verifyAll(ctx context.Context, items []item) (string, error) {
 		}
 		if as != it.Digest {
 			cuts[platformsIn(index)]++
+		}
+		if err := proof.judge(ctx, o, it, index); err != nil {
+			miss(fmt.Errorf("%s: %w", it, err))
 		}
 		for _, t := range it.Tags {
 			if d, err := o.To.tagDigest(ctx, it.Path, t); err != nil {
@@ -754,7 +747,7 @@ func (o Options) verifyAll(ctx context.Context, items []item) (string, error) {
 		some = append(some, fmt.Sprintf("; %d images are held for %s alone", n, p))
 	}
 	slices.Sort(some)
-	return strings.Join(some, ""), nil
+	return strings.Join(some, "") + proof.String(), nil
 }
 
 // complete holds that --to has the index as of it, whole or cut, and each manifest it lists, and returns it.
