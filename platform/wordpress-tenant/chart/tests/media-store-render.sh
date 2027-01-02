@@ -25,6 +25,10 @@
 #       rendered in `auto` when the PVC does not exist (helm template has no
 #       cluster, so lookup is empty).
 #
+#   M6  with the binding `media` the key comes from the secret store as files:
+#       no Secret, no request to the reflector, the same place of the media;
+#       a value that puts the media elsewhere fails the render.
+#
 # VACUITY: the no-PVC assertion is re-run against the media.store=pvc render
 # and must FAIL there — a check that passes on the PVC render is not checking.
 #
@@ -200,6 +204,45 @@ render "$TMP/migrate-b.yaml" "${MULTI[@]}" --set media.migrateLegacyPvc=always \
   --set openova.topology.self="$B" --set openova.topology.primary="$A" --set "openova.topology.peers={$A}"
 check "M5 standby region renders no migrate Job" "$TMP/migrate-b.yaml" no
 # `auto` with no cluster (lookup empty) = no Job — already asserted by M1 (want-migrate=no).
+
+echo "══ M6 the website's own key ══"
+BOUND=(--set openova.application.name=shop --set bindings.media.path=mounted/data/acme/shared/binding-media/e3)
+render "$TMP/bound.yaml" "${BOUND[@]}" --set media.migrateLegacyPvc=always
+q() { yq ea -N -r "$1" "$2"; }
+is() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: got $(printf %s "$2" | tr '\n' ' '), want $(printf %s "$3" | tr '\n' ' ')"; fi; }
+CLASS='select(.kind == "SecretProviderClass" and (.metadata.name | test("-media-key$")))'
+MOUNTS='select(.kind == "Deployment" or (.kind == "Job" and (.metadata.name | test("-media-migrate$")))) | .spec.template.spec.volumes[] | select(.name == "media-s3") | .csi.volumeAttributes.secretProviderClass'
+name="$(q "$CLASS | .metadata.name" "$TMP/bound.yaml")"
+is "M6 the website and the copy of its old media mount one class" "$(q "$MOUNTS" "$TMP/bound.yaml")" "$name
+$name"
+is "M6 the class gives the two files of the binding" \
+  "$(q "$CLASS | .spec.parameters.objects | from_yaml | .[] | .objectName + \" \" + .secretPath + \" \" + .secretKey" "$TMP/bound.yaml")" \
+  "access-key-id mounted/data/acme/shared/binding-media/e3 access-key-id
+secret-access-key mounted/data/acme/shared/binding-media/e3 secret-access-key"
+is "M6 no Secret object is made of it" "$(q "$CLASS | .spec | keys | .[]" "$TMP/bound.yaml")" "$(printf "provider\nparameters")"
+is "M6 the media are where the key opens" \
+  "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "wordpress") | .env[] | select(.name == "OPENOVA_MEDIA_S3_PREFIX") | .value' "$TMP/bound.yaml")" acme/shop
+# The render without the binding holds both words, so the search can find them.
+render "$TMP/unbound.yaml" --set openova.application.name=shop
+other() { grep -cE 'object-storage-replicated|-media-s3$|emberstack.com/reflects: "seaweedfs/' "$1" || true; }
+is "M6 no other key of the store is named" "$(other "$TMP/bound.yaml")" 0
+if [ "$(other "$TMP/unbound.yaml")" -gt 0 ]; then pass "M6 vacuity: the render without the binding names one"; else fail "M6 vacuity: nothing found without the binding"; fi
+is "M6 the media stay at the same place when the key changes" \
+  "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "wordpress") | .env[] | select(.name == "OPENOVA_MEDIA_S3_*") | .name + "=" + .value' "$TMP/unbound.yaml")" \
+  "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "wordpress") | .env[] | select(.name == "OPENOVA_MEDIA_S3_*") | .name + "=" + .value' "$TMP/bound.yaml")"
+rolls() { q 'select(.kind == "Deployment") | .spec.template.metadata.annotations["checksum/media-key"]' "$1"; }
+render "$TMP/bound-next.yaml" "${BOUND[@]}" --set bindings.media.path=mounted/data/acme/shared/binding-media/e4
+if [ "$(rolls "$TMP/bound.yaml")" != "$(rolls "$TMP/bound-next.yaml")" ]; then pass "M6 the next key rolls the Pod"; else fail "M6 the next key leaves the Pod as it is"; fi
+refused() { # <label> <words of the message> <args...>
+  local label="$1" words="$2"; shift 2
+  if helm template wp . "${COMMON[@]}" "${BOUND[@]}" "$@" > /dev/null 2> "$TMP/refused.err"; then fail "M6 $label rendered"
+  elif grep -qF -- "$words" "$TMP/refused.err"; then pass "M6 $label fails"
+  else fail "M6 $label failed for another reason: $(tail -1 "$TMP/refused.err")"; fi
+}
+refused "another namespace's path" "is not mounted/data/acme/shared/binding-media/e<N>" --set bindings.media.path=mounted/data/other/shared/binding-media/e1
+refused "another place of the media" "bindings.media opens replicated/acme/shop" --set media.s3.keyPrefix=acme/old
+refused "another bucket" "bindings.media opens replicated/acme/shop" --set media.s3.bucket=replicated-acme
+refused "no Application name" "set openova.application.name" --set openova.application.name=
 
 echo
 if [ "$fails" -gt 0 ]; then

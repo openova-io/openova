@@ -166,12 +166,6 @@ spec:
             claimName: {{ $pvc }}
             readOnly: true
         - name: media-s3
-          secret:
-            secretName: {{ include "bp-wordpress-tenant.mediaS3SecretName" . }}
-            items:
-              - key: {{ .Values.media.s3.credentials.accessKeyIdKey }}
-                path: access-key-id
-              - key: {{ .Values.media.s3.credentials.secretAccessKeyKey }}
-                path: secret-access-key
+          {{- include "bp-wordpress-tenant.mediaS3Source" . | nindent 10 }}
 {{- end }}
 {{- end }}

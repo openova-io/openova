@@ -650,6 +650,57 @@ render on the two shapes D6 forbids:
 {{- if $n -}}{{ $n }}{{- else -}}{{ printf "%s-media-s3" (include "bp-wordpress-tenant.fullname" .) | trunc 63 | trimSuffix "-" }}{{- end -}}
 {{- end -}}
 
+{{/*
+The path in the secret store of the website's own media key (bindings.media),
+empty while the Application holds no such binding. The key opens the part
+`<namespace>/<Application>/` of the bucket `replicated` and nothing else, so a
+render that would look for the media anywhere else fails.
+*/}}
+{{- define "bp-wordpress-tenant.mediaBindingPath" -}}
+{{- $b := get (.Values.bindings | default dict) "media" -}}
+{{- if $b -}}
+{{- if not (kindIs "map" $b) -}}{{- fail "bindings.media is not a map" -}}{{- end -}}
+{{- $path := get $b "path" | toString -}}
+{{- if not (regexMatch (printf "^mounted/data/%s/shared/binding-media/e[1-9][0-9]*$" .Release.Namespace) $path) -}}
+{{- fail (printf "bindings.media: path %q is not mounted/data/%s/shared/binding-media/e<N>" $path .Release.Namespace) -}}
+{{- end -}}
+{{- $own := printf "%s/%s" .Release.Namespace (dig "openova" "application" "name" "" (.Values | toJson | fromJson)) -}}
+{{- $prefix := include "bp-wordpress-tenant.mediaKeyPrefix" . -}}
+{{- if or (ne $prefix $own) (ne (.Values.media.s3.bucket | toString) "replicated") -}}
+{{- fail (printf "bindings.media opens replicated/%s, the media are at %s/%s; leave media.s3.bucket and media.s3.keyPrefix at their defaults and set openova.application.name" $own .Values.media.s3.bucket $prefix) -}}
+{{- end -}}
+{{- $path -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Name of the class that mounts the website's own media key. */}}
+{{- define "bp-wordpress-tenant.mediaKeyClass" -}}
+{{- printf "%s-media-key" (include "bp-wordpress-tenant.fullname" . | trunc 53 | trimSuffix "-") -}}
+{{- end -}}
+
+{{/*
+What the volume media-s3 holds, the files access-key-id and secret-access-key:
+the website's own key from the secret store, or the reflected Secret
+(media-s3-secret.yaml) while the Application holds no binding.
+*/}}
+{{- define "bp-wordpress-tenant.mediaS3Source" -}}
+{{- if include "bp-wordpress-tenant.mediaBindingPath" . -}}
+csi:
+  driver: secrets-store.csi.k8s.io
+  readOnly: true
+  volumeAttributes:
+    secretProviderClass: {{ include "bp-wordpress-tenant.mediaKeyClass" . }}
+{{- else -}}
+secret:
+  secretName: {{ include "bp-wordpress-tenant.mediaS3SecretName" . }}
+  items:
+    - key: {{ .Values.media.s3.credentials.accessKeyIdKey }}
+      path: access-key-id
+    - key: {{ .Values.media.s3.credentials.secretAccessKeyKey }}
+      path: secret-access-key
+{{- end -}}
+{{- end -}}
+
 {{/* Name of the LEGACY region-local wp-content PVC. */}}
 {{- define "bp-wordpress-tenant.wpContentPvcName" -}}
 {{- printf "%s-wp-content" (include "bp-wordpress-tenant.fullname" .) -}}

@@ -545,6 +545,11 @@ defaultTheme: "twentytwentyfive"
 # S3 Secret the chart REFLECTS into the release namespace (bp-reflector, the
 # same bridge bp-gitea's objectStorage uses); bp-seaweedfs marks the source
 # reflection-allowed for the namespaces of the Organizations. Mounted as files (read per request), not env.
+# What the application controller hands the chart: the bindings of the
+# Application's requirements by alias. bindings.media.path names the website's
+# own media key in the secret store; with it the chart renders no Secret and
+# media.s3.credentials is not read.
+bindings: {}
 media:
   store: s3
   s3:
