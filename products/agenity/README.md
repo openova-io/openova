@@ -275,7 +275,11 @@ Organization, the agent `agenity`, tier developer, a life of at most one hour
   other one is a person's to set, and so is a name of a new
   Application that belongs to a sibling's objects
   (`docs/contracts/model-contract.md` section 2.4). Uninstalling stays a
-  person's. The value holds for the tokens this workspace asks for; `project`
+  person's, with one exception: a change of the project that the agent shows
+  as an Application of its own, of a Blueprint with `spec.agentRemovable: true`
+  (one image of the Organization's own path in the Sovereign's registry, one
+  port, both the agent's to set), the same agent also removes, with the
+  tool `remove_staged_application`. The value holds for the tokens this workspace asks for; `project`
   in the caller's entry (`agentTokens.callers`) holds for every token of the
   ServiceAccount. The limit
   is on what the agent asks of the platform: the project's Applications still

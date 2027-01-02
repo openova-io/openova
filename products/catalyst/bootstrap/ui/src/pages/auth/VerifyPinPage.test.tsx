@@ -314,6 +314,12 @@ describe('VerifyPinPage — what it says when the code is not taken', () => {
       'This address does not belong to this Organization. Use another address, or ask an owner of the Organization to add you.',
     ],
     [
+      'invitation-ended',
+      403,
+      refusal('invitation-ended'),
+      'Your invitation to this Organization has ended. Ask an owner or an administrator of the Organization to invite you again.',
+    ],
+    [
       'org-membership-unavailable',
       503,
       refusal('org-membership-unavailable'),

@@ -390,6 +390,16 @@ spec:
                       role:
                         type: string
                         enum: [owner, admin, developer, viewer]
+                      invitedUntil:
+                        type: string
+                        format: date
+                        description: "The last day, in UTC, on which the person can accept the invitation from the Team page: the sign-in to the Organization's console that day or earlier takes this field away. Until then the entry gives no account, no group and no grant; after it the person is refused. Absent: the person is in."
+                      environments:
+                        type: array
+                        description: "With the role developer: the names of the Organization's Environments in which the person installs, upgrades and removes Applications. Absent, or with another role, it gives nothing: a developer without it only reads."
+                        items:
+                          type: string
+                          pattern: '^[a-z][a-z0-9-]{2,63}$'
                 identity:
                   type: object
                   description: |

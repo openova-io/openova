@@ -76,7 +76,7 @@ import {
 import { ResourcesTab } from './AppDetail/ResourcesTab'
 import { LogsTab } from './AppDetail/LogsTab'
 import { SettingsTab } from './AppDetail/SettingsTab'
-import { useConsoleScope } from '@/shared/lib/useConsoleScope'
+import { mayChange, useConsoleScope } from '@/shared/lib/useConsoleScope'
 import { EndpointsTab } from './AppDetail/EndpointsTab'
 import { useLiveQuery } from '@/lib/useLiveQuery'
 import { ORGANIZATION_HUB } from '@/lib/liveStream'
@@ -139,7 +139,8 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
   // An Organization session (console.<org>.<pool>) reads and manages its
   // own Application through /org/applications/{name}: the API refuses the
   // Sovereign application routes for it (OrgScopeGuard).
-  const { orgScoped, loading: scopeLoading } = useConsoleScope()
+  const scope = useConsoleScope()
+  const { orgScoped, loading: scopeLoading } = scope
   const administratorsSession = !scopeLoading && !orgScoped
   const offers = (id: AppTabId) => administratorsSession || !ADMINISTRATOR_TAB_IDS.includes(id)
   const componentId = params.componentId ?? ''
@@ -778,6 +779,7 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
               applicationName={componentId}
               namespace={appNamespace}
               orgScoped={orgScoped}
+              mayChange={mayChange(scope, apiApp?.environmentRef ?? '')}
               callerTier={callerTier}
               isBootstrap={appIsBootstrap}
             />
@@ -828,6 +830,7 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
               applicationName={componentId}
               namespace={appNamespace}
               orgScoped={orgScoped}
+              mayChange={mayChange(scope, apiApp?.environmentRef ?? '')}
               parameters={apiApp?.parameters}
             />
           </div>

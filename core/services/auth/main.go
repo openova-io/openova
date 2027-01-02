@@ -89,7 +89,7 @@ func main() {
 			return
 		}
 		if created := authStore.SeedSuperadmin(ctx, adminEmail, "Admin", adminPassword); created {
-			slog.Info("superadmin seeded", "email", adminEmail)
+			slog.Info("superadmin seeded")
 		}
 	}
 	seedSuperadmin(context.Background())

@@ -1088,6 +1088,15 @@ func (s *Store) InvitationsOf(ctx context.Context, email string) ([]Member, erro
 	return members, nil
 }
 
+// MembershipsAndInvitations is Organizations.MembershipsAndInvitations.
+func (s *Store) MembershipsAndInvitations(ctx context.Context, userID string) ([]Member, error) {
+	members, err := findAll[Member](ctx, s.members(), bson.D{{Key: "user_id", Value: bson.D{{Key: "$in", Value: bson.A{"", userID}}}}})
+	if err != nil {
+		return nil, fmt.Errorf("store: list the rows of a person and the invitations: %w", err)
+	}
+	return members, nil
+}
+
 func invitationsFilter(email string) bson.D {
 	return bson.D{{Key: "email", Value: email}, {Key: "user_id", Value: ""}}
 }

@@ -25,6 +25,7 @@ const sends: Record<string, () => Promise<unknown>> = {
   getMembers: () => api.getMembers('org-a'),
   inviteMember: () => api.inviteMember('org-a', 'b@example.com', 'member'),
   removeMember: () => api.removeMember('org-a', 'm-1'),
+  getEnvironments: () => api.getEnvironments('org-a'),
   getUninstallPreview: () => api.getUninstallPreview('org-a', 'wordpress'),
   installApp: () => api.installApp('org-a', 'wordpress'),
   uninstallApp: () => api.uninstallApp('org-a', 'wordpress'),
@@ -167,6 +168,20 @@ describe('the buttons of the console', () => {
     expect(bodyOf(listed('installApp'))).toMatchObject({ slug: 'wordpress' });
     expect(document.body.textContent).toContain('WordPress queued for install');
     unmount(page);
+  });
+
+  it.each([['viewer', 0], ['member', 0], ['admin', 1], ['owner', 1], [undefined, 1]])('a person with the role %s is offered %i times to install and to remove', async (role, offered) => {
+    Object.assign(org, { apps: ['wp'], role });
+    const page = await openApps();
+    expect(document.querySelectorAll('button.icon-btn.open')).toHaveLength(1);
+    expect(document.querySelectorAll('button.icon-btn.del')).toHaveLength(offered);
+    unmount(page);
+    org = { ...org, apps: [] };
+    const catalog = await openApps();
+    await click('button.tab', 'Catalog');
+    expect(document.body.textContent).toContain('WordPress');
+    expect(document.querySelectorAll('button.icon-btn.add')).toHaveLength(offered);
+    unmount(catalog);
   });
 
   it('Remove uninstalls the Application', async () => {

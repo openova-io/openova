@@ -1855,6 +1855,8 @@ Live install UI: replace static `applicationCatalog.ts` with live data from cata
 | admin | 40 | operator + `compute.*` (except delete), `credentials.*`, `applications.*`, `actions.*`, `accounts.*`, `networks.*`, `sessions.*` | — |
 | owner | 50 | admin + `rbac.*`, `organization.*` | — |
 
+Inside one Organization the roles of `spec.owners` decide, and one table in the API holds them (`internal/orgaccess/roles.go`): owner and admin change, viewer reads, and a developer reads and changes Applications only in the Environments that his entry names ([`RUNBOOKS.md`](RUNBOOKS.md) §2.56).
+
 Action sets live in `catalog-tier.yaml` ConfigMap; ClusterRoles rendered at useraccess-controller startup.
 
 Scope is label-based: `UserAccess.spec.scopes: [{labelKey, labelValue}]`. AND within a UserAccess, OR across UserAccesses. Wildcard `[{*: *}]` = global. `/rbac/assign` find-or-create-role endpoint takes `{user, tier, scope}` and materializes Keycloak group attributes + RoleBinding via the controller.

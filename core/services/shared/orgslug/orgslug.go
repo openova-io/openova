@@ -62,21 +62,46 @@ var hostLabels = map[string]bool{
 	"status": true, "vault": true, "vpn": true, "www": true,
 }
 
+// registryProjects are the platform's own projects of a Sovereign's registry,
+// beside those called proxy-<registry>, which hold the images of other
+// registries. An Organization's images stand in the project of its name, so a
+// NEW Organization takes none of them; like hostLabels they are not in the
+// kind's list. registryProjects of platform/harbor/chart/values.yaml names those
+// each Sovereign creates; a test of catalyst-api's agentproject reads it and
+// holds them here and in the admission policy organization-image-path.
+var registryProjects = map[string]bool{
+	"library": true, "node-artifacts": true, "nvidia": true, "openova-io": true, "release": true,
+}
+
+const proxyProject = "proxy-"
+
 // Reserved says that slug is a word of the platform, on every Sovereign.
-func Reserved(slug string) bool { return reservedSlugs[slug] || hostLabels[slug] }
+func Reserved(slug string) bool {
+	return reservedSlugs[slug] || hostLabels[slug] || RegistryProject(slug)
+}
+
+// RegistryProject says that the project slug of a Sovereign's registry is the
+// platform's own. An Organization from before the rule may have such a name; the
+// images there are not its own.
+func RegistryProject(slug string) bool {
+	return registryProjects[slug] || strings.HasPrefix(slug, proxyProject)
+}
 
 // PlatformNamespace says that no Organization of any age has slug: the kind
 // refuses the word, and every namespace of the platform is one. A word that is
-// refused to a new Organization only (hostLabels) is not.
+// refused to a new Organization only (hostLabels, registryProjects) is not.
 func PlatformNamespace(slug string) bool { return reservedSlugs[slug] }
 
-// Words returns every word Reserved refuses, for the tests of the doors.
+// Words returns every whole word Reserved refuses, for the tests of the doors.
 func Words() []string {
-	out := make([]string, 0, len(reservedSlugs)+len(hostLabels))
+	out := make([]string, 0, len(reservedSlugs)+len(hostLabels)+len(registryProjects))
 	for w := range reservedSlugs {
 		out = append(out, w)
 	}
 	for w := range hostLabels {
+		out = append(out, w)
+	}
+	for w := range registryProjects {
 		out = append(out, w)
 	}
 	return out

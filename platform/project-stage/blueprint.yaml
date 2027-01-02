@@ -1,0 +1,88 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-project-stage
+spec:
+  version: 0.1.0
+  card:
+    title: Project staging
+    summary: One staged application of a project, one image at one port with a public address of its own under the Organization's domain. It stores nothing, so an agent of the project may install it and remove it again.
+    icon: project-stage.svg
+    license: Apache-2.0
+    tags: [staging, preview, agent, project, application]
+    documentation: ./README.md
+  # Unlisted until a release has published the chart: the change that makes the card listed comes after it,
+  # and no agent installs an unlisted Blueprint.
+  visibility: unlisted
+  class: application
+  lifecycle: experimental
+  # An agent that is limited to one project may install it: every object of the chart is called after its
+  # Application (chart/tests/agent-installable.sh proves it; docs/RUNBOOKS.md 3.4).
+  agentInstallable: true
+  # Its Applications are stagings: the agent that installed one may remove it, for the chart stores nothing, and
+  # its image comes from the Organization's own path of the Sovereign's registry alone.
+  agentRemovable: true
+  storefront:
+    sold: false
+  owner:
+    team: platform
+    contact: platform@openova.io
+  configSchema:
+    type: object
+    required: [image]
+    additionalProperties: false
+    properties:
+      image:
+        type: string
+        maxLength: 512
+        # A registry host, a path and a digest: a tag alone can mean another image tomorrow.
+        pattern: '^[a-z0-9-]+(\.[a-z0-9-]+)+(:[0-9]{1,5})?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$'
+        x-catalyst-agent-settable: true # it runs without an account token, a volume of its own or a secret
+        description: The image, with its registry and its digest (<registry>/<path>@sha256:<digest>), from the Organization's own path in the Sovereign's registry (<registry>/<Organization>/...). It runs as a numeric user other than root and writes to /tmp alone.
+      port:
+        type: integer
+        minimum: 1024
+        maximum: 65535
+        default: 8080
+        x-catalyst-agent-settable: true
+        description: The port the image listens on over HTTP. The container finds it in the variable PORT too.
+      replicas:
+        type: integer
+        minimum: 1
+        maximum: 3
+        default: 1
+        description: The number of instances.
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: ./chart
+  upgrades:
+    from: ["0.x"]
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ''
+          clusters: [A]
+          roles:
+            A: singleton
+  endpoints:
+    # The suffix keeps a staging called "chat" or "mail" off the address of the Organization's own chat or
+    # mail; one label, because the Organization's certificate covers one.
+    - name: web
+      hostnameTemplate: '{{.AppName}}-stage.{{.OrgDomain}}'
+      port: 443
+      protocol: https
+      tls: true
+      visibility: public
+      launchDefault: true
+  multiInstance:
+    enabled: true
+    maxPerOrg: 20
+    namingTemplate: '{{.AppName}}-{{.InstanceID}}'
+    isolationLevel: namespace

@@ -70,12 +70,12 @@ func (h *Handler) SendNotification(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.Mailer.Send(req.To, subject, htmlBody); err != nil {
-		slog.Error("failed to send email", "to", req.To, "template", req.Template, "error", err)
+		slog.Error("failed to send email", "template", req.Template, "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to send email")
 		return
 	}
 
-	slog.Info("email sent", "to", req.To, "template", req.Template)
+	slog.Info("email sent", "template", req.Template)
 	respond.OK(w, map[string]string{"status": "sent"})
 }
 

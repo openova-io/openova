@@ -304,7 +304,21 @@ func (s *side) state(ctx context.Context, t *testing.T) string {
 	for _, m := range ms {
 		who = append(who, m.UserID+"/"+m.Email+"/"+m.Role)
 	}
-	// Both lists are compared in their order: the first row of an address decides
+	// What an erasure reads: one person's rows and every open invitation, in no
+	// stated order.
+	rows, err := s.o.MembershipsAndInvitations(ctx, "user-1")
+	if err != nil {
+		return "ERASABLE " + err.Error()
+	}
+	var erasable []string
+	for _, m := range rows {
+		if m.TenantID == s.id {
+			erasable = append(erasable, "erasable "+m.UserID+"/"+m.Email+"/"+m.Role)
+		}
+	}
+	slices.Sort(erasable)
+	who = append(who, erasable...)
+	// The members and the invitations are compared in their order: the first row of an address decides
 	// which role its person gets.
 	open, err := s.o.InvitationsOf(ctx, "invited@example.com")
 	if err != nil {

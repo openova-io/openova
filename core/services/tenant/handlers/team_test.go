@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,6 +34,8 @@ const teamTestSecret = "team-test-secret"
 // memoryTeam is the store of the team in memory. steps is the order of the
 // writes, with the calls of catalyst-api among them.
 type memoryTeam struct {
+	// mu holds the rows for one call at a time, as a store does.
+	mu    sync.Mutex
 	rows  []store.Member
 	steps []string
 	next  int
@@ -74,6 +77,8 @@ func (m *memoryTeam) GetTenant(_ context.Context, id string) (*store.Tenant, err
 }
 
 func (m *memoryTeam) ListTenantsByOwner(_ context.Context, userID string) ([]store.Tenant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	tenants := []store.Tenant{}
 	for _, r := range m.rows {
 		if r.UserID == userID {
@@ -84,6 +89,8 @@ func (m *memoryTeam) ListTenantsByOwner(_ context.Context, userID string) ([]sto
 }
 
 func (m *memoryTeam) ListMembers(_ context.Context, tenantID string) ([]store.Member, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	rows := []store.Member{}
 	for _, r := range m.rows {
 		if r.TenantID == tenantID {
@@ -94,6 +101,8 @@ func (m *memoryTeam) ListMembers(_ context.Context, tenantID string) ([]store.Me
 }
 
 func (m *memoryTeam) GetMemberRole(_ context.Context, tenantID, userID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, r := range m.rows {
 		if r.TenantID == tenantID && r.UserID == userID {
 			return r.Role, nil
@@ -103,6 +112,8 @@ func (m *memoryTeam) GetMemberRole(_ context.Context, tenantID, userID string) (
 }
 
 func (m *memoryTeam) AddMember(_ context.Context, row *store.Member) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.addFails != nil {
 		return m.addFails
 	}
@@ -114,6 +125,8 @@ func (m *memoryTeam) AddMember(_ context.Context, row *store.Member) error {
 }
 
 func (m *memoryTeam) SetMemberRole(_ context.Context, tenantID, memberID, email, role string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for i := range m.rows {
 		if m.rows[i].ID == memberID && m.rows[i].TenantID == tenantID {
 			m.rows[i].Email, m.rows[i].Role = email, role
@@ -125,6 +138,8 @@ func (m *memoryTeam) SetMemberRole(_ context.Context, tenantID, memberID, email,
 }
 
 func (m *memoryTeam) RemoveMemberByID(_ context.Context, tenantID, memberID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for i, r := range m.rows {
 		if r.ID == memberID && r.TenantID == tenantID {
 			m.rows = append(m.rows[:i:i], m.rows[i+1:]...)
@@ -136,6 +151,8 @@ func (m *memoryTeam) RemoveMemberByID(_ context.Context, tenantID, memberID stri
 }
 
 func (m *memoryTeam) InvitationsOf(_ context.Context, email string) ([]store.Member, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var rows []store.Member
 	for _, r := range m.rows {
 		if r.UserID == "" && r.Email == email {
@@ -146,6 +163,8 @@ func (m *memoryTeam) InvitationsOf(_ context.Context, email string) ([]store.Mem
 }
 
 func (m *memoryTeam) BindInvitation(_ context.Context, tenantID, memberID, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.bindFails != nil {
 		return m.bindFails
 	}
@@ -167,9 +186,19 @@ type teamFixture struct {
 	team    *memoryTeam
 	handler http.Handler
 	changes []recordedChange
-	answer  int
-	body    string
-	token   string
+	// accepted are the acceptances, answered with acceptance and acceptanceBody.
+	accepted       []recordedChange
+	acceptance     int
+	acceptanceBody string
+	// people is the answer to who the record names; 0 in listing is 200.
+	people  []orgmembers.RecordPerson
+	listing int
+	// environments is the answer to which Environments acme has, as listing says.
+	environments []string
+	answer       int
+	body         string
+	token        string
+	url          string
 	// refused is an address the record refuses; afterRefusal, when it is set,
 	// is what the record answers from then on.
 	refused      string
@@ -178,7 +207,7 @@ type teamFixture struct {
 
 func newTeamFixture(t *testing.T) *teamFixture {
 	t.Helper()
-	f := &teamFixture{t: t, answer: http.StatusAccepted, team: &memoryTeam{lock: make(chan struct{}, 1), rows: []store.Member{
+	f := &teamFixture{t: t, answer: http.StatusAccepted, acceptance: http.StatusAccepted, listing: http.StatusOK, team: &memoryTeam{lock: make(chan struct{}, 1), rows: []store.Member{
 		{ID: "r-owner", TenantID: "org-a", UserID: "u-owner", Email: "owner@example.test", Role: "owner"},
 		{ID: "r-admin", TenantID: "org-a", UserID: "u-admin", Email: "admin@example.test", Role: "admin"},
 		{ID: "r-viewer", TenantID: "org-a", UserID: "u-viewer", Email: "Viewer@Example.test", Role: "viewer"},
@@ -209,11 +238,34 @@ func newTeamFixture(t *testing.T) *teamFixture {
 			_, _ = w.Write([]byte(f.body))
 		})
 	}
+	for _, slug := range []string{"acme", "beta"} {
+		mux.HandleFunc("POST "+orgmembers.RecordAccept(slug), func(w http.ResponseWriter, r *http.Request) {
+			var change orgmembers.RecordChange
+			if err := json.NewDecoder(r.Body).Decode(&change); err != nil {
+				t.Errorf("body of an acceptance: %v", err)
+			}
+			f.accepted = append(f.accepted, recordedChange{r.URL.Path, r.Header.Get("Authorization"), change})
+			w.WriteHeader(f.acceptance)
+			_, _ = w.Write([]byte(f.acceptanceBody))
+		})
+		mux.HandleFunc("GET "+orgmembers.RecordSet(slug), func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(f.listing)
+			_ = json.NewEncoder(w).Encode(orgmembers.RecordPeople{People: f.people})
+		})
+	}
+	address, _, _ := strings.Cut(orgmembers.RecordEnvironments("acme", ""), "?")
+	mux.HandleFunc("GET "+address, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("tenant_id") != "org-a" || r.Header.Get("Authorization") != "Bearer organizations-sa-token" {
+			t.Errorf("the Environments were asked as %s by %q", r.URL, r.Header.Get("Authorization"))
+		}
+		w.WriteHeader(f.listing)
+		_ = json.NewEncoder(w).Encode(orgmembers.OrganizationEnvironments{Environments: f.environments})
+	})
 	catalystAPI := httptest.NewServer(mux)
 	t.Cleanup(catalystAPI.Close)
-	f.token = filepath.Join(t.TempDir(), "token")
+	f.url, f.token = catalystAPI.URL, filepath.Join(t.TempDir(), "token")
 	f.giveToken("organizations-sa-token\n")
-	h := &Handler{team: f.team, TeamRecord: TeamRecord{URL: catalystAPI.URL, TokenFile: f.token}}
+	h := &Handler{team: f.team, invitations: newInvitationLimit(), TeamRecord: TeamRecord{URL: catalystAPI.URL, TokenFile: f.token}}
 	f.handler = middleware.JWTAuth([]byte(teamTestSecret), nil)(h.Routes())
 	return f
 }
@@ -456,6 +508,34 @@ func TestTeam_ARefusedSecondAddressLeavesNoRoleBehind(t *testing.T) {
 				t.Errorf("%d %s; the record has %q for the first address, the page %q; want 409 and %q", code, body, recorded, page, c.had)
 			}
 		})
+	}
+}
+
+// The way back gives a developer the Environments again that another role took
+// away; where they cannot be read, nothing is changed.
+func TestTeam_TheWayBackGivesTheEnvironmentsAgain(t *testing.T) {
+	two := func(f *teamFixture) {
+		f.team.rows = append(f.team.rows,
+			store.Member{ID: "r-a", TenantID: "org-a", UserID: "u-two", Email: "a@example.test", Role: orgmembers.RoleMember},
+			store.Member{ID: "r-b", TenantID: "org-a", UserID: "u-two", Email: "b@example.test", Role: orgmembers.RoleMember})
+		f.people = []orgmembers.RecordPerson{{Email: "a@example.test", Environments: []string{"acme-dev"}}, {Email: "b@example.test"}}
+		f.refused = "b@example.test"
+	}
+	f := newTeamFixture(t)
+	two(f)
+	if code, body := f.invite("a@example.test", orgmembers.RoleViewer); code != http.StatusConflict {
+		t.Errorf("%d %s, want 409", code, body)
+	}
+	want := orgmembers.RecordChange{TenantID: "org-a", Email: "a@example.test", Role: orgmembers.RoleMember, Joined: true, Environments: &[]string{"acme-dev"}}
+	if got := f.changes[len(f.changes)-1].Change; len(f.changes) != 3 || !reflect.DeepEqual(got, want) {
+		t.Errorf("%d changes, the last %+v, want %+v", len(f.changes), got, want)
+	}
+
+	f = newTeamFixture(t)
+	two(f)
+	f.listing = http.StatusServiceUnavailable
+	if code, body := f.invite("a@example.test", orgmembers.RoleViewer); code != http.StatusBadGateway || len(f.changes) != 0 {
+		t.Errorf("%d %s with %d changes, want 502 and none", code, body, len(f.changes))
 	}
 }
 

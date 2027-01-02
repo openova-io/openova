@@ -116,6 +116,16 @@ func (tx *transaction) role(ctx context.Context, tenantID, userID string) (strin
 	return m.Role, nil
 }
 
+// MembershipsAndInvitations is Organizations.MembershipsAndInvitations.
+func (s *Tables) MembershipsAndInvitations(ctx context.Context, userID string) ([]Member, error) {
+	members, err := list(ctx, s, scanMember,
+		`SELECT `+memberColumns+` FROM organization_members WHERE user_id IN ('', $1) ORDER BY joined_at, id`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list the rows of a person and the invitations: %w", err)
+	}
+	return members, nil
+}
+
 // InvitationsOf is Organizations.InvitationsOf. The address is compared as it
 // stands: in lower case, a letter outside ASCII can become one inside it, and
 // the address another person's.

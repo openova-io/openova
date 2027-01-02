@@ -57,7 +57,7 @@ const BROADCAST_CHANNEL = 'org-console-app-state';
 function orgEqual(a: Org | null, b: Org | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  if (a.id !== b.id || a.status !== b.status) return false;
+  if (a.id !== b.id || a.status !== b.status || a.role !== b.role) return false;
   const aa = a.apps ?? [];
   const bb = b.apps ?? [];
   if (aa.length !== bb.length) return false;

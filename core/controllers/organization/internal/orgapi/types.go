@@ -324,6 +324,25 @@ type OrganizationGrowCeiling struct {
 type OrganizationOwner struct {
 	Email string `json:"email"`
 	Role  string `json:"role"` // owner|admin|developer|viewer
+	// InvitedUntil is the last day of an invitation the person has not accepted
+	// yet; absent, the person is in.
+	InvitedUntil string `json:"invitedUntil,omitempty"`
+	// Environments are those in which a developer changes Applications. The
+	// API judges them at each change; nothing is projected from them.
+	Environments []string `json:"environments,omitempty"`
+}
+
+// People are the entries of spec.owners who are in. Who has not accepted the
+// invitation yet has no account, no group and no grant: every projection of the
+// roster takes the people from here.
+func (s *OrganizationSpec) People() []OrganizationOwner {
+	people := make([]OrganizationOwner, 0, len(s.Owners))
+	for _, o := range s.Owners {
+		if o.InvitedUntil == "" {
+			people = append(people, o)
+		}
+	}
+	return people
 }
 
 // OrganizationIdentity holds federation config; preserves unknown
@@ -537,6 +556,9 @@ func (s *OrganizationSpec) DeepCopyInto(out *OrganizationSpec) {
 	if s.Owners != nil {
 		out.Owners = make([]OrganizationOwner, len(s.Owners))
 		copy(out.Owners, s.Owners)
+		for i := range out.Owners {
+			out.Owners[i].Environments = append([]string(nil), s.Owners[i].Environments...)
+		}
 	}
 	if s.CostSources != nil {
 		out.CostSources = make([]OrganizationCostSource, len(s.CostSources))

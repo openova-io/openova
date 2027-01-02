@@ -14,7 +14,7 @@ import (
 // list of teamOf, so that each would commit something.
 var memberChanges = map[string]func(ctx context.Context, d Deps, slug, tenantID string) (Outcome, error){
 	"set": func(ctx context.Context, d Deps, slug, tenantID string) (Outcome, error) {
-		return SetOrganizationMember(ctx, d, slug, tenantID, "dev@acme.test", "admin", testUser, gitwrite.ViaAPI)
+		return SetOrganizationMember(ctx, d, slug, tenantID, "dev@acme.test", "admin", nil, testUser, gitwrite.ViaAPI)
 	},
 	"remove": func(ctx context.Context, d Deps, slug, tenantID string) (Outcome, error) {
 		return RemoveOrganizationMember(ctx, d, slug, tenantID, "dev@acme.test", testUser, gitwrite.ViaAPI)

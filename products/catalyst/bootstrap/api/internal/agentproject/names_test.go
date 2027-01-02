@@ -2,6 +2,7 @@ package agentproject
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -171,6 +172,25 @@ func TestOneApplicationOfABlueprintThatAllowsOne(t *testing.T) {
 		if want := map[string]string{"two": "max-per-org-exceeded"}[name]; out["error"] != want || (want == "") != (code == http.StatusOK) {
 			t.Errorf("after %s of at most two: %d %v, want %q", name, code, out, want)
 		}
+	}
+}
+
+// TestStagingsOfAnOrganizationAreCounted: the agents of an Organization have as
+// many stagings together as the published Blueprint says, whichever project
+// made them; one more is refused.
+func TestStagingsOfAnOrganizationAreCounted(t *testing.T) {
+	r := newRig(t)
+	r.offer(listedStage(t))
+	const most = 20
+	for i := range most {
+		if code, out := r.call(agentFor("shop"), http.MethodPost, installPath, installOf(stageBlueprint, "web", ","+parametersOf(t, ownImage))); code != http.StatusOK {
+			t.Fatalf("beside %d: %d %v", i, code, out)
+		}
+		one := staging(fmt.Sprintf("stage%d", i), "agent:acme/agenity/wiki", map[string]string{Label: "wiki"})
+		r.put(t, one, one)
+	}
+	if code, out := r.call(agentFor("shop"), http.MethodPost, installPath, installOf(stageBlueprint, "web", ","+parametersOf(t, ownImage))); code != http.StatusForbidden || out["error"] != "max-per-org-exceeded" || r.calls != most {
+		t.Errorf("beside %d: %d %v, %d runs; want 403 max-per-org-exceeded", most, code, out, r.calls)
 	}
 }
 

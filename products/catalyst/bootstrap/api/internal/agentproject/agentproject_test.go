@@ -64,13 +64,15 @@ func app(name, blueprint string, labels map[string]string, parameters map[string
 }
 
 type rig struct {
-	git     *fake.Writer
-	live    cache
-	as      func(cache) intent.ObjectCache // when set, what the gate gets of live
-	depsErr error
-	catalog Catalog
-	bus     *audit.Bus
-	status  int // the answer of the route behind the gate
+	git      *fake.Writer
+	live     cache
+	as       func(cache) intent.ObjectCache // when set, what the gate gets of live
+	depsErr  error
+	catalog  Catalog
+	registry Registry
+	bus      *audit.Bus
+	status   int               // the answer of the route behind the gate
+	ask      map[string]string // headers of the request
 	// What reached the route behind the gate.
 	calls  int
 	body   string
@@ -87,7 +89,8 @@ func newRig(t *testing.T) *rig {
 	wordpress := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "bp-wordpress"}, "spec": map[string]any{
 		"version": "1.0.0", "visibility": "listed", InstallableField: true, "multiInstance": map[string]any{"enabled": true}, "configSchema": map[string]any{
 			"type": "object", "properties": map[string]any{"replicas": map[string]any{"type": "integer"}}}}}}
-	return &rig{git: w, live: cache{"blueprint//bp-wordpress": wordpress}, bus: audit.NewBus(audit.BusConfig{Publisher: stream{}}), status: http.StatusOK}
+	return &rig{git: w, live: cache{"blueprint//bp-wordpress": wordpress}, bus: audit.NewBus(audit.BusConfig{Publisher: stream{}}),
+		registry: func() (string, error) { return "registry.example.test", nil }, status: http.StatusOK}
 }
 
 // offer puts bp into the cluster at the version app gives, as if its chart were
@@ -122,7 +125,7 @@ func (r *rig) call(claims *auth.Claims, method, path, body string) (int, map[str
 	}
 	gate := New(func(context.Context, string) (intent.Deps, error) {
 		return intent.Deps{Git: r.git, Cache: live, ClusterID: "c"}, r.depsErr
-	}, func(http.ResponseWriter, *http.Request) (string, string, bool) { return "acme", "dep", true }, r.catalog, r.bus, func(*http.Request) string { return "dep" }, nil)
+	}, func(http.ResponseWriter, *http.Request) (string, string, bool) { return "acme", "dep", true }, r.catalog, r.registry, r.bus, func(*http.Request) string { return "dep" }, nil)
 	next := func(w http.ResponseWriter, q *http.Request) {
 		b, _ := io.ReadAll(q.Body)
 		r.calls++
@@ -132,7 +135,11 @@ func (r *rig) call(claims *auth.Claims, method, path, body string) (int, map[str
 	router := chi.NewRouter()
 	router.Post(installPath, gate.Create(next))
 	router.Put(installPath+"/{name}", gate.Update(next))
+	router.Delete(installPath+"/{name}", gate.Remove(next))
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	for k, v := range r.ask {
+		req.Header.Set(k, v)
+	}
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, claims)))
 	out := map[string]string{}
@@ -266,6 +273,8 @@ func TestIntentNotReady(t *testing.T) {
 	for method, call := range map[string][2]string{
 		http.MethodPut:  {installPath + "/web?namespace=acme", `{"version":"2.0.0"}`},
 		http.MethodPost: {installPath, `{"blueprintRef":{"name":"bp-wordpress","version":"1.0.0"},"name":"web"}`},
+		// The route behind is not asked either.
+		http.MethodDelete: {installPath + "/web?namespace=acme", ""},
 	} {
 		if code, _ := r.call(agentFor("shop"), method, call[0], call[1]); code != http.StatusServiceUnavailable || r.calls != 0 {
 			t.Errorf("%s: %d, %d runs; want 503 and none", method, code, r.calls)
@@ -297,6 +306,28 @@ func TestStampAndForged(t *testing.T) {
 	if got := Of(Stamp(with(agentFor("shop")), app("web", "bp-wordpress", map[string]string{Label: "wiki"}, nil))); got != "shop" {
 		t.Errorf("a mark that was there stays: %q", got)
 	}
+	// Gate.Create read from the Blueprint of this name that it is one of stagings.
+	stages := func(c *auth.Claims) context.Context {
+		return context.WithValue(with(c), stagingKey{}, stageBlueprint)
+	}
+	stamped := Stamp(stages(agentFor("shop")), staging("web", "agent:acme/agenity/wiki", nil))
+	if got := stamped.GetAnnotations()[StagedBy]; got != byShop {
+		t.Errorf("a staging is stamped %q, want %q", got, byShop)
+	}
+	other := app("web", "bp-wordpress", nil, nil)
+	other.SetAnnotations(map[string]string{StagedBy: byShop, "note": "kept"})
+	if _, set := Stamp(with(agentFor("shop")), staging("web", byShop, nil)).GetAnnotations()[StagedBy]; set {
+		t.Error("an Application is stamped as a staging though nobody read its Blueprint")
+	}
+	if got := Stamp(stages(agentFor("shop")), other).GetAnnotations(); len(got) != 1 || got["note"] != "kept" {
+		t.Errorf("another Blueprint's Application keeps %v, want the note alone", got)
+	}
+	for name, c := range map[string]*auth.Claims{"a person": person, "an unlimited agent": free} {
+		if _, set := Stamp(stages(c), staging("web", "", nil)).GetAnnotations()[StagedBy]; set {
+			t.Errorf("%s stages an Application", name)
+		}
+	}
+	bare, mine, theirs := staging("web", "", nil), staging("web", byShop, nil), staging("web", "agent:acme/agenity/wiki", nil)
 	plain, shop, wiki := app("web", "x", nil, nil), app("web", "x", shopMark, nil), app("web", "x", map[string]string{Label: "wiki"}, nil)
 	for _, c := range []struct {
 		name           string
@@ -305,6 +336,8 @@ func TestStampAndForged(t *testing.T) {
 	}{
 		{"new without a mark", plain, nil, false}, {"new with a mark", shop, nil, true}, {"a mark on one without", shop, plain, true},
 		{"the same mark", shop, shop, false}, {"another mark", wiki, shop, true}, {"the mark left out", plain, shop, false},
+		{"new and staged", mine, nil, true}, {"staged where main is not", mine, bare, true}, {"the same staging", mine, mine, false},
+		{"another's staging", theirs, mine, true}, {"the staging left out", bare, mine, false},
 	} {
 		if got := Forged(c.proposed, c.main); got != c.want {
 			t.Errorf("%s: forged=%v, want %v", c.name, got, c.want)

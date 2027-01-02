@@ -57,6 +57,8 @@ export interface TopologyTabProps {
   namespace?: string
   /** An Organization session: read and change through /org/applications/{name}. */
   orgScoped?: boolean
+  /** Whether the person may change this Application: offers the editor. */
+  mayChange?: boolean
   /** Test seam — pre-fill data, skip network. */
   initialApp?: ApplicationStatus
   /** Test seam — bypass apply network call. */
@@ -93,6 +95,7 @@ export function TopologyTab({
   applicationName,
   namespace,
   orgScoped = false,
+  mayChange = true,
   initialApp,
   disableNetwork = false,
   isBootstrap = false,
@@ -350,14 +353,16 @@ export function TopologyTab({
               </div>
             ) : null}
 
-            <button
-              type="button"
-              className="mt-4 rounded-md border border-[var(--color-border)] px-3 py-1.5 text-xs hover:border-[var(--color-accent)]"
-              onClick={() => setEditing(true)}
-              data-testid="topology-tab-edit-placement"
-            >
-              Edit placement
-            </button>
+            {mayChange ? (
+              <button
+                type="button"
+                className="mt-4 rounded-md border border-[var(--color-border)] px-3 py-1.5 text-xs hover:border-[var(--color-accent)]"
+                onClick={() => setEditing(true)}
+                data-testid="topology-tab-edit-placement"
+              >
+                Edit placement
+              </button>
+            ) : null}
           </>
         ) : (
           <PlacementEditor

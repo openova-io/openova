@@ -23,7 +23,7 @@
 // Per docs/INVIOLABLE-PRINCIPLES.md:
 //   - #4: hostnames + secrets all runtime-configurable via env.
 //   - #10: PINs are credentials and never appear in info-level logs
-//     or error responses. Only requestId + email reach slog.
+//     or error responses. Only requestId reaches slog, no address.
 package handler
 
 import (
@@ -188,7 +188,7 @@ func (h *Handler) pinSessionAuthority(ctx context.Context, email string) (tier s
 		paths, err := reader.UserGroupPaths(ctx, email)
 		if err != nil {
 			h.log.Warn("pin/verify: KC group lookup failed; using operator-email fallback",
-				"email", email, "err", err)
+				"err", orgname.RedactedError(err))
 		} else {
 			if userstanding.InSovereignAdmins(paths) {
 				return pinSessionAdminTier, []string{"catalyst-admin"}
@@ -198,8 +198,7 @@ func (h *Handler) pinSessionAuthority(ctx context.Context, email string) (tier s
 			// realm seed may not have converged (#4280); a non-owner stays
 			// viewer.
 			if userstanding.IsConfiguredOwner(email) {
-				h.log.Info("pin/verify: owner not yet in /sovereign-admins; granting admin by OPERATOR_EMAIL ownership (#4280)",
-					"email", email)
+				h.log.Info("pin/verify: owner not yet in /sovereign-admins; granting admin by OPERATOR_EMAIL ownership (#4280)")
 				return pinSessionAdminTier, []string{"catalyst-admin"}
 			}
 			return pinSessionDefaultTier, nil
@@ -626,8 +625,8 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 		var smtpErr *textproto.Error
 		if errors.As(err, &smtpErr) {
 			h.log.Error("pin/issue: SMTP rejected",
-				"email", email, "requestID", requestID,
-				"smtpCode", smtpErr.Code, "smtpMsg", smtpErr.Msg)
+				"requestID", requestID,
+				"smtpCode", smtpErr.Code, "smtpMsg", orgname.WithoutAddresses(smtpErr.Msg))
 			// 5xx from the server = permanent recipient/policy failure.
 			// Surface 422 so the caller knows retry won't help.
 			if smtpErr.Code >= 500 && smtpErr.Code < 600 {
@@ -649,7 +648,7 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 
 		// Non-protocol error (TCP/TLS/auth/DNS) — the relay itself is
 		// unreachable or misconfigured. 502 is correct.
-		h.log.Error("pin/issue: SMTP send failed", "email", email, "requestID", requestID, "err", err)
+		h.log.Error("pin/issue: SMTP send failed", "requestID", requestID, "err", orgname.RedactedError(err))
 		writeJSON(w, http.StatusBadGateway, map[string]string{
 			"error":  "email-send-failed",
 			"detail": "could not deliver code",
@@ -657,13 +656,13 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Per docs/INVIOLABLE-PRINCIPLES.md #10: info logs the email +
-	// requestID only. Debug-level may add the masked tail; we use
+	// Per docs/INVIOLABLE-PRINCIPLES.md #10: info logs the
+	// requestID only, never the address. Debug-level may add the masked tail; we use
 	// log.Debug so production stays at info and the PIN bytes never
 	// land anywhere persistent.
 	if sent {
-		h.log.Info("pin/issue: dispatched", "email", email, "requestID", requestID)
-		h.log.Debug("pin/issue: dispatched (masked)", "email", email, "requestID", requestID, "pinTail", maskPin(pin))
+		h.log.Info("pin/issue: dispatched", "requestID", requestID)
+		h.log.Debug("pin/issue: dispatched (masked)", "requestID", requestID, "pinTail", maskPin(pin))
 	}
 
 	resp := pinIssueResponse{
@@ -678,7 +677,7 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 	if prelivePinEcho() {
 		resp.Pin = pin
 		h.log.Warn("pin/issue: CATALYST_PIN_ECHO is enabled — the sign-in code is being returned in the response body; this must NOT be set on a Sovereign serving real customers",
-			"email", email, "requestID", requestID)
+			"requestID", requestID)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -779,7 +778,7 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 	case verifyOK:
 		// fallthrough below; no early return
 	case verifyWrongPIN:
-		h.log.Warn("pin/verify: wrong code", "email", email, "requestID", body.RequestID, "remaining", remaining)
+		h.log.Warn("pin/verify: wrong code", "requestID", body.RequestID, "remaining", remaining)
 		writeJSON(w, http.StatusUnauthorized, map[string]any{
 			"error":             "pin-invalid",
 			"detail":            "code incorrect",
@@ -787,14 +786,14 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case verifyAttemptsLocked:
-		h.log.Warn("pin/verify: attempts exceeded", "email", email, "requestID", body.RequestID)
+		h.log.Warn("pin/verify: attempts exceeded", "requestID", body.RequestID)
 		writeJSON(w, http.StatusGone, map[string]string{
 			"error":  "attempts-exceeded",
 			"detail": "too many wrong attempts; request a new code",
 		})
 		return
 	case verifyExpired:
-		h.log.Info("pin/verify: expired", "email", email, "requestID", body.RequestID)
+		h.log.Info("pin/verify: expired", "requestID", body.RequestID)
 		writeJSON(w, http.StatusGone, map[string]string{
 			"error":  "pin-expired",
 			"detail": "code expired; request a new code",
@@ -860,7 +859,7 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, err := kcv.EnsureUser(r.Context(), email, "openova-users")
 	if err != nil {
-		h.log.Error("pin/verify: EnsureUser failed", "email", email, "err", err)
+		h.log.Error("pin/verify: EnsureUser failed", "requestID", body.RequestID, "err", orgname.RedactedError(err))
 		writeJSON(w, http.StatusBadGateway, map[string]string{
 			"error":  "user-provisioning-failed",
 			"detail": "could not provision user record",
@@ -929,7 +928,7 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 		sessionRealmRoles = []string{orgScopedRealmRole}
 		orgClaim = scope.Org
 		h.log.Info("pin/verify: Org-scoped session",
-			"email", email, "org", scope.Org, "host", scope.Host)
+			"requestID", body.RequestID, "org", scope.Org, "host", scope.Host)
 	}
 
 	sessionClaims := jwt.MapClaims{
@@ -1029,7 +1028,6 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 	setSessionHintCookie(w, orgClaim, sessionHintDomain(r), cookieMaxAge, secure)
 
 	h.log.Info("pin/verify: session established",
-		"email", email,
 		"requestID", body.RequestID,
 		"expires_in", cookieMaxAge,
 	)
@@ -1213,6 +1211,8 @@ type whoamiResponse struct {
 	// omitempty so the Sovereign-admin whoami shape is byte-unchanged.
 	OrgScoped bool   `json:"orgScoped,omitempty"`
 	Org       string `json:"org,omitempty"`
+	// Applications is absent where the record does not decide or cannot be read.
+	Applications *orgaccess.ApplicationsRight `json:"applications,omitempty"`
 	// RealmAccess is a pointer so `omitempty` actually drops the key when
 	// the operator's session carries no RBAC claims. A struct value would
 	// always serialize as `{}` regardless of omitempty (Go encoding/json
@@ -1324,6 +1324,10 @@ func (h *Handler) HandleWhoami(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.Tier = orgScopedTier
 		resp.RealmAccess = &whoamiRealmAccess{Roles: []string{orgScopedRealmRole}}
+	}
+	if resp.OrgScoped && askTheRecord(claims) {
+		records, scope := recordsFor(h, r, claims)
+		resp.Applications = records.ApplicationsOf(r.Context(), scope, claims.Email)
 	}
 
 	// Sovereign-context enrichment — same precedence as HandleSovereignSelf

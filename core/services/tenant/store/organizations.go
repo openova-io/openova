@@ -118,6 +118,9 @@ type Organizations interface {
 	// has not signed in yet, in every Organization, the newest first: where one
 	// Organization has several, the person gets the role of the first.
 	InvitationsOf(ctx context.Context, email string) ([]Member, error)
+	// MembershipsAndInvitations returns, in every Organization, the member rows
+	// of the person userID and every row whose person has not signed in yet.
+	MembershipsAndInvitations(ctx context.Context, userID string) ([]Member, error)
 }
 
 // documents is Organizations on the document store.
@@ -370,4 +373,8 @@ func (o *documents) GetMemberRole(ctx context.Context, tenantID, userID string) 
 
 func (o *documents) InvitationsOf(ctx context.Context, email string) ([]Member, error) {
 	return o.store.InvitationsOf(ctx, email)
+}
+
+func (o *documents) MembershipsAndInvitations(ctx context.Context, userID string) ([]Member, error) {
+	return o.store.MembershipsAndInvitations(ctx, userID)
 }

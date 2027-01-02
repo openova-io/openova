@@ -57,7 +57,6 @@ var walkedRoutes = map[string]routeWalk{
 	"DELETE /organizations/{id}":                            {},
 	"DELETE /tenant/orgs/{id}":                              {},
 	"POST /organizations/{id}/members":                      invite,
-	"POST /tenant/orgs/{id}/members":                        invite,
 	"DELETE /organizations/{id}/members/{userId}":           {},
 	"DELETE /tenant/orgs/{id}/members/{userId}":             {},
 	"POST /organizations/{id}/apps":                         add,
@@ -72,6 +71,7 @@ var walkedRoutes = map[string]routeWalk{
 	"GET /organizations/{id}":                               {},
 	"GET /tenant/orgs/{id}":                                 {},
 	"GET /organizations/{id}/members":                       {},
+	"GET /organizations/{id}/environments":                  {},
 	"GET /tenant/orgs/{id}/members":                         {},
 	"GET /organizations/{id}/apps/{slug}/uninstall-preview": {},
 	"GET /organizations/{id}/backing-services":              {},
@@ -274,7 +274,8 @@ func handlerOver(t *testing.T, db *fakeDatabase, settled bool) (*Handler, *start
 	t.Cleanup(platform.Close)
 	starts := &startCounter{}
 	h := &Handler{
-		Pool: testPool, Store: storeOver(t, db), Producer: starts, InternalReviewer: billingCalls{},
+		invitations: newInvitationLimit(),
+		Pool:        testPool, Store: storeOver(t, db), Producer: starts, InternalReviewer: billingCalls{},
 		Catalog: catalog.New(platform.URL), Offer: catalog.NewOffer(platform.URL),
 		ProvisioningURL: platform.URL, BillingURL: platform.URL, JWTSecret: testSecret, TeamRecord: recordThatAgrees(t),
 	}

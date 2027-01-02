@@ -65,7 +65,7 @@ func TestMembersWithAlikeOrUnusualAddressesHaveOneGrantEach(t *testing.T) {
 	putOrgFile(t, f, organization("acme"))
 	people := []string{"jane.doe@acme.test", "jane_doe@acme.test", "o'brien@acme.test", "owner@acme_test", "m\u00fcller@acme.test"}
 	for _, email := range people {
-		if _, err := SetOrganizationMember(ctx, d, "acme", "t-acme", email, "viewer", testUser, gitwrite.ViaAPI); err != nil {
+		if _, err := SetOrganizationMember(ctx, d, "acme", "t-acme", email, "viewer", nil, testUser, gitwrite.ViaAPI); err != nil {
 			t.Fatalf("%s: %v", email, err)
 		}
 	}
@@ -99,7 +99,7 @@ func TestSetOrganizationMemberRefusesToReplaceAForeignGrant(t *testing.T) {
 			f, _, d := newTest(t)
 			putOrgFile(t, f, organization("acme"))
 			putGrant(t, f, d, taken)
-			_, err := SetOrganizationMember(context.Background(), d, "acme", "t-acme", "dev@acme.test", "viewer", testUser, gitwrite.ViaAPI)
+			_, err := SetOrganizationMember(context.Background(), d, "acme", "t-acme", "dev@acme.test", "viewer", nil, testUser, gitwrite.ViaAPI)
 			var refused *MemberGrantError
 			if !errors.As(err, &refused) || !strings.Contains(refused.Detail, "dev@acme.test") {
 				t.Fatalf("%v, want a refusal that names the address", err)
@@ -161,7 +161,7 @@ func TestATeamChangeLeavesSessionsOutsideTheOrganization(t *testing.T) {
 	}
 	set := func(role string) func() (Outcome, error) {
 		return func() (Outcome, error) {
-			return SetOrganizationMember(ctx, d, "acme", "t-acme", person, role, testUser, gitwrite.ViaEvent)
+			return SetOrganizationMember(ctx, d, "acme", "t-acme", person, role, nil, testUser, gitwrite.ViaEvent)
 		}
 	}
 	for _, step := range []struct {

@@ -42,6 +42,7 @@ SHELL_TESTS=(
   route-host-ownership-table.sh
   agent-worker-pools-current.sh
   agent-admission-render.sh
+  organization-image-path-current.sh
 )
 
 # step <label> <command...>

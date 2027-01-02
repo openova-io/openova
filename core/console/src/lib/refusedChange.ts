@@ -54,6 +54,9 @@ export function refusedInvitation(e: unknown, email: string): string {
     return 'Your plan does not include more members. Please upgrade the plan to invite more people.';
   }
   if (status === 409) return `${email} is already a member of this Organization.`;
+  if (status === 429 && body.code === 'invited-too-often') {
+    return `${email} was invited several times within an hour. You can invite the person again in ${Number(body.minutes) || 60} minutes.`;
+  }
   if (status === 400 || status === 422) {
     return `The mail address ${email} was not accepted. Please check it and try again.`;
   }

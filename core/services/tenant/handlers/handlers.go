@@ -147,6 +147,9 @@ type Handler struct {
 	// TeamRecord writes a change of a team into the Organization's record
 	// (team_record.go).
 	TeamRecord TeamRecord
+	// invitations limits how often one person is invited (team_invitations.go);
+	// WorkOn makes it.
+	invitations *invitationLimit
 
 	// Pool is the installation's domain pool: the domains a customer's address
 	// can be made in. The storefront offers exactly these (the
@@ -240,7 +243,9 @@ func (h *Handler) requireMembership(w http.ResponseWriter, r *http.Request, tena
 			return "", false
 		case failed != nil:
 			err = failed
-		case claimed:
+		case claimed.notTaken(w, tenantID):
+			return "", false
+		case claimed.taken:
 			role, err = memberRole(r.Context(), h.teamStore(), tenantID, userID)
 		}
 	}
@@ -751,6 +756,11 @@ func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
 	paid := h.paidOf(r.Context(), unpaidOf(tenants, userID))
 	for i := range views {
 		views[i].PaidNotInstalled = views[i].PaidNotInstalled || paid[views[i].ID]
+		// Without the role the console would take every button from its owner.
+		if views[i].Role, err = h.teamStore().GetMemberRole(r.Context(), views[i].ID, userID); err != nil {
+			storeFailed(w, err, "failed to list organizations")
+			return
+		}
 	}
 	respond.OK(w, views)
 }
@@ -769,6 +779,9 @@ type tenantWithConsoleHost struct {
 	// PaidNotInstalled: its order is paid and it is not installed yet. Of an
 	// order whose launch has not arrived only ListOrgs says it, to its owner.
 	PaidNotInstalled bool `json:"paid_not_installed,omitempty"`
+	// Role is the caller's in the Organization, by which the console offers a
+	// change only to who may make it (ACC-671). Only ListOrgs says it.
+	Role string `json:"role,omitempty"`
 	// Message says when a new Organization starts.
 	Message string `json:"message,omitempty"`
 }

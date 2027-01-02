@@ -14,6 +14,7 @@ import TeamPage from '../../../console/src/components/TeamPage.svelte';
 const ORG = { id: 't-1', name: 'Acme', slug: 'acme', plan_id: 's', apps: [], status: 'active', created_at: '2026-12-01T00:00:00Z', owner_email: 'owner@one.example' };
 const USER = { id: 'u-1', email: 'owner@one.example', name: 'Owner' };
 const MEMBERS = '/api/organizations/t-1/members';
+const ENVIRONMENTS = '/api/organizations/t-1/environments';
 const person = (id: string, email: string, role: string) => ({ id, user_id: '', email, role, joined_at: '2026-12-01T00:00:00Z' });
 const OWNER = person('m-1', 'owner@one.example', 'owner');
 const NEW = 'new@one.example';
@@ -23,6 +24,7 @@ let organizations: Answer | Promise<Answer>;
 let members: Answer | Promise<Answer>;
 let invitation: Answer | Promise<Answer>;
 let removal: Answer | Promise<Answer>;
+let environments: Answer | Promise<Answer>;
 let confirmed: string[];
 let calls: Array<{ call: string; body?: unknown }>;
 let page: ReturnType<typeof mount>;
@@ -71,6 +73,7 @@ beforeEach(() => {
   members = { status: 200, body: [OWNER] };
   invitation = { status: 201, body: person('m-2', NEW, 'viewer') };
   removal = { status: 200, body: { status: 'removed' } };
+  environments = { status: 200, body: { environments: [] } };
   confirmed = [];
   vi.stubGlobal('confirm', (question: string) => confirmed.push(question) > 0);
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
@@ -82,6 +85,7 @@ beforeEach(() => {
       : path === '/api/auth/me' ? { status: 200, body: { user: USER } }
       : path === '/api/organizations' ? organizations
       : path === MEMBERS ? members
+      : path === ENVIRONMENTS ? environments
       : { status: 404 });
     if (answer === 'no answer') throw new TypeError('Failed to fetch');
     return {
@@ -105,7 +109,7 @@ afterEach(() => {
 describe('the page', () => {
   it('says what an invitation gives and what a removal takes', async () => {
     await open();
-    expect(text()).toContain('A person you invite signs in to this console and to the applications of the Organization with the invited e-mail address. Removing the person here takes both away.');
+    expect(text()).toContain('A person you invite accepts by signing in to this console with the invited e-mail address. From then on the person can also sign in to the applications of the Organization. Removing the person here takes both away.');
   });
 });
 
@@ -185,6 +189,7 @@ describe('an invitation', () => {
     ['the limit of the plan', { status: 409, body: { upgrade_suggestion: 'm' } }, 'Your plan does not include more members. Please upgrade the plan to invite more people.', 1],
     ['the record refuses the person', { status: 409, body: { code: 'refused-by-the-record', error: 'This person already has access.' } }, 'This person already has access.', 1],
     ['the record was not reached', { status: 502, body: { code: 'invitation-incomplete', error: 'words of the server' } }, `${NEW} is on the list, but cannot sign in to the applications yet. Please remove the person below and send the invitation again.`, 2],
+    ['invited too often', { status: 429, body: { code: 'invited-too-often', minutes: 12, error: 'words of the server' } }, `${NEW} was invited several times within an hour. You can invite the person again in 12 minutes.`, 1],
     ['refused', { status: 403, body: { error: 'words of the server' } }, 'Only the owner or an admin of this Organization can invite people.', 1],
     ['the service failed', { status: 500, body: { error: 'words of the server' } }, 'The invitation failed. Please look at the members below before you try again.', 2],
     ['the gateway got no answer', { status: 502, body: 'words of the server' }, UNCLEAR, 2],
@@ -233,10 +238,132 @@ describe('an invitation', () => {
     expect(made(`POST ${MEMBERS}`)).toHaveLength(1);
   });
 
+  it('says until when it can be accepted, or that it ended, and is sent again', async () => {
+    const waiting = (id: string, email: string, invitation: unknown) => ({ ...person(id, email, 'viewer'), invitation });
+    members = { status: 200, body: [OWNER, waiting('m-2', NEW, { state: 'ended', until: '2026-12-31' }),
+      waiting('m-3', 'open@one.example', { state: 'open', until: '2027-01-16' }),
+      waiting('m-4', 'half@one.example', { state: 'incomplete' }), waiting('m-5', 'away@one.example', { state: 'unknown' })] };
+    await open();
+    expect(list()).toContain('The invitation ended on 31 December 2026.');
+    expect(list()).toContain('It can be accepted until 16 January 2027.');
+    expect(list()).toContain('The invitation cannot be accepted yet. Please invite the person again.');
+    expect(list()).toContain('The invitation is not accepted yet.');
+    const again = [...document.querySelectorAll<HTMLButtonElement>('button[aria-label$=" again"]')];
+    expect(again.map((b) => b.getAttribute('aria-label'))).toEqual([NEW, 'open@one.example', 'half@one.example', 'away@one.example'].map((a) => `Invite ${a} again`));
+
+    invitation = { status: 201, body: waiting('m-2', NEW, { state: 'open', until: '2027-01-20' }) };
+    again[0].click();
+    await settle();
+    expect(made(`POST ${MEMBERS}`)).toEqual([{ call: `POST ${MEMBERS}`, body: { email: NEW, role: 'viewer' } }]);
+    expect(list().match(/new@one\.example/g)).toHaveLength(1);
+    expect(list()).not.toContain('31 December');
+    expect(statuses()).toContain(`${NEW} is invited as viewer. It can be accepted until 20 January 2027.`);
+
+    // The form sends it again too, in another role.
+    await invite(NEW.toUpperCase(), 'admin');
+    expect(made(`POST ${MEMBERS}`)).toHaveLength(2);
+  });
+
   it('has a label at each field', async () => {
     await open();
     expect(field<HTMLInputElement>('Mail address')?.type).toBe('email');
     expect(field('Role')?.tagName).toBe('SELECT');
+  });
+});
+
+describe('the Environments of a member', () => {
+  const ticks = (within = 'fieldset') => [...document.querySelectorAll<HTMLInputElement>(`${within} input[type="checkbox"]`)];
+  const tick = async (name: string) => {
+    ticks().find((box) => box.value === name)!.click();
+    await settle();
+  };
+  const sent = () => made(`POST ${MEMBERS}`).map((c) => c.body);
+  const named = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === name);
+  const member = (given?: string[]) => ({ ...person('m-2', NEW, 'member'), environments: given });
+
+  beforeEach(() => {
+    environments = { status: 200, body: { environments: ['dev', 'prod'] } };
+  });
+
+  it('are ticked with the invitation, and the page says what the person may do', async () => {
+    await open();
+    expect(ticks().map((box) => box.value)).toEqual(['dev', 'prod']);
+    invitation = { status: 201, body: member(['prod']) };
+    await tick('prod');
+    await invite();
+    expect(sent()).toEqual([{ email: NEW, role: 'member', environments: ['prod'] }]);
+    expect(list()).toContain('Installs, upgrades and removes applications in prod. Reads everywhere else.');
+    expect(ticks().some((box) => box.checked)).toBe(false);
+  });
+
+  it('are not offered with another role, and none are sent', async () => {
+    await open();
+    await tick('dev');
+    await invite(NEW, 'viewer');
+    expect(ticks()).toHaveLength(0);
+    expect(sent()).toEqual([{ email: NEW, role: 'viewer' }]);
+  });
+
+  it('are changed on the row; one that is gone is not sent again', async () => {
+    members = { status: 200, body: [OWNER, member(['gone', 'dev'])] };
+    await open();
+    named(`Environments of ${NEW}`)!.click();
+    await settle();
+    const row = '[data-testid="members"] fieldset';
+    expect(ticks(row).map((box) => [box.value, box.checked])).toEqual([['dev', true], ['prod', false]]);
+    ticks(row).forEach((box) => box.click());
+    await settle();
+    invitation = { status: 201, body: member(['prod']) };
+    named('Save')!.click();
+    await settle();
+    expect(sent()).toEqual([{ email: NEW, role: 'member', environments: ['prod'] }]);
+    expect(list()).toContain('applications in prod.');
+    expect(named('Save')).toBeUndefined();
+  });
+
+  it('that are taken away are sent as none, and a refusal leaves the choice open', async () => {
+    members = { status: 200, body: [OWNER, member(['dev'])] };
+    await open();
+    named(`Environments of ${NEW}`)!.click();
+    await settle();
+    ticks('[data-testid="members"] fieldset')[0].click();
+    await settle();
+    invitation = { status: 409, body: { code: 'refused-by-the-record', error: '"dev" is not an Environment of this Organization' } };
+    named('Save')!.click();
+    await settle();
+    expect(sent()).toEqual([{ email: NEW, role: 'member', environments: [] }]);
+    expect(alerts()).toEqual(['"dev" is not an Environment of this Organization']);
+    expect(named('Save')).toBeDefined();
+    expect(list()).toContain('applications in dev.');
+  });
+
+  it('that the record could not say are not claimed, and cannot be overwritten', async () => {
+    members = { status: 200, body: [OWNER, member()] };
+    await open();
+    expect(list()).not.toMatch(/Reads only|Installs, upgrades/);
+    expect(named(`Environments of ${NEW}`)).toBeUndefined();
+  });
+
+  it('that could not be loaded are said so, none are sent, and they are read again', async () => {
+    environments = { status: 502, body: { error: 'words of the server' } };
+    await open();
+    expect(text()).toContain('The Environments of your Organization could not be loaded.');
+    await invite();
+    expect(sent()).toEqual([{ email: NEW, role: 'member' }]);
+    environments = { status: 200, body: { environments: ['dev'] } };
+    named('Load the Environments again')!.click();
+    await settle();
+    expect(ticks().map((box) => box.value)).toEqual(['dev']);
+  });
+
+  it('are not asked for by a person who cannot give them', async () => {
+    organizations = { status: 200, body: [{ ...ORG, role: 'member' }] };
+    members = { status: 200, body: [OWNER, member(['dev'])] };
+    await open();
+    expect(made(`GET ${ENVIRONMENTS}`)).toHaveLength(0);
+    expect(list()).toContain('applications in dev.');
+    expect(ticks()).toHaveLength(0);
+    expect(named(`Environments of ${NEW}`)).toBeUndefined();
   });
 });
 

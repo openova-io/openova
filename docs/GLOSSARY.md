@@ -49,7 +49,7 @@ graph LR
 |---|---|
 | **`sovereign-admin`** | The role for Users who operate a Sovereign — configures the Catalyst control plane, manages the underlying clusters via Crossplane (which is platform plumbing, not a user-facing surface), onboards Organizations, sets Sovereign-wide policies. Omantel's cloud team and any customer's self-hosting platform team are both `sovereign-admin` on their respective Sovereigns. There is no separate entity-noun (rejected: "operator", "tenant", "client"). |
 | **`org-admin`** | Role within one Organization — creates Environments, manages Users, sets Org-level policies. |
-| **`org-developer`** | Role with Application install/configure rights inside specific Environments. |
+| **`org-developer`** | Role that installs, upgrades and removes Applications inside the Environments that an owner named for the person, and only reads everywhere else. Without a named Environment it only reads. |
 | **`org-viewer`** | Read-only role within an Organization. |
 | **`security-officer`** | Role with audit/policy/secret-rotation gating rights. Optional Org-level role. |
 | **`billing-admin`** | Role with billing/invoice/quota rights. Optional Org-level role. |

@@ -943,7 +943,7 @@ Where it is read: a sovereign-admin sees the sentence on the Organization's page
 | `RealmFailed` with "is not this Organization's" or "was made by another administrator" | A realm or a `<org>-broker` client of that name exists that the controller did not make | It is left as it is on purpose. Find out whose it is, then remove or rename it |
 | Hop 2 returns 200 with an HTML login form | The realm's browser flow is not the controller's | Same condition; the next pass binds the flow again |
 | Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | The secret of the client `<org>-broker` and the one the identity provider holds differ | The next pass writes the identity provider again from the client |
-| After the PIN the person gets Keycloak's error page in the realm of the Organization | The person is not in `spec.owners` of the Organization. An invitation on the console's Team page writes that list; a person invited before it did is only on the page | Invite the person again on the Team page (the row takes the chosen role); the account follows within seconds |
+| After the PIN the person gets Keycloak's error page in the realm of the Organization | The person is not in `spec.owners` of the Organization. An invitation on the console's Team page writes that list; a person invited before it did is only on the page. Or the person has not accepted the invitation yet: the account comes with the first sign-in to the Organization's console | The Team page says which of the two it is (2.56). Invite the person again there where it says so; after the acceptance the account follows within seconds |
 | id_token has no `groups` claim → app authz fails | The application's client was registered without the scope `groups` | Correct the application's registration (`sso.openova.io/app-registration`); the realm has the scope |
 | The Organization is not Ready, reason `KeycloakGroupMembersFailed`, "has not proven that it owns the mailbox" with an address | An account of the `sovereign` realm carries the address of an owner, but the address was never verified. It may be another person's account, so it gets no access | A sovereign-admin opens the account in the realm `sovereign` and finds out whose it is. Give the account its own address back, or remove it; the owner then gets a new account and signs in with the code sent to the mailbox. Do not tick "Email verified" without proof that the account is the owner's. Until it is settled this owner has no account in the Organization's realm either; nobody else waits for it: other owners get their access and people who left lose theirs |
 | `RealmFailed` with "an account that an application of the Organization made already holds this address" | An application of the Organization registered a customer in the realm under the address of an owner. The controller switches that account off, removes its link to the Sovereign's sign-in (`sovereign-broker`) and ends its sessions, the offline ones too, so that the owner does not land in it and nothing of it opens anything. It does so at every pass, also when somebody else switched the account off. It neither takes the account over nor removes it. Its holder cannot sign in until the Organization acts; a customer who becomes an owner waits for the Organization in the same way | See "An account that holds an owner's address" below. The owner's account follows at the pass after it is settled |
@@ -2535,6 +2535,51 @@ kubectl -n org-services logs deploy/organizations -c move-organizations --tail=-
 
 **One of the two databases alone.** The old tables keep a sign that the move has ended, and a backup carries it. With the sign there, a start that finds the database of the Organizations without its marker, empty or another one, ends with the sentence in the table, with the value on or off. It never copies the old documents again, because they miss every change since the move. So carry the Organizations over to another instance first, with their marker (the table `organizations_moved`), and change the values afterwards. Old documents that were restored alone get the refusal and the sign back at the next start.
 
+### 2.56 An invitation to an Organization
+
+An owner or an administrator invites on the Team page of the Organization's console. The person, the role and the last day
+stand at once in the Organization's record (`spec.owners`, `invitedUntil`), which alone says how long an invitation counts.
+
+| What | How it is |
+|---|---|
+| How long | 14 days; the last day counts whole, in UTC. The Team page shows the day beside the person |
+| Accepting | The invited person signs in to the Organization's console with the invited address. The record loses `invitedUntil`, and only then the person gets the account, the groups and the applications |
+| After the last day | The sign-in is refused with `invitation-ended` and a sentence that says whom to ask. "Invite again" on the Team page gives a new last day. A person who was also added through `/api/v1/org/users` is a member without the invitation and still signs in |
+| Before the last day was written | An invitation made by a release before this one has no last day and counts until it is withdrawn. "Invite again" gives it none, because in the record it looks like a member: to give it a last day, withdraw it with "Remove" on the Team page, then invite |
+| How often | One address, five times an hour for one Organization; then the answer is 429 with `invited-too-often` and the minutes to wait. Withdrawing gives none back. The count is in the memory of the one `tenant` Pod, so a restart starts it anew |
+| One address | `orgname.PersonAddress` is the one rule for an address everywhere. Two spellings in capitals are one person; an address outside the rule is refused when the invitation is made |
+| Erasure of a person | `tenant` takes part in the erasure: the person leaves every team, and an open invitation for the address leaves the rows and the record. The person who owns an Organization stays, and the report says so, as it says that earlier versions in Git stay |
+| Logs | No log line names the invited address, the mail service's neither. Search by the id of the Organization |
+
+| Symptom | Cause | Do |
+|---|---|---|
+| The page says "The invitation cannot be accepted yet" | The row was written and the record did not take it, because the API or Git did not answer | "Invite again" |
+| The page says "The invitation is not accepted yet" without a day | The record could not be read, or the invitation is older than the last day | Open the page again; if the day stays away, withdraw the invitation with "Remove", then invite |
+| The sign-in answers that the invitation could not be accepted just now | The record could not be written at that moment; nothing was given | Sign in again; if it stays, read the log of `tenant` and of the API for the Organization's id |
+
+#### What each role may change
+
+| Person in the Organization's record | Reads | Changes |
+|---|---|---|
+| owner, admin | everything of the Organization | everything of the Organization; who belongs to it is theirs alone |
+| developer with `environments` | everything of the Organization | installs, upgrades and removes Applications in the named Environments, nothing else |
+| developer without `environments`, viewer, a person added through `/api/v1/org/users` | everything of the Organization | nothing. A preview, which changes nothing, is open to them |
+
+An owner or an administrator names the Environments on the Team page, when inviting a developer or by inviting the same
+person again. The record names them beside the role (`spec.owners[].environments`), and the API reads the record for each
+change, so a right that is taken away is gone with the next request. An invitation that names none leaves the Environments
+of a developer as they are; another role takes them away.
+
+| Answer | Meaning | Do |
+|---|---|---|
+| 403 `org-admin-required` | The role only reads, or the route is no Application route | An owner gives the role admin, or names an Environment for the developer |
+| 403 `outside-environment` | The Application, or one that a new Application would use, is in another Environment or is the platform's | An owner adds that Environment to the person |
+| 400 `environment-required` | The developer has several Environments and the install names none | Name one in the request |
+| 422 `invalid-environment` on an invitation | The Organization has no Environment of that name | Choose from the list on the Team page |
+
+An Environment that is deleted stays named in the record. It gives nothing while it is gone, and counts again when an
+Environment of the same name is made: take it off the person first if that is not wanted.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
@@ -2665,7 +2710,7 @@ properties:
     x-catalyst-agent-settable: true
 ```
 
-Set the key only where no template of the chart makes a name, a namespace, a host, a reference, a service account or a manifest of the value, and where the value decides nothing that a person of the Organization decides: the agent writes into it whatever the schema allows. The key counts for an Application once it runs a version whose schema has it. `x-catalyst-agent-settable: false` closes a count of instances to it. A property called `enabled` is closed to it everywhere, whatever the schema says. Each marked parameter is listed with its reason in `products/catalyst/bootstrap/api/internal/agentproject/parameters_test.go`.
+Set the key only where no template of the chart makes a name, a namespace, a host, a reference, a service account or a manifest of the value, and where the value decides nothing that a person of the Organization decides: the agent writes into it whatever the schema allows. The one exception is `bp-project-stage`, which exists to run a project's image: its `image`, by digest, and its `port` are marked. The key counts for an Application once it runs a version whose schema has it. `x-catalyst-agent-settable: false` closes a count of instances to it. A property called `enabled` is closed to it everywhere, whatever the schema says. Each marked parameter is listed with its reason in `products/catalyst/bootstrap/api/internal/agentproject/parameters_test.go`.
 
 Such an agent installs only a Blueprint that opens itself to it, and only while it is listed:
 
@@ -2675,7 +2720,9 @@ spec:
   agentInstallable: true
 ```
 
-Set the field only when every object of the chart lies in the release's own namespace and is called after the Application (its name, or its name and a hyphen first), and when the chart holds no Namespace, no cluster-wide role, no resource definition, no webhook, no Pod with access to its host, no `NodePort` or `LoadBalancer` Service and no route without a host. Flux gives a release every live object of a name it renders, and removes it with the release. The releases of an Application that carries the mark of a project set `disableTakeOwnership` and fail instead; that does not cover the objects of a chart's hooks, so the names stay the first condition. The proof is a test of the chart, `chart/tests/agent-installable.sh`, that runs `scripts/check-agent-installable.sh` with the values catalyst-api sets for an install; without it, with one Application per Organization, or with a public address that is not `{{.AppName}}.`, the tests of catalyst-api refuse the field. Write it into the Blueprint and into the catalog seed. It holds for the version the Blueprint in the cluster carries: the agent installs no other version that the catalog serves.
+Set the field only when every object of the chart lies in the release's own namespace and is called after the Application (its name, or its name and a hyphen first), and when the chart holds no Namespace, no cluster-wide role, no resource definition, no webhook, no Pod with access to its host, no `NodePort` or `LoadBalancer` Service and no route without a host. Flux gives a release every live object of a name it renders, and removes it with the release. The releases of an Application that carries the mark of a project set `disableTakeOwnership` and fail instead; that does not cover the objects of a chart's hooks, so the names stay the first condition. The proof is a test of the chart, `chart/tests/agent-installable.sh`, that runs `scripts/check-agent-installable.sh` with the values catalyst-api sets for an install; without it, with one Application per Organization, or with a public address that is not `{{.AppName}}.` (`{{.AppName}}-stage.` for `bp-project-stage`), the tests of catalyst-api refuse the field. Write it into the Blueprint and into the catalog seed. It holds for the version the Blueprint in the cluster carries: the agent installs no other version that the catalog serves. The field opens the install alone.
+
+`agentRemovable: true` makes the Applications of a Blueprint stagings: the agent that installed one also removes it, and the only images it can name for one are those of its Organization in the Sovereign's own registry (`<registry>/<Organization>/<path>@sha256:<digest>`). Set it only on a Blueprint whose chart stores nothing (no volume, database or secret) and gives its Pods the label `catalyst.openova.io/image-path: organization`, by which the admission policy `organization-image-path` holds them to the same images. The Blueprints that carry it are listed in `products/catalyst/bootstrap/api/internal/agentproject/image_test.go`.
 
 ### 3.4a A chart that renders a CNPG Cluster: `databaseClusters`
 
@@ -4252,7 +4299,7 @@ From here on, the Sovereign runs autonomously. Sovereign-admins use the Catalyst
 - Monitoring the Sovereign's own observability stack
 - Reviewing audit logs
 
-Everyday Application installs and configurations are done by `org-admins` and `org-developers` within their Organizations — see [`DOD.md`](DOD.md).
+Everyday Application installs and configurations are done by `org-admins` within their Organizations, and by `org-developers` within the Environments an owner gave them (§2.56) — see [`DOD.md`](DOD.md).
 
 ### 9.7 Multi-region topology
 

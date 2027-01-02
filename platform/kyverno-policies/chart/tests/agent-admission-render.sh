@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# agent-admission-render.sh - the two admission rules of the agent platform
-# render refusing, whatever the chart's values say (AIP-622).
+# agent-admission-render.sh - the admission rules of the agent platform render
+# refusing, whatever the chart's values say (AIP-622, AIP-633).
 #
 #   A1 with the default values, with the bootstrap window closed and with the
-#      installation's own registry, each of agent-destinations-own-organization
-#      and agent-worker-deployments-bounded renders once as a native policy with
+#      installation's own registry, each of agent-destinations-own-organization,
+#      agent-worker-deployments-bounded and organization-image-path renders once as a native policy with
 #      failurePolicy Fail and no selector, and once as its binding in Deny;
-#   A2 neither is also a policy of the engine: a rule has one source.
+#   A2 none is also a policy of the engine: a rule has one source.
 #
 # What the rules decide is evaluated by
 # core/cmd/cert-manager-dynadot-webhook/agentadmission.
@@ -28,7 +28,7 @@ judge() {
   shift
   "$HELM" template "$CHART" "$@" >"$TMP/all.yaml"
   yq -o=json -I=0 '.' "$TMP/all.yaml" | jq -s '[.[] | select(. != null)]' >"$TMP/all.json"
-  for name in agent-destinations-own-organization agent-worker-deployments-bounded; do
+  for name in agent-destinations-own-organization agent-worker-deployments-bounded organization-image-path; do
     got="$(jq -c --arg n "$name" '[.[] | select(.metadata.name == $n) |
       if .kind == "ValidatingAdmissionPolicy" then
         [.kind, .spec.failurePolicy, (.spec.matchConstraints | keys | join(","))]

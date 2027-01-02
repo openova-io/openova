@@ -51,6 +51,7 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /organizations/{id}/members", h.ListMembers)
 	mux.HandleFunc("POST /organizations/{id}/members", h.InviteMember)
 	mux.HandleFunc("DELETE /organizations/{id}/members/{userId}", h.RemoveMember)
+	mux.HandleFunc("GET /organizations/{id}/environments", h.ListEnvironments)
 
 	// Authenticated — day-2 app install/uninstall.
 	mux.HandleFunc("POST /organizations/{id}/apps", h.InstallApp)
@@ -77,7 +78,9 @@ func (h *Handler) Routes() http.Handler {
 	// old path keeps working (each emits a Deprecation/Sunset header). Removal
 	// is a checklist row on #3383.
 	mux.HandleFunc("GET /tenant/orgs/{id}/members", deprecatedAlias("/api/organizations/{id}/members", h.ListMembers))
-	mux.HandleFunc("POST /tenant/orgs/{id}/members", deprecatedAlias("/api/organizations/{id}/members", h.InviteMember))
+	// The alias of the invitation had no caller left; it is retired in exchange for
+	// the list of the Environments above (ACC-671): the storefront back end keeps
+	// its number of routes.
 	mux.HandleFunc("DELETE /tenant/orgs/{id}/members/{userId}", deprecatedAlias("/api/organizations/{id}/members/{userId}", h.RemoveMember))
 	mux.HandleFunc("POST /tenant/orgs/{id}/apps", deprecatedAlias("/api/organizations/{id}/apps", h.InstallApp))
 	// Asked by billing with the customer's own token before it debits a change of

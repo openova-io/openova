@@ -272,11 +272,11 @@ func (h *Handler) HandleCreateOrgUser(w http.ResponseWriter, r *http.Request) {
 	if !decodeMutationBody(w, r, &body) {
 		return
 	}
-	email := strings.TrimSpace(body.Email)
-	if email == "" {
+	if strings.TrimSpace(body.Email) == "" {
 		writeBadRequest(w, "email-required", "email is required")
 		return
 	}
+	email, _ := orgname.PersonAddress(body.Email)
 	if refusal := orgname.CheckAddress(email); refusal != "" {
 		writeBadRequest(w, "email-invalid", refusal)
 		return
@@ -303,7 +303,7 @@ func (h *Handler) HandleCreateOrgUser(w http.ResponseWriter, r *http.Request) {
 		h.log.Warn("org-users: hook failed (partial state persisted)",
 			"uuid", orgUserUUID,
 			"tenant", tenant.TenantID,
-			"err", err,
+			"err", orgname.RedactedError(err),
 		)
 		// Hook errors are surfaced via the steps[] field in the response
 		// body, NOT as a 5xx — the SPA wants to render the partial state.

@@ -1874,7 +1874,7 @@ func (r *Reconciler) ownerGrantsCondition(ctx context.Context, org *orgapi.Organ
 	// as in the grant catalyst-api commits.
 	var names []string
 	owners := map[string]orgapi.OrganizationOwner{}
-	for _, o := range org.Spec.Owners {
+	for _, o := range org.Spec.People() {
 		name := ownerGrantName(slug, o.Email)
 		if _, seen := owners[name]; !seen {
 			names = append(names, name)

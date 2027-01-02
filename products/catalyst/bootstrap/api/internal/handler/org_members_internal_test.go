@@ -18,6 +18,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/shared/orgmembers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
 )
 
@@ -28,6 +29,7 @@ func (f *intakeFixture) member(t *testing.T, path, bearer string, change orgmemb
 	r := chi.NewRouter()
 	r.Post(orgmembers.RecordSetPattern, f.rt.HandleSetMember)
 	r.Post(orgmembers.RecordRemovePattern, f.rt.HandleRemoveMember)
+	r.Post(orgmembers.RecordAcceptPattern, f.rt.HandleAcceptMember)
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(intakeJSON(t, change)))
 	if bearer != "" {
 		req.Header.Set("Authorization", bearer)
@@ -118,6 +120,68 @@ func TestInternalOrgMembers_AnInvitationReachesTheRecordAndARemovalLeavesIt(t *t
 		}
 		if got := f.roleInRecord(t, "zeta", email); got != "viewer" {
 			t.Fatalf("%s is recorded as %q, want viewer", email, got)
+		}
+	}
+}
+
+// TestInternalOrgMembers_TheEnvironmentsOfADeveloper: the list that the Team
+// page offers, and what the record takes of it over the same routes.
+func TestInternalOrgMembers_TheEnvironmentsOfADeveloper(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.controllerRan(t, "zeta")
+	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-1", "m")), false); code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, ans)
+	}
+	installTokenReviewReactor(t, f.core, orgintake.OrganizationsServiceAccount, orgintake.Audience)
+	for name, org := range map[string]string{"zeta-prod": "zeta", "zeta-dev": "zeta", "beta-prod": "beta"} {
+		f.org.Put(intent.OfferRepo, intent.EnvironmentPath(orgSimFQDN, name), []byte("apiVersion: "+intent.EnvironmentAPIVersion+
+			"\nkind: Environment\nmetadata:\n  name: "+name+"\nspec:\n  organizationRef: "+org+"\n"))
+	}
+	r := chi.NewRouter()
+	r.Get(orgmembers.RecordEnvironmentsPattern, f.rt.HandleListEnvironments)
+	r.Get(orgmembers.RecordSetPattern, f.rt.HandleListMembers)
+	read := func(path, bearer string, into any) int {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", bearer)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if err := json.Unmarshal(rec.Body.Bytes(), into); err != nil {
+			t.Fatalf("%s: %q", path, rec.Body)
+		}
+		return rec.Code
+	}
+	var offered orgmembers.OrganizationEnvironments
+	if code := read(orgmembers.RecordEnvironments("zeta", "tenant-zeta"), organizationsBearer, &offered); code != http.StatusOK || !reflect.DeepEqual(offered.Environments, []string{"zeta-dev", "zeta-prod"}) {
+		t.Fatalf("the Environments: %d %v", code, offered)
+	}
+	if code := read(orgmembers.RecordEnvironments("zeta", "tenant-other"), organizationsBearer, &map[string]any{}); code != http.StatusConflict {
+		t.Fatalf("with the id of another Organization: %d", code)
+	}
+	const dev = "dev@example.test"
+	change := orgmembers.RecordChange{TenantID: "tenant-zeta", Email: dev, Role: orgmembers.RoleMember, Environments: &offered.Environments}
+	if code, ans := f.member(t, orgmembers.RecordSet("zeta"), organizationsBearer, change); code != http.StatusOK && code != http.StatusAccepted {
+		t.Fatalf("set: %d %v", code, ans)
+	}
+	var people orgmembers.RecordPeople
+	read(orgmembers.RecordRead("zeta", "tenant-zeta"), organizationsBearer, &people)
+	if p := people.People[len(people.People)-1]; p.Email != dev || !reflect.DeepEqual(p.Environments, offered.Environments) {
+		t.Fatalf("the record answers %+v, want the Environments %v", people, offered.Environments)
+	}
+	n := f.orgCommits()
+	for name, c := range map[string]struct {
+		path  string
+		role  string
+		names []string
+		code  string
+	}{
+		"one of nobody":  {orgmembers.RecordSet("zeta"), orgmembers.RoleMember, []string{"beta-prod"}, "invalid-environment"},
+		"an admin's":     {orgmembers.RecordSet("zeta"), orgmembers.RoleAdmin, offered.Environments, "invalid-environment"},
+		"with a removal": {orgmembers.RecordRemove("zeta"), "", offered.Environments, "invalid-role"},
+	} {
+		code, ans := f.member(t, c.path, organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: dev, Role: c.role, Environments: &c.names})
+		if code != http.StatusUnprocessableEntity || ans["error"] != c.code || f.orgCommits() != n {
+			t.Errorf("%s: %d %v; want 422 %s and no commit", name, code, ans, c.code)
 		}
 	}
 }

@@ -77,6 +77,11 @@ func legacyType(subject string) string {
 	return strings.TrimPrefix(subject, canonicalPrefix)
 }
 
+// Encode returns the message of an event that a service without an outbox sends
+// itself, in the envelope of its subject. Such a service repeats the work, under
+// the same e.ID, until the bus has taken the message.
+func Encode(e Event, source string) ([]byte, error) { return encode(e, source) }
+
 // encode returns the message of a row, sent by source.
 func encode(e Event, source string) ([]byte, error) {
 	switch forms[e.Subject] {

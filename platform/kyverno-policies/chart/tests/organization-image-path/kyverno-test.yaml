@@ -1,0 +1,62 @@
+# Suite of the native admission policy organization-image-path
+# (templates/organization-image-path-admission.yaml, AIP-633): a Pod with the
+# label of a staging runs only images on the path of its Organization in the
+# Sovereign's own registry, in every kind of container.
+#
+# policy.yaml is the render with imageVerification.localRegistryHost set to
+# registry.example.test; tests/organization-image-path-current.sh holds the two
+# equal. The command-line tool sends creations only: updates, a registry with a
+# port and no registry at all are judged by the Go suite
+# core/cmd/cert-manager-dynadot-webhook/agentadmission.
+# Run: kyverno test platform/kyverno-policies/chart/tests/organization-image-path
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: organization-image-path-test
+policies:
+  - policy.yaml
+resources:
+  - resources.yaml
+variables: values.yaml
+results:
+  - policy: organization-image-path
+    isValidatingAdmissionPolicy: true
+    kind: Pod
+    resources:
+      - acme/own
+      - acme/own-tag-and-digest
+      - acme/own-deeper
+    result: pass
+  - policy: organization-image-path
+    isValidatingAdmissionPolicy: true
+    kind: Pod
+    resources:
+      - acme/public-registry
+      - acme/unknown-registry
+      - acme/unknown-registry-proxy-path
+      - acme/unknown-registry-own-path
+      - acme/no-registry
+      - acme/proxy-path
+      - acme/another-organization
+      - acme/begins-alike
+      - acme/organization-second
+      - acme/a-port
+      - acme/dot-after-the-host
+      - acme/host-in-capitals
+      - acme/path-in-capitals
+      - acme/at-in-the-path
+      - acme/step-up
+      - acme/tag-alone
+      - acme/second-container
+      - acme/init-container
+      - acme/ephemeral-container
+      - app-prod/no-organization
+      - globex/own-elsewhere
+      - nvidia/platform-project
+    result: fail
+  - policy: organization-image-path
+    isValidatingAdmissionPolicy: true
+    kind: Pod
+    resources:
+      - acme/no-staging
+    result: skip

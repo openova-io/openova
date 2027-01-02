@@ -26,20 +26,43 @@
  *   - loading   — true on first fetch (treat as NOT-yet-known; callers that
  *                 must fail safe should render the scoped/minimal view while
  *                 loading rather than flashing the admin nav).
+ *   - applications — where the person may install, change and remove
+ *                 Applications (ACC-671). Absent where no Organization's record
+ *                 decides; mayChange reads it.
  */
 
 import { useQuery } from '@tanstack/react-query'
 import { API_BASE } from '@/shared/config/urls'
 
+/** Everywhere in the Organization, or in the named Environments alone. */
+export interface ApplicationsRight {
+  all: boolean
+  environments: string[]
+}
+
 interface WhoamiScopeResponse {
   orgScoped?: boolean
   org?: string
+  applications?: ApplicationsRight
 }
 
 export interface ConsoleScope {
   orgScoped: boolean
   org: string | null
   loading: boolean
+  applications?: ApplicationsRight
+}
+
+/**
+ * mayChange says whether to offer the person a button that changes an
+ * Application of this Environment, or with no Environment named, one that
+ * installs into any. The API decides; the console only offers nothing that it
+ * would refuse. Until the session is known nothing is offered.
+ */
+export function mayChange({ loading, applications }: Pick<ConsoleScope, 'loading' | 'applications'>, environment?: string): boolean {
+  if (loading) return false
+  if (!applications || applications.all) return true
+  return environment === undefined ? applications.environments.length > 0 : applications.environments.includes(environment)
 }
 
 const CONSOLE_SCOPE_QUERY_KEY = ['catalyst', 'console-scope', 'whoami'] as const
@@ -69,5 +92,6 @@ export function useConsoleScope(): ConsoleScope {
     orgScoped: data?.orgScoped === true,
     org: data?.org ?? null,
     loading: q.isLoading,
+    applications: data?.applications,
   }
 }

@@ -21,11 +21,16 @@ import { INITIAL_WIZARD_STATE } from '@/entities/deployment/model'
 
 const DEP = 'd0123456789abcde'
 
-const scope = vi.hoisted(() => ({ orgScoped: true, loading: false }))
+const scope = vi.hoisted(() => ({
+  orgScoped: true,
+  loading: false,
+  applications: undefined as { all: boolean; environments: string[] } | undefined,
+}))
 const asked = vi.hoisted(() => ({ urls: [] as string[], posture: [] as string[] }))
 
-vi.mock('@/shared/lib/useConsoleScope', () => ({
-  useConsoleScope: () => ({ orgScoped: scope.orgScoped, org: scope.orgScoped ? 'acme' : null, loading: scope.loading }),
+vi.mock('@/shared/lib/useConsoleScope', async (original) => ({
+  ...(await original<typeof import('@/shared/lib/useConsoleScope')>()),
+  useConsoleScope: () => ({ ...scope, org: scope.orgScoped ? 'acme' : null }),
 }))
 vi.mock('./PortalShell', () => ({ PortalShell: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }))
 vi.mock('@/widgets/topology/PlacementEditor', () => ({ PlacementEditor: () => <div /> }))
@@ -37,7 +42,7 @@ vi.mock('./AppDetail/ComplianceTab', () => ({
   },
 }))
 
-const APP = { name: 'blog', namespace: 'acme', uid: 'uid-blog', blueprint: 'bp-wordpress', targetNamespace: 'acme', phase: 'Ready', conditions: [] }
+const APP = { name: 'blog', namespace: 'acme', uid: 'uid-blog', blueprint: 'bp-wordpress', targetNamespace: 'acme', environmentRef: 'acme-dev', phase: 'Ready', conditions: [] }
 
 vi.mock('@/shared/lib/authedFetch', () => ({
   authedFetch: async (input: RequestInfo | URL) => {
@@ -88,6 +93,7 @@ afterEach(() => {
   cleanup()
   scope.orgScoped = true
   scope.loading = false
+  scope.applications = undefined
   vi.unstubAllGlobals()
 })
 
@@ -131,5 +137,37 @@ describe('the tabs of an application in the console of an Organization', () => {
     const names = tabNames().join(' | ')
     for (const name of ['Resources', 'Logs', 'Endpoints', 'Members', 'Compliance']) expect(names).toContain(name)
     expect(new Set(asked.posture)).toEqual(new Set([DEP]))
+  })
+})
+
+describe('the buttons that change an application (ACC-671)', () => {
+  const BUTTONS = {
+    settings: ['settings-tab-upgrade-btn', 'settings-tab-uninstall-btn'],
+    topology: ['topology-tab-edit-placement'],
+  }
+  const PANEL = { settings: 'app-tab-settings-panel-content', topology: 'topology-tab-placement-panel' }
+
+  it.each([
+    ['a reader', { all: false, environments: [] }, false],
+    ['a developer of another Environment', { all: false, environments: ['acme-prod'] }, false],
+    ['a developer of this Environment', { all: false, environments: ['acme-dev'] }, true],
+    ['an owner', { all: true, environments: [] }, true],
+  ])('%s', async (_, applications, offered) => {
+    scope.applications = applications
+    for (const tab of ['settings', 'topology'] as const) {
+      renderAt(tab)
+      await screen.findByTestId(PANEL[tab])
+      for (const button of BUTTONS[tab]) {
+        if (offered) expect(await screen.findByTestId(button)).toBeTruthy()
+        else expect(screen.queryByTestId(button)).toBeNull()
+      }
+      if (!offered) {
+        // The application itself is there: its version, or its placement.
+        await vi.waitFor(() => expect(asked.urls.some((u) => /\/applications\/blog(\?|$)/.test(u))).toBe(true))
+        expect(screen.queryByTestId('install-form-submit-btn')).toBeNull()
+        expect(screen.queryByText(/uninstall|edit placement|^save$/i)).toBeNull()
+      }
+      cleanup()
+    }
   })
 })

@@ -73,7 +73,9 @@ func TestTheServiceOverTheTables(t *testing.T) {
 	}
 	recorded := 0
 	record := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		recorded++
+		if r.Method != http.MethodGet {
+			recorded++
+		}
 		if err := free(r.Context(), db); err != nil {
 			t.Errorf("the record of a team change is written while the Organization is held: %v", err)
 		}
@@ -194,8 +196,8 @@ func TestTheServiceOverTheTables(t *testing.T) {
 	if got := team(); len(got) != 2 || got[0] != "invited invited@one.example admin" {
 		t.Errorf("after the sign-in the team is %q", got)
 	}
-	if recorded != 2 {
-		t.Errorf("the record took %d changes, want the 2 invitations", recorded)
+	if recorded != 3 {
+		t.Errorf("the record took %d changes, want the 2 invitations and the one acceptance", recorded)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)

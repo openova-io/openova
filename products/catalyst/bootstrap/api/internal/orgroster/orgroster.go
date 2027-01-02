@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,6 +20,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
+
+	"github.com/openova-io/openova/core/services/shared/orgmembers"
+	"github.com/openova-io/openova/core/services/shared/orgname"
 )
 
 // ErrNotFound: no Organization object has the name asked for.
@@ -61,6 +65,12 @@ func InCluster() (dynamic.Interface, error) {
 type Person struct {
 	Email string `json:"email"`
 	Role  string `json:"role"`
+	// InvitedUntil is the last day of an invitation the person has not accepted
+	// yet (orgmembers.Ended), "" for a person who is in.
+	InvitedUntil string `json:"invitedUntil,omitempty"`
+	// Environments are the names of the Environments in which a person with the
+	// role developer changes Applications.
+	Environments []string `json:"environments,omitempty"`
 }
 
 // People returns the persons spec.owners of the Organization org lists. Its
@@ -77,27 +87,60 @@ func People(ctx context.Context, dyn dynamic.Interface, org string) ([]Person, e
 	if err != nil {
 		return nil, fmt.Errorf("spec.owners of Organization %s: %v", org, err)
 	}
+	return PeopleOf(owners), nil
+}
+
+// PeopleOf reads the entries of spec.owners. An entry without an address is
+// nobody.
+func PeopleOf(owners []any) []Person {
 	people := make([]Person, 0, len(owners))
 	for _, o := range owners {
 		entry, _ := o.(map[string]any)
 		e, _ := entry["email"].(string)
 		role, _ := entry["role"].(string)
+		until, _ := entry[InvitedUntilField].(string)
 		if e = strings.TrimSpace(e); e != "" {
-			people = append(people, Person{Email: e, Role: strings.ToLower(strings.TrimSpace(role))})
+			people = append(people, Person{Email: e, Role: strings.ToLower(strings.TrimSpace(role)), InvitedUntil: until, Environments: environmentsOf(entry)})
 		}
 	}
-	return people, nil
+	return people
 }
 
-// RoleOf is the role of the first entry with this email, or "".
-func RoleOf(people []Person, email string) string {
-	email = strings.TrimSpace(email)
-	for _, p := range people {
-		if strings.EqualFold(p.Email, email) {
-			return p.Role
+// The fields of an entry of spec.owners for Person.InvitedUntil and
+// Person.Environments.
+const (
+	InvitedUntilField = "invitedUntil"
+	EnvironmentsField = "environments"
+)
+
+func environmentsOf(entry map[string]any) (names []string) {
+	list, _ := entry[EnvironmentsField].([]any)
+	for _, n := range list {
+		if name, _ := n.(string); name != "" {
+			names = append(names, name)
 		}
 	}
-	return ""
+	return names
+}
+
+// Find returns the first entry with this address (orgname.SamePerson).
+func Find(people []Person, email string) (Person, bool) {
+	for _, p := range people {
+		if strings.TrimSpace(email) != "" && orgname.SamePerson(p.Email, email) {
+			return p, true
+		}
+	}
+	return Person{}, false
+}
+
+// RoleOf is the role of the first entry with this email, or "". An invitation
+// that has ended gives none.
+func RoleOf(people []Person, email string) string {
+	p, _ := Find(people, email)
+	if orgmembers.Ended(p.InvitedUntil, time.Now()) {
+		return ""
+	}
+	return p.Role
 }
 
 // RoleIn returns the role the person with email holds in the Organization org:

@@ -193,7 +193,7 @@ func NewLiveOrganizationRealms(sovereign *LiveKeycloak, clientID, secretFile, pu
 func realmMembers(org *orgapi.Organization) []RealmMember {
 	var out []RealmMember
 	at := map[string]int{}
-	for _, o := range org.Spec.Owners {
+	for _, o := range org.Spec.People() {
 		email := strings.ToLower(strings.TrimSpace(o.Email))
 		if email == "" {
 			continue
