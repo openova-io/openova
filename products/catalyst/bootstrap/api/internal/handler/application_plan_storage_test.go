@@ -27,7 +27,7 @@ func planHasLeft(t *testing.T, client dynamic.Interface) {
 		"status": map[string]any{"used": map[string]any{"requests.storage": "59Gi"}},
 	}}
 	if _, err := client.Resource(blueprintCRGVR()).Get(context.Background(), "bp-wordpress-tenant", metav1.GetOptions{}); apierrors.IsNotFound(err) {
-		if _, err := client.Resource(blueprintCRGVR()).Create(context.Background(), refTestBlueprint("bp-wordpress-tenant"), metav1.CreateOptions{}); err != nil {
+		if _, err := client.Resource(blueprintCRGVR()).Create(context.Background(), refTestBlueprintAt("1.2.3", "bp-wordpress-tenant"), metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}

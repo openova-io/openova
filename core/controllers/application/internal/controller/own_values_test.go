@@ -33,7 +33,8 @@ func ownValueWorld(t *testing.T, p renderPath, params map[string]interface{}) (*
 	bp := p.bp()
 	_ = unstructured.SetNestedField(bp.Object, validate.VisibilityListed, "spec", "visibility")
 	_ = unstructured.SetNestedMap(bp.Object, map[string]interface{}{"type": "object", "properties": map[string]interface{}{
-		"openova": map[string]interface{}{"type": "object"}, "global": map[string]interface{}{"type": "object"},
+		"openova": map[string]interface{}{"type": "object", "additionalProperties": true},
+		"global":  map[string]interface{}{"type": "object", "additionalProperties": true},
 	}}, "spec", "configSchema")
 	app := makeApp("acme", "site", "acme-prod", "bp-db", "1.0.0", p.mode, p.regions, params)
 	fg := newFakeGitea()

@@ -72,6 +72,8 @@ func PlatformParameters(blueprint string, blueprintSpec map[string]interface{}) 
 			}
 			cur = next
 		}
+		// The whole value is the platform's, an object or a list.
+		cur["additionalProperties"], cur["items"] = true, true
 	}
 	put("bindings")
 	contexts, _ := blueprintSpec["contextSchema"].(map[string]interface{})

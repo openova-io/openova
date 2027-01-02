@@ -64,6 +64,67 @@ spec:
   configSchema:
     type: object
     properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      gateway:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          host:
+            type: string
+      sso:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          sovereignFqdn:
+            type: string
+          mountedCopy:
+            type: boolean
+          skipExternalSecret:
+            type: boolean
+      database:
+        type: object
+        properties:
+          staticLogin:
+            type: boolean
+          topology:
+            type: object
+            properties:
+              crossRegion:
+                type: boolean
+              primaryRegion:
+                type: string
+              replicaRegion:
+                type: string
+      grafana:
+        type: object
+        properties:
+          envFromSecrets:
+            type: array
+            items:
+              type: object
+              properties:
+                name:
+                  type: string
+                optional:
+                  type: boolean
       adminUser:
         type: string
         default: admin

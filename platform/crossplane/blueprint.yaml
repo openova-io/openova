@@ -11,6 +11,9 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   manifests:
     chart: bp-crossplane
   topology:

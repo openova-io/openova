@@ -16,6 +16,125 @@ spec:
   owner:
     team: platform
     contact: platform@openova.io
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      runner:
+        type: object
+        properties:
+          name:
+            type: string
+          capacity:
+            type: integer
+          shutdownMinutes:
+            type: integer
+          requests:
+            type: object
+            properties:
+              cpuMillis:
+                type: integer
+              memoryMiB:
+                type: integer
+              ephemeralStorageMiB:
+                type: integer
+          limits:
+            type: object
+            properties:
+              cpuMillis:
+                type: integer
+              memoryMiB:
+                type: integer
+              ephemeralStorageMiB:
+                type: integer
+          storage:
+            type: object
+            properties:
+              sizeGiB:
+                type: integer
+              className:
+                type: string
+      gitea:
+        type: object
+        properties:
+          instanceURL:
+            type: string
+          publicHost:
+            type: string
+      registration:
+        type: object
+        properties:
+          name:
+            type: string
+          epoch:
+            type: integer
+      openbao:
+        type: object
+        properties:
+          address:
+            type: string
+      jobs:
+        type: object
+        properties:
+          label:
+            type: string
+          timeoutMinutes:
+            type: integer
+          nodePool:
+            type: string
+          requests:
+            type: object
+            properties:
+              cpuMillis:
+                type: integer
+              memoryMiB:
+                type: integer
+              ephemeralStorageMiB:
+                type: integer
+          limits:
+            type: object
+            properties:
+              cpuMillis:
+                type: integer
+              memoryMiB:
+                type: integer
+              ephemeralStorageMiB:
+                type: integer
+          services:
+            type: object
+            properties:
+              countedPerJob:
+                type: integer
+              requests:
+                type: object
+                properties:
+                  cpuMillis:
+                    type: integer
+                  memoryMiB:
+                    type: integer
+                  ephemeralStorageMiB:
+                    type: integer
+              limits:
+                type: object
+                properties:
+                  cpuMillis:
+                    type: integer
+                  memoryMiB:
+                    type: integer
+                  ephemeralStorageMiB:
+                    type: integer
+      quota:
+        type: object
+        properties:
+          podsAboveCapacity:
+            type: integer
+      network:
+        type: object
+        properties:
+          jobHosts:
+            type: array
+            items:
+              type: string
   placementSchema:
     modes: [single-region]
     default: single-region          # beside the Gitea it takes its jobs from

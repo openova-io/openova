@@ -130,7 +130,7 @@ func TestInstallDoorsStateTheMailDomain(t *testing.T) {
 	wantMode("create instance", dyn)
 
 	h = NewWithPDM(silentLogger(), &fakePDM{})
-	factory, client := fakeApplicationDynamicFactory(refTestBlueprint("bp-stalwart-tenant"))
+	factory, client := fakeApplicationDynamicFactory(refTestBlueprintAt("1.2.3", "bp-stalwart-tenant"))
 	h.dynamicFactory = factory
 	h.orgTenantDeps.OTECHFQDN = "cloud.example.test"
 	h.tenants = orgRegistry(t, console, "acme")

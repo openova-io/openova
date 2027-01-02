@@ -33,6 +33,9 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region

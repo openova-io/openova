@@ -26,6 +26,24 @@ spec:
   configSchema:
     type: object
     properties:
+      global:
+        type: object
+        properties:
+          imageRegistry:
+            type: string
+      idc:
+        type: boolean
+      cloud:
+        type: string
+      authUrl:
+        type: string
+      clusterName:
+        type: string
+      volumeSnapshotClass:
+        type: object
+        properties:
+          enabled:
+            type: boolean
       enabled:
         type: boolean
         default: false
