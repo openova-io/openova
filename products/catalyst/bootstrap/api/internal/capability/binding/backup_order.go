@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/core/controllers/pkg/orgruntime"
@@ -71,6 +74,9 @@ func PlanOrder(ctx context.Context, client dynamic.Interface, d intent.Deps, idx
 //   - app holds the binding of the entry already (the caller sent it);
 //   - app's own values name a bucket for the backup (spec.parameters.backup.objectStore.bucket): its archive stays
 //     where it is;
+//   - the entry is a part of the replicated bucket and the standing release of the bucket in the cluster is too old to
+//     know one (knowsParts), which the log says: it would make an empty bucket of the Application's own, and the
+//     Application would leave the objects it has. The Application's next update orders the key;
 //   - the entry is optional and the Sovereign offers no object storage for it, which the log says.
 //
 // A shared instance that is too old to write the binding of a backup (keepsBackups) would stop the Application, so
@@ -82,6 +88,18 @@ func planEntry(ctx context.Context, client dynamic.Interface, d intent.Deps, idx
 	}
 	if req.BackupOf != "" && ownBackup(app) {
 		return nil, nil
+	}
+	if req.Replicated {
+		known, err := knowsParts(ctx, client)
+		if err != nil {
+			return nil, &Refusal{Status: http.StatusServiceUnavailable, Code: "object-store-not-read",
+				Message: fmt.Sprintf("the release of %s cannot be read: %v; nothing is written; repeat the call", inClusterBucket, err)}
+		}
+		if !known {
+			slog.Warn("the object store's release is too old to give an Application a key of its own part of the replicated bucket; the Application's next update after that release's update orders it",
+				"alias", req.Alias, "organization", app.GetNamespace(), "application", app.GetName())
+			return nil, nil
+		}
 	}
 	blueprint, _, _ := unstructured.NestedString(app.Object, "spec", "blueprintRef", "name")
 	sel := instances.BackingSelection{Capability: req.Capability, Alias: req.Alias}
@@ -137,6 +155,22 @@ func planEntry(ctx context.Context, client dynamic.Interface, d intent.Deps, idx
 // inClusterBucket is the implementation whose chart comes with every release of the kit, so it is never older than
 // the catalogue.
 const inClusterBucket = orgruntime.ObjectStore
+
+var helmReleases = schema.GroupVersionResource{Group: "helm.toolkit.fluxcd.io", Version: "v2", Resource: "helmreleases"}
+
+// knowsParts reports whether the kit's release of the bucket in the cluster is at a chart that knows a part of the
+// replicated bucket; one that does not stand knows none.
+func knowsParts(ctx context.Context, client dynamic.Interface) (bool, error) {
+	hr, err := client.Resource(helmReleases).Namespace(orgruntime.KitNamespace).Get(ctx, inClusterBucket, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	version, _, _ := unstructured.NestedString(hr.Object, "spec", "chart", "spec", "version")
+	return capability.KeepsReplicatedParts(version), nil
+}
 
 // writesNoBackups reports whether the standing shared instance of p is too old for the binding of a backup; one
 // that does not stand yet is written at the version of the catalogue.

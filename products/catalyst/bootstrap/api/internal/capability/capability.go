@@ -88,6 +88,10 @@ var lastWithoutAccounts = []int{0, 2, 55}
 // database's backup. Its shared instance is written once and stays on its version until somebody updates it.
 var lastWithoutBackups = []int{0, 1, 1}
 
+// lastWithoutParts is the last released chart of bp-object-bucket that does not know replicated: it reads such an
+// entry as a bucket of the consumer's own.
+var lastWithoutParts = []int{0, 1, 4}
+
 // KeepsAccountBindings reports whether bp-postgres at this version keeps a binding for one service
 // account. A version it cannot read does not.
 func KeepsAccountBindings(version string) bool { return releasedAfter(version, lastWithoutAccounts) }
@@ -95,6 +99,10 @@ func KeepsAccountBindings(version string) bool { return releasedAfter(version, l
 // KeepsBackupBindings reports whether bp-object-bucket-managed at this version writes the binding of a
 // database's backup. A version it cannot read does not.
 func KeepsBackupBindings(version string) bool { return releasedAfter(version, lastWithoutBackups) }
+
+// KeepsReplicatedParts reports whether bp-object-bucket at this version gives a consumer the key of its own part of
+// the replicated bucket. A version it cannot read does not.
+func KeepsReplicatedParts(version string) bool { return releasedAfter(version, lastWithoutParts) }
 
 // releasedAfter reports whether version, a chart's x.y.z, is later than last; one it cannot read is not.
 func releasedAfter(version string, last []int) bool {

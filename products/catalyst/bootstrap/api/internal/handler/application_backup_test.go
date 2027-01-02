@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -157,6 +158,7 @@ func TestTheKeyOfAReplicatedPartIsOrdered(t *testing.T) {
 	if _, err := client.Resource(blueprintCRGVR()).Create(context.Background(), providerBlueprintCR("bp-object-bucket-managed", "cloud-native"), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	standAt(t, client, "0.1.5")
 	prefersTheCloud := capabilityapi.PolicyObject(sharedSimFQDN, []capabilityapi.Choice{{Name: "object-storage",
 		Offered: []string{"bp-object-bucket", "bp-object-bucket-managed"}, Default: "bp-object-bucket-managed", OrganizationChoice: "allowed"}})
 	prefersTheCloud.SetName("sovereign-self")
@@ -206,6 +208,59 @@ func TestTheKeyOfAReplicatedPartIsOrdered(t *testing.T) {
 	}
 }
 
+// standAt puts the kit's release of the bucket in the cluster at version.
+func standAt(t *testing.T, client *dynamicfake.FakeDynamicClient, version string) {
+	t.Helper()
+	hr := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+		"metadata": map[string]interface{}{"name": "bp-object-bucket", "namespace": "flux-system"},
+		"spec":     map[string]interface{}{"chart": map[string]interface{}{"spec": map[string]interface{}{"version": version}}}}}
+	hrs := client.Resource(helmReleaseGVR).Namespace("flux-system")
+	_, err := hrs.Update(context.Background(), hr, metav1.UpdateOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = hrs.Create(context.Background(), hr, metav1.CreateOptions{})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A release of the bucket that does not know a part would make an empty bucket in its place. Until it is updated an
+// Application keeps the store it has: the key is ordered by its first update after that.
+func TestTheKeyOfAReplicatedPartWaitsForTheRelease(t *testing.T) {
+	h, client, sim, base := backupFixture(t, true, map[string]interface{}{
+		"capability": "object-storage", "contract": "v1", "alias": "media", "replicated": true, "optional": true})
+	media := func(name string) map[string]interface{} {
+		b, _, _ := unstructured.NestedMap(sim.fileOf(t, "acme", name).Object, "spec", "parameters", "bindings", "media")
+		return b
+	}
+	update := func(replicas int) {
+		t.Helper()
+		rec := intentRequest(h, http.MethodPut, base+"/wp-prod?namespace=acme",
+			applicationUpdateRequest{Parameters: map[string]interface{}{"domain": "shop.acme.com", "replicas": replicas}}, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("update: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	standAt(t, client, "0.1.4")
+	if rec := intentRequest(h, http.MethodPost, base, installNamed("shop", nil), nil); rec.Code != http.StatusCreated {
+		t.Fatalf("install: %d %s", rec.Code, rec.Body.String())
+	}
+	update(2)
+	for _, name := range []string{"shop", "wp-prod"} {
+		if b := media(name); b != nil {
+			t.Fatalf("%s: a key was ordered of a release that knows no part: %v", name, b)
+		}
+		if orderedBackup(t, sim, name)["backupOf"] != "shop-db" {
+			t.Fatalf("%s: the backup does not wait for it", name)
+		}
+	}
+	standAt(t, client, "0.1.5")
+	update(3)
+	if entry, _ := media("wp-prod")["context"].(map[string]interface{}); entry["replicated"] != true {
+		t.Fatalf("the first update after the release's own orders %v", media("wp-prod"))
+	}
+}
+
 // Only the store in the cluster has the bucket the regions copy. Where the cloud's buckets alone are offered, the
 // Application is installed without the key, and no bucket of the cloud takes its place.
 func TestTheKeyOfAReplicatedPartIsNeverTheClouds(t *testing.T) {
@@ -219,6 +274,7 @@ func TestTheKeyOfAReplicatedPartIsNeverTheClouds(t *testing.T) {
 	if _, err := client.Resource(blueprintCRGVR()).Create(context.Background(), providerBlueprintCR("bp-object-bucket-managed", "cloud-native"), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	standAt(t, client, "0.1.5")
 	if rec := intentRequest(h, http.MethodPost, base, installNamed("shop", nil), nil); rec.Code != http.StatusCreated {
 		t.Fatalf("install: %d %s", rec.Code, rec.Body.String())
 	}
