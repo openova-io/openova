@@ -519,8 +519,11 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 	w.envs = append(w.envs, env)
 	leak := []byte("Error: the call failed with " + bucketKey["secret-key"] + " and " + baoTokenFix)
 	// A plan sees the variables: its failures also print the own key and the
-	// DNS key the variables hold.
-	planLeak := []byte(string(leak) + ", " + ownKeyFix["secret_key"] + " and " + dynadotFix)
+	// DNS key, where the variables hold it.
+	planLeak := []byte(string(leak) + ", " + ownKeyFix["secret_key"])
+	if given, _ := os.ReadFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json")); bytes.Contains(given, []byte(dynadotFix)) { // #nosec G304 -- the variables the run wrote
+		planLeak = append(planLeak, " and "+dynadotFix...)
+	}
 	switch {
 	case args[0] == "init" && strings.HasPrefix(args[len(args)-1], "-from-module="):
 		// The pack's repository is private: git fetches it only with the

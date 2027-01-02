@@ -20,6 +20,11 @@ import (
 // decides stays out of the list an installer reads. A name that no value set of
 // the kit sets any more is red here.
 var kitOnly = map[string][]string{
+	"bp-capability-images": {"fill", "pullSecret"},
+	"bp-cluster-autoscaler-hcloud": {
+		"clusterAutoscalerHcloud.workerCloudInit.registryPerRegion", "clusterAutoscalerHcloud.workerRegistryLogin",
+	},
+	"bp-harbor":         {"crossRegion.fill"},
 	"bp-nats-jetstream": {"functionTest", "nack", "nats"},
 	"bp-openova-mcp":    {"global", "multiRegion"},
 	"bp-postgres": {
