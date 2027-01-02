@@ -402,6 +402,9 @@ func TestWipe(t *testing.T) {
 			if got := len(m.actions()) == 1; got != c.removes || out.VerifiedZeroOrphans != c.clean || (len(out.Errors) == 0) != c.clean {
 				t.Fatalf("actions %v, result %+v", m.actions(), out)
 			}
+			if (len(out.KindsRead) == 1) != c.clean || (len(out.KindsNotRead) == 1) == c.clean || out.NotEmpty == c.clean {
+				t.Fatalf("read %v, not read %v, not empty %v", out.KindsRead, out.KindsNotRead, out.NotEmpty)
+			}
 			if c.removes && !strings.HasSuffix(strings.Join(m.commands(), "\n")+"\n", "firstboot machine-remove --installation="+testID+"\n") && m.hasProgram {
 				t.Fatalf("commands: %v", m.commands())
 			}

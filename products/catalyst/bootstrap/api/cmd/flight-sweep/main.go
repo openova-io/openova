@@ -9,7 +9,10 @@
 // A document is a deployment's tofu.auto.tfvars.json; a deployment has one per
 // cloud. Its keys provider, sovereign_fqdn and deployment_id name the
 // deployment, the cloud_region of its first region the region, and every key
-// with a string value goes to the provider as a credential. region_count_total
+// with a string value goes to the provider as a credential. The document holds no
+// key of a cloud (ADR-0080): TF_VAR_<name> in the environment gives each value
+// that it lacks, as tofu takes it; without the keys the cloud is not measured.
+// region_count_total
 // and regions_total_json, which a deployment on several clouds has, are its
 // record: the number of its regions and the provider of each. The report is
 // printed as JSON on standard output:
@@ -214,6 +217,9 @@ func readFile(path string) ([]byte, error) {
 	return fs.ReadFile(os.DirFS(filepath.Dir(path)), filepath.Base(path))
 }
 
+// identity is what names the deployment of a document.
+var identity = []string{"provider", "sovereign_fqdn", "deployment_id"}
+
 // readDocument reads one variables document.
 func readDocument(path string) (document, error) {
 	data, err := readFile(path)
@@ -230,7 +236,15 @@ func readDocument(path string) (document, error) {
 			raw[k] = s
 		}
 	}
-	for _, k := range []string{"provider", "sovereign_fqdn", "deployment_id"} {
+	for _, kv := range os.Environ() {
+		name, value, _ := strings.Cut(kv, "=")
+		name, ours := strings.CutPrefix(name, "TF_VAR_")
+		// What names the deployment is the document's alone.
+		if ours && raw[name] == "" && !slices.Contains(identity, name) {
+			raw[name] = value
+		}
+	}
+	for _, k := range identity {
 		if strings.TrimSpace(raw[k]) == "" {
 			return document{}, fmt.Errorf("the document has no %s", k)
 		}

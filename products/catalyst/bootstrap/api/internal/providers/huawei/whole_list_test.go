@@ -2,6 +2,7 @@ package huawei
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,7 +13,32 @@ import (
 
 // emptyLists answers every list of the adapter as empty. A cloud names the list
 // in its answer also when it holds nothing.
-const emptyLists = `{"servers":[],"volumes":[],"publicips":[],"loadbalancers":[],"nat_gateways":[],"vpcs":[],"security_groups":[],"keypairs":[],"peerings":[]}`
+const emptyLists = `{"servers":[],"volumes":[],"publicips":[],"loadbalancers":[],"nat_gateways":[],"vpcs":[],"security_groups":[],"keypairs":[],"peerings":[],"users":[],"links":{"next":null},"images":[],"items":[],"instances":[],"ipgroups":[]}`
+
+// lastLists are the ends of the paths that only the last reading of a wipe asks.
+var lastLists = []string{"/cloudimages", "/clusters", "/instances", "/premium-waf/instance", "/waf/policy", "/premium-waf/host", "/elb/ipgroups"}
+
+// refuseFirewallCall answers a call of the firewall service that names no content
+// type as the gateway of that service does, a GET without a body too, and reports
+// whether it did.
+func refuseFirewallCall(w http.ResponseWriter, r *http.Request) bool {
+	if r.Header.Get("Content-Type") != "" || !strings.Contains(r.URL.Path, "/premium-waf/") && !strings.Contains(r.URL.Path, "/waf/") {
+		return false
+	}
+	bdAnswer(w, 400, map[string]any{"error_code": "APIGW.0106", "error_msg": "Invalid header parameter: Content-Type, required"})
+	return true
+}
+
+// emptyLastList answers a list of lastLists as empty and reports whether it was one.
+func emptyLastList(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet || !slices.ContainsFunc(lastLists, func(end string) bool { return strings.HasSuffix(r.URL.Path, end) }) {
+		return false
+	}
+	if !refuseFirewallCall(w, r) {
+		bdAnswer(w, 200, json.RawMessage(emptyLists))
+	}
+	return true
+}
 
 // A list that was not read whole is no proof that nothing stands: a listing that
 // answers 404, one that counts more than it lists and one without its list each
@@ -28,6 +54,15 @@ func TestWipe_AListThatIsNotWholeKeepsTheRecordOpen(t *testing.T) {
 		{"security groups", "/security-groups", "security_groups"},
 		{"load balancers", "/elb/loadbalancers", "loadbalancers"},
 		{"key pairs", "/os-keypairs", "keypairs"},
+		{"peerings", "/vpc/peerings", "peerings"},
+		{"users", "/v3/users", "users"},
+		{"images", "/cloudimages", "images"},
+		{"managed clusters", "/clusters", "items"},
+		{"databases", "/instances", "instances"},
+		{"web application firewalls", "/premium-waf/instance", "items"},
+		{"web application firewalls", "/waf/policy", "items"},
+		{"web application firewalls", "/premium-waf/host", "items"},
+		{"address groups", "/elb/ipgroups", "ipgroups"},
 		{sweptKind, "/cloudvolumes/detail", "volumes"},
 	} {
 		for name, answer := range map[string]struct {
@@ -38,7 +73,13 @@ func TestWipe_AListThatIsNotWholeKeepsTheRecordOpen(t *testing.T) {
 			"cut":              {200, map[string]any{"count": 1, l.key: []any{}}},
 			"without its list": {200, map[string]any{}},
 		} {
-			t.Run(l.kind+" "+name, func(t *testing.T) {
+			if name == "404" && slices.Contains([]string{"users", "images", "managed clusters", "databases", "web application firewalls"}, l.kind) {
+				continue // a service that a cloud need not offer
+			}
+			if name == "cut" && l.kind == "users" {
+				continue // its list goes by links, not by a count
+			}
+			t.Run(l.kind+l.path+" "+name, func(t *testing.T) {
 				neutralizeEVSThrottle(t)
 				gateServe(t, gateAccount(t), func(w http.ResponseWriter, r *http.Request) bool {
 					if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, l.path) {

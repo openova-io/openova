@@ -44,6 +44,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -123,6 +125,12 @@ const (
 	natBandwidthCharged = "traffic"
 )
 
+// egressPrefix is the first part of the name of every egress EIP of spec's
+// deployment. The caller has checked that the deployment id has 8 characters.
+func egressPrefix(spec providers.ProvisionSpec) string {
+	return "catalyst-" + strings.ReplaceAll(strings.TrimSpace(spec.SovereignFQDN), ".", "-") + "-" + spec.DeploymentID[:8]
+}
+
 // chooseNATAddresses gives every egress EIP (egressEIPs: the NAT and the
 // primary control plane EIP) of every region of spec that the state does not
 // hold yet (inState) an address that is not on the blocklist, and returns one
@@ -151,17 +159,29 @@ const (
 // released (provider.go records them all), and then the sixth falls to
 // OpenTofu: the quota leaves no room to step past it.
 //
+// An EIP of an earlier attempt that is on the blocklist (leftoverEIPs) is held
+// from the start and counts as one: it is never imported, and it is released
+// with the others once every EIP has a better address (CLD-608).
+//
 // When the cloud answers that it has no address to give (noAddressFree), the
 // choice waits and asks again for the same EIP, on the schedule of
-// provisioner.NextTry over the whole choice, and keeps the EIPs it has. A
-// refused EIP held at that moment takes the room the draw needs, so the held
-// ones are released first and none is held after that. At the end of the
+// provisioner.NextTry over the whole choice, and keeps the EIPs it has. When the
+// project's quota is the reason, a refused EIP held at that moment takes the
+// room the draw needs, so the held ones are released first and none is held
+// after that. When the cloud's pool is empty (poolSoldOut), a released address
+// would only go to someone else, so the held ones stay. At the end of the
 // schedule the error is a *noAddressError with the cloud's answer (CLD-605).
 //
-// On any other failed cloud call, at the end of the schedule and when ctx ends
-// (a wipe ended the run), every EIP this call allocated is released and the
-// error returned: no address is left that no state knows. After ctx ended no
-// address is asked for and no import returned.
+// What a choice that failed leaves:
+//   - the wait or the time of the run is over: every EIP stays with the
+//     installation, by its name. A second try takes the chosen ones up and holds
+//     the refused ones, and the wipe removes them all;
+//   - a wipe ended the run: every EIP is released;
+//   - another cloud call failed: what this call allocated is released; where the
+//     pool was empty before, it stays and the chosen ones are returned with the
+//     error, because OpenTofu would find nothing in their place.
+//
+// After ctx ended no address is asked for and no import returned.
 func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inState map[string]bool, progress func(msg string)) ([]providers.StateImport, error) {
 	if progress == nil {
 		progress = func(string) {}
@@ -214,22 +234,30 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 	if rotateAll {
 		progress("Wave 5.156 (#3716): CATALYST_HUAWEI_NAT_EIP_ROTATE_ALL=true — refusing the first EIP drawn for every egress EIP to drain a poisoned free-pool")
 	}
-	prefix := "catalyst-" + strings.ReplaceAll(strings.TrimSpace(spec.SovereignFQDN), ".", "-") + "-" + spec.DeploymentID[:8]
+	prefix := egressPrefix(spec)
 	reused := map[int]rawPublicIP{}
 	for i, t := range targets {
 		if e, ok := reusableNATEIP(existing, prefix, t, bl); ok {
 			reused[i] = e
 		}
 	}
+	// held begins with the leftovers, which the listing counts already.
+	held, earlier := leftoverEIPs(existing, prefix, targets, bl)
+	leftover := map[string]bool{}
+	for _, e := range held {
+		leftover[e.ID] = true
+		progress(fmt.Sprintf("NAT EIP pre-flight: %s (%s) of an earlier attempt is on the blocklist; it is held and not used", e.Address, e.BandwidthName))
+	}
 	holdBudget := natMaxHeld
 	if len(reused) < len(targets) {
-		if room := publicIPQuota(client, hw, region) - len(existing) - (len(targets) - len(reused)); room < holdBudget {
+		if room := publicIPQuota(client, hw, region) - len(existing) - (len(targets) - len(reused)) + len(held); room < holdBudget {
 			holdBudget = room
 		}
 	}
 	var imports []providers.StateImport
-	var chosen, held []rawPublicIP
-	gaveUp := 0 // the held EIPs that sit in the room of an EIP left to OpenTofu
+	var chosen []rawPublicIP
+	poolEmpty := false // the cloud's pool had no address during this choice
+	gaveUp := 0        // the held EIPs that sit in the room of an EIP left to OpenTofu
 	release := func(list []rawPublicIP) {
 		for _, e := range list {
 			if err := deleteEIP(context.WithoutCancel(ctx), client, hw, region, e.ID); err != nil {
@@ -237,11 +265,11 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 			}
 		}
 	}
-	// letGo records the held EIPs to the learned blocklist BEFORE it releases
+	// letGo records the held EIPs to the learned blocklist (recordHeld) BEFORE it releases
 	// them (Wave 5.157, #3722), so the next prov does not draw them again. The
 	// pool hands them to the next allocations: OpenTofu's, for the load
 	// balancers' EIPs and an egress EIP that gave up below.
-	letGo := func() {
+	recordHeld := func() {
 		if len(held) == 0 {
 			return
 		}
@@ -254,8 +282,36 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 		} else {
 			progress(fmt.Sprintf("Wave 5.157 (#3722): recorded %d refused EIP(s) to the learned blocklist", len(addrs)))
 		}
+	}
+	letGo := func() {
+		recordHeld()
 		release(held)
 		held, gaveUp = nil, 0
+	}
+	// stop leaves the EIPs of a choice that err ended, and returns the chosen
+	// ones where OpenTofu is to go on with them (see above).
+	stop := func(err error) ([]providers.StateImport, error) {
+		var none *noAddressError
+		over := errors.As(err, &none) || ctx.Err() != nil
+		switch {
+		case errors.Is(err, context.Canceled):
+			release(held)
+			release(chosen)
+			return nil, err
+		case over || poolEmpty:
+			recordHeld() // a second try knows them by it
+			if n := len(imports) + len(held); n > 0 {
+				progress(fmt.Sprintf("NAT EIP pre-flight: the %d public addresses this installation holds stay with it; a second try goes on with them, and a wipe releases them", n))
+			}
+			if over {
+				return nil, err
+			}
+			return imports, err
+		default:
+			release(slices.DeleteFunc(held, func(e rawPublicIP) bool { return leftover[e.ID] }))
+			release(chosen)
+			return nil, err
+		}
 	}
 	tried := 0 // the draws the cloud refused for want of an address
 	draw := func(t eipTarget, n int) (rawPublicIP, error) {
@@ -268,7 +324,9 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 			if !errors.As(err, &none) {
 				return e, err
 			}
-			if len(held) > 0 {
+			if poolSoldOut(none.answer) {
+				poolEmpty = true
+			} else if len(held) > 0 {
 				letGo()
 				holdBudget = 0
 			}
@@ -278,7 +336,7 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 			if !again {
 				return rawPublicIP{}, fmt.Errorf("egress EIP %s: no address after %d tries: %w", t.resource(), tried, err)
 			}
-			progress(provisioner.NextTryNotice(fmt.Sprintf("egress EIP %s: the cloud has no public address to give; the %d chosen so far are kept", t.resource(), len(imports)),
+			progress(provisioner.NextTryNotice(ctx, fmt.Sprintf("egress EIP %s: the cloud has no public address to give; the %d chosen so far are kept", t.resource(), len(imports)),
 				none.answer, tried, now, wait))
 			if werr := pauseFor(ctx, wait); werr != nil {
 				return rawPublicIP{}, fmt.Errorf("egress EIP %s: the wait for the next try ended (%w): %w", t.resource(), werr, err)
@@ -291,12 +349,12 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 			imports = append(imports, providers.StateImport{Address: t.resource(), ID: e.ID, Label: e.Address})
 			continue
 		}
-		for n := 1; ; n++ {
+		// n goes on after the leftovers' numbers, so no two EIPs have one name; a
+		// leftover is the refused first draw of ROTATE_ALL too.
+		for n := earlier[t] + 1; ; n++ {
 			e, err := draw(t, n)
 			if err != nil {
-				release(held)
-				release(chosen)
-				return nil, err
+				return stop(err)
 			}
 			if bl[e.Address] || (rotateAll && n == 1) {
 				held = append(held, e)
@@ -316,8 +374,7 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 	}
 	letGo()
 	if err := ctx.Err(); err != nil {
-		release(chosen)
-		return nil, fmt.Errorf("egress EIPs: the run ended: %w", err)
+		return stop(fmt.Errorf("egress EIPs: the run ended: %w", err))
 	}
 	return imports, nil
 }
@@ -371,6 +428,28 @@ func reusableNATEIP(existing []rawPublicIP, prefix string, t eipTarget, bl map[s
 		}
 	}
 	return rawPublicIP{}, false
+}
+
+// leftoverEIPs returns the EIPs that an earlier attempt of this deployment
+// allocated for targets and that are on the blocklist (reusableNATEIP passes
+// them over), and for each target the highest number in their names. One that is
+// bound to a port is in use and none of them.
+func leftoverEIPs(existing []rawPublicIP, prefix string, targets []eipTarget, bl map[string]bool) ([]rawPublicIP, map[eipTarget]int) {
+	var left []rawPublicIP
+	last := map[eipTarget]int{}
+	for _, t := range targets {
+		for _, e := range existing {
+			number, ok := strings.CutPrefix(e.BandwidthName, prefix+"-"+t.code+"-"+t.bw+"-preflight-")
+			if !ok || !bl[e.Address] || e.PortID != "" || e.Address == bastionEIPAddress {
+				continue
+			}
+			left = append(left, e)
+			if n, err := strconv.Atoi(number); err == nil {
+				last[t] = max(last[t], n)
+			}
+		}
+	}
+	return left, last
 }
 
 // natMaxHeld bounds the refused EIPs the NAT pre-flight holds at once (the

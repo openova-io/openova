@@ -34,6 +34,10 @@ profile of the pack and the document), which catalyst-api writes into
 `tofu.auto.tfvars.json`; none has a default here, and an absent one is refused
 at plan time (`tests/multi_region.tftest.hcl`, runs `*_refused`).
 
+How the document of a further project of this cloud is written, how its machine
+image gets there, and the check that names what the project lacks
+(`cloud-tenant-check`): `docs/RUNBOOKS.md` 2.48.
+
 | Variable | Field of the installation document |
 |---|---|
 | `cloud_api_domain` | `spec.api.domain`: every endpoint is `https://<service>.<cloud region>.<domain>` (`versions.tf`) |
@@ -48,14 +52,30 @@ at plan time (`tests/multi_region.tftest.hcl`, runs `*_refused`).
 
 The substitutes `CLOUD_API_DOMAIN`, `CLOUD_AUTH_URL`, `CLOUD_REGION`,
 `CLOUD_API_INSECURE_TLS`, `CLOUD_INSTALLATION` and
-`HARBOR_PROXY_MIRROR_ENDPOINT` carry them to the kit.
+`HARBOR_PROXY_MIRROR_ENDPOINT` carry them to the kit. A mirror with an `http://`
+address is not handed on: the substitute is then empty.
+
+A node reads the images and charts of the parent by the parent's public name,
+over `https` and with the check of its certificate, from its first boot on. This
+is the same in every project of the cloud (`tests/parent_registry.tftest.hcl`).
+
+`spec.quota` goes into no variable. Before a creation orders anything, the
+engine adds up what the installation asks for in all its regions (machines,
+processors, memory, disks, public addresses, load balancers) and compares each
+with what the cloud project still has free (`installation_quota.go` in
+bootstrap/api `internal/providers/huawei`). Where the cloud tells no limit for
+the disks or the load balancers, `spec.quota.disks` and
+`spec.quota.loadBalancers` state the limit that was agreed with the cloud; a
+limit that is neither told nor stated refuses the creation as not read.
 
 ## Credentials
 
 Operator-supplied via the wizard's StepCredentials Huawei block. The
-catalyst-api stores per-deployment AK/SK + project_id in
+catalyst-api gives the AK/SK to each OpenTofu command by its environment
+(`TF_VAR_huawei_access_key`, `TF_VAR_huawei_secret_key`); no file of the
+work folder holds them (ADR-0080). The project_id is in
 `/var/lib/catalyst/tofu/<dep-id>/tofu.auto.tfvars.json` on the
-`catalyst-api-deployments` PVC (mode 0600; wiped on `tofu destroy`).
+`catalyst-api-deployments` PVC (mode 0600).
 NOTHING is hardcoded into module defaults.
 
 | Variable | Source | Notes |

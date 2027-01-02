@@ -30,7 +30,7 @@ const stateFile = "terraform.tfstate"
 // yet. A state that cannot be read is an error, so that no object is made
 // for an address the state may already own.
 func stateAddresses(deployDir string) (map[string]bool, error) {
-	raw, err := os.ReadFile(filepath.Clean(filepath.Join(deployDir, stateFile)))
+	raw, err := ReadWorkFile(filepath.Join(deployDir, stateFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]bool{}, nil
 	}

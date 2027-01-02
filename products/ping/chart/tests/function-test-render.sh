@@ -3,8 +3,8 @@
 # of its second test, the first calls of a shop (templates/tests/merchant-test.yaml), and of the two
 # Pods that try the network rules (templates/tests/fence-test.yaml).
 # The contract is docs/RUNBOOKS.md section 4.5; scripts/check-function-test.py checks it. CI runs
-# every chart/tests/*.sh as `bash <script> <chart dir>`. Needs helm, yq and python3 with PyYAML
-# (the checker).
+# every chart/tests/*.sh as `bash <script> <chart dir>`. Needs helm, yq, jq and python3 with
+# PyYAML (the checker).
 set -euo pipefail
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
@@ -30,15 +30,24 @@ helm template ping "$CHART_DIR" -f "$CI" --show-only templates/tests/function-te
 # pod <yq program>: over the Pod of the test at hand, which a Job makes or which stands by itself
 pod() { yq ea -N "(select(.kind == \"Job\") | .spec.template | $1), (select(.kind == \"Pod\") | $1)" "$TMP/test.yaml"; }
 rule() { yq ea -N "select(.kind == \"NetworkPolicy\") | $1" "$TMP/test.yaml"; }
-[ "$(pod '.spec.containers[0].env[] | .name + "=" + .value' | tr '\n' '|')" = "READY_URLS=http://ping-auth/readyz http://ping-claim/readyz http://ping-ledger/readyz http://ping-transfer/health/ready http://ping-user/readyz|USER_URL=http://ping-user|WAIT_SECONDS=240|ISSUER=https://kubernetes.default.svc.cluster.local|LIFE=600|" ] \
-  || fail "the test does not wait for the five services that own a store"
+[ "$(pod '.spec.containers[0].env[] | .name + "=" + .value' | tr '\n' '|')" = "READY_URLS=http://ping-auth/readyz http://ping-claim/readyz http://ping-ledger/readyz http://ping-offramp/readyz http://ping-transfer/health/ready http://ping-user/readyz|USER_URL=http://ping-user|WAIT_SECONDS=240|ISSUER=https://kubernetes.default.svc.cluster.local|LIFE=600|" ] \
+  || fail "the test does not wait for the six services that own a store"
 [ "$(pod '.spec.volumes[] | select(.csi) | .name + "=" + .csi.volumeAttributes.secretProviderClass' | sed 's/-[0-9a-f]\{8\}$//' | tr '\n' ' ')" = "internal=ping-jobs " ] \
   || fail "the test does not mount the internal secret, and it alone, as a file"
 [ "$(pod '.spec.volumes[] | select(.projected) | .projected.sources[].serviceAccountToken | .audience + " " + (.expirationSeconds | tostring) + " " + .path')" = "user 600 token" ] \
   || fail "the test does not hold one token, for the user service and ten minutes"
 [ "$(pod '.spec.serviceAccountName')" = ping ] || fail "the test runs as another account than one that the user service has to refuse"
-[ "$(rule '.spec.podSelector.matchExpressions[0].values | join(" ")')" = "auth claim ledger transfer user" ] \
+[ "$(rule '.spec.podSelector.matchExpressions[0].values | join(" ")')" = "auth claim ledger offramp transfer user" ] \
   || fail "the network rule of the test opens another set of services than the test asks"
+# Each database that is bound belongs to a service the test waits for, so a binding that leads nowhere is found.
+[ "$(yq '.bindings | keys | join(" ")' "$CI")" = "ledger offramp transfer usersvc" ] || fail "the ci values do not bind four databases"
+OWNERS=$(yq ea -o=json -I=0 'select(.kind == "Deployment")' "$TMP/on.yaml" | jq -r '.metadata.name + (.spec.template.spec.containers[0].env[]? | select(.name == "POSTGRES_BINDING_DIR") | "=" + .value)' | sort | tr '\n' ' ')
+[ "$OWNERS" = "ping-ledger=/bindings/ledger ping-offramp=/bindings/offramp ping-transfer=/bindings/transfer ping-user=/bindings/usersvc " ] \
+  || fail "the four databases have other owners: $OWNERS"
+# A payout service that is off has no pod, so nobody waits for it.
+helm template ping "$CHART_DIR" -f "$CI" --set services.offramp.enabled=false --show-only templates/tests/function-test.yaml > "$TMP/no-payouts.yaml"
+[ "$(yq ea -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[0].value' "$TMP/no-payouts.yaml")" = "http://ping-auth/readyz http://ping-claim/readyz http://ping-ledger/readyz http://ping-transfer/health/ready http://ping-user/readyz" ] \
+  || fail "the test waits for a payout service that is off"
 [ "$(rule '.spec.ingress[0].from[0].podSelector.matchLabels."app.kubernetes.io/component"')" = "$(pod '.metadata.labels."app.kubernetes.io/component"')" ] \
   || fail "the network rule of the test does not admit the test's Pod"
 # Flux records a test hook by its name alone, so the rule has another name than the Job.
@@ -51,6 +60,7 @@ mkdir "$TMP/bin"
 cat > "$TMP/bin/curl" <<'CURL'
 #!/bin/sh
 case "$*" in
+  *"//${AWAY:-nobody}/readyz") exit 22 ;;
   *"token@$TOKEN"*'Authorization: Bearer {{token:trim}}'*/users/internal/create-or-fetch) printf %s "${STRANGER:-401}" ;;
   *http_code*x-internal-secret*) printf %s "$WITH" ;;
   *http_code*) printf %s "$WITHOUT" ;;
@@ -73,6 +83,12 @@ answers 404 404 1 "FUNCTION-TEST fail bp-ping an internal question without the s
 answers 200 404 1 "without the secret got 200, not 401"
 answers 401 401 1 "the question for an unknown phone number got 401, not 404"
 answers 401 503 1 "the question for an unknown phone number got 503, not 404"
+# The database of the payout service is away: its readiness is the one address that does not answer 200.
+code=0
+AWAY=ping-offramp env PATH="$TMP/bin:$PATH" WITHOUT=401 WITH=404 READY_URLS="http://ping-ledger/readyz http://ping-offramp/readyz http://ping-user/readyz" \
+  USER_URL=http://ping-user WAIT_SECONDS=0 ISSUER=https://kubernetes.default.svc.cluster.local LIFE=600 sh "$TMP/script.sh" > "$TMP/said.txt" 2>&1 || code=$?
+[ "$code" = 1 ] && [ "$(tail -1 "$TMP/said.txt")" = "FUNCTION-TEST fail bp-ping no 200 from http://ping-offramp/readyz within 0 seconds" ] \
+  || fail "without the database of the payout service it ends with $code: $(cat "$TMP/said.txt")"
 STRANGER=503 answers 401 404 1 "a token of another account than that of auth got 503 from the user service, not 401"
 
 echo "[function-test] Case 2: nothing bound, no test"

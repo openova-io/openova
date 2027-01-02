@@ -55,7 +55,7 @@ func TestWipe_NamesTheDisksItLeaves(t *testing.T) {
 			if !out.TofuDestroyed || out.DisksLeft != left || out.VerifiedZeroOrphans == left || deletes != tc.deletes {
 				t.Errorf("TofuDestroyed %v, DisksLeft %v, VerifiedZeroOrphans %v, %d deletes; want true, %v, %v, %d", out.TofuDestroyed, out.DisksLeft, out.VerifiedZeroOrphans, deletes, left, !left, tc.deletes)
 			}
-			if named := slices.ContainsFunc(out.Errors, func(e string) bool { return left && strings.Contains(e, tc.left) }); named != left || len(out.Errors) > 1 {
+			if named := slices.ContainsFunc(out.Errors, func(e string) bool { return left && strings.Contains(e, tc.left) }); named != left || (!left && len(out.Errors) > 0) {
 				t.Errorf("errors %q, want one with %q", out.Errors, tc.left)
 			}
 		})
@@ -110,7 +110,8 @@ func TestWipe_LeavesAForeignDiskThatIsFreeWhileThePurgeRepeats(t *testing.T) {
 func TestWipe_AnOwnServerLeftOrNotListedIsADiskLeft(t *testing.T) {
 	always := func(int) bool { return true }
 	first := func(pass int) bool { return pass == 1 }
-	allRead := []string{"scaling groups", "scaling configurations", "servers", "addresses", "NAT gateways", "networks", "security groups", "load balancers", "key pairs", sweptKind}
+	allRead := []string{"scaling groups", "scaling configurations", "servers", "addresses", "NAT gateways", "networks", "security groups", "load balancers", "key pairs", sweptKind,
+		"peerings", "users", otherVolumes, "images", "managed clusters", "databases", "web application firewalls", "address groups", "buckets"}
 	for name, tc := range map[string]struct {
 		path        string // the calls that fail; empty: all of them
 		fails       func(pass int) bool
@@ -124,7 +125,7 @@ func TestWipe_AnOwnServerLeftOrNotListedIsADiskLeft(t *testing.T) {
 		"the server's delete fails in every pass":     {"/cloudservers/delete", always, 6, true, false, "servers still stand, with their disks: ", allRead},
 		"the server's delete fails in one pass":       {"/cloudservers/delete", first, 2, false, true, "", allRead},
 		"the list of key pairs answers 503":           {"/os-keypairs", always, 6, false, false, "key pairs could not be listed", slices.DeleteFunc(slices.Clone(allRead), func(k string) bool { return k == "key pairs" })},
-		"the cloud answers nothing":                   {"", always, 1, true, false, "servers could not be listed", []string{}},
+		"the cloud answers nothing":                   {"", always, 1, true, false, "servers could not be listed", []string{"buckets"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			neutralizeEVSThrottle(t)

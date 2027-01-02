@@ -14,6 +14,7 @@ package huawei
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -80,6 +81,9 @@ func removeScalingObjects(ctx context.Context, c beforeDestroyCloud, kind scalin
 	var removed []string
 	for first := true; ; first = false {
 		now, last := listScalingObjects(c, kind)
+		if errors.Is(last, errNotOffered) {
+			last = nil // nothing can stand there
+		}
 		if first && last != nil {
 			return nil, fmt.Errorf("%s: list: %w", kind.path, last)
 		}
@@ -116,9 +120,13 @@ func removeScalingObjects(ctx context.Context, c beforeDestroyCloud, kind scalin
 	}
 }
 
-// listScalingObjects lists the deployment's objects of the kind.
+// listScalingObjects lists the deployment's objects of the kind. A cloud without
+// a scaling API answers with errNotOffered.
 func listScalingObjects(c beforeDestroyCloud, kind scalingKind) ([]scalingObject, error) {
-	all, _, err := allScalingObjects(c.client, c.hw, c.region, kind)
+	all, offered, err := allScalingObjects(c.client, c.hw, c.region, kind)
+	if err == nil && !offered {
+		return nil, errNotOffered
+	}
 	var own []scalingObject
 	for _, o := range all {
 		if c.scope.owns(o.Name) {

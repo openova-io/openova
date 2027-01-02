@@ -236,7 +236,7 @@ func (c *bdCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		bdAnswer(w, 204, nil)
 	case m == http.MethodGet && strings.Contains(p, "/autoscaling-api/"): // no scaling group
 		bdAnswer(w, 200, map[string]any{"total_number": 0, "scaling_groups": []any{}, "scaling_configurations": []any{}})
-	case m == http.MethodGet && slices.Contains([]string{"detail", "publicips", "vpcs", "security-groups", "os-keypairs", "peerings"}, last): // the account holds none
+	case m == http.MethodGet && slices.Contains([]string{"detail", "publicips", "vpcs", "security-groups", "os-keypairs", "peerings", "users", "cloudimages", "clusters", "instances", "instance", "policy", "ipgroups"}, last): // the account holds none
 		bdAnswer(w, 200, json.RawMessage(emptyLists))
 	case m == http.MethodGet || m == http.MethodDelete && strings.Contains(p, "/elb/listeners/"):
 		bdAnswer(w, 404, nil)
