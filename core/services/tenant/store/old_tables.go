@@ -37,6 +37,9 @@ const (
 	// the answer of the document database, which hands the sentence on.
 	movedAway = "The records of the Organizations have moved to their own database, and nothing was written: " +
 		"this process still works on the old store and has to start again."
+	// theEnd is the sign that a move has ended, kept as the comment of the
+	// refusal's function. Replacing the function keeps it, and so does a backup.
+	theEnd = "the move has ended: these documents are never copied again"
 )
 
 // SaysMoved says whether an answer of the document database is the refusal of a
@@ -117,6 +120,22 @@ func (o oldTables) gate(ctx context.Context, tx *sql.Tx) error {
 func (o oldTables) refuse(ctx context.Context, tx *sql.Tx) error {
 	return o.trigger(ctx, tx, refusalTrigger, `IF TG_OP = 'DELETE' AND current_setting('`+erasing+`', true) = 'on' THEN RETURN NULL; END IF;
 		RAISE EXCEPTION USING MESSAGE = `+pq.QuoteLiteral(movedAway)+`;`)
+}
+
+// end signs the old tables. Only after the commit of the marker: without the
+// sign a refusal is that of a move which the next start brings to its end.
+func (o oldTables) end(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `COMMENT ON FUNCTION `+o.name(refusalTrigger)+`() IS `+pq.QuoteLiteral(theEnd)); err != nil {
+		return fmt.Errorf("store: sign the old tables after the move: %w", err)
+	}
+	return nil
+}
+
+// ended says whether the sign is there.
+func (o oldTables) ended(ctx context.Context, q query) (signed bool, err error) {
+	err = q.QueryRowContext(ctx, `SELECT coalesce(obj_description(to_regprocedure($1), 'pg_proc') = $2, false)`,
+		o.name(refusalTrigger)+"()", theEnd).Scan(&signed)
+	return signed, err
 }
 
 // trigger puts one in front of every statement that writes one of the two

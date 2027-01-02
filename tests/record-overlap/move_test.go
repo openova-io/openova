@@ -346,6 +346,9 @@ func TestTwoMovesAtOnceAreOne(t *testing.T) {
 		if o, m := s.number(`SELECT count(*) FROM organizations`), s.number(`SELECT count(*) FROM organization_members`); o != 20 || m != 80 {
 			t.Errorf("%d organizations and %d members, want 20 and 80", o, m)
 		}
+		if !s.signed() {
+			t.Error("the move has ended without its sign")
+		}
 	}
 }
 
@@ -400,8 +403,8 @@ func TestAMoveThatStopsIsTakenBackOrFinished(t *testing.T) {
 					if !errors.Is(err, store.ErrHalfMoved) {
 						t.Fatalf("the move says %v, want ErrHalfMoved", err)
 					}
-					if n := s.refusals(); n != 2 {
-						t.Errorf("%d old tables refuse writes, want both", n)
+					if n := s.refusals(); n != 2 || s.signed() {
+						t.Errorf("%d old tables refuse writes, want both; signed: %v, want it unsigned", n, s.signed())
 					}
 					if err := s.store.AddMember(t.Context(), &store.Member{TenantID: "org-1", UserID: "x"}); !store.SaysMoved(err) {
 						t.Errorf("a write between the two stores: %v", err)
@@ -453,8 +456,8 @@ func TestAKilledMoveIsFinishedByTheNextStart(t *testing.T) {
 			}
 			if c.half {
 				s.run(`DROP TRIGGER planted ON organizations_moved`)
-				if n := s.refusals(); n != 2 {
-					t.Fatalf("%d old tables refuse writes, want both", n)
+				if n := s.refusals(); n != 2 || s.signed() {
+					t.Fatalf("%d old tables refuse writes, want both; signed: %v, want it unsigned", n, s.signed())
 				}
 			} else {
 				s.run(`DROP TRIGGER planted ON organization_members`)
@@ -761,12 +764,7 @@ func TestAMissingRefusalIsPutBack(t *testing.T) {
 	s := newStage(t)
 	s.organization("org-1", 1)
 	must(t, s.move().Run(t.Context()))
-	s.run(`DO $$ DECLARE r record; BEGIN FOR r IN SELECT tgrelid::regclass AS t FROM pg_trigger WHERE tgname = 'organizations_have_moved'
-		AND tgrelid IN (SELECT oid FROM pg_class WHERE relnamespace = '` + s.name + `'::regnamespace)
-		LOOP EXECUTE 'ALTER TABLE ' || r.t || ' DISABLE TRIGGER organizations_have_moved'; END LOOP; END $$`)
-	if n := s.refusals(); n != 0 {
-		t.Fatalf("%d refuse", n)
-	}
+	s.refusalsOff()
 	must(t, s.move().Run(t.Context()))
 	if n := s.refusals(); n != 2 {
 		t.Errorf("%d old tables refuse writes, want both", n)

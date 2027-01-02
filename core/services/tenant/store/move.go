@@ -28,6 +28,12 @@ import (
 // store. A stop between the two leaves a refusal without a marker: no store
 // takes changes then, and the next run makes the copy again to its end. In no
 // order of events do both stores take changes.
+//
+// After both it signs the old tables: the move has ended. From then on a database
+// without the marker is not one that waits for the copy. It is the wrong one or
+// an emptied one, and the old documents, which are older than what was lost, are
+// never copied into it. A stop before the sign leaves the marker without it, and
+// the next start writes it (keepClosed).
 type Move struct {
 	// Client and Name are the document database.
 	Client *mongo.Client
@@ -73,6 +79,12 @@ var (
 	// ErrHalfMoved says that the old tables refuse every write and the copy has
 	// not come to its end.
 	ErrHalfMoved = errors.New("store: the old tables of the organizations are closed and the move has not come to its end; the next start goes on with it")
+	// ErrEmptyDatabase says that the move has ended and the database that the
+	// configuration names has no marker of it.
+	ErrEmptyDatabase = errors.New("store: the Organizations have moved into their own database, and the database that this installation names " +
+		"does not hold them: it is another one, or it was made again empty. Nothing was copied, because the old documents miss every change " +
+		"since the move. Name the database that holds the Organizations in the values of the platform chart (orgPostgres.organizationsDatabase, " +
+		"and the instance under orgPostgres), or restore it from its backup")
 
 	errFindings  = errors.New("store: records do not fit into the tables as they are")
 	errRowsThere = errors.New("store: the tables hold records already, and no marker says that a move put them there")
@@ -134,10 +146,14 @@ func (m Move) Run(ctx context.Context) error {
 	if failed == nil {
 		report.Result = "moved"
 		report.log("the move of the organizations", slog.LevelInfo)
+		m.keepClosed(ctx)
 		return nil
 	}
 	report.Result, report.Reason = "not_moved", reasonOf(ctx, "move", failed)
 	report.log("the move of the organizations", slog.LevelError)
+	if errors.Is(failed, ErrEmptyDatabase) {
+		return failed
+	}
 
 	// What it left is read and not concluded: the answer to a commit can be lost.
 	look, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*closeLimit)
@@ -175,8 +191,9 @@ func (m Move) openDocuments(ctx context.Context) (*sql.DB, error) {
 	return db, nil
 }
 
-// closed says whether the old tables refuse writes. It takes the locks that a
-// move holds until its first commit, so it waits for one whose answer was lost.
+// closed says whether the old tables refuse writes, or did so at the end of a
+// move. It takes the locks that a move holds until its first commit, so it waits
+// for one whose answer was lost.
 func (m Move) closed(ctx context.Context, old *sql.DB) (bool, error) {
 	tx, err := old.BeginTx(ctx, nil)
 	if err != nil {
@@ -196,13 +213,16 @@ func (m Move) closed(ctx context.Context, old *sql.DB) (bool, error) {
 	if _, err := tx.ExecContext(ctx, `LOCK TABLE `+strings.Join(tables.both(), ", ")+` IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 		return false, fmt.Errorf("store: wait for the old tables: %w", err)
 	}
-	n, err := tables.refusing(ctx, tx)
-	return n > 0, err
+	if n, err := tables.refusing(ctx, tx); err != nil || n > 0 {
+		return n > 0, err
+	}
+	return tables.ended(ctx, tx)
 }
 
-// keepClosed puts the refusal back where it is missing after the move. The
+// keepClosed signs the old tables after the move, and puts the refusal back
+// where it is missing. Only a caller that knows of the marker may call it. The
 // service does not wait for it: it works on the tables, whatever becomes of the
-// old ones.
+// old ones, and the next start tries it again.
 func (m Move) keepClosed(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, closeLimit)
 	defer cancel()
@@ -216,7 +236,11 @@ func (m Move) keepClosed(ctx context.Context) {
 		if err != nil {
 			return err
 		}
-		if n, err := tables.refusing(ctx, old); err != nil || n == 2 {
+		refusing, err := tables.refusing(ctx, old)
+		if err != nil {
+			return err
+		}
+		if signed, err := tables.ended(ctx, old); err != nil || signed && refusing == 2 {
 			return err
 		}
 		if err := m.collections(ctx); err != nil {
@@ -233,11 +257,16 @@ func (m Move) keepClosed(ctx context.Context) {
 		if err := tables.refuse(ctx, tx); err != nil {
 			return err
 		}
-		slog.Warn("the old tables of the organizations took writes after the move, and refuse them again")
+		if err := tables.end(ctx, tx); err != nil {
+			return err
+		}
+		if refusing != 2 {
+			slog.Warn("the old tables of the organizations took writes after the move, and refuse them again")
+		}
 		return tx.Commit()
 	}()
 	if err != nil {
-		slog.Warn("the old tables of the organizations were not looked at; the service works on the new ones", "error", err)
+		slog.Warn("the old tables of the organizations were not looked at or not signed; the service works on the new ones, and the next start tries it again", "error", err)
 	}
 }
 
@@ -288,6 +317,13 @@ func (m Move) move(ctx context.Context, old *sql.DB, report *RehearsalReport) er
 	}
 	if moved, err := isMoved(ctx, tx); err != nil || moved {
 		return err // moved: by another one, while this one waited
+	}
+	// The marker is committed before the sign and under theMove, so a sign without
+	// it is no move that is just ending.
+	if ended, err := (oldTables{schema: m.Name}).ended(ctx, old); err != nil {
+		return err
+	} else if ended {
+		return ErrEmptyDatabase
 	}
 	if err := makeTables(ctx, tx); err != nil {
 		return fmt.Errorf("%w: %w", errNoTables, err)

@@ -286,6 +286,8 @@ func reasonOf(ctx context.Context, what string, err error) string {
 		return "The findings that stop the move must be settled before it."
 	case errors.Is(err, errRowsThere):
 		return "The tables hold records already, and no marker says that a move put them there."
+	case errors.Is(err, ErrEmptyDatabase):
+		return "The Organizations have moved already, and this database does not hold them."
 	case errors.Is(err, errNotReached):
 		return "The database for the Organizations was not reached" + kind + "."
 	case errors.Is(err, errUnknownMarker):

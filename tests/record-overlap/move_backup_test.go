@@ -3,6 +3,7 @@ package recordoverlap
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/openova-io/openova/core/services/tenant/store"
+	"github.com/openova-io/openova/core/services/tenant/store/storetest"
 )
 
 // at is the address with another database, or another schema in front.
@@ -188,6 +190,13 @@ func TestABackupRestoredBeforeAndAfterTheMoveIsItsSource(t *testing.T) {
 				_, err := documents.Database(s.name).Collection("tenants").DeleteMany(t.Context(), bson.D{})
 				if !store.SaysMoved(err) {
 					t.Errorf("a write on the restored old store is answered with %v", err)
+				}
+				// The sign came along: without the restored tables nothing is copied.
+				empty := storetest.Database(t)
+				err = store.Move{Client: documents, Name: s.name, Tables: func() (*sql.DB, error) { return sql.Open("postgres", empty) },
+					Documents: func() (*sql.DB, error) { return sql.Open("postgres", address) }, Begin: true}.Run(t.Context())
+				if !errors.Is(err, store.ErrEmptyDatabase) {
+					t.Errorf("the restored documents beside an empty database: the start says %v, want ErrEmptyDatabase", err)
 				}
 				return
 			}
