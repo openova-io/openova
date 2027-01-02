@@ -176,7 +176,7 @@ func omWipe(t *testing.T, extra map[string]string) (*Handler, *store.Store, *fak
 		"server_host_key": "SHA256:" + strings.Repeat("a", 43),
 		"server_key":      provisioner.RedactedMarker,
 		"server_disks":    "/dev/disk/by-id/nvme-EXAMPLE",
-		// Every installation has a store outside its machine.
+		// A store outside the server: its keys are not asked for again.
 		"object_storage_endpoint":   "https://s3.example.test",
 		"object_storage_region":     "r",
 		"object_storage_bucket":     "b",
@@ -185,7 +185,7 @@ func omWipe(t *testing.T, extra map[string]string) (*Handler, *store.Store, *fak
 	}
 	h.deployments.Store(dep.ID, dep)
 	h.persistDeployment(dep)
-	creds := map[string]string{"server_key": key, "object_storage_access_key": "a", "object_storage_secret_key": "s"}
+	creds := map[string]string{"server_key": key}
 	for k, v := range extra {
 		creds[k] = v
 	}

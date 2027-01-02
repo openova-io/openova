@@ -69,10 +69,9 @@ locals {
     format("[{name: \"%s\", role: \"primary\"}]", var.sovereign_fqdn),
   )
 
-  # The object store: the one outside the machine that its owner names. The
-  # adapter refuses an installation without one (checkBackup in its server.go).
-  # The module still plans without one, as the shared contract asks of every
-  # pack: the document then names the kit's store with a login of its own that
+  # The object store: the one outside the machine when its owner names one
+  # (object_store.go of the adapter judges it), else the kit's own, inside the
+  # Sovereign: the document then names the kit's store with a login of its own that
   # this store does not take, because SEAWEEDFS_LOGIN_SECRET is never written.
   object_storage_in_kit   = var.object_storage_endpoint == ""
   object_storage_endpoint = local.object_storage_in_kit ? "http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333" : var.object_storage_endpoint

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -152,7 +153,7 @@ func newEngine(t *testing.T) *engine {
 func (s *standIn) request(id, fqdn string) provisioner.Request {
 	given := s.creds().Raw
 	maps.Copy(given, map[string]string{
-		fieldNodeIP: "192.0.2.10", fieldEndpoint: "https://s3.example.test", fieldRegion: "store-region",
+		fieldNodeIP: "192.0.2.10", fieldEndpoint: "https://203.0.113.9", fieldRegion: "store-region",
 		fieldBucket: "backups", fieldAccessKey: "an-access-key", fieldSecretKey: storeSecret,
 	})
 	return provisioner.Request{
@@ -249,7 +250,7 @@ func TestEngine_InstallsOnAGivenServer(t *testing.T) {
 	}
 	var document struct{ Values map[string]string }
 	must(t, json.Unmarshal([]byte(s.input("run")), &document))
-	if want := map[string]string{"token": plannedToken(testID), "node": "192.0.2.10", "storage": "https://s3.example.test", "class": "lvm-data"}; !maps.Equal(document.Values, want) {
+	if want := map[string]string{"token": plannedToken(testID), "node": "192.0.2.10", "storage": "https://203.0.113.9", "class": "lvm-data"}; !maps.Equal(document.Values, want) {
 		t.Errorf("the first boot got %v, want %v", document.Values, want)
 	}
 	if res.ControlPlaneIP != "127.0.0.1" || res.LoadBalancerIP != "127.0.0.1" || res.SovereignFQDN != "sov.example.test" {
@@ -265,6 +266,63 @@ func TestEngine_InstallsOnAGivenServer(t *testing.T) {
 		t.Errorf("the engine asked %v", host)
 		return true
 	})
+}
+
+// TestEngine_InstallsWithoutAStoreOutside: an owner who gives none of the five
+// values gets the whole Sovereign. The module is told of no store, so it takes
+// the kit's own, and the removal asks for the server's key alone (INF-647).
+func TestEngine_InstallsWithoutAStoreOutside(t *testing.T) {
+	e, s := newEngine(t), newStandIn(t)
+	req := s.request(testID, "sov.example.test")
+	maps.Copy(req.Credentials, noStore)
+	_, said, err := e.install(context.Background(), req)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	if got := s.actions(); !slices.Equal(got, wholeInstall) {
+		t.Errorf("the server ran %q, want %q", got, wholeInstall)
+	}
+	var document struct{ Values map[string]string }
+	must(t, json.Unmarshal([]byte(s.input("run")), &document))
+	if got := document.Values["storage"]; got != "" {
+		t.Errorf("the module was told of the store %q", got)
+	}
+	e.cloud.asked.Range(func(host, _ any) bool {
+		t.Errorf("the engine asked %v", host)
+		return true
+	})
+	for _, f := range packProfile(t).Spec.Credentials.Fields {
+		if f.Required && strings.HasPrefix(f.Key, "object_storage_") {
+			t.Errorf("the owner is asked for %s", f.Key)
+		}
+	}
+}
+
+// TestEngine_RefusesTheServerAsItsOwnStore: at the API, and when a name leads to
+// the server, in the look before the plan. Nothing ran on the server.
+func TestEngine_RefusesTheServerAsItsOwnStore(t *testing.T) {
+	e, s := newEngine(t), newStandIn(t)
+	req := s.request(testID, "sov.example.test")
+	req.Credentials[fieldEndpoint] = "https://192.0.2.10:9000"
+	if code, err := provisioner.AdmitRequest(&req); err == nil || code != http.StatusBadRequest || !strings.Contains(err.Error(), "is the server itself") {
+		t.Errorf("the API answers %d, %v", code, err)
+	}
+	e.adapter.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("192.0.2.10")}, nil
+	}
+	req.Credentials[fieldEndpoint] = "https://store.example.test:9000"
+	_, said, err := e.install(context.Background(), req)
+	if err == nil || !strings.Contains(err.Error(), "is the server itself") {
+		t.Fatalf("the run ended with %v", err)
+	}
+	if got := e.tofuCalls(); got != nil || s.commands() != nil {
+		t.Errorf("OpenTofu ran %q, the server %q", got, s.commands())
+	}
+	for _, secret := range s.secrets(testID) {
+		if strings.Contains(said+err.Error(), secret) {
+			t.Error("a secret is in what the engine said")
+		}
+	}
 }
 
 // TestEngine_AFailedFirstBootSaysNoSecret: the run ends with the server's own
