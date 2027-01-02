@@ -479,7 +479,7 @@ func TestTwoRunsAtOnce(t *testing.T) {
 }
 
 // A cloud added after the cutover has no state the Sovereign took over. It is
-// named as not known, and never left out; one that is gone leaves the record.
+// named as not known, and never left out; one that is gone stays named.
 func TestACloudAddedAfterTheCutover(t *testing.T) {
 	w := newWorld(t, "huawei", "supplied")
 	w.setOwnKey(ownKeyFix)
@@ -499,11 +499,59 @@ func TestACloudAddedAfterTheCutover(t *testing.T) {
 	ww.want("r1", cloudwatch.NotKnown, "has not taken over the state")
 
 	w.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = one
-	_, err = ww.watch()
+	ev, err = ww.watch()
 	must(t, err)
-	if _, still := w.cms["catalyst/cloud-watch"]["r1"]; still {
-		t.Error("a cloud the Sovereign no longer has is still in the record")
+	ww.want("r1", cloudwatch.NotKnown, "not in the Sovereign's list of clouds any more")
+	if len(ev) != 2 || !strings.Contains(ev[1], "cloud group r1") {
+		t.Errorf("evidence %q", ev)
 	}
+}
+
+// A watched cloud that the kit stops naming never leaves the record without a
+// word: the entry says since when nobody watches it. One that comes back is
+// planned at once and begins a new watch.
+func TestAWatchedCloudThatLeavesTheList(t *testing.T) {
+	w := watchedWorld(t, twoClouds(t))
+	_, err := w.watch()
+	must(t, err)
+	w.secondDiffers(showOf("update", "aws_vpc.this"))
+	_, err = w.watch()
+	must(t, err)
+	last := w.want("r1", cloudwatch.Difference, "").CheckedAt
+	w.nothingDiffers()
+
+	vars := w.cms["flux-system/sovereign-variables"]
+	both := vars["SOVEREIGN_REGIONS_JSON"]
+	vars["SOVEREIGN_REGIONS_JSON"] = regionsFix("huawei")
+	_, err = w.watch()
+	must(t, err)
+	r := w.want("r1", cloudwatch.NotKnown, "not watched since "+cloudwatch.Stamp(w.now)+"; its last plan was made at "+last+" (difference)")
+	if r.Provider != "aws" || r.WatchedSince != "" || r.LastDifference == nil || r.LastDifference.Changes[0].Address != "aws_vpc.this" {
+		t.Errorf("the entry lost what the watch knew: %+v", r)
+	}
+	said := w.cms["catalyst/cloud-watch"]["r1"]
+	for range 4 { // longer than a plan counts
+		_, err = w.watch()
+		must(t, err)
+	}
+	w.want("r1", cloudwatch.NotKnown, r.Reason)
+	if w.cms["catalyst/cloud-watch"]["r1"] != said {
+		t.Error("a later run wrote the entry again")
+	}
+
+	vars["SOVEREIGN_REGIONS_JSON"] = both
+	_, err = w.watch()
+	must(t, err)
+	if r := w.want("r1", cloudwatch.NoChange, ""); r.LeftAt != "" || r.WatchedSince != cloudwatch.Stamp(w.now) || r.LastDifference == nil {
+		t.Errorf("a cloud that came back: %+v", r)
+	}
+
+	// An entry nobody can read is no reason to drop the cloud.
+	w.cms["catalyst/cloud-watch"]["r1"] = "{"
+	vars["SOVEREIGN_REGIONS_JSON"] = regionsFix("huawei")
+	_, err = w.watch()
+	must(t, err)
+	w.want("r1", cloudwatch.NotKnown, "not watched since "+cloudwatch.Stamp(w.now))
 }
 
 // Before the cutover is complete the parent's state is the one in use: nothing

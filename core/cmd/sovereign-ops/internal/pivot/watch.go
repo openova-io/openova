@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -144,7 +145,7 @@ func (w watched) name() string {
 // due reports whether the cloud is to be planned again at now.
 func (w watched) due(prev cloudwatch.Record, now time.Time) bool {
 	at, err := time.Parse(time.RFC3339, prev.CheckedAt)
-	if err != nil || prev.Provider != w.provider || at.After(now) {
+	if err != nil || prev.Provider != w.provider || prev.LeftAt != "" || at.After(now) {
 		return true
 	}
 	wait := watchAgain
@@ -190,15 +191,25 @@ func (p *pivot) watchAll(ctx context.Context) ([]string, error) {
 		}
 		evidence = append(evidence, w.name()+": "+sentence(rec))
 	}
-	gone := map[string]string{}
-	for cloud := range old {
-		if !slices.ContainsFunc(clouds, func(w watched) bool { return w.cloud == cloud }) {
-			gone[cloud] = ""
+	for _, cloud := range slices.Sorted(maps.Keys(old)) {
+		if old[cloud] == "" || slices.ContainsFunc(clouds, func(w watched) bool { return w.cloud == cloud }) {
+			continue
 		}
-	}
-	if len(gone) > 0 {
-		if err := p.d.cluster.patchConfigMap(context.WithoutCancel(ctx), cloudwatch.Namespace, cloudwatch.Name, gone); err != nil {
-			return evidence, fmt.Errorf("take the clouds the Sovereign no longer has out of the record %s/%s: %w", cloudwatch.Namespace, cloudwatch.Name, err)
+		was, err := cloudwatch.Parse(cloud, old[cloud])
+		if err != nil {
+			was = cloudwatch.Record{Cloud: cloud}
+		}
+		rec := was.Left(p.d.now())
+		evidence = append(evidence, "cloud group "+cloud+": "+sentence(rec))
+		if was.LeftAt != "" {
+			continue // recorded by the run that first missed it
+		}
+		b, err := json.Marshal(rec)
+		if err != nil {
+			return evidence, err
+		}
+		if err := p.d.cluster.patchConfigMap(context.WithoutCancel(ctx), cloudwatch.Namespace, cloudwatch.Name, map[string]string{cloud: string(b)}); err != nil {
+			return evidence, fmt.Errorf("write to the record %s/%s that the cloud group %s is not watched any more: %w", cloudwatch.Namespace, cloudwatch.Name, cloud, err)
 		}
 	}
 	return evidence, nil

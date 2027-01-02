@@ -79,6 +79,9 @@ type Record struct {
 	Changes  []Change `json:"changes,omitempty"`
 	More     int      `json:"more,omitempty"`
 	Reason   string   `json:"reason,omitempty"`
+	// LeftAt is when a run first missed the cloud in the Sovereign's list of
+	// clouds. Nothing plans it since, and CheckedAt stays the time of its last plan.
+	LeftAt string `json:"leftAt,omitempty"`
 	// LastDifference stays after the difference is gone, so a change that
 	// somebody made and took back is still named.
 	LastDifference *Finding `json:"lastDifference,omitempty"`
@@ -103,6 +106,25 @@ func (r Record) Next(prev *Record, now time.Time) Record {
 	case Difference:
 		r.LastDifference = &Finding{At: r.CheckedAt, Changes: r.Changes, More: r.More}
 	}
+	return r
+}
+
+// Left is the record of a cloud that is no longer in the Sovereign's list of
+// clouds. It stays, so that an owner sees why its alert ended, and it is not
+// known, for the Sovereign may still hold its state. The watch ends: a cloud
+// that comes back begins a new one.
+func (r Record) Left(now time.Time) Record {
+	if r.LeftAt != "" {
+		return r
+	}
+	r.LeftAt = Stamp(now)
+	r.Reason = "this cloud is not in the Sovereign's list of clouds any more and is not watched since " + r.LeftAt
+	if r.CheckedAt == "" {
+		r.CheckedAt = r.LeftAt
+	} else {
+		r.Reason += "; its last plan was made at " + r.CheckedAt + " (" + string(r.Result) + ")"
+	}
+	r.Result, r.Changes, r.More, r.WatchedSince = NotKnown, nil, 0, ""
 	return r
 }
 
@@ -162,6 +184,8 @@ func Read(data map[string]string, now time.Time) []Record {
 func (r Record) at(now time.Time) Record {
 	t, _ := time.Parse(time.RFC3339, r.CheckedAt)
 	switch {
+	case r.LeftAt != "" && r.Result == NotKnown:
+		return r // its reason says more than the age of its last plan
 	case now.Sub(t) > TooOld:
 		r.Reason = "the last plan of this cloud was made at " + r.CheckedAt + ", too long ago to speak of today"
 	case t.Sub(now) > skew:

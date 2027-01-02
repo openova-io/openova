@@ -85,6 +85,25 @@ func TestReadNeverTakesAnEntryItCannotRelyOnForNoChange(t *testing.T) {
 	}
 }
 
+// A cloud that left the list of clouds keeps its entry, with the reason however
+// old it is, and is never no change.
+func TestACloudThatLeftStaysNamed(t *testing.T) {
+	diff := []Change{{"aws_vpc.this", "changed in place"}}
+	was := Record{Cloud: "r1", Provider: "aws", Result: NoChange}.Next(nil, noon)
+	was = Record{Cloud: "r1", Provider: "aws", Result: Difference, Changes: diff}.Next(&was, noon.Add(time.Hour))
+	left := was.Left(noon.Add(2 * time.Hour)).Left(noon.Add(3 * time.Hour))
+	got := Read(map[string]string{First: entry(t, Record{Cloud: First, Result: NoChange, CheckedAt: Stamp(noon)}), "r1": entry(t, left)}, noon.Add(40*TooOld))[1]
+	if got.Result != NotKnown || len(got.Changes) != 0 || got.WatchedSince != "" || got.LastDifference == nil ||
+		!strings.Contains(got.Reason, "not watched since "+Stamp(noon.Add(2*time.Hour))) || !strings.Contains(got.Reason, Stamp(noon.Add(time.Hour))+" (difference)") {
+		t.Errorf("%+v", got)
+	}
+	// An entry nobody wrote as such is no way around the age of a plan.
+	odd := Record{Cloud: First, Result: NoChange, CheckedAt: Stamp(noon), LeftAt: Stamp(noon)}
+	if got := Read(map[string]string{First: entry(t, odd)}, noon.Add(2*TooOld))[0]; got.Result != NotKnown {
+		t.Errorf("%+v", got)
+	}
+}
+
 func TestReadNamesTheFirstCloudFirst(t *testing.T) {
 	data := map[string]string{}
 	for _, c := range []string{"a1", First, "r2", "r1"} {
