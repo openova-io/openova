@@ -182,8 +182,8 @@ func TestExternalEntryIsInTheRelease(t *testing.T) {
 	// A register without an entry, and none at all, leave the release as it is.
 	empty := externalCase{register: "# a head\n\nschema: openova.io/catalog-external/v1\nentries: []\n", chart: "1.4.2", image: exampleServer + ":1.4.2"}
 	rel, _, _, err := empty.build(t, false)
-	if err != nil || len(rel.Artifacts) != 16 {
-		t.Errorf("an empty register: %v, %+v; want the 16 artifacts of the fixture", err, rel)
+	if err != nil || len(rel.Artifacts) != 19 {
+		t.Errorf("an empty register: %v, %+v; want the 19 artifacts of the fixture", err, rel)
 	}
 }
 

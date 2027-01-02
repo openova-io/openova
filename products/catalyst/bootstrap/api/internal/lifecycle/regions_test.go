@@ -374,6 +374,7 @@ func TestRegionsAddCommitsOneChange(t *testing.T) {
 		"ORIGIN_PARENT_API_URL": "", "ORIGIN_PARENT_MODEL_URL": "", "ORIGIN_PARENT_MODEL_UPSTREAM": "false", "ORIGIN_PARENT_NOTIFY_URL": "", "REGISTRY_HOST": nrRegistry,
 		// The mesh is on: a replica and a peer list (tftpl:686-690).
 		"CILIUM_MESH_ENABLED": "true", "CILIUM_MESH_AUTH_MODE": "cluster"})
+	maps.Copy(want, nrFill(nrNew))
 	newDoc := nrObj(t, w, nrNewPaths(nrNew)[0])
 	// The search for the template region's values runs first, to fail on its own.
 	nrNoTemplateValue(t, nrData(t, w, nrNewPaths(nrNew)[0]))
@@ -382,6 +383,10 @@ func TestRegionsAddCommitsOneChange(t *testing.T) {
 	}
 	if nrAnnotation(newDoc, substituteAnnotation) != "disabled" {
 		t.Fatalf("new variables are substituted: %v", newDoc["metadata"])
+	}
+	// The keys of class left out stay live as the first boot wrote them.
+	if nrAnnotation(newDoc, ssaAnnotation) != "Merge" {
+		t.Fatalf("new variables take the first boot's keys away: %v", newDoc["metadata"])
 	}
 	tmpl := nrObj(t, w, nrDir(nrSecondary)+"bootstrap-kit.yaml")
 	copied := nrObj(t, w, nrDir(nrNew)+"bootstrap-kit.yaml")
@@ -394,6 +399,15 @@ func TestRegionsAddCommitsOneChange(t *testing.T) {
 		k["kind"] != "Kustomization" || k["apiVersion"] != "kustomize.config.k8s.io/v1beta1" {
 		t.Fatalf("new kustomization %v", k)
 	}
+}
+
+// nrFill is what every added region's document says of its registry: its own,
+// with its own database and path, filled from the writer region's.
+func nrFill(region string) map[string]string {
+	return map[string]string{registryPerRegionKey: "true", "SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "true",
+		"SOVEREIGN_HARBOR_PG_HOST": "harbor-pg-rw.harbor.svc.cluster.local", "SOVEREIGN_HARBOR_PG_SECRET": "harbor-region-database-secret",
+		"SOVEREIGN_REGISTRY_STORAGE_PATH": "regions/" + region, "SOVEREIGN_REGISTRY_FILL": "true",
+		"RELEASE_SYNC_DNS_POLICY": "Default", "RELEASE_SYNC_SCHEDULE": "*/10 * * * *"}
 }
 
 // nrNoTemplateValue fails on a key of class left out or on the template region's own value; only the
@@ -849,8 +863,8 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("%s is fed by a module line from the number of regions or a region's position: class %d", k, variableClasses[k])
 		}
 	}
-	if count[classCopied] != 123 || count[classComputed] != 41 || count[classLeftOut] != 9 {
-		t.Errorf("classes: copied %d, computed %d, left out %d; want 123, 41, 9", count[classCopied], count[classComputed], count[classLeftOut])
+	if count[classCopied] != 121 || count[classComputed] != 45 || count[classLeftOut] != 9 {
+		t.Errorf("classes: copied %d, computed %d, left out %d; want 121, 45, 9", count[classCopied], count[classComputed], count[classLeftOut])
 	}
 	t.Logf("%d keys: copied %d, computed %d, left out %d", len(want), count[classCopied], count[classComputed], count[classLeftOut])
 }
@@ -974,6 +988,14 @@ func ckDocs(t *testing.T, k int, shared, second bool) []*varsDoc {
 	return docs
 }
 
+func asAny(m map[string]string) map[string]interface{} {
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
 // ckAdd adds a region to the Sovereign docs, n regions with it, and returns
 // the new region's variables.
 func ckAdd(t *testing.T, docs []*varsDoc, n int, loc string) (map[string]interface{}, *refusal) {
@@ -1065,6 +1087,8 @@ func TestRegionCountKeys(t *testing.T) {
 				names[i] = ckName(i)
 			}
 			want := ckModule(names, append(append([]string{}, ckLocs[:c.n-1]...), c.loc), c.shared, c.second)
+			// Every region but the first has a registry, and its database, of its own.
+			want["SOVEREIGN_HARBOR_PG_HOST"] = "harbor-pg-rw.harbor.svc.cluster.local"
 			for _, k := range ckCountKeys {
 				w, wok := want[k]
 				g, gok := got[k]
@@ -1104,36 +1128,24 @@ func TestRegionCountKeys(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a region added to a Sovereign with a registry per region has its own database and path", func(t *testing.T) {
-		keys := []string{registryPerRegionKey, "SOVEREIGN_HARBOR_PG_OWN_CLUSTER", "SOVEREIGN_HARBOR_PG_HOST",
-			"SOVEREIGN_HARBOR_PG_SECRET", "SOVEREIGN_REGISTRY_STORAGE_PATH"}
-		for _, c := range []struct {
-			name string
-			seed map[string]string
-			want []interface{}
-		}{
-			{"with the value, a second region the template", map[string]string{registryPerRegionKey: "true",
-				"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "true", "SOVEREIGN_HARBOR_PG_SECRET": "harbor-region-database-secret",
+	t.Run("an added region has its own registry, filled from the writer region's, whatever the others have", func(t *testing.T) {
+		for name, seed := range map[string]map[string]string{
+			"a registry per region": {registryPerRegionKey: "true", "SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "true",
+				"SOVEREIGN_HARBOR_PG_SECRET": "harbor-region-database-secret", "SOVEREIGN_REGISTRY_STORAGE_PATH": "regions/" + ckName(1)},
+			"a template with the first region's keys": {registryPerRegionKey: "true", "SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "false"},
+			"one registry for all":                    {"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "false", "RELEASE_SYNC_SCHEDULE": "0 */6 * * *"},
+			"a template that was added itself": {"SOVEREIGN_REGISTRY_FILL": "true", "RELEASE_SYNC_DNS_POLICY": "Default",
 				"SOVEREIGN_REGISTRY_STORAGE_PATH": "regions/" + ckName(1)},
-				[]interface{}{"true", "true", "harbor-pg-rw.harbor.svc.cluster.local", "harbor-region-database-secret", "regions/" + ckName(2)}},
-			{"with the value, a template that holds the first region's keys", map[string]string{registryPerRegionKey: "true",
-				"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "false"},
-				[]interface{}{"true", "true", "harbor-pg-rw.harbor.svc.cluster.local", "harbor-region-database-secret", "regions/" + ckName(2)}},
-			{"without the value, as before it", map[string]string{"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "false"},
-				[]interface{}{nil, "false", sharedPGMesh, nil, nil}},
 		} {
 			docs := ckDocs(t, 2, true, false)
-			for k, v := range c.seed {
-				docs[1].data[k] = v
-				docs[1].doc["data"].(map[string]interface{})[k] = v
-			}
+			maps.Copy(docs[1].data, asAny(seed))
 			got, ref := ckAdd(t, docs, 3, "me-east-1")
 			if ref != nil {
-				t.Fatalf("%s: refused %d %s: %s", c.name, ref.status, ref.code, ref.detail)
+				t.Fatalf("%s: refused %d %s: %s", name, ref.status, ref.code, ref.detail)
 			}
-			for i, k := range keys {
-				if got[k] != c.want[i] {
-					t.Errorf("%s: %s = %v, want %v", c.name, k, got[k], c.want[i])
+			for k, want := range nrFill(ckName(2)) {
+				if got[k] != want {
+					t.Errorf("%s: %s = %v, want %v", name, k, got[k], want)
 				}
 			}
 		}

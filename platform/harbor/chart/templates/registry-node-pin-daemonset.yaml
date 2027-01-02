@@ -1,6 +1,7 @@
 {{- /*
 ADR-0048: every node reaches its own region's registry, from the installation
-on. templates/registry-name-pin.yaml settles the name for the Pods; a node's
+on, or from the filling of the registry on in a region added later
+(crossRegion.fill and .filled, ADR-0086). templates/registry-name-pin.yaml settles the name for the Pods; a node's
 container runtime resolves with the node's own resolvers, never with the
 cluster's DNS, and the public name may answer another region.
 
@@ -22,7 +23,7 @@ a read-only root file system and that one file of the node. It runs on every
 node, tainted ones too. Its image is releaseSyncLogin.image: one pin.
 */ -}}
 {{- $cr := .Values.crossRegion | default dict -}}
-{{- if $cr.regionLocal -}}
+{{- if and $cr.regionLocal (or (not $cr.fill) $cr.filled) -}}
 {{- $target := splitList "." (required "crossRegion.gatewayService is required with crossRegion.regionLocal" $cr.gatewayService) -}}
 {{- $service := first $target -}}
 {{- $namespace := index $target 1 -}}

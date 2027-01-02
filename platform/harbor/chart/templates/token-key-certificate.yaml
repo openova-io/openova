@@ -23,16 +23,21 @@ points the upstream core at it:
     the same early phase of each pass that delivers the follower's database
     Secret, without which its core cannot start either. Its core therefore
     never runs with a key of its own.
+  - A region added after the hand-over (`crossRegion.fill`, ADR-0086) has no
+    parent that copies a key into it, and its registry is its own: a token is
+    signed and read there. It issues its key as the primary does.
   - The core reads the key once, when its pod starts. bp-reloader rolls it
     when the Secret changes (`harbor.core.podAnnotations` in values.yaml).
 
 The chart writes no key and no Secret itself: cert-manager is the one writer
-in the primary, the orchestrator the one writer in a follower.
+in the primary and in an added region, the orchestrator the one writer in
+every other follower.
 */ -}}
 {{- $name := dig "core" "secretName" "" (.Values.harbor | default dict) -}}
-{{- $role := dig "role" "primary" (.Values.crossRegion | default dict) -}}
+{{- $cr := .Values.crossRegion | default dict -}}
+{{- $role := dig "role" "primary" $cr -}}
 {{- $tk := .Values.tokenKey | default dict -}}
-{{- if and $name (ne $role "secondary") }}
+{{- if and $name (or $cr.fill (ne $role "secondary")) }}
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:

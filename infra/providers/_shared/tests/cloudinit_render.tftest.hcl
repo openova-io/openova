@@ -1026,6 +1026,16 @@ run "own_boot_hetzner" {
     error_message = "The first boot must make the login of the kit's source before that source, and the source must name it."
   }
 
+  # A region that is not the first begins with an empty registry only when it
+  # is added after the hand-over (ADR-0086).
+  assert {
+    condition = jsonencode(output.follower_fill) == jsonencode({
+      local  = ["SOVEREIGN_REGISTRY_PER_REGION: \"true\"", "SOVEREIGN_REGISTRY_FILL: \"true\"", "RELEASE_SYNC_DNS_POLICY: \"Default\"", "RELEASE_SYNC_SCHEDULE: \"*/10 * * * *\""]
+      origin = ["SOVEREIGN_REGISTRY_PER_REGION: \"true\""]
+    })
+    error_message = "The kit's values of a region that is not the first: ${jsonencode(output.follower_fill)}."
+  }
+
   assert {
     condition     = output.own_boot.shell.bytes <= output.rendered_bytes
     error_message = "The document of an added region (${output.own_boot.shell.bytes} bytes) is larger than the first region's (${output.rendered_bytes})."
@@ -1081,6 +1091,16 @@ run "own_boot_huawei" {
   assert {
     condition     = length(output.own_secret.made) == 1 && try(output.own_secret.made[0] < output.own_secret.source[0], false) && output.own_secret.source_ref
     error_message = "The first boot must make the login of the kit's source before that source, and the source must name it."
+  }
+
+  # A region that is not the first begins with an empty registry only when it
+  # is added after the hand-over (ADR-0086).
+  assert {
+    condition = jsonencode(output.follower_fill) == jsonencode({
+      local  = ["SOVEREIGN_REGISTRY_PER_REGION: \"true\"", "SOVEREIGN_REGISTRY_FILL: \"true\"", "RELEASE_SYNC_DNS_POLICY: \"Default\"", "RELEASE_SYNC_SCHEDULE: \"*/10 * * * *\""]
+      origin = ["SOVEREIGN_REGISTRY_PER_REGION: \"true\""]
+    })
+    error_message = "The kit's values of a region that is not the first: ${jsonencode(output.follower_fill)}."
   }
 
   assert {

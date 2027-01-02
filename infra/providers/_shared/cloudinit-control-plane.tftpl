@@ -751,6 +751,12 @@ write_files:
             SOVEREIGN_HARBOR_PG_OWN_CLUSTER: "true"
             SOVEREIGN_HARBOR_PG_SECRET: "harbor-region-database-secret"
             SOVEREIGN_HARBOR_PG_HOST: "harbor-pg-rw.harbor.svc.cluster.local"
+%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ~}
+            # ADR-0086: added after the hand-over, so its registry begins empty.
+            SOVEREIGN_REGISTRY_FILL: "true"
+            RELEASE_SYNC_DNS_POLICY: "Default"
+            RELEASE_SYNC_SCHEDULE: "*/10 * * * *"
+%{ endif ~}
 %{ else ~}
             SOVEREIGN_HARBOR_PG_OWN_CLUSTER: "${enable_shared_pg == "true" ? "false" : "true"}"
 %{ endif ~}

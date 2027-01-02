@@ -56,6 +56,14 @@ func TestBootstrapKit_RegistryPerRegion(t *testing.T) {
 				"SOVEREIGN_HARBOR_PG_SECRET": "harbor-region-database-secret",
 			}, own, "harbor-region-database-secret", "regions/region-b", true, true,
 		},
+		{
+			"a region added after the hand-over", map[string]string{
+				"SOVEREIGN_REGION_ROLE": "secondary", "SOVEREIGN_ENABLE_SHARED_PG": "true",
+				"SOVEREIGN_REGISTRY_PER_REGION": "true", "SOVEREIGN_REGISTRY_STORAGE_PATH": "regions/region-c",
+				"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "true", "SOVEREIGN_HARBOR_PG_HOST": own,
+				"SOVEREIGN_HARBOR_PG_SECRET": "harbor-region-database-secret", "SOVEREIGN_REGISTRY_FILL": "true",
+			}, own, "harbor-region-database-secret", "regions/region-c", true, true,
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			harbor := rprValues(t, root, "19-harbor.yaml", "bp-harbor", c.vars)
@@ -78,6 +86,14 @@ func TestBootstrapKit_RegistryPerRegion(t *testing.T) {
 				if got != f.want {
 					t.Errorf("bp-harbor %v = %v, want %v", f.path, got, f.want)
 				}
+			}
+			// Only an added region waits for its registry to be filled, and the
+			// mark of release-sync is not overruled by a value of the slot.
+			if got := cbDig(harbor, "crossRegion", "fill"); got != (c.vars["SOVEREIGN_REGISTRY_FILL"] == "true") {
+				t.Errorf("bp-harbor crossRegion.fill = %v", got)
+			}
+			if got := cbDig(harbor, "crossRegion", "filled"); got != nil {
+				t.Errorf("bp-harbor crossRegion.filled = %v stands in the slot, so the mark of release-sync would never count", got)
 			}
 			// The first region's address alone in the public record, and only
 			// where each region has its own registry.

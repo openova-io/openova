@@ -97,37 +97,6 @@ func TestOwnK3sIsAskedBeforeAMachineNeedsIt(t *testing.T) {
 	}
 }
 
-// The registry of an added region begins empty; where the Sovereign has one in
-// every region and no origin, the region is refused.
-func TestARegionWhoseRegistryNothingFillsIsRefused(t *testing.T) {
-	doc := func(consume, own string) *varsDoc {
-		return &varsDoc{data: map[string]interface{}{"SOVEREIGN_CONSUME": consume, registryPerRegionKey: own}}
-	}
-	for name, c := range map[string]struct {
-		docs    []*varsDoc
-		refused bool
-	}{
-		"one registry":                       {[]*varsDoc{doc("local", "")}, false},
-		"a registry per region, its origin":  {[]*varsDoc{doc("origin", "true")}, false},
-		"a registry per region, independent": {[]*varsDoc{doc("local", "true"), doc("local", "true")}, true},
-	} {
-		f := ownRegistryFilled(c.docs)
-		if (f != nil) != c.refused || f != nil && (f.status != http.StatusConflict || f.code != "region-registry-empty") {
-			t.Errorf("%s: %+v", name, f)
-		}
-	}
-	seed := nrSeed(t, nrSecondary)
-	for _, region := range []string{nrPrimary, nrSecondary} {
-		seed.setVar(t, region, "SOVEREIGN_CONSUME", "local", false)
-		seed.setVar(t, region, registryPerRegionKey, "true", false)
-	}
-	g := nrWriter(t, seed)
-	before := len(g.Commits())
-	if rec := nrDo(t, nrNewRoute(g, nrReader(nrShared(), nil)), kkOwner, nrBody); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "region-registry-empty") || len(g.Commits()) != before {
-		t.Errorf("the route: %d %s", rec.Code, rec.Body)
-	}
-}
-
 // A version the registry never got changes nothing through any of the three
 // routes, and a pool can still be made smaller.
 func TestAMissingK3sStopsEveryRouteThatNeedsIt(t *testing.T) {

@@ -117,6 +117,13 @@ env_of() { V="$2" yq -N 'select(.kind == "Job") | .spec.template.spec.containers
 [ "$(env_of "$TMP/4b.yaml" SOVEREIGN_CONSUME)" = local ] && [ "$(env_of "$TMP/2.yaml" SOVEREIGN_CONSUME)" = origin ] || fail "the Job's SOVEREIGN_CONSUME is not pullRobot.consume"
 [ "$(env_of "$TMP/4b.yaml" HOSTED_IMAGES)" = ghcr.io/openova-io/openova ] || fail "the Job does not name the first-party images"
 
+echo "[pull-robot] Case 4c: an added region keeps the login it was installed with (ADR-0086)"
+render --set pullRobot.host=$HOST --set crossRegion.fill=true > "$TMP/4c.yaml"
+r4c="$(inspect "$TMP/4c.yaml" "$TMP/4c.sh")"
+[ "$(env_of "$TMP/4c.yaml" SAME_LOGIN_AS_WRITER)" = true ] && [ -z "$(env_of "$TMP/2.yaml" SAME_LOGIN_AS_WRITER)" ] || fail "only an added region keeps its login"
+[ "${r4c%% | *}" != "${r2%% | *}" ] || fail "crossRegion.fill renders the same Job name"
+cmp -s "$TMP/script.sh" "$TMP/4c.sh" || fail "the two Jobs run different scripts"
+
 echo "[pull-robot] Case 5: enabled=false"
 nothing "$TMP/5.yaml" --set pullRobot.host=$HOST --set pullRobot.enabled=false \
   || fail "a Job rendered with enabled=false, or the chart did not render: $(tail -5 "$TMP/5.yaml")"
@@ -181,6 +188,8 @@ helm template harbor . --namespace harbor --show-only $LJ --set pullRobot.host=$
 lenv() { yq -N "select(.kind == \"Job\") | .spec.template.spec.containers[0].env[] | select(.name == \"$1\") | .value" "$TMP/8.yaml"; }
 want_perms='[{"access":[{"action":"push","resource":"repository"},{"action":"pull","resource":"repository"}],"kind":"project","namespace":"openova-io"}]'
 [ "$(lenv ROBOT_PERMISSIONS)" = "$want_perms" ] || fail "release-sync login: the robot's permissions are $(lenv ROBOT_PERMISSIONS)"
+helm template harbor . --namespace harbor --show-only $LJ --set pullRobot.host=$HOST --set crossRegion.fill=true > "$TMP/8f.yaml"
+[ "$(env_of "$TMP/8f.yaml" ROBOT_PERMISSIONS)" = "${want_perms/openova-io/\*}" ] || fail "release-sync login of an added region: the permissions are $(env_of "$TMP/8f.yaml" ROBOT_PERMISSIONS)"
 [ "$(lenv ROBOT_NAME)" = release-sync-fsn1 ] || fail "release-sync login: the robot is $(lenv ROBOT_NAME), not one per region"
 [ "$(lenv LOCAL_REGISTRY_HOST)" = "$HOST" ] || fail "release-sync login: the host is $(lenv LOCAL_REGISTRY_HOST)"
 [ "$(yq -N 'select(.kind == "Job") | .spec.template.spec.serviceAccountName' "$TMP/8.yaml")" = harbor-release-sync-login ] || fail "release-sync login: the Job runs as another ServiceAccount"
@@ -240,6 +249,7 @@ while i < len(args):
 path = url.split("://", 1)[1].split("/", 1)[1]
 base = "/" + path.split("?", 1)[0]
 open(st + "/calls.log", "a").write("%s %s\n" % (method, base))
+if data == "@-": data = sys.stdin.read()
 admin = auth == "admin:" + open(os.environ["ADMIN_FILE"]).read()
 code, body = 404, {}
 if base in ("/api/v2.0/ping", "/service/token"):  # like Harbor: a wrong login gets a token too, one that grants nothing
@@ -263,6 +273,10 @@ elif base == "/api/v2.0/robots" and method == "POST":
              "secret": "Sec%dret" % h["next_id"], "duration": req["duration"], "permissions": req["permissions"]}
         h["robots"].append(r)
         code, body = 201, {"id": r["id"], "name": r["name"], "secret": r["secret"], "expires_at": -1}
+elif base.startswith("/api/v2.0/robots/") and method == "PATCH":  # as Harbor 2.16: a given secret is set, and not shown
+    (r,) = [r for r in h["robots"] if r["id"] == int(base.rsplit("/", 1)[1])]
+    r["secret"] = json.loads(data)["secret"]
+    code, body = h.get("patch_code", 200), {}
 elif base.startswith("/api/v2.0/robots/") and method == "DELETE":
     rid = int(base.rsplit("/", 1)[1])
     before = len(h["robots"])
@@ -318,7 +332,7 @@ run() {
   : > "$ST/calls.log"
   env -i PATH="$BIN:$PATH" ST="$ST" ADMIN_FILE="$ADMIN_FILE" \
     HARBOR_CORE_URL=http://harbor-core.harbor.svc.cluster.local LOCAL_REGISTRY_HOST=$HOST \
-    SOVEREIGN_CONSUME="${CONSUME:-origin}" HOSTED_IMAGES="$IMAGES" \
+    SOVEREIGN_CONSUME="${CONSUME:-origin}" HOSTED_IMAGES="$IMAGES" SAME_LOGIN_AS_WRITER="${SAME:-}" \
     ROBOT_NAME=local-pull PULL_CONFIG_NAME=ghcr-pull PULL_CONFIG_NAMESPACE=flux-system \
     sh "$TMP/run.sh" > "$ST/out.log" 2>&1
 }
@@ -414,5 +428,33 @@ cp "$ST/secret.json" "$ST/secret-before.json"
 if run; then fail "a run passed although Harbor refused the robot"; fi
 grep -q 'answered 409' "$ST/out.log" || fail "refused robot: $(cat "$ST/out.log")"
 cmp -s "$ST/secret.json" "$ST/secret-before.json" || fail "the Secret changed although Harbor refused the robot"
+
+echo "[pull-robot] Case 7j: an added region's registry takes the login of the writer region (ADR-0086)"
+SAME=true CONSUME=local
+WRITER='{"username":"robot$local-pull-region-a","password":"Writer1secret","auth":"x"}'
+own() { jq -c --arg h "$HOST" '.auths[$h] | [.username, .password]' <<<"$(auths)"; }
+KEPT='["robot$local-pull-region-a","Writer1secret"]'
+# A robot of that name with another secret is left from a run that was cut off.
+for robots in '[]' '[{"id":3,"name":"robot$local-pull-region-a","level":"system","disable":false,"secret":"First1secret"}]' \
+  '[{"id":3,"name":"robot$local-pull-region-a","level":"system","disable":true,"secret":"Writer1secret"}]'; do
+  harbor "$robots"; put_secret "{\"$HOST\":$WRITER}"
+  run || fail "the writer's login: $(cat "$ST/out.log")"
+  [ "$(own)" = "$KEPT" ] || fail "the pull login was replaced, so the writer region's registry refuses it: $(own | jq -c '.[0]')"
+  jq -e '.robots | length == 1 and .[0].name == "robot$local-pull-region-a" and .[0].secret == "Writer1secret" and (.[0].disable | not)' "$ST/harbor.json" > /dev/null \
+    || fail "this registry does not take the writer's login: $(cat "$ST/calls.log")"
+  ! grep -q Writer1secret "$ST/out.log" "$ST/calls.log" || fail "the login is in a log line"
+  run || fail "the writer's login, second run: $(cat "$ST/out.log")"
+  [ "$(count 'POST /api/v2.0/robots')$(count 'PATCH /api/v2.0/robots/11')" = 00 ] || fail "a second run changed this registry"
+done
+for entry in '{}' "{\"$HOST\":{\"username\":\"admin\",\"password\":\"x\"}}" "{\"$HOST\":{\"username\":\"robot\$a\"}}"; do
+  harbor '[]'; put_secret "$entry"
+  if run; then fail "a run passed without the writer's login: $entry"; fi
+  [ "$(count 'POST /api/v2.0/robots')" = 0 ] || fail "a robot was created without the writer's login"
+done
+harbor '[]'; put_secret "{\"$HOST\":$WRITER}"
+jq -c '.patch_code = 400' "$ST/harbor.json" > "$ST/h.json" && mv "$ST/h.json" "$ST/harbor.json"
+if run; then fail "a run passed although Harbor refused the login"; fi
+grep -q 'answered 400' "$ST/out.log" && [ "$(own)" = "$KEPT" ] || fail "a refused login: $(cat "$ST/out.log")"
+SAME="" CONSUME=origin
 
 echo "pull-robot-job: all cases passed"

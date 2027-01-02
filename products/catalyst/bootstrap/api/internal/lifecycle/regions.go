@@ -14,13 +14,16 @@
 //   - the new region's folder clusters/<fqdn>/regions/<id>/platform/root/: its
 //     sovereign-variables document, made key by key by the table
 //     variableClasses: a key the same for every region is copied from a
-//     running secondary region's document, a key that is the region's own and
+//     running secondary region's document, or of the one region a Sovereign
+//     has; a key that is the region's own and
 //     computable now is computed (its names, role, ClusterMesh name, id and
-//     peers, SOVEREIGN_CONSUME local, its registry its own and every origin
+//     peers, SOVEREIGN_CONSUME local, its registry its own and filled from the
+//     writer region's (ADR-0086), and every origin
 //     key empty), and a key known only once the region exists is left out; a
-//     key the table does not know refuses the request. The folder also holds
-//     the root Kustomizations that secondary region's folder holds and a
-//     kustomization.yaml listing them.
+//     key the table does not know refuses the request. The document is merged
+//     into the one the region's first boot wrote: a key it leaves out stays.
+//     The folder also holds the root Kustomizations that region's folder holds
+//     and a kustomization.yaml listing them.
 //
 // The body is {"code","role","workerCount"}. There is no controlPlaneCount:
 // contract version 1 gives each region one control-plane node. role is
@@ -71,7 +74,10 @@ const (
 	localRegistryKey     = "LOCAL_REGISTRY_HOST"
 	changeIDAnnotation   = "catalyst.openova.io/change-id"
 	substituteAnnotation = "kustomize.toolkit.fluxcd.io/substitute"
-	rootDir              = "platform/root/"
+	// ssaAnnotation with the value Merge keeps the keys of the live object that
+	// the committed one does not hold.
+	ssaAnnotation = "kustomize.toolkit.fluxcd.io/ssa"
+	rootDir       = "platform/root/"
 )
 
 var (
@@ -151,8 +157,9 @@ func classOf(k string) varClass {
 // default. The writers named below are in infra/providers/; none of them
 // writes Git: seed-repo copies the live ConfigMap into Git only for a folder
 // with no kustomization.yaml (core/cmd/sovereign-ops/internal/seedrepo/
-// seedrepo.go:92-93), and the route writes that file. The left-out keys reach
-// the new region's folder in Git by SOV-420.
+// seedrepo.go:92-93), and the route writes that file. The left-out keys stay
+// live as the first boot wrote them, because the document is merged
+// (ssaAnnotation).
 var variableClasses = map[string]varClass{
 	// Contract C5: one map var.variables for every region (huawei/main.tf:1385).
 	"SOVEREIGN_MODE": classCopied, "HANDOVER_AUTO": classCopied, "HANDOVER_HOLD_SECONDS": classCopied,
@@ -164,8 +171,8 @@ var variableClasses = map[string]varClass{
 	"REGISTRY_PATH_TOFU_PROVIDERS": classCopied, "REGISTRY_PATH_NODE_ARTIFACTS": classCopied,
 	"REGISTRY_PATH_VULN_DB": classCopied, "REGISTRY_PROXY_PROJECTS_JSON": classCopied,
 	"RELEASE_PUBLIC_KEY_B64": classCopied, "RELEASE_CHANNEL": classCopied, "RELEASE_VERSION": classCopied,
-	"RELEASE_AUTO": classCopied, "RELEASE_SYNC_SCHEDULE": classCopied,
-	"DNS_MODE": classCopied, "DNS_UPSTREAM_API_URL": classCopied,
+	"RELEASE_AUTO": classCopied,
+	"DNS_MODE":     classCopied, "DNS_UPSTREAM_API_URL": classCopied,
 	"MAIL_MODE": classCopied, "MAIL_RELAY_HOST": classCopied, "MAIL_RELAY_PORT": classCopied,
 	"MAIL_FROM": classCopied, "MAIL_RELAY_SECRET": classCopied,
 	"K3S_VERSION": classCopied, "K3S_UPGRADE_CONCURRENCY": classCopied,
@@ -220,10 +227,8 @@ var variableClasses = map[string]varClass{
 	"SOVEREIGN_GITEA_PG_OWN_CLUSTER":       classCopied,
 	"SOVEREIGN_GITEA_PG_SECRET":            classCopied,
 	"SOVEREIGN_GRAFANA_DB_SECRET_OPTIONAL": classCopied,
-	// ADR-0048, fixed when the Sovereign is installed.
-	"SOVEREIGN_REGISTRY_PER_REGION":     classCopied,
-	"SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER": classCopied,
-	"SOVEREIGN_OWNER_EMAIL":             classCopied, "SOVEREIGN_PDA_PG_OWN_CLUSTER": classCopied,
+	"SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER":    classCopied,
+	"SOVEREIGN_OWNER_EMAIL":                classCopied, "SOVEREIGN_PDA_PG_OWN_CLUSTER": classCopied,
 	"SOVEREIGN_PDA_PG_SECRET": classCopied, "SOVEREIGN_SME_PG_HOST": classCopied,
 	"SOVEREIGN_SME_PG_OWN_CLUSTER": classCopied, "SOVEREIGN_SME_PG_SECRET": classCopied,
 	"TENANT_PARENT_DOMAIN": classCopied, "WILDCARD_CERT_ISSUER": classCopied,
@@ -266,7 +271,10 @@ var variableClasses = map[string]varClass{
 	"SOVEREIGN_REPLICA_REGION":   classComputed, // :1351 / :889-891
 	"SOVEREIGN_GITEA_PG_HOST":    classComputed, // tftpl:750, on the replica
 	"SOVEREIGN_HARBOR_PG_HOST":   classComputed, // tftpl:752, on the replica
-	// The registry of a region other than the first (ADR-0048).
+	// The registry of a region other than the first (ADR-0048), and how an added
+	// region fills it (ADR-0086).
+	"SOVEREIGN_REGISTRY_PER_REGION": classComputed, "SOVEREIGN_REGISTRY_FILL": classComputed,
+	"RELEASE_SYNC_SCHEDULE": classComputed, "RELEASE_SYNC_DNS_POLICY": classComputed,
 	"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": classComputed,
 	"SOVEREIGN_HARBOR_PG_SECRET":      classComputed,
 	"SOVEREIGN_REGISTRY_STORAGE_PATH": classComputed,
@@ -461,10 +469,6 @@ func (rr *RegionsRoute) Add(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if f := ownRegistryFilled(docs); f != nil {
-		f.send(w)
-		return
-	}
 	units, ok := rr.readUnits(ctx, w, scope, bases, oldRaw)
 	if !ok {
 		return
@@ -580,20 +584,6 @@ func contentOlder(v, w string) bool {
 		}
 	}
 	return false
-}
-
-// ownRegistryFilled refuses a region whose registry nothing would fill: every
-// region of the Sovereign has its own (ADR-0048), the new one's begins empty,
-// its nodes and Pods are led to it, and an independent Sovereign has no origin
-// to copy the release from.
-func ownRegistryFilled(docs []*varsDoc) *refusal {
-	for _, d := range docs {
-		if d.str("SOVEREIGN_CONSUME") == "local" && d.str(registryPerRegionKey) == "true" {
-			return refuseWith(http.StatusConflict, "region-registry-empty", "", "every region of this Sovereign has its own registry, and this release does not copy the running release into the registry of an added region: its machines would wait for images for ever. "+
-				"A node pool in a region that stands can grow; nothing was committed")
-		}
-	}
-	return nil
 }
 
 // contentBootsAlone refuses a region on a cloud whose control plane boots from
@@ -834,7 +824,12 @@ func (rr *RegionsRoute) newFolder(ctx context.Context, w http.ResponseWriter, sc
 		return "", nil, refuseWith(http.StatusConflict, "no-primary", "", "no region's "+VariablesFile+" has "+regionRoleKey+" primary")
 	}
 	if template == nil {
-		return "", nil, refuseWith(http.StatusConflict, "no-secondary", "", "no region's "+VariablesFile+" has "+regionRoleKey+" secondary to make the new region's from")
+		if len(docs) != 1 || len(entries) != 1 {
+			return "", nil, refuseWith(http.StatusConflict, "no-secondary", "", "no region's "+VariablesFile+" has "+regionRoleKey+" secondary to make the new region's from")
+		}
+		// The Sovereign's one region. What a second one has and the first has
+		// not, its ClusterMesh name, its peers and its mesh, is left out.
+		template = primary
 	}
 	code0 := entries[0].Code
 	if strings.Count(primary.region, code0) != 1 {
@@ -852,7 +847,7 @@ func (rr *RegionsRoute) newFolder(ctx context.Context, w http.ResponseWriter, sc
 		return "", nil, refuseWith(http.StatusConflict, "unknown-folder-name", "", "the folder "+template.region+" is not named like "+primary.region)
 	}
 	templateCode := strings.TrimSuffix(strings.TrimPrefix(template.region, prefix), suffix)
-	meshName, meshID, f := newMesh(docs, primary, template, templateCode, req.Code, len(entries))
+	meshName, meshID, f := newMesh(docs, primary, template, templateCode, req.Code, entries)
 	if f != nil {
 		return "", nil, f
 	}
@@ -876,6 +871,9 @@ func (rr *RegionsRoute) newFolder(ctx context.Context, w http.ResponseWriter, sc
 			return "", nil, nil
 		}
 		out, err := stampChangeID(content, changeID)
+		if err == nil && template == primary {
+			err = ownsNoRegion(content, primary.region)
+		}
 		if err != nil {
 			return "", nil, refuseWith(http.StatusConflict, "bad-document", "", dir+name+": "+err.Error())
 		}
@@ -892,29 +890,57 @@ func (rr *RegionsRoute) newFolder(ctx context.Context, w http.ResponseWriter, sc
 	return newID, append(folder, newFile{name: "kustomization.yaml", content: k}), nil
 }
 
+// ownsNoRegion refuses a root Kustomization of the primary region that carries
+// values of that region: an inline map of substitutes, or the region's name.
+func ownsNoRegion(content []byte, region string) error {
+	var o struct {
+		Spec struct {
+			PostBuild struct {
+				Substitute map[string]interface{} `json:"substitute"`
+			} `json:"postBuild"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(content, &o); err != nil {
+		return err
+	}
+	if len(o.Spec.PostBuild.Substitute) > 0 || strings.Contains(string(content), region) {
+		return errors.New("it carries values of the region " + region + " that another region must not take")
+	}
+	return nil
+}
+
 // newMesh is the new region's ClusterMesh name and id: the template's name
 // with the template's tag replaced by the new code's, and the primary's id
-// plus the new region's index. Both must be free.
-func newMesh(docs []*varsDoc, primary, template *varsDoc, templateCode, code string, index int) (string, string, *refusal) {
+// plus the new region's index. Both must be free. The name is empty, and only
+// the region's first boot writes it, when the template is the primary, whose
+// name has another form, or has no name of its own.
+func newMesh(docs []*varsDoc, primary, template *varsDoc, templateCode, code string, entries []regionEntry) (string, string, *refusal) {
 	tag, oldTag := meshTag(code), meshTag(templateCode)
 	if tag == "" {
 		return "", "", refuseWith(http.StatusBadRequest, "bad-code", "code", "code "+code+" leaves no letters for the ClusterMesh name")
 	}
 	name := template.str(meshNameKey)
-	if oldTag == "" || !strings.HasSuffix(name, oldTag) {
-		return "", "", refuseWith(http.StatusConflict, "unknown-mesh-name", "", "the ClusterMesh name "+name+" of region "+template.region+" does not end in "+oldTag)
+	if _, held := template.data[meshNameKey]; template == primary || !held {
+		if f := meshNameFree(primary.str(meshNameKey), code, entries); f != nil {
+			return "", "", f
+		}
+		name = ""
+	} else {
+		if oldTag == "" || !strings.HasSuffix(name, oldTag) {
+			return "", "", refuseWith(http.StatusConflict, "unknown-mesh-name", "", "the ClusterMesh name "+name+" of region "+template.region+" does not end in "+oldTag)
+		}
+		name = strings.TrimSuffix(name, oldTag) + tag
 	}
-	name = strings.TrimSuffix(name, oldTag) + tag
 	base, err := strconv.Atoi(primary.str(meshIDKey))
 	if err != nil || base < 1 {
 		return "", "", refuseWith(http.StatusConflict, "bad-document", "", primary.path+": "+meshIDKey+" is not a whole number")
 	}
-	id := base + index
+	id := base + len(entries)
 	if id > maxMeshID {
 		return "", "", refuseWith(http.StatusConflict, "mesh-id-taken", "", fmt.Sprintf("the ClusterMesh id %d is above %d", id, maxMeshID))
 	}
 	for _, d := range docs {
-		if d.str(meshNameKey) == name {
+		if name != "" && d.str(meshNameKey) == name {
 			return "", "", refuseWith(http.StatusConflict, "mesh-name-taken", "code", "region "+d.region+" has the ClusterMesh name "+name+" the code "+code+" gives")
 		}
 		if d.str(meshIDKey) == strconv.Itoa(id) {
@@ -922,6 +948,22 @@ func newMesh(docs []*varsDoc, primary, template *varsDoc, templateCode, code str
 		}
 	}
 	return name, strconv.Itoa(id), nil
+}
+
+// meshNameFree refuses a code whose ClusterMesh name, which the first boot
+// gives, a region of the Sovereign has: a cloud whose names drop the digits of
+// the code gives dxb1 and dxb2 one name. Where the primary's name ends in its
+// whole code, digits too, two codes never give one name.
+func meshNameFree(primaryName, code string, entries []regionEntry) *refusal {
+	if c := entries[0].Code; digitRun.MatchString(c) && strings.HasSuffix(primaryName, c) {
+		return nil
+	}
+	for _, e := range entries {
+		if meshTag(e.Code) == meshTag(code) {
+			return refuseWith(http.StatusConflict, "mesh-name-taken", "code", "the region "+e.Code+" has the ClusterMesh name the code "+code+" gives: the two differ in digits only")
+		}
+	}
+	return nil
 }
 
 // appendRegionLists appends the new region to the document's
@@ -978,8 +1020,8 @@ type newRegion struct {
 	count, workers                          int
 }
 
-// registryPerRegionKey is "true" on a Sovereign installed with a registry of
-// its own in every region (ADR-0048) and absent on every other.
+// registryPerRegionKey is "true" in a region with a registry of its own: every
+// region of a Sovereign installed since ADR-0048, and every region added.
 const registryPerRegionKey = "SOVEREIGN_REGISTRY_PER_REGION"
 
 // Values a module line gives from the number of regions.
@@ -1050,23 +1092,25 @@ func countKeys(primary, template *varsDoc, docs []*varsDoc, nr newRegion, lbKey 
 			put(k, own)
 		}
 	}
-	// ADR-0048: where each region has a registry of its own, the new region
-	// has its own database, its credentials and its own path in the bucket,
-	// whatever region the template is. Without the value the keys are the
-	// template's.
-	if template.str(registryPerRegionKey) == "true" {
-		out["SOVEREIGN_HARBOR_PG_OWN_CLUSTER"] = "true"
-		out["SOVEREIGN_HARBOR_PG_HOST"] = "harbor-pg-rw.harbor.svc.cluster.local"
-		out["SOVEREIGN_HARBOR_PG_SECRET"] = "harbor-region-database-secret"
-		out["SOVEREIGN_REGISTRY_STORAGE_PATH"] = "regions/" + nr.id
-	} else {
-		for _, k := range []string{"SOVEREIGN_HARBOR_PG_OWN_CLUSTER", "SOVEREIGN_HARBOR_PG_SECRET", "SOVEREIGN_REGISTRY_STORAGE_PATH"} {
-			put(k, template.str(k))
-		}
+	// An added region has a registry of its own, with its own database, its
+	// credentials and its own path in the bucket (ADR-0048), filled from the
+	// writer region's (ADR-0086), whatever the other regions have: these are the
+	// lines its first boot writes.
+	for k, v := range map[string]string{
+		registryPerRegionKey:              "true",
+		"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "true",
+		"SOVEREIGN_HARBOR_PG_HOST":        "harbor-pg-rw.harbor.svc.cluster.local",
+		"SOVEREIGN_HARBOR_PG_SECRET":      "harbor-region-database-secret",
+		"SOVEREIGN_REGISTRY_STORAGE_PATH": "regions/" + nr.id,
+		"SOVEREIGN_REGISTRY_FILL":         "true",
+		"RELEASE_SYNC_DNS_POLICY":         "Default",
+		"RELEASE_SYNC_SCHEDULE":           "*/10 * * * *",
+	} {
+		out[k] = v
 	}
 	// The mesh is on with a replica and a peer list: tftpl:686-690, the
 	// list non-empty from the second region on (:2425-2433).
-	if replica != "" && template.str(peersKey) != "" {
+	if template != primary && replica != "" && template.str(peersKey) != "" {
 		out["CILIUM_MESH_ENABLED"], out["CILIUM_MESH_AUTH_MODE"] = "true", "cluster"
 	}
 	// The first region's, taken from the primary: local.cloud_region :41,
@@ -1187,11 +1231,14 @@ func newVariables(primary, template *varsDoc, docs []*varsDoc, nr newRegion, cha
 		computed[k] = v
 	}
 	computed["REGISTRY_HOST"] = local
-	computed[meshNameKey], computed[meshIDKey] = nr.meshName, nr.meshID
+	computed[meshIDKey] = nr.meshID
+	if nr.meshName != "" {
+		computed[meshNameKey] = nr.meshName
+	}
 	for _, k := range lbKeys {
 		computed[k] = nr.cloudRegion
 	}
-	if peersHeld {
+	if peersHeld && template != primary {
 		list, whole, err := meshPeers(docs, peers)
 		if err != nil {
 			return nil, refuseWith(http.StatusConflict, "bad-document", "", err.Error())
@@ -1225,6 +1272,7 @@ func newVariables(primary, template *varsDoc, docs []*varsDoc, nr newRegion, cha
 	}
 	annotations[changeIDAnnotation] = changeID
 	annotations[substituteAnnotation] = "disabled"
+	annotations[ssaAnnotation] = "Merge"
 	meta["annotations"] = annotations
 	out, err := yaml.Marshal(doc)
 	if err != nil {

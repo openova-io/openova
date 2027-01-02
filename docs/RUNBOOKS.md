@@ -2428,14 +2428,24 @@ An independent Sovereign grows without its parent. The first machine of a region
 
 **A Sovereign that was cut over by an earlier release** gets the same after its upgrade, without a hand: the CronJob `cloud-key-replacement` runs every ten minutes and its step corrects the inputs; the login reaches them within two hours. It also writes the login into the bootstrap Secret of every region. If its line says `NOT confirmed in <region>`, the first region holds no kubeconfig of that region; the other regions have the login, and the job tries that one again at each run. Until then the API refuses a new region.
 
-**Who can add a region with this release:** only a Sovereign that began with two or more regions before each region had its own registry (ADR-0048), whose regions share one. Every other Sovereign gets `region-registry-empty` or `no-secondary` below. Node pools can be added and made larger everywhere.
+**Who can add a region:** every independent Sovereign, also one that began with one region. The added region gets a registry of its own, whatever layout the others have ([ADR-0086](adr/0086-the-registry-of-an-added-region-is-filled-from-the-writer-region.md)).
+
+**How its registry is filled.** It begins empty. Until it holds the whole running release, the region's nodes and Pods pull from the registry of the writer region. `release-sync` runs there every ten minutes, copies the release from the writer region, reads every artifact back by its digest and then writes the mark. Only then are the nodes and Pods led to the region's own registry. Nobody starts any of this. With the added region's kubeconfig:
+
+- `kubectl -n flux-system get configmap registry-filled -o yaml`: `filled: true` under `values.yaml` is the mark; `{}` means that the region still pulls from the writer region.
+- The log of the newest Job of the CronJob `release-sync` in `flux-system` says why there is no mark yet: the gateway has no address, the own registry does not answer, or the artifact that is not copied. A cut copy goes on at the next run.
+- Keep the writer region up until the mark is there.
+
+**What a second region of a Sovereign that began with one does not bring:** the first region's databases and Git server are not replicated to it by adding it, and the two clusters are not connected by a mesh. It is a cluster of its own with the platform on it.
+
+**When the writer region's pull login is made anew, or the writer moves,** the login in an added region whose kubeconfig the first region does not hold stays the old one. What the region already has keeps working; `release-sync` there fails at the next release and names the refused login. Write the new login into the region's pull Secret in `flux-system` (`REGISTRY_PULL_SECRET` of its variables document, `ghcr-pull` unless it says otherwise).
 
 | The API answers 409 | Meaning | What to do |
 |---|---|---|
 | `login-not-ready` | The base inputs do not hold the own registry's login yet: after an upgrade, or while its account is made anew | Wait up to two hours. Still refused: read the log of the last Job of `cloud-key-replacement` |
 | `k3s-not-copied` | The own registry does not hold the k3s the change needs. A new region, a new or larger node pool and a Kubernetes upgrade ask for it; nothing was changed | Upgrade the Sovereign to a release whose k3s is the version the answer names: a release brings its k3s with it. Then ask again |
-| `region-registry-empty` | The Sovereign began with two or more regions, so each has its own registry, and nothing fills the one of an added region | No region can be added with this release; the node pools of the regions that stand can grow |
-| `no-secondary` | The Sovereign began with one region. The document of a new region is made from that of a region with the role secondary, and there is none | No region can be added with this release; the node pools of the region can grow |
+| `no-secondary` | The Sovereign has more than one region and no variables document says `SOVEREIGN_REGION_ROLE: secondary`. The document of a new region is made from such a one | Put the role right in the Sovereign's repository, then ask again |
+| `mesh-name-taken` | The code of the new region gives the ClusterMesh name another region has. On some clouds the name leaves out digits, so two codes that differ only in digits give one name | Choose another code |
 | `version-not-ready` | After a Kubernetes upgrade the base inputs still name the version before it | Wait up to two hours: the same CronJob writes the version of `K3S_VERSION` into the inputs |
 | `node-content-too-old` | The cloud boots its control planes from a machine image, and the pinned image's first boot still asks addresses outside the Sovereign | Build the image of the named node content in the Sovereign's own account (module `node-image` of the pack), write its digest and version into `node_content_digest` and `node_content_version` of the base inputs |
 

@@ -751,6 +751,25 @@ locals {
   }
 }
 
+# The kit's values of a region that is not the first, before and after the
+# hand-over (ADR-0086): only the second begins with an empty registry.
+locals {
+  follower_kit = { for consume, v in var.own_boot ? { origin = local.fixture_variables, local = local.own_variables } : {} : consume => one([
+    for f in yamldecode(replace(templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(local.own_vars, {
+      variables                      = v
+      node_content_version           = ""
+      firstboot_sources              = {}
+      parent_defaults_from_image     = false
+      sovereign_region_role          = "secondary"
+      replica_region_canonical_label = "render-region-b"
+    })), "/(?m)^[ ]*#( |$).*\n/", "")).write_files : f.content if f.path == "/var/lib/catalyst/flux-bootstrap.yaml"
+  ]) }
+}
+
+output "follower_fill" {
+  value = { for consume, kit in local.follower_kit : consume => regexall("(?:SOVEREIGN_REGISTRY_FILL|RELEASE_SYNC_[A-Z_]+|SOVEREIGN_REGISTRY_PER_REGION): .*", kit) }
+}
+
 output "own_boot" {
   value = local.own_boot
 }

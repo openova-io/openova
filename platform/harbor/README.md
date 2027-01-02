@@ -199,6 +199,17 @@ which is fixed at installation. **Do not set it on an existing installation:**
 the Jobs that create projects, robots and the login of `release-sync` do not
 run again when only the database changes.
 
+**A region added after the hand-over** begins with an empty registry (ADR-0086).
+Slot 19 sets `crossRegion.fill` from `SOVEREIGN_REGISTRY_FILL`, and until
+`crossRegion.filled` is true the chart renders neither of the two pins: the
+region's nodes and Pods pull from the writer region. `release-sync` copies the
+running release from there into the region's own registry, reads every artifact
+back by its digest and then writes `crossRegion.filled` into the ConfigMap
+`flux-system/registry-filled`, which slot 19 reads. With `fill` the pull login is
+the writer region's, set on a robot of the same name here, because both
+registries have one name. The admin password and the token key are the region's
+own: no other region brings them.
+
 **Installations without that value** keep the shared layout (#5406): both
 registries use the database `shared-pg-mesh-rw.shared-data` and the session
 store `harbor-redis-mesh.harbor`, a Cilium ClusterMesh global Service with

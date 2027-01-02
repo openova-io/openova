@@ -102,6 +102,7 @@ func TestRegistryFlags(t *testing.T) {
 	// from the key ca.crt of the optional Secret cutover-harbor-ca. Field names
 	// match the manifests' keys case-insensitively.
 	type podSpec struct {
+		DNSPolicy  string
 		Containers []struct {
 			VolumeMounts []struct{ Name, MountPath string }
 		}
@@ -162,11 +163,39 @@ func TestRegistryFlags(t *testing.T) {
 						mounted[filepath.Join(m.MountPath, it.Path)] = "cutover-harbor-ca"
 					}
 				}
+			case v.Secret.SecretName == "${REGISTRY_PULL_SECRET:=ghcr-pull}" && v.Secret.Optional:
+				for _, it := range v.Secret.Items {
+					if it.Key == ".dockerconfigjson" {
+						mounted[filepath.Join(m.MountPath, it.Path)] = "the pull login"
+					}
+				}
 			}
 		}
 	}
 	if mounted[AuthFile] != "the SecretProviderClass" || mounted[ChainFile] != "cutover-harbor-ca" {
 		t.Fatalf("the CronJob mounts %v; want %s from the SecretProviderClass and %s from cutover-harbor-ca", mounted, AuthFile, ChainFile)
+	}
+	// An added region reads the writer region's registry with its pull login and
+	// its node's resolvers (fill.go).
+	if mounted[WriterAuthFile] != "the pull login" || pod.DNSPolicy != "${RELEASE_SYNC_DNS_POLICY:=ClusterFirst}" {
+		t.Fatalf("the CronJob mounts %v with the dnsPolicy %q; want the pull login at %s", mounted, pod.DNSPolicy, WriterAuthFile)
+	}
+	// The mark is the object MarkFilled patches, made once and never written back by Flux.
+	var mark struct {
+		Kind     string
+		Metadata struct {
+			Name, Namespace string
+			Annotations     map[string]string
+		}
+		Data map[string]string
+	}
+	b, err := os.ReadFile(filepath.Clean(filepath.Join(tmpl, "registry-filled.yaml")))
+	if err == nil {
+		err = yaml.Unmarshal(b, &mark)
+	}
+	if _, held := mark.Data[markKey]; err != nil || mark.Kind != "ConfigMap" || !held || mark.Metadata.Annotations["kustomize.toolkit.fluxcd.io/ssa"] != "IfNotPresent" ||
+		markPath != "/api/v1/namespaces/"+mark.Metadata.Namespace+"/configmaps/"+mark.Metadata.Name {
+		t.Fatalf("registry-filled.yaml %+v (%v) is not the mark %s with the key %s", mark, err, markPath, markKey)
 	}
 	// The blobs of a copy land in TMPDIR: a bounded emptyDir, so a run never
 	// fills the node's disk.
@@ -438,7 +467,7 @@ func TestRunWiring(t *testing.T) {
 	ptr := func(f any) uintptr { return reflect.ValueOf(f).Pointer() }
 	if ptr(production.getenv) != ptr(os.Getenv) || ptr(production.cluster) != ptr(regionCluster) ||
 		ptr(production.read) != ptr(closure.ReadRelease) || ptr(production.copy) != ptr(closure.Main) ||
-		ptr(production.tags) != ptr(closure.ReleaseTags) || production.auth != AuthFile || production.chainFile != ChainFile {
+		ptr(production.tags) != ptr(closure.ReleaseTags) || production.auth != AuthFile || production.chainFile != ChainFile || production.writerAuth != WriterAuthFile {
 		t.Fatalf("the production wiring is not the CronJob's: %+v", production)
 	}
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
@@ -453,7 +482,7 @@ func TestRunWiring(t *testing.T) {
 	var reads, copies, lists [][]string
 	nodes := cluster()
 	w := wiring{getenv: func(k string) string { return env[k] },
-		cluster: func() (Cluster, error) { return nodes, nil },
+		cluster: func() (Region, error) { return region{Cluster: nodes}, nil },
 		read: func(_ context.Context, args []string, _ io.Writer) (*release.Release, error) {
 			reads = append(reads, args)
 			if args[0] == "--verify-only" && args[1] == "--channel" {
@@ -513,7 +542,7 @@ func TestRunWiring(t *testing.T) {
 	if want := [][]string{with([]string{"--verify-only", "--version", "0.0.2"}, local), with([]string{"--version", "0.0.2", "--set-channel", "stable"}, self, local)}; !reflect.DeepEqual(copies, want) {
 		t.Fatalf("offline copies %q", copies)
 	}
-	w.cluster = func() (Cluster, error) { return nil, errors.New("no cluster") }
+	w.cluster = func() (Region, error) { return nil, errors.New("no cluster") }
 	if _, err := w.main(context.Background(), nil, io.Discard); err == nil || err.Error() != "no cluster" {
 		t.Fatalf("a cluster that cannot be reached: %v", err)
 	}

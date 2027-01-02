@@ -1,6 +1,9 @@
 # release-sync (SOV-520) reads the nodes, to refuse a release whose Kubernetes
-# range does not hold the version every node runs. Nothing else: its variables
-# come in as the environment of its pod and its registry login as a file.
+# range does not hold the version every node runs. In a region added after the
+# hand-over it also reads the address of the region's own gateway and writes the
+# one ConfigMap that says the region's registry is filled. Nothing else: its
+# variables come in as the environment of its pod and its registry logins as
+# files.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -23,6 +26,56 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
+  name: release-sync
+subjects:
+  - kind: ServiceAccount
+    name: release-sync
+    namespace: flux-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: release-sync
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [cilium-gateway-cilium-gateway]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: release-sync
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: release-sync
+subjects:
+  - kind: ServiceAccount
+    name: release-sync
+    namespace: flux-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: release-sync
+  namespace: flux-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [registry-filled]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: release-sync
+  namespace: flux-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
   name: release-sync
 subjects:
   - kind: ServiceAccount

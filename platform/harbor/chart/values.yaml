@@ -1084,6 +1084,17 @@ crossRegion:
   # SOVEREIGN_REGISTRY_PER_REGION, a value fixed at installation; false renders
   # exactly what an installation without the value has.
   regionLocal: false
+  # True in a region added after the hand-over, whose registry begins empty
+  # (ADR-0086; kit slot 19 fills it with SOVEREIGN_REGISTRY_FILL). Then the two
+  # pins wait for `filled`, so that nodes and Pods pull from the writer region
+  # until release-sync has copied the running release and read it back; the pull
+  # login stays the one the region was installed with, which both registries
+  # take; the login of release-sync may push to every project; and the region
+  # makes the admin password and the token key of its registry itself.
+  fill: false
+  # The registry holds the whole running release. Written by release-sync (the
+  # ConfigMap flux-system/registry-filled), read only with `fill`.
+  filled: false
   # The Service of this region's gateway as <name>.<namespace>. The pin answers
   # its load balancer addresses, never its ClusterIP: the gateway listens on
   # the host network, so the ClusterIP answers only on a gateway node.

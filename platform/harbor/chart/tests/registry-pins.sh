@@ -15,6 +15,8 @@
 #   4. The line the node's pin writes ends with the marker of the cutover's
 #      DaemonSet registry-pivot: each replaces the other's line, never adds one.
 #   5. The node's pin has both probes: Ready means that the node has its line.
+#   7. In a region added later (crossRegion.fill) neither renders until the
+#      registry is filled; then both do, as in every other region.
 #   6. With the switch and without the registry's name the render fails.
 set -euo pipefail
 
@@ -93,5 +95,21 @@ if helm template harbor "$chart" -n harbor --set gateway.host= \
 fi
 grep -qF 'gateway.host is required with crossRegion.regionLocal' "$tmp/err" \
   || { cat "$tmp/err" >&2; fail "the render fails for another reason"; }
+
+echo "Case 7: an added region is led to its registry once that is filled"
+added=(--set gateway.host="$host" --set crossRegion.regionLocal=true --set crossRegion.fill=true)
+helm template harbor "$chart" -n harbor "${added[@]}" > "$tmp/fill.yaml"
+if grep -n -e 'node-registry-pin' -e 'coredns-custom' "$tmp/fill.yaml"; then
+  fail "a pin leads to a registry that is not filled"
+fi
+# The text release-sync writes into the ConfigMap registry-filled, read by slot 19.
+mark="$(sed -n 's/^\tfilledValues = \(".*"\)$/\1/p' "$root/core/cmd/sovereign-ops/internal/releasesync/fill.go" | tr -d '\t')"
+[ -n "$mark" ] || mark="$(sed -n 's/^\tfilledValues *= *\(".*"\)$/\1/p' "$root/core/cmd/sovereign-ops/internal/releasesync/fill.go")"
+[ -n "$mark" ] || fail "no mark found in fill.go"
+jq -r . <<<"$mark" > "$tmp/mark.yaml"
+helm template harbor "$chart" -n harbor -f "$tmp/mark.yaml" "${added[@]}" > "$tmp/filled.yaml"
+pins() { yq 'select((.kind == "ConfigMap" and .metadata.name == "coredns-custom") or .metadata.name == "harbor-node-registry-pin")' "$1"; }
+[ -n "$(pins "$tmp/filled.yaml")" ] || fail "no pin renders after the mark"
+expect "the pins after the mark" "$(pins "$tmp/on.yaml")" "$(pins "$tmp/filled.yaml")"
 
 echo "PASS: registry-pins"

@@ -375,6 +375,12 @@ func fluxData(v Values) (string, error) {
 		e("SOVEREIGN_HARBOR_PG_OWN_CLUSTER", q("true"))
 		e("SOVEREIGN_HARBOR_PG_SECRET", q("harbor-region-database-secret"))
 		e("SOVEREIGN_HARBOR_PG_HOST", q("harbor-pg-rw.harbor.svc.cluster.local"))
+		if v.consumesOwn() {
+			// ADR-0086: added after the hand-over, so its registry begins empty.
+			e("SOVEREIGN_REGISTRY_FILL", q("true"))
+			e("RELEASE_SYNC_DNS_POLICY", q("Default"))
+			e("RELEASE_SYNC_SCHEDULE", q("*/10 * * * *"))
+		}
 	} else {
 		e("SOVEREIGN_HARBOR_PG_OWN_CLUSTER", own)
 	}

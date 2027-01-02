@@ -9,6 +9,12 @@ private hosted project of this registry, and the kubelet picks the login by the
 image's public name (SOV-677). Every other entry of the Secret is kept. Harbor
 shows a robot's secret only when it creates the robot, so a run that finds the robot without a working login in the Secret deletes the robot
 and creates it again; a run that finds a working login changes nothing.
+With crossRegion.fill (a region added after the hand-over, ADR-0086) the login
+is not this Job's to choose: the region was installed with the login of the
+writer region, its nodes use that until the own registry is filled and the
+writer's registry is read with it afterwards. Both registries have one name, so
+there is one login for both: the Job gives this Harbor a robot of the same name
+and that same secret (PATCH /robots/{id}), and the Secret keeps what it holds.
 Each region names its own robot, so the Jobs of two regions that share one
 Harbor database never replace each other's login.
 Rendered only when pullRobot.host is set and differs from pullRobot.originHost
@@ -33,7 +39,8 @@ bp-harbor.adminPasswordClass), not from Secret harbor-admin.
 {{- end }}
 {{- $sa := printf "%s-pull-robot" .Release.Name }}
 {{- $consume := $pr.consume | default "origin" }}
-{{- $hash := printf "%s|%s|%s|%s|%s|%s|%s|%s" $host $cfgNs $cfgName $robot $pr.image .Chart.Version $consume $pr.hostedImages | sha256sum | trunc 8 }}
+{{- $fill := eq (toString (.Values.crossRegion | default dict).fill) "true" }}
+{{- $hash := printf "%s|%s|%s|%s|%s|%s|%s|%s%s" $host $cfgNs $cfgName $robot $pr.image .Chart.Version $consume $pr.hostedImages (ternary "|fill" "" $fill) | sha256sum | trunc 8 }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -130,6 +137,10 @@ spec:
               value: {{ $pr.hostedImages | quote }}
             - name: ROBOT_NAME
               value: {{ $robot | quote }}
+            {{- if $fill }}
+            - name: SAME_LOGIN_AS_WRITER
+              value: "true"
+            {{- end }}
             - name: PULL_CONFIG_NAME
               value: {{ $cfgName | quote }}
             - name: PULL_CONFIG_NAMESPACE
@@ -183,6 +194,18 @@ spec:
                   || die "patching the Secret ${where} failed"
                 log "${where} holds the login of $1 for ${LOCAL_REGISTRY_HOST} (SOVEREIGN_CONSUME ${SOVEREIGN_CONSUME})"
               }
+              same="${SAME_LOGIN_AS_WRITER:-}"
+              if [ "${same}" = true ]; then
+                case "${user}" in
+                  ?*\$?*) [ -n "${pass}" ] || die "${where} holds no password of ${user} for ${LOCAL_REGISTRY_HOST}" ;;
+                  *) die "${where} holds no robot login of the writer region for ${LOCAL_REGISTRY_HOST}" ;;
+                esac
+                if login_ok "${user}" "${pass}"; then
+                  save_login "${user}" "${pass}"
+                  exit 0
+                fi
+                ROBOT_NAME="${user##*\$}"
+              fi
               code=$(curl -sS -o /tmp/robots.json -w '%{http_code}' --max-time 30 -u "admin:${pw}" \
                 "${api}/robots?page=1&page_size=100") || code=000
               [ "${code}" = 200 ] || die "listing the robots answered ${code}"
@@ -207,8 +230,17 @@ spec:
               [ "${code}" = 201 ] || die "creating the robot ${ROBOT_NAME} answered ${code}"
               full="$(jq -r '.name // empty' /tmp/robot.json)"
               sec="$(jq -r '.secret // empty' /tmp/robot.json)"
+              new="$(jq -c '{id}' /tmp/robot.json)"
               rm -f /tmp/robot.json
               [ -n "${full}" ] && [ -n "${sec}" ] || die "the answer to creating ${ROBOT_NAME} has no name or no secret"
+              if [ "${same}" = true ]; then
+                [ "${full}" = "${user}" ] || die "this registry names its robot ${full}, the login of the writer region is of ${user}"
+                id="$(printf '%s' "${new}" | jq -r '.id // empty')"
+                code=$(jq -n -c --arg s "${pass}" '{secret: $s}' | curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -u "admin:${pw}" \
+                  -H 'Content-Type: application/json' -X PATCH "${api}/robots/${id}" --data @-) || code=000
+                [ "${code}" = 200 ] || die "giving ${full} the login of the writer region answered ${code}"
+                sec="${pass}"
+              fi
               login_ok "${full}" "${sec}" || die "harbor-core refuses the new login of ${full}"
               save_login "${full}" "${sec}"
           resources:
