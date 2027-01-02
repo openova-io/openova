@@ -29,7 +29,8 @@ import (
 // firewall rule somebody added, because the module declares nothing against it.
 // A cloud nobody touched can list drift too, for instance a firewall whose state
 // was written before its separate rules were made. So drift is held against the
-// drift the watch began with, and only what is new or other is a difference.
+// drift the first plan of the state listed, and only what is new or other is a
+// difference.
 
 const (
 	// leftAsIs is what an apply would do to a resource that changed at the cloud
@@ -79,9 +80,8 @@ func (d fingerprint) news(b *cloudwatch.Begin) []string {
 	return names
 }
 
-// against are the differences of a plan to the begin b of the watch of its
-// state, nil when it has not begun: what the module declares otherwise, and
-// drift that did not stand at the begin.
+// against are the differences of a plan to the begin b of its state: what the
+// module declares otherwise, and drift that did not stand at the begin.
 func (s seen) against(b *cloudwatch.Begin) []cloudwatch.Change {
 	at := ""
 	if s.unit != "" {
@@ -110,42 +110,48 @@ func (s seen) against(b *cloudwatch.Begin) []cloudwatch.Change {
 	return out
 }
 
-// begin is the begin of a watch with the plan s.
-func (s seen) begin(now string) cloudwatch.Begin {
-	b := cloudwatch.Begin{Unit: s.unit, State: s.state, Since: now}
+// begin is what stands at the first plan s of a state. An attribute that an apply
+// would put back does not count as standing: it is named as long as the module
+// declares it otherwise, and has to be named also when the module no longer does.
+func (s seen) begin() cloudwatch.Begin {
+	b := cloudwatch.Begin{Unit: s.unit, State: s.state}
 	for _, d := range s.drift {
+		stood := maps.Clone(d.prints)
+		maps.DeleteFunc(stood, func(name, _ string) bool { return d.undone[name] })
+		if len(stood) == 0 {
+			continue
+		}
 		if b.Stood == nil {
 			b.Stood = map[string]map[string]string{}
 		}
-		b.Stood[d.kept] = d.prints
+		b.Stood[d.kept] = stood
 	}
 	return b
 }
 
 // compare holds the plans of a cloud against the record before it. Each state
-// has its own begin, for an apply writes one state alone. The watch of a state
-// begins with the first plan that would change nothing declared; after an apply
-// the state is another one and its watch begins again. since is when the watch
-// of the whole cloud began: empty while one of its states has no begin.
+// has its own begin, for an apply writes one state alone. What stands is taken
+// from the first plan of a state, also from one that holds a declared change: a
+// port opened after that plan stays a difference when the declared change goes
+// away without an apply. Only the time of the begin waits for a plan that would
+// change nothing declared. After an apply the state is another one and begins
+// again. since is when the watch of the whole cloud began: empty while one of its
+// states waits for that time.
 func compare(plans []seen, prev *cloudwatch.Record, now string) (changes []cloudwatch.Change, begins []cloudwatch.Begin, since string) {
 	all := true
 	for _, s := range plans {
-		var b *cloudwatch.Begin
+		b := s.begin()
 		if prev != nil {
 			if i := slices.IndexFunc(prev.Begins, func(b cloudwatch.Begin) bool { return b.Unit == s.unit && b.State == s.state }); i >= 0 {
-				b = &prev.Begins[i]
+				b = prev.Begins[i]
 			}
 		}
-		if b == nil && len(s.declared) == 0 {
-			n := s.begin(now)
-			b = &n
+		if b.Since == "" && len(s.declared) == 0 {
+			b.Since = now
 		}
-		changes = append(changes, s.against(b)...)
-		if b == nil {
-			all = false
-			continue
-		}
-		begins = append(begins, *b)
+		changes = append(changes, s.against(&b)...)
+		begins = append(begins, b)
+		all = all && b.Since != ""
 		since = max(since, b.Since) // RFC 3339 in UTC sorts by time
 	}
 	if !all {

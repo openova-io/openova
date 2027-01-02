@@ -33,7 +33,7 @@ function Stood({ stood }: { stood: readonly CloudStood[] }) {
       <p>
         These resources stood otherwise at the cloud than after the last apply. Some are the Sovereign&apos;s own, such as a
         rule made after its firewall. Compare each firewall and route table listed here with the cloud itself once: a port
-        opened before the watch began does not show. Only what changes after this is named as a difference.
+        opened before this look does not show. Only what changes after this is named as a difference.
       </p>
       <ul className="mt-1 list-disc space-y-1 pl-5">
         {stood.map((s) => (
@@ -75,7 +75,7 @@ function Cloud({ c }: { c: CloudFinding }) {
       ) : null}
       {c.stood.length > 0 ? (
         <details className="mt-1" data-testid={`cloud-watch-${c.cloud}-stood`}>
-          <summary className="cursor-pointer py-1">Already changed at the cloud when the watch began: {c.stood.length}</summary>
+          <summary className="cursor-pointer py-1">Already changed at the cloud at the first look: {c.stood.length}</summary>
           <Stood stood={c.stood} />
         </details>
       ) : null}

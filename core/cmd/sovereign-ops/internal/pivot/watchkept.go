@@ -105,7 +105,7 @@ func (p *pivot) accept(prev *cloudwatch.Record, now string) *cloudwatch.Record {
 	for _, o := range prev.Open {
 		i := slices.IndexFunc(r.Begins, func(b cloudwatch.Begin) bool { return b.Unit == o.Unit && b.State == o.State })
 		if i < 0 {
-			r.Open = append(r.Open, o) // its watch has not begun, and begins by itself
+			r.Open = append(r.Open, o) // nothing to hold it against: it stays a difference
 			continue
 		}
 		stood := map[string]map[string]string{}

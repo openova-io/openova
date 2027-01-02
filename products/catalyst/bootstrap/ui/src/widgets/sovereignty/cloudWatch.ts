@@ -13,7 +13,7 @@ export interface CloudChange {
   action: string
 }
 
-/** A resource that already stood changed at the cloud when the watch began. */
+/** A resource that already stood changed at the cloud at the first look. */
 export interface CloudStood {
   address: string
   /** The names of its attributes that did; empty when the resource was gone. */
@@ -50,7 +50,7 @@ function changesOf(v: unknown): CloudChange[] {
   })
 }
 
-/** What stood at the begin of each state's watch: the base of the cloud, then its bootstrap units. */
+/** What stood at the first look at each state: the base of the cloud, then its bootstrap units. */
 function stoodOf(v: unknown): CloudStood[] {
   return (Array.isArray(v) ? v : []).flatMap((b) => {
     const begin = record(b)

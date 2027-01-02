@@ -307,11 +307,7 @@ func (p *pivot) reason(why string) string {
 func sentence(r cloudwatch.Record) string {
 	switch r.Result {
 	case cloudwatch.NoChange:
-		said := "no difference from what the Sovereign declares; watched since " + r.WatchedSince
-		if n := r.Stood(); n > 0 {
-			said += fmt.Sprintf("; %d resources stood changed at the cloud when the watch began, and the record names them", n)
-		}
-		return said
+		return "no difference from what the Sovereign declares; watched since " + r.WatchedSince + stood(r)
 	case cloudwatch.Difference:
 		said := fmt.Sprintf("%d resources differ from what the Sovereign declares", len(r.Changes)+r.More)
 		if r.WatchedSince == "" {
@@ -323,7 +319,15 @@ func sentence(r cloudwatch.Record) string {
 		if r.More > 0 {
 			said += fmt.Sprintf("; and %d more", r.More)
 		}
-		return said + "; nothing was applied"
+		return said + stood(r) + "; nothing was applied"
 	}
 	return "not known: " + r.Reason
+}
+
+// stood says how many resources the first plan of each state found changed.
+func stood(r cloudwatch.Record) string {
+	if n := r.Stood(); n > 0 {
+		return fmt.Sprintf("; %d resources already stood changed at the cloud at the first look, and the record names them", n)
+	}
+	return ""
 }

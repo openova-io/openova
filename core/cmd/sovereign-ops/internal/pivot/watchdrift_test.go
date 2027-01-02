@@ -126,7 +126,7 @@ func TestAWatchNamesDriftThatCameAfterItsBegin(t *testing.T) {
 			t.Errorf("%s does not say what stood when its watch began: %+v", cloud, r.Begins)
 		}
 	}
-	if !strings.Contains(ev[0], "1 resources stood changed at the cloud when the watch began") {
+	if !strings.Contains(ev[0], "1 resources already stood changed at the cloud at the first look") {
 		t.Errorf("evidence %q", ev)
 	}
 	since := w.found("r1").WatchedSince
@@ -196,14 +196,15 @@ func TestAnApplyBeginsTheWatchOfItsStateAgain(t *testing.T) {
 		t.Errorf("the apply of the base began the watch of the unit again: %+v", r.Begins[1])
 	}
 
-	// An apply that leaves a declared change begins no watch, and all drift is named.
+	// After an apply that leaves a declared change the watch waits for its time.
+	// What stands is taken all the same, so the port is named once, as kept.
 	w.buckets[awsKeyName] = stateDoc(awsLineage, 7, 2)
 	w.exitsZero = false
 	w.shows = map[string]string{awsKeyName: strings.Replace(open, `"resource_changes":[`, `"resource_changes":[{"address":"aws_vpc.this","change":{"actions":["update"]}},`, 1)}
 	_, err = w.watch()
 	must(t, err)
-	r = w.want("r1", cloudwatch.Difference, "aws_security_group.main "+keptBy+"ingress; "+leftAsIs+atTheCloud+"ingress; aws_vpc.this changed in place;")
-	if r.WatchedSince != "" || len(r.Begins) != 1 || r.Begins[0].Unit != "edge" {
+	r = w.want("r1", cloudwatch.Difference, "aws_security_group.main "+keptBy+"ingress; aws_vpc.this changed in place;")
+	if r.WatchedSince != "" || len(r.Begins) != 2 || r.Begins[0].Since != "" || r.Stood() != 1 || r.Begins[1].Since == "" {
 		t.Errorf("a plan with a change began the watch: %+v", r)
 	}
 }
@@ -303,6 +304,106 @@ func TestAnApplyDoesNotEndADifference(t *testing.T) {
 	}
 	if o, _ := carry(plans, rec.Begins, rec, "t"); len(o) != 0 {
 		t.Errorf("a tag the apply takes back is open after it: %+v", o)
+	}
+}
+
+// A plan that holds a declared change is the first one of a state: a port that
+// somebody opens after it stays a difference when the declared change goes away
+// without an apply, and only the time of the begin waits for that.
+func TestAPortStaysNamedWhenADeclaredChangeGoes(t *testing.T) {
+	const group, vpc = "aws_security_group.region ", "aws_vpc.this changed in place"
+	port := group + leftAsIs + atTheCloud + "ingress"
+	p := &pivot{red: &redactor{}}
+	n := 0
+	var rec *cloudwatch.Record
+	want := func(state, scene string, declares bool, want string) {
+		t.Helper()
+		n++
+		now := "t" + strconv.Itoa(n)
+		rec = p.accept(rec, now)
+		s := realLook(t, state, scene)
+		if declares {
+			s.declared = append(s.declared, cloudwatch.Change{Address: "aws_vpc.this", Action: "changed in place"})
+		}
+		r := cloudwatch.Record{}
+		r.Changes, r.Begins, r.WatchedSince = compare([]seen{s}, rec, now)
+		r.Open, r.Kept = carry([]seen{s}, r.Begins, rec, now)
+		r.Changes = withKept(r.Changes, r.Kept)
+		rec = &r
+		var said []string
+		for _, c := range r.Changes {
+			said = append(said, c.Address+" "+c.Action)
+		}
+		if got := strings.Join(said, "; "); got != want {
+			t.Fatalf("look %d, %s on %s: %q, want %q", n, scene, state, got, want)
+		}
+	}
+	want("s1", "calm", false, "")
+	want("s2", "calm", true, vpc) // an apply left a declared change
+	want("s2", "calm port", true, port+"; "+vpc)
+	if rec.WatchedSince != "" {
+		t.Errorf("the watch began at %s with a declared change", rec.WatchedSince)
+	}
+	want("s2", "calm port", false, port) // the declared change is gone, nobody applied
+	if rec.WatchedSince != "t4" || len(rec.Open) != 1 || rec.Open[0].Since != "t3" {
+		t.Errorf("since %q, open %+v", rec.WatchedSince, rec.Open)
+	}
+	want("s2", "calm port", false, port)
+	want("s2", "calm port", true, port+"; "+vpc)
+	if rec.WatchedSince != "t4" {
+		t.Errorf("a later declared change moved the begin to %q", rec.WatchedSince)
+	}
+	want("s3", "bare", true, group+keptBy+"ingress; "+vpc) // an apply takes the port in and leaves the change
+	want("s3", "bare", false, group+keptBy+"ingress")
+	rec.Accept = &cloudwatch.Accept{By: "an owner"}
+	want("s3", "bare", false, "")
+
+	// A tag the apply would take back, found by the first plan, is named also
+	// after the module declares nothing against it any more.
+	s := realLook(t, "s4", "calm tag")
+	for i := range s.drift {
+		if s.drift[i].address == "aws_security_group.region" {
+			s.drift[i].undone = map[string]bool{"tags": true, "tags_all": true}
+		}
+	}
+	_, begins, _ := compare([]seen{s}, nil, "t0")
+	s.declared = nil
+	for i := range s.drift {
+		s.drift[i].undone = nil
+	}
+	if changes, _, _ := compare([]seen{s}, &cloudwatch.Record{Begins: begins}, "t1"); len(changes) != 1 || changes[0].Action != leftAsIs+atTheCloud+"tags, tags_all" {
+		t.Errorf("a tag the module no longer declares: %+v", changes)
+	}
+}
+
+// The same through whole runs, up to the result the alert follows.
+func TestTheAlertStaysWhenADeclaredChangeGoes(t *testing.T) {
+	w := watchedWorld(t, twoClouds(t))
+	look := func() {
+		t.Helper()
+		_, err := w.watch()
+		must(t, err)
+	}
+	look()
+	w.buckets[awsKeyName] = stateDoc(awsLineage, 6, 2)
+	w.secondDiffers(showOf("update", "aws_vpc.this"))
+	look()
+	w.want("r1", cloudwatch.Difference, "aws_vpc.this")
+	open := driftShow("aws_security_group.main", `{"ingress":[]}`, `{"ingress":["22"]}`)
+	w.secondDiffers(strings.Replace(open, `"resource_changes":[`, `"resource_changes":[{"address":"aws_vpc.this","change":{"actions":["update"]}},`, 1))
+	look()
+	w.want("r1", cloudwatch.Difference, "aws_security_group.main "+leftAsIs+atTheCloud+"ingress; aws_vpc.this")
+	w.failAt = "providers" // a run in between that cannot say
+	look()
+	w.want("r1", cloudwatch.NotKnown, "")
+	w.failAt = ""
+	w.nothingDiffers()
+	w.listDrift(map[string]string{awsKeyName: open})
+	for range 2 {
+		look()
+		if r := w.want("r1", cloudwatch.Difference, "aws_security_group.main "+leftAsIs+atTheCloud+"ingress;"); len(r.Accepted) != 0 || len(r.Open) != 1 || r.WatchedSince == "" {
+			t.Errorf("the record %+v", r)
+		}
 	}
 }
 

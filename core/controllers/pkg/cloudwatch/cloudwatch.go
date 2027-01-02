@@ -57,7 +57,7 @@ type Change struct {
 	Action  string `json:"action"`
 }
 
-// Begin is how one state of a cloud stood when its watch began: the base of the
+// Begin is how one state of a cloud stood at its first plan: the base of the
 // cloud, or one of its bootstrap units. Whatever a plan lists as changed at the
 // cloud later is held against it, so that only what came after is a difference.
 type Begin struct {
@@ -65,15 +65,17 @@ type Begin struct {
 	// State stands for the state of the plan. An apply writes another one, and
 	// the watch begins again.
 	State string `json:"state"`
-	Since string `json:"since"`
+	// Since is the time of the first plan of this state that would change nothing
+	// declared. It is empty until then; Stood is not.
+	Since string `json:"since,omitempty"`
 	// Stood are the resources that already stood otherwise at the cloud than in
 	// the state: for each address the names of the attributes, each with a print
 	// of its value. The print cannot be turned back without the state.
 	Stood map[string]map[string]string `json:"stood,omitempty"`
 }
 
-// Open is a resource that changed at the cloud after the watch of its state
-// began, and whose change an apply would leave as it is.
+// Open is a resource that changed at the cloud after the first plan of its state,
+// and whose change an apply would leave as it is.
 type Open struct {
 	Unit    string `json:"unit,omitempty"`
 	State   string `json:"state"`
@@ -127,8 +129,8 @@ type Record struct {
 	CheckedAt string `json:"checkedAt"`
 	// WatchedSince is when the watch of the whole cloud began: with the first plan
 	// that would change nothing declared, and again with the first one after an
-	// apply. It is empty while the watch has not begun: a difference is then one
-	// the watch found at its start, not one that came after it.
+	// apply. It is empty while a change that is declared and not applied keeps the
+	// watch from beginning.
 	WatchedSince string  `json:"watchedSince,omitempty"`
 	Begins       []Begin `json:"begins,omitempty"`
 	// Open and Kept are the changes at the cloud nobody took back or accepted.
@@ -211,7 +213,7 @@ func Keep(kept []Kept, open []Open) []Kept {
 	return out
 }
 
-// Stood is how many resources stood changed at the cloud when the watch began.
+// Stood is how many resources stood changed at the cloud at the first plan.
 func (r Record) Stood() int {
 	n := 0
 	for _, b := range r.Begins {

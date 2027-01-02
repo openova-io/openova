@@ -59,7 +59,7 @@ describe('CloudWatchList', () => {
     expect((await screen.findByTestId('cloud-watch-first-last')).textContent).toContain(tag.address)
   })
 
-  it('lists what stood at the cloud when the watch began', async () => {
+  it('lists what stood at the cloud at the first look', async () => {
     const begins = [
       { state: 's', since: AT, stood: { 'aws_security_group.a': { tags: '01', ingress: '02' }, 'aws_route.gone': { '(gone)': '03' } } },
       { unit: 'edge', state: 's', since: AT, stood: { 'aws_route_table.b': { route: '04' } } },
