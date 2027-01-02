@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -74,11 +75,23 @@ func orderEnd(t *testing.T, pub *recordingPublisher) string {
 
 // TestOrderApplied_TheStoredFormIsRead: the event in the form the outbox sends
 // becomes one request with the plan and the time of the order; its CloudEvents
-// form asks for nothing, so a wrong envelope would be seen here.
+// form asks for nothing, so a wrong envelope would be seen here. Both are sent
+// now: an order older than orderTooOld is not written, and the example keeps the
+// day it was stored.
 func TestOrderApplied_TheStoredFormIsRead(t *testing.T) {
 	const subject = "catalyst.tenant.order_applied"
 	h, api, _ := apiHarness(t, http.StatusOK, `{}`)
-	event := outboxtest.Example(t, subject)
+	stored := outboxtest.Example(t, subject)
+	var example events.Event
+	if err := json.Unmarshal(stored, &example); err != nil {
+		t.Fatal(err)
+	}
+	was, _ := json.Marshal(example.Timestamp)
+	now, _ := json.Marshal(time.Now().UTC())
+	if n := bytes.Count(stored, was); n != 1 {
+		t.Fatalf("the example names its time %s %d times, want once", was, n)
+	}
+	event := outboxtest.Wire(bytes.Replace(stored, was, now, 1))
 	if err := h.StartConsumer(context.Background(), outboxtest.AsCloudEvent(t, subject, event)); err != nil {
 		t.Fatal(err)
 	}
