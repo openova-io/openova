@@ -25,6 +25,9 @@ import (
 // ErrRefused is an address that no pack may name.
 var ErrRefused = errors.New("not the address of another machine")
 
+// ErrUnknown: the networks of this installation could not be read.
+var ErrUnknown = errors.New("the networks of this installation are not known, so no address is dialled")
+
 // never are the ranges beside those that netip tells apart: "this network",
 // the reserved rest of IPv4, the local form of the translation prefix, and a
 // cloud's instance service under a unique local address.
@@ -63,7 +66,7 @@ func Check(ctx context.Context, a netip.Addr) error {
 	}
 	networks, err := ownNetworks(ctx, stand)
 	if err != nil {
-		return fmt.Errorf("the networks of this installation are not known, so no address is dialled: %w", err)
+		return fmt.Errorf("%w: %w", ErrUnknown, err)
 	}
 	if in(a, networks) {
 		return refused(a)

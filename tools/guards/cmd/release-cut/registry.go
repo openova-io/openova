@@ -240,12 +240,15 @@ func (r ociRegistry) Holds(name, version string) (held, error) {
 	out, err := r.run("", "helm", "show", "chart", r.repo+"/"+name, "--version", version)
 	if err == nil {
 		h := held{there: true}
+		digest := digestLine.FindStringSubmatch(out)
+		if digest != nil {
+			h.digest = digest[1]
+		}
 		m := hashLine.FindStringSubmatch(out)
 		if m == nil {
 			return h, nil
 		}
 		h.hash = m[1]
-		digest := digestLine.FindStringSubmatch(out)
 		if digest == nil {
 			return held{}, fmt.Errorf("helm show chart %s %s printed no digest, so whether it is signed cannot be read", name, version)
 		}

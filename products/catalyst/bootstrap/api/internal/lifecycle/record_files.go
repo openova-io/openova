@@ -12,6 +12,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // RecordFiles is what the removal of a record alone (DELETE
@@ -63,7 +64,7 @@ func workFolders(root, id string) ([]string, error) {
 // number of its other managed cloud resources. A folder without a state has
 // none.
 func standingIn(dir string) (machines []StandingMachine, others int, err error) {
-	raw, err := fs.ReadFile(os.DirFS(dir), "terraform.tfstate")
+	raw, err := provisioner.ReadWorkFile(filepath.Join(dir, "terraform.tfstate"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, 0, nil
 	}
@@ -194,7 +195,7 @@ func RemoveRecordFiles(p Places, id string, wiped bool, removeRecord func(left [
 			others += n
 			read = read || err != nil || len(machines) > 0 || n > 0
 		}
-		sweep(p.Tofu, "the work folders", workFolders, os.RemoveAll)
+		sweep(p.Tofu, "the work folders", workFolders, provisioner.RemoveWorkdir)
 	}
 
 	if len(out.Machines) > 0 || others > 0 {

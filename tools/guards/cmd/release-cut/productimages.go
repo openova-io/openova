@@ -9,7 +9,8 @@ package main
 // so does a line that names an image of ours in a form this file cannot read. An entry whose tag and
 // digest are empty, in a chart that takes no appVersion for an empty tag, names no image yet: it is
 // printed and not signed. Everything is read from one commit, and nothing is signed before all of
-// it is judged.
+// it is judged. The charts that another repository builds and their images are judged and signed
+// here too, by the digests of their register (external.go).
 
 import (
 	"flag"
@@ -57,25 +58,42 @@ func runProductImages(args []string, stdout, stderr io.Writer) int {
 		say(stderr, "usage: release-cut product-images [-repo <dir>] [-commit <commit>] [-sign [-sign-key <key>]]\n")
 		return 2
 	}
-	images, err := judgeProductImages(gitRepo{dir: filepath.Clean(*repo)}, *commit, stdout)
+	images, entries, err := judgeProductImages(gitRepo{dir: filepath.Clean(*repo)}, *commit, stdout)
 	if err == nil && *sign {
-		err = signProductImages(images, *signKey, stderr)
+		err = signProductImages(images, entries, *signKey, stderr)
 	}
 	return exitCode(stderr, "product-images", err)
 }
 
-// judgeProductImages are the images of the commit to sign, `<repository>@<digest>`, each once.
-func judgeProductImages(g gitRepo, commit string, w io.Writer) ([]string, error) {
+// judgeProductImages are the images of the commit to sign, `<repository>@<digest>`, each once, and
+// the entries of its register of charts. The faults of both are in the error.
+func judgeProductImages(g gitRepo, commit string, w io.Writer) ([]string, []externalEntry, error) {
 	top, err := g.line("rev-parse", "--show-toplevel")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	g.dir = top // a path of Git is read from the root
 	sha, err := g.line("rev-parse", "--verify", "--quiet", commit+"^{commit}")
 	if err != nil {
-		return nil, fmt.Errorf("%s is no commit of this checkout: %w", commit, err)
+		return nil, nil, fmt.Errorf("%s is no commit of this checkout: %w", commit, err)
 	}
 	j := &imageJudge{g: g, commit: sha}
+	images, err := j.judgeListed(w)
+	entries, wrong := j.externals()
+	if err = joined(err, wrong); err != nil {
+		return nil, nil, err
+	}
+	for _, e := range entries {
+		say(w, "registered chart: %s as %s\n", e, e.key())
+		for _, a := range e.images {
+			say(w, "registered image: %s\n", a)
+		}
+	}
+	return images, entries, nil
+}
+
+// judgeListed are the images the products' charts name, each held by the list.
+func (j *imageJudge) judgeListed(w io.Writer) ([]string, error) {
 	listed, wrong, err := j.productImageList()
 	if err != nil {
 		return nil, err
@@ -111,26 +129,34 @@ func judgeProductImages(g gitRepo, commit string, w io.Writer) ([]string, error)
 		}
 	}
 	if len(wrong) > 0 {
-		return nil, refuse("%d product image(s) of %s cannot be signed by a listed digest: %s", len(wrong), short(sha), strings.Join(wrong, "; "))
+		return nil, refuse("%d product image(s) of %s cannot be signed by a listed digest: %s", len(wrong), short(j.commit), strings.Join(wrong, "; "))
 	}
 	for _, image := range out {
 		say(w, "listed by digest: %s\n", image)
 	}
-	say(w, "product images of %s: %d to sign\n", short(sha), len(out))
+	say(w, "product images of %s: %d to sign\n", short(j.commit), len(out))
 	return out, nil
 }
 
-// signProductImages signs each image by its digest, as the cut signs a chart.
-func signProductImages(images []string, signKey string, stderr io.Writer) error {
+// signProductImages copies the chart of each entry that the registry lacks, then signs the charts,
+// their images and the products' images by digest, as the cut signs a chart.
+func signProductImages(images []string, entries []externalEntry, signKey string, stderr io.Writer) error {
+	registered := externalImages(entries)
+	images = append(registered, slices.DeleteFunc(images, func(image string) bool { return slices.Contains(registered, image) })...)
 	if len(images) == 0 {
 		return nil
 	}
-	r := ociRegistry{signKey: signKey, keyless: os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL") != "", run: logRunner(tools(), stderr), log: stderr}
+	r := ociRegistry{repo: "oci://" + productImageHost + productImageOwner, org: productImageOwner, signKey: signKey, keyless: os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL") != "", run: logRunner(tools(), stderr), log: stderr}
 	if r.signKey == "" && !r.keyless {
 		return refuse("no -sign-key and no keyless signing: %s would stay unsigned", strings.Join(images, ", "))
 	}
 	if _, err := lookPath("cosign"); err != nil {
 		return refuse("the program cosign is missing: %s would stay unsigned", strings.Join(images, ", "))
+	}
+	for _, e := range entries {
+		if err := e.copyTo(r); err != nil {
+			return err
+		}
 	}
 	for _, image := range images {
 		if err := r.signature(image); err != nil {

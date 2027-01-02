@@ -541,12 +541,15 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	if err != nil {
 		out.Errors = append(out.Errors, "take the cluster off the server: "+err.Error())
 		out.ResidualOrphans = map[string][]string{"servers": {spec.Creds.Get(fieldAddress)}}
+		out.KindsNotRead, out.NotEmpty = []string{clusterKind}, true
 		out.WipedAt = time.Now().UTC()
 		return out, nil
 	}
-	out.VerifiedZeroOrphans = true
+	// machine-remove looked for what is left, or the server's record says that
+	// nothing of the deployment is on it. The cluster is all a server can hold.
+	out.VerifiedZeroOrphans, out.KindsRead = true, []string{clusterKind}
 	if removed {
-		out.ProviderPurge["clusters"] = []string{spec.SovereignFQDN}
+		out.ProviderPurge[clusterKind] = []string{spec.SovereignFQDN}
 	}
 
 	// The engine's request can be written down; the key is not in it.
@@ -573,6 +576,9 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	out.WipedAt = time.Now().UTC()
 	return out, nil
 }
+
+// clusterKind is the one kind that can be left on a given server.
+const clusterKind = "clusters"
 
 // removeCluster runs machine-remove, which looks for itself what is left and
 // fails when anything is. false: the deployment was not on the server.

@@ -35,7 +35,7 @@ func pair(first, second string) provisioner.Request {
 		Credentials: huawei(first), CredentialsByProvider: map[string]map[string]string{"aws": aws(second)}}
 }
 
-func noOperator(string) (map[string]string, error) { return nil, nil }
+func noOperator(string) (map[string]map[string]string, error) { return nil, nil }
 
 func mark(v bool) *bool { return &v }
 
@@ -83,10 +83,10 @@ func TestAtCreate(t *testing.T) {
 		{"no mark stays no mark", nil, nil, noOperator, false, nil},
 		{"shared stays shared", mark(true), nil, noOperator, false, mark(true)},
 		{"another key does not count", mark(false), []Holder{holder("ready", mark(false), "aws", aws("other"))}, noOperator, false, mark(false)},
-		{"the parent's own key", mark(false), nil, func(p string) (map[string]string, error) {
-			return map[string]map[string]string{"aws": aws("second")}[p], nil
+		{"the parent's own key", mark(false), nil, func(p string) (map[string]map[string]string, error) {
+			return map[string]map[string]map[string]string{"aws": {"": aws("second")}}[p], nil
 		}, false, mark(true)},
-		{"the parent's own key cannot be read", mark(false), nil, func(string) (map[string]string, error) { return nil, refuse }, false, mark(true)},
+		{"the parent's own key cannot be read", mark(false), nil, func(string) (map[string]map[string]string, error) { return nil, refuse }, false, mark(true)},
 		{"another Sovereign shares it", mark(false), []Holder{holder("ready", mark(true), "aws", aws("second"))}, noOperator, false, mark(true)},
 		{"another Sovereign without a mark has it", mark(false), []Holder{holder("ready", nil, "huawei", huawei("first"))}, noOperator, false, mark(true)},
 		{"another key cannot be read", mark(false), []Holder{{ID: "x", Status: "ready", Keys: map[string]string{"aws": ""}}}, noOperator, false, mark(true)},
@@ -130,16 +130,16 @@ func TestAtCreate(t *testing.T) {
 func TestAKeyTheParentFillsIsShared(t *testing.T) {
 	req := pair("first", "second")
 	req.CredentialsByProvider, req.CloudCredentialShared = nil, mark(false)
-	if got := AtCreate(&req, nil, func(p string) (map[string]string, error) {
-		return map[string]map[string]string{"aws": aws("parent")}[p], nil
+	if got := AtCreate(&req, nil, func(p string) (map[string]map[string]string, error) {
+		return map[string]map[string]map[string]string{"aws": {"": aws("parent")}}[p], nil
 	}, nil); got != nil || !*req.CloudCredentialShared || req.CloudCredentialFingerprint["aws"] != cloudkey.Fingerprint("aws", aws("parent")) {
 		t.Errorf("%+v %+v", got, req.CloudCredentialFingerprint)
 	}
 }
 
 func TestCompare(t *testing.T) {
-	operator := func(p string) (map[string]string, error) {
-		return map[string]map[string]string{"huawei": huawei("first")}[p], nil
+	operator := func(p string) (map[string]map[string]string, error) {
+		return map[string]map[string]map[string]string{"huawei": {"": huawei("first")}}[p], nil
 	}
 	holders := []Holder{
 		{ID: "me", Status: "ready", Keys: Fingerprints("me", pair("first", "second"), "")},
@@ -161,7 +161,7 @@ func TestCompare(t *testing.T) {
 	if !maps.Equal(same, all) || !maps.Equal(elsewhere, all) || len(prints) != 0 {
 		t.Errorf("not comparable: same %v, elsewhere %v, prints %v", same, elsewhere, prints)
 	}
-	same, _, _ = Compare("me", pair("first", "second"), "", nil, func(string) (map[string]string, error) { return nil, errors.New("x") })
+	same, _, _ = Compare("me", pair("first", "second"), "", nil, func(string) (map[string]map[string]string, error) { return nil, errors.New("x") })
 	if !maps.Equal(same, all) {
 		t.Errorf("the parent's own key cannot be read: same %v", same)
 	}
@@ -203,7 +203,7 @@ func TestDeletedRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := holder("failed", mark(false), "aws", aws("second"))
-	rec, ok := DeletedRecord(h)
+	rec, ok := DeletedRecord(h, nil)
 	if !ok {
 		t.Fatal("nothing kept of a deployment that was not wiped")
 	}
@@ -225,11 +225,11 @@ func TestDeletedRecord(t *testing.T) {
 	if refused := AtCreate(&req, Kept(st), noOperator, nil); refused != nil || !*req.CloudCredentialShared {
 		t.Errorf("a kept record that cannot be read: refused %+v, shared %t", refused, *req.CloudCredentialShared)
 	}
-	if _, ok := DeletedRecord(Holder{ID: "no-key", Status: "failed"}); ok {
+	if _, ok := DeletedRecord(Holder{ID: "no-key", Status: "failed"}, nil); ok {
 		t.Error("a record without a trace of a key is kept")
 	}
 	h.Status = "wiped"
-	if _, ok := DeletedRecord(h); ok {
+	if _, ok := DeletedRecord(h, nil); ok {
 		t.Error("a wiped Sovereign's key is kept from the next one")
 	}
 }
@@ -241,7 +241,7 @@ func TestAnUnreadableKeyIsKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, ok := DeletedRecord(Holder{ID: "held-id", Status: "failed", Shared: mark(false), Keys: map[string]string{"aws": ""}})
+	rec, ok := DeletedRecord(Holder{ID: "held-id", Status: "failed", Shared: mark(false), Keys: map[string]string{"aws": ""}}, nil)
 	if !ok {
 		t.Fatal("nothing is kept of a key that cannot be read")
 	}

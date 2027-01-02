@@ -95,6 +95,9 @@ on:
       # reference (release_forms_test.go).
       - 'platform/*/blueprint.yaml'
       - 'products/*/blueprint.yaml'
+      # read by the releasebuild package: the register of the charts that
+      # another repository builds (external.go).
+      - 'platform/_catalog/external.yaml'
       # read by the releasebuild package's test of the images a controller
       # starts (handed_test.go).
       - 'platform/capability-probe/chart/**'
@@ -120,6 +123,7 @@ on:
       - 'tests/fixtures/variables/**'
       - 'platform/bge/chart/**'
       - 'platform/speech/chart/**'
+      - 'platform/vllm/chart/**'
       - 'platform/keycloak/chart/**'
       - 'platform/secrets-lib/chart/**'
       - 'platform/site-tunnel/chart/**'
