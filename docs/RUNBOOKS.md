@@ -2405,20 +2405,31 @@ kubectl -n catalyst get configmap cloud-watch -o json | jq -r '.data[]' | jq .
 
 **`CloudDiffers`: something differs from what the Sovereign declares, or changed at the cloud since the watch began.** `changes` names each resource and what an apply would do to it, `changed in place` included. `changed at the cloud since the last apply: ingress` names the attributes that somebody changed there. With `left as it now is` in front an apply would not take it back: a port opened in a firewall is one, because the Sovereign declares nothing against it.
 
-**When the watch begins.** With the first plan that would change nothing (`watchedSince`). Without it the watch has not begun, and the difference was there when it looked first. What already stood otherwise at the cloud is then listed once: `begins[].stood` names the resources and their attributes, and the console shows them as "Already changed at the cloud when the watch began". Read that list once, for a port that was open before. Some entries are the Sovereign's own: a firewall whose rules were made after it, a route table whose routes were. After that only what is new or other is a difference. The record holds a print of each value, never the value.
+**When the watch begins.** With the first plan that would change nothing (`watchedSince`). Without it the watch has not begun, and the difference was there when it looked first. What already stood otherwise at the cloud is then listed once: `begins[].stood` names the resources and their attributes, and the console shows them as "Already changed at the cloud when the watch began". Compare each firewall and route table it names with the cloud itself once: the list shows the same names with and without a port that was open before. Some entries are the Sovereign's own: a firewall whose rules were made after it, a route table whose routes were. After that only what is new or other is a difference. The record holds a print of each value, never the value.
 
-**After an apply the watch of that state begins again** and lists what then stands. An apply takes a change made by hand into the state, so one that nobody took back before the apply is no difference afterwards, and mostly not in the new list either. `lastDifference` still names it, until another difference comes. So read a `CloudDiffers` alert before you apply.
+**An apply does not end a difference.** An apply takes a change made by hand into the state: the port stays open and no plan lists it again. So the watch keeps it. It reads `left as it now is, and an apply took the change at the cloud into the state: ingress`, and `CloudDiffers` stays on until an owner accepts it (step 5), also when somebody has closed the port since. This is a latched alarm with an acknowledgement: the cloud alone cannot end it. An attribute that the apply itself put back is not kept. The watch of what comes later begins again with the new state.
+
+**Before a planned change of a cloud** (a release that changes its module, a new input) plan it at once (step 4) and read the answer. A change that somebody made after the last look and that the apply takes into the state is otherwise named nowhere.
 
 1. Compare `revision` with the release that runs. After a release that changes the module of a cloud, the resources that the release changes show here until the change is applied. Anything else was done beside the Sovereign.
 2. Find in the cloud's own audit log who changed the named resource, and when.
-3. Take the change back at the cloud, or declare it. For the first cloud a declared change is applied in a maintenance window of the base. A further cloud has no Workspace, so nothing applies a change there: take it back at the cloud. To keep a change that reads `left as it now is`, begin the watch anew with step 4: the new watch lists it as standing.
-4. The cloud is planned again within an hour and a half. To plan it at once, delete its key of the record and start a run:
+3. Take the change back at the cloud, or declare it. For the first cloud a declared change is applied in a maintenance window of the base. A further cloud has no Workspace, so nothing applies a change there: take it back at the cloud. A change that may stay is accepted with step 5.
+4. **Plan at once.** The cloud is planned again within an hour and a half. To plan it now, set `checkedAt` back and start a run. Everything else in the entry stays, so a port that is still open is still named:
    ```
-   kubectl -n catalyst patch configmap cloud-watch --type merge -p '{"data":{"<cloud>":null}}'
+   CLOUD=first
+   kubectl -n catalyst get configmap cloud-watch -o json | jq --arg c "$CLOUD" '{data: {($c): (.data[$c] | fromjson | .checkedAt = "2000-01-01T00:00:00Z" | tojson)}}' > entry.json
+   kubectl -n catalyst patch configmap cloud-watch --type merge --patch-file entry.json
    kubectl -n catalyst create job --from=cronjob/cloud-watch cloud-watch-now
    kubectl -n catalyst logs -f job/cloud-watch-now
    ```
-   That also removes `begins`, `watchedSince` and `lastDifference` of the cloud, so copy them into the incident first. Whatever differs at that hour and would be left by an apply then counts as standing.
+5. **Accept what the record names.** Only for changes that may stay as they are. Write the name of the owner who accepts them into the entry, and start a run as in step 4:
+   ```
+   kubectl -n catalyst get configmap cloud-watch -o json | jq --arg c "$CLOUD" --arg by "<name of the owner>" '{data: {($c): (.data[$c] | fromjson | .accept = {by: $by} | tojson)}}' > entry.json
+   kubectl -n catalyst patch configmap cloud-watch --type merge --patch-file entry.json
+   ```
+   The run moves these changes to `accepted`, with the name and the time; the last 20 acceptances stay there. Read `changes` in `entry.json` first: these are the ones it accepts, and nothing newer. Another value of the same attribute is a difference again. A change that an apply would make is not accepted this way: apply it or declare it. Without a name nothing is accepted.
+
+Do not delete the entry of a cloud that is still in the list: that also deletes the begin and the differences, and an open port then reads as "no change".
 
 **`CloudNotKnown`: for four hours the Sovereign could not say whether that cloud differs.** `reason` says why: a key that the cloud refuses, a state that another program wrote during the plan, a state that the Sovereign has not taken over, or a last plan older than nine hours. For the last one read the last Job of the CronJob. Not known never counts as no change.
 
@@ -2442,7 +2453,7 @@ What the watch does not tell:
 
   The AWS column was tried with its real provider against a stand-in for the cloud, but for the bucket; the rest follows from the providers' schemas. Nodes that a node pool or an autoscaler made are not among these resources.
 - The order of a list is not compared. A change that stood at the begin, is taken back and comes again with the same value is no difference.
-- After a release with another version of a provider an attribute may be read for the first time and show as a difference. Step 4 above begins the watch anew.
+- After a release with another version of a provider an attribute may be read for the first time and show as a difference. Step 5 above accepts it.
 - The bootstrap unit of the first cloud is not planned here: its managed Workspace puts a change back by itself.
 - A change that is made and taken back between two plans is not seen. One that a plan saw stays in `lastDifference` after it is gone.
 
