@@ -83,9 +83,6 @@ type Deps struct {
 	// Owners reads and replaces the field managers of the platform's own Applications (takeOverOldValues).
 	// Nil: the API server of the cluster this process runs in.
 	Owners ApplicationOwners
-	// Records keeps what a commit of an Application file writes as the platform's own, for the
-	// application-controller. Nil keeps nothing: then the controller takes none of the platform's names.
-	Records *ApplicationRecords
 }
 
 // ObjectCache is the part of the informer cache the package uses. A kind is
