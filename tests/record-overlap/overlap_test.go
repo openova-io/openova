@@ -5,17 +5,26 @@
 //
 // It is a module of its own, so that the database does not become a dependency
 // of the services.
+//
+// The database is a process of its own, built as it is deployed. Inside the
+// test process the race detector makes a debug build of it, which writes down
+// the stack of every document it reads: that was half of the time of all tests.
 package recordoverlap
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
-	"github.com/FerretDB/FerretDB/ferretdb"
+	"github.com/openova-io/openova/core/services/tenant/store/storetest"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -32,7 +41,9 @@ const (
 
 var (
 	client *mongo.Client // nil without the variable
-	dbSeq  atomic.Int64
+	// documentsURI is the address of the document database.
+	documentsURI string
+	dbSeq        atomic.Int64
 )
 
 // onUpdate and onInsert are keys of a func() in a caller's context: it is called
@@ -69,34 +80,69 @@ func tellTheCaller(ctx context.Context, e *event.CommandStartedEvent) {
 }
 
 func TestMain(m *testing.M) {
+	if order := os.Getenv(childVariable); order != "" {
+		os.Exit(rehearseAsAProcess(order))
+	}
 	dsn := os.Getenv(dsnVariable)
 	if dsn == "" {
 		os.Exit(m.Run()) // every test skips
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	f, err := ferretdb.New(&ferretdb.Config{
-		Listener:      ferretdb.ListenerConfig{TCP: "127.0.0.1:0"},
-		Handler:       "postgresql",
-		PostgreSQLURL: dsn,
-	})
+	// The store's own tests take the same PostgreSQL.
+	if err := os.Setenv(storetest.DatabaseURL, dsn); err != nil {
+		fmt.Println("the variable of the store's tests:", err)
+		os.Exit(1)
+	}
+	uri, end, err := startDocumentDatabase()
 	if err != nil {
 		fmt.Println("the document database does not start:", err)
 		os.Exit(1)
 	}
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		_ = f.Run(ctx)
-	}()
-	if client, err = mongo.Connect(options.Client().ApplyURI(f.MongoDBURI()).
+	documentsURI = uri
+	if client, err = mongo.Connect(options.Client().ApplyURI(documentsURI).
 		SetMonitor(&event.CommandMonitor{Started: tellTheCaller})); err != nil {
 		fmt.Println("no connection to the document database:", err)
+		end()
 		os.Exit(1)
 	}
 	code := m.Run()
-	cancel()
-	<-ended
+	end()
 	os.Exit(code)
+}
+
+// startDocumentDatabase builds and starts the document database and returns its
+// address and what ends it. It also ends with the test process.
+func startDocumentDatabase() (uri string, end func(), err error) {
+	dir, err := os.MkdirTemp("", "documentdatabase")
+	if err != nil {
+		return "", nil, err
+	}
+	program := filepath.Join(dir, "documentdatabase")
+	build := exec.Command("go", "build", "-race=false", "-o", program, "./documentdatabase") // #nosec G204 -- a file of this test's own folder
+	if out, err := build.CombinedOutput(); err != nil {
+		return "", nil, errors.Join(fmt.Errorf("go build: %w\n%s", err, out), os.RemoveAll(dir))
+	}
+	// Its standard input is open as long as this process lives.
+	cmd := exec.Command(program) // #nosec G204 -- what was built above
+	cmd.Stderr = os.Stderr
+	in, inErr := cmd.StdinPipe()
+	out, outErr := cmd.StdoutPipe()
+	if err := errors.Join(inErr, outErr); err != nil {
+		return "", nil, errors.Join(err, os.RemoveAll(dir))
+	}
+	if err := cmd.Start(); err != nil {
+		return "", nil, errors.Join(err, os.RemoveAll(dir))
+	}
+	end = func() {
+		if err := errors.Join(in.Close(), cmd.Wait(), os.RemoveAll(dir)); err != nil {
+			fmt.Println("the end of the document database:", err)
+		}
+	}
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil {
+		end()
+		return "", nil, fmt.Errorf("it names no address: %w", err)
+	}
+	return strings.TrimSpace(line), end, nil
 }
 
 // newDatabase names a database of its own for one test.

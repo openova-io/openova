@@ -351,11 +351,7 @@ func (o *LockedOrganization) FailDeletion(ctx context.Context, id, sentence stri
 		return false, err
 	}
 	failed, err := o.update(ctx, statusFilter(id, "deleted"), func(*Tenant) bson.D {
-		return bson.D{{Key: "$set", Value: bson.D{
-			{Key: "status", Value: "deletion_failed"},
-			{Key: "status_message", Value: sentence},
-			{Key: "updated_at", Value: time.Now().UTC()},
-		}}}
+		return deletionFailedUpdate(sentence, time.Now().UTC())
 	})
 	if err != nil {
 		return false, fmt.Errorf("store: fail deletion of tenant %s: %w", id, err)
@@ -499,8 +495,7 @@ func (o *LockedOrganization) LaunchTenant(ctx context.Context, id, from, to, run
 		if mark == "" && cur.LaunchGivenUp {
 			mark = NewLaunchRun(now)
 		}
-		update := withLaunchRequest(launchUpdate(c, to, now), c, cur)
-		return toAnnounce(withLaunchRun(update, mark), cur, now)
+		return launchedUpdate(cur, to, mark, c, now)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("store: launch tenant %s (%s to %s): %w", id, from, to, err)
@@ -531,13 +526,7 @@ func (o *LockedOrganization) EndLaunch(ctx context.Context, id, from, run, to, r
 		return false, err
 	}
 	ended, err := o.update(ctx, endLaunchFilter(id, from, run), func(cur *Tenant) bson.D {
-		update := withField(endLaunchUpdate(to, reason, time.Now().UTC()), "$unset", "announce_by", "")
-		if reason == "" || cur.AnnounceBy == nil {
-			// The launch came to its end. One that is taken back before its
-			// announcement still needs its new workflow.
-			update = withField(update, "$unset", "launch_given_up", "")
-		}
-		return update
+		return endedUpdate(cur, to, reason, time.Now().UTC())
 	})
 	if err != nil {
 		return false, fmt.Errorf("store: end the launch of tenant %s (%s to %s): %w", id, from, to, err)

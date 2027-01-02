@@ -68,13 +68,13 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 			name:       "the answer says nothing",
 			answer:     func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) },
 			wantStatus: http.StatusServiceUnavailable,
-			wantText:   []string{"could not be confirmed", "Nothing was charged."},
+			wantText:   []string{"could not be checked", "Nothing was charged."},
 		},
 		{
 			name:       "the tenant service hangs up",
 			answer:     func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
 			wantStatus: http.StatusServiceUnavailable,
-			wantText:   []string{"could not be confirmed", "Nothing was charged."},
+			wantText:   []string{"could not be checked", "Nothing was charged."},
 		},
 		{
 			name: "the tenant service answers too late",
@@ -85,13 +85,13 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 				}
 			},
 			wantStatus: http.StatusServiceUnavailable,
-			wantText:   []string{"could not be confirmed", "Nothing was charged."},
+			wantText:   []string{"could not be checked", "Nothing was charged."},
 		},
 		{
 			name:       "the tenant service does not answer",
 			answer:     func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
 			wantStatus: http.StatusServiceUnavailable,
-			wantText:   []string{"could not be confirmed", "Nothing was charged."},
+			wantText:   []string{"could not be checked", "Nothing was charged."},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

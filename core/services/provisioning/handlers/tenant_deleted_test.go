@@ -106,6 +106,34 @@ func TestTenantDeleted_TheControllersReportCancelsTheWaits(t *testing.T) {
 	}
 }
 
+// TestTenantDeleted_ASimilarNameKeepsItsWaits — an Organization deleted in the
+// console ends its own wait alone: the one of a similar name goes on, and so does
+// the one of a new Organization that has the name when the report comes again.
+func TestTenantDeleted_ASimilarNameKeepsItsWaits(t *testing.T) {
+	h := &Handler{}
+	wait := func(slug, tenantID, job string) context.Context {
+		ctx, cancel := h.day2Cancels.Register(context.Background(), slug, tenantID, job)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	own, similar := wait("acme", "org-a", "job-1"), wait("acme-2", "org-a2", "job-2")
+	report, err := events.NewEvent("tenant.deleted", organizationController, "acme",
+		tenantDeletedData{ID: "acme", Slug: "acme", TenantID: "org-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.handleTenantDeleted(context.Background(), report); err != nil {
+		t.Fatal(err)
+	}
+	next := wait("acme", "org-new", "job-3")
+	if err := h.handleTenantDeleted(context.Background(), report); err != nil {
+		t.Fatal(err)
+	}
+	if own.Err() == nil || similar.Err() != nil || next.Err() != nil {
+		t.Errorf("ended: own %v, similar name %v, next of the name %v; want the own alone", own.Err(), similar.Err(), next.Err())
+	}
+}
+
 // TestTenantDeleted_RemovedOnlyAfterTheOrganizationIsDeleted — catalyst-api
 // removing it still (503), then done (200): the first delivery is not acknowledged and
 // reports nothing; the redelivery deletes the Organization once and only then

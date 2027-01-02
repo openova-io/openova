@@ -87,8 +87,15 @@ describe('the order that was sent and has no answer', () => {
     [0, false, false], [400, true, true], [401, false, false], [402, true, true], [403, false, true], [404, false, true],
     [408, false, false], [409, true, true], [422, true, true], [429, false, false], [500, false, false], [502, false, false],
   ])('status %i: ends a first sending %s, asks about a repeat %s', (status, first, repeat) => {
-    expect(provesNoOrder(status)).toBe(first);
+    expect(provesNoOrder({ status, body: '{"error":"x"}' })).toBe(first);
     expect(refusesRepeat({ status, body: '{"error":"x"}' })).toBe(repeat);
+  });
+
+  it('a 503 proves that there is no order only when billing says so itself', () => {
+    const unchecked = { status: 503, body: '{"error":"x","code":"order-unchecked"}' };
+    expect(provesNoOrder(unchecked)).toBe(true);
+    expect(provesNoOrder({ status: 503, body: '<html>' })).toBe(false);
+    expect(refusesRepeat(unchecked)).toBe(false); // the first sending may still be on its way
   });
 
   it.each([

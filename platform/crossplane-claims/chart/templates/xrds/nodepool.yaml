@@ -17,15 +17,17 @@
 # A pool has a fixed number of nodes, replicas, unless it gives bounds: with
 # minReplicas and maxReplicas the region's node autoscaler alone writes the
 # number between them, and replicas is the size the pool starts with (ADR-0068).
-# Only the AWS pack's Composition reads the bounds, so a pool takes them only
-# with a flavor of that cloud's form (family.size); on another pack they would be
-# ignored in silence. No pool has a rollout strategy or a replacement
+# The Compositions of the two clouds read the bounds; the local pack's does not,
+# so its flavors small and medium take none: they would be ignored in silence.
+# On a cloud without a node autoscaler the API refuses them. No pool has a rollout strategy or a replacement
 # (ADR-0016). A node takes the pool's labels, taints and join token once, when it
 # joins, so only replicas and the bounds may change, and whether a pool has
 # bounds may not: other machines hold it then. zone, flavor, labels
 # and taints are refused on update with a sentence: to change one, add a new
-# pool and remove the old one. The join token is Secret catalyst-infra/k3s-join
-# and not a field here: a new token reaches only the nodes that join after it.
+# pool and remove the old one. The join token is Secret catalyst-infra/k3s-join,
+# for a pool with bounds catalyst-infra/k3s-join-pools, whose token ends
+# (ADR-0079), and not a field here: a new token reaches only the nodes that join
+# after it.
 #
 # The API server enforces every rule below at admission: the server-side dry
 # run of the Flux Kustomization that applies the region's folder refuses a
@@ -89,8 +91,8 @@ spec:
                   message: minReplicas and maxReplicas are given together or not at all.
                 - rule: "!has(self.minReplicas) || !has(self.maxReplicas) || (self.minReplicas <= self.replicas && self.replicas <= self.maxReplicas)"
                   message: replicas must lie between minReplicas and maxReplicas.
-                - rule: "!has(self.maxReplicas) || self.flavor.matches('^[a-z][a-z0-9-]*[.][a-z0-9]+$')"
-                  message: minReplicas and maxReplicas are offered for the flavors of the AWS pack only (family.size, such as m7i.xlarge).
+                - rule: "!has(self.maxReplicas) || !(self.flavor in ['small', 'medium'])"
+                  message: minReplicas and maxReplicas are not offered for the flavors small and medium of the local pack.
                 - rule: has(self.maxReplicas) == has(oldSelf.maxReplicas)
                   message: a pool with a fixed number of nodes cannot take bounds, nor one with bounds lose them. Add a new pool and remove this one.
               properties:

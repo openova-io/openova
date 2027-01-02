@@ -1,14 +1,15 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, sendCodeProblem, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
-  import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
+  import { getApps, sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, sendCodeProblem, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
+  import { keepOfferedApps, readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
+  import LeftOutNotice from './LeftOutNotice.svelte';
   import { ADDRESS_STRINGS as AS, checkAddress, isAlreadyPaid, loadPool, normalizeSlug, orderRefusal, otherAddress, poolProblem, type AddressCheck, type Pool } from '../lib/address';
-  import { CREDIT_CURRENCY, formatMoney, formatOMR } from '../lib/currency';
+  import { CREDIT_CURRENCY, formatMoney } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
   import { alreadyOrdered, anotherCreditCurrency, ATTEMPT_STRINGS, changedTotal, ColleaguesOrganization, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
-  import { creditCoversOrder, creditCurrencyProblem, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
+  import { creditCoversOrder, creditCurrencyProblem, currencyCode, paymentProblem, voucherCredit, voucherNeededMessage, voucherTooSmallMessage, type Credits, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import CorrectAddress from './CorrectAddress.svelte';
   import PinInput6 from './PinInput6.svelte';
@@ -59,6 +60,12 @@
   const priced = (amount: number) => formatMoney(amount, quote?.currency ?? 'OMR');
   // #6971 — the grow choice as the quote echoed it (the cart's until it answers).
   const overage = $derived(overageSummary(quote, cart, null, priced));
+
+  // The applications as the catalog offers them now. Without an answer the
+  // order goes on as it is: the services judge its applications.
+  $effect(() => {
+    getApps().then((apps) => { cart = keepOfferedApps(apps); }).catch(() => {});
+  });
 
   let offerReads = $state(0); // raised to read the offer again
   $effect(() => {
@@ -257,20 +264,21 @@
   // code in the voucher field adds to it. Billing redeems the code only inside
   // the /billing/checkout transaction, so a voucher never shows in the balance
   // beforehand: its worth comes from the redeem preview (#3057). Both are in
-  // baisa, like `totalCost`. null = not read: still being read, or the read
-  // failed and `balanceError` / `voucherError` says why. A failed read is not
-  // "no credit".
-  let balanceBaisa = $state<number | null>(null);
+  // thousandths, like `totalCost`, and each has a currency: only what is in the
+  // currency of the offer is counted. null = not read: still being read, or the
+  // read failed and `balanceError` / `voucherError` says why. A failed read is
+  // not "no credit".
+  let credits = $state<Credits | null>(null);
   let balanceError = $state<string | null>(null);
   let balanceReads = $state(0); // raised to read the balance again
   $effect(() => {
     void balanceReads;
     if (!user) return;
-    balanceBaisa = null;
+    credits = null;
     balanceError = null;
     let stale = false;
     getCreditBalance()
-      .then(b => { if (!stale) balanceBaisa = b.credit_baisa; })
+      .then(b => { if (!stale) credits = b.credits; })
       .catch(e => { if (!stale) balanceError = e instanceof Error ? e.message : String(e); });
     return () => { stale = true; };
   });
@@ -297,18 +305,22 @@
     return () => { stale = true; if (timer) clearTimeout(timer); };
   });
 
+  const currency = $derived(quote ? currencyCode(quote.currency) : CREDIT_CURRENCY);
+  const balanceBaisa = $derived(credits && (credits[currency] ?? 0));
+  const otherCredits = $derived(Object.entries(credits ?? {}).filter(([c, amount]) => c !== currency && amount > 0));
   const creditReading = $derived((balanceBaisa === null && !balanceError) || (voucher === null && !voucherError));
   const creditError = $derived(balanceError ?? voucherError);
-  const creditBaisa = $derived((balanceBaisa ?? 0) + (voucher?.kind === 'usable' ? voucher.creditBaisa : 0));
+  const creditBaisa = $derived((balanceBaisa ?? 0) + voucherCredit(voucher, currency));
   const creditCovers = $derived(creditCoversOrder(totalCost, creditBaisa));
   // Why billing would refuse this order (lib/checkoutPaymentGate states its
   // rules), or null. It holds Purchase: the order could only be refused. When
   // the credit could not be read there is no answer here and billing decides.
-  const problem = $derived(quote && !creditReading ? paymentProblem(totalCost, balanceBaisa, voucher) : null);
-  // Credit cannot pay this offer at all, because it is kept in another currency:
-  // then no balance and no voucher helps, and the page has no button that orders.
-  let creditCurrency = $state(CREDIT_CURRENCY); // or what billing says it is
-  const unpayable = $derived(creditCurrencyProblem(quote, creditCurrency));
+  const problem = $derived(quote && !creditReading ? paymentProblem(totalCost, balanceBaisa, voucher, currency) : null);
+  // The customer's credit is in another currency than this offer: the page has no
+  // button that orders until a voucher in the offer's currency is entered, which
+  // does not help a grow order.
+  const unpayable = $derived(creditCurrencyProblem(quote, credits, voucher));
+  const grows = $derived(quote?.overage_mode === 'grow');
   // What the one alert says. The page may open with an offer that cannot be paid:
   // it is said when the credit is read, so the alert has stood in the page before.
   const refusal = $derived(unpayable && !unanswered ? (creditReading ? '' : unpayable) : provisionError);
@@ -411,7 +423,7 @@
       t = await createTenantFor(slug, parentDomain, name, order);
     } catch (e: any) {
       const msg = String(e?.message || '');
-      if (msg.startsWith('409') && msg.includes('slug is already taken')) {
+      if (msg.startsWith('409') && (msg.includes('slug is already taken') || isAlreadyPaid(e))) {
         // The name may be taken by this very purchase, paid in another tab
         // since it was asked for: then billing's answer names that order.
         await refuseWhenOrdered(content);
@@ -529,7 +541,7 @@
     } catch (e: any) {
       // A customer orders an Organization once: this one is paid for by them.
       const paid = saysAlreadyPaid(e) || (repeated && alreadyOrdered(e)?.tenantId === attempt.tenant.id);
-      if (!paid && !(repeated ? saysNotPlaced(e) : provesNoOrder(e?.status ?? 0))) {
+      if (!paid && !(repeated ? saysNotPlaced(e) : provesNoOrder(e))) {
         // As it is stored: a session that ended meanwhile took the code out.
         unanswered = unansweredCheckout(userId) ?? attempt;
         throw e;
@@ -829,8 +841,8 @@
       if (e instanceof InsufficientCreditError) {
         // What is missing after the voucher that was sent, if one was. The
         // credit on the page was out of date: read it again.
-        if (voucher?.kind === 'none') provisionError = voucherNeededMessage(e.missingBaisa);
-        else if (voucher?.kind === 'usable') provisionError = voucherTooSmallMessage(voucher.creditBaisa, e.missingBaisa);
+        if (voucher?.kind === 'none') provisionError = voucherNeededMessage(e.missingBaisa, e.currency);
+        else if (voucher?.kind === 'usable') provisionError = voucherTooSmallMessage(voucherCredit(voucher, e.currency), e.missingBaisa, e.currency);
         balanceReads += 1;
       } else if (e instanceof VoucherRefusedError) {
         // The preview does not know the customer, so only the order finds a
@@ -839,11 +851,11 @@
         voucherError = null;
       }
       const otherCurrency = anotherCreditCurrency(e);
-      if (otherCurrency) creditCurrency = otherCurrency.creditCurrency;
+      // The credit on the page was out of date: read it again.
+      if (otherCurrency) balanceReads += 1;
       const now = changedTotal(e) ?? otherCurrency?.quote;
       if (now) {
-        // Nothing is ordered until the customer presses at the new total, and
-        // nothing at all when his credit cannot pay it.
+        // Nothing is ordered until the customer presses at the new total.
         if (JSON.stringify(quoteRequestFor(cart)) === pricedKey) {
           quote = now;
           quotedKey = pricedKey;
@@ -852,7 +864,7 @@
         const [from, to] = [agreed, now].map((q) => formatMoney(q.amount_baisa, q.currency));
         const unitWord: Record<string, string> = PACKAGE_STRINGS.grow.unitWord;
         const rates = now.overage_mode === 'grow' ? now.overage_rates ?? [] : [];
-        provisionError = creditCurrencyProblem(now, creditCurrency) ?? [
+        provisionError = creditCurrencyProblem(now, credits, voucher) ?? otherCurrency?.sentence ?? [
           from === to ? CART_STRINGS.offerChanged(to) : CART_STRINGS.totalChanged(from, to),
           ...(rates.length ? [CART_STRINGS.usageRates(rates.map((r) => `${now.currency} ${r.price_month} per ${unitWord[r.key] ?? r.unit}`))] : []),
         ].join(' ');
@@ -975,9 +987,8 @@
           </form>
         {/if}
 
-        {#if authError}
-          <p class="mt-3 text-center text-sm text-[var(--color-danger)]">{authError}</p>
-        {/if}
+        <!-- Empty from the start, as the alert below for a refused order. -->
+        <p class={[authError && 'mt-3', 'text-center text-sm text-[var(--color-danger)]']} role="alert" data-testid="checkout-signin-error">{authError}</p>
       </div>
 
     <!-- Launch Section -->
@@ -1085,6 +1096,7 @@
         <!-- Order summary -->
         <div class="mb-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4">
           <div class="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-dim)]">Order summary</div>
+          <LeftOutNotice {cart} />
           {#if planNotice}
             <p class="mb-2 text-xs text-[var(--color-danger)]" data-testid="checkout-plan-notice" role="status">{planNotice}</p>
           {/if}
@@ -1129,15 +1141,14 @@
             {#if creditBaisa < 0}
               <div class="flex justify-between text-[var(--color-danger)]">
                 <span>Balance owed</span>
-                <span>{formatOMR(-creditBaisa)}</span>
+                <span>{formatMoney(-creditBaisa, currency)}</span>
               </div>
             {/if}
             {#if creditBaisa > 0}
               <div class="flex justify-between text-[var(--color-success)]">
                 <span>Credit available</span>
-                <span>{formatOMR(-creditBaisa)}</span>
+                <span>{formatMoney(-creditBaisa, currency)}</span>
               </div>
-              {#if !unpayable}
               <div class="flex justify-between border-t border-dashed border-[var(--color-border)] pt-2 text-sm font-semibold">
                 <span class="text-[var(--color-text-strong)]">{problem && !creditCovers ? 'Still missing' : 'Due now'}</span>
                 <span class="text-[var(--color-text-strong)]">
@@ -1147,8 +1158,13 @@
               {#if creditCovers}
                 <p class="text-xs text-[var(--color-success)]">✓ Credit covers this order — no card charge needed.</p>
               {/if}
-              {/if}
             {/if}
+            {#each otherCredits as [kept, amount] (kept)}
+              <div class="flex justify-between text-[var(--color-text-dim)]" data-testid="checkout-other-credit">
+                <span>Credit in {kept}, not for this offer</span>
+                <span>{formatMoney(amount, kept)}</span>
+              </div>
+            {/each}
             {#if creditError}
               <p class="text-xs text-[var(--color-danger)]">
                 {balanceError ? "Couldn't load your credit balance" : "Couldn't check this voucher"} ({creditError}), so it is not counted above. It is checked again when you place the order.
@@ -1160,7 +1176,7 @@
         <!-- How the order is paid: from credit — the balance plus this voucher,
              the only payment billing takes. Stays visible on a fully-covered
              order so a mistyped code can still be corrected or cleared. -->
-        {#if !unpayable && (totalCost > 0 || problem)}
+        {#if !(unpayable && grows) && (totalCost > 0 || problem)}
           <div class="mb-6">
             <div class="mt-4 rounded-xl border border-dashed border-[var(--color-border)] bg-[var(--color-bg)] p-3">
               <label class="flex items-center gap-2 text-xs font-medium text-[var(--color-text-dim)]">

@@ -66,6 +66,7 @@ updates:
       - "/tests/acceptance/sovereign"
       - "/tests/dod"
       - "/tests/domain-overlap"
+      - "/tests/erasure-overlap"
       - "/tests/e2e/bootstrap-kit"
       - "/tools/guards"
     schedule:

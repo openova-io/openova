@@ -365,9 +365,27 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     // After /api/billing/vouchers/redeem-preview returns, the `redeem-valid`
     // panel un-hides with the credit + code.
     await expect(page.locator('#redeem-valid')).toBeVisible({ timeout: 10_000 })
-    await expect(page.locator('#redeem-valid-credit')).toContainText(/25 OMR/i)
+    await expect(page.locator('#redeem-valid-credit')).toHaveText('OMR 25.000 credit')
     await expect(page.locator('#redeem-valid-code')).toContainText('OPENOVA-DEV-2026')
   })
+
+  for (const [status, element, shown] of [
+    [200, '#redeem-valid-credit', 'USD 25.00 credit'],
+    [410, '#redeem-ended-credit', 'USD 25.00'],
+  ] as const) {
+    test(`05a a voucher in another currency shows its credit in that one (${status})`, async ({ page }) => {
+      await page.route('**/api/billing/vouchers/redeem-preview', (route) =>
+        route.fulfill({
+          status,
+          contentType: 'application/json',
+          body: JSON.stringify({ code: 'DOLLARS', credit_omr: 25, currency: 'USD', description: '', active: true, accepting_redemptions: status === 200 }),
+        }),
+      )
+      await page.goto('/redeem?code=DOLLARS')
+      await expect(page.locator(element)).toBeVisible({ timeout: 10_000 })
+      await expect(page.locator(element)).toHaveText(shown)
+    })
+  }
 
   test('05b a signed-in owner opens a voucher link and carries the voucher to the checkout', async ({ page }) => {
     // The owner has a live Organization, so every page without a voucher hands
@@ -388,7 +406,7 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
 
     await page.goto('/redeem/?code=OPENOVA-DEV-2026')
     await expect(page.locator('#redeem-valid-code')).toContainText('OPENOVA-DEV-2026')
-    await expect(page.locator('#redeem-valid-credit')).toContainText(/25 OMR/i)
+    await expect(page.locator('#redeem-valid-credit')).toHaveText('OMR 25.000 credit')
     await page.locator('#redeem-cta').click()
     await expect(page).toHaveURL(/\/plans\/?$/)
     // The hand-off runs after the page has loaded; give it the time to act.

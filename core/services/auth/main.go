@@ -84,11 +84,15 @@ func main() {
 	// Seed superadmin account (only creates if missing).
 	adminEmail := getEnv("ADMIN_EMAIL", "admin@openova.io")
 	adminPassword := getEnv("ADMIN_PASSWORD", "")
-	if adminPassword != "" {
-		if created := authStore.SeedSuperadmin(context.Background(), adminEmail, "Admin", adminPassword); created {
+	seedSuperadmin := func(ctx context.Context) {
+		if adminPassword == "" {
+			return
+		}
+		if created := authStore.SeedSuperadmin(ctx, adminEmail, "Admin", adminPassword); created {
 			slog.Info("superadmin seeded", "email", adminEmail)
 		}
 	}
+	seedSuperadmin(context.Background())
 
 	ended := endedsessions.ForServices(slog.Default())
 	h := &handlers.Handler{
@@ -101,6 +105,17 @@ func main() {
 		GoogleClientSecret: googleClientSecret,
 		BaseURL:            baseURL,
 		CodeCarrier:        codecarrier.FromEnv(),
+	}
+
+	// This service's part in the erasure of a person. The superadmin of the
+	// configuration is there again at once, as after a start.
+	if url := getEnv("NATS_URL", ""); url != "" {
+		b := &bus{url: url}
+		defer b.Close()
+		go takePartInErasures(context.Background(), b, eventSource(getEnv("SOVEREIGN_FQDN", "")), authStore,
+			&handlers.ErasureRequestConsumer{Store: authStore, Ended: ended, Afterwards: seedSuperadmin})
+	} else {
+		slog.Warn("NATS_URL is empty: this service takes no part in the erasure of a person")
 	}
 
 	// Build the main mux.
@@ -177,6 +192,15 @@ func readRefreshSecret() ([]byte, error) {
 		return nil, err
 	}
 	return []byte(v), nil
+}
+
+// eventSource is the source of this service's events: its name, with the name
+// of the Sovereign when it has one.
+func eventSource(sovereignFQDN string) string {
+	if fqdn := strings.TrimSpace(sovereignFQDN); fqdn != "" {
+		return "auth/" + fqdn
+	}
+	return "auth"
 }
 
 func getEnv(key, fallback string) string {

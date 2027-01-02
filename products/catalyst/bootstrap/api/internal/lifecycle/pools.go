@@ -21,9 +21,10 @@
 // that is gone. A node that does not name its machine would be such a node, so
 // the first pool with bounds waits until every node names one.
 //
-// The machines of a pool with bounds join with a token that ends. While nothing
-// makes and renews that token (JoinTokenEnds) the route refuses bounds; a pool
-// that has them already can still be emptied and removed.
+// The machines of a pool with bounds join with a token that ends, which the
+// region's controller join-tokens makes and renews (package jointoken). While
+// its record does not say that it works the route refuses bounds; a pool that
+// has them already can still be emptied and removed.
 //
 //	GET    /api/v1/sovereign/pools                  the committed pools of every region and the pack's limits
 //	PUT    /api/v1/sovereign/pools/{region}/{name}  {"replicas": n, "flavor": "...", "zone": "...", "minReplicas": a, "maxReplicas": b} adds a pool or sets its count and bounds
@@ -51,14 +52,17 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/jointoken"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
 
@@ -111,11 +115,33 @@ func (k *PoolsRoute) scaler() (poolScaler, bool) {
 	return s, ok && err == nil
 }
 
-// whyNoBounds is why no pool gets bounds while joinTokenEnds is false.
-const whyNoBounds = "A pool with a smallest and a largest size is not offered yet: its machines join with a token that ends, and this installation does not make one. Give the pool a fixed count."
-
-func (k *PoolsRoute) joinTokenEnds() bool {
-	return k.JoinTokenEnds != nil && k.JoinTokenEnds()
+// joinToken reads how the join token of the region's pools with bounds stands,
+// and why no pool gets bounds now; "" when one may.
+func (k *PoolsRoute) joinToken(ctx context.Context) (jointoken.Record, string) {
+	const why = "A pool with a smallest and a largest size is not offered now: its machines join with a token that ends, and "
+	const instead = ". Give the pool a fixed count."
+	if k.Clients == nil {
+		return jointoken.Record{}, why + "this installation does not make one" + instead
+	}
+	cs, err := k.Clients()
+	if err != nil {
+		return jointoken.Record{}, why + "the cluster that makes it cannot be reached" + instead
+	}
+	cm, err := cs.CoreV1().ConfigMaps(jointoken.Namespace).Get(ctx, jointoken.RecordConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return jointoken.Record{}, why + "this installation does not make one" + instead
+	}
+	if err != nil {
+		return jointoken.Record{}, why + "its record cannot be read" + instead
+	}
+	rec, err := jointoken.ParseRecord(cm)
+	if err != nil {
+		return jointoken.Record{}, why + "its record cannot be read" + instead
+	}
+	if ok, reason := rec.Ready(time.Now()); !ok {
+		return rec, why + "it is not renewed: " + reason + instead
+	}
+	return rec, ""
 }
 
 // PoolsRoute serves the routes of node pools. With Git nil (the commit
@@ -130,13 +156,10 @@ type PoolsRoute struct {
 	// provider-opentofu and the composition function, so a pool is added in
 	// no other region.
 	Primary func() (string, bool)
-	// JoinTokenEnds reports whether this installation makes and renews the join
-	// token with an end that the machines of a pool with bounds join with
-	// (ADR-0068). Nil is no: the route then refuses bounds.
-	JoinTokenEnds func() bool
 	// Clients returns the client of the cluster this API runs in, the primary
 	// region's: its nodes decide whether a pool is empty and whether every node
-	// names its machine at the cloud.
+	// names its machine at the cloud, and it holds the record of the join token
+	// of the pools with bounds.
 	Clients func() (kubernetes.Interface, error)
 }
 
@@ -231,10 +254,17 @@ func (k *PoolsRoute) List(w http.ResponseWriter, r *http.Request) {
 		if len(limits.Flavors) > 0 {
 			body["flavors"] = limits.Flavors
 		}
-		_, scales := k.scaler()
-		body["bounds"] = scales && k.joinTokenEnds()
-		if scales && !k.joinTokenEnds() {
-			body["boundsRefused"] = whyNoBounds
+		if _, scales := k.scaler(); scales {
+			token, refused := k.joinToken(ctx)
+			body["bounds"] = refused == ""
+			if refused != "" {
+				body["boundsRefused"] = refused
+			}
+			if end := token.Expires(); !end.IsZero() {
+				body["joinTokenExpires"] = end.UTC().Format(time.RFC3339)
+			}
+		} else {
+			body["bounds"] = false
 		}
 	}
 	writeJSON(w, http.StatusOK, body)
@@ -279,9 +309,11 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		bounds = &PoolBounds{Min: *req.Min, Max: *req.Max}
-		if bounds.Max != 0 && !k.joinTokenEnds() {
-			kitKeyRefuse(w, http.StatusBadRequest, "no-pool-bounds", "maxReplicas", whyNoBounds)
-			return
+		if bounds.Max != 0 {
+			if _, refused := k.joinToken(r.Context()); refused != "" {
+				kitKeyRefuse(w, http.StatusBadRequest, "no-pool-bounds", "maxReplicas", refused)
+				return
+			}
 		}
 		if *req.Replicas < bounds.Min || *req.Replicas > bounds.Max {
 			kitKeyRefuse(w, http.StatusBadRequest, "bad-replicas", "replicas", fmt.Sprintf("replicas is the size the pool starts with, from minReplicas %d to maxReplicas %d", bounds.Min, bounds.Max))
@@ -326,9 +358,11 @@ func (k *PoolsRoute) Put(w http.ResponseWriter, r *http.Request) {
 			kitKeyRefuse(w, http.StatusBadRequest, "bad-flavor", "flavor", "a new pool names its flavor: "+pack.FlavorRule)
 			return
 		}
-		if bounds != nil && !k.joinTokenEnds() {
-			kitKeyRefuse(w, http.StatusBadRequest, "no-pool-bounds", "maxReplicas", whyNoBounds)
-			return
+		if bounds != nil {
+			if _, refused := k.joinToken(ctx); refused != "" {
+				kitKeyRefuse(w, http.StatusBadRequest, "no-pool-bounds", "maxReplicas", refused)
+				return
+			}
 		}
 		// The file must still be absent at the commit: another writer that
 		// adds the same pool in between makes the commit 409.

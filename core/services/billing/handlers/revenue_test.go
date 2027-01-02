@@ -34,7 +34,7 @@ func TestAdminRevenue_ServesTheCompletedOrderFigures(t *testing.T) {
 		t.Fatalf("sqlmock: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	expectRevenueValue(mock, `SELECT COALESCE(SUM(amount_omr), 0) FROM orders WHERE status = 'completed'`, 30)
+	expectRevenueValue(mock, `SELECT COALESCE(SUM(amount_omr), 0) FROM orders WHERE status = 'completed' AND currency = $1`, 30)
 	expectRevenueValue(mock, `SELECT COUNT(*) FROM customers`, 4)
 	expectRevenueValue(mock, `SELECT COUNT(*) FROM customers WHERE created_at >= date_trunc('month', now())`, 1)
 	expectRevenueValue(mock, `SELECT COUNT(DISTINCT tenant_id) FROM orders WHERE status = 'completed'`, 2)

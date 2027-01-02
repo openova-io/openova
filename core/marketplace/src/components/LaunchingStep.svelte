@@ -44,6 +44,11 @@
   //                      No way back to checkout, where a second order under
   //                      another address would be paid a second time.
   //   address            the form that corrects the address of the order.
+  //   left out           an application of the order was not installed: the page
+  //                      does not leave by itself before the customer has read
+  //                      that, "Open your console" does.
+  //   paid back          "Order again": the money is back, so a new order pays
+  //                      nothing twice.
   //   no console address "Back to checkout".
   //
   // #5205 — the readiness probe used to `fetch(console.<slug>.<sov>/healthz,
@@ -63,16 +68,18 @@
   // restriction in the way at all.
 
   import { ACTIVE_CONSOLE_HOST_KEY, API_BASE } from '../lib/config';
-  import { RequestError, correctedLaunchRun, getOrg, getProvisionByTenant, ownerEmailCorrected, refreshSession } from '../lib/api';
+  import { RequestError, correctedLaunchRun, getOrg, getPaidBack, getProvisionByTenant, ownerEmailCorrected, refreshSession } from '../lib/api';
   import { handoverToken } from '../lib/handoverToken';
   import { latest, openOrgStream } from '../lib/orgStream';
   import ProvisioningTimeline from './ProvisioningTimeline.svelte';
   import CorrectAddress from './CorrectAddress.svelte';
   import LaunchSignIn from './LaunchSignIn.svelte';
-  import type { ProvisionStep, Tenant } from '../lib/api';
+  import { formatMoney } from '../lib/currency';
+  import type { PaidBack, ProvisionStep, Tenant } from '../lib/api';
 
   // 'address': the order waits for another address of its owner.
-  type Phase = 'provisioning' | 'forwarding' | 'error' | 'failed' | 'address';
+  // 'ready': the console answers, and an application was left out.
+  type Phase = 'provisioning' | 'ready' | 'forwarding' | 'error' | 'failed' | 'address';
   let phase = $state<Phase>('provisioning');
   let elapsedMs = $state(0);
 
@@ -106,7 +113,11 @@
   let orgId: string | null = null;
   let addressProblem = $state('');
 
-  const failedStage = $derived(stages.find((s) => s.status === 'failed') ?? null);
+  // What billing says about an order that was paid back; null while it says nothing.
+  let paidBack = $state<PaidBack | null>(null);
+
+  const leftOut = $derived(stages.filter((s) => s.left_out));
+  const failedStage = $derived(stages.find((s) => s.status === 'failed' && !s.left_out) ?? null);
 
   // The provisioning workflow does not wait for the console's certificate, so
   // all its stages can be done while the console does not answer yet. This last
@@ -114,8 +125,8 @@
   // is completed only when the readiness probe has seen the console answer.
   const shownStages = $derived.by<ProvisionStep[]>(() => {
     if (stages.length === 0) return stages;
-    const backendDone = provisionStatus === 'completed' || stages.every((s) => s.status === 'completed');
-    const status = phase === 'forwarding' ? 'completed' : backendDone ? 'running' : 'pending';
+    const backendDone = provisionStatus === 'completed' || stages.every((s) => s.status === 'completed' || s.left_out);
+    const status = phase === 'forwarding' || phase === 'ready' ? 'completed' : backendDone ? 'running' : 'pending';
     return [...stages, { name: "Securing your console's address", status }];
   });
 
@@ -256,22 +267,30 @@
   // gives the one of an earlier launch: usually failed, and never this one's end.
   let correctedRun = '';
   const statusRead = latest();
-  async function readStatus(id: string, p: LaunchParams) {
+  let reading: Promise<void> = Promise.resolve(); // the newest read
+  function readStatus(id: string, p: LaunchParams) {
+    reading = readStatusOnce(id, p);
+  }
+
+  // Reads the status and waits for the answer. A change reported meanwhile
+  // starts a newer read, which drops this one's answer: then that one counts.
+  async function statusNow(id: string, p: LaunchParams) {
+    readStatus(id, p);
+    for (let seen: Promise<void> | null = null; seen !== reading;) {
+      seen = reading;
+      await seen;
+    }
+  }
+
+  async function readStatusOnce(id: string, p: LaunchParams) {
     if (cancelled || terminated) return;
     if (renewTimer) { clearTimeout(renewTimer); renewTimer = null; }
     const current = statusRead();
     try {
       let data: { status?: string; steps?: ProvisionStep[]; launch_run?: string } | null = null;
-      if (storedToken()) {
-        data = await getProvisionByTenant(encodeURIComponent(id));
-      } else {
-        const res = await fetch(
-          `${API_BASE}/provisioning/tenant/${encodeURIComponent(id)}`,
-          { method: 'GET', cache: 'no-store', headers: { Authorization: `Bearer ${p.token}` } },
-        );
-        if (res.ok) data = await res.json().catch(() => null);
-        else throw new RequestError('', res.status, '');
-      }
+      data = storedToken()
+        ? await getProvisionByTenant(encodeURIComponent(id))
+        : await readWithHandedToken(`/provisioning/tenant/${encodeURIComponent(id)}`, p);
       if (data) {
         if (!current() || cancelled || terminated) return;
         refused = 0;
@@ -284,19 +303,46 @@
           phase = 'failed';
           cleanup();
           void checkAddress(id);
+          void checkPaidBack(id, p);
           return;
         }
       }
     } catch (e) {
       // Keep the last-known stages and read again on the next change.
       const status = e instanceof RequestError ? e.status : 0;
+      // The record may be gone with the Organization, and the order paid back.
+      if (current() && (status === 403 || status === 404)) void checkPaidBack(id, p);
       if (!current() || cancelled || terminated || (status !== 401 && status !== 403)) return;
       refused = status;
       renewing = status === 401 && storedToken() !== '' && stored('org-refresh-token') !== '';
       if (renewing) {
-        renewTimer = setTimeout(() => { void readStatus(id, p); }, RENEW_WAIT_MS);
+        renewTimer = setTimeout(() => { readStatus(id, p); }, RENEW_WAIT_MS);
       }
     }
+  }
+
+  async function readWithHandedToken(path: string, p: LaunchParams) {
+    const res = await fetch(`${API_BASE}${path}`,
+      { method: 'GET', cache: 'no-store', headers: { Authorization: `Bearer ${p.token}` } });
+    if (!res.ok) throw new RequestError('', res.status, '');
+    return res.json().catch(() => null);
+  }
+
+  // Asks billing whether the order was paid back, which ends the wait. No
+  // answer, or one of a billing that does not know the question, changes nothing.
+  const paidBackRead = latest();
+  async function checkPaidBack(id: string, p: LaunchParams) {
+    const current = paidBackRead();
+    const path = encodeURIComponent(id);
+    const back: PaidBack | null = await (storedToken()
+      ? getPaidBack(path)
+      : readWithHandedToken(`/billing/tenants/${path}/paid-back`, p)).catch(() => null);
+    if (cancelled || forwarded || !current() || phase === 'address' || !back?.order_id) return;
+    terminated = true;
+    paidBack = back;
+    refused = 0;
+    phase = 'failed';
+    cleanup();
   }
 
   // A value the storefront holds, or '' (none, or the storage is blocked).
@@ -402,6 +448,20 @@
     // late host-ready — never forward into a dead provision.
     if (cancelled || terminated) return;
     if (ready) {
+      // The last word on the steps, if it comes soon: once the page has left,
+      // nobody reads what was left out.
+      if (orgId) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([statusNow(orgId, p), new Promise((done) => { timer = setTimeout(done, PROBE_TIMEOUT_MS); })]);
+        clearTimeout(timer);
+        if (cancelled || terminated) return;
+      }
+      if (leftOut.length > 0) {
+        terminated = true;
+        phase = 'ready';
+        cleanup();
+        return;
+      }
       void forward(p);
       return;
     }
@@ -430,6 +490,7 @@
     elapsedMs = 0;
     stages = [];
     provisionStatus = '';
+    paidBack = null;
     orgId = resolveOrgId();
     tickTimer = setInterval(() => { elapsedMs = Date.now() - startedAt; }, 1000);
     pollOnce(p);
@@ -450,7 +511,7 @@
       orgId: id,
       kinds: STREAM_KINDS,
       token: () => streamToken(p),
-      onChange: () => { void readStatus(id, p); },
+      onChange: () => { readStatus(id, p); },
     });
   }
 
@@ -485,14 +546,27 @@
     ? `Something went wrong at the ${failedStage.name} stage.`
     : 'Something went wrong while setting up your Organization.');
 
+  const PAID_BACK_TITLE = 'Your order was paid back';
+  const paidBackLines = $derived.by(() => {
+    if (!paidBack) return [];
+    const why = `Reason: ${paidBack.reason.replace(/([^.!?])$/, '$1.')}`;
+    if (!paidBack.paid_at) return ['The payment of your order is on its way back to your credit.', why];
+    const when = new Date(paidBack.paid_at).toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short' });
+    const lines = [`${formatMoney(paidBack.amount_micro_omr / 1000, paidBack.currency)} went back to your credit on ${when}.`, why];
+    if (paidBack.voucher_code) lines.push(`The voucher ${paidBack.voucher_code} took its own credit back: you can use it again.`);
+    return lines;
+  });
+
   // What a screen reader is told when the page changes by itself. The region
   // that holds it stands in the page from the start: a region that arrives
   // together with its text is not read by every screen reader.
   const announcement = $derived.by(() => {
     if (phase === 'forwarding') return 'Opening your console…';
     if (phase === 'address') return 'Your order needs another address.';
+    if (paidBack) return [PAID_BACK_TITLE, ...paidBackLines].join(' ');
     if (phase === 'failed') return `Provisioning didn't finish. ${failure}`;
-    const waits = stages.filter((s) => s.status === 'running' && s.message).map((s) => s.message);
+    const waits = stages.filter((s) => (s.status === 'running' || s.left_out) && s.message).map((s) => s.message);
+    if (phase === 'ready') waits.push('Your console is ready.');
     if (takesLonger) waits.push('This is taking longer than usual. You can now open your console yourself.');
     return [...new Set(waits)].join(' ');
   });
@@ -546,6 +620,40 @@
           Still working… ({elapsedLabel})
         </p>
       {/if}
+    {:else if phase === 'ready' && params}
+      {@const p = params}
+      <h1 class="text-xl font-bold text-[var(--color-text-strong)]">Your console is ready</h1>
+      <p class="mt-2 text-sm text-[var(--color-text-dim)]">
+        Not every application of your order was installed. The list below says
+        which one was left out and why.
+      </p>
+      <div class="mt-6 text-left">
+        <ProvisioningTimeline steps={shownStages} status={provisionStatus} />
+      </div>
+      <button
+        type="button"
+        onclick={() => { void forward(p); }}
+        data-testid="launching-open"
+        class="mt-6 inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
+      >
+        Open your console
+      </button>
+    {:else if phase === 'failed' && paidBack}
+      <h1 class="text-xl font-bold text-[var(--color-text-strong)]">{PAID_BACK_TITLE}</h1>
+      <div class="mt-2 flex flex-col gap-2 text-sm text-[var(--color-text)]" data-testid="launching-paid-back">
+        {#each paidBackLines as line}<p class="break-words">{line}</p>{/each}
+      </div>
+      <div class="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
+        {#if paidBack.paid_at}
+          <a href="/plans" class="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-5 py-2.5 text-sm font-semibold text-white no-underline transition-colors hover:bg-[var(--color-accent-hover)]">Order again</a>
+        {:else}
+          <button
+            type="button"
+            onclick={retry}
+            class="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
+          >Check again</button>
+        {/if}
+      </div>
     {:else if phase === 'address' && orgId}
       <h1 class="mb-2 text-xl font-bold text-[var(--color-text-strong)]">Your order needs another address</h1>
       <CorrectAddress {orgId} problem={addressProblem} onCorrected={followCorrected} />

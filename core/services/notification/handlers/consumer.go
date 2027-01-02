@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -118,11 +119,22 @@ func (h *Handler) handleUserLogin(event *events.Event) error {
 // billing / orders
 // ---------------------------------------------------------------------------
 
+// receipt is what the receipt mail states. AmountBaisa counts thousandths of
+// the currency's unit, in every currency, as billing does.
+type receipt struct {
+	OrgName     string `json:"org_name"`
+	AmountBaisa int64  `json:"amount_baisa"`
+	Currency    string `json:"currency"` // none from a billing that is older than it: OMR
+}
+
+func (r receipt) body() string {
+	return templates.PaymentReceivedEmail(r.OrgName, r.AmountBaisa, cmp.Or(r.Currency, "OMR"))
+}
+
 func (h *Handler) handlePaymentReceived(event *events.Event) error {
 	var data struct {
-		Email   string `json:"email"`
-		OrgName string `json:"org_name"`
-		Amount  int    `json:"amount"`
+		Email string `json:"email"`
+		receipt
 	}
 	if err := json.Unmarshal(event.Data, &data); err != nil {
 		return err
@@ -132,21 +144,17 @@ func (h *Handler) handlePaymentReceived(event *events.Event) error {
 			"kind", event.Type, "event_id", event.ID, "tenant_id", event.TenantID)
 		return nil
 	}
-	body := templates.PaymentReceivedEmail(data.OrgName, data.Amount)
-	return h.Mailer.Send(data.Email, "Payment confirmation", body)
+	return h.Mailer.Send(data.Email, "Payment confirmation", data.body())
 }
 
 // handleOrderPlaced sends a receipt when billing records a new order.
-// The payload is the order struct as published by
-// billing.dispatchOrderPlaced. When the producer doesn't carry
-// email/org_name, we fall back to the enricher so the receipt still
-// goes out (#69).
+// The payload is the one billing's insertOrderPlacedTx writes. It carries no
+// email/org_name: we fall back to the enricher so the receipt still goes out
+// (#69).
 func (h *Handler) handleOrderPlaced(event *events.Event) error {
 	var data struct {
-		Email         string `json:"email"`
-		OrgName       string `json:"org_name"`
-		TotalOMRCents int    `json:"total_omr_cents"`
-		Amount        int    `json:"amount"`
+		Email string `json:"email"`
+		receipt
 	}
 	if err := json.Unmarshal(event.Data, &data); err != nil {
 		return err
@@ -168,12 +176,7 @@ func (h *Handler) handleOrderPlaced(event *events.Event) error {
 			"event_id", event.ID, "tenant_id", event.TenantID)
 		return nil
 	}
-	amount := data.TotalOMRCents
-	if amount == 0 {
-		amount = data.Amount
-	}
-	body := templates.PaymentReceivedEmail(data.OrgName, amount)
-	return h.Mailer.Send(data.Email, "Order confirmation", body)
+	return h.Mailer.Send(data.Email, "Order confirmation", data.body())
 }
 
 // ---------------------------------------------------------------------------

@@ -55,6 +55,12 @@ export interface CartState {
   // that flipping the Path A/B switch lights up the form values
   // without a second frontend round-trip.
   appConfigs: Record<string, Record<string, number | string | boolean>>;
+  // The names of the chosen applications by id: the catalog no longer names one
+  // it stopped offering.
+  appNames?: Record<string, string>;
+  // The applications that were taken out of this order because the catalog no
+  // longer offers them: each page of the order names them.
+  leftOut?: { id: string; name: string }[];
 }
 
 const STORAGE_KEY = 'org-cart';
@@ -94,13 +100,15 @@ export function writeCart(cart: CartState): void {
   } catch {}
 }
 
-export function toggleApp(appId: string): CartState {
+export function toggleApp(appId: string, name = ''): CartState {
   const cart = readCart();
   const idx = cart.apps.indexOf(appId);
   if (idx >= 0) {
     cart.apps.splice(idx, 1);
   } else {
     cart.apps.push(appId);
+    if (name) cart.appNames = { ...cart.appNames, [appId]: name };
+    cart.leftOut = (cart.leftOut ?? []).filter((app) => app.id !== appId);
   }
   writeCart(cart);
   return cart;
@@ -109,15 +117,35 @@ export function toggleApp(appId: string): CartState {
 /**
  * Drop the applications the catalog does not offer (any more) from the stored
  * cart. No step shows such an entry, so the customer could not remove it, and
- * the order that names it is refused.
+ * the order that names it is refused. What was dropped stays in the cart's
+ * `leftOut`, for the sentence of leftOutSentence.
  */
-export function keepOfferedApps(offered: string[]): CartState {
+export function keepOfferedApps(offered: { id: string; name: string }[]): CartState {
   const cart = readCart();
-  const apps = cart.apps.filter((id) => offered.includes(id));
-  if (offered.length === 0 || apps.length === cart.apps.length) return cart;
-  cart.apps = apps;
+  if (offered.length === 0) return cart;
+  const names = new Map(offered.map((app) => [app.id, app.name]));
+  const gone = cart.apps.filter((id) => !names.has(id));
+  const kept = cart.apps.filter((id) => names.has(id));
+  const appNames = Object.fromEntries(kept.map((id) => [id, names.get(id)!]));
+  if (gone.length === 0 && JSON.stringify(appNames) === JSON.stringify(cart.appNames ?? {})) return cart;
+  cart.leftOut = [...(cart.leftOut ?? []), ...gone.map((id) => ({ id, name: cart.appNames?.[id] ?? '' }))];
+  cart.apps = kept;
+  cart.appNames = appNames;
   writeCart(cart);
   return cart;
+}
+
+/** Names the applications that were taken out of the order and why, or ''. */
+export function leftOutSentence(cart: CartState): string {
+  const left = cart.leftOut ?? [];
+  if (left.length === 0) return '';
+  // A cart stored before the names were: the application cannot be named.
+  const unnamed = left.filter((app) => !app.name).length;
+  const names = left.filter((app) => app.name).map((app) => app.name);
+  if (unnamed > 0) names.push(unnamed === 1 ? 'an application you chose earlier' : `${unnamed} applications you chose earlier`);
+  const all = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  const said = `${all[0].toUpperCase()}${all.slice(1)} ${left.length > 1 ? 'are' : 'is'} no longer offered and ${left.length > 1 ? 'were' : 'was'} taken out of your order.`;
+  return cart.apps.length > 0 ? said : `${said} No application is left in it: please choose one before you order.`;
 }
 
 /**
