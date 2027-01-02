@@ -1,7 +1,8 @@
 {{- /*
 The database engine of OpenBao across regions (SEC-291; spike SEC-280,
 points 6 and 7, docs/ledger/plan/spikes/SEC-280.md). openova.dbBinder renders
-it when its input carries regions with a peer.
+it when its input carries regions with a peer, and of it the rotator alone for
+the static entries of one region (SOV-664, _db-rotator.tpl).
 
 regions: {name, self, primary, peers}
   name     the database's one name in every region (the pair's name, not the
@@ -22,8 +23,14 @@ the store of the region where the database is primary. Every region renders:
            openova/apps/<ns>/db.regions/<name>/<self> of the kv mount secret,
            into its own store (openova.dbOwnStore) and into each peer's (vault-<peer>, the peer mount of decision record 0015): the
            existing push to the peer, not a second one
+  Fake generator and PushSecret <name>-db-region-readers: since when every
+           reader of this region takes the user name with the password, and
+           which login this region's copy names (no password), at
+           openova/apps/<ns>/db.regions/<name>/<self>/readers of every store;
+           this region's rotator keeps the value, and the region that owns the
+           roles changes a login only when every region reported one
   CronJob openbao-db-rotate-<hash> (static entries only), every 10 minutes,
-           openova.dbRotatorScript below, as the binder's identity
+           openova.dbRotatorScript (_db-rotator.tpl), as the binder's identity
 Where self is primary it also renders:
   the binder Job (connection and dynamic roles; never a static role)
   per static entry a VaultDynamicSecret generator and a PushSecret
@@ -38,15 +45,16 @@ The pods of every region read the copy of their own region's store at that one
 path (openova.dbCredentials); the owner region's pods too, so a switch changes
 no pod's source. A dynamic user is issued and read in the primary region only.
 
-The bound: from a rotation until a pod's mounted file shows the new password,
-the copy waits for the next refresh of the PushSecret (60 s) and the file for
-the CSI driver's next poll (rotationPollInterval of platform/secrets-store-csi,
-3600 s): 3660 s at worst while both writes succeed. In that window a new login
-with the old password is refused and an open connection stays; the consumer
-fetches again when a login is refused (the rule of SEC-300). A write that
-fails is retried by External Secrets and shown in the PushSecret's Ready
-condition and in the rotator's status; the rotator starts no rotation before
-both stores hold the current password.
+The bound: from a change until a pod's mounted files show the new login, the
+copy waits for the next refresh of the PushSecret (60 s) and the files for the
+CSI driver's next poll (rotationPollInterval of platform/secrets-store-csi,
+3600 s): 3660 s at worst while both writes succeed. In that time the pod logs in
+with the former user name and password, which stay valid (two logins take
+turns, SOV-664). So a consumer reads BOTH files, username and password; one
+whose user name is fixed keeps the rotator from changing anything
+(reader-fixed-login). A write that fails is retried by External Secrets and
+shown in the PushSecret's Ready condition and in the rotator's status; the
+rotator starts no change before both stores hold the current login.
 */ -}}
 
 {{- /* openova.dbRegions: the regions input checked, as JSON:
@@ -116,6 +124,7 @@ JSON entry), image, addr. */ -}}
 {{- range $rg.peers }}{{ $stores = append $stores (dict "kind" "ClusterSecretStore" "name" (printf "vault-%s" .)) }}{{ end -}}
 {{- $labels := dict "app.kubernetes.io/name" "openbao-db-regions" "secrets.openova.io/library" "secrets-lib" "secrets.openova.io/db-pair" $rg.name -}}
 {{- if $static }}
+{{- if $rg.multi }}
 ---
 apiVersion: generators.external-secrets.io/v1alpha1
 kind: Fake
@@ -155,11 +164,60 @@ spec:
         remoteRef:
           remoteKey: {{ printf "openova/apps/%s/db.regions/%s/%s" $ns $rg.name $rg.self }}
           property: primary
+---
+# The rotator of this region keeps the value (a patch of this object): per
+# static role the time since when every reader here takes the user name too,
+# and the login this region's copy names.
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Fake
+metadata:
+  name: {{ printf "%s-db-region-readers" $rg.name }}
+  namespace: {{ $ns | quote }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+  annotations:
+    # A release with drift correction leaves the value alone. An upgrade puts
+    # "0" back; the next run writes it again, and a change waits until then.
+    helm.toolkit.fluxcd.io/driftDetection: disabled
+spec:
+  data:
+    readers: "0"
+---
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata:
+  name: {{ printf "%s-db-region-readers" $rg.name }}
+  namespace: {{ $ns | quote }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  refreshInterval: 1m
+  updatePolicy: Replace
+  deletionPolicy: None
+  secretStoreRefs:
+{{- range $stores }}
+    - kind: {{ .kind }}
+      name: {{ .name }}
+{{- end }}
+  selector:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Fake
+      name: {{ printf "%s-db-region-readers" $rg.name }}
+  data:
+    - match:
+        secretKey: readers
+        remoteRef:
+          remoteKey: {{ printf "openova/apps/%s/db.regions/%s/%s/readers" $ns $rg.name $rg.self }}
+          property: readers
 {{- if $rg.owner }}
 {{- range $static }}
 {{- include "openova.dbCopyObjects" (dict "name" (include "openova.dbCopyName" (dict "cluster" $rg.name "n" .n)) "ns" $ns "n" .n "e" .e "addr" $.addr "trust" $.trust "labels" $labels "stores" $stores) }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- $word := toString (.passwordChange | default $s.dbPasswordChange | default "") }}
+{{- if not (regexMatch "^[A-Za-z0-9._:-]{0,64}$" $word) }}{{ fail (printf "openova.dbBinder: the word for a change of the password, %q (openova.secrets.dbPasswordChange or the input passwordChange), is not a word of at most 64 letters, digits, dots, colons, dashes and underscores (a date, for example)" $word) }}{{ end }}
 {{- $script := include "openova.dbRotatorScript" . }}
 ---
 apiVersion: v1
@@ -205,10 +263,12 @@ spec:
             (dict "name" "SELF_REGION" "value" $rg.self)
             (dict "name" "PRIMARY_REGION" "value" $rg.primary)
             (dict "name" "PEER_REGIONS" "value" (join " " $rg.peers))
+            (dict "name" "WAIT_REGIONS" "value" (join " " (.waits | default list)))
             (dict "name" "ROTATE_EVERY" "value" "2592000")
+            (dict "name" "CHANGE_WORD" "value" $word)
             (dict "name" "STATUS_NAME" "value" (printf "%s-openbao-db-rotation" $rg.name))) "jwt" true) | nindent 8 }}
 {{- end }}
-{{- if and $rg.owner $dynamic }}
+{{- if and $rg.multi $rg.owner $dynamic }}
 {{- $script := include "openova.dbReaperScript" . }}
 ---
 apiVersion: v1
@@ -281,7 +341,9 @@ serviceAccount, database. */ -}}
 VaultDynamicSecret generator and a PushSecret of one name: every minute
 External Secrets reads db/static-creds/<role> of this region's store as the
 entry's service account and writes username and password at
-openova.dbCopyKey into each store. Input: dict name, ns, n (the OpenBao role),
+openova.dbCopyKey into each store: both in ONE version (dataTo with a
+remoteKey), so no reader ever sees the name of one login with the password of
+the other (SOV-664). Input: dict name, ns, n (the OpenBao role),
 e (its entry), addr, labels, stores. */ -}}
 {{- define "openova.dbCopyObjects" -}}
 {{- $key := include "openova.dbCopyKey" (dict "ns" .ns "cns" .e.namespace "sa" .e.serviceAccount "database" .e.database) }}
@@ -333,13 +395,14 @@ spec:
       apiVersion: generators.external-secrets.io/v1alpha1
       kind: VaultDynamicSecret
       name: {{ .name }}
-  data:
-{{- range list "username" "password" }}
-    - match:
-        secretKey: {{ . }}
-        remoteRef:
-          remoteKey: {{ $key }}
-          property: {{ . }}
+  dataTo:
+{{- range .stores }}
+    - storeRef:
+        kind: {{ .kind }}
+        name: {{ .name }}
+      remoteKey: {{ $key }}
+      match:
+        regexp: "^(username|password)$"
 {{- end }}
 {{- end -}}
 
@@ -444,217 +507,6 @@ spec:
         name: {{ .in.trust }}
         items: [{key: ca.crt, path: ca.crt}]
     {{- end }}
-{{- end -}}
-
-{{- /*
-openova.dbRotatorScript — the rotator of every region (one run per CronJob
-tick, never a loop). It decides from what this region knows, in this order:
-  1. this region's view (PRIMARY_REGION, rendered from the single source) is
-     not itself: not-owner;
-  2. a peer's view in this region's store (written there by that peer's
-     PushSecret) is missing, or names another region than this one:
-     regions-disagree, and neither region rotates. A static role this store
-     holds stays, with its password: this is the state of every database from
-     the upgrade that adds a region until that region's first view, and of a
-     switch or an upgrade that reached one region only. To create a role again
-     sets a new password, so a role removed here would lock every running
-     workload out (SOV-653);
-  3. else this region is the owner, for each static role:
-     absent, the newest  settling: no take-over yet, so that the former
-     view under 900 s    owner's rotator has deleted its static role and its
-                         copy's PushSecret is gone (one writer of the copy);
-     absent here         taken-over: it creates the static role, OpenBao sets
-                         a new password at once (one rotation), and the
-                         PushSecret then writes the two copies;
-     the copies behind   copy-pending: the PushSecret is not Ready, or its last
-                         successful refresh is not later than the last
-                         rotation; no rotation before both stores hold it;
-     due (720h)          rotated, through db/rotate-role;
-     else                current.
-Where this region's own topology names another primary (not-owner), and only
-there, it deletes the static role from this region's store when it is there: a
-static role left in a store would rotate again the moment that region's
-database turns writable (a failed rotation stays queued in OpenBao).
-OpenBao's own timer of a static role is ten years (87600h), so every rotation
-is this script's. Each role's decision is one line of ConfigMap STATUS_NAME,
-"<state> <unix time> <sentence>", which this script alone writes; a failed
-call of OpenBao or the API makes the run exit 1 after the status is written.
-Input of the template: none of its values is rendered into the text.
-*/ -}}
-{{- define "openova.dbRotatorScript" -}}
-#!/bin/sh
-# openbao-db-rotate (SEC-291): the one rotating owner of the static roles of a
-# database across regions.
-set -eu
-umask 077
-say() { echo "openbao-db-rotate: $*"; }
-die() { echo "openbao-db-rotate: FATAL: $*" >&2; exit 1; }
-last() { printf '%s\n' "$1" | tail -n 1; }
-body() { printf '%s\n' "$1" | sed '$d'; }
-req() {
-  _m="$1"; _u="$2"; shift 2
-  curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
-}
-bao() {
-  if [ $# -ge 3 ]; then req "$1" "$BAO_ADDR/v1/$2" -H "@$WORK_DIR/bao-auth" --data-binary "@$3"
-  else req "$1" "$BAO_ADDR/v1/$2" -H "@$WORK_DIR/bao-auth"; fi
-}
-cleanup() {
-  if [ -f "$WORK_DIR/bao-auth" ]; then
-    curl -sS --cacert "$BAO_CACERT" --max-time 10 -H "@$WORK_DIR/bao-auth" -X POST "$BAO_ADDR/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
-  fi
-  rm -f "$WORK_DIR/bao-auth"
-}
-trap cleanup EXIT
-# epoch <time in RFC 3339, UTC>: its seconds since 1970, or nothing.
-epoch() { printf '%s' "$1" | jq -R -r 'sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | (try fromdateiso8601 catch empty) | tostring' 2>/dev/null || true; }
-NOW="$(date +%s)"
-CONN="$DB_NAMESPACE.$DB_CLUSTER"
-KEEP=87600h
-KEEP_SECONDS=315360000
-# A take-over waits until the newest view naming this region is 900 s old:
-# longer than a run of the former owner's rotator (every 600 s), which deletes
-# its static role, and than the upgrade that removes its copy's PushSecret,
-# so the two stores never hold two writers of the copy.
-SETTLE=900
-BAD=0
-mkdir -p "$WORK_DIR/status"
-# st <role> <state> <sentence>: one line of the status.
-st() { printf '%s %s %s\n' "$2" "$NOW" "$3" > "$WORK_DIR/status/$1"; say "$1: $2: $3"; }
-: > "$WORK_DIR/static"
-for f in "$ROLES_DIR"/*; do
-  [ -f "$f" ] || continue
-  n="$(basename "$f")"
-  case "$n" in "$DB_NAMESPACE".*) ;; *) die "role $n is not of namespace $DB_NAMESPACE" ;; esac
-  if jq -e 'has("role")' "$f" >/dev/null; then
-    jq -r --arg n "$n" '[$n, .role] | join(" ")' "$f" >> "$WORK_DIR/static"
-  fi
-done
-[ -s "$WORK_DIR/static" ] || { say "no static role"; exit 0; }
-cat > "$WORK_DIR/kubeconfig" <<EOF
-apiVersion: v1
-kind: Config
-clusters:
-  - name: here
-    cluster: {server: "$KUBE_API", certificate-authority: "$KUBE_DIR/ca.crt"}
-users:
-  - name: rotator
-    user: {tokenFile: "$KUBE_DIR/token"}
-contexts:
-  - name: here
-    context: {cluster: here, user: rotator, namespace: "$DB_NAMESPACE"}
-current-context: here
-EOF
-export KUBECONFIG="$WORK_DIR/kubeconfig"
-[ -r "$JWT_FILE" ] || die "the service-account token $JWT_FILE is not mounted"
-out="$(printf '{"role":"%s","jwt":"%s"}' "$BAO_ROLE" "$(cat "$JWT_FILE")" \
-  | req POST "$BAO_ADDR/v1/auth/$BAO_K8S_AUTH_PATH/login" --data-binary @-)" || true
-t="$(body "$out" | jq -r '.auth.client_token // empty' 2>/dev/null)" || t=""
-[ -n "$t" ] || die "login as $BAO_ROLE on auth/$BAO_K8S_AUTH_PATH refused (HTTP $(last "$out"))"
-printf 'X-Vault-Token: %s\n' "$t" > "$WORK_DIR/bao-auth"
-t=""
-
-# Which region owns the static roles: this region's view and each peer's.
-OWNER=yes; STATE=""; WHY=""; SINCE=0
-if [ "$PRIMARY_REGION" != "$SELF_REGION" ]; then
-  OWNER=no; STATE=not-owner; WHY="the topology of region $SELF_REGION names $PRIMARY_REGION as primary"
-else
-  for p in $PEER_REGIONS; do
-    o="$(bao GET "secret/data/openova/apps/$DB_NAMESPACE/db.regions/$PAIR_NAME/$p" < /dev/null)" || true
-    case "$(last "$o")" in
-      200) v="$(body "$o" | jq -r '.data.data.primary // empty' 2>/dev/null)" || v=""
-           # When the view took its value: External Secrets writes a version only on a change.
-           a="$(epoch "$(body "$o" | jq -r '.data.metadata.created_time // empty' 2>/dev/null)")"
-           [ -n "$a" ] || a="$NOW"
-           [ "$a" -le "$SINCE" ] || SINCE="$a" ;;
-      404) v="" ;;
-      *) die "reading the view of region $p failed (HTTP $(last "$o"))" ;;
-    esac
-    if [ -z "$v" ]; then
-      OWNER=no; STATE=regions-disagree; WHY="region $p has written no view of the primary into this store, so neither region rotates"; break
-    fi
-    if [ "$v" != "$SELF_REGION" ]; then
-      OWNER=no; STATE=regions-disagree; WHY="region $SELF_REGION names itself primary and region $p names $v, so neither region rotates"; break
-    fi
-  done
-fi
-say "region $SELF_REGION, primary $PRIMARY_REGION, peers $PEER_REGIONS: ${STATE:-owner}"
-
-while read -r n role; do
-  copy="$PAIR_NAME-db-copy-$(printf '%s' "$n" | sha256sum | cut -c1-10)"
-  o="$(bao GET "db/static-roles/$n" < /dev/null)" || true
-  case "$(last "$o")" in
-    200) have=yes ;;
-    404) have=no ;;
-    *) st "$n" error "reading db/static-roles/$n failed (HTTP $(last "$o"))"; BAD=1; continue ;;
-  esac
-  if [ "$OWNER" = no ] && [ "$have" = no ]; then
-    st "$n" "$STATE" "$WHY; this store holds no static role of it"
-    continue
-  fi
-  if [ "$STATE" = not-owner ]; then
-    d="$(bao DELETE "db/static-roles/$n" < /dev/null)" || true
-    case "$(last "$d")" in
-      200|204) st "$n" "$STATE" "$WHY; the static role is removed from this store, which rotates it no more" ;;
-      *) st "$n" error "$WHY, but removing db/static-roles/$n failed (HTTP $(last "$d"))"; BAD=1 ;;
-    esac
-    continue
-  fi
-  jq -n --arg db "$CONN" --arg u "$role" --arg p "$KEEP" '{db_name: $db, username: $u, rotation_period: $p}' > "$WORK_DIR/role.json"
-  if [ "$have" = no ] && [ $((NOW - SINCE)) -lt "$SETTLE" ]; then
-    st "$n" settling "every region names $SELF_REGION primary since $SINCE; this region takes the role over at $((SINCE + SETTLE)) at the earliest, once the former owner's copy writer and static role are gone"
-    continue
-  fi
-  if [ "$have" = no ]; then
-    c="$(bao POST "db/static-roles/$n" "$WORK_DIR/role.json" < /dev/null)" || true
-    case "$(last "$c")" in
-      200|204) st "$n" taken-over "region $SELF_REGION takes the role over: OpenBao set a new password, which PushSecret $copy writes into the stores of $SELF_REGION and $PEER_REGIONS" ;;
-      *) st "$n" error "taking db/static-roles/$n over failed (HTTP $(last "$c")): $(body "$c" | jq -r '(.errors // []) | join("; ")' 2>/dev/null | cut -c1-200)"; BAD=1 ;;
-    esac
-    continue
-  fi
-  # An existing role: this write sets the timer and leaves the password alone.
-  if [ "$(body "$o" | jq -r '.data.rotation_period // empty' 2>/dev/null)" != "$KEEP_SECONDS" ]; then
-    c="$(bao POST "db/static-roles/$n" "$WORK_DIR/role.json" < /dev/null)" || true
-    case "$(last "$c")" in
-      200|204) say "$n: OpenBao's own timer set to $KEEP" ;;
-      *) st "$n" error "setting the timer of db/static-roles/$n failed (HTTP $(last "$c"))"; BAD=1; continue ;;
-    esac
-  fi
-  if [ "$STATE" = regions-disagree ]; then
-    st "$n" "$STATE" "$WHY; the static role stays in this store and its password is unchanged"
-    continue
-  fi
-  L="$(epoch "$(body "$o" | jq -r '.data.last_vault_rotation // empty' 2>/dev/null)")"
-  ps="$(kubectl -n "$DB_NAMESPACE" get pushsecret "$copy" -o json < /dev/null 2>/dev/null)" || ps="{}"
-  ready="$(printf '%s' "$ps" | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].status // "Unknown"' 2>/dev/null)" || ready=Unknown
-  msg="$(printf '%s' "$ps" | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].message // "no status yet"' 2>/dev/null | cut -c1-200)" || msg="no status yet"
-  R="$(epoch "$(printf '%s' "$ps" | jq -r '.status.refreshTime // empty' 2>/dev/null)")"
-  if [ -z "$L" ]; then
-    st "$n" error "OpenBao names no time of the last rotation of db/static-roles/$n"; BAD=1
-  elif [ "$ready" != True ] || [ -z "$R" ] || [ "$R" -le "$L" ]; then
-    st "$n" copy-pending "the stores of $SELF_REGION and $PEER_REGIONS do not show the password set at $L yet (PushSecret $copy, Ready $ready: $msg); no rotation before they do"
-  elif [ $((NOW - L)) -ge "$ROTATE_EVERY" ]; then
-    r="$(bao POST "db/rotate-role/$n" < /dev/null)" || true
-    case "$(last "$r")" in
-      200|204) st "$n" rotated "OpenBao set a new password, which PushSecret $copy writes into the stores of $SELF_REGION and $PEER_REGIONS" ;;
-      *) st "$n" error "rotating db/rotate-role/$n failed (HTTP $(last "$r"))"; BAD=1 ;;
-    esac
-  else
-    st "$n" current "both stores hold the password set at $L; the next rotation is due at $((L + ROTATE_EVERY))"
-  fi
-done < "$WORK_DIR/static"
-
-jq -n --arg n "$STATUS_NAME" --arg ns "$DB_NAMESPACE" \
-  '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns, labels: {"app.kubernetes.io/name": "openbao-db-rotate", "secrets.openova.io/library": "secrets-lib"}}, data: {}}' > "$WORK_DIR/status.json"
-for f in "$WORK_DIR/status"/*; do
-  [ -f "$f" ] || continue
-  jq --arg k "$(basename "$f")" --rawfile v "$f" '.data[$k] = ($v | rtrimstr("\n"))' "$WORK_DIR/status.json" > "$WORK_DIR/status.next"
-  mv "$WORK_DIR/status.next" "$WORK_DIR/status.json"
-done
-kubectl apply --server-side --field-manager=openbao-db-rotate -f "$WORK_DIR/status.json" < /dev/null > /dev/null || die "writing ConfigMap $STATUS_NAME failed"
-[ "$BAD" = 0 ] || die "a call failed; the status names it"
-say "done"
 {{- end -}}
 
 {{- /*

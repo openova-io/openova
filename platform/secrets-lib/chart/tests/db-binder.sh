@@ -90,9 +90,9 @@ else fail "B1 roles ConfigMap: $roles"; fi
 sa="$(one "$TMP/r.yaml" 'select(.kind == "ServiceAccount") | .metadata.name + " " + .metadata.namespace + " " + (.automountServiceAccountToken | tostring)')"
 rules="$(one "$TMP/r.yaml" 'select(.kind == "Role") | .metadata.name + " " + ([.rules[] | (.resources | join(",")) + ":" + (.verbs | join(","))] | join(" "))')"
 bind="$(one "$TMP/r.yaml" 'select(.kind == "RoleBinding") | .metadata.name + " " + .roleRef.name + " " + .subjects[0].name + " " + .subjects[0].namespace')"
-if [ "$sa" = "fx-openbao-db-binder acme false" ] && [ "$rules" = "fx-openbao-db-binder pods:get,list pods/exec:get,create" ] \
+if [ "$sa" = "fx-openbao-db-binder acme false" ] && [ "$rules" = "fx-openbao-db-binder pods:get,list pods/exec:get,create pushsecrets:get configmaps:create configmaps:get,patch secretproviderclasses:get,list" ] \
   && [ "$bind" = "fx-openbao-db-binder fx-openbao-db-binder fx-openbao-db-binder acme" ]; then
-  pass "B2 identity fx-openbao-db-binder: no token mount; get and list pods, get and create pods/exec; bound"
+  pass "B2 identity fx-openbao-db-binder: no token mount; get and list pods, get and create pods/exec, what the rotator reads and its status; bound"
 else fail "B2 identity: '$sa' rules '$rules' binding '$bind'"; fi
 
 # B3
@@ -109,6 +109,7 @@ KUBE_DIR=/var/run/secrets/openova-db-bind-kube
 DB_NAMESPACE=acme
 DB_CLUSTER=wordpress-db
 ROLES_DIR=/etc/openbao-db-bind/roles
+STATUS_NAME=wordpress-db-openbao-db-rotation
 WORK_DIR=/work
 HOME=/work
 KUBECACHEDIR=/cache'
@@ -199,6 +200,7 @@ case "$*" in
           exit 3
         fi ;;
     esac ;;
+  "-n acme get configmap wordpress-db-openbao-db-rotation --ignore-not-found -o json") ;;
   *) echo "kubectl stand-in: unexpected $*" >&2; exit 9 ;;
 esac
 EOF
@@ -225,7 +227,7 @@ path="${url#http://bao.test:8200/v1/}"
 body=""
 case "$data" in @-|@/dev/stdin) body="$(cat)" ;; @*) body="$(cat "${data#@}")" ;; esac
 printf 'bao %s %s\n' "$m" "$path" >> "$FAKE/calls"
-printf '%s\n' "$body" > "$FAKE/body.$(printf '%s' "$path" | tr '/' '_')"
+[ "$m" = GET ] || printf '%s\n' "$body" > "$FAKE/body.$(printf '%s' "$path" | tr '/' '_')"
 code=200; out='{}'
 if [ "$path" != auth/kubernetes/login ] && ! grep -q -x -F 'X-Vault-Token: t-fake' "${hdr#@}" 2>/dev/null; then code=403; out='{"errors":["permission denied"]}'
 else
@@ -234,6 +236,7 @@ else
     sys/capabilities-self)
       p="$(printf '%s' "$body" | jq -r '.paths[0]')"
       if [ "$p" = "${FAKE_DENY:-}" ]; then out="{\"$p\":[\"deny\"]}"; else out="{\"$p\":[\"create\",\"read\",\"update\"]}"; fi ;;
+    db/static-roles/*) if [ "$m" = GET ]; then code=404; out='{"errors":[]}'; else code=204; out=''; fi ;;
     db/config/*) code="${FAKE_CONFIG_CODE:-204}"; out='' ;;
     db/*|auth/token/revoke-self) code=204; out='' ;;
   esac
@@ -249,7 +252,7 @@ run() {  # $1 case directory, rest: VAR=value of the case; the exit code, the lo
   local rc=0
   env -i PATH="$TMP/bin:$PATH" FAKE="$d" BAO_ADDR=http://bao.test:8200 BAO_CACERT=/etc/openbao-listener/ca.crt BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder \
     JWT_FILE="$d/jwt" KUBE_API=https://kubernetes.default.svc KUBE_DIR="$d/kube" DB_NAMESPACE=acme DB_CLUSTER=wordpress-db \
-    ROLES_DIR="$TMP/roles" WORK_DIR="$d/work" HOME="$d/work" "$@" sh "$TMP/bind.sh" > "$d/log" 2>&1 || rc=$?
+    ROLES_DIR="$TMP/roles" STATUS_NAME=wordpress-db-openbao-db-rotation WORK_DIR="$d/work" HOME="$d/work" "$@" sh "$TMP/bind.sh" > "$d/log" 2>&1 || rc=$?
   echo "$rc"
 }
 
@@ -266,6 +269,8 @@ bao POST sys/capabilities-self
 bao POST sys/capabilities-self
 kubectl -n acme exec -i wordpress-db-1 -c postgres -- psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres
 bao POST db/config/acme.wordpress-db
+bao GET db/static-roles/acme.wordpress.wordpress
+kubectl -n acme get configmap wordpress-db-openbao-db-rotation --ignore-not-found -o json
 bao POST db/static-roles/acme.wordpress.wordpress
 bao POST db/roles/acme.reports.wordpress.ro
 bao POST auth/token/revoke-self
@@ -283,6 +288,8 @@ DO $do$ BEGIN IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'wo
 GRANT "wordpress_rw" TO openbao_dbadmin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
 GRANT "wordpress_app" TO openbao_dbadmin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
 ALTER ROLE "wordpress_app" SET role TO 'wordpress';
+DO $do$ BEGIN IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'wordpress_app_b') THEN ALTER ROLE "wordpress_app_b" SET role TO 'wordpress'; END IF; END $do$;
+DO $do$ BEGIN IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'wordpress_app_c') THEN ALTER ROLE "wordpress_app_c" SET role TO 'wordpress'; END IF; END $do$;
 \connect wordpress
 SELECT pg_catalog.pg_get_userbyid(datdba) AS owner FROM pg_catalog.pg_database WHERE datname = current_database() \gset
 GRANT USAGE ON SCHEMA public TO "wordpress_ro";
@@ -309,7 +316,7 @@ fi
 if [ "$rc" = 0 ] && diff -u "$TMP/calls.want" "$D/calls" > "$TMP/calls.diff" \
   && [ "${#pw}" = 40 ] && sed "s/$pw/<password>/" "$D/setup.sql" | diff -u "$TMP/setup.want" - > "$TMP/setup.diff" \
   && [ "$(printf '%s' "$cfg" | sed "s/$pw/<password>/")" = "$want_cfg" ] \
-  && [ "$st" = '{"db_name":"acme.wordpress-db","rotation_period":"720h","username":"wordpress_app"}' ] \
+  && [ "$st" = '{"db_name":"acme.wordpress-db","rotation_period":"87600h","username":"wordpress_app"}' ] \
   && [ "$dy" = "$want_dy" ] && [ -z "$leak" ] && ! grep -q -i -E 'REASSIGN|DROP OWNED' "$D/body.db_roles_acme.reports.wordpress.ro"; then
   pass "S1 probe, login, rights, setup step, connection, static role, dynamic role, revocation; the password of 40 is only in the setup step and the connection"
 else

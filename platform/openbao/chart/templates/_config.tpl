@@ -295,8 +295,11 @@ its own namespace, the static and the dynamic roles of that namespace, and may
 rotate a static role of that namespace at once (gate check SEC-G13 measures a
 rotation through it). Every name starts with the caller's namespace and a dot,
 and a connection admits only the roles it lists (allowed_roles), so a binder
-reaches no other namespace's database. No read of a credential, no
-rotate-root. SEC-291: the same identity runs the rotator of a database across
+reaches no other namespace's database. No rotate-root. The one credential it
+reads is the copy of a static role of a database of its own namespace,
+<kv>/<apps>/<its namespace>/db.static/ (SOV-664): the rotator must know which
+of the two logins the pods hold, and whether the database accepts it, before
+it changes the other one. SEC-291: the same identity runs the rotator of a database across
 regions, which deletes the static roles of its namespace in the region that
 does not own them (a static role left there would rotate again the moment
 that region's database turns writable) and reads the view of each region of
@@ -316,6 +319,9 @@ path "db/rotate-role/{{ .ns }}.*" {
   capabilities = ["update"]
 }
 path "{{ .kv }}/data/{{ .apps }}/{{ .ns }}/db.regions/*" {
+  capabilities = ["read"]
+}
+path "{{ .kv }}/data/{{ .apps }}/{{ .ns }}/db.static/*" {
   capabilities = ["read"]
 }
 {{ end -}}
