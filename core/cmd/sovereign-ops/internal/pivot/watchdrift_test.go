@@ -297,8 +297,9 @@ func TestAnApplyDoesNotEndADifference(t *testing.T) {
 	if o, _ := carry(plans, rec.Begins, rec, "t"); len(o) != 1 {
 		t.Fatalf("the tag is no change at the cloud: %+v", o)
 	}
-	for i := range plans[0].drift {
-		plans[0].drift[i].undone = undone[plans[0].drift[i].address]
+	drift := plans[0].drift
+	for i := range drift {
+		drift[i].undone = undone[drift[i].address]
 	}
 	if o, _ := carry(plans, rec.Begins, rec, "t"); len(o) != 0 {
 		t.Errorf("a tag the apply takes back is open after it: %+v", o)

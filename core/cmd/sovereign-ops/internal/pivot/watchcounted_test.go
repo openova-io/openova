@@ -71,14 +71,14 @@ func TestWhatCountsIsKnownForEachLockedProvider(t *testing.T) {
 	held := map[string]countedPack{}
 	dir := os.Getenv("WATCH_SCHEMAS")
 	if dir == "" {
-		raw, err := os.ReadFile(countedFile)
+		raw, err := os.ReadFile(countedFile) // #nosec G304 -- a file of this repository
 		must(t, err)
 		must(t, json.Unmarshal(raw, &held))
 	}
 	for pack, provider := range packs {
 		provider = "registry.opentofu.org/" + provider
 		root := filepath.Join(repoRoot, "infra", "providers", pack)
-		lock, err := os.ReadFile(filepath.Join(root, ".terraform.lock.hcl"))
+		lock, err := os.ReadFile(filepath.Join(root, ".terraform.lock.hcl")) // #nosec G304 -- a file of this repository
 		must(t, err)
 		version := ""
 		for _, m := range lockedAt.FindAllStringSubmatch(string(lock), -1) {
@@ -94,7 +94,7 @@ func TestWhatCountsIsKnownForEachLockedProvider(t *testing.T) {
 		must(t, err)
 		used := map[string]bool{}
 		for _, f := range files {
-			raw, err := os.ReadFile(f)
+			raw, err := os.ReadFile(f) // #nosec G304 -- a file of this repository
 			must(t, err)
 			for _, m := range resourceType.FindAllStringSubmatch(string(raw), -1) {
 				if strings.HasPrefix(m[1], prefix) {
