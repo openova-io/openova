@@ -31,6 +31,9 @@ type side struct {
 	look  *store.Tenant
 	marks []string
 	sent  func() []string
+	// whose says which sequence made an Organization: its id differs in the two
+	// stores.
+	whose map[string]int64
 }
 
 func (s *side) mark(run string) int {
@@ -244,12 +247,12 @@ func randomStep(r *rand.Rand) (string, func(ctx context.Context, s *side) string
 			return role + nameOf(s.o.RemoveMemberByID(ctx, s.id, m.ID))
 		}
 	case 20:
-		user := fmt.Sprintf("user-%d", runIdx)
+		user, role := fmt.Sprintf("user-%d", runIdx), strings.Fields("member viewer admin")[runIdx]
 		return "invitation " + user, func(ctx context.Context, s *side) string {
 			m := s.member(ctx, func(m store.Member) bool { return m.UserID == "" })
 			switch {
 			case m.ID == "":
-				return "invite " + nameOf(s.o.AddMember(ctx, &store.Member{TenantID: s.id, Role: "member", Email: "invited@example.com"}))
+				return "invite " + nameOf(s.o.AddMember(ctx, &store.Member{TenantID: s.id, Role: role, Email: "invited@example.com"}))
 			case fail:
 				return "withdraw " + nameOf(s.o.RemoveMemberByID(ctx, s.id, m.ID))
 			}
@@ -301,7 +304,16 @@ func (s *side) state(ctx context.Context, t *testing.T) string {
 	for _, m := range ms {
 		who = append(who, m.UserID+"/"+m.Email+"/"+m.Role)
 	}
-	slices.Sort(who)
+	// Both lists are compared in their order: the first row of an address decides
+	// which role its person gets.
+	open, err := s.o.InvitationsOf(ctx, "invited@example.com")
+	if err != nil {
+		return "INVITATIONS " + err.Error()
+	}
+	var waiting []string
+	for _, m := range open {
+		waiting = append(waiting, fmt.Sprintf("%d/%s", s.whose[m.TenantID], m.Role))
+	}
 	text := "none"
 	if o != nil {
 		var b strings.Builder
@@ -336,11 +348,12 @@ func (s *side) state(ctx context.Context, t *testing.T) string {
 		}
 		text = b.String()
 	}
-	return text + "\n  members " + strings.Join(who, " ") + "\n  events " + strings.Join(s.sent(), " ")
+	return text + "\n  members " + strings.Join(who, " ") + "\n  invitations " + strings.Join(waiting, " ") + "\n  events " + strings.Join(s.sent(), " ")
 }
 
 // The same random steps, one after the other, on both stores: every answer, the
-// whole record, the members and the events are the same. What the steps leave
+// whole record, the members and the open invitations in their order, and the
+// events are the same. What the steps leave
 // in the documents would move: a rehearsal finds nothing that stops it.
 func TestTheSameRandomStepsInBothStores(t *testing.T) {
 	var steps, wrong atomic.Int64
@@ -367,14 +380,15 @@ func TestTheSameRandomStepsInBothStores(t *testing.T) {
 					t.Errorf("the rehearsal of what the steps left: %+v", report)
 				}
 			}()
+			whose := map[string]int64{}
 			for seed := range seeds {
 				ctx := t.Context()
 				r := rand.New(rand.NewSource(seed)) // #nosec G404 -- the same seed gives the same steps again
 				broker.mu.Lock()
 				broker.types = nil
 				broker.mu.Unlock()
-				a := &side{o: old.Organizations(broker), sent: func() []string { broker.mu.Lock(); defer broker.mu.Unlock(); return slices.Clone(broker.types) }}
-				b := &side{o: tables.Organizations(nil)}
+				a := &side{whose: whose, o: old.Organizations(broker), sent: func() []string { broker.mu.Lock(); defer broker.mu.Unlock(); return slices.Clone(broker.types) }}
+				b := &side{whose: whose, o: tables.Organizations(nil)}
 				b.sent = func() (types []string) {
 					rows, err := pool.Query(`SELECT subject FROM event_outbox WHERE ce_subject=$1 ORDER BY created_at`, b.id)
 					if err != nil {
@@ -399,7 +413,9 @@ func TestTheSameRandomStepsInBothStores(t *testing.T) {
 						return
 					}
 					s.id = o.ID
+					whose[o.ID] = seed
 				}
+				time.Sleep(2 * time.Millisecond) // the documents keep milliseconds: no two rows are of one moment
 				trace := []string{"start " + first}
 				for range 14 {
 					if r.Intn(2) == 0 {
