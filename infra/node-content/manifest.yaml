@@ -5,8 +5,10 @@
 # build VM when the node disk image is captured. It is built by
 # .github/workflows/build-node-content.yaml from infra/node-content/Containerfile. One
 # digest names it for both processor kinds, linux/amd64 and linux/arm64: each has its own
-# tree, and /etc/node-content/architecture in the tree names the kind it is for. A machine
-# that finds another kind there than its own refuses the content before K3s starts.
+# tree, and /etc/node-content/architecture in the tree names the kind it is for. What lays
+# the content on a machine, or builds a node image of it, refuses another kind by that name.
+# A cloud machine that carries the tree of the other kind cannot start the programs in it:
+# neither the first-boot program nor K3s runs there.
 #
 # Every input below is pinned by its sha256 checksum. The Containerfile carries the same URLs
 # and checksums (the build verifies each download with sha256sum -c); the workflow fails when
@@ -55,11 +57,11 @@ inputs:
   - name: helm
     path: /usr/local/bin/helm
     amd64:
-      url: https://get.helm.sh/helm-v3.18.4-linux-amd64.tar.gz
-      sha256: f8180838c23d7c7d797b208861fecb591d9ce1690d8704ed1e4cb8e2add966c1
+      url: https://get.helm.sh/helm-v3.22.2-linux-amd64.tar.gz
+      sha256: ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd
     arm64:
-      url: https://get.helm.sh/helm-v3.18.4-linux-arm64.tar.gz
-      sha256: c0a45e67eef0c7416a8a8c9e9d5d2d30d70e4f4d3f7bea5de28241fffa8f3b89
+      url: https://get.helm.sh/helm-v3.22.2-linux-arm64.tar.gz
+      sha256: 1206981b10ab2ec836a94c9b9041712baf465d58bf89841d57366d4e04c80e7d
   - name: cilium-chart
     url: https://helm.cilium.io/cilium-1.20.4.tgz
     sha256: 505abff8385811df1a949776fc42e9f10697989a332acc86d6e8933efcb855ed
@@ -81,7 +83,7 @@ inputs:
 # the artifact follows the program.
 program:
   source: core/cmd/sovereign-ops
-  builderImage: docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb
+  builderImage: docker.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef
   path: /usr/local/bin/sovereign-ops
   # The first content version whose program reads its first-boot document from an object
   # (sovereign-ops firstboot run --document). A pack that boots a node that way refuses an

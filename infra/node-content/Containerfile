@@ -23,7 +23,7 @@
 # is reproducible: no cgo, trimmed paths, no version-control stamp, an empty build id, the
 # toolchain of the builder image only (GOTOOLCHAIN=local), and the modules fetched by the
 # checksums of go.sum.
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS program
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS program
 WORKDIR /src/core/cmd/sovereign-ops
 COPY core/controllers/go.mod core/controllers/go.sum /src/core/controllers/
 COPY core/controllers/pkg/ /src/core/controllers/pkg/
@@ -59,20 +59,20 @@ RUN set -eu; \
       amd64) \
         wget -q -O k3s 'https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s'; \
         wget -q -O k3s-airgap-images-amd64.tar.zst 'https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-airgap-images-amd64.tar.zst'; \
-        wget -q -O helm.tar.gz 'https://get.helm.sh/helm-v3.18.4-linux-amd64.tar.gz'; \
+        wget -q -O helm.tar.gz 'https://get.helm.sh/helm-v3.22.2-linux-amd64.tar.gz'; \
         printf '%s  %s\n' \
           5cd49f0faca5b2ea4355d4761e7b1445b8aa05cd50e612fd9c370551db49e5e2 k3s \
           c10a9f07c357cfc41488f29c15872621ac8664c9864b3d1148a10155c9a1c2ff k3s-airgap-images-amd64.tar.zst \
-          f8180838c23d7c7d797b208861fecb591d9ce1690d8704ed1e4cb8e2add966c1 helm.tar.gz \
+          ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd helm.tar.gz \
           > SHA256SUMS;; \
       arm64) \
         wget -q -O k3s 'https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-arm64'; \
         wget -q -O k3s-airgap-images-arm64.tar.zst 'https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-airgap-images-arm64.tar.zst'; \
-        wget -q -O helm.tar.gz 'https://get.helm.sh/helm-v3.18.4-linux-arm64.tar.gz'; \
+        wget -q -O helm.tar.gz 'https://get.helm.sh/helm-v3.22.2-linux-arm64.tar.gz'; \
         printf '%s  %s\n' \
           0c780ef4b6275bd27c77ed64a647fa1d859b1bd60597ad420f3243c261e5ffb6 k3s \
           60236f6ff33231eab0572af562d70d2e55a815f9bdb5a13a827d7f7840d6ea54 k3s-airgap-images-arm64.tar.zst \
-          c0a45e67eef0c7416a8a8c9e9d5d2d30d70e4f4d3f7bea5de28241fffa8f3b89 helm.tar.gz \
+          1206981b10ab2ec836a94c9b9041712baf465d58bf89841d57366d4e04c80e7d helm.tar.gz \
           > SHA256SUMS;; \
       *) echo "no node content for the processor kind ${TARGETARCH}" >&2; exit 1;; \
     esac; \
