@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T13:30:06Z` |
+| Last refreshed | `2027-01-02T13:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-02T13:33 | [#12103](https://github.com/openova-io/openova/pull/12103) | #7087 | docs(plan): the accelerator spike's ticket, revision 2 |
 | 2027-01-02T12:52 | [#12102](https://github.com/openova-io/openova/pull/12102) | #7087 | docs(contracts): the sign-in contract, version 1 |
 | 2027-01-02T12:32 | [#12101](https://github.com/openova-io/openova/pull/12101) | #12094 | test(provisioning): the stored example order is sent with th |
 | 2027-01-02T10:43 | [#12096](https://github.com/openova-io/openova/pull/12096) | #7087 | fix(acceptance): a migration release whose chart is not on t |
@@ -319,6 +320,7 @@ flowchart LR
 | 2027-01-02T06:42 | [#12088](https://github.com/openova-io/openova/pull/12088) | #7087 | feat(engine): one request installs a Sovereign on a given se |
 | 2027-01-02T08:04 | [#12087](https://github.com/openova-io/openova/pull/12087) | #7087 | feat(machines): a cluster without WireGuard encrypts with IP |
 | 2027-01-02T04:49 | [#12086](https://github.com/openova-io/openova/pull/12086) | #7087 | fix(api): the loops of a handler test end with their test |
+| 2027-01-02T13:35 | [#12085](https://github.com/openova-io/openova/pull/12085) | #7087 | feat(kit): the first-boot content and the kit's images for a |
 | 2027-01-02T04:18 | [#12084](https://github.com/openova-io/openova/pull/12084) | #7087 | fix(org-services): a service waits for its stores, every kit |
 | 2027-01-02T01:36 | [#12083](https://github.com/openova-io/openova/pull/12083) | #11708 | fix(kit): five small repairs go in as one change, so that on |
 | 2027-01-02T01:32 | [#12082](https://github.com/openova-io/openova/pull/12082) | #7087 | feat(catalog): a register for charts that another repository |
@@ -335,8 +337,6 @@ flowchart LR
 | 2027-01-01T21:17 | [#12070](https://github.com/openova-io/openova/pull/12070) | #7087 | docs(plan): the register of charts from other repositories r |
 | 2027-01-02T05:00 | [#12068](https://github.com/openova-io/openova/pull/12068) | #7087 | feat(machines): each region makes and renews the join tokens |
 | 2027-01-02T03:43 | [#12067](https://github.com/openova-io/openova/pull/12067) | #7087 | feat(application): one set of rules for every Application re |
-| 2027-01-01T20:58 | [#12066](https://github.com/openova-io/openova/pull/12066) | #7087 | feat: an Organization gets what its order says, and its owne |
-| 2027-01-01T23:12 | [#12065](https://github.com/openova-io/openova/pull/12065) | #7087 | feat(notification): every parent domain of an installation i |
 
 ---
 
