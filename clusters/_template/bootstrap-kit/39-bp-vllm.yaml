@@ -12,17 +12,18 @@
 # The one caller is the model gateway of slot 81, its back end selfhosted at
 # http://vllm.vllm.svc.cluster.local:8000 (fullnameOverride vllm below).
 #
-# Installed switched off, in every region: the kit fixes enabled at false, so
-# this slot gives the namespace and a release without a server. The chart
-# renders the server only where home and enabled are both true; home reads
+# The switch is the kit key MODEL_PLANE_CHAT of the region's variables document
+# ("true" or "false", default false: the namespace and a release without a
+# server). The request that creates the Sovereign may set it, and is refused
+# when the workers of the primary region have no accelerator. The chart renders
+# the server only where home and enabled are both true; home reads
 # SECONDARY_EDGE_SUSPEND, true in the region that serves the model plane.
-# A Sovereign that serves a model sets, in its overlay of this slot:
-#   enabled: true;
-#   gpu.count and gpu.pool — the chart default image is a CUDA build, so the
-#     default gpu.count 0 is a render shape, not a server;
-#   model — the chart default is Qwen2.5-1.5B-Instruct at a pinned revision,
-#     tool calls parsed as hermes; an oci:// model sets revision: "" (null in
-#     the patch deletes the key and the default commit comes back, refused).
+# The server takes one accelerator (gpu.count 1) of any node that offers one:
+# gpu.pool is "", because the workers of a creation carry no pool label. The
+# model is the chart default, Qwen2.5-1.5B-Instruct at a pinned revision, tool
+# calls parsed as hermes. An overlay of this slot may set another pool, count or
+# model; an oci:// model sets revision: "" (null in the patch deletes the key
+# and the default commit comes back, refused).
 # apiKey.secretProviderClass (the file config.yaml holding api-key: "<key>")
 # stays "" for now: the model gateway sends no key to its selfhosted back end
 # yet (platform/model-gateway/chart/values.yaml), so a key would refuse it.
@@ -116,7 +117,10 @@ spec:
     timeout: 5m
   values:
     home: ${SECONDARY_EDGE_SUSPEND:=true}
-    enabled: false
+    enabled: ${MODEL_PLANE_CHAT:=false}
+    gpu:
+      count: 1
+      pool: ""
     fullnameOverride: vllm
     # The Harbor proxy path, so kyverno's harbor-proxy-pull admits the Pod;
     # REGISTRY_MIRROR lets the cutover's registry pivot move the host.

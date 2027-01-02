@@ -108,6 +108,7 @@ on:
       - 'platform/seaweedfs/chart/**'
       - 'platform/speech/chart/**'
       - 'platform/temporal/chart/**'
+      - 'platform/vllm/chart/**'
       - 'products/catalyst/bootstrap/api/cmd/api/notify_wire.go'
       - 'products/catalyst/bootstrap/api/go.mod'
       # What the tests of this package read.
