@@ -69,9 +69,11 @@ type standIn struct {
 	noSudo        bool
 	brokenLayer   bool              // machine-content reads half and ends
 	says          map[string]string // action -> the result line
-	mu            sync.Mutex
-	ran           []string          // every command, in order
-	got           map[string]string // action or file -> its standard input
+	// program, when set, is asked before says; "" leaves the answer to says.
+	program func(action, input string) string
+	mu      sync.Mutex
+	ran     []string          // every command, in order
+	got     map[string]string // action or file -> its standard input
 }
 
 func ok(evidence ...string) string {
@@ -87,7 +89,7 @@ func failed(text string, evidence ...string) string {
 func newStandIn(t *testing.T) *standIn {
 	t.Helper()
 	outboundtest.StandIns(t)
-	private, signer := newKey(t)
+	private, _ := newKey(t)
 	_, host := newKey(t)
 	s := &standIn{key: private, arch: "x86_64", hostKey: ssh.FingerprintSHA256(host.PublicKey()), got: map[string]string{}, says: map[string]string{
 		"machine-check":   ok(`{"check":"disks","state":"will-change","subject":"a","reason":"gets a file system"}`, `{"check":"room","state":"ok"}`, "fits: the machine can be made fit"),
@@ -97,7 +99,8 @@ func newStandIn(t *testing.T) *standIn {
 		"machine-remove":  ok(`{"check":"data","state":"stated","subject":"a","reason":"the data is still there","repair":"when it is not needed any more: machine-remove --installation=\"`+testID+`\" --erase-data"}`, "removed: the cluster is gone, the data is kept"),
 	}}
 	conf := &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
-		if !bytes.Equal(k.Marshal(), signer.PublicKey().Marshal()) {
+		in, err := ssh.ParsePrivateKey([]byte(s.key)) // a test may have given it another one
+		if err != nil || !bytes.Equal(k.Marshal(), in.PublicKey().Marshal()) {
 			return nil, fmt.Errorf("not this key")
 		}
 		return nil, nil
@@ -180,6 +183,8 @@ func (s *standIn) exec(command string, stdin io.Reader) (string, uint32) {
 		keep(strings.TrimPrefix(bare, "cat > "), 0)
 		return "", 0
 	case strings.HasPrefix(bare, "if ") && strings.Contains(bare, recordOnMachine):
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		if s.record == "" {
 			return "null\n", 0
 		}
@@ -203,6 +208,11 @@ func (s *standIn) exec(command string, stdin io.Reader) (string, uint32) {
 		keep(action, 0)
 	}
 	line := s.says[action]
+	if s.program != nil {
+		if own := s.program(action, s.input(action)); own != "" {
+			line = own
+		}
+	}
 	if strings.Contains(line, `"result":"failed"`) {
 		return line, 1
 	}

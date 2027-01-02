@@ -160,8 +160,8 @@ func TestBootstrapUnits_ThePackDeclaration(t *testing.T) {
 	}
 	// The packs of the repository: Huawei applies provisioner-access; the
 	// second provider keeps the rule in its bootstrap module, the local pack
-	// has no provisioner rule.
-	for pack, want := range map[string]string{"huawei": "[provisioner-access]", "hetzner": "[]", "local": "[]"} {
+	// and the given server have no provisioner rule.
+	for pack, want := range map[string]string{"huawei": "[provisioner-access]", "hetzner": "[]", "local": "[]", "given-server": "[]"} {
 		if units, err := bootstrapUnits(filepath.Join(ProvidersDir, pack)); err != nil || fmt.Sprint(units) != want {
 			t.Errorf("pack %s: units %v, error %v; want %s", pack, units, err, want)
 		}

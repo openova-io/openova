@@ -15,7 +15,7 @@ import (
 )
 
 // maxRestarts is the bound of check FND-G04: a container restarted more often
-// is bad. TestMaxRestartsIsTheBoundOfFNDG04 holds the two equal.
+// is bad, after the restart only while it is still restarting. TestMaxRestartsIsTheBoundOfFNDG04 holds the two equal.
 const maxRestarts = 3
 
 const hrResource = "helmreleases.helm.toolkit.fluxcd.io"
@@ -254,14 +254,29 @@ func (t *tool) notBack(ctx context.Context, kc, node string, since time.Time, wa
 	return left
 }
 
-// badPods counts, per owner and container, the pods whose container is bad:
-// in CrashLoopBackOff, or above maxRestarts restarts as restarts counts them.
-func badPods(s snapshot, restarts func(pod, container) int) map[string][]string {
+// counts returns the restarts of every container of s, by countKey.
+func counts(s snapshot) map[string]int {
+	out := map[string]int{}
+	for _, p := range s.Pods {
+		for _, c := range p.Containers {
+			out[countKey(p, c)] = c.Restarts
+		}
+	}
+	return out
+}
+
+// countKey names a container of one pod: a pod made again is another pod.
+func countKey(p pod, c container) string { return p.UID + "/" + c.Name }
+
+// badPods counts, per owner and container, the pods whose container is bad: in
+// CrashLoopBackOff, or above maxRestarts restarts, as restarts counts them,
+// and restarting, as rising reports it.
+func badPods(s snapshot, restarts func(pod, container) int, rising func(pod, container) bool) map[string][]string {
 	bad := map[string][]string{}
 	for _, p := range s.Pods {
 		for _, c := range p.Containers {
 			n := restarts(p, c)
-			if !c.CrashLooping && n <= maxRestarts {
+			if !c.CrashLooping && (n <= maxRestarts || !rising(p, c)) {
 				continue
 			}
 			line := fmt.Sprintf("%s on %s, %d restarts", p.Name, p.Node, n)
@@ -279,25 +294,23 @@ func badPods(s snapshot, restarts func(pod, container) int) map[string][]string 
 }
 
 // judge compares the pods after the restart of node at since with those
-// before. It fails when an owner and container holds more bad pods after than
-// before, or when an owner runs fewer ready pods after than before; a pod on
-// node is ready only by readyAfter. Every line names its owner.
-func judge(before, after snapshot, node string, since time.Time) (lines []string, pass bool) {
-	prior := map[string]int{}
-	for _, p := range before.Pods {
-		for _, c := range p.Containers {
-			prior[p.UID+"/"+c.Name] = c.Restarts
-		}
-	}
-	was := badPods(before, func(_ pod, c container) int { return c.Restarts })
+// before. back is the reading made when the region was back: a container above
+// maxRestarts is bad after the restart only when its count rose since back (a
+// pod that back does not hold rose from 0). It fails when an owner and
+// container holds more bad pods after than before, or when an owner runs fewer
+// ready pods after than before; a pod on node is ready only by readyAfter.
+// Every line names its owner.
+func judge(before, back, after snapshot, node string, since time.Time) (lines []string, pass bool) {
+	prior, atBack := counts(before), counts(back)
+	was := badPods(before, func(_ pod, c container) int { return c.Restarts }, func(pod, container) bool { return true })
 	is := badPods(after, func(p pod, c container) int {
 		// The node restart restarts every container of a pod that stays on
 		// the node once: that one is not counted against it.
-		if n, ok := prior[p.UID+"/"+c.Name]; ok && p.Node == node && c.Restarts > n {
+		if n, ok := prior[countKey(p, c)]; ok && p.Node == node && c.Restarts > n {
 			return c.Restarts - 1
 		}
 		return c.Restarts
-	})
+	}, func(p pod, c container) bool { return c.Restarts > atBack[countKey(p, c)] })
 	keys := make([]string, 0, len(is))
 	for k := range is {
 		keys = append(keys, k)

@@ -19,6 +19,9 @@ type ProvisionStep struct {
 	Message   string    `bson:"message" json:"message"`
 	StartedAt time.Time `bson:"started_at,omitempty" json:"started_at,omitempty"`
 	DoneAt    time.Time `bson:"done_at,omitempty" json:"done_at,omitempty"`
+	// LeftOut: the application of this step was not installed and the order went
+	// on without it; Message is the sentence for the customer.
+	LeftOut bool `bson:"left_out,omitempty" json:"left_out,omitempty"`
 }
 
 // Provision represents a tenant environment provisioning record.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/openova-io/openova/core/services/billing/handlers"
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/events"
@@ -82,11 +84,29 @@ func main() {
 		os.Exit(1)
 	}
 
-	pg := db.MustConnect(databaseURL)
+	// Serve first: the Pod is not Ready and is not restarted while the service
+	// waits for its stores (shared/boot).
+	ln, err := net.Listen("tcp", ":"+port)
+	if err != nil {
+		slog.Error("failed to listen", "port", port, "error", err)
+		os.Exit(1)
+	}
+	gate, served := &boot.Gate{}, make(chan error, 1)
+	srv := &http.Server{Handler: gate, ReadHeaderTimeout: 10 * time.Second}
+	go func() { served <- srv.Serve(ln) }()
+
+	pg, err := db.ConnectPostgresWaiting(context.Background(), databaseURL, boot.DefaultWait)
+	if err != nil {
+		slog.Error("failed to connect to PostgreSQL", "error", err)
+		os.Exit(1)
+	}
 	defer pg.Close()
 	slog.Info("connected to PostgreSQL")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Copies that start together bring the database up to date one after
+	// another (store.runMigrations). The last one must get its turn before the
+	// liveness probe ends the container, about 35 s after its start.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	billingStore := store.New(pg)
@@ -102,22 +122,21 @@ func main() {
 	// `catalyst.billing.order.placed` subject. NATS is the only transport.
 	var natsConn *events.NATSConn
 	if natsURL != "" {
-		nc, err := events.ConnectNATS(natsURL)
+		nc, err := events.ConnectNATSWaiting(context.Background(), natsURL, boot.DefaultWait)
 		if err != nil {
 			slog.Error("failed to connect to NATS", "url", natsURL, "error", err)
 			os.Exit(1)
 		}
 		// Bind to the canonical CATALYST_ORG Stream (subjects
 		// `catalyst.>`), which the chart bp-nats-jetstream declares: every
-		// subject billing publishes or reads is on it, so billing exits
+		// subject billing publishes or reads is on it, so billing waits
 		// while it is absent. EnsureCatalystOrgStream never creates it.
-		ensureCtx, ensureCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if err := nc.EnsureCatalystOrgStream(ensureCtx); err != nil {
-			ensureCancel()
+		if _, err := boot.Until(context.Background(), boot.DefaultWait, "JetStream stream "+events.StreamCatalystOrg, func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, nc.EnsureCatalystOrgStream(ctx)
+		}); err != nil {
 			slog.Error("failed to ensure JetStream CATALYST_ORG stream", "error", err)
 			os.Exit(1)
 		}
-		ensureCancel()
 		natsConn = nc
 		slog.Info("connected to NATS JetStream", "url", natsURL,
 			"stream", events.StreamCatalystOrg)
@@ -163,11 +182,11 @@ func main() {
 	// tenant.deleted (the credit-ledger marker).
 	// Listens on the canonical NATS subject `catalyst.tenant.deleted`.
 	// PR #1627 wired the consumer side after PR #1626 wired publish.
-	billingTenantSub, err := events.NewMultiSubscriber(events.MultiSubscriberConfig{
+	billingTenantSub, err := events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
 		NATS:       natsConn,
 		Group:      "billing-tenant-events",
 		EventTypes: []string{"tenant.deleted"},
-	})
+	}, boot.DefaultWait)
 	if err != nil {
 		slog.Error("failed to create tenant-events subscriber", "error", err)
 		os.Exit(1)
@@ -181,11 +200,11 @@ func main() {
 	}()
 
 	// The services' answers to a customer's erasure (BSS-623).
-	erasureSub, err := events.NewMultiSubscriber(events.MultiSubscriberConfig{
+	erasureSub, err := events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
 		NATS:       natsConn,
 		Group:      "billing-erasure-answers",
 		EventTypes: []string{store.ErasureAnsweredSubject},
-	})
+	}, boot.DefaultWait)
 	if err != nil {
 		slog.Error("failed to create erasure-answers subscriber", "error", err)
 		os.Exit(1)
@@ -199,11 +218,11 @@ func main() {
 	}()
 
 	// Billing's own part of a customer's erasure (BSS-622).
-	erasureRequestSub, err := events.NewMultiSubscriber(events.MultiSubscriberConfig{
+	erasureRequestSub, err := events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
 		NATS:       natsConn,
 		Group:      "billing-erasure-requests",
 		EventTypes: []string{store.ErasureRequestedSubject},
-	})
+	}, boot.DefaultWait)
 	if err != nil {
 		slog.Error("failed to create erasure-requests subscriber", "error", err)
 		os.Exit(1)
@@ -265,7 +284,8 @@ func main() {
 	)
 
 	slog.Info("starting billing service", "port", port)
-	if err := http.ListenAndServe(":"+port, handler); err != nil {
+	gate.Handle(handler)
+	if err := <-served; err != nil {
 		slog.Error("server error", "error", err)
 		os.Exit(1)
 	}

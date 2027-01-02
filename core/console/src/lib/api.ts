@@ -1,6 +1,7 @@
 import { API_BASE, CHECKOUT_URL, MARKETPLACE_HOME_URL, path } from './config';
 import { plansFromOffer, type Plan } from './offer';
 import { endBothSessions } from './signOut';
+import { CREDIT_CURRENCY } from './currency';
 import type { AgreedPrice, ChangeOrder, ChangeQuote } from './planChange';
 
 export { planFor, type Plan, type PlanShape } from './offer';
@@ -156,21 +157,24 @@ export const getDomains = (orgId: string) => request<Domain[]>(`/domain/domains/
 // Billing
 // #85 — prefer `credit_baisa` from the new backend; fall back to the legacy
 // `credit_omr * 1000` for clients that still see the older payload shape.
-// Ledger entries get the same treatment per-row.
+// Ledger entries get the same treatment per-row. A balance or an entry that names
+// no currency is in CREDIT_CURRENCY.
 export const getCreditBalance = async (): Promise<CreditBalance> => {
   const raw = await request<any>('/billing/balance');
-  const credit_baisa = typeof raw.credit_baisa === 'number'
+  const omr = typeof raw.credit_baisa === 'number'
     ? raw.credit_baisa
     : Math.round((raw.credit_omr ?? 0) * 1000);
+  const credits: Credit[] = raw.credits?.length ? raw.credits : [{ currency: CREDIT_CURRENCY, credit_baisa: omr }];
   const entries: CreditEntry[] = (raw.entries ?? []).map((e: any) => ({
     id: e.id,
     amount_baisa: typeof e.amount_baisa === 'number'
       ? e.amount_baisa
       : Math.round((e.amount_omr ?? 0) * 1000),
+    currency: e.currency || CREDIT_CURRENCY,
     reason: e.reason,
     created_at: e.created_at,
   }));
-  return { credit_baisa, entries };
+  return { credits, entries };
 };
 
 // Plans are the packages of billing's offer document (the one the storefront
@@ -408,12 +412,16 @@ export interface Member { id: string; user_id: string; email: string; role: stri
 export interface Domain { id: string; type: 'subdomain' | 'byod'; domain: string; tld: string; subdomain: string; dns_status: string; }
 export interface CreditEntry {
   id: string;
+  /** Thousandths of the unit of `currency`. */
   amount_baisa: number;
+  currency: string;
   reason: string;
   order_id?: string;
   created_at: string;
 }
-export interface CreditBalance { credit_baisa: number; entries: CreditEntry[]; }
+/** What the customer holds in one currency, in thousandths of its unit. */
+export interface Credit { currency: string; credit_baisa: number; }
+export interface CreditBalance { credits: Credit[]; entries: CreditEntry[]; }
 export interface ProvisionStep {
   name: string;
   status: string; // pending, running, completed, failed

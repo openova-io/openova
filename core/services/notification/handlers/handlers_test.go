@@ -61,6 +61,14 @@ func TestRenderTemplate_VoucherIssued(t *testing.T) {
 	}
 }
 
+// The email names the credit in the currency of the voucher.
+func TestRenderTemplate_VoucherIssued_InItsCurrency(t *testing.T) {
+	body, _, err := renderTemplate("voucher-issued", "", json.RawMessage(`{"code":"GIFT-25","credit_omr":25,"currency":"USD","sovereign_fqdn":"one.example"}`))
+	if err != nil || !strings.Contains(body, "25 USD") || strings.Contains(body, "OMR") {
+		t.Errorf("want 25 USD (%v): %s", err, body)
+	}
+}
+
 // TestRenderTemplate_VoucherIssued_CustomSubject confirms an explicit
 // caller-provided subject wins over the default.
 func TestRenderTemplate_VoucherIssued_CustomSubject(t *testing.T) {

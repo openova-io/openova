@@ -58,6 +58,8 @@ export interface WorkerPools {
   bounds: boolean
   /** Why not, on a pack that has them; empty when they are offered or the pack has none. */
   boundsRefused: string
+  /** Until when the join token of the pools with bounds is good; empty while there is none. */
+  joinTokenExpires: string
 }
 
 /** The answer of a change: the commit that holds it and the file it wrote. */
@@ -127,6 +129,7 @@ export function readPools(b: Record<string, unknown>): WorkerPools {
     flavors: Array.isArray(b.flavors) ? b.flavors.filter((f): f is string => typeof f === 'string') : [],
     bounds: b.bounds === true,
     boundsRefused: str(b.boundsRefused),
+    joinTokenExpires: str(b.joinTokenExpires),
     pools: pools
       .filter((p) => p !== null && typeof p === 'object')
       .map((p) => ({
