@@ -41,6 +41,11 @@ func watchedWorld(t *testing.T, w *world) *watchWorld {
 	t.Helper()
 	_, err := w.run()
 	must(t, err)
+	return watchAfterPivot(w)
+}
+
+// watchAfterPivot is the world w, which has run its pivot, after its cutover.
+func watchAfterPivot(w *world) *watchWorld {
 	w.status()["cutoverComplete"], w.status()["custodyHolder"] = "true", "self"
 	w.cms["catalyst-infra/sovereign-base-inputs"] = map[string]string{plainInputsKey: `{"region":"cloud-region-1"}`}
 	w.cms["catalyst/cloud-watch"] = map[string]string{}

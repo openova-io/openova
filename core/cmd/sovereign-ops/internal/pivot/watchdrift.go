@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -151,8 +152,43 @@ type watchRules struct {
 	// can change, such as the state of a machine.
 	AlsoCompared map[string][]string `json:"alsoCompared"`
 	// MovesByItself are attributes that a module could set and that the running
-	// platform changes by itself, such as the volumes attached to a node.
-	MovesByItself map[string][]string `json:"movesByItself"`
+	// platform changes by itself: whole ones, such as the volumes attached to a
+	// node, or only the items of a list it writes, such as its route to each node.
+	MovesByItself map[string]map[string]itemRule `json:"movesByItself"`
+}
+
+// itemRule tells the items of a list that the platform writes: for each field of
+// an item the pattern of its value. An item that meets every pattern is not
+// compared. Without a field the whole attribute is not.
+type itemRule map[string]string
+
+// without is v without what the platform writes, and false when nothing is left
+// to compare.
+func (r itemRule) without(v interface{}) (interface{}, bool, error) {
+	if len(r) == 0 {
+		return nil, false, nil
+	}
+	pats := map[string]*regexp.Regexp{}
+	for field, p := range r {
+		re, err := regexp.Compile(p)
+		if err != nil {
+			return nil, false, fmt.Errorf("spec.watch.movesByItself of the pack: %w", err)
+		}
+		pats[field] = re
+	}
+	items, ok := v.([]interface{})
+	if !ok {
+		return v, true, nil
+	}
+	return slices.DeleteFunc(slices.Clone(items), func(e interface{}) bool {
+		item, _ := e.(map[string]interface{})
+		for field, re := range pats {
+			if s, ok := item[field].(string); !ok || !re.MatchString(s) {
+				return false
+			}
+		}
+		return true
+	}), true, nil
 }
 
 func packRules(pack string) (watchRules, error) {
@@ -292,9 +328,16 @@ func fingerprints(ds []drifted, kinds map[string]block, rules watchRules, key []
 		for _, name := range rules.AlsoCompared[d.kind] {
 			was[name], is[name] = d.before[name], d.after[name]
 		}
-		for _, name := range rules.MovesByItself[d.kind] {
-			delete(was, name)
-			delete(is, name)
+		for name, rule := range rules.MovesByItself[d.kind] {
+			for _, at := range []map[string]interface{}{was, is} {
+				left, some, err := rule.without(at[name])
+				if err != nil {
+					return nil, err
+				}
+				if delete(at, name); some {
+					at[name] = left
+				}
+			}
 		}
 		for name := range is {
 			if now := textOf(plain(is[name])); now != textOf(plain(was[name])) {

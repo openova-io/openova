@@ -81,6 +81,8 @@ func TestTheWatchSeesWhatAHandChanged(t *testing.T) {
 		"calm policy":     "aws_iam_role.node " + left + "managed_policy_arns",
 		"calm stopped":    "aws_instance.cp " + left + "instance_state",
 		"calm tag":        group + "changed in place" + atTheCloud + "tags, tags_all",
+		"calm hop":        table + left + "route", // to a machine, as the platform's own, and outside the pods' range
+		"calm node":       "",                     // the route the cloud controller writes for a node
 		"calm volume":     "",
 		"calm moved":      "",
 		"bare":            "",
@@ -250,7 +252,7 @@ func TestFingerprints(t *testing.T) {
 		"attributes":{"name":{"required":true},"size":{"optional":true},"count_used":{"computed":true},"power":{"computed":true},"disks":{"optional":true}},
 		"block_types":{"root":{"block":{"attributes":{"gb":{"optional":true},"id":{"computed":true}}}}}}}}}}}`))
 	must(t, err)
-	rules := watchRules{AlsoCompared: map[string][]string{"m": {"power"}}, MovesByItself: map[string][]string{"m": {"disks"}}}
+	rules := watchRules{AlsoCompared: map[string][]string{"m": {"power"}}, MovesByItself: map[string]map[string]itemRule{"m": {"disks": nil}}}
 	before := `{"name":"a","size":1,"count_used":1,"power":"on","disks":["a"],"root":[{"gb":20,"id":"x"}]}`
 	prints := func(after, key, previous string) map[string]string {
 		t.Helper()
