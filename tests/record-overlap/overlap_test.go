@@ -117,11 +117,12 @@ func startDocumentDatabase() (uri string, end func(), err error) {
 		return "", nil, err
 	}
 	program := filepath.Join(dir, "documentdatabase")
-	if out, err := exec.Command("go", "build", "-race=false", "-o", program, "./documentdatabase").CombinedOutput(); err != nil {
+	build := exec.Command("go", "build", "-race=false", "-o", program, "./documentdatabase") // #nosec G204 -- a file of this test's own folder
+	if out, err := build.CombinedOutput(); err != nil {
 		return "", nil, errors.Join(fmt.Errorf("go build: %w\n%s", err, out), os.RemoveAll(dir))
 	}
 	// Its standard input is open as long as this process lives.
-	cmd := exec.Command(program)
+	cmd := exec.Command(program) // #nosec G204 -- what was built above
 	cmd.Stderr = os.Stderr
 	in, inErr := cmd.StdinPipe()
 	out, outErr := cmd.StdoutPipe()
