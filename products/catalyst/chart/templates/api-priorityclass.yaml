@@ -1,3 +1,4 @@
+{{- /*
 # ── catalyst-api PriorityClass (#4231) ──────────────────────────────────────
 # Why this exists
 # ---------------
@@ -33,6 +34,7 @@
 # add-ons) yet far above any Day-2 scanner / convergence Pod (priority 0).
 #
 # globalDefault stays false: this class applies ONLY to Pods that name it.
+*/}}
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:
@@ -45,12 +47,14 @@ metadata:
     # (PriorityClass.value is immutable; an in-place edit would otherwise
     # wedge the Kustomization at Ready=False).
     kustomize.toolkit.fluxcd.io/force: enabled
+{{- /*
 # 100_000_000 — above every Day-2 / convergence Pod (priority 0), below the
 # system-cluster-critical / system-node-critical band (2_000_000_000 /
 # 2_000_001_000) so kube-system add-ons still outrank the control-plane API.
 # int64 wrap is REQUIRED: sprig's `default` returns a float64 for a large int,
 # which Helm serialises as `1e+08` — the K8s API server rejects that for the
 # int32 PriorityClass.value field. `int64` forces a clean integer literal.
+*/}}
 value: {{ .Values.catalystApi.priorityClassValue | default 100000000 | int64 }}
 globalDefault: false
 description: >-

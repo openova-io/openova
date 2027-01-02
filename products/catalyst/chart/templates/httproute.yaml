@@ -43,6 +43,7 @@ spec:
   hostnames:
     - {{ $consoleHost | quote }}
   rules:
+    {{- /*
     # /readyz and /healthz on the console hostname route to catalyst-api,
     # not catalyst-ui. The SPA's catch-all router would otherwise shadow
     # these paths with the React shell (HTTP 200 + index.html), making
@@ -55,6 +56,7 @@ spec:
     # hostname. Caught live on omantel.biz 2026-05-07: TC-211 surfaced
     # /readyz returning the SPA shell because no Gateway rule routed it
     # to catalyst-api.
+    */}}
     - matches:
         - path:
             type: Exact
@@ -68,6 +70,7 @@ spec:
         empty default = literal catalyst-api (host install). */}}
         - name: {{ .Values.ingress.gateway.backendServiceApi | default "catalyst-api" }}
           port: 8080
+    {{- /*
     # /auth/handover on the console hostname routes to catalyst-api
     # (the Go backend), not catalyst-ui (the React shell). The handover
     # JWT lands at GET /auth/handover?token=… which is implemented in
@@ -91,6 +94,7 @@ spec:
     # /auth/handover-error, any future client-side OIDC routes) falls
     # through to the catalyst-ui default rule below and the React
     # Router resolves them.
+    */}}
     - matches:
         - path:
             type: Exact
@@ -112,6 +116,7 @@ spec:
       backendRefs:
         - name: {{ .Values.ingress.gateway.backendServiceApi | default "catalyst-api" }}
           port: 8080
+    {{- /*
     # CTL-205, SVC-621, SVC-629 — the internal routes of the API are closed
     # as a whole: the rule for their prefix has no backendRefs, so the gateway
     # forwards nothing under it, also not a route that is added tomorrow. The
@@ -120,6 +125,7 @@ spec:
     # signed token. The list of every internal route, with its caller and its
     # host, is internal-routes.txt beside the API's route table;
     # tests/internal-org-route-not-public.sh wants these rules to match it.
+    */}}
     - matches:
         - path:
             type: PathPrefix
@@ -141,6 +147,7 @@ spec:
         empty default = literal catalyst-api (host install). */}}
         - name: {{ .Values.ingress.gateway.backendServiceApi | default "catalyst-api" }}
           port: 8080
+    {{- /*
     # G117.2 #2741 (2026-06-03) — /catalyst/v1/* on the console hostname
     # routes to catalyst-api, not catalyst-ui. The G117 multi-instance
     # surface lives under /catalyst/v1/apps/instances (POST) and
@@ -159,6 +166,7 @@ spec:
     # PathPrefix is correct here (not Exact) — the prefix `/catalyst/`
     # covers every sub-route under it (instances, catalog/{bp}/instances,
     # apps/{uid}/launch-url, future /catalyst/v1/* additions).
+    */}}
     - matches:
         - path:
             type: PathPrefix

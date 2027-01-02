@@ -51,6 +51,7 @@ spec:
                 configMapKeyRef:
                   name: org-services-config
                   key: CORS_ORIGIN_PUBLIC
+            {{- /*
             # #4525 — the Sovereign's configured regions (comma-separated)
             # so GET /catalog/regions returns the REAL region set the
             # marketplace BCP picker must offer (not hardcoded Hetzner
@@ -68,6 +69,7 @@ spec:
             # Catalyst-Zero installs that pre-date the key start cleanly
             # with the env empty; /catalog/regions then returns [] and the
             # frontend keeps its static fallback.
+            */}}
             - name: CATALYST_CONFIGURED_REGIONS
               valueFrom:
                 configMapKeyRef:

@@ -69,6 +69,7 @@ rules:
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
     verbs: ["get"]
+  {{- /*
   # #4841 — escalation-prevention `bind`. The controller emits
   # RoleBindings/ClusterRoleBindings whose roleRef points at the canonical
   # Sovereign-IAM ClusterRoles (tier + application). Because the controller
@@ -78,6 +79,7 @@ rules:
   # is valid (unlike `create` — see feedback_rbac_create_no_resourcenames).
   # Scoped to exactly the fixed canonical set so the grant cannot be abused
   # to bind subjects to an arbitrary (e.g. cluster-admin) ClusterRole.
+  */}}
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
     verbs: ["bind"]

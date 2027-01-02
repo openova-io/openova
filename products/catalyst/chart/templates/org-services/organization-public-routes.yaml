@@ -81,6 +81,7 @@ spec:
     - name: {{ $gwName | quote }}
       namespace: {{ $gwNs | quote }}
   hostnames:
+    {{- /*
     # TBD-A67 issue #1990: emit `console.<subdomain>.<parentDomain>`.
     # The `console.` infix is the canonical per-tenant console hostname
     # (CLAUDE.md §0 + products/catalyst/bootstrap/api/internal/handler/
@@ -88,6 +89,7 @@ spec:
     # core/controllers/organization/internal/controller/tenant_route.go
     # so static-fixture Helm values and the live controller produce
     # byte-identical HTTPRoute shapes.
+    */}}
     - {{ printf "console.%s.%s" $sub $parent | quote }}
   rules:
     - matches:

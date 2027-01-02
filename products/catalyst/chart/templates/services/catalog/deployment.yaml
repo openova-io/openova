@@ -27,6 +27,7 @@ spec:
     spec:
       serviceAccountName: {{ include "catalog.fullname" . }}
       automountServiceAccountToken: false
+      {{- /*
       # Pull from ghcr.io/openova-io/openova/catalyst-catalog requires the
       # `ghcr-pull` dockerconfigjson Secret in `.Release.Namespace`.
       # Same name + namespace pattern as ui-deployment / marketplace-api
@@ -34,6 +35,7 @@ spec:
       # seal). qa-loop iter-1 surfaced an ImagePullBackOff loop on
       # omantel because this stanza was missing — kubelet fell through
       # to anonymous pulls and got `401 Unauthorized` from ghcr.
+      */}}
       imagePullSecrets:
         - name: ghcr-pull
       securityContext:
@@ -52,6 +54,7 @@ spec:
             - name: CATALYST_GITEA_URL
               value: {{ .Values.services.catalog.giteaURL | default "http://gitea-http.gitea.svc.cluster.local:3000" | quote }}
             - name: CATALYST_GITEA_TOKEN
+              {{- /*
               # qa-loop iter-1 Fix #124 alignment: the canonical wiring
               # for this Secret reference is the pre-install hook in
               # templates/catalyst-gitea-token-secret.yaml (chart 1.4.136+).
@@ -60,6 +63,7 @@ spec:
               # the kubelet from starting the Pod (the app will still
               # error at startup if CATALYST_GITEA_TOKEN is empty — which
               # is the contract it requires from the in-cluster Gitea).
+              */}}
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.services.catalog.giteaSecretRef | default "catalyst-gitea-token" }}
@@ -97,6 +101,7 @@ spec:
             # person still have the role (AIP-636)? No answer refuses the request.
             - name: CATALYST_API_URL
               value: {{ printf "http://catalyst-api.%s.svc.cluster.local:8080" .Release.Namespace | quote }}
+            {{- /*
             # #4525 — the Sovereign's configured regions (comma-separated)
             # so GET /catalog/regions returns the REAL region set the
             # marketplace BCP picker must offer. Same `sovereign-fqdn`
@@ -104,6 +109,7 @@ spec:
             # optional=true so a Sovereign without the key starts cleanly
             # with the env empty (endpoint returns [], frontend keeps its
             # static fallback).
+            */}}
             - name: CATALYST_CONFIGURED_REGIONS
               valueFrom:
                 configMapKeyRef:

@@ -92,11 +92,13 @@ metadata:
       fails with ConnectTimeoutException (#6106).
 spec:
   description: "keycloak -> catalyst-api:{{ $bc.port }} — catalyst-pin OIDC backchannel ingress (#6106)."
+  {{- /*
   # Scoped to the catalyst-api Pods ONLY — the same selector
   # templates/api-service.yaml uses to pick its backends. The rest of
   # catalyst-system (catalyst-ui, the controllers, org-pg, guacamole-pg, the
   # shared-pg family) stays exactly as closed to the keycloak namespace as it
   # was before this policy.
+  */}}
   endpointSelector:
     matchLabels:
       app.kubernetes.io/name: catalyst-api

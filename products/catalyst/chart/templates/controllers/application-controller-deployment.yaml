@@ -19,12 +19,14 @@ metadata:
   labels:
     {{- include "controllers.labels" (dict "name" "application" "root" .) | nindent 4 }}
   annotations:
+    {{- /*
     # CTL-801: restart when the admin credential of the follower copy changes
     # (GITEA_ADMIN_USERNAME and GITEA_ADMIN_PASSWORD below are read at start).
     # A Pod that started before the copy existed does not run
     # without it: the program exits while a follower is named and the
     # credential is empty (gitea.MustNewWithFollowers), so it restarts until
     # the Secret is there.
+    */}}
     secret.reloader.stakater.com/reload: "catalyst-gitea-token"
 spec:
   replicas: {{ .Values.controllers.application.replicas | default 1 }}
@@ -73,6 +75,7 @@ spec:
                   name: catalyst-gitea-token
                   key: token
                   optional: true
+            {{- /*
             # CTL-801 (decision record 0027 R2): the follower regions' Git servers.
             # Every repository this process creates is created on each of them
             # too, then the push mirror (core/controllers/pkg/gitea, followers.go).
@@ -80,6 +83,7 @@ spec:
             # client logs in there with the admin credential, one value in every
             # region (keys admin-username and admin-password of catalyst-gitea-token, which bp-catalyst-platform copies
             # from gitea/gitea-admin-secret). Unset on a Sovereign of one region: no follower.
+            */}}
             - name: SOVEREIGN_REPLICA_REGION
               valueFrom:
                 configMapKeyRef:
@@ -121,6 +125,7 @@ spec:
               value: {{ .Values.controllers.organization.vclusterImageRegistry | quote }}
             - name: HELMRELEASE_INTERVAL
               value: {{ .Values.controllers.application.helmReleaseIntervalSeconds | default 600 | quote }}
+            {{- /*
             # #3988 (UAT row 222) — spec.timeout + install/upgrade
             # remediation.retries on the rendered per-Org HelmRelease.
             # Unset, helm-controller applies a 5m timeout and retries=0:
@@ -128,6 +133,7 @@ spec:
             # with `context deadline exceeded` and is then Stalled /
             # RetriesExceeded forever, never self-healing. Measured on
             # a test Sovereign 2026-08-14 (bp-wordpress-tenant, 00:24:21Z→00:29:21Z).
+            */}}
             - name: HELMRELEASE_TIMEOUT_SECONDS
               value: {{ .Values.controllers.application.helmReleaseTimeoutSeconds | default 900 | quote }}
             - name: HELMRELEASE_INSTALL_RETRIES
@@ -146,6 +152,7 @@ spec:
               value: {{ .Values.controllers.application.hostFluxIntervalSeconds | default 60 | quote }}
             - name: FLUX_GITEA_SECRET_REF
               value: {{ .Values.controllers.application.fluxGiteaSecretRef | default "" | quote }}
+            {{- /*
             # G93.2 (Refs #2667) — Sovereign-wide BCP topology. Read
             # from the sovereign-fqdn ConfigMap which the chart stamps
             # from the cloud-init Kustomization postBuild.substitute
@@ -155,6 +162,7 @@ spec:
             # Blueprint's placementSchema.defaultOnMultiRegion when
             # spec.placement is empty so Pillar 3 zero-tx-loss holds
             # zero-touch on every fresh marketplace install.
+            */}}
             - name: SOVEREIGN_BCP_TOPOLOGY
               valueFrom:
                 configMapKeyRef:

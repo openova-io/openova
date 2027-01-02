@@ -143,24 +143,29 @@ data:
   # each other directly using these too.
   AUTH_URL: "http://auth.org-services.svc.cluster.local:8081"
   CATALOG_URL: "http://catalog.org-services.svc.cluster.local:8082"
+  {{- /*
   # The env-var KEY stays TENANT_URL (every consumer's main.go reads that
   # name; renaming it here without renaming them would silently fall back
   # to each service's own hardcoded default). The VALUE moves to the
   # canonical `organizations` Service — #5435 / UAT row 121. The old
   # `tenant` Service is kept one release as an annotated alias, so a pod
   # that has not rolled yet still resolves.
+  */}}
   TENANT_URL: "http://organizations.org-services.svc.cluster.local:8083"
   PROVISIONING_URL: "http://provisioning.org-services.svc.cluster.local:8084"
   BILLING_URL: "http://billing.org-services.svc.cluster.local:8085"
   DOMAIN_URL: "http://domain.org-services.svc.cluster.local:8086"
   NOTIFICATION_URL: "http://notification.org-services.svc.cluster.local:8087"
 
+  {{- /*
   # ---- shared backing-store endpoints ---------------------------------------
   # FerretDB (MongoDB-wire) — Catalyst-curated Deployment in `org-services` ns
   # (see ferretdb.yaml, issue #861). Operator-overridable via
   # .Values.orgServices.ferretdb.{host,port} so a per-Sovereign overlay
   # MAY swap to an external MongoDB endpoint without forking the chart.
+  */}}
   MONGODB_URI: "mongodb://{{ .Values.orgServices.ferretdb.host | default "ferretdb.org-services.svc.cluster.local" }}:{{ .Values.orgServices.ferretdb.port | default 27017 }}"
+  {{- /*
   # Valkey — bp-valkey 1.0.0 deploys to `valkey` namespace (slot 17,
   # see 17-valkey.yaml). Bitnami valkey 5.5.1 with architecture:replication
   # renders Services `valkey-primary` (read/write), `valkey-replicas`,
@@ -169,6 +174,7 @@ data:
   # .Values.orgServices.valkey.host (e.g. for HA replicas read-only or
   # to swap to an external Redis-compatible cache). Cross-ns reachability
   # is granted by templates/org-services/valkey-cross-ns-policy.yaml.
+  */}}
   VALKEY_ADDR: "{{ .Values.orgServices.valkey.host | default "valkey-primary.valkey.svc.cluster.local" }}:{{ .Values.orgServices.valkey.port | default 6379 }}"
   # #3370 — orgPostgres.externalHost (set by slot 13 in shared mode)
   # points the whole mesh at the shared-pg-c instance; empty = the
@@ -176,12 +182,14 @@ data:
   POSTGRES_HOST: "{{ .Values.orgPostgres.externalHost | default (printf "%s-rw.%s.svc.cluster.local" (.Values.orgPostgres.cluster.name | default "org-pg") (.Values.orgPostgres.cluster.namespace | default "org-services")) }}"
   POSTGRES_PORT: "{{ .Values.orgServices.ferretdb.postgresPort | default 5432 }}"
 
+  {{- /*
   # ---- event bus ------------------------------------------------------------
   # NATS JetStream URL — canonical event bus per ADR-0001 §6. Wired
   # into tenant + billing Deployments (and any future Organization service
   # publishing `catalyst.<domain>.<event>` subjects via
   # events.MultiPublisher). Empty on Catalyst-Zero (no NATS yet);
   # populated on Sovereigns by the default above.
+  */}}
   NATS_URL: {{ $natsURL | quote }}
 
   # ---- public / CORS endpoints ----------------------------------------------
@@ -196,6 +204,7 @@ data:
   CHECKOUT_SUCCESS_URL: {{ printf "%s/checkout/success" $marketplaceOrigin | quote }}
   CHECKOUT_CANCEL_URL: {{ printf "%s/checkout/cancel" $marketplaceOrigin | quote }}
 
+  {{- /*
   # ---- BCP region picker (#4525) --------------------------------------------
   # configuredRegions — comma-separated region set this Sovereign was
   # provisioned with. Consumed by the catalog Deployment's
@@ -205,5 +214,6 @@ data:
   # `sovereign-fqdn` ConfigMap, but emitted in THIS namespace so the
   # catalog pod's same-namespace configMapKeyRef actually resolves it
   # (the GET /catalog/regions endpoint then returns the real region set).
+  */}}
   configuredRegions: {{ join "," $cfgRegions | quote }}
 {{- end }}

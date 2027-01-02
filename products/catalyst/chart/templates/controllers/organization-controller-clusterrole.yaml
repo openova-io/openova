@@ -32,6 +32,7 @@ metadata:
   labels:
     {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
 rules:
+  {{- /*
   # #4471/#4462: the controller adds + removes the tenant-networking,
   # iac-bootstrap, and per-org-realm finalizers via client.Update on the
   # MAIN Organization object (organization_controller.go ~L455/469/484 add,
@@ -43,6 +44,7 @@ rules:
   # `organizations` resource itself, otherwise EVERY reconcile bails on the
   # first finalizer-add with `cannot update resource "organizations"` and no
   # per-Org boundary is ever produced (#4462 delete-cascade regression).
+  */}}
   - apiGroups: ["orgs.openova.io"]
     resources: ["organizations"]
     verbs: ["get", "list", "watch", "update", "patch"]
@@ -76,6 +78,7 @@ rules:
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["rolebindings"]
     verbs: ["get", "list", "watch"]
+  {{- /*
   # #3376 fix: the reconciler renders a per-Organization Gateway-API
   # HTTPRoute for `console.<slug>.<parentDomain>` (tenant_route.go,
   # issue #1629 follow-up) attached to cilium-gateway/kube-system. It
@@ -93,9 +96,11 @@ rules:
   # teardown 403s (`cannot delete resource "httproutes"`), the finalizer
   # never drops, and the Org CR is stuck Terminating forever (orphaning
   # its console route + wildcard cert).
+  */}}
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- /*
   # #4075: a customer Org that picks a free-subdomain hostname under a
   # pool parent zone (e.g. console.<slug>.omani.homes) needs a
   # `*.<parentDomain>` TLS listener appended to the dedicated console
@@ -107,23 +112,28 @@ rules:
   # creates/deletes Gateways — and create/updates the shared per-pool
   # Certificate. Strictly additive: the apex `*.<sovFQDN>` listener is
   # never touched.
+  */}}
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["gateways"]
     verbs: ["get", "list", "watch", "update", "patch"]
+  {{- /*
   # NET-634: the firewall in front of the console Gateway answers only for the
   # hosts it is given. The writer of the Organizations' listeners writes them
   # into the firewall object (tenant_console_front.go). A move of the listeners
   # behind the firewall waits by watching that object (tenant_console_move.go).
   # tests/org-console-tls-rbac.sh fails without it.
+  */}}
   - apiGroups: ["compose.openova.io"]
     resources: ["webapplicationfirewalls"]
     verbs: ["get", "list", "watch", "update"]
+  {{- /*
   # #4471/#4462: `delete` added — teardownTenantNetworking
   # (tenant_networking_teardown.go:122) DELETEs the per-Org wildcard
   # Certificate (org-wildcard-tls-<slug>-<pool>) in kube-system on Org
   # deletion. Without it the tenant-networking finalizer teardown 403s
   # (`cannot delete resource "certificates"`), the finalizer never drops,
   # and the Org CR is stuck Terminating forever.
+  */}}
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
@@ -146,11 +156,13 @@ rules:
   - apiGroups: ["acme.cert-manager.io"]
     resources: ["orders", "challenges"]
     verbs: ["list"]
+  {{- /*
   # CTL-204: the TLS step of the controller, the one writer of an
   # Organization's console certificate, says TLSReady=False IssuerNotFound when
   # the ClusterIssuer its Certificate names does not exist (tenant_tls.go). It
   # reads that one object by name, through the uncached client: `get` only.
   # tests/org-console-tls-rbac.sh fails without it.
+  */}}
   - apiGroups: ["cert-manager.io"]
     resources: ["clusterissuers"]
     verbs: ["get"]
@@ -160,6 +172,7 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
+  {{- /*
   # No rule for Secrets: the controller gets the few it reads by name, under
   # the Roles of organization-controller-secrets-role.yaml and of each
   # Organization's own tree, and its client keeps
@@ -170,28 +183,34 @@ rules:
   # Namespace so status.vcluster.phase and the Ready condition derive
   # from the LIVE reconcile state (never "I PUT the file → Ready=True").
   # Read-only — the manifests are authored in Git, applied by Flux.
+  */}}
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
+  {{- /*
   # CTL-830: the removal of an Organization waits until its agent workers, a
   # WorkerPool in the agent platform's namespace, are gone. The agent platform
   # (kit slot 86) grants the same read while it is installed; its definitions
   # outlive it, and without this rule a removal after it was switched off could
   # not tell whether the workers are gone. Read-only: Flux removes the pool.
+  */}}
   - apiGroups: ["ate.dev"]
     resources: ["workerpools"]
     verbs: ["get", "list", "watch"]
+  {{- /*
   # SVC-672: beside a second region the platform adds copies to the websites'
   # databases, and the plan-storage quota is raised by their size. The
   # controller watches the databases, so a new or a larger website raises the
   # quota at once and not at the next look an hour later. Read-only, and no
   # Secret of a database.
+  */}}
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters"]
     verbs: ["list", "watch"]
+  {{- /*
   # #5395: the controller VERIFIES ITS OWN POSTCONDITIONS before reporting an
   # Organization Ready (provisioning_postconditions.go). Two of the artifacts it
   # authors into the per-Org repo land as plain core/v1 objects in the `<slug>`
@@ -206,9 +225,11 @@ rules:
   # separates NotFound (evidence of absence) from any other read error
   # (unverifiable), so a partially-rolled-out RBAC cannot red-flag every
   # Organization on the Sovereign at once.
+  */}}
   - apiGroups: [""]
     resources: ["resourcequotas", "limitranges"]
     verbs: ["get", "list", "watch"]
+  {{- /*
   # Issue #4077: the controller find-or-creates the parent Environment CR
   # (`<slug>-<envType>`) once the Org's vCluster is Ready, so Applications
   # installed into the Org resolve their Environment instead of wedging at
@@ -216,9 +237,11 @@ rules:
   # create to fill the gap. NO update/delete — the controller never
   # clobbers operator/funnel-authored regions (the OwnerReference GCs it on
   # Org teardown). The environment-controller owns the status writes.
+  */}}
   - apiGroups: ["catalyst.openova.io"]
     resources: ["environments"]
     verbs: ["get", "list", "watch", "create"]
+  {{- /*
   # PR #3700 §4.3 (deferred half of #3687): the controller now
   # find-or-creates the host-cluster Flux GitRepository + Kustomization
   # that reconcile the per-Org `catalyst-tenant` repo's ./vcluster tree
@@ -230,12 +253,14 @@ rules:
   # teardown — they carry no cross-namespace ownerRef per the Fix #42
   # GC-trap idiom). source-controller + kustomize-controller own the
   # spec.*.status writes.
+  */}}
   - apiGroups: ["source.toolkit.fluxcd.io"]
     resources: ["gitrepositories"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- /*
   # CTL-130: the gitea-system-hook reconciler watches the Flux Receiver
   # flux-system/sovereign-gitea and keeps the Gitea system webhook at its
   # status.webhookPath (core/controllers/organization/internal/hooks). It
@@ -243,15 +268,18 @@ rules:
   # flux-system of organization-controller-secrets-role.yaml. Read-only: the
   # Receiver is applied by Flux from
   # clusters/_template/sovereign-region/base/receiver.yaml.
+  */}}
   - apiGroups: ["notification.toolkit.fluxcd.io"]
     resources: ["receivers"]
     verbs: ["get", "list", "watch"]
 {{- if .Values.controllers.organization.gitClients.enabled }}
+  {{- /*
   # SVC-638: a product declares its client at the Git server in a ConfigMap
   # labelled git.openova.io/app-registration in its Organization's namespace.
   # These namespaces come at run time, so no Role can name them. The controller
   # lists and watches with that label as the selector; RBAC cannot express the
   # selector, so the grant reads ConfigMaps of every namespace. It writes none.
+  */}}
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["list", "watch"]

@@ -1,4 +1,5 @@
 {{- if .Values.migrations.applicationsInstanceId.enabled }}
+{{- /*
 # G117 W2.C2 — backfill spec.instanceId / spec.isolationLevel /
 # spec.namingTemplate on every pre-existing Application CR.
 #
@@ -13,6 +14,7 @@
 # A failure of this Job does NOT roll back the chart — operators
 # can `kubectl delete job/<name>` + `helm upgrade --reuse-values` to
 # retry safely.
+*/}}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -45,6 +47,7 @@ spec:
     spec:
       restartPolicy: OnFailure
       serviceAccountName: {{ .Values.migrations.applicationsInstanceId.serviceAccountName | default "catalyst-application-migrator" }}
+      {{- /*
       # #2830 — `ghcr.io/openova-io/catalyst-migrator` is hosted on GHCR,
       # which still 403s anonymous pulls under our org policy. Mirror the
       # `imagePullSecrets: [ghcr-pull]` pattern used by api-deployment.yaml
@@ -54,6 +57,7 @@ spec:
       # exhausts -> bp-catalyst-platform HR rolls back -> bp-sso-bridge /
       # bp-continuum stall on dependency-not-ready (the original #2830
       # cascade on hw86 2026-06-03).
+      */}}
       imagePullSecrets:
         - name: ghcr-pull
       containers:
@@ -137,12 +141,14 @@ subjects:
     name: {{ .Values.migrations.applicationsInstanceId.serviceAccountName | default "catalyst-application-migrator" }}
     namespace: {{ .Release.Namespace }}
 ---
+{{- /*
 # Migration script delivered as ConfigMap — single source of truth at
 # tools/migrate-applications-instanceId.py. Helm's `.Files.Get` reads
 # from the chart root; we expect this chart's CI step to
 # `cp tools/migrate-applications-instanceId.py products/catalyst/chart/files/`
 # before packaging. Until the CI step is added, an operator can manually
 # stage the file.
+*/}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

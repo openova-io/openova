@@ -79,6 +79,7 @@ spec:
         - path:
             type: PathPrefix
             value: "/api/"
+      {{- /*
       # /api/* is the Organization BSS REST surface (auth, catalog, tenant, billing,
       # provisioning) served by the gateway Pod in the org-services namespace, NOT
       # the catalyst-system marketplace-api Service. Live debugging on
@@ -88,6 +89,7 @@ spec:
       # gateway in org-services already proxies /auth/* to services-auth, so we
       # cross-namespace backendRef directly. ReferenceGrant
       # marketplace-routes-to-org (in org-services ns) authorises this hop.
+      */}}
       backendRefs:
         - name: gateway
           namespace: org-services
