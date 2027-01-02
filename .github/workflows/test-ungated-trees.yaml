@@ -567,7 +567,7 @@ jobs:
         working-directory: tests/record-overlap
         run: |
           set +e
-          # Six minutes measured, and up to twice that on a busy machine; a test
+          # Six to eight minutes measured, up to twice that on a busy machine; a test
           # that hangs is ended and named.
           go test -race -count=1 -timeout 18m -v ./... 2>&1 | tee /tmp/out.txt
           rc=${PIPESTATUS[0]}
