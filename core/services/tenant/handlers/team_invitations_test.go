@@ -222,7 +222,7 @@ func TestInvitation_TheAddressIsInNoLogLine(t *testing.T) {
 	before := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(before) })
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	for _, body := range []string{`{"error":"not-invited"}`, `{"error":"invitation-ended"}`, `{"error":"bad","detail":"new@example.test is refused"}`, `new@example.test`} {
+	for _, body := range []string{`{"error":"not-invited"}`, `{"error":"invitation-ended"}`, `{"error":"bad","detail":"new@example.test is refused"}`, `{"error":"new@example.test is refused"}`, `new@example.test`} {
 		f := newTeamFixture(t)
 		f.team.rows = append(f.team.rows, open("r-new", "org-a"))
 		f.acceptance, f.acceptanceBody, f.listing = http.StatusConflict, body, http.StatusTeapot
