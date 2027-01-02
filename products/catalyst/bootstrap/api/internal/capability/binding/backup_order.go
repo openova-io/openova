@@ -72,7 +72,7 @@ func PlanOrder(ctx context.Context, client dynamic.Interface, d intent.Deps, idx
 
 // planEntry answers the binding of one ordered entry, nil where nothing is ordered:
 //   - app holds the binding of the entry already (the caller sent it);
-//   - app's own values name a bucket for the backup (spec.parameters.backup.objectStore.bucket): its archive stays
+//   - app's own values name a bucket for the backup (backupPlaces): its archive stays
 //     where it is;
 //   - app's own values put its part of the replicated bucket anywhere else (ownPart): the key would not open it;
 //   - the entry is a part of the replicated bucket and the standing release of the bucket in the cluster is too old to
@@ -188,9 +188,18 @@ func writesNoBackups(ctx context.Context, d intent.Deps, p capability.Placement)
 
 // ownBackup reports whether app's own values name the bucket of its database's backup.
 func ownBackup(app *unstructured.Unstructured) bool {
-	own, _, _ := unstructured.NestedString(app.Object, "spec", "parameters", "backup", "objectStore", "bucket")
-	return own != ""
+	for _, place := range backupPlaces {
+		path := append(append([]string{"spec", "parameters"}, place...), "objectStore", "bucket")
+		if own, _, _ := unstructured.NestedString(app.Object, path...); own != "" {
+			return true
+		}
+	}
+	return false
 }
+
+// backupPlaces are the places of a chart's block for the backup: the one of every chart, and those of the website
+// and of the workflow engine before docs/adr/0083, which their charts read on.
+var backupPlaces = [][]string{{"backup"}, {"database", "backup"}, {"catalystOverlay", "cnpg", "backup"}}
 
 // ownPart reports whether app's own values (spec.parameters.<alias>.s3) name another store, bucket or prefix than the
 // part an ordered key opens: <namespace>/<Application>/ of the bucket the regions copy.

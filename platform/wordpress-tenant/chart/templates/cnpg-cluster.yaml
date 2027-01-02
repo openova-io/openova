@@ -276,6 +276,18 @@ spec:
     # opts in via per-cluster overlay.
     enablePodMonitor: false
   {{- /* Decision record 0036, B1: archive and daily backup (_cnpg-backup.tpl). */}}
+  {{- /* Before decision record 0083 the block `backup` stood under `database`. A value that is set there holds
+         where `backup` sets none: a database keeps the archive, the schedule and the retention its owner chose. */}}
+  {{- $before := .Values.database.backup | default dict }}
+  {{- range $key := list "schedule" "retentionPolicy" }}
+  {{- if and (get $before $key) (not (get $.Values.backup $key)) }}
+  {{- $_ := set $.Values.backup $key (get $before $key) }}
+  {{- end }}
+  {{- end }}
+  {{- if and (dig "objectStore" "bucket" "" $before) (not .Values.backup.objectStore.bucket) }}
+  {{- $_ := set .Values.backup "region" ($before.region | default .Values.backup.region) }}
+  {{- $_ := set .Values.backup "objectStore" (merge (deepCopy $before.objectStore) .Values.backup.objectStore) }}
+  {{- end }}
   {{- $backup := (dict "backup" .Values.backup "name" $n.self "namespace" (include "bp-wordpress-tenant.cnpgNamespace" .)) }}
   {{- with include "bp-wordpress-tenant.cnpgBackupSpec" $backup }}
   {{- . | nindent 2 }}

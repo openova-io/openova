@@ -1753,6 +1753,8 @@ With one replica each pod delete is an outage of the store. Its length was not m
 
 Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`, for the databases of the platform and of every Organization. The database still answers, but it cannot be restored to a point after its last archived segment, and PostgreSQL keeps every segment until the volume is full. Act before that.
 
+The alert `DatabaseWithoutBackup` says that no base backup was completed for two days, or never one. `kubectl -n <namespace> get backups` shows a failed one with its reason: go on with step 1. No backup at all and no `spec.backup` in the Cluster: the database has no order for one, §2.53 step 1.
+
 1. Read the reason in the log of the primary (the condition `ContinuousArchiving` of the Cluster gives only an exit status):
    ```
    kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}{"\n"}{.spec.backup.barmanObjectStore}{"\n"}'
@@ -2409,7 +2411,8 @@ Every database of an Organization archives its changes and takes a base backup o
    kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.conditions[?(@.type=="ContinuousArchiving")].status}{"\n"}{.spec.imageName}{"\n"}{.spec.storage.size}{"\n"}'
    kubectl -n <namespace> get backups
    ```
-   No `spec.backup` at all: the database has no order. An Application gets one with its next update. Then `kubectl -n <namespace> get application <release> -o yaml` shows the binding `backup` under `spec.parameters.bindings`; its notice says when the bucket lies inside this cluster. Where the Sovereign offers no object storage there is no binding, and the log of the API says so.
+   No `spec.backup` at all: the database has no order. An Application gets one with its next update. Then `kubectl -n <namespace> get application <release> -o yaml` shows the binding `backup` under `spec.parameters.bindings`; its notice says when the bucket lies inside this cluster. Where the Sovereign offers no object storage there is no binding and no backup: the alert `DatabaseWithoutBackup` names the database, an hour after its install and for as long as it has none. The log of the API says it once, at the install or the update (`an Application runs without a binding its Blueprint orders`). Give the Sovereign an object store, then update the Application.
+   A website or a workflow engine whose values named a bucket of their own keeps it: `database.backup` and `catalystOverlay.cnpg.backup` are read on, and the platform orders nothing there.
 2. **Which archive?** One key per life of the database; the value is the `destinationPath`:
    ```
    kubectl -n <namespace> get configmap <cluster>-archives -o yaml

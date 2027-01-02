@@ -207,12 +207,13 @@ temporal:
 # it (spec.requires, the entry with backupOf; docs/adr/0053 and 0083): the
 # application controller sets region, bucket, endpoint and secretName, and the
 # login opens the bucket of this database alone. With a bucket the other three
-# are required: a half-wired installation fails its render.
+# are required: a half-wired installation fails its render. The block stood
+# under catalystOverlay.cnpg before; what is set there holds where this one sets nothing.
 backup:
-  # Six fields, the first is the second: every day at 02:00.
-  schedule: "0 0 2 * * *"
-  # Backups and archive older than this are removed by the operator.
-  retentionPolicy: "30d"
+  # Six fields, the first is the second. Empty: every day at 02:00, "0 0 2 * * *".
+  schedule: ""
+  # Backups and archive older than this are removed by the operator. Empty: "30d".
+  retentionPolicy: ""
   # The Sovereign's region name, the first part of the path.
   region: ""
   objectStore:

@@ -8,7 +8,10 @@
 #       platform does, and the alert names its namespace and its cluster; so does
 #       one that never archived (the time of a success is -1 then). It ends with
 #       the next archived segment. A database that archives raises nothing;
-#   A2  more than ten waiting segments raise DatabaseArchiveWaiting;
+#   A2  more than ten waiting segments raise DatabaseArchiveWaiting, and a database
+#       that never had a base backup, or none for two days, DatabaseWithoutBackup;
+#       its followers, which report the time 0, and the head of a replica cluster do
+#       not;
 #   A3  the series of A1 and A2 pass the last rule of the receiver, in the
 #       namespace of an Organization and of the platform; another series of an
 #       Organization's database does not (the limits of the store are sized for it);
@@ -112,6 +115,28 @@ tests:
           - exp_labels: {severity: warning, namespace: acme, cluster: web-db, entity_kind: Cluster, entity_name: web-db}
             exp_annotations:
               summary: "More than ten WAL segments of the database acme/web-db have waited for the archive for 15 minutes."
+  - name: a database has a backup each day, one has none since two days, one never had one, one is a replica of a peer
+    interval: 5m
+    input_series:
+      - {series: 'cnpg_collector_last_available_backup_timestamp{namespace="acme", pod="good-db-1", cluster="good-db"}', values: '0x287 86400x287 172800x287'}
+      - {series: 'cnpg_collector_last_available_backup_timestamp{namespace="acme", pod="good-db-2", cluster="good-db"}', values: '0x864'}
+      - {series: 'cnpg_pg_stat_archiver_archived_count{namespace="acme", pod="good-db-1", cluster="good-db"}', values: '0+1x864'}
+      - {series: 'cnpg_collector_last_available_backup_timestamp{namespace="acme", pod="late-db-1", cluster="late-db"}', values: '3600x864'}
+      - {series: 'cnpg_pg_stat_archiver_archived_count{namespace="acme", pod="late-db-1", cluster="late-db"}', values: '0+1x864'}
+      - {series: 'cnpg_collector_last_available_backup_timestamp{namespace="acme", pod="never-db-1", cluster="never-db"}', values: '0x864'}
+      - {series: 'cnpg_pg_stat_archiver_archived_count{namespace="acme", pod="never-db-1", cluster="never-db"}', values: '0x864'}
+      - {series: 'cnpg_collector_last_available_backup_timestamp{namespace="acme", pod="copy-db-1", cluster="copy-db"}', values: '0x864'}
+    alert_rule_test:
+      - {eval_time: 47h, alertname: DatabaseWithoutBackup, exp_alerts: []}
+      - eval_time: 60h
+        alertname: DatabaseWithoutBackup
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: acme, cluster: late-db, entity_kind: Cluster, entity_name: late-db}
+            exp_annotations:
+              summary: "The database acme/late-db has no base backup of the last two days: it cannot be restored to its present state."
+          - exp_labels: {severity: warning, namespace: acme, cluster: never-db, entity_kind: Cluster, entity_name: never-db}
+            exp_annotations:
+              summary: "The database acme/never-db has no base backup of the last two days: it cannot be restored to its present state."
 EOF
 judge "$archive" "$TMP/archive-cases.yaml" > "$TMP/why" 2>&1 || fail "A1, A2: $(cat "$TMP/why")"
 pass "A1, A2 an Organization's database that does not archive is alerted, one that archives is not"
@@ -126,7 +151,7 @@ passes() {
 a3() {
   local s
   for s in acme shared-data; do
-    for m in cnpg_pg_stat_archiver_last_archived_time cnpg_pg_stat_archiver_last_failed_time cnpg_collector_pg_wal_archive_status cnpg_outbox_oldest_unsent_age_seconds; do
+    for m in cnpg_pg_stat_archiver_last_archived_time cnpg_pg_stat_archiver_last_failed_time cnpg_collector_pg_wal_archive_status cnpg_collector_last_available_backup_timestamp cnpg_outbox_oldest_unsent_age_seconds; do
       passes "$1" prometheus/cnpg "$s;$m" || { echo "dropped: $m of $s"; return 1; }
     done
   done
@@ -146,6 +171,7 @@ refuse() {
   pass "A4 refused: $1"
 }
 refuse "an alert for the platform's databases alone" "s/cnpg_pg_stat_archiver_last_failed_time)/cnpg_pg_stat_archiver_last_failed_time{namespace='shared-data'})/"
+refuse "an alert for the head of a replica cluster" 's/ and max by (namespace, cluster) (cnpg_pg_stat_archiver_archived_count) >= 0//'
 refuse "an alert after an hour" 's/"for": "15m"/"for": "1h"/'
 refuse "an alert at the first waiting segment" 's/ > 10"/ > 1"/'
 sed 's/cnpg_pg_stat_archiver_\.+|//' "$chart_dir/values.yaml" > "$TMP/values.yaml"

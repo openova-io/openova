@@ -73,7 +73,7 @@ func backupFixture(t *testing.T, offered bool, more ...interface{}) (*Handler, *
 	h.SetEndpointPrecheckDeps(deps)
 	bp := sampleWordpressBlueprint()
 	bp.Raw["spec"].(map[string]interface{})["requires"] = append([]interface{}{databaseRequire()}, more...)
-	for _, open := range []string{"backup", "media"} {
+	for _, open := range []string{"backup", "media", "database", "catalystOverlay"} {
 		if err := unstructured.SetNestedMap(bp.Raw, map[string]interface{}{"type": "object"}, "spec", "configSchema", "properties", open); err != nil {
 			t.Fatal(err)
 		}
@@ -129,6 +129,8 @@ func TestInstallLeavesTheBackupAsItIs(t *testing.T) {
 		parameters map[string]interface{}
 	}{
 		{"the values name a bucket", true, map[string]interface{}{"backup": map[string]interface{}{"objectStore": map[string]interface{}{"bucket": "mine"}}}},
+		{"the website's values name one at the place before", true, map[string]interface{}{"database": map[string]interface{}{"backup": map[string]interface{}{"objectStore": map[string]interface{}{"bucket": "mine"}}}}},
+		{"the workflow engine's values name one at the place before", true, map[string]interface{}{"catalystOverlay": map[string]interface{}{"cnpg": map[string]interface{}{"backup": map[string]interface{}{"objectStore": map[string]interface{}{"bucket": "mine"}}}}}},
 		{"no object store is offered", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
