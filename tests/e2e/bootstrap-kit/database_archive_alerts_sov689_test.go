@@ -107,7 +107,7 @@ func checkDatabaseScrape(values, rules []byte, namespace string) error {
 func TestDatabaseArchiveAlertsReadEveryDatabase(t *testing.T) {
 	root := repoRoot(t)
 	read := func(path string) []byte {
-		data, err := os.ReadFile(filepath.Join(root, path))
+		data, err := os.ReadFile(filepath.Join(root, path)) //nolint:gosec // a file of this repository, named by the test
 		if err != nil {
 			t.Fatal(err)
 		}
