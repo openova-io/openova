@@ -53,8 +53,8 @@ describe('listOfferPlans (BSS-108)', () => {
     expect(urls).toHaveLength(1)
     expect(urls[0]).toMatch(/\/v1\/commerce\/offer$/)
     expect(plans).toEqual([
-      { sku: 'plan.m', slug: 'm', name: 'Medium', price_month: '4.490' },
-      { sku: 'plan.s', slug: 's', name: 'Small', price_month: '2.490' },
+      { sku: 'plan.m', slug: 'm', name: 'Medium', price_month: '4.490', currency: 'OMR' },
+      { sku: 'plan.s', slug: 's', name: 'Small', price_month: '2.490', currency: 'OMR' },
     ])
   })
 

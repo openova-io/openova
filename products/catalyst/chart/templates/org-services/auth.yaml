@@ -78,6 +78,15 @@ spec:
                   name: org-services-config
                   key: VALKEY_ADDR
             {{- include "catalyst.orgValkeyPasswordEnv" . }}
+            # The event bus: this service removes its account of a person whose
+            # erasure is requested there, and answers on it.
+            - name: NATS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: org-services-config
+                  key: NATS_URL
+            - name: SOVEREIGN_FQDN
+              value: {{ .Values.global.sovereignFQDN | default "" | quote }}
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -126,9 +135,10 @@ spec:
             limits:
               cpu: 500m
               memory: 128Mi
+          # The service answers /healthz 503 while it waits for its stores; an
+          # open port keeps the wait from being a restart (gate check FND-G04).
           livenessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: 8081
             initialDelaySeconds: 5
             periodSeconds: 10

@@ -6,6 +6,7 @@
   "tenant_id": "org-0001",
   "data": {
     "id": "order-0001",
+    "order_id": "order-0001",
     "customer_id": "customer-0001",
     "tenant_id": "org-0001",
     "plan_id": "plan-m",
@@ -14,6 +15,7 @@
     "topology": {},
     "amount_omr": 11,
     "amount_baisa": 10500,
+    "currency": "OMR",
     "status": "completed",
     "subdomain": "acme",
     "app_configs": {"wordpress": {"replicas": 1}},
@@ -24,6 +26,7 @@
     "overage_mode": "capped",
     "grow_ceiling": null,
     "spend_limit_month": "",
-    "prepaid_amount": "10.500"
+    "prepaid_amount": "10.500",
+    "change": null
   }
 }

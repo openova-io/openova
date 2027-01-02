@@ -31,7 +31,7 @@ func TestIssueVoucher_TheLogOfAFailedMailNamesNoAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	mock.ExpectExec(`INSERT INTO promo_codes`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`INSERT INTO promo_codes`).WillReturnRows(sqlmock.NewRows([]string{"currency"}).AddRow("OMR"))
 	var log bytes.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))

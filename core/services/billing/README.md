@@ -165,6 +165,10 @@ orders page of the sovereign-admin console).
   Organization console, and the order with the status `refunded`.
 - **Not paid back:** an order whose Organization was launched and ran, a change
   that is in force, and an order whose ledger holds no full payment. What was charged for usage stays charged.
+- **A change that was in force when its Organization was deleted, and that
+  billing had not heard of yet,** is paid back once, and it stays in force if the
+  Organization is set back: the Sovereign bears that cost, never the customer.
+  Once billing has noted that a change is in force, nothing of it is paid back.
 
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
 surface, `store/` the PostgreSQL store and migrations, `packages/` the
@@ -253,7 +257,7 @@ order is charged.
 | checkout: `expected_total_baisa` in `expected_currency` is not the total billing works out now | 409 | `{"error": "<sentence>", "code": "total-changed", "quote": <the quote of this order now>}` |
 | checkout in grow mode: the total is the same, `expected_offer_version` is not the version of the offer now | 409 | the same with the code `offer-changed` |
 | checkout: no `expected_total_baisa` or no `expected_currency`; in grow mode also no `expected_offer_version` | 409 | the same with the code `total-required` |
-| checkout: the quote is not in the currency credit is kept in, and the order needs credit | 409 | `{"error": "<sentence>", "code": "credit-currency", "credit_currency": "OMR", "quote": <the quote of this order now>}` |
+| checkout: the customer's credit, or the voucher of the order, is in another currency than the quote, and the order needs credit | 409 | `{"error": "<sentence>", "code": "credit-currency", "credit_currency": "<the currency of that credit>", "quote": <the quote of this order now>}` |
 
 A copy past its 60 s is never used, so an offer that cannot be read is
 visible within a minute. Pricing runs BEFORE the voucher is redeemed and
@@ -293,24 +297,33 @@ also after the price changed.
 
 ### Credit pays only an offer in its own currency
 
-The credit ledger is kept in one currency, `store.CreditCurrency` (OMR), and the
-offer states its own. The platform holds no exchange rate, so when the two
-differ the number of the total is no amount of that credit: billing answers 409
-`credit-currency`, also when the customer agreed to exactly that total, and
-nothing is written. The question comes after the look at the key and after the
-comparison above. An order with the total 0 takes no credit and passes, but not
-in grow mode, whose usage is taken from the same credit later. The checkout page
-names both currencies and offers no button that orders.
+Each row of `credit_ledger`, `promo_codes` and `orders` states its currency. A
+voucher is issued in one (`currency` of `POST /billing/vouchers/issue`; without
+it a new code is in `store.CreditCurrency`, OMR, and an existing one keeps its
+own), its credit is in the voucher's, and an entry that gives something back is
+in the currency of the entry it reverses: the database sets both
+(`store/credit_currency.go`). Rows from before the columns are in OMR.
+
+The platform holds no exchange rate. `CreditOnlyCheckout` reads the balance in
+the order's currency and debits that one alone. Billing answers 409
+`credit-currency`, and nothing is written, when the voucher of the order is in
+another currency, or when the customer holds no credit in the order's currency
+but some in another one; every other shortfall is the 402 `insufficient-credit`
+with the missing amount and its `currency`. An order with the total 0 takes no
+credit and passes. A grow order is taken in OMR only: its usage is invoiced
+later and the engine settles invoices from credit in OMR alone.
 
 ### Amounts on the row
 
 `orders.amount_baisa` is the exact total. `orders.amount_omr` predates
 sub-OMR prices; an offer total can be fractional (plan M 4.490 + backup
 1.500 = 5.990), so that whole-OMR view is rounded UP (`pricedOrder.WholeOMR`).
+`order.placed` carries both and the order's `currency`. An event without
+`currency` is from a billing that took every order in OMR.
 
 The credit ledger is exact. A row's value is `amount_omr × 1000000 +
 amount_micro_omr` (millionths of one unit); a customer's balance is the sum
-over the customer's rows (`Store.GetCreditBalanceMicroOMR`). Voucher grants
+over the customer's rows in one currency (`Store.CreditBalances`). Voucher grants
 still write whole units into `amount_omr`. A checkout settled from credit
 (`Store.CreditOnlyCheckout`, `Store.SpendCredit`) writes `amount_omr = 0` and
 `amount_micro_omr = -(amount_baisa × 1000)`: an order of 10.500 against a
@@ -319,10 +332,13 @@ exact balance and sends an order the balance does not cover to Stripe, so a
 checkout never takes the balance below zero. Rows written before this rule
 (whole-unit debits) are not rewritten.
 
-`GET /billing/balance` returns `credit_micro` (the exact balance, an
+`GET /billing/balance` returns under `credits` what the customer holds in each
+currency: `{"currency", "credit_baisa", "credit_micro"}`. The fields beside it
+are the ones in OMR alone: `credit_micro` (the exact balance, an
 integer), `credit_baisa` (it divided by 1000, rounded down) and `credit_omr`
-(it divided by 1000000, rounded down); each entry's `amount_baisa` and
-`amount_omr` are the row's value rounded down the same way. The checkout
+(it divided by 1000000, rounded down). The `entries` are the latest ones in every
+currency; each names its `currency`, and its `amount_baisa` and `amount_omr` are
+the row's value in that currency, rounded down the same way. The checkout
 response's `credit_balance` is the whole-OMR view of what is left, rounded
 down.
 
@@ -506,6 +522,13 @@ bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
   holds the same records, also after that event; the finished record of a
   pay-back goes with its order. An
   unpaid order whose report was given without an end day keeps that promise.
+- **The sign-in account:** the `auth` service (`core/services/auth/store/erasure.go`)
+  deletes its row of the person, the links to an identity provider and the open
+  sign-ins, ends the sessions that are still valid, and answers with the counts.
+  A later sign-in with the same address makes a new account with a new id, and
+  billing gives it a customer row of its own: the person buys again and sees
+  nothing of the earlier customer. Writes under the former id stay refused.
+  `tests/erasure-overlap` proves it over both services.
 - **Accounts:** the report lists under `accounts` every account that held the
   person's address, and says for each whether it is erased. A request erases the
   one account it names.

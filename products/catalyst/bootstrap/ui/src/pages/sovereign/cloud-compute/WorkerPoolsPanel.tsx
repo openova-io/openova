@@ -33,6 +33,11 @@ const button = 'rounded border border-[var(--color-border)] px-2 py-0.5 text-xs 
 
 type Dialog = { kind: 'add' } | { kind: 'count'; pool: WorkerPool } | { kind: 'remove'; pool: WorkerPool }
 
+/** A time of the route, 2027-01-01T08:00:00Z, as 2027-01-01 08:00 UTC. */
+function utcMinute(at: string): string {
+  return `${at.slice(0, 16).replace('T', ' ')} UTC`
+}
+
 /** Why no pool is added on this Sovereign, or '' when one may be. */
 function addBlocked(p: WorkerPools): string {
   if (p.flavorRule === '') return `The provider pack ${p.pack || '(none)'} of this Sovereign offers no node pool template, so no pool is added here.`
@@ -91,6 +96,13 @@ export function WorkerPoolsPanel() {
             </span>
           ) : null}
         </div>
+        {p.boundsRefused !== '' && p.pools.some((pool) => pool.bounds) ? (
+          // A renewal that fails is told while the machines of these pools still join.
+          <p role="alert" data-testid={`${TEST_ID}-join-token`} className="text-sm">
+            {p.joinTokenExpires ? `The pools with bounds get no new machine after ${utcMinute(p.joinTokenExpires)}. ` : 'The pools with bounds get no new machine. '}
+            {p.boundsRefused}
+          </p>
+        ) : null}
         {p.pools.length === 0 ? (
           <p data-testid={`${TEST_ID}-empty`} className="text-sm text-[var(--color-text-dim)]">
             No pool has been added. The pools of the base install are not listed here.

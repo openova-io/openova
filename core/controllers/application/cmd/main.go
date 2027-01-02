@@ -226,6 +226,8 @@ func checkListenerStage(stage string) error {
 
 func loadConfigFromEnv() controller.Config {
 	return controller.Config{
+		// The API records beside this controller, in the release's namespace.
+		PlatformNamespace:          env("LEADER_ELECT_NS", podNamespace()),
 		GiteaPublicURL:             os.Getenv("GITEA_PUBLIC_URL"),
 		CommitAuthorName:           env("COMMIT_AUTHOR_NAME", "application-controller"),
 		CommitAuthorEmail:          env("COMMIT_AUTHOR_EMAIL", "application-controller@openova.io"),

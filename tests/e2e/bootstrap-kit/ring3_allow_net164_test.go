@@ -178,6 +178,8 @@ var n164Edges = []n164Edge{
 	{from: "harbor", to: "shared-data", port: 5432, peer: true},
 	{from: "grafana", to: "shared-data", port: 5432, peer: true},
 	{from: "powerdns-admin", to: "shared-data", port: 5432, peer: true},
+	// The Organization service, where the bundled Cluster is off (decision record 0049).
+	{from: "org-services/app=org-organizations", to: "shared-data/cnpg.io/podRole=instance", port: 5432, peer: true},
 	{from: "shared-data", to: "shared-data", port: 5432, peer: true},
 	// The database engine of the region's OpenBao server logs in to the
 	// instances and rotates the static roles of the consumers (SEC-292).
@@ -347,6 +349,7 @@ var n164Edges = []n164Edge{
 	{from: "chargeback", to: "org-services", port: 8085},
 	{from: "cnpg-system", to: "org-services", port: 8000},
 	{from: "opentelemetry", to: "org-services/cnpg.io/podRole=instance", port: 9187},
+	{from: "opentelemetry", to: "org-services/app=org-provisioning", port: 8084},
 	// The Organizations' own database: its owner, and the database engine that
 	// sets the password of the role (organizations-database.yaml, SEC-628).
 	{from: "org-services/app=org-organizations", to: "org-services/cnpg.io/cluster=org-pg,cnpg.io/podRole=instance", port: 5432},

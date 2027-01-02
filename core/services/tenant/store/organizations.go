@@ -25,8 +25,9 @@ import (
 //     announced (launches.go); every other change is asked for again;
 //   - an event can arrive twice, so its receivers know it by its key.
 //
-// On a store with transactions the hand-over writes the events beside the
-// record, and no caller changes for it.
+// On a store with transactions (Tables) the hand-over writes the events beside
+// the record, and no caller changes for it. A call to another service that
+// belongs to a change goes through AfterWrite: no transaction waits for it.
 type Organizations interface {
 	// Change changes the record of the Organization id and returns it as it
 	// was written. ErrTenantNotFound: there is no record.
@@ -140,7 +141,9 @@ type Change struct {
 
 	// TakeBack undoes the change when its events were not taken, also when the
 	// hand-over broke off in a panic; Change then returns ErrNotAnnounced. nil:
-	// the change stands without its events, and the failure is logged.
+	// the change stands without its events, and the failure is logged. A store
+	// with transactions has nothing to undo: without its events the change is
+	// not written, and Change returns ErrNotAnnounced either way.
 	TakeBack func(*Tenant)
 
 	// Taken notes on the record that the events were taken, before the next
@@ -277,6 +280,12 @@ func (o *documents) DeleteMembersByTenant(ctx context.Context, tenantID string) 
 }
 
 func (o *documents) Launches() LaunchRecords { return o.store }
+
+// Together is LaunchWrites.Together. The documents have no transaction: the
+// record says that an announcement is due (launch_announcement.go).
+func (s *Store) Together(ctx context.Context, steps func(ctx context.Context) error) error {
+	return steps(ctx)
+}
 
 func (o *documents) hold(ctx context.Context, id string) (*LockedOrganization, error) {
 	org, err := o.store.LockOrganization(ctx, id)

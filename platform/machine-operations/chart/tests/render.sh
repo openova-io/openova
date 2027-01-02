@@ -99,6 +99,12 @@
 #       port 8082 and no node port, which reaches the pods of the Deployment of
 #       the same name, and of no other, at a container port 8082. R19 then takes
 #       the Service out of the render, and R3 to R15 judge the rest.
+#   R20 Switched on, judged with jq before R1 to R15: the controller join-tokens
+#       (ADR-0079) is one Deployment with an account of its own, whose Roles
+#       grant exactly the rules listed there (in kube-system: create and delete
+#       Secrets, and read none) and bind no other account, and the admission
+#       policy machine-join-token-scope refuses for that account. R20 then takes
+#       these objects out of the renders, and R3 to R15 judge the rest.
 #
 # Tools: bash, helm, yq, jq, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
 set -euo pipefail
@@ -154,6 +160,72 @@ helm template mo "$chart" --namespace "$ns" "${on[@]}" \
 helm template mo "$chart" --namespace "$ns" "${on[@]}" \
   --set vulnerabilityDb.repository=registry.example/trivy-db:2 --set events.natsURL= > "$tmp/db.yaml"
 
+# R20
+join=machine-controller-join-tokens
+# What the controller join-tokens (ADR-0079) is made of; printed as one line per
+# fact, so that one more right or one more object is a difference.
+r20() { # $1: a render switched on; prints a line per difference and fails on one
+  local want got
+  want="$(printf '%s\n' "object ServiceAccount $ns" "object Deployment $ns" \
+    "object Role kube-system" "object Role catalyst-infra" "object Role $ns" \
+    "binding kube-system Role $join: ServiceAccount $ns $join" "binding catalyst-infra Role $join: ServiceAccount $ns $join" \
+    "binding $ns Role $join: ServiceAccount $ns $join" \
+    "object ValidatingAdmissionPolicy null" "object ValidatingAdmissionPolicyBinding null" \
+    "policy Fail system:serviceaccount:$ns:$join" "enforced machine-join-token-scope Deny" \
+    "pod $join 1 65534 true /usr/local/bin/machine-controller --controllers=join-tokens --openbao-address=https://openbao.openbao.svc.cluster.local:8202" \
+    "token openbao 600" "ca openbao-listener-ca true /etc/openbao-listener-ca/ca.crt" \
+    "rule kube-system |secrets|"{create,delete}"|" \
+    "rule catalyst-infra |secrets|"{get,update,delete}"|k3s-join-pools" "rule catalyst-infra |configmaps|"{get,update}"|join-tokens" \
+    "rule catalyst-infra |secrets|create|" "rule catalyst-infra |configmaps|create|" \
+    "rule catalyst-infra opentofu.m.upbound.io|workspaces|list|" \
+    "rule catalyst-infra machines.openova.io|machineworkers|"{get,list,watch}"|" \
+    "rule catalyst-infra machines.openova.io|machineworkers/status|update|" \
+    "rule "{catalyst-infra,"$ns"}" |events|"{create,patch}"|" \
+    "rule $ns coordination.k8s.io|leases|create|" "rule $ns coordination.k8s.io|leases|"{get,update}"|$join" \
+    | LC_ALL=C sort)"
+  got="$(yq -o=json -I=0 '.' "$1" | jq -rs --arg join "$join" '
+    map(select(. != null and (.metadata.name == $join or .metadata.name == "machine-join-token-scope"
+      or ((.subjects // []) | any(.name == $join))))) | .[]
+    | . as $d | (.metadata.namespace | tostring) as $at
+    | if .kind == "RoleBinding" or .kind == "ClusterRoleBinding" then
+        "binding \($at) \(.roleRef.kind) \(.roleRef.name): \([.subjects[] | "\(.kind) \(.namespace) \(.name)"] | join(", "))"
+      else "object \(.kind) \($at)" end,
+      (select(.kind == "ValidatingAdmissionPolicy") | "policy \(.spec.failurePolicy) \(.spec.matchConditions | map(.expression | capture("== .(?<who>system:[^ ]+).$").who) | join(","))"),
+      (select(.kind == "ValidatingAdmissionPolicyBinding") | "enforced \(.spec.policyName) \(.spec.validationActions | join(","))"),
+      (select(.kind == "Deployment") | .spec.template.spec as $p | $p.containers[0] as $c
+        | "pod \($p.serviceAccountName) \(.spec.replicas) \($p.securityContext.runAsUser) \($c.securityContext.readOnlyRootFilesystem) \($c.command | join(" "))",
+          ($p.volumes[] | select(.projected) | .projected.sources[] | "token \(.serviceAccountToken.audience) \(.serviceAccountToken.expirationSeconds)"),
+          ($p.volumes[] | select(.configMap) | "ca \(.configMap.name) \(.configMap.optional) \($c.env[0].value)")),
+      (select(.kind == "Role" or .kind == "ClusterRole") | .rules[] | . as $r | .apiGroups[] as $g | $r.resources[] as $s | $r.verbs[] as $v
+        | ($r.resourceNames // [""])[] as $n | "rule \($at) \($g)|\($s)|\($v)|\($n)")' | LC_ALL=C sort)"
+  [ "$got" != "$want" ] || return 0
+  diff <(echo "$want") <(echo "$got") | sed -n 's/^< /FAIL R20: lacks /p; s/^> /FAIL R20: has more: /p'
+  return 1
+}
+r20 "$tmp/on.yaml" || exit 1
+if [ "$mode" = self-test ]; then
+  bad=0
+  case20() { # $1: the case, $2: a yq edit of the render switched on
+    join="$join" yq "$2" "$tmp/on.yaml" > "$tmp/case.yaml"
+    if r20 "$tmp/case.yaml" > /dev/null; then echo "FAIL R20: did not fail when $1"; bad=1
+    else echo "ok   R20: fails when $1"; fi
+  }
+  case20 "the controller may read the Secrets of kube-system" \
+    '(select(.kind == "Role" and .metadata.name == env(join) and .metadata.namespace == "kube-system") | .rules[0].verbs) += ["get"]'
+  case20 "the controller may read every Secret of catalyst-infra" \
+    'del(select(.kind == "Role" and .metadata.name == env(join) and .metadata.namespace == "catalyst-infra") | .rules[0].resourceNames)'
+  case20 "the operations controller is bound to the Role too" \
+    '(select(.kind == "RoleBinding" and .metadata.name == env(join)) | .subjects) += [{"kind": "ServiceAccount", "name": "machine-controller-operations", "namespace": "machine-ops"}]'
+  case20 "the policy is missing" 'select(.kind != "ValidatingAdmissionPolicy")'
+  case20 "the policy only warns" '(select(.kind == "ValidatingAdmissionPolicyBinding") | .spec.validationActions) = ["Warn"]'
+  case20 "the policy lets a request through that it cannot judge" '(select(.kind == "ValidatingAdmissionPolicy") | .spec.failurePolicy) = "Ignore"'
+  [ "$bad" = 0 ] || exit 1
+fi
+for f in on nosource nodefaults novm db; do
+  [ -s "$tmp/$f.yaml" ] || continue
+  join="$join" yq -i 'select(.metadata.name != env(join) and .metadata.name != "machine-join-token-scope")' "$tmp/$f.yaml"
+done
+echo "R20: the controller join-tokens holds"
 # R17
 export acc=machine-controller-inventory-access ops=machine-controller-operations
 export ob=--openbao-address=https://openbao.openbao.svc.cluster.local:8202

@@ -68,29 +68,20 @@ const (
 	workerRegister = 30 * time.Minute // a started agent has registered its Node by then
 	workerGrantMin = 20 * time.Minute // the least time a join secret has left when a join starts
 	workerGrantMax = 24 * time.Hour   // a join secret ends within a day
+	workerSilent   = 5 * time.Minute  // a Node that is not ready for so long is silent, not cut off for a moment
 	podNodeField   = "spec.nodeName"
 )
-
-// JoinGrants makes the join secret of one machine and takes it back.
-//
-// Make gives a bootstrap token that ends within a day, made for this one
-// MachineWorker, stored at path in the key-value store of OpenBao under the key
-// token; a second call for the same worker gives the living one. Revoke ends
-// the worker's token and destroys its entry; it succeeds when there is none.
-type JoinGrants interface {
-	Make(ctx context.Context, worker types.UID, path string) (v1alpha1.WorkerGrant, error)
-	Revoke(ctx context.Context, worker types.UID, path string) error
-}
 
 // WorkerReconciler brings one MachineWorker to Ready and takes it out again. It
 // writes Ready only from what it read: the Node, its machine ID, and the Pods of
 // the parts that run on every node.
+//
+// The join secret of a machine is made by another controller, join-tokens, with
+// an account of its own: this one asks for it in the status and ends it there,
+// and it can make no token itself. A machine never gets the lasting secret of
+// the cluster's own agents.
 type WorkerReconciler struct {
 	*RunReconciler
-	// Grants is nil while the platform has nothing that makes a join secret with
-	// an end. A machine is then checked and not joined: it is never given the
-	// lasting secret of the cluster's own agents.
-	Grants JoinGrants
 	// HostedRewrites are the rewrite rules of the registries the Sovereign hosts
 	// itself, the same as the node registries of the platform get.
 	HostedRewrites []byte
@@ -138,7 +129,7 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	p := &workerPass{WorkerReconciler: r, w: w, u: u, path: runner.WorkerSecret(runner.Ref(w.Spec.MachineRef))}
+	p := &workerPass{WorkerReconciler: r, w: w, u: u}
 	if p.m, p.mu, err = r.machine(ctx, w.Spec.MachineRef.Namespace+"/"+w.Spec.MachineRef.Name); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -151,11 +142,10 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 // workerPass is one step of one worker.
 type workerPass struct {
 	*WorkerReconciler
-	w    *v1alpha1.MachineWorker
-	u    *unstructured.Unstructured
-	m    *v1alpha1.Machine // nil when the Machine is gone
-	mu   *unstructured.Unstructured
-	path string // the entry of the machine's join secret
+	w  *v1alpha1.MachineWorker
+	u  *unstructured.Unstructured
+	m  *v1alpha1.Machine // nil when the Machine is gone
+	mu *unstructured.Unstructured
 }
 
 // say writes the status with the phase and the condition Ready, and gives the
@@ -216,6 +206,11 @@ func (p *workerPass) join(ctx context.Context) (ctrl.Result, error) {
 				runner.TaskWorkerCheck: "the machine is read", runner.TaskWorkerJoin: "the machine is made an agent of the cluster"}[task], workerLook)
 		}
 		if !succeeded(doc.Outcome) {
+			if task == runner.TaskWorkerJoin {
+				// The next join gets a secret of its own: this one was on the
+				// machine or on its way there, and ends with the run it was for.
+				s.JoinRequestedAt = nil
+			}
 			return p.stopped(ctx, phase, doc)
 		}
 		if doc.Worker != nil {
@@ -240,25 +235,43 @@ func (p *workerPass) join(ctx context.Context) (ctrl.Result, error) {
 		s.RetryAt = nil
 		return p.start(ctx, phase, runner.TaskWorkerCheck, 0)
 	}
-	if p.Grants == nil {
-		return p.refuse(ctx, WorkerReasonNoGrant, "the machine fits and was not changed. It does not join yet: "+
-			"the platform has no maker of a join secret that is for one machine and ends, and it does not give a machine the lasting secret of the cluster")
+	return p.joinWithSecret(ctx, phase)
+}
+
+// joinWithSecret asks for the join secret of the machine and starts the join
+// with it once it is there.
+func (p *workerPass) joinWithSecret(ctx context.Context, phase string) (ctrl.Result, error) {
+	s, now := &p.w.Status, p.now()
+	if p.m == nil || !Enrolled(p.m) {
+		// Nobody could join with a secret now: none is asked for, and one that
+		// waits is taken back. The gate of the next check says why.
+		s.JoinRequestedAt = nil
+		return p.start(ctx, phase, runner.TaskWorkerCheck, 0)
 	}
-	grant, err := p.Grants.Make(ctx, p.w.UID, p.path)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("make the join secret of MachineWorker %s: %w", p.w.Name, err)
+	switch {
+	case s.JoinRequestedAt == nil && s.Grant != nil:
+		return p.say(ctx, phase, WorkerReasonNoGrant, "the join secret of an earlier run is being taken back", workerLook)
+	case s.JoinRequestedAt == nil:
+		at := metav1.NewTime(now)
+		s.JoinRequestedAt = &at
+		return p.say(ctx, phase, WorkerReasonNoGrant, "the machine fits; its join secret is being made", workerLook)
+	case s.Grant == nil || s.Grant.Version == 0:
+		return p.say(ctx, phase, WorkerReasonNoGrant, "the machine fits and waits since "+s.JoinRequestedAt.UTC().Format(time.RFC3339)+
+			" for its join secret, which the controller join-tokens makes", workerLook)
 	}
-	if left := grant.ExpiresAt.Sub(p.now()); left < workerGrantMin || left > workerGrantMax {
-		if err := p.Grants.Revoke(ctx, p.w.UID, p.path); err != nil {
-			return ctrl.Result{}, fmt.Errorf("take back the join secret of MachineWorker %s: %w", p.w.Name, err)
+	if left := s.Grant.ExpiresAt.Sub(now); left < workerGrantMin || left > workerGrantMax {
+		asked := s.JoinRequestedAt.Time
+		s.JoinRequestedAt = nil
+		if left > workerGrantMax || now.Sub(asked) < workerGrantMin {
+			return p.refuse(ctx, WorkerReasonNoGrant, "the join secret made for the machine does not end within a day, or ends too soon for a join; it is taken back")
 		}
-		return p.refuse(ctx, WorkerReasonNoGrant, "the join secret made for the machine does not end within a day, or ends too soon for a join; it was taken back")
+		return p.say(ctx, phase, WorkerReasonNoGrant, "the join secret waited too long for its join; it is taken back and another one is made", workerLook)
 	}
-	s.Grant, s.JoinStarted = &grant, true
+	s.JoinStarted = true
 	if err := p.save(ctx); err != nil {
 		return ctrl.Result{}, err
 	}
-	return p.start(ctx, v1alpha1.WorkerJoining, runner.TaskWorkerJoin, grant.Version)
+	return p.start(ctx, v1alpha1.WorkerJoining, runner.TaskWorkerJoin, s.Grant.Version)
 }
 
 // keep holds what the check read of a machine that fits.
@@ -518,9 +531,7 @@ func (p *workerPass) readBack(ctx context.Context) (ctrl.Result, error) {
 	if n == nil {
 		if phase == v1alpha1.WorkerJoining && p.now().Sub(s.JoinedAt.Time) > workerRegister {
 			// The next pass checks the machine and joins it again with a new secret.
-			if err := p.takeBack(ctx); err != nil {
-				return ctrl.Result{}, err
-			}
+			s.JoinRequestedAt = nil
 			at := metav1.NewTime(p.now())
 			s.JoinedAt, s.RetryAt = nil, &at
 			return p.say(ctx, phase, WorkerReasonNodeMissing, "the agent did not register its Node within "+workerRegister.String()+"; the machine joins again", workerLook)
@@ -531,7 +542,7 @@ func (p *workerPass) readBack(ctx context.Context) (ctrl.Result, error) {
 		return p.say(ctx, phase, WorkerReasonNodeOther, "the Node "+n.Name+" is another machine than the one that was read; nothing is changed on it", workerLook)
 	}
 	// The Node has a certificate of its own now: the join secret has done its work.
-	if err := p.takeBack(ctx); err != nil {
+	if _, err := p.takeBack(ctx); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := p.keepApart(ctx, n, false); err != nil {
@@ -565,19 +576,17 @@ func (p *workerPass) readBack(ctx context.Context) (ctrl.Result, error) {
 	return p.say(ctx, v1alpha1.WorkerReady, WorkerReasonReady, "the Node and the parts that run on every node are ready; the traffic between the nodes is encrypted with "+mode, workerWatch)
 }
 
-// takeBack ends the join secret of the machine.
-func (p *workerPass) takeBack(ctx context.Context) error {
-	if p.w.Status.Grant == nil {
-		return nil
+// takeBack has the join secret of the machine ended, and reports whether it
+// opens nothing any more: it was taken back, or its own end has passed.
+func (p *workerPass) takeBack(ctx context.Context) (bool, error) {
+	s := &p.w.Status
+	if s.JoinRequestedAt != nil {
+		s.JoinRequestedAt = nil
+		if err := p.save(ctx); err != nil {
+			return false, err
+		}
 	}
-	if p.Grants == nil {
-		return errors.New("a join secret was made and nothing is configured that takes it back")
-	}
-	if err := p.Grants.Revoke(ctx, p.w.UID, p.path); err != nil {
-		return fmt.Errorf("take back the join secret of MachineWorker %s: %w", p.w.Name, err)
-	}
-	p.w.Status.Grant = nil
-	return p.save(ctx)
+	return s.Grant == nil || !p.now().Before(s.Grant.ExpiresAt.Time), nil
 }
 
 // keepApart sets the taint and the label of a joined machine when they are
@@ -606,6 +615,22 @@ func nodeReady(n *corev1.Node) bool {
 	return slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
 		return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
 	})
+}
+
+// silent reports whether the Node has not been ready for longer than a cut of
+// its network that passes. Only then may what runs there count as lost.
+func (p *workerPass) silent(n *corev1.Node) bool {
+	since := n.CreationTimestamp
+	for _, c := range n.Status.Conditions {
+		if c.Type != corev1.NodeReady {
+			continue
+		}
+		if c.Status == corev1.ConditionTrue {
+			return false
+		}
+		since = c.LastTransitionTime
+	}
+	return p.now().Sub(since.Time) >= workerSilent
 }
 
 // missingParts names the DaemonSets that belong on the Node and have no ready

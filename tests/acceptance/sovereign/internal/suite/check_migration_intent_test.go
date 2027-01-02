@@ -465,7 +465,7 @@ func TestMigrationIntent_TheRoutesWriteTheIntentFluxAppliesItAndTheEndRemovesIt(
 	}
 	wantIDs := []string{"1", "2", "3", "4", "5", "6", "7",
 		"end-" + b + "-run", "end-" + b + "-plan", "end-" + b + "-network", "end-" + b + "-storage", "end-" + b + "-source",
-		"end-gone", "end-pool", "end-bp-vm-migration"}
+		"end-gone", "end-pool", "end-bp-vm-migration", "end-bp-vm-migration-kinds"}
 	if got := migIntentIDs(r); !slices.Equal(got, wantIDs) {
 		t.Errorf("steps %v; want %v", got, wantIDs)
 	}

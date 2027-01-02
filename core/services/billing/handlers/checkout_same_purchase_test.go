@@ -490,10 +490,10 @@ func TestSamePurchase_ADeletionHeardOfAfterTheQuestionStillCounts(t *testing.T) 
 	s.paid(2)
 }
 
-// The Organization controller announces the same deletion with the slug as the
-// id, on every pass of it. Billing knows an Organization by its record alone: a
-// living customer keeps the purchase and the ledger.
-func TestTenantDeleted_TheControllersEventMarksNoCustomer(t *testing.T) {
+// An event whose id is no record's, here a slug: billing knows an Organization by
+// its record alone, and a living customer keeps the purchase and the ledger. The
+// controller's own report is in organization_ended_test.go.
+func TestTenantDeleted_AnIDWithoutARecordMarksNoCustomer(t *testing.T) {
 	s := newKeyShop(t)
 	s.post("k1", xlFor("org-a"))
 	s.exec(`UPDATE customers SET tenant_id = 'org-a'`)
@@ -507,7 +507,7 @@ func TestTenantDeleted_TheControllersEventMarksNoCustomer(t *testing.T) {
 	var ids int
 	s.scan(&ids, `SELECT count(*) FROM deleted_organizations`)
 	if marked() != 0 || ids != 1 {
-		t.Errorf("%d ledger rows marked and %d ids kept after the controller's event twice, want 0 and 1", marked(), ids)
+		t.Errorf("%d ledger rows marked and %d ids kept after that event twice, want 0 and 1", marked(), ids)
 	}
 	s.saysOrdered(s.post("k2", xlFor("org-b")), "org-a")
 	s.reportedDeleted("org-a")

@@ -2,7 +2,13 @@ package operations
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/jointoken"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
 )
@@ -33,34 +40,48 @@ const (
 	workerSet     = "kube-system/node-agent"
 )
 
-// grants is a stand-in maker of join secrets.
+// grants is the store the real maker of join secrets writes to.
 type grants struct {
-	life  time.Duration
 	made  int
-	alive map[types.UID]v1alpha1.WorkerGrant
-	now   func() time.Time
+	alive map[int64]string // the living versions
 	paths []string
 }
 
-func (g *grants) Make(_ context.Context, uid types.UID, path string) (v1alpha1.WorkerGrant, error) {
-	if have, ok := g.alive[uid]; ok {
-		return have, nil
+func (g *grants) Current(context.Context, string) (int64, bool, error) {
+	return int64(g.made), g.alive[int64(g.made)] != "", nil
+}
+
+func (g *grants) Write(_ context.Context, path string, cas int64, data map[string]string) error {
+	if cas != int64(g.made) {
+		return errors.New("another version is there")
 	}
 	g.made++
 	g.paths = append(g.paths, path)
-	g.alive[uid] = v1alpha1.WorkerGrant{Version: int64(g.made), ExpiresAt: metav1.NewTime(g.now().Add(g.life))}
-	return g.alive[uid], nil
+	g.alive[int64(g.made)] = data["token"]
+	return nil
 }
 
-func (g *grants) Revoke(_ context.Context, uid types.UID, _ string) error {
-	delete(g.alive, uid)
+func (g *grants) Destroy(_ context.Context, _ string, version int64) error {
+	delete(g.alive, version)
 	return nil
+}
+
+// clusterCA is a certificate of a cluster.
+func clusterCA() ([]byte, error) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, public, private)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), err
 }
 
 type workerWorld struct {
 	*world
 	r *WorkerReconciler
 	g *grants
+	m *jointoken.Workers // nil: the maker does not work
 }
 
 func workerObject(name string) *unstructured.Unstructured {
@@ -121,16 +142,43 @@ func clusterObjects() []client.Object {
 func newWorkerWorld(t *testing.T, funcs *interceptor.Funcs, objects ...client.Object) *workerWorld {
 	t.Helper()
 	w := newWorld(t, funcs, append(clusterObjects(), objects...)...)
-	g := &grants{life: 12 * time.Hour, alive: map[types.UID]v1alpha1.WorkerGrant{}, now: func() time.Time { return w.now }}
-	return &workerWorld{world: w, g: g, r: &WorkerReconciler{RunReconciler: w.runs, Grants: g}}
+	g := &grants{alive: map[int64]string{}}
+	m := &jointoken.Workers{Cluster: jointoken.Cluster{Client: w.c, CA: clusterCA, Now: func() time.Time { return w.now }}, Vault: g}
+	return &workerWorld{world: w, g: g, m: m, r: &WorkerReconciler{RunReconciler: w.runs}}
 }
 
 func standardWorld(t *testing.T, funcs *interceptor.Funcs) *workerWorld {
 	return newWorkerWorld(t, funcs, workerObject("worker-a"), givenMachine(nil), variables("local", "registry.alpha.example.org"))
 }
 
-// pass reconciles worker-a and gives it back; nil when it is gone.
+// tokens are the living join tokens of the cluster.
+func (w *workerWorld) tokens() []corev1.Secret {
+	w.t.Helper()
+	list := &corev1.SecretList{}
+	if err := w.c.List(context.Background(), list, client.InNamespace("kube-system")); err != nil {
+		w.t.Fatal(err)
+	}
+	return list.Items
+}
+
+// pass reconciles worker-a, lets the maker of join secrets answer, and gives
+// worker-a back; nil when it is gone.
 func (w *workerWorld) pass() *v1alpha1.MachineWorker {
+	w.t.Helper()
+	got := w.look()
+	for w.m != nil && got != nil {
+		if _, err := w.m.Reconcile(context.Background(), key("worker-a")); err != nil {
+			w.t.Fatal(err)
+		}
+		if next := w.worker(); next.ResourceVersion == got.ResourceVersion {
+			break
+		}
+		got = w.look()
+	}
+	return got
+}
+
+func (w *workerWorld) look() *v1alpha1.MachineWorker {
 	w.t.Helper()
 	for range 2 { // the first pass of a new object only sets the finalizer
 		if _, err := w.r.Reconcile(context.Background(), key("worker-a")); err != nil {
@@ -294,14 +342,14 @@ func TestWorkerJoinsAndIsReadyOnlyFromWhatWasRead(t *testing.T) {
 
 	w.register("another machine")
 	w.want(v1alpha1.WorkerJoining, WorkerReasonNodeOther)
-	if n := w.node(); len(n.Spec.Taints) != 0 || len(w.g.alive) != 1 {
+	if n := w.node(); len(n.Spec.Taints) != 0 || len(w.g.alive) != 1 || len(w.tokens()) != 1 {
 		t.Errorf("the Node of another machine was changed (%v), or the join secret was taken back for it (%d left)", n.Spec.Taints, len(w.g.alive))
 	}
 	w.delete(w.node())
 
 	w.register(workerMachine)
 	w.want(v1alpha1.WorkerJoining, WorkerReasonParts)
-	if len(w.g.alive) != 0 || w.worker().Status.Grant != nil {
+	if s := w.worker().Status; len(w.g.alive)+len(w.tokens()) != 0 || s.Grant != nil || s.JoinRequestedAt != nil {
 		t.Error("the join secret lives on after the Node of the machine is there")
 	}
 	n := w.node()
@@ -325,12 +373,17 @@ func TestWorkerJoinsAndIsReadyOnlyFromWhatWasRead(t *testing.T) {
 	}
 }
 
-func TestWorkerWithoutAMakerOfJoinSecretsIsCheckedAndNotChanged(t *testing.T) {
+func TestWorkerWhoseJoinSecretIsNotMadeIsCheckedAndNotChanged(t *testing.T) {
 	w := standardWorld(t, nil)
-	w.r.Grants = nil
+	w.m = nil
 	w.want(v1alpha1.WorkerChecking, WorkerReasonRunning)
 	w.answer(runner.TaskWorkerCheck, done(fits()))
-	got := w.want(v1alpha1.WorkerRefused, WorkerReasonNoGrant)
+	w.want(v1alpha1.WorkerChecking, WorkerReasonNoGrant)
+	w.now = w.now.Add(time.Hour)
+	got := w.want(v1alpha1.WorkerChecking, WorkerReasonNoGrant)
+	if c := meta.FindStatusCondition(got.Status.Conditions, ConditionWorkerReady); !strings.Contains(c.Message, "since "+t0.UTC().Format(time.RFC3339)) {
+		t.Errorf("the status does not say since when it waits: %s", c.Message)
+	}
 	if got.Status.JoinStarted || got.Status.Grant != nil || got.Status.Facts == nil || len(w.jobs()) != 1 {
 		t.Errorf("the status is %+v with %d Jobs; the machine was only to be read", got.Status, len(w.jobs()))
 	}
@@ -407,39 +460,147 @@ func TestWorkerFinishesABrokenOffJoin(t *testing.T) {
 	first := w.job(runner.TaskWorkerJoin).Name
 	w.end("worker-uid-worker-a-1", "given-1", batchv1.JobReasonDeadlineExceeded, nil)
 	w.want(v1alpha1.WorkerJoining, WorkerReasonRunFailed)
+	if len(w.g.alive)+len(w.tokens()) != 0 {
+		t.Error("the join secret of a run that broke off lives on")
+	}
 	w.want(v1alpha1.WorkerJoining, WorkerReasonRunFailed)
 	w.now = w.now.Add(workerRetry)
 	w.want(v1alpha1.WorkerJoining, WorkerReasonRunning)
 	w.answer(runner.TaskWorkerCheck, done(fits()))
 	w.want(v1alpha1.WorkerJoining, WorkerReasonRunning)
-	if second := w.job(runner.TaskWorkerJoin).Name; second == first || w.g.made != 1 {
-		t.Errorf("the second join is the Job %s after %s, with %d join secrets", second, first, w.g.made)
+	// The secret of the run that broke off ended with it: the next has its own.
+	if second := w.job(runner.TaskWorkerJoin).Name; second == first || w.g.made != 2 || len(w.g.alive) != 1 || len(w.tokens()) != 1 {
+		t.Errorf("the second join is the Job %s after %s, with %d join secrets of which %d live", second, first, w.g.made, len(w.g.alive))
+	}
+	if args := strings.Join(w.job(runner.TaskWorkerJoin).Spec.Template.Spec.Containers[0].Args, "\n"); !strings.Contains(args, `"secretVersion":2`) {
+		t.Errorf("the second join names another secret than its own:\n%s", args)
 	}
 	w.answer(runner.TaskWorkerJoin, done(fits()))
 	w.want(v1alpha1.WorkerJoining, WorkerReasonNodeMissing)
 
 	// An agent that never registers its Node joins again, with a new secret.
 	w.now = w.now.Add(workerRegister + time.Minute)
-	w.want(v1alpha1.WorkerJoining, WorkerReasonNodeMissing)
 	w.want(v1alpha1.WorkerJoining, WorkerReasonRunning)
+	if len(w.g.alive)+len(w.tokens()) != 0 {
+		t.Error("the join secret of an agent that did not register lives on")
+	}
 	w.answer(runner.TaskWorkerCheck, done(fits()))
 	w.want(v1alpha1.WorkerJoining, WorkerReasonRunning)
 	w.job(runner.TaskWorkerJoin)
-	if w.g.made != 2 {
-		t.Errorf("%d join secrets were made, want a second one", w.g.made)
+	if w.g.made != 3 || len(w.g.alive) != 1 {
+		t.Errorf("%d join secrets were made and %d live, want a third one alone", w.g.made, len(w.g.alive))
 	}
 }
 
 func TestWorkerTakesBackAJoinSecretWithoutANearEnd(t *testing.T) {
 	for _, life := range []time.Duration{48 * time.Hour, time.Minute} {
 		w := standardWorld(t, nil)
-		w.g.life = life
 		w.want(v1alpha1.WorkerChecking, WorkerReasonRunning)
 		w.answer(runner.TaskWorkerCheck, done(fits()))
+		w.look()
+		if _, err := w.m.Reconcile(context.Background(), key("worker-a")); err != nil {
+			t.Fatal(err)
+		}
+		u := newObject(v1alpha1.MachineWorkerKind)
+		if err := w.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "worker-a"}, u); err != nil {
+			t.Fatal(err)
+		}
+		if err := unstructured.SetNestedField(u.Object, w.now.Add(life).UTC().Format(time.RFC3339), "status", "grant", "expiresAt"); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.c.Status().Update(context.Background(), u); err != nil {
+			t.Fatal(err)
+		}
 		got := w.want(v1alpha1.WorkerRefused, WorkerReasonNoGrant)
-		if len(w.g.alive) != 0 || got.Status.JoinStarted || len(w.jobs()) != 1 {
+		if len(w.g.alive)+len(w.tokens()) != 0 || got.Status.JoinStarted || len(w.jobs()) != 1 {
 			t.Errorf("life %s: %d join secrets live, joinStarted %v, %d Jobs", life, len(w.g.alive), got.Status.JoinStarted, len(w.jobs()))
 		}
+	}
+}
+
+// A machine that could not be joined for a while does not start with a secret
+// that ends under its hands: it gets another one.
+func TestWorkerDoesNotJoinWithAnAgedSecret(t *testing.T) {
+	w := standardWorld(t, nil)
+	w.want(v1alpha1.WorkerChecking, WorkerReasonRunning)
+	w.answer(runner.TaskWorkerCheck, done(fits()))
+	w.look()
+	if _, err := w.m.Reconcile(context.Background(), key("worker-a")); err != nil {
+		t.Fatal(err)
+	}
+	w.now = w.now.Add(jointoken.WorkerLife - workerGrantMin + time.Second)
+	w.want(v1alpha1.WorkerJoining, WorkerReasonRunning)
+	if g := w.worker().Status.Grant; w.g.made != 2 || len(w.g.alive) != 1 || g.Version != 2 || g.ExpiresAt.Sub(w.now) < jointoken.WorkerLife-time.Second {
+		t.Errorf("the join began with %+v after %d join secrets", g, w.g.made)
+	}
+}
+
+// No join secret is made for an order whose Machine is gone or no longer
+// enrolled, and one that waits is taken back; the order says why, and goes on
+// when the machine is there again.
+func TestWorkerWithoutItsMachineHasNoJoinSecret(t *testing.T) {
+	for reason, lose := range map[string]func(w *workerWorld){
+		WorkerReasonMachineNotFound: func(w *workerWorld) { w.delete(givenMachine(nil)) },
+		WorkerReasonNotEnrolled: func(w *workerWorld) {
+			w.delete(givenMachine(nil))
+			w.create(givenMachine(func(s map[string]interface{}) { delete(s, "hostKeys") }))
+		},
+	} {
+		for _, waits := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a secret waits %v", reason, waits), func(t *testing.T) {
+				w := standardWorld(t, nil)
+				w.want(v1alpha1.WorkerChecking, WorkerReasonRunning)
+				w.answer(runner.TaskWorkerCheck, done(fits()))
+				w.look()
+				made := 0
+				if waits {
+					made = 1
+					if _, err := w.m.Reconcile(context.Background(), key("worker-a")); err != nil || len(w.tokens()) != 1 {
+						t.Fatalf("%d join secrets wait (%v)", len(w.tokens()), err)
+					}
+				}
+				lose(w)
+				for range 30 {
+					w.want(v1alpha1.WorkerRefused, reason)
+					w.now = w.now.Add(10 * time.Minute)
+				}
+				if s := w.worker().Status; w.g.made != made || len(w.g.alive)+len(w.tokens()) != 0 || s.Grant != nil || s.JoinRequestedAt != nil || s.JoinStarted {
+					t.Errorf("%d join secrets were made, want %d; %d live; the status is %+v", w.g.made, made, len(w.tokens()), s)
+				}
+				if reason == WorkerReasonNotEnrolled {
+					w.delete(givenMachine(nil))
+				}
+				w.create(givenMachine(nil))
+				w.want(v1alpha1.WorkerJoining, WorkerReasonRunning)
+				if w.g.made != made+1 || len(w.tokens()) != 1 {
+					t.Errorf("the machine is back: %d join secrets were made, %d live", w.g.made, len(w.tokens()))
+				}
+			})
+		}
+	}
+}
+
+// The order is withdrawn while the join secret lives: it ends before anything
+// else happens, and a maker that does not work holds the removal only until the
+// secret's own end.
+func TestWorkerThatLeavesDuringItsJoinHasNoSecretLeft(t *testing.T) {
+	w := standardWorld(t, nil)
+	w.want(v1alpha1.WorkerChecking, WorkerReasonRunning)
+	w.answer(runner.TaskWorkerCheck, done(fits()))
+	w.want(v1alpha1.WorkerJoining, WorkerReasonRunning)
+	w.delete(workerObject("worker-a"))
+	m := w.m
+	w.m = nil
+	w.answer(runner.TaskWorkerJoin, done(fits()))
+	w.want(v1alpha1.WorkerRemoving, WorkerReasonNoGrant)
+	w.want(v1alpha1.WorkerRemoving, WorkerReasonNoGrant)
+	w.now = w.now.Add(jointoken.WorkerLife)
+	w.want(v1alpha1.WorkerRemoving, WorkerReasonRunning)
+	w.job(runner.TaskWorkerLeave)
+	w.m = m
+	w.pass()
+	if len(w.g.alive)+len(w.tokens()) != 0 {
+		t.Error("the join secret lives on")
 	}
 }
 
@@ -479,7 +640,7 @@ func TestWorkerLeavesAndNothingStays(t *testing.T) {
 	if m, _, err := w.runs.machine(context.Background(), ns+"/given-1"); err != nil || Enrolled(m) {
 		t.Errorf("the machine is still recorded as enrolled (%v)", err)
 	}
-	if len(w.g.alive) != 0 {
+	if len(w.g.alive)+len(w.tokens()) != 0 {
 		t.Error("a join secret stays")
 	}
 }
@@ -539,7 +700,7 @@ func TestWorkerWhoseMachineIsGoneLeavesTheCluster(t *testing.T) {
 // machine still moves away first, as its disruption budget allows, as long as
 // the Node answers.
 func TestWorkerWhoseMachineIsGoneLosesNoPodAtOnce(t *testing.T) {
-	for _, silent := range []bool{false, true} {
+	for _, silent := range []time.Duration{0, workerSilent - time.Second, workerSilent} {
 		budget := true
 		w := joined(t, &interceptor.Funcs{SubResourceCreate: func(ctx context.Context, c client.Client, sub string, obj, body client.Object, opts ...client.SubResourceCreateOption) error {
 			if sub == "eviction" && budget {
@@ -550,7 +711,16 @@ func TestWorkerWhoseMachineIsGoneLosesNoPodAtOnce(t *testing.T) {
 		w.create(podOn("app-1", ""))
 		w.delete(givenMachine(nil))
 		w.delete(workerObject("worker-a"))
-		if !silent {
+		if silent > 0 {
+			n := w.node()
+			n.Status.Conditions[0].Status = corev1.ConditionUnknown
+			n.Status.Conditions[0].LastTransitionTime = metav1.NewTime(w.now.Add(-silent))
+			if err := w.c.Status().Update(context.Background(), n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A cut of the network that is short of five minutes takes nothing away.
+		if silent < workerSilent {
 			for range 2 {
 				w.want(v1alpha1.WorkerRemoving, WorkerReasonMoving)
 				if n := w.node(); n == nil || !n.Spec.Unschedulable {
@@ -562,15 +732,9 @@ func TestWorkerWhoseMachineIsGoneLosesNoPodAtOnce(t *testing.T) {
 			if w.node() == nil {
 				t.Fatal("the Node went before its Pod")
 			}
-		} else {
-			n := w.node()
-			n.Status.Conditions[0].Status = corev1.ConditionUnknown
-			if err := w.c.Status().Update(context.Background(), n); err != nil {
-				t.Fatal(err)
-			}
 		}
 		if left := w.pass(); left != nil || w.node() != nil {
-			t.Errorf("silent %v: the worker (%v) or its Node (%v) stays", silent, left, w.node())
+			t.Errorf("silent for %v: the worker (%v) or its Node (%v) stays", silent, left, w.node())
 		}
 	}
 }

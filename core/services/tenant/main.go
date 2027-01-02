@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
@@ -46,17 +48,21 @@ func main() {
 	pool := orgpool.FromEnv()
 	port := getEnv("PORT", "8083")
 
-	// Connect to MongoDB (FerretDB).
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
+	// Serve first: the Pod is not Ready and is not restarted while the service
+	// waits for its stores (shared/boot).
+	ln, err := net.Listen("tcp", ":"+port)
 	if err != nil {
-		slog.Error("failed to connect to MongoDB", "error", err)
+		slog.Error("failed to listen", "port", port, "error", err)
 		os.Exit(1)
 	}
-	if err := client.Ping(ctx, nil); err != nil {
-		slog.Error("failed to ping MongoDB", "error", err)
+	gate, served := &boot.Gate{}, make(chan error, 1)
+	srv := &http.Server{Handler: gate, ReadHeaderTimeout: 10 * time.Second}
+	go func() { served <- srv.Serve(ln) }()
+
+	// The client of MongoDB (FerretDB); it dials when it is used.
+	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
+	if err != nil {
+		slog.Error("failed to configure the MongoDB client", "error", err)
 		os.Exit(1)
 	}
 	defer func() {
@@ -64,14 +70,14 @@ func main() {
 			slog.Error("failed to disconnect MongoDB", "error", err)
 		}
 	}()
-	slog.Info("connected to FerretDB", "uri", mongoURI, "db", mongoDBName)
+	slog.Info("document store configured", "uri", mongoURI, "db", mongoDBName)
 
 	// Wire the broker publisher. NATS is the only bus (publish to
 	// `catalyst.tenant.<event>` per ADR-0001 §6). Without it
 	// NewMultiPublisher refuses to construct a silently-no-op publisher.
 	var natsConn *events.NATSConn
 	if natsURL != "" {
-		nc, err := events.ConnectNATS(natsURL)
+		nc, err := events.ConnectNATSWaiting(context.Background(), natsURL, boot.DefaultWait)
 		if err != nil {
 			slog.Error("failed to connect to NATS", "url", natsURL, "error", err)
 			os.Exit(1)
@@ -86,21 +92,19 @@ func main() {
 	}
 	defer producer.Close()
 
-	// Initialize store and handler.
-	tenantStore := store.New(client, mongoDBName)
-	// Without its index a write that arrives late could undo a newer one, and
-	// an order be launched twice: do not serve then.
-	idxCtx, idxCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	err = store.PrepareDatabase(idxCtx, client, mongoDBName)
-	idxCancel()
+	// The choice waits for the marker's database, and for the document store only
+	// where the documents are in use: after the move the service starts without it.
+	inUse, err := store.ChooseStore(context.Background(), client, mongoDBName, producer, organizationsDatabase(), boot.DefaultWait)
 	if err != nil {
-		slog.Error("failed to create the tenant indexes", "error", err)
+		slog.Error("the service does not start", "error", err)
 		os.Exit(1)
 	}
+	slog.Info("the store of the organizations is chosen", "store_in_use", inUse.Name())
+
 	catalogClient := catalog.New(catalogURL)
 
 	h := &handlers.Handler{
-		Store:           tenantStore,
+		Rehearsal:       inUse.Rehearsal(),
 		JWTSecret:       jwtSecret,
 		Producer:        producer,
 		Catalog:         catalogClient,
@@ -114,6 +118,7 @@ func main() {
 		// SEC-648: the Sovereign's own name is no Organization's zone.
 		SovereignFQDN: getEnv("SOVEREIGN_FQDN", ""),
 	}
+	consumerHandler, membersCleanup := h.WorkOn(inUse)
 	// The internal routes judge their caller with the pod's projected token and
 	// the cluster CA (chart: organization.yaml volume kube-api-access). Without
 	// the CA the reviewer is nil and the routes answer 401 to every call.
@@ -126,16 +131,10 @@ func main() {
 	slog.Info("provisioning URL configured", "url", provisioningURL)
 	slog.Info("domain pool configured", "domains", pool)
 
-	// Serve first, so the probes reach /healthz while the service waits for
-	// the Organization stream, then bind both subscribers (start).
-	ln, err := net.Listen("tcp", ":"+port)
-	if err != nil {
-		slog.Error("failed to listen", "port", port, "error", err)
-		os.Exit(1)
-	}
+	// Serve the routes, then bind both subscribers (start).
 	slog.Info("starting tenant service", "port", port)
 	var ready atomic.Bool
-	s, err := start(ln, routes(h, jwtSecret, endedsessions.ForServices(slog.Default()), corsOrigin, &ready), &ready, natsConn, events.DefaultBindWait)
+	s, err := start(gate, routes(h, jwtSecret, endedsessions.ForServices(slog.Default()), corsOrigin, &ready), &ready, natsConn, events.DefaultBindWait)
 	if err != nil {
 		slog.Error("failed to create subscriber", "error", err)
 		os.Exit(1)
@@ -143,7 +142,6 @@ func main() {
 	defer s.prov.Close()
 	defer s.members.Close()
 
-	consumerHandler := &handlers.ConsumerHandler{Store: tenantStore, Producer: producer}
 	go func() {
 		if err := consumerHandler.Start(context.Background(), s.prov); err != nil {
 			slog.Error("provision consumer stopped", "error", err)
@@ -164,7 +162,6 @@ func main() {
 		"nats_enabled", natsConn != nil,
 		"group", "tenant-service")
 
-	membersCleanup := &handlers.MembersCleanupConsumer{Store: tenantStore}
 	go func() {
 		if err := membersCleanup.Start(context.Background(), s.members); err != nil {
 			slog.Error("tenant members-cleanup consumer stopped", "error", err)
@@ -175,11 +172,38 @@ func main() {
 		"nats_enabled", natsConn != nil,
 		"group", "tenant-members-cleanup")
 
-	if err := <-s.served; err != nil {
+	go inUse.SendEvents(context.Background(), natsConn)
+	s.beside(inUse.Rehearsal().Run)
+
+	if err := <-served; err != nil {
 		slog.Error("server error", "error", err)
 		os.Exit(1)
 	}
 }
+
+// organizationsDatabase opens the database that the Organizations move into, nil
+// when the chart gives the service none (chart: organization.yaml volume
+// organizations-db). A part of it is not none: it opens nothing, and the service
+// does not start.
+func organizationsDatabase() func() (*sql.DB, error) {
+	d := store.Database{
+		Host:          os.Getenv("ORGANIZATIONS_DB_HOST"),
+		Port:          getEnv("ORGANIZATIONS_DB_PORT", "5432"),
+		Name:          os.Getenv("ORGANIZATIONS_DB_NAME"),
+		CredentialDir: os.Getenv("ORGANIZATIONS_DB_CREDENTIAL_DIR"),
+	}
+	if d.Host == "" && d.Name == "" && d.CredentialDir == "" {
+		return nil
+	}
+	return d.Open
+}
+
+// redeliverFor is how long the broker offers an event again that this service
+// does not take. An image older than the move of the Organizations refuses
+// their events once the records lie in the tables, and it can return at any
+// time; the events must outlast it (docs/adr/0049, "The move of existing
+// records"). The broker itself keeps an event for 14 days.
+const redeliverFor = 72 * time.Hour
 
 // routes is the service's handler: /healthz, the tenant routes and the
 // Organization routes, in the global middleware chain.
@@ -237,14 +261,17 @@ func routes(h *handlers.Handler, jwtSecret []byte, ended *endedsessions.Record, 
 	)
 }
 
-// startup is what start returns: the server and the two bound subscribers.
+// startup is what start returns: the two bound subscribers.
 type startup struct {
-	server        *http.Server
-	served        <-chan error
 	prov, members *events.MultiSubscriber
 }
 
-// start serves handler on ln at once, then binds the provision-events and
+// beside runs what the service does not wait for: the move of its records is
+// rehearsed once it is ready, and it works on its store whatever becomes of the
+// rehearsal.
+func (*startup) beside(run func(context.Context)) { go run(context.Background()) }
+
+// start gives gate its handler at once, then binds the provision-events and
 // members-cleanup subscribers to the Organization stream, each waiting on w
 // while the stream is briefly unavailable (as after a node restart), and
 // sets ready only once both are bound. Until then /healthz answers 503: the
@@ -253,10 +280,9 @@ type startup struct {
 // restart it (gate check FND-G04). A bind still failing at the bound of w is
 // returned, with the server still serving; the caller exits. main_test.go
 // holds this order.
-func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *events.NATSConn, w events.BindWait) (*startup, error) {
-	served := make(chan error, 1)
-	s := &startup{server: &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}, served: served}
-	go func() { served <- s.server.Serve(ln) }()
+func start(gate *boot.Gate, handler http.Handler, ready *atomic.Bool, natsConn *events.NATSConn, w events.BindWait) (*startup, error) {
+	gate.Handle(handler)
+	s := &startup{}
 
 	// Provision-events consumer drives the tenant state machine when
 	// provisioning publishes provision.completed / .failed / .org_create_failed
@@ -278,6 +304,7 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 			"provision.tenant_failed",
 			"provision.order_ended",
 		},
+		RedeliverFor: redeliverFor,
 	}, w)
 	if err != nil {
 		return s, fmt.Errorf("provision subscriber: %w", err)
@@ -287,9 +314,10 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 	// controller reports the deletion. Separate consumer group so offsets don't contend
 	// with the provision-events subscriber above. See issue #96.
 	s.members, err = events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
-		NATS:       natsConn,
-		Group:      "tenant-members-cleanup",
-		EventTypes: []string{"tenant.deleted"},
+		NATS:         natsConn,
+		Group:        "tenant-members-cleanup",
+		EventTypes:   []string{"tenant.deleted"},
+		RedeliverFor: redeliverFor,
 	}, w)
 	if err != nil {
 		s.prov.Close()

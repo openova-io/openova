@@ -77,7 +77,7 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// UninstallApp handles DELETE /tenant/orgs/{id}/apps/{slug} — removes an app
+// UninstallApp handles DELETE /organizations/{id}/apps/{slug} — removes an app
 // from an existing workspace. If other installed apps depend on this one and
 // the caller hasn't set ?force=true, responds 409 listing the dependents. A
 // change the event bus does not take answers 503 and leaves the state as read.
@@ -128,9 +128,11 @@ func (h *Handler) queueDayTwo(ctx context.Context, newEvent func() (*events.Even
 	if err := h.Producer.Publish(pubCtx, "org.tenant.events", evt); err != nil {
 		return fmt.Errorf("publish %s: %w", evt.Type, err)
 	}
-	if err := h.callProvisioning(ctx, path, authorization, payload); err != nil {
-		slog.Error("day-2: the provisioning HTTP fast path failed; the event carries the change", "error", err, "tenant_id", tenantID, "event", evt.Type)
-	}
+	store.AfterWrite(ctx, h.Producer, func(ctx context.Context) {
+		if err := h.callProvisioning(ctx, path, authorization, payload); err != nil {
+			slog.Error("day-2: the provisioning HTTP fast path failed; the event carries the change", "error", err, "tenant_id", tenantID, "event", evt.Type)
+		}
+	})
 	return nil
 }
 

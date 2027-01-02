@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
+	"time"
 )
 
 // TestIntegrationPaidOrder_OnlyADebitedOrderIsPaid: an order that was opened
@@ -162,4 +164,29 @@ func TestIntegrationHoldsPayment_WhileThePayBackCommits(t *testing.T) {
 	holds("rolled back", true)
 	payBack((*sql.Tx).Commit)
 	holds("committed", false)
+}
+
+// TestIntegrationHoldsPayment_BehindManyNewerOrders: the question is about one
+// Organization, so neither the number of paid orders nor the age of this one
+// changes the answer.
+func TestIntegrationHoldsPayment_BehindManyNewerOrders(t *testing.T) {
+	// integration: real Postgres via BILLING_TEST_PG_URL
+	s, _, cleanup := freshSchema(t)
+	defer cleanup()
+	customer := mkCustomer(t, s, "buyer")
+	holds := func(tenantID string, want bool) {
+		t.Helper()
+		if got, err := s.HoldsPayment(context.Background(), tenantID); err != nil || got != want {
+			t.Errorf("%s: %v, %v; want %v", tenantID, got, err, want)
+		}
+	}
+	holds("org-almost-a-day", false)
+	mkOrderAt(t, s, customer.ID, "org-almost-a-day", "completed", 24*time.Hour-time.Minute)
+	mkOrderAt(t, s, customer.ID, "org-a-day", "completed", 24*time.Hour+time.Minute)
+	for i := range 101 {
+		mkOrderAt(t, s, customer.ID, fmt.Sprint("org-", i), "completed", 0)
+	}
+	holds("org-almost-a-day", true)
+	holds("org-a-day", true)
+	holds("org-nobody", false)
 }

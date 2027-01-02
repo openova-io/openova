@@ -107,7 +107,7 @@
   function toggle() {
     if (!app) return;
     if (comingSoon) return;
-    cart = toggleApp(app.id);
+    cart = toggleApp(app.id, app.name);
   }
 </script>
 

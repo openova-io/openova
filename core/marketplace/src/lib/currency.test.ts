@@ -26,10 +26,17 @@ describe('formatOMR — the order summary label', () => {
   });
 
   it('formatMoney names the currency it is given', () => {
-    expect(formatMoney(4490, 'USD')).toBe('USD 4.490');
-    expect(formatMoney(-4490, 'USD')).toBe('-USD 4.490');
-    expect(formatMoney(4490, 'USD', { signed: true })).toBe('+USD 4.490');
+    expect(formatMoney(4490, 'USD')).toBe('USD 4.49');
+    expect(formatMoney(-4490, 'USD')).toBe('-USD 4.49');
+    expect(formatMoney(4490, 'USD', { signed: true })).toBe('+USD 4.49');
     expect(formatOMR(-4490)).toBe('-OMR 4.490');
+  });
+
+  it('shows the decimals of the currency and rounds no amount to them', () => {
+    expect(formatMoney(13995, 'USD')).toBe('USD 13.995');
+    expect(formatMoney(5000, 'JPY')).toBe('JPY 5');
+    expect(formatMoney(1234567890, 'USD')).toBe('USD 1234567.89');
+    expect(formatMoney(4490, 'not a code')).toBe('not a code 4.490');
   });
 });
 

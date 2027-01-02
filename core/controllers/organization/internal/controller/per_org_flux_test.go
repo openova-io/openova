@@ -9,6 +9,8 @@ package controller
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -130,6 +132,22 @@ func TestReconcilePerOrgFlux_CreatesGitRepositoryAndKustomization(t *testing.T) 
 	// No targetNamespace — the rendered manifests carry their own namespace.
 	if tns, found, _ := unstructured.NestedString(ks.Object, "spec", "targetNamespace"); found && tns != "" {
 		t.Errorf("Kustomization spec.targetNamespace must be unset (manifests declare their own ns), got %q", tns)
+	}
+
+	// The admission rule release-account admits the platform's three releases of
+	// this folder only from the account that applies it: Flux's own in the
+	// namespace of the Kustomization, as long as that names no other.
+	for _, field := range []string{"serviceAccountName", "kubeConfig"} {
+		if v, found, _ := unstructured.NestedFieldNoCopy(ks.Object, "spec", field); found {
+			t.Errorf("Kustomization spec.%s = %v: the releases below ./vcluster come from another account than platformWriter of bp-kyverno-policies", field, v)
+		}
+	}
+	policies, err := os.ReadFile("../../../../../platform/kyverno-policies/chart/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\n    platformWriter: system:serviceaccount:" + ks.GetNamespace() + ":kustomize-controller\n"; !strings.Contains(string(policies), want) {
+		t.Errorf("the chart values of bp-kyverno-policies hold no line %q", want)
 	}
 
 	// No cross-namespace ownerRefs (the Fix #42 trap) on either CR.

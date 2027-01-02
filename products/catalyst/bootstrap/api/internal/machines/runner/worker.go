@@ -538,6 +538,9 @@ func workerSettings(p WorkerPlan, server string) (string, error) {
 	return string(out), err
 }
 
+// workerMounts are the folders of an agent below which volumes are mounted.
+const workerMounts = "/var/lib/kubelet /var/lib/rancher/k3s /run/k3s"
+
 // leaveWorker takes everything of the cluster off the machine and reads that
 // nothing of it is left; the claim goes last, so a run that was broken off is
 // finished by the next.
@@ -552,17 +555,26 @@ func leaveWorker(m rootShell, cfg Config, env Env) taskResult {
 		return *notFit(&runresult.Worker{}, ReasonOtherCluster, "the machine does not belong to this worker; nothing was changed on it")
 	}
 	if t := m.steps([]workerStep{
-		// The killall script of K3s stops the containers and unmounts what it can; it
-		// removes no path that is still mounted. Its exit code is the one of its last
-		// line, about packet filters, so what it did is read by the steps after it.
 		// Disabled, the agent does not mount again after a restart of the machine.
 		{name: "Stop the agent", command: "systemctl disable --now k3s-agent 2>/dev/null || true; " +
-			"if test -x " + workerBinDir + "/k3s-killall.sh; then " + workerBinDir + "/k3s-killall.sh >/dev/null 2>&1 || true; fi; " +
+			"if systemctl is-active k3s-agent >/dev/null 2>&1; then echo \"the agent still runs\" >&2; exit 1; fi"},
+		// The killall script of K3s removes each path that it unmounted, with all that
+		// is then in it. When a later mount lies over an earlier one, at the same path
+		// or above it, that is the volume of the earlier one. /proc/mounts names them
+		// in the order they were made.
+		{name: "See that no volume is mounted over another", command: "test -r /proc/mounts || exit 1; for d in " + workerMounts + "; do " +
+			"test -e $d || continue; p=$(readlink -f $d) && m=$(awk -v p=\"$p/\" 'index($2 \"/\", p) == 1 {" +
+			"for (s in seen) if (index(s \"/\", $2 \"/\") == 1) {print $2; exit} seen[$2]}' /proc/mounts) || exit 1; " +
+			"if test -n \"$m\"; then echo \"a volume is mounted over another one at $m; restart the machine\" >&2; exit 1; fi; done"},
+		// The killall script stops the containers and unmounts what it can; it removes
+		// no path that is still mounted. Its exit code is the one of its last line,
+		// about packet filters, so what it did is read by the steps after it.
+		{name: "Stop the containers", command: "if test -x " + workerBinDir + "/k3s-killall.sh; then " + workerBinDir + "/k3s-killall.sh >/dev/null 2>&1 || true; fi; " +
 			"if systemctl is-active k3s-agent >/dev/null 2>&1; then echo \"the agent still runs\" >&2; exit 1; fi"},
 		// What is still mounted below these folders is a volume, and the uninstaller
 		// removes the kubelet's folder with all that is in it. /proc/mounts has the
 		// path without symbolic links. A restart of the machine ends the mounts.
-		{name: "See that no volume is mounted", command: "test -r /proc/mounts || exit 1; for d in /var/lib/kubelet /var/lib/rancher/k3s /run/k3s; do " +
+		{name: "See that no volume is mounted", command: "test -r /proc/mounts || exit 1; for d in " + workerMounts + "; do " +
 			"test -e $d || continue; p=$(readlink -f $d) && m=$(awk -v p=\"$p/\" 'index($2, p) == 1 {print $2; exit}' /proc/mounts) || exit 1; " +
 			"if test -n \"$m\"; then echo \"a volume is still mounted at $m; restart the machine\" >&2; exit 1; fi; done"},
 		// Cilium mounts the control groups of the machine below its folder, and no

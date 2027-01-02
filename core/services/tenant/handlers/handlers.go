@@ -100,6 +100,8 @@ type Handler struct {
 	// (owner_correction.go). Empty: nothing is proven, and no address changes.
 	JWTSecret []byte
 	Store     records
+	// Rehearsal holds the report that AdminMoveRehearsal shows.
+	Rehearsal RehearsalReporter
 	// InternalReviewer judges the bearer of the internal routes with a
 	// TokenReview (internal_caller.go). A nil reviewer refuses every token.
 	InternalReviewer tokenreview.TokenReviewer
@@ -443,7 +445,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		userID: userID, parentDomain: parentDomain, offered: h.domainOffered,
 	}.judge(named, time.Now())
 	if refusal != "" {
-		respond.Error(w, http.StatusConflict, refusal)
+		h.refuseName(w, r, named, userID, refusal)
 		return
 	}
 	// The name may be held by an Organization that has no row here. The caller's
@@ -713,7 +715,12 @@ func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
 	// the marketplace "returning visitor / cache" redirect path (CheckoutStep
 	// matches an existing Org from getMyOrgs) lands on the same correct
 	// `console.<slug>.<parent_domain>` host as a fresh create.
-	respond.OK(w, withConsoleHost(tenants))
+	views := withConsoleHost(tenants)
+	paid := h.paidOf(r.Context(), unpaidOf(tenants, userID))
+	for i := range views {
+		views[i].PaidNotInstalled = views[i].PaidNotInstalled || paid[views[i].ID]
+	}
+	respond.OK(w, views)
 }
 
 // tenantWithConsoleHost embeds a Tenant and adds the server-authoritative
@@ -727,6 +734,9 @@ type tenantWithConsoleHost struct {
 	ConsoleHost       string `json:"console_host,omitempty"`
 	OwnerEmailProblem string `json:"owner_email_problem,omitempty"`
 	LaunchRun         string `json:"launch_run,omitempty"`
+	// PaidNotInstalled: its order is paid and it is not installed yet. Of an
+	// order whose launch has not arrived only ListOrgs says it, to its owner.
+	PaidNotInstalled bool `json:"paid_not_installed,omitempty"`
 	// Message says when a new Organization starts.
 	Message string `json:"message,omitempty"`
 }
@@ -738,6 +748,7 @@ func newOrgView(t *store.Tenant) tenantWithConsoleHost {
 		ConsoleHost:       deriveTenantConsoleHost(t),
 		OwnerEmailProblem: ownerEmailProblem(t),
 		LaunchRun:         t.LaunchRun,
+		PaidNotInstalled:  waitsForInstallation(t),
 	}
 }
 
@@ -1053,6 +1064,10 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	if err := h.organizations().AddMember(wait, member); err != nil {
 		if waitedInVain(wait, err) {
 			stillChanging(w, id, err)
+			return
+		}
+		if errors.Is(err, store.ErrAlreadyMember) {
+			respond.Error(w, http.StatusConflict, "this person is a member already, with another role")
 			return
 		}
 		storeFailed(w, err, "failed to add member")

@@ -106,3 +106,17 @@ func TestEnvBool(t *testing.T) {
 		os.Unsetenv(key)
 	}
 }
+
+// TestConfigNamesThePlatformsNamespace holds that the controller asks for the
+// records of the platform's API (ADR-0078) where the chart says it runs, and
+// in its own namespace without that.
+func TestConfigNamesThePlatformsNamespace(t *testing.T) {
+	t.Setenv("LEADER_ELECT_NS", "platform-ns")
+	if got := loadConfigFromEnv().PlatformNamespace; got != "platform-ns" {
+		t.Errorf("PlatformNamespace = %q, want the namespace the chart gives", got)
+	}
+	t.Setenv("LEADER_ELECT_NS", "")
+	if got := loadConfigFromEnv().PlatformNamespace; got == "" || got != podNamespace() {
+		t.Errorf("PlatformNamespace = %q, want the Pod's own namespace %q", got, podNamespace())
+	}
+}
