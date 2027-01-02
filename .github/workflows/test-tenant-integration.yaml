@@ -20,6 +20,7 @@ on:
       - '.github/workflows/test-tenant-integration.yaml'
       - 'docs/contracts/C3-event-subjects.yaml'
       - 'docs/contracts/C3-examples/**'
+      - 'docs/contracts/C9-mutating-routes.yaml'
       - 'core/console/src/lib/organization-calls.json'
   workflow_dispatch:
 
