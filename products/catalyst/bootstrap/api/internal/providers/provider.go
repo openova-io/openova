@@ -116,6 +116,10 @@ type ProvisionSpec struct {
 	// (NET-186). The handler sets it for a deployment it creates; an
 	// installed record lacks it, so its var-file never holds the switch.
 	DNSEdgeOnly bool
+	// SharedConsole: the console has no balancer and no address of its own in
+	// a region, it shares the region's primary ones. Reader: an adapter that
+	// adds up what the installation asks the cloud for.
+	SharedConsole bool `json:",omitempty"`
 }
 
 // ObjectStorageSpec is the object-storage part of a ProvisionSpec.
@@ -322,9 +326,14 @@ type WipeResult struct {
 	// KindsRead are the kinds of resources the adapter listed in the account
 	// after its destroy, each list answered. KindsNotRead are the kinds it makes
 	// and did not list then, or whose list failed. The report of a wipe names
-	// both, and a destroy after which nothing was read closes no record.
+	// both, and no record closes while one kind was not read: an adapter lists
+	// every kind it makes, or names it in KindsNotRead.
 	KindsRead    []string
 	KindsNotRead []string
+	// KindsNotOffered are the kinds that the adapter took as empty because the
+	// cloud answered that it does not publish their service. They hold no record
+	// open, and the report names them, so that a wrong address of a list is seen.
+	KindsNotOffered []string
 
 	// WipedAt — wall-clock timestamp the Wipe call returned.
 	WipedAt time.Time
@@ -401,6 +410,25 @@ func (r *LeftoverReport) LeftoverCount() int {
 		n += len(k.Leftovers)
 	}
 	return n
+}
+
+// NoAnswer is the error of an adapter whose far side gave no answer: Text is the
+// one sentence a person reads, on the page and in the events alike, and Cause
+// what the connection said, which is for the log only.
+type NoAnswer struct {
+	Text  string
+	Cause error
+}
+
+func (e *NoAnswer) Error() string { return e.Text }
+func (e *NoAnswer) Unwrap() error { return e.Cause }
+
+// NoAnswerText is the sentence of err, or otherwise when err carries none.
+func NoAnswerText(err error, otherwise string) string {
+	if e, ok := errors.AsType[*NoAnswer](err); ok {
+		return e.Text
+	}
+	return otherwise
 }
 
 // NodeCounter is an OPTIONAL extension: a provider that states which region id

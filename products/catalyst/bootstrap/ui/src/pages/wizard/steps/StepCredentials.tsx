@@ -20,6 +20,7 @@ type ValidationState = 'idle' | 'validating' | 'valid' | 'invalid'
 type FailureKind =
   | 'rejected'      // the cloud refused the credentials (200, valid false)
   | 'signed-out'    // this cloud is tried with a session, and there is none (401)
+  | 'forbidden'     // the person who is signed in may not try this cloud (403)
   | 'invalid-field' // the API names a field that is missing or does not match its pattern (400)
   | 'unreachable'   // the API could not reach the cloud (503)
   | 'network'       // could not reach catalyst-api (CORS, offline, DNS)
@@ -49,15 +50,20 @@ const FAILURE_HINTS: Record<FailureKind, { summary: string; hint: string }> = {
     summary: 'Sign in to validate',
     hint: 'These credentials name the machine to connect to, so only a signed-in person can try them. Sign in, then validate again.',
   },
+  forbidden: {
+    summary: 'Your role may not try this server',
+    hint:
+      'These credentials name the machine to connect to, so only a person who may create an installation can try them. ' +
+      'Sign in as such a person, or ask a sovereign-admin for a higher role, then validate again.',
+  },
   'invalid-field': {
     summary: 'A credential field is missing or malformed',
     hint: 'The provisioning API names the field below. Correct it and validate again.',
   },
   unreachable: {
-    summary: 'Could not reach the cloud',
-    hint:
-      'The catalyst-api could not reach the API of the cloud. ' +
-      'This is usually transient — wait a few seconds and retry.',
+    // The API says what to look at; this hint stands in when it says nothing.
+    summary: 'No answer',
+    hint: 'The cloud or the server of these credentials did not answer. Check that it can be reached, then validate again.',
   },
   network: {
     summary: 'Could not reach the validation service',
@@ -102,7 +108,8 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
   }
 
   function fail(kind: FailureKind, rawMessage?: string, status?: number) {
-    setFailure({ kind, ...FAILURE_HINTS[kind], rawMessage, status })
+    const text = FAILURE_HINTS[kind]
+    setFailure({ kind, ...text, hint: (kind === 'unreachable' && rawMessage) || text.hint, rawMessage, status })
     setState('invalid')
     store.setCredentialValidated(false)
   }
@@ -118,7 +125,8 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
    *   200 + valid=false  → the cloud refused them
    *   400 + field        → a field is missing or does not match its pattern
    *   401                → this pack is tried with a session only
-   *   503                → the cloud is unreachable
+   *   403 + detail       → the role of the person may not try this pack
+   *   503                → no answer; the message says what to look at
    *   anything else      → unhandled
    */
   async function validate() {
@@ -136,9 +144,9 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
       fail('network', String(err))
       return
     }
-    let data: { valid?: boolean; field?: string; message?: string }
+    let data: { valid?: boolean; field?: string; message?: string; detail?: string }
     try {
-      data = (await res.json()) as { valid?: boolean; field?: string; message?: string }
+      data = (await res.json()) as typeof data
     } catch (err) {
       fail('parse', String(err), res.status)
       return
@@ -148,8 +156,8 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
       store.setCredentialValidated(true)
       return
     }
-    const kind: FailureKind = res.status === 401 ? 'signed-out' : res.status === 503 ? 'unreachable' : res.status === 400 ? 'invalid-field' : res.ok ? 'rejected' : 'http'
-    fail(kind, data.field ? `${data.field}: ${data.message ?? ''}` : data.message, res.status)
+    const kind: FailureKind = res.status === 401 ? 'signed-out' : res.status === 403 ? 'forbidden' : res.status === 503 ? 'unreachable' : res.status === 400 ? 'invalid-field' : res.ok ? 'rejected' : 'http'
+    fail(kind, data.field ? `${data.field}: ${data.message ?? ''}` : (data.message ?? data.detail), res.status)
   }
 
   return (
@@ -250,7 +258,7 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
         {failure && state === 'invalid' && (
           <ValidationErrorCard id="credentials-validation-err" failure={failure} onRetry={validate} disabled={missing} />
         )}
-        {failure?.kind === 'signed-out' && (
+        {(failure?.kind === 'signed-out' || failure?.kind === 'forbidden') && (
           <button
             type="button"
             data-testid="credentials-sign-in"
@@ -261,7 +269,7 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
               fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'Inter, sans-serif',
             }}
           >
-            Sign in
+            {failure.kind === 'forbidden' ? 'Sign in as another person' : 'Sign in'}
           </button>
         )}
         {signIn && (
@@ -413,7 +421,7 @@ function ValidationErrorCard({
           <p style={{ margin: '4px 0 0', fontSize: 11, color: 'var(--wiz-text-md)', lineHeight: 1.5 }}>
             {failure.hint}
           </p>
-          {failure.rawMessage && (
+          {failure.rawMessage && failure.rawMessage !== failure.hint && (
             <pre
               style={{
                 margin: '6px 0 0',

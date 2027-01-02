@@ -183,18 +183,20 @@ func (m *mintedIdentity) secrets() (account map[string]string, all []string) {
 	return account, all
 }
 
-// guard refuses an account value, raw, JSON escaped or base64, in the variables
-// or the environment tofu inherits; the error names the key, never the value.
-func (m *mintedIdentity) guard(deployDir string) error {
+// guard refuses an account value, raw, JSON escaped or base64, in the variables,
+// in the keys the run is given or in the environment tofu inherits; the error
+// names the key, never the value.
+func (m *mintedIdentity) guard(deployDir string, given map[string]string) error {
 	if m == nil {
 		return nil
 	}
 	vars, err := os.ReadFile(filepath.Clean(filepath.Join(deployDir, "tofu.auto.tfvars.json")))
 	account, _ := m.secrets()
+	inherited := strings.Join(slices.Concat(os.Environ(), slices.Collect(maps.Values(given))), "\n")
 	for _, key := range slices.Sorted(maps.Keys(account)) {
 		escaped, _ := json.Marshal(account[key])
 		for _, form := range []string{account[key], string(escaped[1 : len(escaped)-1]), base64.StdEncoding.EncodeToString([]byte(account[key]))} {
-			if bytes.Contains(vars, []byte(form)) || strings.Contains(strings.Join(os.Environ(), "\n"), form) {
+			if bytes.Contains(vars, []byte(form)) || strings.Contains(inherited, form) {
 				return fmt.Errorf("cloud identity: the variables of the workdir or the environment of tofu hold the account credential %s in mode minted; the create is refused", key)
 			}
 		}
