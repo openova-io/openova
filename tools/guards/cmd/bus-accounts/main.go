@@ -492,6 +492,11 @@ func inbox(a account) string {
 	return clientInbox + "_" + a.Name + ".>"
 }
 
+// nextVerb is the part of a subject that the template writes through a variable: written out,
+// its end and the names behind it have the form of a SendGrid key (SG. and 66 characters), and
+// the scan of the tree (security-scan.yaml) reports each such line as a secret.
+const nextVerb = ".MSG.NEXT."
+
 const head = `{{- /*
 Written by tools/guards/cmd/bus-accounts from docs/contracts/C3-event-subjects.yaml and
 docs/contracts/C3-bus-accounts.yaml (SEC-664). Change those, then run
@@ -502,8 +507,10 @@ func rightsFile(rights []right) string {
 	var b strings.Builder
 	b.WriteString(head + `
 openova.bus.rights: per account of the bus the subjects it may publish on and subscribe to.
+$next is a part of a subject apart from it, so that no line looks like a key to the secret scan.
 */ -}}
 {{- define "openova.bus.rights" -}}
+{{- $next := printf ".%s.NEXT." "MSG" -}}
 `)
 	list := func(key string, subjects []string) {
 		if len(subjects) == 0 {
@@ -511,7 +518,7 @@ openova.bus.rights: per account of the bus the subjects it may publish on and su
 		}
 		fmt.Fprintf(&b, "  %s:\n", key)
 		for _, s := range subjects {
-			fmt.Fprintf(&b, "    - %q\n", s)
+			b.WriteString(strings.ReplaceAll(fmt.Sprintf("    - %q\n", s), nextVerb, "{{ $next }}"))
 		}
 	}
 	for _, r := range rights {

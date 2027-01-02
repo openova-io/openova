@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -194,6 +195,10 @@ func TestTheTree(t *testing.T) {
 	var acc accounts
 	if err := readYAML(filepath.Join(root, accountsPath), &acc); err != nil {
 		t.Fatal(err)
+	}
+	// The rule sendgrid-api-token of the secret scan (security-scan.yaml): a subject has its form.
+	if found := regexp.MustCompile(`SG\.(?i)[a-z0-9_\-.]{66}`).FindAllString(string(now), -1); len(found) > 0 {
+		t.Errorf("%d lines of %s look like a key to the secret scan, the first: %s", len(found), rightsPath, found[0])
 	}
 	patterns := map[string]bool{}
 	for _, a := range acc.Accounts {
