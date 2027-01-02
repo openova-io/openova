@@ -199,6 +199,10 @@ type teamFixture struct {
 	body         string
 	token        string
 	url          string
+	// refused is an address the record refuses; afterRefusal, when it is set,
+	// is what the record answers from then on.
+	refused      string
+	afterRefusal int
 }
 
 func newTeamFixture(t *testing.T) *teamFixture {
@@ -222,6 +226,14 @@ func newTeamFixture(t *testing.T) *teamFixture {
 			}
 			f.changes = append(f.changes, recordedChange{path, r.Header.Get("Authorization"), change})
 			f.team.steps = append(f.team.steps, "record "+change.Email)
+			if f.refused != "" && change.Email == f.refused {
+				if f.afterRefusal != 0 {
+					f.answer = f.afterRefusal
+				}
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":"access-recorded-elsewhere","detail":"already recorded in another way; nothing was committed"}`))
+				return
+			}
 			w.WriteHeader(f.answer)
 			_, _ = w.Write([]byte(f.body))
 		})
@@ -415,6 +427,146 @@ func TestTeam_InvitingAMemberAgainChangesTheRoleAndNoRowIsAdded(t *testing.T) {
 		t.Fatalf("%d %s", code, body)
 	}
 	f.wantSteps("record viewer@example.test", "role r-viewer admin")
+}
+
+// One person may hold several rows with several addresses. Each takes the role
+// and keeps its address, and the record has the role under every address; a row
+// that kept the old role could give it back to the person. Nobody else changes.
+func TestTeam_ARoleIsSetOnEveryRowOfThePerson(t *testing.T) {
+	twice := func(f *teamFixture, second string) {
+		f.team.rows = append(f.team.rows,
+			store.Member{ID: "r-a", TenantID: "org-a", UserID: "u-two", Email: "A@example.test", Role: orgmembers.RoleAdmin},
+			store.Member{ID: "r-b", TenantID: "org-a", UserID: "u-two", Email: "b@example.test", Role: second},
+			store.Member{ID: "r-open", TenantID: "org-a", Email: "b@example.test", Role: orgmembers.RoleAdmin},
+			store.Member{ID: "r-none", TenantID: "org-a", UserID: "u-two", Role: orgmembers.RoleAdmin},
+			store.Member{ID: "r-refused", TenantID: "org-a", UserID: "u-two", Email: "c@localhost", Role: orgmembers.RoleAdmin},
+			store.Member{ID: "r-other", TenantID: "org-a", UserID: "u-three", Email: "d@example.test", Role: orgmembers.RoleAdmin},
+			store.Member{ID: "r-waits", TenantID: "org-a", Email: "e@example.test", Role: orgmembers.RoleAdmin})
+	}
+	for _, asked := range []string{"a@example.test", "b@example.test"} {
+		t.Run(asked, func(t *testing.T) {
+			f := newTeamFixture(t)
+			twice(f, orgmembers.RoleAdmin)
+			code, body := f.invite(asked, orgmembers.RoleViewer)
+			if code != http.StatusCreated || !strings.Contains(body, asked) {
+				t.Fatalf("%d %s, want 201 with the row of %s", code, body, asked)
+			}
+			got := map[string]string{}
+			for _, m := range f.team.rows[3:] {
+				got[m.ID] = strings.ToLower(m.Email) + " " + m.Role
+			}
+			want := map[string]string{
+				"r-a": "a@example.test viewer", "r-b": "b@example.test viewer", "r-open": "b@example.test viewer",
+				"r-none": " viewer", "r-refused": "c@localhost viewer",
+				"r-other": "d@example.test admin", "r-waits": "e@example.test admin",
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the rows are %v, want %v", got, want)
+			}
+			recorded := map[string]string{}
+			for _, c := range f.changes {
+				recorded[c.Change.Email] = c.Change.Role
+			}
+			if want := map[string]string{"a@example.test": "viewer", "b@example.test": "viewer"}; !reflect.DeepEqual(recorded, want) {
+				t.Errorf("the record took %v, want %v", recorded, want)
+			}
+		})
+	}
+	t.Run("the other row is the owner's", func(t *testing.T) {
+		f := newTeamFixture(t)
+		twice(f, store.RoleOwner)
+		if code, body := f.invite("a@example.test", orgmembers.RoleViewer); code != http.StatusConflict {
+			t.Errorf("%d %s, want 409", code, body)
+		}
+		f.wantSteps()
+	})
+}
+
+// A person with rows under two addresses gets another role, and the record
+// refuses the second address. The administrator is told of a refusal, so the
+// record gives the person no role but the one the Team page shows.
+func TestTeam_ARefusedSecondAddressLeavesNoRoleBehind(t *testing.T) {
+	for _, c := range []struct{ had, asked string }{
+		{orgmembers.RoleViewer, orgmembers.RoleAdmin},
+		{orgmembers.RoleAdmin, orgmembers.RoleViewer},
+	} {
+		t.Run(c.had+" to "+c.asked, func(t *testing.T) {
+			f := newTeamFixture(t)
+			f.team.rows = append(f.team.rows,
+				store.Member{ID: "r-a", TenantID: "org-a", UserID: "u-two", Email: "a@example.test", Role: c.had},
+				store.Member{ID: "r-b", TenantID: "org-a", UserID: "u-two", Email: "b@example.test", Role: c.had})
+			f.refused = "b@example.test"
+			code, body := f.invite("a@example.test", c.asked)
+			recorded := c.had
+			for _, change := range f.changes {
+				if change.Change.Email == "a@example.test" {
+					recorded = change.Change.Role
+				}
+			}
+			page := f.roleOf("org-a", "u-two")
+			if code != http.StatusConflict || page != c.had || recorded != page {
+				t.Errorf("%d %s; the record has %q for the first address, the page %q; want 409 and %q", code, body, recorded, page, c.had)
+			}
+		})
+	}
+}
+
+// The way back gives a developer the Environments again that another role took
+// away; where they cannot be read, nothing is changed.
+func TestTeam_TheWayBackGivesTheEnvironmentsAgain(t *testing.T) {
+	two := func(f *teamFixture) {
+		f.team.rows = append(f.team.rows,
+			store.Member{ID: "r-a", TenantID: "org-a", UserID: "u-two", Email: "a@example.test", Role: orgmembers.RoleMember},
+			store.Member{ID: "r-b", TenantID: "org-a", UserID: "u-two", Email: "b@example.test", Role: orgmembers.RoleMember})
+		f.people = []orgmembers.RecordPerson{{Email: "a@example.test", Environments: []string{"acme-dev"}}, {Email: "b@example.test"}}
+		f.refused = "b@example.test"
+	}
+	f := newTeamFixture(t)
+	two(f)
+	if code, body := f.invite("a@example.test", orgmembers.RoleViewer); code != http.StatusConflict {
+		t.Errorf("%d %s, want 409", code, body)
+	}
+	want := orgmembers.RecordChange{TenantID: "org-a", Email: "a@example.test", Role: orgmembers.RoleMember, Joined: true, Environments: &[]string{"acme-dev"}}
+	if got := f.changes[len(f.changes)-1].Change; len(f.changes) != 3 || !reflect.DeepEqual(got, want) {
+		t.Errorf("%d changes, the last %+v, want %+v", len(f.changes), got, want)
+	}
+
+	f = newTeamFixture(t)
+	two(f)
+	f.listing = http.StatusServiceUnavailable
+	if code, body := f.invite("a@example.test", orgmembers.RoleViewer); code != http.StatusBadGateway || len(f.changes) != 0 {
+		t.Errorf("%d %s with %d changes, want 502 and none", code, body, len(f.changes))
+	}
+}
+
+// An address that was left out of the record is not put into it by the way back.
+func TestTeam_TheWayBackNamesOnlyWhatTheRecordTook(t *testing.T) {
+	f := newTeamFixture(t)
+	for id, email := range []string{"a@example.test", "c@localhost", "b@example.test"} {
+		f.team.rows = append(f.team.rows, store.Member{ID: fmt.Sprintf("r-%d", id), TenantID: "org-a", UserID: "u-two", Email: email, Role: orgmembers.RoleViewer})
+	}
+	f.refused = "b@example.test"
+	if code, body := f.invite("a@example.test", orgmembers.RoleAdmin); code != http.StatusConflict {
+		t.Errorf("%d %s, want 409", code, body)
+	}
+	f.wantSteps("record a@example.test", "record b@example.test", "record a@example.test")
+}
+
+// Where the role before the refusal cannot be put back, the answer is no refusal:
+// it says that the state is not certain.
+func TestTeam_ARoleThatIsNotPutBackIsNotCalledRefused(t *testing.T) {
+	for _, fails := range []int{http.StatusServiceUnavailable, http.StatusConflict} {
+		f := newTeamFixture(t)
+		f.team.rows = append(f.team.rows,
+			store.Member{ID: "r-a", TenantID: "org-a", UserID: "u-two", Email: "a@example.test", Role: orgmembers.RoleViewer},
+			store.Member{ID: "r-b", TenantID: "org-a", UserID: "u-two", Email: "b@example.test", Role: orgmembers.RoleViewer})
+		f.refused, f.afterRefusal = "b@example.test", fails
+		code, body := f.invite("a@example.test", orgmembers.RoleAdmin)
+		if code != http.StatusBadGateway || !strings.Contains(body, "It is not certain that the new role was recorded") {
+			t.Errorf("the way back is answered with %d: %d %s, want 502", fails, code, body)
+		}
+		f.wantSteps("record a@example.test", "record b@example.test", "record a@example.test")
+	}
 }
 
 func TestTeam_WhatTheRecordDoesNotTakeIsNotShownAsDone(t *testing.T) {

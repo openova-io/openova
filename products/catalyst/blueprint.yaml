@@ -20,6 +20,302 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap-kit slot 13
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      catalog:
+        type: object
+        properties:
+          helmRepository:
+            type: object
+            properties:
+              url:
+                type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      consoleGateway:
+        type: object
+        properties:
+          httpsPort:
+            type: integer
+          httpPort:
+            type: integer
+      sso:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          realm:
+            type: string
+          clientId:
+            type: string
+          skipClientUpsert:
+            type: boolean
+      keycloakHostBridge:
+        type: object
+        properties:
+          realmName:
+            type: string
+      orgPostgres:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          externalHost:
+            type:
+            - 'null'
+            - string
+          credentialSecret:
+            type:
+            - 'null'
+            - string
+          cluster:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              instances:
+                type: integer
+      multiRegion:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          sovereignFQDN:
+            type: string
+          sovereignLBIP:
+            type: string
+          sovereignConsoleLBIP:
+            type:
+            - 'null'
+            - string
+          sovereignSelfDeploymentId:
+            type: string
+          cloud:
+            type: object
+            properties:
+              provider:
+                type: string
+              installation:
+                type: string
+          defaultStorageClass:
+            type: string
+          orgDNS:
+            type: string
+          wildcardCertIssuer:
+            type: string
+          sovereignMode:
+            type: string
+          orgPoolDomains:
+            type: string
+          imageRegistry:
+            type: string
+      ingress:
+        type: object
+        properties:
+          gateway:
+            type: object
+            properties:
+              parentRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+          hosts:
+            type: object
+            properties:
+              console:
+                type: object
+                properties:
+                  host:
+                    type: string
+              admin:
+                type: object
+                properties:
+                  host:
+                    type: string
+              marketplace:
+                type: object
+                properties:
+                  host:
+                    type: string
+              api:
+                type: object
+                properties:
+                  host:
+                    type: string
+      parentZones:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            role:
+              type: string
+      orgServices:
+        type: object
+        properties:
+          provisioning:
+            type: object
+            properties:
+              tenantParentDomain:
+                type: string
+          gateway:
+            type: object
+            properties:
+              trustedProxies:
+                type: array
+                items:
+                  type: string
+      wildcardCert:
+        type: object
+        properties:
+          useStaging:
+            type: boolean
+      catalystApi:
+        type: object
+        properties:
+          notification:
+            type: object
+            properties:
+              offerDomain:
+                type: string
+              parentURL:
+                type: string
+              mailMode:
+                type: string
+          modelGateway:
+            type: object
+            properties:
+              offer:
+                type: boolean
+          fireCutoverOnHandover:
+            type: boolean
+          cutoverReleaseAfterHours:
+            type: integer
+          avoidControlPlane:
+            type: boolean
+          resources:
+            type: object
+            properties:
+              requests:
+                type: object
+                properties:
+                  cpu:
+                    type:
+                    - string
+                    - number
+      sovereign:
+        type: object
+        properties:
+          regionsJson:
+            type: string
+          regionId:
+            type: string
+          orgEmail:
+            type: string
+          orgName:
+            type: string
+          controlPlaneIP:
+            type: string
+          gitopsRepoURL:
+            type: string
+          enableHotStandby:
+            type: string
+          primaryRegion:
+            type: string
+          replicaRegion:
+            type: string
+          bcpTopology:
+            type: string
+          configuredRegions:
+            type: array
+            items:
+              type: string
+          qaApplications:
+            type: array
+            items:
+              type: string
+      qaFixtures:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          testSessionEnabled:
+            type: boolean
+          namespace:
+            type: string
+          appName:
+            type: string
+          sovereignRef:
+            type: string
+          organization:
+            type: string
+          continuumName:
+            type: string
+          cnpgPairName:
+            type: string
+          primaryRegion:
+            type: string
+          standbyRegion:
+            type: string
+          cnpgPairPrimaryRegion:
+            type:
+            - 'null'
+            - string
+          cnpgPairReplicaRegion:
+            type: string
+          pdmZone:
+            type: string
+          sovereignFQDN:
+            type: string
+          cnpgPrimaryClusterName:
+            type: string
+          cnpgReplicaClusterName:
+            type: string
+          cnpgPrimaryRegion:
+            type: string
+          cnpgReplicaRegion:
+            type:
+            - 'null'
+            - string
+          cnpgImage:
+            type: string
+          cnpgStorageClass:
+            type:
+            - 'null'
+            - string
+          cnpgStorageSize:
+            type: string
+          kyvernoEnforceMode:
+            type: string
+      agentTokens:
+        type: object
+        properties:
+          callers:
+            type: string
   manifests:
     chart: bp-catalyst-platform
 

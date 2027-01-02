@@ -13,6 +13,15 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      hcloudCcm:
+        type: object
+        properties:
+          hcloudToken:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region

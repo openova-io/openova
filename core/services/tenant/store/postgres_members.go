@@ -28,7 +28,8 @@ func scanMember(from interface{ Scan(...any) error }) (Member, error) {
 //
 // A row without a user id is an open invitation. One more for the same mail
 // address, in any spelling of its letters, changes the open one and adds none;
-// of several open ones, which an older record may have, the oldest. That is
+// of several open ones, which an older record may have, the newest, because its
+// role is the one that counts (InvitationsOf). That is
 // decided while the Organization is held, so two invitations at the same moment
 // leave one.
 func (s *Tables) AddMember(ctx context.Context, m *Member) error {
@@ -89,10 +90,10 @@ func (tx *transaction) addMember(ctx context.Context, m *Member) error {
 	return err
 }
 
-// member is the oldest member row that fulfils the condition, nil for none.
+// member is the newest member row that fulfils the condition, nil for none.
 func (tx *transaction) member(ctx context.Context, condition string, args ...any) (*Member, error) {
 	m, err := scanMember(tx.tx.QueryRowContext(ctx, `SELECT `+memberColumns+` FROM organization_members WHERE `+condition+
-		` ORDER BY joined_at, id LIMIT 1`, args...))
+		` ORDER BY joined_at DESC, id DESC LIMIT 1`, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -133,7 +134,7 @@ func (s *Tables) InvitationsOf(ctx context.Context, email string) ([]Member, err
 		return nil, nil
 	}
 	members, err := list(ctx, s, scanMember,
-		`SELECT `+memberColumns+` FROM organization_members WHERE user_id = '' AND email = $1 ORDER BY joined_at, id`, email)
+		`SELECT `+memberColumns+` FROM organization_members WHERE user_id = '' AND email = $1 ORDER BY joined_at DESC, id DESC`, email)
 	if err != nil {
 		return nil, fmt.Errorf("store: list invitations: %w", err)
 	}

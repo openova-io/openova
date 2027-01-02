@@ -1,0 +1,11 @@
+{
+  "holds": "Every Blueprint says which settings it offers: a schema for each, no object open or closed by silence, and a reason for each object that takes names of the installer's choice",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "blueprint-settings"
+      ]
+    }
+  ]
+}

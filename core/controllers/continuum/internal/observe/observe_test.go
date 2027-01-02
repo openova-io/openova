@@ -3,6 +3,7 @@ package observe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,10 +11,12 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/core/controllers/continuum/internal/transition"
 	"github.com/openova-io/openova/core/controllers/pkg/serving"
@@ -70,6 +73,37 @@ func TestObserve_ReadsNativeStatusVerbatim(t *testing.T) {
 	missing := o.Observe(context.Background(), []Target{{Namespace: "acme", App: "nope"}})["acme/nope"]
 	if missing.Observed || missing.ReleaseReady {
 		t.Fatalf("absent HelmRelease must not read as Ready: %+v", missing)
+	}
+}
+
+// A read that failed is not "there is none": no other region is promoted on it.
+func TestObserve_ADatabaseThatCouldNotBeReadIsNotAbsent(t *testing.T) {
+	refused := errors.New("the server is currently unable to handle the request")
+	gone := apierrors.NewNotFound(schema.GroupResource{Resource: "any"}, "wp")
+	byName := Target{Namespace: "acme", App: "wp", Stateful: true, HelmRelease: "acme/wp"}
+	byLabel := Target{Namespace: "acme", App: "wp", Stateful: true}
+	for _, tc := range []struct {
+		resource string
+		target   Target
+		err      error
+		unread   bool
+	}{
+		{"clusters", byLabel, refused, true},
+		{"clusters", byLabel, gone, false},
+		{"helmreleases", byLabel, refused, true},
+		{"helmreleases", byName, refused, true},
+		{"helmreleases", byName, gone, false},
+	} {
+		o := newObserver()
+		o.Dyn.(*dynfake.FakeDynamicClient).PrependReactor("*", tc.resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, tc.err
+		})
+		if got := o.Observe(context.Background(), []Target{tc.target})["acme/wp"].DB; got.Found || got.Unread != tc.unread {
+			t.Errorf("%s of %+v: %v: %+v", tc.resource, tc.target, tc.err, got)
+		}
+	}
+	if got := newObserver().Observe(context.Background(), []Target{byLabel})["acme/wp"].DB; !got.Found || got.Unread {
+		t.Errorf("read: %+v", got)
 	}
 }
 

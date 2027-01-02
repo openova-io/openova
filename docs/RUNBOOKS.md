@@ -2108,7 +2108,7 @@ Alert `EventOutboxStandsStill`. An event that a service wrote with its own chang
    P=$(kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}')
    kubectl -n <namespace> exec $P -c postgres -- psql -d <database> -c "select id, subject, created_at, attempts, last_error from event_outbox where published_at is null order by created_at, id limit 5"
    ```
-2. `attempts` stays 0: the relay does not run. Look at the pods of the service that owns the database (billing for `org_billing`) and at their log.
+2. `attempts` stays 0: the relay does not run. Look at the pods of the service that owns the database (billing for `org_billing`, the Organization service for `org_organizations`) and at their log.
 3. `attempts` grows: `last_error` is the event bus's own answer. No responders or a timeout: repair the bus or the path to it. A refusal of the subject: the stream does not carry it, or the service may not publish it.
 4. Never delete the row and never set `published_at` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign.
 5. The proof: the query of step 1 returns no row, and the alert ends by itself.
@@ -2456,7 +2456,7 @@ Whether the free quota is enough depends on the size of the installation. The cr
 
 ### 2.49 Will the move of the Organizations succeed
 
-A later release moves the records of the Organizations and of their members from the document store into a PostgreSQL database of their own ([decision record 0049](adr/0049-organization-records-change-in-one-postgresql-transaction.md)). This release rehearses it: after each start, once it is ready, the Organization service copies every record into that database, compares each copy with its document, and takes all of it back in the same transaction. No record changes, no store is switched, and the service does not wait for it. A rehearsal ends after ten minutes at the latest. Which store the service works on is not the rehearsal's affair: see "Which store holds the Organizations" below.
+The records of the Organizations and of their members move from the document store into a PostgreSQL database of their own ([decision record 0049](adr/0049-organization-records-change-in-one-postgresql-transaction.md)). A sovereign-admin turns that on (2.50). Until then the service rehearses it: after each start, once it is ready, the Organization service copies every record into that database, compares each copy with its document, and takes all of it back in the same transaction. No record changes, no store is switched, and the service does not wait for it. A rehearsal ends after ten minutes at the latest. Which store the service works on is not the rehearsal's affair: see "Which store holds the Organizations" below.
 
 1. Read the result in the log of the service: one line for each finding, and the end as the last line.
    ```
@@ -2468,17 +2468,17 @@ A later release moves the records of the Organizations and of their members from
    | `result` | It means | Do |
    |---|---|---|
    | `would_succeed` | every record was copied and found again as it was | nothing; `duration_seconds` is about how long the move will take |
-   | `would_fail` | at least one finding has `stops_the_move: true`, or the tables hold records that no move put there | step 3, before the release that moves |
+   | `would_fail` | at least one finding has `stops_the_move: true`, or the tables hold records that no move put there | step 3, before the move is turned on |
    | `not_finished` | the database or the documents did not answer, another rehearsal was under way, or the time was over; it says nothing about the move | mend what `reason` names, then step 5 |
    | `not_run` | the service has no database to rehearse in, or the marker says the move was made | see step 4 for the first. For the second nothing, unless `store_in_use` is still `documents`: then step 5 |
    | `running` | it has not ended | read again |
 
    `store_in_use` is the store this process chose at its start. `store_marked` is what the marker in the new database says: `documents` until the move was made, and empty when it could not be read.
-3. `findings` names each kind with its full `count` and the first 100 records by their ids. For each table, `read` is `copied` + `left_out` + `failed`.
+3. `findings` names each kind with its full `count` and the first 100 records by their ids. For each table, `read` is `copied` + `left_out` + `merged` + `failed`.
 
    | `kind` | Stops the move | It means |
    |---|---|---|
-   | `second_row_of_a_person` | yes | a person is a member of one Organization twice. `id` is the row that does not fit, `other_id` the one that was copied. Nothing chooses between them for you: compare their roles |
+   | `second_row_of_a_person` | no | a person is a member of one Organization twice. The move keeps one row, the owner's, otherwise the newest, because the last act of an administrator counts, and counts the other under `merged`. `id` is the row that came second, `other_id` the one that was there first. If that row's role is not the one meant, set the role on the Team page before the move: it is then set on every row of the person |
    | `refused` | yes | the tables do not take the record as it is; `fields` names what is wrong with it, where that is known |
    | `organization_not_copied` | yes | a member of an Organization that is itself among the findings; settle that one |
    | `different`, `lost`, `rows_too_many` | yes | the copy is not the document. This is a fault of the program or of the database, not of the record: report it with the ids |
@@ -2490,17 +2490,50 @@ A later release moves the records of the Organizations and of their members from
 5. To rehearse again, restart the service: `kubectl -n org-services rollout restart deploy/organizations`.
 6. Each rehearsal writes the records into the database's log before it takes them back, so they pass through its archive too. They stay there as long as the archive keeps its log.
 
-**Which store holds the Organizations.** The marker of a finished move, the one row of the table `organizations_moved` in the new database, says it. The service reads it once, at each start, before it serves: with the marker it works on PostgreSQL, without it on the documents. Nothing in this release writes the marker, so an installation stays on the documents. Its log says `the store of the organizations is chosen`, with `store_in_use`. A marker that appears while the service runs is taken at the next start.
+**Which store holds the Organizations.** The marker of a finished move, the one row of the table `organizations_moved` in the new database, says it. The service reads it once, at each start, before it serves: with the marker it works on PostgreSQL, without it on the documents. Only the move writes the marker (2.50), so without it an installation stays on the documents. Its log says `the store of the organizations is chosen`, with `store_in_use`. A process that began on the documents before the move is refused its next write; it then ends, and its next start works on PostgreSQL.
 
 The service never guesses. Where it has a connection to the new database, it does not start before that database has said which store is true. It asks again with a growing pause for ten minutes in all, not Ready and without a restart, then ends with `the service does not start`, and the pod begins again. The sentence names the cause:
 
 | The log says | Do |
 |---|---|
 | no connection, no answer, or no login | bring the database of step 4 back; the service then starts by itself |
-| `a move of the organizations is under way` | wait for its end |
+| `a move of the organizations is under way` | wait for its end, ten minutes at most |
 | `is not in the form this release knows` | a later release made this marker. Go back to that release. Never change or delete the table |
 | `the tables are not there` | the marker is there and the records are not. Restore the database; never delete the marker to get the service up, because the documents are an old state from the move on |
 | `is configured in part only` | the environment of the Deployment is not as the chart renders it: reconcile the release |
+
+### 2.50 Moving the Organizations into their own database
+
+The value `orgPostgres.moveOrganizations: true` of the platform chart makes the move at the next start of the Organization service, in its init container `move-organizations`, before the service serves. It is off unless you set it. **There is no way back to the documents**: from the move on they are an old state, a fault is repaired forward, and turning the value off again undoes nothing.
+
+Before you turn it on, all of this is true:
+
+1. The installation has run the release that knows both stores, the one with the rehearsal, before this upgrade. The kit rolls a failed upgrade back by itself, and it must lead to an image that reads the marker. An older image shows the state at the move and is refused every change.
+2. The rehearsal (2.49) says `would_succeed` on this installation, and its `duration_seconds` is far below ten minutes, the limit of the move.
+3. A backup of the database cluster that holds both stores was restored once into a new cluster, and the service started on it and found no difference.
+4. A fresh backup was completed after the last upgrade and before the move. It is there against damage; restoring it gives up every change since.
+
+Nobody can change an Organization while the move runs: a change is refused with the sentence `are being moved`, and nothing of it is written. The storefront's Organization pages do not answer until the service serves again: about the duration of the rehearsal.
+
+Read the result in the log of the init container:
+```
+kubectl -n org-services logs deploy/organizations -c move-organizations --tail=-1
+```
+
+| The log says | It means | Do |
+|---|---|---|
+| `the move of the organizations` with `result` `moved` | PostgreSQL is the store | look for `store_in_use` `tables` in the log of the service |
+| `result` `not_moved`, then `was taken back whole` | nothing changed, the service runs on the documents; `reason` and `findings` say why, as in 2.49 | settle it, then restart the service: each start tries again |
+| `are closed and the move has not come to its end` | it stopped between its two commits. Neither store takes changes, and no record is lost | nothing: the next start goes on and ends it, also with the value off. If it stays, `reason` names what stands in the way |
+| `no longer gives the service its connection` | the Organizations have moved, and the connection to their database was taken out of the chart's values | give it back: `orgPostgres.cluster.enabled: true`, or `orgPostgres.externalHost` on a shared instance in the namespace `orgPostgres.sharedNamespace` |
+| `the database that this installation names does not hold them` | the move has ended, and the database in the values has no marker of it: it is another one, or it was made again empty. The service does not start, and nothing was copied | name the right database: `orgPostgres.organizationsDatabase`, and the instance under `orgPostgres`. If the values are right, its content is lost: restore it from its backup |
+| `gave no answer that can be used`, `does not answer` | a database is not there, or the marker has an unknown form. The start waited ten minutes, or ended at once at such a marker; the Pod begins again | as in 2.49, "Which store holds the Organizations" |
+
+**After the move.** The two old tables refuse every write, of every release, with a sentence that says so. The CronJob `organizations-erase-old-documents` erases every hour the old documents of Organizations that were deleted and of members who were removed, and is the one writer that the refusal lets through. The rest of the old documents goes one release later. The events of the Organizations now leave through the outbox of their database: 2.41 is its alert.
+
+**A restored backup.** A backup holds both databases at one moment, so it also holds the truth about the store. One from before the move brings back the documents as the store and no marker; one from after it brings back marker, tables and refusal. Restore the cluster whole.
+
+**One of the two databases alone.** The old tables keep a sign that the move has ended, and a backup carries it. With the sign there, a start that finds the database of the Organizations without its marker, empty or another one, ends with the sentence in the table, with the value on or off. It never copies the old documents again, because they miss every change since the move. So carry the Organizations over to another instance first, with their marker (the table `organizations_moved`), and change the values afterwards. Old documents that were restored alone get the refusal and the sign back at the next start.
 
 ### 2.54 An invitation to an Organization
 
@@ -2658,6 +2691,15 @@ spec:
 The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
 
 The form shows what a customer sets, and nothing else. Give each such setting a `title`, a `default` equal to the chart's value and its limits; the form writes the limits of a number under the field, and a `pattern` needs a `description` that says in words what it allows, because the refusal of the order repeats it. A setting that the platform fills carries `x-catalyst-ui-hint: hidden`: the form leaves it out, and the API still checks it. The API refuses a value beyond a limit with a sentence made of the title, the limit and the value (`core/controllers/pkg/validate`), so the form is a help and never the boundary.
+
+The schema names every setting an installer may use. A setting it does not name is refused by its name, in the console and over Git alike, and a Blueprint without a schema offers none. An object that takes names of the installer's own choice, such as labels, says so and says why; the guard `blueprint-settings` is red for an object that leaves the question open:
+
+```yaml
+podLabels:
+  type: object
+  additionalProperties: {type: string}
+  x-catalyst-open-keys: "labels are the installer's own"
+```
 
 An agent whose token is limited to a project (`docs/contracts/model-contract.md` section 2.4) sets the number of instances: an integer that this schema declares under `properties` with the name `replicas` or `instances`. Any other parameter, of whatever type, opens to it with the extension key on that very property:
 
@@ -3729,6 +3771,27 @@ First read the condition's message: it names the step and what it waits for. To 
 
 **A region is lost during the upgrade.** A surviving region that still runs the earlier version does not promote a group that carries the mark, also when the policy allows it. Upgrade Continuum in the surviving region: it then reads the lease branch and acts by the group's policy. Do not delete the mark for this while any region runs the newer version.
 
+**A lost region answers again while the group moves away from it.** Nothing is to be done by hand. An Application whose database is not promoted yet moves on as in a planned move: Continuum demotes the database in the returned region and promotes the new one with that demotion's token. `status.transition.lossMode` is then false. The step waits until Flux in the returned region has applied the region file; the condition's message says "answers again" and names the region. If it waits longer than the phase timeout, read that region's Flux first.
+
+A region counts as lost only when it has been silent for the whole of `regionLossSeconds` without a break, measured again at each promotion. One missed answer after its return is no loss, and a region that answers once and falls silent again is waited for from the start. When Continuum itself restarts during such a move, it counts from its own start: the next promotion without a token comes at most `regionLossSeconds` later. That is on purpose. Waiting costs time; a promotion too early costs what the other region has written.
+
+Some messages of a move are about a region that answers. None of them needs a commit by hand; where Continuum waits, a commit would not be applied there either.
+
+- *"region ... has not applied primary=..."* Flux in that region is late or stands still. Continuum changes the primary in a region's file again only after the change before has arrived there. Read Flux in that region.
+- *"does not show whether it runs as a primary"* or *"does not show whether it promoted"*. The region's database cluster reports no instance, or could not be read. Nobody is promoted on that. Bring its Pods back, or read why the region's API refuses the read. If the region falls silent instead, it is judged by `regionLossSeconds` as above.
+- *"answers again and is demoted in ..."* the other region was given the right to go on alone and did not use it. Continuum waits until `regionLossSeconds` have passed since then, gives the right back and demotes the last writer.
+- *"promote with the token of the newest demotion"* is a commit, no wait: the last writer was demoted once more after the new primary was named, and Continuum replaced the token by itself.
+- *"its demotion token is outdated: follow that region again ..."* is a commit, no wait: as above, but that last demotion ended without a token. Continuum takes the name back and demotes the last writer once more.
+
+Three limits remain, and in each of them writes of the returned region can be lost:
+
+1. *The promotion is already committed.* A promotion committed while the region was lost stands, also when the region answers before Flux has applied that commit. The database in the returned region becomes a replica, and writes that region had not sent before the loss are not in the new primary.
+2. *The returned region accepts writes until its own Flux applies its region file.* Nothing stops its old primary before that. What users write there in that time is lost for each Application whose database was already promoted in the other region. For an Application that was not promoted yet nothing is lost: its database is demoted first, and the new primary waits for its last write.
+
+3. *The write of the promotion was already sent.* Continuum asks a silent region once more right before it writes a promotion, with a token or without one, and writes nothing when it answers. A request that has left Continuum cannot be called back: where the Git server completes it late, and the region answers meanwhile, the promotion stands as in the first limit.
+
+To keep the time of the second limit short, read Flux in the returned region first: `flux get kustomizations -A` there shows whether it has applied the newest commit.
+
 **Blocked, "region files disagree on the primary".** Continuum promotes nothing, because the files do not say where the writer is; the message names the recorded move that does not explain them. One cause is a lease branch put back to an older state. What ends it is one commit that names the right region. The wrong region is promoted without a demotion token, and writes are lost, so read the databases first, not the files and not the console.
 
 *Read.* In every region of the placement, with that region's own access, for the database of each Application of the group:
@@ -3756,7 +3819,7 @@ A database is the running primary when `status.instancesReportedState.<pod>.isPr
 
 If the group is `TransitionFailed` after case 1 and the message still speaks of the recorded move, Continuum could not read the running primary at that moment. Read the databases again. When the named region is still the only one that runs a primary, delete the group's lease file `continuum/transitions/<group>.yaml` on the branch that holds it: `continuum-leases`, or `main` when the file there names no `moved-to-continuum-leases`. Never delete it while the region files disagree.
 
-**Do not leave the upgrade half done.** While one region still runs the earlier version and the lease on `main` is not yet marked, that region follows an outdated record as it always did, and the protection above does not hold. Upgrade Continuum in every region of the Sovereign in one go, and start no move of a Primary in between.
+**Do not leave the upgrade half done.** While one region still runs the earlier version and the lease on `main` is not yet marked, that region follows an outdated record as it always did, and the protection above does not hold. Upgrade Continuum in every region of the Sovereign in one go, and start no move of a Primary in between. The same holds for each later version: no planned move during a rolling upgrade of the controller. An earlier and a newer Continuum that act in turns on one move follow different rules for its tokens, and the earlier one does not keep what the newer one recorded about the last writer.
 
 Required pattern: lease-based failover with cloud-witness. DMZ data plane over public IPs with WireGuard encryption (never RFC1918 tunnels depending on cloud-provider VPC peering).
 

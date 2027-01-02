@@ -14,6 +14,23 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      flux2:
+        type: object
+        properties:
+          kustomizeController:
+            type: object
+            properties:
+              container:
+                type: object
+                properties:
+                  additionalArgs:
+                    type: array
+                    items:
+                      type: string
   manifests:
     chart: bp-flux
   topology:

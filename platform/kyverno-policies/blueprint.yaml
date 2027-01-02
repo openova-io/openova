@@ -24,6 +24,22 @@ spec:
           roles:
             A: singleton
             B: singleton
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      compliancePolicies:
+        type: object
+        properties:
+          sovereignConsume:
+            type: string
+      imageVerification:
+        type: object
+        properties:
+          localRegistryHost:
+            type: string
+          registryPullSecret:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region

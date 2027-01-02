@@ -31,16 +31,24 @@ func blueprint(name string, configSchema map[string]interface{}) *unstructured.U
 	return bp
 }
 
-// replicasAtMost is a configSchema that allows spec.parameters.replicas up to max.
+// replicasAtMost is a configSchema of the sample's settings that allows
+// spec.parameters.replicas up to max.
 func replicasAtMost(max int) map[string]interface{} {
 	return map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+		"domain": map[string]interface{}{}, "adminEmail": map[string]interface{}{},
+		"postgres": map[string]interface{}{"additionalProperties": true},
+		"context":  map[string]interface{}{"additionalProperties": true},
 		"replicas": map[string]interface{}{"type": "integer", "maximum": int64(max)}}}
 }
 
-// newAppTest is newTest with Blueprint bp-wordpress of configSchema in the cache.
+// newAppTest is newTest with Blueprint bp-wordpress of configSchema in the
+// cache; without one the Blueprint takes every setting.
 func newAppTest(t *testing.T, configSchema map[string]interface{}) (*flux, *fakeCache, Deps) {
 	t.Helper()
 	f, c, d := newTest(t)
+	if configSchema == nil {
+		configSchema = map[string]interface{}{"type": "object", "additionalProperties": true}
+	}
 	c.set(blueprint("bp-wordpress", configSchema))
 	return f, c, d
 }

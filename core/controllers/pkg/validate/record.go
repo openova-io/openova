@@ -85,8 +85,8 @@ func BlueprintDigest(blueprint string) string {
 // written: those under a name the Blueprint's schema does not give. What
 // neither the schema nor PlatformParameters names is refused by Unnamed and is
 // among them too.
-func PlatformLeaves(blueprint string, configSchema map[string]interface{}, visibility string, parameters interface{}) []Leaf {
-	unnamed := Unnamed(configSchema, visibility, parameters)
+func PlatformLeaves(blueprint string, configSchema map[string]interface{}, parameters interface{}) []Leaf {
+	unnamed := Unnamed(configSchema, parameters)
 	if len(unnamed) == 0 {
 		return nil
 	}

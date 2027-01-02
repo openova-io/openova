@@ -47,7 +47,6 @@ func (s *gapRun) ticks(w *world, g Group, p Policy, n int) {
 		s.gaps, s.promotions, _ = NextGaps(s.gaps, s.promotions, g, s.rec, v, res.Commit)
 		if res.Commit != nil {
 			if s.lose != 1 {
-				w.lossMove = s.rec != nil && s.rec.LossMode
 				w.commit(*res.Commit)
 			}
 			s.lose = max(s.lose-1, 0)

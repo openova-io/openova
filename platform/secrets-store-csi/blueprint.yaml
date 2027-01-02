@@ -16,7 +16,17 @@ spec:
     contact: platform@openova.io
   configSchema:
     type: object
-    properties: {}
+    properties: 
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
   placementSchema:
     modes: [single-region, active-active]
     default: active-active           # a node DaemonSet on every region

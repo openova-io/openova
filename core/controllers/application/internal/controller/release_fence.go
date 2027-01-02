@@ -10,6 +10,7 @@ import (
 
 	topo "github.com/openova-io/openova/core/controllers/application/internal/render"
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
+	"github.com/openova-io/openova/core/controllers/pkg/validate"
 )
 
 // withReleaseFences adds the release fence (render.ReleaseFence) of every
@@ -168,7 +169,7 @@ func (r *Reconciler) addBoundInstance(ctx context.Context, namespace, name strin
 			}
 		}
 		params, _, _ := unstructured.NestedMap(target.Object, "spec", "parameters")
-		values = mergeMaps(values, params)
+		values = validate.Merge(values, params)
 	}
 	for release := range releases {
 		names[release] = true

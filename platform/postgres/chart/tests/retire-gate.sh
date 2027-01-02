@@ -347,7 +347,9 @@ orgvalues() {
 ORG_WANT='org-services deployments auth org-database-secret org_app
 org-services deployments billing org-database-secret org_app
 org-services cronjobs billing-erase-ended org-database-secret org_app
-org-services deployments ferretdb org-database-secret org_app'
+org-services deployments ferretdb org-database-secret org_app
+org-services deployments organizations org-database-secret org_app
+org-services cronjobs organizations-erase-old-documents org-database-secret org_app'
 HOST=shared-pg-c-rw.shared-data.svc.cluster.local
 cp "$tmp/consumers" "$tmp/default.consumers"
 while read -r label own host want; do
@@ -369,7 +371,7 @@ orgvalues false "$HOST" > "$tmp/org.yaml"
 render "$tmp/org.out" shared-pg-retire -f "$tmp/org.yaml" || fail "the gate does not render with the Organization services on the shared instance"
 K=ConfigMap N="$G0" yq e -N 'select(.kind == strenv(K) and .metadata.name == strenv(N)) | .data.consumers' "$tmp/org.out" > "$tmp/consumers"
 cp "$tmp/consumers" "$tmp/org.consumers"
-for w in auth billing ferretdb; do
+for w in auth billing ferretdb organizations; do
   grep -q "^org-services deployments $w " "$tmp/consumers" || { fail "the gate has no line for org-services/$w: its rows judge nothing"; continue; }
   # As the chart renders it: the owner's Secret in two variables, no login named.
   row "$w on the shared instance as the owner" 1 "the pod template of deployments org-services/$w does not name its static login org_app" \
@@ -378,8 +380,8 @@ for w in auth billing ferretdb; do
     edit "$tmp/fix/org-services.deployments.$w.json" '.spec.template.spec.containers[0].env += [{name: "PG_PASSWORD", valueFrom: {secretKeyRef: {name: "org-database-secret", key: "password"}}}]'
 done
 r="$(doc "$tmp/org.out" Role org-services "$G0" .rules)"
-w='[{"apiGroups":["apps"],"resourceNames":["auth","billing","ferretdb"],"resources":["deployments"],"verbs":["get"]},{"apiGroups":["batch"],"resourceNames":["billing-erase-ended"],"resources":["cronjobs"],"verbs":["get"]}]'
-[ "$r" = "$w" ] && pass "Role org-services/$G0 gets the three Deployments and the CronJob alone" || fail "Role org-services/$G0 rules are $r, not $w"
+w='[{"apiGroups":["apps"],"resourceNames":["auth","billing","ferretdb","organizations"],"resources":["deployments"],"verbs":["get"]},{"apiGroups":["batch"],"resourceNames":["billing-erase-ended","organizations-erase-old-documents"],"resources":["cronjobs"],"verbs":["get"]}]'
+[ "$r" = "$w" ] && pass "Role org-services/$G0 gets the four Deployments and the two CronJobs alone" || fail "Role org-services/$G0 rules are $r, not $w"
 E="$tmp/fix/org-services.cronjobs.billing-erase-ended.json"
 if grep -q "^org-services cronjobs billing-erase-ended " "$tmp/consumers"; then
   row "every user on its static role, the CronJob among them" 0 "every consumer runs on its static role" nothing

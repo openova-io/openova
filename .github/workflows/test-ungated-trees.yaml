@@ -561,6 +561,19 @@ jobs:
           go-version-file: tests/record-overlap/go.mod
           cache: false
 
+      # One test restores a backup of the database. The machine may already have
+      # the tools; the package list is asked only when it does not.
+      - name: The backup tools of PostgreSQL
+        run: |
+          if ! command -v pg_dump >/dev/null || ! command -v pg_restore >/dev/null; then
+            for i in 1 2 3; do
+              timeout 300 bash -c 'sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client >/dev/null' && break
+              sleep $((i * 15))
+            done
+          fi
+          pg_dump --version
+          pg_restore --version
+
       # No test may be skipped, as in the ops-records job below: a skip means
       # that the database did not reach the tests.
       - name: go test

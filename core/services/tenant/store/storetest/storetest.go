@@ -66,6 +66,7 @@ func Run(t *testing.T, open func(t *testing.T) Subject) {
 		{"an event about an application", anAppEvent},
 		{"members", members},
 		{"invitations", invitations},
+		{"the order of the rows", theOrderOfTheRows},
 		{"the team of an Organization that ends", theTeamEnds},
 		{"the team is held", theTeamIsHeld},
 		{"a launch", aLaunch},
@@ -674,6 +675,51 @@ func invitations(t *testing.T, s Subject) {
 	role, err = s.GetMemberRole(t.Context(), two.ID, "user-2")
 	must(t, err)
 	is(t, "the role from a withdrawn invitation", role, "")
+}
+
+// theOrderOfTheRows: where the first row decides something for a person, both
+// stores say which one is the first, however the rows were written.
+func theOrderOfTheRows(t *testing.T, s Subject) {
+	var organizations []string
+	for i := range 6 {
+		o := &store.Tenant{Slug: fmt.Sprintf("same-%d", i), Name: "The same name", OwnerID: owner, Status: active}
+		must(t, s.CreateOwned(t.Context(), o))
+		organizations = append(organizations, o.ID)
+	}
+	slices.Sort(organizations)
+	all, err := s.ListTenantsByOwner(t.Context(), owner)
+	must(t, err)
+	var got []string
+	for _, o := range all {
+		got = append(got, o.ID)
+	}
+	same(t, "the Organizations of one name", got, organizations)
+
+	// Written in neither order, and two are of one moment.
+	at := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	add := func(organization, email, id string, hour int) {
+		must(t, s.AddMember(t.Context(), &store.Member{ID: id, TenantID: organization, Email: email, Role: "member",
+			JoinedAt: at.Add(time.Duration(hour) * time.Hour)}))
+	}
+	ids := func(rows []store.Member, err error) (ids []string) {
+		must(t, err)
+		for _, m := range rows {
+			if m.UserID == "" {
+				ids = append(ids, m.ID)
+			}
+		}
+		return ids
+	}
+	for i, row := range []struct {
+		id   string
+		hour int
+	}{{"row-3", 2}, {"row-1", 1}, {"row-4", 3}, {"row-2", 1}} {
+		add(organizations[i], invitedAddress, row.id, row.hour)
+		add(organizations[5], row.id+"@example.com", "team-"+row.id, row.hour)
+	}
+	same(t, "the invitations of an address", ids(s.InvitationsOf(t.Context(), invitedAddress)), []string{"row-4", "row-3", "row-2", "row-1"})
+	same(t, "the rows of an Organization", ids(s.ListMembers(t.Context(), organizations[5])),
+		[]string{"team-row-1", "team-row-2", "team-row-3", "team-row-4"})
 }
 
 // theTeamEnds: an invitation and a team row never outlive their Organization,
