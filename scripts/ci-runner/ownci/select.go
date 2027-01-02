@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -54,7 +56,7 @@ type selection struct {
 	Decision   string // run or skip
 	File       string // file name under .github/workflows
 	JobID      string // "-" for a workflow that does not run
-	Mode       string // light (a job container), host (the machine itself), none
+	Mode       string // light (a job container), host (the machine itself), none, refused (refuse)
 	Name       string // the job's name as written (it may hold ${{ matrix.* }}); the id when it has none
 	MatrixKeys string // the matrix keys in the order the file declares them, comma separated
 	Needs      string // the jobs it needs, comma separated
@@ -105,17 +107,46 @@ func runSelect(args []string) error {
 	if err != nil {
 		return err
 	}
-	w := bufio.NewWriter(os.Stdout)
-	defer func() { _ = w.Flush() }()
+	return writeSelection(os.Stdout, sels, *all)
+}
+
+// writeSelection prints the list of checks. A list that was not written whole is an error: the round
+// takes its checks from it, and a check that is missing there is one nobody waits for. The whole list
+// (all) ends with a line that counts the lines before it, by which a reader knows that none is missing
+// (wholeList).
+func writeSelection(out io.Writer, sels []selection, all bool) error {
+	w, n := bufio.NewWriter(out), 0
 	for _, s := range sels {
-		if s.Decision != "run" && !*all {
+		if s.Decision != "run" && !all {
 			continue
 		}
 		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Decision, s.File, s.JobID, s.Mode, s.Name, s.MatrixKeys, s.Needs, s.Reason); err != nil {
-			return err
+			return fmt.Errorf("the list of checks was cut off: %w", err)
 		}
+		n++
+	}
+	if all {
+		_, _ = fmt.Fprintf(w, "%s%d\n", listEnd, n) // Flush gives the error of every write before it
+	}
+	if err := w.Flush(); err != nil {
+		return fmt.Errorf("the list of checks was cut off: %w", err)
 	}
 	return nil
+}
+
+// listEnd begins the last line of a whole list; the number of the lines before it follows.
+const listEnd = "end\t"
+
+// wholeList says that the file holds a list as writeSelection ended it: no line is missing. A list that
+// an older runner wrote has no such end, so nobody can say it of that one.
+func wholeList(path string) (bool, error) {
+	b, err := os.ReadFile(path) //nolint:gosec // G304: a file the caller names on the command line
+	if err != nil {
+		return false, err
+	}
+	lines := strings.Split(string(b), "\n")
+	n := len(lines) - 2 // the end and what follows its line break
+	return n >= 0 && lines[n+1] == "" && lines[n] == listEnd+strconv.Itoa(n), nil
 }
 
 // readHostJobs reads the '<workflow file> <job id>' lines of the jobs that run on the machine.
@@ -284,6 +315,7 @@ func selectWorkflow(file string, raw []byte, changed []string, baseRef, action s
 		pathReason += "; asks to write " + strings.Join(w, ",")
 	}
 	var out []selection
+	refused := ""
 	for _, id := range wf.JobOrder {
 		var j job
 		if err := json.Unmarshal(wf.Jobs[id], &j); err != nil {
@@ -294,8 +326,18 @@ func selectWorkflow(file string, raw []byte, changed []string, baseRef, action s
 			s.Name = id
 		}
 		s.Name = strings.Join(strings.Fields(s.Name), " ")
+		// Only a pull request's round posts statuses at the head: a push, a dispatch and run-main.sh
+		// (-any-paths) post none, and take the name as it is.
+		mark := ""
+		if eventName == "pull_request" && !pathsNotApplied[file] {
+			mark = markLike(s.Name)
+		}
+		if mark != "" {
+			refused = fmt.Sprintf("job %s needs another name: %q can begin like the runner's own mark %q", id, s.Name, mark)
+			s.Name = "refused: " + file + " " + id
+		}
 		s.MatrixKeys = "-"
-		if keys := matrixKeys(j.Strategy.Matrix); len(keys) > 0 {
+		if keys := matrixKeys(j.Strategy.Matrix); mark == "" && len(keys) > 0 {
 			s.MatrixKeys = strings.Join(keys, ",")
 		}
 		s.Needs = "-"
@@ -317,7 +359,22 @@ func selectWorkflow(file string, raw []byte, changed []string, baseRef, action s
 		}
 		out = append(out, s)
 	}
+	if refused != "" {
+		refuse(out, refused)
+	}
 	return out, nil
+}
+
+// modeRefused is the mode of a job that is selected and may not run. Its check ends as an error with the
+// reason (queueRefused), so its round is never green.
+const modeRefused = "refused"
+
+// refuse refuses one workflow file, which runs whole or not at all. Every other workflow of the list
+// runs: one value in one file does not take the list from the rest.
+func refuse(jobs []selection, why string) {
+	for i := range jobs {
+		jobs[i].Mode, jobs[i].Reason = modeRefused, why
+	}
 }
 
 // parseOn reads `on` as a string, a list or a map, into trigger -> its value.

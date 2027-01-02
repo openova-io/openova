@@ -201,6 +201,7 @@ solana:
       # says. (Those from before Ping's commit ab92c2c6 have the address of this network built in and open them
       # in any case.) An installation names it together with images that do. From then on it is never taken out
       # and never changed: a link that holds money could not be paid out.
+    # The render refuses a CLAIM_ESCROW_PROGRAM_ID here while it is the network of the server (claimLinks).
     mainnet-beta:
       SOLANA_USDC_MINT: EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
 
@@ -212,6 +213,8 @@ solana:
 # From closed to wallet to open and back, one word at a time, each an update of its own: Helm changes
 # transfer and wallet in no fixed order, and a transfer that is open before wallet shows people "sent"
 # while no money has left. To stop new links, wallet is enough.
+# On the main network closed is the only word, and the render refuses the others and the address of the
+# escrow: claims stand in the cache alone, and nothing there keeps one for good.
 # wallet and open also mean that links may hold money here. From then on this installation never goes back
 # to a chart, values or images from before the escrow, and never to a network without its address.
 claimLinks: closed
@@ -359,6 +362,8 @@ serviceDefaults:
   writable:
     /tmp: 64Mi
 
+# The services of Ping. The names are a closed list (ping.names): an entry with another one is refused.
+# On the main network compliance runs, and claim, offramp and wallet name it in calls and hold its token.
 services:
   auth:
     image: {repository: ghcr.io/openova-io/openova/ping-auth-service, tag: "", digest: ""}
@@ -733,12 +738,13 @@ clusterIssuer: ""
 networkPolicy:
   # Closes every pod of the release in both directions, then opens the namespace, DNS and OpenBao
   # for outgoing traffic, and what calls, the jobs, the gate, the routes and vendors need. The cluster has
-  # to serve cilium.io/v2.
+  # to serve cilium.io/v2. On the main network neither this nor denyOthers can be turned off.
   enabled: true
   # The gateway reaches a pod under a reserved identity of Cilium that no NetworkPolicy can
-  # name: a CiliumNetworkPolicy admits it.
+  # name: a CiliumNetworkPolicy admits it. On the main network ingress is the only one.
   gatewayEntities: [ingress]
-  # Stores outside the namespace of the release, as NetworkPolicy peers.
+  # Stores outside the namespace of the release, as NetworkPolicy peers. On the main network each names
+  # one namespace by its label kubernetes.io/metadata.name.
   stores: []
   # Closes the pods of the release for every other pod, the other products of the namespace too, and
   # keeps the pods that need nobody inside the cluster from all of it. Needs Cilium. With a merchant in
