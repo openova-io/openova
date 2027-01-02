@@ -296,6 +296,34 @@ subjects:
     name: cloud-watch
     namespace: catalyst
 ---
+# Where the platform's object store is the kit's own, the states have a key pair
+# of their own (INF-646), and the run reads this copy of it instead. No other
+# installation has this Secret; the Role is then without effect.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cloud-watch
+  namespace: crossplane-system
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [object-storage-infrastructure-state]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cloud-watch
+  namespace: crossplane-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cloud-watch
+subjects:
+  - kind: ServiceAccount
+    name: cloud-watch
+    namespace: catalyst
+---
 # The plain inputs of the first cloud.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
