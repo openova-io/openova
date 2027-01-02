@@ -1101,7 +1101,7 @@ Until SOV-724, a fresh install from this tree ran k3s **v1.34.13+k3s1**, the def
 6. **Agents.** When every server runs `v1.34.13+k3s1`, move the agents one at a time the same way, with `systemctl restart k3s-agent` in place of `systemctl restart k3s`. Wait until the agent is `Ready` at `v1.34.13+k3s1` before the next one.
 7. **Compare.** `kubectl get nodes` shows every node at `v1.34.13+k3s1`. `flux get kustomizations -A` and `flux get helmreleases -A` show every object Ready. `kubectl get pods -A` shows no Pod in `CrashLoopBackOff` or `ImagePullBackOff`. Then delete `/root/k3s-v1.34.13` and `/root/k3s-v1.33` on every node.
 
-The key `K3S_VERSION` of the region's variables document (`flux-system/sovereign-variables`) keeps the release of the install: no file of the kit reads it on a running region, and this procedure does not change it.
+The key `K3S_VERSION` of the region's variables document (`flux-system/sovereign-variables`) keeps the release of the install; this procedure does not change it. On an independent Sovereign set it to the new release afterwards: new machines install the version it names (§2.52).
 
 No step goes back in place: Kubernetes does not support a downgrade of its minor. Before the first server restarts in step 5, nothing has changed. After it, the way back is the snapshot of step 3 with the 1.33 binary: put `/root/k3s-v1.33` back as `/usr/local/bin/k3s` on every node that moved, stop k3s on every server, run `k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>` on the server that took it, delete `/var/lib/rancher/k3s/server/db` on the other servers and start k3s on each. Every write after the snapshot is lost. Until a CI job runs these steps, the train's upgrade proof on a Sovereign is their test.
 
@@ -2406,6 +2406,9 @@ An independent Sovereign grows without its parent. The first machine of a region
 | The API answers 409 | Meaning | What to do |
 |---|---|---|
 | `login-not-ready` | The base inputs do not hold the own registry's login yet: after an upgrade, or while its account is made anew | Wait up to two hours. Still refused: read the log of the last Job of `cloud-key-replacement` |
+| `k3s-not-copied` | The own registry does not hold the k3s the change needs. A new region, a new or larger node pool and a Kubernetes upgrade ask for it; nothing was changed | Upgrade the Sovereign to a release whose k3s is the version the answer names: a release brings its k3s with it. Then ask again |
+| `region-registry-empty` | The Sovereign began with two or more regions, so each has its own registry, and nothing fills the one of an added region | No region can be added with this release; the node pools of the regions that stand can grow |
+| `version-not-ready` | After a Kubernetes upgrade the base inputs still name the version before it | Wait up to two hours: the same CronJob writes the version of `K3S_VERSION` into the inputs |
 | `node-content-too-old` | The cloud boots its control planes from a machine image, and the pinned image's first boot still asks addresses outside the Sovereign | Build the image of the named node content in the Sovereign's own account (module `node-image` of the pack), write its digest and version into `node_content_digest` and `node_content_version` of the base inputs |
 
 A node pool is refused by its own plan in the same case (its Workspace is not Synced and names the missing value); its next reconcile after the login is there makes the node. On AWS a pool also needs the fact `pool_files`. A base that an earlier release applied does not give it; one more apply of the base does, as adding a region does.
@@ -2415,7 +2418,7 @@ A node pool is refused by its own plan in the same case (its Workspace is not Sy
 - a control plane: `oci_fetch: <artifact>:<tag>: the own registry does not serve it yet`; from a machine image: the program's line with the artifact it waits for;
 - a worker: `own registry <host> does not give k3s <tag>`.
 
-If the tag is one the own registry never had (the base inputs name another `k3s_version` than the release that was mirrored), correct `k3s_version` in the base inputs; waiting does not help.
+If the tag is one the own registry never had, waiting does not help: upgrade the Sovereign to a release that brings this k3s. `k3s_version` in the base inputs follows `K3S_VERSION` of the region's variables document; do not change it by hand.
 
 **Which document a machine booted.** A control plane logs one line, `first-boot document: release <version>, consume <origin or local>, sha256 <digest>`. Compare the digest with the machine's user data (on a cloud whose control plane boots from a machine image: with the document that image reads). `consume origin` on a machine made after the cutover means that it was rendered from inputs of an earlier time.
 

@@ -250,7 +250,7 @@ func nrReader(p *cloudprofile.Profile, err error) func(context.Context) (*cloudp
 }
 
 func nrNewRoute(g gitwrite.Writer, profile func(context.Context) (*cloudprofile.Profile, error)) *RegionsRoute {
-	return &RegionsRoute{Git: g, FQDN: kkFQDN, Now: func() time.Time { return winNow }, Profile: profile}
+	return &RegionsRoute{Git: g, FQDN: kkFQDN, Now: func() time.Time { return winNow }, Profile: profile, K3s: okOrigin()}
 }
 
 func nrDo(t *testing.T, route *RegionsRoute, claims *auth.Claims, body string) *httptest.ResponseRecorder {

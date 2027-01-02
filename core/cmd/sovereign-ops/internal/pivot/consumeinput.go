@@ -20,6 +20,13 @@ import (
 
 const consumeKey = "SOVEREIGN_CONSUME"
 
+// The k3s version of the region, a setting of its variables document, and the
+// base input a new machine installs it from.
+const (
+	k3sVersionKey   = "K3S_VERSION"
+	k3sVersionInput = "k3s_version"
+)
+
 // correctInputs brings the base inputs of a Sovereign that an earlier release
 // handed over to what a hand-over writes today (consumeLocal and the login of
 // the own registry), and follows a login the registry made anew. base-commit
@@ -38,7 +45,9 @@ const consumeKey = "SOVEREIGN_CONSUME"
 //  3. once the cluster's Secret carries that password, the user name goes into
 //     Git. The engine API adds a region, and a pool makes a node, only when it
 //     is there;
-//  4. the bootstrap Secret of every region gets the same login (shareLogin).
+//  4. the k3s version the region is set to goes into Git, so that a machine
+//     made after an upgrade installs what the others run;
+//  5. the bootstrap Secret of every region gets the same login (shareLogin).
 //
 // The line it returns is "" when it changed nothing.
 func (p *pivot) correctInputs(ctx context.Context, o rotateOpts) (string, error) {
@@ -80,6 +89,10 @@ func (p *pivot) correctInputs(ctx context.Context, o rotateOpts) (string, error)
 	// A Secret that is not there yet says the same as one that lags behind.
 	applied, _ := p.d.cluster.secret(ctx, baseNamespace, baseSecretName, baseSecretKey)
 	if holdsLogin(applied, login) {
+		if v := vars[k3sVersionKey]; pullUser(doc) == login.user && v != "" && text(doc[k3sVersionInput]) != v {
+			return p.commitInputs(ctx, func(d map[string]json.RawMessage) error { d[k3sVersionInput] = quote(v); return nil },
+				"base inputs: new nodes install k3s "+v, "set "+k3sVersionInput+" to "+v+" in ")
+		}
 		if pullUser(doc) == login.user {
 			return p.shareLogin(ctx, login)
 		}

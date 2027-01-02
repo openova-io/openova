@@ -337,6 +337,7 @@ type RegionsRoute struct {
 	Now  func() time.Time // the clock the window's end is set from
 	// Profile is this Sovereign's effective cloud profile.
 	Profile func(ctx context.Context) (*cloudprofile.Profile, error)
+	K3s     *OwnK3s // whether the own registry holds the k3s of a new machine
 }
 
 // refusal is one answer that refuses the request.
@@ -460,6 +461,10 @@ func (rr *RegionsRoute) Add(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if f := ownRegistryFilled(docs); f != nil {
+		f.send(w)
+		return
+	}
 	units, ok := rr.readUnits(ctx, w, scope, bases, oldRaw)
 	if !ok {
 		return
@@ -471,6 +476,10 @@ func (rr *RegionsRoute) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if folder == nil {
+		return
+	}
+	if f := rr.K3s.refuseMissing(ctx, ""); f != nil {
+		f.send(w)
 		return
 	}
 	rr.commit(ctx, w, claims, changeID, regions, bases, newRaw, units, docs, newID, folder)
@@ -571,6 +580,20 @@ func contentOlder(v, w string) bool {
 		}
 	}
 	return false
+}
+
+// ownRegistryFilled refuses a region whose registry nothing would fill: every
+// region of the Sovereign has its own (ADR-0048), the new one's begins empty,
+// its nodes and Pods are led to it, and an independent Sovereign has no origin
+// to copy the release from.
+func ownRegistryFilled(docs []*varsDoc) *refusal {
+	for _, d := range docs {
+		if d.str("SOVEREIGN_CONSUME") == "local" && d.str(registryPerRegionKey) == "true" {
+			return refuseWith(http.StatusConflict, "region-registry-empty", "", "every region of this Sovereign has its own registry, and this release does not copy the running release into the registry of an added region: its machines would wait for images for ever. "+
+				"A node pool in a region that stands can grow; nothing was committed")
+		}
+	}
+	return nil
 }
 
 // contentBootsAlone refuses a region on a cloud whose control plane boots from

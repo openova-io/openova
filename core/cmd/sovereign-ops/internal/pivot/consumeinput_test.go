@@ -199,6 +199,28 @@ func TestInputsFollowARotatedLogin(t *testing.T) {
 	wantLoginInRegions(t, w, next)
 }
 
+// TestInputsFollowTheK3sVersion: a machine made after an upgrade installs the
+// k3s the region is set to.
+func TestInputsFollowTheK3sVersion(t *testing.T) {
+	t.Parallel()
+	w, _, _ := newRotWorld(t, "minted")
+	handedOver(w, oldInputs("origin"))
+	oldSecrets(w)
+	settle(t, w)
+	for _, v := range []string{"v1.35.10+k3s1", "v1.35.11+k3s1"} {
+		w.cms["flux-system/sovereign-variables"][k3sVersionKey] = v
+		if n := settle(t, w); n != 1 {
+			t.Errorf("%s: %d changes, want one", v, n)
+		}
+		doc, err := object(w.cms[baseNamespace+"/"+inputsName][inputsKey])
+		must(t, err)
+		if text(doc[k3sVersionInput]) != v {
+			t.Errorf("a new machine installs %s, want %s", doc[k3sVersionInput], v)
+		}
+		wantOwnInputs(t, w, pullFix)
+	}
+}
+
 // wantLoginInRegions: the bootstrap Secret of every region holds l, the login
 // of the base inputs, beside what it held, under the label that renders its
 // readers again.

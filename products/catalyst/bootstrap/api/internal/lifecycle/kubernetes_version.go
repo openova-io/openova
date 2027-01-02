@@ -25,7 +25,8 @@
 //
 // It needs a session of tier owner (see SovereignOwner) and answers 202
 // {"commit","paths"}; 400 {"error","field"} for a refused body or version; 409
-// when the version is not an allowed upgrade, a node is not Ready, a region
+// when the version is not an allowed upgrade, the Sovereign's own registry does
+// not hold it (see OwnK3s), a node is not Ready, a region
 // holds no seeded or no readable document or a file changed since it was
 // read; 503 when a region's cluster or the repository cannot be reached or the
 // commit library is not configured.
@@ -116,6 +117,7 @@ type KubernetesVersionRoute struct {
 	// FollowerClients builds a client of another region's cluster from its
 	// kubeconfig; nil is kubeconfigClients, the builder of the release route.
 	FollowerClients func(kubeconfig []byte) (kubernetes.Interface, error)
+	K3s             *OwnK3s // whether the own registry holds the version
 }
 
 // k3sSeen is one version that runs or is set somewhere: a node or a region's
@@ -338,6 +340,10 @@ func (k *KubernetesVersionRoute) Put(w http.ResponseWriter, r *http.Request) {
 	}
 	if errCode, detail := upgradeRule(target, runs); errCode != "" {
 		kitKeyRefuse(w, http.StatusConflict, errCode, "version", detail)
+		return
+	}
+	if f := k.K3s.refuseMissing(ctx, req.Version); f != nil {
+		f.send(w)
 		return
 	}
 	res, err := k.Git.Commit(ctx, change)
