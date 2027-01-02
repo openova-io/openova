@@ -51,6 +51,7 @@ on:
       - 'scripts/audit-placement-conformance.py'
       # SEC-664: bus_accounts_sec664_test.go holds the renders against the contract.
       - 'docs/contracts/C3-bus-accounts.yaml'
+      - 'scripts/netpol-render-inputs.json'
       - 'tests/hermetic/handover/fixtures/kit/kustomization.yaml'
       - '.github/workflows/test-bootstrap-kit.yaml'
     branches: [main]
@@ -98,6 +99,7 @@ on:
       - 'scripts/audit-placement-conformance.py'
       # SEC-664: bus_accounts_sec664_test.go holds the renders against the contract.
       - 'docs/contracts/C3-bus-accounts.yaml'
+      - 'scripts/netpol-render-inputs.json'
       - 'tests/hermetic/handover/fixtures/kit/kustomization.yaml'
       - '.github/workflows/test-bootstrap-kit.yaml'
       - '.github/workflows/blueprint-release.yaml'
