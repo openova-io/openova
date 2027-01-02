@@ -6938,6 +6938,13 @@ spec:
                 description: From 10Gi to 250Gi for each copy, a whole number followed by Gi. It can grow later and never shrink.
                 default: 10Gi
                 pattern: ^(1[0-9]|[2-9][0-9]|1[0-9]{2}|2[0-4][0-9]|250)Gi$
+          passwordChange:
+            type: string
+            x-catalyst-ui-hint: hidden
+            default: ""
+            maxLength: 64
+            pattern: ^[A-Za-z0-9._:-]*$
+            description: A new word, a date for example, changes the password of the website's database login once. Nobody is locked out. In a single region.
           topology:
             type: object
             x-catalyst-ui-hint: hidden
