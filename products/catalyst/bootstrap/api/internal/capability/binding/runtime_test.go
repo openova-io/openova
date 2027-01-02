@@ -110,7 +110,7 @@ func TestRuntimeBackupStays(t *testing.T) {
 	site := identified(sharedApp("site", "media", selfHosted.Blueprint, "e1"), "first")
 	putRecord(t, w, "acme", site)
 	for name, deps := range map[string]intent.Deps{"cache with the releases": d, "cache without them": runtimeDeps(w)} {
-		if r := RewriteSections(context.Background(), deps, nil, "acme", []*unstructured.Unstructured{site}, "", sharedAuthor); r != nil {
+		if r := WriteSectionsOf(context.Background(), deps, nil, "acme", []*unstructured.Unstructured{site}, nil, "", sharedAuthor); r != nil {
 			t.Fatalf("%s: %v", name, r)
 		}
 		if got := held(t, w); got[orgruntime.BackupAlias] != first || got["media"] == "" {
@@ -128,7 +128,7 @@ func TestRuntimeBackupStays(t *testing.T) {
 	putOrganization(w, "second")
 	own := identified(sharedApp("site", "media", selfHosted.Blueprint, "e2"), "second")
 	putRecord(t, w, "acme", own)
-	if r := RewriteSections(context.Background(), runtimeDeps(w), nil, "acme", []*unstructured.Unstructured{own}, "", sharedAuthor); r != nil {
+	if r := WriteSectionsOf(context.Background(), runtimeDeps(w), nil, "acme", []*unstructured.Unstructured{own}, nil, "", sharedAuthor); r != nil {
 		t.Fatal(r)
 	}
 	if got := held(t, w); got[orgruntime.BackupAlias] != "" {
