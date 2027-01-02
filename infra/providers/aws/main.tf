@@ -1021,6 +1021,20 @@ resource "aws_iam_user_policy" "obj" {
   })
 }
 
+# That user has this one policy and no other. Without these two a policy that
+# somebody attaches to it, or writes into it, stands in no plan: the module would
+# read only the policy it made. An apply takes such a policy away again. They
+# read iam:ListAttachedUserPolicies and iam:ListUserPolicies (README.md).
+resource "aws_iam_user_policy_attachments_exclusive" "obj" {
+  user_name   = aws_iam_user.obj.name
+  policy_arns = []
+}
+
+resource "aws_iam_user_policies_exclusive" "obj" {
+  user_name    = aws_iam_user.obj.name
+  policy_names = [aws_iam_user_policy.obj.name]
+}
+
 # ── Machines ─────────────────────────────────────────────────────────────────
 
 resource "aws_key_pair" "main" {

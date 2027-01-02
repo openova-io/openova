@@ -2776,6 +2776,9 @@ c98_rot="$CHART_DIR/../../../clusters/_template/infrastructure/base/credential-r
 printf '%s\n' "$c96_spec" >"$TMP/c98-step.yaml"
 yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec' "$c98_rot" | grep -vx -- --- >"$TMP/c98-cronjob.yaml"
 yq 'select(.kind == "Job") | .spec.template.spec' "$c98_rot" | grep -vx -- --- >"$TMP/c98-job.yaml"
+# The watch of the clouds plans every cloud, each with the providers of its pack.
+c98_watch="$CHART_DIR/../../../clusters/_template/infrastructure/base/cloud-watch.yaml"
+yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec' "$c98_watch" | grep -vx -- --- >"$TMP/c98-watch.yaml"
 # parent-release reads every state in the Sovereign's bucket right before it asks
 # the parent to erase its copy: OpenTofu installs the providers a state names.
 printf '%s\n' "$c96_pr_spec" >"$TMP/c98-release.yaml"
@@ -2783,7 +2786,7 @@ c98_bucket="--bucket-credentials-secret=flux-system/$(yq '.ownershipPivot.object
 for c98_what in step release; do
   yq '.containers[0].args[]' "$TMP/c98-$c98_what.yaml" | grep_q -xF -- "$c98_bucket" || { echo "FAIL: the $c98_what lacks the argument $c98_bucket: it cannot read the Sovereign's bucket" >&2; exit 1; }
 done
-for c98_what in step cronjob job release; do
+for c98_what in step cronjob job watch release; do
   c98_lacks="$(c98_gap "$TMP/c98-$c98_what.yaml")"
   if [ -n "$c98_lacks" ]; then
     echo "FAIL: the OpenTofu run of the $c98_what lacks $(paste -sd';' - <<<"$c98_lacks")" >&2
@@ -2803,16 +2806,17 @@ done
 # path in the place of the kit variables, as Flux substitutes it after upstream-flip.
 yq '.data[".tofurc"]' "$CHART_DIR/../../../clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml" >"$TMP/c98-kit"
 yq 'select(.kind == "ConfigMap" and .metadata.name == "credential-rotation-tofu-cli") | .data[".tofurc"]' "$c98_rot" | grep -vx -- --- >"$TMP/c98-rot" || true
+yq 'select(.kind == "ConfigMap" and .metadata.name == "cloud-watch-tofu-cli") | .data[".tofurc"]' "$c98_watch" | grep -vx -- --- >"$TMP/c98-watch-cli" || true
 helm template ssc "$CHART_DIR" --set sovereign.fqdn=t42.omani.works --set sovereign.harborPublicURL=https://registry.t42.omani.works >"$TMP/c98-render.yaml"
 c98_host=registry.t42.omani.works
 yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-03x-ownership-pivot") | .data[".tofurc"]' "$TMP/c98-render.yaml" | grep -vx -- --- >"$TMP/c98-tofurc" || true
 sed -e "s/\${REGISTRY_HOST:=ghcr\.io}/$c98_host/g" -e 's/\${REGISTRY_PATH_TOFU_PROVIDERS:=\([^}]*\)}/\1/g' -e 's/\$\$/$/g' "$TMP/c98-kit" >"$TMP/c98-want"
 grep -qF "\"$c98_host/openova-io/tofu-providers-2/\${namespace}/\${type}\"" "$TMP/c98-want" || { echo "FAIL: the kit's configuration does not follow REGISTRY_HOST" >&2; exit 1; }
-if ! diff -B "$TMP/c98-want" "$TMP/c98-tofurc" >&2 || ! diff -B "$TMP/c98-kit" "$TMP/c98-rot" >&2; then
-  echo "FAIL: the CLI configuration of the step (first) or of the rotation (second) is not the kit's opentofu-cli-config" >&2
+if ! diff -B "$TMP/c98-want" "$TMP/c98-tofurc" >&2 || ! diff -B "$TMP/c98-kit" "$TMP/c98-rot" >&2 || ! diff -B "$TMP/c98-kit" "$TMP/c98-watch-cli" >&2; then
+  echo "FAIL: the CLI configuration of the step (first), of the rotation (second) or of the watch (third) is not the kit's opentofu-cli-config" >&2
   exit 1
 fi
-echo "  PASS (the step, parent-release, the CronJob and the Job of the rotation keep the tree on a disk with room for the providers and the secrets in memory; their OpenTofu CLI configuration is the kit's, with the Sovereign's registry alone; CONTROLs prove each part)"
+echo "  PASS (the step, parent-release, the watch, the CronJob and the Job of the rotation keep the tree on a disk with room for the providers and the secrets in memory; their OpenTofu CLI configuration is the kit's, with the Sovereign's registry alone; CONTROLs prove each part)"
 
 echo "[cutover-contract] Case 99: parent-release reaches the console API that renews the key of the sessions, and restarts the reader of the published keys alone"
 c99_gap() { # $1 = a render; prints what the step lacks

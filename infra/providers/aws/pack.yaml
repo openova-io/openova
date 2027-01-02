@@ -17,6 +17,17 @@ spec:
   # the reserved SSH principal 'ec2-user' is a fixed name in the access
   # controller and the guacamole CRD, not a dependency on this cloud.
   leakTokens: [amazonaws]
+  # The watch of the clouds compares every attribute a module can set
+  # (pack.schema.json, watch). A machine somebody stopped is compared too. Two
+  # things the running platform does by itself are not: the storage driver attaches
+  # volumes to a node, and the cloud controller writes for each node the route to
+  # its pods (a /24 of a region's pod range, local.region_pod_cidr, to the node's
+  # interface), where it also removes any route no node owns.
+  watch:
+    alsoCompared: {aws_instance: [instance_state]}
+    movesByItself:
+      aws_instance: {ebs_block_device: {}}
+      aws_route_table: {route: {cidr_block: '^10\.(4[2-9]|5[0-9])\.[0-9]+\.0/24$', network_interface_id: '^eni-'}}
   # Every role is offered. A control plane boots from the machine image of
   # the pinned node content the parent passes (node_content_digest and
   # node_content_version), whose user data fits the 16384 bytes this cloud

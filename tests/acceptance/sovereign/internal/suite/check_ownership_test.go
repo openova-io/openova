@@ -19,6 +19,7 @@ const (
 // second cloud; override changes its status.
 func ownTwoClouds(override ...string) canaryFake {
 	return healthyOwnership().
+		with(ownGetWatch, ownWatch("first", ownWatched("first", "cloud-one"), "r2", ownWatched("r2", "cloud-two"))).
 		with(ownGetKit, ownConfigMap("SOVEREIGN_REGIONS_JSON", `[{"cloudRegion":"a","provider":"cloud-one"},{"cloudRegion":"b","provider":"cloud-one"},{"cloudRegion":"c","provider":"cloud-two"}]`)).
 		with(ownGetStatus, ownStatus(append([]string{"pivot.cloudGroups", `[{"group":"r2","provider":"cloud-two","units":[]}]`,
 			"pivot.cloud.r2.stateSerial", "7", "pivot.cloud.r2.planSerial", "7"}, override...)...))
@@ -53,6 +54,7 @@ func healthyOwnership() canaryFake {
 	ok := []string{"Synced", "True", "Ready", "True"}
 	return canaryFake{
 		ownGetStatus: ownStatus(),
+		ownGetWatch:  ownWatch("first", ownWatched("first", "cloud-one")),
 		ownGetWS:     ownWorkspace([]any{"Observe"}, "cloud", ok...),
 		ownGetKit:    ownConfigMap("SOVEREIGN_REGIONS_JSON", `["a","b"]`),
 		ownGetFacts:  ownConfigMap("facts.auto.tfvars.json", `{"region":"me-east-1"}`),
@@ -113,7 +115,10 @@ func TestOwnershipCheck(t *testing.T) {
 		{"a recorded cloud the kit does not name fails step 4", ownTwoClouds().with(ownGetKit, ownConfigMap("SOVEREIGN_REGIONS_JSON", `["a","b"]`)),
 			map[string]string{"SOV-G04.4": "records 1 further clouds and the kit names 0"}},
 		{"a region without a provider fails step 4", ownTwoClouds().with(ownGetKit, ownConfigMap("SOVEREIGN_REGIONS_JSON", `[{"provider":"cloud-one"},{"cloudRegion":"c"}]`)),
-			map[string]string{"SOV-G04.4": "names the provider of 1 of 2 regions"}},
+			map[string]string{"SOV-G04.4": "names the provider of 1 of 2 regions", "SOV-G04.5": "names the provider of 1 of 2 regions"}},
+		{"a second cloud that differs fails step 5", ownTwoClouds().with(ownGetWatch, ownWatch("first", ownWatched("first", "cloud-one"),
+			"r2", ownWatched("r2", "cloud-two", "result", watchDifference, "changes", []any{obj{"address": "aws_vpc.this", "action": "update"}}))),
+			map[string]string{"SOV-G04.5": "cloud group r2 (cloud-two): it differs from what the Sovereign declares: aws_vpc.this (update)"}},
 		{"a record that is no list fails step 4", ownTwoClouds("pivot.cloudGroups", "{}"),
 			map[string]string{"SOV-G04.4": "no list of cloud groups"}},
 	} {
@@ -123,10 +128,10 @@ func TestOwnershipCheck(t *testing.T) {
 			for _, s := range r.run.Steps {
 				got[s.ID] = *s
 			}
-			if len(got) != 4 {
-				t.Fatalf("%d steps, want 4: %+v", len(got), r.run.Steps)
+			if len(got) != 5 {
+				t.Fatalf("%d steps, want 5: %+v", len(got), r.run.Steps)
 			}
-			for _, id := range []string{"SOV-G04.1", "SOV-G04.2", "SOV-G04.3", "SOV-G04.4"} {
+			for _, id := range []string{"SOV-G04.1", "SOV-G04.2", "SOV-G04.3", "SOV-G04.4", "SOV-G04.5"} {
 				s := got[id]
 				want, judged := tc.want[id]
 				if !judged {

@@ -114,7 +114,15 @@ resources and what the provider calls to create, read back and delete them:
 - the instance profiles: `iam:CreateInstanceProfile`,
   `iam:TagInstanceProfile`, `iam:GetInstanceProfile`,
   `iam:AddRoleToInstanceProfile`, `iam:RemoveRoleFromInstanceProfile`,
-  `iam:DeleteInstanceProfile`.
+  `iam:DeleteInstanceProfile`;
+- the policies of the object storage's user (`aws_iam_user.obj`), beside the
+  rights to make and delete that user, its one policy and its keys:
+  `iam:ListAttachedUserPolicies` and `iam:ListUserPolicies`, and to take away
+  what somebody added, `iam:DetachUserPolicy` and `iam:DeleteUserPolicy`. The
+  two that read are needed at every plan and every apply once the user's two
+  exclusive lists are in the state. Without them the plan ends with
+  `AccessDenied`, and the watch of the clouds says "not known" with that reason
+  (`docs/RUNBOOKS.md` 2.51).
 
 A node pool with bounds (`day2/nodepool/scaling.tf`, ADR-0068) needs these
 beside them. A Sovereign without such a pool calls two of them, at its wipe:

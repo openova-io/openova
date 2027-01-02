@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/core/controllers/pkg/cloudwatch"
+
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
 )
 
@@ -388,6 +390,44 @@ func TestRealNoKeyNothingPushed(t *testing.T) {
 	must(t, err)
 	if _, err := decryptObject(r.bao.master, r.object(t)); err != nil {
 		t.Fatalf("the object after the key came back: %v", err)
+	}
+}
+
+// driftAdded gives the plan that the real tofu made one resource changed at the
+// cloud, which the module's own resources never have.
+type driftAdded struct{ runner }
+
+func (d driftAdded) run(ctx context.Context, dir string, env []string, stdin []byte, args ...string) ([]byte, []byte, int, error) {
+	out, e, code, err := d.runner.run(ctx, dir, env, stdin, args...)
+	if args[0] == "show" {
+		out = bytes.Replace(out, []byte("{"), []byte(`{"resource_drift":[{"address":"terraform_data.network","type":"terraform_data",`+
+			`"change":{"actions":["update"],"before":{"input":"a"},"after":{"input":"b","id":"x"}}}],`), 1)
+	}
+	return out, e, code, err
+}
+
+// TestRealWatch plans the first cloud with the real tofu on the sealed state and
+// reads the schema of its providers in the same folder, with a back end, an
+// encryption and variables as a Sovereign has them.
+func TestRealWatch(t *testing.T) {
+	r := newRealRig(t)
+	_, err := r.run(t)
+	must(t, err)
+	obj := r.object(t)
+	w := watchAfterPivot(r.w)
+	w.cms["catalyst-infra/sovereign-base-inputs"] = map[string]string{plainInputsKey: `{"huawei_project_id":"p","regions":[]}`}
+	ev, err := watch(context.Background(), w.cfg, deps{cluster: w, leases: w, identity: identityFake{r.w},
+		tofu: driftAdded{recorder{r, execRunner{bin: r.tofu, cliConfig: r.tofurc}}},
+		login: func(ctx context.Context) (store, string, error) {
+			return baoLogin(ctx, &http.Client{Timeout: 10 * time.Second}, w.cfg.baoAddr, "sovereign-ops", r.jwt)
+		}, git: w.git, peer: w.peerLogin, now: func() time.Time { return w.now }, identityBin: "provider-identity", lookPath: w.lookPath}, "cloud-watch-1")
+	must(t, err)
+	got := w.want(cloudwatch.First, cloudwatch.NoChange, "")
+	if stood := got.Begins[0].Stood["terraform_data.network"]; len(stood) != 1 || stood["input"] == "" {
+		t.Errorf("the record does not say what stood when the watch began: %+v, %q", got, ev)
+	}
+	if !bytes.Equal(r.object(t), obj) {
+		t.Error("the watch changed the object in the bucket")
 	}
 }
 
