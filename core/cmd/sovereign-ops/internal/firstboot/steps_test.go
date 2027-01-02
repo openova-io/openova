@@ -38,7 +38,7 @@ func (f *fakeRunner) Run(_ context.Context, c Cmd) ([]byte, error) {
 	}
 	for _, a := range c.Args {
 		if p, ok := strings.CutPrefix(a, "--from-file=.dockerconfigjson="); ok {
-			data, _ := os.ReadFile(p)
+			data, _ := os.ReadFile(p) // #nosec G304 -- the file the boot named to kubectl
 			f.logins = append(f.logins, string(data))
 		}
 	}
