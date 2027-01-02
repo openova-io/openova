@@ -45,6 +45,8 @@ type memoryTeam struct {
 	asked atomic.Int32
 	// bindFails is what BindInvitation answers instead of binding.
 	bindFails error
+	// addFails is what AddMember answers instead of adding.
+	addFails error
 }
 
 func (m *memoryTeam) LockTeam(ctx context.Context, _ string) (func(), error) {
@@ -101,6 +103,9 @@ func (m *memoryTeam) GetMemberRole(_ context.Context, tenantID, userID string) (
 }
 
 func (m *memoryTeam) AddMember(_ context.Context, row *store.Member) error {
+	if m.addFails != nil {
+		return m.addFails
+	}
 	m.next++
 	row.ID = fmt.Sprintf("new-%d", m.next)
 	m.rows = append(m.rows, *row)

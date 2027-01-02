@@ -9,6 +9,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func TestTheServiceOverTheTables(t *testing.T) {
 		mu.Lock()
 		asked[r.URL.Path]++
 		mu.Unlock()
-		if err := free(r, db); err != nil {
+		if err := free(r.Context(), db); err != nil {
 			t.Errorf("%s is asked while the Organization is held: %v", r.URL.Path, err)
 		}
 		proxy.ServeHTTP(w, r)
@@ -69,6 +70,15 @@ func TestTheServiceOverTheTables(t *testing.T) {
 	if !store.WithRecord(h.Producer) {
 		t.Error("the handler gives its events to the broker, past the record")
 	}
+	recorded := 0
+	record := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		recorded++
+		if err := free(r.Context(), db); err != nil {
+			t.Errorf("the record of a team change is written while the Organization is held: %v", err)
+		}
+	}))
+	t.Cleanup(record.Close)
+	h.TeamRecord.URL = record.URL
 	h.ProvisioningURL, h.Catalog, h.Offer = watched.URL, catalog.New(watched.URL), catalog.NewOffer(watched.URL)
 	service := h.Routes()
 
@@ -153,16 +163,38 @@ func TestTheServiceOverTheTables(t *testing.T) {
 	}
 
 	members := "/organizations/" + made.ID + "/members"
-	for _, c := range []struct {
-		body string
-		want int
-	}{
-		{`{"email":"new@example.com","role":"member","user_id":"u-3"}`, http.StatusCreated},
-		{`{"email":"new@example.com","role":"admin","user_id":"u-3"}`, http.StatusConflict},
+	const invited = "invited" // sendAs signs in with the address invited@one.example
+	for _, body := range []string{
+		`{"email":"invited@one.example","role":"member","user_id":"u-3"}`, // who the person is, the sign-in says
+		`{"email":"Invited@one.example","role":"admin"}`,
 	} {
-		if code, answer := send(service, http.MethodPost, members, c.body); code != c.want {
-			t.Errorf("the invitation %s answered %d %s, want %d", c.body, code, answer, c.want)
+		if code, answer := send(service, http.MethodPost, members, body); code != http.StatusCreated {
+			t.Errorf("the invitation %s answered %d %s", body, code, answer)
 		}
+	}
+	team := func() (rows []string) {
+		t.Helper()
+		all, err := tables.ListMembers(t.Context(), made.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range all {
+			rows = append(rows, m.UserID+" "+m.Email+" "+m.Role)
+		}
+		slices.Sort(rows)
+		return rows
+	}
+	if got := team(); len(got) != 2 || got[0] != " invited@one.example admin" {
+		t.Errorf("after two invitations of one address the team is %q", got)
+	}
+	if code, answer := sendAs(service, invited, http.MethodGet, "/organizations", ""); code != http.StatusOK || !strings.Contains(answer, made.ID) {
+		t.Errorf("the invited person's first sign-in lists %d %s", code, answer)
+	}
+	if got := team(); len(got) != 2 || got[0] != "invited invited@one.example admin" {
+		t.Errorf("after the sign-in the team is %q", got)
+	}
+	if recorded != 2 {
+		t.Errorf("the record took %d changes, want the 2 invitations", recorded)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -171,6 +203,34 @@ func TestTheServiceOverTheTables(t *testing.T) {
 	inUse.SendEvents(ctx, bus)
 	if want := []string{"catalyst.tenant.created", "catalyst.tenant.app_install_requested", "catalyst.tenant.app_install_requested"}; !slices.Equal(bus.subjects, want) {
 		t.Errorf("the broker got %v, want %v", bus.subjects, want)
+	}
+
+	// The Organization ends, and its team with it: nobody gets in, the person
+	// who waits for the next sign-in least of all.
+	if code, answer := send(service, http.MethodPost, members, `{"email":"late@one.example","role":"admin"}`); code != http.StatusCreated {
+		t.Errorf("the last invitation answered %d %s", code, answer)
+	}
+	if code, answer := send(service, http.MethodDelete, "/organizations/"+made.ID, ""); code != http.StatusOK {
+		t.Fatalf("the deletion answered %d %s", code, answer)
+	}
+	if code, answer := sendAs(service, invited, http.MethodPost, members, `{"email":"more@one.example","role":"admin"}`); code != http.StatusForbidden {
+		t.Errorf("an administrator of a deleted Organization invites: %d %s", code, answer)
+	}
+	e = appEvent("provision.tenant_removed", newerTime, "")
+	e.TenantID = made.ID
+	if err := consumer.Start(t.Context(), feed{e}); err != nil {
+		t.Fatal(err)
+	}
+	if left := team(); len(left) != 0 {
+		t.Errorf("the Organization is gone and its team is %q", left)
+	}
+	for _, person := range []string{invited, "late"} {
+		if code, answer := sendAs(service, person, http.MethodGet, "/organizations", ""); code != http.StatusOK || strings.Contains(answer, made.ID) {
+			t.Errorf("%s still lists the Organization: %d %s", person, code, answer)
+		}
+	}
+	if left := team(); len(left) != 0 {
+		t.Errorf("a sign-in after the end wrote the team %q", left)
 	}
 }
 
@@ -190,12 +250,12 @@ func (b *onTheBus) PublishRaw(_ context.Context, subject, _ string, _ []byte) er
 }
 
 // free says whether no change holds an Organization.
-func free(r *http.Request, db *sql.DB) error {
-	tx, err := db.BeginTx(r.Context(), nil)
+func free(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(r.Context(), `SELECT 1 FROM organizations FOR UPDATE NOWAIT`)
+	_, err = tx.ExecContext(ctx, `SELECT 1 FROM organizations FOR UPDATE NOWAIT`)
 	return err
 }

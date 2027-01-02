@@ -7,12 +7,14 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/openova-io/openova/core/services/shared/orgmembers"
+	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
 // The name on a row is not proof of whose record it is: the row's id goes
@@ -101,4 +103,15 @@ func TestTeam_AChangeThatWaitedIsJudgedByTheRoleOfNow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The Organization ended after the right was judged: the store writes no row,
+// its record gets no person, and the answer says what is so.
+func TestTeam_AnInvitationToAnOrganizationThatEndedMeanwhile(t *testing.T) {
+	f := newTeamFixture(t)
+	f.team.addFails = fmt.Errorf("store: add member: %w: org-a", store.ErrTenantNotFound)
+	if code, body := f.invite("new@example.test", orgmembers.RoleMember); code != http.StatusNotFound {
+		t.Errorf("the invitation: %d %s, want 404", code, body)
+	}
+	f.wantSteps()
 }
