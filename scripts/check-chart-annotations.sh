@@ -56,8 +56,8 @@
 #
 # Charts WITH a non-empty `dependencies:` block still need GUARD 2 because
 # the upstream subchart may itself default-off (unlikely but possible);
-# `helm dependency build` is run before smoke-render to ensure subchart
-# resolution.
+# `helm dependency build` is run before smoke-render, as the release does, to
+# ensure subchart resolution.
 #
 # Charts WITHOUT `dependencies:` skip the `helm dependency build` step (no
 # subchart to resolve).
@@ -65,6 +65,10 @@
 # Usage:
 #   scripts/check-chart-annotations.sh                    # all charts
 #   scripts/check-chart-annotations.sh path/to/Chart.yaml # specific chart(s)
+#   scripts/check-chart-annotations.sh --changed <base>   # the charts that the
+#                         # commits from <base> to HEAD change, by any file:
+#                         # release_set of scripts/lib/chart-file-deps.sh, so
+#                         # also each chart that packs a changed library chart
 #
 # Env knobs:
 #   SKIP_SMOKE_RENDER=1   # skip GUARD 2 (helm template) — useful for local
@@ -75,7 +79,7 @@
 #   0  — all charts pass
 #   1  — one or more violations (GUARD 1 hollow chart, GUARD 2 empty
 #        render without opt-out, or GUARD 2 helm-template failure)
-#   2  — input/parse/usage error
+#   2  — input/parse/usage error, or the changed charts cannot be read
 #
 # Dependencies: bash, yq (mikefarah, v4+), find, helm 3.x (for GUARD 2).
 
@@ -115,12 +119,33 @@ fi
 # ---------------------------------------------------------------------------
 # Build the list of Chart.yaml files to check.
 #
-# If args were passed, use them. Otherwise enumerate every chart under
+# With --changed, the charts the release would publish for the change (the
+# release reads the same release_set). If other args were passed, use them.
+# Otherwise enumerate every chart under
 # platform/*/chart/Chart.yaml + products/*/chart/Chart.yaml — the exact
 # same path scope as the Blueprint Release workflow's path-trigger filter.
 # ---------------------------------------------------------------------------
 declare -a CHARTS=()
-if [ "$#" -gt 0 ]; then
+if [ "${1:-}" = "--changed" ]; then
+  if [ "$#" -ne 2 ] || [ -z "$2" ]; then
+    echo "usage: $0 --changed <base>" >&2
+    exit 2
+  fi
+  cd "$REPO_ROOT"
+  # shellcheck source=scripts/lib/chart-file-deps.sh
+  . scripts/lib/chart-file-deps.sh
+  # A diff or a set that cannot be read is an error, never "nothing changed".
+  if ! changed_files="$(git diff --no-renames --name-only "$2" HEAD)" \
+      || ! changed_blueprints="$(release_set <<< "$changed_files")"; then
+    echo "ERROR: cannot read the charts changed from $2 to HEAD." >&2
+    exit 2
+  fi
+  while IFS= read -r blueprint; do
+    if [ -n "$blueprint" ] && [ -f "$blueprint/chart/Chart.yaml" ]; then
+      CHARTS+=("$blueprint/chart/Chart.yaml")
+    fi
+  done <<< "$changed_blueprints"
+elif [ "$#" -gt 0 ]; then
   CHARTS=("$@")
 else
   while IFS= read -r f; do
@@ -224,11 +249,11 @@ EOF
   fi
 
   # `helm template` must run against a chart whose subchart deps were
-  # resolved via `helm dependency build`. For charts with deps, we expect
-  # the caller (the workflow) to have already run `helm dependency build`.
-  # If chart/charts/ is missing for a chart that has dependencies, we run
-  # it now (with whatever registry auth the caller pre-configured).
-  if [ "$dep_count" -gt 0 ] && [ ! -d "$chart_dir/charts" ]; then
+  # resolved via `helm dependency build`. It runs for every chart with deps,
+  # as in the release, with whatever registry auth the caller pre-configured.
+  # A chart/charts/ folder does not say that they are there: platform/keycloak
+  # keeps one of its two dependencies in Git and the other one is built.
+  if [ "$dep_count" -gt 0 ]; then
     if ! "$REPO_ROOT/scripts/helm-dep.sh" build "$chart_dir" >/tmp/check-chart-dep-build.log 2>&1; then
       render_failed=$((render_failed + 1))
       cat >&2 <<EOF

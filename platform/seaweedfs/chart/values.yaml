@@ -290,23 +290,12 @@ seaweedfs:
     # overlay MAY supply existing secret name + per-bucket fine-grained
     # IAM via `auditLogConfig` and `s3ConfigContents`.
     s3ConfigContents: ""
-    # 1.3.1 (ADR-0015 D6b, #7067): annotations on the generated
-    # `seaweedfs-s3-secret` (vendored-template edit, charts/seaweedfs/
-    # templates/s3/s3-secret.yaml). bp-reflector copies a Secret only when
-    # its SOURCE allows it; bp-wordpress-tenant >= 0.6.0 (media store) and
-    # bp-gitea objectStorage reflect this Secret into their own namespace
-    # with a `reflects` annotation (the destination half). Reflection is
-    # on-request only — no auto-namespaces, nothing is copied anywhere a
-    # chart did not ask for it.
-    # SEC-643: the namespaces that may ask are `gitea` and those of the
-    # Organizations. An Organization's namespace is made at run time and may
-    # take no name of the platform, so its entry is every name but those. The
-    # guard scripts/check-reflector-scope.sh fails when a namespace of the
-    # kit's placement.yaml is missing from the names refused here. The
-    # reflector splits the list at each comma: write none inside an entry.
-    secretAnnotations:
-      reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
-      reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: 'gitea,(?!(?:ate-system|axon|catalyst|catalyst-system|cert-manager|chargeback|cluster-autoscaler|cnpg|cnpg-system|crossplane-system|default|dragonfly|external-dns|external-secrets-system|falco|flux-system|gitea|grafana|guacamole|harbor|keycloak|kube-node-lease|kube-public|kube-system|kyverno|loki|machine-ops|mimir|model-gateway|model-serving|nats-system|notification|oidc-gate|openbao|opentelemetry|ops-records|org-services|platform|powerdns|powerdns-admin|reflector|reloader|seaweedfs|shared-data|sso-bridge|tempo|trivy-system|valkey|velero|vllm|vpa)$)[a-z][a-z0-9-]*'
+    # Annotations of the generated `seaweedfs-s3-secret` (vendored-template
+    # edit, charts/seaweedfs/templates/s3/s3-secret.yaml). Empty: the store's own
+    # login stays in the store's namespace. A reader asks for the Secret of its
+    # own bucket (purposeKeys below); tests/s3-secret-readers.sh fails when an
+    # annotation of the reflector stands here.
+    secretAnnotations: {}
     # The Job that makes the buckets of `createBuckets`; rendered only when one
     # is named.
     createBucketsHook:
@@ -567,3 +556,134 @@ crossRegion:
       limits:
         cpu: 500m
         memory: 512Mi
+
+# ─────────────────────────────────────────────────────────────────────────
+# One key and one bucket for each purpose
+# (templates/purpose-keys.yaml, tests/purpose-keys.sh, tests/s3-secret-readers.sh)
+#
+# For each purpose <p> of the platform: the bucket kit-<p>, one key that reads,
+# writes, lists and tags in that bucket and does nothing else, and the Secret
+# object-storage-<p> in the namespace of this release with the keys of
+# flux-system/object-storage. For each application bucket <b> the same, with <b>
+# for both names. The names and the rights are no values: a purpose cannot be
+# given a second bucket here. The store's own login (seaweedfs-s3-secret) is in
+# none of them.
+#
+# A purpose that is taken out here keeps its bucket, its key in the store and its
+# value in OpenBao; only its Secret goes.
+# ─────────────────────────────────────────────────────────────────────────
+purposeKeys:
+  # The address of the platform's object store. The purposes render only where it
+  # names the S3 Service of this release; kit slot 18 reads it from s3-endpoint of
+  # flux-system/object-storage. Empty, or a store of a cloud: none of them renders.
+  platformEndpoint: ""
+  # The region name the readers sign with. SeaweedFS accepts any.
+  region: us-east-1
+  # readers: the namespaces that get a copy of the purpose's Secret under its name,
+  # none besides. clusters/_template/bootstrap-secrets/object-storage-purposes.yaml
+  # holds the same names for the kit's slots.
+  purposes:
+    cluster-backups:
+      readers: [velero]
+    database-archives:
+      readers: [shared-data, gitea, powerdns, powerdns-admin, cnpg, org-services, chargeback, notification, ops-records, ate-system, harbor]
+    registry:
+      readers: [harbor]
+    secret-store-snapshots:
+      readers: [openbao]
+    infrastructure-state:
+      readers: [crossplane-system]
+    repository-bundles:
+      readers: [gitea]
+  # The buckets that Applications and single charts hold in this store, whatever
+  # store the platform uses. A bucket that exists stays as it is, with its objects.
+  # secretAnnotations: who may ask for a copy of the Secret object-storage-<bucket>
+  # by a Secret of its own with the annotation `reflects`. Nobody gets one without
+  # asking, and a bucket without annotations is offered to none.
+  applicationBuckets:
+    # The media of all WordPress Applications, with this one key; the prefix
+    # <Organization>/<Application>/ alone keeps them apart (bp-wordpress-tenant). Kept the same in every region (crossRegion).
+    # Another bucket of crossRegion.filerSync.buckets needs an entry of its own.
+    # SEC-643: the namespaces that may ask are those of the Organizations. They are
+    # made at run time and may take no name of the platform, so the entry is every
+    # name but those. The guard scripts/check-reflector-scope.sh fails when a
+    # namespace of the kit's placement.yaml is missing from the names refused here.
+    # The reflector splits the list at each comma: write none inside an entry.
+    replicated:
+      enabled: true
+      secretAnnotations:
+        reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+        reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: '(?!(?:ate-system|axon|catalyst|catalyst-system|cert-manager|chargeback|cluster-autoscaler|cnpg|cnpg-system|crossplane-system|default|dragonfly|external-dns|external-secrets-system|falco|flux-system|gitea|grafana|guacamole|harbor|keycloak|kube-node-lease|kube-public|kube-system|kyverno|loki|machine-ops|mimir|model-gateway|model-serving|nats-system|notification|oidc-gate|openbao|opentelemetry|ops-records|org-services|platform|powerdns|powerdns-admin|reflector|reloader|seaweedfs|shared-data|sso-bridge|tempo|trivy-system|valkey|velero|vllm|vpa)$)[a-z][a-z0-9-]*'
+    # Gitea's attachments, packages and large files, where its chart is told to keep
+    # them here (bp-gitea objectStorage.enabled).
+    gitea-blobs:
+      enabled: true
+      secretAnnotations:
+        reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+        reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: gitea
+    # The database of the test fixtures (bp-catalyst-platform qaFixtures); kit slot 18
+    # turns it on with them. Their Job runs in the namespace of the fixtures and may
+    # read this one Secret by its name.
+    qa-fixtures:
+      enabled: false
+  # The value of each purpose and application bucket, one entry object-storage-<name> each (platform/secrets-lib;
+  # the template adds the keys of its Secret).
+  # registerId: the entry in the exception register (docs/SECURITY.md section 3).
+  # epoch:      raise it to draw a new key; the former one stops to open the bucket
+  #             as soon as the Job has run.
+  # sharedAcrossRegions: false, as each region has a store and an OpenBao of its own.
+  generatedSecrets:
+    object-storage-cluster-backups:
+      delivery: synced
+      registerId: object-storage-cluster-backups
+      epoch: 1
+      length: 40
+      sharedAcrossRegions: false
+    object-storage-database-archives:
+      delivery: synced
+      registerId: object-storage-database-archives
+      epoch: 1
+      length: 40
+      sharedAcrossRegions: false
+    object-storage-registry:
+      delivery: synced
+      registerId: object-storage-registry
+      epoch: 1
+      length: 40
+      sharedAcrossRegions: false
+    object-storage-secret-store-snapshots:
+      delivery: synced
+      registerId: object-storage-secret-store-snapshots
+      epoch: 1
+      length: 40
+      sharedAcrossRegions: false
+    object-storage-infrastructure-state:
+      delivery: synced
+      registerId: object-storage-infrastructure-state
+      epoch: 1
+      length: 40
+      sharedAcrossRegions: false
+    object-storage-repository-bundles:
+      delivery: synced
+      registerId: object-storage-repository-bundles
+      epoch: 1
+      length: 40
+      sharedAcrossRegions: false
+    object-storage-replicated:
+      delivery: synced
+      registerId: object-storage-replicated
+      epoch: 1
+      length: 40
+      sharedAcrossRegions: false
+    object-storage-gitea-blobs:
+      delivery: synced
+      registerId: object-storage-gitea-blobs
+      epoch: 1
+      length: 40
+      sharedAcrossRegions: false
+    object-storage-qa-fixtures:
+      delivery: synced
+      registerId: object-storage-qa-fixtures
+      epoch: 1
+      length: 40
+      sharedAcrossRegions: false

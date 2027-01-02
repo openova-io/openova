@@ -1,0 +1,216 @@
+{{- /*
+One key and one bucket for each purpose (values.yaml, purposeKeys).
+
+purposes: the platform's own. They render where the platform's object store is this one:
+purposeKeys.platformEndpoint, which kit slot 18 reads from s3-endpoint of
+flux-system/object-storage, names the S3 Service of this release. Beside a store outside
+the cluster none of them renders.
+applicationBuckets: the buckets that Applications and single charts hold in this store
+whatever store the platform uses. They render wherever the S3 gateway runs.
+
+For each purpose <p>, and for each application bucket <b> with <b> in both places:
+  bucket, and SeaweedFS identity   kit-<p>, rights Read, Write, List, Tagging on that bucket;
+                                   WriteAcp too for the two readers that need it ($acl)
+  access key id                    the same name in capitals without the dashes, no secret
+  secret key                       40 random characters, born once in the store's entry
+                                   openova/apps/<namespace>/object-storage-<p>/e<epoch>
+                                   (platform/secrets-lib, delivery synced; ADR-0018, S12)
+  Secret object-storage-<p>        written from that entry, with the keys of
+                                   flux-system/object-storage, so a reader changes only the name
+
+The chart holds no key value and the release manifest shows none. The reflector lays a copy
+of a purpose's Secret under the same name into each namespace of its readers, and into no
+other. The Secret of an application bucket is copied only for a Secret that asks (annotation
+reflects) from a namespace its secretAnnotations name. The administrator's key is in none.
+
+Each region runs its own store with its own OpenBao, and the keys are no objects of a
+bucket, so each region draws its own (sharedAcrossRegions false): a key of one region opens
+nothing in another.
+
+The Job is a part of the release, no hook: its Pod waits for the Secrets, however late
+OpenBao serves, and holds up neither the store nor the upgrade. Its name is a digest of its
+Pod, because a Job's Pod template cannot change; it has no last try.
+*/ -}}
+{{- $pk := .Values.purposeKeys | default dict }}
+{{- $sub := .Values.seaweedfs | default dict }}
+{{- $s3 := $sub.s3 | default dict }}
+{{- $full := include "bp-seaweedfs.subFullname" . }}
+{{- $endpoint := toString ($pk.platformEndpoint | default "") | trim }}
+{{- $own := printf "^(https?://)?%s-s3[.]%s([.]svc([.]cluster[.]local)?)?(:[0-9]+)?/?$" $full .Release.Namespace }}
+{{- $mark := "reflector.v1.k8s.emberstack.com" }}
+{{- $values := $pk.generatedSecrets | default dict }}
+{{- $known := dict }}
+{{- $entries := list }}
+{{- /* The platform's purposes, then the application buckets, as one list. */}}
+{{- if and $s3.enabled (regexMatch $own $endpoint) (not $pk.purposes) }}{{ fail "bp-seaweedfs: purposeKeys.purposes names no purpose, and the platform's object store is this one" }}{{ end }}
+{{- range $p, $spec := $pk.purposes }}
+{{- $at := printf "bp-seaweedfs: purposeKeys.purposes.%s" $p }}
+{{- if not (regexMatch "^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$" $p) }}{{ fail (printf "%s: the name must be 1 to 40 characters of a-z, 0-9 and dashes" $at) }}{{ end }}
+{{- if not (kindIs "map" $spec) }}{{ fail (printf "%s is not a map" $at) }}{{ end }}
+{{- range $f, $_ := $spec }}{{ if ne $f "readers" }}{{ fail (printf "%s: %q is not readers: a purpose has one bucket and fixed rights, which no value changes" $at $f) }}{{ end }}{{ end }}
+{{- if or (not (kindIs "slice" $spec.readers)) (not $spec.readers) }}{{ fail (printf "%s: readers must name at least one namespace" $at) }}{{ end }}
+{{- range $spec.readers }}{{ if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" (toString .)) }}{{ fail (printf "%s: reader %q is not the name of a namespace" $at (toString .)) }}{{ end }}{{ end }}
+{{- $_ := set $known (printf "object-storage-%s" $p) $at }}
+{{- if regexMatch $own $endpoint }}
+{{- $readers := join "," $spec.readers }}
+{{- $entries = append $entries (dict "at" $at "name" $p "bucket" (printf "kit-%s" $p) "endpoint" $endpoint "annotations" (dict
+    (printf "%s/reflection-allowed" $mark) "true"
+    (printf "%s/reflection-allowed-namespaces" $mark) $readers
+    (printf "%s/reflection-auto-enabled" $mark) "true"
+    (printf "%s/reflection-auto-namespaces" $mark) $readers)) }}
+{{- end }}
+{{- end }}
+{{- range $b, $spec := $pk.applicationBuckets }}
+{{- $at := printf "bp-seaweedfs: purposeKeys.applicationBuckets.%s" $b }}
+{{- if or (not (regexMatch "^[a-z][-a-z0-9]{1,38}[a-z0-9]$" $b)) (hasPrefix "kit-" $b) }}{{ fail (printf "%s: the name of the bucket must be 3 to 40 characters of a-z, 0-9 and dashes and not begin with kit-" $at) }}{{ end }}
+{{- if not (kindIs "map" $spec) }}{{ fail (printf "%s is not a map" $at) }}{{ end }}
+{{- range $f, $_ := $spec }}{{ if not (has $f (list "enabled" "secretAnnotations")) }}{{ fail (printf "%s: %q is neither enabled nor secretAnnotations: a bucket has one key and fixed rights, which no value changes" $at $f) }}{{ end }}{{ end }}
+{{- $notes := $spec.secretAnnotations | default dict }}
+{{- range $f, $_ := $notes }}{{ if not (has $f (list (printf "%s/reflection-allowed" $mark) (printf "%s/reflection-allowed-namespaces" $mark))) }}{{ fail (printf "%s: the annotation %q is not one of a copy on request" $at $f) }}{{ end }}{{ end }}
+{{- if and $notes (not (trim (toString (index $notes (printf "%s/reflection-allowed-namespaces" $mark) | default "")))) }}{{ fail (printf "%s: reflection-allowed-namespaces must name who may ask for a copy: an empty list admits every namespace" $at) }}{{ end }}
+{{- $name := printf "object-storage-%s" $b }}
+{{- if hasKey $known $name }}{{ fail (printf "%s: its Secret %s is the one of %s" $at $name (index $known $name)) }}{{ end }}
+{{- $_ := set $known $name $at }}
+{{- if eq (toString $spec.enabled) "true" }}
+{{- $entries = append $entries (dict "at" $at "name" $b "bucket" $b "endpoint" (printf "http://%s-s3.%s.svc.cluster.local:%d" $full $.Release.Namespace (int ($s3.port | default 8333))) "annotations" $notes) }}
+{{- end }}
+{{- end }}
+{{- range $n, $_ := $values }}{{ if not (hasKey $known $n) }}{{ fail (printf "bp-seaweedfs: purposeKeys.generatedSecrets holds a value that belongs to no purpose: %s" $n) }}{{ end }}{{ end }}
+{{- if and $s3.enabled $entries }}
+{{- $ids := dict }}
+{{- $rendered := dict }}
+{{- $plan := list }}
+{{- $sources := list }}
+{{- /* The registry and the WordPress image name the access list "private" at every upload,
+       for which the store asks the right WriteAcp besides Write. No other reader names one. */}}
+{{- $acl := list }}
+{{- range $e := $entries }}
+{{- if has $e.bucket (list "kit-registry" "replicated") }}{{ $acl = append $acl $e.bucket }}{{ end }}
+{{- $name := printf "object-storage-%s" $e.name }}
+{{- $value := index $values $name }}
+{{- $of := printf "bp-seaweedfs: purposeKeys.generatedSecrets.%s" $name }}
+{{- if not (kindIs "map" $value) }}{{ fail (printf "%s is missing: purpose %s has no value" $of $e.name) }}{{ end }}
+{{- range $f, $_ := $value }}{{ if not (has $f (list "delivery" "registerId" "epoch" "length" "sharedAcrossRegions")) }}{{ fail (printf "%s: %q is none of delivery, registerId, epoch, length and sharedAcrossRegions" $of $f) }}{{ end }}{{ end }}
+{{- if or (ne (toString $value.delivery) "synced") (ne (toString $value.sharedAcrossRegions) "false") }}{{ fail (printf "%s: delivery must be synced and sharedAcrossRegions false" $of) }}{{ end }}
+{{- $id := $e.bucket | replace "-" "" | upper }}
+{{- if hasKey $ids $id }}{{ fail (printf "%s: its access key id %s is the one of purpose %s" $e.at $id (index $ids $id)) }}{{ end }}
+{{- $_ := set $ids $id $e.name }}
+{{- $secret := "{{ .password }}" }}
+{{- $data := dict
+  "endpoint" $e.endpoint "s3-endpoint" $e.endpoint
+  "region" (toString $pk.region) "s3-region" (toString $pk.region)
+  "bucket" $e.bucket "s3-bucket" $e.bucket
+  "access-key" $id "s3-access-key" $id
+  "secret-key" $secret "s3-secret-key" $secret
+  "epoch" (toString $value.epoch) }}
+{{- /* Two readers take the pair only under names of their own: the registry, whose
+       database archives under the same names, and the backup program. */}}
+{{- if has $e.bucket (list "kit-registry" "kit-database-archives") }}
+{{- $_ := set $data "REGISTRY_STORAGE_S3_ACCESSKEY" $id }}
+{{- $_ := set $data "REGISTRY_STORAGE_S3_SECRETKEY" $secret }}
+{{- $_ := set $data "REGISTRY_STORAGE_S3_REGION" (toString $pk.region) }}
+{{- else if eq $e.bucket "kit-cluster-backups" }}
+{{- $_ := set $data "cloud" (printf "[default]\naws_access_key_id=%s\naws_secret_access_key=%s\n" $id $secret) }}
+{{- end }}
+{{- $_ := set $value "template" (dict "type" "Opaque" "data" $data "annotations" $e.annotations) }}
+{{- $_ := set $rendered $name true }}
+{{- $plan = append $plan (printf "%s:%s:%s" $e.bucket (toString $value.epoch) $id) }}
+{{- $sources = append $sources (dict "secret" (dict "name" $name "items" (list
+  (dict "key" "secret-key" "path" (printf "%s/secret-key" $e.bucket))
+  (dict "key" "epoch" "path" (printf "%s/epoch" $e.bucket))))) }}
+{{- end }}
+{{- /* The values of what does not render here go out of the one map the library reads. */}}
+{{- range $n, $_ := $known }}{{ if not (hasKey $rendered $n) }}{{ $_ := unset $values $n }}{{ end }}{{ end }}
+{{- include "openova.secretStores" . }}
+{{- include "openova.generatedSecrets" (dict "ctx" . "secrets" .Values.purposeKeys.generatedSecrets) }}
+{{- $global := $sub.global | default dict }}
+{{- $labels := dict
+  "app.kubernetes.io/name" (include "bp-seaweedfs.fullname" .)
+  "app.kubernetes.io/instance" .Release.Name
+  "app.kubernetes.io/component" "purpose-keys"
+  "app.kubernetes.io/managed-by" .Release.Service
+  "catalyst.openova.io/blueprint" "bp-seaweedfs" }}
+{{- $script := .Files.Get "files/purpose-keys.sh" }}
+{{- $pod := include "bp-seaweedfs.purposeKeysPod" (dict "root" . "labels" $labels "plan" (join " " $plan) "acl" (join " " $acl) "sources" $sources "script" $script "global" $global "full" $full) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-purpose-keys-%s" (trunc 40 $full | trimSuffix "-") (sha256sum $pod | trunc 8) }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  # No end: the kubelet starts the container again, after 5 minutes at most, until the
+  # script has succeeded. Every call of the script is bounded.
+  backoffLimit: 2147483647
+  template:
+    {{- $pod | nindent 4 }}
+{{- end }}
+{{- define "bp-seaweedfs.purposeKeysPod" -}}
+{{- $sub := .root.Values.seaweedfs -}}
+metadata:
+  labels:
+    {{- toYaml .labels | nindent 4 }}
+spec:
+  restartPolicy: OnFailure
+  serviceAccountName: {{ .global.serviceAccountName | default "seaweedfs" }}
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: purpose-keys
+      image: {{ printf "%s/%s:%s" .global.registry (.global.imageName | default "seaweedfs") (toString .global.imageTag) | quote }}
+      imagePullPolicy: {{ .global.imagePullPolicy | default "IfNotPresent" }}
+      # The Pod's status then carries the last line of the script, which names the cause.
+      terminationMessagePolicy: FallbackToLogsOnError
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests: { cpu: 10m, memory: 32Mi }
+        limits: { cpu: 500m, memory: 256Mi }
+      env:
+        - name: HOME
+          value: /tmp
+        - name: PURPOSES
+          value: {{ .plan | quote }}
+        - name: ACL_BUCKETS
+          value: {{ .acl | quote }}
+        - name: KEYS_DIR
+          value: /var/run/purpose-keys
+        - name: WEED_CLUSTER_DEFAULT
+          value: "sw"
+        - name: WEED_CLUSTER_SW_MASTER
+          value: {{ printf "%s-master.%s:%d" .full .root.Release.Namespace (int (($sub.master | default dict).port | default 9333)) | quote }}
+        - name: WEED_CLUSTER_SW_FILER
+          value: {{ printf "%s-filer-client.%s:%d" .full .root.Release.Namespace (int (($sub.filer | default dict).port | default 8888)) | quote }}
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          {{- .script | nindent 10 }}
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: purpose-keys
+          mountPath: /var/run/purpose-keys
+          readOnly: true
+  volumes:
+    - name: tmp
+      emptyDir:
+        medium: Memory
+        sizeLimit: 16Mi
+    # Not optional: the Pod starts when every Secret of a purpose exists.
+    - name: purpose-keys
+      projected:
+        defaultMode: 0440
+        sources:
+          {{- toYaml .sources | nindent 10 }}
+{{- end }}

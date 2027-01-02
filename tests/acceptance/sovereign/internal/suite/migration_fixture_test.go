@@ -29,6 +29,7 @@ type migrationCluster struct {
 	created map[string]obj // what a run applied or created, as written
 	calls   []string
 	release string // the release document a run applied
+	kinds   string // that of the platform's part
 	up      map[string]bool
 	dials   []string
 	landed  int
@@ -256,6 +257,15 @@ func (c *migrationCluster) write(verb, doc string) string {
 		if strings.Contains(doc, "${") {
 			return "error: the release has a variable left unsubstituted"
 		}
+		if strings.Contains(doc, "\n  name: "+migrationKinds+"\n") {
+			c.kinds = doc
+			c.put(resHelmRelease, migrationReleaseNS, obj{"metadata": obj{"name": migrationKinds, "namespace": migrationReleaseNS}})
+			c.created[migrationKey(resHelmRelease, migrationReleaseNS, migrationKinds)] = obj{"yaml": doc}
+			return ""
+		}
+		if _, ok := c.objects[migrationKey(resHelmRelease, migrationReleaseNS, migrationKinds)]; !ok {
+			return "error: the release came before the platform's part it depends on"
+		}
 		c.release = doc
 		c.installRelease()
 		c.created[migrationKey(resHelmRelease, migrationReleaseNS, migrationRelease)] = obj{"yaml": doc}
@@ -280,7 +290,7 @@ func (c *migrationCluster) write(verb, doc string) string {
 	}
 	if resource == resWorkspace && kube.Object(o).Str("spec", "forProvider", "module") == migrationForeignModule && !c.admitForeign {
 		return nonEmpty(c.refusal, `admission webhook "validate.kyverno.svc-fail" denied the request: resource Workspace/`+
-			ns+"/"+name+" was blocked due to the following policies vm-migration-landing-module: check-module: module address not allowed in "+ns)
+			ns+"/"+name+" was blocked due to the following policies vm-migration-landing-workspaces: check-module: module address not allowed in "+ns)
 	}
 	c.created[key] = copied
 	switch {
@@ -644,7 +654,7 @@ func TestMigrationFixture_LeavesWhatItFoundAndUsesTheWriterRegion(t *testing.T) 
 			t.Errorf("step %s removed what the run found", id)
 		}
 	}
-	if c.release != "" {
+	if c.release != "" || c.kinds != "" {
 		t.Error("the run applied a release the cluster already had")
 	}
 	for _, call := range c.calls {

@@ -35,7 +35,7 @@ func (h *Handler) forgetDaily(ctx context.Context, after time.Duration) {
 		} else if jobs+events > 0 {
 			slog.Info("finished jobs and events removed", "jobs", jobs, "events", events, "older_than", keepFinished)
 		}
-		h.Wake.Notice() // a row may have its mark only now
+		h.Wake.look() // a row may have its mark only now
 		h.forgetDaily(ctx, forgetEvery)
 	})
 }

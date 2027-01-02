@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T01:30:09Z` |
+| Last refreshed | `2027-01-02T03:30:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,9 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-02T01:36 | [#12083](https://github.com/openova-io/openova/pull/12083) | #11708 | fix(kit): five small repairs go in as one change, so that on |
+| 2027-01-02T01:32 | [#12082](https://github.com/openova-io/openova/pull/12082) | #7087 | feat(catalog): a register for charts that another repository |
 | 2027-01-02T00:47 | [#12081](https://github.com/openova-io/openova/pull/12081) | #7087 | docs(plan): the progress page task carries the commit that f |
 | 2027-01-02T01:27 | [#12079](https://github.com/openova-io/openova/pull/12079) | #12069 | feat(api): a wipe that reads every kind, no cloud key in the |
 | 2027-01-01T22:56 | [#12076](https://github.com/openova-io/openova/pull/12076) | #7087 | docs(plan): the ticket of the outside charts' register may c |
+| 2027-01-02T02:48 | [#12075](https://github.com/openova-io/openova/pull/12075) | #11970 | feat(platform): one key and one bucket for each purpose, Git |
 | 2027-01-02T00:08 | [#12074](https://github.com/openova-io/openova/pull/12074) | #7087 | fix(ci): a copied release keeps every proof, a cut-off list  |
 | 2027-01-01T22:55 | [#12073](https://github.com/openova-io/openova/pull/12073) | #12009 | fix(flux): a value that leaves Git leaves an Application, al |
 | 2027-01-01T23:11 | [#12072](https://github.com/openova-io/openova/pull/12072) | #7087 | feat(release): the cut signs a product image that is given b |
@@ -334,9 +337,6 @@ flowchart LR
 | 2027-01-01T17:39 | [#12050](https://github.com/openova-io/openova/pull/12050) | #7087 | feat(ping): an install package for Ping, payments between pe |
 | 2027-01-01T18:42 | [#12049](https://github.com/openova-io/openova/pull/12049) | #7087 | fix(provisioning): each Organization's events leave in order |
 | 2027-01-01T15:08 | [#12048](https://github.com/openova-io/openova/pull/12048) | #7087 | docs(plan): the Valkey catalog item carries its merge commit |
-| 2027-01-01T15:03 | [#12047](https://github.com/openova-io/openova/pull/12047) | #11978 | docs(plan): the three product catalog tickets may add their  |
-| 2027-01-01T18:37 | [#12046](https://github.com/openova-io/openova/pull/12046) | #11968 | fix(secrets): no provider pack makes the former sign-in seed |
-| 2027-01-01T18:29 | [#12045](https://github.com/openova-io/openova/pull/12045) | #7087 | test(continuum): the bound on lease commits never costs the  |
 
 ---
 

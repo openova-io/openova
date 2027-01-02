@@ -129,7 +129,7 @@ func (k *kitSources) slotOf(release string) *slot {
 func unlistedCharts(tree string, bps []found) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, f := range bps {
-		raw, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(f.where))) // #nosec G304 -- a file of the extracted source tree
+		raw, err := blueprintOf(tree, f)
 		if err != nil {
 			return nil, err
 		}

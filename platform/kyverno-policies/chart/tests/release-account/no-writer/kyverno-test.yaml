@@ -1,0 +1,31 @@
+# The background scan over ../resources.yaml: it has no writer. The three that
+# the platform wrote are in order, one from another source is not.
+#
+# Run: kyverno test platform/kyverno-policies/chart/tests/release-account
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: release-account-no-writer-test
+policies:
+  - ../policy.yaml
+resources:
+  - ../resources.yaml
+variables: ../values.yaml
+results:
+  - policy: release-account
+    isValidatingPolicy: true
+    kind: HelmRelease
+    resources:
+      - acme/blog
+      - acme/bp-keycloak
+      - acme/vcluster
+      - acme/bp-kagent
+    result: pass
+  - policy: release-account
+    isValidatingPolicy: true
+    kind: HelmRelease
+    resources:
+      - acme/no-account
+      - acme-own-repository/bp-keycloak
+      - acme-other-source/vcluster
+    result: fail

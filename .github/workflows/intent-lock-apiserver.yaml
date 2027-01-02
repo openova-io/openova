@@ -109,6 +109,7 @@ on:
       - 'platform/seaweedfs/chart/**'
       - 'platform/speech/chart/**'
       - 'platform/temporal/chart/**'
+      - 'platform/vllm/chart/**'
       - 'products/catalyst/bootstrap/api/cmd/api/notify_wire.go'
       - 'products/catalyst/bootstrap/api/go.mod'
       # What the tests of this package read.
@@ -118,7 +119,7 @@ on:
       - 'platform/machine-operations/chart/crds/**'
       - 'products/chargeback/internal/offerpub/testdata/published-offer.json'
       - 'products/continuum/chart/crds/continuum.yaml'
-      - 'products/vm-migration/chart/crds/**'
+      - 'platform/vm-migration-kinds/chart/crds/**'
       - 'products/catalyst/bootstrap/api/internal/notifydomain/status.go'
       - 'products/catalyst/bootstrap/api/internal/providers/aws/nodepool.go'
       - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'

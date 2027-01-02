@@ -2320,6 +2320,31 @@ A wipe that names another region of the account than the recorded one is refused
 
 What was read stays with the parent after the record is closed, in the folder `deleted` beside the records. Images and disk snapshots that were made by hand are not the installation's and are left alone.
 
+### 2.46 An answer of the provisioning service stands still
+
+Alert `ProvisioningAnswerStandsStill`. An event of the provisioning service (an Application is ready, an Organization is removed) has not reached the event bus for more than five minutes. The service keeps its events in a store of its own, the collection `outgoing_events` of its document store, so section 2.41 does not show them. Events of one Organization leave in their order: the later ones of that Organization wait behind the one that is refused, the other Organizations go on. None is lost.
+
+After a refusal the service tries again by itself: after 5, 10, 20 and then always 40 seconds, each pause with up to a quarter more, so never later than 50 seconds. The number of tries and the time of the next one are kept in the collection `outgoing_pauses` and survive a restart. When the connection to the event bus or to the store comes back, everything that waits is tried at once.
+
+1. Read what the last try said. The line names the Organization, the event and the next try:
+   ```
+   kubectl -n org-services logs deploy/provisioning --since=10m | grep -e 'events of an Organization wait' -e 'the outbox cannot be read' -e 'has not left yet'
+   ```
+2. `publish ...: no responders` or a timeout: repair the event bus or the path to it. A refusal of the subject: the stream does not carry it. `the outbox cannot be read`, or `the age of the oldest waiting event cannot be read`: the document store does not answer; while nobody can read the age, the alert counts from the last answer.
+3. Never delete a row of `outgoing_events` and never set `waiting` by hand: the event would be lost, and the systems that wait for it would stay behind without a sign. A row of `outgoing_pauses` may be deleted: that only makes the next try come earlier, after a restart of the service.
+4. The proof: the alert ends by itself when the last waiting event has left.
+
+Alert `ProvisioningAnswersUnwatched`. The service told the age within the last day and has not for five minutes: it does not run, or it does not answer. Look at its pods in `org-services` and at their log. It ends after one day also when nothing was repaired, and it comes for one day after the service was removed on purpose.
+
+A line `the event is given up and does not come again` in the log of a service names an event that was delivered as often as it is allowed to be, without an end. In the provisioning service it is the order or the removal that has to be asked for again. It is written also when the program ended during the last delivery: then the program that runs next writes it, half a minute later.
+
+**Before the provisioning service goes back to an older release,** look for waiting events and let them leave first. An older release does not know all that a waiting row carries, and one from before the outbox does not send it at all:
+```
+kubectl -n org-services port-forward deploy/provisioning 8084:8084 &
+curl -s http://127.0.0.1:8084/metrics | grep '^provisioning_outbox'
+```
+`0.000` says that no event waits. Anything else is the age in seconds of the oldest one: go through the steps above, and go back only when it is 0. The pauses need no care: an older release does not read them, and a pause that stays behind holds nothing up later.
+
 ### 2.47 The join token of the node pools with bounds
 
 The machines of a pool with `minReplicas` and `maxReplicas` join with a token that ends (`docs/adr/0079-each-region-makes-the-tokens-its-machines-join-with.md`). Each region makes its own; run these steps in the cluster of the region. Nothing here touches a machine that runs.
@@ -2677,7 +2702,7 @@ Two pre-merge guards run on every chart change. **BOTH are mandatory.**
 
 | Guard | Workflow | Rule | Why |
 |---|---|---|---|
-| **GUARD 1 — no-upstream** (pre-merge, PR [#2087](https://github.com/openova-io/openova/pull/2087)) | `.github/workflows/check-chart-annotations.yaml` → `scripts/check-chart-annotations.sh` | Every changed `chart/Chart.yaml` MUST EITHER declare a non-empty `dependencies:` block OR carry annotation `catalyst.openova.io/no-upstream: "true"` | Catches hollow shape **before the chart version is dead-reserved by a failed publish**. Pre-2026-05-20 each recurrence needed a follow-up version-bump PR. |
+| **GUARD 1 — no-upstream** (pre-merge, PR [#2087](https://github.com/openova-io/openova/pull/2087)) | `.github/workflows/check-chart-annotations.yaml` → `scripts/check-chart-annotations.sh` | Every chart with a changed file, and every chart that packs a changed library chart, MUST EITHER declare a non-empty `dependencies:` block OR carry annotation `catalyst.openova.io/no-upstream: "true"` | Catches hollow shape **before the chart version is dead-reserved by a failed publish**. Pre-2026-05-20 each recurrence needed a follow-up version-bump PR. |
 | **GUARD 2 — smoke-render** (pre-merge, PR [#2093](https://github.com/openova-io/openova/pull/2093)) | Same workflow | `helm template` with default values must produce ≥5 lines OR chart must carry `catalyst.openova.io/smoke-render-mode: "default-off"` | Catches charts that render empty at defaults (`enabled.default: false` master gate) without opt-out annotation. |
 
 **Charts with `enabled.default: false` MUST carry BOTH annotations.**
@@ -2964,6 +2989,7 @@ What each test asserts:
 |---|---|
 | `bp-cnpg` | The admission webhooks accept a server-side dry-run create of a minimal `Cluster`. It renders only when the release creates the webhook configurations. |
 | `bp-postgres` | Logged in as the owner of the first entry of `databases[]`, it creates a table, inserts a row, reads it back and drops the table. It passes with the reason `no databases declared` when the list is empty. On a replica side, which holds no role Secret, `pg_isready` must report that the region's Cluster accepts connections. A server in recovery passes after the login. |
+| `bp-gitea` | `/api/healthz` answers 200 with the database check. In the writer region the Git user `provider-pack-reader`, who is no administrator, also signs in, reads its repository and is refused a new organization with 403. In a follower region the last line says that a person's sign-in was not tried. |
 | `bp-valkey` | `SET`, `GET` and `DEL` of a random key on the address consumers dial return the value written. |
 | `bp-seaweedfs` | Through the S3 endpoint it creates a scratch bucket, puts, gets and deletes one object, and deletes the bucket. It renders only when the chart renders its S3 Secret with authentication on. |
 | `bp-model-gateway` | The meter's `/readyz` answers 200 (it has listed the Organization objects) and the gateway answers a chat request without a credential with 401. It renders only where the gateway runs, the primary region. |
@@ -4819,11 +4845,11 @@ No migration is proven until the gate checks MIG-G04, MIG-G05 and MIG-G06 are re
 | `MigrationWave` | a time window and an order for several migrations | API only, no page |
 | `Migration` | one run of a plan for some or all of its machines | started by the API only; followed and steered on **Migration → Migrations** |
 
-**How a change is made.** Each change on a page or through the API is a commit in the fleet repository at `clusters/<sovereign-fqdn>/intent/migration/<plural>/<name>.yaml`, and Flux applies it. The API answers `202`: the change is committed, not yet in force. Nobody changes these objects in the cluster by hand. The pages and the API are open to the sovereign-admin only. While the Blueprint is not installed the API answers `404` with `migration-not-installed`. The Blueprint does not put an entry in the left menu by default; the pages are at `/migration/sources`, `/migration/plans` and `/migration/migrations` of the Sovereign console.
+**How a change is made.** Each change on a page or through the API is a commit in the fleet repository at `clusters/<sovereign-fqdn>/intent/migration/<plural>/<name>.yaml`, and Flux applies it. The API answers `202`: the change is committed, not yet in force. Nobody changes these objects in the cluster by hand. The pages and the API are open to the sovereign-admin only. While the Blueprint is not installed the API answers `404` with `migration-not-installed`. The Blueprint `bp-vm-migration-kinds` of the platform ([`platform/vm-migration-kinds/`](../platform/vm-migration-kinds/)) is installed first: it brings the six Kinds, the controller's rights outside its namespace and the landing rules; the release of `bp-vm-migration` waits for it. The Blueprint `bp-vm-migration` does not put an entry in the left menu by default; the pages are at `/migration/sources`, `/migration/plans` and `/migration/migrations` of the Sovereign console.
 
 ### What must be there before
 
-1. **The landing switch.** The chart value `landing.enabled` is `false` by default, and then each plan carries the critical concern `RouteNotOffered`. It is switched on in the provider values of the Sovereign (`provider-values-vm-migration`), not in the chart. A rehearsal also needs `landing.rehearsalSubnetId`.
+1. **The landing switch.** The chart value `landing.enabled` is `false` by default, and then each plan carries the critical concern `RouteNotOffered`. It is switched on in the provider values of the Sovereign (`provider-values-vm-migration`), which both releases read, not in the chart. A rehearsal also needs `landing.rehearsalSubnetId`.
 2. **The disk library of the vendor.** Its licence does not allow it in a public image. The sovereign-admin puts it as a private image in the registry of the Sovereign and names it by digest in `spec.diskLibrary.image`.
 3. **The source.** On **Sources**, **New source** creates a `SourceProvider` of type `vsphere`: address of the server (`url`), SHA-1 thumbprint of its certificate (`thumbprint`), the disk library image, and the address ranges of the server **and of each hypervisor host** (`networkCIDRs`; the workers reach nothing else at the source). `limits.connectionsPerHost` (default 2) and `limits.machinesInFlight` (default 4) protect the source from too much load.
 4. **The login.** After **Save** the dialog **Login of** the source asks for epoch, user name and password. They go to the secrets area (OpenBao), never into the fleet repository. To replace the login, store it under a higher epoch; an epoch that exists is refused. The source is usable when `Ready` is true; if not, the reason names the cause, for example `LoginFailed`, `ThumbprintMismatch`, `LibraryImageMissing` or `Unreachable`.
@@ -5112,8 +5138,9 @@ look until the node content is built for arm64.
 - **An object store outside the machine is required.** The backups, the archives
   of every database, the snapshots of the cluster's state and the images of the
   registry lie there. The console and the API refuse an installation without one.
-  The kit's own store lies on the same disks and has no key per purpose yet, so
-  it serves none of them. Make a bucket and a key that reaches only this bucket.
+  The kit's own store has a key for each of these purposes, but it lies on the same
+  disks, so they do not accept it in its place. Make a bucket and a key that
+  reaches only this bucket.
 - Two named disks are not a mirror: the first holds the control plane's store
   and the images, the second the Pods' files and the volumes. Losing either one
   is a loss. For a mirror let the disk controller make one and name its disk.

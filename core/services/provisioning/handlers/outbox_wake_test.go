@@ -1,8 +1,9 @@
 package handlers
 
 // outbox_wake_test.go: what sends a waiting row again. Only a refusal is followed
-// by a look of its own, and not before outboxRetry has passed: each test that
-// waits for "nothing" would see the row leave if one came earlier.
+// by a try of its own, and not before outboxRetry has passed: each test that
+// waits for "nothing" would see the row leave if one came earlier. The pauses
+// themselves are in outbox_pause_test.go.
 
 import (
 	"context"
@@ -79,8 +80,9 @@ func TestOutbox_ANoticeSendsWhatTheBrokerRefused(t *testing.T) {
 }
 
 // The broker refuses while its connection stays, so nobody gives a notice. The
-// next event of any Organization that it accepts brings the refused ones along.
-func TestOutbox_AnEventThatLeavesBringsTheRefusedOnes(t *testing.T) {
+// refused events of each Organization leave all the same, and so does one of an
+// Organization that was not refused.
+func TestOutbox_RefusedEventsLeaveWithoutANotice(t *testing.T) {
 	eachStore(t, func(t *testing.T, process func(events.BrokerPublisher) *Handler) {
 		var tries atomic.Int64
 		b := &broker{refuse: refusing(&tries)}

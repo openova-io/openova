@@ -199,6 +199,14 @@ var n164Edges = []n164Edge{
 	{from: "ate-system/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "ops-records/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "notification/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	// The state of the infrastructure in the same store: the step of the
+	// cutover that writes it there, the step that reads it before the parent is
+	// asked to erase its copy, and the two runs that renew the cloud's key and
+	// plan with it.
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "seaweedfs", port: 8333},
+	{from: "catalyst/cutover.openova.io/step=parent-release", to: "seaweedfs", port: 8333},
+	{from: "catalyst/app.kubernetes.io/name=credential-rotation", to: "seaweedfs", port: 8333},
+	{from: "catalyst/app.kubernetes.io/name=cloud-key-replacement", to: "seaweedfs", port: 8333},
 	{from: "shared-data", to: "openbao", port: 8200},
 	{from: "shared-data", to: "openbao", port: 8202},
 	{from: "shared-data", to: "entity:kube-apiserver", port: 443},
@@ -339,6 +347,7 @@ var n164Edges = []n164Edge{
 	{from: "chargeback", to: "org-services", port: 8085},
 	{from: "cnpg-system", to: "org-services", port: 8000},
 	{from: "opentelemetry", to: "org-services/cnpg.io/podRole=instance", port: 9187},
+	{from: "opentelemetry", to: "org-services/app=org-provisioning", port: 8084},
 	// The Organizations' own database: its owner, and the database engine that
 	// sets the password of the role (organizations-database.yaml, SEC-628).
 	{from: "org-services/app=org-organizations", to: "org-services/cnpg.io/cluster=org-pg,cnpg.io/podRole=instance", port: 5432},
@@ -418,8 +427,13 @@ var n164EgressOnly = []n164Edge{
 // but cert-manager's controller of this cluster, to the server's port 5353;
 // and a pod of platform but the mail server's setup Job, to catalyst-api;
 // and the collector, to the metrics port of a pod of catalyst-system that is
-// not the continuum controller.
+// not the continuum controller;
+// and the pods of catalyst but those of the infrastructure's state, to the S3
+// gateway of SeaweedFS, and those pods to its filer.
 var n164Unconfigured = []n164Edge{
+	{from: "catalyst", to: "seaweedfs", port: 8333},
+	{from: "catalyst/cutover.openova.io/step=harbor-prewarm", to: "seaweedfs", port: 8333},
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "seaweedfs", port: 8888},
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao", port: 8200, peer: true},
