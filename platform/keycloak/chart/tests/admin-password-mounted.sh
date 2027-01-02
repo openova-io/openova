@@ -41,11 +41,13 @@
 #       KEYCLOAK_PASSWORD (SPRING_CONFIG_IMPORT in its place) and the admin
 #       volumes, in sovereign and in tenant mode.
 #   M11 SEC-292, the slot's database values as Flux substitutes them: with the
-#       shared database Keycloak logs in as static role keycloak_app, the
-#       password the file db-password of SecretProviderClass keycloak-admin
+#       shared database Keycloak logs in as static role keycloak_app or its
+#       second login (they take turns when the password changes, SOV-664),
+#       user name and password the files db-username and db-password of
+#       SecretProviderClass keycloak-admin
 #       (the copy path of namespace keycloak, account keycloak, database
 #       keycloak); keycloak-admin-file, the last envFrom source, sets
-#       KC_DB_USERNAME and KC_DB_PASSWORD_FILE; the pod template names the
+#       KC_DB_USERNAME_FILE and KC_DB_PASSWORD_FILE; the pod template names the
 #       login; the second patch of the post-render makes the owner's Secret
 #       keycloak-database-secret an optional source; Reloader rolls on a new
 #       version of the class. With Keycloak's own cluster none of it. The
@@ -420,15 +422,15 @@ render "$TMP/ow.yaml" -f "$TMP/kit-own.yaml" || die "the render with Keycloak's 
 OWN_CLUSTER=false postrender "$TMP/sh.yaml" "$TMP/sh.post.yaml" || die "the post-render's test operations fail on the render with the shared database"
 OWN_CLUSTER=true postrender "$TMP/ow.yaml" "$TMP/ow.post.yaml" || die "the post-render's test operations fail on the render with Keycloak's own cluster"
 cmdata() { yq -o=json -I=0 'select(.kind == "ConfigMap" and .metadata.name == "keycloak-admin-file") | .data' "$1"; }
-dbobj() { yq 'select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-admin") | .spec.parameters.objects' "$1" | yq -o=json -I=0 '[.[] | select(.objectName == "db-password")]'; }
+dbobj() { yq 'select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-admin") | .spec.parameters.objects' "$1" | yq -o=json -I=0 '[.[] | select(.objectName == "db-username" or .objectName == "db-password")]'; }
 stsq() { yq 'select(.kind == "StatefulSet" and .metadata.name == "keycloak")' "$1" | yq -o=json -I=0 "$2"; }
-want_cm='{"KC_BOOTSTRAP_ADMIN_PASSWORD_FILE":"/var/run/secrets/openova/admin-password","KC_DB_USERNAME":"keycloak_app","KC_DB_PASSWORD_FILE":"/var/run/secrets/openova/db-password"}'
-[ "$(cmdata "$TMP/sh.yaml")" = "$want_cm" ] && pass "M11 ConfigMap keycloak-admin-file names role keycloak_app and the mounted file db-password" \
+want_cm='{"KC_BOOTSTRAP_ADMIN_PASSWORD_FILE":"/var/run/secrets/openova/admin-password","KC_DB_USERNAME_FILE":"/var/run/secrets/openova/db-username","KC_DB_PASSWORD_FILE":"/var/run/secrets/openova/db-password"}'
+[ "$(cmdata "$TMP/sh.yaml")" = "$want_cm" ] && pass "M11 ConfigMap keycloak-admin-file names the mounted files db-username and db-password" \
   || fail "M11 ConfigMap keycloak-admin-file holds $(cmdata "$TMP/sh.yaml")"
-want_obj='[{"objectName":"db-password","secretPath":"secret/data/openova/apps/shared-data/db.static/keycloak/keycloak/keycloak","secretKey":"password"}]'
+want_obj='[{"objectName":"db-username","secretPath":"secret/data/openova/apps/shared-data/db.static/keycloak/keycloak/keycloak","secretKey":"username"},{"objectName":"db-password","secretPath":"secret/data/openova/apps/shared-data/db.static/keycloak/keycloak/keycloak","secretKey":"password"}]'
 [ "$(dbobj "$TMP/sh.yaml")" = "$want_obj" ] && [ "$SA" = keycloak ] \
-  && pass "M11 SecretProviderClass keycloak-admin mounts db-password from the copy of namespace keycloak, account keycloak, database keycloak" \
-  || fail "M11 the db-password object is $(dbobj "$TMP/sh.yaml"), the account $SA"
+  && pass "M11 SecretProviderClass keycloak-admin mounts db-username and db-password from the copy of namespace keycloak, account keycloak, database keycloak" \
+  || fail "M11 the objects of the login are $(dbobj "$TMP/sh.yaml"), the account $SA"
 # The whole entry of slot 16a that writes that copy: the role keycloak_app is a
 # member of the database's owner keycloak (setRole), so the objects Keycloak's
 # sessions create belong to the owner.
@@ -445,9 +447,9 @@ rm "$TMP/libchart/charts/secrets-lib-0.1.0.tgz"
 tar -xzf "$CHART_DIR/charts/secrets-lib-0.1.0.tgz" -C "$TMP/libchart/charts"
 sed -i 's|{{- printf "secret/data/%s" (include "openova.dbCopyKey"|lib-probe/&|' "$TMP/libchart/charts/secrets-lib/templates/_db-regions.tpl"
 helm template keycloak "$TMP/libchart" --namespace keycloak --set sovereignFQDN=hw00.omani.works -f "$TMP/kit-shared.yaml" >"$TMP/lib.yaml" 2>"$TMP/lib.yaml.err" || die "the render with the probe library failed: $(cat "$TMP/lib.yaml.err")"
-[ "$(dbobj "$TMP/lib.yaml")" = "${want_obj/secret\/data/lib-probe/secret/data}" ] \
-  && pass "M11 the db-password path is openova.dbCopyPath of secrets-lib (the probe library's prefix reaches the class)" \
-  || fail "M11 the db-password path does not follow openova.dbCopyPath of secrets-lib: $(dbobj "$TMP/lib.yaml")"
+[ "$(dbobj "$TMP/lib.yaml")" = "${want_obj//secret\/data/lib-probe/secret/data}" ] \
+  && pass "M11 the path of both is openova.dbCopyPath of secrets-lib (the probe library's prefix reaches the class)" \
+  || fail "M11 the path of both does not follow openova.dbCopyPath of secrets-lib: $(dbobj "$TMP/lib.yaml")"
 envdb="$(stsq "$TMP/sh.post.yaml" '[.spec.template.spec.containers[] | select(.name == "keycloak") | .env[] | select(.name | test("^KC_DB_(USERNAME|PASSWORD)"))] | length')"
 last="$(stsq "$TMP/sh.post.yaml" '.spec.template.spec.containers[] | select(.name == "keycloak") | .envFrom[-1].configMapRef.name')"
 [ "$envdb" = 0 ] && [ "$last" = '"keycloak-admin-file"' ] \
@@ -471,26 +473,26 @@ db="$(stsq "$TMP/sh.post.yaml" '.metadata.annotations["bp-keycloak.openova.io/da
 src="$(stsq "$TMP/ow.post.yaml" '[.spec.template.spec.volumes[] | select(.name == "keycloak-secrets") | .projected.sources[] | select(.secret.optional == true)] | length')"
 [ "$(cmdata "$TMP/ow.yaml")" = '{"KC_BOOTSTRAP_ADMIN_PASSWORD_FILE":"/var/run/secrets/openova/admin-password"}' ] && [ "$(dbobj "$TMP/ow.yaml")" = '[]' ] \
   && [ "$(stsq "$TMP/ow.post.yaml" '.spec.template.metadata.annotations["secrets.openova.io/db-login"]')" = '""' ] && [ "$src" = 0 ] \
-  && pass "M11 Keycloak's own cluster: no KC_DB_ line, no db-password object, an empty db-login, no optional source" \
+  && pass "M11 Keycloak's own cluster: no KC_DB_ line, no object of the login, an empty db-login, no optional source" \
   || fail "M11 Keycloak's own cluster: ConfigMap $(cmdata "$TMP/ow.yaml"), objects $(dbobj "$TMP/ow.yaml"), optional sources $src"
 # One predicate, bp-keycloak.dbLogin: with the external database the pod's
-# db-login annotation names exactly the user ConfigMap keycloak-admin-file
-# logs in with and the class mounts db-password for it, in each mode: the
+# db-login annotation names the static role, ConfigMap keycloak-admin-file
+# reads its user name from a file and the class mounts both files, in each mode: the
 # kit's shared database, sovereign mode without the slot's mount annotation
 # (no post-render mounts the class or the file) and outside sovereign mode.
 render "$TMP/sv.yaml" "${EXTDB[@]}" || die "the sovereign render with the external database failed: $(cat "$TMP/sv.yaml.err")"
 render "$TMP/te.yaml" "${EXTDB[@]}" "${TENANT[@]}" || die "the render outside sovereign mode with the external database failed: $(cat "$TMP/te.yaml.err")"
-login3() { # FILE -> annotation|KC_DB_USERNAME|db-password objects
+login3() { # FILE -> annotation|KC_DB_USERNAME_FILE|objects of the login
   printf '%s|%s|%s' "$(yq ea '[select(.kind == "StatefulSet" and .metadata.name == "keycloak") | .spec.template.metadata.annotations["secrets.openova.io/db-login"]] | .[0] // "-"' "$1")" \
-    "$(yq ea '[select(.kind == "ConfigMap" and .metadata.name == "keycloak-admin-file") | .data.KC_DB_USERNAME] | .[0] // "-"' "$1")" \
-    "$(yq ea '[select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-admin") | .spec.parameters.objects | from_yaml | .[] | select(.objectName == "db-password")] | length' "$1")"
+    "$(yq ea '[select(.kind == "ConfigMap" and .metadata.name == "keycloak-admin-file") | .data.KC_DB_USERNAME_FILE] | .[0] // "-"' "$1")" \
+    "$(yq ea '[select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-admin") | .spec.parameters.objects | from_yaml | .[] | select(.objectName == "db-username" or .objectName == "db-password")] | length' "$1")"
 }
 while read -r f want; do
   got="$(login3 "$TMP/$f.yaml")"
-  [ "$got" = "$want" ] && pass "M11 one predicate ($f): the annotation, the login and the password file are '$got'" \
-    || fail "M11 one predicate ($f): annotation|login|db-password objects are '$got', want '$want'"
+  [ "$got" = "$want" ] && pass "M11 one predicate ($f): the annotation, the file of the user name and the objects of the login are '$got'" \
+    || fail "M11 one predicate ($f): annotation|file of the user name|objects of the login are '$got', want '$want'"
 done <<'EOF'
-sh keycloak_app|keycloak_app|1
+sh keycloak_app|/var/run/secrets/openova/db-username|2
 sv |-|0
 te |-|0
 EOF

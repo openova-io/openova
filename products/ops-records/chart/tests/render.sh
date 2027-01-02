@@ -108,8 +108,9 @@ F="$TMP/base.yaml"
 echo "R1 what the release renders"
 # The fourth ConfigMap is the mirror of the OpenBao listener CA the binder Job trusts (SEC-330).
 # The second CiliumNetworkPolicy is the binder's: it lets OpenBao reach the Cluster on 5432.
+# The CronJob and one ConfigMap are the rotator's: two logins take turns (SOV-664).
 is "the release renders exactly its objects" "$(kinds "$F")" \
-  "CiliumNetworkPolicy CiliumNetworkPolicy Cluster ConfigMap ConfigMap ConfigMap ConfigMap Deployment Job Role RoleBinding SecretProviderClass Service ServiceAccount ServiceAccount "
+  "CiliumNetworkPolicy CiliumNetworkPolicy Cluster ConfigMap ConfigMap ConfigMap ConfigMap ConfigMap CronJob Deployment Job Role RoleBinding SecretProviderClass Service ServiceAccount ServiceAccount "
 is "every object is in the release's namespace" "$(yq -N '.metadata.namespace' "$F" | sort -u | tr '\n' ' ')" "$NS "
 if grep -q -x -E 'kind: (Secret|ExternalSecret|Ingress|HTTPRoute|GRPCRoute|TCPRoute|TLSRoute|Gateway|Namespace)' "$F"; then fail "the release renders a Secret, an Ingress, a route, a Gateway or a Namespace"; else pass "the release renders no Secret, Ingress, route, Gateway or Namespace"; fi
 if grep -q -E '^ *nodePort:' "$F"; then fail "the release sets a node port"; else pass "the release sets no node port"; fi

@@ -75,8 +75,8 @@ want_users='wp-bp-wordpress-tenant wordpress_app
 wp-bp-wordpress-tenant-admin-user wordpress_app
 wp-bp-wordpress-tenant-oidc-config wordpress_app'
 spc="$(e "$TMP/one.yaml" 'select(.kind == "SecretProviderClass") | .metadata.name + " " + .spec.parameters.objects' | tr '\n' ' ')"
-if [ "$users" = "$want_users" ] && [ "$spc" = "wp-bp-wordpress-tenant-db-password - objectName: db-password   secretPath: db/static-creds/acme.wp-bp-wordpress-tenant.wordpress   secretKey: password " ]; then
-  pass "E2 the WordPress container and both Jobs log in as wordpress_app; the class reads db/static-creds/acme.wp-bp-wordpress-tenant.wordpress"
+if [ "$users" = "$want_users" ] && [ "$spc" = "wp-bp-wordpress-tenant-db-password - objectName: db-password   secretPath: db/static-creds/acme.wp-bp-wordpress-tenant.wordpress   secretKey: password - objectName: db-username   secretPath: db/static-creds/acme.wp-bp-wordpress-tenant.wordpress   secretKey: username " ]; then
+  pass "E2 the WordPress container and both Jobs name wordpress_app where no file does; the class reads user name and password, of one login, at db/static-creds/acme.wp-bp-wordpress-tenant.wordpress"
 else fail "E2 users: $(printf '%s|' "$users"); class: '$spc'"; fi
 
 # E3

@@ -53,11 +53,14 @@ secrets.openova.io/db-login (values.yaml keycloak.podAnnotations, which the
 subchart renders in its own context) and bp-keycloak.dbStatic both call it.
 
 bp-keycloak.dbStatic: "true" when bp-keycloak.dbLogin is set. Keycloak then
-logs in as bp-keycloak.dbRole, the static role that bp-postgres declares a
+logs in as that role, the static role that bp-postgres declares a
 member of the owner externalDatabase.user (kit slot 16a,
-databaseCredentials.static), with KC_DB_USERNAME and KC_DB_PASSWORD_FILE of
-ConfigMap keycloak-admin-file and the file db-password of SecretProviderClass
-keycloak-admin.
+databaseCredentials.static), or as its second login <role>_b: the two take
+turns when the password changes (platform/secrets-lib, SOV-664), so the user
+name is read with the password. KC_DB_USERNAME_FILE and KC_DB_PASSWORD_FILE of
+ConfigMap keycloak-admin-file name the files db-username and db-password of
+SecretProviderClass keycloak-admin; the image's start script puts the content
+of a <VAR>_FILE over the variable <VAR>, which the subchart also sets.
 
 bp-keycloak.dbCopyPath: where that password is, openova.dbCopyPath of
 platform/secrets-lib for the database namespace database.namespace, this
@@ -72,10 +75,6 @@ service account read it. */ -}}
 
 {{- define "bp-keycloak.dbStatic" -}}
 {{- if include "bp-keycloak.dbLogin" (index .Subcharts "keycloak") }}true{{ end -}}
-{{- end -}}
-
-{{- define "bp-keycloak.dbRole" -}}
-{{- include "bp-keycloak.dbLogin" (index .Subcharts "keycloak") -}}
 {{- end -}}
 
 {{- define "bp-keycloak.dbCopyPath" -}}

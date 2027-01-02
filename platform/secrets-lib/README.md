@@ -38,7 +38,7 @@ dependencies:
 of a database chart (bp-postgres, bp-wordpress-tenant). `static` entries are
 `{serviceAccount, database, role, setRole}`: a role the Cluster declares in
 `managed.roles` with login and no `passwordSecret`, whose password OpenBao
-sets and rotates (720h); the pods of `serviceAccount` read it at
+sets; the pods of `serviceAccount` read user name and password at
 `db/static-creds/<ns>.<serviceAccount>.<database>`; `setRole` (optional) is
 the role its sessions take at login. `dynamic` entries are `{serviceAccount,
 database, mode, ttl}` (mode `ro` or `rw`, ttl default 1h, at most 24h): a read
@@ -66,7 +66,38 @@ user's revocation ends its sessions and drops it (`DROP ROLE IF EXISTS`
 only). Refused: a cluster, service account, database or role name outside
 its grammar, a reserved or `pg_` role, a mode other than `ro` and `rw`, a ttl
 over 24h, one OpenBao or database role named twice, a static role that is a
-group role, and lists that are not lists.
+group role, a static role over 61 characters or named like another entry's
+second login, and lists that are not lists.
+
+**A change of a password refuses nobody** (SOV-664;
+`templates/_db-rotator.tpl`, CronJob `openbao-db-rotate-<hash>`, in one region
+too). Two logins take turns: beside the entry's role the rotator makes
+`<role>_b`, a member of it whose sessions take the same role. A change sets a
+new password on the login that is NOT in use and points the OpenBao role at
+it; the login in use stays as it is until every Pod has the new one. It stays
+valid for 24 hours after its last session at least, then it is retired
+(its password is removed) and waits for its next turn. The one rule: no password
+is ever set on a login that a mounted copy names, in this region or in another.
+A shorter poll of the secret store instead would only shorten the time in which
+a login is refused, never end it.
+
+- *When:* every 30 days, and once for each new word in
+  `openova.secrets.dbPasswordChange` (kit key `DB_PASSWORD_CHANGE`, which the
+  owner of a Sovereign sets with `PUT /api/v1/sovereign/kit-keys/{key}`; a date
+  is a good word). Nobody else changes it: `db/rotate-role` called by hand
+  changes the login in use, and refuses it until the Pods have the new one.
+- *What a consumer does:* it reads BOTH files, `username` and `password`. A
+  workload whose SecretProviderClass does not take the user name holds every
+  change back: the status says `reader-fixed-login` and names the class.
+- *Where it stands:* ConfigMap `<name>-openbao-db-rotation`, one line per role,
+  `<state> <unix time> <sentence>`. `current`, `rotated` and `taken-over` are
+  the good ends; `waiting...`, `settling` and `copy-pending` say what a change
+  waits for; `former-login-in-use` names who still holds the former login;
+  `change-unfinished` is a change that was begun and not ended, by a store that
+  was away, a run that was cut or a primary that moved: the next run in the
+  region that is primary then ends it, and until it has the line stays.
+- *Two regions with two different logins* (a change cut between two stores): a
+  third login, `<role>_c`, takes over from both.
 
 **Across regions** (`regions` with a peer, SEC-291, spike SEC-280 points 6
 and 7; `templates/_db-regions.tpl`) one OpenBao rotates each static role at a
@@ -80,11 +111,13 @@ primary region renders the binder Job (no static role: the rotator writes
 them), the copy of each static role (a VaultDynamicSecret generator reading
 `db/static-creds/<role>` and PushSecret `<name>-db-copy-<hash>`, every
 minute, into both stores) and the reaper CronJob `openbao-db-reap-<hash>`.
-The rotator takes a role over (one rotation) only when its region's view and
+The rotator takes a role over (one change) only when its region's view and
 every peer's view name its region and have for 900 s (so the former owner's
 copy writer is gone), deletes it from a store that does not own
-it, starts no rotation while a copy is behind, and writes each decision into
-ConfigMap `<name>-openbao-db-rotation`. The reaper drops a user of the
+it, starts no change while a copy is behind or a region has not reported
+that its readers take the user name (Fake generator and PushSecret
+`<name>-db-region-readers`), and writes each decision into ConfigMap
+`<name>-openbao-db-rotation`. The reaper drops a user of the
 engine's name form `dbe-<mark>-...` issued by another region's store whose
 validity passed and that owns nothing. A dynamic user is issued in the
 primary region only.
@@ -96,9 +129,9 @@ account>/<database>` of the kv mount `secret` of every region's store, fields
 only (its PushSecret, from the static role of that region's store);
 `openova.dbCredentials` mounts them as the files `username` and `password` at
 the same path in every region (policy `workload` of bp-openbao reads it for the
-pod's own namespace and service account). From a rotation until a pod's file
-shows it: 60 s for the copy and 3600 s for the CSI driver's poll, 3660 s at
-worst; a consumer fetches again when a login is refused (SEC-300).
+pod's own namespace and service account). From a change until a pod's files
+show it: 60 s for the copy and 3600 s for the CSI driver's poll, 3660 s at
+worst; until then the former user name and password stay valid.
 A consumer reads the files for each new connection, or Reloader replaces its
 Pods when the files change; `tools/guards/cmd/db-login-follows` holds a row for
 each. A static role deleted and written again has a new password, so the

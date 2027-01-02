@@ -335,15 +335,16 @@ spec:
                   secret.reloader.stakater.com/reload: harbor-objectstorage-credentials
           # SEC-292: on the shared database (SOVEREIGN_HARBOR_PG_OWN_CLUSTER
           # false) the core logs in as the static role harbor_app of OpenBao's
-          # database engine (kit slot 16a, databaseCredentials.static), with
-          # the password read as a file. The first patch writes the mode on
+          # database engine (kit slot 16a, databaseCredentials.static) or its
+          # second login harbor_app_b (they take turns when the password
+          # changes, SOV-664), with user name and password read as files. The first patch writes the mode on
           # the Deployment; the second selects it by that annotation (patches
           # apply in order) and mounts SecretProviderClass harbor-core-db
           # (platform/harbor/chart, templates/database-static.yaml), starts
           # the core through the shim of platform/secrets-lib
-          # (openova.envFromFiles: POSTGRESQL_PASSWORD from the file db-password,
-          # then the image's entrypoint), removes the variable that read
-          # Secret harbor-database-secret and sets the user. Reloader rolls
+          # (openova.envFromFiles: POSTGRESQL_USERNAME and POSTGRESQL_PASSWORD
+          # from the files, then the image's entrypoint) and removes the two
+          # variables that the chart sets for them. Reloader rolls
           # the core when the CSI driver mounts a new version of the password
           # (a rotation, a region switch); with two copies and the API's
           # default strategy one copy keeps serving. The annotation
@@ -389,6 +390,7 @@ spec:
                               [ -r "/var/run/secrets/openova/$file" ] || { echo "openova: secret file $file is not mounted" >&2; exit 78; }
                               export "$var=$(cat "/var/run/secrets/openova/$file")"
                             done <<'OPENOVA_ENV_MAP'
+                            POSTGRESQL_USERNAME=db-username
                             POSTGRESQL_PASSWORD=db-password
                             OPENOVA_ENV_MAP
                             exec '/harbor/entrypoint.sh'
@@ -396,7 +398,7 @@ spec:
                           - name: POSTGRESQL_PASSWORD
                             $patch: delete
                           - name: POSTGRESQL_USERNAME
-                            value: harbor_app
+                            $patch: delete
                         volumeMounts:
                           - name: openova-db
                             mountPath: /var/run/secrets/openova
@@ -409,13 +411,20 @@ spec:
                           volumeAttributes:
                             secretProviderClass: harbor-core-db
           # The job service logs in to the same database without a login of its
-          # own: at its start it reads the core's configuration, password
-          # included, over the core's API, opens its connections with it and
-          # never asks again. So it is replaced together with the core: the
-          # same class named on the Deployment, which Reloader follows without
-          # a mount. A job service that starts while an old copy of the core
-          # still answers gets the old password, fails its first ping of the
-          # database and ends; the kubelet starts it again.
+          # own: at its start it reads the core's configuration, user name and
+          # password included, over the core's API, opens its connections with
+          # it and never asks again. So it is replaced together with the core:
+          # the same class named on the Deployment. An old copy of the core that
+          # still answers then gives it the former login, which stays valid until
+          # nobody has used it for a day (SOV-664): the job service would start
+          # with it, keep it, and be refused once its password is removed. So it
+          # mounts the same class, as the core's ServiceAccount (the copy is read
+          # per account), and before it starts it asks the core for the user
+          # name. An answer other than the mounted name ends it, and the kubelet
+          # starts it again. It asks thirty times, each time over a new
+          # connection: the Service gives each to any copy of the core, and the
+          # replaced copies are gone for good once none answers. The answer holds
+          # the password too, so no part of it is ever printed.
           - target:
               kind: Deployment
               name: harbor-jobservice
@@ -437,6 +446,39 @@ spec:
                 name: harbor-jobservice
                 annotations:
                   secretproviderclass.reloader.stakater.com/reload: harbor-core-db
+              spec:
+                template:
+                  spec:
+                    serviceAccountName: harbor-core
+                    containers:
+                      - name: jobservice
+                        command: ["/bin/sh", "-c"]
+                        args:
+                          - |
+                            set -eu
+                            [ -r /var/run/secrets/openova/db-username ] || { echo "openova: secret file db-username is not mounted" >&2; exit 78; }
+                            login="$(cat /var/run/secrets/openova/db-username)"
+                            for ask in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+                              answer="$(printf 'Authorization: Harbor-Secret %s\n' "$JOBSERVICE_SECRET" | curl -fsS --max-time 20 -H @- "$CORE_URL/api/v2.0/internalconfig")" \
+                                || { echo "openova: the core does not answer (question $ask); starting again" >&2; exit 75; }
+                              held="$(printf '%s' "$answer" | grep -o '"postgresql_username":{[^}]*}')" || held=""
+                              case "$held" in
+                                *"\"value\":\"$login\""*) ;;
+                                *) echo "openova: a copy of the core does not use the database login $login yet (question $ask); starting again" >&2; exit 75 ;;
+                              esac
+                            done
+                            exec /harbor/entrypoint.sh
+                        volumeMounts:
+                          - name: openova-db
+                            mountPath: /var/run/secrets/openova
+                            readOnly: true
+                    volumes:
+                      - name: openova-db
+                        csi:
+                          driver: secrets-store.csi.k8s.io
+                          readOnly: true
+                          volumeAttributes:
+                            secretProviderClass: harbor-core-db
   # ── Vendor-agnostic Object Storage backend wiring (issue #383 / #425) ──
   #
   # Each entry below pulls a single key from the canonical

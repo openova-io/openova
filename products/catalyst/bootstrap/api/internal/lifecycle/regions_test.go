@@ -847,7 +847,9 @@ func TestRegionVariableClasses(t *testing.T) {
 		"HUAWEI_VPC_ROUTES_ENABLED": classCopied, nrLBLocationKey: classComputed,
 		"SECONDARY_HR_SUSPEND": classComputed, "A_B_HR_SUSPEND": 0, "_HR_SUSPEND": 0, "HR_SUSPEND": 0,
 		// One listener stage for the Sovereign: a region added later comes up at its Sovereign's stage.
-		"OPENBAO_LISTENER_STAGE": classCopied} {
+		"OPENBAO_LISTENER_STAGE": classCopied,
+		// One word for the Sovereign: a region added later asks for no change of its own.
+		"DB_PASSWORD_CHANGE": classCopied} {
 		if got := classOf(k); got != c {
 			t.Errorf("classOf(%s) = %d, want %d", k, got, c)
 		}
@@ -863,8 +865,8 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("%s is fed by a module line from the number of regions or a region's position: class %d", k, variableClasses[k])
 		}
 	}
-	if count[classCopied] != 124 || count[classComputed] != 45 || count[classLeftOut] != 9 {
-		t.Errorf("classes: copied %d, computed %d, left out %d; want 124, 45, 9", count[classCopied], count[classComputed], count[classLeftOut])
+	if count[classCopied] != 125 || count[classComputed] != 45 || count[classLeftOut] != 9 {
+		t.Errorf("classes: copied %d, computed %d, left out %d; want 125, 45, 9", count[classCopied], count[classComputed], count[classLeftOut])
 	}
 	t.Logf("%d keys: copied %d, computed %d, left out %d", len(want), count[classCopied], count[classComputed], count[classLeftOut])
 }

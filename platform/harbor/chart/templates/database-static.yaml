@@ -11,21 +11,24 @@ The core pods run as ServiceAccount harbor.core.serviceAccountName (the
 upstream chart's value; this template renders the account), because the copy
 of the static role's password is per namespace and account. On the shared
 database SecretProviderClass <account>-db mounts that copy, in this region's
-store, as the file db-password: bp-harbor.dbCopyPath, the path bp-postgres
+store, as the files db-username and db-password: bp-harbor.dbCopyPath, the path bp-postgres
 writes it at (kit slot 16a, databaseCredentials.static; platform/secrets-lib,
 openova.dbCopyKey), logging in at OpenBao as the pod's own account (role
 workload, policy workload of bp-openbao). The role is harbor_app (the static
-entry of kit slot 16a and POSTGRESQL_USERNAME of slot 19's post-render), a
-member of the owner harbor, so the objects its sessions create belong to the
-owner.
+entry of kit slot 16a) or its second login harbor_app_b: the two take turns
+when the password changes (platform/secrets-lib, SOV-664), so the user name is
+read with the password. Both are members of the owner harbor, so the objects
+their sessions create belong to the owner.
 
 The upstream chart has no value for the core's command, volumes or the
 password's source: the post-render of kit slot 19 mounts the class, starts the
-core through the shim of platform/secrets-lib (openova.envFromFiles: variable
-POSTGRESQL_PASSWORD from the file, then /harbor/entrypoint.sh), removes the
-variable that read Secret harbor-database-secret and sets POSTGRESQL_USERNAME
-to the role. tests/database-static-login.sh holds the post-render to this
-template.
+core through the shim of platform/secrets-lib (openova.envFromFiles: variables
+POSTGRESQL_USERNAME and POSTGRESQL_PASSWORD from the files, then
+/harbor/entrypoint.sh) and removes the two variables that the upstream chart
+sets for them. The job service takes its login from the core; it mounts the
+same class under the same account and does not start while a copy of the core
+still answers with another user name. tests/database-static-login.sh holds the
+post-render to this template.
 */ -}}
 {{- define "bp-harbor.dbStatic" -}}
 {{- $p := .Values.postgres | default dict -}}
@@ -82,6 +85,9 @@ spec:
     roleName: workload
     audience: openbao
     objects: |
+      - objectName: db-username
+        secretPath: {{ include "bp-harbor.dbCopyPath" . }}
+        secretKey: username
       - objectName: db-password
         secretPath: {{ include "bp-harbor.dbCopyPath" . }}
         secretKey: password

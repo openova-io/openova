@@ -41,6 +41,8 @@ func tree() map[string]string {
                 name: shop-core
                 annotations:
                   secretproviderclass.reloader.stakater.com/reload: shop-db
+              spec: |
+                USER=db-username
           - target:
               kind: Deployment
               name: shop-worker
@@ -49,6 +51,8 @@ func tree() map[string]string {
                 name: shop-worker
                 annotations:
                   secretproviderclass.reloader.stakater.com/reload: shop-db
+              spec: |
+                ASKS=db-username
   values: {}
 `,
 		chartFile:                                     "{{- /* the blog's login */ -}}\n{{ include \"openova.dbCredentials\" (dict \"ctx\" . \"mode\" \"static\") }}\n",
@@ -56,15 +60,15 @@ func tree() map[string]string {
 		"platform/secrets-lib/chart/templates/l":      "",
 		"platform/secrets-lib/chart/templates/_l.tpl": "{{- define \"openova.dbCopyPath\" -}}{{- end -}}\n",
 		"products/none.yaml":                          "a: b\n",
-		codeFile:                                      "package blog\n\n// the password\nvar p = os.ReadFile(passwordFile)\n",
+		codeFile:                                      "package blog\n\n// the password\nvar p = os.ReadFile(passwordFile)\nvar u = os.ReadFile(userFile)\n",
 	}
 }
 
 func table() []consumer {
 	return []consumer{
-		{workload: "shop core", logins: []string{"slot:shop/shop-core/shop"}, file: patchFile, class: "shop-db", patched: "shop-core"},
-		{workload: "shop worker", logins: []string{"slot:shop/shop-core/shop"}, file: patchFile, class: "shop-db", patched: "shop-worker"},
-		{workload: "blog", logins: []string{"chart:platform/blog"}, file: codeFile, reads: "os.ReadFile(passwordFile)"},
+		{workload: "shop core", logins: []string{"slot:shop/shop-core/shop"}, file: patchFile, class: "shop-db", patched: "shop-core", userFile: patchFile, user: "USER=db-username"},
+		{workload: "shop worker", logins: []string{"slot:shop/shop-core/shop"}, file: patchFile, class: "shop-db", patched: "shop-worker", userFile: patchFile, user: "ASKS=db-username"},
+		{workload: "blog", logins: []string{"chart:platform/blog"}, file: codeFile, reads: "os.ReadFile(passwordFile)", userFile: codeFile, user: "os.ReadFile(userFile)"},
 	}
 }
 
@@ -112,6 +116,10 @@ func TestLoginsFollow(t *testing.T) {
 			f[patchFile] = strings.ReplaceAll(f[patchFile], "shop-worker", "shop-web")
 		}, 1, "no patch of shop-worker"},
 		{"the code reads the file once elsewhere", swap(codeFile, "var p = os", "// var p = os"), 1, "blog (per connection) keeps the old password"},
+		{"the user name is written down", swap(codeFile, "os.ReadFile(userFile)", "\"blog\""), 1, "blog does not take the user name from the mounted file"},
+		{"the user name is read in a comment", swap(codeFile, "var u = os", "// var u = os"), 1, "blog does not take the user name from the mounted file"},
+		{"the user name of a patched workload", swap(patchFile, "USER=db-username", "USER=shop"), 1, "shop core does not take the user name"},
+		{"the user name shown by another workload's patch", swap(patchFile, "ASKS=db-username", "USER=db-username"), 1, "shop worker does not take the user name"},
 		{"the file of the evidence is gone", func(f map[string]string) { delete(f, codeFile) }, 1, "does not exist"},
 		{"a new login of a slot", swap(slotFile, "    retire:", "        - {serviceAccount: web, namespace: web, database: web, role: web_app}\n    retire:"), 1, "slot:web/web/web"},
 		{"a new chart with a static login", func(f map[string]string) {
@@ -136,6 +144,14 @@ func TestLoginsFollow(t *testing.T) {
 				t.Fatalf("exit %d, want %d with %q; said:\n%s", code, c.code, c.says, said)
 			}
 		})
+	}
+}
+
+func TestARowWithoutItsUserName(t *testing.T) {
+	rows := table()
+	rows[2].user = ""
+	if code, said := judged(t, tree(), rows); code != 1 || !strings.Contains(said, "blog does not take the user name from the mounted file, so the other login of a change locks it out: its row does not say where") {
+		t.Fatalf("exit %d; said:\n%s", code, said)
 	}
 }
 
