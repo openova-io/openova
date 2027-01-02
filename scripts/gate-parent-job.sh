@@ -2393,12 +2393,12 @@ a=" $* "
 case "$a" in
   *" get namespace kube-system -o jsonpath="*) echo 2026-11-19T20:00:00Z ;;
   *" get namespace kube-system -o name "*) echo namespace/kube-system ;;
-  *" get configmap self-sovereign-cutover-status -o json "*) cat "$S/keys/status" 2>/dev/null || exit 1 ;;
-  *" get configmap sovereign-variables -o json "*) cat "$S/keys/variables" 2>/dev/null || exit 1 ;;
-  *" get secret cloud-credentials -o json "*) cat "$S/keys/secret" 2>/dev/null || exit 1 ;;
-  *" exec deploy/catalyst-api -- sh -c "*CATALYST_DEPLOYMENTS_DIR*" sh 0123456789abcdef ") cat "$S/keys/record" ;;
-  *" exec deploy/catalyst-api -- sh -c "*CATALYST_TOFU_WORKDIR*" sh 0123456789abcdef ") cat "$S/keys/tfvars" ;;
-  *" exec -i deploy/catalyst-api -- /usr/local/bin/provider-identity own-key-inspect --provider aws ") exec "$S/keys/cloud" ;;
+  *" get configmap self-sovereign-cutover-status -o json "*) cat "$S/ckeys/status" 2>/dev/null || exit 1 ;;
+  *" get configmap sovereign-variables -o json "*) cat "$S/ckeys/variables" 2>/dev/null || exit 1 ;;
+  *" get secret cloud-credentials -o json "*) cat "$S/ckeys/secret" 2>/dev/null || exit 1 ;;
+  *" exec deploy/catalyst-api -- sh -c "*CATALYST_DEPLOYMENTS_DIR*" sh 0123456789abcdef ") cat "$S/ckeys/record" ;;
+  *" exec deploy/catalyst-api -- sh -c "*CATALYST_TOFU_WORKDIR*" sh 0123456789abcdef ") cat "$S/ckeys/tfvars" ;;
+  *" exec -i deploy/catalyst-api -- /usr/local/bin/provider-identity own-key-inspect --provider "*) exec "$S/ckeys/cloud" "${!#}" ;;
   *" get configmap self-sovereign-cutover-status "*releaseHold*) cat "$S/hold" 2>/dev/null ;;
   *" get configmap self-sovereign-cutover-status "*)
     [ ! -f "$S/clock" ] || echo $(( $(cat "$S/clock") + 60 )) > "$S/clock"
@@ -3860,32 +3860,39 @@ STUB
   # The readings of the cloud keys (FND-719), with a stand-in for the cloud: its file live holds the user's keys and the
   # secret half that belongs to each, and it answers a call only for a pair that fits. It writes down who asked. The
   # file mode makes it fail as the engine's program can: an exit code, with the credential in its error and its output.
-  local kd="$T/keys" kf kk kl HALF_1 HALF_2
+  local kd="$T/ckeys" kf kk kl HALF_1 HALF_2 PC="" PN="" F1 F2
   HALF_1="$(printf 'aB3x%.0s' {1..10})" HALF_2="$(printf 'Zq7/%.0s' {1..10})"
-  mkdir -p "$kd" "$T/kcand/infra/providers/aws" "$T/kcand/infra/providers/huawei"
-  cp "$TOOLS/infra/providers/aws/profile.yaml" "$T/kcand/infra/providers/aws/"; cp "$TOOLS/infra/providers/huawei/profile.yaml" "$T/kcand/infra/providers/huawei/"
+  # PC: a cloud whose pack reads its own keys, in the fields F1 and F2; PN: one whose pack cannot.
+  for kf in "$TOOLS"/infra/providers/*/profile.yaml; do
+    kk="$(basename "$(dirname "$kf")")"
+    case "$(CANDIDATE_ROOT="$TOOLS" own_key_of "$kk" api)" in caller) PC="$kk" ;; none) PN="$kk" ;; esac
+  done
+  F1="$(CANDIDATE_ROOT="$TOOLS" own_key_of "$PC" keyIdField)" F2="$(CANDIDATE_ROOT="$TOOLS" own_key_of "$PC" keySecretField)"
+  for kk in "$PC" "$PN"; do mkdir -p "$kd" "$T/kcand/infra/providers/$kk"; cp "$TOOLS/infra/providers/$kk/profile.yaml" "$T/kcand/infra/providers/$kk/"; done
+  jq -nc --arg p "$PC" --arg i "$F1" --arg s "$F2" '{pack: $p, id: $i, half: $s}' > "$kd/pack"
   cat > "$kd/cloud" <<'STUB'
 #!/usr/bin/env bash
-k="$STUB_DIR/keys"; in="$(cat)"; id="$(jq -r .credentials.aws_access_key <<< "$in")"
+k="$STUB_DIR/ckeys"; in="$(cat)"
+id="$(jq -r --slurpfile p "$k/pack" '.credentials[$p[0].id]' <<< "$in")"; half="$(jq -r --slurpfile p "$k/pack" '.credentials[$p[0].half]' <<< "$in")"
 echo "$id" >> "$k/asked"
-[ "$(jq -c '.credentials | keys' <<< "$in")" = '["aws_access_key","aws_secret_key"]' ] || { echo more fields than the pack takes >> "$k/asked"; exit 2; }
+jq -e --arg p "$1" --slurpfile w "$k/pack" '(.credentials | keys) == ([$w[0].id, $w[0].half] | sort) and $p == $w[0].pack' <<< "$in" > /dev/null || { echo more fields than the pack takes >> "$k/asked"; exit 2; }
 if [ -s "$k/mode" ]; then echo "provider-identity: $in"; echo "provider-identity: refused $in" >&2; exit "$(cat "$k/mode")"; fi
-jq -e --argjson in "$in" '.halves[$in.credentials.aws_access_key] == $in.credentials.aws_secret_key' "$k/live" > /dev/null || { echo "refused: $in" >&2; exit 8; }
-jq -c --argjson in "$in" '{user: "u", keys: [.keys[] | . + {createdAt: "2025-11-20T00:00:00Z", lastUsedAt: "2025-11-20T00:00:00Z", note: $in.credentials.aws_secret_key}]}' "$k/live"
+jq -e --arg i "$id" --arg s "$half" '.halves[$i] == $s' "$k/live" > /dev/null || { echo "refused: $in" >&2; exit 8; }
+jq -c --arg s "$half" '{user: "u", keys: [.keys[] | . + {createdAt: "2025-11-20T00:00:00Z", lastUsedAt: "2025-11-20T00:00:00Z", note: $s}]}' "$k/live"
 STUB
   chmod +x "$kd/cloud"
   local K1=AKIAFIRSTKEY0001 K2=AKIASECONDKEY002 KID=0123456789abcdef
-  keys_reset() { # an installation on aws with its first key, which something else uses too, before its cutover
+  keys_reset() { # an installation on the cloud PC with its first key, which something else uses too, before its cutover
     rm -rf "$kd/asked" "$kd/mode" "$kd/store" "$kd/run" "$kd/standing.json" "$kd/ran"; : > "$kd/asked"; : > "$kd/said"; : > "$kd/all"
     mkdir -p "$kd/store" "$kd/run"; echo flight-1 > "$kd/store/.run"; echo 1763600400 > "$kd/now"; reset_stub
     jq -nc --arg a "$K1" --arg s "$HALF_1" '{halves: {($a): $s}, keys: [{keyId: $a, active: true}]}' > "$kd/live"
-    jq -nc --arg a "$K1" --arg s "$HALF_1" '{aws_access_key: $a, aws_secret_key: $s, region: "x", other_password: $s}' > "$kd/tfvars"
-    echo '{"request": {"regions": [{"provider": "aws"}]}}' > "$kd/record"
-    echo '{"data": {"PROVIDER": "aws"}}' > "$kd/variables"
+    jq -nc --arg a "$K1" --arg s "$HALF_1" --arg i "$F1" --arg j "$F2" '{($i): $a, ($j): $s, region: "x", other_password: $s}' > "$kd/tfvars"
+    echo '{"request": {"regions": [{"provider": "'"$PC"'"}]}}' > "$kd/record"
+    echo '{"data": {"PROVIDER": "'"$PC"'"}}' > "$kd/variables"
     jq -nc --arg a "$K1" --arg s "$HALF_1" '{data: {"access-key": ($a | @base64), "secret-key": ($s | @base64), more: ($s | @base64)}}' > "$kd/secret"
     status_is '{}'
   }
-  status_is() { jq -nc --argjson more "$1" '{data: ({"pivot.bootstrapSecretKeys": "{\"aws_access_key\":\"access-key\",\"aws_secret_key\":\"secret-key\"}", "cloudKey.shared": "true"} + $more)}' > "$kd/status"; }
+  status_is() { jq -nc --argjson more "$1" --arg i "$F1" --arg j "$F2" '{data: ({"pivot.bootstrapSecretKeys": ({($i): "access-key", ($j): "secret-key"} | tojson), "cloudKey.shared": "true"} + $more)}' > "$kd/status"; }
   second_key() { # the installation runs on a second key; the first one is still there
     jq -nc --arg a "$K1" --arg b "$K2" --arg s "$HALF_1" --arg t "$HALF_2" '{halves: {($a): $s, ($b): $t}, keys: [{keyId: $a, active: true}, {keyId: $b, active: true}]}' > "$kd/live"
     jq -nc --arg a "$K2" --arg s "$HALF_2" '{data: {"access-key": ($a | @base64), "secret-key": ($s | @base64)}}' > "$kd/secret"
@@ -3898,8 +3905,8 @@ STUB
   }
   firsted() { keyed cmd_cloud_key_first --id "${1:-$KID}" --store "$kd/store" --run flight-1; }
   # What the stand-in suite sees: the readings in its list when it starts.
-  printf '%s\n' '#!/usr/bin/env bash' '[ -z "${ACCEPT_CLOUD_KEY_LIST:-}" ] || jq -c ".readings | length" "$ACCEPT_CLOUD_KEY_LIST" >> "$STUB_DIR/keys/ran"' \
-    'env | grep -e aB3x -e Zq7 && echo leaked >> "$STUB_DIR/keys/ran"' '[ -z "${WAIT_FOR:-}" ] || for i in $(seq 100); do [ "$(jq ".readings | length" "$ACCEPT_CLOUD_KEY_LIST")" -lt "$WAIT_FOR" ] || break; sleep 0.1; done' \
+  printf '%s\n' '#!/usr/bin/env bash' '[ -z "${ACCEPT_CLOUD_KEY_LIST:-}" ] || jq -c ".readings | length" "$ACCEPT_CLOUD_KEY_LIST" >> "$STUB_DIR/ckeys/ran"' \
+    'env | grep -e aB3x -e Zq7 && echo leaked >> "$STUB_DIR/ckeys/ran"' '[ -z "${WAIT_FOR:-}" ] || for i in $(seq 100); do [ "$(jq ".readings | length" "$ACCEPT_CLOUD_KEY_LIST")" -lt "$WAIT_FOR" ] || break; sleep 0.1; done' \
     'exit "${SUITE_RC:-0}"' > "$kd/suite"; chmod +x "$kd/suite"
   suited() { ( export ACCEPT_CLOUD_KEY_LIST="$1"; keyed cmd_cloud_key_run --out "$kd/run" -- "$kd/suite" ); }
   clean() { # no secret half anywhere: not in a file of the run, a message, the summary or an argument, packed or not
@@ -3914,7 +3921,7 @@ STUB
       if [ "$(own_key_of "$kk" api)" = none ]; then [ "$kl" = 3 ] && [[ "$KEY_WHY" == *"the cloud $kk cannot read its own keys"*"not measured"* ]] || exit 1
       else [ "$kl" = 0 ] && grep -q "key: $KEY_ID_FIELD," "$kf" && grep -q "key: $KEY_SECRET_FIELD," "$kf" || exit 1; fi
     done
-    [ "$n_p" -ge 5 ] && [ "$(own_key_of aws api)" = caller ] && ! key_pack ../aws && ! key_pack '' ) || u=' packs'
+    [ "$n_p" -ge 5 ] && [ -n "$PC" ] && [ -n "$PN" ] && ! key_pack "../$PC" && ! key_pack '' ) || u=' packs'
   [ -z "$u" ]; ok $? "cloud keys: for every pack the gate reads from its profile whether the cloud reads its own keys, and which fields hold them$u"
 
   # The three readings, as a flight and the installation that stands after it take them.
@@ -3949,9 +3956,9 @@ STUB
   done
   [ -z "$u" ]; ok $? "cloud keys: a reading that fails is tried three times and then said in a sentence of its own; the suite still runs on the list as it was, and nothing that the cloud's program printed is repeated$u"
   u=''
-  keys_reset; firsted; cp "$kd/store/cloud_key_list" "$kd/list"; rm "$kd/store/cloud_key_list"; echo '{"request": {"provider": "huawei"}}' > "$kd/record"; echo '{"data": {"PROVIDER": "huawei"}}' > "$kd/variables"; : > "$kd/asked"; : > "$kd/said"; reset_stub
-  firsted && [ ! -e "$kd/store/cloud_key_list" ] && grep -q 'the cloud huawei cannot read its own keys: they are not measured' "$kd/said" && [ "$(calls_of tofu)" = 0 ] || u="$u first"
-  : > "$kd/said"; suited "$kd/list" && cmp -s "$kd/run/cloud-keys.json" "$kd/list" && grep -q 'the cloud huawei cannot read its own keys: they are not measured' "$kd/said" \
+  keys_reset; firsted; cp "$kd/store/cloud_key_list" "$kd/list"; rm "$kd/store/cloud_key_list"; echo '{"request": {"provider": "'"$PN"'"}}' > "$kd/record"; echo '{"data": {"PROVIDER": "'"$PN"'"}}' > "$kd/variables"; : > "$kd/asked"; : > "$kd/said"; reset_stub
+  firsted && [ ! -e "$kd/store/cloud_key_list" ] && grep -q "the cloud $PN cannot read its own keys: they are not measured" "$kd/said" && [ "$(calls_of tofu)" = 0 ] || u="$u first"
+  : > "$kd/said"; suited "$kd/list" && cmp -s "$kd/run/cloud-keys.json" "$kd/list" && grep -q "the cloud $PN cannot read its own keys: they are not measured" "$kd/said" \
     && [ "$(calls_of 'secret cloud-credentials')" = 0 ] && [ ! -s "$kd/asked" ] || u="$u suite"
   [ -z "$u" ]; ok $? "cloud keys: a cloud whose pack cannot read its own keys is named as not measured, and its key is not even looked at$u"
   # The first key is never asked with after its replacement, for that is a use of it; the second one is.
@@ -4049,7 +4056,7 @@ STUB
     ( export PART='' FLIGHT_RUN=flight-1 LABEL="$1" OWNCI_FLIGHT_STORE="$kd/store" KEYS="$kd/held" RUNNER_TEMP="$kd"; bash --noprofile --norc -eo pipefail -c "$kf" ) >> "$kd/all" 2>&1 && [ -e "$kd/store/.ended" ]; }
   ends envone && cmp -s "$kd/list" "$kd/held/standing/cloud-keys-envone.json" && [ "$(stat -c %a "$kd/held/standing" "$kd/held/standing/cloud-keys-envone.json" | paste -sd' ' -)" = '700 600' ] || u="$u end"
   # A region that names no cloud has the one of the request, as sovereign-lifecycle.sh reads the same record.
-  keys_reset; echo '{"request": {"provider": "aws", "regions": [{"provider": ""}]}}' > "$kd/record"; echo x > "$kd/parent.yaml"
+  keys_reset; echo '{"request": {"provider": "'"$PC"'", "regions": [{"provider": ""}]}}' > "$kd/record"; echo x > "$kd/parent.yaml"
   ( export GATE_PARENT_KUBECONFIG="$kd/parent.yaml"; cd "$TOOLS" && bash scripts/gate-parent-job.sh cloud-key-first --id "$KID" --store "$kd/store" --run flight-1 ) >> "$kd/all" 2>&1 \
     && [ "$(jq '.readings | length' "$kd/store/cloud_key_list" 2> /dev/null)" = 1 ] || u="$u empty-provider"
   # The job played again, when the store is gone: the kept list stays. An installation without a list leaves none of before.
