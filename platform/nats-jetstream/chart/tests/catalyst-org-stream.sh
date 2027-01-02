@@ -30,6 +30,16 @@ if [ ! -d charts ] || [ -z "$(ls -A charts 2>/dev/null)" ]; then
 fi
 helm template nats-jetstream . --namespace nats-system > "$TMP/default.yaml"
 
+# The stream of the function test and its reader; a service makes its own reader, so there is no other Consumer.
+yq ea -N -o=json -I=0 'select(.kind == "Consumer" or (.kind == "Stream" and .metadata.name != "catalyst-org")) | {"kind": .kind, "name": .metadata.name, "spec": .spec} | sort_keys(..)' \
+  "$TMP/default.yaml" | LC_ALL=C sort > "$TMP/beside.txt"
+cat > "$TMP/beside-want.txt" <<'JSON'
+{"kind":"Consumer","name":"function-test-reader","spec":{"account":"stream-controller","ackPolicy":"none","deliverPolicy":"all","deliverSubject":"_INBOX_function-test.probe","durableName":"reader","preventDelete":true,"streamName":"FUNCTION_TEST"}}
+{"kind":"Stream","name":"function-test","spec":{"account":"stream-controller","discard":"old","maxAge":"1h","maxMsgs":1,"name":"FUNCTION_TEST","preventDelete":true,"replicas":1,"storage":"file","subjects":["function-test.probe"]}}
+JSON
+diff "$TMP/beside-want.txt" "$TMP/beside.txt" \
+  || { echo "FAIL: beside catalyst-org the render holds other streams and readers than those of the function test" >&2; exit 1; }
+
 python3 - "$TMP/default.yaml" "$ROOT" <<'PY'
 import re, sys
 import yaml
@@ -40,17 +50,6 @@ want = {"name": "CATALYST_ORG", "subjects": ["catalyst.>"], "storage": "file",
 fails = []
 docs = [d for d in yaml.safe_load_all(open(render, encoding="utf-8")) if isinstance(d, dict)]
 streams = [d for d in docs if d.get("kind") == "Stream" and d.get("metadata", {}).get("name") != "function-test"]
-test = {"Stream": {"name": "FUNCTION_TEST", "account": "stream-controller", "subjects": ["function-test.probe"], "storage": "file",
-                   "maxMsgs": 1, "maxAge": "1h", "replicas": 1, "discard": "old", "preventDelete": True},
-        "Consumer": {"streamName": "FUNCTION_TEST", "durableName": "reader", "account": "stream-controller",
-                     "deliverSubject": "_INBOX_function-test.probe", "deliverPolicy": "all", "ackPolicy": "none", "preventDelete": True}}
-for kind, spec in test.items():
-    got = [d.get("spec") for d in docs if d.get("kind") == kind and d.get("metadata", {}).get("name", "").startswith("function-test")]
-    if got != [spec]:
-        fails.append("the %s of the function test is %r, not %r" % (kind, got, [spec]))
-others = [d["metadata"]["name"] for d in docs if d.get("kind") == "Consumer" and d["metadata"]["name"] != "function-test-reader"]
-if others:
-    fails.append("the render holds the Consumer objects %s: a service makes its own reader" % others)
 if len(streams) != 1:
     fails.append("the render holds %d Stream objects, not 1: %s" % (len(streams), [s.get("metadata", {}).get("name") for s in streams]))
 else:
