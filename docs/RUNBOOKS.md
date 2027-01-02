@@ -2263,7 +2263,8 @@ The machine joins with a secret made for it alone by the controller `join-tokens
 **Before the order**
 
 - Ubuntu 22.04 or 24.04 with systemd and cgroup v2, `x86_64` or `aarch64`, at least 2 processors, 3500 MiB of memory and 30 GiB free under `/var/lib`, and never a node of another cluster.
-- The machine reaches a server of the cluster on port 6443, the Sovereign's registry, which gives it the installer of K3s as it does to every node, and the release of K3s on `github.com`, which has the program; the nodes and the machine reach each other on the ports of the cluster's network. The platform opens no firewall for it.
+- The machine reaches a server of the cluster on port 6443, the Sovereign's registry, which gives it the installer of K3s as it does to every node, and the release of K3s on `github.com`, which has the program; the nodes and the machine reach each other on the ports of the cluster's network, and with the IP protocol 50 (ESP) where the cluster encrypts with IPsec. The platform opens no firewall for it.
+- The cluster encrypts the traffic between its machines, and the machine's kernel can do the same way: WireGuard, or IPsec where the cluster uses that (18.6).
 - In a Sovereign of two regions the order stands in the folder of both. Each region has its own SSH authority, and the machine trusts the one of the region it shall work in; the other region says that it cannot log in. A machine that trusts both works in the region that claims it first, and the other says `BelongsToAnotherCluster`.
 
 **Order and remove.** In the console, **Machine operations**, tab **Workers**: add a worker with the name its Node gets and the machine in `machineRef`. The file goes into Git and Flux makes the object. **Remove** there takes the machine out again. Do not delete the object or the Node by hand.
@@ -2283,6 +2284,9 @@ tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSche
 | Refused | `AddressNotAccepted` | The platform checks the address of a given machine before it connects to it. Correct the address of the Machine. |
 | Refused | `MachineTaken`, `NodeNameTaken` | Another worker has this machine, or a Node has this name. Remove one, or choose another name. |
 | Refused | `SystemNotSupported`, `ArchitectureNotSupported`, `ToolsMissing`, `RoomTooSmall`, `BelongsToAnotherCluster`, `ClusterNotReached`, `RegistryNotReached`, `ReleaseNotReached` | The sentence says what was read. Nothing was changed on the machine. It is read again every 30 minutes. |
+| Refused | `EncryptionNotSupported` | The cluster encrypts in a way the machine's kernel has no module for; the sentence names it. Install the package with the kernel's further modules, or start a kernel that has them. |
+| Refused | `ClusterNotEncrypted` | The cluster is one machine without encryption. Turn it on there first (18.6). |
+| Refused, NotReady | `EncryptionNotUniform` | The named nodes do not say that they encrypt as the cluster does. Look at the network agent on them; during a start it passes by itself. |
 | Refused | `RegistryNotLocal` | The Sovereign is not ready to take a machine; nothing on the machine helps. |
 | Checking, Joining | `JoinSecretNotAvailable` | The join secret is being made, which takes seconds. When it stays: `kubectl -n machine-ops logs deploy/machine-controller-join-tokens` and the events of the `MachineWorker` say why. |
 | Refused | `JoinSecretNotAvailable` | The join secret that was made ends too soon, or not within a day; it was taken back. Compare the clocks of the nodes. It is tried again. |
@@ -2292,7 +2296,7 @@ tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSche
 | Removing | `RunFailed` | The machine does not answer or a step failed. It is asked again until a run on it says that nothing is left. "A volume is still mounted at" a path, or a path below `/run/cilium` "is still mounted": the agent is stopped and does not start again, no file on that path and no file of K3s was removed; restart the machine, the removal goes on by itself. "A volume is mounted over another one at" a path: the same, and the containers still run until the restart. |
 | Removing | `JoinSecretNotAvailable` | The join secret is being taken back before anything else. It ends by itself at the hour in the sentence, and the removal then goes on. |
 
-**What a removal does:** the Node takes no new Pods, its Pods are evicted, the agent and every file of the cluster go off the machine, the Node and the join secret are deleted, and last the login of the platform goes. A Pod without a controller is not made again elsewhere, and data on a volume that lives on the machine's own disk goes with it: move it first. Kernel state that only a restart clears, packet-filter rules for example, stays until the machine restarts.
+**What a removal does:** the Node takes no new Pods, its Pods are evicted, the agent and every file of the cluster go off the machine, the Node and the join secret are deleted, and last the login of the platform goes. A Pod without a controller is not made again elsewhere, and data on a volume that lives on the machine's own disk goes with it: move it first. Kernel state that only a restart clears, packet-filter rules for example, stays until the machine restarts. **Where the cluster encrypts with IPsec, give it a new key after the removal** (18.6): the machine knew the present one.
 
 **A machine that never answers again** keeps its `MachineWorker` in Removing; its Node is gone already. When the machine is destroyed, delete its Machine from the source that lists it: the `MachineWorker` then goes, and nothing was read on the machine. When the Machine is deleted while its Node still answers, the Pods move away first, as their disruption budgets allow; then the Node goes, and the files of the cluster and the login of the platform stay on the machine.
 
@@ -5216,8 +5220,9 @@ look until the node content is built for arm64.
   stays Pending. A disk joins it later with `vgextend`, while the volumes are in
   use.
 - A restart of the machine is an outage of the whole installation.
-- Some kernels have no WireGuard. One machine sends nothing to another one, so
-  this is stated and not refused. A second machine cannot join while it is so.
+- Some kernels have no WireGuard. The installation then uses IPsec, and with
+  neither it runs alone without encryption: one machine sends nothing to another
+  one. A second machine cannot join while there is none (18.6).
 - The machine's own firewall must be off, because it removes the rules of the
   cluster's network. **The network in front of the machine is then the only
   guard:** admit 80 and 443, port 53 (TCP and UDP) only when the installation
@@ -5479,9 +5484,43 @@ anything is. Run it again after a run that broke off.
   the server's key and nothing else: a store outside the server is its owner's, a
   wipe leaves it as it is and does not ask for its keys. Another address or host
   key than the recorded one is refused.
-- **Encryption between nodes** is off only when the machine's kernel has no
-  WireGuard: the first boot writes that one word for the one node. Every other
-  installation keeps it on.
+- **Encryption between nodes** follows the machine's kernel: see 18.6.
+
+### 18.6 Encryption between the machines
+
+The first boot chooses one way for the whole cluster and keeps it: WireGuard when
+the kernel has it, else IPsec, else none ([ADR-0084](adr/0084-a-cluster-encrypts-in-one-way-and-ipsec-stands-in-for-wireguard.md)).
+`machine-check` says which, under `node-encryption`. On the machine, as root:
+
+```bash
+sovereign-ops firstboot machine-encryption               # each node, its way, the number of its key
+sovereign-ops firstboot machine-encryption --turn-on     # from none to what the kernel has now
+sovereign-ops firstboot machine-encryption --rotate-key  # IPsec only: the next key
+```
+
+- **`--turn-on`** is for a cluster of one machine, after its kernel got the modules
+  or was replaced. It restarts the network agent: open connections go on, new
+  Pods wait for it. A run that broke off is finished by the next one.
+- **`--rotate-key`** replaces the shared key of IPsec. Do it after a machine has
+  left, and when the key may have been read. Every agent takes the new key within
+  minutes and the old one for five minutes more. It changes nothing while a
+  machine has not taken the present key yet; it names that machine. A machine that
+  is off and has the present key takes the next one when it is back.
+- The command never prints a key. There is no copy to keep: when the Secret
+  `cilium-ipsec-keys` is lost, run `--rotate-key` before a network agent restarts;
+  it makes a new one.
+- With IPsec the machines need the IP protocol 50 (ESP) between them. When only
+  large or only no answers arrive between Pods of two machines, look there first.
+  A join does not show it: where ESP is blocked the machine still becomes Ready with
+  "encrypted with ipsec", while its Pods do not reach those of the other machines. Ask a
+  Pod on one machine from a Pod on the other, then look at the firewall between them.
+- **A kernel update that takes the modules away** leaves the Pods of that machine without
+  a network; they are cut off, not in the clear. `machine-encryption` still shows the old
+  way, because it reads what the network agent last said, and `--turn-on` says that
+  nothing was changed. Start the old kernel again, or install the package with the
+  modules for the new one and restart the machine.
+- A cluster with IPsec stays with it, also after a kernel update that brings
+  WireGuard. It takes no second region.
 
 ---
 

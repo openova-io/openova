@@ -9,6 +9,9 @@
 #   control  the same on a container network of MTU 1280, which drops the full-size encrypted
 #            packets: at most half of the 10 fetches complete. If most do, the test cannot see a
 #            broken path and the job fails.
+# tests/hermetic/encrypted-path/ipsec-path-test.sh runs the same machines with the values and the kind of
+# key that the first boot of a machine without WireGuard writes: Pods talk both ways, the key is
+# replaced while they do, and each agent counts every frame it sends: none may be readable.
 # Before it counts, a case waits (bounded) until each agent has seen an answer of the other come in
 # through cilium_wg0; when that never happens the case is an error and the job fails.
 # The job fails when a case does not come out as stated. The case files and the summary are
@@ -48,7 +51,7 @@ jobs:
   encrypted-path-hermetic:
     name: encrypted-path-hermetic
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -58,12 +61,29 @@ jobs:
         with:
           version: v3.18.4
 
+      - name: Install Go (the IPsec case builds wireread)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tests/hermetic/encrypted-path/wireread/go.mod
+          cache: false
+
+      - name: Tests of wireread (the reader of the IPsec case)
+        working-directory: tests/hermetic/encrypted-path/wireread
+        run: go test -count=1 ./...
+
+      - name: Self-test of the IPsec case
+        run: bash tests/hermetic/encrypted-path/ipsec-path-test.sh --self-test
+
       - name: Self-test of the readers and the verdict
         run: bash tests/hermetic/encrypted-path/encrypted-path-test.sh --self-test
 
       - name: Cases kit and control
         id: cases
         run: bash tests/hermetic/encrypted-path/encrypted-path-test.sh run
+
+      - name: Case ipsec
+        if: always() && steps.cases.outcome != 'skipped'
+        run: bash tests/hermetic/encrypted-path/ipsec-path-test.sh run
 
       - name: Upload the case results
         if: always() && steps.cases.outcome != 'skipped'
