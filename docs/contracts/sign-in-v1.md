@@ -1,6 +1,6 @@
 # Sign-in contract, version 1
 
-Status: version 1. Section 9 says which parts are served today. A part marked "not served yet" is fixed here so that both sides can build to it; an application must not rely on it before section 9 says "served today".
+Status: version 1. Section 10 says which parts are served today. A part marked "not served yet" is fixed here so that both sides can build to it; an application must not rely on it before section 10 says "served today".
 Owner: area SEC, secrets and trust. Only that area changes this file.
 
 This file is the interface between an application and the sign-in service of the installation it runs on. It says what the application calls, what comes back, and what each side must check. Agenity, ioGrid and Ping are examples of such applications.
@@ -205,7 +205,19 @@ Two cases. In both the realm signs, and the application's own word counts for no
 - Somebody who comes from an Organization's realm is a second person to such a product, with another `iss` and `sub`. The product joins them to an existing customer only after that customer has signed in by both in one sitting.
 - The product's realm ends only when the Application is deleted together with its data.
 
-## 9. What is served today
+## 9. Organizations
+
+1. **Members.** A member of an Organization is somebody its owners or administrators added. In the Organization's realm every member stands in one of three groups: `org-admins` (owner, admin), `org-ops` (developer; the Team page calls it Member) or `org-viewers` (viewer). An account of that realm in none of the three is not a member.
+2. An installation's own Organizations share the realm `sovereign`. There a member stands in the group named like the Organization's short name (its slug), and that realm also holds people who are no members.
+3. **`groups` is the only claim about membership**: a list of plain group names. An application asks for it with the scope `groups`. What a group may do is the application's own rule. A missing claim or an unknown group gives no right.
+4. **A first sign-in never makes a member.** Somebody who was not added gets an error page of the Organization's realm, and no code reaches the application. In the realm `sovereign` they can get a token without the group; an application for members MUST refuse it.
+5. **An invitation is bound to the verified address it was sent for.** Somebody who comes with another address is not the invited person. Either that address is invited, or the person first signs in with the invited one and joins the other login to it (section 5, rule 3).
+6. **Two Organizations.** With a realm each, one person in two Organizations is two sign-ins at two issuers, with two values of `sub`. To an application they are two people unless it joins them after both sign-ins in one sitting. In the realm `sovereign` it is one `sub` with two groups.
+7. **Leaving and a changed role.** An application MUST read `groups` again at every renewal (2.5) and apply it at once. When somebody leaves, the realm refuses the renewal (`invalid_grant`), or, in the realm `sovereign`, the group is missing. Both end the session, at the latest 15 minutes after the realm was changed.
+8. An application MAY keep a person's data after they left. It MUST NOT take the silence of a person for leaving, and it MUST NOT let somebody in because it knew them as a member before.
+9. **Not served yet:** a list of the members that an application can read, an event when somebody joins, changes role or leaves, a mail with the invitation, a page where somebody without an Organization asks to join one, and the joining of a second address in rule 5. Until then an application knows only the people who have signed in to it.
+
+## 10. What is served today
 
 READ from the files on `main`, 2 January 2027. Nothing in this table was tried on a running installation.
 
@@ -225,12 +237,13 @@ READ from the files on `main`, 2 January 2027. Nothing in this table was tried o
 | 7 B, token exchange | Not served yet: the registration switches it off for every client in an Organization's realm | `configmap-reconciler.yaml`, attribute `standard.token.exchange.enabled` |
 | 8 Organization's realm | Served today | `organization_realm.go` |
 | 8 A product's realm | Not served yet. It needs a decision record first, because decision record 0034 refused a second realm asked for by a Blueprint, for open banking. Until then a product with public customers is installed in an Organization of its own, as that record does | `docs/adr/0034-later-products-ai-hub-and-open-banking.md` (P14) |
+| 9 Organizations | Served today: rules 1 to 4, 6 and 7, and the invitation of the Team page for the invited address; the invitation was merged on 2 January 2027. Not served yet: what rule 9 names | `organization_realm.go`, `group_members.go` and `organization_controller.go` in `core/controllers/organization/internal/controller/`; `core/services/shared/orgmembers/orgmembers.go`; decision record 0069; `docs/contracts/C3-event-subjects.yaml` (`catalyst.member.invited` has no producer) |
 
 Today an Organization's realm offers one way in: `openova`, which is a six-digit code by e-mail at the realm `sovereign`.
 
-An application can build now, without waiting: 2.1, 2.2, 2.3, the reading rules of 2.4 (a missing or unknown value is one step), 2.5, rule 11 of section 3, rule 4 of section 5, and case A of section 7 in one realm. Where a risky act needs `two_steps` and the realm cannot give it yet, the application keeps the check it has today and MUST NOT record it as a second step of this contract.
+An application can build now, without waiting: 2.1, 2.2, 2.3, the reading rules of 2.4 (a missing or unknown value is one step), 2.5, rule 11 of section 3, rule 4 of section 5, case A of section 7 in one realm, and rules 1 to 4 and 6 to 8 of section 9. Where a risky act needs `two_steps` and the realm cannot give it yet, the application keeps the check it has today and MUST NOT record it as a second step of this contract.
 
-## 10. Versions
+## 11. Versions
 
 - Within version 1 changes only add: a new field in an answer, a new `amr` value, a new risky act offered but not demanded, a part that becomes served. An application MUST ignore fields it does not know, and treats unknown values as 2.4 says.
 - `version` in the answer of `sign-in-options` stays `1` for as long as this file holds.
