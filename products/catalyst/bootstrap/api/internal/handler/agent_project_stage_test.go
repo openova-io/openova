@@ -260,7 +260,7 @@ func TestTwoCallsMeetAtOneStaging(t *testing.T) {
 			}
 		}
 		if code, out := rig.call(shop, http.MethodDelete, orgApps+"/web-stage", ""); code != http.StatusOK {
-			t.Errorf("%s: the removal: %d %v", name, code, out)
+			t.Fatalf("%s: the removal: %d %v", name, code, out)
 		}
 		if code := <-ended; code != http.StatusNotFound && code != http.StatusForbidden && code != http.StatusAccepted {
 			t.Errorf("%s: the second call is answered %d", name, code)
