@@ -154,12 +154,15 @@ func (c *cluster) Run(ctx context.Context, x Cmd) ([]byte, error) {
 			updated--
 		}
 		return answer(object{"metadata": object{"generation": 2}, "status": object{"observedGeneration": 2, "updatedNumberScheduled": updated, "desiredNumberScheduled": len(c.nodes)}})
-	case strings.Contains(line, "get secret "+ipsecSecret+" --ignore-not-found"):
+	case strings.Contains(line, "get secret "+ipsecKeyFile+" --ignore-not-found"):
 		if c.secret == nil {
 			return nil, nil
 		}
-		return []byte("secret/" + ipsecSecret + "\n"), nil
-	case strings.Contains(line, "get secret "+ipsecSecret):
+		return []byte("secret/" + ipsecKeyFile + "\n"), nil
+	case strings.Contains(line, "get secret "+ipsecKeyFile):
+		if c.secret == nil {
+			return nil, nil
+		}
 		return answer(object{"metadata": object{"resourceVersion": "7", "uid": "u"}, "data": object{"keys": c.secret}})
 	case line == "create -f -", line == "replace -f -":
 		c.writes = append(c.writes, line)
@@ -167,7 +170,7 @@ func (c *cluster) Run(ctx context.Context, x Cmd) ([]byte, error) {
 			Metadata struct{ Name, ResourceVersion string }
 			Data     map[string][]byte
 		}
-		if err := json.Unmarshal(x.Stdin, &s); err != nil || s.Metadata.Name != ipsecSecret {
+		if err := json.Unmarshal(x.Stdin, &s); err != nil || s.Metadata.Name != ipsecKeyFile {
 			c.t.Fatalf("%s: %v", x.Stdin, err)
 		}
 		if line == "create -f -" && c.secret != nil || line == "replace -f -" && (c.race || s.Metadata.ResourceVersion != "7") {
@@ -353,6 +356,17 @@ func TestRotateGivesTheNextKeyOnceEveryNodeHasThisOne(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the Secret is gone", func(t *testing.T) {
+		c := withIPsec(t, 3, one(3), clusterNode{"two", true, ipsecMode, 3})
+		c.secret = nil
+		if _, err := c.ask(false, true); err != nil || c.nodes[1].key != 4 {
+			t.Errorf("%v, %+v", err, c.nodes)
+		}
+		c.secret, c.nodes[1].key = nil, 3
+		if _, err := c.ask(false, true); err == nil || c.secret != nil {
+			t.Errorf("a key was made while the machines have different ones: %v", err)
+		}
+	})
 	t.Run("a node that does not take it", func(t *testing.T) {
 		c := withIPsec(t, 3, one(3))
 		c.deaf = true
@@ -397,10 +411,10 @@ type noKeyYet struct {
 
 func (n *noKeyYet) Run(ctx context.Context, c Cmd) ([]byte, error) {
 	out, err := n.fakeRunner.Run(ctx, c)
-	if slices.Contains(c.Args, "--ignore-not-found") && slices.Contains(c.Args, ipsecSecret) && n.made == nil {
+	if slices.Contains(c.Args, "--ignore-not-found") && slices.Contains(c.Args, ipsecKeyFile) && n.made == nil {
 		return nil, err
 	}
-	if bytes.Contains(c.Stdin, []byte(ipsecSecret)) && err == nil {
+	if bytes.Contains(c.Stdin, []byte(ipsecKeyFile)) && err == nil {
 		n.made = append(n.made, c.Stdin)
 	}
 	return out, err

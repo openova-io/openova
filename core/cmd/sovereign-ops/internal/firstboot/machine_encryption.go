@@ -40,7 +40,7 @@ const (
 	// was not answered, not that the kernel has nothing.
 	knownModule = "overlay"
 
-	ipsecSecret  = "cilium-ipsec-keys"
+	ipsecKeyFile = "cilium-ipsec-keys"
 	highestKeyID = 15 // the packets carry four bits of it
 	agentTimeout = "--timeout=10m"
 )
@@ -197,11 +197,11 @@ func newKeyLine(id int) []byte {
 func keyID(line []byte) (int, error) {
 	x := keyLine.FindSubmatch(line)
 	if x == nil {
-		return 0, errors.New("the key in the Secret " + ipsecSecret + " has not the form this program writes")
+		return 0, errors.New("the key in the Secret " + ipsecKeyFile + " has not the form this program writes")
 	}
 	id, err := strconv.Atoi(string(x[1]))
 	if err != nil || id > highestKeyID {
-		return 0, errors.New("the key in the Secret " + ipsecSecret + " has a number outside 1 to 15")
+		return 0, errors.New("the key in the Secret " + ipsecKeyFile + " has a number outside 1 to 15")
 	}
 	return id, nil
 }
@@ -210,12 +210,12 @@ func keyID(line []byte) (int, error) {
 // server over the standard input, and with create, not apply: apply would leave
 // a copy of it in an annotation.
 func (b *boot) ipsecKey(ctx context.Context) error {
-	have, err := b.kubectl(ctx, nil, true, "-n", "kube-system", "get", "secret", ipsecSecret, "--ignore-not-found", "-o", "name")
+	have, err := b.kubectl(ctx, nil, true, "-n", "kube-system", "get", "secret", ipsecKeyFile, "--ignore-not-found", "-o", "name")
 	if err != nil || len(bytes.TrimSpace(have)) > 0 {
 		return err
 	}
 	data, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
-		"metadata": map[string]any{"name": ipsecSecret, "namespace": "kube-system"},
+		"metadata": map[string]any{"name": ipsecKeyFile, "namespace": "kube-system"},
 		"data":     map[string]any{"keys": newKeyLine(1)}})
 	if err != nil {
 		return err
@@ -421,9 +421,9 @@ func (b *boot) rotateKey(ctx context.Context, mode string, nodes []clusterNode) 
 	if mode != ipsecMode {
 		return errors.New("the cluster encrypts with " + mode + ", which has no shared key to change; nothing was changed")
 	}
-	out, err := b.kubectl(ctx, nil, true, "-n", "kube-system", "get", "secret", ipsecSecret, "-o", "json")
+	out, err := b.kubectl(ctx, nil, true, "-n", "kube-system", "get", "secret", ipsecKeyFile, "-o", "json", "--ignore-not-found")
 	if err != nil {
-		return fmt.Errorf("read the Secret %s: %w", ipsecSecret, err)
+		return fmt.Errorf("read the Secret %s: %w", ipsecKeyFile, err)
 	}
 	var secret struct {
 		Metadata struct {
@@ -432,12 +432,17 @@ func (b *boot) rotateKey(ctx context.Context, mode string, nodes []clusterNode) 
 		} `json:"metadata"`
 		Data map[string][]byte `json:"data"`
 	}
-	if json.Unmarshal(out, &secret) != nil || secret.Metadata.ResourceVersion == "" {
-		return errors.New("the Secret " + ipsecSecret + " could not be read")
-	}
-	id, err := keyID(secret.Data["keys"])
-	if err != nil {
-		return err
+	// A Secret that is gone: the agents that run have its key still, and one that
+	// starts cannot. The next key, in a new Secret, repairs it.
+	lost := len(bytes.TrimSpace(out)) == 0
+	id := nodes[0].key
+	if !lost {
+		if json.Unmarshal(out, &secret) != nil || secret.Metadata.ResourceVersion == "" {
+			return errors.New("the Secret " + ipsecKeyFile + " could not be read")
+		}
+		if id, err = keyID(secret.Data["keys"]); err != nil {
+			return err
+		}
 	}
 	for _, n := range nodes {
 		if n.mode != ipsecMode || n.key != id {
@@ -459,14 +464,17 @@ func (b *boot) rotateKey(ctx context.Context, mode string, nodes []clusterNode) 
 		return errors.New("the network agent is being updated, so nothing was changed: run this again when that has ended")
 	}
 	next := id%highestKeyID + 1
-	data, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+	verb, metadata := "create", map[string]any{"name": ipsecKeyFile, "namespace": "kube-system"}
+	if !lost {
 		// The version makes a change by anybody else in between an error.
-		"metadata": map[string]any{"name": ipsecSecret, "namespace": "kube-system", "uid": secret.Metadata.UID, "resourceVersion": secret.Metadata.ResourceVersion},
-		"data":     map[string]any{"keys": newKeyLine(next)}})
+		verb, metadata["uid"], metadata["resourceVersion"] = "replace", secret.Metadata.UID, secret.Metadata.ResourceVersion
+	}
+	data, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+		"metadata": metadata, "data": map[string]any{"keys": newKeyLine(next)}})
 	if err != nil {
 		return err
 	}
-	if _, err := b.kubectl(ctx, data, false, "replace", "-f", "-"); err != nil {
+	if _, err := b.kubectl(ctx, data, false, verb, "-f", "-"); err != nil {
 		return fmt.Errorf("write the key %d: %w", next, err)
 	}
 	for _, n := range nodes {

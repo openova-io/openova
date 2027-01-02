@@ -216,7 +216,7 @@ The **same upstream technology** can serve in multiple categories. For example: 
 
 | Layer | Canonical choice | Why |
 |---|---|---|
-| CNI + service mesh | **Cilium eBPF** (no sidecars) — Gateway API, WireGuard encryption between nodes (no workload mutual TLS, [ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7), Hubble flow observability | Kernel-level enforcement; lowest overhead at scale |
+| CNI + service mesh | **Cilium eBPF** (no sidecars) — Gateway API, WireGuard encryption between nodes, IPsec where a given machine's kernel has no WireGuard ([ADR-NEXT](adr/NEXT-a-cluster-encrypts-in-one-way-and-ipsec-stands-in-for-wireguard.md)) (no workload mutual TLS, [ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7), Hubble flow observability | Kernel-level enforcement; lowest overhead at scale |
 | GitOps | **Flux** | Lightweight, native CRDs, no UI dep, multi-tenant by Kustomization. One Flux per vCluster (source + kustomize + helm controllers); host-level Flux on every host cluster |
 | IaC | **Crossplane** (Day-2) + **OpenTofu** (Phase-0 only) | Composition + declarative; never user-facing |
 | Organization isolation | **vCluster** | Strong boundary without per-Org control-plane overhead |

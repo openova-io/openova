@@ -36,6 +36,8 @@ func ciliumNode(name, mode string) *unstructured.Unstructured {
 		u.SetAnnotations(map[string]string{"network.cilium.io/wg-pub-key": "x"})
 	case runner.EncryptionIPsec:
 		key = 3
+	case "no number of a key":
+		key = 255
 	}
 	u.Object["spec"] = map[string]any{"encryption": map[string]any{"key": key}}
 	return u
@@ -63,11 +65,12 @@ func TestNoMachineJoinsAClusterInTheClear(t *testing.T) {
 		reason  string
 		message string
 	}{
-		"no encryption":                   {nil, "", WorkerReasonClear, "--turn-on"},
-		"two ways at once":                {[]string{"enable-wireguard", "enable-ipsec"}, wg, WorkerReasonMixed, "at once"},
-		"a node in the clear":             {[]string{"enable-wireguard"}, "", WorkerReasonMixed, "node-1"},
-		"IPsec and a node with WireGuard": {[]string{"enable-ipsec"}, wg, WorkerReasonMixed, "node-1"},
-		"WireGuard and a node with IPsec": {[]string{"enable-wireguard"}, ipsec, WorkerReasonMixed, "node-1"},
+		"no encryption":                    {nil, "", WorkerReasonClear, "--turn-on"},
+		"two ways at once":                 {[]string{"enable-wireguard", "enable-ipsec"}, wg, WorkerReasonMixed, "at once"},
+		"a node in the clear":              {[]string{"enable-wireguard"}, "", WorkerReasonMixed, "node-1"},
+		"IPsec and a node with WireGuard":  {[]string{"enable-ipsec"}, wg, WorkerReasonMixed, "node-1"},
+		"IPsec and a node without its key": {[]string{"enable-ipsec"}, "no number of a key", WorkerReasonMixed, "node-1"},
+		"WireGuard and a node with IPsec":  {[]string{"enable-wireguard"}, ipsec, WorkerReasonMixed, "node-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := standardWorld(t, nil)

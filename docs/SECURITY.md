@@ -242,11 +242,27 @@ A route that stood before the rule keeps serving: admission judges only a create
 
 **What the independence proof closes, and what it says.** The last step of the cutover holds the egress of every region closed but for a list (`egress-block-test`, `platform/self-sovereign-cutover`). A way out that another network policy opens beside the list is closed for the length of the hold, for the Pods that policy selects and for no other, so that a Pod such as the disk driver keeps its way to its own cloud. The Sovereign's own hosts (front door, sign-in, registry, Git) are on the list by name in every region, at each address the region's resolver gives. A region whose Pods have IPv6, or whose Cilium settings do not say that they have none, is refused before its hold: the closings match IPv4 alone. The status of the step says from which source the hold is known to have stood (the word of Cilium's operator and the read-back from the region's API server; no agent is asked) and lists per region what was not judged.
 
+**A cluster whose given machine has no WireGuard.** A server that its owner gives may run a
+kernel without the module. Its cluster then encrypts with the kernel's IPsec (AES-GCM) on
+every node, chosen once by the first boot ([ADR-NEXT](adr/NEXT-a-cluster-encrypts-in-one-way-and-ipsec-stands-in-for-wireguard.md)). What differs:
+
+| | WireGuard | IPsec |
+|---|---|---|
+| Pod to Pod on another node | encrypted | encrypted |
+| A node's own address, either end | encrypted, but for the excluded node | **not encrypted by the network.** The API server, the kubelet and etcd carry their own TLS; a service of the host network without TLS, for example a name query of a Pod in the host network, is readable between the machines |
+| Gateway (`cilium-envoy`) to a Pod on another node | as above | encrypted by the source code of Cilium 1.20.4, which counts the gateway as a source inside the cluster; not yet read on a wire |
+| Key | one per node, made by its agent | one for the cluster, in the Secret `cilium-ipsec-keys`, mounted as a file; each pair of nodes derives its own from it. Root on any node can read it, so it is replaced after a machine has left |
+| Two regions | yes | refused |
+
+A machine whose kernel has neither may run alone. No machine joins a cluster that does not
+encrypt, or whose nodes do not all say the same way; `docs/RUNBOOKS.md` §2.44 has the reasons
+and §18.6 the commands. Do not put a service without TLS into the host network of such a cluster.
+
 ### Why this configuration is sufficient today
 
 | Concern | How it's met today |
 |---|---|
-| In-flight encryption (pod-to-pod) | Cilium WireGuard, kernel-level, 100% mesh, no opt-out |
+| In-flight encryption (pod-to-pod) | Cilium WireGuard, kernel-level, 100% mesh, no opt-out; IPsec in the cluster of a given machine without WireGuard (§2.1) |
 | In-flight encryption (host-namespace: node↔node, node↔pod) | Cilium WireGuard node-encryption on every node whose labels do not match the opt-out selector — today that is every worker; the control-plane node of each region is excluded upstream-by-default. Declared and gated in §2.1 |
 | Workload-to-workload authentication | K8s SA tokens validated server-side via TokenReview |
 | Token rotation | Projected SA bound-tokens auto-rotate hourly (kubelet) |

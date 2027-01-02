@@ -71,12 +71,12 @@ func (p *workerPass) encryption(ctx context.Context, cluster []corev1.Node, join
 }
 
 // nodeEncryption is how a node's agent says it encrypts: with WireGuard it
-// publishes its public key, with IPsec the number of the key it uses.
+// publishes its public key, with IPsec the number of the key it uses, 1 to 15.
 func nodeEncryption(n *unstructured.Unstructured) string {
 	if n.GetAnnotations()["network.cilium.io/wg-pub-key"] != "" {
 		return runner.EncryptionWireGuard
 	}
-	if key, _, _ := unstructured.NestedInt64(n.Object, "spec", "encryption", "key"); key > 0 {
+	if key, _, _ := unstructured.NestedInt64(n.Object, "spec", "encryption", "key"); key >= 1 && key <= 15 {
 		return runner.EncryptionIPsec
 	}
 	return ""
