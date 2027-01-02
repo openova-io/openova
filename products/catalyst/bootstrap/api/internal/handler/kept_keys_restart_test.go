@@ -330,7 +330,13 @@ func (in *twoCloudInstall) killedInTheMiddle(t *testing.T, during string) (id st
 		return false
 	})
 	storeDir, work, vault := filepath.Join(in.dir, "store-2"), filepath.Join(in.dir, "work-2"), in.vault.clone()
-	if err := errors.Join(os.CopyFS(storeDir, os.DirFS(in.storeDir)), os.CopyFS(work, os.DirFS(in.work))); err != nil {
+	// The first program still writes its record: its temporary file can be renamed in the middle of a copy.
+	var notCopied error
+	inAMinute(t, "a whole copy of the store", func() bool {
+		notCopied = errors.Join(os.RemoveAll(storeDir), os.CopyFS(storeDir, os.DirFS(in.storeDir)))
+		return !errors.Is(notCopied, os.ErrNotExist)
+	})
+	if err := errors.Join(notCopied, os.CopyFS(work, os.DirFS(in.work))); err != nil {
 		t.Fatal(err)
 	}
 	in.flag(t, "cut", "")

@@ -380,6 +380,7 @@ func TestRestartOrder(t *testing.T) {
 		kc+"uncordon a-w1",
 		kc+"get node a-w1 -o json", kc+"get helmreleases.helm.toolkit.fluxcd.io -o json -A", ns, pods,
 		ns, pods,
+		ns, pods,
 		kc+"-n catalyst-system rollout restart deployment/catalyst-api",
 		kc+"-n catalyst-system rollout status deployment/catalyst-api --timeout=300s",
 		"start "+kc+"-n catalyst-system port-forward --address 127.0.0.1 svc/catalyst-api 18080:8080",
@@ -391,7 +392,7 @@ func TestRestartOrder(t *testing.T) {
 	// The restart is the clock at the docker restart, after the 30 seconds of
 	// the drain: the region is back 20 seconds after it.
 	node := "back after 20s: node a-w1 reported Ready, every HelmRelease is Ready, 2 owners run their ready pods again\n" +
-		"restarted node a-w1: 2 pods before, 2 after; a container in CrashLoopBackOff or above 3 restarts is bad\nRESULT PASS\n"
+		"restarted node a-w1: 2 pods before, 2 after; a container in CrashLoopBackOff, or above 3 restarts and restarted in the last 180s, is bad\nRESULT PASS\n"
 	if got := p.read("restart-node.txt"); got != node {
 		t.Fatalf("restart-node.txt:\n%s", got)
 	}
@@ -401,7 +402,7 @@ func TestRestartOrder(t *testing.T) {
 	if p.read("restart-drain.txt") != "node/a-w1 drained\n" || p.read("restart-api.txt") != suiteGreen {
 		t.Fatal("the output of the drain or of the suite is not kept")
 	}
-	for _, f := range []string{"restart-before.json", "restart-after.json"} {
+	for _, f := range []string{"restart-before.json", "restart-back.json", "restart-after.json"} {
 		var s snapshot
 		if err := json.Unmarshal([]byte(p.read(f)), &s); err != nil || len(s.Pods) != 2 {
 			t.Fatalf("%s: %v %+v", f, err, s)
@@ -416,6 +417,17 @@ func TestRestartOrder(t *testing.T) {
 	}
 	if !strings.HasSuffix(p.out.String(), suiteGreen+"\nrestart: a-w1 and catalyst-api came back; CMP-G01 CMP-G02 CMP-G03 CMP-G04 pass again\n") {
 		t.Fatalf("out:\n%s", p.out.String())
+	}
+}
+
+// A pod the drain moved restarted while its store was away and has run since
+// the region was back: the restart broke nothing.
+func TestRestartPassesOverRestartsThatEnded(t *testing.T) {
+	p := newPack(t)
+	moved := listOf(set(web, func(s *podSpec) { s.uid, s.restarts = "u9", 6 }), dsNew)
+	p.pods = []string{listOf(web, dsOld), moved}
+	if err := p.run(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -440,12 +452,20 @@ func TestRestartFailures(t *testing.T) {
 		{name: "uncordon", set: fail(" uncordon "), want: "node a-w1 cannot be made schedulable: no", absent: " get node "},
 		{name: "not back", set: func(p *pack) { p.nodeDown = true }, want: "region a did not come back within 600s of the restart of a-w1",
 			absent: " rollout ", counts: map[string]int{" get node ": 121}, node: "not back after 600s:\n  node a-w1 is not Ready\nRESULT FAIL\n"},
-		{name: "after unreadable", set: func(p *pack) { p.podsFailAt = 3 }, want: "no snapshot of region a after the restart: boom", absent: " rollout "},
+		{name: "back unreadable", set: func(p *pack) { p.podsFailAt = 3 }, want: "no snapshot of region a when it was back: boom", absent: " rollout "},
+		{name: "after unreadable", set: func(p *pack) { p.podsFailAt = 4 }, want: "no snapshot of region a after the restart: boom", absent: " rollout "},
 		{name: "a crash after", set: func(p *pack) {
-			p.pods = []string{listOf(web, dsOld), listOf(web, dsNew), listOf(set(web, func(s *podSpec) { s.crash = true }), dsNew)}
+			p.pods = []string{listOf(web, dsOld), listOf(web, dsNew), listOf(web, dsNew), listOf(set(web, func(s *podSpec) { s.crash = true }), dsNew)}
 		}, want: "the pods of region a crash, restart or are fewer after the restart of a-w1", absent: " rollout ",
 			out: "FAIL n/StatefulSet/web/main: 1 bad pods after the restart, 0 before: n/web on a-cp1, 0 restarts, CrashLoopBackOff"},
-		{name: "fewer after", set: func(p *pack) { p.pods = []string{listOf(web, dsOld), listOf(web, dsNew), listOf(dsNew)} },
+		{name: "still restarting", set: func(p *pack) {
+			moved := set(web, func(s *podSpec) { s.uid, s.restarts = "u9", 6 })
+			p.pods = []string{listOf(web, dsOld), listOf(moved, dsNew), listOf(moved, dsNew), listOf(set(moved, func(s *podSpec) { s.restarts = 7 }), dsNew)}
+		}, want: "the pods of region a crash, restart or are fewer after the restart of a-w1", absent: " rollout ",
+			out: "FAIL n/StatefulSet/web/main: 1 bad pods after the restart, 0 before: n/web on a-cp1, 7 restarts"},
+		{name: "fewer after", set: func(p *pack) {
+			p.pods = []string{listOf(web, dsOld), listOf(web, dsNew), listOf(web, dsNew), listOf(dsNew)}
+		},
 			want: "the pods of region a crash, restart or are fewer after the restart of a-w1", absent: " rollout ",
 			out: "FAIL n/StatefulSet/web runs 0 of 1 ready pods after the restart"},
 		{name: "rollout restart", set: fail(" rollout restart "), want: "catalyst-api cannot be restarted: no", absent: " rollout status "},

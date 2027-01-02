@@ -101,7 +101,7 @@ Cilium provides mesh features without sacrificing observability - OTel handles a
 | hubble | Network observability |
 | hubble.relay | Metrics export to Grafana |
 | gatewayAPI | Gateway API for ingress |
-| encryption | WireGuard-based mTLS |
+| encryption | WireGuard between nodes; IPsec in the cluster of a given machine whose kernel has no WireGuard |
 | envoy | L7 traffic management |
 | l2announcements | L2 LoadBalancer for bare-metal |
 
@@ -109,7 +109,7 @@ Cilium provides mesh features without sacrificing observability - OTel handles a
 
 | Capability | How Cilium Provides It |
 |------------|------------------------|
-| mTLS | WireGuard encryption (transparent) |
+| Encryption between nodes | WireGuard or IPsec (transparent, no workload mTLS) |
 | L7 Policies | CiliumEnvoyConfig + Network Policies |
 | Traffic Management | Gateway API (HTTPRoute, GRPCRoute) |
 | Observability | Hubble metrics, flows, traces |
@@ -137,6 +137,11 @@ authentication:
 encryption:
   enabled: true
   type: wireguard
+
+# The first boot of a given machine without WireGuard writes instead:
+#   encryption: {enabled: true, type: ipsec, nodeEncryption: false}
+# One way per cluster. templates/node-encryption.yaml refuses IPsec together
+# with a cluster mesh or with nodeEncryption.
 
 # ⚠️ `encryption.nodeEncryption: true` (set in chart/values.yaml) does NOT mean
 # every node encrypts host-namespace traffic. The agent applies a per-node

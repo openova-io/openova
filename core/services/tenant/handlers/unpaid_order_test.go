@@ -26,6 +26,12 @@ func TestTakenSlugRefusal(t *testing.T) {
 		{"his own unpaid order", &parked, "one.example", ""},
 		{"another customer's unpaid order", with(func(c *store.Tenant) { c.OwnerID = "u-2" }), "one.example", slugTaken},
 		{"his own paid Organization", with(func(c *store.Tenant) { c.Status = "active" }), "one.example", slugTaken},
+		{"his own, paid and being installed", with(func(c *store.Tenant) { c.Status, c.OrderID = statusProvisioning, "o-1" }), "one.example", slugPaid},
+		{"his own, paid, its installation failed", with(func(c *store.Tenant) { c.Status, c.OrderID = statusFailed, "o-1" }), "two.example", slugPaid},
+		{"his own, paid back", with(func(c *store.Tenant) { c.Status, c.OrderID, c.PaidBack = statusFailed, "o-1", true }), "one.example", slugTaken},
+		{"his own, set up without an order", with(func(c *store.Tenant) { c.Status = statusProvisioning }), "one.example", slugTaken},
+		{"another customer's, paid and being installed",
+			with(func(c *store.Tenant) { c.OwnerID, c.Status, c.OrderID = "u-2", statusProvisioning, "o-1" }), "one.example", slugTaken},
 		{"the record is gone", nil, "one.example", slugTaken},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

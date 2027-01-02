@@ -1,4 +1,5 @@
 import { API_BASE, path as routePath } from './config';
+import { CREDIT_CURRENCY } from './currency';
 import { endBothSessions } from './signOut';
 
 // Dispatched whenever admin auth state changes (login, logout, token
@@ -253,6 +254,7 @@ export const getAdminOrders = async (): Promise<Order[]> => {
     amount_baisa: typeof o.amount_baisa === 'number'
       ? o.amount_baisa
       : (typeof o.amount_omr === 'number' ? o.amount_omr * 1000 : 0),
+    currency: o.currency || CREDIT_CURRENCY,
     status: o.status || 'unknown',
     created_at: o.created_at,
     // #91 — the backend LEFT JOINs promo_codes and sets promo_deleted when the
@@ -319,7 +321,9 @@ export interface Order {
   id: string;
   tenant_id: string;
   plan_id: string;
+  /** Thousandths of the unit of `currency`. */
   amount_baisa: number;
+  currency: string;
   status: string;
   created_at: string;
   /** Promo code applied at checkout, if any (#91). */
@@ -338,7 +342,10 @@ export interface BillingSettingsInput {
 }
 export interface PromoCode {
   code: string;
+  /** Whole units of `currency`, whichever that is. */
   credit_omr: number;
+  /** None from a billing that is older than it: CREDIT_CURRENCY. */
+  currency?: string;
   description: string;
   active: boolean;
   max_redemptions: number;

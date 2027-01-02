@@ -183,21 +183,27 @@ func TestLoadBothPacks(t *testing.T) {
 	if g.Lifecycle != "unproven" || g.RequiresInstallation || len(g.Regions) != 1 || g.Compute.Image != "" ||
 		g.Network.LoadBalancer.Mode != "external-hostport" || g.Bootstrap.UserDataLimitBytes != 0 ||
 		!g.Bootstrap.ControlPlaneNeedsNodeContent || g.Capabilities.MultiRegion || g.Capabilities.MultiCloudRegion ||
-		g.Storage.DefaultClass != "lvm-data" || g.Storage.Driver != "local.csi.openebs.io" || g.Credentials.Source != "user" {
+		!g.ObjectStorage.Inside || g.Storage.DefaultClass != "lvm-data" || g.Storage.Driver != "local.csi.openebs.io" || g.Credentials.Source != "user" {
 		t.Errorf("given-server profile: %+v", g)
 	}
-	// The store outside the machine is asked for, never offered.
+	// The store is inside: the one outside is offered, never asked for. No
+	// other pack says so.
 	store := 0
 	for _, f := range g.Credentials.Fields {
 		if strings.HasPrefix(f.Key, "object_storage_") {
 			store++
-			if !f.Required {
-				t.Errorf("given-server profile: %s is not required", f.Key)
+			if f.Required {
+				t.Errorf("given-server profile: %s is required", f.Key)
 			}
 		}
 	}
 	if store != 5 {
 		t.Errorf("given-server profile: %d fields of the object store, want 5", store)
+	}
+	for n, p := range profiles {
+		if p.Spec.ObjectStorage.Inside != (n == "given-server") {
+			t.Errorf("%s profile: objectStorage.inside is %v", n, p.Spec.ObjectStorage.Inside)
+		}
 	}
 	h := profiles["hetzner"].Spec
 	if h.Lifecycle != "unproven" || h.RequiresInstallation || len(h.Regions) == 0 || h.Compute.Image == "" ||
@@ -498,6 +504,22 @@ func parse(t *testing.T, doc string) *Profile {
 	return p
 }
 
+// TestObjectStorageInside: a pack says itself that its object store is inside
+// the Sovereign; a pack that says nothing needs one outside.
+func TestObjectStorageInside(t *testing.T) {
+	said := func(value string) string {
+		return strings.Replace(demoProfile, "objectStorage: {checksumAlgorithm: \"\"}", "objectStorage: {checksumAlgorithm: \"\""+value+"}", 1)
+	}
+	if loadDemo(t, demoProfile).Spec.ObjectStorage.Inside {
+		t.Error("a pack that says nothing counts as one that brings its store")
+	}
+	if !loadDemo(t, said(", inside: true")).Spec.ObjectStorage.Inside {
+		t.Error("the pack's word is not read")
+	}
+	_, err := Load(fixtureDir(t, said(", inside: some")))
+	wantField(t, err, ErrBadValue, "spec.objectStorage.inside")
+}
+
 func TestMergeRejectsNonInstallationField(t *testing.T) {
 	pack := loadDemo(t, demoPackProfile)
 	_, err := Merge(pack, parse(t, installation+"  storage: {defaultClass: other, driver: other}\n"))
@@ -506,6 +528,9 @@ func TestMergeRejectsNonInstallationField(t *testing.T) {
 	wantField(t, err, ErrNotInstallationField, "spec.compute.minWorkerCount")
 	_, err = Merge(pack, parse(t, strings.Replace(installation, "  network: {apiCIDRs: [\"192.0.2.0/24\"]}\n", "  network: {loadBalancer: {mode: external-hostport}}\n", 1)))
 	wantField(t, err, ErrNotInstallationField, "spec.network.loadBalancer")
+	// Whether the store is inside the Sovereign is the pack's to say.
+	_, err = Merge(pack, parse(t, installation+"  objectStorage: {checksumAlgorithm: \"\", inside: true}\n"))
+	wantField(t, err, ErrNotInstallationField, "spec.objectStorage")
 	_, err = Merge(pack, parse(t, strings.Replace(installation, "extends: demo", "extends: nothere", 1)))
 	wantField(t, err, ErrUnknownPack, "spec.extends")
 	_, err = Merge(pack, parse(t, strings.Replace(installation, "  extends: demo\n", "", 1)))

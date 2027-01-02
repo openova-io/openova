@@ -241,6 +241,30 @@ opentelemetry-collector:
                 - source_labels: [__name__]
                   regex: continuum_region_loss_uncovered|continuum_lease_commits_today|continuum_lease_renewals_today|continuum_lease_commits_bound
                   action: keep
+      # The port of the provisioning service's pods on this node: how long its
+      # oldest answer has waited to leave (rule file provisioning-outbox.yaml).
+      prometheus/provisioning:
+        config:
+          scrape_configs:
+            - job_name: provisioning
+              scrape_interval: 30s
+              metrics_path: /metrics
+              kubernetes_sd_configs:
+                - role: pod
+                  namespaces:
+                    names: [org-services]
+                  selectors:
+                    - role: pod
+                      field: "spec.nodeName=${env:OTEL_K8S_NODE_NAME}"
+                      label: "app=org-provisioning"
+              relabel_configs:
+                - source_labels: [__meta_kubernetes_pod_container_port_number]
+                  regex: "8084"
+                  action: keep
+                - source_labels: [__meta_kubernetes_namespace]
+                  target_label: namespace
+                - source_labels: [__meta_kubernetes_pod_name]
+                  target_label: pod
       # The metrics port of every database instance on this node (CNPG, 9187),
       # the platform's and the Organizations': the archiver's state, from which
       # the rules of
@@ -381,7 +405,7 @@ opentelemetry-collector:
     service:
       pipelines:
         metrics:
-          receivers: [otlp, prometheus, prometheus/kubelet, prometheus/catalyst-api, prometheus/cnpg, prometheus/continuum, prometheus/seaweedfs]
+          receivers: [otlp, prometheus, prometheus/kubelet, prometheus/catalyst-api, prometheus/cnpg, prometheus/continuum, prometheus/provisioning, prometheus/seaweedfs]
           processors: [memory_limiter, batch]
           exporters: [otlp_http/mimir]
         # What the logs pipeline counts, on its way to the same metric store.

@@ -702,13 +702,13 @@ test.describe('the storefront funnel of a customer, twice', () => {
     const v = s.added[0]
     expect(v.code, 'a server-generated code (VCH- and 12 characters, about 60 bits)').toMatch(/^VCH-[A-Z0-9]{12}$/)
     expect([v.credit_omr, v.plan_tier, v.description, v.max_redemptions, v.times_redeemed], 'the stored voucher').toEqual([CREDIT, 'm', ONE.voucher, 1, 0])
-    expect([s.plan.toLowerCase(), s.credit, s.redeemed, s.status], 'the new row: plan, credit, redemptions, status').toEqual(['m', `${CREDIT} OMR`, '0/1', 'Active'])
+    expect([s.plan.toLowerCase(), s.credit.replace(/\s/g, ' '), s.redeemed, s.status], 'the new row: plan, credit, redemptions, status').toEqual(['m', `OMR ${CREDIT.toLocaleString('en')}.000`, '0/1', 'Active'])
   })
 
   test('75 Stranger opens the redeem page with ?code=<CODE> → sees "Voucher valid · 5000 OMR" with THIS Sovereign\'s brand chrome (no openova.io / mothership logo).', async () => {
     const s = saw('75')
     expect(s.host, 'the storefront of this Sovereign').toBe(new URL(mkt('/')).host)
-    expect(s.credit, 'the credit of the voucher').toBe(`${CREDIT} OMR credit`)
+    expect(s.credit, 'the credit of the voucher').toBe(`OMR ${CREDIT}.000 credit`)
     expect(s.code, 'the code shown').toBe(saw('74').added[0].code)
     expect(s.brand, 'the brand of the page is the one this Sovereign configures for its storefront').toBe(await sovereignBrand())
     expect(s.mothershipRefs, 'links and images to openova.io').toEqual([])

@@ -2,7 +2,7 @@
   import PortalShell from './PortalShell.svelte';
   import PlanChange from './PlanChange.svelte';
   import { getOffer, getCreditBalance, type User, type Org, type Plan, type CreditBalance } from '../lib/api';
-  import { formatOMR } from '../lib/currency';
+  import { formatMoney } from '../lib/currency';
   import { orderSettled, pendingChange, planLabel, plansFromOffer } from '../lib/offer';
 
   let offer = $state.raw<unknown>(null);
@@ -20,9 +20,8 @@
     readBalance();
   });
 
-  // #85 — amounts in state are already baisa (1/1000 OMR), normalized by
-  // lib/api.ts. `formatOMR` is the single formatter for every currency
-  // display in the console.
+  // #85 — amounts in state are already thousandths of their currency's unit,
+  // normalized by lib/api.ts. Amounts of two currencies are never added.
 
   function entryLabel(reason: string): string {
     if (reason.startsWith('promo:')) return `Promo · ${reason.slice(6)}`;
@@ -51,7 +50,9 @@
           {#if balanceError}
             <p class="text-sm text-[var(--color-warn)]">The credit balance could not be read.</p>
           {:else if balance}
-            <p class="text-3xl font-bold text-[var(--color-accent)]">{formatOMR(balance.credit_baisa)}</p>
+            {#each balance.credits as credit (credit.currency)}
+              <p class="text-3xl font-bold text-[var(--color-accent)]">{formatMoney(credit.credit_baisa, credit.currency)}</p>
+            {/each}
             <p class="text-xs text-[var(--color-text-dim)]">available</p>
           {/if}
         </div>
@@ -68,7 +69,7 @@
                   <p class="text-xs text-[var(--color-text-dim)]">{new Date(entry.created_at).toLocaleString()}</p>
                 </div>
                 <span class="text-sm font-semibold {entry.amount_baisa > 0 ? 'text-[var(--color-success)]' : 'text-[var(--color-text)]'}">
-                  {formatOMR(entry.amount_baisa, { signed: true })}
+                  {formatMoney(entry.amount_baisa, entry.currency, { signed: true })}
                 </span>
               </div>
             {/each}

@@ -23,6 +23,16 @@ type CorrectionRecords interface {
 // mark of its own, so that what the launch with the former address still reports
 // does not end this one.
 func CorrectOwner(ctx context.Context, s CorrectionRecords, t *Tenant, address string, c Commerce, is LaunchStatuses, send Announce) (*Tenant, error) {
+	var corrected *Tenant
+	err := s.Together(ctx, func(ctx context.Context) (err error) {
+		corrected, err = correctOwnerTogether(ctx, s, t, address, c, is, send)
+		return err
+	})
+	return answered(corrected, err)
+}
+
+// correctOwnerTogether are the steps of CorrectOwner.
+func correctOwnerTogether(ctx context.Context, s CorrectionRecords, t *Tenant, address string, c Commerce, is LaunchStatuses, send Announce) (*Tenant, error) {
 	run := ""
 	if t.Status != is.Unpaid {
 		run = NewLaunchRun(time.Now())
@@ -104,6 +114,5 @@ func correctOwnerUpdate(cur *Tenant, address, to, run string, c Commerce, now ti
 	if run == "" {
 		return bson.D{{Key: "$set", Value: bson.D{{Key: "owner_email", Value: address}, {Key: "updated_at", Value: now}}}}
 	}
-	update := toAnnounce(withLaunchRun(withLaunchRequest(launchUpdate(c, to, now), c, cur), run), cur, now)
-	return withField(update, "$set", "owner_email", address)
+	return withField(launchedUpdate(cur, to, run, c, now), "$set", "owner_email", address)
 }

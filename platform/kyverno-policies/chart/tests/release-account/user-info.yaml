@@ -1,0 +1,8 @@
+# The requester of kyverno-test.yaml beside this file: the account of Flux that
+# applies what the organization-controller commits.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: UserInfo
+metadata:
+  name: platform-writer
+userInfo:
+  username: system:serviceaccount:flux-system:kustomize-controller

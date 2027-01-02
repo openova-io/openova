@@ -82,15 +82,24 @@ func sskAddresses(docs []map[string]any) map[string]string {
 	return found
 }
 
-// sskWantService fails unless a release of the kit renders the Service that
-// addr (<service>.<namespace>.svc...:<port>) names.
+// sskWantService fails unless a release of the kit renders the Service of addr.
 func sskWantService(t *testing.T, bin, root string, kit []map[string]any, deployment, addr string) {
+	t.Helper()
+	if !sskBrings(t, bin, root, kit, addr) {
+		t.Errorf("%s asks the record of ended sessions at %s, and no HelmRelease of this kit renders that Service and port: every signed-in request is answered 503 session-check-unavailable. Name the release of the store among the roots of this kit",
+			deployment, addr)
+	}
+}
+
+// sskBrings says whether a release of the kit renders the Service that addr
+// (<service>.<namespace>.svc...:<port>) names.
+func sskBrings(t *testing.T, bin, root string, kit []map[string]any, addr string) bool {
 	t.Helper()
 	host, port, err := net.SplitHostPort(addr)
 	labels := strings.Split(host, ".")
 	if err != nil || len(labels) < 3 || labels[2] != "svc" {
-		t.Errorf("%s of %s is %q, not <service>.<namespace>.svc...:<port> (%v)", sskAddr, deployment, addr, err)
-		return
+		t.Errorf("the store address is %q, not <service>.<namespace>.svc...:<port> (%v)", addr, err)
+		return false
 	}
 	service, namespace := labels[0], labels[1]
 	for _, d := range kit {
@@ -114,12 +123,11 @@ func sskWantService(t *testing.T, bin, root string, kit []map[string]any, deploy
 		}
 		for _, s := range docs {
 			if kiString(s, "kind") == "Service" && kiString(s, "metadata", "name") == service && sskHasPort(s, port) {
-				return
+				return true
 			}
 		}
 	}
-	t.Errorf("%s asks the record of ended sessions at %s, and no HelmRelease of this kit renders the Service %s of namespace %s with port %s: every signed-in request is answered 503 session-check-unavailable. Name the release of the store among the roots of this kit",
-		deployment, addr, service, namespace, port)
+	return false
 }
 
 func sskHasPort(service map[string]any, port string) bool {

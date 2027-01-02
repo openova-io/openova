@@ -3,8 +3,8 @@
 // Billing refuses an order whose price is not the one the page showed; the same
 // number in another currency is another price. The customer's credit cannot pay
 // an offer in another currency, so the page says that and asks for no second
-// yes. The refusal appears in the one
-// alert of the checkout page, which is in the page before anything is refused: a
+// yes. Credit and a voucher in the currency of the offer pay it. The refusal
+// appears in the one alert of the checkout page, which is in the page before anything is refused: a
 // screen reader announces a change inside an alert it knows, not surely an alert
 // that arrives together with its text. The browser's own accessibility tree says
 // here what a screen reader is given.
@@ -89,7 +89,7 @@ test('the same number in another currency: the refusal is announced in the alert
   expect(await announced(page)).toEqual([{ ...before[0], text: REFUSAL }])
 
   expect(orders.map((o) => [o.expected_total_baisa, o.expected_currency, o.expected_offer_version])).toEqual([[4490, 'OMR', 7]])
-  await expect(page.getByTestId('checkout-total')).toHaveText('USD 4.490')
+  await expect(page.getByTestId('checkout-total')).toHaveText('USD 4.49')
   await expect(page.getByRole('button', { name: PAYS })).toHaveCount(0)
 })
 
@@ -102,7 +102,7 @@ test('opened with an offer in another currency: the alert stands in the page bef
     await route.fulfill(json({ credit_baisa: 100000, entries: [] }))
   })
   await page.goto('/checkout')
-  await expect(page.getByTestId('checkout-total')).toHaveText('USD 4.490', { timeout: 10_000 })
+  await expect(page.getByTestId('checkout-total')).toHaveText('USD 4.49', { timeout: 10_000 })
   const before = await announced(page)
   expect(before).toEqual([{ id: expect.any(Number), live: 'assertive', atomic: true, text: '' }])
 
@@ -111,4 +111,67 @@ test('opened with an offer in another currency: the alert stands in the page bef
   expect(await announced(page)).toEqual([{ ...before[0], text: REFUSAL }])
   await expect(page.getByRole('button', { name: PAYS })).toHaveCount(0)
   expect(orders).toEqual([])
+})
+
+test('opened with an offer in another currency: a voucher in that currency pays it, one in the other does not', async ({ page }) => {
+  const orders = await mockBackend(page, 'USD')
+  await page.route('**/api/billing/vouchers/redeem-preview', (route) => {
+    const { code } = route.request().postDataJSON()
+    return route.fulfill(json({ code, credit_omr: 5, currency: code === 'DOLLARS' ? 'USD' : 'OMR', description: '', active: true, accepting_redemptions: true }))
+  })
+  await page.route('**/api/billing/checkout', (route) => {
+    const body = route.request().postDataJSON()
+    if (body.asks_only) return route.fulfill(json({ already_ordered: false }))
+    orders.push(body)
+    return route.fulfill(json({ paid_by_credit: true, order_id: 'order-1' }))
+  })
+  await page.goto('/checkout')
+  await expect(page.getByTestId('checkout-other-credit')).toHaveText(/Credit in OMR, not for this offer\s*OMR 100\.000/, { timeout: 10_000 })
+  await expect(page.getByText('Due now')).toHaveCount(0)
+
+  const field = page.getByPlaceholder('e.g. OPENOVA-DEV-2026')
+  await field.fill('RIALS')
+  await expect(page.getByTestId('checkout-voucher-needed')).toHaveText(
+    'This offer is priced in USD, but this voucher gives credit in OMR. Credit can only pay for an offer in its own currency. A voucher worth at least USD 4.49 is needed for this order: enter its code in place of this one.')
+  await expect(page.getByRole('button', { name: PAYS })).toHaveCount(0)
+  expect(orders).toEqual([])
+
+  await field.fill('DOLLARS')
+  await expect(page.getByRole('alert')).toHaveText('')
+  await expect(page.getByText('Credit available').locator('..')).toContainText(/USD.*5\.00/)
+  await page.getByRole('button', { name: /Launch my Organization/ }).click()
+  await expect.poll(() => orders.map((o) => [o.promo_code, o.expected_currency, o.expected_total_baisa])).toEqual([['DOLLARS', 'USD', 4490]])
+})
+
+test('credit in two currencies: the offer is paid from the one in its own, and only that is counted as due', async ({ page }) => {
+  const orders = await mockBackend(page, 'USD')
+  await page.route('**/api/billing/balance', (route) => route.fulfill(json({
+    credit_baisa: 100000, entries: [], credits: [{ currency: 'OMR', credit_baisa: 100000 }, { currency: 'USD', credit_baisa: 1000 }] })))
+  await page.goto('/checkout')
+  await expect(page.getByTestId('checkout-voucher-needed')).toHaveText(
+    'Your credit does not cover this order. A voucher for the missing USD 3.49 is needed: enter its code in the voucher field above.', { timeout: 10_000 })
+  await expect(page.getByText('Still missing')).toBeVisible()
+  await expect(page.getByRole('button', { name: PAYS })).toBeDisabled()
+  expect(orders).toEqual([])
+})
+
+test('a refusal at the sign-in is announced in an alert that stood in the page', async ({ page }) => {
+  await mockBackend(page)
+  await page.addInitScript(() => { localStorage.removeItem('org-token'); localStorage.removeItem('org-refresh-token') })
+  await page.route('**/api/auth/magic-link', (route) => route.fulfill(json({ message: 'sent', expires_in_sec: 600 })))
+  await page.route('**/api/auth/verify', (route) => route.fulfill(json({ error: 'invalid or expired code' }, 401)))
+  await page.goto('/checkout')
+  await page.getByRole('button', { name: /code/i }).first().click()
+  const pin = page.getByTestId('checkout-pin').locator('input')
+  await expect(pin.first()).toBeVisible({ timeout: 10_000 })
+  const before = await announced(page)
+  expect(before).toEqual([{ id: expect.any(Number), live: 'assertive', atomic: true, text: '' }])
+
+  await pin.first().focus()
+  await page.keyboard.type('123456')
+  await expect(page.getByRole('alert')).not.toHaveText('')
+  const after = await announced(page)
+  expect(after).toHaveLength(1)
+  expect(after[0].id).toBe(before[0].id)
+  expect(after[0].text).toBe((await page.getByTestId('checkout-signin-error').textContent())?.trim())
 })

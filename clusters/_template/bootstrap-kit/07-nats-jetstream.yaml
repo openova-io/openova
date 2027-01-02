@@ -103,3 +103,19 @@ spec:
   values:
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
+    # The defaults are the chart's own values: three servers. A pack whose region
+    # is one machine sets one server and smaller requests in its
+    # provider-variables.yaml; every stream of the platform has one replica.
+    nats:
+      config:
+        cluster:
+          enabled: ${NATS_CLUSTER_ENABLED:=true}
+      container:
+        merge:
+          resources:
+            requests:
+              cpu: "${NATS_CPU_REQUEST:=100m}"
+    nack:
+      resources:
+        requests:
+          cpu: "${NACK_CPU_REQUEST:=50m}"

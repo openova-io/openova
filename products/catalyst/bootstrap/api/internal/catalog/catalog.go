@@ -66,6 +66,14 @@ const (
 	VisibilityPrivate  Visibility = "private"
 )
 
+// ImageStateAnnotation is the annotation of a Blueprint whose images no build
+// publishes yet, and ImageStateNotBuilt its one value
+// (platform/_schemas/blueprint.schema.json).
+const (
+	ImageStateAnnotation = "catalyst.openova.io/image-state"
+	ImageStateNotBuilt   = "not-built"
+)
+
 // Blueprint is the catalogue entry shape — JSON tags match the
 // blueprints.json file emitted by build-catalog.mjs verbatim so a
 // future schema bump only needs to edit one side.
@@ -82,10 +90,13 @@ type Blueprint struct {
 	// data-service, network-security-service, ai-service, infrastructure,
 	// platform-component) and spec.lifecycle (experimental, supported,
 	// deprecated) of the Blueprint file.
-	Class     string   `json:"class"`
-	Lifecycle string   `json:"lifecycle"`
-	Version   *string  `json:"version"`
-	Depends   []string `json:"depends"`
+	Class     string `json:"class"`
+	Lifecycle string `json:"lifecycle"`
+	// ImageState is ImageStateNotBuilt on a card whose images no build publishes
+	// yet and empty on every other one (the file's ImageStateAnnotation).
+	ImageState string   `json:"imageState,omitempty"`
+	Version    *string  `json:"version"`
+	Depends    []string `json:"depends"`
 
 	// Shareable (#3370) — instances of this Blueprint support
 	// multi-application reuse: one instance serves many consumer
@@ -235,6 +246,9 @@ func (b Blueprint) HasRow(runs, adopted bool) bool {
 		return false
 	}
 }
+
+// NotBuilt reports whether no build publishes the images of the Blueprint yet.
+func (b Blueprint) NotBuilt() bool { return b.ImageState == ImageStateNotBuilt }
 
 // BlueprintByID returns the catalog entry for a full bp-<name> id.
 // (#3370 — the contextSchema fallback resolution path when the

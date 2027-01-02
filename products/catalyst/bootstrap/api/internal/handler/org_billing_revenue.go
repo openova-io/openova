@@ -6,15 +6,6 @@
 // GET /api/v1/org/billing/revenue and renders a KPI strip + 30-day trend
 // chart + per-plan breakdown table.
 //
-// ── History ──────────────────────────────────────────────────────────
-//
-// PR #4196 shipped this handler as a hardcoded zero stub (all KPIs 0,
-// empty sparkline, empty breakdown regardless of state), so
-// /billing/revenue rendered a flat-line chart and an empty breakdown even
-// when the Sovereign's billing service had real revenue. Issue #4274
-// wires it to the live billing service so the page shows granular,
-// per-plan revenue.
-//
 // ── Wire ─────────────────────────────────────────────────────────────
 //
 // Mirrors org_orders.go: mint an HS256 bridge token from the operator's
@@ -146,6 +137,9 @@ func (h *Handler) HandleGetOrgBillingRevenue(w http.ResponseWriter, r *http.Requ
 //     that UTC day. Orders older than the window are excluded.
 //   - breakdown: one row per plan id, summing baisa across ALL orders
 //     (not just the 30-day window) with the distinct-organization count.
+//   - every figure is in OMR, which is what the page prints beside it, so an
+//     order in another currency is in none of them: there is no exchange rate,
+//     and billing's own MRR counts the same way.
 //   - kpi.last30dCents: the sum of the sparkline (trailing-30d revenue).
 //   - kpi.topPlan / topTenant: the highest-grossing plan / organization.
 func composeRevenue(orders []billingOrder, now time.Time) orgRevenueResponse {
@@ -168,6 +162,9 @@ func composeRevenue(orders []billingOrder, now time.Time) orgRevenueResponse {
 	seq := 0
 	for _, o := range orders {
 		if o.Status == orderstatus.PaidBack { // the customer has the amount back: no revenue
+			continue
+		}
+		if o.currency() != billingCreditCurrency {
 			continue
 		}
 		baisa := orderTotalCents(o)

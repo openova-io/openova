@@ -121,7 +121,7 @@ func TestCheckout_OwnerAndAdminAreDebitedOnce(t *testing.T) {
 			mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO orders")).
 				WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-own", time.Now()))
 			mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger")).
-				WithArgs("cust-own", int64(-13990000), "order-payment", "order-own").
+				WithArgs("cust-own", int64(-13990000), "order-payment", "order-own", "OMR").
 				WillReturnResult(sqlmock.NewResult(0, 1))
 			expectOrderPlaced(mock, "org-own", sqlmock.AnyArg())
 			expectKeyKeptAndCommit(mock)

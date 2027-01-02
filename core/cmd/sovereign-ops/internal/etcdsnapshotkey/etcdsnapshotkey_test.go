@@ -514,6 +514,22 @@ func TestTheTimerIsSilentAfterK3sUploaded(t *testing.T) {
 	}
 }
 
+// TestTheTimerRestsWithoutAStoreOutside: first boot lays the timer onto every
+// server. One whose snapshots stay on its disk has nothing for it to do, and a
+// unit that fails twice a day would hide a real failure.
+func TestTheTimerRestsWithoutAStoreOutside(t *testing.T) {
+	for upload, silent := range map[string]bool{"true": false, "false": true} {
+		n := node(t)
+		n.valid = nil // no store answers
+		n.write(bringup.SnapshotFile, strings.Replace(text(first), "etcd-s3: true", "etcd-s3: "+upload, 1))
+		n.events = nil
+		ev, err := Main(context.Background(), []string{"--timer", "--host", n.root, "--node", n.node}, io.Discard)
+		if (err == nil) != silent || (len(n.events) == 0) != silent || silent && !strings.Contains(strings.Join(ev, "; "), "on its own disk") {
+			t.Errorf("etcd-s3 %s: %q, %v:\n%s", upload, ev, err, strings.Join(n.events, "\n"))
+		}
+	}
+}
+
 func TestTheTimerUploadsWhatK3sCouldNot(t *testing.T) {
 	n := node(t)
 	// An old one of this server, a young one of a server whose name starts with

@@ -1,0 +1,38 @@
+# The releases of ../resources.yaml written by somebody of the Organization
+# (user-info.yaml beside this file): the platform's three are refused without the
+# account although name, chart and source are the listed ones, also suspended
+# (../suspended.yaml); a release that runs as the account is admitted.
+#
+# Run: kyverno test platform/kyverno-policies/chart/tests/release-account
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: release-account-somebody-test
+policies:
+  - ../policy.yaml
+resources:
+  - ../resources.yaml
+  - ../suspended.yaml
+variables: ../values.yaml
+userinfo: user-info.yaml
+results:
+  - policy: release-account
+    isValidatingPolicy: true
+    kind: HelmRelease
+    resources:
+      - acme/blog
+      - acme/blog-into-its-own-namespace
+      - acme/blog-with-a-chart-reference
+    result: pass
+  - policy: release-account
+    isValidatingPolicy: true
+    kind: HelmRelease
+    resources:
+      - acme/bp-keycloak
+      - acme/vcluster
+      - acme/bp-kagent
+      - acme/no-account
+      - acme-suspended/bp-keycloak
+      - acme-suspended/vcluster
+      - acme-suspended/bp-kagent
+    result: fail

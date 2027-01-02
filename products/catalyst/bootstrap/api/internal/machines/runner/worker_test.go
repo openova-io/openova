@@ -61,21 +61,22 @@ func newStandIn(t *testing.T) *standIn {
 	}
 	for name, body := range map[string]string{
 		"uname": "cat " + s.root + "/arch", "nproc": "cat " + s.root + "/cpus",
-		"df": "echo Filesystem; echo x 1 1 $(cat " + s.root + "/disk)",
-		"ip": "exit 1", "sysctl": "test -f \"$3\"", "id": "grep -q \"$2\" " + s.root + "/etc/passwd-of-the-stand-in",
+		"df":       "echo Filesystem; echo x 1 1 $(cat " + s.root + "/disk)",
+		"modprobe": "for a in \"$@\"; do :; done; ! grep -qxF \"$a\" " + s.root + "/missing-modules 2>/dev/null",
+		"ip":       "exit 1", "sysctl": "test -f \"$3\"", "id": "grep -q \"$2\" " + s.root + "/etc/passwd-of-the-stand-in",
 		"userdel":   "rm -f " + s.root + "/etc/passwd-of-the-stand-in",
 		"systemctl": "case \"$1\" in is-active) test -f " + s.root + "/active;; disable) rm -f " + s.root + "/active " + s.root + "/enabled;; esac",
 		// rm cannot remove the files of the kernel in a mounted control group.
 		"rm": `c=0; for p in "$@"; do case "$p" in -*) continue;; esac
 if test ! -L "$p" && awk -v p="$p/" 'index($2 "/", p) == 1 && $3 == "cgroup2" {f = 1} END {exit !f}' ` + s.root + `/proc/mounts; then
 echo "rm: cannot remove '$p/cgroup.procs': Operation not permitted" >&2; c=1; else /bin/rm -rf "$p" || c=1; fi; done; exit $c`,
-		// umount refuses what is busy or has a mount below it, and takes the content
-		// of the file system away with it.
+		// umount refuses what is busy or has a mount below it, takes the content of
+		// the file system away with it and shows what was there before.
 		"umount": `for p in "$@"; do :; done
 m=` + s.root + `/proc/mounts; o=` + s.off + `
-awk -v p="$p" '$2 == p {f = 1} index($2, p "/") == 1 {b = 1} END {exit !f || b}' $m && ! grep -qxF "$p" $o/busy 2>/dev/null || { echo "umount: $p: target is busy." >&2; exit 32; }
-awk -v p="$p" '$2 == p && !d {d = 1; next} {print}' $m > $o/mounts && cat $o/mounts > $m
-mv "$p" "$o/$(echo "$p" | tr / _)" && mkdir "$p"`,
+awk -v p="$p" '$2 == p {f = 1; b = 0} index($2, p "/") == 1 {b = 1} END {exit !f || b}' $m && ! grep -qxF "$p" $o/busy 2>/dev/null || { echo "umount: $p: target is busy." >&2; exit 32; }
+awk -v p="$p" 'NR == FNR {if ($2 == p) n = FNR; next} FNR != n' $m $m > $o/mounts && cat $o/mounts > $m
+k="$o/$(echo "$p" | tr / _)"; mv "$p" "$k" && { mv "$k.under" "$p" 2>/dev/null || mkdir "$p"; }`,
 		// curl answers the addresses that stand in the file reach. The registry
 		// gives its manifest and the installer of K3s, which makes what the real
 		// one leaves on a disk, only for the pull token of its own realm.
@@ -137,9 +138,13 @@ func realDir(t *testing.T) string {
 }
 
 // mount puts a file system with one file at a path of the machine. A busy one
-// stays there until the machine restarts.
+// stays there until the machine restarts. What an earlier mount shows there is
+// hidden by this one.
 func (s *standIn) mount(path, kind, file, content string, busy bool) {
 	s.t.Helper()
+	if at, err := filepath.EvalSymlinks(filepath.Join(s.root, path)); err == nil {
+		must(s.t, os.Rename(at, filepath.Join(s.off, strings.ReplaceAll(at, "/", "_")+".under")))
+	}
 	s.put(path+"/"+file, content)
 	p, err := filepath.EvalSymlinks(filepath.Join(s.root, path))
 	must(s.t, err)
@@ -244,7 +249,7 @@ func workerSetup(t *testing.T, task string) (Config, Env, *fakeBao, *standIn) {
 	cfg, env, _, bao, m := factsSetup(t)
 	cfg.Task, cfg.PinnedHostKeys = task, []runresult.HostKey{m.pin()}
 	cfg.Worker = WorkerPlan{UID: testUID, Node: "arm-1", Servers: []string{"10.0.0.10:6443", "10.0.0.11:6443"},
-		K3sVersion: "v1.35.10+k3s1", RegistryHost: "harbor.t99.omani.works", NodeArtifacts: "node-artifacts", Registries: []byte("mirrors: {}\n"), SecretVersion: 3}
+		K3sVersion: "v1.35.10+k3s1", Encryption: EncryptionWireGuard, RegistryHost: "harbor.t99.omani.works", NodeArtifacts: "node-artifacts", Registries: []byte("mirrors: {}\n"), SecretVersion: 3}
 	bao.join, bao.joinAt = map[string]string{"token": testSecret}, "3"
 	s := newStandIn(t)
 	m.handle(s.exec)
@@ -486,6 +491,53 @@ func TestWorkerLeaveStopsAtAMountedVolume(t *testing.T) {
 	}
 }
 
+// Two volumes, one mounted over the other: K3s's script unmounts the upper one
+// and empties the path, which then shows the lower one. The removal stops before
+// that script and goes on once the machine restarted.
+func TestWorkerLeaveStopsAtAVolumeOverAnother(t *testing.T) {
+	const pod = "var/lib/kubelet/pods/p"
+	for name, c := range map[string]struct {
+		link  bool
+		upper string
+	}{
+		"at the same path":      {false, pod + "/volumes/data"},
+		"above it":              {false, pod},
+		"behind a symlink":      {true, pod + "/volumes/data"},
+		"at the kubelet's root": {false, "var/lib/kubelet"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, env, s, before := joinedStandIn(t, c.link)
+			s.mount(pod+"/volumes/data", "ext4", "file", "the owner's data", false)
+			s.mount(c.upper, "tmpfs", "other", "x", false)
+			doc := runFacts(t, cfg, env)
+			if doc.Outcome != runresult.Failed || !strings.Contains(doc.Message, "a volume is mounted over another one at ") {
+				t.Errorf("the removal gave %+v", doc)
+			}
+			if _, ok := s.files()["active"]; ok {
+				t.Error("the agent still runs")
+			}
+			s.restart()
+			if doc := runFacts(t, cfg, env); doc.Outcome != runresult.Succeeded || !mapsEqual(before, s.files()) {
+				t.Errorf("after the restart: %+v, files %v", doc, s.files())
+			}
+			kept := 0
+			must(t, filepath.WalkDir(s.off, func(p string, d os.DirEntry, err error) error {
+				if err != nil || d.Name() != "file" {
+					return err
+				}
+				b, err := os.ReadFile(p) //nolint:gosec // G304: a file of the test's own folder
+				if string(b) == "the owner's data" {
+					kept++
+				}
+				return err
+			}))
+			if kept != 1 {
+				t.Errorf("the lower volume is there %d times", kept)
+			}
+		})
+	}
+}
+
 // A volume that can be unmounted does not hold the removal up, and keeps its data.
 func TestWorkerLeaveUnmountsAVolume(t *testing.T) {
 	cfg, env, s, before := joinedStandIn(t, false)
@@ -554,7 +606,7 @@ func TestWorkerNeedsAPinnedHostKeyAndTheMachineOfTheInventory(t *testing.T) {
 
 func TestWorkerArguments(t *testing.T) {
 	plan := WorkerPlan{UID: testUID, Node: "arm-1", Servers: []string{"10.0.0.11:6443"}, K3sVersion: "v1.35.10+k3s1",
-		RegistryHost: "harbor.t99.omani.works", NodeArtifacts: "node-artifacts", Registries: []byte("x"), SecretVersion: 1}
+		RegistryHost: "harbor.t99.omani.works", NodeArtifacts: "node-artifacts", Registries: []byte("x"), SecretVersion: 1, Encryption: EncryptionIPsec}
 	args := func(task string, change func(*WorkerPlan)) []string {
 		p := plan
 		p.Servers = slices.Clone(plan.Servers)
@@ -573,7 +625,8 @@ func TestWorkerArguments(t *testing.T) {
 		}
 	}
 	for name, change := range map[string]func(*WorkerPlan){
-		"uid": func(p *WorkerPlan) { p.UID = "x" }, "node": func(p *WorkerPlan) { p.Node = "a;b" },
+		"encryption": func(p *WorkerPlan) { p.Encryption = "none" },
+		"uid":        func(p *WorkerPlan) { p.UID = "x" }, "node": func(p *WorkerPlan) { p.Node = "a;b" },
 		"server": func(p *WorkerPlan) { p.Servers[0] = "api.example.test:6443" }, "no server": func(p *WorkerPlan) { p.Servers = nil },
 		"version": func(p *WorkerPlan) { p.K3sVersion = "latest" }, "registry": func(p *WorkerPlan) { p.RegistryHost = "a b" },
 		"artifacts":  func(p *WorkerPlan) { p.NodeArtifacts = "a b" },

@@ -36,6 +36,19 @@ type App struct {
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
+	read    *answer // not nil: what ListApps gives back (Read)
+}
+
+type answer struct {
+	apps []App
+	err  error
+}
+
+// Read asks the catalog now and returns a client whose ListApps gives back that
+// answer, for a caller that cannot wait for another service later.
+func (c *Client) Read(ctx context.Context) *Client {
+	apps, err := c.ListApps(ctx)
+	return &Client{BaseURL: c.BaseURL, HTTP: c.HTTP, read: &answer{apps, err}}
 }
 
 // New constructs a catalog client with a sensible default timeout.
@@ -50,6 +63,9 @@ func New(baseURL string) *Client {
 // because the catalog is small (~30 docs) and the hot path already waits on
 // several other network calls.
 func (c *Client) ListApps(ctx context.Context) ([]App, error) {
+	if c.read != nil {
+		return c.read.apps, c.read.err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/catalog/apps", nil)
 	if err != nil {
 		return nil, err

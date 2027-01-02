@@ -144,6 +144,7 @@ func TestReconcile_StandingUnnamedParameterStaysAndIsNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	setParameters(t, r, older)
+	platformWrites(t, r) // what stood, recorded by the platform's API
 	reconcileFromCluster(t, r, "acme", "web")
 	reconcileFromCluster(t, r, "acme", "web") // from its own file now
 

@@ -246,6 +246,7 @@ func TestRunPhase1Watch_AllInstalledFlowsThroughEventsBuf(t *testing.T) {
 // production has a 10-minute window.
 func TestRunPhase1Watch_FailedComponentFlipsStatusToFailed(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
+	h.suppressPostHandoverHooks = true // else the loop that asks a cluster which never converges outlives the test
 	h.dynamicFactory = fakeDynamicFactoryFromObjects(
 		makeReadyHR("bp-cilium"),
 		makeFailedHR("bp-cert-manager", "chart load failed: 401"),
@@ -461,6 +462,7 @@ func TestGetDeploymentEvents_ReturnsComponentEventsInBuffer(t *testing.T) {
 // non-terminal release so the only exit is the timeout path.
 func TestRunPhase1Watch_TimeoutFlipsStatusAndRecordsPartial(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
+	h.suppressPostHandoverHooks = true // else the loop that asks a cluster which never converges outlives the test
 	h.dynamicFactory = fakeDynamicFactoryFromObjects(
 		makeHRWithReady("bp-keycloak", metav1.ConditionUnknown, "Progressing", "Reconciliation in progress"),
 	)
@@ -1264,6 +1266,7 @@ func TestRunPhase1Watch_LatePollRecoversFailedToReady(t *testing.T) {
 // poll must NOT silently turn permanent failures into successes.
 func TestRunPhase1Watch_LatePollExhaustsFlipsToFailed(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
+	h.suppressPostHandoverHooks = true // else the loop that asks a cluster which never converges outlives the test
 	h.dynamicFactory = fakeDynamicFactoryFromObjects(
 		makeReadyHR("bp-cilium"),
 		makeReadyHR("bp-cert-manager"),

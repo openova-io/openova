@@ -238,6 +238,7 @@ func (req checkoutRequest) order(customerID, topology string, priced *pricedOrde
 		PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
 		OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
 		PrepaidBaisa: priced.PrepaidBaisa,
+		Setup:        store.OrderSetup{Currency: moneyOf(0, priced.Currency).currency},
 	}
 }
 
@@ -274,8 +275,8 @@ func (h *Handler) checkoutCustomer(ctx context.Context, userID, tenantID string)
 // A promo code is redeemed as credit inside the checkout transaction, before
 // the balance is read under the customer lock — it only adds credit. There is
 // no card payment: when the balance is short of the total the answer is 402
-// {"error":"insufficient-credit","missing_micro":n}, n the exact shortfall in
-// micro-OMR, and the transaction rolls back: no order, no debit, and the
+// {"error":"insufficient-credit","missing_micro":n,"currency":c}, n the exact
+// shortfall in millionths of c, and the transaction rolls back: no order, no debit, and the
 // voucher is not redeemed.
 //
 // A repeated request is paid once and gets the first one's answer
@@ -395,7 +396,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	quote := priced.response(req.PlanID)
-	if refuseAnotherTotal(w, req, quote) || refuseAnotherCurrency(w, quote) {
+	if refuseAnotherTotal(w, req, quote) || refuseUsageInAnotherCurrency(w, quote) {
 		return
 	}
 
@@ -512,13 +513,18 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		var other *store.CreditCurrencyError
+		if errors.As(err, &other) {
+			answerAnotherCurrency(w, quote, other.Currency, wrongCurrencyMessage(quote, other))
+			return
+		}
 		var short *store.InsufficientCreditError
 		if errors.As(err, &short) {
 			slog.Info("checkout: insufficient credit",
 				"customer_id", cust.ID, "total_baisa", priced.TotalBaisa,
 				"missing_micro", short.MissingMicro, "promo_code", req.PromoCode)
 			respond.JSON(w, http.StatusPaymentRequired, map[string]any{
-				"error": "insufficient-credit", "missing_micro": short.MissingMicro,
+				"error": "insufficient-credit", "missing_micro": short.MissingMicro, "currency": quote.Currency,
 			})
 			return
 		}
@@ -600,14 +606,30 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 			"credit_omr":   0,
 			"credit_baisa": 0,
 			"credit_micro": 0,
+			"credits":      []any{},
 			"entries":      []any{},
 		})
 		return
 	}
-	bal, err := h.Store.GetCreditBalanceMicroOMR(ctx, cust.ID)
+	balances, err := h.Store.CreditBalances(ctx, cust.ID)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to get balance")
 		return
+	}
+	// credits has every currency, and each entry names its own; the fields beside
+	// them are the ones in store.CreditCurrency alone.
+	type creditView struct {
+		Currency string `json:"currency"`
+		Baisa    int64  `json:"credit_baisa"`
+		Micro    int64  `json:"credit_micro"`
+	}
+	var bal int64
+	credits := make([]creditView, 0, len(balances))
+	for _, b := range balances {
+		if b.Currency == store.CreditCurrency {
+			bal = b.Micro
+		}
+		credits = append(credits, creditView{b.Currency, store.FloorDiv(b.Micro, store.MicroPerBaisa), b.Micro})
 	}
 	entries, err := h.Store.ListCreditEntries(ctx, cust.ID, 20)
 	if err != nil {
@@ -617,11 +639,12 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 	// #85 — emit per-entry amount_baisa alongside the legacy amount_omr so UI
 	// clients can normalize to the canonical unit. A row's value is its whole
 	// units plus its exact micro-OMR amount (a checkout debit carries only the
-	// latter); both views are that value rounded down.
+	// latter); both views are that value rounded down, in the row's currency.
 	type legacyEntry struct {
 		ID          string    `json:"id"`
 		AmountOMR   int64     `json:"amount_omr"`
 		AmountBaisa int64     `json:"amount_baisa"`
+		Currency    string    `json:"currency"`
 		Reason      string    `json:"reason"`
 		OrderID     string    `json:"order_id,omitempty"`
 		CreatedAt   time.Time `json:"created_at"`
@@ -632,6 +655,7 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 			ID:          e.ID,
 			AmountOMR:   store.FloorDiv(e.Micro(), store.MicroPerOMR),
 			AmountBaisa: store.FloorDiv(e.Micro(), store.MicroPerBaisa),
+			Currency:    e.Currency,
 			Reason:      e.Reason,
 			OrderID:     e.OrderID,
 			CreatedAt:   e.CreatedAt,
@@ -643,6 +667,7 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 		"credit_omr":   store.FloorDiv(bal, store.MicroPerOMR),
 		"credit_baisa": store.FloorDiv(bal, store.MicroPerBaisa),
 		"credit_micro": bal,
+		"credits":      credits,
 		"entries":      view,
 	})
 }
@@ -770,6 +795,9 @@ func (h *Handler) AdminUpsertPromo(w http.ResponseWriter, r *http.Request) {
 			respond.Error(w, http.StatusBadRequest, "code must contain only alphanumeric characters, '-', or '_'")
 			return
 		}
+	}
+	if !creditCurrencyOf(w, &p) {
+		return
 	}
 	if err := h.Store.UpsertPromoCode(r.Context(), &p); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to save promo")
@@ -1633,6 +1661,8 @@ func (h *Handler) lookupTenantAppConfigs(tenantID string) map[string]map[string]
 		AppConfigs map[string]map[string]any `json:"app_configs"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&t); err != nil {
+		slog.Warn("lookupTenantAppConfigs: the answer cannot be read, every application starts with its defaults",
+			"tenant_id", tenantID, "error", err)
 		return nil
 	}
 	return t.AppConfigs
@@ -1675,6 +1705,10 @@ const organizationWithoutAddress = "This Organization has no address, so it cann
 // errTenantUnknown: the tenant service holds no Organization of that id.
 var errTenantUnknown = errors.New("the tenant service does not know this Organization")
 
+// errAppsUnchecked: the catalog does not answer, so the tenant service cannot
+// say whether the applications of the order can be sold.
+var errAppsUnchecked = errors.New("the applications cannot be checked: the catalog does not answer")
+
 // fetchTenantAddress asks the tenant service for the address, with billing's
 // token (callTenant), and whether apps can be sold with it. Short timeout so we
 // don't block the checkout's answer.
@@ -1697,6 +1731,15 @@ func (h *Handler) fetchTenantAddress(ctx context.Context, tenantID string, apps 
 		return address, json.NewDecoder(resp.Body).Decode(&address)
 	case http.StatusNotFound:
 		return address, errTenantUnknown
+	case http.StatusBadGateway:
+		var answer struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&answer)
+		if strings.HasPrefix(answer.Error, "The applications ") {
+			return address, errAppsUnchecked
+		}
+		return address, fmt.Errorf("tenant service answered %d %s", resp.StatusCode, answer.Error)
 	default:
 		return address, fmt.Errorf("tenant service answered %d", resp.StatusCode)
 	}
@@ -1719,6 +1762,8 @@ func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, order *store
 type noPayment struct {
 	status int
 	reason string
+	// code tells a client what it can rely on, "" when there is only the reason.
+	code string
 	// deleted: the Organization was deleted, so the customer may have the same
 	// purchase in another order.
 	deleted bool
@@ -1733,8 +1778,19 @@ func (h *Handler) refusePayment(w http.ResponseWriter, r *http.Request, order *s
 			return
 		}
 	}
-	respond.Error(w, refusal.status, refusal.reason)
+	if refusal.code == "" {
+		respond.Error(w, refusal.status, refusal.reason)
+		return
+	}
+	respond.JSON(w, refusal.status, map[string]string{"error": refusal.reason, "code": refusal.code})
 }
+
+// orderUnchecked is the code of a 503 to an order that was looked up under its
+// key and not placed, because what it asks for could not be checked. A 503
+// without it may come from something in front of this service.
+const orderUnchecked = "order-unchecked"
+
+const orderNotChecked = "Your order could not be checked just now. Nothing was charged. Please try again in a moment."
 
 // paymentRefusal is why nothing may be paid for this Organization, nil when its
 // order may be. "Try again" (503) is only for a tenant service that did not
@@ -1751,10 +1807,18 @@ func (h *Handler) paymentRefusal(ctx context.Context, tenantID string, apps []st
 	case errors.Is(err, errTenantUnknown):
 		slog.Warn("checkout: refused, there is no such Organization — nothing charged", "tenant_id", tenantID)
 		return address, &noPayment{status: http.StatusConflict, reason: organizationGone}
+	case errors.Is(err, errAppsUnchecked):
+		slog.Error("checkout: applications not checked — nothing charged", "tenant_id", tenantID, "error", err)
+		return address, &noPayment{status: http.StatusServiceUnavailable, code: orderUnchecked,
+			reason: "The list of applications cannot be read just now, so your order was not placed. Nothing was charged. Please try again in a moment."}
 	case err != nil:
-		slog.Error("checkout: address not confirmed — nothing charged", "tenant_id", tenantID, "error", err)
-		return address, &noPayment{status: http.StatusServiceUnavailable,
-			reason: "Your address could not be confirmed just now. Nothing was charged. Please try again in a moment."}
+		slog.Error("checkout: order not confirmed — nothing charged", "tenant_id", tenantID, "error", err)
+		return address, &noPayment{status: http.StatusServiceUnavailable, code: orderUnchecked,
+			reason: orderNotChecked}
+	case address.PaymentRefusal != "" && address.Status == "pending_payment":
+		// The record has waited too long for its payment, or so it seems there:
+		// whether the order was paid, only billing knows.
+		return address, h.lateRefusal(ctx, tenantID, address.PaymentRefusal)
 	case address.PaymentRefusal != "":
 		slog.Warn("checkout: refused, nothing to pay for this Organization — nothing charged",
 			"tenant_id", tenantID, "reason", address.PaymentRefusal)
@@ -1773,6 +1837,22 @@ func (h *Handler) paymentRefusal(ctx context.Context, tenantID string, apps []st
 		return address, &noPayment{status: http.StatusUnprocessableEntity, reason: address.AppsRefusal + nothingChargedNow}
 	}
 	return address, nil
+}
+
+// lateRefusal is why the order of an Organization that still waits for its
+// payment cannot be paid any more: it is paid and was not launched yet, or
+// reason.
+func (h *Handler) lateRefusal(ctx context.Context, tenantID, reason string) *noPayment {
+	paid, err := h.Store.HoldsPayment(ctx, tenantID)
+	if err != nil {
+		slog.Error("checkout: paid order is not read — nothing charged", "tenant_id", tenantID, "error", err)
+		return &noPayment{status: http.StatusServiceUnavailable, code: orderUnchecked, reason: orderNotChecked}
+	}
+	if paid {
+		reason = orderAlreadyPaid
+	}
+	slog.Warn("checkout: refused, the order waits for no payment — nothing charged", "tenant_id", tenantID, "reason", reason)
+	return &noPayment{status: http.StatusConflict, reason: reason + nothingChargedNow}
 }
 
 // The caller check of the debit port (POST /billing/metering/record). The

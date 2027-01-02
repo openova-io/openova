@@ -27,16 +27,20 @@ const (
 	migrationRelease     = "bp-vm-migration"
 	migrationReleaseFile = "products/vm-migration/deploy/helmrelease.yaml"
 	migrationChartFile   = "products/vm-migration/chart/Chart.yaml"
-	migrationController  = "vm-migration-controller"
-	migrationPoolLabel   = "catalyst.openova.io/pool"
-	migrationTaint       = "openova.io/migration"
-	migrationLabel       = "migration.openova.io/migration"
-	migrationProvider    = "acceptance-image"
-	migrationStorageMap  = "acceptance-storage"
-	migrationNetworkMap  = "acceptance-network"
-	migrationPlan        = "acceptance-debian"
-	migrationVM          = "debian-12"
-	migrationSourceID    = "image" // the one source entry of both maps
+	// The platform's part: the definitions and every cluster-wide object.
+	migrationKinds            = "bp-vm-migration-kinds"
+	migrationKindsReleaseFile = "products/vm-migration/deploy/kinds-helmrelease.yaml"
+	migrationKindsChartFile   = "platform/vm-migration-kinds/chart/Chart.yaml"
+	migrationController       = "vm-migration-controller"
+	migrationPoolLabel        = "catalyst.openova.io/pool"
+	migrationTaint            = "openova.io/migration"
+	migrationLabel            = "migration.openova.io/migration"
+	migrationProvider         = "acceptance-image"
+	migrationStorageMap       = "acceptance-storage"
+	migrationNetworkMap       = "acceptance-network"
+	migrationPlan             = "acceptance-debian"
+	migrationVM               = "debian-12"
+	migrationSourceID         = "image" // the one source entry of both maps
 	// The test hook of the chart's function test, by the release name.
 	migrationFunctionTest = "vm-migration-function-test"
 	// The fixture disk: a published cloud image, its own sum, and the sum of
@@ -209,8 +213,9 @@ func (e migrationEnv) prepare(ctx context.Context, cc *CheckContext, rec StepRec
 	})
 }
 
-// release installs the vm-migration release when it is absent, waits for it
-// and its function test, and puts one node in the migration pool.
+// release installs the vm-migration release when it is absent, with the
+// platform's part it depends on, waits for it and its function test, and puts
+// one node in the migration pool.
 func (e migrationEnv) release(ctx context.Context, cc *CheckContext, f *migrationFixture, ev Evidence, check string) error {
 	r := f.region
 	vars, err := e.sovereignVariables(ctx, r)
@@ -228,23 +233,19 @@ func (e migrationEnv) release(ctx context.Context, cc *CheckContext, f *migratio
 	}
 	ev["release_found"] = found
 	if !found {
-		raw, err := os.ReadFile(filepath.Clean(filepath.Join(cc.RepoRoot, filepath.FromSlash(migrationReleaseFile))))
-		if err != nil {
-			return fmt.Errorf("the release of the local pack: %w", err)
-		}
-		chart, err := os.ReadFile(filepath.Clean(filepath.Join(cc.RepoRoot, filepath.FromSlash(migrationChartFile))))
-		if err != nil {
-			return fmt.Errorf("the chart of the release: %w", err)
-		}
-		doc, version, err := migrationReleaseOfChart(string(raw), string(chart))
+		_, kinds, err := e.get(ctx, r, migrationReleaseNS, resHelmRelease, migrationKinds)
 		if err != nil {
 			return err
 		}
-		ev["chart_version"] = version
-		if _, err := e.run(ctx, r, rebuildSubstitute(doc, vars), "", "apply", "-f", "-"); err != nil {
-			return fmt.Errorf("apply %s: %w", migrationReleaseFile, err)
+		// First in, last out: the clean-ups run in the reverse order.
+		if !kinds {
+			if ev["kinds_version"], err = e.install(ctx, cc, r, check, migrationKinds, migrationKindsReleaseFile, migrationKindsChartFile, vars); err != nil {
+				return err
+			}
 		}
-		e.atEnd(check, "the vm-migration release this run installed is removed", r, migrationReleaseNS, resHelmRelease, migrationRelease)
+		if ev["chart_version"], err = e.install(ctx, cc, r, check, migrationRelease, migrationReleaseFile, migrationChartFile, vars); err != nil {
+			return err
+		}
 	}
 	if err := e.waitFor(ctx, migrationReleaseWait, "HelmRelease "+migrationReleaseNS+"/"+migrationRelease+" Ready", func() (bool, string, error) {
 		hr, ok, err := e.get(ctx, r, migrationReleaseNS, resHelmRelease, migrationRelease)
@@ -269,6 +270,28 @@ func (e migrationEnv) release(ctx context.Context, cc *CheckContext, f *migratio
 		return err
 	}
 	return e.pool(ctx, f, ev, check)
+}
+
+// install applies one release file at the version of its chart in this tree,
+// and removes the release at the end of the run. It returns that version.
+func (e migrationEnv) install(ctx context.Context, cc *CheckContext, r kube.Region, check, name, releaseFile, chartFile string, vars map[string]string) (string, error) {
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(cc.RepoRoot, filepath.FromSlash(releaseFile))))
+	if err != nil {
+		return "", fmt.Errorf("the release of the local pack: %w", err)
+	}
+	chart, err := os.ReadFile(filepath.Clean(filepath.Join(cc.RepoRoot, filepath.FromSlash(chartFile))))
+	if err != nil {
+		return "", fmt.Errorf("the chart of the release: %w", err)
+	}
+	doc, version, err := migrationReleaseOfChart(string(raw), string(chart), releaseFile, chartFile)
+	if err != nil {
+		return "", err
+	}
+	if _, err := e.run(ctx, r, rebuildSubstitute(doc, vars), "", "apply", "-f", "-"); err != nil {
+		return "", fmt.Errorf("apply %s: %w", releaseFile, err)
+	}
+	e.atEnd(check, "the release "+name+" this run installed is removed", r, migrationReleaseNS, resHelmRelease, name)
+	return version, nil
 }
 
 // functionTest waits until the function test of the release has passed. Its Job
@@ -312,7 +335,7 @@ func (e migrationEnv) functionTest(ctx context.Context, r kube.Region, ev Eviden
 // tree in place of the one the release file pins. The release of the changes
 // of the chart moves only the chart's own version, so the pin of the file may
 // name an older chart, one without the function test.
-func migrationReleaseOfChart(release, chart string) (string, string, error) {
+func migrationReleaseOfChart(release, chart, releaseFile, chartFile string) (string, string, error) {
 	version := ""
 	for _, line := range strings.Split(chart, "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "version:"); ok {
@@ -321,7 +344,7 @@ func migrationReleaseOfChart(release, chart string) (string, string, error) {
 		}
 	}
 	if version == "" {
-		return "", "", fmt.Errorf("%s names no version", migrationChartFile)
+		return "", "", fmt.Errorf("%s names no version", chartFile)
 	}
 	lines, pins := strings.Split(release, "\n"), 0
 	for i, line := range lines {
@@ -331,7 +354,7 @@ func migrationReleaseOfChart(release, chart string) (string, string, error) {
 		}
 	}
 	if pins != 1 {
-		return "", "", fmt.Errorf("%s has %d version lines, want the one chart version", migrationReleaseFile, pins)
+		return "", "", fmt.Errorf("%s has %d version lines, want the one chart version", releaseFile, pins)
 	}
 	return strings.Join(lines, "\n"), version, nil
 }

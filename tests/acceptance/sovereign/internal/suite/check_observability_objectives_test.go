@@ -214,7 +214,7 @@ func TestObservabilityObjectives(t *testing.T) {
 	for _, e := range entries {
 		files = append(files, e.Name())
 	}
-	names := []string{"crds", databaseArchiveRules, auditRecordRules, regionLossRules, eventOutboxRules, objectStorePlacesRules}
+	names := []string{"crds", databaseArchiveRules, auditRecordRules, regionLossRules, eventOutboxRules, provisioningOutboxRules, objectStorePlacesRules}
 	for _, w := range obsWant {
 		names = append(names, w.name+".yaml")
 	}

@@ -80,7 +80,6 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /tenant/orgs/{id}/members", deprecatedAlias("/api/organizations/{id}/members", h.InviteMember))
 	mux.HandleFunc("DELETE /tenant/orgs/{id}/members/{userId}", deprecatedAlias("/api/organizations/{id}/members/{userId}", h.RemoveMember))
 	mux.HandleFunc("POST /tenant/orgs/{id}/apps", deprecatedAlias("/api/organizations/{id}/apps", h.InstallApp))
-	mux.HandleFunc("DELETE /tenant/orgs/{id}/apps/{slug}", deprecatedAlias("/api/organizations/{id}/apps/{slug}", h.UninstallApp))
 	// Asked by billing with the customer's own token before it debits a change of
 	// a running Organization; it writes nothing (order_change.go). The alias of the
 	// uninstall preview had no caller left and is retired in exchange (BSS-620).
@@ -126,6 +125,9 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /tenant/admin/tenants/{id}/backing-services", h.AdminListBackingServices)
 	mux.HandleFunc("PUT /tenant/admin/tenants/{id}/status", h.AdminUpdateStatus)
 	mux.HandleFunc("DELETE /tenant/admin/tenants/{id}", h.AdminDeleteTenant)
+	// The alias DELETE /tenant/orgs/{id}/apps/{slug} had no caller left and is
+	// retired in exchange (SVC-641).
+	mux.HandleFunc("GET /tenant/admin/move-rehearsal", h.AdminMoveRehearsal)
 
 	return mux
 }

@@ -3,6 +3,13 @@
 {{- $limit := ternary (mul $max 2) (div (mul $max 4) 3) $durable -}}
 {{- $request := ternary $max (div $limit 2) $durable -}}
 {{- $spec := include "valkey-instance.passwordSpec" . | fromYaml -}}
+{{- $volume := include "valkey-instance.volume" . | fromYaml -}}
+{{- $live := lookup "apps/v1" "StatefulSet" .Release.Namespace (include "valkey-instance.name" .) -}}
+{{- include "valkey-instance.sameVolume" (dict "live" $live "want" $volume "profile" .Values.profile) -}}
+{{- if not $live -}}
+{{- $left := lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "data-%s-0" (include "valkey-instance.name" .)) -}}
+{{- include "valkey-instance.leftVolume" (dict "left" $left "want" $volume) -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -46,6 +53,9 @@ spec:
                 "") echo "the mounted password file is empty" >&2; exit 1 ;;
                 *[!A-Za-z0-9._~-]*) echo "the mounted password has a character that the configuration file does not take" >&2; exit 1 ;;
               esac
+              if [ "${#password}" -lt 32 ]; then
+                echo "the mounted password has fewer than 32 characters; raise generatedSecrets.password.epoch for a new one" >&2; exit 1
+              fi
               cat /etc/valkey/valkey.conf > /run/valkey/valkey.conf
               printf 'requirepass %s\n' "$password" >> /run/valkey/valkey.conf
           resources:
@@ -114,10 +124,10 @@ spec:
         name: data
       spec:
         accessModes: [ReadWriteOnce]
-        {{- with .Values.volume.storageClass }}
-        storageClassName: {{ . }}
+        {{- with $volume.storageClass }}
+        storageClassName: {{ . | quote }}
         {{- end }}
         resources:
           requests:
-            storage: {{ .Values.volume.size }}
+            storage: {{ $volume.size }}
   {{- end }}

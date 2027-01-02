@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getApps, getIndustries, type App, type Industry } from '../lib/api';
   import { keepOfferedApps, readCart, toggleApp, writeCart } from '../lib/cart';
+  import LeftOutNotice from './LeftOutNotice.svelte';
 
   let apps = $state<App[]>([]);
   let allApps = $state<App[]>([]); // includes system apps, for dependency name lookup
@@ -44,7 +45,7 @@
         // the toggle is disabled so they can't be chosen directly (they
         // always come bundled with the app that needs them). #106 / #112.
         apps = a;
-        cart = keepOfferedApps(a.map((app) => app.id));
+        cart = keepOfferedApps(a);
         industries = i;
         loading = false;
       })
@@ -67,7 +68,7 @@
     // clicks on the toggle; user browses them for info only.
     if (app?.system === true || app?.kind === 'service') return;
     const wasIn = cart.apps.includes(appId);
-    cart = toggleApp(appId);
+    cart = toggleApp(appId, app?.name);
     if (app) showToast(app.name, !wasIn);
   }
 
@@ -79,6 +80,7 @@
       .map(slug => apps.find(a => a.slug === slug)?.id)
       .filter((v): v is string => !!v);
     cart.apps = resolvedIds;
+    cart.appNames = Object.fromEntries(apps.filter(a => resolvedIds.includes(a.id)).map(a => [a.id, a.name]));
     writeCart(cart);
     cart = readCart();
   }
@@ -127,6 +129,7 @@
       <div class="h-8 w-8 animate-spin rounded-full border-2 border-[var(--color-accent)] border-t-transparent"></div>
     </div>
   {:else}
+    <LeftOutNotice {cart} />
     <!-- Toolbar: Search + Industry + Category chips -->
     <div class="apps-toolbar">
       <div class="toolbar-row">
@@ -256,7 +259,7 @@
   {#each toasts as toast (toast.id)}
     <div class="toast-card show">
       {#if toast.added}
-        <span class="toast-check">&#10003;</span> {toast.name} added <span class="toast-price">OMR 0</span>
+        <span class="toast-check">&#10003;</span> {toast.name} added <span class="toast-price">Free</span>
       {:else}
         <span class="toast-x">&times;</span> {toast.name} removed
       {/if}
