@@ -182,12 +182,16 @@ var operations = []operation{
 		return nil, err
 	}},
 	{"remove a member", func(ctx context.Context, s *store.Tables, id string, _ *store.Tenant) (any, error) {
-		return nil, s.RemoveMember(ctx, id, "user-2", func(role string) error {
-			if role == "" {
-				return errNo
-			}
-			return nil
-		})
+		return nil, s.RemoveMemberByID(ctx, id, "member-"+id)
+	}},
+	{"give a member another role", func(ctx context.Context, s *store.Tables, id string, _ *store.Tenant) (any, error) {
+		return nil, s.SetMemberRole(ctx, id, "member-"+id, "other@example.com", "admin")
+	}},
+	{"bind the invitation", func(ctx context.Context, s *store.Tables, id string, _ *store.Tenant) (any, error) {
+		return nil, s.BindInvitation(ctx, id, "invitation-"+id, "user-3")
+	}},
+	{"the invited person is added", func(ctx context.Context, s *store.Tables, id string, _ *store.Tenant) (any, error) {
+		return nil, s.AddMember(ctx, &store.Member{TenantID: id, UserID: "user-3", Role: "viewer"})
 	}},
 	{"remove all members", func(ctx context.Context, s *store.Tables, id string, _ *store.Tenant) (any, error) {
 		n, applied, err := s.DeleteMembersByTenant(ctx, id)
@@ -218,7 +222,9 @@ func startIn(ctx context.Context, s *store.Tables, state string) (string, error)
 			return "", fmt.Errorf("the launch answered %w", err)
 		}
 	}
-	return o.ID, s.AddMember(ctx, &store.Member{TenantID: o.ID, UserID: "user-2", Role: "viewer"})
+	return o.ID, errors.Join(
+		s.AddMember(ctx, &store.Member{ID: "member-" + o.ID, TenantID: o.ID, UserID: "user-2", Role: "viewer"}),
+		s.AddMember(ctx, &store.Member{ID: "invitation-" + o.ID, TenantID: o.ID, Email: "invited@example.com", Role: "viewer"}))
 }
 
 // laid is everything the database holds about the Organization, without its id

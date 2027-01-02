@@ -20,37 +20,38 @@ func TestUnnamed(t *testing.T) {
 	const nested = `{"type":"object","properties":{
 		"replicas":{"type":"integer"},
 		"gate":{"type":"object","properties":{"enabled":{"type":"boolean"}}},
-		"labels":{"type":"object"},
+		"labels":{"type":"object","additionalProperties":true},"bare":{"type":"object"},
 		"extraEnv":{"type":"object","properties":{"A":{}},"additionalProperties":{"type":"string"}},
 		"open":{"type":"object","properties":{"a":{}},"additionalProperties":true},
 		"sites":{"type":"array","items":{"type":"object","properties":{"host":{"type":"string"}}}},
 		"names":{"type":"array"}}}`
 	cases := []struct {
-		name, schema, visibility, params string
-		want                             []string
+		name, schema, params string
+		want                 []string
 	}{
-		{"every name known", nested, "listed", `{"replicas":2,"gate":{"enabled":true},"sites":[{"host":"a"}]}`, nil},
-		{"a name at the root", nested, "unlisted", `{"replicas":2,"image":{"tag":"x"}}`, []string{"image"}},
-		{"a name inside an object", nested, "listed", `{"gate":{"enabled":true,"other":1}}`, []string{"gate.other"}},
-		{"a name inside a list", nested, "listed", `{"sites":[{"host":"a"},{"host":"b","x":1}]}`, []string{"sites[1].x"}},
-		{"an object without properties is passed on", nested, "listed", `{"labels":{"a":{"b":1}},"names":[{"c":1}]}`, nil},
-		{"an object the author opened", nested, "listed", `{"extraEnv":{"B":"1"},"open":{"z":{"y":1}}}`, nil},
-		{"several, sorted, the highest path only", nested, "listed", `{"z":{"a":1,"b":2},"gate":{"q":1},"a.b":1}`, []string{`["a.b"]`, "gate.q", "z"}},
+		{"every name known", nested, `{"replicas":2,"gate":{"enabled":true},"sites":[{"host":"a"}]}`, nil},
+		{"a name at the root", nested, `{"replicas":2,"image":{"tag":"x"}}`, []string{"image"}},
+		{"a name inside an object", nested, `{"gate":{"enabled":true,"other":1}}`, []string{"gate.other"}},
+		{"a name inside a list", nested, `{"sites":[{"host":"a"},{"host":"b","x":1}]}`, []string{"sites[1].x"}},
+		{"an object the author opened takes what lies below", nested, `{"labels":{"a":{"b":[{"c":1}]}},"names":["c"]}`, nil},
+		{"an object without properties takes none", nested, `{"bare":{"a":1}}`, []string{"bare.a"}},
+		{"an entry no items describes", nested, `{"names":["a",{"c":1}]}`, []string{"names[1].c"}},
+		{"an object the author opened", nested, `{"extraEnv":{"B":"1"},"open":{"z":{"y":1}}}`, nil},
+		{"several, sorted, the highest path only", nested, `{"z":{"a":1,"b":2},"gate":{"q":1},"a.b":1}`, []string{`["a.b"]`, "gate.q", "z"}},
 		{"combined schemas count together", `{"type":"object","allOf":[{"properties":{"a":{}}},{"$ref":"#/$defs/x"}],"if":{"properties":{"a":{}}},"then":{"properties":{"c":{}}},"$defs":{"x":{"properties":{"b":{}}}}}`,
-			"listed", `{"a":1,"b":1,"c":1,"d":1}`, []string{"d"}},
-		{"one of two shapes", `{"properties":{"v":{"oneOf":[{"type":"string"},{"type":"object","properties":{"k":{}}}]}}}`, "listed", `{"v":{"k":1,"l":1}}`, []string{"v.l"}},
-		{"a pattern names what it matches", `{"patternProperties":{"^x-":{}}}`, "listed", `{"x-a":1,"y":1}`, []string{"y"}},
-		{"a root without properties names nothing", `{"type":"object"}`, "unlisted", `{"a":1}`, []string{"a"}},
-		{"a root the author opened", `{"type":"object","additionalProperties":true}`, "listed", `{"a":1}`, nil},
-		{"no schema, listed", `{}`, "listed", `{"a":1}`, []string{"a"}},
-		{"no schema, not listed", `{}`, "unlisted", `{"a":1}`, nil},
-		{"no schema, no visibility", `{}`, "", `{"a":1}`, nil},
-		{"no parameters", `{}`, "listed", `{}`, nil},
+			`{"a":1,"b":1,"c":1,"d":1}`, []string{"d"}},
+		{"one of two shapes", `{"properties":{"v":{"oneOf":[{"type":"string"},{"type":"object","properties":{"k":{}}}]}}}`, `{"v":{"k":1,"l":1}}`, []string{"v.l"}},
+		{"a pattern names what it matches", `{"patternProperties":{"^x-":{}}}`, `{"x-a":1,"y":1}`, []string{"y"}},
+		{"a root without properties names nothing", `{"type":"object"}`, `{"a":1}`, []string{"a"}},
+		{"a root the author opened", `{"type":"object","additionalProperties":true}`, `{"a":1}`, nil},
+		{"no schema", `{}`, `{"a":1}`, []string{"a"}},
+		{"another case of a name", nested, `{"Replicas":2}`, []string{"Replicas"}},
+		{"no parameters", `{}`, `{}`, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			params := tree(t, tc.params)
-			got := Unnamed(tree(t, tc.schema), tc.visibility, params)
+			got := Unnamed(tree(t, tc.schema), params)
 			if len(got) == 0 && len(tc.want) == 0 {
 				return
 			}
@@ -69,7 +70,7 @@ func TestUnnamed(t *testing.T) {
 // A schema that refers to itself ends.
 func TestUnnamedSelfReference(t *testing.T) {
 	schema := tree(t, `{"properties":{"n":{"$ref":"#"}},"allOf":[{"$ref":"#"}]}`)
-	if got := Unnamed(schema, "listed", tree(t, `{"n":{"n":{"m":1}}}`)); !reflect.DeepEqual(got, []string{"n.n.m"}) {
+	if got := Unnamed(schema, tree(t, `{"n":{"n":{"m":1}}}`)); !reflect.DeepEqual(got, []string{"n.n.m"}) {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -82,10 +83,10 @@ func TestPlatformParameters(t *testing.T) {
 	params := tree(t, `{"sovereignFqdn":"x","httpRoute":{"enabled":true,"hostnames":["a"],"other":1},
 		"oidcGate":{"allowedGroups":["g"],"image":"i"},"bindings":{"db":{"a":1}},"databases":[{"name":"a"}]}`)
 	want := []string{"httpRoute.other", "oidcGate.image"}
-	if got := Unnamed(schema, "listed", params, platform); !reflect.DeepEqual(got, want) {
+	if got := Unnamed(schema, params, platform); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	if got := Unnamed(schema, "listed", params); len(got) != 6 {
+	if got := Unnamed(schema, params); len(got) != 6 {
 		t.Fatalf("without the platform's names: %v", got)
 	}
 }

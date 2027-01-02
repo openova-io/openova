@@ -534,6 +534,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		regions = append(regions, r)
 	}
 	sort.Strings(regions)
+	targetsIn := map[string][]observe.Target{}
 	for _, r := range regions {
 		var targets []observe.Target
 		for _, m := range g.Members {
@@ -543,6 +544,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 				}
 			}
 		}
+		targetsIn[r] = targets
 		view.Regions[r] = c.observeRegion(ctx, r, targets, now)
 	}
 	view.Standbys = c.standbyClocks(g, view)
@@ -652,6 +654,15 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		c.promotedEvent(members, p)
 	}
 
+	// The writes above took time. The record names a step that is not committed
+	// then, as after a commit that failed: the next tick plans on both.
+	for _, r := range transition.Silent(g, res.Commit, view) {
+		if c.observeRegion(ctx, r, targetsIn[r], c.now()).Reachable {
+			st.message = fmt.Sprintf("%s: region %s answers again: %s is not promoted yet, the next step is planned on what %s shows", res.Commit.App, r, res.Commit.Region, r)
+			c.log().Info("a silent region answered right before a promotion; nothing is committed", "group", g.ID, "member", res.Commit.Member, "region", r)
+			return c.statusAll(ctx, members, st)
+		}
+	}
 	if res.Commit != nil {
 		if err := c.commitRegionFile(ctx, judged, repo, *res.Commit, raw[res.Commit.Member][res.Commit.Region], res.Record); err != nil {
 			st.message = err.Error()

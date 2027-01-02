@@ -61,7 +61,8 @@ func fakeApplicationDynamicFactory(seed ...runtime.Object) (func(string) (dynami
 	}
 	// ADR-0015 D4 — the Organizations these install tests name are real
 	// (fixture) objects: CR + <org>-prod Environment + namespace.
-	fixtures := append(refTestReadyOrg("acme", "bp-wordpress"), refTestReadyOrg("qa-omantel")...)
+	fixtures := append(refTestReadyOrg("acme"), refTestBlueprintAt("1.2.3", "bp-wordpress")) // as sampleWordpressBlueprint
+	fixtures = append(fixtures, refTestReadyOrg("qa-omantel")...)
 	fixtures = append(fixtures, refTestEnvironment("qa-omantel-dev", "qa-omantel", "dev"))
 	seed = append(fixtures, seed...)
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, seed...)

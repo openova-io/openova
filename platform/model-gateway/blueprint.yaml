@@ -20,6 +20,118 @@ spec:
   owner:
     team: ai-platform
     contact: ai-platform@openova.io
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      crdsAndController:
+        type: boolean
+      secondary:
+        type: boolean
+      auth:
+        type: object
+        properties:
+          issuer:
+            type: string
+          audience:
+            type: string
+          jwksURL:
+            type: string
+      backends:
+        type: object
+        properties:
+          simulation:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+          selfhosted:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+          stub:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+          upstream:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+          embedding:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+          rerank:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+          transcription:
+            type: object
+            properties:
+              url:
+                type: string
+              enabled:
+                type: boolean
+      aliases:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            backend:
+              type: string
+            upstreamModel:
+              type: string
+            firstByteTimeoutSeconds:
+              type: integer
+            requestTimeoutSeconds:
+              type: integer
+      meter:
+        type: object
+        properties:
+          replicas:
+            type: integer
+          spoolSize:
+            type: string
+          natsURL:
+            type: string
+          eventSource:
+            type: string
+      publish:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          hostname:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region

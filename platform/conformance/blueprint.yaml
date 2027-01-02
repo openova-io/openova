@@ -14,6 +14,25 @@ spec:
   owner:
     team: platform
     contact: platform@openova.io
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      sovereignFQDN:
+        type: string
+      region:
+        type: string
+      release:
+        type: string
+      image:
+        type: object
+        properties:
+          repository:
+            type: string
+          tag:
+            type: string
+          digest:
+            type: string
   manifests:
     chart: ./chart
   topology:

@@ -22,14 +22,76 @@ spec:
   configSchema:
     type: object
     properties:
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
       ingress:
         type: object
+        properties:
+          gateway:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              parentRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  namespace:
+                    type: string
+          hosts:
+            type: object
+            properties:
+              console:
+                type: object
+                properties:
+                  host:
+                    type: string
+              api:
+                type: object
+                properties:
+                  host:
+                    type: string
+              marketplace:
+                type: object
+                properties:
+                  host:
+                    type: string
+              mcp:
+                type: object
+                properties:
+                  host:
+                    type: string
+          marketplace:
+            type: object
+            properties:
+              enabled:
+                type: boolean
         description: |
           Console-Gateway parentRef + per-Sovereign control-plane hostnames
           (api./console./marketplace.<fqdn>) + marketplace-host toggle. Supplied
           by bootstrap-kit slot 13e from the same cloud-init vars slot 13 uses.
       services:
         type: object
+        properties:
+          catalog:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          chargeback:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          powerdnsAdmin:
+            type: object
+            properties:
+              enabled:
+                type: boolean
         description: catalog.enabled mirrors bp-catalyst-platform's catalog gate.
   placementSchema:
     modes: [singleton, active-passive]

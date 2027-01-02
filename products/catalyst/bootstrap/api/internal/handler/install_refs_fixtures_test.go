@@ -82,7 +82,8 @@ func refTestNamespace(name string) *unstructured.Unstructured {
 	}}
 }
 
-// refTestBlueprint seeds a Blueprint CR. No modes → every canonical mode.
+// refTestBlueprint seeds a Blueprint CR at 1.0.0 that takes every setting. No
+// modes → every canonical mode.
 func refTestBlueprint(name string, modes ...string) *unstructured.Unstructured {
 	if len(modes) == 0 {
 		modes = []string{"singleton", "active-active", "active-hot-standby", "active-passive"}
@@ -91,15 +92,27 @@ func refTestBlueprint(name string, modes ...string) *unstructured.Unstructured {
 	for _, m := range modes {
 		ms = append(ms, m)
 	}
+	spec := map[string]interface{}{
+		"version":         "1.0.0",
+		"placementSchema": map[string]interface{}{"modes": ms},
+		"configSchema":    map[string]interface{}{"type": "object", "additionalProperties": true},
+	}
+	if name == "bp-postgres" {
+		spec["contextSchema"] = map[string]interface{}{"valuesKey": "databases"}
+	}
 	return &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "catalyst.openova.io/v1",
 		"kind":       "Blueprint",
 		"metadata":   map[string]interface{}{"name": name},
-		"spec": map[string]interface{}{
-			"version":         "1.0.0",
-			"placementSchema": map[string]interface{}{"modes": ms},
-		},
+		"spec":       spec,
 	}}
+}
+
+// refTestBlueprintAt is refTestBlueprint at another version.
+func refTestBlueprintAt(version, name string) *unstructured.Unstructured {
+	bp := refTestBlueprint(name)
+	bp.Object["spec"].(map[string]interface{})["version"] = version
+	return bp
 }
 
 // refTestReadyOrg seeds a Ready Organization: the CR, its `<org>-prod`

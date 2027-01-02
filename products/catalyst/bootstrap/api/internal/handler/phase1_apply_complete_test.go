@@ -4,11 +4,15 @@ package handler
 // when they succeed (deployments.go).
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
@@ -180,4 +184,81 @@ func TestTheMeshLoopStartedInTheWatchIsNotStartedAgainAtItsEnd(t *testing.T) {
 	if n := firstAttempts(); n != 1 {
 		t.Errorf("%d mesh loops made a first attempt, want 1", n)
 	}
+}
+
+// TestTheStreamOfARunStaysOpenUntilTheWatchEnds: the kubeconfig may come while
+// the run still applies, on a given server always, because its first boot is a
+// part of the run. The run then ends after the watch of the components, so
+// the page sees each of them and the last status.
+func TestTheStreamOfARunStaysOpenUntilTheWatchEnds(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		installed bool // else the release never gets ready and a wipe stops the watch
+	}{{"the watch ends by itself", true}, {"a wipe stops the watch", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			h, _, id, bearer := makePutFixture(t, "provisioning")
+			h.phase1WatchTimeout = time.Minute
+			hold := make(chan struct{})
+			if c.installed {
+				h.consoleProbe = func(string) error { <-hold; return nil } // the last step of a watch
+			} else {
+				h.dynamicFactory = fakeDynamicFactoryFromObjects(makeProgressingHR("bp-cilium"))
+			}
+			val, _ := h.deployments.Load(id)
+			dep := val.(*Deployment)
+			live := func() *helmwatch.Watcher {
+				dep.mu.Lock()
+				defer dep.mu.Unlock()
+				return dep.liveWatcher
+			}
+			var end func()
+			end = func() {
+				end = func() {}
+				close(hold)
+				if w := live(); w != nil {
+					w.Cancel()
+				}
+			}
+			t.Cleanup(func() { end() })
+
+			w := httptest.NewRecorder()
+			h.PutKubeconfig(w, putReq(t, id, bearer, []byte(validKubeconfigYAML)))
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("PUT status = %d, want 204", w.Code)
+			}
+			eventually(t, "the watch runs", func() bool { return live() != nil })
+
+			dep.mu.Lock()
+			stream, done := dep.eventsCh, dep.done
+			dep.mu.Unlock()
+			go func() { // the end of runProvisioning, and of a retry
+				applyComplete(h, dep, engineResult(dep))
+				closeRun(dep)
+			}()
+			select {
+			case <-done:
+				t.Error("the run closed its stream while the watch still runs: the page shows no component any more")
+			case <-time.After(500 * time.Millisecond):
+			}
+
+			end()
+			select {
+			case <-done:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the run did not end after the watch had ended")
+			}
+			for range stream { // ends only on a closed stream
+			}
+			dep.mu.Lock()
+			defer dep.mu.Unlock()
+			if dep.Result.Phase1FinishedAt == nil || dep.Status == "phase1-watching" {
+				t.Errorf("status %q, watch finished at %v when the stream closed: the page needs the last status", dep.Status, dep.Result.Phase1FinishedAt)
+			}
+		})
+	}
+}
+
+// makeProgressingHR is a release whose installation still runs.
+func makeProgressingHR(name string) *unstructured.Unstructured {
+	return gateHR(name, "Unknown", "Progressing")
 }

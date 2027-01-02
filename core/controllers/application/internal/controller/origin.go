@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -36,11 +37,12 @@ const (
 // other file of it. While the platform has not recorded
 // what stands (validate.StandingRecordName), an Application that stands goes on
 // and a change waits; nothing is refused. parameters are the Application's own,
-// before the controller adds what it derives from the Organization.
+// before the controller adds what it derives from the Organization; standing
+// are paths in them that are judged elsewhere (step 6.0).
 //
 // The platform's own Applications, in a namespace that is no Organization's,
 // are not judged.
-func (r *Reconciler) judgeOrigin(ctx context.Context, app, org, bp *unstructured.Unstructured, blueprint string, parameters map[string]interface{}) (reason, message string, err error) {
+func (r *Reconciler) judgeOrigin(ctx context.Context, app, org, bp *unstructured.Unstructured, blueprint string, parameters map[string]interface{}, standing ...string) (reason, message string, err error) {
 	slug, _, _ := unstructured.NestedString(org.Object, "spec", "slug")
 	if slug == "" {
 		slug = org.GetName()
@@ -57,9 +59,9 @@ func (r *Reconciler) judgeOrigin(ctx context.Context, app, org, bp *unstructured
 	bpSpec, _, _ := unstructured.NestedMap(bp.Object, "spec")
 	configSchema, _ := bpSpec["configSchema"].(map[string]interface{})
 	visibility, _ := bpSpec["visibility"].(string)
-	own := r.ownValuePaths(parameters)
+	own := append(r.ownValuePaths(parameters), standing...)
 	var open []validate.Leaf
-	for _, leaf := range validate.PlatformLeaves(blueprint, configSchema, visibility, parameters) {
+	for _, leaf := range validate.PlatformLeaves(blueprint, configSchema, parameters) {
 		if !atOrBelowAny(leaf.Path, own) {
 			open = append(open, leaf)
 		}
@@ -86,12 +88,19 @@ func (r *Reconciler) judgeOrigin(ctx context.Context, app, org, bp *unstructured
 	case !complete && standsUnchanged(app):
 		return "", "", nil
 	case !complete:
-		return "", "", fmt.Errorf("the platform has not recorded yet what stands in the Organization %s; until it has, this change waits and a release that runs goes on", app.GetNamespace())
+		return "", "", notRecordedYet(app)
 	case !listed:
 		return ReasonBlueprintNotOffered, fmt.Sprintf("the Blueprint %s is not offered to Organizations; name one from the catalog, or remove this Application and ask the sovereign-admin to install the Blueprint from the console", blueprint), nil
 	}
 	sort.Strings(refused)
-	return ReasonPlatformParameter, fmt.Sprintf("the platform alone writes the parameters %s of the Blueprint %s, and it did not write these values; take them out of the Application's file", strings.Join(refused, ", "), blueprint), nil
+	return ReasonPlatformParameter, fmt.Sprintf("the platform alone writes the parameters %s of the Blueprint %s, and it did not write these values; give a value that was changed the one it had before, and take out of the file only what was added to it now", strings.Join(refused, ", "), blueprint), nil
+}
+
+// notRecordedYet is the answer while the platform's record is not complete. A
+// pass that ends with it is Degraded, so the Application is passed again; the
+// record itself is not watched.
+func notRecordedYet(app *unstructured.Unstructured) error {
+	return fmt.Errorf("the platform has not recorded yet what stands in the Organization %s; until it has, this change waits and a release that runs goes on", app.GetNamespace())
 }
 
 // standsUnchanged reports whether this controller delivered the Application as
@@ -100,8 +109,25 @@ func (r *Reconciler) judgeOrigin(ctx context.Context, app, org, bp *unstructured
 // cluster, and a changed spec is a new generation.
 func standsUnchanged(app *unstructured.Unstructured) bool {
 	observed, found, _ := unstructured.NestedInt64(app.Object, "status", "observedGeneration")
-	phase, _, _ := unstructured.NestedString(app.Object, "status", "phase")
-	return found && observed == app.GetGeneration() && (phase == PhaseReady || phase == PhaseProvisioning)
+	if !found || observed != app.GetGeneration() {
+		return false
+	}
+	switch phase, _, _ := unstructured.NestedString(app.Object, "status", "phase"); phase {
+	case PhaseReady, PhaseProvisioning:
+		return true
+	case PhaseDegraded:
+		_, reason, _ := readReadyCondition(app)
+		return slices.Contains(deliveredButNotWell, reason)
+	}
+	return false
+}
+
+// deliveredButNotWell are the reasons of a Degraded Application that was
+// released and does not run well. Any other reason is one of a pass that
+// stopped before it released anything (markDegraded).
+var deliveredButNotWell = []string{
+	ReasonDownstreamFailed, ReasonBackingUnrecoverable, ReasonBackingNotReady,
+	ReasonEndpointNotServing, ReasonSynchronousStandbyMissing,
 }
 
 // applicationRecord is what the platform's API recorded about what it wrote

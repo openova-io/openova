@@ -11,6 +11,75 @@ spec:
   visibility: unlisted              # mandatory infra
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      gateway:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          host:
+            type: string
+      sso:
+        type: object
+        properties:
+          sovereignFqdn:
+            type: string
+          mountedCopy:
+            type: boolean
+          skipExternalSecret:
+            type: boolean
+      postgres:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          cluster:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+      multiRegion:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+      databaseSecret:
+        type: object
+        properties:
+          name:
+            type: string
+      sharedDatabase:
+        type: object
+        properties:
+          topology:
+            type: object
+            properties:
+              crossRegion:
+                type: boolean
+              primaryRegion:
+                type: string
+              replicaRegion:
+                type: string
   manifests:
     chart: bp-powerdns-admin
     # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).

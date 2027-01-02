@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
 )
 
 // Refusal is an Application create refused because of what its Blueprint is
@@ -37,10 +39,13 @@ func ClassLifecycleRefusal(blueprint, class, lifecycle string, sovereignAdmin bo
 }
 
 // InstallRefusal is ClassLifecycleRefusal on a Blueprint document as the
-// catalog gives it.
+// catalog gives it, and the refusal of one whose images are not built.
 func InstallRefusal(blueprint string, document map[string]interface{}, sovereignAdmin bool) *Refusal {
 	class, lifecycle := classLifecycle(document)
-	return ClassLifecycleRefusal(blueprint, class, lifecycle, sovereignAdmin)
+	if no := ClassLifecycleRefusal(blueprint, class, lifecycle, sovereignAdmin); no != nil {
+		return no
+	}
+	return OfferRefusal(blueprint, string(catalog.VisibilityListed), NotBuilt(document), sovereignAdmin)
 }
 
 // ChangeRefusal returns the refusal of a change of the version or the values of

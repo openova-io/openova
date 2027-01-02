@@ -32,6 +32,32 @@ spec:
           clusters: [A]
           roles:
             A: singleton
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      external-dns:
+        type: object
+        properties:
+          txtOwnerId:
+            type: string
+          txtPrefix:
+            type: string
+          domainFilters:
+            type: array
+            items:
+              type: string
+          regions:
+            type: object
+            properties:
+              role:
+                type: string
+              json:
+                type: string
+              self:
+                type: string
+              writer:
+                type: string
   placementSchema:
     modes: [single-region]
     default: single-region

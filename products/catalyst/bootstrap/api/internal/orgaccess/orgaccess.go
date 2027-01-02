@@ -14,7 +14,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -54,7 +53,8 @@ type Records struct {
 // RoleOf returns the role of the person with email in the Organization of
 // scope, or "" when the Organization does not know them. Its record has two
 // halves: spec.owners of the Organization object, and the people added through
-// POST /api/v1/org/users. An error means the record could not be read.
+// POST /api/v1/org/users. An error means the first half could not be read: a
+// role beside it is one the person has, and they may have a higher one.
 func (a Records) RoleOf(ctx context.Context, scope Scope, email string) (string, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
@@ -67,7 +67,7 @@ func (a Records) RoleOf(ctx context.Context, scope Scope, email string) (string,
 	if s := a.Users; s != nil && scope.TenantID != "" {
 		for _, u := range s.List(scope.TenantID) {
 			if u.State != store.UPSDeleted && strings.EqualFold(strings.TrimSpace(u.Email), email) {
-				return MemberRole, nil
+				return MemberRole, err
 			}
 		}
 	}
@@ -119,19 +119,11 @@ func (a Records) OwnersOf(ctx context.Context, scope Scope) ([]orgroster.Person,
 }
 
 // RefusalOf is the answer to a person who may not enter the Organization of
-// scope: 403 when it does not list them, 503 when its record could not be read.
-// Status 0 admits them.
+// scope: 403 when it does not list them with a role of roleRights, 503 when its
+// record could not be read. Status 0 admits them; what they may do there is
+// RefusalOfRequest's.
 func (a Records) RefusalOf(ctx context.Context, scope Scope, email string) (status int, code, detail string) {
-	role, err := a.RoleOf(ctx, scope, email)
-	switch {
-	case role != "":
-		return 0, "", ""
-	case err != nil:
-		a.Log.Error("org membership: the record could not be read", "org", scope.Org, "err", err)
-		return http.StatusServiceUnavailable, "org-membership-unavailable", "the members of this Organization could not be read; try again"
-	}
-	a.Log.Warn("org membership: refused, not an owner or member", "org", scope.Org, "email", email)
-	return http.StatusForbidden, "org-membership-required", "you are not an owner or member of this Organization"
+	return a.refusal(ctx, scope, email, rightRead)
 }
 
 // ScopeOfSession is the Organization a session names, for a request whose host

@@ -98,7 +98,9 @@ spec:
     properties:
       bindings:
         type: object
-        description: "Written by the application controller from the bound capabilities."
+        additionalProperties: true
+        x-catalyst-open-keys: "written by the platform's API when the Application is bound to a capability, each under the name the consumer gave it"
+        description: "Written by the platform's API when the Application is bound to a capability."
         x-catalyst-ui-hint: hidden
       cache:
         type: object
@@ -156,6 +158,7 @@ spec:
           '^[A-Z]{2,20}_API_BASE_URL$': {type: string, pattern: '^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$', not: {pattern: '(^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$'}, description: "The address of a provider named in vendors, https and a host alone."}
       vendors:
         type: object
+        x-catalyst-open-keys: "each provider stands under a name the installer chooses; propertyNames bounds it"
         description: "The outside providers of this installation and every host outside the cluster, each under a name of your choice. products/ping/README.md explains an entry."
         propertyNames: {pattern: '^[a-z][a-z0-9-]{0,29}$'}
         additionalProperties:
@@ -180,6 +183,7 @@ spec:
               description: "What those services call on port 443: a host outside the cluster, or the setting that holds its address. A name inside the cluster is refused."
             credentials:
               type: object
+              x-catalyst-open-keys: "the names of a provider's variables; propertyNames holds the closed list"
               minProperties: 1
               propertyNames: {pattern: '^((DEVNET_|MAINNET_)?SOLANA_RPC_URL|BACK_OFFICE_ADMIN_TOKEN|GITHUB_RELEASE_TOKEN|[A-Z]{2,20}_(ACCESS_TOKEN|ACCOUNT_SID|API_KEY|API_PASSWORD|APP_ID|APP_SECRET|AUTH_TOKEN|FROM_NUMBER|MID|PHONE_NUMBER_ID|PROFILE_ID|SECRET_KEY|SIGNING_SECRET|USERNAME|VERIFY_SID|WEBHOOK_SECRET|WEBHOOK_SECRET_HASH))$'}
               additionalProperties: {type: string, pattern: '^[a-z][a-z0-9-]{0,39}$'}

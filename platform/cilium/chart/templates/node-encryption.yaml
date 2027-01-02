@@ -1,0 +1,27 @@
+{{- /*
+Every machine of a cluster encrypts the traffic to the others in the same way:
+WireGuard, or IPsec on a given machine whose kernel has no WireGuard. Values
+that the agents would take and then not do fail the render instead:
+  - a third way, which is not decided;
+  - IPsec with nodeEncryption: only WireGuard encrypts the nodes' own
+    addresses, and with IPsec the value would only read as if they were;
+  - IPsec with a cluster mesh: the clusters would need one shared key, which
+    nothing here carries from one region to the other.
+This template renders nothing.
+*/ -}}
+{{- $c := .Values.cilium | default dict -}}
+{{- $e := $c.encryption | default dict -}}
+{{- $m := $c.clustermesh | default dict -}}
+{{- if $e.enabled -}}
+{{- if not (has (toString $e.type) (list "wireguard" "ipsec")) -}}
+{{- fail (printf "bp-cilium: cilium.encryption.type is %q. The traffic between nodes is encrypted with wireguard or with ipsec." (toString $e.type)) -}}
+{{- end -}}
+{{- if eq $e.type "ipsec" -}}
+{{- if $e.nodeEncryption -}}
+{{- fail "bp-cilium: cilium.encryption.nodeEncryption is on with type ipsec. Only wireguard encrypts the nodes' own addresses; set it to false." -}}
+{{- end -}}
+{{- if or $m.useAPIServer (dig "config" "enabled" false $m) -}}
+{{- fail "bp-cilium: cilium.encryption.type is ipsec and the cluster mesh is on. Two clusters with IPsec need one shared key, which the platform does not carry between them; a Sovereign with more than one region needs wireguard on every node." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

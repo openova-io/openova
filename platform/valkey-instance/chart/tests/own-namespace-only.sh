@@ -68,6 +68,28 @@ for profile in cache durable; do
   echo "PASS profile $profile admits the labelled pods of its own namespace on 6379 and lets the server reach DNS only"
 done
 
+# Network policies add up. An Organization's namespace also has the policy
+# allow-same-org (core/controllers/organization/internal/gitops/manifests.go),
+# which admits every pod of that namespace. With it the client label no longer
+# decides, the password does; a pod of another namespace stays refused, also one
+# that carries every label of a client.
+cat "$TMP/cache.yaml" - > "$TMP/with-org.yaml" <<'EOF'
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-same-org, namespace: org}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+EOF
+if check "$TMP/with-org.yaml" 2> "$TMP/why"; then fail "allow-same-org changed nothing: the case proves nothing"; fi
+grep -q "a pod of the own namespace without the client label is admitted" "$TMP/why" || fail "allow-same-org: $(cat "$TMP/why")"
+if grep -q "another namespace is admitted" "$TMP/why"; then fail "allow-same-org admits another namespace"; fi
+echo "PASS beside allow-same-org a pod of another namespace is still refused"
+
 # broken <what> <sed expression>: the check must refuse the change.
 broken() {
   rm -rf "$TMP/chart"

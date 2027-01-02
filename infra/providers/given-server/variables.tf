@@ -395,15 +395,15 @@ variable "servers" {
 
 variable "object_storage_endpoint" {
   type        = string
-  description = "Address of an object store outside the machine, where the backups, the database archives and the images go. The adapter refuses an installation without it; empty is for a plan of the shared contract alone."
+  description = "Address of an object store outside the machine, where the backups, the database archives and the images go. Empty: the store of the kit, inside the Sovereign."
   default     = ""
   validation {
     condition     = var.object_storage_endpoint == "" || can(regex("^https://[A-Za-z0-9.-]+(:[0-9]+)?$", var.object_storage_endpoint))
     error_message = "object_storage_endpoint must be an https address without a path."
   }
   validation {
-    condition     = var.object_storage_endpoint == "" || (var.object_storage_bucket != "" && var.object_storage_access_key != "" && var.object_storage_secret_key != "")
-    error_message = "An object store outside the machine needs its bucket, access key and secret key."
+    condition     = var.object_storage_endpoint == "" || var.object_storage_bucket != ""
+    error_message = "An object store outside the machine needs its bucket."
   }
 }
 

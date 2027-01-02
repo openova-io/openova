@@ -112,6 +112,15 @@ rules:
     resources: [configmaps]
     resourceNames: [sovereign-variables]
     verbs: [get]
+  # How the network agents encrypt the traffic between the nodes, and how each node
+  # says it does: a machine joins only a cluster that encrypts in one way.
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [cilium-config]
+    verbs: [get]
+  - apiGroups: [cilium.io]
+    resources: [ciliumnodes]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

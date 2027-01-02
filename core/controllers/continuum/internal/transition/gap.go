@@ -84,8 +84,12 @@ func NextGaps(gaps map[string]StandbyGap, promotions []StandbyGap, g Group, rec 
 		}
 		k := m.Key()
 		gap, open := next[k]
-		if open && rec != nil && rec.Outcome != OutcomeConverged && !rec.LossMode && rec.From == gap.Writer && rec.Tokens[k] != "" {
-			gap.HandOver = rec.Tokens[k]
+		if open && rec != nil && rec.Outcome != OutcomeConverged {
+			if o := rec.LastWriters[k]; rec.From == gap.Writer && rec.Tokens[k] != "" {
+				gap.HandOver = rec.Tokens[k]
+			} else if o.Region == gap.Writer && o.Token != "" {
+				gap.HandOver = o.Token
+			}
 			next[k] = gap
 		}
 		w := writerOf(m, gap.Writer, v)

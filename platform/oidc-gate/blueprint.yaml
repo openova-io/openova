@@ -25,6 +25,63 @@ spec:
   visibility: unlisted              # mandatory infra
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          registryMirror:
+            type: string
+      sovereignFQDN:
+        type: string
+      realm:
+        type: string
+      keycloakInternalURL:
+        type: string
+      crossRegion:
+        type: object
+        properties:
+          peerClusters:
+            type: array
+            items:
+              type: string
+          enabled:
+            type: boolean
+          regions:
+            type: string
+          self:
+            type: string
+      instances:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            displayName:
+              type: string
+            enabled:
+              type: boolean
+            clientId:
+              type: string
+            hostname:
+              type: string
+            upstream:
+              type: string
+            rootRedirectPath:
+              type: string
+            appNativeCallbackPath:
+              type: string
+            upstreamMultiRegion:
+              type: string
+            perRegion:
+              type: boolean
+            skipAuthRoutes:
+              type: array
+              items:
+                type: string
   manifests:
     chart: ./chart
   depends:
