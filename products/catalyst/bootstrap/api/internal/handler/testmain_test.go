@@ -10,6 +10,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -102,6 +103,10 @@ const (
 // The ClusterMesh loops: one that outlives its test reads the package's seams while a
 // later test writes them. The race detector sees that only when the two meet, so the run
 // fails for every such loop that still stands after the tests.
+//
+// The Phase-1 watches: one that outlives its test on a cluster that does not answer waits
+// 15 minutes for Flux and then starts the ClusterMesh loop of its regions, so only a run
+// longer than that saw the loop. The run fails for the watch itself, whatever its length.
 func TestMain(m *testing.M) {
 	for _, name := range pvcDirEnvs {
 		if err := os.Setenv(name, "/dev/null/handler-tests/"+name); err != nil {
@@ -145,12 +150,30 @@ func TestMain(m *testing.M) {
 			code = 1
 		}
 	}
+	if left := phase1WatchesLeft(5 * time.Second); len(left) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: %d Phase-1 watches outlived the test that started them (wait for them with phase1WatchWG, or give the record a watch that ended):\n\n%s\n",
+			len(left), strings.Join(left, "\n\n"))
+		if code == 0 {
+			code = 1
+		}
+	}
 	os.Exit(code)
 }
 
 // clusterMeshLoopsLeft returns the stack of every goroutine that runs a
 // ClusterMesh loop. One that is ending has until grace to be gone.
 func clusterMeshLoopsLeft(grace time.Duration) []string {
+	return goroutinesLeft(grace, "runAutoEstablishClusterMesh", "retryStartupClusterMeshReconcile")
+}
+
+// phase1WatchesLeft does the same for the Phase-1 watches.
+func phase1WatchesLeft(grace time.Duration) []string {
+	return goroutinesLeft(grace, "runPhase1Watch")
+}
+
+// goroutinesLeft returns the stack of every goroutine that runs one of these
+// methods of the Handler, once none is left or grace is over.
+func goroutinesLeft(grace time.Duration, methods ...string) []string {
 	for deadline := time.Now().Add(grace); ; time.Sleep(10 * time.Millisecond) {
 		buf := make([]byte, 1<<20)
 		n := runtime.Stack(buf, true)
@@ -160,8 +183,7 @@ func clusterMeshLoopsLeft(grace time.Duration) []string {
 		}
 		var left []string
 		for _, stack := range strings.Split(string(buf[:n]), "\n\n") {
-			if strings.Contains(stack, ".(*Handler).runAutoEstablishClusterMesh(") ||
-				strings.Contains(stack, ".(*Handler).retryStartupClusterMeshReconcile(") {
+			if slices.ContainsFunc(methods, func(m string) bool { return strings.Contains(stack, ".(*Handler)."+m+"(") }) {
 				left = append(left, stack)
 			}
 		}

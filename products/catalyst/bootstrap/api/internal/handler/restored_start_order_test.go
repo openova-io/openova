@@ -51,7 +51,9 @@ func TestNew_HoldsRestoredWorkUntilStartRestored(t *testing.T) {
 		makeHRWithReady("bp-keycloak", metav1.ConditionUnknown, "Progressing", "Reconciliation in progress"),
 	)
 	h.dynamicFactory = func(kubeconfig string) (dynamic.Interface, error) {
-		built.Add(1)
+		if built.Add(1) == 1 && len(phase1WatchesLeft(0)) == 0 { // TestMain looks for a watch left behind by its name
+			t.Error("phase1WatchesLeft does not see the running watch")
+		}
 		return fake(kubeconfig)
 	}
 	h.phase1WatchTimeout = 400 * time.Millisecond
