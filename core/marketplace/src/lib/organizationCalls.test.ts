@@ -24,6 +24,7 @@ const sends: Record<string, () => Promise<unknown>> = {
   deleteOrg: () => api.deleteOrg('org-a'),
   getMembers: () => api.getMembers('org-a'),
   inviteMember: () => api.inviteMember('org-a', 'b@example.com', 'member'),
+  removeMember: () => api.removeMember('org-a', 'm-1'),
   getUninstallPreview: () => api.getUninstallPreview('org-a', 'wordpress'),
   installApp: () => api.installApp('org-a', 'wordpress'),
   uninstallApp: () => api.uninstallApp('org-a', 'wordpress'),

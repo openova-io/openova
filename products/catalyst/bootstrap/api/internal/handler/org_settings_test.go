@@ -125,18 +125,20 @@ func TestOrgSettings_OwnerReadsAndChanges(t *testing.T) {
 }
 
 // TestOrgSettings_OnlyAnOwnerChanges: every other person of the Organization
-// reads the settings and is refused the change, and nothing is committed.
+// reads the settings and is refused the change, and nothing is committed. A role
+// that reads only is refused by the guard, an administrator by the route.
 func TestOrgSettings_OnlyAnOwnerChanges(t *testing.T) {
 	h, sim := settingsHandler(t)
-	for email, role := range map[string]string{
-		"member@acme.example": "member", "admin@acme.example": "admin", "viewer@acme.example": "viewer",
+	for role, code := range map[string]string{
+		"member": "org-admin-required", "admin": "org-owner-required", "viewer": "org-admin-required",
 	} {
 		t.Run(role, func(t *testing.T) {
+			email := role + "@acme.example"
 			got := readSettings(t, settingsCall(h, http.MethodGet, acmeHost, "", acmeSession(email)))
 			if got.Role != role || got.CanEdit || got.DisplayName != "Acme" {
 				t.Errorf("got %+v", got)
 			}
-			wantAnswer(t, settingsCall(h, http.MethodPut, acmeHost, `{"displayName":"Mine"}`, acmeSession(email)), http.StatusForbidden, "org-owner-required")
+			wantAnswer(t, settingsCall(h, http.MethodPut, acmeHost, `{"displayName":"Mine"}`, acmeSession(email)), http.StatusForbidden, code)
 		})
 	}
 	if n := len(sim.Commits()); n != 0 {
@@ -217,7 +219,7 @@ func TestOrgSettings_NoFileInGit(t *testing.T) {
 		t.Errorf("got %+v, want the settings without the right to change them", got)
 	}
 	wantAnswer(t, settingsCall(h, http.MethodPut, acmeHost, `{"displayName":"Acme Again"}`, owner), http.StatusConflict, "org-settings-not-editable")
-	wantAnswer(t, settingsCall(h, http.MethodPut, acmeHost, `{"displayName":"Mine"}`, acmeSession("viewer@acme.example")), http.StatusForbidden, "org-owner-required")
+	wantAnswer(t, settingsCall(h, http.MethodPut, acmeHost, `{"displayName":"Mine"}`, acmeSession("viewer@acme.example")), http.StatusForbidden, "org-admin-required")
 	if sim.orgFile(t, "org-acme") != nil || len(sim.Commits()) != before {
 		t.Error("a refused change brought the deleted Organization back into Git")
 	}

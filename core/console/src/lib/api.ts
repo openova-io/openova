@@ -146,6 +146,8 @@ export const getOrg = (id: string) => request<Org>(`/organizations/${id}`);
 export const getMembers = (orgId: string) => request<Member[]>(`/organizations/${orgId}/members`);
 export const inviteMember = (orgId: string, email: string, role: string) =>
   request<Member>(`/organizations/${orgId}/members`, { method: 'POST', body: JSON.stringify({ email, role }) });
+export const removeMember = (orgId: string, memberId: string) =>
+  request<{ status: string }>(`/organizations/${orgId}/members/${encodeURIComponent(memberId)}`, { method: 'DELETE' });
 export const updateOrg = (orgId: string, patch: { name?: string }) =>
   request<Org>(`/organizations/${orgId}`, { method: 'PUT', body: JSON.stringify(patch) });
 export const deleteOrg = (orgId: string) =>

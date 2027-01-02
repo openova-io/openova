@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T07:45:04Z` |
+| Last refreshed | `2027-01-02T08:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,8 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-02T08:39 | [#12092](https://github.com/openova-io/openova/pull/12092) | #7087 | fix(continuum): a lost region that answers again is demoted  |
+| 2027-01-02T08:29 | [#12090](https://github.com/openova-io/openova/pull/12090) | #7087 | feat(team): an invitation from the Team page lets the invite |
 | 2027-01-02T04:50 | [#12089](https://github.com/openova-io/openova/pull/12089) | #7087 | fix(catalog): the new kinds chart stands in the list of char |
 | 2027-01-02T06:42 | [#12088](https://github.com/openova-io/openova/pull/12088) | #7087 | feat(engine): one request installs a Sovereign on a given se |
+| 2027-01-02T08:04 | [#12087](https://github.com/openova-io/openova/pull/12087) | #7087 | feat(machines): a cluster without WireGuard encrypts with IP |
 | 2027-01-02T04:49 | [#12086](https://github.com/openova-io/openova/pull/12086) | #7087 | fix(api): the loops of a handler test end with their test |
 | 2027-01-02T04:18 | [#12084](https://github.com/openova-io/openova/pull/12084) | #7087 | fix(org-services): a service waits for its stores, every kit |
 | 2027-01-02T01:36 | [#12083](https://github.com/openova-io/openova/pull/12083) | #11708 | fix(kit): five small repairs go in as one change, so that on |
@@ -334,9 +337,6 @@ flowchart LR
 | 2027-01-01T23:09 | [#12061](https://github.com/openova-io/openova/pull/12061) | #7087 | feat(organization): accounts follow their people, sign-outs  |
 | 2027-01-01T17:24 | [#12060](https://github.com/openova-io/openova/pull/12060) | #7087 | fix(kit): the platform slot declares the namespace its relea |
 | 2027-01-01T22:40 | [#12059](https://github.com/openova-io/openova/pull/12059) | #7087 | fix(harbor): a failed registry upgrade is never rolled back, |
-| 2027-01-01T16:05 | [#12058](https://github.com/openova-io/openova/pull/12058) | #12047 | docs(plan): the ioGrid catalog ticket may update the API's c |
-| 2027-01-01T17:36 | [#12057](https://github.com/openova-io/openova/pull/12057) | #7087 | fix(ci): only the job that starts a Keycloak requires its in |
-| 2027-01-01T19:43 | [#12056](https://github.com/openova-io/openova/pull/12056) | #7087 | feat(notification): change the key of a sender domain withou |
 
 ---
 
