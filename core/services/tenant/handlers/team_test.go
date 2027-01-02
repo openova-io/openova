@@ -170,6 +170,10 @@ type teamFixture struct {
 	answer  int
 	body    string
 	token   string
+	// refused is an address the record refuses; afterRefusal, when it is set,
+	// is what the record answers from then on.
+	refused      string
+	afterRefusal int
 }
 
 func newTeamFixture(t *testing.T) *teamFixture {
@@ -193,6 +197,14 @@ func newTeamFixture(t *testing.T) *teamFixture {
 			}
 			f.changes = append(f.changes, recordedChange{path, r.Header.Get("Authorization"), change})
 			f.team.steps = append(f.team.steps, "record "+change.Email)
+			if f.refused != "" && change.Email == f.refused {
+				if f.afterRefusal != 0 {
+					f.answer = f.afterRefusal
+				}
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":"access-recorded-elsewhere","detail":"already recorded in another way; nothing was committed"}`))
+				return
+			}
 			w.WriteHeader(f.answer)
 			_, _ = w.Write([]byte(f.body))
 		})
@@ -416,6 +428,65 @@ func TestTeam_ARoleIsSetOnEveryRowOfThePerson(t *testing.T) {
 		}
 		f.wantSteps()
 	})
+}
+
+// A person with rows under two addresses gets another role, and the record
+// refuses the second address. The administrator is told of a refusal, so the
+// record gives the person no role but the one the Team page shows.
+func TestTeam_ARefusedSecondAddressLeavesNoRoleBehind(t *testing.T) {
+	for _, c := range []struct{ had, asked string }{
+		{orgmembers.RoleViewer, orgmembers.RoleAdmin},
+		{orgmembers.RoleAdmin, orgmembers.RoleViewer},
+	} {
+		t.Run(c.had+" to "+c.asked, func(t *testing.T) {
+			f := newTeamFixture(t)
+			f.team.rows = append(f.team.rows,
+				store.Member{ID: "r-a", TenantID: "org-a", UserID: "u-two", Email: "a@example.test", Role: c.had},
+				store.Member{ID: "r-b", TenantID: "org-a", UserID: "u-two", Email: "b@example.test", Role: c.had})
+			f.refused = "b@example.test"
+			code, body := f.invite("a@example.test", c.asked)
+			recorded := c.had
+			for _, change := range f.changes {
+				if change.Change.Email == "a@example.test" {
+					recorded = change.Change.Role
+				}
+			}
+			page := f.roleOf("org-a", "u-two")
+			if code != http.StatusConflict || page != c.had || recorded != page {
+				t.Errorf("%d %s; the record has %q for the first address, the page %q; want 409 and %q", code, body, recorded, page, c.had)
+			}
+		})
+	}
+}
+
+// An address that was left out of the record is not put into it by the way back.
+func TestTeam_TheWayBackNamesOnlyWhatTheRecordTook(t *testing.T) {
+	f := newTeamFixture(t)
+	for id, email := range []string{"a@example.test", "c@localhost", "b@example.test"} {
+		f.team.rows = append(f.team.rows, store.Member{ID: fmt.Sprintf("r-%d", id), TenantID: "org-a", UserID: "u-two", Email: email, Role: orgmembers.RoleViewer})
+	}
+	f.refused = "b@example.test"
+	if code, body := f.invite("a@example.test", orgmembers.RoleAdmin); code != http.StatusConflict {
+		t.Errorf("%d %s, want 409", code, body)
+	}
+	f.wantSteps("record a@example.test", "record b@example.test", "record a@example.test")
+}
+
+// Where the role before the refusal cannot be put back, the answer is no refusal:
+// it says that the state is not certain.
+func TestTeam_ARoleThatIsNotPutBackIsNotCalledRefused(t *testing.T) {
+	for _, fails := range []int{http.StatusServiceUnavailable, http.StatusConflict} {
+		f := newTeamFixture(t)
+		f.team.rows = append(f.team.rows,
+			store.Member{ID: "r-a", TenantID: "org-a", UserID: "u-two", Email: "a@example.test", Role: orgmembers.RoleViewer},
+			store.Member{ID: "r-b", TenantID: "org-a", UserID: "u-two", Email: "b@example.test", Role: orgmembers.RoleViewer})
+		f.refused, f.afterRefusal = "b@example.test", fails
+		code, body := f.invite("a@example.test", orgmembers.RoleAdmin)
+		if code != http.StatusBadGateway || !strings.Contains(body, "It is not certain that the new role was recorded") {
+			t.Errorf("the way back is answered with %d: %d %s, want 502", fails, code, body)
+		}
+		f.wantSteps("record a@example.test", "record b@example.test", "record a@example.test")
+	}
 }
 
 func TestTeam_WhatTheRecordDoesNotTakeIsNotShownAsDone(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -270,7 +271,7 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := recordWait(r)
 	defer cancel()
-	if err := h.setInRecord(ctx, tenant, emails, body.Role); err != nil {
+	if err := h.setInRecord(ctx, tenant, rows, emails, body.Role); err != nil {
 		slog.Error("team: the invitation did not reach the organization's record", "tenant_id", id, "error", err)
 		var refused *teamRefusal
 		if !errors.As(err, &refused) {
@@ -316,14 +317,31 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 // setInRecord gives a person the role under each of their addresses, the one
 // that was asked for first. Another one that the identity server refuses is left
 // out: nobody signs in with it, and it would hold up the whole organization.
-func (h *Handler) setInRecord(ctx context.Context, tenant *store.Tenant, emails []string, role string) error {
+//
+// A refusal is one of the whole change: the addresses before it get the role
+// back that the person's rows still have. Where that fails, the error is no
+// refusal, because the record is then not what it was.
+func (h *Handler) setInRecord(ctx context.Context, tenant *store.Tenant, rows []store.Member, emails []string, role string) error {
+	var taken []string
 	for i, email := range emails {
 		if i > 0 && orgname.CheckAddress(email) != "" {
 			continue
 		}
 		if err := h.TeamRecord.set(ctx, tenant.Subdomain, tenant.ID, email, role); err != nil {
+			var refused *teamRefusal
+			if !errors.As(err, &refused) {
+				return err
+			}
+			for _, done := range taken {
+				had := rowsOf(rows, done)
+				if back := h.TeamRecord.set(ctx, tenant.Subdomain, tenant.ID, done, had[len(had)-1].Role); back != nil {
+					// Its text alone: a refusal of the way back is not the answer.
+					return fmt.Errorf("the role before a refusal was not put back: %s", back.Error())
+				}
+			}
 			return err
 		}
+		taken = append(taken, email)
 	}
 	return nil
 }
