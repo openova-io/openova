@@ -4,17 +4,20 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/valkey-io/valkey-go"
 
 	"github.com/openova-io/openova/core/services/notification/handlers"
 	"github.com/openova-io/openova/core/services/notification/internal/quota"
+	"github.com/openova-io/openova/core/services/shared/boot"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/events"
@@ -69,11 +72,22 @@ func main() {
 	mailer := handlers.NewMailer(smtpHost, smtpPort, smtpFrom)
 	mailer.SettingsDir = os.Getenv(mailsettings.DirEnv)
 
+	// Serve first: the Pod is not Ready and is not restarted while the service
+	// waits for its stores (shared/boot).
+	ln, err := net.Listen("tcp", ":"+port)
+	if err != nil {
+		slog.Error("failed to listen", "port", port, "error", err)
+		os.Exit(1)
+	}
+	gate, served := &boot.Gate{}, make(chan error, 1)
+	srv := &http.Server{Handler: gate, ReadHeaderTimeout: 10 * time.Second}
+	go func() { served <- srv.Serve(ln) }()
+
 	// Wire NATS, the only event bus. Without NATS_URL the
 	// MultiSubscriber refuses to construct and the service exits.
 	var natsConn *events.NATSConn
 	if natsURL != "" {
-		nc, err := events.ConnectNATS(natsURL)
+		nc, err := events.ConnectNATSWaiting(context.Background(), natsURL, boot.DefaultWait)
 		if err != nil {
 			slog.Error("failed to connect to NATS", "url", natsURL, "error", err)
 			os.Exit(1)
@@ -124,11 +138,11 @@ func main() {
 		// member
 		"member.invited",
 	}
-	subscriber, err := events.NewMultiSubscriber(events.MultiSubscriberConfig{
+	subscriber, err := events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
 		NATS:       natsConn,
 		Group:      "notification",
 		EventTypes: eventTypes,
-	})
+	}, boot.DefaultWait)
 	if err != nil {
 		slog.Error("event bus misconfigured — NATS_URL is not set", "error", err)
 		os.Exit(1)
@@ -170,7 +184,8 @@ func main() {
 	)
 
 	slog.Info("starting notification service", "port", port)
-	if err := http.ListenAndServe(":"+port, handler); err != nil {
+	gate.Handle(handler)
+	if err := <-served; err != nil {
 		slog.Error("server error", "error", err)
 		os.Exit(1)
 	}
