@@ -154,6 +154,7 @@ jobs:
         with:
           ref: ${{ needs.candidate.outputs.commit }}
           path: candidate
+          fetch-depth: 0 # the images carry the part of the history that FND-G21 reads
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
@@ -266,6 +267,7 @@ jobs:
         with:
           ref: ${{ needs.candidate.outputs.commit }}
           path: candidate
+          fetch-depth: 0 # the images carry the part of the history that FND-G21 reads
           persist-credentials: false
       - if: steps.mode.outputs.execution == 'parent'
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
