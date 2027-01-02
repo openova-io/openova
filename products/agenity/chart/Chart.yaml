@@ -415,7 +415,8 @@ version: 0.5.50
 # package runs as root while it is built. The files of the Node runtime belong to root, like everything else that runs there.
 # 0.9.23: the image has agent-model-trial, the program of the model trial (modelTrial in
 # values.yaml).
-appVersion: "0.9.23"
+# 0.9.24: the image carries the tool server 0.2.18; the agenity source is unchanged.
+appVersion: "0.9.24"
 keywords:
   - agenity
   - agent-runtime
