@@ -127,6 +127,14 @@ func (e evaluator) renew(m Member, next, tok string) string {
 	of := e.rec.demotedIn(m, tok)
 	seen := map[string]bool{tok: true}
 	newest := tok
+	// Named with tok, next refuses it where its Flux first applied an older file
+	// that named it too: it promoted by that one and was demoted again. It shows a
+	// token that it did not show when it was named, and that is the newest.
+	o, owed := e.rec.LastWriters[k]
+	if own, f := e.v.Regions[next].Members[k].DB.DemotionToken, e.file(m, next).Fields; owed && o.Token == tok && f.Primary == next && f.PromotionToken == tok && own != "" && own != o.Shown {
+		newest, of = own, next
+		seen[own] = true
+	}
 	for found := true; found; {
 		found = false
 		for _, r := range m.Regions {

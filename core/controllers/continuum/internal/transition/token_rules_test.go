@@ -78,6 +78,9 @@ func TestRule_ANewerTokenReplacesTheOne(t *testing.T) {
 	runs := DBStatus{Found: true, Primary: true, RunningPrimary: True}
 	again := naming()
 	again.DemotionToken = "t2"
+	owed := func(shown string) *Record {
+		return &Record{From: "a", To: "b", LastWriters: map[string]LastWriter{ruleKey: {Region: "a", Token: "t1", Shown: shown}}}
+	}
 	for name, tc := range map[string]struct {
 		rec    *Record
 		change func(map[string]cell)
@@ -90,12 +93,18 @@ func TestRule_ANewerTokenReplacesTheOne(t *testing.T) {
 			shows("a", standbyWith("t2", ""))(c)
 			shows("c", standbyWith("t3", "t2"))(c)
 		}, "t3 HandOver=t3 of c"},
-		"the new primary used it and was demoted":    {tokens(), shows("b", used), "t2 HandOver=t2 of b"},
-		"the new primary runs":                       {tokens(), func(c map[string]cell) { shows("a", standbyWith("t2", ""))(c); shows("b", runs)(c) }, "t1 Tokens=t1"},
-		"its region is to be a primary":              {tokens(), shows("a", again), "t1 Tokens=t1"},
-		"a token of a region that never used it":     {tokens(), shows("c", standbyWith("t2", "")), "t1 Tokens=t1"},
-		"it was handed over by another region":       {&Record{From: "a", To: "b", HandOver: map[string]string{ruleKey: "t1"}, HandOverFrom: map[string]string{ruleKey: "c"}}, shows("c", standbyWith("t2", "")), "t2 HandOver=t2 of c"},
-		"it is the one of the last writer on record": {&Record{From: "a", To: "b", LastWriters: map[string]LastWriter{ruleKey: {Region: "a", Token: "t1"}}}, shows("c", standbyWith("t2", "t1")), "t2 LastWriter=t2 of c"},
+		"the new primary used it and was demoted":                   {tokens(), shows("b", used), "t2 HandOver=t2 of b"},
+		"the new primary runs":                                      {tokens(), func(c map[string]cell) { shows("a", standbyWith("t2", ""))(c); shows("b", runs)(c) }, "t1 Tokens=t1"},
+		"its region is to be a primary":                             {tokens(), shows("a", again), "t1 Tokens=t1"},
+		"a token of a region that never used it":                    {tokens(), shows("c", standbyWith("t2", "")), "t1 Tokens=t1"},
+		"it was handed over by another region":                      {&Record{From: "a", To: "b", HandOver: map[string]string{ruleKey: "t1"}, HandOverFrom: map[string]string{ruleKey: "c"}}, shows("c", standbyWith("t2", "")), "t2 HandOver=t2 of c"},
+		"it is the one of the last writer on record":                {&Record{From: "a", To: "b", LastWriters: map[string]LastWriter{ruleKey: {Region: "a", Token: "t1"}}}, shows("c", standbyWith("t2", "t1")), "t2 LastWriter=t2 of c"},
+		"the new primary promoted by an older file and was demoted": {owed("t0"), shows("b", again), "t2 LastWriter=t2 of b"},
+		"the new primary showed that token when it was named":       {owed("t2"), shows("b", again), "t1 LastWriter=t1 of a"},
+		"the new primary shows one and is named with another": {owed("t0"), func(c map[string]cell) {
+			shows("b", again)(c)
+			set(c, "b", func(x *cell) { x.tok = "t0" })
+		}, "t1 LastWriter=t1 of a"},
 	} {
 		e := rulesOf(tc.rec, policy, aToB(tc.change))
 		got := e.renew(ruleMember, "b", "t1")

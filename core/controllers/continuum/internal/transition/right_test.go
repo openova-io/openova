@@ -191,6 +191,47 @@ func TestRight_GoesBackForTheWholeGroup(t *testing.T) {
 	}
 }
 
+// A loss move took the right for b, its first commit did not arrive, and a answers
+// again: nothing is left to commit. The move stays open until the register no longer
+// names b, else the files follow b as soon as it is silent.
+func TestRight_GoesBackWhereAMoveEndsWithoutACommit(t *testing.T) {
+	pg := Member{Name: "dr-pg", Namespace: "acme", App: "pg", Stateful: true, Regions: []string{"a", "b"}}
+	docs := Member{Name: "dr-docs", Namespace: "acme", App: "docs", Stateful: true, Regions: []string{"a", "b"}}
+	g := Group{Members: []Member{pg, docs}}
+	in := FileView{Exists: true, Fields: regionfile.TransitionFields{Primary: "a"}}
+	waits := MemberStatus{Observed: true, AppliedPrimary: "a", DB: DBStatus{Found: true, RunningPrimary: False}}
+	files := map[string]FileView{"a": in, "b": in}
+	v := View{Files: map[string]map[string]FileView{pg.Key(): files, docs.Key(): files}, Regions: map[string]RegionView{
+		"b": {Reachable: true, Members: map[string]MemberStatus{pg.Key(): waits, docs.Key(): waits}}}}
+	open := &Record{ID: "a-to-b-1", From: "a", To: "b", LossMode: true, Outcome: OutcomeTransitioning}
+	ended := &Record{ID: "a-to-a-1", From: "a", To: "a", Outcome: OutcomeConverged}
+
+	needs := RightNeeds(g, open, v, Result{Record: ended, Outcome: OutcomeConverged})
+	if len(needs) != 2 {
+		t.Fatalf("needs %+v, want one for each database", needs)
+	}
+	for _, n := range needs {
+		if n.Region != "a" || n.Has("b") || !n.Returns("b") || n.Refused("b") != "" {
+			t.Errorf("%+v: the right does not go back from b", n)
+		}
+		if !n.Has("a+b") || !n.Has("") || !n.Has("a") {
+			t.Errorf("%+v: a register that does not name b alone keeps the move open", n)
+		}
+	}
+	// b does not answer: whether it used the right is not known.
+	v.Regions["b"] = RegionView{}
+	for _, n := range RightNeeds(g, open, v, Result{Record: ended}) {
+		if n.Returns("b") || n.Refused("b") == "" {
+			t.Errorf("%+v: the right goes back from a region that does not answer", n)
+		}
+	}
+	for name, stored := range map[string]*Record{"no move was open": ended, "nothing is recorded": nil} {
+		if needs := RightNeeds(g, stored, v, Result{Record: ended}); len(needs) != 0 {
+			t.Errorf("%s: needs %+v", name, needs)
+		}
+	}
+}
+
 // The files follow the register, but not against a primary that is seen not to
 // run, and not against a person who named the survivor.
 func TestRight_TheFilesFollowIt(t *testing.T) {

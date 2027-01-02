@@ -46,9 +46,10 @@ type RightNeed struct {
 	// planned move. Without this neither region could ever go on.
 	Unused []string
 	// Keeps: Region wrote the member last, and another member of its group goes on
-	// now. A loss move takes the right for the whole group, so it goes back for the
-	// whole group: a register that still names the other region when the move is over
-	// would make that one the writer as soon as it is silent (Adopt).
+	// now, or the move ends with Region as the writer. A loss move takes the right for
+	// the whole group, so it goes back for the whole group: a register that still names
+	// the other region when the move is over would make that one the writer as soon as
+	// it is silent (Adopt).
 	Keeps bool
 }
 
@@ -67,6 +68,16 @@ func RightNeeds(g Group, stored *Record, v View, res Result) []RightNeed {
 		for _, m := range g.Members {
 			if m.Stateful {
 				out = append(out, RightNeed{Member: m, Region: rec.To, Promotes: true})
+			}
+		}
+	}
+	if stored.InFlight() && rec != nil && !rec.InFlight() {
+		// A move ends. One that took the right and was called off before its first
+		// commit arrived has nothing else that gives it back, and from here on the
+		// files follow the register (Adopt): the move stays open until it agrees.
+		for _, m := range g.Members {
+			if m.Stateful {
+				out = append(out, RightNeed{Member: m, Region: rec.To, Keeps: true, Unused: stored.unusedRight(m, rec.To, v)})
 			}
 		}
 	}

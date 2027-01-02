@@ -526,6 +526,8 @@ func TestDelays_KeptOrders(t *testing.T) {
 			"a b|moved|1:desire-b 18:desire-b 29:down-b 42:up-b 52:down-b 69:up-b 70:down-a 86:up-a"},
 		{"the same after many losses", delayNamed(t, "right, all"), 50649,
 			"a b|three|1:down-b 2:up-b 19:down-a 37:up-a 38:down-a 41:up-a 48:desire-a 53:desire-a 54:down-a 68:up-a 74:down-b 92:up-b 102:down-b 104:up-b 112:down-b 113:up-b"},
+		{"a loss move took the right and was called off before its first commit arrived", delayNamed(t, "right, all"), 110076,
+			"a b c|moved three|1:down-a 14:up-a 17:desire-c 21:down-b 28:up-b 43:desire-a 49:desire-c 56:desire-b"},
 		{"a region that was seen to run without a token was not kept as the last writer", delayNamed(t, "interrupted"), 52020,
 			"a b|plain three|1:down-a 11:late-a 17:up-a 18:down-a 20:up-a 31:down-b 47:up-b 49:down-b 50:up-b 51:ontime-a 61:desire-b 62:down-b 72:desire-a 79:up-b"},
 		{"a third region applied an older file after the token was read", delays{flux: 4, replay: true}, 6,
