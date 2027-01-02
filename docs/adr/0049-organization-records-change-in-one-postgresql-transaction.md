@@ -174,7 +174,7 @@ The decision stands. This section settles what it left open and where the code d
 **Two rules that were open.**
 
 1. **A person who is a member of one Organization twice gets one row.** The documents allow two rows with the same user id. The move writes one of them, with the higher of the two roles (owner above admin above every other), and counts each such case in its report under `merged`. So *merged* is a third set beside *copied* and *left out*. After the move the unique index keeps it at one row per person and Organization, so removing a member always ends that person's access.
-2. **A start without an answer never falls back to the documents.** If the database does not answer, or the marker has a form this release does not know, the start tries for about two and a half minutes and ends; the Pod begins again.
+2. **A start without an answer never falls back to the documents.** If the database does not answer, or the marker has a form this release does not know, the start ends and the Pod begins again: after ten minutes in which the database did not answer, and at once at such a marker.
 
 **Where the move runs.** In an init container of the service, `move-organizations`, and not in the service itself. The refusal is a trigger on tables that belong to the login which the other services share, and the running service must not hold that login. The init container runs before every start, also when the move is off and when the chart gives the service no connection to the new database:
 - with the marker, it puts a missing refusal back and lets the service start;
