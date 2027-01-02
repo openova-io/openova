@@ -49,7 +49,9 @@ crossRegion.role (primary or secondary). The peers are the ids other than
 self. No silent empty: the render fails when regions is not empty and self
 is, and when regions holds two or more ids and self is none of them (no peer
 would get the value and each region would birth its own). Empty regions, or
-one id: one region, no peer.
+one id: one region, no peer. A region added after the hand-over
+(crossRegion.fill, ADR-0086) has a registry and a database of its own and
+nobody who brings it another region's password: it births its own, for itself.
 */}}
 {{- define "bp-harbor.secretRegions" -}}
 {{- $sr := .Values.secretRegions | default dict -}}
@@ -86,7 +88,11 @@ one id: one region, no peer.
 {{- if not (has $role (list "primary" "secondary")) -}}
 {{- fail (printf "bp-harbor: crossRegion.role is %q, neither primary nor secondary" $role) -}}
 {{- end -}}
+{{- if (.Values.crossRegion | default dict).fill -}}
+{{- dict "self" $self "peers" list "primary" true | toJson -}}
+{{- else -}}
 {{- dict "self" $self "peers" $peers "primary" (eq $role "primary") | toJson -}}
+{{- end -}}
 {{- end -}}
 
 {{- /*

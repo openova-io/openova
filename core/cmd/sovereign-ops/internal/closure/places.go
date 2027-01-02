@@ -164,8 +164,11 @@ var errGone = errors.New("it is not dialled again in this run")
 // (a token service, the target of a redirect).
 type dials struct {
 	keep bool // a host is dialled for as long as the run lasts: the registry of --to
-	mu   sync.Mutex
-	hold map[string]*unreached // by address
+	// at, when set, is dialled for the address of (--to-dial): a registry whose
+	// name leads to another one.
+	of, at string
+	mu     sync.Mutex
+	hold   map[string]*unreached // by address
 }
 
 // unreached is a host that the last dial did not reach.
@@ -195,7 +198,11 @@ func (d *dials) connect(ctx context.Context, network, address string) (net.Conn,
 	d.mu.Unlock()
 	bounded, cancel := context.WithTimeout(ctx, dialBound)
 	defer cancel()
-	c, err := dialHost(bounded, network, address)
+	to := address
+	if d.at != "" && address == d.of {
+		to = d.at
+	}
+	c, err := dialHost(bounded, network, to)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch u := d.hold[address]; {
@@ -278,6 +285,20 @@ func (r *registry) address() string {
 		return r.host
 	}
 	return net.JoinHostPort(r.host, map[string]string{"http": "80", "https": "443"}[r.scheme])
+}
+
+// reachedAt makes address the one that is dialled for the registry's own host;
+// every other host it names is dialled as before. The certificate is checked
+// for the registry's name all the same. Empty changes nothing.
+func (r *registry) reachedAt(address string) error {
+	if address == "" {
+		return nil
+	}
+	if host, port, err := net.SplitHostPort(address); err != nil || host == "" || port == "" {
+		return fmt.Errorf("--to-dial %q is not <host>:<port>", address)
+	}
+	r.dials.of, r.dials.at = r.address(), address
+	return nil
 }
 
 // resting is the answer that a registry's rest stands for, nil when it does not rest.

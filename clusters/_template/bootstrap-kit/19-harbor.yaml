@@ -449,6 +449,12 @@ spec:
   # NOTE: targetPath uses dot notation; keys are required by default
   # (`optional: false` is the implicit default).
   valuesFrom:
+    # The mark of release-sync (slot 06c), crossRegion.filled: true, once the
+    # registry of an added region holds the whole running release.
+    - kind: ConfigMap
+      name: registry-filled
+      valuesKey: values.yaml
+      optional: true
     # The archive and the daily backup of the slot's own database (decision
     # record 0036, B1). Not optional: without the Secret the release waits, it
     # does not install a database nobody backs up.
@@ -554,7 +560,8 @@ spec:
     # lists images a region cannot serve. Each region then keeps its own
     # database, session store and storage path, the global Redis Service and its
     # policies are not rendered, and the registry's name answers the region's own
-    # gateway. The value is fixed at installation; without it nothing changes.
+    # gateway. The value is fixed when a region is made; without it nothing
+    # changes.
     #
     # SOVEREIGN_ENABLE_CNPG_PAIR is stamped `true` on BOTH regions by
     # catalyst-api ONLY after Cilium ClusterMesh is established, so:
@@ -566,6 +573,11 @@ spec:
     crossRegion:
       enabled: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
       regionLocal: ${SOVEREIGN_REGISTRY_PER_REGION:=false}
+      # A region added after the hand-over starts with an empty registry: until
+      # release-sync has filled it, its nodes and Pods pull from the writer
+      # region. `filled` comes from valuesFrom below and never stands here: a
+      # value written here would win over the mark.
+      fill: ${SOVEREIGN_REGISTRY_FILL:=false}
       role: ${SOVEREIGN_REGION_ROLE:=primary}
       # Peer ClusterMesh cluster name(s) — same source var bp-postgres (16a/16c/
       # 16d) + bp-cnpg-pair (16b) consume for their cross-region DR CNP. EMPTY

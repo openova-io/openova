@@ -172,9 +172,9 @@ run "every_machine_made_after_the_switch_asks_its_own_registry" {
     condition = length(docker_container.worker) == 2 && alltrue([for k, m in merge(docker_container.control_plane, docker_container.worker) :
       jsonencode(distinct(flatten([for n, r in yamldecode(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors : r.endpoint]))) == jsonencode(["https://${var.variables["LOCAL_REGISTRY_HOST"]}"])
       && alltrue([for n in ["*", "docker.io", "ghcr.io"] : contains(keys(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors), n)])
-      && !contains(keys(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))), "configs")
+      && length(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).configs) == 0
     ])
-    error_message = "A machine made after the switch asks another registry than the Sovereign's own, or holds a login."
+    error_message = "A machine made after the switch asks another registry than the Sovereign's own, or holds a login of the origin."
   }
 }
 
@@ -436,5 +436,40 @@ run "day2_facts_two_regions" {
   assert {
     condition     = output.day2_facts.keypair_name == "" && output.day2_facts.image_ref == "sha256:0000000000000000000000000000000000000000000000000000000000000000" && output.day2_facts.name_prefix == "catalyst-sov-example-test-01234567"
     error_message = "CLD-173: keypair_name is empty, and image_ref and name_prefix are the machine image and the name prefix of the machines."
+  }
+}
+
+# SOV-697: a region added after the hand-over, from the inputs the cutover
+# leaves behind: the own registry, the login the Sovereign made for it, nothing
+# of the parent. Every address in the first boot of each machine is the
+# Sovereign's, the cloud's own or node-local (the trait, not a list of the
+# addresses of today), and each machine logs in to the own registry.
+run "an_added_region_asks_its_own_registry_alone" {
+  command = plan
+
+  variables {
+    catalyst_api_url   = ""
+    gitops_repo_url    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
+    harbor_robot_token = "OwnLogin0123"
+    ghcr_pull_token    = "OwnLogin0123"
+    variables = merge(jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).variables, {
+      SOVEREIGN_CONSUME           = "local"
+      REGISTRY_HOST               = "registry.sov.example.test"
+      REGISTRY_PULL_USER          = "robot$own"
+      ORIGIN_REGISTRY_HOST        = ""
+      ORIGIN_PROXY_ENDPOINTS_JSON = "{}"
+      ORIGIN_PARENT_FQDN          = ""
+      ORIGIN_PARENT_API_URL       = ""
+      ORIGIN_PARENT_NOTIFY_URL    = ""
+    })
+  }
+
+  assert {
+    condition     = length(nonsensitive([for m in merge(docker_container.control_plane, docker_container.worker) : one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])])) > 0 && alltrue([for t in nonsensitive([for m in merge(docker_container.control_plane, docker_container.worker) : one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])]) : alltrue([for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : can(regex("^(registry\\.sov\\.example\\.test|172\\.30\\.[0-9.]+(:[0-9]+)?|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|10\\.[0-9.]+(:[0-9]+)?|[$].*)$", m[0]))])])
+    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${nonsensitive(jsonencode(distinct(flatten([for t in nonsensitive([for m in merge(docker_container.control_plane, docker_container.worker) : one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])]) : [for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : m[0]]]))))}."
+  }
+  assert {
+    condition     = alltrue([for t in nonsensitive([for m in merge(docker_container.control_plane, docker_container.worker) : one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])]) : !strcontains(t, "parent.example") && !strcontains(t, "openova-bot") && length(regexall("configs[\\\\]*\":{[\\\\]*\"registry.sov.example.test[\\\\]*\":{[\\\\]*\"auth[\\\\]*\":{[\\\\]*\"password[\\\\]*\":[\\\\]*\"OwnLogin0123[\\\\]*\",[\\\\]*\"username[\\\\]*\":[\\\\]*\"robot[$]own", t)) == 1])
+    error_message = "A machine of an added region names the parent, or does not log in to the Sovereign's own registry."
   }
 }

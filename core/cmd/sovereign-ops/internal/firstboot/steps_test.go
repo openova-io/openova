@@ -25,6 +25,7 @@ type fakeRunner struct {
 	started []Cmd
 	scripts []string
 	fail    map[string]int
+	logins  []string // what each --from-file=.dockerconfigjson held
 }
 
 func (f *fakeRunner) Run(_ context.Context, c Cmd) ([]byte, error) {
@@ -34,6 +35,12 @@ func (f *fakeRunner) Run(_ context.Context, c Cmd) ([]byte, error) {
 	if c.Name == "sh" && len(c.Args) == 1 && strings.Contains(c.Args[0], "/firstboot/run/") {
 		data, _ := os.ReadFile(c.Args[0])
 		f.scripts = append(f.scripts, string(data))
+	}
+	for _, a := range c.Args {
+		if p, ok := strings.CutPrefix(a, "--from-file=.dockerconfigjson="); ok {
+			data, _ := os.ReadFile(p) // #nosec G304 -- the file the boot named to kubectl
+			f.logins = append(f.logins, string(data))
+		}
 	}
 	line := c.Name + " " + strings.Join(c.Args, " ")
 	for k, n := range f.fail {
@@ -443,7 +450,7 @@ func TestSecretsNeverInArgumentsOrLog(t *testing.T) {
 	// it: to the k3s installer, the server token as K3S_TOKEN and the agent
 	// token inside INSTALL_K3S_EXEC. Any other secret in any entry fails.
 	allowed := map[string]bool{"KUBECONFIG": true, "NODE_IP": true, "NODE_EXTERNAL_IP": true,
-		"INSTALL_K3S_VERSION": true, "K3S_TOKEN": true, "INSTALL_K3S_EXEC": true, "INSTALL_K3S_SKIP_SELINUX_RPM": true}
+		"INSTALL_K3S_VERSION": true, "K3S_TOKEN": true, "INSTALL_K3S_EXEC": true, "INSTALL_K3S_SKIP_SELINUX_RPM": true, "INSTALL_K3S_SKIP_DOWNLOAD": true}
 	carries := map[string]string{"K3S_TOKEN": "SECRET-K3S", "INSTALL_K3S_EXEC": "SECRET-AGENT"}
 	installer := 0
 	for _, c := range append(f.cmds, f.started...) {

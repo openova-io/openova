@@ -247,8 +247,11 @@ func TestBuildListsEveryKitChart(t *testing.T) {
 	want := []string{
 		"chart openova-io/bp-alpha " + dg("a") + " 1.0.0", "chart openova-io/bp-beta " + dg("b") + " 2.0.0",
 		"chart openova-io/bp-gamma " + dg("c") + " 0.3.0",
+		"node-artifact openova-io/node-artifacts/cilium-chart " + node("cilium-chart:1.0.1") + " 1.0.1",
 		"node-artifact openova-io/node-artifacts/flux-install " + node("flux-install:v2.1.0") + " v2.1.0",
 		"node-artifact openova-io/node-artifacts/gateway-api-experimental-install " + node("gateway-api-experimental-install:v1.2.0") + " v1.2.0",
+		"node-artifact openova-io/node-artifacts/helm " + node("helm:v3.1.0") + " v3.1.0",
+		"node-artifact openova-io/node-artifacts/k3s " + node("k3s:v1.32.9-k3s1") + " v1.32.9-k3s1",
 		"node-artifact openova-io/node-artifacts/k3s-install " + node("k3s-install:v1.32.9-k3s1") + " v1.32.9-k3s1",
 		"image openova-io/openova/beta-worker " + dg("3") + " 0.4.0",
 		"image openova-io/openova/sovereign-ops " + dg("5") + " abc1234", "provider-pack openova-io/provider-packs/example " + packDigest + " 1.4.0",
@@ -285,7 +288,7 @@ func TestBuildListsEveryKitChart(t *testing.T) {
 		!strings.Contains(string(k), "- 03-sovereign-object.yaml\n- sovereign-release.yaml\n") {
 		t.Errorf("sovereign-release.yaml:\n%s\nkustomization.yaml:\n%s", cm, k)
 	}
-	if evidence[0] != "commit "+sha || !strings.Contains(evidence[2], "16 artifacts: 3 chart, 7 image, 1 xpkg, 1 tofu-provider, 1 provider-pack, 3 node-artifact") {
+	if evidence[0] != "commit "+sha || !strings.Contains(evidence[2], "19 artifacts: 3 chart, 7 image, 1 xpkg, 1 tofu-provider, 1 provider-pack, 6 node-artifact") {
 		t.Errorf("evidence %q", evidence)
 	}
 }

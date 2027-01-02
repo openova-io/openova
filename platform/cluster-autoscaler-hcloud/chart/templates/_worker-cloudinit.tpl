@@ -14,7 +14,10 @@ workerCloudInitFrom takes a dict:
   k3sToken          the join token (Secret catalyst-infra/k3s-join, key token)
   harborRobotToken  the parent registry's robot secret (Secret
                     flux-system/harbor-robot-token, key token), used only
-                    when workerNeedsRobot says so
+                    when workerNeedsRobot says so; on an independent
+                    Sovereign the password of its own registry's login
+  pullUser          the user of that login, empty while sovereignConsume is
+                    origin
 */}}
 
 {{/*
@@ -76,6 +79,9 @@ toJson sorts the keys as tofu jsonencode does.
 {{- range $h := uniq $hosts -}}
   {{- $_ := set $configs $h (dict "auth" (dict "username" "robot$openova-bot" "password" $.harborRobotToken)) -}}
 {{- end -}}
+{{- if and (not $originOn) .pullUser -}}
+  {{- $_ := set $configs (toString $w.localRegistryHost) (dict "auth" (dict "username" .pullUser "password" .harborRobotToken)) -}}
+{{- end -}}
 {{- toJson (dict "configs" $configs "mirrors" $mirrors) -}}
 {{- end -}}
 
@@ -95,11 +101,24 @@ Only then is Secret flux-system/harbor-robot-token read.
 {{- end -}}
 
 {{/*
+ownLoginServes: "true" when the region's own pull login is one of the registry
+a new worker asks: the Sovereign has one registry for all its regions.
+*/}}
+{{- define "bp-cluster-autoscaler-hcloud.ownLoginServes" -}}
+{{- if ne (toString .registryPerRegion) "true" -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 workerCloudInitB64: the base64 of the worker cloud-init, from a dict:
   w      the values clusterAutoscalerHcloud.workerCloudInit
   join   the Secret catalyst-infra/k3s-join as lookup returns it
   robot  the Secret flux-system/harbor-robot-token as lookup returns it
          (read only when workerNeedsRobot says so)
+  pull   the Secret flux-system/ghcr-pull as lookup returns it (read only when
+         sovereignConsume is local): the Sovereign's pull login, of which the
+         worker's registry file takes the entry of localRegistryHost
+  login  base64 of "user:password" of the registry the worker asks (the value
+         workerRegistryLogin); when it is there, pull is not read
 An empty k3sVersion, or a Secret or key token that is absent, empty or only
 whitespace, FAILS the render: the cloud-init is never rendered with an
 empty token.
@@ -120,7 +139,23 @@ empty token.
     {{- fail "bp-cluster-autoscaler-hcloud: Secret flux-system/harbor-robot-token or its key token is absent, empty or only whitespace; the worker registries are never rendered with an empty robot secret" -}}
   {{- end -}}
 {{- end -}}
-{{- include "bp-cluster-autoscaler-hcloud.workerCloudInitFrom" (dict "w" $w "k3sToken" $k3sToken "harborRobotToken" $robot) | b64enc -}}
+{{- $user := "" -}}
+{{- if ne (toString $w.sovereignConsume) "origin" -}}
+  {{- $config := index ((.pull | default dict).data | default dict) ".dockerconfigjson" | default "" | b64dec | default "{}" | fromJson -}}
+  {{- $login := index ($config.auths | default dict) (toString $w.localRegistryHost) | default dict -}}
+  {{- if .login -}}{{- $login = dict "auth" .login -}}{{- end -}}
+  {{- $user = $login.username | default "" -}}
+  {{- $robot = $login.password | default "" -}}
+  {{- if and $login.auth (not (and $user $robot)) -}}
+    {{- $pair := splitn ":" 2 (b64dec $login.auth) -}}
+    {{- $user = $pair._0 | default "" -}}
+    {{- $robot = $pair._1 | default "" -}}
+  {{- end -}}
+  {{- if not (and (trim $user) (trim $robot)) -}}
+    {{- fail "bp-cluster-autoscaler-hcloud: Secret flux-system/ghcr-pull holds no login of the Sovereign's own registry, or a region with its own registry has no key registry-login in flux-system/cloud-credentials yet; a worker of an independent Sovereign is never rendered without one" -}}
+  {{- end -}}
+{{- end -}}
+{{- include "bp-cluster-autoscaler-hcloud.workerCloudInitFrom" (dict "w" $w "k3sToken" $k3sToken "harborRobotToken" $robot "pullUser" $user) | b64enc -}}
 {{- end -}}
 
 {{- define "bp-cluster-autoscaler-hcloud.workerCloudInitFrom" -}}
@@ -214,6 +249,7 @@ runcmd:
   - mkdir -p /var/lib/catalyst
   - |
     cd /var/lib/catalyst
+{{- if .originOn }}
     r={{ .w.registryPathNodeArtifacts }}/k3s-install t={{ .w.k3sVersion | replace "+" "-" }}
     u={{ .originOn | ternary .w.originRegistryScheme "https" }}://{{ .originOn | ternary .w.originRegistryHost .w.localRegistryHost }}/v2/$r
     g() { curl -sSL --connect-timeout 10 -m 300 -H @k3s.auth "$@"; }
@@ -224,7 +260,21 @@ runcmd:
     g -fo k3s.sh $u/blobs/sha256:$d&&echo "$d  k3s.sh"|sha256sum -c||{
      echo "oci_fetch: k3s-install:$t not at the origin ($d), fallback get.k3s.io">&2;curl -fsSLm60 https://get.k3s.io -o k3s.sh||rm -f k3s.sh
     };rm k3s.auth
-  - 'INSTALL_K3S_VERSION={{ .w.k3sVersion }} K3S_URL=https://{{ .cpPrivateIP }}:6443 K3S_TOKEN={{ .k3sToken }} INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label catalyst.openova.io/role=worker{{ if .podCertGates }} --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true{{ end }}" sh k3s.sh'
+{{- else }}
+    h={{ .w.localRegistryHost }} a= r={{ .w.registryPathNodeArtifacts }} t={{ .w.k3sVersion | replace "+" "-" }}
+    g() { sed -n 's/.*"password":"\([^"]*\)","username":"\([^"]*\)".*/user = "\2:\1"/p' /etc/rancher/k3s/registries.yaml|curl -fsSLK- --connect-timeout 10 -m 600 "$@"; }
+    f() {
+     d=$(g -H 'Accept: application/vnd.oci.image.manifest.v1+json' https://$h/v2/$r/$1/manifests/$t|grep -o 'sha256:[0-9a-f]*'|tail -c65)
+     [ "$d" ]&&g -o $2.new https://$h/v2/$r/$1/blobs/sha256:$d&&echo "$d  $2.new"|sha256sum -c&&mv $2.new $2
+    }
+    until f k3s-install k3s.sh&&f k3s /usr/local/bin/k3s; do
+     echo "own registry $h does not give k3s $t, next try in 15s"
+     if [ "$a" ]; then grep -q " $h$" /etc/hosts&&sed -i "/ $h$/d" /etc/hosts||echo "$a $h">>/etc/hosts; fi
+     sleep 15
+    done
+    chmod 755 /usr/local/bin/k3s
+{{- end }}
+  - '{{ if not .originOn }}INSTALL_K3S_SKIP_DOWNLOAD=true {{ end }}INSTALL_K3S_VERSION={{ .w.k3sVersion }} K3S_URL=https://{{ .cpPrivateIP }}:6443 K3S_TOKEN={{ .k3sToken }} INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label catalyst.openova.io/role=worker{{ if .podCertGates }} --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true{{ end }}" sh k3s.sh'
   - touch /var/lib/catalyst/cloud-init-complete
 final_message: "Catalyst worker bootstrap complete after $UPTIME seconds"
 {{ end -}}

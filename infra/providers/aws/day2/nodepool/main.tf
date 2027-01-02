@@ -4,8 +4,9 @@
 # pool's labels and taints; nothing here touches the bootstrap workers. The
 # known behaviours of this cloud (contract C6) hold by construction: no public
 # address, the security group of the facts and no rule, exactly the image of
-# the facts, the cloud's own provider and one resource type for a pool of a
-# fixed number, the instance; the subnet, the region's routed table and the
+# the facts, the cloud's own provider and one machine type for a pool of a
+# fixed number, the instance (on an independent Sovereign also one object, its
+# nodes' registry file); the subnet, the region's routed table and the
 # pool's own machines are read, never written.
 #
 # A pool with bounds (min_replicas, max_replicas) has no instance here: its
@@ -16,7 +17,7 @@ locals {
   subnets = try(tomap(jsondecode(var.subnet_ids_json)), {})
   groups  = try(tomap(jsondecode(var.security_group_ids_json)), {})
   servers = try(tomap(jsondecode(var.k3s_server_url)), {})
-  labeled = try({ for code, f in jsondecode(var.node_label_files_json) : code => { url = f.url, sha256 = f.sha256, instance_profile = f.instance_profile } }, {})
+  labeled = try({ for code, f in jsondecode(var.node_label_files_json) : code => { url = f.url, sha256 = f.sha256, instance_profile = f.instance_profile, pool_files = try(f.pool_files, "") } }, {})
   entries = { for r in var.regions : r.code => r }
 
   region_known = alltrue([for m in [local.subnets, local.groups, local.servers] : lookup(m, var.region_code, "") != ""]) && contains(keys(local.entries), var.region_code)
@@ -73,38 +74,61 @@ locals {
   # The node registry file. While the region consumes its origin it is the body
   # given (registry_mirror_yaml). The switch goes one way, so one value that says
   # local, the region's or the document's, is enough: then every address is the
-  # Sovereign's own registry, so the login a pod brings goes nowhere else, and
-  # "*" leaves no name to a public address. ghcr.io has no rewrite here: its
-  # rule names the product, which user data may not. The Sovereign's own images
-  # lie in its registry under the path they have there; any other image of that
-  # host waits until the node's pivot has written the full rule.
+  # Sovereign's own registry, so a login goes nowhere else, and "*" leaves no
+  # name to a public address.
   consume_local = contains([var.sovereign_consume, lookup(var.variables, "SOVEREIGN_CONSUME", "")], "local")
   own_registry  = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
   own_endpoint  = { endpoint = ["https://${local.own_registry}"] }
   own_mirrors = merge(
     { for n, p in jsondecode(lookup(var.variables, "REGISTRY_PROXY_PROJECTS_JSON", "{}")) : n =>
-    merge(local.own_endpoint, { for k, v in { rewrite = { "(.*)" = "${p}/$1" } } : k => v if p != "" && n != "ghcr.io" }) },
+    merge(local.own_endpoint, { for k, v in { rewrite = lookup(local.own_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => v if p != "" || n == "ghcr.io" }) },
     { (local.own_registry) = local.own_endpoint, "*" = local.own_endpoint },
   )
-  registry_mirror_yaml = local.consume_local ? jsonencode({ mirrors = local.own_mirrors }) : var.registry_mirror_yaml
+  # The login the Sovereign made for its own registry (contract C5), and the
+  # two rules of ghcr.io, the hosted project and proxy-ghcr, as in the other
+  # packs (#4049): containerd applies them in no fixed order, so no name may
+  # match both.
+  own_configs = { for u in [lookup(var.variables, "REGISTRY_PULL_USER", "")] :
+    local.own_registry => { auth = { password = var.harbor_robot_token, username = u } } if u != ""
+  }
+  own_rewrites = {
+    "ghcr.io" = {
+      "^openova-io/openova/(.*)"                                                                                                                                                                     = "openova-io/openova/$1"
+      "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0"
+    }
+  }
+  registry_mirror_yaml = local.consume_local ? jsonencode({ configs = local.own_configs, mirrors = local.own_mirrors }) : var.registry_mirror_yaml
+
+  # Where that file lies for the pool's nodes: an object of the bucket the
+  # region label file is in, below the address the facts give for it. It holds
+  # a login and the product's name, and user data may hold neither. It follows
+  # the inputs at each reconcile, so a node that starts after the login was
+  # replaced reads the new one.
+  pool_files    = local.consume_local ? try(local.label_file.pool_files, "") : ""
+  pool_file_url = local.pool_files == "" ? "" : "${local.pool_files}/${var.region_code}/${var.pool_name}.yaml"
+  pool_bucket   = split(".", trimprefix(local.pool_files, "https://"))[0]
+  pool_file_key = trimprefix(replace(local.pool_file_url, "/^https:\\/\\/[^\\/]+/", ""), "/")
 
   # Comment lines are dropped, as for the bootstrap workers, so the bytes EC2
   # receives are the bytes the precondition measures.
   user_data = replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
-    server_url           = local.server
-    node_labels          = local.label_args
-    node_taints          = local.taint_args
-    region               = var.regions[0].cloud_region # one for every region (variables.tf)
-    zone                 = local.zone
-    k3s_token            = local.bounded ? var.join_token : var.k3s_token
-    k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
-    k3s_version          = var.k3s_version
-    registry_mirror_yaml = local.registry_mirror_yaml
-    label_url            = try(local.label_file.url, "")
-    label_sha256         = try(local.label_file.sha256, "")
-    machine_resolver     = ""
-    label_key_prefix     = local.tag_key_prefix
-    state_dir            = local.state_dir
+    server_url                   = local.server
+    node_labels                  = local.label_args
+    node_taints                  = local.taint_args
+    region                       = var.regions[0].cloud_region # one for every region (variables.tf)
+    zone                         = local.zone
+    k3s_token                    = local.bounded ? var.join_token : var.k3s_token
+    k3s_release_url              = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
+    k3s_version                  = var.k3s_version
+    registry_mirror_yaml         = local.registry_mirror_yaml
+    consume_local                = local.consume_local
+    registry_path_node_artifacts = lookup(var.variables, "REGISTRY_PATH_NODE_ARTIFACTS", "node-artifacts")
+    pool_file_url                = local.pool_file_url
+    label_url                    = try(local.label_file.url, "")
+    label_sha256                 = try(local.label_file.sha256, "")
+    machine_resolver             = ""
+    label_key_prefix             = local.tag_key_prefix
+    state_dir                    = local.state_dir
   }), "/(?m)^[ ]*#( |$).*\n/", "")
 
   # EC2 takes at most this many bytes of user data: the profile's limit, as
@@ -126,12 +150,19 @@ locals {
   # no route is written and nothing bounds the pool here. A pool with bounds is
   # judged by its largest size, which the cloud may reach with no plan between.
   keeps_user_data = length(local.user_data) <= local.user_data_limit_bytes
-  keeps_registry  = !local.consume_local || local.own_registry != ""
-  keeps_labels    = length(setintersection(keys(var.node_labels), local.reserved_label_keys)) == 0
-  keeps_routes    = length(data.aws_route_table.cloud) == 0 || local.route_table_after <= var.route_table_route_quota
+  # A region on its own registry needs that registry's name and the login the
+  # Sovereign made for it. The user stands in the document only once the token
+  # beside it is that login, so until then no node is made with another one.
+  # And the nodes read both from the pool's object, which the facts of this
+  # release's pack give a place.
+  keeps_registry = !local.consume_local || (local.own_registry != "" && lookup(var.variables, "REGISTRY_PULL_USER", "") != "" && nonsensitive(var.harbor_robot_token != ""))
+  keeps_file     = !local.consume_local || local.pool_files != ""
+  keeps_labels   = length(setintersection(keys(var.node_labels), local.reserved_label_keys)) == 0
+  keeps_routes   = length(data.aws_route_table.cloud) == 0 || local.route_table_after <= var.route_table_route_quota
   refusal = {
     user_data = "The node user data is larger than the ${local.user_data_limit_bytes} bytes this cloud takes."
-    registry  = "The region consumes its own registry, and variables.LOCAL_REGISTRY_HOST does not name it: the node would have no registry to pull from."
+    registry  = "The region consumes its own registry, and the inputs do not name it or do not hold the login the Sovereign made for it yet (variables.LOCAL_REGISTRY_HOST, variables.REGISTRY_PULL_USER and harbor_robot_token): the node could not pull. The Sovereign writes the login by itself after the cutover or an upgrade; the next reconcile makes the node."
+    file      = "The region consumes its own registry, and the facts hold no place for the node registry file of its pools (node_label_files_json, pool_files): the nodes could not read their login. Apply the pack of this release to the region, as adding a region does."
     # The keys this module sets itself; the prefix of most is the
     # installation's, so a variable validation cannot name them.
     labels = "node_labels must not set ${join(", ", local.reserved_label_keys)}: this module sets them."
@@ -175,8 +206,21 @@ data "aws_instances" "pool" {
   }
 }
 
+# The node registry file of a pool on the Sovereign's own registry. The nodes
+# read it with the workers' identity (../../first-boot.tf).
+resource "aws_s3_object" "registries" {
+  count                  = local.pool_file_url != "" ? 1 : 0
+  bucket                 = local.pool_bucket
+  key                    = local.pool_file_key
+  content                = local.registry_mirror_yaml
+  content_type           = "text/plain"
+  server_side_encryption = "AES256"
+}
+
 resource "aws_instance" "node" {
   count = local.fixed
+
+  depends_on = [aws_s3_object.registries]
 
   ami           = var.image_ref
   instance_type = var.flavor
@@ -229,6 +273,10 @@ resource "aws_instance" "node" {
     precondition {
       condition     = local.keeps_registry
       error_message = local.refusal.registry
+    }
+    precondition {
+      condition     = local.keeps_file
+      error_message = local.refusal.file
     }
     precondition {
       condition     = local.keeps_labels

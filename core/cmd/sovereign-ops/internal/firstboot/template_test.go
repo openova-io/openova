@@ -159,7 +159,28 @@ func TestTemplateStillWritesWhatTheProgramRenders(t *testing.T) {
 	lv := maps.Clone(vals["aws-1-primary"])
 	lv["provider_substitutes_yaml"] = lv.Str("provider_substitutes_yaml") + limitLine + "\n"
 	vals[large] = lv
+	// A region added after the hand-over, on each cloud: its document says that
+	// its registry begins empty (ADR-0086). No other document does, so the
+	// first region of an independent Sovereign is rendered too.
+	const added = "-after-the-hand-over"
+	for _, base := range []string{"aws-2-secondary", "huawei-2-secondary", "hetzner-2-secondary", "huawei-2-primary"} {
+		av := maps.Clone(vals[base])
+		afterTheHandOver(t, av)
+		vals[base+added] = av
+	}
 	got := tofuRender(t, vals)
+	for name := range vals {
+		kit := got[name]["/var/lib/catalyst/flux-bootstrap.yaml"]
+		want := 0
+		if strings.HasSuffix(name, "-secondary"+added) {
+			want = 1
+		}
+		for _, line := range []string{`SOVEREIGN_REGISTRY_FILL: "true"`, `RELEASE_SYNC_DNS_POLICY: "Default"`, `RELEASE_SYNC_SCHEDULE: "*/10 * * * *"`} {
+			if n := strings.Count(kit, "\n      "+line+"\n"); n != want || strings.Count(kit, line) != want {
+				t.Errorf("%s: the kit file holds the line %s %d times, want %d", name, line, n, want)
+			}
+		}
+	}
 	if text := got[large]["/var/lib/catalyst/cilium-values.yaml"]; !strings.Contains(text, "limits: {memory: 16Gi}}") {
 		t.Errorf("%s: the network agent must start with the limit of the line %s:\n%s", large, limitLine, text)
 	}
@@ -185,6 +206,12 @@ func TestTemplateStillWritesWhatTheProgramRenders(t *testing.T) {
 				continue
 			}
 			files++
+			// The template takes the registry file as a finished input, and these
+			// values keep the one from before the hand-over; own_login_test.go
+			// judges the file the program writes after it.
+			if strings.HasSuffix(name, added) && strings.HasSuffix(f.Path, "/registries.yaml") {
+				continue
+			}
 			if tpl != string(f.Data) {
 				t.Errorf("%s: %s differs from the template's\n--- program\n%s\n--- template\n%s", name, f.Path, f.Data, tpl)
 			}

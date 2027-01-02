@@ -2,6 +2,7 @@
 
 Status: Accepted
 Date: 2026-12-27
+Superseded in part by: [ADR-0086](0086-the-registry-of-an-added-region-is-filled-from-the-writer-region.md), for a region added after the hand-over: it always has a registry of its own (the last sentence of decision 2), its pins stand once that registry is filled (decision 3), and its administrator's password and token key are its own.
 
 ## Context
 

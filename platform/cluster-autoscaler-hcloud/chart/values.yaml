@@ -270,6 +270,13 @@ clusterAutoscalerHcloud:
   clusterConfig: ""
   cloudInit: ""
 
+  # The login of the registry a worker asks at its first boot, base64 of
+  # "user:password": the first region's, whatever region the worker joins.
+  # Slot 50 lifts it from the key registry-login of flux-system/
+  # cloud-credentials, which the first boot of a region added later and the
+  # CronJob cloud-key-replacement write. Read only on an independent Sovereign.
+  workerRegistryLogin: ""
+
   # ─── Chart-rendered worker cloud-init (SOV-153) ────────────────────
   # When `cloudInit` above is empty and `enabled` is true, the chart
   # renders the worker user data of the Hetzner module
@@ -296,6 +303,9 @@ clusterAutoscalerHcloud:
     originRegistryHost: ""
     registryPathNodeArtifacts: "node-artifacts"
     originProxyEndpointsJson: ""
+    # "true": every region has its own registry, so the region's own pull login
+    # is not the one a new worker needs (workerRegistryLogin).
+    registryPerRegion: "false"
 
   # ─── Chart-derived HCLOUD_CLUSTER_CONFIG fallback (qa-loop Wave 5 #79) ──
   # When `clusterConfig:` above is empty and no worker cloud-init reached

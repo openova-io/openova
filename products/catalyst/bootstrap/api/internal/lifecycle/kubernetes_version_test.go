@@ -120,7 +120,7 @@ func kvFollowers(cs kubernetes.Interface) func([]byte) (kubernetes.Interface, er
 // kvRoute is the route with the cluster of clients as the API's own and
 // followers building the other regions' clusters.
 func kvRoute(g gitwrite.Writer, clients func() (kubernetes.Interface, error), followers func([]byte) (kubernetes.Interface, error)) *KubernetesVersionRoute {
-	return &KubernetesVersionRoute{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Git: g, FQDN: kkFQDN, Clients: clients, FollowerClients: followers}
+	return &KubernetesVersionRoute{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Git: g, FQDN: kkFQDN, Clients: clients, FollowerClients: followers, K3s: okOrigin()}
 }
 
 func kvServe(t *testing.T, route *KubernetesVersionRoute, claims *auth.Claims, body string) *httptest.ResponseRecorder {

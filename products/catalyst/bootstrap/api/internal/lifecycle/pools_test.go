@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,6 +57,7 @@ type plCase struct {
 	noMaker    bool              // nothing makes the join token of pools with bounds
 	nodes      []*corev1.Node    // of the cluster this API runs in
 	noNodes    bool              // they cannot be read
+	k3s        *OwnK3s           // nil: nothing is asked
 }
 
 var (
@@ -94,6 +96,7 @@ func plServe(t *testing.T, g gitwrite.Writer, c plCase, claims *auth.Claims, met
 		}
 		return cs, nil
 	}
+	route.K3s = cmp.Or(c.k3s, okOrigin())
 	if c.git {
 		route.Git = g
 	}

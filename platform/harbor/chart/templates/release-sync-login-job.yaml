@@ -6,7 +6,8 @@ from OpenBao (its SecretProviderClass release-sync-registry, one path). This
 Job writes that one entry: `sovereign-ops release-login` keeps a system robot
 <releaseSyncLogin.name>-<pullRobot.regionKey> of this region's Harbor that may
 push and pull the release project (the first segment of
-registryProjects.paths.release) and nothing else, and writes its login, as
+registryProjects.paths.release) and nothing else (every project with
+crossRegion.fill, where release-sync fills the whole registry), and writes its login, as
 the config.json of pullRobot.host, at releaseSyncLogin.openbaoPath. It logs in
 to OpenBao as the producer release-sync-login of bp-openbao, which may write
 that path and read its version, never a value. The login is held in the
@@ -30,7 +31,7 @@ the producer's and the SecretProviderClass's.
 {{- if $region }}
 {{- $robot = printf "%s-%s" $rl.name $region }}
 {{- end }}
-{{- $project := first (splitList "/" .Values.registryProjects.paths.release) }}
+{{- $project := ternary "*" (first (splitList "/" .Values.registryProjects.paths.release)) (eq (toString (.Values.crossRegion | default dict).fill) "true") }}
 {{- $perms := list (dict "kind" "project" "namespace" $project "access" (list (dict "resource" "repository" "action" "push") (dict "resource" "repository" "action" "pull"))) | toJson }}
 {{- $image := printf "%s:%s" $rl.image.repository $rl.image.tag }}
 {{- $sa := printf "%s-release-sync-login" .Release.Name }}

@@ -167,6 +167,13 @@ variable "registry_mirror_yaml" {
   default     = "mirrors: {}"
 }
 
+variable "harbor_robot_token" {
+  type        = string
+  description = "Password of the pull login the Sovereign made for its own registry, of the user variables.REGISTRY_PULL_USER. Read once the region consumes its own registry; before that the node registry file is registry_mirror_yaml."
+  sensitive   = true
+  default     = ""
+}
+
 variable "variables" {
   type        = map(string)
   description = "The variables document of the bootstrap module (contract C5). This module reads SOVEREIGN_CONSUME, LOCAL_REGISTRY_HOST and REGISTRY_PROXY_PROJECTS_JSON of it, to build the node registry file while the region consumes its own registry."

@@ -11,6 +11,10 @@
 // it copies and verifies the closure in the region's registry and, only when
 // RELEASE_AUTO is true, then moves the channel tag. A refusal or a hold ends
 // the run with success; nothing is deleted, and no tag is moved back.
+//
+// In a region added after the hand-over that has a registry of its own the
+// origin is the writer region's registry, and a run first fills the own one
+// with the running release (fill.go).
 package releasesync
 
 import (
@@ -258,19 +262,20 @@ func outsideKubernetes(nodes []Node, rel *release.Release) (string, error) {
 // files.
 type wiring struct {
 	getenv          func(string) string
-	cluster         func() (Cluster, error)
+	cluster         func() (Region, error)
 	read            func(context.Context, []string, io.Writer) (*release.Release, error)
 	copy            func(context.Context, []string, io.Writer) ([]string, error)
 	tags            func(context.Context, []string, io.Writer) ([]string, error)
 	auth, chainFile string
+	writerAuth      string // the login of the writer region's registry, for a fill
 }
 
 // production is the wiring of the CronJob.
 var production = wiring{getenv: os.Getenv, cluster: regionCluster, read: closure.ReadRelease, copy: closure.Main,
-	tags: closure.ReleaseTags, auth: AuthFile, chainFile: ChainFile}
+	tags: closure.ReleaseTags, auth: AuthFile, chainFile: ChainFile, writerAuth: WriterAuthFile}
 
 // regionCluster is the API server of the Pod's own cluster.
-func regionCluster() (Cluster, error) {
+func regionCluster() (Region, error) {
 	a, err := inCluster()
 	if err != nil {
 		return nil, err
@@ -291,7 +296,7 @@ func (w wiring) main(ctx context.Context, args []string, stderr io.Writer) ([]st
 	if evidence, done, err := c.idle(); done {
 		return evidence, err
 	}
-	cl, done, err := w.closure(stderr)
+	cl, done, err := w.closure(ctx, stderr)
 	if err != nil {
 		return nil, err
 	}
@@ -300,12 +305,24 @@ func (w wiring) main(ctx context.Context, args []string, stderr io.Writer) ([]st
 	if err != nil {
 		return nil, err
 	}
-	return Run(ctx, c, cl, k, stderr)
+	var filled []string
+	if w.fills() {
+		if filled, err = fill(ctx, c, cl, k, stderr); err != nil {
+			return filled, err
+		}
+		c.Origin = w.getenv("LOCAL_REGISTRY_HOST") // of the writer region
+	}
+	evidence, err := Run(ctx, c, cl, k, stderr)
+	return append(filled, evidence...), err
 }
 
+// fills tells whether this region's registry is filled from the writer region's.
+func (w wiring) fills() bool { return w.getenv(fillKey) == "true" }
+
 // closure is the closure of this Sovereign's variables; done removes what it
-// keeps on disk.
-func (w wiring) closure(log io.Writer) (cl registryClosure, done func(), err error) {
+// keeps on disk. In a region whose registry is filled from the writer region's
+// it asks the cluster for the address of the region's own.
+func (w wiring) closure(ctx context.Context, log io.Writer) (cl registryClosure, done func(), err error) {
 	dir, err := os.MkdirTemp("", "release-sync-")
 	if err != nil {
 		return cl, nil, err
@@ -315,6 +332,23 @@ func (w wiring) closure(log io.Writer) (cl registryClosure, done func(), err err
 	if err != nil {
 		done()
 		return cl, nil, err
+	}
+	if w.fills() {
+		if flags.origin != nil {
+			done()
+			return cl, nil, fmt.Errorf("%s is true beside an ORIGIN_REGISTRY_HOST: the registry of a region is filled from one source", fillKey)
+		}
+		k, err := w.cluster()
+		if err != nil {
+			done()
+			return cl, nil, err
+		}
+		gateway, err := k.Gateway(ctx)
+		if err != nil {
+			done()
+			return cl, nil, err
+		}
+		flags = fillFlags(flags, w.getenv("LOCAL_REGISTRY_HOST"), w.getenv("REGISTRY_PATH_RELEASE"), w.auth, w.writerAuth, gateway)
 	}
 	return registryClosure{flags: flags, log: log, read: w.read, copy: w.copy, tags: w.tags}, done, nil
 }

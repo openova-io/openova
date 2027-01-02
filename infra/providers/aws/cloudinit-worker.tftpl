@@ -104,6 +104,29 @@ runcmd:
    [ $i = 10 ] && { echo "[registries] FATAL: not read"; touch ${state_dir}/registries-FAILED; exit 87; }
    sleep $((i*5))
  done
+%{ if consume_local ~}
+# An independent Sovereign's node asks its own registry alone, with the
+# login of its registry file, for the k3s script and the k3s program, and
+# waits for it: no other address is ever asked. Where the cloud gives the
+# registry's private address too (a), the tries take the name's public and
+# that address in turn, and the one that answers stays in /etc/hosts.
+# TestOwnFetchIsOne holds every copy equal.
+# No host stands here: a registry's name may hold the product's, which user
+# data may not. It is read from the registry file.
+- |
+ h=$(sed -n 's/.*"configs":{"\([^"]*\)".*/\1/p' /etc/rancher/k3s/registries.yaml) a= r=${registry_path_node_artifacts} t=${replace(k3s_version, "+", "-")}
+ g() { sed -n 's/.*"password":"\([^"]*\)","username":"\([^"]*\)".*/user = "\2:\1"/p' /etc/rancher/k3s/registries.yaml|curl -fsSLK- --connect-timeout 10 -m 600 "$@"; }
+ f() {
+  d=$(g -H 'Accept: application/vnd.oci.image.manifest.v1+json' https://$h/v2/$r/$1/manifests/$t|grep -o 'sha256:[0-9a-f]*'|tail -c65)
+  [ "$d" ]&&g -o $2.new https://$h/v2/$r/$1/blobs/sha256:$d&&echo "$d  $2.new"|sha256sum -c&&mv $2.new $2
+ }
+ until f k3s /usr/local/bin/k3s; do
+  echo "own registry $h does not give k3s $t, next try in 15s"
+  if [ "$a" ]; then grep -q " $h$" /etc/hosts&&sed -i "/ $h$/d" /etc/hosts||echo "$a $h">>/etc/hosts; fi
+  sleep 15
+ done
+ chmod 755 /usr/local/bin/k3s
+%{ else ~}
 - |
  cd /tmp
  u=${k3s_release_url}
@@ -115,6 +138,7 @@ runcmd:
  done
  install k3s /usr/local/bin
  rm k3s
+%{ endif ~}
 - sysctl --system
 - systemctl enable --now k3s-agent.service
 - touch ${state_dir}/cloud-init-complete

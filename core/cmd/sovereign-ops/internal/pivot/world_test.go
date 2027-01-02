@@ -72,6 +72,20 @@ func custodyTfvars() []byte {
 	return b
 }
 
+// pullFix is the login the Sovereign made for its own registry.
+var pullFix = pullLogin{"robot$t42-pull", "own-pull-fixture-0009"}
+
+// registryLogin mounts the login l of the own registry as file.
+func (w *world) registryLogin(file string, l pullLogin) {
+	w.t.Helper()
+	b, err := json.Marshal(map[string]interface{}{"auths": map[string]interface{}{
+		"ghcr.io":               map[string]string{"username": "parent", "password": "parent-pull-fixture"},
+		"registry.example.test": map[string]string{"auth": base64.StdEncoding.EncodeToString([]byte(l.user + ":" + l.password))}}})
+	must(w.t, err)
+	must(w.t, os.WriteFile(file, b, 0o600))
+	w.cfg.registryLogin = file
+}
+
 // memStore is the store of a peer region.
 type memStore map[string]map[string]interface{}
 
@@ -234,6 +248,7 @@ func newWorld(t *testing.T, provider, mode string) *world {
 		baoAddr: "http://openbao.openbao.svc.cluster.local:8200", bootstrapCreds: folder("boot", bootKey),
 		bucketCreds: folder("bucket", bucketKey), anyDisk: true, repo: "openova/sovereign-regions",
 		gitURL: "http://gitea-http.gitea.svc.cluster.local:3000"}
+	w.registryLogin(filepath.Join(dir, "registry-login.json"), pullFix)
 	w.cms = map[string]map[string]string{
 		"catalyst/self-sovereign-cutover-status": {"step.03-harbor-prewarm": "done"},
 		"flux-system/sovereign-variables": {"PROVIDER": provider, "SOVEREIGN_DEPLOYMENT_ID": deployment, "SOVEREIGN_FQDN": "t42.omani.works",
@@ -380,7 +395,7 @@ var secretForms = sync.OnceValue(func() map[string]string {
 })
 
 func fixtureSecrets() []string {
-	out := []string{baoTokenFix, dynadotFix, seedFix, giteaFix, peerFix}
+	out := []string{baoTokenFix, dynadotFix, seedFix, giteaFix, peerFix, pullFix.password}
 	for _, m := range []map[string]string{bootKey, ownKeyFix, bucketKey, awsKeyFix, awsOwnFix} {
 		for k, v := range m {
 			if k != "project_id" {

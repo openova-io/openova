@@ -1,7 +1,8 @@
 // Package releaselogin is the subcommand release-login (SOV-520). It keeps
 // the login that the CronJob release-sync of a region uses to copy a release
 // into the region's registry: a system robot of the region's Harbor that may
-// push and pull the release project and nothing else, and the docker
+// push and pull the release project and nothing else (in a region added after
+// the hand-over every project, since release-sync fills that registry), and the docker
 // config.json of that robot at one entry of the region's OpenBao, the file
 // the CronJob's SecretProviderClass mounts. bp-harbor runs it as the Job
 // release-sync-login; the Job logs in to OpenBao as the producer
@@ -86,7 +87,7 @@ type Config struct {
 
 // ConfigFrom reads the configuration: every variable is required, the path
 // is a path below the mount mounted and the permissions are push and pull on
-// one named project.
+// one named project or on every project (*).
 func ConfigFrom(getenv func(string) string) (Config, error) {
 	v := map[string]string{}
 	var missing []string
@@ -115,11 +116,12 @@ func ConfigFrom(getenv func(string) string) (Config, error) {
 	return c, nil
 }
 
-// releaseOnly refuses any permissions but push and pull on one named project.
+// releaseOnly refuses any permissions but push and pull on one named project or
+// on every project (*).
 func releaseOnly(p []Permission) error {
-	if len(p) != 1 || p[0].Kind != "project" || p[0].Namespace == "" || p[0].Namespace == "*" ||
+	if len(p) != 1 || p[0].Kind != "project" || p[0].Namespace == "" ||
 		!reflect.DeepEqual(norm(p)[0].Access, pushPull) {
-		return errors.New("ROBOT_PERMISSIONS must be one permission of kind project on one named project with the access repository push and repository pull, and nothing else")
+		return errors.New("ROBOT_PERMISSIONS must be one permission of kind project on one named project, or on *, with the access repository push and repository pull, and nothing else")
 	}
 	return nil
 }
@@ -269,8 +271,12 @@ func Ensure(ctx context.Context, c Config, client *http.Client, jwt, admin strin
 
 // held is the evidence of the robot name whose login is at entry version v.
 func (r *run) held(name string, v int) string {
-	return fmt.Sprintf("the robot %s may push and pull the project %s of %s; its login is at mounted/%s, version %d",
-		name, r.c.Permissions[0].Namespace, r.c.Host, r.c.BaoPath, v)
+	what := "the project " + r.c.Permissions[0].Namespace
+	if r.c.Permissions[0].Namespace == "*" {
+		what = "every project"
+	}
+	return fmt.Sprintf("the robot %s may push and pull %s of %s; its login is at mounted/%s, version %d",
+		name, what, r.c.Host, r.c.BaoPath, v)
 }
 
 // login logs in to OpenBao with the service account token jwt.

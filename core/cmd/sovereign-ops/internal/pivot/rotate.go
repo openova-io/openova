@@ -391,7 +391,7 @@ func rotate(ctx context.Context, cfg config, d deps, o rotateOpts) (evidence []s
 	if o.first {
 		// Of its own: a correction that fails stops no replacement of the key,
 		// and the run reports both.
-		said, failed := p.correctConsume(ctx)
+		said, failed := p.correctInputs(ctx, o)
 		defer func() {
 			if said != "" {
 				evidence = append([]string{said}, evidence...)

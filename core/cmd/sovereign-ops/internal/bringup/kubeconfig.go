@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -143,24 +145,46 @@ func FromKubeconfig(b []byte) (*HTTP, error) {
 
 var regionKey = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
+// ErrNoKubeconfig is a peer region whose kubeconfig this region does not hold.
+var ErrNoKubeconfig = errors.New("the region's kubeconfig is not here")
+
+// Unreached is the error of a read that reached some regions: why it did not
+// reach the others, by region.
+type Unreached map[string]error
+
+func (u Unreached) Error() string {
+	var says []string
+	for _, id := range slices.Sorted(maps.Keys(u)) {
+		says = append(says, u[id].Error())
+	}
+	return strings.Join(says, "; ")
+}
+
+// noKubeconfig is ErrNoKubeconfig with its region and folder.
+type noKubeconfig string
+
+func (e noKubeconfig) Error() string        { return string(e) }
+func (e noKubeconfig) Is(target error) bool { return target == ErrNoKubeconfig }
+
 // Peers reads the kubeconfig of every peer region from dir, a file
 // <regionKey>.yaml each, as the Secret of the peer regions' kubeconfigs names
 // them, and reaches each peer of peers, a canonical id, with it. A peer with no
 // file is an error: the bring-up drivers of a region the step cannot reach
-// would keep the old key.
+// would keep the old key. Beside an error of type Unreached stand the peers it
+// did reach, for a caller whose regions do not wait for each other.
 func Peers(dir string, peers []string) (map[string]*HTTP, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
 	if err != nil {
 		return nil, err
 	}
-	reg, file := regions.New(peers...), map[string]string{}
+	reg, file, missed := regions.New(peers...), map[string]string{}, Unreached{}
 	for _, p := range files {
 		id, err := reg.Canonical(strings.TrimSuffix(filepath.Base(p), ".yaml"))
 		if err != nil {
 			continue // the file of a region the caller does not ask for
 		}
 		if file[id] != "" {
-			return nil, fmt.Errorf("%s holds two kubeconfigs of region %s", dir, id)
+			missed[id] = fmt.Errorf("%s holds two kubeconfigs of region %s", dir, id)
 		}
 		file[id] = p
 	}
@@ -169,18 +193,27 @@ func Peers(dir string, peers []string) (map[string]*HTTP, error) {
 		if !regionKey.MatchString(id) {
 			return nil, fmt.Errorf("the region %q is not the name of a region", id)
 		}
+		if missed[id] != nil {
+			continue
+		}
 		if file[id] == "" {
-			return nil, fmt.Errorf("the kubeconfig of region %s is not in %s, which holds %d kubeconfigs", id, dir, len(files))
+			missed[id] = noKubeconfig(fmt.Sprintf("the kubeconfig of region %s is not in %s, which holds %d kubeconfigs", id, dir, len(files)))
+			continue
 		}
 		b, err := os.ReadFile(file[id]) // #nosec G304 -- a key of the mounted kubeconfig Secret, named by a checked region key
 		if err != nil {
-			return nil, fmt.Errorf("the kubeconfig of region %s cannot be read from %s: %w", id, dir, err)
+			missed[id] = fmt.Errorf("the kubeconfig of region %s cannot be read from %s: %w", id, dir, err)
+			continue
 		}
 		h, err := FromKubeconfig(b)
 		if err != nil {
-			return nil, fmt.Errorf("region %s: %w", id, err)
+			missed[id] = fmt.Errorf("region %s: %w", id, err)
+			continue
 		}
 		out[id] = h
+	}
+	if len(missed) > 0 {
+		return out, missed
 	}
 	return out, nil
 }
