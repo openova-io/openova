@@ -34,20 +34,18 @@ import (
 // noClients are the files that look like a client of the platform's bus and do not
 // sign in, each as "path: kind".
 var noClients = map[string]string{
-	"core/cmd/projector/internal/nats/consumer.go: Go":                                        "no installation runs the projector; it reads streams that the platform's bus does not hold",
-	"core/services/shared/events/bridge.go: tool":                                             "the words of an error",
-	"platform/nats-jetstream/chart/templates/product-server.yaml: Pod":                        "the server of a product's own bus, not a client",
-	"platform/nats-jetstream/chart/tests/function-test-render.sh: tool":                       "a stand-in of the tool, without a server",
-	"platform/nats-jetstream/chart/values.yaml: tool":                                         "the image of the toolbox, which holds no command",
-	"platform/secrets-lib/chart/templates/_bus-accounts.tpl: tool":                            "the list of the accounts, with the toolbox's service account",
-	"products/catalyst/bootstrap/api/internal/handler/testdata/hw173_3986/nodes-a.json: tool": "the images of a recorded node",
-	"products/catalyst/bootstrap/api/internal/handler/testdata/hw173_3986/nodes-b.json: tool": "the images of a recorded node",
-	"products/catalyst/bootstrap/api/internal/natstest/stream.go: Go":                         "a server that the tests start themselves",
-	"products/catalyst/chart/templates/api-deployment-kustomize.yaml: Pod":                    "the parent's own API, which has no account: a bus with accounts refuses it, and it then runs without its audit events",
-	"products/catalyst/chart/templates/services/projector/deployment.yaml: Pod":               "no installation runs the projector",
-	"products/iogrid/README.md: forward":                                                      "the product's own event server, with the login of that server",
-	"products/iogrid/README.md: tool":                                                         "the product's own event server, with the login of that server",
-	"tests/acceptance/sovereign/internal/suite/check_observability_test.go: tool":             "the answers of a toolbox that the test plays itself",
+	"core/cmd/projector/internal/nats/consumer.go: Go":                            "no installation runs the projector; it reads streams that the platform's bus does not hold",
+	"core/services/shared/events/bridge.go: tool":                                 "the words of an error",
+	"platform/nats-jetstream/chart/templates/product-server.yaml: Pod":            "the server of a product's own bus, not a client",
+	"platform/nats-jetstream/chart/tests/function-test-render.sh: tool":           "a stand-in of the tool, without a server",
+	"platform/nats-jetstream/chart/values.yaml: tool":                             "the image of the toolbox, which holds no command",
+	"platform/secrets-lib/chart/templates/_bus-accounts.tpl: tool":                "the list of the accounts, with the toolbox's service account",
+	"products/catalyst/bootstrap/api/internal/natstest/stream.go: Go":             "a server that the tests start themselves",
+	"products/catalyst/chart/templates/api-deployment-kustomize.yaml: Pod":        "the parent's own API, which has no account: a bus with accounts refuses it, and it then runs without its audit events",
+	"products/catalyst/chart/templates/services/projector/deployment.yaml: Pod":   "no installation runs the projector",
+	"products/iogrid/README.md: forward":                                          "the product's own event server, with the login of that server",
+	"products/iogrid/README.md: tool":                                             "the product's own event server, with the login of that server",
+	"tests/acceptance/sovereign/internal/suite/check_observability_test.go: tool": "the answers of a toolbox that the test plays itself",
 }
 
 const (
@@ -112,8 +110,12 @@ func said(name, text string) string {
 	return longLine.ReplaceAllString(strings.Join(kept, "\n"), " ")
 }
 
-// record says whether a file under docs/ is a text or a table for people: nothing runs it.
+// record says whether nothing runs a file: a text or a table for people under docs/,
+// or the recorded answers (JSON) that a Go test reads from its testdata.
 func record(p string) bool {
+	if path.Ext(p) == ".json" && strings.Contains(p, "/testdata/") {
+		return true
+	}
 	if !strings.HasPrefix(p, "docs/") {
 		return false
 	}

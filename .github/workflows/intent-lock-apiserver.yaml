@@ -54,6 +54,7 @@ on:
       - 'core/controllers/organization/internal/controller/agent_snapshots.go'
       - 'core/cmd/sovereign-ops/internal/firstboot/derive.go'
       - 'docs/contracts/C3-bus-accounts.yaml'
+      - 'scripts/netpol-render-inputs.json'
       - 'tests/hermetic/handover/fixtures/kit/kustomization.yaml'
       - 'docs/RUNBOOKS.md'
       - 'CLAUDE.md'
