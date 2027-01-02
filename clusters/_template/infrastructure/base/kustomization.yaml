@@ -50,6 +50,9 @@ kind: Kustomization
 #                              the Job of CLOUD_CREDENTIAL_ROTATION_NONCE and the
 #                              read of the base inputs in catalyst-infra; this
 #                              layer is the primary region's only.
+# SOV-693 adds the watch of the Sovereign's clouds:
+#   - cloud-watch            — the CronJob that plans every cloud and changes
+#                              nothing, the record it writes, and its rights.
 # These are applied together: a missing kind (External Secrets or the
 # namespaced kinds not yet served) or the namespace catalyst-infra (kit slot 64)
 # not yet there holds this layer until the next retry, as the provider's own
@@ -61,3 +64,4 @@ resources:
   - state-canary.yaml
   - sovereign-base-secret-inputs.yaml
   - credential-rotation.yaml
+  - cloud-watch.yaml

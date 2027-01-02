@@ -2502,6 +2502,76 @@ The service never guesses. Where it has a connection to the new database, it doe
 | `the tables are not there` | the marker is there and the records are not. Restore the database; never delete the marker to get the service up, because the documents are an old state from the move on |
 | `is configured in part only` | the environment of the Deployment is not as the chart renders it: reconcile the release |
 
+### 2.51 A cloud differs from what the Sovereign declares
+
+After the cutover the Sovereign plans each of its clouds by itself, every three hours, on that cloud's own state with the key in use (CronJob `catalyst/cloud-watch`, command `sovereign-ops watch-clouds`). It applies nothing and writes no state. The console shows what it found under Settings, Cloud credentials, "Changes at your clouds", to a session of tier owner. The same record is the ConfigMap `catalyst/cloud-watch`, one key for each cloud: `first`, then the name of each further cloud group.
+
+```
+kubectl -n catalyst get configmap cloud-watch -o json | jq -r '.data[]' | jq .
+```
+
+**`CloudDiffers`: something differs from what the Sovereign declares, or changed at the cloud since the first look.** `changes` names each resource and what an apply would do to it, `changed in place` included. `changed at the cloud since the last apply: ingress` names the attributes that somebody changed there. With `left as it now is` in front an apply would not take it back: a port opened in a firewall is one, because the Sovereign declares nothing against it.
+
+**When the watch begins.** With the first plan that would change nothing (`watchedSince`). Without it the watch has not begun: something declared is not applied, and no owner accepted that it waits (step 5). What already stood otherwise at the cloud is taken from the very first plan, also from one that holds such a change, and listed once: `begins[].stood` names the resources and their attributes, and the console shows them as "Already changed at the cloud at the first look". Compare each firewall and route table it names with the cloud itself once: the list shows the same names with and without a port that was open before. Some entries are the Sovereign's own: a firewall whose rules were made after it, a route table whose routes were. After that only what is new or other is a difference. The record holds a print of each value, never the value.
+
+**An apply does not end a difference.** An apply takes a change made by hand into the state: the port stays open and no plan lists it again. So the watch keeps it. It reads `left as it now is, and an apply took the change at the cloud into the state: ingress`, and `CloudDiffers` stays on until an owner accepts it (step 5), also when somebody has closed the port since. This is a latched alarm with an acknowledgement: the cloud alone cannot end it. An attribute that the apply itself put back is not kept. The watch of what comes later begins again with the new state.
+
+**Before a planned change of a cloud** (a release that changes its module, a new input) plan it at once (step 4) and read the answer. A change that somebody made after the last look and that the apply takes into the state is otherwise named nowhere.
+
+1. Compare `revision` with the release that runs. After a release that changes the module of a cloud, the resources that the release changes show here until the change is applied, or until an owner accepts that it waits (step 5). Anything else was done beside the Sovereign.
+2. Find in the cloud's own audit log who changed the named resource, and when.
+3. Take the change back at the cloud, or declare it. For the first cloud a declared change is applied as a planned change of the base, and the apply ends the difference. A further cloud has no Workspace, so nothing applies a change there: take back at the cloud what was done by hand, and accept with step 5 what a release declares. A change made by hand that may stay is accepted with step 5 too.
+4. **Plan at once.** The cloud is planned again within an hour and a half. To plan it now, set `checkedAt` back and start a run. Everything else in the entry stays, so a port that is still open is still named:
+   ```
+   CLOUD=first
+   kubectl -n catalyst get configmap cloud-watch -o json | jq --arg c "$CLOUD" '{data: {($c): (.data[$c] | fromjson | .checkedAt = "2000-01-01T00:00:00Z" | tojson)}}' > entry.json
+   kubectl -n catalyst patch configmap cloud-watch --type merge --patch-file entry.json
+   JOB=cloud-watch-$(date +%s)
+   kubectl -n catalyst create job --from=cronjob/cloud-watch "$JOB"
+   kubectl -n catalyst logs -f --pod-running-timeout=5m "job/$JOB"
+   kubectl -n catalyst delete job "$JOB"
+   ```
+   Each run has a name of its own, so a second one is never refused as already existing. Delete the Job after its end, as above.
+5. **Accept what the record names.** Only for changes that may stay as they are. Write the name of the owner who accepts them into the entry, and start a run as in step 4:
+   ```
+   kubectl -n catalyst get configmap cloud-watch -o json | jq --arg c "$CLOUD" --arg by "<name of the owner>" '{data: {($c): (.data[$c] | fromjson | .accept = {by: $by} | tojson)}}' > entry.json
+   kubectl -n catalyst patch configmap cloud-watch --type merge --patch-file entry.json
+   ```
+   The run moves these changes to `accepted`, with the name and the time; the last 20 acceptances stay there. Read `changes` in `entry.json` first: these are the ones it accepts, and nothing newer. Another value of the same attribute is a difference again. Without a name nothing is accepted.
+
+   **The name is typed text and no proof of who accepted.** Nothing checks it, and the platform switches on no audit log of the API server that would tell who wrote it. Who may accept is whoever may write this ConfigMap: with `kubectl`, every identity that may patch ConfigMaps in the namespace `catalyst`, so whoever holds the cluster's administrator login, and by their rights the service accounts of this watch and of the API. The console cannot: the object belongs to a Flux Kustomization, and the resource browser refuses to write it with `managed-by-git`, to an owner too. So write the real name, and keep the reason where you keep your own decisions.
+
+   A change that an apply would make is accepted as one that waits. `CloudDiffers` ends and the watch begins, but the change stays named: in `begins[].waits`, in the run's own line, and in the console as "Declared and not applied, accepted by an owner". It is a difference again when the apply would change something else, when the declaration went away and comes back, and after an apply of that state that left it. When `more` is set, `waiting` in the entry names all of these.
+
+Do not delete the entry of a cloud that is still in the list: that also deletes the begin and the differences, and an open port then reads as "no change".
+
+**`CloudNotKnown`: for four hours the Sovereign could not say whether that cloud differs.** `reason` says why: a key that the cloud refuses, a state that another program wrote during the plan, a state that the Sovereign has not taken over, or a last plan older than nine hours. For the last one read the last Job of the CronJob. `AccessDenied` with the name of a right means that the cloud key in use may not read one of the resources: give the key's identity that right at the cloud (`infra/providers/<cloud>/README.md` lists what it needs), and the next plan ends the state. On AWS `iam:ListAttachedUserPolicies` and `iam:ListUserPolicies` are two that a key made for an earlier release can lack. Not known never counts as no change.
+
+A cloud that leaves the Sovereign's list of clouds keeps its entry: `reason` and `leftAt` say since when nobody watches it, and `lastDifference` what was last seen there. If the list lost it by mistake, put it back; the next run plans it and begins a new watch. If the cloud was given up on purpose, delete its key of the record, and the alert ends: `kubectl -n catalyst patch configmap cloud-watch --type merge -p '{"data":{"<name of the cloud>":null}}'`.
+
+What the watch does not tell:
+
+- A resource the Sovereign did not create is not seen: a new machine, a new firewall, a new bucket beside its own.
+- Of a resource the Sovereign created, every attribute is compared that a module could set, also one that its module does not set or is told to ignore. An attribute that only the cloud sets (a time, a status, a counter) is not, because it moves by itself. Each provider's own schema says which is which; the few exceptions stand in `spec.watch` of `infra/providers/<cloud>/pack.yaml`.
+
+  | Changed by hand | AWS | Huawei Cloud | Hetzner |
+  |---|---|---|---|
+  | A rule added to a firewall of the Sovereign | seen | seen (exception) | seen |
+  | A route added to a network of the Sovereign | seen, but not one to a machine for a /24 of the pods' ranges: the cloud controller writes those | seen (exception) for the network's own table, not for a further route table | not seen |
+  | A policy attached to a role of the Sovereign | seen | the Sovereign creates no role | no roles |
+  | A policy attached to the user of the Sovereign's bucket key, or written into it | seen, once the two lists below are applied | no such user | no such user |
+  | A policy on a bucket of the Sovereign | seen | seen | seen |
+  | A machine stopped | seen (exception) | seen (exception) | seen (exception) |
+  | A tag or label | seen | seen | seen |
+  | A volume attached to a machine | not seen, the storage driver does it all the time | not seen | not seen |
+
+  The AWS column was tried with its real provider against a stand-in for the cloud, but for the bucket; the rest follows from the providers' schemas. Nodes that a node pool or an autoscaler made are not among these resources.
+- The policies of the bucket key's user on AWS are two resources of the module, `aws_iam_user_policy_attachments_exclusive.obj` and `aws_iam_user_policies_exclusive.obj`. An apply takes a policy that somebody added away again. A cloud that an earlier release made does not have them yet: both are named as `created` and the cloud differs, until an apply makes them (the first cloud) or an owner accepts that they wait (step 5; a further cloud has no other way). **Until they are applied a policy added to that user is not seen**, before the acceptance and after it: look at the user in the cloud's own console. **Look at the user BEFORE the first apply: it takes away whatever was added to that user and names none of it.** Before the hand-over an apply has to come first, because the take-over and the zero-change check refuse a plan that creates something. A second access key that somebody makes for that user is not seen on any installation.
+- The order of a list is not compared. A change that stood at the begin, is taken back and comes again with the same value is no difference.
+- After a release with another version of a provider an attribute may be read for the first time and show as a difference. Step 5 above accepts it.
+- The bootstrap unit of the first cloud is not planned here: its managed Workspace puts a change back by itself.
+- A change that is made and taken back between two plans is not seen. One that a plan saw stays in `lastDifference` after it is gone.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
