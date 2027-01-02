@@ -531,16 +531,12 @@ func TestWorkerCloudInit_SOV697_TheLoginIsOfTheRegistryAsked(t *testing.T) {
 	vars["SOVEREIGN_REGISTRY_PER_REGION"] = "false"
 	sov153NodeConfig(t, bin, cluster, values(sov153SlotValues(t, root, vars), "", both), worker("RegionPassword"), "chart-rendered")
 
-	// The release takes the login from the key its two writers write.
+	// The release takes the login from the key registry-login. Its two writers,
+	// the region's first boot and cloud-key-replacement, hold the same name in
+	// their own tests (the hetzner module's and package pivot's).
 	slot := regexp.MustCompile(`(?m)name: cloud-credentials\n\s+valuesKey: registry-login\n\s+targetPath: clusterAutoscalerHcloud\.workerRegistryLogin\n\s+optional: true$`)
-	for name, want := range map[string]*regexp.Regexp{
-		sov153Slot:                        slot,
-		"infra/providers/hetzner/main.tf": regexp.MustCompile(`registry-login: `),
-		"core/cmd/sovereign-ops/internal/pivot/consumeinput.go": regexp.MustCompile(`registryLoginKey = "registry-login"`),
-	} {
-		if !want.Match(sov153Read(t, root, name)) {
-			t.Errorf("%s does not match %s", name, want)
-		}
+	if !slot.Match(sov153Read(t, root, sov153Slot)) {
+		t.Errorf("%s does not match %s", sov153Slot, slot)
 	}
 }
 

@@ -231,7 +231,7 @@ func wantLoginInRegions(t *testing.T, w *world, l pullLogin) {
 	}
 	for name, u := range w.up {
 		d := u.data[bringUpSecret]
-		if d[registryLoginKey] != base64.StdEncoding.EncodeToString([]byte(l.user+":"+l.password)) || d["huawei-region"] != "r" || u.labels[bringup.WatchLabel] != bringup.WatchValue {
+		if d["registry-login"] != base64.StdEncoding.EncodeToString([]byte(l.user+":"+l.password)) || d["huawei-region"] != "r" || u.labels[bringup.WatchLabel] != bringup.WatchValue {
 			t.Errorf("region %s: the bootstrap Secret has the keys %v, or not the login of the base inputs", name, slices.Sorted(maps.Keys(d)))
 		}
 	}
