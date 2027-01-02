@@ -16,12 +16,12 @@ Written by work package INF-641. It adds to point 8 of [ADR-0019](0019-zones-are
 
 1. **One way per cluster, never per node.** The first boot of a given machine reads what its kernel has: WireGuard is taken when it is there, else IPsec, else none. It writes the choice into `/var/lib/catalyst/firstboot/node-encryption`, and the choice stays: a kernel update that brings WireGuard later does not change a running cluster. Every cloud's nodes keep WireGuard, and what is rendered for them does not change.
 2. **"No module" counts only when the tool answers.** The same question is asked for a module that every node needs. When that one is not known either, the answer is no answer and the check and the boot stop.
-3. **No machine joins in the clear.** A join is refused before anything on the machine is changed when the cluster does not encrypt (`ClusterNotEncrypted`), when its nodes do not all say the same way (`EncryptionNotUniform`), and when the kernel of the joining machine cannot do the cluster's way (`EncryptionNotSupported`). A joined machine is Ready only while it says that way too.
+3. **A machine joins only a cluster that encrypts.** A join is refused before anything on the machine is changed when the cluster does not encrypt (`ClusterNotEncrypted`), when its nodes do not all say the same way (`EncryptionNotUniform`), and when the kernel of the joining machine cannot do the cluster's way (`EncryptionNotSupported`). A joined machine is Ready only while it says that way too. After a join the first packets between Pods may still be readable, with both ways, until both agents know each other's key; only strict mode would close that.
 4. **A machine whose kernel has neither may run alone.** Its check says so with the act that repairs it, and `firstboot machine-encryption --turn-on` ends that state later.
 5. **The key of IPsec is made on the machine**, from the system's random source, in the form with a key of its own for each way between two nodes. It goes over the standard input into the Secret `cilium-ipsec-keys`, which the agents mount as a file. It is the one shared key of the cluster, and an entry of the Secret register says why it is not in the secret store: the agents start before the store exists.
 6. **The key is replaced by `firstboot machine-encryption --rotate-key`**, only when every machine has the present one. The agents keep the old key for five minutes beside the new one, so running traffic goes on. It is replaced after a machine has left the cluster, because that machine knew it.
 7. **IPsec is for one cluster alone.** The chart does not render IPsec with a cluster mesh: two regions would need one key that nothing carries between them. A Sovereign of two regions needs WireGuard on every node.
-8. **IPsec covers the traffic between Pods, not that of the nodes themselves.** Cilium has node encryption with WireGuard only, and the chart refuses values that say otherwise. What that leaves open is in `docs/SECURITY.md` section 2.1.
+8. **IPsec covers the traffic between Pods, not that of the nodes themselves.** Cilium has node encryption with WireGuard only, and the chart refuses values that say otherwise. So the network encrypts the traffic of Pods, not traffic from or to a node's own address. The table in `docs/SECURITY.md` section 2.1 names every workload this concerns. A second machine is not refused for it: WireGuard, too, leaves the control-plane node out of node encryption (ADR-0019 point 8).
 
 ## What was weighed
 
@@ -53,7 +53,7 @@ Written by work package INF-641. It adds to point 8 of [ADR-0019](0019-zones-are
 
 ## Consequences
 
-- The traffic between two machines of a cluster with IPsec that starts or ends at a node itself is not encrypted by the network. The API server, the kubelet and etcd have TLS of their own; a service of the host network without TLS has nothing.
+- The traffic between two machines of a cluster with IPsec that starts or ends at a node itself is not encrypted by the network. The API server, the kubelet and etcd have TLS of their own. What has none is in the table of `docs/SECURITY.md` section 2.1: health probes, metrics, name queries, plain HTTP at the gateway, and the client that shares images between nodes. That client stays off a joined machine only by the taint `machines.openova.io/joined`, which it does not tolerate; whoever changes either one puts image layers on the wire in the clear.
 - The network between the machines must let the IP protocol 50 (ESP) pass.
 - Whoever has root on one machine of such a cluster can read the shared key. With WireGuard each node has its own.
 - When a node leaves, the kernel entries of its tunnels stay on the others until the next key.

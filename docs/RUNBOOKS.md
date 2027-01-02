@@ -5392,6 +5392,14 @@ sovereign-ops firstboot machine-encryption --rotate-key  # IPsec only: the next 
   it makes a new one.
 - With IPsec the machines need the IP protocol 50 (ESP) between them. When only
   large or only no answers arrive between Pods of two machines, look there first.
+  A join does not show it: where ESP is blocked the machine still becomes Ready with
+  "encrypted with ipsec", while its Pods do not reach those of the other machines. Ask a
+  Pod on one machine from a Pod on the other, then look at the firewall between them.
+- **A kernel update that takes the modules away** leaves the Pods of that machine without
+  a network; they are cut off, not in the clear. `machine-encryption` still shows the old
+  way, because it reads what the network agent last said, and `--turn-on` says that
+  nothing was changed. Start the old kernel again, or install the package with the
+  modules for the new one and restart the machine.
 - A cluster with IPsec stays with it, also after a kernel update that brings
   WireGuard. It takes no second region.
 

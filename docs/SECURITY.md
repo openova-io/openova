@@ -256,7 +256,37 @@ every node, chosen once by the first boot ([ADR-0084](adr/0084-a-cluster-encrypt
 
 A machine whose kernel has neither may run alone. No machine joins a cluster that does not
 encrypt, or whose nodes do not all say the same way; `docs/RUNBOOKS.md` §2.44 has the reasons
-and §18.6 the commands. Do not put a service without TLS into the host network of such a cluster.
+and §18.6 the commands.
+
+**The first packets after a join.** An agent sends a packet unencrypted while it does not know
+the key of the other node. So the first packets between Pods may be readable for a short time
+after a machine has joined, until both agents know each other's key. This is so with both ways.
+Only Cilium's strict mode would close it, and it is not on.
+
+**What runs on the nodes' own addresses.** With IPsec the network encrypts none of this. The
+table has every workload of the kit that uses the host network on a given server, and K3s.
+"Crosses" means: from one machine to another one once a worker has joined. The list is read from
+the rendered charts of the kit; what it says about K3s and the health probes is how those
+products work, not a measurement.
+
+| Workload and port | Crosses? | Protected by |
+|---|---|---|
+| `cilium` 4244 (Hubble) | yes | TLS with client certificates |
+| `cilium`, health probes between the agents | yes | nothing; they carry no user data |
+| `cilium` 9965, `cilium-envoy` 9964, `cilium-operator` 9963 (metrics) | no: the kit's collector does not ask them | nothing, if somebody asks them from another machine |
+| `cilium-envoy` 443 and 8443 | yes | TLS |
+| `cilium-envoy` 80 and 8080 | yes | nothing: plain HTTP |
+| `cilium-envoy` to a Pod on another node | yes, user traffic | IPsec, by the source code of Cilium; not yet read on a wire |
+| `clustermesh-proxy` 12379 | no: a given server has no second region | its name query would be readable |
+| `dragonfly-client` 4000 and 4005 (pieces of images), and its calls to its manager and scheduler | no: it does not run on a joined machine | **nothing** |
+| `dnsdist` 53 | yes, name queries | nothing, as DNS is |
+| K3s 6443 and 10250, and its built-in registry | yes | TLS of K3s |
+| K3s 2379 and 2380 (etcd) | no: one server | TLS of K3s |
+
+`dragonfly-client`, which shares images between nodes, stays off a joined machine for one reason:
+that machine has the taint `machines.openova.io/joined` and the client does not tolerate it.
+Whoever takes the taint away or gives the client the toleration puts image layers on the wire in
+the clear. With WireGuard too the control-plane node is left out of node encryption (see above).
 
 ### Why this configuration is sufficient today
 
