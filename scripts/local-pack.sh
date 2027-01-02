@@ -174,7 +174,9 @@
 #            chart plan of up and, for the charts of the tree, the last verdicts and the
 #            HelmRelease and HelmChart they were read from (with the error of a failed read), and
 #            the catalyst-api image of up: api-image.txt, the build log and, per region, its last
-#            verdict and the Deployment and pods it was read from.
+#            verdict and the Deployment and pods it was read from. Of restart it copies every file
+#            restart-*: when the region did not come back, restart-databases.txt says why each
+#            database cluster that is not whole is not.
 #            The kubeconfigs, the session and the module inputs are not copied there.
 # down       Stops the port forward, then removes what up started: tofu destroy of the machines,
 #            docker volume rm of each volume of the pack (each within VOLUME_LIMIT seconds; the

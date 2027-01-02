@@ -46,6 +46,11 @@
 // pods after the restart as before, by the same rule of ready: a pod that never
 // comes back fails there, whatever its count.
 //
+// When the region does not come back, or is judged to have failed, it writes to
+// restart-databases.txt why each database cluster with fewer ready pods is not
+// whole (see databases): the Cluster's status, the description and the last log
+// lines of each instance that is not ready, and the events of its namespace.
+//
 // Exit codes: 0 pass, 1 a refusal or a failure, 2 usage.
 package main
 
@@ -464,6 +469,7 @@ func (t *tool) restart(ctx context.Context, c config) error {
 		return nil
 	}); err != nil {
 		say(w, "not back after %s:\n  %s\nRESULT FAIL\n", secs(t.lim.node), strings.Join(left, "\n  "))
+		t.databases(ctx, c.dir, p.kc, p.node, since, want)
 		return fmt.Errorf("region %s did not come back within %s of the restart of %s", c.regionA, secs(t.lim.node), p.node)
 	}
 	say(w, "back after %s: node %s reported Ready, every HelmRelease is Ready, %d owners run their ready pods again\n",
@@ -491,6 +497,7 @@ func (t *tool) restart(ctx context.Context, c config) error {
 	}
 	if !pass {
 		say(w, "RESULT FAIL\n")
+		t.databases(ctx, c.dir, p.kc, p.node, since, want)
 		return fmt.Errorf("the pods of region %s crash, restart or are fewer after the restart of %s", c.regionA, p.node)
 	}
 	say(w, "RESULT PASS\n")

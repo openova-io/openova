@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -308,7 +309,8 @@ func spModule(t *testing.T, pack string) string {
 
 // A pack names all three switches or none, with the names the kit has, and its
 // kit installs the store. An overlay sets none: whether the store is the kit's
-// own is known only when the module runs.
+// own is known only when the module runs. The one exception is a pack without
+// any store, see TestStorePurposes_APackWithoutAStoreArchivesNothing.
 func TestStorePurposes_ThePackSwitchesWithTheStoreInItsKit(t *testing.T) {
 	tree := ppRead(t)
 	want := map[string]string{
@@ -323,7 +325,8 @@ func TestStorePurposes_ThePackSwitchesWithTheStoreInItsKit(t *testing.T) {
 	for _, pack := range stPacks(tree) {
 		got, code, data := map[string]string{}, spModule(t, pack), porRead(t, pack).data
 		for key := range want {
-			if v, set := data[key]; set {
+			noArchive := key == "OBJECT_STORAGE_PURPOSES_MAP" && spNoStore(tree, pack) && data[key] == spNoArchive
+			if v, set := data[key]; set && !noArchive {
 				t.Errorf("%s: the overlay sets %s to %q", pack, key, v)
 			}
 			if m := regexp.MustCompile(key + `\s*=\s*"([^"]*)"`).FindStringSubmatch(code); m != nil {
@@ -345,6 +348,79 @@ func TestStorePurposes_ThePackSwitchesWithTheStoreInItsKit(t *testing.T) {
 	}
 	if !reflect.DeepEqual(switched, []string{"given-server"}) {
 		t.Errorf("the packs %v switch to the kit's own store, want given-server alone", switched)
+	}
+}
+
+// spNoArchive is the ConfigMap that gives the databases of a pack no bucket.
+const spNoArchive = "no-database-archive"
+
+// spNoStore reports that the reduced kit of pack leaves slot 18 out.
+func spNoStore(tree fstest.MapFS, pack string) bool {
+	kit, own := tree[ppProviders+"/"+pack+"/kit/kustomization.yaml"]
+	return own && !strings.Contains(string(kit.Data), "18-seaweedfs.yaml")
+}
+
+// A pack that names the kit's own store as its object store and leaves that
+// store out of its kit has nowhere to upload to. None of its databases may
+// archive: an instance that was the primary uploads its log before it follows
+// the new one, and would never get ready again after a switchover.
+func TestStorePurposes_APackWithoutAStoreArchivesNothing(t *testing.T) {
+	tree := ppRead(t)
+	judged := 0
+	for _, pack := range stPacks(tree) {
+		if !spNoStore(tree, pack) || !strings.Contains(spModule(t, pack), ".seaweedfs.svc") {
+			continue
+		}
+		dir := ppProviders + "/" + pack + "/kit"
+		files, _, err := ppList(tree, dir)
+		if err != nil {
+			t.Fatalf("%s: %v", pack, err)
+		}
+		// What the last entry of a path reads wins: the map when it has the key.
+		chosen, held := porRead(t, pack).data["OBJECT_STORAGE_PURPOSES_MAP"], map[string]map[string]any{}
+		var releases []map[string]any
+		for _, file := range files {
+			docs, err := ppReadDocs(tree, path.Join(dir, file))
+			if err != nil {
+				t.Fatalf("%s: %v", file, err)
+			}
+			for _, d := range docs {
+				switch d["kind"] {
+				case "HelmRelease":
+					releases = append(releases, d)
+				case "ConfigMap":
+					data, _ := d["data"].(map[string]any)
+					held[stID(d)] = data
+				}
+			}
+		}
+		for _, d := range releases {
+			bucket := map[string]string{}
+			for _, e := range spEntries(d) {
+				target, key := fmt.Sprint(e["targetPath"]), fmt.Sprint(e["valuesKey"])
+				if !strings.HasSuffix(target, ".objectStore.bucket") {
+					continue
+				}
+				switch e["name"] {
+				case "object-storage":
+					bucket[target] = "the bucket of Secret object-storage"
+				case spMapName:
+					if v, ok := held["ConfigMap flux-system/"+chosen][key]; ok {
+						bucket[target] = fmt.Sprint(v)
+					}
+				}
+			}
+			for target, b := range bucket {
+				judged++
+				if b != "" {
+					t.Errorf("%s: %s gives its database an archive in %s (%s), and the pack runs no object store",
+						pack, ppGet(d, "metadata", "name"), b, target)
+				}
+			}
+		}
+	}
+	if judged < 3 {
+		t.Errorf("%d databases judged: the reader is broken", judged)
 	}
 }
 

@@ -30,5 +30,6 @@ resources:
   - ../../../bootstrap-kit/27a-kyverno-policies.yaml
   - ../../../bootstrap-kit/60-bp-vcluster-helmrepo.yaml
   - local-path.yaml
+  - no-database-archive.yaml
   - no-plane-isolation.yaml
   - policy-values.yaml

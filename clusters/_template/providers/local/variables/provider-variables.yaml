@@ -29,3 +29,6 @@ data:
   NATS_CLUSTER_ENABLED: "false"
   NATS_CPU_REQUEST: "20m"
   NACK_CPU_REQUEST: "10m"
+  # The pack has no object store (slot 18 is left out), so no database archives:
+  # this map gives their slots no bucket (../kit/no-database-archive.yaml).
+  OBJECT_STORAGE_PURPOSES_MAP: "no-database-archive"

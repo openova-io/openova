@@ -1,0 +1,21 @@
+# No database of the local provider pack writes an archive, because the pack has no object
+# store: the reduced kit leaves out slot 18 (infra/providers/local/kit-exclude.txt), and the
+# address in Secret object-storage is the one that slot would serve. An archive that no upload
+# can reach does harm: an instance that was the primary until a switchover uploads its
+# write-ahead log before it follows the new primary, so it never gets ready again
+# (docs/RUNBOOKS.md, "A database does not archive"). On the pack that is a worker restart
+# with the primary of a two-instance database on it.
+#
+# Every slot with a database reads its bucket from this ConfigMap as its last valuesFrom entry
+# (the kit key OBJECT_STORAGE_PURPOSES_MAP, set in ../variables/provider-variables.yaml), and a
+# chart that is given no bucket renders no archive and no scheduled backup. The Secret of the
+# purpose is not named here: without a bucket nothing reads it. When the pack gets slot 18,
+# this file and the key go. scripts/generators/local-kit.py lists this file in
+# kustomization.yaml; tests/e2e/bootstrap-kit/store_login_test.go holds the three together.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: no-database-archive
+  namespace: flux-system
+data:
+  DATABASE_ARCHIVES_BUCKET: ""
