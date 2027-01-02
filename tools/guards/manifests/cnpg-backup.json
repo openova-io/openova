@@ -1,5 +1,5 @@
 {
-  "holds": "Every CloudNativePG Cluster of the kit render archives with the checksum settings and a pinned image, and waits for a login that reaches its namespace (of the QA test pair the settings and the image)",
+  "holds": "Every CloudNativePG Cluster of the kit render archives with the checksum settings and a pinned image, and waits for a login that reaches its namespace (of the QA test pair the settings and the image); both halves of every two-region pair are in that render",
   "steps": [
     {
       "name": "Every CloudNativePG Cluster of the kit render archives with the checksum settings and a pinned image, and waits for a login that reaches its namespace (of the QA test pair the settings and the image)",

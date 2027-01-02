@@ -1,95 +1,166 @@
 package bootstrapkit
 
 import (
+	"encoding/json"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
-	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/kustomize/api/types"
+)
+
+const (
+	eskRelease = "bp-system-upgrade-controller"
+	eskValues  = "values/provider-values-" + eskRelease + ".yaml"
 )
 
 // A control-plane node uploads its etcd snapshots with the key pair that first boot
-// gave it. Where that pair is a credential of the cloud, a new cloud key must reach every
-// node (ADR-0060, decision 3), so the pack switches the Plan etcd-snapshot-key on; where
-// the pair is one of the pack's own, nothing ever replaces it with the cloud key, and the
-// Plan stays off. sovereign-ops reads the same two lines of main.tf.
-func TestEtcdSnapshotKeyPlanFollowsThePacksStorageKey(t *testing.T) {
-	root, tree := repoRoot(t), ppRead(t)
-	storage := regexp.MustCompile(`(?m)^\s*object_storage_(?:access|secret)_key\s*=\s*var\.([a-z0-9_]+)\s*$`)
-	packs, err := filepath.Glob(filepath.Join(root, "infra", "providers", "*", "profile.yaml"))
-	if err != nil || len(packs) == 0 {
-		t.Fatalf("no provider packs: %v", err)
-	}
-	switched := 0
-	for _, profile := range packs {
-		dir := filepath.Dir(profile)
-		pack := filepath.Base(dir)
-		var p struct {
-			Spec struct {
-				Credentials struct {
-					Fields []struct {
-						Key string `yaml:"key"`
-					} `yaml:"fields"`
-				} `yaml:"credentials"`
-			} `yaml:"spec"`
-		}
-		raw, err := os.ReadFile(filepath.Clean(profile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := yaml.Unmarshal(raw, &p); err != nil {
-			t.Fatalf("%s: %v", profile, err)
-		}
-		tf, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "main.tf")))
-		if err != nil {
-			t.Fatal(err)
-		}
-		cloudKey := false
-		for _, m := range storage.FindAllStringSubmatch(string(tf), -1) {
-			for _, f := range p.Spec.Credentials.Fields {
-				cloudKey = cloudKey || slices.Contains([]string{m[1], strings.TrimPrefix(m[1], pack+"_")}, f.Key)
-			}
-		}
-
-		enabled := false
-		doc := ppProviders + "/" + pack + "/values/provider-values-bp-system-upgrade-controller.yaml"
-		if f, ok := tree[doc]; ok {
-			var cm struct {
-				Data map[string]string `yaml:"data"`
-			}
-			var values struct {
-				Key struct {
-					Enabled bool `yaml:"enabled"`
-				} `yaml:"etcdSnapshotKey"`
-			}
-			if err := yaml.Unmarshal(f.Data, &cm); err != nil {
-				t.Fatalf("%s: %v", doc, err)
-			}
-			if err := yaml.Unmarshal([]byte(cm.Data["values.yaml"]), &values); err != nil {
-				t.Fatalf("%s: %v", doc, err)
-			}
-			enabled = values.Key.Enabled
-		}
-		if enabled != cloudKey {
-			t.Errorf("pack %s: the etcd snapshots sign with a credential of the cloud: %v, and %s switches the Plan etcd-snapshot-key on: %v", pack, cloudKey, doc, enabled)
-		}
-		if enabled {
-			switched++
-		}
-	}
-	if switched == 0 {
-		t.Error("no pack switches the Plan on: this test read nothing")
-	}
-
-	// The slot's own values win over the pack's document, so it must not hold the switch.
-	slot, err := os.ReadFile(filepath.Clean(filepath.Join(root, "clusters", "_template", "bootstrap-kit", "04a-bp-system-upgrade-controller.yaml")))
+// gave it, and K3s keeps that pair in a file of the node. Whether the pair is a
+// credential of the cloud or one that the pack made for the object storage, a new one
+// must reach every node before the old one ends (ADR-0060, decision 3). So each pack
+// whose main.tf gives first boot such a pair, and whose kit installs the upgrade
+// controller, renders the Plan etcd-snapshot-key through its values document, and
+// renders none without it.
+func TestEtcdSnapshotKeyPlanOnEveryPackWithAStorageKey(t *testing.T) {
+	root, tree, helmBin := repoRoot(t), ppRead(t), sdHelm(t)
+	_, components := ppPackSpec(t)
+	accessKey := regexp.MustCompile(`(?m)^\s*object_storage_access_key\s*=\s*\S`)
+	secretKey := regexp.MustCompile(`(?m)^\s*object_storage_secret_key\s*=\s*\S`)
+	mains, err := filepath.Glob(filepath.Join(root, "infra", "providers", "*", "main.tf"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if regexp.MustCompile(`(?m)^\s*etcdSnapshotKey:`).Match(slot) {
-		t.Error("slot 04a sets etcdSnapshotKey, which hides the pack's document")
+	rendered := 0
+	for _, file := range mains {
+		pack := filepath.Base(filepath.Dir(file))
+		if strings.HasPrefix(pack, "_") {
+			continue
+		}
+		t.Run(pack, func(t *testing.T) {
+			tf, err := os.ReadFile(filepath.Clean(file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			access, secret := accessKey.Match(tf), secretKey.Match(tf)
+			if access != secret {
+				t.Fatalf("%s names half a key pair of the object storage: access key %v, secret key %v", file, access, secret)
+			}
+			overlay := ppProviders + "/" + pack
+			kit := fbPath(map[string]any{"spec": map[string]any{"path": "./" + ppKit}}, pack)
+			release := eskFind(t, tree, kit, nil, "HelmRelease", eskRelease)
+			if release == nil {
+				if _, ok := tree[overlay+"/"+eskValues]; ok {
+					t.Errorf("%s holds %s, and its kit does not install %s", overlay, eskValues, eskRelease)
+				}
+				return
+			}
+
+			got := eskPlan(t, tree, helmBin, overlay, components, release)
+			if (got != nil) != access {
+				t.Fatalf("the object storage has a key pair: %v; the render of %s holds the Plan etcd-snapshot-key: %v; the switch is %s/%s",
+					access, eskRelease, got != nil, overlay, eskValues)
+			}
+			if got == nil {
+				return
+			}
+			rendered++
+			nodes, err := json.Marshal(ppGet(got, "spec", "nodeSelector"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := `{"matchExpressions":[{"key":"node-role.kubernetes.io/control-plane","operator":"In","values":["true"]}]}`; string(nodes) != want {
+				t.Errorf("the Plan runs on the nodes %s; want every control-plane node, %s", nodes, want)
+			}
+			if n := ppGet(got, "spec", "concurrency"); n != 1 {
+				t.Errorf("the Plan changes %v nodes at a time; want one", n)
+			}
+			if fbStr(got, "spec", "channel") == "" {
+				t.Error("the Plan has no channel: a new key would start no Job")
+			}
+
+			// The same render without the document: it alone switches the Plan on.
+			kustomization := overlay + "/kustomization.yaml"
+			text := string(tree[kustomization].Data)
+			without := strings.Replace(text, "  - "+eskValues+"\n", "", 1)
+			if without == text {
+				t.Fatalf("%s does not list %s", kustomization, eskValues)
+			}
+			bare := maps.Clone(tree)
+			bare[kustomization] = &fstest.MapFile{Data: []byte(without)}
+			if eskPlan(t, bare, helmBin, overlay, components, release) != nil {
+				t.Errorf("the Plan is rendered without %s: this test would not see it missing", eskValues)
+			}
+		})
 	}
+	if rendered == 0 {
+		t.Error("no pack renders the Plan: this test read nothing")
+	}
+}
+
+// eskFind is the object of a kind and name that the folder builds, or nil.
+func eskFind(t *testing.T, tree fstest.MapFS, dir string, components []string, kind, name string) map[string]any {
+	t.Helper()
+	docs, err := ppFluxBuild(ppMem(t, tree), dir, components, types.LoadRestrictionsNone)
+	if err != nil {
+		t.Fatalf("%s: %v", dir, err)
+	}
+	for _, d := range docs {
+		if fbStr(d, "kind") == kind && fbStr(d, "metadata", "name") == name {
+			return d
+		}
+	}
+	return nil
+}
+
+// eskPlan renders the chart of the release as helm-controller does, the documents of
+// its valuesFrom first and its own values over them, and returns the Plan
+// etcd-snapshot-key, or nil.
+func eskPlan(t *testing.T, tree fstest.MapFS, helmBin, overlay string, components []string, release map[string]any) map[string]any {
+	t.Helper()
+	chart := filepath.Join(repoRoot(t), "platform", "system-upgrade-controller", "chart")
+	args := []string{"template", fbStr(release, "spec", "releaseName"), chart, "--namespace", fbStr(release, "spec", "targetNamespace")}
+	values := func(body string) {
+		file := filepath.Join(t.TempDir(), "values.yaml")
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "-f", file)
+	}
+	from, _ := ppGet(release, "spec", "valuesFrom").([]any)
+	for _, f := range from {
+		entry, _ := f.(map[string]any)
+		doc := eskFind(t, tree, "./"+overlay, components, fbStr(entry, "kind"), fbStr(entry, "name"))
+		if doc == nil {
+			if entry["optional"] != true {
+				t.Fatalf("%s builds no %s, which the release needs", overlay, fbStr(entry, "name"))
+			}
+			continue
+		}
+		values(fbStr(doc, "data", fbStr(entry, "valuesKey")))
+	}
+	own, err := json.Marshal(ppGet(release, "spec", "values"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	values(pgwSubstitute(string(own), nil))
+
+	out, err := exec.Command(helmBin, args...).CombinedOutput() //nolint:gosec // G204: the helm of the test, the chart of the tree
+	if err != nil {
+		t.Fatalf("helm %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	docs, err := ppDocs(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range docs {
+		if fbStr(d, "kind") == "Plan" && fbStr(d, "metadata", "name") == "etcd-snapshot-key" {
+			return d
+		}
+	}
+	return nil
 }

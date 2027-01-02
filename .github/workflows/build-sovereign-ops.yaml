@@ -123,6 +123,7 @@ on:
       - 'tests/fixtures/variables/**'
       - 'platform/bge/chart/**'
       - 'platform/speech/chart/**'
+      - 'platform/vllm/chart/**'
       - 'platform/keycloak/chart/**'
       - 'platform/secrets-lib/chart/**'
       - 'platform/site-tunnel/chart/**'
