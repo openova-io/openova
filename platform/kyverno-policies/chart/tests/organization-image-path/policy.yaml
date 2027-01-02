@@ -27,6 +27,10 @@ spec:
       expression: "'registry.example.test'"
     - name: organization
       expression: "namespaceObject.metadata.?labels[?'openova.io/organization'].orValue('')"
+    - name: platformProject
+      expression: >-
+        variables.organization in ['library', 'node-artifacts', 'nvidia', 'openova-io', 'release'] ||
+        variables.organization.startsWith('proxy-')
     - name: path
       expression: "variables.registry + '/' + variables.organization + '/'"
     - name: images
@@ -43,7 +47,7 @@ spec:
   validations:
     - expression: >-
         variables.images.all(i, i in variables.stood ||
-        (variables.registry != '' && variables.organization != '' && i.startsWith(variables.path) &&
+        (variables.registry != '' && variables.organization != '' && !variables.platformProject && i.startsWith(variables.path) &&
         i.substring(variables.path.size()).matches('^[a-z0-9]+([._-]+[a-z0-9]+)*(/[a-z0-9]+([._-]+[a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?@sha256:[a-f0-9]{64}$')))
       message: >-
         A staging runs only images of its own Organization in the Sovereign's own

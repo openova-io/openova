@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/openova-io/openova/core/services/shared/orgslug"
 )
 
 // imageParameter is the parameter of a staging that names the image it runs.
@@ -56,10 +58,15 @@ func parseImage(ref string) (imageRef, bool) {
 // then no image passes. The first segment of the path is the project of the
 // registry, and it has to be the Organization's own: every other project, also
 // one that serves images of another registry, holds what somebody else chose.
+// An Organization from before the name was reserved can be called like a project
+// of the platform: nothing there is its own, so no image passes for it.
 // The admission policy organization-image-path says the same of the Pods.
 func imageRefusal(image any, registry, org string) string {
 	if registry == "" {
 		return "this installation names no registry of its own, so an agent stages no image here"
+	}
+	if orgslug.RegistryProject(org) {
+		return fmt.Sprintf("the project %q of the registry is the platform's own, so an agent of the Organization with that name stages no image", org)
 	}
 	want := fmt.Sprintf("an agent stages only images of its Organization, written as %s/%s/<path>@sha256:<digest>", registry, org)
 	text, ok := image.(string)

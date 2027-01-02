@@ -66,14 +66,25 @@ var hostLabels = map[string]bool{
 // beside those called proxy-<registry>, which hold the images of other
 // registries. An Organization's images stand in the project of its name, so a
 // NEW Organization takes none of them; like hostLabels they are not in the
-// kind's list.
-var registryProjects = map[string]bool{"library": true, "openova-io": true, "release": true}
+// kind's list. registryProjects of platform/harbor/chart/values.yaml names those
+// each Sovereign creates; a test of catalyst-api's agentproject reads it and
+// holds them here and in the admission policy organization-image-path.
+var registryProjects = map[string]bool{
+	"library": true, "node-artifacts": true, "nvidia": true, "openova-io": true, "release": true,
+}
 
 const proxyProject = "proxy-"
 
 // Reserved says that slug is a word of the platform, on every Sovereign.
 func Reserved(slug string) bool {
-	return reservedSlugs[slug] || hostLabels[slug] || registryProjects[slug] || strings.HasPrefix(slug, proxyProject)
+	return reservedSlugs[slug] || hostLabels[slug] || RegistryProject(slug)
+}
+
+// RegistryProject says that the project slug of a Sovereign's registry is the
+// platform's own. An Organization from before the rule may have such a name; the
+// images there are not its own.
+func RegistryProject(slug string) bool {
+	return registryProjects[slug] || strings.HasPrefix(slug, proxyProject)
 }
 
 // PlatformNamespace says that no Organization of any age has slug: the kind

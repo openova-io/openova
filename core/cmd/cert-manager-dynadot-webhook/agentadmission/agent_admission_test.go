@@ -108,7 +108,7 @@ var resources = map[string]schema.GroupVersionResource{
 }
 
 // organizations are the namespaces that the platform labels as an Organization's.
-var organizations = []string{"acme", "globex"}
+var organizations = []string{"acme", "globex", "nvidia", "proxy-ghcr"}
 
 // built builds the dependencies of a chart once.
 var built = map[string]func() error{chartDir: build(chartDir), kagentChart: build(kagentChart)}

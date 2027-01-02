@@ -52,6 +52,7 @@ results:
       - acme/ephemeral-container
       - app-prod/no-organization
       - globex/own-elsewhere
+      - nvidia/platform-project
     result: fail
   - policy: organization-image-path
     isValidatingAdmissionPolicy: true

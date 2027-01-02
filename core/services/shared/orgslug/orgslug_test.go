@@ -12,6 +12,8 @@ func TestRefusal(t *testing.T) {
 		{"a namespace of the platform", "keycloak", "orgs.example", "cloud.example", true},
 		{"a host label of the platform", "auth", "orgs.example", "cloud.example", true},
 		{"a registry project of the platform", "openova-io", "orgs.example", "cloud.example", true},
+		{"the registry project of the node packages", "node-artifacts", "orgs.example", "cloud.example", true},
+		{"a registry project of a release's bare path", "nvidia", "orgs.example", "cloud.example", true},
 		{"a registry project of another registry's images", "proxy-ghcr", "orgs.example", "cloud.example", true},
 		{"a slug that only begins with proxy", "proxyfirm", "orgs.example", "cloud.example", false},
 		{"the first label of the Sovereign, its zone elsewhere", "cloud", "orgs.example", "cloud.example", true},

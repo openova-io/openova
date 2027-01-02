@@ -330,3 +330,16 @@ spec:
   containers:
     - name: c-0
       image: "hub.example.com/library/nginx@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: platform-project
+  namespace: nvidia
+  labels:
+    app.kubernetes.io/name: platform-project
+    catalyst.openova.io/image-path: organization
+spec:
+  containers:
+    - name: c-0
+      image: "registry.example.test/nvidia/tritonserver@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

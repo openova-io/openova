@@ -74,6 +74,8 @@ func imagePathTable(t *testing.T) []request {
 		{"a finalizer taken from a Pod of another registry name", flux, stagingPod(t, foreign), deleting(stagingPod(t, foreign)), admitted},
 		{"in a namespace of no Organization", flux, in(own, "app-prod"), nil, 0},
 		{"in the namespace of another Organization", flux, in(own, "globex"), nil, 0},
+		{"an Organization called like a project of the platform", flux, in(stagingPod(t, stageRegistry+"/nvidia/tritonserver"+sha), "nvidia"), nil, 0},
+		{"an Organization called like a proxy project", flux, in(stagingPod(t, stageRegistry+"/proxy-ghcr/a/b"+sha), "proxy-ghcr"), nil, 0},
 		{"a Pod that is no staging", flux, unlabelled(stagingPod(t, foreign)), nil, notJudged},
 		{"a Pod that is no staging, changed", flux, unlabelled(stagingPod(t, foreign)), unlabelled(own), notJudged},
 	}
@@ -156,6 +158,9 @@ func TestEveryPartOfTheImagePathIsNeeded(t *testing.T) {
 		{rule, "variables.images.all(", "variables.images.exists("},
 		{variable("path"), "+ '/'", "+ ''"},
 		{variable("organization"), "namespaceObject.metadata.?labels[?'openova.io/organization'].orValue('')", "'acme'"},
+		{rule, "!variables.platformProject &&", ""},
+		{variable("platformProject"), "'nvidia', ", ""},
+		{variable("platformProject"), "startsWith('proxy-')", "startsWith('none-')"},
 		{variable("images"), "initContainers", "nothing"},
 		{variable("images"), "ephemeralContainers", "nothing"},
 		{&pol.Spec.MatchConditions[0].Expression, "(oldObject != null", "(false && oldObject != null"},

@@ -18,4 +18,10 @@ namespaces:
   - apiVersion: v1
     kind: Namespace
     metadata:
+      name: nvidia
+      labels:
+        openova.io/organization: nvidia
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
       name: app-prod
