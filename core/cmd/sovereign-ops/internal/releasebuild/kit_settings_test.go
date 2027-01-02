@@ -29,8 +29,11 @@ var kitOnly = map[string][]string{
 	// accounts: it follows the installation, and an installer does not choose it.
 	"bp-nats-jetstream": {"functionTest", "global", "nack", "nats"},
 	"bp-openova-mcp":    {"global", "multiRegion"},
+	// openova holds secrets.dbPasswordChange, the word that changes the passwords of the platform's
+	// own databases, one word for the whole installation: an installer has no such switch.
 	"bp-postgres": {
 		"bootstrapOwned", "secretRegions", "retireGate", "instance.monitoring",
+		"openova",
 		"topology.autoPromote", "topology.crossRegion", "topology.demoted", "topology.failback",
 		"topology.networkPolicy", "topology.replica", "topology.side",
 	},

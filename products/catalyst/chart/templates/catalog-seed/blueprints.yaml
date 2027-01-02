@@ -689,6 +689,14 @@ spec:
     type: object
     description: The settings the platform's own kit gives this component. Its chart holds the rest.
     properties:
+      openova:
+        type: object
+        properties:
+          secrets:
+            type: object
+            properties:
+              dbPasswordChange:
+                type: string
       catalog:
         type: object
         properties:
@@ -2038,6 +2046,14 @@ spec:
   configSchema:
     type: object
     properties:
+      openova:
+        type: object
+        properties:
+          secrets:
+            type: object
+            properties:
+              dbPasswordChange:
+                type: string
       global:
         type: object
         properties:
@@ -6274,6 +6290,14 @@ spec:
     type: object
     description: The settings the platform's own kit gives this component. Its chart holds the rest.
     properties:
+      openova:
+        type: object
+        properties:
+          secrets:
+            type: object
+            properties:
+              dbPasswordChange:
+                type: string
       onlyWhenUsed:
         type: boolean
       mailMode:
@@ -6868,6 +6892,14 @@ spec:
     type: object
     description: The settings the platform's own kit gives this component. Its chart holds the rest.
     properties:
+      openova:
+        type: object
+        properties:
+          secrets:
+            type: object
+            properties:
+              dbPasswordChange:
+                type: string
       cnpg:
         type: object
         properties:
