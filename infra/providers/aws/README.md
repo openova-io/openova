@@ -50,6 +50,15 @@ identity that makes the pool needs `iam:PassRole` for the workers' role, as
 the one that runs this module does. A pool that has only older facts joins without the
 label, and its plan warns.
 
+A day-2 pool of a region on the Sovereign's own registry has a registry file of
+its own, `worker/pools/<region>/<pool>.yaml` in the same bucket: it holds the
+login of that registry, which user data may not. The pool's module writes it
+(so the identity that makes the pool needs `s3:PutObject`, `s3:GetObject`,
+`s3:PutObjectTagging`, `s3:GetObjectTagging` and `s3:DeleteObject` below
+`worker/pools/`), its nodes read it with the workers' role, and the address
+comes from the same fact (`pool_files`). Facts of an older pack have none: the
+pool's plan is refused until the pack was applied once more.
+
 A control plane's user data is one call of the first-boot program of its
 machine image, about 300 bytes. It names an object (its address, the region of
 its bucket, its sha256), and the object holds the render, the image form of

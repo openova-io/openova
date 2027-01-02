@@ -26,7 +26,7 @@ var knownLogins = []struct{ user, token, line string }{
 // line and a line break.
 func TestComposedLoginBytes(t *testing.T) {
 	for _, c := range knownLogins {
-		got, err := registryLogin(c.user, c.token)
+		got, err := registryLogin(c.user, c.token, releaseRegistry)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +66,7 @@ func TestComposedLoginIsWhatTheTemplateWrites(t *testing.T) {
 		v["ghcr_pull_auth_b64"] = base64.StdEncoding.EncodeToString([]byte(user + ":" + token))
 		vals[name] = v
 	}
-	want, err := registryLogin(user, token)
+	want, err := registryLogin(user, token, releaseRegistry)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestLoginComposedWhenTheSeedLacksIt(t *testing.T) {
 			if err := placeStaged(t, b); err != nil {
 				t.Fatal(err)
 			}
-			line, err := registryLogin(c.want, releaseToken)
+			line, err := registryLogin(c.want, releaseToken, releaseRegistry)
 			if err != nil {
 				t.Fatal(err)
 			}

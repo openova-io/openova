@@ -157,6 +157,8 @@ var variableClasses = map[string]varClass{
 	// Contract C5: one map var.variables for every region (huawei/main.tf:1385).
 	"SOVEREIGN_MODE": classCopied, "HANDOVER_AUTO": classCopied, "HANDOVER_HOLD_SECONDS": classCopied,
 	"PARENT_RELEASE_AFTER_HOURS": classCopied, "LOCAL_REGISTRY_HOST": classCopied, "REGISTRY_PULL_SECRET": classCopied,
+	// Of the base inputs (loginReady); a running region reads its Secret.
+	pullUserKey:            classLeftOut,
 	"REGISTRY_PATH_CHARTS": classCopied, "REGISTRY_PATH_RELEASE": classCopied,
 	"REGISTRY_PATH_PROVIDER_PACKS": classCopied, "REGISTRY_PATH_XPKG": classCopied,
 	"REGISTRY_PATH_TOFU_PROVIDERS": classCopied, "REGISTRY_PATH_NODE_ARTIFACTS": classCopied,
@@ -421,6 +423,14 @@ func (rr *RegionsRoute) Add(w http.ResponseWriter, r *http.Request) {
 		kitKeyRefuse(w, http.StatusServiceUnavailable, "no-profile", "", "read this Sovereign's cloud profile: "+err.Error())
 		return
 	}
+	f = loginReady(bases)
+	if f == nil && profile.Spec.Bootstrap.ControlPlaneNeedsNodeContent {
+		f = contentBootsAlone(bases)
+	}
+	if f != nil {
+		f.send(w)
+		return
+	}
 	cloudRegion, zone, f := placeRegion(profile, entries, req.Code)
 	if f != nil {
 		f.send(w)
@@ -511,6 +521,71 @@ func baseRegions(bases []baseFile) (json.RawMessage, []regionEntry, *refusal) {
 		return nil, nil, refuseWith(http.StatusConflict, "bad-document", "", bases[0].inputs.path+": "+regionsVar+" is not a list of regions")
 	}
 	return old, entries, nil
+}
+
+// pullUserKey is the user of the own registry's login in the base inputs. The
+// run that replaces the cloud key (every ten minutes) writes it, and only
+// while the secret inputs hold that registry's password.
+const pullUserKey = "REGISTRY_PULL_USER"
+
+// loginReady refuses a region while the first machine of one would have no
+// login its registry accepts: the Sovereign consumes its own registry and a
+// base's inputs do not name the login's user yet, as after an upgrade or while
+// the registry's account is made anew. Inputs without a variables document
+// are not judged.
+func loginReady(bases []baseFile) *refusal {
+	for _, b := range bases {
+		var vars map[string]json.RawMessage
+		if json.Unmarshal(b.inputs.vars["variables"], &vars) != nil || vars["SOVEREIGN_CONSUME"] == nil {
+			continue
+		}
+		var user string
+		_ = json.Unmarshal(vars[pullUserKey], &user)
+		if user == "" {
+			return refuseWith(http.StatusConflict, "login-not-ready", "", b.inputs.path+" does not hold the login of this Sovereign's own registry yet, so a new region could not pull its first image; "+
+				"the Sovereign writes it by itself, within two hours after an upgrade or a change of that login")
+		}
+	}
+	return nil
+}
+
+// ownBootContent is the first node content whose first-boot program takes
+// everything from the Sovereign's own registry: program.bootsFromOwnRegistrySince
+// of infra/node-content/manifest.yaml.
+const ownBootContent = "v1.35.10-k3s1-9"
+
+var contentVersionRe = regexp.MustCompile(`^v([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})-k3s([0-9]{1,9})-([0-9]{1,9})$`)
+
+// contentOlder tells whether node content v is older than w. A version of
+// another form counts as older.
+func contentOlder(v, w string) bool {
+	a, b := contentVersionRe.FindStringSubmatch(v), contentVersionRe.FindStringSubmatch(w)
+	if a == nil || b == nil {
+		return true
+	}
+	for i := 1; i < len(a); i++ {
+		x, _ := strconv.Atoi(a[i])
+		y, _ := strconv.Atoi(b[i])
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+// contentBootsAlone refuses a region on a cloud whose control plane boots from
+// a machine image, while the image the base inputs pin holds a first-boot
+// program that asks addresses outside the Sovereign.
+func contentBootsAlone(bases []baseFile) *refusal {
+	for _, b := range bases {
+		var v string
+		_ = json.Unmarshal(b.inputs.vars["node_content_version"], &v)
+		if contentOlder(v, ownBootContent) {
+			return refuseWith(http.StatusConflict, "node-content-too-old", "", fmt.Sprintf("%s pins node content %q, whose first boot asks addresses outside this Sovereign; "+
+				"build the machine image of node content %s or newer in this Sovereign's account (the node-image module) and write its digest and version into node_content_digest and node_content_version there", b.inputs.path, v, ownBootContent))
+		}
+	}
+	return nil
 }
 
 // placeRegion is the cloud region and zone of the new region by the profile.

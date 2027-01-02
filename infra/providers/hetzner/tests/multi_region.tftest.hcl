@@ -2406,3 +2406,37 @@ run "without_console_isolation_the_gateway_serves_the_applications" {
     error_message = "Without console isolation no console balancer exists and consoleAddress is the gateway's own address."
   }
 }
+
+# SOV-697: a region added after the hand-over, from the inputs the cutover
+# leaves behind: the own registry, the login the Sovereign made for it, nothing
+# of the parent. Every address in the first boot of each machine is the
+# Sovereign's, the cloud's own or node-local (the trait, not a list of the
+# addresses of today), and each machine logs in to the own registry.
+run "an_added_region_asks_its_own_registry_alone" {
+  command = plan
+
+  variables {
+    catalyst_api_url   = ""
+    harbor_robot_token = "OwnLogin0123"
+    ghcr_pull_token    = "OwnLogin0123"
+    variables = merge(jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).variables, {
+      SOVEREIGN_CONSUME           = "local"
+      REGISTRY_HOST               = "registry.sov.example.test"
+      REGISTRY_PULL_USER          = "robot$own"
+      ORIGIN_REGISTRY_HOST        = ""
+      ORIGIN_PROXY_ENDPOINTS_JSON = "{}"
+      ORIGIN_PARENT_FQDN          = ""
+      ORIGIN_PARENT_API_URL       = ""
+      ORIGIN_PARENT_NOTIFY_URL    = ""
+    })
+  }
+
+  assert {
+    condition     = length(nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init)))) > 0 && alltrue([for t in nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init))) : alltrue([for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : can(regex("^(registry\\.sov\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|10\\.[0-9.]+(:[0-9]+)?|[$].*|[a-z0-9]+\\.your-objectstorage\\.com)$", m[0]))])])
+    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${jsonencode(distinct(flatten([for t in nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init))) : [for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : m[0]]])))}."
+  }
+  assert {
+    condition     = alltrue([for t in nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init))) : !strcontains(t, "parent.example") && !strcontains(t, "openova-bot") && length(regexall("configs[\\\\]*\":{[\\\\]*\"registry.sov.example.test[\\\\]*\":{[\\\\]*\"auth[\\\\]*\":{[\\\\]*\"password[\\\\]*\":[\\\\]*\"OwnLogin0123[\\\\]*\",[\\\\]*\"username[\\\\]*\":[\\\\]*\"robot[$]own", t)) == 1])
+    error_message = "A machine of an added region names the parent, or does not log in to the Sovereign's own registry."
+  }
+}

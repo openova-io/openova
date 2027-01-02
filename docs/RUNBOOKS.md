@@ -2265,6 +2265,34 @@ Whether the free quota is enough depends on the size of the installation. The cr
 2. The key, as a named account: into the parent's secret store, with one more entry `installation` that holds the name of the document (`site-b`), and the account's name and entries under `catalystApi.cloudCredentials.clouds.huawei.accounts` (`products/catalyst/chart/values.yaml` says how). A creation then names the account in `cloudAccounts` and brings no key.
 3. Delete the file with the key.
 
+### 2.52 A region or a node added after the hand-over
+
+An independent Sovereign grows without its parent. The first machine of a region added after the cutover, and each node that joins a pool, ask the Sovereign's own registry alone: for the k3s program, the charts and manifests of the first boot, and every image. They log in with the account the Sovereign made in that registry for pulling.
+
+**Where the login stands.** In the inputs of the base Workspace: the password in the secret inputs (`harbor_robot_token`, `ghcr_pull_token`), the user as `REGISTRY_PULL_USER` in the `variables` document of `sovereign-base-inputs.yaml`. The user is there only while the password beside it is the own registry's. The cutover writes both and takes every value of the parent out of these inputs.
+
+**A Sovereign that was cut over by an earlier release** gets the same after its upgrade, without a hand: the CronJob `cloud-key-replacement` runs every ten minutes and its step corrects the inputs; the login reaches them within two hours. Until then the API refuses a new region.
+
+| The API answers 409 | Meaning | What to do |
+|---|---|---|
+| `login-not-ready` | The base inputs do not hold the own registry's login yet: after an upgrade, or while its account is made anew | Wait up to two hours. Still refused: read the log of the last Job of `cloud-key-replacement` |
+| `node-content-too-old` | The cloud boots its control planes from a machine image, and the pinned image's first boot still asks addresses outside the Sovereign | Build the image of the named node content in the Sovereign's own account (module `node-image` of the pack), write its digest and version into `node_content_digest` and `node_content_version` of the base inputs |
+
+A node pool is refused by its own plan in the same case (its Workspace is not Synced and names the missing value); its next reconcile after the login is there makes the node. On AWS a pool also needs the fact `pool_files`. A base that an earlier release applied does not give it; one more apply of the base does, as adding a region does.
+
+**What a machine does while the own registry does not answer:** it waits and asks again every 15 seconds. It never asks the parent or a public address. The serial console of the machine, or `/var/log/cloud-init-output.log` on it, says what it waits for:
+
+- a control plane: `oci_fetch: <artifact>:<tag>: the own registry does not serve it yet`; from a machine image: the program's line with the artifact it waits for;
+- a worker: `own registry <host> does not give k3s <tag>`.
+
+If the tag is one the own registry never had (the base inputs name another `k3s_version` than the release that was mirrored), correct `k3s_version` in the base inputs; waiting does not help.
+
+**Which document a machine booted.** A control plane logs one line, `first-boot document: release <version>, consume <origin or local>, sha256 <digest>`. Compare the digest with the machine's user data (on a cloud whose control plane boots from a machine image: with the document that image reads). `consume origin` on a machine made after the cutover means that it was rendered from inputs of an earlier time.
+
+**Machines that stand already** are not changed by any of this: no pack replaces a machine because its inputs changed. They follow the switch of their registry file that the cutover made. A machine that is replaced gets the new first boot.
+
+**Proof on an installation:** add a region and one node to a pool, then read on each new machine `journalctl -u k3s -u k3s-agent | grep -i pull` and `/var/log/cloud-init-output.log`: the own registry or a neighbouring node, no other host.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

@@ -688,8 +688,8 @@ run "each_control_plane_reads_only_its_own_document" {
   # The workers' identity reads their node registry file and the region label
   # files, and nothing else.
   assert {
-    condition     = jsonencode(jsondecode(aws_iam_role_policy.worker_registries.policy).Statement) == jsonencode([{ Action = "s3:GetObject", Effect = "Allow", Resource = ["arn:aws:s3:::contract-test-bucket/worker/registries.yaml", "arn:aws:s3:::contract-test-bucket/worker/config.yaml.d/region-0.yaml", "arn:aws:s3:::contract-test-bucket/worker/config.yaml.d/region-1.yaml"] }]) && aws_s3_object.worker_registries.key == "worker/registries.yaml" && aws_s3_object.worker_registries.server_side_encryption == "AES256"
-    error_message = "The workers' identity reads more than the node registry file and the region label files, or the registry file is not encrypted."
+    condition     = jsonencode(jsondecode(aws_iam_role_policy.worker_registries.policy).Statement) == jsonencode([{ Action = "s3:GetObject", Effect = "Allow", Resource = ["arn:aws:s3:::contract-test-bucket/worker/registries.yaml", "arn:aws:s3:::contract-test-bucket/worker/config.yaml.d/region-0.yaml", "arn:aws:s3:::contract-test-bucket/worker/config.yaml.d/region-1.yaml", "arn:aws:s3:::contract-test-bucket/worker/pools/*"] }]) && aws_s3_object.worker_registries.key == "worker/registries.yaml" && aws_s3_object.worker_registries.server_side_encryption == "AES256"
+    error_message = "The workers' identity reads more than the node registry files and the region label files, or the registry file is not encrypted."
   }
 
   assert {
@@ -728,6 +728,7 @@ run "each_control_plane_reads_only_its_own_document" {
       url              = "https://node-boot-0001.s3.cloud-region-1.amazonaws.com/${o.key}"
       sha256           = sha256(o.content)
       instance_profile = aws_iam_instance_profile.node.name
+      pool_files       = "https://node-boot-0001.s3.cloud-region-1.amazonaws.com/worker/pools"
     } }
     error_message = "The facts do not hold the region label file of every region with its sha256 and the workers' instance profile."
   }
@@ -757,5 +758,43 @@ run "a_worker_replaced_after_the_switch_asks_its_own_registry" {
   assert {
     condition     = jsonencode(distinct(flatten([for n, m in jsondecode(aws_s3_object.worker_registries.content).mirrors : m.endpoint]))) == jsonencode(["https://${var.variables["LOCAL_REGISTRY_HOST"]}"]) && jsonencode(jsondecode(aws_s3_object.worker_registries.content).configs) == "{}"
     error_message = "The workers' registry file names another registry than the Sovereign's own, or holds the origin's login."
+  }
+}
+
+# SOV-697: a region added after the hand-over, from the inputs the cutover
+# leaves behind: the own registry, the login the Sovereign made for it, nothing
+# of the parent. Every address in the first boot of each machine is the
+# Sovereign's, the cloud's own or node-local (the trait, not a list of the
+# addresses of today), and each machine logs in to the own registry.
+run "an_added_region_asks_its_own_registry_alone" {
+  command = plan
+
+  variables {
+    catalyst_api_url   = ""
+    harbor_robot_token = "OwnLogin0123"
+    ghcr_pull_token    = "OwnLogin0123"
+    variables = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, {
+      SOVEREIGN_CONSUME           = "local"
+      REGISTRY_HOST               = "registry.sov.example.test"
+      REGISTRY_PULL_USER          = "robot$own"
+      ORIGIN_REGISTRY_HOST        = ""
+      ORIGIN_PROXY_ENDPOINTS_JSON = "{}"
+      ORIGIN_PARENT_FQDN          = ""
+      ORIGIN_PARENT_API_URL       = ""
+      ORIGIN_PARENT_NOTIFY_URL    = ""
+    })
+  }
+
+  assert {
+    condition     = length(nonsensitive(concat(values(local.control_plane_render), [aws_s3_object.worker_registries.content]))) > 0 && alltrue([for t in nonsensitive(concat(values(local.control_plane_render), [aws_s3_object.worker_registries.content])) : alltrue([for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : can(regex("^(registry\\.sov\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|10\\.[0-9.]+(:[0-9]+)?|[$].*|[a-z0-9.-]+\\.amazonaws\\.com)$", m[0]))])])
+    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${jsonencode(distinct(flatten([for t in nonsensitive(concat(values(local.control_plane_render), [aws_s3_object.worker_registries.content])) : [for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : m[0]]])))}."
+  }
+  assert {
+    condition     = alltrue([for t in nonsensitive(concat(values(local.control_plane_render), [aws_s3_object.worker_registries.content])) : !strcontains(t, "parent.example") && !strcontains(t, "openova-bot") && length(regexall("configs[\\\\]*\":{[\\\\]*\"registry.sov.example.test[\\\\]*\":{[\\\\]*\"auth[\\\\]*\":{[\\\\]*\"password[\\\\]*\":[\\\\]*\"OwnLogin0123[\\\\]*\",[\\\\]*\"username[\\\\]*\":[\\\\]*\"robot[$]own", t)) == 1])
+    error_message = "A machine of an added region names the parent, or does not log in to the Sovereign's own registry."
+  }
+  assert {
+    condition     = length(local.worker_user_data) > 0 && alltrue([for name, t in local.worker_user_data : length([for w in ["registry.sov", "OwnLogin0123", "github.com", "get.k3s.io"] : w if strcontains(t, w)]) == 0])
+    error_message = "The user data of a worker of an added region holds the login or a registry, or a public address."
   }
 }

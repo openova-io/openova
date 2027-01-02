@@ -144,7 +144,7 @@ func (f nrFiles) setList(list string) {
 	for _, region := range []string{nrPrimary, nrSecondary, "hw-prod", "hw--prod", "hw-sll1-dev", "hw-12-prod"} {
 		d := nrDir(region)
 		if _, ok := f[d+"workspace-sovereign-base.yaml"]; ok {
-			f[d+"sovereign-base-inputs.yaml"] = nrInputs("sovereign-base-inputs", `{"flavor":"s6.large","regions":`+list+`}`)
+			f[d+"sovereign-base-inputs.yaml"] = nrInputs("sovereign-base-inputs", `{"flavor":"s6.large","regions":`+list+`,"variables":{"SOVEREIGN_CONSUME":"local","REGISTRY_PULL_USER":"robot$pull"}}`)
 			f[d+"unit-web-inputs.yaml"] = nrInputs("unit-web-inputs", `{"regions":`+list+`,"replicas":2}`)
 		}
 	}
@@ -186,6 +186,54 @@ func nrShared() *cloudprofile.Profile {
 	p.Spec.Capabilities.MultiRegion = true
 	p.Spec.Regions = []cloudprofile.Region{{Code: "me-east-1", Zones: []string{"me-east-1a", "me-east-1b"}}}
 	return p
+}
+
+// nrImage is nrShared on a cloud whose control plane boots from a machine image.
+func nrImage() *cloudprofile.Profile {
+	p := nrShared()
+	p.Spec.Bootstrap.ControlPlaneNeedsNodeContent = true
+	return p
+}
+
+// nrContent pins node content v in the base inputs of both regions.
+func nrContent(v string) func(*testing.T, nrFiles) {
+	return func(_ *testing.T, f nrFiles) {
+		for _, region := range []string{nrPrimary, nrSecondary} {
+			f[nrDir(region)+"sovereign-base-inputs.yaml"] = nrInputs("sovereign-base-inputs", `{"flavor":"s6.large","node_content_version":"`+v+`","regions":`+nrEntries+`,"variables":{"SOVEREIGN_CONSUME":"local","REGISTRY_PULL_USER":"robot$pull"}}`)
+		}
+	}
+}
+
+// TestARegionBootsFromANodeContentThatKnowsTheOwnRegistry: the version the
+// engine API asks for is the one the node content states, and the content of
+// this tree has it.
+func TestARegionBootsFromANodeContentThatKnowsTheOwnRegistry(t *testing.T) {
+	data, err := os.ReadFile("../../../../../../infra/node-content/manifest.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		ContentVersion string `json:"contentVersion"`
+		Program        struct {
+			Since string `json:"bootsFromOwnRegistrySince"`
+		} `json:"program"`
+	}
+	if err := yaml.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Program.Since != ownBootContent || contentOlder(m.ContentVersion, ownBootContent) {
+		t.Errorf("the node content %s states %q, the route asks for %s", m.ContentVersion, m.Program.Since, ownBootContent)
+	}
+	for v, older := range map[string]bool{"v1.35.10-k3s1-10": false, "v1.35.10-k3s1-8": true, "v1.36.0-k3s1-1": false, "v1.9.99-k3s1-50": true, "v1.35.10-k3s2-1": false, "": true} {
+		if contentOlder(v, ownBootContent) != older {
+			t.Errorf("%q older than %s: want %v", v, ownBootContent, older)
+		}
+	}
+	f := nrSeed(t, nrSecondary)
+	nrContent(ownBootContent)(t, f)
+	if rec := nrDo(t, nrNewRoute(nrWriter(t, f), nrReader(nrImage(), nil)), kkOwner, nrBody); rec.Code >= 300 {
+		t.Errorf("a region on node content %s: %d %s", ownBootContent, rec.Code, rec.Body)
+	}
 }
 
 // nrSeparate is a profile whose regions are separate cloud regions, listing
@@ -605,6 +653,11 @@ func TestRegionsAddRefusals(t *testing.T) {
 		{name: "no base inputs", seed: func(t *testing.T, f nrFiles) { delete(f, inPath(nrSecondary)) }, status: 409, code: "no-inputs"},
 		{name: "base inputs without regions", seed: raw(inPath(nrSecondary), string(nrInputs("sovereign-base-inputs", `{"flavor":"s6.large"}`))), status: 409, code: "no-regions"},
 		{name: "regions differ per region", seed: raw(inPath(nrSecondary), string(nrInputs("sovereign-base-inputs", `{"regions":`+nrList("mct1")+`}`))), status: 409, code: "per-region-input"},
+		{name: "own login not in place", seed: raw(inPath(nrSecondary), string(nrInputs("sovereign-base-inputs", `{"flavor":"s6.large","regions":`+nrEntries+`,"variables":{"SOVEREIGN_CONSUME":"local"}}`))), status: 409, code: "login-not-ready"},
+		{name: "base inputs of an earlier release", seed: raw(inPath(nrPrimary), string(nrInputs("sovereign-base-inputs", `{"flavor":"s6.large","regions":`+nrEntries+`,"variables":{"SOVEREIGN_CONSUME":"origin"}}`))), status: 409, code: "login-not-ready"},
+		{name: "image without node content", reader: nrReader(nrImage(), nil), status: 409, code: "node-content-too-old"},
+		{name: "image of an older node content", reader: nrReader(nrImage(), nil), seed: nrContent("v1.35.10-k3s1-8"), status: 409, code: "node-content-too-old"},
+		{name: "image of node content of another form", reader: nrReader(nrImage(), nil), seed: nrContent("latest"), status: 409, code: "node-content-too-old"},
 		{name: "regions not a list", seed: list(`"mct1"`), status: 409, code: "bad-document"},
 		{name: "regions empty", seed: list(`[]`), status: 409, code: "bad-document"},
 		{name: "no profile reader", noReader: true, status: 503, code: "no-profile"},
@@ -796,8 +849,8 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("%s is fed by a module line from the number of regions or a region's position: class %d", k, variableClasses[k])
 		}
 	}
-	if count[classCopied] != 120 || count[classComputed] != 41 || count[classLeftOut] != 8 {
-		t.Errorf("classes: copied %d, computed %d, left out %d; want 120, 41, 8", count[classCopied], count[classComputed], count[classLeftOut])
+	if count[classCopied] != 120 || count[classComputed] != 41 || count[classLeftOut] != 9 {
+		t.Errorf("classes: copied %d, computed %d, left out %d; want 120, 41, 9", count[classCopied], count[classComputed], count[classLeftOut])
 	}
 	t.Logf("%d keys: copied %d, computed %d, left out %d", len(want), count[classCopied], count[classComputed], count[classLeftOut])
 }

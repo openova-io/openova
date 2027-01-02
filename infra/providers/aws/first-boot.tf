@@ -149,6 +149,8 @@ resource "aws_s3_object" "worker_label" {
   ]
 }
 
+# worker/pools holds the registry files of day-2 pools (day2/nodepool writes
+# them): the same login as worker/registries.yaml, each for its pool's nodes.
 resource "aws_iam_role_policy" "worker_registries" {
   name = "node-registry-file"
   role = aws_iam_role.node.id
@@ -157,7 +159,7 @@ resource "aws_iam_role_policy" "worker_registries" {
     Statement = [{
       Effect   = "Allow"
       Action   = "s3:GetObject"
-      Resource = [for key in concat([local.worker_registries_key], values(local.worker_label_key)) : "${aws_s3_bucket.boot.arn}/${key}"]
+      Resource = [for key in concat([local.worker_registries_key], values(local.worker_label_key), ["worker/pools/*"]) : "${aws_s3_bucket.boot.arn}/${key}"]
     }]
   })
 }

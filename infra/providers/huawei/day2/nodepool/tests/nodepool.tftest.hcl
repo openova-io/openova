@@ -152,18 +152,35 @@ run "node_registry_file" {
 
 # SOV-677: a node born after the switch. The bootstrap's inputs still say
 # origin, the region says local, and that is enough: every address in the file
-# is the Sovereign's own registry and no login stands in it, so the login a pod
-# brings for a public name goes to no other registry.
+# is the Sovereign's own registry, and the login is the one the Sovereign made
+# for it (SOV-697). The region's gateway balancer gives the registry's private
+# address: a machine of this cloud does not reach its region's public one.
 run "node_registry_file_after_the_switch" {
   command = plan
   variables {
-    replicas          = 1
-    sovereign_consume = "local"
+    replicas           = 1
+    sovereign_consume  = "local"
+    harbor_robot_token = "ownlogin0123"
+    variables = {
+      LOCAL_REGISTRY_HOST          = "registry.sov.example.test"
+      SOVEREIGN_CONSUME            = "origin"
+      REGISTRY_PULL_USER           = "robot$own"
+      REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"ghcr.io\":\"proxy-ghcr\",\"xpkg.upbound.io\":\"\"}"
+      ORIGIN_REGISTRY_SCHEME       = "https"
+      ORIGIN_REGISTRY_HOST         = "registry.parent.example.test"
+      ORIGIN_PROXY_ENDPOINTS_JSON  = "{\"xpkg.upbound.io\":\"https://xpkg.example.test\"}"
+      HANDOVER_AUTO                = "false"
+    }
+  }
+
+  override_data {
+    target = data.huaweicloud_elb_loadbalancers.gateway
+    values = { loadbalancers = [{ name = "catalyst-t01-omani-works-0123abcd-elb-primary", ipv4_address = "10.40.1.9" }] }
   }
 
   assert {
     condition = jsonencode(yamldecode(one([for f in yamldecode(huaweicloud_compute_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))) == jsonencode({
-      configs = {}
+      configs = { "registry.sov.example.test" = { auth = { password = "ownlogin0123", username = "robot$own" } } }
       mirrors = {
         "*"                         = { endpoint = ["https://registry.sov.example.test"] }
         "docker.io"                 = { endpoint = ["https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
@@ -172,8 +189,47 @@ run "node_registry_file_after_the_switch" {
         "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test"] }
       }
     })
-    error_message = "A node born after the switch asks another registry than the Sovereign's own, or holds a login of the origin."
+    error_message = "A node born after the switch asks another registry than the Sovereign's own, or has not its login."
   }
+  assert {
+    condition     = strcontains(huaweicloud_compute_instance.node[0].user_data, "\n    h=registry.sov.example.test a=10.40.1.9 r=node-artifacts t=") && length([for w in ["parent.example", "openova-bot", "get.k3s.io", "github.com", "docker.io/", "xpkg.example"] : w if strcontains(huaweicloud_compute_instance.node[0].user_data, w)]) == 0
+    error_message = "A node born after the switch names the parent or a public address, or not its registry's private one."
+  }
+  assert {
+    condition     = length(regexall("ownlogin0123", huaweicloud_compute_instance.node[0].user_data)) == 1
+    error_message = "The login stands outside the node's registry file."
+  }
+}
+
+# The token is the own registry's only once the document names its user, and a
+# user without a token is no login: neither makes a node.
+run "after_the_switch_with_another_login_refused" {
+  command = plan
+  variables {
+    replicas          = 1
+    sovereign_consume = "local"
+  }
+  expect_failures = [huaweicloud_compute_instance.node]
+}
+
+run "after_the_switch_without_a_login_refused" {
+  command = plan
+  variables {
+    replicas           = 1
+    sovereign_consume  = "local"
+    harbor_robot_token = ""
+    variables = {
+      LOCAL_REGISTRY_HOST          = "registry.sov.example.test"
+      SOVEREIGN_CONSUME            = "local"
+      REGISTRY_PULL_USER           = "robot$own"
+      REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"ghcr.io\":\"proxy-ghcr\",\"xpkg.upbound.io\":\"\"}"
+      ORIGIN_REGISTRY_SCHEME       = "https"
+      ORIGIN_REGISTRY_HOST         = "registry.parent.example.test"
+      ORIGIN_PROXY_ENDPOINTS_JSON  = "{\"xpkg.upbound.io\":\"https://xpkg.example.test\"}"
+      HANDOVER_AUTO                = "false"
+    }
+  }
+  expect_failures = [huaweicloud_compute_instance.node]
 }
 
 # The other order: the inputs say local already (the ownership pivot wrote
@@ -186,6 +242,7 @@ run "node_registry_file_while_the_region_still_says_origin" {
     replicas          = 1
     sovereign_consume = "origin"
     variables = {
+      REGISTRY_PULL_USER           = "robot$own"
       LOCAL_REGISTRY_HOST          = "registry.sov.example.test"
       SOVEREIGN_CONSUME            = "local"
       REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"ghcr.io\":\"proxy-ghcr\",\"xpkg.upbound.io\":\"\"}"
@@ -236,8 +293,8 @@ run "the_machines_are_the_only_resources" {
   variables { replicas = 0 }
 
   assert {
-    condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^(?:resource|data) \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["huaweicloud_compute_instance", "huaweicloud_as_groups", "huaweicloud_as_configuration", "huaweicloud_as_group"])
-    error_message = "The module declares a resource or data source other than the instance, the scaling group and its configuration."
+    condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^(?:resource|data) \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["huaweicloud_elb_loadbalancers", "huaweicloud_compute_instance", "huaweicloud_as_groups", "huaweicloud_as_configuration", "huaweicloud_as_group"])
+    error_message = "The module declares a resource or data source other than the instance, the gateway balancer it reads, the scaling group and its configuration."
   }
 }
 

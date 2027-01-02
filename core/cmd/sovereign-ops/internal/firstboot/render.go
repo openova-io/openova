@@ -251,6 +251,9 @@ func renderFlux(v Values) (string, error) {
 	if strings.HasPrefix(u, "http://") {
 		w("  insecure: true")
 	}
+	if v.consumesOwn() {
+		w("  secretRef: {name: ghcr-pull}") // the own registry keeps the kit in a private project
+	}
 	w("  ref:", `    tag: "`+coalesce(vars["RELEASE_VERSION"], "RELEASE_VERSION-is-empty")+`"`,
 		"  verify: {provider: cosign,secretRef: {name: release-signing-key}}",
 		"---", "apiVersion: kustomize.toolkit.fluxcd.io/v1", "kind: Kustomization",

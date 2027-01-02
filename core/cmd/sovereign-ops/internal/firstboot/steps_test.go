@@ -443,7 +443,7 @@ func TestSecretsNeverInArgumentsOrLog(t *testing.T) {
 	// it: to the k3s installer, the server token as K3S_TOKEN and the agent
 	// token inside INSTALL_K3S_EXEC. Any other secret in any entry fails.
 	allowed := map[string]bool{"KUBECONFIG": true, "NODE_IP": true, "NODE_EXTERNAL_IP": true,
-		"INSTALL_K3S_VERSION": true, "K3S_TOKEN": true, "INSTALL_K3S_EXEC": true, "INSTALL_K3S_SKIP_SELINUX_RPM": true}
+		"INSTALL_K3S_VERSION": true, "K3S_TOKEN": true, "INSTALL_K3S_EXEC": true, "INSTALL_K3S_SKIP_SELINUX_RPM": true, "INSTALL_K3S_SKIP_DOWNLOAD": true}
 	carries := map[string]string{"K3S_TOKEN": "SECRET-K3S", "INSTALL_K3S_EXEC": "SECRET-AGENT"}
 	installer := 0
 	for _, c := range append(f.cmds, f.started...) {

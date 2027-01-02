@@ -279,7 +279,7 @@ variable "enable_fail2ban" {
 
 variable "harbor_robot_token" {
   type        = string
-  description = "Token of the parent registry's robot robot$openova-bot: the node registry file logs in with it to each origin that serves a proxy project."
+  description = "Password of the node registry file. While the region consumes its origin: the robot robot$openova-bot of the parent registry, for each origin that serves a proxy project. Once it consumes its own registry: the pull login the Sovereign made for that registry, of the user variables.REGISTRY_PULL_USER."
   sensitive   = true
   default     = ""
 }

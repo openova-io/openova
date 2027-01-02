@@ -61,7 +61,7 @@ kind: ConfigMap
 metadata:
   name: sov153-probe
 data:
-  cloud-init-b64: {{ include "bp-cluster-autoscaler-hcloud.workerCloudInitB64" (dict "w" .Values.clusterAutoscalerHcloud.workerCloudInit "join" .Values.probe.join "robot" .Values.probe.robot) | quote }}
+  cloud-init-b64: {{ include "bp-cluster-autoscaler-hcloud.workerCloudInitB64" (dict "w" .Values.clusterAutoscalerHcloud.workerCloudInit "join" .Values.probe.join "robot" .Values.probe.robot "pull" .Values.probe.pull) | quote }}
 {{- end }}
 `
 )
@@ -91,6 +91,14 @@ func sov153Sparse() map[string]string {
 
 func sov153Secret(token string) map[string]any {
 	return map[string]any{"data": map[string]any{"token": base64.StdEncoding.EncodeToString([]byte(token))}}
+}
+
+// sov153Pull is Secret flux-system/ghcr-pull of an independent Sovereign: its
+// own login for its own registry, beside the entry of another host.
+func sov153Pull(host, user, password string) map[string]any {
+	login := fmt.Sprintf(`{"username":%q,"password":%q,"auth":%q}`, user, password, base64.StdEncoding.EncodeToString([]byte(user+":"+password)))
+	config := fmt.Sprintf(`{"auths":{"another.example.test":{"username":"other","password":"OtherPassword"},%q:%s}}`, host, login)
+	return map[string]any{"data": map[string]any{".dockerconfigjson": base64.StdEncoding.EncodeToString([]byte(config))}}
 }
 
 // sov153Helm returns the helm binary, or skips the test.
@@ -167,6 +175,7 @@ func sov153ChartFor(t *testing.T, root string, cluster bool) string {
 		for key, lookup := range map[string]string{
 			"join":  `lookup "v1" "Secret" "catalyst-infra" "k3s-join"`,
 			"robot": `lookup "v1" "Secret" "flux-system" "harbor-robot-token"`,
+			"pull":  `lookup "v1" "Secret" "flux-system" "ghcr-pull"`,
 		} {
 			if strings.Count(s, lookup) != 1 {
 				t.Fatalf("templates/hetzner-node-config-secret.yaml does not read %s once to put the value sov153Cluster.%s in its place", lookup, key)
@@ -278,9 +287,15 @@ func sov153Run(bin, chart, vf, showOnly string) (string, error) {
 // the Secret template then performs no lookup.
 func sov153ProbeText(t *testing.T, bin, chart string, w, join, robot map[string]any) (string, error) {
 	t.Helper()
+	return sov153ProbeTextOf(t, bin, chart, w, map[string]any{"join": join, "robot": robot})
+}
+
+// sov153ProbeTextOf is sov153ProbeText with every Secret by its key.
+func sov153ProbeTextOf(t *testing.T, bin, chart string, w, secrets map[string]any) (string, error) {
+	t.Helper()
 	out, err := sov153Template(t, bin, chart, "templates/sov153-probe.yaml", map[string]any{
 		"clusterAutoscalerHcloud": map[string]any{"workerCloudInit": w, "cloudInit": "c3RvcmVk"},
-		"probe":                   map[string]any{"join": join, "robot": robot},
+		"probe":                   secrets,
 	})
 	if err != nil {
 		return "", err
@@ -420,25 +435,58 @@ func TestWorkerCloudInit_SOV153_FailsOnAnAbsentInput(t *testing.T) {
 	}
 }
 
-// TestWorkerCloudInit_SOV153_NoRobotWithoutOriginLogin fails when a region
-// that does not consume its origin needs the robot Secret, or carries the
-// robot login or the origin in its registries.
+// TestWorkerCloudInit_SOV153_NoRobotWithoutOriginLogin fails when a worker of
+// an independent Sovereign needs the robot Secret, names the origin or an
+// address beside the Sovereign's own registry, brings another login than the
+// one of Secret flux-system/ghcr-pull for that registry, or is rendered
+// without one (SOV-697).
 func TestWorkerCloudInit_SOV153_NoRobotWithoutOriginLogin(t *testing.T) {
 	bin := sov153Helm(t)
 	root := repoRoot(t)
-	chart := sov153Chart(t, root)
+	chart, cluster := sov153Chart(t, root), sov153ClusterChart(t, root)
 	vars := sov153Full()
 	vars["SOVEREIGN_CONSUME"] = "local"
-	got, err := sov153ProbeText(t, bin, chart, sov153SlotValues(t, root, vars), sov153Secret(sov153JoinPri), map[string]any{})
+	host := vars["LOCAL_REGISTRY_HOST"]
+	w := sov153SlotValues(t, root, vars)
+	pull := sov153Pull(host, "robot$own", "OwnPassword")
+	got, err := sov153ProbeTextOf(t, bin, chart, w, map[string]any{"join": sov153Secret(sov153JoinPri), "pull": pull})
 	if err != nil {
 		t.Fatalf("the render fails without the robot Secret: %v", err)
 	}
-	want := `{"configs":{},"mirrors":{"*":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works"]},`
+	want := `{"configs":{"` + host + `":{"auth":{"password":"OwnPassword","username":"robot$own"}}},"mirrors":{"*":{"endpoint":["https://` + host + `"]},`
 	if !strings.Contains(got, want) {
 		t.Fatalf("the registries line does not start %s:\n%s", want, got)
 	}
-	if strings.Contains(got, "omantel.biz") || strings.Contains(got, "robot$") {
-		t.Fatalf("a region that does not consume its origin names the origin or the robot:\n%s", got)
+	for _, m := range regexp.MustCompile(`(?:https?|oci)://([^/"' \\]+)`).FindAllStringSubmatch(got, -1) {
+		if m[1] != host && m[1] != "$h" && m[1] != "10.0.1.2:6443" {
+			t.Errorf("the worker names %s", m[0])
+		}
+	}
+	for _, no := range []string{"omantel.biz", "get.k3s.io", "github.com", "openova-bot", "OtherPassword"} {
+		if strings.Contains(got, no) {
+			t.Errorf("the worker of an independent Sovereign holds %q", no)
+		}
+	}
+	if strings.Count(got, "OwnPassword") != 1 || !strings.Contains(got, "INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_VERSION=v1.35.10+k3s1 ") || !strings.Contains(got, "h="+host+" a= r=node-artifacts t=v1.35.10-k3s1\n") {
+		t.Errorf("the worker does not take k3s from its own registry with the login of its registry file:\n%s", got)
+	}
+
+	onlyAuth := map[string]any{"data": map[string]any{".dockerconfigjson": base64.StdEncoding.EncodeToString([]byte(`{"auths":{"` + host + `":{"auth":"` + base64.StdEncoding.EncodeToString([]byte("robot$own:OwnPassword")) + `"}}}`))}}
+	if again, err := sov153ProbeTextOf(t, bin, chart, w, map[string]any{"join": sov153Secret(sov153JoinPri), "pull": onlyAuth}); err != nil || again != got {
+		t.Errorf("a login that stands in auth alone renders another worker (%v)", err)
+	}
+
+	sov153NodeConfig(t, bin, cluster, map[string]any{
+		"clusterAutoscalerHcloud": map[string]any{"workerCloudInit": w}, "sov153Cluster": map[string]any{"join": sov153Secret(sov153JoinPri), "pull": pull},
+	}, base64.StdEncoding.EncodeToString([]byte(got)), "chart-rendered")
+
+	for name, bad := range map[string]map[string]any{"no Secret": {}, "another host": sov153Pull("registry.other.example.test", "robot$own", "OwnPassword"), "no password": sov153Pull(host, "robot$own", "")} {
+		_, err := sov153Template(t, bin, cluster, "templates/hetzner-node-config-secret.yaml", map[string]any{
+			"clusterAutoscalerHcloud": map[string]any{"workerCloudInit": w}, "sov153Cluster": map[string]any{"join": sov153Secret(sov153JoinPri), "pull": bad},
+		})
+		if err == nil || !strings.Contains(err.Error(), "flux-system/ghcr-pull holds no login of the Sovereign's own registry") || strings.Contains(err.Error(), "OwnPassword") {
+			t.Errorf("%s: the render error is %v", name, err)
+		}
 	}
 }
 
@@ -598,12 +646,13 @@ func TestWorkerCloudInit_SOV153_ClusterRefusesOfflineRenders(t *testing.T) {
 		for _, m := range regexp.MustCompile(`lookup "v1" "Secret" "([^"]+)" "([^"]+)"`).FindAllStringSubmatch(text, -1) {
 			got = append(got, m[1]+"/"+m[2])
 		}
-		if want := "catalyst-infra/k3s-join flux-system/harbor-robot-token"; strings.Join(got, " ") != want {
+		if want := "catalyst-infra/k3s-join flux-system/harbor-robot-token flux-system/ghcr-pull"; strings.Join(got, " ") != want {
 			t.Errorf("the chart looks up %q; want %q", got, want)
 		}
 		for name, needles := range map[string][]string{
 			"infra/providers/_shared/cloudinit-control-plane.tftpl":        {"metadata: {name: k3s-join, namespace: catalyst-infra}"},
 			"clusters/_template/bootstrap-secrets/harbor-robot-token.yaml": {"name: harbor-robot-token\n", "namespace: flux-system\n"},
+			"clusters/_template/bootstrap-secrets/ghcr-pull.yaml":          {"name: ghcr-pull\n", "namespace: flux-system\n", ".dockerconfigjson:"},
 		} {
 			body := string(sov153Read(t, root, name))
 			for _, n := range needles {

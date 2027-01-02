@@ -718,10 +718,16 @@ locals {
       local_registry_host  = var.variables["LOCAL_REGISTRY_HOST"]
       origin_registry_host = var.variables["ORIGIN_REGISTRY_HOST"]
     }))
-    configs = {
+    # An independent Sovereign's node logs in to its own registry, with the
+    # login the Sovereign made (REGISTRY_PULL_USER; contract C5). Without that
+    # user the token beside it is not this registry's, and no login is written.
+    configs = merge({
       for h in distinct([for n, p in local.node_registry_projects : regex("^[a-z]+://([^/]+)", local.node_registry_origin[n])[0] if local.node_registry_origin_on && p != ""]) :
       h => { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } }
-    }
+      }, {
+      for u in [lookup(var.variables, "REGISTRY_PULL_USER", "")] :
+      var.variables["LOCAL_REGISTRY_HOST"] => { auth = { password = var.harbor_robot_token, username = u } } if !local.node_registry_origin_on && u != ""
+    })
   })
 
   # node external-IP discovery — Hetzner metadata service (hard dependency:
@@ -852,6 +858,8 @@ locals {
     origin_registry_scheme       = local.node_registry_origin_on ? var.variables["ORIGIN_REGISTRY_SCHEME"] : "https"
     origin_registry_host         = local.node_registry_origin_on ? var.variables["ORIGIN_REGISTRY_HOST"] : var.variables["LOCAL_REGISTRY_HOST"]
     registry_path_node_artifacts = var.variables["REGISTRY_PATH_NODE_ARTIFACTS"]
+    consume_local                = !local.node_registry_origin_on
+    own_registry_address         = ""
   }), "/(?m)^[ ]*#( |$).*\n/", "")
 
   # Strip ALL pure-comment lines (any indent) from the rendered cloud-init
@@ -1640,6 +1648,8 @@ locals {
       origin_registry_scheme       = local.node_registry_origin_on ? var.variables["ORIGIN_REGISTRY_SCHEME"] : "https"
       origin_registry_host         = local.node_registry_origin_on ? var.variables["ORIGIN_REGISTRY_HOST"] : var.variables["LOCAL_REGISTRY_HOST"]
       registry_path_node_artifacts = var.variables["REGISTRY_PATH_NODE_ARTIFACTS"]
+      consume_local                = !local.node_registry_origin_on
+      own_registry_address         = ""
     }), "/(?m)^[ ]*#( |$).*\n/", "")
   }
 

@@ -22,7 +22,7 @@ variables {
   subnet_ids_json         = "{\"region-a\":\"subnet-a-0001\",\"region-b\":\"subnet-b-0002\"}"
   security_group_ids_json = "{\"region-a\":\"sg-a-0001\",\"region-b\":\"sg-b-0002\"}"
   k3s_server_url          = "{\"region-a\":\"https://10.40.1.2:6443\",\"region-b\":\"https://10.41.1.2:6443\"}"
-  node_label_files_json   = "{\"region-a\":{\"url\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-0.yaml\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"instance_profile\":\"plat-node-0001\"},\"region-b\":{\"url\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-1.yaml\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"instance_profile\":\"plat-node-0001\"}}"
+  node_label_files_json   = "{\"region-a\":{\"url\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-0.yaml\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"instance_profile\":\"plat-node-0001\",\"pool_files\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/pools\"},\"region-b\":{\"url\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-1.yaml\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"instance_profile\":\"plat-node-0001\",\"pool_files\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/pools\"}}"
   keypair_name            = "plat-t01-omani-works-0123abcd-key"
   image_ref               = "ami-0123456789abcdef0"
   name_prefix             = "plat-t01-omani-works-0123abcd"
@@ -183,15 +183,17 @@ run "node_registry_file" {
 
 # SOV-677: a node born after the switch. The bootstrap's inputs still say
 # origin, the region says local, and that is enough: every address in the file
-# is the Sovereign's own registry and no login stands in it, so the login a pod
-# brings for a public name goes to no other registry.
+# is the Sovereign's own registry, and the login is the one the Sovereign made
+# for it (SOV-697). The file is the pool's own object: user data holds neither.
 run "node_registry_file_after_the_switch" {
   command = plan
   variables {
-    replicas          = 1
-    sovereign_consume = "local"
+    replicas           = 1
+    sovereign_consume  = "local"
+    harbor_robot_token = "ownlogin0123"
     variables = {
       SOVEREIGN_CONSUME            = "origin"
+      REGISTRY_PULL_USER           = "robot$own"
       LOCAL_REGISTRY_HOST          = "registry.sov.example.test"
       ORIGIN_REGISTRY_HOST         = "registry.parent.example.test"
       REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"ghcr.io\":\"proxy-ghcr\",\"xpkg.upbound.io\":\"\"}"
@@ -199,16 +201,25 @@ run "node_registry_file_after_the_switch" {
   }
 
   assert {
-    condition = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))) == jsonencode({
+    condition = aws_s3_object.registries[0].content == jsonencode({
+      configs = { "registry.sov.example.test" = { auth = { password = "ownlogin0123", username = "robot$own" } } }
       mirrors = {
         "*"                         = { endpoint = ["https://registry.sov.example.test"] }
         "docker.io"                 = { endpoint = ["https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test"] }
+        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test"], rewrite = { "^openova-io/openova/(.*)" = "openova-io/openova/$1", "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0" } }
         "registry.sov.example.test" = { endpoint = ["https://registry.sov.example.test"] }
         "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test"] }
       }
     })
-    error_message = "A node born after the switch asks another registry than the Sovereign's own, or holds a login."
+    error_message = "A node born after the switch asks another registry than the Sovereign's own, or has not its login."
+  }
+  assert {
+    condition     = aws_s3_object.registries[0].bucket == "node-boot-0001" && aws_s3_object.registries[0].key == "worker/pools/region-a/gpu.yaml" && strcontains(aws_instance.node[0].user_data, "'https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/pools/region-a/gpu.yaml'")
+    error_message = "The node does not read the object that holds the pool's registry file."
+  }
+  assert {
+    condition     = length([for w in ["ownlogin0123", "robot$own", "parent.example", "github.com", "get.k3s.io", "registry.sov"] : w if strcontains(aws_instance.node[0].user_data, w)]) == 0 && !contains([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.path], "/etc/rancher/k3s/registries.yaml")
+    error_message = "The user data of a node born after the switch holds its login, the parent or a public address."
   }
   assert {
     condition     = length(regexall("(?i)openova|catalyst", aws_instance.node[0].user_data)) == 0
@@ -222,12 +233,13 @@ run "node_registry_file_of_inputs_after_the_switch" {
   command = plan
   variables {
     replicas             = 1
+    harbor_robot_token   = "ownlogin0123"
     registry_mirror_yaml = "mirrors:\n  \"*\":\n    endpoint:\n      - https://registry.parent.example.test"
-    variables            = { SOVEREIGN_CONSUME = "local", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
+    variables            = { SOVEREIGN_CONSUME = "local", REGISTRY_PULL_USER = "robot$own", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
   }
 
   assert {
-    condition     = jsonencode(distinct(flatten([for n, m in yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors : m.endpoint]))) == jsonencode(["https://registry.sov.example.test"])
+    condition     = jsonencode(distinct(flatten([for n, m in yamldecode(aws_s3_object.registries[0].content).mirrors : m.endpoint]))) == jsonencode(["https://registry.sov.example.test"])
     error_message = "A node made from inputs that say local asks another registry than the Sovereign's own."
   }
 }
@@ -237,8 +249,46 @@ run "node_registry_file_of_inputs_after_the_switch" {
 run "after_the_switch_without_an_own_registry_refused" {
   command = plan
   variables {
+    replicas           = 1
+    sovereign_consume  = "local"
+    harbor_robot_token = "ownlogin0123"
+    variables          = { REGISTRY_PULL_USER = "robot$own" }
+  }
+  expect_failures = [aws_instance.node]
+}
+
+# The token is the own registry's only once the document names its user, and a
+# user without a token is no login: neither makes a node.
+run "after_the_switch_with_another_login_refused" {
+  command = plan
+  variables {
+    replicas           = 1
+    sovereign_consume  = "local"
+    harbor_robot_token = "parentlogin0123"
+    variables          = { LOCAL_REGISTRY_HOST = "registry.sov.example.test" }
+  }
+  expect_failures = [aws_instance.node]
+}
+
+run "after_the_switch_without_a_login_refused" {
+  command = plan
+  variables {
     replicas          = 1
     sovereign_consume = "local"
+    variables         = { LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PULL_USER = "robot$own" }
+  }
+  expect_failures = [aws_instance.node]
+}
+
+# Facts of an older pack give the nodes no place to read the file from.
+run "after_the_switch_with_facts_of_an_older_pack_refused" {
+  command = plan
+  variables {
+    replicas              = 1
+    sovereign_consume     = "local"
+    harbor_robot_token    = "ownlogin0123"
+    variables             = { LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PULL_USER = "robot$own" }
+    node_label_files_json = "{\"region-a\":{\"url\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-0.yaml\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"instance_profile\":\"plat-node-0001\"}}"
   }
   expect_failures = [aws_instance.node]
 }
@@ -252,12 +302,13 @@ run "node_registry_file_while_the_region_still_says_origin" {
   variables {
     replicas             = 1
     sovereign_consume    = "origin"
+    harbor_robot_token   = "ownlogin0123"
     registry_mirror_yaml = "mirrors:\n  \"*\":\n    endpoint:\n      - https://registry.parent.example.test"
-    variables            = { SOVEREIGN_CONSUME = "local", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
+    variables            = { SOVEREIGN_CONSUME = "local", REGISTRY_PULL_USER = "robot$own", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
   }
 
   assert {
-    condition     = jsonencode(distinct(flatten([for n, m in yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors : m.endpoint]))) == jsonencode(["https://registry.sov.example.test"])
+    condition     = jsonencode(distinct(flatten([for n, m in yamldecode(aws_s3_object.registries[0].content).mirrors : m.endpoint]))) == jsonencode(["https://registry.sov.example.test"])
     error_message = "A node made while the region's value is late asks another registry than the Sovereign's own."
   }
 }
@@ -294,8 +345,8 @@ run "the_resource_types_of_the_module" {
   variables { replicas = 0 }
 
   assert {
-    condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^resource \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["aws_instance", "aws_launch_template", "aws_autoscaling_group", "aws_iam_role_policy"])
-    error_message = "The module declares a resource type other than the instance and the three of a pool with bounds."
+    condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^resource \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["aws_s3_object", "aws_instance", "aws_launch_template", "aws_autoscaling_group", "aws_iam_role_policy"])
+    error_message = "The module declares a resource type other than the instance, its registry file and the three of a pool with bounds."
   }
   assert {
     condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^data \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["aws_subnet", "aws_route_tables", "aws_route_table", "aws_instances", "aws_ami", "aws_instance", "aws_iam_instance_profile"])

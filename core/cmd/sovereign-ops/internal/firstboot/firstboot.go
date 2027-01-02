@@ -211,6 +211,7 @@ func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 		return nil, err
 	}
 	b.v = v
+	b.logf("first-boot document: release %s, consume %s, sha256 %s", coalesce(v.Vars()["RELEASE_VERSION"], "none"), coalesce(v.Vars()["SOVEREIGN_CONSUME"], "none"), b.documentSum(d))
 	if sources != nil {
 		b.logf("parent's constants: %s", strings.Join(sources, ", "))
 	}
