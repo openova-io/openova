@@ -263,8 +263,8 @@ the key of the other node. So the first packets between Pods may be readable for
 after a machine has joined, until both agents know each other's key. This is so with both ways.
 Only Cilium's strict mode would close it, and it is not on.
 
-**What runs on the nodes' own addresses.** With IPsec the network encrypts none of this. The
-table has every workload of the kit that uses the host network on a given server, and K3s.
+**What runs on the nodes' own addresses.** With IPsec the network encrypts none of this,
+but for the one row that says so. The table has every workload of the kit that uses the host network on a given server, and K3s.
 "Crosses" means: from one machine to another one once a worker has joined. The list is read from
 the rendered charts of the kit; what it says about K3s and the health probes is how those
 products work, not a measurement.
