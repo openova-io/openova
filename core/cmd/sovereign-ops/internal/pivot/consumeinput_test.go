@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -253,6 +254,70 @@ func TestARegionWithoutABootstrapSecretStopsNoOther(t *testing.T) {
 	said, err := p.shareLogin(context.Background(), pullFix)
 	if err != nil || !strings.HasSuffix(said, " of "+peerID) || w.up[peerID].data[bringUpSecret][registryLoginKey] == "" {
 		t.Errorf("%q, %v", said, err)
+	}
+}
+
+// TestOneUnreachedRegionStopsNoOtherLogin: of three regions one has no
+// kubeconfig here. The others get a new login, each run names the one that is
+// missing and does not fail for it, and the run after its kubeconfig came
+// completes it. A kubeconfig that is none fails the run, the others served.
+func TestOneUnreachedRegionStopsNoOtherLogin(t *testing.T) {
+	t.Parallel()
+	const added = "hw-added-rtz-prod"
+	w, _, _ := newRotWorld(t, "minted")
+	handedOver(w, oldInputs("origin"))
+	oldSecrets(w)
+	settle(t, w)
+	dir, three := t.TempDir(), kit{self: selfFix, regions: []string{selfFix, peerID, added}}
+	clock := ckStart
+	w.up[added] = newUpRegion(added, &clock, &w.upLog)
+	put := func(id, s string) { must(t, os.WriteFile(filepath.Join(dir, id+".yaml"), []byte(s), 0o600)) }
+	const kc = "contexts: [{name: c, context: {cluster: k, user: u}}]\ncurrent-context: c\nclusters: [{name: k, cluster: {server: 'https://peer.example.test:6443'}}]\nusers: [{name: u, user: {token: t1}}]\n"
+	put(peerID, kc)
+	reach := peerAPIs(&apiServer{}, dir)
+	job := func() ([]string, error) {
+		return rotate(context.Background(), w.cfg, deps{cluster: w, tofu: tofuFake{w}, git: w.git, peer: w.peerLogin, leases: &leaseFake{t: t},
+			login:       func(context.Context) (store, string, error) { return w, baoTokenFix, nil },
+			identityBin: "provider-identity", lookPath: w.lookPath, now: func() time.Time { return ckStart },
+			bringUp: func(ctx context.Context, own store, _ kit) ([]bringup.Region, error) {
+				regs, err := reach(ctx, own, three)
+				for i := range regs {
+					regs[i].API = w.up[regs[i].Name]
+				}
+				return regs, err
+			}}, rotateOpts{first: true, requestID: "cloud-key-replacement-1", pod: "pod-1"})
+	}
+	holds := func(id string, l pullLogin) bool {
+		return w.up[id].data[bringUpSecret]["registry-login"] == base64.StdEncoding.EncodeToString([]byte(l.user+":"+l.password))
+	}
+	next := pullLogin{pullFix.user, "own-pull-fixture-0011"}
+	w.registryLogin(w.cfg.registryLogin, next)
+	var all []string
+	for i := 0; i < 6; i++ {
+		ev, err := job()
+		must(t, err)
+		all = append(all, ev...)
+		w.applyInputs()
+		w.syncSecret()
+	}
+	says := strings.Join(all, "\n")
+	if !holds(selfFix, next) || !holds(peerID, next) || holds(added, next) {
+		t.Errorf("the two reachable regions lack the new login, or the third has it: %s", says)
+	}
+	if !strings.Contains(says, "of "+selfFix+", "+peerID+"; the login of the own registry is NOT confirmed in "+added+":") || strings.Contains(says, next.password) {
+		t.Errorf("the job does not name the region it did not reach: %s", says)
+	}
+	put(added, "no kubeconfig")
+	if _, err := job(); err == nil || !strings.Contains(err.Error(), "region "+added) {
+		t.Errorf("a kubeconfig that is none: %v", err)
+	}
+	put(added, kc)
+	ev, err := job()
+	if err != nil || !holds(added, next) || !strings.HasSuffix(ev[0], " of "+added) {
+		t.Errorf("the run after the kubeconfig came: %q, %v", ev, err)
+	}
+	if ev, err = job(); err != nil || len(ev) != 1 {
+		t.Errorf("a run with nothing left to do: %q, %v", ev, err)
 	}
 }
 

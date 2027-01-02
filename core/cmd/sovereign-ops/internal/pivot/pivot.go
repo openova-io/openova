@@ -367,7 +367,8 @@ type deps struct {
 	leases leases
 	// bringUp reaches the API of every region of k, the own one first, for
 	// the bootstrap Secret and its bring-up readers; own is the own store,
-	// which holds the peers' re-issued tokens.
+	// which holds the peers' re-issued tokens. Beside an error of type
+	// bringup.Unreached stand the regions it did reach.
 	bringUp func(ctx context.Context, own store, k kit) ([]bringup.Region, error)
 }
 
@@ -393,16 +394,21 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 
 // peerAPIs reaches the API of every region of k, the own one first: a peer
 // region through its kubeconfig of dir, with the token the Sovereign stored
-// for it once the hand-over re-issued it.
+// for it once the hand-over re-issued it. Beside an error of type
+// bringup.Unreached it returns the regions it did reach.
 func peerAPIs(c *apiServer, dir string) func(ctx context.Context, own store, k kit) ([]bringup.Region, error) {
 	return func(ctx context.Context, own store, k kit) ([]bringup.Region, error) {
 		out := []bringup.Region{{Name: k.self, API: c}}
 		ids := regions.Peers(k.self, k.regions)
 		peers, err := bringup.Peers(dir, ids)
-		if err != nil {
+		missed := bringup.Unreached{}
+		if err != nil && !errors.As(err, &missed) {
 			return nil, err
 		}
 		for _, id := range ids {
+			if missed[id] != nil {
+				continue
+			}
 			h := peers[id]
 			rec, err := own.get(ctx, peerTokenPath+id)
 			if err != nil {
@@ -412,6 +418,9 @@ func peerAPIs(c *apiServer, dir string) func(ctx context.Context, own store, k k
 				h = h.WithToken(tok)
 			}
 			out = append(out, bringup.Region{Name: id, API: h})
+		}
+		if len(missed) > 0 {
+			return out, missed
 		}
 		return out, nil
 	}

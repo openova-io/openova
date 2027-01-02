@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	yamlv3 "sigs.k8s.io/yaml/goyaml.v3"
@@ -123,7 +124,10 @@ const registryLoginKey = "registry-login"
 // whose login this is. A release that makes machines by itself reads it from
 // there, and a changed login renders that release again (the Secret's watch
 // label). A region without a bootstrap Secret has no such release. One region
-// that does not answer keeps no other from its login.
+// that is not reached keeps no other from its login. The line names a region
+// whose kubeconfig is not here, as of a region added after the cutover, and
+// the next run tries it again: no run can do more, so it does not fail for it.
+// A region that should answer and does not fails the run.
 func (p *pivot) shareLogin(ctx context.Context, l pullLogin) (string, error) {
 	if p.d.bringUp == nil {
 		return "", errors.New("the run has no access to the regions' bootstrap Secrets")
@@ -132,15 +136,23 @@ func (p *pivot) shareLogin(ctx context.Context, l pullLogin) (string, error) {
 		return "", err
 	}
 	regs, err := p.d.bringUp(ctx, p.kv, p.kit)
-	if err != nil {
+	missed := bringup.Unreached{}
+	if err != nil && !errors.As(err, &missed) {
 		return "", err
 	}
 	v := base64.StdEncoding.EncodeToString([]byte(l.user + ":" + l.password))
 	p.red.add(v)
 	ns, name, _ := strings.Cut(bringUpSecret, "/")
 	field := map[string]string{registryLoginKey: registryLoginKey}
-	var wrote []string
+	var wrote, without, said []string
 	var failed error
+	for _, id := range slices.Sorted(maps.Keys(missed)) {
+		if errors.Is(missed[id], bringup.ErrNoKubeconfig) {
+			without = append(without, id)
+		} else {
+			failed = errors.Join(failed, missed[id])
+		}
+	}
 	for _, g := range regs {
 		w, err := bringup.Write(ctx, g.API, ns, name, field, map[string]string{registryLoginKey: v})
 		if err != nil && !errors.Is(err, bringup.ErrAbsent) {
@@ -150,10 +162,13 @@ func (p *pivot) shareLogin(ctx context.Context, l pullLogin) (string, error) {
 			wrote = append(wrote, g.Name)
 		}
 	}
-	if len(wrote) == 0 {
-		return "", failed
+	if len(wrote) > 0 {
+		said = append(said, "wrote the login of the own registry into the Secret "+bringUpSecret+" of "+strings.Join(wrote, ", "))
 	}
-	return "wrote the login of the own registry into the Secret " + bringUpSecret + " of " + strings.Join(wrote, ", "), failed
+	if len(without) > 0 {
+		said = append(said, "the login of the own registry is NOT confirmed in "+strings.Join(without, ", ")+": no kubeconfig of it is here; the next run tries it again")
+	}
+	return strings.Join(said, "; "), failed
 }
 
 // storedInputs is the store's secret inputs, "" when it holds none.
