@@ -80,9 +80,14 @@ for r in one two; do
   check "1 the Cluster creates the role, with a login and no Secret" \
     "$(q "${cluster}"' | .[0].spec.managed | sort_keys(..)' "${f}")" \
     '{"roles":[{"ensure":"present","login":true,"name":"org_organizations"}]}'
-  check "1 the role logs in to its own database and is refused at every other" \
+  # The names are those the rotator of the same render gives the logins that
+  # take turns: a name it uses and no line holds reaches every database.
+  check "1 the role logs in to its own database and is refused at every other, under each of its names" \
     "$(q "${cluster}"' | .[0].spec.postgresql.pg_hba' "${f}")" \
-    '["host org_organizations org_organizations all scram-sha-256","host all org_organizations all reject"]'
+    '["host org_organizations org_organizations,org_organizations_b,org_organizations_c all scram-sha-256","host all org_organizations,org_organizations_b,org_organizations_c all reject"]'
+  check "1 the names the rotator of this Cluster uses" \
+    "$(q '[select(.metadata.namespace == "org-services" and (.metadata.name | test("^openbao-db-|-openbao-db-rotat")))] | .. | select(tag == "!!str")' "${f}" | grep -oE '(second|third)=\\*"[$][{]role[}]_[a-z]+' | tr -d '\\"' | sort -u | tr '\n' ' ')" \
+    'second=${role}_b third=${role}_c '
   check "2 the CSI volume" "$(q "${pod}"' | [.volumes[] | select(.name == "organizations-db")] | sort_keys(..)' "${f}")" \
     '[{"csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"organizations-db"}},"name":"organizations-db"}]'
   check "2 a changed password replaces the pod" \
