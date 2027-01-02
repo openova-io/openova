@@ -526,16 +526,17 @@ spec:
 #                      platform writes them, only a sovereign-admin's own Git.
 #                      The Organization service then comes along with a
 #                      database and a static role of its own in 16d
-#                      (org_organizations_app, SVC-641); it never used an
-#                      owner login, so the gate does not name it.
-# So the owners of the three have no static role beside them. The gate names the four
+#                      (org_organizations_app, SVC-641). Its start container
+#                      and its CronJob also read the old documents (SVC-642),
+#                      as the owner `org`, so the gate names both.
+# So the owners of the three have no static role beside them. The gate names the six
 # org-services workloads all the same (billing is two: its Deployment and the
-# CronJob of its daily delete, BSS-639). ownDatabase is "true", and the entry
+# CronJob of its daily delete, BSS-639; so are the Organizations, SVC-642). ownDatabase is "true", and the entry
 # skipped, only with the own Cluster on and no host set. With either
 # changed the gate fails: those workloads log in as the owner `org`, whose
 # Secret the retirement removes, and stay up only while it does not happen.
 # static org_app is the login they have to have first (a static role in slot
-# 16d, read as a file by the four workloads).
+# 16d, read as a file by the six workloads).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -590,3 +591,5 @@ spec:
         - {namespace: org-services, kind: Deployment, name: billing, secrets: [org-database-secret], static: org_app, ownDatabase: "${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}"}
         - {namespace: org-services, kind: CronJob, name: billing-erase-ended, secrets: [org-database-secret], static: org_app, ownDatabase: "${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}"}
         - {namespace: org-services, kind: Deployment, name: ferretdb, secrets: [org-database-secret], static: org_app, ownDatabase: "${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}"}
+        - {namespace: org-services, kind: Deployment, name: organizations, secrets: [org-database-secret], static: org_app, ownDatabase: "${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}"}
+        - {namespace: org-services, kind: CronJob, name: organizations-erase-old-documents, secrets: [org-database-secret], static: org_app, ownDatabase: "${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}"}

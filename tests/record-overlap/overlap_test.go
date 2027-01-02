@@ -81,7 +81,7 @@ func tellTheCaller(ctx context.Context, e *event.CommandStartedEvent) {
 
 func TestMain(m *testing.M) {
 	if order := os.Getenv(childVariable); order != "" {
-		os.Exit(rehearseAsAProcess(order))
+		os.Exit(asAProcess(order))
 	}
 	dsn := os.Getenv(dsnVariable)
 	if dsn == "" {

@@ -254,8 +254,8 @@ Every component picks from this list; nothing else qualifies.
 
 | Store | Tech | Use |
 |---|---|---|
-| SQL | CNPG | Transactional state — Keycloak, PowerDNS, billing, PDM |
-| Document | FerretDB on CNPG | Marketplace catalog item specs, nested document shapes; the tenant service's Organization records (`tenants`) and the claims that let one process at a time change a record (`tenant_changes`, a row per running change, removed when it ends); each write of a record carries `version_key` under a unique index, and a change that passes over an unfinished one first stores that key, so the late write is refused by the database and not by a time limit |
+| SQL | CNPG | Transactional state — Keycloak, PowerDNS, billing, PDM, and the Organizations and their members (database `org_organizations`, ADR-0049) once an installation has moved them there |
+| Document | FerretDB on CNPG | Marketplace catalog item specs, nested document shapes. Until an installation has moved its Organizations to SQL (ADR-0049; `docs/RUNBOOKS.md` 2.50): the tenant service's Organization records (`tenants`) and the claims that let one process at a time change a record (`tenant_changes`, a row per running change, removed when it ends); each write of a record carries `version_key` under a unique index, and a change that passes over an unfinished one first stores that key, so the late write is refused by the database and not by a time limit |
 | KV / cache | Valkey | Sessions, rate-limit counters, idempotency keys, ephemeral pubsub |
 | Messaging | NATS JetStream | Audit log, billing events, cross-replica fan-out, cross-region Mirror streams |
 | Object | SeaweedFS | Bastion / pod session recordings, large blobs |
