@@ -216,7 +216,7 @@ The **same upstream technology** can serve in multiple categories. For example: 
 
 | Layer | Canonical choice | Why |
 |---|---|---|
-| CNI + service mesh | **Cilium eBPF** (no sidecars) — Gateway API, WireGuard encryption between nodes (no workload mutual TLS, [ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7), Hubble flow observability | Kernel-level enforcement; lowest overhead at scale |
+| CNI + service mesh | **Cilium eBPF** (no sidecars) — Gateway API, WireGuard encryption between nodes, IPsec where a given machine's kernel has no WireGuard ([ADR-0084](adr/0084-a-cluster-encrypts-in-one-way-and-ipsec-stands-in-for-wireguard.md)) (no workload mutual TLS, [ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7), Hubble flow observability | Kernel-level enforcement; lowest overhead at scale |
 | GitOps | **Flux** | Lightweight, native CRDs, no UI dep, multi-tenant by Kustomization. One Flux per vCluster (source + kustomize + helm controllers); host-level Flux on every host cluster |
 | IaC | **Crossplane** (Day-2) + **OpenTofu** (Phase-0 only) | Composition + declarative; never user-facing |
 | Organization isolation | **vCluster** | Strong boundary without per-Org control-plane overhead |
@@ -273,7 +273,7 @@ Catalyst layers four orthogonal autoscalers, each addressing a different dimensi
 | Workload (horizontal, event-driven) — replicas from queue depth, NATS lag, cron | KEDA | `bp-keda` | (W3) | "JetStream subject Z has 50k pending msgs, scale consumer to 8" |
 | Node (cluster-wide) — add/remove cloud machines | cluster-autoscaler | `bp-cluster-autoscaler-aws`, `bp-cluster-autoscaler-hcloud` (one per provider) | 55f, 50 | "5 pods are FailedScheduling, add a worker" |
 
-Bounds: on AWS each node pool that is to size itself carries `minReplicas` and `maxReplicas` in its own file of the fleet repository, and `bp-cluster-autoscaler-aws` (slot 55f, on while such a pool exists) is the one writer of the count between them; a pool without bounds keeps the number its commit sets. The API and the console refuse bounds until an installation makes and renews the join token that ends which those machines need ([ADR-0068](adr/0068-node-pool-bounds-autoscaler-writes-the-count.md)). The Hetzner variant (slot 50) takes per-Sovereign `min` / `max` in the HelmRelease overlay; `min` ≤ Tofu Phase-0 worker_count ≤ `max`. The other packs have no node autoscaler. Scale-down idle: 10 minutes default. The autoscaler runs on the control-plane node only — it is never scheduled onto a worker it could itself terminate. The operative provider's project quota (Huawei kom4dc today) is the ultimate cap.
+Bounds: on AWS each node pool that is to size itself carries `minReplicas` and `maxReplicas` in its own file of the fleet repository, and `bp-cluster-autoscaler-aws` (slot 55f, on while such a pool exists) is the one writer of the count between them; a pool without bounds keeps the number its commit sets. Those machines join with a token that ends, which the controller `join-tokens` of each region makes and renews; while it cannot, the API and the console refuse new bounds ([ADR-0068](adr/0068-node-pool-bounds-autoscaler-writes-the-count.md), [ADR-0079](adr/0079-each-region-makes-the-tokens-its-machines-join-with.md)). The Hetzner variant (slot 50) takes per-Sovereign `min` / `max` in the HelmRelease overlay; `min` ≤ Tofu Phase-0 worker_count ≤ `max`. The other packs have no node autoscaler. Scale-down idle: 10 minutes default. The autoscaler runs on the control-plane node only — it is never scheduled onto a worker it could itself terminate. The operative provider's project quota (Huawei kom4dc today) is the ultimate cap.
 
 ### §3.4 License posture
 
@@ -321,7 +321,7 @@ Every name is a **composition of typed dimensions** — never free-text, never d
 
 ### §4.1 Dimensions
 
-**Provider** (2-char/1-char): `hz/h` Hetzner · `hw/w` Huawei · `oci/o` OCI · `aws/a` AWS · `gcp/g` GCP · `az/z` Azure · `ct/c` Contabo.
+**Provider** (2-char/1-char): `hz/h` Hetzner · `hw/w` Huawei · `oci/o` OCI · `aws/a` AWS · `gcp/g` GCP · `az/z` Azure · `ct/c` Contabo · `gs/s` a given server.
 
 **Region** (provider-scoped). Hetzner examples: `fsn/f` Falkenstein · `nbg/n` Nuremberg · `hel/l` Helsinki · `ash/a` Ashburn · `hil/i` Hillsboro · `sin/s` Singapore. (`h` reserved for Hetzner provider.) Huawei: `apse/p`, `cnn/c`, `las/q`, `mer/r`. OCI: `dxb/x`, `fra/r`, `sg/g`, `iad/d`, `syd/y`.
 
@@ -731,7 +731,10 @@ Flow, order → Organization → BSS:
    after it was last placed, and an order that is not paid gives the name back
    after 72 hours. Before the name is given to someone else, billing is asked
    whether the order was paid: a paid order keeps it, and without a clear answer
-   nobody gets it.
+   within two seconds nobody gets it. Until the Organization is installed, the
+   customer who paid reads that the order is paid (`paid_not_installed` in his
+   list of Organizations, code `order-paid` when he orders the name again); to
+   everybody else the name is taken.
 2. Billing persists `package_sku` and `price_source` on the **order row**
    (`core/services/billing/store`, columns `package_sku`, `price_source`) — the
    order is the source.

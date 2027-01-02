@@ -50,7 +50,13 @@ func TestTheOwnerRepeatsADeletionThatWasNeverOrdered(t *testing.T) {
 	} {
 		must(t, s.AddMember(ctx, &m))
 	}
-	must(t, s.RemoveMember(ctx, o.ID, "former"))
+	members, err := s.ListMembers(ctx, o.ID)
+	must(t, err)
+	for _, m := range members {
+		if m.UserID == "former" {
+			must(t, s.RemoveMemberByID(ctx, o.ID, m.ID))
+		}
+	}
 
 	sent := &orders{}
 	h := &handlers.Handler{Store: s, Producer: noBroker{}}

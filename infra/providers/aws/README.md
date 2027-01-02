@@ -144,8 +144,9 @@ verified, and the record stays:
 
 Such a pool also needs a join token that ends (`join_token` and
 `join_token_expires`, at most 24 hours ahead), and the module refuses bounds
-without it. Nothing makes and renews that token yet, so the API and the console
-refuse bounds too.
+without it. The controller `join-tokens` of each region makes that token and
+renews it eleven hours before its end, and the Composition hands it over. While a
+renewal fails, the API and the console refuse new bounds and say why.
 
 Limits of such pools: the policies of one role hold 10,240 characters
 together, which leaves room for about eight pools with bounds in a region; the

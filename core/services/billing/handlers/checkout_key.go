@@ -125,13 +125,13 @@ func answerRepeatedCheckout(w http.ResponseWriter, err error, living ...string) 
 	case errors.Is(err, store.ErrCheckoutKeyReused):
 		slog.Warn("checkout: key reused with another content")
 		respond.JSON(w, http.StatusUnprocessableEntity, map[string]string{
-			"error": "this Idempotency-Key was already used for another order",
+			"error": "This request was already used for another order. Nothing was ordered and nothing was paid now.",
 			"code":  "idempotency-key-reused",
 		})
 	case errors.Is(err, store.ErrCheckoutKeyClosed):
 		slog.Info("checkout: key closed without an order")
 		respond.JSON(w, http.StatusConflict, map[string]string{
-			"error": "the order under this Idempotency-Key was not placed; nothing was paid",
+			"error": "This order was not placed and nothing was paid.",
 			"code":  "order-not-placed",
 		})
 	case store.IsCustomerErased(err):

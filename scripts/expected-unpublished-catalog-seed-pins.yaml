@@ -99,3 +99,11 @@ unpublished:
     version: "0.1.0"
     issue: 7087
     reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"
+  # platform/vm-migration-kinds/chart is a new chart at 0.1.0: the kinds of a virtual-machine migration, without
+  # an image. A new chart is published by the next cut of a release candidate; until that cut its seed pin has
+  # no tag behind it. Its seed entry is unlisted, so no Organization can order it. The cut that publishes it
+  # deletes this row.
+  - chart: bp-vm-migration-kinds
+    version: "0.1.0"
+    issue: 7087
+    reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"

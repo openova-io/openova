@@ -15,9 +15,9 @@ import (
 // of package intent (intentGitConfig): the pack is CLOUD_PROVIDER and the
 // primary region is the first of the region registry. Without the commit
 // library the route has no Git, and without SOVEREIGN_FQDN it has no folder
-// of the fleet repository: in both cases its routes answer 503. JoinTokenEnds
-// stays unset: nothing makes and renews that token yet, so the route refuses
-// pools with bounds (ADR-0068). getenv is os.Getenv in production.
+// of the fleet repository: in both cases its routes answer 503. The
+// cluster this API runs in holds the record of the join token of the pools with
+// bounds (ADR-0079). getenv is os.Getenv in production.
 func newPoolsRoute(log *slog.Logger, getenv func(string) string) *lifecycle.PoolsRoute {
 	route := &lifecycle.PoolsRoute{
 		Log:  log,

@@ -12,11 +12,16 @@ profile: cache
 # default of the profile: 192 for cache, 1024 for durable. The memory limit of
 # the container follows from it: 4/3 of it for cache (256Mi), and twice of it
 # for durable (2Gi), because a rewrite of the append-only file copies memory.
+# The smallest other value is 48, the largest 65536.
 maxmemoryMiB: 0
 
-# The volume of profile durable; profile cache has none.
+# The volume of profile durable. Profile cache has none and refuses both
+# values. Neither can be changed after the install.
 volume:
-  size: 5Gi
+  # 1Gi to 999Gi, at least three times the memory for data: the append-only
+  # file doubles before it is rewritten, and the rewrite is one more copy. ""
+  # takes 5Gi.
+  size: ""
   # "" takes the default storage class of the cluster.
   storageClass: ""
 
@@ -43,5 +48,6 @@ generatedSecrets:
     epoch: 1
 
 functionTest:
-  # Hard limit of the function test (`helm test`, docs/RUNBOOKS.md 4.5).
+  # Hard limit of the function test (`helm test`, docs/RUNBOOKS.md 4.5), at
+  # least 61: the test waits for the server until 60 seconds before it.
   timeoutSeconds: 300

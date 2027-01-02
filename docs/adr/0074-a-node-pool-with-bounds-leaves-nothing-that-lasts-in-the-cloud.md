@@ -2,6 +2,7 @@
 
 Status: Accepted
 Date: 2027-01-01
+Amended by: [ADR-0079](0079-each-region-makes-the-tokens-its-machines-join-with.md) in one consequence: each region makes and renews that token now
 Amends: [ADR-0066](0066-a-node-pool-of-the-reference-cloud-with-bounds-is-a-scaling-group.md) in two points: decision 3 (the machine of a group is that of a fixed pool) for the token it joins with, and decision 6 (a wipe removes the groups first) for what a wipe proves. Everything else of that record stands.
 
 ## Context

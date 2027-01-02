@@ -209,7 +209,7 @@ write_files:
     content: |
       etcd-snapshot-schedule-cron: "0 */12 * * *"
       etcd-snapshot-retention: 5
-      etcd-s3: true
+      etcd-s3: ${length(regexall("^https?://[^/:]+[.]svc([.]cluster[.]local)?(:|/|$)", object_storage_endpoint)) == 0 /* K3s runs on the machine, which knows no name of a Service: with a store inside the cluster its snapshots stay on the disk. */}
       etcd-s3-endpoint: ${jsonencode(trimsuffix(trimprefix(trimprefix(object_storage_endpoint, "https://"), "http://"), "/"))}
 %{ if startswith(object_storage_endpoint, "http://") ~}
       etcd-s3-insecure: true

@@ -52,6 +52,36 @@ func TestOrganizationLockKeepsNobodyElseWaiting(t *testing.T) {
 	b.Release()
 }
 
+// A change of a team may wait for a commit. Another change of the same team
+// waits for it, a change of the Organization itself does not.
+func TestTeamLockHoldsTheTeamAlone(t *testing.T) {
+	s := &Store{}
+	release, err := s.LockTeam(context.Background(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	o, err := s.LockOrganization(ctx, "a")
+	if err != nil {
+		t.Fatalf("a change of the Organization waits for its team: %v", err)
+	}
+	o.Release()
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	if _, err := s.LockTeam(gone, "a"); !errors.Is(err, context.Canceled) {
+		t.Errorf("a second change of the team: %v, want the end of its wait", err)
+	}
+	release()
+	if release, err = s.LockTeam(ctx, "a"); err != nil {
+		t.Fatalf("the team stays locked after its change: %v", err)
+	}
+	release()
+	if n := len(s.locks.m); n != 0 {
+		t.Errorf("%d locks are kept after the last change; want 0", n)
+	}
+}
+
 // A caller who has gone does not wait on, and does not keep the lock.
 func TestOrganizationLockEndsTheWaitWithTheCaller(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

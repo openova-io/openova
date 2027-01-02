@@ -100,6 +100,8 @@ type Handler struct {
 	// (owner_correction.go). Empty: nothing is proven, and no address changes.
 	JWTSecret []byte
 	Store     records
+	// Rehearsal holds the report that AdminMoveRehearsal shows.
+	Rehearsal RehearsalReporter
 	// InternalReviewer judges the bearer of the internal routes with a
 	// TokenReview (internal_caller.go). A nil reviewer refuses every token.
 	InternalReviewer tokenreview.TokenReviewer
@@ -108,6 +110,8 @@ type Handler struct {
 	// internal call that carries no Authorization header at all is admitted.
 	// Nil: a token is demanded.
 	OlderBillingRuns func(context.Context) (bool, error)
+	// team replaces Store for the team of an Organization (team.go) in a test.
+	team teamStore
 	// Producer is the broker publisher used to emit tenant lifecycle
 	// events (tenant.created, tenant.deleted, tenant.app_install_requested,
 	// tenant.app_uninstall_requested). Type is the BrokerPublisher
@@ -139,6 +143,10 @@ type Handler struct {
 	// billing when it asks with its own identity (name_payment.go). Empty:
 	// DefaultBillingTokenFile.
 	BillingTokenFile string
+
+	// TeamRecord writes a change of a team into the Organization's record
+	// (team_record.go).
+	TeamRecord TeamRecord
 
 	// Pool is the installation's domain pool: the domains a customer's address
 	// can be made in. The storefront offers exactly these (the
@@ -220,7 +228,22 @@ func (h *Handler) requireMembership(w http.ResponseWriter, r *http.Request, tena
 		respond.Error(w, http.StatusUnauthorized, "missing user identity")
 		return "", false
 	}
-	role, err := memberRole(r.Context(), h.organizations(), tenantID, userID)
+	role, err := memberRole(r.Context(), h.teamStore(), tenantID, userID)
+	if err == nil && role == "" {
+		// An invited person's first call may be for the Organization itself.
+		wait, cancel := personWait(r)
+		defer cancel()
+		claimed, failed := h.claimInvitations(wait, userID)
+		switch {
+		case failed != nil && waitedInVain(wait, failed):
+			stillChanging(w, tenantID, failed)
+			return "", false
+		case failed != nil:
+			err = failed
+		case claimed:
+			role, err = memberRole(r.Context(), h.teamStore(), tenantID, userID)
+		}
+	}
 	if err != nil {
 		storeFailed(w, err, "failed to check membership")
 		return "", false
@@ -443,7 +466,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		userID: userID, parentDomain: parentDomain, offered: h.domainOffered,
 	}.judge(named, time.Now())
 	if refusal != "" {
-		respond.Error(w, http.StatusConflict, refusal)
+		h.refuseName(w, r, named, userID, refusal)
 		return
 	}
 	// The name may be held by an Organization that has no row here. The caller's
@@ -704,7 +727,18 @@ func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tenants, err := h.organizations().ListTenantsByOwner(r.Context(), userID)
+	wait, cancel := personWait(r)
+	defer cancel()
+	if _, err := h.claimInvitations(wait, userID); err != nil {
+		if r.Context().Err() != nil || !waitedInVain(wait, err) {
+			storeFailed(w, err, "failed to list organizations")
+			return
+		}
+		// One Organization that is still changing hides none of the others;
+		// the next call takes the invitation up.
+		slog.Warn("ListOrgs: an invitation waits for another change of its organization", "error", err)
+	}
+	tenants, err := h.teamStore().ListTenantsByOwner(r.Context(), userID)
 	if err != nil {
 		storeFailed(w, err, "failed to list organizations")
 		return
@@ -713,7 +747,12 @@ func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
 	// the marketplace "returning visitor / cache" redirect path (CheckoutStep
 	// matches an existing Org from getMyOrgs) lands on the same correct
 	// `console.<slug>.<parent_domain>` host as a fresh create.
-	respond.OK(w, withConsoleHost(tenants))
+	views := withConsoleHost(tenants)
+	paid := h.paidOf(r.Context(), unpaidOf(tenants, userID))
+	for i := range views {
+		views[i].PaidNotInstalled = views[i].PaidNotInstalled || paid[views[i].ID]
+	}
+	respond.OK(w, views)
 }
 
 // tenantWithConsoleHost embeds a Tenant and adds the server-authoritative
@@ -727,6 +766,9 @@ type tenantWithConsoleHost struct {
 	ConsoleHost       string `json:"console_host,omitempty"`
 	OwnerEmailProblem string `json:"owner_email_problem,omitempty"`
 	LaunchRun         string `json:"launch_run,omitempty"`
+	// PaidNotInstalled: its order is paid and it is not installed yet. Of an
+	// order whose launch has not arrived only ListOrgs says it, to its owner.
+	PaidNotInstalled bool `json:"paid_not_installed,omitempty"`
 	// Message says when a new Organization starts.
 	Message string `json:"message,omitempty"`
 }
@@ -738,6 +780,7 @@ func newOrgView(t *store.Tenant) tenantWithConsoleHost {
 		ConsoleHost:       deriveTenantConsoleHost(t),
 		OwnerEmailProblem: ownerEmailProblem(t),
 		LaunchRun:         t.LaunchRun,
+		PaidNotInstalled:  waitsForInstallation(t),
 	}
 }
 
@@ -989,118 +1032,6 @@ func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------------------------------------------------------------------
-// Members
-// ---------------------------------------------------------------------------
-
-// ListMembers returns all members of an organization (membership required).
-func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, ok := h.requireMembership(w, r, id); !ok {
-		return
-	}
-
-	members, err := h.organizations().ListMembers(r.Context(), id)
-	if err != nil {
-		storeFailed(w, err, "failed to list members")
-		return
-	}
-	respond.OK(w, members)
-}
-
-// InviteMember adds a new member to an organization (owner/admin only).
-func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, ok := h.requireOwnerOrAdmin(w, r, id); !ok {
-		return
-	}
-
-	var body struct {
-		Email  string `json:"email"`
-		Role   string `json:"role"`
-		UserID string `json:"user_id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-
-	if body.Email == "" {
-		respond.Error(w, http.StatusBadRequest, "email is required")
-		return
-	}
-	if body.Role == "" {
-		body.Role = "member"
-	}
-	// Prevent adding a second owner.
-	if body.Role == "owner" {
-		respond.Error(w, http.StatusBadRequest, "cannot assign owner role via invitation")
-		return
-	}
-	if body.Role != "admin" && body.Role != "member" && body.Role != "viewer" {
-		respond.Error(w, http.StatusBadRequest, "role must be admin, member, or viewer")
-		return
-	}
-
-	member := &store.Member{
-		TenantID: id,
-		UserID:   body.UserID,
-		Email:    body.Email,
-		Role:     body.Role,
-		JoinedAt: time.Now().UTC(),
-	}
-	wait, cancel := personWait(r)
-	defer cancel()
-	if err := h.organizations().AddMember(wait, member); err != nil {
-		if waitedInVain(wait, err) {
-			stillChanging(w, id, err)
-			return
-		}
-		storeFailed(w, err, "failed to add member")
-		return
-	}
-	respond.JSON(w, http.StatusCreated, member)
-}
-
-// RemoveMember removes a member from an organization (owner/admin only, can't remove owner).
-func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	targetUserID := r.PathValue("userId")
-
-	if _, ok := h.requireOwnerOrAdmin(w, r, id); !ok {
-		return
-	}
-
-	// The target's role is asked at the moment of the removal: the owner stays.
-	wait, cancel := personWait(r)
-	defer cancel()
-	asked := false
-	err := h.organizations().RemoveMember(wait, id, targetUserID, func(role string) error {
-		asked = true
-		switch role {
-		case "":
-			return errNoMember
-		case store.RoleOwner:
-			return errIsOwner
-		}
-		return nil
-	})
-	switch {
-	case err == nil:
-		respond.JSON(w, http.StatusOK, map[string]string{"status": "removed"})
-	case errors.Is(err, errNoMember):
-		respond.Error(w, http.StatusNotFound, "member not found")
-	case errors.Is(err, errIsOwner):
-		respond.Error(w, http.StatusForbidden, "cannot remove the owner")
-	case waitedInVain(wait, err):
-		stillChanging(w, id, err)
-	case !asked:
-		storeFailed(w, err, "failed to check member role")
-	default:
-		storeFailed(w, err, "failed to remove member")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // Slug check (public)
 // ---------------------------------------------------------------------------
 
@@ -1219,8 +1150,6 @@ func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 // Refusals of an edit that its handler answers in its own words.
 var (
 	errAlreadyDeleted = errors.New("the Organization is deleted")
-	errNoMember       = errors.New("the user is not a member")
-	errIsOwner        = errors.New("the user is the owner")
 )
 
 // AdminDeleteTenant soft-deletes any tenant and publishes tenant.deleted

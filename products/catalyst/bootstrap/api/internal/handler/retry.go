@@ -417,7 +417,7 @@ func (h *Handler) runProvisioningRetry(run context.Context, dep *Deployment, ret
 	}()
 
 	prov := provisioner.New()
-	ctx, cancel := context.WithTimeout(run, 30*time.Minute)
+	ctx, cancel := context.WithTimeout(run, 180*time.Minute) // as the first run: a given server is installed by a retry after its one restart
 	defer cancel()
 
 	producer <- provisioner.Event{

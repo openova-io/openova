@@ -64,8 +64,13 @@ import {
 // the plan packages of the committed commerce offer the storefront sells
 // (catalyst-api GET /api/v1/commerce/offer, BSS-108).
 import { listOfferPlans, type OfferPlan } from '@/lib/commerce.api'
+import { CREDIT_CURRENCY, formatMoney } from '@/lib/money'
 
 const QUERY_STALE_MS = 15_000
+
+/** The voucher's credit in its own currency; billing counts it in whole units. */
+const creditOf = (v: Voucher) =>
+  formatMoney(v.credit_omr * 1000, v.currency || CREDIT_CURRENCY)
 
 type StatusFilter = 'all' | VoucherStatus
 
@@ -271,6 +276,7 @@ export function VouchersPage({
 
         {showIssueModal && (
           <IssueVoucherModal
+            vouchers={items}
             onClose={() => setShowIssueModal(false)}
             onIssued={() => {
               setShowIssueModal(false)
@@ -342,7 +348,7 @@ function VoucherRow({
           {voucher.plan_tier ? voucher.plan_tier : '—'}
         </td>
         <td className="py-2 pr-3 text-right tabular-nums text-[var(--color-text)]">
-          {voucher.credit_omr} OMR
+          {creditOf(voucher)}
         </td>
         <td className="py-2 pr-3">
           <StatusPill status={status} testCode={voucher.code} />
@@ -406,7 +412,7 @@ function VoucherDrawer({ voucher, sovereignFQDN, onRevoke }: VoucherDrawerProps)
         </Field>
         <Field label="Credit">
           <span className="tabular-nums text-sm text-[var(--color-text-strong)]">
-            {voucher.credit_omr} OMR
+            {creditOf(voucher)}
           </span>
         </Field>
         <Field label="Plan tier">
@@ -540,11 +546,13 @@ function formatDateTime(iso: string | undefined): string {
 }
 
 interface IssueVoucherModalProps {
+  /** The listed ones: they name the currency of a code that exists. */
+  vouchers: Voucher[]
   onClose: () => void
   onIssued: (voucher: Voucher) => void
 }
 
-function IssueVoucherModal({ onClose, onIssued }: IssueVoucherModalProps) {
+function IssueVoucherModal({ vouchers, onClose, onIssued }: IssueVoucherModalProps) {
   // Mirrors ParentDomainsPage's AddDomainModal chrome verbatim (form
   // panel layout, label + input + helper text rhythm, Cancel/Submit
   // footer alignment, accent submit button) so the BSS modal reads as
@@ -572,6 +580,10 @@ function IssueVoucherModal({ onClose, onIssued }: IssueVoucherModalProps) {
   })
   const planOptions = plansQuery.data ?? []
 
+  // The form sends no currency: a code that exists keeps its own.
+  const currency =
+    vouchers.find((v) => v.code === code.trim().toUpperCase())?.currency ||
+    CREDIT_CURRENCY
   // Rows 73/74 — live inline strength hint while the operator types a
   // custom code (empty = the auto-generate path, no hint). The SAME rule
   // gates submit, so the hint is never advisory-only.
@@ -588,7 +600,7 @@ function IssueVoucherModal({ onClose, onIssued }: IssueVoucherModalProps) {
       return
     }
     if (typeof creditOmr !== 'number' || creditOmr <= 0) {
-      setError('Credit value must be a positive integer (OMR).')
+      setError(`Credit value must be a positive integer (${currency}).`)
       return
     }
     setSubmitting(true)
@@ -683,7 +695,7 @@ function IssueVoucherModal({ onClose, onIssued }: IssueVoucherModalProps) {
 
         <label className="mb-3 block">
           <div className="mb-1 text-xs font-medium text-[var(--color-text-dim)]">
-            Credit (OMR)
+            Credit ({currency})
           </div>
           <input
             data-testid="bss-issue-voucher-credit"
@@ -713,7 +725,7 @@ function IssueVoucherModal({ onClose, onIssued }: IssueVoucherModalProps) {
             {planOptions.map((p) => (
               <option key={p.slug} value={p.slug}>
                 {/* The offer's own decimal string, as published: "M — 4.490 OMR/mo". */}
-                {p.name} — {p.price_month} OMR/mo
+                {p.name} — {p.price_month} {p.currency}/mo
               </option>
             ))}
           </select>

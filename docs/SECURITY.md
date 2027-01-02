@@ -244,11 +244,58 @@ A route that stood before the rule keeps serving: admission judges only a create
 
 **What the independence proof closes, and what it says.** The last step of the cutover holds the egress of every region closed but for a list (`egress-block-test`, `platform/self-sovereign-cutover`). A way out that another network policy opens beside the list is closed for the length of the hold, for the Pods that policy selects and for no other, so that a Pod such as the disk driver keeps its way to its own cloud. The Sovereign's own hosts (front door, sign-in, registry, Git) are on the list by name in every region, at each address the region's resolver gives. A region whose Pods have IPv6, or whose Cilium settings do not say that they have none, is refused before its hold: the closings match IPv4 alone. The status of the step says from which source the hold is known to have stood (the word of Cilium's operator and the read-back from the region's API server; no agent is asked) and lists per region what was not judged.
 
+**A cluster whose given machine has no WireGuard.** A server that its owner gives may run a
+kernel without the module. Its cluster then encrypts with the kernel's IPsec (AES-GCM) on
+every node, chosen once by the first boot ([ADR-0084](adr/0084-a-cluster-encrypts-in-one-way-and-ipsec-stands-in-for-wireguard.md)). What differs:
+
+| | WireGuard | IPsec |
+|---|---|---|
+| Pod to Pod on another node | encrypted | encrypted |
+| A node's own address, either end | encrypted, but for the excluded node | **not encrypted by the network.** The API server, the kubelet and etcd carry their own TLS; a service of the host network without TLS, for example a name query of a Pod in the host network, is readable between the machines |
+| Gateway (`cilium-envoy`) to a Pod on another node | as above | encrypted by the source code of Cilium 1.20.4, which counts the gateway as a source inside the cluster; not yet read on a wire |
+| Key | one per node, made by its agent | one for the cluster, in the Secret `cilium-ipsec-keys`, mounted as a file; each pair of nodes derives its own from it. Root on any node can read it, so it is replaced after a machine has left |
+| Two regions | yes | refused |
+
+A machine whose kernel has neither may run alone. No machine joins a cluster that does not
+encrypt, or whose nodes do not all say the same way; `docs/RUNBOOKS.md` §2.44 has the reasons
+and §18.6 the commands.
+
+**The first packets after a join.** An agent sends a packet unencrypted while it does not know
+the key of the other node. So the first packets between Pods may be readable for a short time
+after a machine has joined, until both agents know each other's key. This is so with both ways.
+Only Cilium's strict mode would close it, and it is not on.
+
+**What runs on the nodes' own addresses.** With IPsec the network encrypts none of this,
+but for the one row that says so. The table has the workloads whose charts ask for the host network or a host port in the kit of a given server, the Jobs of the upgrade controller, and K3s. The front of the firewall, which is off by default, uses the host network too; it opens no port.
+"Crosses" means: from one machine to another one once a worker has joined. The list is read from
+the rendered charts of the kit; what it says about K3s, the upgrade Jobs and the health probes is how those
+products work, not a measurement.
+
+| Workload and port | Crosses? | Protected by |
+|---|---|---|
+| `cilium` 4244 (Hubble) | yes | TLS with client certificates |
+| `cilium`, health probes between the agents | yes | nothing; they carry no user data |
+| `cilium` 9965, `cilium-envoy` 9964, `cilium-operator` 9963 (metrics) | no: the kit's collector does not ask them | nothing, if somebody asks them from another machine |
+| `cilium-envoy` 443 and 8443 | yes | TLS |
+| `cilium-envoy` 80 and 8080 | yes | nothing: plain HTTP |
+| `cilium-envoy` to a Pod on another node | yes, user traffic | IPsec, by the source code of Cilium; not yet read on a wire |
+| `clustermesh-proxy` 12379 | no: a given server has no second region | its name query would be readable |
+| `dragonfly-client` 4000 and 4005 (pieces of images), and its calls to its manager and scheduler | no: it does not run on a joined machine | **nothing** |
+| `dnsdist` 53 | yes, name queries | nothing, as DNS is |
+| Jobs of the upgrade controller, no port; those of the Plan `node-packages` run on a joined machine too | yes, calls to the API server and name queries | TLS to the API server; nothing for the name queries |
+| K3s 6443 and 10250, and its built-in registry | yes | TLS of K3s |
+| K3s 2379 and 2380 (etcd) | no: one server | TLS of K3s |
+
+`dragonfly-client`, which shares images between nodes, stays off a joined machine for one reason:
+that machine has the taint `machines.openova.io/joined` and the client does not tolerate it.
+Whoever takes the taint away or gives the client the toleration puts image layers on the wire in
+the clear. With WireGuard too the control-plane node is left out of node encryption (see above).
+
 ### Why this configuration is sufficient today
 
 | Concern | How it's met today |
 |---|---|
-| In-flight encryption (pod-to-pod) | Cilium WireGuard, kernel-level, 100% mesh, no opt-out |
+| In-flight encryption (pod-to-pod) | Cilium WireGuard, kernel-level, 100% mesh, no opt-out; IPsec in the cluster of a given machine without WireGuard (§2.1) |
 | In-flight encryption (host-namespace: node↔node, node↔pod) | Cilium WireGuard node-encryption on every node whose labels do not match the opt-out selector — today that is every worker; the control-plane node of each region is excluded upstream-by-default. Declared and gated in §2.1 |
 | Workload-to-workload authentication | K8s SA tokens validated server-side via TokenReview |
 | Token rotation | Projected SA bound-tokens auto-rotate hourly (kubelet) |
@@ -276,7 +323,7 @@ The rule ([ADR-0018](adr/0018-secrets-and-trust.md)): a credential that a worklo
 
 | Tier | Where the value rests | How it reaches the workload | Built today |
 |---|---|---|---|
-| 0 | The k3s tokens, the etcd key and the OpenBao seal key, as files on the nodes (§5.1); the agent token also rests in the Secret `catalyst-infra/k3s-join` (register entry `k3s-join`, class K) | Never through the Kubernetes API, except that Secret, which the node-pool Workspaces and the Hetzner autoscaler chart read | Yes |
+| 0 | The k3s tokens, the etcd key and the OpenBao seal key, as files on the nodes (§5.1); the agent token also rests in the Secret `catalyst-infra/k3s-join` (register entry `k3s-join`, class K) | Never through the Kubernetes API, except that Secret, which the node-pool Workspaces and the Hetzner autoscaler chart read. A machine of a pool with bounds and an enrolled machine never get that token: they join with one that ends within a day (below, "The join tokens that end") | Yes |
 | B, the default | OpenBao mount `mounted/` | A CSI volume: a memory-backed file in the pod | Yes |
 | A, register entries only | OpenBao mount `secret/`, and one Secret object | External Secrets writes the Secret | Yes |
 | C | Made by OpenBao: certificates, SSH certificates, database users | cert-manager, SSH signing, the database engine | Certificates of the primary region and SSH certificates; no database engine (§4, §5.6) |
@@ -317,6 +364,8 @@ A workload reads the file in one of three ways: the program reads the path; the 
 **The exception register.** `scripts/secret-guard-baselines/secret-object-register.yaml` lists every Secret object that the platform allows. Each entry names its class, its consumer, the reason and its removal package. Class K: a Kubernetes or controller interface accepts only a Secret reference. Class U: an upstream chart's pod can consume nothing else today. Class T: a transitional stop-gap. An Application credential is never class K. Guard G10 (`scripts/check-secret-object-register.sh`) checks the file and the chart sources on every pull request. Gate check SEC-G11 counts the Secret objects of the platform namespaces on the gate Sovereign that match no entry; the limit `allowedUnmatched` in the file may only fall.
 
 **The bring-up Secrets (class K, kept).** Two Secrets hold a value that a reader needs before the store can serve, so they stay as class K with obligations instead of a removal package (SEC-198). `flux-system/cloud-credentials` holds the cloud credential: the disk drivers and cloud controllers of kit slots 55, 55a, 55b and 55c take it by `spec.valuesFrom`, and OpenBao's own volume binds on the storage class that a disk driver installs (slots 15b, 16, then 08), on every install and every cold start of a region; the hand-over steps ownership-pivot and parent-release read the bootstrap key from it, and ownership-pivot also reads the one of a further cloud in that cloud's first region when the variables handed over hold none. `catalyst-infra/k3s-join` holds the region's agent token for the node-pool Workspaces; the token is born on the parent and is not in the store. The obligations of both: no pod mounts it, and only the readers its entry names read it, with no new reader; it gets no reflector copy and never holds an Application credential. First boot writes `cloud-credentials` and nothing rewrites it; it rotates only with a new first boot of the region. First boot writes `k3s-join`, and the trust-root migration of an existing cluster (`tools/guards/cmd/sec-migrate-existing-sovereign`, step `tok-join`; `docs/RUNBOOKS.md` §14 step 4) rewrites it; nothing else writes it. That migration rotates it: it gives the region's servers and agents a new agent join value, waits until each agent node is Ready, then rewrites the Secret once with that value where the Secret exists; otherwise a new token comes only with a new region. One defect stays open: after the hand-over revokes the bootstrap key, the bring-up drivers still hold it (`docs/ledger/plan/found/SEC-198.md`).
+
+**The join tokens that end.** The controller `join-tokens` (bp-machine-operations, one in each region) makes the only tokens that let a further machine in without a first boot by the platform: one for the region's node pools with bounds, good for 22 hours and renewed 11 hours before its end, in the Secret `catalyst-infra/k3s-join-pools` (register entry `k3s-join-pools`, class K, since a Workspace takes an environment value from a Secret only); and one for each enrolled machine, good for two hours, in OpenBao, taken back when its Node is there. Each is also a Secret `bootstrap-token-<id>` in `kube-system`, which the cluster refuses after its end and removes. The controller's account reads no Secret there, and the admission rule `machine-join-token-scope` lets it make nothing but such tokens, for the group of joining agents, with an end within 24 hours. To end one before: `docs/RUNBOOKS.md` §2.47. The reasons: [ADR-0079](adr/0079-each-region-makes-the-tokens-its-machines-join-with.md).
 
 **The parent's own accounts of a cloud.** The parent reads its access to each cloud from files that the Secrets Store driver mounts: `cloud-credential.<provider>.<key>` for the account without a name, `cloud-credential.<provider>.<account>.<key>` for each further one (CLD-603). Four rules hold for a named account:
 

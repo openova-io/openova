@@ -74,11 +74,11 @@ func TestListVouchers_KeepsRevoked(t *testing.T) {
 	at := time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC)
 	mock.ExpectQuery(`FROM promo_codes ORDER BY created_at DESC$`).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"code", "credit_omr", "description", "plan_tier", "active",
+			"code", "credit_omr", "currency", "description", "plan_tier", "active",
 			"max_redemptions", "times_redeemed", "created_at", "deleted_at", "revoked_by",
 		}).
-			AddRow("LIVE", 10, "", "", true, 0, 0, at, nil, "").
-			AddRow("GONE", 10, "", "", false, 0, 0, at, at, "admin@example.test"))
+			AddRow("LIVE", 10, "OMR", "", "", true, 0, 0, at, nil, "").
+			AddRow("GONE", 10, "OMR", "", "", false, 0, 0, at, at, "admin@example.test"))
 
 	w := httptest.NewRecorder()
 	(&Handler{Store: store.New(db)}).ListVouchers(w, withSuperadmin(httptest.NewRequest(http.MethodGet, "/billing/vouchers/list", nil)))
@@ -104,7 +104,7 @@ func TestIssueVoucher_IgnoresRevokedFieldsOfTheBody(t *testing.T) {
 		t.Fatalf("sqlmock: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	mock.ExpectExec(`INSERT INTO promo_codes`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`INSERT INTO promo_codes`).WillReturnRows(sqlmock.NewRows([]string{"currency"}).AddRow("OMR"))
 
 	r := withSuperadmin(httptest.NewRequest(http.MethodPost, "/billing/vouchers/issue", bytes.NewReader([]byte(
 		`{"code":"WELCOME2026X","credit_omr":5,"active":true,"deleted_at":"2026-12-01T10:30:00Z","revoked_by":"forged"}`))))

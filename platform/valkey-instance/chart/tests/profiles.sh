@@ -60,7 +60,16 @@ refused() {
 refused "no declaration of the password" "generatedSecrets.password is required" --set generatedSecrets.password=null
 refused "no declared secrets at all" "generatedSecrets.password is required" --set generatedSecrets=null
 refused "no epoch" "epoch" --set generatedSecrets.password.epoch=null
+refused "a password copied from a Secret that somebody wrote" "epoch only, not seedFrom" --set generatedSecrets.password.seedFrom.name=mine,generatedSecrets.password.seedFrom.key=weak
+refused "an empty password" "epoch only, not placeholder" --set generatedSecrets.password.placeholder=true
+refused "a short password" "epoch only, not length" --set generatedSecrets.password.length=8
+refused "a password with symbols" "epoch only, not symbols" --set generatedSecrets.password.symbols=4
+refused "another key" "epoch only, not key" --set generatedSecrets.password.key=token
+refused "a second secret beside the password" "the entry password only, not other" --set generatedSecrets.other.delivery=mounted,generatedSecrets.other.scope=shared,generatedSecrets.other.epoch=1,generatedSecrets.other.seedFrom.name=mine,generatedSecrets.other.seedFrom.key=weak
 refused "a password in a Secret object" "must have delivery mounted" --set generatedSecrets.password.delivery=synced
 refused "a password that two instances share" "perRelease true" --set generatedSecrets.password.perRelease=false
 refused "an unknown profile" "neither cache nor durable" --set profile=both
 refused "too little memory" "is less than 48" --set maxmemoryMiB=10
+refused "a volume size that is no quantity" "is not a whole number of Gi from 1Gi to 999Gi" --set profile=durable --set-string volume.size=5GB
+refused "a volume size that adds a line" "is not a whole number of Gi from 1Gi to 999Gi" --set profile=durable --set-string 'volume.size=5Gi
+x: y'

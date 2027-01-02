@@ -17,6 +17,12 @@ type LaunchRecords interface {
 
 // LaunchWrites are the writes of a launch.
 type LaunchWrites interface {
+	// Together runs the steps of one launch. A store with transactions makes
+	// them one: all of their writes and events stand, or none, and it may run
+	// the steps again from the start. On the documents it only runs them. The
+	// error of the steps comes back as it is; they have written themselves what
+	// became of the launch, so it takes nothing back.
+	Together(ctx context.Context, steps func(ctx context.Context) error) error
 	LaunchTenant(ctx context.Context, id, from, to, run string, c Commerce) (*Tenant, error)
 	LaunchAnnounced(ctx context.Context, id, run string) error
 	TakeOverAnnouncement(ctx context.Context, id, launched string, c Commerce) (*Tenant, error)
@@ -41,6 +47,25 @@ type Announce func(ctx context.Context, t *Tenant) error
 // Every launch after the first has a mark, written onto the record and carried
 // by its events: what an earlier launch still sends does not end this one.
 func Launch(ctx context.Context, s LaunchWrites, id, from string, is LaunchStatuses, c Commerce, send Announce) (*Tenant, error) {
+	var t *Tenant
+	err := s.Together(ctx, func(ctx context.Context) (err error) {
+		t, err = launchTogether(ctx, s, id, from, is, c, send)
+		return err
+	})
+	return answered(t, err)
+}
+
+// answered is the answer of steps that ran Together. When their transaction
+// could not end, nothing says that the record t is written.
+func answered(t *Tenant, err error) (*Tenant, error) {
+	if errors.Is(err, ErrAnotherChange) {
+		return nil, err
+	}
+	return t, err
+}
+
+// launchTogether are the steps of Launch.
+func launchTogether(ctx context.Context, s LaunchWrites, id, from string, is LaunchStatuses, c Commerce, send Announce) (*Tenant, error) {
 	run, back := "", from
 	if from != is.Unpaid {
 		run, back = NewLaunchRun(time.Now()), is.Failed
@@ -102,6 +127,16 @@ func announceLaunch(ctx context.Context, s LaunchWrites, t *Tenant, back string,
 // the record again: the record may have been changed since the launch. nil
 // without an error: there is none.
 func FinishLaunch(ctx context.Context, s LaunchWrites, id string, is LaunchStatuses, c Commerce, send Announce) (*Tenant, error) {
+	var t *Tenant
+	err := s.Together(ctx, func(ctx context.Context) (err error) {
+		t, err = finishLaunchTogether(ctx, s, id, is, c, send)
+		return err
+	})
+	return answered(t, err)
+}
+
+// finishLaunchTogether are the steps of FinishLaunch.
+func finishLaunchTogether(ctx context.Context, s LaunchWrites, id string, is LaunchStatuses, c Commerce, send Announce) (*Tenant, error) {
 	t, err := s.TakeOverAnnouncement(ctx, id, is.Launched, c)
 	if err != nil || t == nil {
 		return nil, err

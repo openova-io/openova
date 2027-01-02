@@ -240,6 +240,9 @@ var variableClasses = map[string]varClass{
 	// The API's processor request (SVC-620): no module line writes it; the
 	// sovereign-admin sets one for the Sovereign, whose API may move to a new region.
 	"CATALYST_API_CPU_REQUEST": classCopied,
+	// The size of the event bus: the pack's own constants, the same in every
+	// region; no module line writes them.
+	"NACK_CPU_REQUEST": classCopied, "NATS_CLUSTER_ENABLED": classCopied, "NATS_CPU_REQUEST": classCopied,
 	// Whether the API stays off the control-plane node: the pack's own constant,
 	// the same in every region; no module line writes it.
 	"CATALYST_API_AVOID_CONTROL_PLANE": classCopied,

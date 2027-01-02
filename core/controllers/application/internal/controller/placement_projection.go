@@ -62,15 +62,15 @@ const platformBootstrapOwnedHostRegion = "platform-bootstrap-owned-host"
 // the closed token sets a host-cluster name (`{prov}-{reg}-{bb}-{env_type}`,
 // docs/ARCHITECTURE.md §4 Naming) is built from. normalizeRegion uses the
 // `-{bb}-{env_type}` TAIL + a leading {prov} segment to recognise a FULL
-// cluster name (e.g. hw-me-east-215-a-rtz-prod, hz-fsn-rtz-prod) and strip it
+// cluster name (e.g. hw-eu-west-101-a-rtz-prod, hz-fsn-rtz-prod) and strip it
 // to the bare region — WITHOUT mis-firing on an already-bare region label
-// (me-east-215-a), which carries no provider prefix and no bb token. Anchoring
+// (eu-west-101-a), which carries no provider prefix and no bb token. Anchoring
 // on the known token sets (rather than raw segment count) is what disambiguates
-// the two 4-segment shapes me-east-215-a (region) and hz-fsn-rtz-prod
+// the two 4-segment shapes eu-west-101-a (region) and hz-fsn-rtz-prod
 // (cluster). Mirrors the openova.io/{building-block,environment-type} label
 // vocabulary.
 var (
-	clusterNameProviders      = map[string]bool{"hw": true, "hz": true, "aws": true, "gcp": true, "azure": true}
+	clusterNameProviders      = map[string]bool{"hw": true, "hz": true, "aws": true, "gcp": true, "azure": true, "gs": true, "local": true}
 	clusterNameBuildingBlocks = map[string]bool{"rtz": true, "dmz": true, "mgt": true, "mgmt": true}
 	clusterNameEnvTypes       = map[string]bool{"prod": true, "stg": true, "staging": true, "dev": true, "uat": true}
 )
@@ -105,8 +105,8 @@ type continuumDRStatus struct {
 	// only the *configured* (regions[0]) primary and goes stale the moment
 	// the continuum-controller flips the lease on failover. Always a
 	// NORMALIZED region label (a cnpg-pair Continuum stamps the full cluster
-	// name `hw-me-east-215-a-rtz-prod`; continuumDRStatusFromCR folds it to
-	// the bare region `me-east-215-a` so the projection is consistent with
+	// name `hw-eu-west-101-a-rtz-prod`; continuumDRStatusFromCR folds it to
+	// the bare region `eu-west-101-a` so the projection is consistent with
 	// the per-app `dr-<app>` Continuums, which already carry bare regions).
 	LeaseHolder string
 
@@ -310,15 +310,15 @@ func mergePlacementProjection(base, projection map[string]interface{}) map[strin
 }
 
 // normalizeRegion folds a host-cluster name (`{prov}-{reg}-{bb}-{env_type}`,
-// e.g. hw-me-east-215-a-rtz-prod, hz-fsn-rtz-prod) down to its bare region
-// label (me-east-215-a, fsn) so the placement projection speaks ONE region
+// e.g. hw-eu-west-101-a-rtz-prod, hz-fsn-rtz-prod) down to its bare region
+// label (eu-west-101-a, fsn) so the placement projection speaks ONE region
 // vocabulary regardless of which Continuum produced the value (the cnpg-pair
 // Continuum stamps full cluster names; the per-app `dr-<app>` Continuums stamp
 // bare regions). It is IDEMPOTENT: a value that is already a bare region is
 // returned unchanged.
 //
 // Detection anchors on the CLOSED token sets, NOT raw segment count — that is
-// what disambiguates the two 4-segment shapes me-east-215-a (region:
+// what disambiguates the two 4-segment shapes eu-west-101-a (region:
 // non-provider first segment, non-env last segment) and hz-fsn-rtz-prod
 // (cluster: provider `hz` first, building-block `rtz` second-last, env `prod`
 // last). A value is a full cluster name iff:

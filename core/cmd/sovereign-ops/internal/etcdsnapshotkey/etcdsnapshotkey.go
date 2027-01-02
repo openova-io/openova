@@ -157,6 +157,9 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	defer cancel()
 	h := &host{root: o.host, node: o.node}
 	if o.timer {
+		if f, err := h.read(); err == nil && f.rest["etcd-s3"] == false {
+			return []string{"k3s keeps the snapshots of this server on its own disk: nothing to upload and nothing to remove"}, nil
+		}
 		// The two parts are independent: a clean-up that finds a reason to keep
 		// everything never holds an upload back, and it has its own look at
 		// whether the uploads arrive.

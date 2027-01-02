@@ -2,8 +2,8 @@
   // The members of one Organization and the form that invites another one.
   // A component of its own, so that an $effect can follow the Organization:
   // PortalShell hands it only to its snippet, and a snippet cannot hold one.
-  import { getMembers, inviteMember, type Org, type Member } from '../lib/api';
-  import { mayHaveLanded, refusedInvitation } from '../lib/refusedChange';
+  import { getMembers, inviteMember, removeMember, type Org, type Member } from '../lib/api';
+  import { mayHaveLanded, refusedInvitation, refusedRemoval } from '../lib/refusedChange';
 
   let { org }: { org: Org | null } = $props();
   // The id, not the object: the shell replaces the object when it reads again.
@@ -83,9 +83,41 @@
     }
     sending = null;
   }
+
+  // The id of the row whose removal is under way.
+  let removing = $state('');
+  let removeError = $state('');
+  let removeDone = $state('');
+  const nameOf = (m: Member) => addressOf(m) || 'the member without a mail address';
+
+  async function handleRemove(member: Member) {
+    if (removing) return;
+    const id = orgId;
+    const person = nameOf(member);
+    if (!confirm(`Remove ${person} from this Organization? The person can then no longer sign in to it or to its applications.`)) return;
+    removing = member.id;
+    removeError = '';
+    removeDone = '';
+    try {
+      // The row, not the account: a person who never signed in has none.
+      await removeMember(id, member.id);
+      if (id === orgId) {
+        // Every row of the person goes, as in the service.
+        const address = member.email.toLowerCase();
+        members = members.filter((m) => m.id !== member.id && (!address || m.email.toLowerCase() !== address));
+        removeDone = `${person} is no longer in your team.`;
+      }
+    } catch (e) {
+      if (id === orgId) {
+        removeError = refusedRemoval(e, person);
+        void loadMembers(id);
+      }
+    }
+    removing = '';
+  }
 </script>
 
-{#snippet row(email: string, role: string, waiting: boolean)}
+{#snippet row(email: string, role: string, waiting: boolean, member: Member | null)}
   <div class="flex items-center justify-between px-5 py-3" class:opacity-60={waiting}>
     <div class="flex items-center gap-3">
       <div aria-hidden="true" class="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--color-accent)]/10 text-xs font-bold text-[var(--color-accent)]">
@@ -93,7 +125,20 @@
       </div>
       <span class="text-sm text-[var(--color-text)]">{email || 'No mail address'}</span>
     </div>
-    <span class="rounded-full bg-[var(--color-bg)] px-3 py-1 text-xs text-[var(--color-text-dim)]">{waiting ? 'Inviting…' : role}</span>
+    <div class="flex items-center gap-3">
+      <span class="rounded-full bg-[var(--color-bg)] px-3 py-1 text-xs text-[var(--color-text-dim)]">{waiting ? 'Inviting…' : role}</span>
+      {#if member && member.role !== 'owner'}
+        <button
+          type="button"
+          onclick={() => void handleRemove(member)}
+          aria-disabled={removing !== ''}
+          aria-label={`Remove ${nameOf(member)}`}
+          class="rounded-lg border border-[var(--color-border)] px-3 py-1 text-xs text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] aria-disabled:opacity-50"
+        >
+          {removing === member.id ? 'Removing…' : 'Remove'}
+        </button>
+      {/if}
+    </div>
   </div>
 {/snippet}
 
@@ -155,12 +200,16 @@
   {#if members.length > 0 || sending}
     <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]" data-testid="members">
       {#each members as member}
-        {@render row(addressOf(member), member.role, false)}
+        {@render row(addressOf(member), member.role, false, member)}
       {/each}
       {#if sending}
-        {@render row(sending.email, sending.role, true)}
+        {@render row(sending.email, sending.role, true, null)}
       {/if}
     </div>
+  {/if}
+  <p class="mt-2 text-xs text-[var(--color-text-dim)]" role="status" aria-live="polite">{removeDone}</p>
+  {#if removeError}
+    <p class="mt-2 text-xs text-[var(--color-danger)]" role="alert">{removeError}</p>
   {/if}
   {#if list === 'failed'}
     <div class="mt-2 flex items-center gap-3">

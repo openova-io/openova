@@ -1,0 +1,53 @@
+# infra-pack-tofu.yaml - the module of each provider pack that has no workflow of its own.
+#
+# A pack is a folder of infra/providers with a pack.yaml. One with a workflow
+# infra-<pack>-tofu.yaml is tested there, every other one here, so a new pack is tested
+# without a line in a list. fmt, validate and the tests run; nothing is planned against a
+# cloud and no machine is reached.
+name: infra-pack-tofu
+
+on:
+  pull_request:
+    paths:
+      - 'infra/providers/**'
+      - '.github/workflows/infra-*-tofu.yaml'
+  push:
+    branches: [main]
+    paths:
+      - 'infra/providers/**'
+      - '.github/workflows/infra-*-tofu.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  modules:
+    name: pack modules validate fmt test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install OpenTofu
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+        with:
+          # The version of the packs' own workflows.
+          tofu_version: 1.11.6
+          # The plain binary, as the acceptance job of work-package.yaml.
+          tofu_wrapper: false
+
+      - name: fmt, validate and test every pack without a workflow of its own
+        run: |
+          set -euo pipefail
+          for d in infra/providers/*/; do
+            pack="$(basename "$d")"
+            if [ ! -f "${d}pack.yaml" ] || [ -f ".github/workflows/infra-${pack}-tofu.yaml" ]; then continue; fi
+            echo "== ${pack}"
+            [ -n "$(find "${d}tests" -name '*.tftest.hcl' 2>/dev/null)" ] || { echo "::error title=infra-pack-tofu::${d} has no tests"; exit 1; }
+            tofu -chdir="$d" init -backend=false -input=false -no-color
+            tofu -chdir="$d" fmt -check -recursive
+            tofu -chdir="$d" validate -no-color
+            tofu -chdir="$d" test -no-color
+          done

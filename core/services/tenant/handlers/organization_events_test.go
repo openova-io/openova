@@ -15,7 +15,7 @@ import (
 func TestReadsOrganizationEvents(t *testing.T) {
 	const subject = "catalyst.tenant.deleted"
 	deleter := &fakeMembersDeleter{n: 3}
-	c := &MembersCleanupConsumer{deleter: deleter}
+	c := &MembersCleanupConsumer{ended: deleter}
 	event := outboxtest.Example(t, subject)
 
 	if err := c.Start(context.Background(), outboxtest.AsCloudEvent(t, subject, event)); err != nil || len(deleter.calls) != 0 {

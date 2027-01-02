@@ -87,6 +87,8 @@ routes:
   - {component: catalyst-api, method: DELETE, path: "/api/v1/internal/organizations/{id}", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/internal/organizations/{id}/applications", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: DELETE, path: "/api/v1/internal/organizations/{id}/applications/{product}", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: catalyst-api, method: POST, path: "/api/v1/internal/organizations/{id}/members", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: catalyst-api, method: POST, path: "/api/v1/internal/organizations/{id}/members/remove", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: PUT, path: "/api/v1/internal/organizations/{id}/order", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: PUT, path: "/api/v1/internal/organizations/{org}/products/{product}/credentials/{name}", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/internal/organizations/{org}/products/{product}/items", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
@@ -465,7 +467,6 @@ routes:
   - {component: tenant, method: DELETE, path: "/tenant/orgs/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: PUT, path: "/tenant/orgs/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: POST, path: "/tenant/orgs/{id}/apps", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: tenant, method: DELETE, path: "/tenant/orgs/{id}/apps/{slug}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: POST, path: "/tenant/orgs/{id}/members", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: DELETE, path: "/tenant/orgs/{id}/members/{userId}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: tenant, method: POST, path: "/tenant/orgs/{id}/order-check", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}

@@ -63,29 +63,40 @@ func refuseAnotherTotal(w http.ResponseWriter, req checkoutRequest, quote *Quote
 	return true
 }
 
-// refuseAnotherCurrency answers 409 with the code credit-currency when the
-// order would be paid from credit that is kept in another currency than the
-// quote, and reports whether it did. The ledger counts in one currency and the
-// platform holds no exchange rate, so the number of the total is no amount of
-// that credit. The answer names the credit's currency beside the quote.
+// refuseUsageInAnotherCurrency answers 409 with the code credit-currency to a
+// grow order whose offer is not in store.CreditCurrency, and reports whether it
+// did: the usage beyond the package is invoiced later and taken from the credit
+// by the engine, which settles invoices in that currency only.
 //
-// Checkout calls it after refuseAnotherTotal: a total that changed is answered
-// first. It too comes after the look at the key and before the customer row, the
-// voucher and the debit, so nothing is written and the key stays free.
-//
-// An order that costs nothing takes no credit and passes, except in grow mode:
-// its usage is taken from the same credit later.
-func refuseAnotherCurrency(w http.ResponseWriter, quote *QuoteResponse) bool {
-	needsCredit := quote.AmountBaisa > 0 || quote.OverageMode == store.OverageModeGrow
-	if !needsCredit || moneyOf(quote.AmountBaisa, quote.Currency) == moneyOf(quote.AmountBaisa, store.CreditCurrency) {
+// Checkout calls it after refuseAnotherTotal and, like that one, before
+// anything is written. Whether credit in the right currency pays the order
+// itself is judged in store.CreditOnlyCheckout.
+func refuseUsageInAnotherCurrency(w http.ResponseWriter, quote *QuoteResponse) bool {
+	if quote.OverageMode != store.OverageModeGrow || moneyOf(0, quote.Currency) == moneyOf(0, store.CreditCurrency) {
 		return false
 	}
-	slog.Info("checkout: refused, the credit is kept in another currency than the offer",
-		"total_baisa", quote.AmountBaisa, "currency", quote.Currency, "credit_currency", store.CreditCurrency)
-	respond.JSON(w, http.StatusConflict, map[string]any{
-		"error": fmt.Sprintf("this offer is priced in %s and credit is kept in %s, so credit cannot pay it; nothing was ordered or paid",
-			quote.Currency, store.CreditCurrency),
-		"code": "credit-currency", "credit_currency": store.CreditCurrency, "quote": quote,
-	})
+	answerAnotherCurrency(w, quote, store.CreditCurrency, fmt.Sprintf(
+		"Usage beyond the package is paid from credit in %s, and this offer is priced in %s. Nothing was ordered or paid. Order the package without growth.",
+		store.CreditCurrency, quote.Currency))
 	return true
+}
+
+// answerAnotherCurrency answers that credit in currency does not pay the quote.
+// Nothing was written, and the key of the request stays free.
+func answerAnotherCurrency(w http.ResponseWriter, quote *QuoteResponse, currency, msg string) {
+	slog.Info("checkout: refused, the credit is in another currency than the offer",
+		"total_baisa", quote.AmountBaisa, "currency", quote.Currency, "credit_currency", currency)
+	respond.JSON(w, http.StatusConflict, map[string]any{
+		"error": msg, "code": "credit-currency", "credit_currency": currency, "quote": quote,
+	})
+}
+
+// wrongCurrencyMessage is the sentence for what the store refused.
+func wrongCurrencyMessage(quote *QuoteResponse, e *store.CreditCurrencyError) string {
+	held := "your credit is in " + e.Currency
+	if e.Voucher {
+		held = "this voucher gives credit in " + e.Currency
+	}
+	return fmt.Sprintf("This offer is priced in %s and %s. Credit pays only for an offer in its own currency. Nothing was ordered or paid.",
+		quote.Currency, held)
 }

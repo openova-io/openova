@@ -124,6 +124,38 @@ func (o nameOrder) judge(named []store.Tenant, now time.Time) (parked *store.Ten
 	return parked, ended, ""
 }
 
+// refuseName answers an order that judge refused. Before the caller hears that
+// an order of his is not paid yet, billing is asked about it.
+func (h *Handler) refuseName(w http.ResponseWriter, r *http.Request, named []store.Tenant, userID, refusal string) {
+	if refusal != slugTaken && refusal != slugPaid {
+		paid, err := h.anyPaid(r.Context(), unpaidOf(named, userID))
+		if err != nil {
+			slog.Error("CreateOrg: billing did not say whether the caller's own order is paid", "error", err)
+			respond.Error(w, http.StatusServiceUnavailable, nameNotChecked)
+			return
+		}
+		if paid {
+			refusal = slugPaid
+		}
+	}
+	if refusal == slugPaid {
+		respond.JSON(w, http.StatusConflict, map[string]string{"error": slugPaid, "code": orderPaid})
+		return
+	}
+	respond.Error(w, http.StatusConflict, refusal)
+}
+
+// unpaidOf are the orders of userID whose records wait for a payment.
+func unpaidOf(orders []store.Tenant, userID string) []store.Tenant {
+	var own []store.Tenant
+	for _, t := range orders {
+		if t.OwnerID == userID && t.Status == statusPendingPayment {
+			own = append(own, t)
+		}
+	}
+	return own
+}
+
 // endOrders removes the unpaid orders whose hold is over, and answers the
 // request when one of them stays: billing holds it as paid, or it was placed
 // again in this moment, and then it holds the name. Nothing is removed before

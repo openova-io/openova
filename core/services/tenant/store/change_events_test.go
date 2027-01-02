@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/core/services/shared/events"
+	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
 // taken is a broker that takes every event.
@@ -33,6 +34,10 @@ func TestEveryEventOfAChangeIsARegisteredSubject(t *testing.T) {
 	for name := range changeEvents {
 		if !strings.Contains(string(raw), "{subject: "+events.CanonicalSubject(name)+",") {
 			t.Errorf("%s is not registered in C3 as %s", name, events.CanonicalSubject(name))
+		}
+		// The relay of this release, which an upgrade can be rolled back to.
+		if _, err := outbox.NewForOrganization(events.CanonicalSubject(name), "one", []byte("{}")); err != nil {
+			t.Errorf("the relay does not know %s: %v", name, err)
 		}
 	}
 }
@@ -62,22 +67,31 @@ func TestAChangeHandsOverOnlyKnownEvents(t *testing.T) {
 	}
 }
 
-// This release writes no outbox row. The relay with these subjects is out one
-// release before the first row, so that an upgrade can be rolled back.
-func TestNothingWritesTheOutboxYet(t *testing.T) {
-	cmd := exec.Command("go", "list", "-deps", "../...")
+// This release writes no outbox row: only the package of the tables uses the
+// outbox, and no program opens them (TestNoWriteOfTheStoreOutsideItsPackage). The relay
+// with these subjects is out one release before the first row, so that an
+// upgrade can be rolled back.
+func TestOnlyTheTablesUseTheOutbox(t *testing.T) {
+	cmd := exec.Command("go", "list", "-f", `{{.ImportPath}}{{range .Imports}} {{.}}{{end}}`, "../...")
 	cmd.Stderr = os.Stderr
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	deps := strings.Fields(string(raw))
-	if len(deps) < 10 {
-		t.Fatalf("go list named only %d packages", len(deps))
-	}
-	for _, dep := range deps {
-		if strings.HasSuffix(dep, "/core/services/shared/outbox") {
-			t.Errorf("the service uses %s: its relay has to be out one release before", dep)
+	used := false
+	for line := range strings.Lines(string(raw)) {
+		names := strings.Fields(line)
+		for _, name := range names[1:] {
+			if !strings.HasSuffix(name, "/core/services/shared/outbox") {
+				continue
+			}
+			if !strings.HasSuffix(names[0], "/core/services/tenant/store") {
+				t.Errorf("%s uses the outbox: an event is written with its record, in the package store", names[0])
+			}
+			used = true
 		}
+	}
+	if !used {
+		t.Error("no package uses the outbox: this test looks for the wrong name")
 	}
 }

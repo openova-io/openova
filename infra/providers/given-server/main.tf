@@ -32,7 +32,7 @@ locals {
   region_total    = max(var.region_count_total, length(var.regions), [for p in values(local.region_position) : p + 1]...)
 
   # The cluster region id: {provider}-{region}-{building block}-{environment}.
-  region_label = { for r in var.regions : r.code => "given-server-${r.code}-rtz-prod" }
+  region_label = { for r in var.regions : r.code => "gs-${r.code}-rtz-prod" }
 
   # The machine of each region, as its owner described it.
   public_ip           = { for c in local.region_keys : c => try(var.servers[c].address, "") }
@@ -69,11 +69,11 @@ locals {
     format("[{name: \"%s\", role: \"primary\"}]", var.sovereign_fqdn),
   )
 
-  # The object store: the one outside the machine that its owner names. The
-  # adapter refuses an installation without one (checkBackup in its server.go).
-  # The module still plans without one, as the shared contract asks of every
-  # pack: the document then names the kit's store, whose readers use the bucket
-  # and the key of their purpose (pack_substitutes), and a login no store takes.
+  # The object store: the one outside the machine when its owner names one
+  # (object_store.go of the adapter judges it), else the kit's own, inside the
+  # Sovereign: the document then names the kit's store, whose readers use the
+  # bucket and the key of their purpose (pack_substitutes), and a login no store
+  # takes.
   object_storage_in_kit   = var.object_storage_endpoint == ""
   object_storage_endpoint = local.object_storage_in_kit ? "http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333" : var.object_storage_endpoint
   object_storage_region   = coalesce(var.object_storage_region, "us-east-1")

@@ -303,10 +303,11 @@ spec:
       name: shared-pg-c
       namespace: shared-data
       storageSize: 10Gi
-      # Billing writes its events to the outbox in its own database; the age of
-      # the oldest one that has not left is measured there.
+      # Auth and billing write their events to the outbox in their own database;
+      # the age of the oldest one that has not left is measured there.
       monitoring:
         eventOutboxDatabases:
+          - org_auth
           - org_billing
     # Cross-region active-hot-standby (#3571) — see 16a for the full design.
     # crossRegion rides SOVEREIGN_ENABLE_CNPG_PAIR (catalyst-api post-mesh
@@ -402,20 +403,27 @@ spec:
     # ExternalSecrets read that store.
     rolePasswords:
       namespaceStores: false
-    # The Organization-mesh bindings: three isolated databases, ONE role `org`
+    # The Organization-mesh bindings: three isolated databases, ONE role `org`,
+    # and the Organizations' own database with an owner of its own
     # (chart 0.1.5 dedupes the role + password Secret across same-owner
     # bindings). Database names mirror orgPostgres.cluster.database +
     # additionalDatabases in products/catalyst/chart/values.yaml so the
     # adoption flip is a host+secret swap, not a rename.
     # SEC-292: the function test (spec.test) logs in as its own static role of
     # OpenBao's database engine, function_test, before and after the owners
-    # retire (lockstep 16a/16c/16d). SEC-645: no consumer has a static role
-    # here because none uses this instance: the Organization services run on
-    # their own Cluster org-pg unless a sovereign-admin sets SOVEREIGN_ORG_PG_*
-    # by hand, and the flow service is no longer in the kit. The retire gate of
-    # slot 16c names the Organization services for the hand-set case.
+    # retire (lockstep 16a/16c/16d). SEC-645: the services that share the role
+    # `org` have no static role here because none uses this instance: they run
+    # on their own Cluster org-pg unless a sovereign-admin sets
+    # SOVEREIGN_ORG_PG_* by hand, and the flow service is no longer in the kit.
+    # The retire gate of slot 16c names them for the hand-set case. The
+    # Organization service has one from the start (decision record 0049): it
+    # reads the copy of this login as files
+    # (products/catalyst/chart/templates/org-services/organizations-database.yaml),
+    # so the retirement of the owners does not touch it.
     databaseCredentials:
       functionTest: true
+      static:
+        - {serviceAccount: organizations, namespace: org-services, database: org_organizations, role: org_organizations_app, setRole: org_organizations}
     databases:
       - name: org_auth          # auth service primary DB
         owner: org
@@ -448,6 +456,13 @@ spec:
           mode: shared
       - name: org_documents     # FerretDB (MongoDB-wire) backing DB
         owner: org
+        consumer:
+          blueprint: bp-catalyst-platform
+          mode: shared
+      # The Organizations' own database (decision record 0049), as the bundled
+      # Cluster has it: an owner of its own, and the login above.
+      - name: org_organizations
+        owner: org_organizations
         consumer:
           blueprint: bp-catalyst-platform
           mode: shared

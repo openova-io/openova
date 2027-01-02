@@ -54,7 +54,12 @@ type MachineWorkerStatus struct {
 	RetryAt *metav1.Time `json:"retryAt,omitempty"`
 	// Facts is what the last check read of a machine that fits.
 	Facts *WorkerFacts `json:"facts,omitempty"`
+	// JoinRequestedAt is when the operations controller asked for a join secret of
+	// this machine; nil while it wants none. The controller join-tokens makes and
+	// takes back the secret after it.
+	JoinRequestedAt *metav1.Time `json:"joinRequestedAt,omitempty"`
 	// Grant is the join secret made for this machine; nil when there is none.
+	// The controller join-tokens alone writes it.
 	Grant *WorkerGrant `json:"grant,omitempty"`
 	// JoinStarted is set before the first Job that changes the machine is made.
 	JoinStarted bool `json:"joinStarted,omitempty"`
@@ -87,7 +92,10 @@ type WorkerFacts struct {
 }
 
 // WorkerGrant names a join secret and when it ends; it never holds the secret.
+// Version 0 is one that is being made, or whose making broke off.
 type WorkerGrant struct {
+	// TokenID is the id of the cluster's bootstrap token, which opens nothing.
+	TokenID   string      `json:"tokenID"`
 	Version   int64       `json:"version"`
 	ExpiresAt metav1.Time `json:"expiresAt"`
 }

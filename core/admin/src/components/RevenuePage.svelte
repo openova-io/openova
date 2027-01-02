@@ -1,7 +1,7 @@
 <script lang="ts">
   import AdminShell from './AdminShell.svelte';
   import { getRevenue, getAdminOrders, type User, type Revenue, type Order } from '../lib/api';
-  import { formatOMR } from '../lib/currency';
+  import { formatMoney, formatOMR } from '../lib/currency';
 
   let revenue = $state<Revenue | null>(null);
   let recentOrders = $state<Order[]>([]);
@@ -18,7 +18,7 @@
       .catch(e => { error = e.message; loading = false; });
   });
 
-  // #85 — single shared `formatOMR(baisa)` helper across the admin app.
+  // #85 — the shared helpers of lib/currency.ts: an order in its own currency, the revenue in OMR.
 
   function formatDate(iso: string) {
     return new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
@@ -87,7 +87,7 @@
                   <td class="px-4 py-3 font-mono text-xs text-[var(--color-text-dim)]">{order.id.slice(0, 8)}</td>
                   <td class="px-4 py-3 text-[var(--color-text)]">{order.tenant_id.slice(0, 8)}</td>
                   <td class="px-4 py-3 text-[var(--color-text)]">{order.plan_id}</td>
-                  <td class="px-4 py-3 text-right font-medium text-[var(--color-text-strong)]">{formatOMR(order.amount_baisa)}</td>
+                  <td class="px-4 py-3 text-right font-medium text-[var(--color-text-strong)]">{formatMoney(order.amount_baisa, order.currency)}</td>
                   <td class="px-4 py-3">
                     <span
                       class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium"
