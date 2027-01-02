@@ -2419,9 +2419,12 @@ kubectl -n catalyst get configmap cloud-watch -o json | jq -r '.data[]' | jq .
    CLOUD=first
    kubectl -n catalyst get configmap cloud-watch -o json | jq --arg c "$CLOUD" '{data: {($c): (.data[$c] | fromjson | .checkedAt = "2000-01-01T00:00:00Z" | tojson)}}' > entry.json
    kubectl -n catalyst patch configmap cloud-watch --type merge --patch-file entry.json
-   kubectl -n catalyst create job --from=cronjob/cloud-watch cloud-watch-now
-   kubectl -n catalyst logs -f job/cloud-watch-now
+   JOB=cloud-watch-$(date +%s)
+   kubectl -n catalyst create job --from=cronjob/cloud-watch "$JOB"
+   kubectl -n catalyst logs -f --pod-running-timeout=5m "job/$JOB"
+   kubectl -n catalyst delete job "$JOB"
    ```
+   Each run has a name of its own, so a second one is never refused as already existing. Delete the Job after its end, as above.
 5. **Accept what the record names.** Only for changes that may stay as they are. Write the name of the owner who accepts them into the entry, and start a run as in step 4:
    ```
    kubectl -n catalyst get configmap cloud-watch -o json | jq --arg c "$CLOUD" --arg by "<name of the owner>" '{data: {($c): (.data[$c] | fromjson | .accept = {by: $by} | tojson)}}' > entry.json
