@@ -12,10 +12,13 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capabilityapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -154,6 +157,13 @@ func TestTheKeyOfAReplicatedPartIsOrdered(t *testing.T) {
 	if _, err := client.Resource(blueprintCRGVR()).Create(context.Background(), providerBlueprintCR("bp-object-bucket-managed", "cloud-native"), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	prefersTheCloud := capabilityapi.PolicyObject(sharedSimFQDN, []capabilityapi.Choice{{Name: "object-storage",
+		Offered: []string{"bp-object-bucket", "bp-object-bucket-managed"}, Default: "bp-object-bucket-managed", OrganizationChoice: "allowed"}})
+	prefersTheCloud.SetName("sovereign-self")
+	if _, err := client.Resource(schema.GroupVersionResource{Group: "catalyst.openova.io", Version: "v1alpha1", Resource: "sovereigns"}).
+		Create(context.Background(), prefersTheCloud, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	want := func(name string) string {
 		t.Helper()
 		b, _, _ := unstructured.NestedMap(sim.fileOf(t, "acme", name).Object, "spec", "parameters", "bindings", "media")
@@ -193,6 +203,55 @@ func TestTheKeyOfAReplicatedPartIsOrdered(t *testing.T) {
 	}
 	if standing := want("wp-prod"); standing == first || want("shop") != first {
 		t.Fatalf("the standing Application got %s, the new one holds %s and had %s", standing, want("shop"), first)
+	}
+}
+
+// Only the store in the cluster has the bucket the regions copy. Where the cloud's buckets alone are offered, the
+// Application is installed without the key, and no bucket of the cloud takes its place.
+func TestTheKeyOfAReplicatedPartIsNeverTheClouds(t *testing.T) {
+	t.Setenv(cloudprofile.ProviderEnv, "huawei")
+	t.Setenv(cloudprofile.InstallationEnv, "")
+	packs := binding.ProvidersDir
+	binding.ProvidersDir = "../../../../../../infra/providers"
+	t.Cleanup(func() { binding.ProvidersDir = packs })
+	h, client, sim, base := backupFixture(t, false, map[string]interface{}{
+		"capability": "object-storage", "contract": "v1", "alias": "media", "replicated": true, "optional": true})
+	if _, err := client.Resource(blueprintCRGVR()).Create(context.Background(), providerBlueprintCR("bp-object-bucket-managed", "cloud-native"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := intentRequest(h, http.MethodPost, base, installNamed("shop", nil), nil); rec.Code != http.StatusCreated {
+		t.Fatalf("install: %d %s", rec.Code, rec.Body.String())
+	}
+	if b, held, _ := unstructured.NestedMap(sim.fileOf(t, "acme", "shop").Object, "spec", "parameters", "bindings", "media"); held {
+		t.Fatalf("a key was ordered: %v", b)
+	}
+}
+
+// Two Applications of one commit, each with a database under the same alias, never share a bucket or a login.
+func TestTwoApplicationsOfOneCommitHaveABackupEach(t *testing.T) {
+	h, client, sim, _ := backupFixture(t, true)
+	ctx := context.Background()
+	d, err := sim.deps(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requires := []capability.Requirement{{Capability: "object-storage", Contract: "v1", Alias: "backup", BackupOf: "shop-db", Optional: true}}
+	made := func(name string) *unstructured.Unstructured {
+		obj := sim.fileOf(t, "acme", "wp-prod").DeepCopy()
+		obj.SetName(name)
+		return obj
+	}
+	first, second := made("one"), made("two")
+	o := backupOrders(ctx, h, client, d)
+	if r := o.With(ctx, requires, func(context.Context, string) ([]capability.Requirement, error) { return requires, nil }, first, second); r != nil {
+		t.Fatal(r)
+	}
+	if _, err := binding.AddConsumer(ctx, o.Intent, o.Deps, o.Index, "acme", []*unstructured.Unstructured{first, second}, nil, false, o.Version, o.Author, gitwrite.ViaAPI); err != nil {
+		t.Fatal(err)
+	}
+	a, b := orderedBackup(t, sim, "one")["path"], orderedBackup(t, sim, "two")["path"]
+	if a == nil || b == nil || a == b {
+		t.Fatalf("the backups of two Applications are written to %v and %v", a, b)
 	}
 }
 

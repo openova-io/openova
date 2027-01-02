@@ -43,6 +43,8 @@ on:
       - '.github/workflows/build-application-controller.yaml'
       - 'docs/contracts/**'
       - 'keys/release-cosign.pub'
+      # TestDatabaseIsTheCharts of pkg/orgruntime reads the name of the runtime's database from its chart.
+      - 'platform/kagent/chart/templates/organization-postgres.yaml'
       - 'platform/stalwart-tenant/blueprint.yaml'
       - 'platform/wordpress-tenant/blueprint.yaml'
       - 'products/agenity/blueprint.yaml'

@@ -105,7 +105,9 @@ func planEntry(ctx context.Context, client dynamic.Interface, d intent.Deps, idx
 			r, refusal = resolve()
 		}
 	}
-	if refusal != nil && req.Optional && refusal.Code == "implementation-not-offered" {
+	// The implementations named above are the platform's own choice, so one that does not provide the capability is
+	// one this Sovereign has no Blueprint of.
+	if refusal != nil && req.Optional && (refusal.Code == "implementation-not-offered" || refusal.Code == "implementation-wrong-capability") {
 		slog.Warn("an Application runs without a binding its Blueprint orders: the Sovereign offers no object storage for it",
 			"alias", req.Alias, "organization", app.GetNamespace(), "application", app.GetName(), "database", req.BackupOf, "reason", refusal.Message)
 		return nil, nil
