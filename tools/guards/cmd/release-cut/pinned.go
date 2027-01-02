@@ -116,10 +116,13 @@ type pinState struct {
 	have     map[string]bool // "<name> <version>": in the registry, or published by this cut
 	kept     map[string]bool // chart folders to release at the version their Chart.yaml has
 	unsigned map[string]bool // "<name> <version>": published by a cut that stopped before its signature
+	// external are the charts another repository builds, by "<name> <version>": the cut copies and
+	// signs them after its guards (external.go), so a pin of one is no hole and is not signed here.
+	external map[string]externalEntry
 }
 
 func newPinState() pinState {
-	return pinState{map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	return pinState{map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]externalEntry{}}
 }
 
 func (s pinState) key(name, version string) string { return name + " " + version }
@@ -128,10 +131,15 @@ func (s pinState) key(name, version string) string { return name + " " + version
 // before the cut publishes anything. A chart is kept when the registry lacks its version, or when
 // a pin of it is behind that version: a new chart, or one whose version line a held pin moved,
 // neither of which is in the release set. A pin that no chart folder stands behind is refused
-// here: nothing can publish it. The one exception is a catalogue pin the register declares.
+// here: nothing can publish it. The exceptions are a catalogue pin the register declares and a
+// chart another repository builds; one of those that the registry holds with another digest than
+// its entry is refused.
 func (s pinState) readPins(o cutOptions, w gitRepo) error {
 	if o.reg == nil {
 		return nil
+	}
+	if err := s.readExternals(w); err != nil {
+		return err
 	}
 	pins, err := pinnedCharts(w.dir)
 	if err != nil {
@@ -176,6 +184,10 @@ func (s pinState) ask(o cutOptions, p chartPin) error {
 	if err != nil {
 		return fmt.Errorf("whether the registry holds %s could not be measured: %w", p, err)
 	}
+	if e, ok := s.external[key]; ok {
+		s.have[key] = true
+		return e.differs(h)
+	}
 	s.have[key], s.unsigned[key] = h.there, h.unsigned
 	return nil
 }
@@ -186,6 +198,9 @@ func (s pinState) ask(o cutOptions, p chartPin) error {
 func (s pinState) checkPins(o cutOptions, w gitRepo, p *plan) (signed []string, err error) {
 	if o.reg == nil {
 		return nil, nil
+	}
+	if err := s.readExternals(w); err != nil {
+		return nil, err
 	}
 	pins, err := pinnedCharts(w.dir)
 	if err != nil {
