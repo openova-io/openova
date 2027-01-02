@@ -264,9 +264,9 @@ after a machine has joined, until both agents know each other's key. This is so 
 Only Cilium's strict mode would close it, and it is not on.
 
 **What runs on the nodes' own addresses.** With IPsec the network encrypts none of this,
-but for the one row that says so. The table has every workload of the kit that uses the host network on a given server, and K3s.
+but for the one row that says so. The table has the workloads whose charts ask for the host network or a host port in the kit of a given server, the Jobs of the upgrade controller, and K3s. The front of the firewall, which is off by default, uses the host network too; it opens no port.
 "Crosses" means: from one machine to another one once a worker has joined. The list is read from
-the rendered charts of the kit; what it says about K3s and the health probes is how those
+the rendered charts of the kit; what it says about K3s, the upgrade Jobs and the health probes is how those
 products work, not a measurement.
 
 | Workload and port | Crosses? | Protected by |
@@ -280,6 +280,7 @@ products work, not a measurement.
 | `clustermesh-proxy` 12379 | no: a given server has no second region | its name query would be readable |
 | `dragonfly-client` 4000 and 4005 (pieces of images), and its calls to its manager and scheduler | no: it does not run on a joined machine | **nothing** |
 | `dnsdist` 53 | yes, name queries | nothing, as DNS is |
+| Jobs of the upgrade controller, no port; those of the Plan `node-packages` run on a joined machine too | yes, calls to the API server and name queries | TLS to the API server; nothing for the name queries |
 | K3s 6443 and 10250, and its built-in registry | yes | TLS of K3s |
 | K3s 2379 and 2380 (etcd) | no: one server | TLS of K3s |
 
