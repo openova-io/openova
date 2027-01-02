@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T00:45:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2027-01-02T01:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-02T00:47 | [#12081](https://github.com/openova-io/openova/pull/12081) | #7087 | docs(plan): the progress page task carries the commit that f |
 | 2027-01-01T22:56 | [#12076](https://github.com/openova-io/openova/pull/12076) | #7087 | docs(plan): the ticket of the outside charts' register may c |
 | 2027-01-02T00:08 | [#12074](https://github.com/openova-io/openova/pull/12074) | #7087 | fix(ci): a copied release keeps every proof, a cut-off list  |
 | 2027-01-01T22:55 | [#12073](https://github.com/openova-io/openova/pull/12073) | #12009 | fix(flux): a value that leaves Git leaves an Application, al |
@@ -336,7 +337,6 @@ flowchart LR
 | 2027-01-01T18:37 | [#12046](https://github.com/openova-io/openova/pull/12046) | #11968 | fix(secrets): no provider pack makes the former sign-in seed |
 | 2027-01-01T18:29 | [#12045](https://github.com/openova-io/openova/pull/12045) | #7087 | test(continuum): the bound on lease commits never costs the  |
 | 2027-01-01T20:47 | [#12044](https://github.com/openova-io/openova/pull/12044) | #11902 | fix(ci-runner): the runner's tools, merge queue, night and r |
-| 2027-01-01T17:26 | [#12043](https://github.com/openova-io/openova/pull/12043) | #11554 | fix(organization): an Organization's Git access follows its  |
 
 ---
 
