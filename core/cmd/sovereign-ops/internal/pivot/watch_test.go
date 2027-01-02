@@ -442,6 +442,11 @@ func TestWhenACloudIsDue(t *testing.T) {
 		}
 	}
 
+	back := cloudwatch.Record{Cloud: "r1", Provider: "aws", Result: cloudwatch.NoChange}.Next(nil, now.Add(-time.Minute)).Left(now)
+	if !w.due(back, now) {
+		t.Error("a cloud that is back in the list waits for its plan")
+	}
+
 	ww := watchedWorld(t, twoClouds(t))
 	_, err := ww.watch()
 	must(t, err)
@@ -522,7 +527,7 @@ func TestAWatchedCloudThatLeavesTheList(t *testing.T) {
 
 	vars := w.cms["flux-system/sovereign-variables"]
 	both := vars["SOVEREIGN_REGIONS_JSON"]
-	vars["SOVEREIGN_REGIONS_JSON"] = regionsFix("huawei")
+	vars["SOVEREIGN_REGIONS_JSON"] = regionsFix("huawei", "huawei")
 	_, err = w.watch()
 	must(t, err)
 	r := w.want("r1", cloudwatch.NotKnown, "not watched since "+cloudwatch.Stamp(w.now)+"; its last plan was made at "+last+" (difference)")
@@ -548,7 +553,7 @@ func TestAWatchedCloudThatLeavesTheList(t *testing.T) {
 
 	// An entry nobody can read is no reason to drop the cloud.
 	w.cms["catalyst/cloud-watch"]["r1"] = "{"
-	vars["SOVEREIGN_REGIONS_JSON"] = regionsFix("huawei")
+	vars["SOVEREIGN_REGIONS_JSON"] = regionsFix("huawei", "huawei")
 	_, err = w.watch()
 	must(t, err)
 	w.want("r1", cloudwatch.NotKnown, "not watched since "+cloudwatch.Stamp(w.now))
