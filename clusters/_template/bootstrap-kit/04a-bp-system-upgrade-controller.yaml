@@ -35,10 +35,10 @@
 #
 # valuesFrom: the optional ConfigMap provider-values-bp-system-upgrade-controller,
 # which the overlay of the Sovereign's provider pack applies
-# (clusters/_template/providers/<pack>/values/). A pack whose object storage
-# signs with a credential of the cloud switches the Plan etcd-snapshot-key on
-# there; without the document the chart's default leaves it out. The values below
-# win over it.
+# (clusters/_template/providers/<pack>/values/). A pack that gives first
+# boot a key pair of the object storage, a credential of the cloud or one of its
+# own, switches the Plan etcd-snapshot-key on there; without the document the
+# chart's default leaves it out. The values below win over it.
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease

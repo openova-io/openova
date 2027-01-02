@@ -5,6 +5,7 @@
 # products/catalyst/bootstrap/api/cmd/api/contract/c5-kit-keys-settable.txt, in one pull request.
 CNPG_OPERATORS
 KEYCLOAK_OPEN_BANKING
+MODEL_PLANE_CHAT
 MODEL_PLANE_EMBEDDINGS
 MODEL_PLANE_OFFER
 MODEL_PLANE_TRANSCRIPTION

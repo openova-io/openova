@@ -29,3 +29,4 @@ resources:
   - ../../bootstrap-kit/55d-bp-aws-ebs-csi.yaml
   - ../../bootstrap-kit/55f-bp-cluster-autoscaler-aws.yaml
   - values/provider-values-bp-machine-operations.yaml
+  - values/provider-values-bp-system-upgrade-controller.yaml
