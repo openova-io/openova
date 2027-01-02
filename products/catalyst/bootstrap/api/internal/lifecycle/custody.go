@@ -427,6 +427,14 @@ func (c *Custody) rm(path string) error {
 	return os.RemoveAll(path)
 }
 
+// rmWorkdir is rm for a work folder: the key of its state goes with the last one.
+func (c *Custody) rmWorkdir(path string) error {
+	if c.remove != nil {
+		return c.remove(path)
+	}
+	return provisioner.RemoveWorkdir(path)
+}
+
 func stateOf(rec store.Record) string {
 	switch {
 	case rec.Status == StatusReleased:
@@ -1033,7 +1041,7 @@ func (c *Custody) purge(id string, p Places) []string {
 		dirs, err := workdirs(p.Tofu, id)
 		fail("tofuWorkdir", p.Tofu, err)
 		for _, dir := range dirs {
-			fail("tofuWorkdir", dir, c.rm(dir))
+			fail("tofuWorkdir", dir, c.rmWorkdir(dir))
 		}
 	}
 	if names, err := childNames(p.Records, id); err == nil {

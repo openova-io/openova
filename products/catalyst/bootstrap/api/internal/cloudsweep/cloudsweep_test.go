@@ -62,7 +62,7 @@ func TestEnded_AreTheWipedOnesOfTheProvider(t *testing.T) {
 		{ID: "ended001cafe0000", FQDN: "one.example.test", FQDNIsOwn: true, EndedAt: end, CloudRegions: regions},
 		{ID: "ended002cafe0000", FQDN: "two.example.test", EndedAt: end, CloudRegions: regions},
 	}
-	if got := p.ended(secondCloud, protected); !reflect.DeepEqual(got, want) {
+	if got := p.ended(secondCloud, "", protected); !reflect.DeepEqual(got, want) {
 		t.Errorf("ended = %+v\nwant    %+v", got, want)
 	}
 
@@ -71,7 +71,7 @@ func TestEnded_AreTheWipedOnesOfTheProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	want[0].FQDNIsOwn = false
-	if got := p.ended(secondCloud, protected); !reflect.DeepEqual(got, want) {
+	if got := p.ended(secondCloud, "", protected); !reflect.DeepEqual(got, want) {
 		t.Errorf("with an unreadable record: ended = %+v\nwant    %+v", got, want)
 	}
 }

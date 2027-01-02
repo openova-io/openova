@@ -3,6 +3,7 @@
 # Huawei Cloud Stack installation (ADR-0016, K11). It holds no value of an
 # installation: regions, image, flavors, endpoints and address ranges come
 # from an installation document that is kept outside this repository.
+# How one is written and checked: docs/RUNBOOKS.md 2.48.
 apiVersion: catalyst.openova.io/v1alpha1
 kind: CloudProfile
 metadata:

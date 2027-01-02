@@ -33,6 +33,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	sigsyaml "sigs.k8s.io/yaml"
 )
@@ -286,6 +287,123 @@ func mpeRuleProblems(gw map[string]any, aliases, backends map[string]string, s m
 		}
 	}
 	return append(p, s.problems...)
+}
+
+// The first start of slot 42 on a node that holds none of its images: 779 MB of
+// the server and 586 MB of the two models, at the 2.3 MB/s one creation
+// measured. The kubelet pulls the images of one Pod one after another.
+const mpeFirstPull = (779 + 586) * 10 * time.Second / 23
+
+// mpeStart are the times one start of the server is bound by.
+type mpeStart struct {
+	install, upgrade time.Duration // the slot's timeouts
+	probe            time.Duration // what the start-up probe allows the server
+	deadline         time.Duration // the Deployment's progress deadline
+}
+
+// mpeStartOf reads the times from the slot's text and the rendered Deployment.
+func mpeStartOf(t *testing.T, slot string, docs []map[string]any) mpeStart {
+	t.Helper()
+	var s mpeStart
+	for _, part := range regexp.MustCompile(`(?m)^---[ \t]*$`).Split(slot, -1) {
+		var hr map[string]any
+		if err := sigsyaml.Unmarshal([]byte(part), &hr); err != nil {
+			t.Fatalf("the slot does not parse: %v", err)
+		}
+		if hr["kind"] != "HelmRelease" {
+			continue
+		}
+		for action, to := range map[string]*time.Duration{"install": &s.install, "upgrade": &s.upgrade} {
+			d, _, err := ftbDuration(hr, ftbFluxDefault, []string{"spec", action, "timeout"}, []string{"spec", "timeout"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			*to = d
+		}
+	}
+	seconds := func(v any, absent int) time.Duration {
+		if f, ok := v.(float64); ok {
+			return time.Duration(f) * time.Second
+		}
+		return time.Duration(absent) * time.Second
+	}
+	for _, d := range docs {
+		if d["kind"] != "Deployment" {
+			continue
+		}
+		// The numbers are Kubernetes' own defaults.
+		s.deadline = seconds(mpeGet(d, "spec", "progressDeadlineSeconds"), 600)
+		probe := mpeGet(d, "spec", "template", "spec", "containers", 0, "startupProbe")
+		failures := seconds(mpeGet(probe, "failureThreshold"), 3) / time.Second
+		s.probe = seconds(mpeGet(probe, "initialDelaySeconds"), 0) + failures*seconds(mpeGet(probe, "periodSeconds"), 10)
+	}
+	if s.install == 0 || s.probe == 0 {
+		t.Fatalf("no HelmRelease in the slot or no Deployment in the render: %+v", s)
+	}
+	return s
+}
+
+// mpeStartProblems: the pull and the server's own limit fit into the install
+// and the upgrade, and the Deployment's progress deadline ends neither early.
+// Flux waits with kstatus and fails fast (helm-controller 1.5.5,
+// internal/action/wait.go), and kstatus reads a Deployment whose condition
+// Progressing says ProgressDeadlineExceeded as failed.
+func mpeStartProblems(s mpeStart) []string {
+	var p []string
+	need := mpeFirstPull + s.probe
+	for _, a := range []struct {
+		name    string
+		timeout time.Duration
+	}{{"install", s.install}, {"upgrade", s.upgrade}} {
+		if a.timeout <= need {
+			p = append(p, fmt.Sprintf("the %s timeout is %s; the pull (%s) and the start-up probe (%s) may take %s", a.name, a.timeout, mpeFirstPull.Round(time.Second), s.probe, need.Round(time.Second)))
+		}
+		if s.deadline < a.timeout {
+			p = append(p, fmt.Sprintf("the Deployment's progress deadline is %s: it ends the %s before its timeout of %s", s.deadline, a.name, a.timeout))
+		}
+	}
+	return p
+}
+
+// TestModelPlaneEmbeddings_FirstStartFitsTheInstall: slot 42 becomes ready at
+// the first try (PRD-609). It compares the slot's limits with the limits of
+// the Deployment its chart renders with the slot's values.
+func TestModelPlaneEmbeddings_FirstStartFitsTheInstall(t *testing.T) {
+	root := repoRoot(t)
+	helmBin := os.Getenv("HELM_BIN")
+	if helmBin == "" {
+		helmBin = "helm"
+	}
+	b, err := os.ReadFile(filepath.Join(root, mpeSlot42)) //nolint:gosec // a file of the repository, named by the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := mpeSlot(t, string(b), map[string]string{mpeKey: "true", "SECONDARY_EDGE_SUSPEND": "true"})
+	docs, refused := mpeRender(t, helmBin, mpeChart(t, root, helmBin, mpeBge), rel)
+	if refused != "" {
+		t.Fatalf("the render is refused: %s", refused)
+	}
+	kit := mpeStartOf(t, string(b), docs)
+	for _, p := range mpeStartProblems(kit) {
+		t.Error(p)
+	}
+
+	// The comparison itself: each limit alone, set back to what it was, is found.
+	for _, c := range []struct {
+		name   string
+		change func(*mpeStart)
+		want   string
+	}{
+		{"install as long as the start-up probe", func(s *mpeStart) { s.install = s.probe }, "the install timeout is"},
+		{"upgrade as long as the start-up probe", func(s *mpeStart) { s.upgrade = s.probe }, "the upgrade timeout is"},
+		{"Kubernetes' default progress deadline", func(s *mpeStart) { s.deadline = 10 * time.Minute }, "progress deadline is 10m0s"},
+	} {
+		s := kit
+		c.change(&s)
+		if got := strings.Join(mpeStartProblems(s), "\n"); !strings.Contains(got, c.want) {
+			t.Errorf("%s: want a problem naming %q, got %q", c.name, c.want, got)
+		}
+	}
 }
 
 func TestModelPlaneEmbeddings_Slots42And81(t *testing.T) {

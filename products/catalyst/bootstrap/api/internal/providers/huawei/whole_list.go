@@ -16,12 +16,8 @@ import (
 // that nothing was read. So is a list the answer counts longer than it is, and
 // one that cannot be read to its last page.
 func wholeList[T any](ctx context.Context, client *http.Client, hw hwCreds, region, kind string) ([]T, error) {
-	at := slices.IndexFunc(leftoverListings, func(l leftoverListing) bool { return l.kind == kind })
-	if at < 0 {
-		return nil, fmt.Errorf("list %s: no such listing", kind)
-	}
 	hw.Region = region
-	items, _, err := listItems(ctx, client, hw, leftoverListings[at])
+	items, _, err := listItems(ctx, client, hw, listingOf(kind))
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", kind, err)
 	}
@@ -34,4 +30,14 @@ func wholeList[T any](ctx context.Context, client *http.Client, hw hwCreds, regi
 		return nil, fmt.Errorf("list %s: decode: %w", kind, err)
 	}
 	return out, nil
+}
+
+// listingOf is the entry of leftoverListings for kind. A kind without one is a
+// fault of the program.
+func listingOf(kind string) leftoverListing {
+	at := slices.IndexFunc(leftoverListings, func(l leftoverListing) bool { return l.kind == kind })
+	if at < 0 {
+		panic("huawei: no listing of " + kind)
+	}
+	return leftoverListings[at]
 }

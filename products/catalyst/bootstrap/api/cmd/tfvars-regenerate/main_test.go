@@ -85,7 +85,8 @@ func request(provider string) provisioner.Request {
 	off := false
 	r := provisioner.Request{
 		CloudCredentialShared: &off, CloudCredentialFingerprint: map[string]string{provider: strings.Repeat("0a", 32)},
-		OrgName: "Regenerate Org", OrgEmail: "owner@example.com",
+		CloudAccounts: map[string]string{provider: "second"},
+		OrgName:       "Regenerate Org", OrgEmail: "owner@example.com",
 		SovereignFQDN: "rg.example.com", SovereignDomainMode: "pool",
 		SovereignPoolDomain: "example.com", SovereignSubdomain: "rg",
 		SovereignTimeZone: "Asia/Muscat",
@@ -146,6 +147,7 @@ func deployment(t *testing.T, req provisioner.Request) (string, string) {
 	if err := req.Validate(); err != nil {
 		t.Fatalf("the test request is not valid: %v", err)
 	}
+	sealKeys(t, req)
 	work := t.TempDir()
 	if err := provisioner.WriteTfvars(context.Background(), work, req); err != nil {
 		t.Fatalf("WriteTfvars: %v", err)
@@ -241,11 +243,10 @@ func TestRebuildKeepsTheDNSEdgeOnlySwitch(t *testing.T) {
 func TestCredentialKeys(t *testing.T) {
 	pinEnv(t)
 	common := []string{"dynadot_key", "dynadot_secret", "ghcr_pull_token", "harbor_robot_token",
-		"kubeconfig_bearer_token", "handover_jwt_public_key",
-		"object_storage_access_key", "object_storage_secret_key", "model_upstream_key"}
+		"kubeconfig_bearer_token", "handover_jwt_public_key", "model_upstream_key"}
 	for provider, own := range map[string][]string{
-		"huawei":  {"huawei_access_key", "huawei_secret_key", "huawei_project_id", "huawei_region"},
-		"hetzner": {"hcloud_token", "hcloud_project_id"},
+		"huawei":  {"huawei_project_id", "huawei_region"},
+		"hetzner": {"hcloud_project_id"},
 	} {
 		t.Run(provider, func(t *testing.T) {
 			req := request(provider)
@@ -265,7 +266,8 @@ func TestCredentialKeys(t *testing.T) {
 					t.Errorf("no credential is read from %s; found %v", key, keys)
 				}
 			}
-			for _, key := range []string{"org_email", "sovereign_fqdn", "deployment_id", "bcp_topology", "gitops_branch"} {
+			for _, key := range []string{"org_email", "sovereign_fqdn", "deployment_id", "bcp_topology", "gitops_branch",
+				"object_storage_access_key", "object_storage_secret_key", "huawei_access_key", "huawei_secret_key", "hcloud_token"} {
 				if found[key] {
 					t.Errorf("%s is read as a credential", key)
 				}
@@ -340,9 +342,8 @@ func TestEveryKeptFieldMatters(t *testing.T) {
 }
 
 // TestRecordCredentialsMapIsNotRead: the record keeps the keys of the
-// credentials map with redaction markers for values. A credential that the
-// kept file does not hold is missing from the request, never the marker: the
-// engine refuses the request without it.
+// credentials map with redaction markers for values. A cloud's key that no place
+// holds is missing, never the marker: the command refuses and names it.
 func TestRecordCredentialsMapIsNotRead(t *testing.T) {
 	pinEnv(t)
 	recordPath, work := deployment(t, request("hetzner"))
@@ -359,14 +360,10 @@ func TestRecordCredentialsMapIsNotRead(t *testing.T) {
 	if err := json.Unmarshal(readFile(t, path), &doc); err != nil {
 		t.Fatalf("decode the kept file: %v", err)
 	}
-	delete(doc, "object_storage_access_key")
-	body, _ := json.Marshal(doc)
-	if err := os.WriteFile(path, body, 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	t.Setenv(testVaultEnv, t.TempDir()) // the installation ended: its keys are gone
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"-record", recordPath, "-dir", work}, &stdout, &stderr); code != 3 {
-		t.Errorf("exit code %d, want 3 (the engine refuses a request without the key); stderr: %s", code, stderr.String())
+	if code := run([]string{"-record", recordPath, "-dir", work}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "no place has the cloud's key hcloud_token") {
+		t.Errorf("exit code %d, want 3 and the missing key; stderr: %s", code, stderr.String())
 	}
 	var got map[string]any
 	if err := json.Unmarshal(readFile(t, path), &got); err != nil {

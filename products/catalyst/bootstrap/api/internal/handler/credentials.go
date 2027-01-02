@@ -85,7 +85,7 @@ func (h *Handler) ValidateCredentials(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.log.Error("provider creds validation error", "provider", name, "err", verr)
-		writeJSON(w, http.StatusServiceUnavailable, validateResponse{Message: "could not reach the " + profile.Spec.DisplayName + " API — check network connectivity"})
+		writeJSON(w, http.StatusServiceUnavailable, validateResponse{Message: providers.NoAnswerText(verr, "could not reach the "+profile.Spec.DisplayName+" API — check network connectivity")})
 		return
 	}
 	writeJSON(w, http.StatusOK, validateResponse{Valid: true, Message: "read/write access confirmed"})

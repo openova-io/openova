@@ -209,7 +209,7 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	dep.mu.Lock()
 	depStatus := dep.Status
 	depStartedAt := dep.StartedAt
-	depFQDN, asked := dep.Request.SovereignFQDN, dep.wipeAskedAt != nil
+	depFQDN, asked := dep.Request.SovereignFQDN, dep.wipeAskedAt != nil && !dep.lastReading.Names()
 	depHandover := lifecycle.HandoverStamps(dep.AdoptedAt, dep.Result)
 	dep.mu.Unlock()
 
@@ -464,10 +464,6 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		FQDN:         dep.Request.SovereignFQDN,
 		// Every other live deployment: the post-destroy volume reclaim (#5028) never touches a neighbour.
 		Protected: h.buildActivePrefixes(),
-		// Group 0 without a registered adapter: tofu destroy from the shared provisioner.
-		Fallback: func(ctx context.Context, req provisioner.Request) error {
-			return prov.Destroy(ctx, req, dep.eventsCh)
-		},
 		// #4677 — DRAIN-BEFORE-DESTROY: delete the LoadBalancer Services + PVCs so CCM/CSI release
 		// LBs, EIPs and volumes tofu does not track (the ~5.8TB leak). Best-effort. Only the primary
 		// cluster's kubeconfig (<id>.yaml) is on file, so only group 0 drains.
@@ -489,6 +485,10 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	report.AddGroups(groups)
 	// Objects may still stand: the record, its kubeconfigs and its pool name stay until a later wipe destroys them.
 	report.Close(id)
+	dep.mu.Lock()
+	dep.lastReading = report.Reading(dep.lastReading)
+	reading := dep.lastReading
+	dep.mu.Unlock()
 
 	// Step 2b — sovereign DNS teardown (#4732 item 7): the canonical A records the prov wrote into
 	// EVERY parent zone (upsertSovereignParentZoneRecords), else a wiped env's console.<fqdn> keeps
@@ -606,6 +606,8 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	} else if h.store != nil && !pdmReleaseFailed {
 		if err := dep.keys.End(keyOwner(h, dep)); err != nil {
 			report.Errors = append(report.Errors, "the record stays: "+err.Error())
+		} else if err := h.store.KeepDeleted(wipereport.Closed(id, report.SovereignFQDN, reading)); err != nil {
+			report.Errors = append(report.Errors, "the record stays, what was read could not be kept: "+err.Error())
 		} else if err := h.store.Delete(id); err != nil {
 			report.Errors = append(report.Errors, "store delete: "+err.Error())
 		} else {

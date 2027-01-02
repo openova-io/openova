@@ -47,21 +47,23 @@ const maxTakenUp = 5
 func OrderOf(sovereignAdmin bool, calls []providergroup.Call) *store.WipeOrder {
 	order := &store.WipeOrder{Access: map[string]string{}}
 	for _, c := range calls {
-		if whose := whoseAccess(sovereignAdmin, c.Provider(), c.Creds); whose != "" {
+		if whose := whoseAccess(sovereignAdmin, c); whose != "" {
 			order.Access[c.Provider()] = whose
 		}
 	}
 	return order
 }
 
-// whoseAccess is accessParent when every secret of creds is the parent's,
-// accessOwn when one is not, "" when creds holds none.
-func whoseAccess(sovereignAdmin bool, provider string, creds map[string]string) string {
-	parent, _ := provisioner.OperatorCredentials(provider)
+// whoseAccess is accessParent when every secret of the call is the parent's, of
+// the account that the record names; accessOwn when one is not, "" when the call
+// holds none.
+func whoseAccess(sovereignAdmin bool, c providergroup.Call) string {
+	provider, creds := c.Provider(), c.Creds
+	parent, _ := provisioner.OperatorAccess(provider, c.Request.CloudAccount(provider))
 	plain := provisioner.StoredCredentialKeys(provider)
 	whose := ""
 	for key, value := range creds {
-		if strings.TrimSpace(value) == "" || providergroup.IsSetting(key) || plain[key] {
+		if strings.TrimSpace(value) == "" || providergroup.OpensNothing(key) || plain[key] {
 			continue
 		}
 		if !sovereignAdmin || value != parent[key] {
@@ -70,6 +72,18 @@ func whoseAccess(sovereignAdmin bool, provider string, creds map[string]string) 
 		whose = accessParent
 	}
 	return whose
+}
+
+// given is what the record of an interrupted wipe kept of the credentials of
+// its request, without the settings of the cloud calls.
+func given(req provisioner.Request) map[string]string {
+	out := map[string]string{}
+	for key := range req.Credentials {
+		if v := req.Credential(key); v != "" && !providergroup.IsSetting(key) {
+			out[key] = v
+		}
+	}
+	return out
 }
 
 // Wipe is a wipe that a start of the API found in a record.
@@ -121,6 +135,9 @@ func Decide(w Wipe) Plan {
 		if order.Access[provider] == accessParent {
 			return providergroup.CallCredentials(cp, provider, body, req, dir)
 		}
+		if order.Access[provider] == accessOwn && req.CloudAccount(provider) != "" {
+			body = given(req) // kept sealed from the request: with a named account the record alone does not say whose a key is
+		}
 		return providergroup.OwnCallCredentials(cp, provider, body, req, dir)
 	})
 	for k, c := range calls {
@@ -145,7 +162,7 @@ func noAccess(k int, c providergroup.Call, whose string) string {
 	}
 	if missing := providergroup.MissingCredential(c.Provider(), c.Request.Installation, c.Creds); missing != nil {
 		field = providergroup.CredentialField(k, c.Provider(), missing.Field)
-	} else if whose == "" || whoseAccess(false, c.Provider(), c.Creds) != "" {
+	} else if whose == "" || whoseAccess(false, c) != "" {
 		return ""
 	}
 	why := "it was given for the running process only and ended with it"

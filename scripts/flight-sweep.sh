@@ -5,7 +5,8 @@
 # Usage: scripts/flight-sweep.sh <variables document>... | --self-test
 #        scripts/flight-sweep.sh -headroom <report> | -value <report> -log <log> -at <time> | -nodes <body>
 # The documents are the wiped deployment's tofu.auto.tfvars.json, one per cloud it
-# ran in (a destroy keeps them). The script builds
+# ran in (a destroy keeps them). They hold no key of a cloud: the program takes it
+# from the environment, TF_VAR_<name of the variable>. The script builds
 # products/catalyst/bootstrap/api/cmd/flight-sweep and runs it on the documents, or
 # with the flags given; the answer goes to standard output.
 # Exit codes: 0 nothing was left; 1 leftovers were found; 2 usage error, or the

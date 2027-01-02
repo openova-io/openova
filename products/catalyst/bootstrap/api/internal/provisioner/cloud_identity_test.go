@@ -81,10 +81,53 @@ func fakeTofuEnv(t *testing.T) string {
 		"[ \"$1\" = \"$FAKE_TOFU_FAIL\" ] && { echo \"Error: refused $FAKE_TOFU_SAYS\" >&2; exit 1; }\n[ \"$1\" = output ] && echo '{}'\nexit 0\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv(EnvEgressCIDRs, cpsEgress)
+	localWithKeys(t)
 	withDouble(t, oneCloudRegion, func(spec providers.ProvisionSpec) (map[string]any, error) {
 		return map[string]any{"cred_access_key": spec.Creds.Get("access_key"), "cred_secret_key": spec.Creds.Get("secret_key")}, nil
 	})
 	return dir
+}
+
+// localWithKeys gives the local pack, for this test, a profile that declares the
+// key pair of an account: a cloud that has none marks nothing as its key.
+func localWithKeys(t *testing.T) {
+	t.Helper()
+	before, dir := ProvidersDir, t.TempDir()
+	links := func(from, to string) {
+		entries, err := os.ReadDir(from)
+		for _, e := range entries {
+			if name := e.Name(); name != "local" && name != "profile.yaml" {
+				err = errors.Join(err, os.Symlink(filepath.Join(from, name), filepath.Join(to, name)))
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	real, err := filepath.Abs(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links(real, dir)
+	local := filepath.Join(dir, "local")
+	if err := os.Mkdir(local, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	links(filepath.Join(real, "local"), local)
+	profile, err := os.ReadFile(filepath.Clean(filepath.Join(real, "local", "profile.yaml")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fields = "    fields:\n"
+	if strings.Count(string(profile), fields) != 1 {
+		t.Fatal("the profile of the local pack has no list of credential fields")
+	}
+	with := strings.Replace(string(profile), fields, fields+"      - {key: access_key, label: Access key, secret: false, required: false}\n      - {key: secret_key, label: Secret key, secret: true, required: false}\n", 1)
+	if err := os.WriteFile(filepath.Join(local, "profile.yaml"), []byte(with), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ProvidersDir = dir
+	t.Cleanup(func() { ProvidersDir = before })
 }
 
 func mintedRequest() Request {
@@ -142,8 +185,9 @@ func firstBoot(t *testing.T, vars string) string {
 }
 
 // The variables, the environment of each tofu verb and the first-boot data by
-// mode. Minted: the minted key, never an account value (the environment neither).
-// Supplied, named or empty: no command runs, the same variables, the account key.
+// mode. Minted: the environment holds the minted key, never an account value.
+// Supplied, named or empty: no command runs, the same variables, the account key
+// in the environment. The variables hold no key in any mode (ADR-0080).
 func TestCloudIdentity_TheChildByMode(t *testing.T) {
 	tofu, supplied := fakeTofuEnv(t), ""
 	for mode, runs := range map[string]string{"": "[]", CredentialModeSupplied: "[]", CredentialModeMinted: "[mint]"} {
@@ -162,7 +206,7 @@ func TestCloudIdentity_TheChildByMode(t *testing.T) {
 			supplied = vars
 		}
 		for where, text := range map[string]string{"the variables": vars, "the environment of tofu": string(env), "the first-boot data": firstBoot(t, vars)} {
-			account, own, child := holds(text, acctAK) || holds(text, acctSK), holds(text, mintAK) && holds(text, mintSK), where != "the environment of tofu"
+			account, own, child := holds(text, acctAK) || holds(text, acctSK), holds(text, mintAK) || holds(text, mintSK), where == "the environment of tofu"
 			if account != (child && !minted) || own != (child && minted) {
 				t.Errorf("mode %q: %s hold the account key %t, the minted key %t", mode, where, account, own)
 			}

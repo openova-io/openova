@@ -90,6 +90,11 @@ func TestCheckAccounts(t *testing.T) {
 		}
 		return Call{Group: provisioner.ProviderGroup{Provider: provider}, Dir: workFolder(t, files), Creds: map[string]string{"key": "GIVEN-VALUE"}}
 	}
+	in := func(region string) Call {
+		c := call(a, "")
+		c.Request.Regions, c.Creds["region"] = []provisioner.RegionSpec{{CloudRegion: "ra-1"}}, region
+		return c
+	}
 	other := &providers.FieldError{Field: "key", Message: "another account"}
 	for _, tc := range []struct {
 		name        string
@@ -105,6 +110,9 @@ func TestCheckAccounts(t *testing.T) {
 		{"no answer, the address stays out", &url.Error{Op: "Get", URL: "https://cloud.test/PROJECT-VALUE", Err: errors.New("refused")}, nil, []Call{call(a, made)}, "provider", "did not answer"},
 		{"nothing was ever made", other, nil, []Call{call(a, "")}, "", ""},
 		{"an adapter that cannot tell", nil, nil, []Call{call(c, made)}, "provider", "cannot read the account"},
+		{"a cloud without an adapter", nil, nil, []Call{call("s734-none", "")}, "provider", "no adapter"},
+		{"the region of the record", nil, nil, []Call{in("ra")}, "", ""},
+		{"another region, also of one never recorded", nil, nil, []Call{in("rb")}, "credentials.region", "is not one that the installation's record names"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			first.err, second.err = tc.firstErr, tc.secondErr
@@ -155,6 +163,7 @@ func TestCheckWipe(t *testing.T) {
 		{"never made, asked again", false, true, nil, []Call{call(nil)}, nil},
 		{"a known account, asked again", true, true, nil, []Call{call(spent)}, nil},
 		{"a known account, another access", true, true, other, []Call{call(state(made))}, []string{"another account", "ask for the wipe again"}},
+		{"a state whose account nothing tells", true, false, errors.Join(other, providers.ErrAccountNotRecorded), []Call{call(state(made))}, []string{"another account", "Nothing was removed", byHand, ConfirmFQDNHeader}},
 		{"one cloud unknown, the state of the other still names a resource", true, true, nil, []Call{call(nil), call(state(made))}, nil},
 		{"one cloud unknown, the other destroyed", true, true, nil, []Call{call(nil), call(spent)}, []string{"cannot tell which account", byHand}},
 	} {
@@ -173,6 +182,56 @@ func TestCheckWipe(t *testing.T) {
 				t.Errorf("the refusal carries a value: %s", fe.Message)
 			}
 		})
+	}
+}
+
+// The record of an installation is closed without a wipe only when no group of
+// it can be wiped any more.
+func TestCheckClose(t *testing.T) {
+	const cloud, second = "s739-check", "s739-second"
+	fake, beside := &asked{}, &asked{}
+	providers.RegisterProvider(cloud, fake)
+	providers.RegisterProvider(second, beside)
+	call := func(provider string, files map[string]string) Call {
+		return Call{Group: provisioner.ProviderGroup{Provider: provider}, Dir: workFolder(t, files)}
+	}
+	standing, spent := map[string]string{stateFile: made}, map[string]string{stateFile: emptied, stateBackup: made}
+	untold := errors.Join(&providers.FieldError{Field: "key", Message: "another account"}, providers.ErrAccountNotRecorded)
+	for _, tc := range []struct {
+		name   string
+		err    error
+		calls  []Call
+		closes bool
+	}{
+		{"nothing was kept", nil, []Call{call(cloud, nil)}, true},
+		{"a state whose account nothing tells", untold, []Call{call(cloud, standing)}, true},
+		{"a destroyed one whose account nothing tells", untold, []Call{call(cloud, spent)}, true},
+		{"the access fits", nil, []Call{call(cloud, standing)}, false},
+		{"another account, and the own one is recorded", &providers.FieldError{Field: "key", Message: "another account"}, []Call{call(cloud, standing)}, false},
+		{"the cloud does not answer", errors.New("it answered with status 503"), []Call{call(cloud, standing)}, false},
+		{"a destroyed one alone", nil, []Call{call(cloud, spent)}, false},
+		{"nothing was kept of one cloud, the other still stands", nil, []Call{call(second, nil), call(cloud, standing)}, false},
+		{"nothing was kept of one cloud, the other is destroyed", nil, []Call{call(second, nil), call(cloud, spent)}, true},
+		{"no group at all", nil, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake.err = tc.err
+			if fe := CheckClose(context.Background(), tc.calls); (fe == nil) != tc.closes {
+				t.Errorf("got %v, want it closed: %v", fe, tc.closes)
+			}
+		})
+	}
+}
+
+func TestAnotherRegion(t *testing.T) {
+	two := provisioner.Request{Regions: []provisioner.RegionSpec{{CloudRegion: "me-1-a"}, {CloudRegion: "ra", Code: "rz"}}}
+	for given, refused := range map[string]bool{"": false, "me-1": false, "me-1-a": false, "ra": false, "rz": false, " ra ": false, "me": false, "rb": true, "me-1-b": true} {
+		if fe := anotherRegion(nil, map[string]string{"region": given}, two, ""); (fe != nil) != refused {
+			t.Errorf("%q: %v, want it refused: %v", given, fe, refused)
+		}
+	}
+	if fe := anotherRegion(nil, map[string]string{"region": "rb"}, provisioner.Request{}, ""); fe != nil {
+		t.Errorf("a record without a region: %v", fe)
 	}
 }
 

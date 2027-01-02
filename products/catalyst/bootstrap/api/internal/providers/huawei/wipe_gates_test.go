@@ -45,7 +45,7 @@ func gateServe(t *testing.T, cloud *owCloud, hook func(w http.ResponseWriter, r 
 	t.Helper()
 	owServeBucket(t, cloud, &obsFakeS3{bucket: owPA, exists: true, listed: true})
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hook != nil && hook(w, r) {
+		if refuseFirewallCall(w, r) || hook != nil && hook(w, r) {
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/cloudvolumes/detail") {
@@ -68,7 +68,7 @@ func gateCreds() providers.ProviderCreds {
 func gateWipe(t *testing.T) (*providers.WipeResult, string) {
 	t.Helper()
 	var lines []string
-	out, err := New().Wipe(context.Background(), providers.WipeSpec{DeploymentID: owA, SovereignFQDN: owFQDN, Creds: gateCreds()},
+	out, err := New().Wipe(context.Background(), providers.WipeSpec{DeploymentID: owA, SovereignFQDN: owFQDN, Creds: gateCreds(), ProtectedIDs: map[string]struct{}{owA[:8]: {}}},
 		func(msg string) { lines = append(lines, msg) })
 	if err != nil {
 		t.Fatalf("Wipe: %v", err)
