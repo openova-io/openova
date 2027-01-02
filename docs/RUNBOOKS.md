@@ -2429,6 +2429,8 @@ kubectl -n catalyst get configmap cloud-watch -o json | jq -r '.data[]' | jq .
    ```
    The run moves these changes to `accepted`, with the name and the time; the last 20 acceptances stay there. Read `changes` in `entry.json` first: these are the ones it accepts, and nothing newer. Another value of the same attribute is a difference again. Without a name nothing is accepted.
 
+   **The name is typed text and no proof of who accepted.** Nothing checks it, and the platform switches on no audit log of the API server that would tell who wrote it. Who may accept is whoever may write this ConfigMap: with `kubectl`, every identity that may patch ConfigMaps in the namespace `catalyst`, so whoever holds the cluster's administrator login, and by their rights the service accounts of this watch and of the API. The console cannot: the object belongs to a Flux Kustomization, and the resource browser refuses to write it with `managed-by-git`, to an owner too. So write the real name, and keep the reason where you keep your own decisions.
+
    A change that an apply would make is accepted as one that waits. `CloudDiffers` ends and the watch begins, but the change stays named: in `begins[].waits`, in the run's own line, and in the console as "Declared and not applied, accepted by an owner". It is a difference again when the apply would change something else, when the declaration went away and comes back, and after an apply of that state that left it. When `more` is set, `waiting` in the entry names all of these.
 
 Do not delete the entry of a cloud that is still in the list: that also deletes the begin and the differences, and an open port then reads as "no change".
