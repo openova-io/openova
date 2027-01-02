@@ -115,6 +115,7 @@ GET /api/v1/sovereign/apps handler.(*Handler).HandleSovereignApps-fm 3
 GET /api/v1/sovereign/cloud handler.(*Handler).HandleSovereignCloud-fm 3
 GET /api/v1/sovereign/cloud-key ownerkey.(*Route).Read-fm 3
 GET /api/v1/sovereign/cloud-profile providersapi.(*Routes).Sovereign-fm 3
+GET /api/v1/sovereign/cloud-watch cloudwatch.(*View).Get-fm 3
 GET /api/v1/sovereign/cluster-classes clusterclass.(*Routes).Sovereign-fm 3
 GET /api/v1/sovereign/cutover/events handler.(*Handler).HandleCutoverEvents-fm 3
 GET /api/v1/sovereign/cutover/status handler.(*Handler).HandleCutoverStatus-fm 3

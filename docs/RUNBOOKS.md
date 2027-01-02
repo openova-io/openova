@@ -2265,6 +2265,34 @@ Whether the free quota is enough depends on the size of the installation. The cr
 2. The key, as a named account: into the parent's secret store, with one more entry `installation` that holds the name of the document (`site-b`), and the account's name and entries under `catalystApi.cloudCredentials.clouds.huawei.accounts` (`products/catalyst/chart/values.yaml` says how). A creation then names the account in `cloudAccounts` and brings no key.
 3. Delete the file with the key.
 
+### 2.51 A cloud differs from what the Sovereign declares
+
+After the cutover the Sovereign plans each of its clouds by itself, every three hours, on that cloud's own state with the key in use (CronJob `catalyst/cloud-watch`, command `sovereign-ops watch-clouds`). It applies nothing and writes no state. The console shows what it found under Settings, Cloud credentials, "Changes at your clouds", to a session of tier owner. The same record is the ConfigMap `catalyst/cloud-watch`, one key for each cloud: `first`, then the name of each further cloud group.
+
+```
+kubectl -n catalyst get configmap cloud-watch -o json | jq -r '.data[]' | jq .
+```
+
+**`CloudDiffers`: a plan of that cloud would change something.** `changes` names each resource and what an apply would do to it, `changed in place` included: a tag changed by hand is one. `watchedSince` is the first plan without a change. Without it the watch has not begun, and the difference was there when it looked first.
+
+1. Compare `revision` with the release that runs. After a release that changes the module of a cloud, the resources that the release changes show here until the change is applied. Anything else was done beside the Sovereign.
+2. Find in the cloud's own audit log who changed the named resource, and when.
+3. Take the change back at the cloud, or declare it. For the first cloud a declared change is applied in a maintenance window of the base. A further cloud has no Workspace, so nothing applies a change there: take it back at the cloud.
+4. The cloud is planned again within an hour and a half. To plan it at once, delete its key of the record and start a run:
+   ```
+   kubectl -n catalyst patch configmap cloud-watch --type merge -p '{"data":{"<cloud>":null}}'
+   kubectl -n catalyst create job --from=cronjob/cloud-watch cloud-watch-now
+   kubectl -n catalyst logs -f job/cloud-watch-now
+   ```
+   That also removes `watchedSince` and `lastDifference` of the cloud, so copy them into the incident first.
+
+**`CloudNotKnown`: for four hours the Sovereign could not say whether that cloud differs.** `reason` says why: a key that the cloud refuses, a state that another program wrote during the plan, a state that the Sovereign has not taken over, or a last plan older than nine hours. For the last one read the last Job of the CronJob. Not known never counts as no change.
+
+What the watch does not tell:
+
+- It says that a cloud does not differ from what the Sovereign declares, not that nobody touched it. A resource the Sovereign did not create, and a value that its module does not set or is told to ignore, are not compared.
+- A change that is made and taken back between two plans is not seen. One that a plan saw stays in `lastDifference` after it is gone.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

@@ -25,6 +25,7 @@ on:
       - 'core/controllers/pkg/apis/application/**'
       - 'core/controllers/pkg/apis/blueprint/**'
       - 'core/controllers/pkg/cloudkey/**'
+      - 'core/controllers/pkg/cloudwatch/**'
       - 'core/controllers/pkg/databasenames/**'
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/pkg/gitwrite/**'

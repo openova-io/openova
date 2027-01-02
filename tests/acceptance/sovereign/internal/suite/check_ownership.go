@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
@@ -27,6 +28,8 @@ import (
 //     further cloud the kit names, with its state pushed to the Sovereign's
 //     bucket and planned on that same serial. The clouds come from
 //     SOVEREIGN_REGIONS_JSON of the kit, not from the record under test.
+//  5. every cloud the kit names is watched: its last plan has no change
+//     (check_ownership_watch.go).
 const ownershipID = "SOV-G04"
 
 const (
@@ -46,9 +49,13 @@ var ownershipSubSteps = []string{"credential-install", "state-push", "plan-gate"
 // ownershipConfigMaps are the ConfigMaps of the base's inputs and the key each holds.
 var ownershipConfigMaps = [][2]string{{"infrastructure-facts", "facts.auto.tfvars.json"}, {"sovereign-base-inputs", "inputs.auto.tfvars.json"}}
 
-type ownershipCheck struct{ kubectl kubectlFunc }
+type ownershipCheck struct {
+	kubectl kubectlFunc
+	// watchWithin is how long step 5 waits for the first plan of a cloud.
+	watchWithin time.Duration
+}
 
-func init() { RegisterCheck(ownershipCheck{kubectl: kube.Region.Run}) }
+func init() { RegisterCheck(ownershipCheck{kubectl: kube.Region.Run, watchWithin: watchWithin}) }
 
 func (ownershipCheck) ID() string { return ownershipID }
 
@@ -65,6 +72,8 @@ func (c ownershipCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 		func(ev Evidence) error { return c.inputs(ctx, region, ev) })
 	checkStep(rec, ownershipID, 4, "the state of every further cloud of the Sovereign is in its own bucket and planned there",
 		func(ev Evidence) error { return c.clouds(ctx, region, ev) })
+	checkStep(rec, ownershipID, 5, "the last plan of every cloud of the Sovereign has no change, and its watch has begun",
+		func(ev Evidence) error { return c.watch(ctx, region, ev) })
 	return nil
 }
 
