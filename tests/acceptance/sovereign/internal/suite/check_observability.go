@@ -1,7 +1,6 @@
 package suite
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -11,14 +10,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/api"
@@ -49,8 +46,8 @@ import (
 //  3. container_memory_working_set_bytes is in the metric store of the region
 //     for every node of the region (the kubelet scrape of O3, labelled with the
 //     node).
-//  4. A synthetic alert makes the round trip (O6 to O8). The check subscribes
-//     to the subject catalyst.alert.changed.v1 on the region's bus, posts an
+//  4. A synthetic alert makes the round trip (O6 to O8). The check starts a
+//     reader of the subject catalyst.alert.changed.v1 on the region's bus, posts an
 //     alert AcceptanceSyntheticAlert with the labels acceptance_run,
 //     acceptance_region, severity info and synthetic true to the region's
 //     Alertmanager (tenant anonymous), and waits for its event: exactly one
@@ -60,9 +57,13 @@ import (
 //     waits for exactly one resolved event with the same alertId; no third
 //     event of the alert may follow within the settle time.
 //
-// The reads go through kubectl get, and the calls of the stores and of the bus
-// through kubectl port-forward to the Services, so they answer the check
-// whatever their network policies admit. The writes to the collector do not: a
+// The reads go through kubectl get, and the calls of the stores through kubectl
+// port-forward to the Services, so they answer the check whatever their network
+// policies admit. The bus serves signed-in clients alone: its events are read in
+// the toolbox nats-system/nats-jetstream-box, the one Pod that can read the
+// password of the account gate-check (contract C3), so the check never holds
+// it. The bus removes the reader five minutes after its last use. The writes to
+// the collector need a caller in the cluster: a
 // port-forward connects to the loopback address of the pod, and the receivers
 // listen on the pod's own address alone, so it only ever ends in an EOF. The
 // check writes as a caller does, through the Service, from a dial Pod in the
@@ -102,11 +103,10 @@ type obsEndpoint struct {
 }
 
 var (
-	obsOTLP  = obsEndpoint{obsCollectorNS, obsCollector, 4318}    // OTLP/HTTP (O5)
-	obsMimir = obsEndpoint{"mimir", "mimir-gateway", 80}          // queries and the Alertmanager API
-	obsLoki  = obsEndpoint{"loki", "loki", 3100}                  // the log store
-	obsTempo = obsEndpoint{"tempo", "tempo", 3200}                // the trace store's query API
-	obsBus   = obsEndpoint{"nats-system", "nats-jetstream", 4222} // the bus of the region
+	obsOTLP  = obsEndpoint{obsCollectorNS, obsCollector, 4318} // OTLP/HTTP (O5)
+	obsMimir = obsEndpoint{"mimir", "mimir-gateway", 80}       // queries and the Alertmanager API
+	obsLoki  = obsEndpoint{"loki", "loki", 3100}               // the log store
+	obsTempo = obsEndpoint{"tempo", "tempo", 3200}             // the trace store's query API
 )
 
 const (
@@ -114,7 +114,25 @@ const (
 	obsQueryPath    = "/prometheus/api/v1/query"    // an instant query of the metric store
 	obsLogQueryPath = "/loki/api/v1/query_range"    // a range query of the log store
 	obsTracePath    = "/api/traces/"                // a trace by its id
-	obsNATSClient   = `{"verbose":false,"pedantic":false,"headers":true,"name":"sovereign-acceptance-fnd-g19","lang":"go","version":"1","protocol":1}`
+)
+
+// The bus of the region, read in its toolbox.
+const (
+	obsToolboxNS = "nats-system"
+	obsToolbox   = "deploy/nats-jetstream-box"
+	obsReader    = "gate-alert-changed" // the durable consumer that contract C3 gives the account gate-check
+
+	obsBus = `NATS_PASSWORD="$(cat "$NATS_SIGNIN_FILE")" || exit 1
+export NATS_PASSWORD
+bus() { nats -s nats://nats-jetstream.nats-system.svc.cluster.local:4222 --timeout 3s --inbox-prefix "_INBOX_$NATS_USER" "$@"; }
+`
+	obsReaderStart = `bus consumer add CATALYST_ORG ` + obsReader + ` --filter ` + AlertSubject + ` --deliver new --pull --ack none --inactive-threshold 5m --defaults >/dev/null`
+	// Every message that waits, one a line; any end but "no message" fails. The
+	// bus holds the last request for the --timeout above, so the caller needs no
+	// pause. At its end the tool says "no message received" when its own clock is
+	// first, and "message does not have a reply" when the answer of the bus is.
+	obsReaderNext = `while next="$(bus consumer next CATALYST_ORG ` + obsReader + ` --raw 2>&1)"; do printf '%s\n' "$next"; done
+case "$next" in *"no message received"* | *"message does not have a reply"*) ;; *) echo "$next" >&2; exit 1 ;; esac`
 )
 
 // obsWaits are the longest waits of the check and the pause between two reads.
@@ -124,7 +142,7 @@ type obsWaits struct {
 	resolve   time.Duration // from the resolution until the resolved event
 	settle    time.Duration // after the resolved event: no further event of the alert
 	every     time.Duration // between two reads of a store
-	call      time.Duration // one HTTP call, one bus handshake
+	call      time.Duration // one HTTP call, one read of the bus
 }
 
 // observabilityCheck is check FND-G19. Tests set its fields.
@@ -731,15 +749,10 @@ func (a obsAlert) judge(e AlertEvent, state string) error {
 
 // alert judges step 4.
 func (c observabilityCheck) alert(ctx context.Context, s *obsSession, run string, ev Evidence) error {
-	busAddr, err := s.base(ctx, obsBus)
+	events, err := c.readAlerts(ctx, s.r)
 	if err != nil {
 		return err
 	}
-	sub, err := natsSubscribe(ctx, busAddr, AlertSubject, c.waits.call)
-	if err != nil {
-		return fmt.Errorf("subscribe to %s on the bus %s/%s: %v", AlertSubject, obsBus.ns, obsBus.service, err)
-	}
-	defer sub.close()
 	a := obsAlert{
 		labels: map[string]string{"alertname": obsAlertName, obsRunLabel: run, obsRegionLabel: s.r.ID,
 			"severity": "info", "synthetic": "true"},
@@ -759,7 +772,7 @@ func (c observabilityCheck) alert(ctx context.Context, s *obsSession, run string
 		}
 	}()
 	posted := c.now()
-	firing, err := c.nextEvent(ctx, sub, a, c.waits.fire, "the firing event")
+	firing, err := c.nextEvent(ctx, events, a, c.waits.fire, "the firing event")
 	if err != nil {
 		return err
 	}
@@ -773,7 +786,7 @@ func (c observabilityCheck) alert(ctx context.Context, s *obsSession, run string
 	}
 	resolved = true
 	ended := c.now()
-	res, err := c.nextEvent(ctx, sub, a, c.waits.resolve, "the resolved event")
+	res, err := c.nextEvent(ctx, events, a, c.waits.resolve, "the resolved event")
 	if err != nil {
 		return err
 	}
@@ -788,7 +801,7 @@ func (c observabilityCheck) alert(ctx context.Context, s *obsSession, run string
 		return fmt.Errorf("the resolved event %s has alertId %q, the firing event %q", res.ID, res.Data.AlertID, firing.Data.AlertID)
 	}
 	ev["resolved_after_seconds"] = c.now().Sub(ended).Seconds()
-	if extra, err := c.nextEvent(ctx, sub, a, c.waits.settle, "a further event"); err == nil {
+	if extra, err := c.nextEvent(ctx, events, a, c.waits.settle, "a further event"); err == nil {
 		return fmt.Errorf("a third event %s (state %s) arrived within %v of the resolved event, want one firing and one resolved", extra.ID, extra.Data.State, c.waits.settle)
 	} else if !errors.Is(err, errObsNoEvent) {
 		return err
@@ -800,19 +813,14 @@ func (c observabilityCheck) alert(ctx context.Context, s *obsSession, run string
 var errObsNoEvent = errors.New("no event of the alert arrived")
 
 // nextEvent waits up to wait for the next message of the alert and judges it
-// with the field check. Messages of other alerts are passed over.
-func (c observabilityCheck) nextEvent(ctx context.Context, sub *natsSub, a obsAlert, wait time.Duration, what string) (AlertEvent, error) {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
+// with the field check. Messages of other alerts are passed over. The last read
+// begins when the wait is over, so a message that came within it is seen.
+func (c observabilityCheck) nextEvent(ctx context.Context, events *obsReading, a obsAlert, wait time.Duration, what string) (AlertEvent, error) {
+	end := time.Now().Add(wait)
 	for {
-		select {
-		case <-ctx.Done():
-			return AlertEvent{}, ctx.Err()
-		case <-timer.C:
-			return AlertEvent{}, fmt.Errorf("%w: %s did not arrive on %s within %v", errObsNoEvent, what, AlertSubject, wait)
-		case err := <-sub.errc:
-			return AlertEvent{}, fmt.Errorf("the bus: %v", err)
-		case msg := <-sub.msgs:
+		for len(events.msgs) > 0 {
+			msg := events.msgs[0]
+			events.msgs = events.msgs[1:]
 			if !a.ours(msg) {
 				continue
 			}
@@ -822,148 +830,48 @@ func (c observabilityCheck) nextEvent(ctx context.Context, sub *natsSub, a obsAl
 			}
 			return e, nil
 		}
-	}
-}
-
-// natsSub is one subscription to one subject over the NATS client protocol.
-type natsSub struct {
-	conn net.Conn
-	mu   sync.Mutex // writes
-	msgs chan []byte
-	errc chan error
-	done chan struct{} // closed by close: the reader stops delivering
-	once sync.Once
-}
-
-// natsSubscribe connects to the bus at addr, subscribes to subject and returns
-// once the server has answered the PING after SUB, so that every message
-// published after it is delivered. A server that asks for a credential is
-// refused: the check has none.
-func natsSubscribe(ctx context.Context, addr, subject string, wait time.Duration) (*natsSub, error) {
-	d := net.Dialer{Timeout: wait}
-	conn, err := d.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-	s := &natsSub{conn: conn, msgs: make(chan []byte, 64), errc: make(chan error, 1), done: make(chan struct{})}
-	r := bufio.NewReader(conn)
-	if err := s.handshake(r, subject, wait); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	go s.read(r)
-	return s, nil
-}
-
-func (s *natsSub) handshake(r *bufio.Reader, subject string, wait time.Duration) error {
-	_ = s.conn.SetDeadline(time.Now().Add(wait))
-	defer func() { _ = s.conn.SetDeadline(time.Time{}) }()
-	line, err := r.ReadString('\n')
-	if err != nil {
-		return fmt.Errorf("read INFO: %v", err)
-	}
-	info, ok := strings.CutPrefix(strings.TrimSpace(line), "INFO ")
-	if !ok {
-		return fmt.Errorf("the server greeted with %q, want INFO", strings.TrimSpace(line))
-	}
-	var i struct {
-		AuthRequired bool `json:"auth_required"`
-	}
-	if err := json.Unmarshal([]byte(info), &i); err != nil {
-		return fmt.Errorf("INFO is not JSON: %v", err)
-	}
-	if i.AuthRequired {
-		return errors.New("the server asks for a credential, and the check has none")
-	}
-	if err := s.write("CONNECT " + obsNATSClient + "\r\nSUB " + subject + " 1\r\nPING\r\n"); err != nil {
-		return err
-	}
-	for {
-		line, err := r.ReadString('\n')
-		if err != nil {
-			return fmt.Errorf("wait for PONG: %v", err)
+		last := !time.Now().Before(end)
+		if err := events.more(ctx); err != nil {
+			return AlertEvent{}, err
 		}
-		switch l := strings.TrimSpace(line); {
-		case l == "PONG":
-			return nil
-		case l == "PING":
-			if err := s.write("PONG\r\n"); err != nil {
-				return err
-			}
-		case strings.HasPrefix(l, "-ERR"):
-			return fmt.Errorf("the server refused the subscription: %s", l)
+		if last && len(events.msgs) == 0 {
+			return AlertEvent{}, fmt.Errorf("%w: %s did not arrive on %s within %v", errObsNoEvent, what, AlertSubject, wait)
 		}
 	}
 }
 
-func (s *natsSub) write(text string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.conn.Write([]byte(text))
+// obsReading is the check's place among the alert events of a region: the
+// durable consumer starts when the check does, and every message is given once.
+type obsReading struct {
+	c    observabilityCheck
+	r    kube.Region
+	msgs [][]byte
+}
+
+func (c observabilityCheck) readAlerts(ctx context.Context, r kube.Region) (*obsReading, error) {
+	s := &obsReading{c: c, r: r}
+	_, err := s.toolbox(ctx, obsReaderStart)
+	return s, err
+}
+
+// more asks the bus for what came since the last call. With nothing there the
+// bus holds the request until a message comes, for three seconds at most.
+func (s *obsReading) more(ctx context.Context) error {
+	out, err := s.toolbox(ctx, obsReaderNext)
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		if len(line) > 0 {
+			s.msgs = append(s.msgs, line)
+		}
+	}
 	return err
 }
 
-// read delivers every MSG and HMSG payload until the connection ends.
-func (s *natsSub) read(r *bufio.Reader) {
-	fail := func(err error) {
-		select {
-		case s.errc <- err:
-		default:
-		}
+func (s *obsReading) toolbox(ctx context.Context, script string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.c.waits.call)
+	defer cancel()
+	out, err := s.c.kubectl(s.r, ctx, nil, "-n", obsToolboxNS, "exec", obsToolbox, "--", "sh", "-c", obsBus+script)
+	if err != nil {
+		return nil, fmt.Errorf("read %s in the toolbox %s/%s: %v", AlertSubject, obsToolboxNS, obsToolbox, err)
 	}
-	for {
-		line, err := r.ReadString('\n')
-		if err != nil {
-			fail(err)
-			return
-		}
-		f := strings.Fields(line)
-		if len(f) == 0 {
-			continue
-		}
-		switch f[0] {
-		case "PING":
-			if err := s.write("PONG\r\n"); err != nil {
-				fail(err)
-				return
-			}
-			continue
-		case "-ERR":
-			fail(errors.New(strings.TrimSpace(line)))
-			return
-		case "MSG", "HMSG":
-		default:
-			continue
-		}
-		// MSG <subject> <sid> [reply-to] <bytes>
-		// HMSG <subject> <sid> [reply-to] <header bytes> <total bytes>
-		n, hdr, total := len(f), 0, 0
-		if (f[0] == "MSG" && n != 4 && n != 5) || (f[0] == "HMSG" && n != 5 && n != 6) {
-			fail(fmt.Errorf("the server sent %q, not a message", strings.TrimSpace(line)))
-			return
-		}
-		total, err = strconv.Atoi(f[n-1])
-		if err == nil && f[0] == "HMSG" {
-			hdr, err = strconv.Atoi(f[n-2])
-		}
-		if err != nil || hdr < 0 || total < hdr {
-			fail(fmt.Errorf("the server sent %q, not a message", strings.TrimSpace(line)))
-			return
-		}
-		buf := make([]byte, total+2)
-		if _, err := io.ReadFull(r, buf); err != nil {
-			fail(err)
-			return
-		}
-		select {
-		case s.msgs <- buf[hdr:total]:
-		case <-s.done:
-			return
-		}
-	}
-}
-
-func (s *natsSub) close() {
-	s.once.Do(func() { close(s.done) })
-	_ = s.conn.Close()
+	return out, nil
 }

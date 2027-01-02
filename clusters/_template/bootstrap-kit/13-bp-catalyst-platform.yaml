@@ -219,6 +219,10 @@ spec:
     # tools/guards/cmd/kit-spc-depends holds the edge in every kit.
     - name: bp-secrets-store-csi
       namespace: flux-system
+    # The account on the message bus (SEC-664): its password is born with the bus
+    # and mounted by the driver.
+    - name: bp-nats-jetstream
+      namespace: flux-system
   chart:
     spec:
       chart: bp-catalyst-platform

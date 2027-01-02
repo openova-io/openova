@@ -332,7 +332,7 @@ func countedSince(info *jetstream.StreamInfo, now time.Time) time.Time {
 func (bg *BreakGlass) consume(ctx context.Context, url string, warn compliance.WarnFunc) (err error) {
 	attempt, endAttempt := context.WithCancelCause(ctx)
 	reading, endReading := context.WithCancelCause(attempt)
-	nc, err := nats.Connect(url, append(bg.watch(reading, endReading, endAttempt), nats.Name("catalyst-api/break-glass-uses"), nats.Timeout(10*time.Second), nats.MaxReconnects(-1))...)
+	nc, err := nats.Connect(url, append(append(natsbus.SignIn(), bg.watch(reading, endReading, endAttempt)...), nats.Name("catalyst-api/break-glass-uses"), nats.Timeout(10*time.Second), nats.MaxReconnects(-1))...)
 	if err != nil {
 		endAttempt(nil)
 		bg.disconnected()
@@ -356,9 +356,9 @@ func (bg *BreakGlass) consume(ctx context.Context, url string, warn compliance.W
 	}
 	from := countedSince(stream.CachedInfo(), bg.now())
 	var target uint64
-	switch newest, err := stream.GetLastMsgForSubject(reading, BreakGlassSubject); {
+	switch newest, _, err := natsbus.Newest(reading, js, natsbus.StreamCatalystOrg, BreakGlassSubject); {
 	case err == nil:
-		target = newest.Sequence
+		target = newest
 	case !errors.Is(err, jetstream.ErrMsgNotFound):
 		return fmt.Errorf("the newest message of %s: %w", BreakGlassSubject, err)
 	}

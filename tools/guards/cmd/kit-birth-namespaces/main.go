@@ -18,7 +18,9 @@
 // include that passes the secrets by another path than .Values.<path>, or a
 // namespace that is not a quoted name, cannot be read (SEC-264): in a chart of
 // the kit it is a finding, in a chart the kit does not install it is not
-// judged, as no kit release needs its namespace. Not seen: valuesFrom. Run
+// judged, as no kit release needs its namespace. Such an include whose peers
+// are the empty list, written in the template ("peers" list), writes no value at
+// a peer and needs no role (SEC-664). Not seen: valuesFrom. Run
 // from tools/guards: go run ./cmd/kit-birth-namespaces [-root <tree>]; needs
 // git and yq v4. Exit 0 the list is exact, 1 a finding, 2 nothing was judged
 // (a file or a tool cannot be read, or no kit release).
@@ -46,13 +48,15 @@ var (
 	includeRe = regexp.MustCompile(`include "openova\.generatedSecrets" (.*)`)
 	secretsRe = regexp.MustCompile(`"secrets" \.Values\.([A-Za-z0-9_.]+)[\s)]`)
 	nsRe      = regexp.MustCompile(`"namespace" ("[^"]*"|\S+)`)
+	noPeersRe = regexp.MustCompile(`"peers" (list|\(list\))[\s)]`)
 	literalRe = regexp.MustCompile(`^"[a-z0-9]([-a-z0-9]*[a-z0-9])?"$`)
 )
 
 // site is one include: the chart's values at the path it passes, and its
 // namespace ("" = the release's); or, when it cannot be read, unread: its file
-// and text.
+// and text; or, when it cannot be read and names no peer, alone.
 type site struct {
+	alone    bool
 	path     []string
 	defaults obj
 	ns       string
@@ -130,7 +134,10 @@ func judge(root string) ([]string, int) {
 					return fmt.Errorf("%s: %v", chart, err)
 				}
 				st := site{}
-				if s == nil || (n != nil && !literalRe.MatchString(n[1])) { // SEC-264: judged where a kit release installs the chart
+				readable := s != nil && (n == nil || literalRe.MatchString(n[1]))
+				if !readable && noPeersRe.MatchString(m[1]) {
+					st.alone = true
+				} else if !readable { // SEC-264: judged where a kit release installs the chart
 					rel, _ := filepath.Rel(root, f)
 					st.unread = rel + ": " + m[0]
 				} else {
@@ -170,6 +177,9 @@ func judge(root string) ([]string, int) {
 		}
 		for _, s := range sites[chart] {
 			judged++
+			if s.alone {
+				continue
+			}
 			if s.unread != "" {
 				found = append(found, fmt.Sprintf("FINDING %s (chart %s): %s passes the secrets by another path than .Values.<path>, or a namespace that is not a quoted name: the values of this kit release cannot be read", file, chart, s.unread))
 				continue

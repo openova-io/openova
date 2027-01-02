@@ -24,6 +24,8 @@ spec:
         policy.cilium.io/enforced: "true"  # Wave 5.121 #2466
         app: org-notification
     spec:
+      serviceAccountName: notification
+      automountServiceAccountToken: false
       imagePullSecrets:
         - name: ghcr-pull
       containers:
@@ -33,6 +35,7 @@ spec:
           ports:
             - containerPort: 8087
           env:
+            {{- include "openova.bus.env" (dict "account" "org-notification") | nindent 12 }}
             # NATS JetStream URL — canonical event bus per ADR-0001 §6.
             # PR #1627 wired notification's full subscriber fan-in
             # (user.login, order.placed, payment.received, provision.*,
@@ -155,8 +158,8 @@ spec:
               port: 8087
             initialDelaySeconds: 3
             periodSeconds: 5
-          {{- if or (include "catalyst.orgMailLoginMounted" .) .Values.orgServices.valkey.auth.enabled }}
           volumeMounts:
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
             {{- if include "catalyst.orgMailLoginMounted" . }}
             {{- include "catalyst.orgMailLoginMount" . | nindent 12 }}
             {{- end }}
@@ -165,13 +168,12 @@ spec:
               mountPath: /var/run/secrets/org-valkey
               readOnly: true
             {{- end }}
-          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true
             runAsUser: 65534
-      {{- if or (include "catalyst.orgMailLoginMounted" .) .Values.orgServices.valkey.auth.enabled }}
       volumes:
+        {{- include "openova.bus.volume" (dict "account" "org-notification") | nindent 8 }}
         {{- if include "catalyst.orgMailLoginMounted" . }}
         {{- include "catalyst.orgMailLoginVolume" . | nindent 8 }}
         {{- end }}
@@ -184,7 +186,6 @@ spec:
               - key: {{ .Values.orgServices.valkey.sourcePasswordKey | default "valkey-password" }}
                 path: password
         {{- end }}
-      {{- end }}
 ---
 apiVersion: v1
 kind: Service

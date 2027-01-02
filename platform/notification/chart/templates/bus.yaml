@@ -1,0 +1,5 @@
+{{- /* The account notification of the message bus (SEC-664): its password, read from the secret store by this workload alone. */ -}}
+{{- if include "notification.installed" . }}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "notification") }}
+{{- end }}

@@ -1024,7 +1024,7 @@ check "C15 vacuity: an erase policy without its grant leaves the controller noth
 # account: with a create it could make a place for itself, with metadata it could
 # remove or bring back one, and on any other path it could change a secret the
 # platform wrote.
-writes_of() { grep -E '^mounted/' "$1" | grep -v -F -x -e "$(printf '%s ["read"]' "mounted/data/$IDNS/sa/$IDSA/*")" -e "$(printf '%s ["read"]' "mounted/data/$IDNS/shared/*")"; }
+writes_of() { grep -E '^mounted/' "$1" | grep -v -F -x -e "$(printf '%s ["read"]' "mounted/data/$IDNS/sa/$IDSA/*")" -e "$(printf '%s ["read"]' "mounted/data/$IDNS/shared/*")" -e "$(printf '%s ["read"]' "mounted/data/+/sa/+/for/$IDNS/$IDSA/*")"; }
 GRANT="mounted/data/$IDNS/sa/$IDSA/git-grant-*"
 WL="$TMP/pol-workload"
 P="git-grant-board/person-1"

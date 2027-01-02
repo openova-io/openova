@@ -910,7 +910,14 @@ func n164RenderGuacamole(root, helmBin string, values map[string]any) ([]n164Pol
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	chart := filepath.Join(dir, "chart")
+	// The chart's file:// dependency is resolved from its own folder, so the copy holds both.
+	chart := filepath.Join(dir, "platform", "guacamole", "chart")
+	if err := os.CopyFS(filepath.Join(dir, "platform", "secrets-lib"), os.DirFS(filepath.Join(root, "platform", "secrets-lib"))); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(chart), 0o750); err != nil {
+		return nil, err
+	}
 	if out, err := exec.Command("cp", "-r", filepath.Join(root, "platform", "guacamole", "chart"), chart).CombinedOutput(); err != nil { //nolint:gosec // the chart of the repository into the test's folder
 		return nil, fmt.Errorf("copy the chart: %v %s", err, out)
 	}

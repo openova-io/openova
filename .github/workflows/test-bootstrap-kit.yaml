@@ -49,6 +49,10 @@ on:
       - 'products/catalyst/bootstrap/api/internal/notifydomain/status.go'
       - 'products/catalyst/bootstrap/api/internal/lifecycle/network_registry.go'
       - 'scripts/audit-placement-conformance.py'
+      # SEC-664: bus_accounts_sec664_test.go holds the renders against the contract.
+      - 'docs/contracts/C3-bus-accounts.yaml'
+      - 'scripts/netpol-render-inputs.json'
+      - 'tests/hermetic/handover/fixtures/kit/kustomization.yaml'
       - '.github/workflows/test-bootstrap-kit.yaml'
     branches: [main]
   pull_request:
@@ -93,6 +97,10 @@ on:
       - 'products/catalyst/bootstrap/api/internal/notifydomain/status.go'
       - 'products/catalyst/bootstrap/api/internal/lifecycle/network_registry.go'
       - 'scripts/audit-placement-conformance.py'
+      # SEC-664: bus_accounts_sec664_test.go holds the renders against the contract.
+      - 'docs/contracts/C3-bus-accounts.yaml'
+      - 'scripts/netpol-render-inputs.json'
+      - 'tests/hermetic/handover/fixtures/kit/kustomization.yaml'
       - '.github/workflows/test-bootstrap-kit.yaml'
       - '.github/workflows/blueprint-release.yaml'
       - 'core/controllers/application/**'

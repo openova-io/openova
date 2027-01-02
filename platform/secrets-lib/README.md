@@ -30,6 +30,7 @@ dependencies:
 | `openova.secretStores` | the root context, or `dict "ctx" . "namespace" <name>` | ServiceAccount `eso-reader`, SecretStore `openbao` (mount `secret`, role `eso-ns`) |
 | `openova.generatedSecrets` | `dict "ctx" . "secrets" .Values.generatedSecrets "peers" <list> "primary" <bool> "self" <region>` and optional `"namespace" <name>` and `"pushToPeers" <bool>` | per value, below |
 | `openova.envFromFiles` | `dict "map" <var: file> "exec" <list>` | `command` and `args` of the shim |
+| `openova.bus.secretProviderClass`, `.env`, `.volumeMount`, `.volume` (SEC-664) | `dict "account" <name in docs/contracts/C3-bus-accounts.yaml>`, the class also `"ctx" .` | the sign-in of a workload to the message bus: its password as a file, and the two variables that name the account and the file |
 | `openova.dbBinder` (SEC-290) | `dict "ctx" . "cluster" <CNPG Cluster> "static" <list> "dynamic" <list>` and optional `"namespace" <name>` and `"regions" {name, self, primary, peers}` (SEC-291) | the database engine of OpenBao for that Cluster, below |
 | `openova.dbCredentials` (SEC-291) | `dict "ctx" . "name" <SecretProviderClass> "serviceAccount" <sa> "database" <db> "mode" <static, ro or rw>` and optional `"regions"` | the SecretProviderClass of a consumer of the engine, below |
 
@@ -184,6 +185,13 @@ generatedSecrets:
   a shared value. A second run writes nothing: a value that exists here is
   read as present from its metadata, and a peer's refusal of the write while
   the token holds `create` is read as present.
+- **mounted, `for`** (SEC-664) — `{namespace, serviceAccount}` of the one other
+  workload that reads the value: a server makes one value per client. It lies at
+  `mounted/<ns>/sa/<sa>/for/<its namespace>/<its service account>/<name>/e<epoch>`.
+  The server reads it with its own right to `sa/<sa>/*`, the client with the
+  line `mounted/data/+/sa/+/for/<its namespace>/<its service account>/*` of
+  policy `workload` (bp-openbao); no other workload reads it. Only for
+  `scope: sa`.
 - **mounted, `key`** — the document holds the value under that key
   (`[A-Za-z0-9][-._A-Za-z0-9]*`) instead of `password`. A value without `key`
   is written under `password`, as before.
@@ -424,7 +432,8 @@ generatedSecrets:
 
 The render fails on a missing or unknown `delivery`, a synced value without
 `registerId` (or a mounted one with it), a mounted `scope: sa` value without
-`serviceAccount`, `mountedCopies` on a mounted value, an epoch below 1, a
+`serviceAccount`, `for` on a synced or a shared value or without the names of
+a namespace and a service account, `mountedCopies` on a mounted value, an epoch below 1, a
 name outside `[a-z0-9-]+`, a shared value for peers without `self`, a join of a
 generated synced value that is shared with peers, `key` or
 `placeholder` on a synced value, an empty or malformed `key`, a `placeholder`

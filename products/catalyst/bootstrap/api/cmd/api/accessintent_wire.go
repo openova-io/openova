@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/accessintent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
@@ -65,7 +66,7 @@ func startAccessHolds(ctx context.Context, log *slog.Logger, getenv func(string)
 		return false
 	}
 	go func() {
-		nc, err := nats.Connect(url, nats.Name(accessintent.HoldDurable), nats.RetryOnFailedConnect(true), nats.MaxReconnects(-1), nats.ReconnectWait(2*time.Second))
+		nc, err := nats.Connect(url, append(natsbus.SignIn(), nats.Name(accessintent.HoldDurable), nats.RetryOnFailedConnect(true), nats.MaxReconnects(-1), nats.ReconnectWait(2*time.Second))...)
 		if err != nil {
 			log.Error("access hold: the consumer cannot connect to the bus", "err", err)
 			return

@@ -46,13 +46,13 @@ func ConnectNATS(url string) (*NATSConn, error) {
 	if url == "" {
 		url = nats.DefaultURL
 	}
-	nc, err := nats.Connect(url,
+	nc, err := nats.Connect(url, append([]nats.Option{
 		nats.Name("catalyst-services"),
 		nats.MaxReconnects(-1), // retry forever
-		nats.ReconnectWait(2*time.Second),
-		nats.PingInterval(20*time.Second),
+		nats.ReconnectWait(2 * time.Second),
+		nats.PingInterval(20 * time.Second),
 		nats.MaxPingsOutstanding(3),
-	)
+	}, signIn()...)...)
 	if err != nil {
 		return nil, fmt.Errorf("events: nats connect: %w", err)
 	}

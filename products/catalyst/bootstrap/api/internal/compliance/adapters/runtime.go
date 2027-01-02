@@ -652,7 +652,7 @@ var errDown, errReconnected = errors.New("the connection to NATS was lost"), err
 func (rt *Runtime) consume(ctx context.Context, url string, warn compliance.WarnFunc) (err error) {
 	attempt, endAttempt := context.WithCancelCause(ctx)
 	reading, endReading := context.WithCancelCause(attempt)
-	nc, err := nats.Connect(url, append(rt.watch(reading, endReading, endAttempt), nats.Name("catalyst-api/runtime-detections"), nats.Timeout(10*time.Second), nats.MaxReconnects(-1))...)
+	nc, err := nats.Connect(url, append(append(natsbus.SignIn(), rt.watch(reading, endReading, endAttempt)...), nats.Name("catalyst-api/runtime-detections"), nats.Timeout(10*time.Second), nats.MaxReconnects(-1))...)
 	if err != nil {
 		endAttempt(nil)
 		rt.disconnected()
@@ -671,14 +671,10 @@ func (rt *Runtime) consume(ctx context.Context, url string, warn compliance.Warn
 		return fmt.Errorf("jetstream: %w", err)
 	}
 	start := rt.now().Add(-RuntimeReplay)
-	stream, err := js.Stream(reading, natsbus.StreamCatalystOrg)
-	if err != nil {
-		return fmt.Errorf("stream %s: %w", natsbus.StreamCatalystOrg, err)
-	}
 	var target uint64
-	switch newest, err := stream.GetLastMsgForSubject(reading, RuntimeSubject); {
-	case err == nil && !newest.Time.Before(start):
-		target = newest.Sequence
+	switch newest, at, err := natsbus.Newest(reading, js, natsbus.StreamCatalystOrg, RuntimeSubject); {
+	case err == nil && !at.Before(start):
+		target = newest
 	case err != nil && !errors.Is(err, jetstream.ErrMsgNotFound):
 		return fmt.Errorf("the newest message of %s: %w", RuntimeSubject, err)
 	}

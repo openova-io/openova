@@ -4,6 +4,8 @@
 # subject. Components: catalyst-api, a service by its folder under core/services, a controller as
 # <folder under core/controllers>-controller. Empty producers: a reserved subject, or a legacy subject
 # that no component publishes on this stream. payload is the Go type or JSON Schema of the payload.
+# producers and consumers are also the rights on the bus: cd tools/guards && go run ./cmd/bus-accounts writes
+# them into the chart of the bus, and C3-bus-accounts.yaml names the account of each component.
 #
 # catalyst.tenant.deleted has one type and two meanings; the envelope's source tells them apart.
 #   source tenant-service: the ORDER to delete, which can still be refused. data.id and the envelope's
@@ -44,7 +46,7 @@ subjects:
   - {subject: catalyst.tenant.order_applied, envelope: legacy, owner: BSS, producers: [tenant], consumers: [provisioning], payload: core/services/shared/events/events.go, delivery: at-least-once}
   - {subject: catalyst.user.login, envelope: legacy, owner: BSS, producers: [], consumers: [notification], payload: core/services/shared/events/events.go, delivery: at-least-once}
   - {subject: catalyst.audit.recorded.v1, envelope: cloudevents, owner: CTL, producers: [catalyst-api], consumers: [catalyst-api], payload: products/catalyst/bootstrap/api/internal/audit/audit.go, delivery: at-least-once}
-  - {subject: catalyst.alert.changed.v1, envelope: cloudevents, owner: FND, producers: [alert-relay], consumers: [], payload: docs/contracts/C3-alert-changed-v1.schema.json, delivery: at-least-once}
+  - {subject: catalyst.alert.changed.v1, envelope: cloudevents, owner: FND, producers: [alert-relay], consumers: [gate-check], payload: docs/contracts/C3-alert-changed-v1.schema.json, delivery: at-least-once}
   - {subject: catalyst.usage.recorded.v1, envelope: cloudevents, owner: BSS, producers: [model-meter], consumers: [chargeback], payload: core/services/model-meter/meter/event.go, delivery: at-least-once}
   - {subject: catalyst.erasure.answered.v1, envelope: cloudevents, owner: BSS, producers: [auth, billing, chargeback, notification], consumers: [billing], payload: docs/contracts/C3-erasure-answered-v1.schema.json, delivery: at-least-once}
   - {subject: catalyst.erasure.requested.v1, envelope: cloudevents, owner: BSS, producers: [billing], consumers: [auth, billing, chargeback, notification], payload: docs/contracts/C3-erasure-requested-v1.schema.json, delivery: at-least-once}
@@ -55,7 +57,7 @@ subjects:
   - {subject: catalyst.access.session_closed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.access.break_glass_used.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.access.recording_sealed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
-  - {subject: catalyst.access.recording_replayed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
+  - {subject: catalyst.access.recording_replayed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [gate-check], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.access.recording_removed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.access.session_finding.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [catalyst-api], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.access.finding_disposed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}

@@ -1,0 +1,11 @@
+{
+  "holds": "The rights of each account on the message bus come from the register of the event subjects: one publisher for each subject, no right without an entry and no entry without its right, and every place that connects signs in (cd tools/guards && go run ./cmd/bus-accounts writes them)",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "bus-accounts -check"
+      ]
+    }
+  ]
+}

@@ -35,6 +35,11 @@ generatedSecrets:            # map; key = <name>, pattern [a-z0-9-]+
     symbols: 0               # default 0; at most length
     scope: sa                # mounted: sa | shared; default sa
     serviceAccount: ""       # mounted + scope sa: required
+    for: {namespace: a, serviceAccount: b}  # mounted + scope sa only (SEC-664):
+                             # one workload of another namespace that reads this
+                             # value too, the client of a server that is
+                             # serviceAccount; no default (absent: no second
+                             # reader)
     sharedAcrossRegions: true   # default true: one value in every region,
                              # born by the primary
     key: password            # mounted only (SEC-201): the key of the document;
@@ -83,6 +88,7 @@ generatedSecrets:            # map; key = <name>, pattern [a-z0-9-]+
                              # as if the entry were not there
 
 delivery mounted, scope sa:     mounted/<ns>/sa/<serviceAccount>/<name>/e<epoch>
+  with for:                     mounted/<ns>/sa/<serviceAccount>/for/<its namespace>/<its serviceAccount>/<name>/e<epoch>
 delivery mounted, scope shared: mounted/<ns>/shared/<name>/e<epoch>
   No ExternalSecret, no PushSecret and no Secret object. The birth Job
   (openova.birthScript) writes the value with create-only rights: here, and
@@ -311,6 +317,15 @@ Settings, under .Values.openova.secrets (all optional):
 {{- if eq $sa "" }}{{ fail (printf "%s: serviceAccount is required for scope sa" $where) }}{{ end -}}
 {{- $path = printf "%s/sa/%s/%s/e%d" $ns $sa $vname $epoch -}}
 {{- end -}}
+{{- /* SEC-664: the one other workload that reads the value has its name in the path (policy workload). */ -}}
+{{- if hasKey $spec "for" -}}
+{{- $for := index $spec "for" -}}
+{{- if ne $scope "sa" }}{{ fail (printf "%s: for is only for scope sa" $where) }}{{ end -}}
+{{- if not (kindIs "map" $for) }}{{ fail (printf "%s: for must be a map of namespace and serviceAccount" $where) }}{{ end -}}
+{{- range $f, $_ := $for }}{{ if not (has $f (list "namespace" "serviceAccount")) }}{{ fail (printf "%s: for field %q is none of namespace and serviceAccount" $where $f) }}{{ end }}{{ end -}}
+{{- range $f := list "namespace" "serviceAccount" }}{{ if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" (toString (index $for $f))) }}{{ fail (printf "%s: for.%s must be the name of the reader's %s" $where $f $f) }}{{ end }}{{ end -}}
+{{- $path = printf "%s/sa/%s/for/%s/%s/%s/e%d" $ns $spec.serviceAccount $for.namespace $for.serviceAccount $vname $epoch -}}
+{{- end -}}
 {{- if not $waits -}}
 {{- $line := printf "%s %d %d %s %s" $path $len $sym $src $reach -}}
 {{- if $ph }}{{ $line = printf "%s 0 0 empty %s" $path $reach }}{{ end -}}
@@ -319,6 +334,7 @@ Settings, under .Values.openova.secrets (all optional):
 {{- if ne $src "-" }}{{ $seeds = append $seeds $spec.seedFrom.name }}{{ end -}}
 {{- end -}}
 {{- else -}}
+{{- if hasKey $spec "for" }}{{ fail (printf "%s: for is only for delivery mounted" $where) }}{{ end -}}
 {{- if or (hasKey $spec "key") (hasKey $spec "placeholder") }}{{ fail (printf "%s: key and placeholder are only for delivery mounted" $where) }}{{ end -}}
 {{- /* SEC-228: a value given from outside is only read, never generated. */ -}}
 {{- $ext := false -}}

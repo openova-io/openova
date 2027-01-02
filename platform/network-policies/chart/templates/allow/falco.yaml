@@ -21,8 +21,8 @@ keeps no copy of the trust root, so each start reads it again. No other Sigstore
 host is called: falcoctl 0.14.3 gives cosign no Rekor client
 (internal/cosign/verify.go), and the log entry comes with the signature. The
 side-car falcosidekick publishes every event of the sensor on the bus of the
-region, nats-jetstream.nats-system.svc:4222 (falcosidekick.config.nats.hostport,
-platform/falco/chart/values.yaml line 125; CMP-101).
+region, nats-jetstream.nats-system.svc:4222 (falcosidekick.nats.address,
+platform/falco/chart/values.yaml; CMP-101).
 */ -}}
 {{- define "allow.falco.rules" }}
 ingress:

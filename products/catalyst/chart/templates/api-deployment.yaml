@@ -642,6 +642,7 @@ spec:
             # Egress allow: `nats-system` is in baselineCnp's
             # allowedPlatformNamespaces (see network-policies/
             # baseline-catalyst-system.yaml) so no extra CNP is needed.
+            {{- include "openova.bus.env" (dict "account" "catalyst-api") | nindent 12 }}
             - name: CATALYST_NATS_URL
               # G105 #2697 default flipped to the syncer-mangled name —
               # post-G92.2 nats-jetstream runs INSIDE the mgmt vCluster
@@ -1974,6 +1975,7 @@ spec:
             runAsNonRoot: true
             runAsUser: 65534
           volumeMounts:
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
             - name: tmp
               mountPath: /tmp
             - name: home
@@ -2106,6 +2108,7 @@ spec:
               mountPath: /var/run/secrets/mail-relay
               readOnly: true
       volumes:
+        {{- include "openova.bus.volume" (dict "account" "catalyst-api") | nindent 8 }}
         - name: tmp
           emptyDir:
             # 2Gi to hold the per-deployment OpenTofu workdir tree under

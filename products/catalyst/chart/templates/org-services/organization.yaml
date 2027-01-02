@@ -92,6 +92,7 @@ spec:
       # audience is billing's internal routes, so it opens nothing else.
       automountServiceAccountToken: false
       volumes:
+        {{- include "openova.bus.volume" (dict "account" "organizations") | nindent 8 }}
         - name: billing-token
           projected:
             sources:
@@ -147,6 +148,7 @@ spec:
           ports:
             - containerPort: 8083
           volumeMounts:
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
             - name: billing-token
               mountPath: /var/run/secrets/openova.io/billing
               readOnly: true
@@ -165,6 +167,7 @@ spec:
               readOnly: true
             {{- end }}
           env:
+            {{- include "openova.bus.env" (dict "account" "organizations") | nindent 12 }}
             - name: MONGODB_URI
               valueFrom:
                 configMapKeyRef:

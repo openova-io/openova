@@ -211,7 +211,11 @@ people who use the product allowed it at the Git server. It has no create and
 nothing on the metadata, so it writes only where the organization-controller
 made the place, for a product that declares a Git client and for a member of its
 Organization, and a place the controller removed stays closed to it. The longer
-path replaces the one above it, so it names read again. */ -}}
+path replaces the one above it, so it names read again. SEC-664: a value that a
+server made for one client lies below the server's service account under
+for/<namespace>/<service account of the client>/ (the key for of
+openova.generatedSecrets): that client reads it, from any server's namespace,
+and no other workload but the server. */ -}}
 {{- define "openbao.policy.workload" -}}
 path "mounted/data/{{ .ns }}/sa/{{ .sa }}/*" {
   capabilities = ["read"]
@@ -220,6 +224,9 @@ path "mounted/data/{{ .ns }}/sa/{{ .sa }}/git-grant-*" {
   capabilities = ["read", "update"]
 }
 path "mounted/data/{{ .ns }}/shared/*" {
+  capabilities = ["read"]
+}
+path "mounted/data/+/sa/+/for/{{ .ns }}/{{ .sa }}/*" {
   capabilities = ["read"]
 }
 {{- if .db }}

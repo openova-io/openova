@@ -1,0 +1,5 @@
+{{- /* The account chargeback of the message bus (SEC-664): its password, read from the secret store by this workload alone. */ -}}
+{{- if include "chargeback.platformBus" . }}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "chargeback") }}
+{{- end }}

@@ -84,7 +84,16 @@ func mpeSlot(t *testing.T, text string, vars map[string]string) mpeRelease {
 // its packed dependencies and tests, and builds its dependencies there.
 func mpeChart(t *testing.T, root, helmBin, chart string) string {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), filepath.Base(filepath.Dir(chart)))
+	// The copy keeps the chart's path, with platform/secrets-lib beside it: a
+	// file:// dependency is resolved from the chart's own folder.
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, chart)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(filepath.Join(tmp, "platform", "secrets-lib"), os.DirFS(filepath.Join(root, "platform", "secrets-lib"))); err != nil {
+		t.Fatal(err)
+	}
 	cp := exec.Command("cp", "-r", filepath.Join(root, chart), dir) //nolint:gosec // a chart of the repository into the test's folder
 	if out, err := cp.CombinedOutput(); err != nil {
 		t.Fatalf("copy %s: %v %s", chart, err, out)

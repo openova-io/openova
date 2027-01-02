@@ -124,7 +124,11 @@
 #       region, it is that of the entry without the field, byte for byte, and
 #       holds the value: the primary pushes it to both stores, the other
 #       region generates none and reads it; false is no field, byte for byte;
-#   F1-F100 every refused input fails the render with its message; F33 is a
+#   R25 for (SEC-664): the value lies at mounted/<ns>/sa/<sa>/for/<reader's
+#       namespace>/<reader's account>/<name>/e<epoch>, the one line of the plan
+#       that differs from the value without it, and the path of openova.bus.*
+#       for an account is the path the value of that account is born at;
+#   F1-F107 every refused input fails the render with its message; F33 is a
 #       copy in another namespace, F45 the seedFrom of an external value
 #       (SEC-254), F46 to F51 the seedFrom of SEC-226, F52 to F66 the source
 #       external of SEC-228, F67 and F68 the seedFrom of a synced value, F69
@@ -137,7 +141,9 @@
 #       readers needs the entry of its namespace, naming the reader's path),
 #       F98 a template key epoch there (the library writes it), F99 an
 #       onlyWithPeers that is not a boolean, F100 without peers a join on an
-#       onlyWithPeers value by a value that is not one.
+#       onlyWithPeers value by a value that is not one, F101 to F107 the for
+#       of SEC-664 (synced, shared, no map, an unknown field, no namespace, no
+#       account, a wildcard as the name).
 #
 # Tools: helm, grep, awk, diff. No yq: the acceptance job runs it as is.
 set -euo pipefail
@@ -1740,6 +1746,42 @@ grep -qE '^kind: (Password|PushSecret)$' "$TMP/r24.other.only" && r24="$r24 othe
 [ -z "$r24" ] && pass "R24 onlyWithPeers: one region renders as without the entry, byte for byte; two regions as without the field: the primary pushes the value to both stores and the other region reads it; false is no field" || fail "R24:$r24"
 refused F99 "generatedSecrets.x: onlyWithPeers must be true or false" "generatedSecrets: {x: {$S, onlyWithPeers: \"yes\"}}"
 refused F100 'generatedSecrets.x: join names "w", which is not a synced value of this chart' "generatedSecrets: {x: {$S, join: [w]}, w: {delivery: synced, epoch: 1, onlyWithPeers: true}}"
+
+# ── R25 ───────────────────────────────────────────────────────────────────
+r25=""
+printf 'generatedSecrets: {bus-billing: {delivery: mounted, epoch: 1, serviceAccount: server}}\n' > "$TMP/r25.none.v"
+printf 'generatedSecrets: {bus-billing: {delivery: mounted, epoch: 1, serviceAccount: server, for: {namespace: shop, serviceAccount: billing}}}\n' > "$TMP/r25.for.v"
+for c in none for; do r "$TMP/r25.$c.v" "$TMP/r25.$c.yaml" || r25="$r25 render-$c"; plan "$TMP/r25.$c.yaml" > "$TMP/r25.$c.plan"; done
+grep -q 'acme/sa/server/bus-billing/e1' "$TMP/r25.none.plan" || r25="$r25 path-without"
+sed 's#/sa/server/bus-billing/#/sa/server/for/shop/billing/bus-billing/#' "$TMP/r25.none.plan" | cmp -s - "$TMP/r25.for.plan" || r25="$r25 path-with"
+cat > "$TMP/r25.bus.yaml" <<'EOT'
+{{- range $n, $a := (include "openova.bus.accounts" . | fromYaml).accounts }}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" $ "account" $n) }}
+{{- end }}
+EOT
+mkdir -p "$TMP/r25fx/templates" && cp "$FX/Chart.yaml" "$TMP/r25fx/" && cp "$TMP/r25.bus.yaml" "$TMP/r25fx/templates/bus.yaml"
+cat > "$TMP/r25fx/templates/born.yaml" <<'EOT'
+{{- $b := include "openova.bus.accounts" . | fromYaml }}
+{{- $in := dict }}
+{{- range $n, $a := $b.accounts }}{{ $_ := set $in (include "openova.bus.secretName" (dict "account" $n)) (dict "delivery" "mounted" "epoch" $a.epoch "serviceAccount" $b.server.serviceAccount "for" (dict "namespace" $a.namespace "serviceAccount" $a.serviceAccount)) }}{{ end }}
+---
+{{ include "openova.generatedSecrets" (dict "ctx" . "secrets" $in "namespace" $b.server.namespace "peers" list "primary" true "self" "") }}
+EOT
+if helm dependency build "$TMP/r25fx" >/dev/null 2>&1 && helm template x "$TMP/r25fx" -n nats-system > "$TMP/r25.bus" 2> "$TMP/r25.err"; then
+  awk '$1 == "secretPath:" { sub(/^mounted\/data\//, "", $2); print $2 }' "$TMP/r25.bus" | LC_ALL=C sort > "$TMP/r25.read"
+  plan "$TMP/r25.bus" | grep -oE 'nats-system/sa/[^ ]+/e[0-9]+' | LC_ALL=C sort > "$TMP/r25.born"
+  [ -s "$TMP/r25.read" ] && cmp -s "$TMP/r25.read" "$TMP/r25.born" || r25="$r25 bus-paths"
+else r25="$r25 bus-render"; cat "$TMP/r25.err"; fi
+[ -z "$r25" ] && pass "R25 for: the reader's namespace and account are in the path, and each account of the bus reads where its value is born ($(wc -l < "$TMP/r25.read") accounts)" || fail "R25:$r25"
+W="delivery: mounted, epoch: 1, serviceAccount: server"
+refused F101 "generatedSecrets.x: for is only for delivery mounted" "generatedSecrets: {x: {$S, for: {namespace: a, serviceAccount: b}}}"
+refused F102 "generatedSecrets.x: for is only for scope sa" "generatedSecrets: {x: {delivery: mounted, epoch: 1, scope: shared, for: {namespace: a, serviceAccount: b}}}"
+refused F103 "generatedSecrets.x: for must be a map of namespace and serviceAccount" "generatedSecrets: {x: {$W, for: a}}"
+refused F104 'generatedSecrets.x: for field "sa" is none of namespace and serviceAccount' "generatedSecrets: {x: {$W, for: {namespace: a, serviceAccount: b, sa: c}}}"
+refused F105 "generatedSecrets.x: for.namespace must be the name of the reader's namespace" "generatedSecrets: {x: {$W, for: {serviceAccount: b}}}"
+refused F106 "generatedSecrets.x: for.serviceAccount must be the name of the reader's serviceAccount" "generatedSecrets: {x: {$W, for: {namespace: a}}}"
+refused F107 "generatedSecrets.x: for.serviceAccount must be the name of the reader's serviceAccount" "generatedSecrets: {x: {$W, for: {namespace: a, serviceAccount: \"*\"}}}"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: secrets-lib render"; exit 1; fi
 echo "PASS: secrets-lib render — stores, generated secrets, birth Job, shim"

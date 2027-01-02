@@ -39,7 +39,7 @@ pass() { printf 'ok   %s\n' "$*"; }
 # The callers, written out here: never read from the render. ate-system is the
 # agent platform (kit slot 86).
 callers="ate-system axon catalyst-system cert-manager chargeback crossplane-system
-external-secrets-system gitea guacamole harbor keycloak machine-ops model-gateway notification
+external-secrets-system gitea guacamole harbor keycloak machine-ops model-gateway nats-system notification
 ops-records org-services platform powerdns powerdns-admin seaweedfs shared-data sso-bridge"
 unused="cnpg-system"
 

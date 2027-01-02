@@ -133,6 +133,13 @@ func TestChartInventoryMountsTheMigrationToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("helm renders the chart whose Deployment the inventory runs in: %v", err)
 	}
+	// The chart's library is a dependency: built once, when charts/ holds none.
+	if built, _ := filepath.Glob(filepath.Join(chartDir, "charts", "*.tgz")); len(built) == 0 {
+		build := exec.Command("bash", "../../../../../../../scripts/helm-dep.sh", "build", chartDir) //nolint:gosec // the script of this repository
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("building the chart's dependencies: %v\n%s", err, out)
+		}
+	}
 	cloudAccount := []string{"--set", "sources.cloudAccount.enabled=true", "--set", "provider.inventory=true",
 		"--set", "sources.cloudAccount.provider=huawei", "--set", "sources.cloudAccount.cloudRegion=me-east-215-a",
 		"--set", "sources.cloudAccount.credentialFile=credentials", "--set", "openbao.address=https://openbao.example"}

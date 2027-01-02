@@ -169,9 +169,9 @@ func (h *MigrationHold) forget() {
 func (h *MigrationHold) read(ctx context.Context) error {
 	live, end := context.WithCancelCause(ctx)
 	defer end(nil)
-	nc, err := nats.Connect(h.URL, nats.Name("machine-controller/migration-hold"), nats.Timeout(10*time.Second), nats.NoReconnect(),
+	nc, err := nats.Connect(h.URL, append(natsbus.SignIn(), nats.Name("machine-controller/migration-hold"), nats.Timeout(10*time.Second), nats.NoReconnect(),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) { end(fmt.Errorf("disconnected: %w", err)) }),
-		nats.ClosedHandler(func(*nats.Conn) { end(errors.New("the connection is closed")) }))
+		nats.ClosedHandler(func(*nats.Conn) { end(errors.New("the connection is closed")) }))...)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
@@ -180,14 +180,10 @@ func (h *MigrationHold) read(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("jetstream: %w", err)
 	}
-	stream, err := js.Stream(live, natsbus.StreamCatalystOrg)
-	if err != nil {
-		return fmt.Errorf("stream %s: %w", natsbus.StreamCatalystOrg, err)
-	}
 	var newest uint64
-	switch last, err := stream.GetLastMsgForSubject(live, MigrationSubject); {
+	switch last, _, err := natsbus.Newest(live, js, natsbus.StreamCatalystOrg, MigrationSubject); {
 	case err == nil:
-		newest = last.Sequence
+		newest = last
 	case !errors.Is(err, jetstream.ErrMsgNotFound):
 		return fmt.Errorf("the newest event of %s: %w", MigrationSubject, err)
 	}
@@ -228,7 +224,7 @@ func (h *MigrationHold) read(ctx context.Context) error {
 			return context.Cause(live)
 		case <-wait():
 		}
-		switch _, err := stream.GetLastMsgForSubject(live, MigrationSubject); {
+		switch _, _, err := natsbus.Newest(live, js, natsbus.StreamCatalystOrg, MigrationSubject); {
 		case errors.Is(err, jetstream.ErrMsgNotFound):
 			h.known(reading, true)
 		case err != nil:

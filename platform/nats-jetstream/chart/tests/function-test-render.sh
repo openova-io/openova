@@ -45,9 +45,10 @@ pod_script() {
 runs() {
   local want=$1 what=$2 rc=0 last
   shift 2
-  rm -rf "$TMP/run" "$TMP/count"
+  rm -rf "$TMP/run" "$TMP/count" "$TMP/count.sent" "$TMP/count.msg"
   mkdir -p "$TMP/run" "$TMP/etc"
-  env PATH="$TMP/bin:$PATH" COUNT="$TMP/count" "$@" "${RUN_SHELL:-bash}" "$TMP/run.sh" > "$TMP/run.out" 2>&1 || rc=$?
+  echo test-password > "$TMP/etc/password"
+  env PATH="$TMP/bin:$PATH" COUNT="$TMP/count" NATS_USER=function-test NATS_SIGNIN_FILE="$TMP/etc/password" "$@" "${RUN_SHELL:-bash}" "$TMP/run.sh" > "$TMP/run.out" 2>&1 || rc=$?
   last="$(tail -n 1 "$TMP/run.out")"
   case "$want:$rc:$last" in
     pass:0:"FUNCTION-TEST pass "* | fail:[1-9]*:"FUNCTION-TEST fail "*) ;;
@@ -57,6 +58,7 @@ runs() {
 # stub <name>: a stand-in command from standard input. Each stand-in counts its calls in $COUNT.
 stub() { mkdir -p "$TMP/bin"; cat > "$TMP/bin/$1"; chmod +x "$TMP/bin/$1"; }
 printf '#!/bin/sh\nexit 0\n' | stub sleep
+printf '#!/bin/sh\nshift\nexec "$@"\n' | stub timeout
 helm template nats-jetstream . --namespace nats-system --show-only templates/tests/function-test.yaml > "$TMP/run.yaml"
 pod_script "$TMP/run.yaml" > "$TMP/run.sh"
 stub date <<'EOF'
@@ -67,23 +69,35 @@ echo $(( 1795000000 + n * 30 ))
 EOF
 stub nats <<'EOF'
 #!/bin/sh
-# No server answers the first $REFUSE requests. A stream or subject name must not hold a dollar sign.
+# No server answers the first $REFUSE calls. A subject must not hold a dollar sign. A client without the account
+# function-test and its password is refused, unless $OPEN is set. The account publishes one subject, which
+# nobody acknowledges, and reads its own inbox, where the reader of the stream sends a message of an earlier run first; with $NO_READER it sends nothing.
 n=$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$COUNT"
 [ "$n" -le "$REFUSE" ] && { echo "nats: error: nats: no servers available for connection"; exit 1; }
+[ -n "${OPEN:-}" ] || [ "${NATS_USER:-}:${NATS_PASSWORD:-}" = function-test:test-password ] || { echo "nats: error: nats: Authorization Violation"; exit 1; }
 shift 2
 case "$*" in *'$'*) echo "nats: error: a name holds a dollar sign: $*"; exit 1 ;; esac
 case "$1 $2" in
-  "stream add") echo "Stream $3 was created" ;;
-  "stream rm") echo "deleted" ;;
-  "consumer add") echo "Consumer reader was created" ;;
-  "consumer next") cat "$COUNT.msg" ;;
-  "request "*) printf '%s' "$3" > "$COUNT.msg"; echo "{\"stream\":\"FUNCTION_TEST_${2#function-test.}\",\"seq\":1}" ;;
+  "pub function-test.probe")
+    printf '%s' "$3" > "$COUNT.msg"; echo "Published ${#3} bytes to \"$2\"" ;;
+  "sub _INBOX_function-test.probe")
+    [ -z "${NO_READER:-}" ] && [ -e "$COUNT.msg" ] || exit 124
+    if [ -e "$COUNT.sent" ]; then cat "$COUNT.msg"; else touch "$COUNT.sent"; echo "function test message of an earlier run"; fi ;;
+  *) echo "nats: error: the account may not: $*"; exit 1 ;;
 esac
 EOF
 RUN_SHELL=sh runs pass "the test does not wait for servers that answer after 5 requests (150 seconds)" REFUSE=5 NATS_URL=nats://nats-jetstream:4222
 rm -f "$TMP/count.clock"
 RUN_SHELL=sh runs fail "the test passes while no server ever answers" REFUSE=1000000 NATS_URL=nats://nats-jetstream:4222
-grep -q -F 'stream add on nats://nats-jetstream:4222 failed for 240 seconds' "$TMP/run.out" || fail "without functionTest.timeoutSeconds the wait does not end at second 240 of 300"
+grep -q -F "no stream FUNCTION_TEST on nats://nats-jetstream:4222 stored a message and sent it back through its reader for 240 seconds; the last answer was 'nats: error: nats: no servers" "$TMP/run.out" || fail "without functionTest.timeoutSeconds the wait does not end at second 240 of 300"
+
+rm -f "$TMP/count.clock"
+RUN_SHELL=sh runs fail "the test passes against a server that serves a client without an account" REFUSE=0 OPEN=1 NATS_URL=nats://nats-jetstream:4222
+grep -q -F 'a client without the credential was served' "$TMP/run.out" || fail "the failure does not say that a client without an account was served"
+
+rm -f "$TMP/count.clock"
+RUN_SHELL=sh runs fail "the test passes while the reader sends nothing" REFUSE=0 NO_READER=1 NATS_URL=nats://nats-jetstream:4222
+grep -q -F "sent it back through its reader for 240 seconds; the last answer was ''" "$TMP/run.out" || fail "the failure does not name the reader"
 
 echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the wait of one attempt ends 60 seconds before T"
 helm template nats-jetstream . --namespace nats-system --set functionTest.timeoutSeconds=900 --show-only templates/tests/function-test.yaml > "$TMP/bound.yaml"
@@ -92,6 +106,6 @@ rm -f "$TMP/count.clock"
 RUN_SHELL=sh runs pass "under T 900 the test does not wait for servers that answer after 20 requests (600 seconds)" REFUSE=20 NATS_URL=nats://nats-jetstream:4222
 rm -f "$TMP/count.clock"
 RUN_SHELL=sh runs fail "under T 900 the test passes while no server ever answers" REFUSE=1000000 NATS_URL=nats://nats-jetstream:4222
-grep -q -F 'stream add on nats://nats-jetstream:4222 failed for 840 seconds' "$TMP/run.out" || fail "under T 900 the failure does not name the stream add and the wait of 840 seconds"
+grep -q -F 'no stream FUNCTION_TEST on nats://nats-jetstream:4222 stored a message and sent it back through its reader for 840 seconds' "$TMP/run.out" || fail "under T 900 the failure does not name the stream and the wait of 840 seconds"
 
 echo "function-test-render: all cases passed"

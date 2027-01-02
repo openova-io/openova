@@ -548,8 +548,8 @@ mimirOverlay:
 # subject catalyst.alert.changed.v1 to the bus of its own region and answers
 # 2xx only after JetStream acknowledged every event of a notification, so the
 # Alertmanager sends a notification again until it is on the bus. One replica
-# behind a ClusterIP Service. The bus takes no credential today
-# (platform/nats-jetstream/chart/values.yaml), so none is mounted.
+# behind a ClusterIP Service. It signs in to the bus with the account
+# alert-relay, whose password the template mounts (SEC-664).
 alertRelay:
   replicas: 1
   # The event source is alert-relay/<sovereignFQDN>/<regionId>, and regionId
