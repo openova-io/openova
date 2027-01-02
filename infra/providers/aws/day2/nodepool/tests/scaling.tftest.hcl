@@ -50,7 +50,7 @@ variables {
   subnet_ids_json         = "{\"region-a\":\"subnet-a-0001\"}"
   security_group_ids_json = "{\"region-a\":\"sg-a-0001\"}"
   k3s_server_url          = "{\"region-a\":\"https://10.40.1.2:6443\"}"
-  node_label_files_json   = "{\"region-a\":{\"url\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-0.yaml\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"instance_profile\":\"plat-node-0001\"}}"
+  node_label_files_json   = "{\"region-a\":{\"url\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-0.yaml\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"instance_profile\":\"plat-node-0001\",\"pool_files\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/pools\"}}"
   keypair_name            = "plat-t01-omani-works-0123abcd-key"
   image_ref               = "ami-0123456789abcdef0"
   name_prefix             = "plat-t01-omani-works-0123abcd"
@@ -488,17 +488,33 @@ run "a_registry_file_that_cannot_be_read_refused" {
 }
 
 # The same file with a login is no reason once the region pulls from its own
-# registry: the node's file is made here then, without one.
+# registry: the nodes' file is made here then, and is an object they read, so
+# no login is in the start data, which stands as long as the group.
 run "a_region_on_its_own_registry_brings_no_login" {
   command = plan
   variables {
     sovereign_consume    = "local"
-    variables            = { LOCAL_REGISTRY_HOST = "registry.sov.example.test" }
+    harbor_robot_token   = "ownlogin0123"
+    variables            = { LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PULL_USER = "robot$own" }
     registry_mirror_yaml = "{\"mirrors\":{},\"configs\":{\"registry.example.test\":{\"auth\":{\"username\":\"u\",\"password\":\"parentlogin0123\"}}}}"
   }
 
   assert {
-    condition     = !strcontains(base64decode(aws_launch_template.pool[0].user_data), "parentlogin0123")
-    error_message = "The start data of the group holds the login of the parent registry."
+    condition     = !strcontains(base64decode(aws_launch_template.pool[0].user_data), "parentlogin0123") && !strcontains(base64decode(aws_launch_template.pool[0].user_data), "ownlogin0123")
+    error_message = "The start data of the group holds the login of a registry."
   }
+  assert {
+    condition     = jsonencode(jsondecode(aws_s3_object.registries[0].content).configs) == jsonencode({ "registry.sov.example.test" = { auth = { password = "ownlogin0123", username = "robot$own" } } })
+    error_message = "The registry file of the pool has not the Sovereign's own login."
+  }
+}
+
+run "a_group_on_its_own_registry_without_its_login_refused" {
+  command = plan
+  variables {
+    sovereign_consume  = "local"
+    harbor_robot_token = "parentlogin0123"
+    variables          = { LOCAL_REGISTRY_HOST = "registry.sov.example.test" }
+  }
+  expect_failures = [aws_launch_template.pool]
 }

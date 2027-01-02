@@ -14,6 +14,8 @@
 #     eBPF programs on the same kernel hook points. Bringing Falco up
 #     before the CNI is finalised has produced flaky probe-load races
 #     in field testing; sequencing after bp-cilium Ready avoids that.
+#   - bp-nats-jetstream, bp-secrets-store-csi: the account falcosidekick on
+#     the message bus and the driver that mounts its password.
 
 ---
 apiVersion: v1
@@ -49,12 +51,18 @@ spec:
   targetNamespace: falco
   dependsOn:
     - name: bp-cilium
+    # The account on the message bus (SEC-664): its password is born with the bus
+    # and mounted by the driver.
+    - name: bp-nats-jetstream
+      namespace: flux-system
+    - name: bp-secrets-store-csi
+      namespace: flux-system
   chart:
     spec:
       chart: bp-falco
       # 1.0.2: falco + falcoctl images via Sovereign-local Harbor proxy
-      # (#5017-class — kyverno denied the raw docker.io refs on DS roll,
-      # freezing step-08's forced roll on hw242).
+      # (#5017-class — kyverno denies the raw docker.io refs on DS roll,
+      # which freezes step-08's forced roll).
       version: 1.0.5
       sourceRef:
         kind: HelmRepository
@@ -75,3 +83,6 @@ spec:
     disableWait: true
     remediation:
       retries: 3
+  values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"

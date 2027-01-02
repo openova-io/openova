@@ -1,6 +1,7 @@
 {{- /*
 ADR-0048: the registry's name answers this region's own registry, from the
-installation on.
+installation on, and in a region added later from the moment its registry holds
+the running release (crossRegion.fill and .filled, ADR-0086).
 
 The Sovereign's public zone answers *.<fqdn> with the first region whose port
 443 answers, so a Pod could reach another region's registry, which has other
@@ -23,7 +24,7 @@ Other keys of the ConfigMap have other writers and stay theirs. The policy
 "keep" leaves the ConfigMap when the release goes, because of those writers.
 */ -}}
 {{- $cr := .Values.crossRegion | default dict -}}
-{{- if $cr.regionLocal -}}
+{{- if and $cr.regionLocal (or (not $cr.fill) $cr.filled) -}}
 {{- $host := required "gateway.host is required with crossRegion.regionLocal" .Values.gateway.host -}}
 {{- $target := required "crossRegion.gatewayService is required with crossRegion.regionLocal" $cr.gatewayService -}}
 apiVersion: v1

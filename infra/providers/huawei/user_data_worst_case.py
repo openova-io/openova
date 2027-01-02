@@ -74,7 +74,7 @@ def worst_case(c, limit, n=2):
             "elb_primary": [{"publicip": [{"ip_address": c.ipv4("eip-elb")}]}],
             "elb_console": [{"publicip": [{"ip_address": c.ipv4("eip-console")}]}],
         },
-        "random_password": {
+        "huaweicloud_elb_loadbalancer": {"primary": [{"ipv4_address": f"10.{247 - i}.1.253"} for i in range(n)]}, "random_password": {
             "k3s_server_token": {code: {"result": c.filler("k3s-server-" + code, c.TOKENS["k3s"], c.ALNUM)} for code in codes},
             "k3s_agent_token": {code: {"result": c.filler("k3s-agent-" + code, c.TOKENS["k3s"], c.ALNUM)} for code in codes},
         },

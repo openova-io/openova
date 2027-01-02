@@ -99,14 +99,14 @@ func run() int {
 		return 1
 	}
 	// RetryOnFailedConnect: the relay starts while the bus is still down and connects later.
-	nc, err := nats.Connect(c.natsURL,
+	nc, err := nats.Connect(c.natsURL, append([]nats.Option{
 		nats.Name("alert-relay"),
 		nats.RetryOnFailedConnect(true),
 		nats.MaxReconnects(-1),
-		nats.ReconnectWait(2*time.Second),
-		nats.PingInterval(20*time.Second),
+		nats.ReconnectWait(2 * time.Second),
+		nats.PingInterval(20 * time.Second),
 		nats.MaxPingsOutstanding(3),
-	)
+	}, signIn()...)...)
 	if err != nil {
 		slog.Error("the bus connection cannot be set up", "url", c.natsURL, "error", err)
 		return 1

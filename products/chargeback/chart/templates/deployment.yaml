@@ -259,6 +259,9 @@ spec:
             # the platform. The engine calls no API of the Sovereign.
             - name: ENFORCEMENT_TRANSPORT
               value: {{ .Values.enforcement.transport | quote }}
+            {{- if include "chargeback.platformBus" . }}
+            {{- include "openova.bus.env" (dict "account" "chargeback") | nindent 12 }}
+            {{- end }}
             {{- with .Values.nats.url }}
             # BSS-090 — the platform's bus: the relay of the event outbox
             # (internal/bus). The binary connects only when the adapter is on
@@ -335,6 +338,9 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if include "chargeback.platformBus" . }}
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
+            {{- end }}
             - name: tmp
               mountPath: /tmp
             # The master key, read by the engine at start (SEC-246).
@@ -365,6 +371,9 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if include "chargeback.platformBus" . }}
+        {{- include "openova.bus.volume" (dict "account" "chargeback") | nindent 8 }}
+        {{- end }}
         # read-only rootfs: the only writable path is a memory-backed /tmp.
         - name: tmp
           emptyDir:

@@ -1,0 +1,3 @@
+{{- /* The account falcosidekick of the message bus (SEC-664): its password, read from the secret store by this workload alone. */ -}}
+---
+{{ include "openova.bus.secretProviderClass" (dict "ctx" . "account" "falcosidekick") }}

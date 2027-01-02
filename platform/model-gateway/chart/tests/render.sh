@@ -155,7 +155,7 @@ echo "[bp-model-gateway] R1: the kinds of each part and region"
 is "slot 81a renders the CRDs, the controller and the Namespace" "$(kinds "$TMP/ctl.yaml")" \
   "ClusterRole ClusterRole ClusterRoleBinding ClusterRoleBinding CustomResourceDefinition CustomResourceDefinition CustomResourceDefinition CustomResourceDefinition Deployment Namespace Role RoleBinding Service ServiceAccount "
 is "slot 81 in the primary region renders the gateway, the meter with its read of the Organization objects, and the stub" "$(kinds "$G")" \
-  "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy ClusterRole ClusterRoleBinding Deployment Gateway Service Service Service Service ServiceAccount StatefulSet "
+  "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy ClusterRole ClusterRoleBinding Deployment Gateway SecretProviderClass Service Service Service Service ServiceAccount StatefulSet "
 is "slot 81 in every other region renders the Service model-gateway alone" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/sec.yaml" | grep -v -x null | tr '\n' ' ')" "Service/model-gateway "
 is "the default values render the part of slot 81a" "$(kinds "$TMP/default.yaml")" "$(kinds "$TMP/ctl.yaml")"
 exposed=0
@@ -361,6 +361,9 @@ is "the meter runs the meter image by digest, subcommand serve" \
 is "the bus, the spool and the event source of this region" \
   "$(envv NATS_URL) $(envv SPOOL_DIR) $(envv EVENT_SOURCE) $(envv LISTEN_ADDR) $(envv ADMIN_ADDR)" \
   "$(yq '.meter.natsURL' "$V") /var/lib/model-meter/spool model-gateway/$FQDN/$REGION :8080 :9090"
+is "the meter signs in to the bus with the account model-meter, by its mounted password" \
+  "$(envv NATS_USER) $(envv NATS_SIGNIN_FILE) $(yq '.spec.template.spec.volumes[] | select(.name == "bus-password") | .csi.volumeAttributes.secretProviderClass' "$TMP/sts.yaml") $(doc "$G" SecretProviderClass model-meter-bus-e1 | yq '.spec.parameters.objects' | yq '.[0].secretPath')" \
+  "model-meter /var/run/secrets/openova-bus/password model-meter-bus-e1 mounted/data/nats-system/sa/nats-jetstream/for/model-gateway/model-meter/bus-model-meter/e1"
 envv BACKENDS | yq -p json -o json '.' > "$TMP/backends.json"
 got_backends="$(yq -p json -o yaml '. | to_entries | .[] | .key + " " + .value.backend + " " + .value.url' "$TMP/backends.json" | sort | tr '\n' ';')"
 want_backends="$(yq '.backends | to_entries | .[] | select(.value.enabled == true) | "meter-" + .key + ".model-gateway.svc.cluster.local " + .key + " " + .value.url' "$V" | sort | tr '\n' ';')"
@@ -660,8 +663,8 @@ is "upstream is off by default, with no url" \
 is "slot 81 does not switch it on while the variables document carries no parent endpoint" \
   "$(yq '"[" + .backends.upstream.url + "] " + (.backends.upstream.enabled | tostring)' "$V")" "[] false"
 is "off: no meter Service, BACKENDS entry, deadline, CSI mount or rule by DNS name of upstream" \
-  "$(grep -c -E 'meter-upstream|backend-timeout-upstream|toFQDNs|SecretProviderClass|secrets-store' "$G" || true) $(yq '.spec.template.spec | has("volumes")' "$TMP/sts.yaml") $(yq '.spec.egress[0].toPorts[0] | has("rules")' "$TMP/cnp-meter.yaml")" \
-  "0 false false"
+  "$(grep -c -E 'meter-upstream|backend-timeout-upstream|toFQDNs|upstream-credential' "$G" || true) $(yq '.spec.template.spec.volumes | map(.name) | join(",")' "$TMP/sts.yaml") $(yq '.spec.egress[0].toPorts[0] | has("rules")' "$TMP/cnp-meter.yaml")" \
+  "0 bus-password false"
 # A child that holds no sign-in: its two agent aliases sent to the parent's gateway under the
 # parent's alias names, by the explicit value that switches upstream on.
 yq ".backends.upstream = {\"url\": \"https://$PARENT\", \"enabled\": true} | .aliases[0].backend = \"upstream\" | .aliases[0].upstreamModel = \"agent-default\" | .aliases[1].backend = \"upstream\" | .aliases[1].upstreamModel = \"agent-fast\" | .meter.image.digest = \"$NEWDIGEST\"" "$V" > "$TMP/v-upstream.yaml"
@@ -702,9 +705,9 @@ yq '.spec.parameters.objects' "$TMP/up-spc.yaml" > "$TMP/up-objects.yaml"
 is "its one object is key \"key\" of the meter's own path for the parent's virtual key" \
   "$(yq '(length | tostring) + " " + .[0].objectName + " " + .[0].secretPath + " " + .[0].secretKey' "$TMP/up-objects.yaml")" \
   "1 key mounted/data/model-gateway/sa/model-meter/upstream-key/e1 key"
-is "the meter Pods have one volume, that class through the CSI driver, read-only" \
-  "$(yq '(.spec.template.spec.volumes | length | tostring) + " " + .spec.template.spec.volumes[0].name + " " + .spec.template.spec.volumes[0].csi.driver + " " + (.spec.template.spec.volumes[0].csi.readOnly | tostring) + " " + .spec.template.spec.volumes[0].csi.volumeAttributes.secretProviderClass' "$TMP/up-sts.yaml")" \
-  "1 upstream-credential secrets-store.csi.k8s.io true model-meter-upstream"
+is "the meter Pods have that class through the CSI driver, read-only, beside the bus password" \
+  "$(yq '(.spec.template.spec.volumes | length | tostring) + " " + .spec.template.spec.volumes[1].name + " " + .spec.template.spec.volumes[1].csi.driver + " " + (.spec.template.spec.volumes[1].csi.readOnly | tostring) + " " + .spec.template.spec.volumes[1].csi.volumeAttributes.secretProviderClass' "$TMP/up-sts.yaml")" \
+  "2 upstream-credential secrets-store.csi.k8s.io true model-meter-upstream"
 is "the meter mounts it read-only where the object's file is the file BACKENDS names" \
   "$(yq "$ctr.volumeMounts[] | select(.name == \"upstream-credential\") | (.readOnly | tostring) + \" \" + .mountPath" "$TMP/up-sts.yaml")/$(yq '.[0].objectName' "$TMP/up-objects.yaml")" \
   "true $KEYFILE"

@@ -42,7 +42,7 @@ func busServer(t *testing.T) *server.Server {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: "CATALYST_TEST", Subjects: []string{"catalyst.>"}}); err != nil {
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: "CATALYST_ORG", Subjects: []string{"catalyst.>"}}); err != nil {
 		t.Fatal(err)
 	}
 	return srv

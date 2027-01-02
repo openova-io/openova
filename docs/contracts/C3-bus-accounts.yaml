@@ -1,0 +1,206 @@
+# Contract C3: the accounts of the message bus. One entry is one workload that signs in to the bus.
+# The rights are NOT here: an account may publish and read what docs/contracts/C3-event-subjects.yaml
+# gives its component, and tools/guards/cmd/bus-accounts writes the bus's list from the two files:
+#
+#   cd tools/guards && go run ./cmd/bus-accounts           write the list
+#   cd tools/guards && go run ./cmd/bus-accounts -check    write nothing; exit 1 when it differs
+#
+# A new subject has its rights with its entry in the register. A new service adds one entry here.
+#
+#   name            the user name on the bus; the durable consumers and the inbox carry it
+#   component       the component of the register; the account gets what the register gives it
+#   namespace, serviceAccount   the workload: only it can read the password (mounted from the secret store)
+#   epoch           raise it to give the account a new password; the one before stops with the bus's restart
+#   publishes       false where another account of the same component publishes; needs a reason
+#   connects        false where no program of the component signs in yet; needs a reason
+#   reads           how the component reads. One entry of a component may leave out `subjects`: it reads
+#                   every subject the register gives the component and no other entry names.
+#     group         a durable consumer per subject, named <group>-<subject with - for .>
+#     durable       one durable consumer with this name
+#     ordered       true: a consumer that the client makes for one connection, and the last message
+#     core          true: a plain subscription, no consumer
+#     patterns      core only: a subject with * for one token that the reader subscribes to. The account
+#                   must read every subject of the register that it takes.
+#     in            the source file that holds the group's or the durable's name
+#   inbox           platformAccounts only, one at most: _INBOX, the prefix of a client that sets none, for a
+#                   program that has no setting for it. Every other account listens on _INBOX_<name>.
+#
+# A subject has one publisher. sharedPublishers names each subject that has more, and why.
+schema: openova.io/bus-accounts/v1
+stream: CATALYST_ORG
+server: {namespace: nats-system, serviceAccount: nats-jetstream}
+sharedPublishers:
+  - subject: catalyst.tenant.deleted
+    producers: [organization-controller, tenant]
+    reason: >-
+      The Organizations service publishes the order to delete an Organization, and repeats the controller's report
+      with the id of its record; the controller publishes the report. The envelope's source tells an order from a
+      report. The bus does not check it: each of the two accounts can write either.
+  - subject: catalyst.erasure.answered.v1
+    producers: [auth, billing, chargeback, notification]
+    reason: >-
+      Every service that holds personal data answers a request for its erasure for itself; the answer names the
+      service, and the billing service collects one answer of each.
+accounts:
+  - name: auth
+    component: auth
+    namespace: org-services
+    serviceAccount: auth
+    epoch: 1
+    reads:
+      - {group: auth-erasure-requests, in: core/services/auth/bus.go}
+  - name: billing
+    component: billing
+    namespace: org-services
+    serviceAccount: billing
+    epoch: 1
+    reads:
+      - {group: billing-tenant-events, in: core/services/billing/main.go, subjects: [catalyst.tenant.deleted]}
+      - {group: billing-erasure-answers, in: core/services/billing/main.go, subjects: [catalyst.erasure.answered.v1]}
+      - {group: billing-erasure-requests, in: core/services/billing/main.go, subjects: [catalyst.erasure.requested.v1]}
+  - name: domain
+    component: domain
+    namespace: org-services
+    serviceAccount: domain
+    epoch: 1
+    reads:
+      - {group: domain-tenant-events, in: core/services/domain/main.go}
+  - name: provisioning
+    component: provisioning
+    namespace: org-services
+    serviceAccount: provisioning
+    epoch: 1
+    reads:
+      - {group: provisioning, in: core/services/provisioning/main.go}
+  - name: organizations
+    component: tenant
+    namespace: org-services
+    serviceAccount: organizations
+    epoch: 1
+    reads:
+      - {group: tenant-service, in: core/services/tenant/main.go}
+      - {group: tenant-members-cleanup, in: core/services/tenant/main.go, subjects: [catalyst.tenant.deleted]}
+  - name: org-notification
+    component: notification
+    namespace: org-services
+    serviceAccount: notification
+    epoch: 1
+    publishes: false
+    reason: The service that turns events into mail for the members of an Organization only reads; the account notification publishes for the component.
+    reads:
+      - {group: notification, in: core/services/notification/main.go}
+  - name: notification
+    component: notification
+    namespace: notification
+    serviceAccount: notification
+    epoch: 1
+    reads:
+      - {group: notices-tenant-events, in: core/services/notification/cmd/notices/leaving.go, subjects: [catalyst.tenant.deleted]}
+      - {group: notices-erasure-requests, in: core/services/notification/cmd/notices/leaving.go, subjects: [catalyst.erasure.requested.v1]}
+  - name: organization-controller
+    component: organization-controller
+    namespace: catalyst-system
+    serviceAccount: catalyst-organization-controller
+    epoch: 1
+    reads:
+      - {durable: organization-controller-tenant-created, in: core/controllers/organization/cmd/main.go, subjects: [catalyst.tenant.created]}
+      - {durable: organization-controller-order-placed, in: core/controllers/organization/cmd/main.go, subjects: [catalyst.billing.order.placed]}
+  - name: catalyst-api
+    component: catalyst-api
+    namespace: catalyst-system
+    serviceAccount: catalyst-api-cutover-driver
+    epoch: 1
+    reads:
+      - {core: true, patterns: [catalyst.provision.*]}
+      - {durable: catalyst-api-entitlement, in: products/catalyst/bootstrap/api/internal/intent/entitlement_consumer.go, subjects: [catalyst.entitlement.decision.v1]}
+      - {durable: catalyst-api-offer, in: products/catalyst/bootstrap/api/internal/intent/offer_consumer.go, subjects: [catalyst.offer.published.v1]}
+      - {durable: catalyst-api-access-hold, in: products/catalyst/bootstrap/api/internal/accessintent/holds.go, subjects: [catalyst.access.session_finding.v1]}
+      - {ordered: true, subjects: [catalyst.audit.recorded.v1, catalyst.security.runtime_detected.v1]}
+  - name: access-controller
+    component: access-controller
+    namespace: guacamole
+    serviceAccount: access-controller
+    epoch: 1
+  - name: machine-controller
+    component: machine-controller
+    namespace: machine-ops
+    serviceAccount: machine-controller-operations
+    epoch: 1
+    reads:
+      - {ordered: true}
+  - name: vm-migration-controller
+    component: vm-migration-controller
+    namespace: vm-migration-system
+    serviceAccount: vm-migration-controller
+    epoch: 1
+    connects: false
+    reason: The controller builds its events and no program of it opens the bus. The account holds its subjects for it alone.
+  - name: alert-relay
+    component: alert-relay
+    namespace: mimir
+    serviceAccount: alert-relay
+    epoch: 1
+  - name: model-meter
+    component: model-meter
+    namespace: model-gateway
+    serviceAccount: model-meter
+    epoch: 1
+  - name: chargeback
+    component: chargeback
+    namespace: chargeback
+    serviceAccount: chargeback
+    epoch: 1
+    reads:
+      - {durable: chargeback-usage, in: products/chargeback/internal/adapter/openova/modelusage.go, subjects: [catalyst.usage.recorded.v1]}
+      - {durable: chargeback-erasure, in: products/chargeback/internal/adapter/openova/erasure.go, subjects: [catalyst.erasure.requested.v1]}
+      - {durable: chargeback-wallet, in: products/chargeback/internal/adapter/openova/walletcredit.go, subjects: [catalyst.wallet.credited.v1]}
+  - name: falcosidekick
+    component: falcosidekick
+    namespace: falco
+    serviceAccount: falco-falcosidekick
+    epoch: 1
+  - name: gate-check
+    component: gate-check
+    namespace: nats-system
+    serviceAccount: nats-jetstream-box
+    epoch: 1
+    publishes: false
+    reason: >-
+      The checks of an installation that read an event as the stream keeps it. They run in the toolbox of the bus,
+      the one Pod that can read the password, so no password leaves the cluster. They only read.
+    reads:
+      - {durable: gate-recording-replayed, in: products/catalyst/bootstrap/ui/e2e/gate/access-observation/acc-g23.spec.ts, subjects: [catalyst.access.recording_replayed.v1]}
+      - {durable: gate-alert-changed, in: tests/acceptance/sovereign/internal/suite/check_observability.go, subjects: [catalyst.alert.changed.v1]}
+# The bus's own two programs. They are no component of the register: their rights are named here, and none
+# of them is a subject of the register.
+platformAccounts:
+  - name: stream-controller
+    reason: >-
+      The JetStream controller makes the platform's stream, and the stream and the reader of the bus's own test,
+      from their objects and keeps them so; it never reads a message. Its program has no setting for the prefix of
+      its inbox.
+    namespace: nats-system
+    serviceAccount: jetstream-controller
+    epoch: 1
+    inbox: _INBOX
+    publish:
+      - $JS.API.INFO
+      - $JS.API.STREAM.INFO.CATALYST_ORG
+      - $JS.API.STREAM.CREATE.CATALYST_ORG
+      - $JS.API.STREAM.UPDATE.CATALYST_ORG
+      - $JS.API.STREAM.INFO.FUNCTION_TEST
+      - $JS.API.STREAM.CREATE.FUNCTION_TEST
+      - $JS.API.STREAM.UPDATE.FUNCTION_TEST
+      - $JS.API.CONSUMER.INFO.FUNCTION_TEST.reader
+      - $JS.API.CONSUMER.CREATE.FUNCTION_TEST.reader
+  - name: function-test
+    reason: >-
+      The installation's test of the bus writes one message to the stream FUNCTION_TEST, whose reader sends it back to
+      the inbox of this account. It has no right to make or change a stream or a reader, nor to ask for a message: each
+      of them could put a text of the test's choice on a subject of the register. That stream sends no
+      acknowledgement, which the server would put on any subject that the message names for the answer.
+    namespace: nats-system
+    serviceAccount: nats-function-test
+    epoch: 1
+    publish:
+      - function-test.probe

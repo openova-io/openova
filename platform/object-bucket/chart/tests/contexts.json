@@ -65,7 +65,17 @@
     {"case": "a write prefix of no bucket", "set": {"writePrefix": "pictures/"},
       "bp-object-bucket": "bucketOf \"\" is not an alias", "bp-object-bucket-managed": ""},
     {"case": "a second key that writes the whole bucket", "set": {"bucketOf": "recordings", "writePrefix": "/"},
-      "bp-object-bucket": "writePrefix \"/\" is not a name that ends with /", "bp-object-bucket-managed": ""}
+      "bp-object-bucket": "writePrefix \"/\" is not a name that ends with /", "bp-object-bucket-managed": ""},
+    {"case": "a part of the replicated bucket", "set": {"replicated": true}, "bp-object-bucket": "", "bp-object-bucket-managed": ""},
+    {"case": "a bucket of its own, said aloud", "set": {"replicated": false, "versioning": true}, "bp-object-bucket": "", "bp-object-bucket-managed": ""},
+    {"case": "a part of the replicated bucket that is no boolean", "set": {"replicated": "yes"},
+      "bp-object-bucket": "replicated yes is not true or false", "bp-object-bucket-managed": ""},
+    {"case": "a part of the replicated bucket with an element of a bucket", "set": {"replicated": true, "versioning": true},
+      "bp-object-bucket": "versioning belongs to a bucket of the consumer's own, not to its part of the replicated bucket", "bp-object-bucket-managed": ""},
+    {"case": "a database's backup in the replicated bucket", "set": {"replicated": true, "consumer": {"database": "shop-db"}, "binding": {"path": "mounted/data/acme/backup/binding-objects/e1"}},
+      "bp-object-bucket": "the backup of a database has a bucket of its own, not a part of the replicated bucket", "bp-object-bucket-managed": ""},
+    {"case": "a second key that is a part of the replicated bucket", "set": {"bucketOf": "recordings", "writePrefix": "pictures/", "replicated": true},
+      "bp-object-bucket": "replicated belongs to the Context that makes the bucket, not to a second key with bucketOf", "bp-object-bucket-managed": ""}
   ],
   "documents": [
     {"case": "two Organizations' sections", "document": {"acme": {"acme": [{}]}, "bravo": {"bravo": [{"consumer": {"namespace": "bravo"}, "binding": {"path": "mounted/data/bravo/shared/binding-objects/e1"}}]}},
@@ -94,6 +104,9 @@
     {"case": "a second key of a bucket", "document": {"acme": {"acme": [{"alias": "pictures", "binding": {"path": "mounted/data/acme/shared/binding-pictures/e1"}, "bucketOf": "objects", "writePrefix": "pictures/"}, {}]}},
       "bp-object-bucket": "", "bp-object-bucket-managed": ""},
     {"case": "a second key of a bucket nobody makes", "document": {"acme": {"acme": [{"alias": "pictures", "binding": {"path": "mounted/data/acme/shared/binding-pictures/e1"}, "bucketOf": "objects", "writePrefix": "pictures/"}]}},
+      "bp-object-bucket": "the Context acme/probe/pictures: no Context acme/probe/objects makes a bucket in this release",
+      "bp-object-bucket-managed": ""},
+    {"case": "a second key of the replicated bucket", "document": {"acme": {"acme": [{"alias": "pictures", "binding": {"path": "mounted/data/acme/shared/binding-pictures/e1"}, "bucketOf": "objects", "writePrefix": "pictures/"}, {"replicated": true}]}},
       "bp-object-bucket": "the Context acme/probe/pictures: no Context acme/probe/objects makes a bucket in this release",
       "bp-object-bucket-managed": ""},
     {"case": "an Application with its own bucket and the bucket of its database's backup", "document": {"acme": {"acme": [{}, {"alias": "backup", "consumer": {"database": "shop-db"}, "binding": {"path": "mounted/data/acme/backup/binding-backup/e1"}}]}},

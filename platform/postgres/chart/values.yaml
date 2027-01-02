@@ -473,8 +473,11 @@ retireGate:
 # one binder of platform/secrets-lib (templates/openbao-db-bind-job.yaml):
 #   static[]   {serviceAccount, namespace, database, role, setRole}: a role
 #              this Cluster declares in managed.roles with login and no
-#              passwordSecret; OpenBao sets and rotates its password (720h),
-#              the pods of serviceAccount read it at
+#              passwordSecret; OpenBao sets its password. Every 30 days, and
+#              when openova.secrets.dbPasswordChange holds a new word, a
+#              second login <role>_b takes over and the two take turns, so
+#              a change refuses nobody: the pods of serviceAccount read
+#              user name and password at
 #              db/static-creds/<namespace>.<serviceAccount>.<database>;
 #              setRole (optional) is the role its sessions take at login.
 #              namespace (SEC-292, optional, default this release's) is the

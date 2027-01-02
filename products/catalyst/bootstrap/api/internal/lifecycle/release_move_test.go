@@ -625,6 +625,7 @@ const firstBootTemplate = "../../../../../../infra/providers/_shared/cloudinit-c
 const (
 	tplFor    = `%{ for u in [coalesce(lookup(variables, "CATALOG_URL", ""), "${variables["REGISTRY_SCHEME"]}://${variables["REGISTRY_HOST"]}/${variables["REGISTRY_PATH_RELEASE"]}/catalyst-kit")] ~}`
 	tplIf     = `%{ if startswith(u, "http://") ~}`
+	tplOwn    = `%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ~}`
 	tplEndif  = `%{ endif ~}`
 	tplEndfor = `%{ endfor ~}`
 	tplURL    = `${trimprefix(trimprefix(u, "https://"), "http://")}`
@@ -659,6 +660,9 @@ func firstBootCatalog(t *testing.T, vars map[string]string) map[string]any {
 		case tplIf:
 			keep = strings.HasPrefix(u, "http://")
 			continue
+		case tplOwn:
+			keep = vars["SOVEREIGN_CONSUME"] == "local"
+			continue
 		case tplEndif:
 			keep = true
 			continue
@@ -685,6 +689,7 @@ func firstBootCatalog(t *testing.T, vars map[string]string) map[string]any {
 func TestReleaseCatalogIsFirstBootsRender(t *testing.T) {
 	t.Parallel()
 	registry := map[string]string{"REGISTRY_SCHEME": "https", "REGISTRY_HOST": "harbor.example.test", "REGISTRY_PATH_RELEASE": "openova-io/release"}
+	own := map[string]string{"REGISTRY_SCHEME": "https", "REGISTRY_HOST": "registry.own.example.test", "REGISTRY_PATH_RELEASE": "openova-io/release", "SOVEREIGN_CONSUME": "local"}
 	plain := map[string]string{"REGISTRY_SCHEME": "http", "REGISTRY_HOST": "10.0.0.9:5000", "REGISTRY_PATH_RELEASE": "openova-io/release"}
 	staged := map[string]string{"REGISTRY_SCHEME": "https", "REGISTRY_HOST": "harbor.example.test", "REGISTRY_PATH_RELEASE": "openova-io/release",
 		catalogURLName: "https://harbor.example.test/openova-io/release-candidates/catalyst-kit"}
@@ -704,6 +709,7 @@ func TestReleaseCatalogIsFirstBootsRender(t *testing.T) {
 	}{
 		"a release registry":            {registry, "2.2.0", "2.3.0"},
 		"a registry over plain http":    {plain, "2.2.0", "2.3.0"},
+		"an independent Sovereign":      {own, "2.2.0", "2.3.0"},
 		"the candidates":                {staged, "20261115T080000Z-1234567", testCandidate},
 		"the first move of a Sovereign": {registry, "", "2.3.0"},
 		"an origin over plain http":     {atOrigin("http://10.0.0.9:5000"), "20261115T080000Z-1234567", testCandidate},

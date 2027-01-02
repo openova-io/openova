@@ -81,12 +81,12 @@ while read -r label want args; do
   if ! eval "render acme $args" > "$TMP/c1.yaml" 2> "$TMP/c1.err"; then fail "C1 $label: the render errors: $(tail -n 1 "$TMP/c1.err")"; continue; fi
   grep -q "^kind: " "$TMP/c1.yaml" || { fail "C1 $label renders no object"; continue; }
   got="$(sha256sum < "$TMP/c1.yaml" | cut -c1-64)"
-  if [ "$got" = "$want" ]; then pass "C1 $label renders as before SEC-292, with the OpenBao listener trust of SEC-330 and a binder Job that never gives up"
+  if [ "$got" = "$want" ]; then pass "C1 $label renders as before SEC-292, with the OpenBao listener trust of SEC-330, a binder Job that never gives up and the two logins of SOV-664"
   else fail "C1 $label: the render changed (sha256 $got, before $want): a use that names no other namespace must render byte for byte as before"; fi
 done <<EOF
-binder,one-region 31772e1b11470a5bcc7f15fae9e90dda505b631d2fcee0fb0b2098f9811b77d7 --set cluster=wordpress-db --set-json '$WP' --set-json '$RP'
-binder,owner ede16d456034f9af7d9ff92e6199f6ec016d1d75d31481cbae4d6b9698fdc473 --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg a a b)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
-binder,standby 78d6330087947a62a0343370696ec04d9f9cc180a587a6d46793bc8f0fa676d4 --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg b a a)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
+binder,one-region f247f8ad98da0f89085954664c769a83c8bf75446bad834d2d2800f6eb15db50 --set cluster=wordpress-db --set-json '$WP' --set-json '$RP'
+binder,owner 5ff5c3e3e4d6320b21a34fd5c702f55ce8d1ea1398b30910c677ba6785729521 --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg a a b)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
+binder,standby f8104a84a4ed8472e4e70ce7a25329b69bc40df69bc6c68f6e5fba1fbd4b0c31 --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg b a a)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
 consumer,static 63e971eec9ecead059553e4ed9b6919cd93e4a66d2534aa5de1cadc704bf65aa --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
 consumer,ro 99b67c272f32d59f5cb6496591d5fdf87f74408fbfec316acf7107daf2f42d46 --set-json 'consumer={"serviceAccount":"reports","database":"appdb","mode":"ro"}'
 EOF
@@ -106,20 +106,20 @@ shared-data/keycloak false" ] && pass "C2 the copy identities: harbor-core and k
 copy() { printf 'shared-pg-db-copy-%s' "$(printf '%s' "$1" | sha256sum | cut -c1-10)"; }
 HC="$(copy shared-data.harbor-core.registry)"; KCC="$(copy shared-data.keycloak.keycloak)"
 gen() { one "$1" 'select(.kind == "VaultDynamicSecret") | .metadata.name + " " + .spec.path + " " + .spec.provider.auth.kubernetes.role + " " + .spec.provider.auth.kubernetes.serviceAccountRef.name + " " + (.spec.provider.auth.kubernetes.serviceAccountRef.audiences | join(",")) + " " + .metadata.labels["secrets.openova.io/db-cluster"]' | sort; }
-push() { one "$1" 'select(.kind == "PushSecret") | .metadata.name + " " + .spec.selector.generatorRef.name + " " + ([.spec.secretStoreRefs[] | .name] | join(",")) + " " + ([.spec.data[] | .match.secretKey + ">" + .match.remoteRef.remoteKey + "#" + .match.remoteRef.property] | join(" "))' | sort; }
+push() { one "$1" 'select(.kind == "PushSecret") | .metadata.name + " " + .spec.selector.generatorRef.name + " " + ([.spec.secretStoreRefs[] | .name] | join(",")) + " " + ([.spec.dataTo[] | .storeRef.name + ">" + .remoteKey] | join(" ")) + " " + ((.spec.data // []) | length | tostring)' | sort; }
 HK=openova/apps/shared-data/db.static/harbor/harbor-core/registry; KK=openova/apps/shared-data/db.static/keycloak/keycloak/keycloak
 wantgen="$(printf '%s\n' "$HC db/static-creds/shared-data.harbor-core.registry workload harbor-core openbao shared-pg" "$KCC db/static-creds/shared-data.keycloak.keycloak workload keycloak openbao shared-pg" | sort)"
-wantpush="$(printf '%s\n' "$HC $HC vault-region1 username>$HK#username password>$HK#password" "$KCC $KCC vault-region1 username>$KK#username password>$KK#password" | sort)"
+wantpush="$(printf '%s\n' "$HC $HC vault-region1 vault-region1>$HK 0" "$KCC $KCC vault-region1 vault-region1>$KK 0" | sort)"
 [ "$(gen "$TMP/c2.yaml")" = "$wantgen" ] && pass "C2 a generator per entry reads its role as the copy identity" || fail "C2 the generators: $(gen "$TMP/c2.yaml" | tr '\n' ';')"
 [ "$(push "$TMP/c2.yaml")" = "$wantpush" ] && pass "C2 a PushSecret per entry writes the copy into vault-region1 at the consumer's key" || fail "C2 the PushSecrets: $(push "$TMP/c2.yaml" | tr '\n' ';')"
 wantgen2="$(printf '%s\n' "$wantgen" "$HC-region2 db/static-creds/shared-data.harbor-core.registry workload harbor-core openbao shared-pg" "$KCC-region2 db/static-creds/shared-data.keycloak.keycloak workload keycloak openbao shared-pg" | sort)"
-wantpush2="$(printf '%s\n' "$wantpush" "$HC-region2 $HC-region2 vault-region2 username>$HK#username password>$HK#password" "$KCC-region2 $KCC-region2 vault-region2 username>$KK#username password>$KK#password" | sort)"
+wantpush2="$(printf '%s\n' "$wantpush" "$HC-region2 $HC-region2 vault-region2 vault-region2>$HK 0" "$KCC-region2 $KCC-region2 vault-region2 vault-region2>$KK 0" | sort)"
 if [ "$(gen "$TMP/c2p.yaml")" = "$wantgen2" ] && [ "$(push "$TMP/c2p.yaml")" = "$wantpush2" ]; then pass "C2 peer region2: one more pair per entry, into vault-region2"
 else fail "C2 with peer region2 the generators: $(gen "$TMP/c2p.yaml" | tr '\n' ';') the PushSecrets: $(push "$TMP/c2p.yaml" | tr '\n' ';')"; fi
 render shared-data --set cluster=shared-pg --set-json "static=[$HB]" --set-json "regions=$(reg a a b)" > "$TMP/c2o.yaml"
 HO="app-db-copy-$(printf '%s' shared-data.harbor-core.registry | sha256sum | cut -c1-10)"
 got="$(push "$TMP/c2o.yaml" | grep -e '-db-copy-' || true)"
-[ "$got" = "$HO $HO vault-region1,vault-b username>$HK#username password>$HK#password" ] \
+[ "$got" = "$HO $HO vault-region1,vault-b vault-region1>$HK vault-b>$HK 0" ] \
   && pass "C2 across regions the owner writes the copy into every region's store at the consumer's key" || fail "C2 across regions the owner's copy PushSecrets: $got"
 
 # C2, a release of an Organization's Application (SEC-632): vault-region1 serves

@@ -19,7 +19,7 @@ import (
 // (intentGitConfig), the way the kit-keys route does. Without that
 // configuration the route answers 503. getenv is os.Getenv in production.
 func newKubernetesVersionRoute(log *slog.Logger, getenv func(string) string) *lifecycle.KubernetesVersionRoute {
-	route := &lifecycle.KubernetesVersionRoute{Log: log, FQDN: strings.TrimSpace(getenv("SOVEREIGN_FQDN")), Clients: jobauth.InCluster, Namespace: strings.TrimSpace(getenv(lifecycle.CutoverNamespaceEnv))}
+	route := &lifecycle.KubernetesVersionRoute{Log: log, FQDN: strings.TrimSpace(getenv("SOVEREIGN_FQDN")), Clients: jobauth.InCluster, Namespace: strings.TrimSpace(getenv(lifecycle.CutoverNamespaceEnv)), K3s: &lifecycle.OwnK3s{Clients: jobauth.InCluster}}
 	cfg, err := intentGitConfig(getenv)
 	if err == nil {
 		route.Git, err = gitwrite.New(cfg)

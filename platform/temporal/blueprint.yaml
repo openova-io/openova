@@ -29,6 +29,15 @@ spec:
     # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
     databaseClusters:
       default: bp-temporal-pg
+  # The bucket of this chart's own database: the write-ahead log archive and a daily backup, with a login that
+  # opens this bucket alone and that no workload of the Organization reads (docs/adr/0053, docs/adr/0083). The
+  # console orders it with every Application; a Sovereign without an object store runs the database without it.
+  requires:
+    - capability: object-storage
+      contract: v1
+      alias: backup
+      backupOf: bp-temporal-pg
+      optional: true
   upgrades:
     from: ["0.x"]
   # ── G117.1 (Wave-1/B3) — topology + endpoints + sso + multiInstance ──

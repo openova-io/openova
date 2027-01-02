@@ -34,13 +34,15 @@ FAIL=0
 fail() { echo "  FAIL  $1"; FAIL=1; }
 pass() { echo "  ok    $1"; }
 die() { echo "FAIL: $1" >&2; exit 1; }
-# The chart needs its dependency built to render; a lock this build wrote is
+# A chart needs its dependencies built to render; a lock this build wrote is
 # removed again, so the chart is left as found (as openbao-ingress.sh).
-if ! ls "$chart_dir"/charts/*.tgz >/dev/null 2>&1; then
-  had_lock=0; [ ! -e "$chart_dir/Chart.lock" ] || had_lock=1
-  helm dependency build "$chart_dir" >/dev/null
-  [ "$had_lock" = 1 ] || rm -f "$chart_dir/Chart.lock"
-fi
+for c in "$chart_dir" "$mops_chart"; do
+  if ! ls "$c"/charts/*.tgz >/dev/null 2>&1; then
+    had_lock=0; [ ! -e "$c/Chart.lock" ] || had_lock=1
+    helm dependency build "$c" >/dev/null
+    [ "$had_lock" = 1 ] || rm -f "$c/Chart.lock"
+  fi
+done
 
 echo "[bp-plane-isolation] O1: who dials OpenBao from machine-ops"
 yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-machine-operations")' "$kit/64-bp-machine-operations.yaml" > "$tmp/slot64.yaml"

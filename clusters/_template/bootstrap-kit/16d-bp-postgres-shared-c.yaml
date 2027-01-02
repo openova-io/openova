@@ -284,6 +284,11 @@ spec:
       targetPath: backup.objectStore.secretName
       optional: true
   values:
+    # A new word in this key changes the passwords of the platform's databases
+    # without a refused login (platform/secrets-lib/README.md, SOV-664).
+    openova:
+      secrets:
+        dbPasswordChange: "${DB_PASSWORD_CHANGE:=}"
     global:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # The path of this region's backups: s3://<bucket>/database/<region>/

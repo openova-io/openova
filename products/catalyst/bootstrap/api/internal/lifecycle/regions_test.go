@@ -144,7 +144,7 @@ func (f nrFiles) setList(list string) {
 	for _, region := range []string{nrPrimary, nrSecondary, "hw-prod", "hw--prod", "hw-sll1-dev", "hw-12-prod"} {
 		d := nrDir(region)
 		if _, ok := f[d+"workspace-sovereign-base.yaml"]; ok {
-			f[d+"sovereign-base-inputs.yaml"] = nrInputs("sovereign-base-inputs", `{"flavor":"s6.large","regions":`+list+`}`)
+			f[d+"sovereign-base-inputs.yaml"] = nrInputs("sovereign-base-inputs", `{"flavor":"s6.large","regions":`+list+`,"variables":{"SOVEREIGN_CONSUME":"local","REGISTRY_PULL_USER":"robot$pull"}}`)
 			f[d+"unit-web-inputs.yaml"] = nrInputs("unit-web-inputs", `{"regions":`+list+`,"replicas":2}`)
 		}
 	}
@@ -188,6 +188,54 @@ func nrShared() *cloudprofile.Profile {
 	return p
 }
 
+// nrImage is nrShared on a cloud whose control plane boots from a machine image.
+func nrImage() *cloudprofile.Profile {
+	p := nrShared()
+	p.Spec.Bootstrap.ControlPlaneNeedsNodeContent = true
+	return p
+}
+
+// nrContent pins node content v in the base inputs of both regions.
+func nrContent(v string) func(*testing.T, nrFiles) {
+	return func(_ *testing.T, f nrFiles) {
+		for _, region := range []string{nrPrimary, nrSecondary} {
+			f[nrDir(region)+"sovereign-base-inputs.yaml"] = nrInputs("sovereign-base-inputs", `{"flavor":"s6.large","node_content_version":"`+v+`","regions":`+nrEntries+`,"variables":{"SOVEREIGN_CONSUME":"local","REGISTRY_PULL_USER":"robot$pull"}}`)
+		}
+	}
+}
+
+// TestARegionBootsFromANodeContentThatKnowsTheOwnRegistry: the version the
+// engine API asks for is the one the node content states, and the content of
+// this tree has it.
+func TestARegionBootsFromANodeContentThatKnowsTheOwnRegistry(t *testing.T) {
+	data, err := os.ReadFile("../../../../../../infra/node-content/manifest.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		ContentVersion string `json:"contentVersion"`
+		Program        struct {
+			Since string `json:"bootsFromOwnRegistrySince"`
+		} `json:"program"`
+	}
+	if err := yaml.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Program.Since != ownBootContent || contentOlder(m.ContentVersion, ownBootContent) {
+		t.Errorf("the node content %s states %q, the route asks for %s", m.ContentVersion, m.Program.Since, ownBootContent)
+	}
+	for v, older := range map[string]bool{"v1.35.10-k3s1-10": false, "v1.35.10-k3s1-8": true, "v1.36.0-k3s1-1": false, "v1.9.99-k3s1-50": true, "v1.35.10-k3s2-1": false, "": true} {
+		if contentOlder(v, ownBootContent) != older {
+			t.Errorf("%q older than %s: want %v", v, ownBootContent, older)
+		}
+	}
+	f := nrSeed(t, nrSecondary)
+	nrContent(ownBootContent)(t, f)
+	if rec := nrDo(t, nrNewRoute(nrWriter(t, f), nrReader(nrImage(), nil)), kkOwner, nrBody); rec.Code >= 300 {
+		t.Errorf("a region on node content %s: %d %s", ownBootContent, rec.Code, rec.Body)
+	}
+}
+
 // nrSeparate is a profile whose regions are separate cloud regions, listing
 // dxb1 with the default zone dxb1-b.
 func nrSeparate() *cloudprofile.Profile {
@@ -202,7 +250,7 @@ func nrReader(p *cloudprofile.Profile, err error) func(context.Context) (*cloudp
 }
 
 func nrNewRoute(g gitwrite.Writer, profile func(context.Context) (*cloudprofile.Profile, error)) *RegionsRoute {
-	return &RegionsRoute{Git: g, FQDN: kkFQDN, Now: func() time.Time { return winNow }, Profile: profile}
+	return &RegionsRoute{Git: g, FQDN: kkFQDN, Now: func() time.Time { return winNow }, Profile: profile, K3s: okOrigin()}
 }
 
 func nrDo(t *testing.T, route *RegionsRoute, claims *auth.Claims, body string) *httptest.ResponseRecorder {
@@ -326,6 +374,7 @@ func TestRegionsAddCommitsOneChange(t *testing.T) {
 		"ORIGIN_PARENT_API_URL": "", "ORIGIN_PARENT_MODEL_URL": "", "ORIGIN_PARENT_MODEL_UPSTREAM": "false", "ORIGIN_PARENT_NOTIFY_URL": "", "REGISTRY_HOST": nrRegistry,
 		// The mesh is on: a replica and a peer list (tftpl:686-690).
 		"CILIUM_MESH_ENABLED": "true", "CILIUM_MESH_AUTH_MODE": "cluster"})
+	maps.Copy(want, nrFill(nrNew))
 	newDoc := nrObj(t, w, nrNewPaths(nrNew)[0])
 	// The search for the template region's values runs first, to fail on its own.
 	nrNoTemplateValue(t, nrData(t, w, nrNewPaths(nrNew)[0]))
@@ -334,6 +383,10 @@ func TestRegionsAddCommitsOneChange(t *testing.T) {
 	}
 	if nrAnnotation(newDoc, substituteAnnotation) != "disabled" {
 		t.Fatalf("new variables are substituted: %v", newDoc["metadata"])
+	}
+	// The keys of class left out stay live as the first boot wrote them.
+	if nrAnnotation(newDoc, ssaAnnotation) != "Merge" {
+		t.Fatalf("new variables take the first boot's keys away: %v", newDoc["metadata"])
 	}
 	tmpl := nrObj(t, w, nrDir(nrSecondary)+"bootstrap-kit.yaml")
 	copied := nrObj(t, w, nrDir(nrNew)+"bootstrap-kit.yaml")
@@ -346,6 +399,15 @@ func TestRegionsAddCommitsOneChange(t *testing.T) {
 		k["kind"] != "Kustomization" || k["apiVersion"] != "kustomize.config.k8s.io/v1beta1" {
 		t.Fatalf("new kustomization %v", k)
 	}
+}
+
+// nrFill is what every added region's document says of its registry: its own,
+// with its own database and path, filled from the writer region's.
+func nrFill(region string) map[string]string {
+	return map[string]string{registryPerRegionKey: "true", "SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "true",
+		"SOVEREIGN_HARBOR_PG_HOST": "harbor-pg-rw.harbor.svc.cluster.local", "SOVEREIGN_HARBOR_PG_SECRET": "harbor-region-database-secret",
+		"SOVEREIGN_REGISTRY_STORAGE_PATH": "regions/" + region, "SOVEREIGN_REGISTRY_FILL": "true",
+		"RELEASE_SYNC_DNS_POLICY": "Default", "RELEASE_SYNC_SCHEDULE": "*/10 * * * *"}
 }
 
 // nrNoTemplateValue fails on a key of class left out or on the template region's own value; only the
@@ -605,6 +667,11 @@ func TestRegionsAddRefusals(t *testing.T) {
 		{name: "no base inputs", seed: func(t *testing.T, f nrFiles) { delete(f, inPath(nrSecondary)) }, status: 409, code: "no-inputs"},
 		{name: "base inputs without regions", seed: raw(inPath(nrSecondary), string(nrInputs("sovereign-base-inputs", `{"flavor":"s6.large"}`))), status: 409, code: "no-regions"},
 		{name: "regions differ per region", seed: raw(inPath(nrSecondary), string(nrInputs("sovereign-base-inputs", `{"regions":`+nrList("mct1")+`}`))), status: 409, code: "per-region-input"},
+		{name: "own login not in place", seed: raw(inPath(nrSecondary), string(nrInputs("sovereign-base-inputs", `{"flavor":"s6.large","regions":`+nrEntries+`,"variables":{"SOVEREIGN_CONSUME":"local"}}`))), status: 409, code: "login-not-ready"},
+		{name: "base inputs of an earlier release", seed: raw(inPath(nrPrimary), string(nrInputs("sovereign-base-inputs", `{"flavor":"s6.large","regions":`+nrEntries+`,"variables":{"SOVEREIGN_CONSUME":"origin"}}`))), status: 409, code: "login-not-ready"},
+		{name: "image without node content", reader: nrReader(nrImage(), nil), status: 409, code: "node-content-too-old"},
+		{name: "image of an older node content", reader: nrReader(nrImage(), nil), seed: nrContent("v1.35.10-k3s1-8"), status: 409, code: "node-content-too-old"},
+		{name: "image of node content of another form", reader: nrReader(nrImage(), nil), seed: nrContent("latest"), status: 409, code: "node-content-too-old"},
 		{name: "regions not a list", seed: list(`"mct1"`), status: 409, code: "bad-document"},
 		{name: "regions empty", seed: list(`[]`), status: 409, code: "bad-document"},
 		{name: "no profile reader", noReader: true, status: 503, code: "no-profile"},
@@ -780,7 +847,9 @@ func TestRegionVariableClasses(t *testing.T) {
 		"HUAWEI_VPC_ROUTES_ENABLED": classCopied, nrLBLocationKey: classComputed,
 		"SECONDARY_HR_SUSPEND": classComputed, "A_B_HR_SUSPEND": 0, "_HR_SUSPEND": 0, "HR_SUSPEND": 0,
 		// One listener stage for the Sovereign: a region added later comes up at its Sovereign's stage.
-		"OPENBAO_LISTENER_STAGE": classCopied} {
+		"OPENBAO_LISTENER_STAGE": classCopied,
+		// One word for the Sovereign: a region added later asks for no change of its own.
+		"DB_PASSWORD_CHANGE": classCopied} {
 		if got := classOf(k); got != c {
 			t.Errorf("classOf(%s) = %d, want %d", k, got, c)
 		}
@@ -796,8 +865,8 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("%s is fed by a module line from the number of regions or a region's position: class %d", k, variableClasses[k])
 		}
 	}
-	if count[classCopied] != 126 || count[classComputed] != 41 || count[classLeftOut] != 8 {
-		t.Errorf("classes: copied %d, computed %d, left out %d; want 126, 41, 8", count[classCopied], count[classComputed], count[classLeftOut])
+	if count[classCopied] != 125 || count[classComputed] != 45 || count[classLeftOut] != 9 {
+		t.Errorf("classes: copied %d, computed %d, left out %d; want 125, 45, 9", count[classCopied], count[classComputed], count[classLeftOut])
 	}
 	t.Logf("%d keys: copied %d, computed %d, left out %d", len(want), count[classCopied], count[classComputed], count[classLeftOut])
 }
@@ -921,6 +990,14 @@ func ckDocs(t *testing.T, k int, shared, second bool) []*varsDoc {
 	return docs
 }
 
+func asAny(m map[string]string) map[string]interface{} {
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
 // ckAdd adds a region to the Sovereign docs, n regions with it, and returns
 // the new region's variables.
 func ckAdd(t *testing.T, docs []*varsDoc, n int, loc string) (map[string]interface{}, *refusal) {
@@ -1012,6 +1089,8 @@ func TestRegionCountKeys(t *testing.T) {
 				names[i] = ckName(i)
 			}
 			want := ckModule(names, append(append([]string{}, ckLocs[:c.n-1]...), c.loc), c.shared, c.second)
+			// Every region but the first has a registry, and its database, of its own.
+			want["SOVEREIGN_HARBOR_PG_HOST"] = "harbor-pg-rw.harbor.svc.cluster.local"
 			for _, k := range ckCountKeys {
 				w, wok := want[k]
 				g, gok := got[k]
@@ -1051,36 +1130,24 @@ func TestRegionCountKeys(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a region added to a Sovereign with a registry per region has its own database and path", func(t *testing.T) {
-		keys := []string{registryPerRegionKey, "SOVEREIGN_HARBOR_PG_OWN_CLUSTER", "SOVEREIGN_HARBOR_PG_HOST",
-			"SOVEREIGN_HARBOR_PG_SECRET", "SOVEREIGN_REGISTRY_STORAGE_PATH"}
-		for _, c := range []struct {
-			name string
-			seed map[string]string
-			want []interface{}
-		}{
-			{"with the value, a second region the template", map[string]string{registryPerRegionKey: "true",
-				"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "true", "SOVEREIGN_HARBOR_PG_SECRET": "harbor-region-database-secret",
+	t.Run("an added region has its own registry, filled from the writer region's, whatever the others have", func(t *testing.T) {
+		for name, seed := range map[string]map[string]string{
+			"a registry per region": {registryPerRegionKey: "true", "SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "true",
+				"SOVEREIGN_HARBOR_PG_SECRET": "harbor-region-database-secret", "SOVEREIGN_REGISTRY_STORAGE_PATH": "regions/" + ckName(1)},
+			"a template with the first region's keys": {registryPerRegionKey: "true", "SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "false"},
+			"one registry for all":                    {"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "false", "RELEASE_SYNC_SCHEDULE": "0 */6 * * *"},
+			"a template that was added itself": {"SOVEREIGN_REGISTRY_FILL": "true", "RELEASE_SYNC_DNS_POLICY": "Default",
 				"SOVEREIGN_REGISTRY_STORAGE_PATH": "regions/" + ckName(1)},
-				[]interface{}{"true", "true", "harbor-pg-rw.harbor.svc.cluster.local", "harbor-region-database-secret", "regions/" + ckName(2)}},
-			{"with the value, a template that holds the first region's keys", map[string]string{registryPerRegionKey: "true",
-				"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "false"},
-				[]interface{}{"true", "true", "harbor-pg-rw.harbor.svc.cluster.local", "harbor-region-database-secret", "regions/" + ckName(2)}},
-			{"without the value, as before it", map[string]string{"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "false"},
-				[]interface{}{nil, "false", sharedPGMesh, nil, nil}},
 		} {
 			docs := ckDocs(t, 2, true, false)
-			for k, v := range c.seed {
-				docs[1].data[k] = v
-				docs[1].doc["data"].(map[string]interface{})[k] = v
-			}
+			maps.Copy(docs[1].data, asAny(seed))
 			got, ref := ckAdd(t, docs, 3, "me-east-1")
 			if ref != nil {
-				t.Fatalf("%s: refused %d %s: %s", c.name, ref.status, ref.code, ref.detail)
+				t.Fatalf("%s: refused %d %s: %s", name, ref.status, ref.code, ref.detail)
 			}
-			for i, k := range keys {
-				if got[k] != c.want[i] {
-					t.Errorf("%s: %s = %v, want %v", c.name, k, got[k], c.want[i])
+			for k, want := range nrFill(ckName(2)) {
+				if got[k] != want {
+					t.Errorf("%s: %s = %v, want %v", name, k, got[k], want)
 				}
 			}
 		}

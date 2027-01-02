@@ -163,6 +163,7 @@ spec:
               containerPort: 9090
               protocol: TCP
           env:
+            {{- include "openova.bus.env" (dict "account" "model-meter") | nindent 12 }}
             - name: LISTEN_ADDR
               value: ":8080"
             - name: ADMIN_ADDR
@@ -183,6 +184,7 @@ spec:
               mountPath: {{ dir (include "model-gateway.upstreamCredentialFile" .) }}
               readOnly: true
             {{- end }}
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
           resources:
             requests:
               cpu: 50m
@@ -205,15 +207,16 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-      {{- if .Values.backends.upstream.enabled }}
       volumes:
+        {{- include "openova.bus.volume" (dict "account" "model-meter") | nindent 8 }}
+        {{- if .Values.backends.upstream.enabled }}
         - name: upstream-credential
           csi:
             driver: secrets-store.csi.k8s.io
             readOnly: true
             volumeAttributes:
               secretProviderClass: model-meter-upstream
-      {{- end }}
+        {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: spool

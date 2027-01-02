@@ -1,0 +1,109 @@
+{{- /*
+falcosidekick (CMP-101, SEC-664): publishes every event of the sensor on the
+bus of the region. The chart renders it itself, with the subchart's own switched
+off, because the program takes its sign-in to the bus only as part of the
+address (NATS_HOSTPORT), and the subchart can give that address only through a
+Kubernetes Secret. Here the password is a file from the secret store, and the
+start line of the container makes the address from it.
+
+Names, labels and selector are those of the subchart, so an upgrade changes the
+Deployment in place. Falco finds it by falco.falco.http_output.url.
+*/ -}}
+{{- $s := .Values.falcosidekick }}
+{{- $name := "falco-falcosidekick" }}
+{{- define "bp-falco.falcosidekick.selector" -}}
+app.kubernetes.io/name: falcosidekick
+app.kubernetes.io/instance: falco
+app.kubernetes.io/component: core
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-falco.falcosidekick.selector" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-falco.falcosidekick.selector" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 2801
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "bp-falco.falcosidekick.selector" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-falco.falcosidekick.selector" . | nindent 4 }}
+spec:
+  replicas: {{ $s.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "bp-falco.falcosidekick.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "bp-falco.falcosidekick.selector" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1234
+        fsGroup: 1234
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: falcosidekick
+          image: "{{ $s.image.registry }}/{{ $s.image.repository }}:{{ $s.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          {{- include "openova.envFromFiles" (dict
+                "map" (dict "NATS_PASSWORD" "password")
+                "compose" (list (printf "NATS_HOSTPORT=nats://falcosidekick:$NATS_PASSWORD@%s" $s.nats.address))
+                "exec" (list "./falcosidekick")) | nindent 10 }}
+          ports:
+            - name: http
+              containerPort: 2801
+              protocol: TCP
+          env:
+            - name: NATS_SUBJECTTEMPLATE
+              value: {{ $s.nats.subject | quote }}
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: bus-password
+              mountPath: /var/run/secrets/openova
+              readOnly: true
+      volumes:
+        {{- include "openova.bus.volume" (dict "account" "falcosidekick") | nindent 8 }}

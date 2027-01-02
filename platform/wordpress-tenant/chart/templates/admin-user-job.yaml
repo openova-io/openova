@@ -106,6 +106,10 @@ spec:
               $user  = getenv('WP_DB_USER');
               // SEC-213, route 1: the password is the mounted file, never an env value.
               $pass  = rtrim((string) @file_get_contents('{{ include "bp-wordpress-tenant.dbPasswordFile" . }}'), "\r\n");
+              {{- if (include "bp-wordpress-tenant.dbLogin" . | fromJson).static }}
+              // SOV-664: two logins take turns; the file names the one of this password.
+              $user  = rtrim((string) @file_get_contents('/var/run/secrets/openova/db-username'), "\r\n") ?: $user;
+              {{- end }}
               if ($pass === '') {
                 fprintf(STDERR, "[admin-user] FATAL: the database password file {{ include "bp-wordpress-tenant.dbPasswordFile" . }} is not mounted or empty\n");
                 exit(1);

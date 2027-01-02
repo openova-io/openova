@@ -687,3 +687,93 @@ output "sha256_hetzner" {
 output "sha256_huawei" {
   value = local.sha256_by_fixture["huawei"]
 }
+
+# SOV-697: the document of a region added after the hand-over, in both forms.
+# The inputs are the ones the cutover leaves behind: SOVEREIGN_CONSUME is
+# local, no ORIGIN_* value, the Sovereign's own login under both token names,
+# a registry file with that login for its own registry, no parent API.
+variable "own_boot" {
+  description = "Also renders the two documents of a region added after the hand-over."
+  type        = bool
+  default     = false
+}
+
+locals {
+  own_host     = "registry.render-test.example.test"
+  own_user     = "robot$render-own"
+  own_password = "RenderOwnPassword0123"
+  own_variables = merge(local.fixture_variables, { for k, v in local.fixture_variables : k => "" if startswith(k, "ORIGIN_") }, {
+    SOVEREIGN_CONSUME           = "local"
+    REGISTRY_HOST               = local.own_host
+    LOCAL_REGISTRY_HOST         = local.own_host
+    REGISTRY_PULL_USER          = local.own_user
+    ORIGIN_PROXY_ENDPOINTS_JSON = "{}"
+    RELEASE_VERSION             = "2026.12.31"
+  })
+  own_vars = merge(local.template_vars_by_fixture[var.provider_name], {
+    variables        = local.own_variables
+    catalyst_api_url = ""
+    gitops_repo_url  = local.fixture_variables.GITOPS_REPO_URL
+    # The pivot takes the parent's registry mirror out of the inputs.
+    provider_substitutes_yaml = replace(local.template_vars_by_fixture[var.provider_name].provider_substitutes_yaml, "http://192.0.2.10:5000", "")
+    ghcr_pull_username        = ""
+    ghcr_pull_auth_b64        = ""
+    ghcr_pull_token           = local.own_password
+    harbor_robot_token        = local.own_password
+    registry_mirror_yaml      = jsonencode({ configs = { (local.own_host) = { auth = { password = local.own_password, username = local.own_user } } }, mirrors = { "*" = { endpoint = ["https://${local.own_host}"] } } })
+  })
+  own_sources = merge(local.image_sources, { registry_host = local.own_host, registry_pull_password = local.own_password, kubeconfig_put_url = "" })
+  own_render = { for form, v in var.own_boot ? {
+    shell = { node_content_version = "", firstboot_sources = {} }
+    image = { node_content_version = local.image_content_version, firstboot_sources = local.own_sources }
+    } : {} : form => replace(templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(local.own_vars, v, { parent_defaults_from_image = false })), "/(?m)^[ ]*#( |$).*\n/", "")
+  }
+  own_files = { for form, text in local.own_render : form => { for f in yamldecode(text).write_files : f.path => try(f.encoding, "") == "b64" ? base64decode(f.content) : f.content } }
+  # Every value of the seed, decoded: a name or login may hide in the base64.
+  own_seed = { for form, files in local.own_files : form => { for m in regexall("(?m)^([A-Z0-9_]+)=(.*)$", one([for p, c in files : c if endswith(p, "/bootstrap-seed.env")])) : m[0] => base64decode(m[1]) } }
+  own_text = { for form, text in local.own_render : form => join("\n", concat([text], values(local.own_seed[form]))) }
+  own_boot = { for form, text in local.own_text : form => {
+    bytes = length(local.own_render[form])
+    hosts = sort(distinct([for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", text) : m[0]]))
+    # The files that hold the login are the seed, the registry file and the
+    # image form's values; the steps hold it nowhere.
+    login_files = sort([for p, c in local.own_files[form] : p if strcontains(c, local.own_password) || strcontains(c, base64encode(local.own_password))])
+    login_steps = length(regexall(local.own_password, jsonencode(yamldecode(local.own_render[form]).runcmd)))
+    parent      = length(regexall("parent\\.example|render-test-token|render-test-harbor-token|render-test:|openova-bot", text))
+    oci_fetch   = one([for p, c in local.own_files[form] : c if endswith(p, "/oci_fetch")])
+    seed        = jsondecode(local.own_seed[form].GHCR_PULL_DOCKERCONFIGJSON)
+    runcmd      = [for c in yamldecode(local.own_render[form]).runcmd : try(tostring(c), jsonencode(c))]
+  } }
+  own_secret = {
+    made       = [for i, c in try(local.own_boot.shell.runcmd, []) : i if strcontains(c, "s/^GHCR_PULL_DOCKERCONFIGJSON=//p bootstrap-seed.env|base64 -d|kubectl -n flux-system create secret generic kit-pull --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin\n")]
+    source     = [for i, c in try(local.own_boot.shell.runcmd, []) : i if strcontains(c, "kubectl apply -f flux-bootstrap.yaml")]
+    source_ref = var.own_boot && strcontains(local.own_files.shell["/var/lib/catalyst/flux-bootstrap.yaml"], "secretRef: {name: kit-pull}")
+  }
+}
+
+# The kit's values of a region that is not the first, before and after the
+# hand-over (ADR-0086): only the second begins with an empty registry.
+locals {
+  follower_kit = { for consume, v in var.own_boot ? { origin = local.fixture_variables, local = local.own_variables } : {} : consume => one([
+    for f in yamldecode(replace(templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(local.own_vars, {
+      variables                      = v
+      node_content_version           = ""
+      firstboot_sources              = {}
+      parent_defaults_from_image     = false
+      sovereign_region_role          = "secondary"
+      replica_region_canonical_label = "render-region-b"
+    })), "/(?m)^[ ]*#( |$).*\n/", "")).write_files : f.content if f.path == "/var/lib/catalyst/flux-bootstrap.yaml"
+  ]) }
+}
+
+output "follower_fill" {
+  value = { for consume, kit in local.follower_kit : consume => regexall("(?:SOVEREIGN_REGISTRY_FILL|RELEASE_SYNC_[A-Z_]+|SOVEREIGN_REGISTRY_PER_REGION): .*", kit) }
+}
+
+output "own_boot" {
+  value = local.own_boot
+}
+
+output "own_secret" {
+  value = local.own_secret
+}

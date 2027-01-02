@@ -56,7 +56,17 @@ locals {
     merge(local.own_endpoint, { for k, v in { rewrite = lookup(local.own_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => v if p != "" || n == "ghcr.io" }) },
     { (local.own_registry) = local.own_endpoint, "*" = local.own_endpoint },
   )
-  registry_mirror_yaml = local.consume_local ? jsonencode({ mirrors = local.own_mirrors }) : var.registry_mirror_yaml
+  # The login the Sovereign made for its own registry (contract C5). Without its
+  # user the token is not this registry's, and no login is written.
+  own_configs = { for u in [lookup(var.variables, "REGISTRY_PULL_USER", "")] :
+    local.own_registry => { auth = { password = var.harbor_robot_token, username = u } } if u != ""
+  }
+  registry_mirror_yaml = local.consume_local ? jsonencode({ configs = local.own_configs, mirrors = local.own_mirrors }) : var.registry_mirror_yaml
+
+  # A region on its own registry needs that registry's name and the login the
+  # Sovereign made for it. The user stands in the document only once the token
+  # beside it is that login, so until then no node is made with another one.
+  keeps_registry = !local.consume_local || (local.own_registry != "" && lookup(var.variables, "REGISTRY_PULL_USER", "") != "" && nonsensitive(var.harbor_robot_token != ""))
 
   # As local.machine_resolver_step of the pack's bootstrap module.
   machine_resolver_step = length(var.machine_nameservers) == 0 ? "" : join("\n", [
@@ -66,15 +76,18 @@ locals {
   ])
 
   user_data = [for i in range(var.replicas) : templatefile("${path.module}/cloudinit-worker.tftpl", {
-    server_url           = local.server
-    node_ip              = local.addresses[i]
-    k3s_token            = var.k3s_token
-    k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
-    k3s_version          = var.k3s_version
-    registry_mirror_yaml = local.registry_mirror_yaml
-    machine_resolver     = local.machine_resolver_step
-    node_labels          = local.label_args
-    node_taints          = local.taint_args
+    server_url                   = local.server
+    node_ip                      = local.addresses[i]
+    k3s_token                    = var.k3s_token
+    k3s_release_url              = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
+    k3s_version                  = var.k3s_version
+    registry_mirror_yaml         = local.registry_mirror_yaml
+    machine_resolver             = local.machine_resolver_step
+    consume_local                = local.consume_local
+    own_registry                 = local.own_registry
+    registry_path_node_artifacts = lookup(var.variables, "REGISTRY_PATH_NODE_ARTIFACTS", "node-artifacts")
+    node_labels                  = local.label_args
+    node_taints                  = local.taint_args
   })]
 }
 
@@ -146,8 +159,8 @@ resource "docker_container" "node" {
     ignore_changes = [upload]
 
     precondition {
-      condition     = !local.consume_local || local.own_registry != ""
-      error_message = "The region consumes its own registry, and variables.LOCAL_REGISTRY_HOST does not name it: the node would have no registry to pull from."
+      condition     = local.keeps_registry
+      error_message = "The region consumes its own registry, and the inputs do not name it or do not hold the login the Sovereign made for it yet (variables.LOCAL_REGISTRY_HOST, variables.REGISTRY_PULL_USER and harbor_robot_token): the node could not pull. The Sovereign writes the login by itself after the cutover or an upgrade; the next reconcile makes the node."
     }
   }
 }

@@ -265,6 +265,15 @@ spec:
                           Blueprint names one.
                         maxLength: 50
                         pattern: '^[a-z]([-a-z0-9]{0,48}[a-z0-9])?$'
+                      replicated:
+                        type: boolean
+                        description: |
+                          The bucket is the Application's own part, under
+                          <namespace>/<Application>/, of the one bucket that the
+                          object store of the cluster copies between the
+                          regions, with a key that opens this part alone. The
+                          platform orders the binding with the Application and
+                          with its next update. Offered by bp-object-bucket.
                 owner:
                   type: object
                   properties:

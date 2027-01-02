@@ -1,0 +1,21 @@
+# The mark that a region's own registry holds the whole running release. It is
+# read only where SOVEREIGN_REGISTRY_FILL is true: in a region added after the
+# hand-over, whose registry begins empty.
+#
+# values.yaml holds values of bp-harbor: slot 19 reads them with valuesFrom.
+# Until release-sync writes crossRegion.filled there, the region's nodes and
+# Pods pull from the registry of the writer region; then bp-harbor leads them to
+# their own (ADR-0086). Flux creates the object once and never writes it again
+# (ssa: IfNotPresent), so the mark stays; the label makes helm-controller read
+# it the moment it changes.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: registry-filled
+  namespace: flux-system
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+data:
+  values.yaml: "{}"

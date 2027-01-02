@@ -67,8 +67,9 @@ EOF
 on=(--set enabled=true --set image=registry.example/catalyst-api:test --set runner.image=registry.example/machine-runner:test
     --set evidence.endpoint=https://objects.example --set evidence.region=example-1)
 
-# spcs <render> <out>: the SecretProviderClass objects of a render, one per document.
-spcs() { yq ea 'select(.kind == "SecretProviderClass")' "$1" > "$2"; }
+# spcs <render> <out>: the SecretProviderClass objects of a render, one per
+# document, but the one of the bus password (render.sh R3).
+spcs() { yq ea 'select(.kind == "SecretProviderClass" and (.metadata.name | test("-bus-e") | not))' "$1" > "$2"; }
 
 # check <chart dir> <kit dir>: one line per broken rule; returns 1 when a rule is broken.
 check() {

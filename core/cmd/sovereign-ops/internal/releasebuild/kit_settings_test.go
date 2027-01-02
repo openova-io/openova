@@ -20,10 +20,20 @@ import (
 // decides stays out of the list an installer reads. A name that no value set of
 // the kit sets any more is red here.
 var kitOnly = map[string][]string{
-	"bp-nats-jetstream": {"functionTest", "nack", "nats"},
+	"bp-capability-images": {"fill", "pullSecret"},
+	"bp-cluster-autoscaler-hcloud": {
+		"clusterAutoscalerHcloud.workerCloudInit.registryPerRegion", "clusterAutoscalerHcloud.workerRegistryLogin",
+	},
+	"bp-harbor": {"crossRegion.fill"},
+	// global holds the stage of OpenBao's listener, where the bus writes the passwords of its
+	// accounts: it follows the installation, and an installer does not choose it.
+	"bp-nats-jetstream": {"functionTest", "global", "nack", "nats"},
 	"bp-openova-mcp":    {"global", "multiRegion"},
+	// openova holds secrets.dbPasswordChange, the word that changes the passwords of the platform's
+	// own databases, one word for the whole installation: an installer has no such switch.
 	"bp-postgres": {
 		"bootstrapOwned", "secretRegions", "retireGate", "instance.monitoring",
+		"openova",
 		"topology.autoPromote", "topology.crossRegion", "topology.demoted", "topology.failback",
 		"topology.networkPolicy", "topology.replica", "topology.side",
 	},

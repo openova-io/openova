@@ -19,3 +19,12 @@ spec:
     - source: registry.opentofu.org/huaweicloud/huaweicloud
   leakTokens: [huawei, huaweicloud, myhuaweicloud, hcso, evs, elb, eip, ecs, cce, hcs, obs]
   displayTerms: {eip: EIP, evs: EVS}
+  # The watch of the clouds compares every attribute a module can set
+  # (pack.schema.json, watch). This cloud's provider lets no module set the list
+  # of a firewall's rules, the list of a network's routes and the state of a
+  # machine; somebody at the cloud can change each.
+  watch:
+    alsoCompared:
+      huaweicloud_networking_secgroup: [rules]
+      huaweicloud_vpc: [routes]
+      huaweicloud_compute_instance: [status]

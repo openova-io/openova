@@ -1,10 +1,17 @@
 {{- /*
 Function test of bp-nats-jetstream (docs/RUNBOOKS.md section 4.5). `helm test` runs it.
 
-It creates a scratch stream with file storage, publishes one message to it
-and checks the stream's acknowledgement, creates a pull consumer, reads the
-message back through that consumer and compares it, then deletes the stream
-(which deletes the consumer). The image is the nats-box image the nats
+In an instance of a product (platformInstance: false) it creates a scratch
+stream with file storage, publishes one message to it and checks the stream's
+acknowledgement, creates a pull consumer, reads the message back through that
+consumer and compares it, then deletes the stream (which deletes the consumer).
+On the platform's bus it uses the stream FUNCTION_TEST and its reader, which the
+JetStream controller makes from the objects in streams.yaml: it publishes one
+message and only then listens on the inbox of its account, until the reader
+sends the message there. Nobody listens when the message is sent, so what comes
+back was stored. That stream sends no acknowledgement (streams.yaml says why).
+So the test also shows that the controller reaches the bus and makes what its
+objects say. The image is the nats-box image the nats
 subchart already ships, which carries the nats command-line tool.
 
 It dials the Service of the nats subchart, <fullname>:<port>, with <fullname>
@@ -13,15 +20,19 @@ test always renders.
 
 The kit installs this release without waiting for its workloads
 (install.disableWait), so at install the test runs before the servers are up:
-it adds the stream again every 5 seconds until 60 seconds before its bound T
-(adding a stream again with the same configuration is answered as a success),
-and fails naming the stream add when no server answers by then. T is
+it repeats its first step, the stream add or the publish with its way back,
+until 60 seconds before its bound T, and fails naming that step when no
+stream answers by then. T is
 functionTest.timeoutSeconds, the test timeout of the release: the kit states
 the install timeout of its release there (docs/RUNBOOKS.md section 4.5);
 without it T is 300. In an instance of a product (platformInstance: false) the
 test signs in with the mounted credential, and a client without it must be
 refused; the helm test runs after every upgrade, so it also shows that the
-running server holds the credential that the clients mount. The names hold the time and a random number. The script
+running server holds the credential that the clients mount. The names hold the time and a random number.
+On the platform's bus the test signs in as the account function-test (contract
+C3), which may publish function-test.probe and read its own inbox, and nothing
+else. A client without an account must be refused there too, from the release on that
+serves signed-in clients alone (catalyst-nats.busUnsigned). The script
 never writes two dollar signs in a row: Kubernetes turns them into one in a
 container's args before the shell reads them.
 */ -}}
@@ -40,6 +51,8 @@ container's args before the shell reads them.
 {{- $port := dig "config" "nats" "port" 4222 $sub }}
 {{- $img := dig "natsBox" "container" "image" dict $sub }}
 {{- $product := include "catalyst-nats.product" . }}
+{{- $platform := not $product }}
+{{- $refuses := or $product (not (include "catalyst-nats.busUnsigned" .)) }}
 {{- $registry := $img.registry }}
 {{- $replicas := 1 }}
 {{- if $product }}
@@ -73,6 +86,9 @@ spec:
     spec:
       restartPolicy: OnFailure
       automountServiceAccountToken: false
+      {{- if $platform }}
+      serviceAccountName: nats-function-test
+      {{- end }}
       containers:
         - name: function-test
           terminationMessagePolicy: FallbackToLogsOnError
@@ -88,7 +104,11 @@ spec:
           env:
             - name: NATS_URL
               value: {{ printf "nats://%s.%s.svc.cluster.local:%v" $fullname .Release.Namespace $port | quote }}
-          {{- if $product }}
+          {{- if $platform }}
+            {{- include "openova.bus.env" (dict "account" "function-test") | nindent 12 }}
+          volumeMounts:
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
+          {{- else }}
           volumeMounts:
             - name: credential
               mountPath: /etc/function-test/credential
@@ -105,26 +125,45 @@ spec:
               NATS_USER={{ include "catalyst-nats.productUser" . }}
               NATS_PASSWORD="$(cat /etc/function-test/credential/password)" || fail "the credential is not mounted"
               export NATS_USER NATS_PASSWORD
+              {{- else }}
+              # The nats tool reads both variables; the password is on no command line.
+              NATS_PASSWORD="$(cat "${NATS_SIGNIN_FILE}")" || fail "the password of the account ${NATS_USER} is not mounted"
+              export NATS_PASSWORD
               {{- end }}
               start="$(date +%s)"
               id="${start}_$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
+              body="function test message ${id}"
+              {{- if $product }}
               stream="FUNCTION_TEST_${id}"
               subject="function-test.${id}"
-              body="function test message ${id}"
               until out="$(nats --server "${NATS_URL}" stream add "${stream}" --subjects "${subject}" --storage file --replicas {{ $replicas }} --defaults 2>&1)"; do
                 [ "$(( $(date +%s) - start ))" -lt {{ $wait }} ] || fail "stream add on ${NATS_URL} failed for {{ $wait }} seconds: $(oneline "${out}")"
                 sleep 5
               done
               # From here every failure deletes the scratch stream, then fails.
               undo() { nats --server "${NATS_URL}" stream rm "${stream}" -f >/dev/null 2>&1; fail "$1"; }
-              {{- if $product }}
+              {{- else }}
+              stream="FUNCTION_TEST"
+              subject="function-test.probe"
+              inbox="_INBOX_${NATS_USER}"
+              undo() { fail "$1"; }
+              # The message is sent before anybody listens: only the stream can give it back, through its reader. Until the
+              # controller has made both, nothing comes. The reader may send a message of an earlier run first.
+              until out="$(nats --server "${NATS_URL}" pub "${subject}" "${body}" 2>&1)" \
+                && out="$(timeout 10 nats --server "${NATS_URL}" sub "${inbox}.probe" --count 1 --raw 2>/dev/null)"; [ "${out}" = "${body}" ]; do
+                [ "$(( $(date +%s) - start ))" -lt {{ $wait }} ] || fail "no stream ${stream} on ${NATS_URL} stored a message and sent it back through its reader for {{ $wait }} seconds; the last answer was '$(oneline "${out}")'"
+                sleep 5
+              done
+              {{- end }}
+              {{- if $refuses }}
               # The same request without the credential: the server must refuse the connection.
-              out="$( (unset NATS_USER NATS_PASSWORD; nats --server "${NATS_URL}" request "${subject}" "${body}" --raw) 2>&1)" && undo "a client without the credential was served: $(oneline "${out}")"
+              out="$( (unset NATS_USER NATS_PASSWORD; command nats --server "${NATS_URL}" {{ if $product }}request "${subject}" "${body}" --raw{{ else }}pub "${subject}" "${body}"{{ end }}) 2>&1)" && undo "a client without the credential was served: $(oneline "${out}")"
               case "$(printf '%s' "${out}" | tr 'A-Z' 'a-z')" in
                 *"authorization violation"*) ;;
                 *) undo "a client without the credential was not refused by the server: $(oneline "${out}")" ;;
               esac
               {{- end }}
+              {{- if $product }}
               # A request to a stream subject is answered by JetStream with its acknowledgement: {"stream":"<name>","seq":<n>}.
               out="$(nats --server "${NATS_URL}" request "${subject}" "${body}" --raw 2>&1)" || undo "publish failed: $(oneline "${out}")"
               case "${out}" in
@@ -135,8 +174,14 @@ spec:
               out="$(nats --server "${NATS_URL}" consumer next "${stream}" reader --count 1 --raw 2>/tmp/error)" || undo "consumer next failed: $(oneline "$(cat /tmp/error)")"
               [ "${out}" = "${body}" ] || undo "the pull consumer returned '$(oneline "${out}")', not the message published"
               out="$(nats --server "${NATS_URL}" stream rm "${stream}" -f 2>&1)" || fail "stream rm ${stream} failed: $(oneline "${out}")"
-              echo "FUNCTION-TEST pass {{ .Chart.Name }} stream ${stream} on ${NATS_URL} acknowledged one message, a pull consumer read it back, and the stream was deleted{{ if $product }}; a client without the credential was refused{{ end }}"
-      {{- if $product }}
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} stream ${stream} on ${NATS_URL} acknowledged one message, a pull consumer read it back, and the stream was deleted{{ if $refuses }}; a client without the credential was refused{{ end }}"
+              {{- else }}
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} stream ${stream} on ${NATS_URL} stored one message, and its reader sent it back{{ if $refuses }}; a client without the credential was refused{{ end }}"
+              {{- end }}
+      {{- if $platform }}
+      volumes:
+        {{- include "openova.bus.volume" (dict "account" "function-test") | nindent 8 }}
+      {{- else }}
       volumes:
         - name: credential
           csi:

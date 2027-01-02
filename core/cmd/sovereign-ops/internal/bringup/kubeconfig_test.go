@@ -1,6 +1,7 @@
 package bringup
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,5 +36,23 @@ func TestPeersFindsTheKubeconfigByTheRegionKey(t *testing.T) {
 		if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		}
+	}
+}
+
+// A peer without a kubeconfig, or with one that is no kubeconfig, is named in
+// the error, and the other peers are reached.
+func TestPeersReachesTheOthers(t *testing.T) {
+	dir := t.TempDir()
+	kc := "contexts: [{name: c, context: {cluster: k, user: u}}]\ncurrent-context: c\nclusters: [{name: k, cluster: {server: 'https://peer.example.test:6443'}}]\nusers: [{name: u, user: {token: t1}}]\n"
+	for f, s := range map[string]string{"aws-a-rtz-prod.yaml": kc, "aws-b-rtz-prod.yaml": "no kubeconfig"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := Peers(dir, []string{"aws-a-rtz-prod", "aws-b-rtz-prod", "aws-c-rtz-prod"})
+	var missed Unreached
+	if !errors.As(err, &missed) || len(got) != 1 || got["aws-a-rtz-prod"] == nil || len(missed) != 2 ||
+		errors.Is(missed["aws-b-rtz-prod"], ErrNoKubeconfig) || !errors.Is(missed["aws-c-rtz-prod"], ErrNoKubeconfig) {
+		t.Errorf("%v, %v", got, err)
 	}
 }

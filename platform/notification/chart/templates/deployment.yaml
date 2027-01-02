@@ -69,6 +69,7 @@ spec:
               protocol: TCP
             {{- end }}
           env:
+            {{- include "openova.bus.env" (dict "account" "notification") | nindent 12 }}
             - name: NOTIFICATION_LISTEN_ADDR
               value: ":8080"
             - name: NOTIFICATION_MODE
@@ -137,6 +138,7 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
             - name: database
               mountPath: {{ .Values.cnpg.credentialsDir }}
               readOnly: true
@@ -172,6 +174,7 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- include "openova.bus.volume" (dict "account" "notification") | nindent 8 }}
         - name: database
           csi:
             driver: secrets-store.csi.k8s.io

@@ -70,6 +70,7 @@ type boot struct {
 
 	// docBody reads the document from a file or the standard input.
 	docBody func() ([]byte, error)
+	docSum  string // the sha256 of the document the call named
 }
 
 type step struct {
@@ -216,8 +217,15 @@ func (b *boot) apply(ctx context.Context, args ...string) error {
 	return err
 }
 
-// fetch gets a node artifact through the fetcher user data places.
+// fetch gets a node artifact through the fetcher user data places. fallback is
+// the upstream address the fetcher may take the file from while the Sovereign
+// consumes from the origin. A machine of an independent Sovereign hands it none:
+// its fetcher asks the own registry until that one answers.
 func (b *boot) fetch(ctx context.Context, name, tag, dest, fallback string) error {
+	if b.v.consumesOwn() {
+		_, err := b.r.Run(ctx, Cmd{Name: "sh", Args: []string{b.path(catalystDir + "/oci_fetch"), name, tag, b.path(dest)}})
+		return err
+	}
 	_, err := b.r.Run(ctx, Cmd{Name: "sh", Args: []string{b.path(catalystDir + "/oci_fetch"), name, tag, b.path(dest), fallback}})
 	return err
 }
@@ -372,6 +380,9 @@ func (b *boot) snapshotFolder() error {
 	return writeFile(p, slices.Insert(data, m[3], []byte(own)...), 0o600)
 }
 
+// ownK3s is where the k3s installer expects a k3s it does not download.
+const ownK3s = "/usr/local/bin/k3s"
+
 func (b *boot) k3s(ctx context.Context) error {
 	if err := b.snapshotFolder(); err != nil {
 		return err
@@ -416,7 +427,18 @@ func (b *boot) k3s(ctx context.Context) error {
 	// Ubuntu has none, and machine-prepare refuses an enforcing machine or makes
 	// it permissive by its owner's word. So the policy package is never needed.
 	env := []string{"INSTALL_K3S_VERSION=" + v("k3s_version"), "K3S_TOKEN=" + v("k3s_server_token"), "INSTALL_K3S_EXEC=" + exec, "INSTALL_K3S_SKIP_SELINUX_RPM=true"}
+	if b.v.consumesOwn() {
+		env = append(env, "INSTALL_K3S_SKIP_DOWNLOAD=true")
+	}
 	err := b.retry(ctx, 5, func(i int) time.Duration { return time.Duration(i*10) * time.Second }, func() error {
+		if b.v.consumesOwn() {
+			if err := b.fetch(ctx, "k3s", strings.ReplaceAll(v("k3s_version"), "+", "-"), ownK3s, ""); err != nil {
+				return err
+			}
+			if _, err := b.r.Run(ctx, Cmd{Name: "chmod", Args: []string{"0755", b.path(ownK3s)}}); err != nil {
+				return err
+			}
+		}
 		if err := b.fetch(ctx, "k3s-install", strings.ReplaceAll(v("k3s_version"), "+", "-"), catalystDir+"/k3s-install.sh", "https://get.k3s.io"); err != nil {
 			return err
 		}
@@ -534,13 +556,21 @@ func (b *boot) cilium(ctx context.Context) error {
 		return func() error { _, err := b.r.Run(ctx, c); return err }
 	}
 	try := func(f func() error) error { return b.retry(ctx, 5, every(10*time.Second), f) }
-	install := []string{"upgrade", "--install", "cilium", "cilium/cilium", "--version", "1.20.4", "-n", "kube-system", "-f", b.path(catalystDir + "/cilium-values.yaml")}
+	own := b.v.consumesOwn()
+	chart := []string{"cilium/cilium", "--version", "1.20.4"}
+	if own {
+		chart = []string{b.path(catalystDir + "/cilium.tgz")}
+	}
+	install := append(append([]string{"upgrade", "--install", "cilium"}, chart...), "-n", "kube-system", "-f", b.path(catalystDir+"/cilium-values.yaml"))
 	encryption, err := b.encryptionArgs(ctx)
 	if err != nil {
 		return b.fail(ctx, "cilium-bootstrap-FAILED", err)
 	}
 	install = append(install, encryption...)
 	err = try(func() error {
+		if own {
+			return b.ownHelm(ctx)
+		}
 		script, err := b.r.Run(ctx, Cmd{Name: "curl", Args: []string{"-sSL", "https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3"}, Capture: true})
 		if err != nil {
 			return err
@@ -548,11 +578,15 @@ func (b *boot) cilium(ctx context.Context) error {
 		_, err = b.r.Run(ctx, Cmd{Name: "bash", Stdin: script})
 		return err
 	})
-	for _, c := range []Cmd{
+	cmds := []Cmd{
 		{Name: "helm", Args: []string{"repo", "add", "cilium", "https://helm.cilium.io/"}, Env: env},
 		{Name: "helm", Args: install, Env: env},
 		{Name: "kubectl", Args: []string{"--kubeconfig=" + b.path(k3sKubeconfig), "-n", "kube-system", "rollout", "status", "ds/cilium", "--timeout=240s"}},
-	} {
+	}
+	if own {
+		cmds = cmds[1:]
+	}
+	for _, c := range cmds {
 		if err == nil {
 			err = try(run(c))
 		}
@@ -561,6 +595,53 @@ func (b *boot) cilium(ctx context.Context) error {
 		return b.fail(ctx, "cilium-bootstrap-FAILED", err)
 	}
 	return nil
+}
+
+// ownHelm takes Helm and the chart of the network agent from the Sovereign's
+// own registry.
+func (b *boot) ownHelm(ctx context.Context) error {
+	if err := b.fetch(ctx, "helm", "v3.18.4", catalystDir+"/helm.tgz", ""); err != nil {
+		return err
+	}
+	if _, err := b.r.Run(ctx, Cmd{Name: "tar", Args: []string{"-xzf", b.path(catalystDir + "/helm.tgz"), "-C", b.path("/usr/local/bin"), "--strip-components=1", "linux-amd64/helm"}}); err != nil {
+		return err
+	}
+	return b.fetch(ctx, "cilium-chart", "1.20.4", catalystDir+"/cilium.tgz", "")
+}
+
+// KitPullSecret is the login of the kit's source, flux-system/catalog, on a
+// machine of an independent Sovereign. The kit lies in a private project of the
+// own registry, and the pull Secret of every other consumer, ghcr-pull, is
+// rendered by the kit. This one serves that source alone and is copied nowhere;
+// the repository of the region names ghcr-pull in its place (package seedrepo).
+const KitPullSecret = "kit-pull"
+
+// ownPullSecret makes KitPullSecret from the login in the seed file, before
+// Flux reads the kit. The login goes through a file of this boot, never into an
+// argument.
+func (b *boot) ownPullSecret(ctx context.Context) error {
+	seed, err := os.ReadFile(b.path(catalystDir + "/" + seedName)) // #nosec G304 -- the seed file this boot placed
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(seed), "\n") {
+		v, ok := strings.CutPrefix(line, loginVariable+"=")
+		if !ok || v == "" {
+			continue
+		}
+		login, err := base64.StdEncoding.DecodeString(v)
+		if err != nil {
+			return fmt.Errorf("%s of %s is not base64", loginVariable, seedName)
+		}
+		file := b.path(filepath.Join(runDir, "kit-pull.json"))
+		err = writeFile(file, login, 0o600)
+		if err == nil {
+			err = b.apply(ctx, "-n", "flux-system", "create", "secret", "generic", KitPullSecret,
+				"--type=kubernetes.io/dockerconfigjson", "--from-file=.dockerconfigjson="+file)
+		}
+		return errors.Join(err, shred(file))
+	}
+	return fmt.Errorf("%s has no %s line", seedName, loginVariable)
 }
 
 // providerID runs the pack's provider-ID items; like today they are best effort.
@@ -618,6 +699,9 @@ func (b *boot) seed(ctx context.Context) error {
 	}
 	if err == nil {
 		err = b.apply(ctx, "-n", "flux-system", "create", "secret", "generic", "bootstrap-seed", "--from-env-file="+filepath.Join(dir, "bootstrap-seed.env"))
+	}
+	if err == nil && b.v.consumesOwn() {
+		err = b.ownPullSecret(ctx)
 	}
 	if err != nil {
 		return b.fail(ctx, "seed-apply-FAILED", err)

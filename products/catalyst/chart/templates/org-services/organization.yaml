@@ -98,6 +98,7 @@ spec:
       securityContext:
         fsGroup: 65534   # the init container reads the files of its second login
       volumes:
+        {{- include "openova.bus.volume" (dict "account" "organizations") | nindent 8 }}
         {{- include "catalyst.documentsLoginVolume" . | nindent 8 }}
         - name: billing-token
           projected:
@@ -188,6 +189,7 @@ spec:
           ports:
             - containerPort: 8083
           volumeMounts:
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
             - name: billing-token
               mountPath: /var/run/secrets/openova.io/billing
               readOnly: true
@@ -206,6 +208,7 @@ spec:
               readOnly: true
             {{- end }}
           env:
+            {{- include "openova.bus.env" (dict "account" "organizations") | nindent 12 }}
             - name: MONGODB_URI
               valueFrom:
                 configMapKeyRef:

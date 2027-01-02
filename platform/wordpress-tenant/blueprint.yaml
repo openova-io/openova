@@ -152,6 +152,13 @@ spec:
                 description: "From 10Gi to 250Gi for each copy, a whole number followed by Gi. It can grow later and never shrink."
                 default: 10Gi
                 pattern: ^(1[0-9]|[2-9][0-9]|1[0-9]{2}|2[0-4][0-9]|250)Gi$
+          passwordChange:
+            type: string
+            x-catalyst-ui-hint: hidden
+            default: ""
+            maxLength: 64
+            pattern: ^[A-Za-z0-9._:-]*$
+            description: "A new word, a date for example, changes the password of the website's database login once. Nobody is locked out. In a single region."
           topology:
             type: object
             x-catalyst-ui-hint: hidden
@@ -188,6 +195,22 @@ spec:
       applicationSuffix: -db
       default: wordpress-db
       regionNames: database.topology.clusterNames
+  # The bucket of this chart's own database: the write-ahead log archive and a daily backup, with a login that
+  # opens this bucket alone and that no workload of the Organization reads (docs/adr/0053, docs/adr/0083). The
+  # console orders it with every Application; a Sovereign without an object store runs the database without it.
+  requires:
+    - capability: object-storage
+      contract: v1
+      alias: backup
+      backupOf: wordpress-db
+      optional: true
+    # The key of the website's own media (docs/adr/0083): it opens this website's part of the bucket the regions
+    # copy, and nothing else. The chart mounts it from the secret store.
+    - capability: object-storage
+      contract: v1
+      alias: media
+      replicated: true
+      optional: true
   # ── ADR-0015 D6 — region-local volumes ───────────────────────────────
   # Every piece of FILE state this Blueprint keeps per region, and how it
   # survives a primary move. The D6 admission gate (catalyst-api

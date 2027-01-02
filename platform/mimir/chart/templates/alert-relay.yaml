@@ -79,6 +79,7 @@ spec:
               containerPort: 8080
               protocol: TCP
           env:
+            {{- include "openova.bus.env" (dict "account" "alert-relay") | nindent 12 }}
             - name: LISTEN_ADDR
               value: ":8080"
             - name: NATS_URL
@@ -107,3 +108,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          volumeMounts:
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
+      volumes:
+        {{- include "openova.bus.volume" (dict "account" "alert-relay") | nindent 8 }}

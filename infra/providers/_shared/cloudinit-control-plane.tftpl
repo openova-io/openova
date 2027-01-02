@@ -251,6 +251,9 @@ write_files:
   # GHCR_PULL_DOCKERCONFIGJSON: the pull account's name is the parent's
   # constant, read from the image's defaults; only its token, the part that
   # differs per installation, is in the values file (ghcr_pull_token).
+  # SOV-697: a region added after the hand-over. The login is the one the
+  # Sovereign made for its own registry; it stands under that host and under
+  # the name the platform's own images carry, as the registry's chart keeps it.
   - path: /var/lib/node-firstboot/bootstrap-seed.env
     permissions: '0600'
 %{ endif ~}
@@ -258,7 +261,7 @@ write_files:
       HARBOR_ROBOT_TOKEN=${base64encode(harbor_robot_token)}
       HANDOVER_JWT_PUBLIC_KEY=${base64encode(handover_jwt_public_key)}
 %{ if !(node_content_version != "" && parent_defaults_from_image) ~}
-      GHCR_PULL_DOCKERCONFIGJSON=${base64encode(jsonencode({ auths = { "ghcr.io" = { username = ghcr_pull_username, password = ghcr_pull_token, auth = ghcr_pull_auth_b64 } } }))}
+      GHCR_PULL_DOCKERCONFIGJSON=${base64encode(lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ? jsonencode({ auths = { for h in [lookup(variables, "LOCAL_REGISTRY_HOST", ""), "ghcr.io/openova-io/openova"] : h => { username = lookup(variables, "REGISTRY_PULL_USER", ""), password = ghcr_pull_token, auth = base64encode("${lookup(variables, "REGISTRY_PULL_USER", "")}:${ghcr_pull_token}") } } }) : jsonencode({ auths = { "ghcr.io" = { username = ghcr_pull_username, password = ghcr_pull_token, auth = ghcr_pull_auth_b64 } } }))}
 %{ endif ~}
       OBJECT_STORAGE_ENDPOINT=${base64encode(object_storage_endpoint)}
       OBJECT_STORAGE_REGION=${base64encode(object_storage_region)}
@@ -455,9 +458,26 @@ write_files:
   # gateway-api-experimental-install and flux-install (tag: the upstream
   # release). The script holds no comment line: the modules strip every line
   # that starts with "# " from the render.
+  # SOV-697: in a region added after the hand-over (SOVEREIGN_CONSUME is
+  # local) the script is another one. It asks the Sovereign's own registry
+  # (LOCAL_REGISTRY_HOST) with the login of registries.yaml, which it hands
+  # curl on the standard input, and nothing else: while that registry does
+  # not answer it waits, and it never takes another address. The calls below
+  # then name none, and ask for k3s itself, helm and cilium-chart as well.
+  # The image form below holds the same text.
   - path: /var/lib/catalyst/oci_fetch
     permissions: '0700'
     content: |
+%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ~}
+      #!/bin/sh
+      v() { sed -n "s/^$1=//p" "$(dirname "$0")/variables.env"; }
+      u=https://$(v LOCAL_REGISTRY_HOST)/v2/$(v REGISTRY_PATH_NODE_ARTIFACTS)/$1 o=$3.oci
+      g() { sed -n 's/.*"password":"\([^"]*\)","username":"\([^"]*\)".*/user = "\2:\1"/p' /etc/rancher/k3s/registries.yaml | curl -fsSLK- --connect-timeout 10 -m 600 "$@"; }
+      until d=$(g -H 'Accept: application/vnd.oci.image.manifest.v1+json' $u/manifests/$2 | jq -r '.layers[0].digest') && [ -n "$d" ] && g -o $o $u/blobs/$d && [ "sha256:$(sha256sum $o | cut -d' ' -f1)" = "$d" ] && mv $o $3; do
+        echo "oci_fetch: $1:$2: the own registry does not serve it yet, next try in 15s" >&2
+        sleep 15
+      done
+%{ else ~}
       #!/bin/sh
       NODE_ARTIFACT_FALLBACK=true
       v() { sed -n "s/^$1=//p" /var/lib/catalyst/variables.env; }
@@ -483,6 +503,7 @@ write_files:
         echo "oci_fetch: $1:$2 not at the origin ($s), fallback $NODE_ARTIFACT_FALLBACK: $4" >&2
         [ "$NODE_ARTIFACT_FALLBACK" = true ] && curl -fsSL --max-time 60 $4 -o $3
       fi
+%{ endif ~}
   # ── Flux bootstrap: the OCIRepository catalog + one root Kustomization ──
   # From here Flux owns the cluster. The postBuild.substitute map threads
   # every Sovereign-shape value into clusters/_template/bootstrap-kit/*.
@@ -525,6 +546,9 @@ write_files:
         insecure: true
 %{ endif ~}
 %{ endfor ~}
+%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ~}
+        secretRef: {name: kit-pull}
+%{ endif ~}
         ref:
           tag: "${variables["RELEASE_VERSION"] != "" ? variables["RELEASE_VERSION"] : "RELEASE_VERSION-is-empty"}"
         verify: {provider: cosign,secretRef: {name: release-signing-key}}
@@ -727,6 +751,12 @@ write_files:
             SOVEREIGN_HARBOR_PG_OWN_CLUSTER: "true"
             SOVEREIGN_HARBOR_PG_SECRET: "harbor-region-database-secret"
             SOVEREIGN_HARBOR_PG_HOST: "harbor-pg-rw.harbor.svc.cluster.local"
+%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ~}
+            # ADR-0086: added after the hand-over, so its registry begins empty.
+            SOVEREIGN_REGISTRY_FILL: "true"
+            RELEASE_SYNC_DNS_POLICY: "Default"
+            RELEASE_SYNC_SCHEDULE: "*/10 * * * *"
+%{ endif ~}
 %{ else ~}
             SOVEREIGN_HARBOR_PG_OWN_CLUSTER: "${enable_shared_pg == "true" ? "false" : "true"}"
 %{ endif ~}
@@ -986,7 +1016,9 @@ runcmd:
   # log-only strings (the two k3s echoes below + two log lines of the
   # image pre-pull, which SOV-149 removed) — exit codes 86/87 and every
   # sentinel file are unchanged.
+  # SOV-697: the log names the document this machine boots, never a value of it.
   - |
+    echo "first-boot document: release ${variables["RELEASE_VERSION"]}, consume ${lookup(variables, "SOVEREIGN_CONSUME", "")}, sha256 $(sha256sum </var/lib/cloud/instance/user-data.txt)"
     NODE_EXTERNAL_IP=$(${node_external_ip_cmd})
     [ "$NODE_EXTERNAL_IP" ] || { echo "[k3s] no external IP" >&2; exit 87; }
     NODE_IP=$(${node_ip_cmd})
@@ -1025,8 +1057,13 @@ runcmd:
 %{ if tonumber(split(".", k3s_version)[1]) >= 35 ~}
     G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
 %{ endif ~}
+%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ~}
+    sh oci_fetch k3s ${replace(k3s_version, "+", "-")} /usr/local/bin/k3s
+    chmod 755 /usr/local/bin/k3s
+    export INSTALL_K3S_SKIP_DOWNLOAD=true
+%{ endif ~}
     for i in 1 2 3 4 5; do
-      sh oci_fetch k3s-install ${replace(k3s_version, "+", "-")} k3s-install.sh https://get.k3s.io \
+      sh oci_fetch k3s-install ${replace(k3s_version, "+", "-")} k3s-install.sh%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" }%{ else } https://get.k3s.io%{ endif } \
      && INSTALL_K3S_VERSION=${k3s_version} K3S_TOKEN=${k3s_server_token} \
      INSTALL_K3S_EXEC="server --cluster-init --secrets-encryption --secrets-encryption-provider=secretbox --flannel-backend=none --disable-network-policy --disable-kube-proxy --disable=traefik --disable=servicelb --embedded-registry --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=${cluster_cidr} --service-cidr=${service_cidr} --node-ip=$NODE_IP --node-external-ip=$NODE_EXTERNAL_IP --advertise-address=$NODE_IP --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --tls-san=${sovereign_fqdn} --tls-san=$NODE_IP --tls-san=$NODE_EXTERNAL_IP --node-label catalyst.openova.io/role=control-plane --node-label openova.io/region=${region_canonical_label} --agent-token=${k3s_agent_token} ${k3s_extra_args} %{ if tonumber(split(".", k3s_version)[1]) >= 35 }--kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G %{ endif }--write-kubeconfig-mode=0600" \
      sh k3s-install.sh \
@@ -1116,7 +1153,7 @@ runcmd:
   # #5042: retried (a single-shot CDN miss killed the whole remaining runcmd).
   - |
     export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-    for i in 1 2 3 4 5; do sh oci_fetch gateway-api-experimental-install v1.6.1 gwapi.yaml https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.1/experimental-install.yaml && kubectl apply --server-side -f gwapi.yaml && break; [ "$i" = 5 ] && { ${fail_mark_cmd}gwapi-apply-FAILED||true; exit 95; }; sleep 15; done
+    for i in 1 2 3 4 5; do sh oci_fetch gateway-api-experimental-install v1.6.1 gwapi.yaml%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" }%{ else } https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.1/experimental-install.yaml%{ endif } && kubectl apply --server-side -f gwapi.yaml && break; [ "$i" = 5 ] && { ${fail_mark_cmd}gwapi-apply-FAILED||true; exit 95; }; sleep 15; done
     kubectl wait --for=condition=Established crd/tlsroutes.gateway.networking.k8s.io --timeout=60s
   # ── Cilium CNI: helm upgrade --install + retry/fail-fast (#4503) ───────
   # rt() retries each network step 5x/10s; `helm upgrade --install` is
@@ -1136,9 +1173,16 @@ runcmd:
   - |
     set -e
     rt(){ for i in 1 2 3 4 5;do "$@"&&return;sleep 10;done;return 1;}
+%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ~}
+    sh oci_fetch helm v3.18.4 helm.tgz
+    tar -xzf helm.tgz -C /usr/local/bin --strip-components=1 linux-amd64/helm
+    sh oci_fetch cilium-chart 1.20.4 cilium.tgz
+    rt helm upgrade --install cilium cilium.tgz -n kube-system -f /var/lib/catalyst/cilium-values.yaml
+%{ else ~}
     rt sh -c 'curl -sSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3|bash'
     rt helm repo add cilium https://helm.cilium.io/
     rt helm upgrade --install cilium cilium/cilium --version 1.20.4 -n kube-system -f /var/lib/catalyst/cilium-values.yaml
+%{ endif ~}
     rt kubectl -n kube-system rollout status ds/cilium --timeout=240s || { ${fail_mark_cmd}cilium-bootstrap-FAILED||true;exit 91;}
   # #4503 root cause: on
   # the IPv4-only kom4dc path a single transient failure of get-helm-3 /
@@ -1183,7 +1227,7 @@ runcmd:
     n=0
     until kubectl get crd helmreleases.helm.toolkit.fluxcd.io >/dev/null 2>&1; do
      n=$((n+1)); [ $n -gt 10 ] && { ${fail_mark_cmd}flux-install-FAILED||true; exit 93; }
-     sh oci_fetch flux-install v2.8.8 flux.yaml https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml && kubectl apply -f flux.yaml || true
+     sh oci_fetch flux-install v2.8.8 flux.yaml%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" }%{ else } https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml%{ endif } && kubectl apply -f flux.yaml || true
      sleep $((n*10))
     done
     kubectl -n flux-system delete netpol/allow-egress netpol/allow-scraping netpol/allow-webhooks deploy/source-watcher svc/source-watcher sa/source-watcher --ignore-not-found || true
@@ -1227,6 +1271,12 @@ runcmd:
   # when it is absent (platform/openbao/chart/templates/recovery-seed-bootstrap.yaml).
   - |
     kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -
+%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ~}
+  # SOV-697: the kit lies in a private project of the own registry, so its
+  # source needs a login before the kit renders ghcr-pull. kit-pull serves
+  # that source alone and is copied nowhere; the login goes through a pipe.
+    sed -n s/^GHCR_PULL_DOCKERCONFIGJSON=//p bootstrap-seed.env|base64 -d|kubectl -n flux-system create secret generic kit-pull --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin
+%{ endif ~}
     kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml
     (exit $?)
   # Hand the cluster to Flux. From here it pulls clusters/_template/ and
@@ -1285,6 +1335,16 @@ runcmd:
   - path: /var/lib/node-firstboot/oci_fetch
     permissions: '0700'
     content: |
+%{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ~}
+      #!/bin/sh
+      v() { sed -n "s/^$1=//p" "$(dirname "$0")/variables.env"; }
+      u=https://$(v LOCAL_REGISTRY_HOST)/v2/$(v REGISTRY_PATH_NODE_ARTIFACTS)/$1 o=$3.oci
+      g() { sed -n 's/.*"password":"\([^"]*\)","username":"\([^"]*\)".*/user = "\2:\1"/p' /etc/rancher/k3s/registries.yaml | curl -fsSLK- --connect-timeout 10 -m 600 "$@"; }
+      until d=$(g -H 'Accept: application/vnd.oci.image.manifest.v1+json' $u/manifests/$2 | jq -r '.layers[0].digest') && [ -n "$d" ] && g -o $o $u/blobs/$d && [ "sha256:$(sha256sum $o | cut -d' ' -f1)" = "$d" ] && mv $o $3; do
+        echo "oci_fetch: $1:$2: the own registry does not serve it yet, next try in 15s" >&2
+        sleep 15
+      done
+%{ else ~}
       #!/bin/sh
       NODE_ARTIFACT_FALLBACK=true
       v() { sed -n "s/^$1=//p" "$(dirname "$0")/variables.env"; }
@@ -1310,6 +1370,7 @@ runcmd:
         echo "oci_fetch: $1:$2 not at the origin ($s), fallback $NODE_ARTIFACT_FALLBACK: $4" >&2
         [ "$NODE_ARTIFACT_FALLBACK" = true ] && curl -fsSL --max-time 60 $4 -o $3
       fi
+%{ endif ~}
   # The values of this installation the program reads, keyed by the name of
   # the template input, at the path the program reads. The variables are
   # values: the program writes variables.env from them, without a key that
@@ -1408,7 +1469,7 @@ runcmd:
         }, k, null) == v) },
         wildcard_cert_issuer              = wildcard_cert_issuer,
         }, { for k, v in { ghcr_pull_token = ghcr_pull_token } : k => v if parent_defaults_from_image },
-        { for k, v in firstboot_sources : k => v if !(parent_defaults_from_image && k == "registry_pull_user") }))}
+        { for k, v in firstboot_sources : k => v if !(k == "registry_pull_user" && (parent_defaults_from_image || lookup(variables, "REGISTRY_PULL_USER", "") != "")) }))}
 runcmd:
   - [sovereign-ops, firstboot, run, --want=${node_content_version}]
 %{ endif ~}

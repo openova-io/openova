@@ -372,9 +372,11 @@ spec:
                 path: /metadata/annotations/bp-keycloak.openova.io~1database
                 value: own-cluster-${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}
           # SEC-292 — with the shared database (own-cluster-false), Keycloak
-          # logs in as its static role keycloak_app and reads the password as
-          # file db-password of SecretProviderClass keycloak-admin (ConfigMap
-          # keycloak-admin-file sets KC_DB_USERNAME and KC_DB_PASSWORD_FILE).
+          # logs in as its static role keycloak_app (or that role's second
+          # login, SOV-664) and reads user name and password as files
+          # db-username and db-password of SecretProviderClass keycloak-admin
+          # (ConfigMap keycloak-admin-file: KC_DB_USERNAME_FILE and
+          # KC_DB_PASSWORD_FILE).
           # The owner's hub Secret keycloak-database-secret, the source the
           # first patch leaves in the projected volume, becomes optional:
           # slot 16c's bp-postgres-shared-retire takes it away once the pods

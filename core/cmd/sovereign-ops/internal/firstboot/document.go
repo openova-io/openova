@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -273,6 +274,7 @@ func (b *boot) placeDocument(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	b.docSum = shaOf(body)
 	files, want, err := parseDocument(body)
 	if err != nil {
 		return "", err
@@ -287,6 +289,32 @@ func (b *boot) placeDocument(ctx context.Context) (string, error) {
 	}
 	b.logf("first-boot document: %d files placed", len(files))
 	return want, nil
+}
+
+// documentSum is the sha256 of what this machine boots from: the document the
+// call named, else the values file user data wrote. It tells two documents
+// apart and says nothing of what they hold.
+func (b *boot) documentSum(d *stageDir) string {
+	if b.docSum != "" {
+		return b.docSum
+	}
+	var data []byte
+	err := fs.ErrNotExist
+	if d != nil {
+		data, err = d.read("values.json")
+	}
+	if err != nil {
+		data, err = os.ReadFile(b.values) // #nosec G304 -- the values file the run has just read
+	}
+	if err != nil {
+		return "unknown"
+	}
+	return shaOf(data)
+}
+
+func shaOf(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // readDocument reads the document from file, or from in when file is "-": a

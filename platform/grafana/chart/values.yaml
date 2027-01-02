@@ -380,11 +380,13 @@ sso:
 # Grafana logs in to database `name` of instance `instance` (namespace
 # `namespace`) as `role`, the static role of OpenBao's database engine that
 # bp-postgres declares for this namespace and serviceAccount (kit slot 16c,
-# databaseCredentials.static). The password is the file db-password that the
-# Secrets Store CSI driver mounts from this region's store (the copy of the
-# role, SecretProviderClass grafana-sso); ConfigMap grafana-database-settings
-# points Grafana at it with $__file{}. serviceAccount is the account of the
-# grafana pods (the upstream chart's, named after the release). topology:
+# databaseCredentials.static), or as that role's second login while the two
+# take turns (SOV-664). User name and password are the files db-username and
+# db-password that the Secrets Store CSI driver mounts from this region's store
+# (the copy of the role, SecretProviderClass grafana-sso); ConfigMap
+# grafana-database-settings points Grafana at them with $__file{}.
+# serviceAccount is the account of the grafana pods (the upstream chart's,
+# named after the release). topology:
 # the host is <instance>-mesh-rw, the write alias of the cluster mesh, when
 # crossRegion is not false or both regions are set, else <instance>-rw (the
 # rule bp-postgres gives its consumers, templates/role-secrets.yaml).

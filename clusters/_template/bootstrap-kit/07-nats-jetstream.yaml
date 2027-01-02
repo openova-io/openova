@@ -1,4 +1,4 @@
-# bp-nats-jetstream — Catalyst bootstrap-kit Blueprint. Catalyst's control-plane event spine. Per-Org Account isolation. KV bucket per Environment.
+# bp-nats-jetstream — Catalyst bootstrap-kit Blueprint. Catalyst's control-plane event spine. One account per service, with the subjects the register gives it (SEC-664).
 #
 # Wrapper chart: platform/nats-jetstream/chart/
 # Catalyst-curated values: platform/nats-jetstream/chart/values.yaml
@@ -40,7 +40,7 @@ spec:
   test:
     enable: true
     ignoreFailures: true
-    # The function test waits for the stream add itself until 60 seconds before
+    # The function test waits for its stream and reader until 60 seconds before
     # its bound T, the install timeout below, stated once as
     # values.functionTest.timeoutSeconds (docs/RUNBOOKS.md section 4.5).
     timeout: 15m
@@ -67,6 +67,15 @@ spec:
   # left bare, `dependsOn: null` is rejected by the HelmRelease CRD.)
   dependsOn:
     - name: storage-ready
+    # The passwords of the accounts (SEC-664): a Job of the release writes them
+    # into OpenBao, the driver mounts them into the servers, and the stream
+    # controller's is an ExternalSecret.
+    - name: bp-openbao
+      namespace: flux-system
+    - name: bp-secrets-store-csi
+      namespace: flux-system
+    - name: bp-external-secrets-stores
+      namespace: flux-system
   chart:
     spec:
       chart: bp-nats-jetstream
@@ -101,6 +110,8 @@ spec:
     remediation:
       retries: 3
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
     # The defaults are the chart's own values: three servers. A pack whose region

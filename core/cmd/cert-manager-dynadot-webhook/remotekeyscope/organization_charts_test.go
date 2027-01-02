@@ -115,6 +115,7 @@ var notInOrganization = map[string]map[string]string{
 	},
 	"bp-nats-jetstream": {
 		"templates/product-credential.yaml": "a mounted credential of one region: a Job and a mount; the chart refuses any other delivery",
+		"templates/bus-accounts.yaml":       "the accounts of the platform's own bus; an Organization's release has platformInstance: false, and the Blueprint's configSchema refuses true (TestPlatformBusAdmitted judges it)",
 	},
 }
 
@@ -181,7 +182,13 @@ func organizationCharts(t *testing.T) (dirs map[string]string, templates map[str
 // returns its ExternalSecrets and PushSecrets, by the template they come from.
 func renderInOrganization(t *testing.T, chart string, values []string) map[string][]*unstructured.Unstructured {
 	t.Helper()
-	args := []string{"template", "blog", chart, "--namespace", organization}
+	return renderStoreObjects(t, "blog", chart, organization, values)
+}
+
+// renderStoreObjects does so for a release in any namespace.
+func renderStoreObjects(t *testing.T, name, chart, namespace string, values []string) map[string][]*unstructured.Unstructured {
+	t.Helper()
+	args := []string{"template", name, chart, "--namespace", namespace}
 	for _, api := range []string{"external-secrets.io/v1", "external-secrets.io/v1alpha1", "postgresql.cnpg.io/v1", "cilium.io/v2", "cert-manager.io/v1"} {
 		args = append(args, "--api-versions", api)
 	}
@@ -212,7 +219,7 @@ func renderInOrganization(t *testing.T, chart string, values []string) map[strin
 			continue
 		}
 		if obj.GetNamespace() == "" {
-			obj.SetNamespace(organization)
+			obj.SetNamespace(namespace)
 		}
 		objs[source] = append(objs[source], obj)
 	}
@@ -266,6 +273,41 @@ func TestOrganizationChartsAdmitted(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPlatformBusAdmitted evaluates what bp-nats-jetstream renders as the
+// platform's own bus, in the namespace of its kit slot: the login of the
+// JetStream controller (SEC-664). Under another namespace's prefix the same
+// object is refused, so the admission is the rule's.
+func TestPlatformBusAdmitted(t *testing.T) {
+	const from = "templates/bus-accounts.yaml"
+	pol, _ := renderDefault(t)
+	dir := repoRoot + "/platform/nats-jetstream/chart"
+	if out, err := exec.Command("sh", helmDep, "build", dir).CombinedOutput(); err != nil { // #nosec G204 -- a chart of this repository
+		t.Fatalf("sh %s build %s: %v\n%s", helmDep, dir, err, out)
+	}
+	objs := renderStoreObjects(t, "nats-jetstream", dir, "nats-system", nil)
+	if len(objs[from]) == 0 {
+		t.Fatalf("the platform's bus renders no ExternalSecret or PushSecret of %s; it renders %v", from, objs)
+	}
+	var cases, foreign []evalCase
+	for source, list := range objs {
+		for _, o := range list {
+			name := source + ": " + o.GetKind() + " " + o.GetName()
+			cases = append(cases, evalCase{name + " is admitted", o, true})
+			moved := o.DeepCopy()
+			moved.SetNamespace("catalyst")
+			if data, _, _ := unstructured.NestedSlice(o.Object, "spec", "data"); len(data) > 0 {
+				foreign = append(foreign, evalCase{name + " in another namespace is refused", moved, false})
+			}
+		}
+	}
+	if len(foreign) == 0 {
+		t.Fatal("no object of the platform's bus names a key: the rule judges nothing of it")
+	}
+	for _, strict := range []bool{false, true} {
+		check(t, compile(pol, strict), append(cases, foreign...), pol.Spec.Validations[0].Message)
 	}
 }
 

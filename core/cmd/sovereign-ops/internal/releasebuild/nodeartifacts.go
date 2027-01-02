@@ -22,28 +22,41 @@ import (
 // are read from it, so a new version changes there alone.
 const nodeContentManifest = "infra/node-content/manifest.yaml"
 
-// nodeFiles are the install files a first boot asks the origin registry for
-// (oci_fetch of the cloud-init templates and of the package firstboot): the
-// name of the input in nodeContentManifest and the name the first boot asks
-// for. The tag is the version in the input's address (nodeFileTag).
+// nodeFiles are the files a first boot asks a registry for (oci_fetch of the
+// cloud-init templates and of the package firstboot): the name of the input in
+// nodeContentManifest and the name the first boot asks for. The tag is the
+// version in the input's address (nodeFileTag). A first boot that consumes the
+// origin asks for the three install files. One of an independent Sovereign asks
+// the own registry for all six, so that it needs no address on the internet.
 var nodeFiles = []struct{ input, name string }{
+	{"cilium-chart", "cilium-chart"},
 	{"flux-install", "flux-install"},
 	{"gateway-api-crds", "gateway-api-experimental-install"},
+	{"helm", "helm"},
+	{"k3s", "k3s"},
 	{"k3s-install-script", "k3s-install"},
 }
 
 // nodeFile is one install file as the release publishes it.
 type nodeFile struct{ name, tag, url, sha256 string }
 
-var versionRe = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+|\+[0-9A-Za-z.]+)?$`)
+var (
+	versionRe = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+|\+[0-9A-Za-z.]+)?$`)
+	// archiveRe finds the version in the name of an archive.
+	archiveRe = regexp.MustCompile(`/[a-z]+-(v?[0-9]+\.[0-9]+\.[0-9]+)(-linux-amd64\.tar\.gz|\.tgz)$`)
+)
 
 // nodeFileTag is the version of an upstream address as a tag: its path element
-// that is a version, with - for the + a tag cannot hold.
+// that is a version, with - for the + a tag cannot hold, else the version in
+// the name of the archive it ends with.
 func nodeFileTag(url string) string {
 	for _, p := range strings.Split(url, "/") {
 		if p = strings.ReplaceAll(p, "%2B", "+"); versionRe.MatchString(p) {
 			return strings.ReplaceAll(p, "+", "-")
 		}
+	}
+	if m := archiveRe.FindStringSubmatch(url); m != nil {
+		return m[1]
 	}
 	return ""
 }
@@ -103,8 +116,9 @@ func nodeArtifacts(ctx context.Context, d deps, tree string, v map[string]string
 	return out, nil
 }
 
-// maxDownload is more than any install file holds.
-const maxDownload = 64 << 20
+// maxDownload is more than any file of a first boot holds; the largest, the
+// k3s program, has about 75 MiB.
+var maxDownload int64 = 256 << 20
 
 // Download reads the file at url, asked again as a registry is
 // (imageorigin.Asker.Do).
@@ -117,10 +131,13 @@ func (rs *resolver) Download(ctx context.Context, url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxDownload))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxDownload+1))
 	err = errors.Join(err, resp.Body.Close())
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s answered %s", url, resp.Status)
+	}
+	if int64(len(b)) > maxDownload {
+		return nil, fmt.Errorf("%s is larger than %d bytes", url, maxDownload)
 	}
 	return b, err
 }

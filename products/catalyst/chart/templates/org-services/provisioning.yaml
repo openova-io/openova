@@ -160,6 +160,7 @@ spec:
       # Organization (/api/v1/internal/organizations). It is made for that
       # route alone (the audience); the kubelet renews it.
       volumes:
+        {{- include "openova.bus.volume" (dict "account" "provisioning") | nindent 8 }}
         - name: catalyst-api-token
           projected:
             sources:
@@ -176,6 +177,7 @@ spec:
           ports:
             - containerPort: 8084
           env:
+            {{- include "openova.bus.env" (dict "account" "provisioning") | nindent 12 }}
             - name: MONGODB_URI
               valueFrom:
                 configMapKeyRef:
@@ -244,6 +246,7 @@ spec:
             - name: CATALYST_API_TOKEN_FILE
               value: /var/run/secrets/catalyst-api/token
           volumeMounts:
+            {{- include "openova.bus.volumeMount" . | nindent 12 }}
             - name: catalyst-api-token
               mountPath: /var/run/secrets/catalyst-api
               readOnly: true

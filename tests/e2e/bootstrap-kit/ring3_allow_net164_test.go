@@ -171,6 +171,8 @@ var n164Edges = []n164Edge{
 	// Continuum reads there whether the pair's other member streams (CTL-828).
 	{from: "catalyst-system/app.kubernetes.io/name=continuum-controller", to: "cnpg/cnpg.io/podRole=instance", port: 9187},
 	{from: "catalyst-system/app.kubernetes.io/name=continuum-controller", to: "org/cnpg.io/podRole=instance", port: 9187},
+	// The state of the archive of an Organization's database (SOV-689).
+	{from: "opentelemetry", to: "org/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "cnpg", port: 8000},
 	{from: "cnpg", to: "entity:kube-apiserver", port: 443},
 	{from: "cnpg", to: "entity:kube-apiserver", port: 6443},
@@ -281,6 +283,11 @@ var n164Edges = []n164Edge{
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8202},
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8202, peer: true},
+	// The watch of the clouds reads the keys in this region's OpenBao and the
+	// states at the S3 gateway, where that is the store.
+	{from: "catalyst/app.kubernetes.io/name=cloud-watch", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
+	{from: "catalyst/app.kubernetes.io/name=cloud-watch", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8202},
+	{from: "catalyst/app.kubernetes.io/name=cloud-watch", to: "seaweedfs", port: 8333},
 	// catalyst-system: callers in, the control plane's dials out.
 	{from: "entity:ingress", to: "catalyst-system", port: 8080},
 	{from: "entity:host", to: "catalyst-system", port: 8080},
@@ -443,6 +450,8 @@ var n164Unconfigured = []n164Edge{
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "seaweedfs", port: 8888},
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
+	// The watch of the clouds reads the store of this region alone.
+	{from: "catalyst/app.kubernetes.io/name=cloud-watch", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao", port: 8200, peer: true},
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8201, peer: true},
 	{from: "org-services", to: "keycloak", port: 8080},
@@ -912,7 +921,14 @@ func n164RenderGuacamole(root, helmBin string, values map[string]any) ([]n164Pol
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	chart := filepath.Join(dir, "chart")
+	// The chart's file:// dependency is resolved from its own folder, so the copy holds both.
+	chart := filepath.Join(dir, "platform", "guacamole", "chart")
+	if err := os.CopyFS(filepath.Join(dir, "platform", "secrets-lib"), os.DirFS(filepath.Join(root, "platform", "secrets-lib"))); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(chart), 0o750); err != nil {
+		return nil, err
+	}
 	if out, err := exec.Command("cp", "-r", filepath.Join(root, "platform", "guacamole", "chart"), chart).CombinedOutput(); err != nil { //nolint:gosec // the chart of the repository into the test's folder
 		return nil, fmt.Errorf("copy the chart: %v %s", err, out)
 	}
@@ -1750,10 +1766,10 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	// The collector's rule on 4317 admits the traces of the agent runtimes of the
 	// Organizations (AIP-280). Keycloak's egress rule on 8081 reaches the
 	// authorization listener of the open-banking product (NET-171), its pods
-	// alone. The continuum controller reads the metrics of the database instances
-	// of the Organizations on 9187 (ADR-0054).
-	if want := []string{"catalyst-system egress 9187/TCP org,corporate local pods cnpg.io/podRole=instance", "catalyst-system ingress 8080/TCP org,corporate both", "keycloak egress 8081/TCP org,corporate both pods fingate.openova.io/listener=authz", "keycloak ingress 8080/TCP org,corporate both", "opentelemetry ingress 4317/TCP org,corporate local", "seaweedfs ingress 8333/TCP org,corporate local"}; !slices.Equal(orgRules, want) {
-		t.Errorf("the rules of the whole render that name the Organizations are %q; want %q (an ingress rule each, Keycloak's egress rule to the authorization listener and Continuum's to the database instances' metrics, of the tiers org and corporate; those of the ring of either region)", orgRules, want)
+	// alone. The continuum controller and the collector read the metrics of the
+	// database instances of the Organizations on 9187 (ADR-0054, ADR-0083).
+	if want := []string{"catalyst-system egress 9187/TCP org,corporate local pods cnpg.io/podRole=instance", "catalyst-system ingress 8080/TCP org,corporate both", "keycloak egress 8081/TCP org,corporate both pods fingate.openova.io/listener=authz", "keycloak ingress 8080/TCP org,corporate both", "opentelemetry egress 9187/TCP org,corporate local pods cnpg.io/podRole=instance", "opentelemetry ingress 4317/TCP org,corporate local", "seaweedfs ingress 8333/TCP org,corporate local"}; !slices.Equal(orgRules, want) {
+		t.Errorf("the rules of the whole render that name the Organizations are %q; want %q (an ingress rule each, Keycloak's egress rule to the authorization listener and those of Continuum and of the collector to the database instances' metrics, of the tiers org and corporate; those of the ring of either region)", orgRules, want)
 	}
 
 	// 5. The cloud's API ranges: one rule, catalyst-system's, on 443 alone.

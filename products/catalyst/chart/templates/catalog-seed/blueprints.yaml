@@ -689,6 +689,14 @@ spec:
     type: object
     description: The settings the platform's own kit gives this component. Its chart holds the rest.
     properties:
+      openova:
+        type: object
+        properties:
+          secrets:
+            type: object
+            properties:
+              dbPasswordChange:
+                type: string
       catalog:
         type: object
         properties:
@@ -2038,6 +2046,14 @@ spec:
   configSchema:
     type: object
     properties:
+      openova:
+        type: object
+        properties:
+          secrets:
+            type: object
+            properties:
+              dbPasswordChange:
+                type: string
       global:
         type: object
         properties:
@@ -2886,7 +2902,13 @@ spec:
             B: singleton
   configSchema:
     type: object
-    description: This Blueprint offers no setting. Its chart and the platform hold them all.
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -5875,6 +5897,11 @@ spec:
     type: object
     description: The settings the platform's own kit gives this component. Its chart holds the rest.
     properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
       alertRelay:
         type: object
         properties:
@@ -6263,6 +6290,14 @@ spec:
     type: object
     description: The settings the platform's own kit gives this component. Its chart holds the rest.
     properties:
+      openova:
+        type: object
+        properties:
+          secrets:
+            type: object
+            properties:
+              dbPasswordChange:
+                type: string
       onlyWhenUsed:
         type: boolean
       mailMode:
@@ -6857,6 +6892,14 @@ spec:
     type: object
     description: The settings the platform's own kit gives this component. Its chart holds the rest.
     properties:
+      openova:
+        type: object
+        properties:
+          secrets:
+            type: object
+            properties:
+              dbPasswordChange:
+                type: string
       cnpg:
         type: object
         properties:
@@ -8933,6 +8976,12 @@ spec:
     url: oci://ghcr.io/openova-io
     chart: bp-temporal
     version: 1.1.5
+  requires:
+  - capability: object-storage
+    contract: v1
+    alias: backup
+    backupOf: bp-temporal-pg
+    optional: true
   topology:
     supported: [singleton]
     defaults:
@@ -10054,6 +10103,13 @@ spec:
                 description: From 10Gi to 250Gi for each copy, a whole number followed by Gi. It can grow later and never shrink.
                 default: 10Gi
                 pattern: ^(1[0-9]|[2-9][0-9]|1[0-9]{2}|2[0-4][0-9]|250)Gi$
+          passwordChange:
+            type: string
+            x-catalyst-ui-hint: hidden
+            default: ""
+            maxLength: 64
+            pattern: ^[A-Za-z0-9._:-]*$
+            description: A new word, a date for example, changes the password of the website's database login once. Nobody is locked out. In a single region.
           topology:
             type: object
             x-catalyst-ui-hint: hidden
@@ -10081,6 +10137,17 @@ spec:
     url: oci://ghcr.io/openova-io
     chart: bp-wordpress-tenant
     version: 0.6.22
+  requires:
+  - capability: object-storage
+    contract: v1
+    alias: backup
+    backupOf: wordpress-db
+    optional: true
+  - capability: object-storage
+    contract: v1
+    alias: media
+    replicated: true
+    optional: true
   regionLocalVolumes:
   - name: wp-content
     template: chart/templates/pvc.yaml

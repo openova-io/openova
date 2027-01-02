@@ -259,7 +259,9 @@ version: 0.1.105
 # add-ons, is a payment of its own beside the first one; each is credited once
 # on the statement of its month. Migration: where a payment came from. No chart
 # template changed.
-appVersion: 0.2.0
+# 0.2.1 (SEC-664): the service signs in to the message bus with its own account,
+# whose password is a mounted file. No migration.
+appVersion: 0.2.1
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

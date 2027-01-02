@@ -135,6 +135,7 @@ func TestEveryReaderOfTheProviderMirrorReadsTheListsPath(t *testing.T) {
 				readers := map[string]string{
 					"the provider pod":        cliConfigOf(t, kitDocs(t, "infrastructure/providers/base/opentofu-cli-config.yaml", vars), "opentofu-cli-config"),
 					"the credential rotation": cliConfigOf(t, kitDocs(t, "infrastructure/base/credential-rotation.yaml", vars), "credential-rotation-tofu-cli"),
+					"the watch of the clouds": cliConfigOf(t, kitDocs(t, "infrastructure/base/cloud-watch.yaml", vars), "cloud-watch-tofu-cli"),
 				}
 				if host != tofuOriginHost { // the step runs once the Sovereign has its own registry
 					readers["the step ownership-pivot"] = cliConfigOf(t, cutoverRender(t, helm, chart, vars), "cutover-step-03x-ownership-pivot")

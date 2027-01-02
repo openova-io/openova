@@ -15,6 +15,18 @@ const IMAGE = 'harbor.openova.io/proxy-dockerhub/library/alpine:3.20'
 const OWN = 'refused: the recording is of your own session; no person replays their own'
 const NATS = 'nats://nats-jetstream.nats-system.svc.cluster.local:4222'
 const REPLAYED = 'catalyst.access.recording_replayed.v1'
+const READER = 'gate-recording-replayed' // the durable consumer that contract C3 gives the account gate-check
+
+// Run in the toolbox of the bus, the one Pod that holds the password of the account gate-check. The consumer starts at
+// the newest replay event the stream holds; the last message it still gives is the newest. It goes five minutes after
+// its last use.
+const NEWEST = `NATS_PASSWORD="$(cat "$NATS_SIGNIN_FILE")" || exit 1
+export NATS_PASSWORD
+bus() { nats -s ${NATS} --timeout 3s --inbox-prefix "_INBOX_$NATS_USER" "$@"; }
+bus consumer add CATALYST_ORG ${READER} --filter ${REPLAYED} --deliver last --pull --ack none --inactive-threshold 5m --defaults >/dev/null || exit 1
+newest=
+while next="$(bus consumer next CATALYST_ORG ${READER} --raw)"; do newest="$next"; done
+printf '%s' "$newest"`
 
 /** What the reader in the watcher's page saw of the typescript stream: its text, and when each marker first came. */
 interface Seen { text: string; at: Record<string, number>; end?: string }
@@ -123,10 +135,9 @@ test('ACC-G23 A session observed live: its subject and a non-reviewer are refuse
     // watcher, of this session.
     const last = async (): Promise<Replayed> => {
       const r = await regionKubectl(REGION, ['-n', 'nats-system', 'exec', 'deploy/nats-jetstream-box', '--',
-        'nats', '-s', NATS, 'stream', 'get', 'CATALYST_ORG', '--last-for', REPLAYED, '--json'], 60_000)
-      if (r.code !== 0) throw new Error(`nats stream get exited ${r.code}: ${r.stderr.trim()}`)
-      const stored = JSON.parse(r.stdout) as { data?: string }
-      return JSON.parse(Buffer.from(stored.data ?? '', 'base64').toString('utf8')) as Replayed
+        'sh', '-c', NEWEST], 60_000)
+      if (r.code !== 0 || r.stdout === '') throw new Error(`the bus gave no replay event (exit ${r.code}): ${r.stderr.trim()}`)
+      return JSON.parse(r.stdout) as Replayed
     }
     const event = await last()
     expect([event.type, event.data?.sessionUID, event.data?.session, event.data?.by?.toLowerCase(), event.data?.live], 'the last replay event')

@@ -64,14 +64,14 @@ func newPublisher(url string, wait bool) (*Publisher, error) {
 	if url == "" {
 		url = nats.DefaultURL
 	}
-	nc, err := nats.Connect(url,
+	nc, err := nats.Connect(url, append([]nats.Option{
 		nats.Name("catalyst-controllers-publisher"),
 		nats.RetryOnFailedConnect(wait),
 		nats.MaxReconnects(-1),
-		nats.ReconnectWait(2*time.Second),
-		nats.PingInterval(20*time.Second),
+		nats.ReconnectWait(2 * time.Second),
+		nats.PingInterval(20 * time.Second),
 		nats.MaxPingsOutstanding(3),
-	)
+	}, SignIn()...)...)
 	if err != nil {
 		return nil, fmt.Errorf("natsbus: publisher connect %s: %w", url, err)
 	}

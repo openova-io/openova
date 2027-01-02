@@ -1,7 +1,8 @@
 # The folder that slot 06c (clusters/_template/bootstrap-kit/
 # 06c-release-sync.yaml) applies on every region's own cluster: release-sync,
 # the CronJob that copies a new release into the local registry before it
-# moves the local tag (SOV-520), pack-push, the CronJob that fills the
+# moves the local tag (SOV-520), registry-filled, the mark it writes in a region
+# added after the hand-over once that registry is filled, pack-push, the CronJob that fills the
 # local repository openova/provider-pack in the writer region, and
 # old-test-pods, the CronJob that deletes the test Pods an older release left
 # behind. The image tag comes from the images entry of the Kustomization
@@ -15,6 +16,7 @@ kind: Kustomization
 resources:
   - rbac.yaml
   - secretproviderclass.yaml
+  - registry-filled.yaml
   - cronjob.yaml
   - old-test-pods.yaml
   - pack-push.yaml

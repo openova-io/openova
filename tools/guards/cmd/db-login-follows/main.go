@@ -14,6 +14,12 @@
 //	                secretproviderclass.reloader.stakater.com/reload;
 //	per connection  it reads the mounted file each time it opens a connection.
 //
+// And it takes the user name from the same mount: a change is carried out by
+// two logins that take turns (platform/secrets-lib, _db-rotator.tpl), so the
+// new password belongs to another user name. A consumer whose user name is
+// written down somewhere is locked out by the change, or keeps every change of
+// its database waiting (state reader-fixed-login).
+//
 // The table `consumers` below says which, and where the source shows it. The
 // guard finds the logins itself, in the source tree:
 //
@@ -25,7 +31,8 @@
 //	    openova.dbBinder with a static role), named chart:<folder>.
 //
 // A finding (exit 1) is: a login no row of the table answers for; a row whose
-// login is gone; a row whose evidence is not in the source. A line that is a
+// login is gone; a row whose evidence, of the password or of the user name, is
+// not in the source. A line that is a
 // comment is no evidence. A workload that gets the password from another one
 // and not from the file (the job service of Harbor asks the core once) is not
 // found by S1 or S2: its row stands beside the row of the workload it asks.
@@ -73,6 +80,8 @@ type consumer struct {
 	class    string   // rolls: the SecretProviderClass its annotation names
 	patched  string   // rolls by a post-render patch of a slot: the name the patch targets
 	reads    string   // per connection: the code that reads the file or names it
+	userFile string   // where the source shows that the user name is read from the mount
+	user     string   // the text that shows it
 }
 
 func (c consumer) how() string {
@@ -84,25 +93,35 @@ func (c consumer) how() string {
 
 var consumers = []consumer{
 	{workload: "Keycloak", logins: []string{"slot:keycloak/keycloak/keycloak", "chart:platform/keycloak"},
-		file: kitDir + "/09-keycloak.yaml", class: "keycloak-admin"},
+		file: kitDir + "/09-keycloak.yaml", class: "keycloak-admin",
+		userFile: "platform/keycloak/chart/templates/generated-secrets.yaml", user: "KC_DB_USERNAME_FILE: /var/run/secrets/openova/db-username"},
 	{workload: "Harbor core", logins: []string{"slot:harbor/harbor-core/registry", "chart:platform/harbor"},
-		file: kitDir + "/19-harbor.yaml", class: "harbor-core-db", patched: "harbor-core"},
-	// Reads the core's configuration, password included, once at its start.
+		file: kitDir + "/19-harbor.yaml", class: "harbor-core-db", patched: "harbor-core",
+		userFile: kitDir + "/19-harbor.yaml", user: "POSTGRESQL_USERNAME=db-username"},
+	// Takes user name and password from the core, once at its start, and does not
+	// start while the core answers with another name than the mounted one.
 	{workload: "Harbor job service", logins: []string{"slot:harbor/harbor-core/registry"},
-		file: kitDir + "/19-harbor.yaml", class: "harbor-core-db", patched: "harbor-jobservice"},
+		file: kitDir + "/19-harbor.yaml", class: "harbor-core-db", patched: "harbor-jobservice",
+		userFile: kitDir + "/19-harbor.yaml", user: `login="$(cat /var/run/secrets/openova/db-username)"`},
 	{workload: "Grafana", logins: []string{"slot:grafana/grafana/grafana", "chart:platform/grafana"},
-		file: "platform/grafana/chart/values.yaml", class: "grafana-sso"},
+		file: "platform/grafana/chart/values.yaml", class: "grafana-sso",
+		userFile: "platform/grafana/chart/templates/database-static.yaml", user: `GF_DATABASE_USER: "$__file{/var/run/secrets/openova/db-username}"`},
 	{workload: "PowerDNS-Admin", logins: []string{"slot:powerdns-admin/powerdns-admin/pda", "chart:platform/powerdns-admin"},
-		file: "platform/powerdns-admin/chart/templates/deployment.yaml", class: "powerdns-admin"},
+		file: "platform/powerdns-admin/chart/templates/deployment.yaml", class: "powerdns-admin",
+		userFile: "platform/powerdns-admin/chart/templates/deployment.yaml", user: `"PDA_DB_USER" "db-username"`},
 	{workload: "Organization service", logins: []string{"slot:org-services/organizations/org_organizations", "chart:products/catalyst"},
-		file: "products/catalyst/chart/templates/org-services/organization.yaml", class: "organizations-db"},
+		file: "products/catalyst/chart/templates/org-services/organization.yaml", class: "organizations-db",
+		userFile: "core/services/tenant/store/store_in_use.go", user: `[]string{"username", "password"}`},
 	// wp-config.php of the image reads the file at each request.
 	{workload: "WordPress", logins: []string{"chart:platform/wordpress-tenant"},
-		file: "platform/wordpress-tenant/chart/templates/generated-secrets.yaml", reads: "WORDPRESS_DB_PASSWORD_FILE:"},
+		file: "platform/wordpress-tenant/chart/templates/generated-secrets.yaml", reads: "WORDPRESS_DB_PASSWORD_FILE:",
+		userFile: "platform/wordpress-tenant/chart/templates/generated-secrets.yaml", user: "WORDPRESS_DB_USER_FILE: /var/run/secrets/openova/db-username"},
 	{workload: "operations records", logins: []string{"chart:products/ops-records"},
-		file: "products/ops-records/internal/store/postgres.go", reads: "pc.BeforeConnect = func("},
+		file: "products/ops-records/internal/store/postgres.go", reads: "pc.BeforeConnect = func(",
+		userFile: "products/ops-records/cmd/ops-records/main.go", user: `[]string{"username", "password"}`},
 	{workload: "notification", logins: []string{"chart:platform/notification"},
-		file: "core/services/notification/cmd/notices/database.go", reads: "os.ReadFile(filepath.Clean(filepath.Join(d.CredentialsDir, name)))"},
+		file: "core/services/notification/cmd/notices/database.go", reads: "os.ReadFile(filepath.Clean(filepath.Join(d.CredentialsDir, name)))",
+		userFile: "core/services/notification/cmd/notices/database.go", user: `"username": ""`},
 }
 
 // carriers hold the mechanism itself and log in to nothing: the library, and
@@ -291,6 +310,35 @@ func (c consumer) shown(root string) (string, error) {
 	return fmt.Sprintf("%s does not hold %q, so nothing shows that a new connection reads the file", c.file, c.reads), nil
 }
 
+// userShown says whether the source shows that the user name comes from the
+// mount; the text is what is missing otherwise.
+func (c consumer) userShown(root string) (string, error) {
+	if c.user == "" {
+		return "its row does not say where", nil
+	}
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(c.userFile))) // #nosec G304 -- a path of the table
+	if errors.Is(err, fs.ErrNotExist) {
+		return c.userFile + " does not exist", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	lines := code(raw)
+	if c.patched != "" && c.userFile == c.file {
+		// The patch of another workload in the same file shows nothing for this one.
+		if !patchCarries(lines, c.patched, c.user) {
+			return fmt.Sprintf("no patch of %s in %s holds the line %q", c.patched, c.userFile, c.user), nil
+		}
+		return "", nil
+	}
+	for _, l := range lines {
+		if strings.Contains(l, c.user) {
+			return "", nil
+		}
+	}
+	return fmt.Sprintf("%s does not hold %q", c.userFile, c.user), nil
+}
+
 func judge(root string, table []consumer) (found map[string]string, findings []string, err error) {
 	if found, err = logins(root); err != nil {
 		return nil, nil, err
@@ -312,6 +360,12 @@ func judge(root string, table []consumer) (found map[string]string, findings []s
 		}
 		if missing != "" {
 			findings = append(findings, fmt.Sprintf("%s (%s) keeps the old password after a change: %s", c.workload, c.how(), missing))
+		}
+		if missing, err = c.userShown(root); err != nil {
+			return nil, nil, err
+		}
+		if missing != "" {
+			findings = append(findings, fmt.Sprintf("%s does not take the user name from the mounted file, so the other login of a change locks it out: %s", c.workload, missing))
 		}
 	}
 	for l, f := range found {
@@ -347,7 +401,7 @@ func runTable(args []string, table []consumer, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, "FAIL:", f)
 	}
 	if len(findings) > 0 {
-		_, _ = fmt.Fprintf(stdout, "db-login-follows: %d finding(s). A workload with a login of a static database role either reads the mounted file for each new connection or names its SecretProviderClass in the annotation %s; its row stands in tools/guards/cmd/db-login-follows/main.go.\n", len(findings), strings.TrimSuffix(annotation, ": "))
+		_, _ = fmt.Fprintf(stdout, "db-login-follows: %d finding(s). A workload with a login of a static database role either reads the mounted file for each new connection or names its SecretProviderClass in the annotation %s, and takes the user name from the same mount; its row stands in tools/guards/cmd/db-login-follows/main.go.\n", len(findings), strings.TrimSuffix(annotation, ": "))
 		return 1
 	}
 	_, _ = fmt.Fprintf(stdout, "PASS: %d logins of static database roles, %d workloads, each follows a new password by itself\n", len(found), len(table))

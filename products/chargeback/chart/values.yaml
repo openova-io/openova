@@ -377,8 +377,9 @@ nats:
   url: ""
   # Name of a Secret with the key nats.creds, a NATS credentials file,
   # mounted read-only at /var/run/secrets/nats and named by NATS_CREDS_FILE.
-  # Empty = no credentials: the Sovereign's bus admits its callers by
-  # network policy (platform/network-policies, allow/nats-system.yaml).
+  # Empty: on the Sovereign's bus (namespace nats-system) the engine signs in
+  # with its own account, whose password is mounted from the secret store
+  # (platform/secrets-lib, openova.bus.*); on any other bus, no credentials.
   credsSecret: ""
 
 # ── Sovereign compliance seams (bp-kyverno-policies) ─────────────────────

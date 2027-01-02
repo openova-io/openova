@@ -41,9 +41,17 @@ func TestTheReleaseListsTheImagesAControllerStarts(t *testing.T) {
 			if err := copyTree(filepath.Join(realTree, filepath.FromSlash(c.chart)), chart, "charts"); err != nil {
 				t.Fatal(err)
 			}
+			if c.release == "bp-machine-operations" || c.release == "bp-guacamole" {
+				// Both take their sign-in to the message bus from the
+				// repository's own library chart.
+				lib := filepath.Join(realTree, "platform", "secrets-lib", "chart")
+				if err := copyTree(lib, filepath.Join(chart, "charts", "secrets-lib"), "charts"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if c.release == "bp-guacamole" {
-				// Its dependency is a library chart of which it uses nothing: an
-				// empty stand-in, so the test downloads nothing.
+				// Its other dependency is a library chart of which it uses
+				// nothing: an empty stand-in, so the test downloads nothing.
 				common := filepath.Join(chart, "charts", "common")
 				if err := os.MkdirAll(common, 0o750); err != nil {
 					t.Fatal(err)

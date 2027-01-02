@@ -124,12 +124,16 @@ copyline() {  # $1 file: the plan lines of the birth Job that copy a Secret
   lines "$1" '[select(.kind == "ConfigMap" and .metadata.labels["secrets.openova.io/library"] == "secrets-lib" and (.data.plan | test("/etc/secrets-birth/")))] | .[].data.plan' /etc/secrets-birth/
 }
 d3() {  # $1 label $2 file $3 class $4 secret path $5 the birth Job's copy line, or empty for none
-  local s o c
+  local s o c w
   s="$(spc "$2" "$3")"
   o="$(obj "$2" "$3")"
   c="$(copyline "$2")"
+  w='[{"objectName":"db-password","secretPath":"'"$4"'","secretKey":"password"}'
+  # A static role has two logins (SOV-664): its user name is read beside its password.
+  case "$4" in db/static-creds/*) w="$w"',{"objectName":"db-username","secretPath":"'"$4"'","secretKey":"username"}' ;; esac
+  w="$w]"
   if [ "$s" = "openbao workload openbao false" ] \
-    && [ "$o" = '[{"objectName":"db-password","secretPath":"'"$4"'","secretKey":"password"}]' ] \
+    && [ "$o" = "$w" ] \
     && [ "$c" = "$5" ]; then
     pass "D3 $1: class $3 reads $4; the birth Job's copy: ${5:-none}"
   else
@@ -194,12 +198,14 @@ fi
 # D6 — the file variable and the Jobs' scripts.
 cm="$(q "$TMP/one.yaml" '[select(.kind == "Deployment")] | .[0].spec.template.spec.containers[] | select(.name == "wordpress") | [.envFrom[] | .configMapRef.name] | join(",")')"
 fv="$(q "$TMP/one.yaml" '[select(.kind == "ConfigMap" and .metadata.name == "wp-bp-wordpress-tenant-db-password-file")] | .[0].data | to_entries | .[] | .key + "=" + .value')"
+fva="$(q "$TMP/a.yaml" '[select(.kind == "ConfigMap" and .metadata.name == "blog-bp-wordpress-tenant-db-password-file")] | .[0].data | to_entries | .[] | .key + "=" + .value')"
 oc="$(q "$TMP/one.yaml" '[select(.kind == "Job" and .metadata.name == "wp-bp-wordpress-tenant-oidc-config")] | .[0].spec.template.spec.containers[0].command[2]' | grep -c -F 'WORDPRESS_DB_PASSWORD="$(cat /var/run/secrets/openova/db-password)"' || true)"
 au="$(q "$TMP/one.yaml" '[select(.kind == "Job" and .metadata.name == "wp-bp-wordpress-tenant-admin-user")] | .[0].spec.template.spec.containers[0].command[2]' | grep -c -F "file_get_contents('/var/run/secrets/openova/db-password')" || true)"
-if [ "$cm" = "wp-bp-wordpress-tenant-db-password-file" ] && [ "$fv" = "WORDPRESS_DB_PASSWORD_FILE=/var/run/secrets/openova/db-password" ] && [ "$oc" = 1 ] && [ "$au" = 1 ]; then
-  pass "D6 WORDPRESS_DB_PASSWORD_FILE from ConfigMap $cm; both Jobs read the mounted file"
+if [ "$cm" = "wp-bp-wordpress-tenant-db-password-file" ] && [ "$fv" = "WORDPRESS_DB_PASSWORD_FILE=/var/run/secrets/openova/db-password
+WORDPRESS_DB_USER_FILE=/var/run/secrets/openova/db-username" ] && [ "$oc" = 1 ] && [ "$au" = 1 ] && [ "$fva" = "WORDPRESS_DB_PASSWORD_FILE=/var/run/secrets/openova/db-password" ]; then
+  pass "D6 WORDPRESS_DB_PASSWORD_FILE and, for a static role, WORDPRESS_DB_USER_FILE from ConfigMap $cm; both Jobs read the mounted file"
 else
-  fail "D6 envFrom '$cm', ConfigMap data '$fv', oidc-config reads the file: $oc, admin-user reads the file: $au"
+  fail "D6 envFrom '$cm', ConfigMap data '$fv', oidc-config reads the file: $oc, admin-user reads the file: $au; region a: '$fva'"
 fi
 
 # D8 — two Applications in one namespace: the value, class, birth and seed
@@ -215,6 +221,7 @@ ConfigMap/blog-a-db-openbao-db-roles
 ConfigMap/blog-a-secrets-birth-openbao-ca
 ConfigMap/blog-a-secrets-seed-<hash>
 ConfigMap/openbao-db-bind-<hash>
+ConfigMap/openbao-db-rotate-<hash>
 ExternalSecret/blog-a-db-app-credentials
 Job/blog-a-secrets-seed-<hash>
 Job/openbao-db-bind-<hash>
@@ -228,8 +235,8 @@ ServiceAccount/blog-a-openbao-db-binder
 ServiceAccount/blog-a-secrets-birth'
 got_na="$(printf '%s\n' "$na" | sed 's/-[0-9a-f]\{10\}$/-<hash>/' | LC_ALL=C sort)"
 if [ "$got_na" = "$want_na" ] && grep -qx 'ExternalSecret/blog-b-db-app-credentials' <<<"$nb" \
-  && [ "$(printf '%s\n' "$nb" | grep -c .)" = 17 ] && [ -z "$shared" ]; then
-  pass "D8 blog-a and blog-b share no value, class, birth identity or database binder (17 objects each)"
+  && [ "$(printf '%s\n' "$nb" | grep -c .)" = 18 ] && [ -z "$shared" ]; then
+  pass "D8 blog-a and blog-b share no value, class, birth identity or database binder (18 objects each)"
 else
   fail "D8 shared: '$shared'; blog-a: $(printf '%s ' $got_na)"
 fi
@@ -247,7 +254,7 @@ oa2="$(obj "$TMP/a-e2.yaml" blog-bp-wordpress-tenant-db-password)"
 ca1="$(q "$TMP/a.yaml" '[select(.kind == "Deployment")] | .[0].spec.template.metadata.annotations["checksum/db-password"]')"
 ca2="$(q "$TMP/a-e2.yaml" '[select(.kind == "Deployment")] | .[0].spec.template.metadata.annotations["checksum/db-password"]')"
 if [ "$e2" = "openova/apps/acme/wordpress-db-app-credentials/e2" ] && [ "$o2" = "$o1" ] \
-  && [ "$o2" = '[{"objectName":"db-password","secretPath":"db/static-creds/acme.wp-bp-wordpress-tenant.wordpress","secretKey":"password"}]' ] \
+  && [ "$o2" = '[{"objectName":"db-password","secretPath":"db/static-creds/acme.wp-bp-wordpress-tenant.wordpress","secretKey":"password"},{"objectName":"db-username","secretPath":"db/static-creds/acme.wp-bp-wordpress-tenant.wordpress","secretKey":"username"}]' ] \
   && [ -n "$c1" ] && [ "$c1" != null ] && [ "$c1" = "$c2" ] \
   && [ "$ea2" = "openova/apps/acme/blog-db-app-credentials/e2" ] \
   && [ "$oa2" = '[{"objectName":"db-password","secretPath":"mounted/data/acme/sa/blog-bp-wordpress-tenant/blog-db-app-credentials/e2","secretKey":"password"}]' ] \

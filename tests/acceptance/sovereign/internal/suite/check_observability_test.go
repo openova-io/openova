@@ -1,15 +1,15 @@
 package suite
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,7 +26,8 @@ import (
 // workloads, and plays the dial Pod, whose writes reach the region's OTLP
 // collector, which files what it is sent into the region's three stores; the
 // forwards are, per region, the metric store with the
-// Alertmanager behind it, the log store, the trace store, and a NATS server.
+// Alertmanager behind it, the log store and the trace store; the toolbox of the
+// bus gives the events that wait for the check.
 // The Alertmanager plays the alert relay: each alert it is posted is
 // published on the bus as an event of ADR-0035 O7, firing while its end is in
 // the future and resolved once it is not. Each region's knobs break one link.
@@ -53,7 +54,6 @@ type obsRegionFake struct {
 	spanName     string // the name the trace store files; "": the name written
 	storeStatus  map[string]int
 	amStatus     int
-	busAuth      bool
 	noFiring     bool
 	twoFiring    bool
 	noResolved   bool
@@ -67,7 +67,7 @@ type obsRegionFake struct {
 	traces    map[string][]string // trace id -> span names
 	posts     []obsPosted
 	calls     map[string]int // path -> requests
-	bus       *obsBusFake
+	bus       obsBusFake
 	nextEvent int
 }
 
@@ -172,6 +172,9 @@ func (f *obsFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, arg
 	if out, err, ok := f.dialPod(g, stdin, args); ok {
 		return out, err
 	}
+	if toolbox := []string{"-n", "nats-system", "exec", "deploy/nats-jetstream-box", "--", "sh", "-c"}; len(args) == 8 && slices.Equal(args[:7], toolbox) {
+		return g.bus.exec(args[7])
+	}
 	list := func(items []map[string]any) ([]byte, error) { return json.Marshal(map[string]any{"items": items}) }
 	switch strings.Join(args, " ") {
 	case "get nodes -o json":
@@ -209,13 +212,6 @@ func (f *obsFake) forward(_ context.Context, r kube.Region, ns, service string, 
 		f.mu.Lock()
 		f.stopped++
 		f.mu.Unlock()
-	}
-	if key == "nats-system/nats-jetstream:4222" {
-		b := newObsBus(f.t, g.busAuth)
-		g.mu.Lock()
-		g.bus = b
-		g.mu.Unlock()
-		return b.addr, func() { b.close(); stop() }, nil
 	}
 	var h http.HandlerFunc
 	switch key {
@@ -439,7 +435,6 @@ func (g *obsRegionFake) alerts(w http.ResponseWriter, r *http.Request) {
 		}
 		g.mu.Lock()
 		g.posts = append(g.posts, obsPosted{labels: a.Labels, startsAt: a.StartsAt, endsAt: ends})
-		bus := g.bus
 		g.mu.Unlock()
 		state := "firing"
 		if !ends.After(time.Now()) {
@@ -447,7 +442,7 @@ func (g *obsRegionFake) alerts(w http.ResponseWriter, r *http.Request) {
 		}
 		// Another alert of the region, and a message that is no event, come first.
 		g.publish(map[string]string{"alertname": "KubeNodeNotReady", "severity": "warning"}, nil, "firing", "2026-12-01T09:00:00Z", "other-fp")
-		bus.raw([]byte("not an event"))
+		g.bus.put([]byte("not an event"))
 		start := a.StartsAt
 		switch {
 		case state == "firing" && g.noFiring, state == "resolved" && g.noResolved:
@@ -475,7 +470,6 @@ func (g *obsRegionFake) publish(labels, annotations map[string]string, state, st
 	g.mu.Lock()
 	g.nextEvent++
 	id := fmt.Sprintf("event-%s-%d", g.id, g.nextEvent)
-	bus := g.bus
 	g.mu.Unlock()
 	msg, err := SyntheticAlertEvent(d, id, "alert-relay/t1.omani.works/"+cluster, time.Now())
 	if err != nil {
@@ -487,90 +481,72 @@ func (g *obsRegionFake) publish(labels, annotations map[string]string, state, st
 		g.firingMutate(env)
 		msg, _ = json.Marshal(env)
 	}
-	bus.hmsg(msg)
+	g.bus.put(msg)
 }
 
-// obsBusFake is a NATS server that delivers what is published to its subscribers.
+// obsBusFake is the bus as its toolbox shows it: a reader that starts at the
+// next message and is given each message once.
 type obsBusFake struct {
-	ln   net.Listener
-	addr string
-	auth bool
-	mu   sync.Mutex
-	subs []net.Conn
-	wg   sync.WaitGroup
+	refuse  bool // the account of the toolbox
+	mu      sync.Mutex
+	started bool
+	waiting []string
 }
 
-func newObsBus(t *testing.T, auth bool) *obsBusFake {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := &obsBusFake{ln: ln, addr: ln.Addr().String(), auth: auth}
-	b.wg.Add(1)
-	go func() {
-		defer b.wg.Done()
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			b.wg.Add(1)
-			go b.serve(c)
-		}
-	}()
-	return b
-}
-
-func (b *obsBusFake) serve(c net.Conn) {
-	defer b.wg.Done()
-	_, _ = fmt.Fprintf(c, "INFO {\"server_id\":\"fake\",\"headers\":true,\"auth_required\":%t}\r\n", b.auth)
-	r := bufio.NewReader(c)
-	for {
-		line, err := r.ReadString('\n')
-		if err != nil {
-			return
-		}
-		f := strings.Fields(line)
-		switch {
-		case len(f) == 0:
-		case f[0] == "SUB" && len(f) == 3 && f[1] == AlertSubject:
-			b.mu.Lock()
-			b.subs = append(b.subs, c)
-			b.mu.Unlock()
-		case f[0] == "PING":
-			b.mu.Lock()
-			_, _ = io.WriteString(c, "PONG\r\n")
-			b.mu.Unlock()
+// TestTheEndOfAReadOfTheBus runs the script of a read with a tool that gives
+// one message and then ends as the real one does: with either word for "nothing
+// came" the read holds the message, with any other end it fails.
+func TestTheEndOfAReadOfTheBus(t *testing.T) {
+	for end, want := range map[string]bool{
+		"nats: error: no message received: nats: timeout":                                       true,
+		"\nnats: error: could not Acknowledge message: nats: message does not have a reply":     true,
+		"nats: error: setup failed: nats: Authorization Violation":                              false,
+		"nats: error: could not request next message: nats: no responders available for stream": false,
+	} {
+		cmd := exec.Command("sh", "-c", `bus() { if [ -e "$GIVEN" ]; then echo "$END" >&2; return 1; fi; : >"$GIVEN"; echo '{"id":"1"}'; }
+`+obsReaderNext)
+		cmd.Env = append(cmd.Environ(), "GIVEN="+filepath.Join(t.TempDir(), "given"), "END="+end)
+		out, err := cmd.Output()
+		if (err == nil) != want || string(out) != "{\"id\":\"1\"}\n" {
+			t.Errorf("a read that ends with %q: %v, output %q; want a good end: %v", end, err, out, want)
 		}
 	}
 }
 
-func (b *obsBusFake) send(frame string) {
+// exec plays the toolbox for the two scripts of the check.
+func (b *obsBusFake) exec(script string) ([]byte, error) {
+	if script == obsBus+obsReaderNext {
+		time.Sleep(20 * time.Millisecond) // the bus holds a request that finds no message
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, c := range b.subs {
-		_, _ = io.WriteString(c, frame)
+	if !strings.HasPrefix(script, obsBus) {
+		return nil, fmt.Errorf("the script %q does not sign in to the bus", script)
 	}
+	if b.refuse {
+		return nil, errors.New("nats: error: nats: Authorization Violation")
+	}
+	switch strings.TrimPrefix(script, obsBus) {
+	case obsReaderStart:
+		b.started = true
+		return nil, nil
+	case obsReaderNext:
+		if !b.started {
+			return nil, errors.New("nats: error: consumer not found")
+		}
+		out := strings.Join(append(b.waiting, ""), "\n")
+		b.waiting = nil
+		return []byte(out), nil
+	}
+	return nil, fmt.Errorf("unexpected script %q", script)
 }
 
-// hmsg publishes a message with a header block, as JetStream publishes do.
-func (b *obsBusFake) hmsg(payload []byte) {
-	hdr := "NATS/1.0\r\nNats-Msg-Id: x\r\n\r\n"
-	b.send(fmt.Sprintf("HMSG %s 1 %d %d\r\n%s%s\r\n", AlertSubject, len(hdr), len(hdr)+len(payload), hdr, payload))
-}
-
-// raw publishes a message without headers.
-func (b *obsBusFake) raw(payload []byte) {
-	b.send(fmt.Sprintf("MSG %s 1 %d\r\n%s\r\n", AlertSubject, len(payload), payload))
-}
-
-func (b *obsBusFake) close() {
-	_ = b.ln.Close()
+func (b *obsBusFake) put(payload []byte) {
 	b.mu.Lock()
-	for _, c := range b.subs {
-		_ = c.Close()
+	defer b.mu.Unlock()
+	if b.started {
+		b.waiting = append(b.waiting, string(payload))
 	}
-	b.mu.Unlock()
 }
 
 // obsTestWaits are short waits; a wait that ends fails a step within it.
@@ -650,8 +626,8 @@ func TestObservabilityPassesInEveryRegion(t *testing.T) {
 			t.Errorf("%s: the alert was posted to end at %v and resolved at %v, want 15 minutes after its start %s and then now", region, g.posts[0].endsAt, g.posts[1].endsAt, g.posts[0].startsAt)
 		}
 	}
-	if len(f.forwarded) != 8 || f.stopped != 8 {
-		t.Errorf("forwards %v, %d stopped; want four per region, all stopped", f.forwarded, f.stopped)
+	if len(f.forwarded) != 6 || f.stopped != 6 {
+		t.Errorf("forwards %v, %d stopped; want three per region, all stopped", f.forwarded, f.stopped)
 	}
 	if len(f.created) != 2 || !slices.Equal(f.created, f.deleted) {
 		t.Errorf("dial Pods created %v, deleted %v; want one per region, deleted", f.created, f.deleted)
@@ -802,7 +778,7 @@ func TestObservabilityAlertFails(t *testing.T) {
 		{"no resolved event", "the resolved event did not arrive", func(g *obsRegionFake) { g.noResolved = true }},
 		{"the resolution is another alert", `has alertId "fp-other"`, func(g *obsRegionFake) { g.resolvedID = "fp-other" }},
 		{"a third event follows", "a third event", func(g *obsRegionFake) { g.thirdEvent = true }},
-		{"the bus asks for a credential", "asks for a credential", func(g *obsRegionFake) { g.busAuth = true }},
+		{"the bus refuses the account", "Authorization Violation", func(g *obsRegionFake) { g.bus.refuse = true }},
 		{"the Alertmanager refuses", "answered POST /alertmanager/api/v2/alerts with 400", func(g *obsRegionFake) { g.amStatus = 400 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -814,48 +790,13 @@ func TestObservabilityAlertFails(t *testing.T) {
 				t.Errorf("step 8 of the sound region: %s %s, want PASS", s.Status, s.Error)
 			}
 			g := f.regions["region-a"]
-			if g.amStatus != 0 || g.busAuth {
+			if g.amStatus != 0 || g.bus.refuse {
 				return // nothing was raised
 			}
 			if len(g.posts) < 2 || g.posts[len(g.posts)-1].endsAt.After(time.Now()) {
 				t.Errorf("posts %+v: the alert was not resolved after the failure", g.posts)
 			}
 		})
-	}
-}
-
-// TestObservabilityBusReader: the reader delivers the payload of a message
-// with and without a header block and refuses a frame that is no message.
-func TestObservabilityBusReader(t *testing.T) {
-	b := newObsBus(t, false)
-	defer b.close()
-	sub, err := natsSubscribe(context.Background(), b.addr, AlertSubject, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sub.close()
-	b.raw([]byte(`{"one":1}`))
-	b.hmsg([]byte(`{"two":2}`))
-	b.send("MSG " + AlertSubject + " 1 x\r\n")
-	got := []string{}
-	for len(got) < 2 { // both are delivered before the reader reaches the bad frame
-		select {
-		case m := <-sub.msgs:
-			got = append(got, string(m))
-		case <-time.After(2 * time.Second):
-			t.Fatalf("messages %v, want two", got)
-		}
-	}
-	if !slices.Equal(got, []string{`{"one":1}`, `{"two":2}`}) {
-		t.Errorf("payloads %q, want the two bodies without the header block", got)
-	}
-	select {
-	case err := <-sub.errc:
-		if !strings.Contains(err.Error(), "not a message") {
-			t.Errorf("error %v, want one that names the bus frame as not a message", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Error("a bus frame with a length that is not a number was accepted")
 	}
 }
 

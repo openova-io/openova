@@ -89,11 +89,31 @@ locals {
       local_registry_host  = var.variables["LOCAL_REGISTRY_HOST"]
       origin_registry_host = var.variables["ORIGIN_REGISTRY_HOST"]
     }))
-    configs = {
+    # An independent Sovereign's node logs in to its own registry, with the
+    # login the Sovereign made (REGISTRY_PULL_USER; contract C5). Without that
+    # user the token beside it is not this registry's, and no login is written.
+    configs = merge({
       for h in distinct([for n, p in local.node_registry_projects : regex("^[a-z]+://([^/]+)", local.node_registry_origin[n])[0] if local.node_registry_origin_on && p != ""]) :
       h => { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } }
-    }
+      }, {
+      for u in [lookup(var.variables, "REGISTRY_PULL_USER", "")] :
+      var.variables["LOCAL_REGISTRY_HOST"] => { auth = { password = var.harbor_robot_token, username = u } } if !local.node_registry_origin_on && u != ""
+    })
   })
+
+  # The private address of the region's gateway balancer, behind which the
+  # region's own registry answers: a machine of this cloud does not reach its
+  # own region's public address. The name is the bootstrap module's
+  # (../../main.tf, elb_gateway_name). None found: the node asks by name alone.
+  region_index         = try(index(var.regions[*].code, var.region_code), 0)
+  gateway_name         = local.region_index == 0 ? "${var.name_prefix}-elb-primary" : "${var.name_prefix}-${var.region_code}-elb-gateway"
+  own_registry_address = try([for b in data.huaweicloud_elb_loadbalancers.gateway[0].loadbalancers : b.ipv4_address if b.name == local.gateway_name][0], "")
+
+  # A region on its own registry needs the login the Sovereign made for it. The
+  # user stands in the document only once the token beside it is that login, so
+  # until then no node is made with another one.
+  keeps_login   = local.node_registry_origin_on || (lookup(var.variables, "REGISTRY_PULL_USER", "") != "" && nonsensitive(var.harbor_robot_token != ""))
+  refusal_login = "The region consumes its own registry, and the inputs do not hold the login the Sovereign made for it yet (variables.REGISTRY_PULL_USER and harbor_robot_token): the node could not pull. The Sovereign writes it by itself after the cutover or an upgrade; the next reconcile makes the node."
 
   # Comment lines are dropped, as for the bootstrap workers.
   user_data = replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
@@ -108,10 +128,17 @@ locals {
     # Not in the validated six: a pool written before SOV-624 keeps working
     # with the contract's default.
     registry_path_node_artifacts = lookup(var.variables, "REGISTRY_PATH_NODE_ARTIFACTS", "node-artifacts")
+    consume_local                = !local.node_registry_origin_on
+    own_registry_address         = local.own_registry_address
     node_labels                  = local.label_args
     node_taints                  = local.taint_args
     provider_id                  = local.bounded
   }), "/(?m)^[ ]*#( |$).*\n/", "")
+}
+
+data "huaweicloud_elb_loadbalancers" "gateway" {
+  count = local.node_registry_origin_on ? 0 : 1
+  name  = local.gateway_name
 }
 
 resource "huaweicloud_compute_instance" "node" {
@@ -142,5 +169,10 @@ resource "huaweicloud_compute_instance" "node" {
     # The cloud reads tags and metadata back changed; boot data never
     # replaces a node (labels and taints are set at join).
     ignore_changes = [tags, metadata, user_data]
+
+    precondition {
+      condition     = local.keeps_login
+      error_message = local.refusal_login
+    }
   }
 }

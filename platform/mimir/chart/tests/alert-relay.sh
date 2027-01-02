@@ -72,7 +72,8 @@ yq ea 'select(.kind == "HelmRelease" and .metadata.name == "bp-mimir")' "$slot" 
 release="$(yq '.spec.releaseName' "$TMP/hr.yaml")"
 ns="$(yq '.spec.targetNamespace' "$TMP/hr.yaml")"
 yq '.spec.values' "$TMP/hr.yaml" \
-  | sed -e "s|\${SOVEREIGN_FQDN}|$fqdn|g" -e "s|\${$region_var}|$region|g" > "$TMP/slot-values.yaml"
+  | sed -e "s|\${SOVEREIGN_FQDN}|$fqdn|g" -e "s|\${$region_var}|$region|g" \
+    -e 's|\${OPENBAO_LISTENER_STAGE:=\([^{}]*\)}|\1|g' > "$TMP/slot-values.yaml"
 if grep -q '\${' "$TMP/slot-values.yaml"; then
   fail "slot 23 passes a placeholder this test does not fill: $(grep '\${' "$TMP/slot-values.yaml")"
 fi

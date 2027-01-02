@@ -52,8 +52,8 @@ once per render and kept in the values block, so that every object carries it.
 {{- define "bp-wordpress-tenant.cnpgBackupSpec" -}}
 {{- if include "bp-wordpress-tenant.cnpgBackupOn" . -}}
 {{- $store := .backup.objectStore -}}
-{{- $secret := required "database.backup.objectStore.secretName is required when database.backup.objectStore.bucket is set (decision record 0036, B1 database row)" $store.secretName -}}
-{{- $region := required "database.backup.region is required when database.backup.objectStore.bucket is set (decision record 0036, B1 database row)" .backup.region -}}
+{{- $secret := required "backup.objectStore.secretName is required when backup.objectStore.bucket is set (decision record 0036, B1 database row)" $store.secretName -}}
+{{- $region := required "backup.region is required when backup.objectStore.bucket is set (decision record 0036, B1 database row)" .backup.region -}}
 env:
   - name: AWS_REQUEST_CHECKSUM_CALCULATION
     value: when_required
@@ -71,7 +71,7 @@ backup:
   barmanObjectStore:
     destinationPath: {{ printf "s3://%s/database/%s/%s" $store.bucket $region .namespace | quote }}
     serverName: {{ include "bp-wordpress-tenant.cnpgArchiveName" . | quote }}
-    endpointURL: {{ required "database.backup.objectStore.endpoint is required when database.backup.objectStore.bucket is set (decision record 0036, B1 database row)" $store.endpoint | quote }}
+    endpointURL: {{ required "backup.objectStore.endpoint is required when backup.objectStore.bucket is set (decision record 0036, B1 database row)" $store.endpoint | quote }}
     # The operator takes a static key only as a Secret reference (B3).
     s3Credentials:
       accessKeyId:

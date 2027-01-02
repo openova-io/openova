@@ -18,14 +18,19 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/openova-io/openova/core/controllers/pkg/orgruntime"
 )
 
 const (
 	// AgentRuntimeChart is the chart of the agent runtime, and the name of the
 	// HelmRelease that installs it in the Organization's namespace.
-	AgentRuntimeChart = "bp-kagent"
+	AgentRuntimeChart = orgruntime.Release
 	// AgentRuntimeDoc is the host-apps file name of that HelmRelease.
 	AgentRuntimeDoc = AgentRuntimeChart + ".yaml"
+	// AgentRuntimeBackupDoc is the host-apps file name of the login of the bucket
+	// its database is archived in.
+	AgentRuntimeBackupDoc = AgentRuntimeChart + "-backup.yaml"
 	// agentSubstrateNamespace is where the shared Substrate and the workers run.
 	agentSubstrateNamespace = "ate-system"
 	// agentWorkerPoolPrefix and the slug name an Organization's WorkerPool there
@@ -68,6 +73,15 @@ type AgentRuntimeInputs struct {
 	// waits for it, and its Helm records lie in that namespace.
 	PlatformNamespace string
 	PlatformName      string
+	// Archive: the installation makes buckets in its own object store, where the
+	// API orders the one of this runtime's database (docs/adr/0083).
+	Archive bool
+	// ArchiveRegion is the region the installation's release runs in, a part of
+	// the path in the bucket.
+	ArchiveRegion string
+	// OrganizationID is the identity of the Organization, a part of the login's
+	// key: an Organization made again gets another login.
+	OrganizationID string
 }
 
 // Validate refuses a version that is not exact and an incomplete source, so the
@@ -84,6 +98,9 @@ func (a AgentRuntimeInputs) Validate() error {
 			return errors.New("no " + f[0])
 		}
 	}
+	if a.Archive && strings.TrimSpace(a.ArchiveRegion) == "" {
+		return errors.New("no region for the archive of its database (values.cnpg.backup.region)")
+	}
 	return nil
 }
 
@@ -94,6 +111,8 @@ type agentRuntimeView struct {
 	ReleaseName        string
 	SubstrateNamespace string
 	Callers            []agentRuntimeCaller
+	BackupSecret       string
+	BackupKey          string
 }
 
 // addAgentRuntime adds the agent runtime's release to the home region's
@@ -112,13 +131,20 @@ func addAgentRuntime(files map[string]string, view *renderView, in Inputs) error
 		ReleaseName:        AgentRuntimeReleaseName(in.Slug),
 		SubstrateNamespace: agentSubstrateNamespace,
 		Callers:            agentRuntimePlatformCallers,
+		BackupSecret:       orgruntime.BackupSecret,
+		BackupKey:          orgruntime.BackupKey(in.Slug, in.AgentRuntime.OrganizationID),
 	}
 	home := view.HomeHostAppsResources
 	if len(home) == 0 {
 		home = view.HostAppsResources
 	}
-	view.HomeHostAppsResources = sortedResources(append(append([]string(nil), home...), AgentRuntimeDoc))
+	docs := []string{AgentRuntimeDoc}
 	files[SharedHostAppsDir+"/"+AgentRuntimeDoc] = agentRuntimeTemplate
+	if in.AgentRuntime.Archive {
+		docs = append(docs, AgentRuntimeBackupDoc)
+		files[SharedHostAppsDir+"/"+AgentRuntimeBackupDoc] = agentRuntimeBackupTemplate
+	}
+	view.HomeHostAppsResources = sortedResources(append(append([]string(nil), home...), docs...))
 	files[SharedHostAppsDir+"/kustomization.yaml"] = homeHostAppsKustomizationTemplate
 	return nil
 }
@@ -163,8 +189,31 @@ spec:
     cleanupOnFail: true
     remediation:
       retries: 3
+{{- if .Runtime.Archive }}
+  # The bucket of the database's archive. Optional: until the bucket is made the
+  # runtime runs without an archive, and Flux applies the release again when the
+  # Secret arrives (its label reconcile.fluxcd.io/watch).
+  valuesFrom:
+    - kind: Secret
+      name: {{ .Runtime.BackupSecret }}
+      valuesKey: bucket
+      targetPath: cnpg.backup.objectStore.bucket
+      optional: true
+    - kind: Secret
+      name: {{ .Runtime.BackupSecret }}
+      valuesKey: endpoint
+      targetPath: cnpg.backup.objectStore.endpoint
+      optional: true
+{{- end }}
   values:
     cluster: false
+{{- if .Runtime.Archive }}
+    cnpg:
+      backup:
+        region: {{ quote .Runtime.ArchiveRegion }}
+        objectStore:
+          secretName: {{ .Runtime.BackupSecret }}
+{{- end }}
     global:
       # The registry this installation pulls from: its own after the cutover.
       imageRegistry: {{ quote .VClusterImageRegistry }}
@@ -193,6 +242,53 @@ spec:
         podLabels:
           {{ .LabelKey }}: {{ .LabelValue }}
 {{- end }}
+`
+
+// agentRuntimeBackupTemplate delivers the login of the bucket of the runtime's
+// database to the database operator: the shape of the login of an Application's
+// database (core/controllers/application/internal/render/backup_store.go).
+const agentRuntimeBackupTemplate = `# The login of the bucket in which the database of this Organization's agent
+# runtime is archived. Only the database operator and the database take it: no
+# Pod's role reads this path of the secret store.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ .Runtime.BackupSecret }}
+  namespace: {{ .Slug }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+    catalyst.openova.io/component: agent-runtime
+  annotations:
+    secrets.openova.io/register-id: organization-database-backup-store
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: openbao-backup
+  target:
+    name: {{ .Runtime.BackupSecret }}
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      metadata:
+        # A changed login reaches the release and the running database at once.
+        labels:
+          reconcile.fluxcd.io/watch: Enabled
+          cnpg.io/reload: "true"
+        annotations:
+          secrets.openova.io/register-id: organization-database-backup-store
+  data:
+    - secretKey: s3-access-key
+      remoteRef: {key: {{ .Runtime.BackupKey }}, property: access-key-id}
+    - secretKey: s3-secret-key
+      remoteRef: {key: {{ .Runtime.BackupKey }}, property: secret-access-key}
+    - secretKey: s3-region
+      remoteRef: {key: {{ .Runtime.BackupKey }}, property: region}
+    - secretKey: bucket
+      remoteRef: {key: {{ .Runtime.BackupKey }}, property: bucket}
+    - secretKey: endpoint
+      remoteRef: {key: {{ .Runtime.BackupKey }}, property: endpoint}
 `
 
 // agentRuntimeRelease is how the pods of the runtime in the Organization's
@@ -236,4 +332,4 @@ var agentRuntimeRelease = retiringRelease{
 
 // agentRuntimeDatabase is the CNPG Cluster of the runtime
 // (platform/kagent/chart/templates/organization-postgres.yaml).
-const agentRuntimeDatabase = AgentRuntimeChart + "-postgres"
+const agentRuntimeDatabase = orgruntime.Database

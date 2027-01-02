@@ -129,12 +129,13 @@ spec:
       log_statement: "ddl"
       log_min_duration_statement: "1000"
     {{- with include "catalyst.organizationsDatabase" . }}
-    # The Organizations' own role logs in to its own database only. PostgreSQL
-    # lets every role connect to every database, and the first line that fits
+    # The Organizations' own role logs in to its own database only, under each
+    # of the names that take turns when its password changes. PostgreSQL lets
+    # every role connect to every database, and the first line that fits
     # decides; CNPG puts these before its own "host all all all".
     pg_hba:
-      - host {{ . }} {{ include "catalyst.organizationsRole" $ }} all scram-sha-256
-      - host all {{ include "catalyst.organizationsRole" $ }} all reject
+      - host {{ . }} {{ include "catalyst.organizationsLogins" $ }} all scram-sha-256
+      - host all {{ include "catalyst.organizationsLogins" $ }} all reject
     {{- end }}
 
   resources:

@@ -146,7 +146,7 @@ same "the objects of the values of slot 52" "$(objects "$TMP/slot-render.yaml")"
   "Application guacamole/guacamole" "CiliumClusterwideNetworkPolicy /access-session-base" "ClusterRole /bp-guacamole-access-controller" \
   "ClusterRoleBinding /bp-guacamole-access-controller" "ConfigMap guacamole/access-rdp-accounts" "ConfigMap guacamole/access-review-rules" \
   "Deployment guacamole/access-controller" "Role guacamole/access-controller-leader-election" "RoleBinding guacamole/access-controller-leader-election" \
-  "SecretProviderClass guacamole/access-recordings" \
+  "SecretProviderClass guacamole/access-controller-bus-e1" "SecretProviderClass guacamole/access-recordings" \
   "Service guacamole/access-controller" "ServiceAccount guacamole/access-controller" \
   "ValidatingAdmissionPolicy /access-kinds-writers" "ValidatingAdmissionPolicy /access-session-pods" \
   "ValidatingAdmissionPolicy /access-session-token" "ValidatingAdmissionPolicyBinding /access-kinds-writers" \
@@ -212,13 +212,15 @@ same "the broker's flags" "$(yq -N 'select(.kind == "Deployment") | .spec.templa
 # The recordings: the binding's files by the mount class access-recordings at
 # the flag's directory, and a token of audience openbao at the flag's file.
 same "the volumes" "$(pod '.volumes')" "$(printf '%s' \
-  '[{"name":"proxy-ca","secret":{"secretName":"k8s-ws-proxy-authority","optional":true,"items":[{"key":"ca.crt","path":"ca.crt"}]}},' \
+  '[{"name":"bus-password","csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"access-controller-bus-e1"}}},' \
+  '{"name":"proxy-ca","secret":{"secretName":"k8s-ws-proxy-authority","optional":true,"items":[{"key":"ca.crt","path":"ca.crt"}]}},' \
   '{"name":"recordings","csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"access-recordings"}}},' \
   '{"name":"openbao-token","projected":{"sources":[{"serviceAccountToken":{"audience":"openbao","expirationSeconds":600,"path":"token"}}]}},' \
   '{"name":"openbao-listener-ca","configMap":{"name":"openbao-listener-ca","optional":true}},' \
   '{"name":"review-rules","configMap":{"name":"access-review-rules"}}]')"
 same "the mounts" "$(pod '.containers[0].volumeMounts')" "$(printf '%s' \
-  '[{"name":"proxy-ca","mountPath":"/etc/access/proxy-ca","readOnly":true},{"name":"recordings","mountPath":"/bindings/recordings","readOnly":true},' \
+  '[{"name":"bus-password","mountPath":"/var/run/secrets/openova-bus","readOnly":true},' \
+  '{"name":"proxy-ca","mountPath":"/etc/access/proxy-ca","readOnly":true},{"name":"recordings","mountPath":"/bindings/recordings","readOnly":true},' \
   '{"name":"openbao-token","mountPath":"/var/run/secrets/openbao","readOnly":true},{"name":"openbao-listener-ca","mountPath":"/etc/openbao-listener-ca","readOnly":true},' \
   '{"name":"review-rules","mountPath":"/etc/access/review","readOnly":true}]')"
 # The review rules (ACC-202): the chart's rule file byte for byte at the key the
@@ -277,11 +279,13 @@ REPOS=(guacd access-session-agent access-db-proxy access-tool-psql access-browse
 DIGESTS=("$GUACD" "$AGENT" "$DBPROXY" "$PSQL" "$BROWSER" "$DESKTOP")
 # ref <index> [registry]: the reference of that image the chart renders.
 ref() { echo "${2:-ghcr.io}/openova-io/openova/${REPOS[$1]}@${DIGESTS[$1]}"; }
-# envs [registry] <index>...: the controller's environment of those images, in
-# that order, and after them the pull secrets of the session pods (PULL).
+# envs [registry] <index>...: the controller's environment: its sign-in to the
+# message bus (SEC-664), those images in that order, and after them the pull
+# secrets of the session pods (PULL).
 PULL=ghcr-pull
 envs() {
-  local reg="$1" out="" sep="" i
+  local reg="$1" out sep="," i
+  out='{"name":"NATS_USER","value":"access-controller"},{"name":"NATS_SIGNIN_FILE","value":"/var/run/secrets/openova-bus/password"}'
   shift
   for i in "$@"; do
     out+="$sep{\"name\":\"ACCESS_IMAGE_${VARS[$i]}\",\"value\":\"$(ref "$i" "$reg")\"}"
@@ -339,10 +343,10 @@ echo "PASS: the desktop client's digest latest fails the render"
 render "$TMP/no-images.yaml" --set access.session.images.guacd.digest= --set access.session.images.agent.digest= \
   --set access.session.images.dbProxy.digest= --set access.session.images.toolPsql.digest= --set access.session.images.browser.digest= \
   --set access.session.images.toolDbDesktop.digest=
-same "the environment with no digest of a session image" "$(env_of "$TMP/no-images.yaml")" "null"
+same "the environment with no digest of a session image" "$(env_of "$TMP/no-images.yaml")" "$(PULL='' && envs "")"
 same "the Deployment with no digest of a session image, but for its environment" \
   "$(yq -N -o=json -I=0 'select(.kind == "Deployment") | del(.spec.template.spec.containers[0].env)' "$TMP/images.yaml")" \
-  "$(yq -N -o=json -I=0 'select(.kind == "Deployment")' "$TMP/no-images.yaml")"
+  "$(yq -N -o=json -I=0 'select(.kind == "Deployment") | del(.spec.template.spec.containers[0].env)' "$TMP/no-images.yaml")"
 if render "$TMP/bad-agent.yaml" --set access.session.images.agent.digest=latest 2> "$TMP/bad-agent.err"; then
   fail "the agent's digest latest rendered"
 fi
@@ -543,7 +547,7 @@ same "the binding of slot 63 for namespace guacamole" "$bucket_path" "mounted/da
 same "the files the mount class mounts" "$(yq -N '.spec.parameters.objects | from_yaml | .[] | .objectName + " " + .secretPath + " " + .secretKey' "$TMP/spc.yaml")" \
   "$(for k in endpoint region bucket path-style access-key-id secret-access-key; do echo "$k $bucket_path $k"; done)"
 render "$TMP/binding-e3.yaml" --set access.recording.binding=binding-recordings/e3
-same "the paths with the binding's version e3" "$(yq -N 'select(.kind == "SecretProviderClass") | .spec.parameters.objects | from_yaml | .[] | .secretPath' "$TMP/binding-e3.yaml" | LC_ALL=C sort -u)" \
+same "the paths with the binding's version e3" "$(yq -N 'select(.kind == "SecretProviderClass" and .metadata.name != "access-controller-bus-e1") | .spec.parameters.objects | from_yaml | .[] | .secretPath' "$TMP/binding-e3.yaml" | LC_ALL=C sort -u)" \
   "mounted/data/guacamole/shared/binding-recordings/e3"
 same "the controller's Pod rolls with the binding's version" "$(yq -N 'select(.kind == "Deployment" and .metadata.name == "access-controller") | .spec.template.metadata.annotations["secrets.openova.io/recordings-binding"]' "$TMP/binding-e3.yaml")" \
   "mounted/data/guacamole/shared/binding-recordings/e3"

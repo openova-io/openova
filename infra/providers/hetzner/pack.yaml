@@ -15,3 +15,7 @@ spec:
     - source: registry.opentofu.org/hashicorp/random
     - source: registry.opentofu.org/hetznercloud/hcloud
   leakTokens: [hetzner, hcloud, fsn1, nbg1, hel1]
+  # The watch of the clouds compares every attribute a module can set
+  # (pack.schema.json, watch). A machine somebody stopped is compared too.
+  watch:
+    alsoCompared: {hcloud_server: [status]}

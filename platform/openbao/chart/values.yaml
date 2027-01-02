@@ -308,6 +308,7 @@ listenerTLS:
     - kube-system
     - machine-ops
     - model-gateway
+    - nats-system
     - platform
     - powerdns
     - seaweedfs

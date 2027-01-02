@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bp-grafana — SEC-292: Grafana logs in to the shared database as its static
-# role, the password read as a file from this region's store.
+# role, user name and password read as files from this region's store.
 #
 # Renders the chart and asserts:
 #   1. Default (database.staticLogin false): no ConfigMap
@@ -8,10 +8,11 @@
 #      the sign-on object only.
 #   2. staticLogin true: ConfigMap grafana-database-settings holds exactly
 #      the six GF_DATABASE_ settings: postgres, the host of shared-pg-b on
-#      5432, database grafana, user grafana_app, the password as
-#      $__file{} of the mounted file, sslmode disable.
-#   3. staticLogin true: SecretProviderClass grafana-sso holds object
-#      db-password, key password of the copy path
+#      5432, database grafana, user name and password as $__file{} of the
+#      mounted files (the static role has two logins that take turns when
+#      the password changes, SOV-664), sslmode disable.
+#   3. staticLogin true: SecretProviderClass grafana-sso holds objects
+#      db-username and db-password, keys username and password of the copy path
 #      secret/data/openova/apps/shared-data/db.static/grafana/grafana/grafana
 #      (namespace and service account of the grafana pods), and the pods
 #      run as that service account and mount the class at the file's folder.
@@ -20,8 +21,8 @@
 #   5. The Deployment carries the Reloader annotation for grafana-sso.
 #   6. The host table: the mesh write alias when the pair is on or both
 #      regions are set, the region-local write Service otherwise.
-#   7. staticLogin true with sso.enabled false: the class holds db-password
-#      only and no sign-on ConfigMap renders.
+#   7. staticLogin true with sso.enabled false: the class holds the
+#      login's two objects only and no sign-on ConfigMap renders.
 #   8. Each invalid input fails the render with its error sentence.
 #   9. The kit's value of staticLogin (slot 25, after Flux substitutes a
 #      boolean) turns the static login on. The kit's render after slot 25's
@@ -88,12 +89,12 @@ check "1 default: the class holds the sign-on object only" \
   "$(q "${spc}"' | .[0].spec.parameters.objects | from_yaml | map(.objectName) | to_json(0)' "${tmp}/default.yaml")" '["client-secret"]'
 
 check "2 the static login's settings" "$(q "${dbcm}"' | .[0].data | to_json(0)' "${s}")" \
-  '{"GF_DATABASE_TYPE":"postgres","GF_DATABASE_HOST":"shared-pg-b-rw.shared-data.svc.cluster.local:5432","GF_DATABASE_NAME":"grafana","GF_DATABASE_USER":"grafana_app","GF_DATABASE_PASSWORD":"$__file{/var/run/secrets/openova/db-password}","GF_DATABASE_SSL_MODE":"disable"}'
+  '{"GF_DATABASE_TYPE":"postgres","GF_DATABASE_HOST":"shared-pg-b-rw.shared-data.svc.cluster.local:5432","GF_DATABASE_NAME":"grafana","GF_DATABASE_USER":"$__file{/var/run/secrets/openova/db-username}","GF_DATABASE_PASSWORD":"$__file{/var/run/secrets/openova/db-password}","GF_DATABASE_SSL_MODE":"disable"}'
 check "2 the ConfigMap is in the release namespace" "$(q "${dbcm}"' | .[0].metadata.namespace' "${s}")" grafana
 
-check "3 the class holds db-password from the copy path" \
-  "$(q "${spc}"' | .[0].spec.parameters.objects | from_yaml | map(select(.objectName == "db-password")) | to_json(0)' "${s}")" \
-  "[{\"objectName\":\"db-password\",\"secretPath\":\"${path}\",\"secretKey\":\"password\"}]"
+check "3 the class holds db-username and db-password from the copy path" \
+  "$(q "${spc}"' | .[0].spec.parameters.objects | from_yaml | map(select(.objectName == "db-username" or .objectName == "db-password")) | to_json(0)' "${s}")" \
+  "[{\"objectName\":\"db-username\",\"secretPath\":\"${path}\",\"secretKey\":\"username\"},{\"objectName\":\"db-password\",\"secretPath\":\"${path}\",\"secretKey\":\"password\"}]"
 check "3 the grafana pods run as service account grafana, the copy path's" \
   "$(q "${dep}"' | .spec.template.spec.serviceAccountName' "${s}")" grafana
 check "3 the grafana container mounts the class at the file's folder" \
@@ -126,8 +127,8 @@ true - - shared-pg-b-mesh-rw
 true a b shared-pg-b-mesh-rw
 EOF
 
-check "7 without sign-on the class holds db-password only" \
-  "$(q "${spc}"' | .[0].spec.parameters.objects | from_yaml | map(.objectName) | to_json(0)' "${tmp}/nosso.yaml")" '["db-password"]'
+check "7 without sign-on the class holds the login's two objects only" \
+  "$(q "${spc}"' | .[0].spec.parameters.objects | from_yaml | map(.objectName) | to_json(0)' "${tmp}/nosso.yaml")" '["db-username","db-password"]'
 check "7 without sign-on no sign-on ConfigMap renders" \
   "$(q '[select(.metadata.name == "grafana-sso-settings")] | length' "${tmp}/nosso.yaml")" 0
 

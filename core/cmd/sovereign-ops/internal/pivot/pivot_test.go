@@ -169,10 +169,13 @@ func TestBaseKeepsSecretsInTheStore(t *testing.T) {
 	_, err := first.run()
 	must(t, err)
 	secret, _ := first.kv[baseSecretPath][cloudvalues.Key].(string)
-	for _, s := range []string{dynadotFix, seedFix, ownKeyFix["secret_key"]} {
+	for _, s := range []string{seedFix, ownKeyFix["secret_key"]} {
 		if !strings.Contains(secret, s) {
 			t.Errorf("the secret inputs at %s lack a secret value: %s", baseSecretPath, secret)
 		}
+	}
+	if strings.Contains(secret, dynadotFix) {
+		t.Error("the secret inputs hold the parent's key of its domain registrar")
 	}
 	if strings.Contains(secret, bootKey["secret_key"]) {
 		t.Error("the secret inputs hold the bootstrap key, not the own key")
@@ -544,7 +547,8 @@ func TestFlags(t *testing.T) {
 	want := config{statusName: "self-sovereign-cutover-status", workdir: "/work", baoAddr: "https://openbao.openbao.svc.cluster.local:8202",
 		caFile: "/etc/openbao-listener-ca/ca.crt", peerCAFile: "/etc/openbao-listener-peer-ca/ca.crt", baoRole: "sovereign-ops", jwtFile: "/var/run/secrets/openbao/token", bucketCreds: "/var/run/secrets/openova/object-storage",
 		bootstrapCreds: "/var/run/secrets/openova/bootstrap-credential", gitURL: "http://gitea-http.gitea.svc.cluster.local:3000",
-		repo: "openova/sovereign-regions", gitTokenSecret: "catalyst-system/catalyst-gitea-token/token", kubeconfigDir: "/secondary-kubeconfigs"}
+		registryLogin: "/etc/opentofu/oci/config.json",
+		repo:          "openova/sovereign-regions", gitTokenSecret: "catalyst-system/catalyst-gitea-token/token", kubeconfigDir: "/secondary-kubeconfigs"}
 	if cfg != want || *tofu != "tofu" || *identity != "provider-identity" {
 		t.Errorf("defaults %+v %s %s, want %+v", cfg, *tofu, *identity, want)
 	}

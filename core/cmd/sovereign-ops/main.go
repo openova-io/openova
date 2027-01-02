@@ -103,6 +103,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"seed-repo":           seedrepo.Main,
 	"sovereign-object":    sovereignobject.Main,
 	"upstream-flip":       flip.Main,
+	"watch-clouds":        pivot.WatchMain,
 }
 
 func main() {

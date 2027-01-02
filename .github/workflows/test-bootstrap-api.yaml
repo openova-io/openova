@@ -124,6 +124,9 @@ on:
       - 'platform/_schemas/blueprint.schema.json'
       - 'platform/keycloak/chart/values.yaml'
       - 'platform/nats-jetstream/chart/values.yaml'
+      - 'docs/contracts/C3-bus-accounts.yaml'
+      - 'docs/contracts/C3-event-subjects.yaml'
+      - 'platform/nats-jetstream/chart/tests/testdata/platform.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
       - 'platform/stalwart-tenant/blueprint.yaml'
       # The parameters the platform writes into these are named here or in its own list.
@@ -174,6 +177,9 @@ on:
       - 'docs/contracts/sovereign-parent-access.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
       - 'platform/nats-jetstream/chart/values.yaml'
+      - 'docs/contracts/C3-bus-accounts.yaml'
+      - 'docs/contracts/C3-event-subjects.yaml'
+      - 'platform/nats-jetstream/chart/tests/testdata/platform.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
       - 'platform/stalwart-tenant/blueprint.yaml'
       # The parameters the platform writes into these are named here or in its own list.

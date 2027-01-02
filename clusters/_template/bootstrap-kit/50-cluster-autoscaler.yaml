@@ -139,6 +139,14 @@ spec:
       # key: Flux skips this entry and the chart renders the worker
       # cloud-init from `workerCloudInit` below.
       optional: true
+    # SOV-697: the login of the registry a new worker asks, the first
+    # region's. It is there once the Sovereign consumes its own registry; a
+    # changed login renders the worker cloud-init again.
+    - kind: Secret
+      name: cloud-credentials
+      valuesKey: registry-login
+      targetPath: clusterAutoscalerHcloud.workerRegistryLogin
+      optional: true
     # ── Issue #1778 — Hetzner network/firewall/ssh-key attachment ──────
     # The cluster-autoscaler-hcloud provider only attaches scale-up
     # servers to an existing private network when HCLOUD_NETWORK is set
@@ -196,6 +204,7 @@ spec:
         originRegistryHost: "${ORIGIN_REGISTRY_HOST:=}"
         registryPathNodeArtifacts: "${REGISTRY_PATH_NODE_ARTIFACTS:=node-artifacts}"
         originProxyEndpointsJson: '${ORIGIN_PROXY_ENDPOINTS_JSON:=}'
+        registryPerRegion: "${SOVEREIGN_REGISTRY_PER_REGION:=false}"
     cluster-autoscaler:
       autoscalingGroups:
         - name: workers

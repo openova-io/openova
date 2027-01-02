@@ -135,15 +135,17 @@ run "second_region" {
 
 # SOV-677: a node born after the switch. The bootstrap's inputs still say
 # origin, the region says local, and that is enough: every address in the file
-# is the Sovereign's own registry and no login stands in it, so the login a pod
-# brings for a public name goes to no other registry.
+# is the Sovereign's own registry, and the login is the one the Sovereign made
+# for it (SOV-697).
 run "node_registry_file_after_the_switch" {
   command = plan
   variables {
-    replicas          = 1
-    sovereign_consume = "local"
+    replicas           = 1
+    sovereign_consume  = "local"
+    harbor_robot_token = "ownlogin0123"
     variables = {
       SOVEREIGN_CONSUME            = "origin"
+      REGISTRY_PULL_USER           = "robot$own"
       LOCAL_REGISTRY_HOST          = "registry.sov.example.test"
       ORIGIN_REGISTRY_HOST         = "registry.parent.example.test"
       REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"ghcr.io\":\"proxy-ghcr\",\"xpkg.upbound.io\":\"\"}"
@@ -152,6 +154,7 @@ run "node_registry_file_after_the_switch" {
 
   assert {
     condition = jsonencode(yamldecode(one([for f in yamldecode(one([for u in docker_container.node[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))) == jsonencode({
+      configs = { "registry.sov.example.test" = { auth = { password = "ownlogin0123", username = "robot$own" } } }
       mirrors = {
         "*"                         = { endpoint = ["https://registry.sov.example.test"] }
         "docker.io"                 = { endpoint = ["https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
@@ -160,7 +163,11 @@ run "node_registry_file_after_the_switch" {
         "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test"] }
       }
     })
-    error_message = "A node born after the switch asks another registry than the Sovereign's own, or holds a login."
+    error_message = "A node born after the switch asks another registry than the Sovereign's own, or has not its login."
+  }
+  assert {
+    condition     = alltrue([for t in [one([for u in docker_container.node[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])] : strcontains(t, "h=registry.sov.example.test a= r=node-artifacts t=") && length(regexall("ownlogin0123", t)) == 1 && length([for w in ["parent.example", "get.k3s", "github.com"] : w if strcontains(t, w)]) == 0])
+    error_message = "A node born after the switch names the parent or a public address, or holds its login outside its registry file."
   }
 }
 
@@ -183,8 +190,33 @@ run "node_registry_file_before_the_switch" {
 run "after_the_switch_without_an_own_registry_refused" {
   command = plan
   variables {
+    replicas           = 1
+    sovereign_consume  = "local"
+    harbor_robot_token = "ownlogin0123"
+    variables          = { REGISTRY_PULL_USER = "robot$own" }
+  }
+  expect_failures = [docker_container.node]
+}
+
+# The token is the own registry's only once the document names its user, and a
+# user without a token is no login: neither makes a node.
+run "after_the_switch_with_another_login_refused" {
+  command = plan
+  variables {
+    replicas           = 1
+    sovereign_consume  = "local"
+    harbor_robot_token = "parentlogin0123"
+    variables          = { LOCAL_REGISTRY_HOST = "registry.sov.example.test" }
+  }
+  expect_failures = [docker_container.node]
+}
+
+run "after_the_switch_without_a_login_refused" {
+  command = plan
+  variables {
     replicas          = 1
     sovereign_consume = "local"
+    variables         = { LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PULL_USER = "robot$own" }
   }
   expect_failures = [docker_container.node]
 }
@@ -196,9 +228,10 @@ run "after_the_switch_without_an_own_registry_refused" {
 run "node_registry_file_while_the_region_still_says_origin" {
   command = plan
   variables {
-    replicas          = 1
-    sovereign_consume = "origin"
-    variables         = { SOVEREIGN_CONSUME = "local", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
+    replicas           = 1
+    sovereign_consume  = "origin"
+    harbor_robot_token = "ownlogin0123"
+    variables          = { SOVEREIGN_CONSUME = "local", REGISTRY_PULL_USER = "robot$own", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
   }
 
   assert {

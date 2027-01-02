@@ -127,14 +127,14 @@ func newSubscriber(url string, wait bool) (*Subscriber, error) {
 	if url == "" {
 		url = nats.DefaultURL
 	}
-	nc, err := nats.Connect(url,
+	nc, err := nats.Connect(url, append([]nats.Option{
 		nats.Name("catalyst-controllers"),
 		nats.RetryOnFailedConnect(wait),
 		nats.MaxReconnects(-1),
-		nats.ReconnectWait(2*time.Second),
-		nats.PingInterval(20*time.Second),
+		nats.ReconnectWait(2 * time.Second),
+		nats.PingInterval(20 * time.Second),
 		nats.MaxPingsOutstanding(3),
-	)
+	}, SignIn()...)...)
 	if err != nil {
 		return nil, fmt.Errorf("natsbus: connect %s: %w", url, err)
 	}

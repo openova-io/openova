@@ -246,8 +246,8 @@ spec:
     # flag of slots 16a/16c/16d), grafana logs in to the shared-pg-b
     # `grafana` database as grafana_app, the static role of OpenBao's
     # database engine that slot 16c declares (databaseCredentials.static,
-    # a member of the owner grafana). The chart mounts its password as a
-    # file from this region's store (SecretProviderClass grafana-sso) and
+    # a member of the owner grafana). The chart mounts user name and password
+    # as files from this region's store (SecretProviderClass grafana-sso) and
     # ConfigMap grafana-database-settings sets the GF_DATABASE_ variables
     # (templates/database-static.yaml). topology mirrors slot 16c's, so the
     # host is the one bp-postgres gives its consumers: shared-pg-b-mesh-rw

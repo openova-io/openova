@@ -6,19 +6,23 @@
 # its address from the cloud (no node-ip line), and carries the pool's labels
 # (node_labels) and taints (node_taints) from its join on; its registry file
 # stands here, so the signed read fetches the region label file alone, and is
-# left out when the facts hold none. Everything else, the k3s release and its
-# checksum, the file-watch limits, the kubelet's external cloud provider and
-# provider ID, the feature gates from k3s 1.35 on and the agent unit, is the
-# bootstrap worker's to the line. The node label key prefix and the marks
-# directory are the installation's (main.tf local.naming).
+# left out when the facts hold none. On an independent Sovereign the registry
+# file holds a login, which user data never does: it is the pool's own object
+# (main.tf), read the same way, until it names a login. Everything else, the
+# k3s release and its checksum, the file-watch limits, the kubelet's external
+# cloud provider and provider ID, the feature gates from k3s 1.35 on and the
+# agent unit, is the bootstrap worker's to the line. The node label key prefix
+# and the marks directory are the installation's (main.tf local.naming).
 # No package timer on a node (ADR-0046); the node image carries the masks too.
 bootcmd:
 - systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 write_files:
+%{ if !consume_local ~}
 - path: /etc/rancher/k3s/registries.yaml
   permissions: '0600'
   content: |
     ${indent(4, registry_mirror_yaml)}
+%{ endif ~}
 - path: /etc/rancher/k3s/config.yaml
   permissions: '0600'
   content: |
@@ -97,8 +101,44 @@ runcmd:
     [ $i = 10 ] && { echo "[label] FATAL: not read" >&2; touch ${state_dir}/label-FAILED; exit 87; }
     sleep $((i*5))
   done
+%{ if consume_local ~}
+  own() {
+    install -Dm 0600 /dev/null registries.yaml.new
+    printf 'user = "%s:%s"\nheader = "x-amz-security-token: %s"\n' "$(val AccessKeyId)" "$(val SecretAccessKey)" "$(val Token)" \
+      | curl -fsS --max-time 60 --aws-sigv4 'aws:amz:${region}:s3' -K - -o registries.yaml.new '${pool_file_url}' \
+      && grep -q '"configs":{"[^"]*":{"auth":{"password":"[^"][^"]*","username":"[^"]' registries.yaml.new \
+      && mv registries.yaml.new registries.yaml
+  }
+  until own; do
+    echo "[registries] not read, next try in 15s"
+    sleep 15
+    t=$(curl -fsS --max-time 10 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' $md/api/token)
+    c=$(ask "$(ask)")
+  done
+%{ endif ~}
   unset t c
 %{ endif ~}
+%{ if consume_local ~}
+# An independent Sovereign's node asks its own registry alone, with the
+# login of its registry file, for the k3s script and the k3s program, and
+# waits for it: no other address is ever asked. Where the cloud gives the
+# registry's private address too (a), the tries take the name's public and
+# that address in turn, and the one that answers stays in /etc/hosts.
+# TestOwnFetchIsOne holds every copy equal.
+- |
+  h=$(sed -n 's/.*"configs":{"\([^"]*\)".*/\1/p' /etc/rancher/k3s/registries.yaml) a= r=${registry_path_node_artifacts} t=${replace(k3s_version, "+", "-")}
+  g() { sed -n 's/.*"password":"\([^"]*\)","username":"\([^"]*\)".*/user = "\2:\1"/p' /etc/rancher/k3s/registries.yaml|curl -fsSLK- --connect-timeout 10 -m 600 "$@"; }
+  f() {
+   d=$(g -H 'Accept: application/vnd.oci.image.manifest.v1+json' https://$h/v2/$r/$1/manifests/$t|grep -o 'sha256:[0-9a-f]*'|tail -c65)
+   [ "$d" ]&&g -o $2.new https://$h/v2/$r/$1/blobs/sha256:$d&&echo "$d  $2.new"|sha256sum -c&&mv $2.new $2
+  }
+  until f k3s /usr/local/bin/k3s; do
+   echo "own registry $h does not give k3s $t, next try in 15s"
+   if [ "$a" ]; then grep -q " $h$" /etc/hosts&&sed -i "/ $h$/d" /etc/hosts||echo "$a $h">>/etc/hosts; fi
+   sleep 15
+  done
+  chmod 755 /usr/local/bin/k3s
+%{ else ~}
 - |
   cd /tmp
   for i in 1 2 3 4 5; do
@@ -111,6 +151,7 @@ runcmd:
   done
   install -m 0755 k3s /usr/local/bin/k3s
   rm -f k3s k3s.sum
+%{ endif ~}
 - sysctl --system
 - systemctl enable --now k3s-agent.service
 - touch ${state_dir}/cloud-init-complete

@@ -157,6 +157,13 @@ echo "[token-key] Case 3: a primary render issues the key with cert-manager, kep
 check_issuance "$TMP/render.jsonl" one || exit 1
 echo "  PASS"
 
+echo "[token-key] Case 3b: a region added after the hand-over issues its own key"
+"$helm" template harbor "$CHART_DIR" --namespace harbor --set gateway.host=registry.t00.omani.works --set crossRegion.role=secondary \
+  --set crossRegion.regionLocal=true --set crossRegion.fill=true > "$TMP/added.yaml" || fail "the chart does not render for an added region"
+docs "$TMP/added.yaml" > "$TMP/added.jsonl"
+check_issuance "$TMP/added.jsonl" one || exit 1
+echo "  PASS"
+
 echo "[token-key] Case 4: the kit slot's values per region role"
 [ -f "$SLOT" ] || fail "kit slot not found at $SLOT (set SLOT_FILE)"
 for role in primary secondary; do

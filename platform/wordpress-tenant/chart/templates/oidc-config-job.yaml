@@ -288,6 +288,13 @@ spec:
                 exit 1
               fi
               export WORDPRESS_DB_PASSWORD
+              {{- if (include "bp-wordpress-tenant.dbLogin" . | fromJson).static }}
+              # SOV-664: two logins take turns; the file names the one of this password.
+              if [ -s /var/run/secrets/openova/db-username ]; then
+                WORDPRESS_DB_USER="$(cat /var/run/secrets/openova/db-username)"
+                export WORDPRESS_DB_USER
+              fi
+              {{- end }}
               # Without a client secret no one could sign in, and the site
               # stays closed (deployment.yaml, openova-sign-in-gate): stop
               # before the install, with the reason.

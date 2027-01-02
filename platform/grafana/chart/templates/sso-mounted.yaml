@@ -41,6 +41,9 @@ spec:
         secretKey: client_secret
       {{- end }}
       {{- if $static }}
+      - objectName: db-username
+        secretPath: {{ include "bp-grafana.dbCopyPath" . }}
+        secretKey: username
       - objectName: db-password
         secretPath: {{ include "bp-grafana.dbCopyPath" . }}
         secretKey: password

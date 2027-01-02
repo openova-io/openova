@@ -172,11 +172,11 @@ func TestAUnitSecretUnlikeTheBaseIsRefused(t *testing.T) {
 		t.Error("the unit did not get the Sovereign's own key")
 	}
 	w = unitWorld(t)
-	vars["dynadot_key"] = "another-dns/Fixture+Value=0008"
+	vars["admin_password"] = "another-seed/Fixture+Value=0008"
 	b, _ = json.Marshal(vars)
 	w.addCustody(map[string][]byte{"tofu-state/" + unitFix + "/tofu.auto.tfvars.json": b})
 	_, err = w.run()
-	if err == nil || !strings.Contains(err.Error(), "the secret variable dynadot_key of the bootstrap unit provisioner-access is not the base's secret input dynadot_key") ||
+	if err == nil || !strings.Contains(err.Error(), "the secret variable admin_password of the bootstrap unit provisioner-access is not the base's secret input admin_password") ||
 		strings.Contains(err.Error(), "another-") {
 		t.Errorf("the run gave %v", err)
 	}

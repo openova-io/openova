@@ -63,6 +63,12 @@ spec:
   dependsOn:
     - name: storage-ready
       namespace: flux-system
+    # The account on the message bus (SEC-664): its password is born with the bus
+    # and mounted by the driver.
+    - name: bp-nats-jetstream
+      namespace: flux-system
+    - name: bp-secrets-store-csi
+      namespace: flux-system
   # bp-seaweedfs dependency REMOVED (Refs #840) — mirrors the slot-19
   # bp-harbor seaweedfs-dep removal (ADR-0001 §13). The DEFAULT Mimir
   # render runs its OWN bundled MinIO (`minio.enabled: true` in
@@ -126,6 +132,8 @@ spec:
   # SOVEREIGN_REGION_CANONICAL_LABEL, which cloud-init writes on every control
   # plane of every provider.
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     alertRelay:
       sovereignFQDN: "${SOVEREIGN_FQDN}"
       regionId: "${SOVEREIGN_REGION_CANONICAL_LABEL}"

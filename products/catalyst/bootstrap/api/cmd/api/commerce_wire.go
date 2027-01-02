@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/core/controllers/pkg/offer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/commerce"
@@ -75,7 +76,7 @@ const offerRedeliver = 30 * time.Second
 // runOfferConsumer runs intent.ConsumeOffers on the bus at url until ctx
 // ends, and starts it again after a failure, with the waits of the adoption.
 func runOfferConsumer(ctx context.Context, log *slog.Logger, url string, d intent.Deps, refused intent.OfferRefused) {
-	nc, err := nats.Connect(url, nats.Name("catalyst-api-offer"), nats.RetryOnFailedConnect(true), nats.MaxReconnects(-1), nats.ReconnectWait(2*time.Second))
+	nc, err := nats.Connect(url, append(natsbus.SignIn(), nats.Name("catalyst-api-offer"), nats.RetryOnFailedConnect(true), nats.MaxReconnects(-1), nats.ReconnectWait(2*time.Second))...)
 	if err != nil {
 		log.Error("commerce: the offer consumer cannot connect to the bus", "err", err)
 		return

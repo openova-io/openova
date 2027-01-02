@@ -211,7 +211,11 @@ people who use the product allowed it at the Git server. It has no create and
 nothing on the metadata, so it writes only where the organization-controller
 made the place, for a product that declares a Git client and for a member of its
 Organization, and a place the controller removed stays closed to it. The longer
-path replaces the one above it, so it names read again. */ -}}
+path replaces the one above it, so it names read again. SEC-664: a value that a
+server made for one client lies below the server's service account under
+for/<namespace>/<service account of the client>/ (the key for of
+openova.generatedSecrets): that client reads it, from any server's namespace,
+and no other workload but the server. */ -}}
 {{- define "openbao.policy.workload" -}}
 path "mounted/data/{{ .ns }}/sa/{{ .sa }}/*" {
   capabilities = ["read"]
@@ -220,6 +224,9 @@ path "mounted/data/{{ .ns }}/sa/{{ .sa }}/git-grant-*" {
   capabilities = ["read", "update"]
 }
 path "mounted/data/{{ .ns }}/shared/*" {
+  capabilities = ["read"]
+}
+path "mounted/data/+/sa/+/for/{{ .ns }}/{{ .sa }}/*" {
   capabilities = ["read"]
 }
 {{- if .db }}
@@ -288,8 +295,11 @@ its own namespace, the static and the dynamic roles of that namespace, and may
 rotate a static role of that namespace at once (gate check SEC-G13 measures a
 rotation through it). Every name starts with the caller's namespace and a dot,
 and a connection admits only the roles it lists (allowed_roles), so a binder
-reaches no other namespace's database. No read of a credential, no
-rotate-root. SEC-291: the same identity runs the rotator of a database across
+reaches no other namespace's database. No rotate-root. The one credential it
+reads is the copy of a static role of a database of its own namespace,
+<kv>/<apps>/<its namespace>/db.static/ (SOV-664): the rotator must know which
+of the two logins the pods hold, and whether the database accepts it, before
+it changes the other one. SEC-291: the same identity runs the rotator of a database across
 regions, which deletes the static roles of its namespace in the region that
 does not own them (a static role left there would rotate again the moment
 that region's database turns writable) and reads the view of each region of
@@ -309,6 +319,9 @@ path "db/rotate-role/{{ .ns }}.*" {
   capabilities = ["update"]
 }
 path "{{ .kv }}/data/{{ .apps }}/{{ .ns }}/db.regions/*" {
+  capabilities = ["read"]
+}
+path "{{ .kv }}/data/{{ .apps }}/{{ .ns }}/db.static/*" {
   capabilities = ["read"]
 }
 {{ end -}}
@@ -714,6 +727,21 @@ path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive/*" {
 }
 {{ end -}}
 
+{{- /* SOV-693 — the watch of the clouds (CronJob cloud-watch): read alone, of the
+variables of each cloud's units, of the key in use of each cloud (not the
+previous, minted or next one beside it) and of the first cloud's secret inputs. */ -}}
+{{- define "openbao.policy.cloud-watch" -}}
+path "{{ .kv }}/data/catalyst/tofu/sovereign-base-*" {
+  capabilities = ["read"]
+}
+path "{{ .kv }}/data/catalyst/cloud/+/sovereign" {
+  capabilities = ["read"]
+}
+path "{{ .kv }}/data/{{ .apps }}/catalyst-infra/sovereign-base-secret-inputs/*" {
+  capabilities = ["read"]
+}
+{{ end -}}
+
 {{- /* SEC-229 — the hand-over's cloud values: create, update and read at each
 reader path <reader namespace>/<value name> of handoverReaders, below the apps
 prefix (the form of SEC-197), nothing on metadata. The reader reads its own
@@ -1107,7 +1135,7 @@ registrar of each Organization's realm into their stores. */ -}}
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
-{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-enrol-erase" "machine-join-write" "machine-cloud-credential-read" "etcd-snapshot-key" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
+{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "cloud-watch" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-enrol-erase" "machine-join-write" "machine-cloud-credential-read" "etcd-snapshot-key" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
 {{- $on := include "openbao.organizationNamespaces" . | fromJson -}}
 {{- if $pt.peers }}{{ $policies = append $policies "org-birth" }}{{ end -}}
 {{- $bk := .Values.backup | default dict -}}
@@ -1210,6 +1238,8 @@ without a namespace fails the render. */ -}}
 {{- $hns := toString ((index . 0).namespace) -}}
 {{- if not (regexMatch $dns $hns) }}{{ fail (printf "stateKey.jobIdentities: the first entry has no namespace for role sovereign-ops (got %q)" $hns) }}{{ end -}}
 {{- $roles = append $roles (dict "name" "sovereign-ops" "sa" "sovereign-ops" "ns" $hns "policies" (list "sovereign-ops" "tofu-state") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- /* SOV-693: the watch of the clouds, in the same namespace. */ -}}
+{{- $roles = append $roles (dict "name" "cloud-watch" "sa" "cloud-watch" "ns" $hns "policies" (list "cloud-watch" "tofu-state") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 {{- end -}}
 {{- /* SEC-192: one role per producer identity, and the simulation back end's
 own role axon-credential (15 minutes, at most 15 minutes). */ -}}

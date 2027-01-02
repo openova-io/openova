@@ -58,7 +58,7 @@ var cld202GivenServerPack = map[string]string{
 	"PROVIDER_API_ENDPOINTS_YAML":        "[]",
 	"CATALYST_API_AVOID_CONTROL_PLANE":   "false",
 	"SEAWEEDFS_VOLUME_SERVERS":           "1",
-	"SEAWEEDFS_VOLUMES_PER_SERVER":       "30",
+	"SEAWEEDFS_VOLUMES_PER_SERVER":       "300",
 	"BACKUP_HR_SUSPEND":                  "true",
 	"PACK_PUSH_SUSPEND":                  "true",
 }

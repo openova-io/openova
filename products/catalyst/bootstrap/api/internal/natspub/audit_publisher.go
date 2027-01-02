@@ -148,7 +148,7 @@ func (p *AuditPublisher) Replay(ctx context.Context, limit int) ([]audit.Event, 
 	if limit <= 0 {
 		return nil, nil
 	}
-	nc, err := nats.Connect(p.url, nats.Name("catalyst-api/audit-replay"), nats.Timeout(10*time.Second))
+	nc, err := nats.Connect(p.url, append(natsbus.SignIn(), nats.Name("catalyst-api/audit-replay"), nats.Timeout(10*time.Second))...)
 	if err != nil {
 		return nil, fmt.Errorf("natspub: audit replay: connect: %w", err)
 	}

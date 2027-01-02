@@ -168,6 +168,14 @@ spec:
   configSchema:
     type: object
     properties:
+      openova:
+        type: object
+        properties:
+          secrets:
+            type: object
+            properties:
+              dbPasswordChange:
+                type: string
       global:
         type: object
         properties:

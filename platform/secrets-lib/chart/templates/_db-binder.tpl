@@ -10,8 +10,12 @@ Input: a dict
              release's namespace; openova.secretsNamespace)
   static     [{serviceAccount, database, role, setRole, namespace}]: a role
              that the Cluster declares in managed.roles with login and no
-             passwordSecret, whose password OpenBao sets and rotates (720h);
-             the pods of serviceAccount read it at
+             passwordSecret, whose password OpenBao sets. A second login,
+             <role>_b (and <role>_c, where a cut change left two regions with
+             different logins), is made beside it and they take turns (every 30
+             days, and when openova.secrets.dbPasswordChange says so), so a
+             change refuses nobody (SOV-664, _db-rotator.tpl): the pods of
+             serviceAccount read user name AND password, both at
              db/static-creds/<ns>.<serviceAccount>.<database>. setRole
              (optional) is the role its sessions take at login (ALTER ROLE
              ... SET role), so the objects it creates belong to that role.
@@ -39,11 +43,14 @@ Input: a dict
              A user is a member of group role <database>_<mode> and its
              sessions take that role at login, so what it creates belongs
              to the group, never to the user.
+  passwordChange   (optional, SOV-664) the word that asks for a change of
+             the static roles' passwords, over openova.secrets.dbPasswordChange:
+             each word is carried out once.
   regions    (optional, SEC-291) {name, self, primary, peers}: a database
              across regions (openova.dbRegions, _db-regions.tpl). Absent, or
-             with no peer, everything below is as for one region, byte for
-             byte; across regions only the binder Job and the static roles
-             change, as _db-regions.tpl says.
+             with no peer, everything below is as for one region; across
+             regions the binder Job, the copies and the views change, as
+             _db-regions.tpl says.
   A serviceAccount is a DNS label, a database, role or setRole
   [a-z_][a-z0-9_]* (a database at most 50 characters, so its group roles fit
   63); a role is none of postgres, streaming_replica, openbao_dbadmin,
@@ -63,7 +70,13 @@ With no entry nothing renders. Else, in the namespace:
              template once): get and list on pods and create on pods/exec of
              this namespace, to run psql as the database superuser inside the
              primary instance (local peer login), so no Secret holds a
-             superuser password; bp-openbao's role db-binder binds the name.
+             superuser password; with a static entry also what the rotator
+             reads and writes (the PushSecrets, its status, and the
+             SecretProviderClasses of the readers, which hold no secret: a
+             ClusterRole <namespace>-<that name> where a reader lives in
+             another namespace); bp-openbao's role db-binder binds the name.
+  ConfigMap and CronJob openbao-db-rotate-<hash>   with a static entry: the
+             rotator (_db-rotator.tpl), in one region too.
   CiliumNetworkPolicy <cluster>-openbao-db-engine   the OpenBao server pods
              reach this Cluster's instances on 5432, and nothing else; in
              every region, beside the Job that needs it.
@@ -115,8 +128,9 @@ the log of the last run:
   4. writes the connection (user openbao_dbadmin, the new password, which is
      written nowhere else: no Secret, no file outside the Job's memory,
      scram-sha-256 so OpenBao sends only a password's hash, allowed_roles
-     exactly the list, connections at most 5 s old), each static role
-     (rotation_period 720h; OpenBao sets its password at once) and each
+     exactly the list, connections at most 5 s old), each static role that
+     never existed (one region only; OpenBao sets its password at once; every
+     later write of it is the rotator's) and each
      dynamic role (max_ttl 24h; creation CREATE ROLE ... IN ROLE
      <database>_<mode> and ALTER ROLE ... SET role TO <database>_<mode>;
      revocation ends the user's sessions, then DROP ROLE IF EXISTS only, no
@@ -132,6 +146,9 @@ Settings, under .Values.openova.secrets (all optional):
   openbaoNamespace default openbao, the namespace of the server pods admitted
   dbBinderImage    default harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
                    (kubectl, curl and jq)
+  dbPasswordChange default empty: a word, for example a date. A word the
+                   rotator has not carried out yet changes the password of
+                   every static entry of the release once (_db-rotator.tpl)
 */ -}}
 {{- define "openova.dbBinder" -}}
 {{- $ctx := .ctx -}}
@@ -172,6 +189,7 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $local := dict -}}
 {{- range $dynamic }}{{ $_ := set $local (toString .serviceAccount) true }}{{ end -}}
 {{- $copiers := dict -}}
+{{- $setRoles := list -}}
 {{- range $static -}}
 {{- $e := . | default dict -}}
 {{- $sa := toString ($e.serviceAccount | default "") -}}
@@ -193,9 +211,15 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $name := printf "%s.%s.%s" $ns $sa $db -}}
 {{- if hasKey $roles $name }}{{ fail (printf "openova.dbBinder: the OpenBao role %s is listed twice" $name) }}{{ end -}}
 {{- $v := dict "serviceAccount" $sa "database" $db "role" $role -}}
-{{- if ne $set "" }}{{ $_ := set $v "setRole" $set }}{{ end -}}
+{{- if ne $set "" }}{{ $_ := set $v "setRole" $set }}{{ $setRoles = append $setRoles $set }}{{ end -}}
 {{- if ne $cns $ns }}{{ $_ := set $v "namespace" $cns }}{{ end -}}
 {{- $_ := set $roles $name ($v | toJson) -}}
+{{- end -}}
+{{- range $role := keys $dbRoles -}}
+{{- if gt (len $role) 61 }}{{ fail (printf "openova.dbBinder: static role %q has more than 61 characters: its second login %s_b would not fit 63" $role $role) }}{{ end -}}
+{{- range $second := list (printf "%s_b" $role) (printf "%s_c" $role) -}}
+{{- if or (hasKey $dbRoles $second) (hasKey $groups $second) (has $second $setRoles) }}{{ fail (printf "openova.dbBinder: %q is the second login of static role %q, which the rotator makes, and another entry names it" $second $role) }}{{ end -}}
+{{- end -}}
 {{- end -}}
 {{- range $sa, $cns := $copiers -}}
 {{- if hasKey $local $sa }}{{ fail (printf "openova.dbBinder: service account %s of namespace %s names an entry of its own namespace and copies the static role of namespace %s: the copy's identity must be no consumer's, or that consumer could read another namespace's password" $sa $ns $cns) }}{{ end -}}
@@ -206,6 +230,8 @@ Settings, under .Values.openova.secrets (all optional):
 {{- if or (gt (len (toString .)) 63) (not (regexMatch $label (toString .))) }}{{ fail (printf "openova.dbBinder: peer %q is not a region id (a DNS label)" (toString .)) }}{{ end -}}
 {{- end -}}
 {{- $rg := include "openova.dbRegions" (dict "in" . "ns" $ns "cluster" $cluster) | fromJson -}}
+{{- /* What the rotator works for: the pair, or the one Cluster of one region. */ -}}
+{{- $rot := ternary $rg (dict "multi" false "name" $cluster "self" "local" "primary" "local" "peers" list "owner" true) $rg.multi -}}
 {{- if $roles -}}
 {{- $sa := include "openova.secretsReleaseName" (dict "spec" (dict "perRelease" true) "name" "openbao-db-binder" "ctx" $ctx "where" "openova.dbBinder: ServiceAccount <release>-openbao-db-binder") -}}
 {{- $script := include "openova.dbBinderScript" (dict "rg" $rg) -}}
@@ -292,10 +318,10 @@ rules:
   - apiGroups: [""]
     resources: [pods/exec]
     verbs: [get, create]
-{{- if $rg.multi }}
-  # Across regions (SEC-291) the same identity runs the rotator: it reads
-  # whether External Secrets wrote the copies of a static role, and writes
-  # its status.
+{{- if or $rg.multi $static }}
+  # The same identity runs the rotator (SEC-291, SOV-664): it reads whether
+  # External Secrets wrote the copies of a static role and whether its readers
+  # take the user name with the password, and writes its status.
   - apiGroups: [external-secrets.io]
     resources: [pushsecrets]
     verbs: [get]
@@ -304,7 +330,16 @@ rules:
     verbs: [create]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [{{ printf "%s-openbao-db-rotation" $rg.name | quote }}]
+    resourceNames: [{{ printf "%s-openbao-db-rotation" $rot.name | quote }}]
+    verbs: [get, patch]
+  - apiGroups: [secrets-store.csi.x-k8s.io]
+    resources: [secretproviderclasses]
+    verbs: [get, list]
+{{- end }}
+{{- if and $rg.multi $static }}
+  - apiGroups: [generators.external-secrets.io]
+    resources: [fakes]
+    resourceNames: [{{ printf "%s-db-region-readers" $rg.name | quote }}]
     verbs: [get, patch]
 {{- end }}
 ---
@@ -324,6 +359,38 @@ subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
     namespace: {{ $ns | quote }}
+{{- if $copiers }}
+---
+# The readers of a copy live in other namespaces, which may not exist yet when
+# this release installs, so no Role of theirs can be rendered here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s" $ns $sa }}
+  labels:
+    app.kubernetes.io/name: openbao-db-binder
+    secrets.openova.io/library: secrets-lib
+rules:
+  - apiGroups: [secrets-store.csi.x-k8s.io]
+    resources: [secretproviderclasses]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s" $ns $sa }}
+  labels:
+    app.kubernetes.io/name: openbao-db-binder
+    secrets.openova.io/library: secrets-lib
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ printf "%s-%s" $ns $sa }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ $ns | quote }}
+{{- end }}
 {{- range $copier := keys $copiers | sortAlpha }}
 ---
 apiVersion: v1
@@ -410,6 +477,7 @@ spec:
             - {name: DB_NAMESPACE, value: {{ $ns | quote }}}
             - {name: DB_CLUSTER, value: {{ $cluster | quote }}}
             - {name: ROLES_DIR, value: /etc/openbao-db-bind/roles}
+            - {name: STATUS_NAME, value: {{ printf "%s-openbao-db-rotation" $rot.name | quote }}}
             - {name: WORK_DIR, value: /work}
             - {name: HOME, value: /work}
             # kubectl's discovery cache: on disk, not in the memory volume of the password.
@@ -470,8 +538,8 @@ spec:
             name: {{ printf "%s-openbao-db-ca" $cluster }}
             items: [{key: ca.crt, path: ca.crt}]
 {{- end }}
-{{- if $rg.multi }}
-{{- include "openova.dbRegionsObjects" (dict "ctx" $ctx "ns" $ns "cluster" $cluster "rg" $rg "sa" $sa "roles" $roles "image" $image "addr" $addr "trust" (printf "%s-openbao-db-ca" $cluster)) }}
+{{- if or $rg.multi $static }}
+{{- include "openova.dbRegionsObjects" (dict "ctx" $ctx "ns" $ns "cluster" $cluster "rg" $rot "waits" (ternary $peers list (and (not $rg.multi) (gt (len $copiers) 0))) "sa" $sa "roles" $roles "image" $image "addr" $addr "trust" (printf "%s-openbao-db-ca" $cluster) "passwordChange" $.passwordChange) }}
 {{- end }}
 {{- end -}}
 {{- end -}}
@@ -632,6 +700,11 @@ printf '%s' "$pw" > "$WORK_DIR/mgmt"
   while read -r n sa db role setrole; do
     echo "GRANT \"$role\" TO $MGMT WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;"
     if [ "$setrole" = - ]; then echo "ALTER ROLE \"$role\" RESET role;"; else echo "ALTER ROLE \"$role\" SET role TO '$setrole';"; fi
+    # The second login, where the rotator made it already, takes the same role.
+    [ "$setrole" != - ] || setrole="$role"
+    for l in "${role}_b" "${role}_c"; do
+      echo "DO \$do\$ BEGIN IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '$l') THEN ALTER ROLE \"$l\" SET role TO '$setrole'; END IF; END \$do\$;"
+    done
   done < "$WORK_DIR/static"
   for db in $(cut -d' ' -f3 "$WORK_DIR/dynamic" | sort -u); do
     # printf, never echo: a shell whose echo reads \c as "stop" would drop the line.
@@ -675,8 +748,26 @@ o="$(bao POST "db/config/$CONN" "$WORK_DIR/config.json")" || true
 rm -f "$WORK_DIR/config.json"
 case "$(last "$o")" in 200|204) say "connection db/config/$CONN written" ;; *) die "writing db/config/$CONN failed (HTTP $(last "$o")): $(body "$o")" ;; esac
 {{- if not $multi }}
+# A static role is created here only the first time, so a first boot need not
+# wait for the rotator. One that exists, or whose change is under way, is the
+# rotator's (openova.dbRotatorScript): a write here could set a new password on
+# the login the pods hold (SOV-664).
 while read -r n sa db role setrole; do
-  jq -n --arg db "$CONN" --arg u "$role" '{db_name: $db, username: $u, rotation_period: "720h"}' > "$WORK_DIR/role.json"
+  o="$(bao GET "db/static-roles/$n")" || true
+  case "$(last "$o")" in
+    200) say "static role db/static-roles/$n exists: the rotator keeps it"; continue ;;
+    404) ;;
+    *) die "reading db/static-roles/$n failed (HTTP $(last "$o"))" ;;
+  esac
+  known="$(kubectl -n "$DB_NAMESPACE" get configmap "$STATUS_NAME" --ignore-not-found -o json < /dev/null)" || die "ConfigMap $STATUS_NAME could not be read"
+  known="$(printf '%s' "$known" | jq -r --arg n "$n" '(.metadata.annotations["secrets.openova.io/db-login-memory"] // "{}") | (fromjson? // {}) | .[$n] // {} | .login // .turn_to // empty')" || known=""
+  cns="$(jq -r --arg ns "$DB_NAMESPACE" '.namespace // $ns' "$ROLES_DIR/$n")"
+  copy=404
+  [ "$cns" = "$DB_NAMESPACE" ] || { o="$(bao GET "secret/data/openova/apps/$DB_NAMESPACE/db.static/$cns/$sa/$db")" || true; copy="$(last "$o")"; o=""; }
+  if [ -n "$known" ] || [ "$copy" != 404 ]; then
+    say "static role db/static-roles/$n is absent and its login is in use (copy: HTTP $copy): the rotator makes it"; continue
+  fi
+  jq -n --arg db "$CONN" --arg u "$role" '{db_name: $db, username: $u, rotation_period: "87600h"}' > "$WORK_DIR/role.json"
   o="$(bao POST "db/static-roles/$n" "$WORK_DIR/role.json")" || true
   case "$(last "$o")" in 200|204) say "static role db/static-roles/$n ($role) written" ;; *) die "writing db/static-roles/$n failed (HTTP $(last "$o")): $(body "$o")" ;; esac
 done < "$WORK_DIR/static"

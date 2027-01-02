@@ -4,9 +4,11 @@ SEC-292 — Grafana logs in to the shared database as its static role.
 With database.staticLogin (kit slot 25 sets it when the Sovereign's shared
 database is on), ConfigMap grafana-database-settings sets Grafana's
 [database] settings as GF_ variables: the host of the instance's write
-Service, the database, the static role database.role, and the password as
-$__file{/var/run/secrets/openova/db-password}, the file SecretProviderClass
-grafana-sso mounts (templates/sso-mounted.yaml). Grafana applies the GF_
+Service, the database, and user name and password as
+$__file{/var/run/secrets/openova/db-username} and .../db-password, the files
+SecretProviderClass grafana-sso mounts (templates/sso-mounted.yaml). The user
+is the static role database.role or its second login <role>_b: the two take
+turns when the password changes (platform/secrets-lib, SOV-664). Grafana applies the GF_
 variables to grafana.ini and only then expands $__file{} (Grafana v12.3.1
 pkg/setting/setting.go 999-1011), so the value is the file's content.
 values.yaml grafana.envFromConfigMaps names the ConfigMap after every Secret
@@ -58,7 +60,7 @@ data:
   GF_DATABASE_TYPE: postgres
   GF_DATABASE_HOST: {{ printf "%s:5432" (include "bp-grafana.dbHost" .) | quote }}
   GF_DATABASE_NAME: {{ $d.name | quote }}
-  GF_DATABASE_USER: {{ $d.role | quote }}
+  GF_DATABASE_USER: "$__file{/var/run/secrets/openova/db-username}"
   GF_DATABASE_PASSWORD: "$__file{/var/run/secrets/openova/db-password}"
   GF_DATABASE_SSL_MODE: disable
 {{- end }}

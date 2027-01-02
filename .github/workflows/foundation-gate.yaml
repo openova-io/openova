@@ -311,6 +311,8 @@ on:
       - 'clusters/_template/**'
       - 'core/cmd/sovereign-ops/**'
       - 'core/controllers/continuum/internal/controller/regionloss.go'
+      # The words of the record of the clouds (TestCloudDriftRules).
+      - 'core/controllers/pkg/cloudwatch/**'
       - 'core/controllers/pkg/offer/default-offer.json'
       - 'infra/providers/_contract/**'
       - 'infra/providers/_shared/**'

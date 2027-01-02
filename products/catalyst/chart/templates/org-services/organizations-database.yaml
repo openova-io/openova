@@ -143,6 +143,14 @@ stand for the one that each of them tries first. */ -}}
 {{- end -}}
 {{- $role -}}
 {{- end -}}
+{{- /* Every login of that role, as pg_hba.conf lists names: the role and the logins
+beside it that take turns when the password changes (platform/secrets-lib,
+_db-rotator.tpl). Not "+role": OpenBao's own account for this server is a
+member of the role too, and has to reach another database. */ -}}
+{{- define "catalyst.organizationsLogins" -}}
+{{- $role := include "catalyst.organizationsRole" . -}}
+{{- printf "%s,%s_b,%s_c" $role $role $role -}}
+{{- end -}}
 {{- with include "catalyst.organizationsDatabase" . }}
 {{- $cluster := $.Values.orgPostgres.cluster.name | default "org-pg" }}
 {{- $namespace := $.Values.orgPostgres.cluster.namespace | default "org-services" }}

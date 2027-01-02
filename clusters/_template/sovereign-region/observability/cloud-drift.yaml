@@ -1,0 +1,73 @@
+# Alerts on the clouds of a Sovereign, one for each cloud. The CronJob cloud-watch
+# (clusters/_template/infrastructure/base/cloud-watch.yaml) plans each cloud and
+# records what it found; nothing is changed at a cloud.
+#
+#   CloudDiffers   the last look at this cloud found a difference: somebody or
+#                  something changed it beside the Sovereign, or a release
+#                  changed what the Sovereign declares and it is not applied yet
+#   CloudNotKnown  for four hours nobody can say whether the cloud differs: its
+#                  plans failed, or none was made for nine hours before that
+#
+# The series is a gauge of the API
+# (products/catalyst/bootstrap/api/internal/cloudwatch/cloudwatch.go), read by
+# the receiver prometheus/catalyst-api of the collector
+# (platform/opentelemetry/chart/values.yaml). It begins when the cutover has
+# ended. The ten minutes of CloudDiffers bridge a scrape the API did not answer.
+# CloudNotKnown leaves the provider out of its group: a cloud without a record
+# has none, and the wait must not begin again when it gets one.
+#
+# What to do on an alert: docs/RUNBOOKS.md, "A cloud differs from what the
+# Sovereign declares".
+#
+# The rule reaches the ruler through the rule loader of bp-mimir, and the alert
+# names its entity with entity_kind and entity_name, as the objectives beside
+# this file do. The file is JSON once its comment lines are left out; the test is
+# tests/acceptance/sovereign/internal/suite/check_cloud_drift_rules_test.go.
+{
+  "apiVersion": "monitoring.coreos.com/v1",
+  "kind": "PrometheusRule",
+  "metadata": {
+    "name": "cloud-drift",
+    "namespace": "mimir",
+    "labels": {
+      "catalyst.openova.io/component": "cloud-drift"
+    }
+  },
+  "spec": {
+    "groups": [
+      {
+        "name": "cloud-drift",
+        "interval": "1m",
+        "rules": [
+          {
+            "alert": "CloudDiffers",
+            "expr": "max by (namespace, cloud, provider) (max_over_time(catalyst_cloud_watch{result=\"difference\"}[10m])) > 0",
+            "labels": {
+              "severity": "warning",
+              "namespace": "{{ $labels.namespace }}",
+              "entity_kind": "Cloud",
+              "entity_name": "{{ $labels.cloud }}"
+            },
+            "annotations": {
+              "summary": "The cloud {{ $labels.cloud }} ({{ $labels.provider }}) differs from what the Sovereign declares. Settings, Cloud credentials names the resources; the Sovereign itself changed nothing at the cloud."
+            }
+          },
+          {
+            "alert": "CloudNotKnown",
+            "expr": "max by (namespace, cloud) (max_over_time(catalyst_cloud_watch{result=\"not-known\"}[10m])) > 0",
+            "for": "4h",
+            "labels": {
+              "severity": "warning",
+              "namespace": "{{ $labels.namespace }}",
+              "entity_kind": "Cloud",
+              "entity_name": "{{ $labels.cloud }}"
+            },
+            "annotations": {
+              "summary": "For four hours the Sovereign cannot say whether its cloud {{ $labels.cloud }} differs from what it declares. Settings, Cloud credentials gives the reason."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -17,10 +17,19 @@
 # releases `sovereign-ops bundle-load` put into LOCAL_REGISTRY_HOST, verifies
 # the highest, and copies nothing (docs/RUNBOOKS.md, offline bundle).
 #
+# In a region added after the hand-over, where SOVEREIGN_REGISTRY_FILL is true,
+# the run first fills the region's own, empty registry from the one of the
+# writer region and then marks it as filled (registry-filled.yaml). Both
+# registries have one name: the pod resolves it with the resolvers of its node
+# (RELEASE_SYNC_DNS_POLICY Default), where it is the writer region's, and dials
+# the own one at the address of the region's own gateway
+# (core/cmd/sovereign-ops/internal/releasesync/fill.go).
+#
 # The variables reach the pod as its environment, from the ConfigMaps
 # flux-system/sovereign-variables and flux-system/sovereign-release (written by
 # the kit; absent until then, so optional). The registry logins reach it as a
-# mounted file (secretproviderclass.yaml); the chain of LOCAL_REGISTRY_HOST
+# mounted file (secretproviderclass.yaml; the writer region's is the region's pull
+# login); the chain of LOCAL_REGISTRY_HOST
 # (--to-ca) as the key ca.crt of the Secret cutover-harbor-ca the cutover flip
 # writes, optional since it is absent before. The image tag comes from
 # the images entry of the Kustomization release-sync (slot 06c).
@@ -67,6 +76,7 @@ spec:
             app.kubernetes.io/part-of: sovereign-ops
         spec:
           serviceAccountName: release-sync
+          dnsPolicy: ${RELEASE_SYNC_DNS_POLICY:=ClusterFirst}
           # The node may hold no login for the registry of this image.
           imagePullSecrets:
             - name: ghcr-pull
@@ -117,6 +127,9 @@ spec:
                 - name: registry-chain
                   mountPath: /var/run/release-sync/registry-chain
                   readOnly: true
+                - name: writer
+                  mountPath: /var/run/release-sync/writer
+                  readOnly: true
           volumes:
             # The copy holds one blob at a time under /tmp and removes it after
             # its push, so the largest layer of the closure bounds the volume;
@@ -137,3 +150,10 @@ spec:
                 items:
                   - key: ca.crt
                     path: ca.crt
+            - name: writer
+              secret:
+                secretName: ${REGISTRY_PULL_SECRET:=ghcr-pull}
+                optional: true
+                items:
+                  - key: .dockerconfigjson
+                    path: config.json

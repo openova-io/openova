@@ -59,6 +59,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/orgend"
+	"github.com/openova-io/openova/core/controllers/pkg/orgruntime"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch"
 )
@@ -988,7 +989,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// agent platform holds nothing back: the condition says so (runtime.cond).
 	// A read that failed is not an absent one: nothing is written, and the work
 	// queue retries.
-	runtime, err := r.readAgentRuntime(ctx)
+	runtime, err := r.readAgentRuntime(ctx, org.GetAnnotations()[orgruntime.OrganizationIDAnnotation])
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("agent runtime version unknown, nothing written: %w", err)
 	}

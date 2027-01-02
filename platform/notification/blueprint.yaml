@@ -26,6 +26,14 @@ spec:
     type: object
     description: The settings the platform's own kit gives this component. Its chart holds the rest.
     properties:
+      openova:
+        type: object
+        properties:
+          secrets:
+            type: object
+            properties:
+              dbPasswordChange:
+                type: string
       onlyWhenUsed:
         type: boolean
       mailMode:

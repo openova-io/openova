@@ -27,10 +27,11 @@ locals {
   # What is not a time is neither.
   join_token_ends = try(timecmp(var.join_token_expires, plantimestamp()) > 0 && timecmp(var.join_token_expires, timeadd(plantimestamp(), "24h")) <= 0, false)
 
-  # Whether the node registry file brings no login: its section configs. The
-  # file this module makes for a region on its own registry has none. A file
-  # that cannot be read is not taken.
-  no_registry_login = try(!contains(keys(yamldecode(local.registry_mirror_yaml)), "configs"), false)
+  # Whether the boot data brings no login: section configs of the registry file
+  # in it. The file of a region on its own registry is not in the boot data but
+  # in an object its nodes read (main.tf). A file that cannot be read is not
+  # taken.
+  no_registry_login = local.consume_local || try(!contains(keys(yamldecode(local.registry_mirror_yaml)), "configs"), false)
   # A machine is drained before it ends, also when the largest size falls below
   # the machines that stand: the cloud would end the surplus at once, without a
   # drain. So the group's largest size is never written below them. It follows
@@ -75,6 +76,8 @@ locals {
 
 resource "aws_launch_template" "pool" {
   count = local.scaled
+
+  depends_on = [aws_s3_object.registries]
 
   name          = local.pool_id
   image_id      = var.image_ref
@@ -127,6 +130,10 @@ resource "aws_launch_template" "pool" {
     precondition {
       condition     = local.keeps_registry
       error_message = local.refusal.registry
+    }
+    precondition {
+      condition     = local.keeps_file
+      error_message = local.refusal.file
     }
     precondition {
       condition     = local.keeps_labels
