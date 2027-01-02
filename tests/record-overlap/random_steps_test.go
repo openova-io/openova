@@ -247,7 +247,7 @@ func randomStep(r *rand.Rand) (string, func(ctx context.Context, s *side) string
 			return role + nameOf(s.o.RemoveMemberByID(ctx, s.id, m.ID))
 		}
 	case 20:
-		user, role := fmt.Sprintf("user-%d", runIdx), []string{"member", "viewer", "admin"}[runIdx]
+		user, role := fmt.Sprintf("user-%d", runIdx), strings.Fields("member viewer admin")[runIdx]
 		return "invitation " + user, func(ctx context.Context, s *side) string {
 			m := s.member(ctx, func(m store.Member) bool { return m.UserID == "" })
 			switch {
