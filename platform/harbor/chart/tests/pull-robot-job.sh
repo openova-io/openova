@@ -222,7 +222,27 @@ printf 'adminpw' > "$TMP/admin/HARBOR_ADMIN_PASSWORD"
 sed -e "s#/tmp/#$TMP/run/#g" -e "s#/etc/harbor-admin/#$TMP/admin/#g" "$TMP/script.sh" > "$TMP/run.sh"
 grep -q "$TMP/admin/HARBOR_ADMIN_PASSWORD" "$TMP/run.sh" || fail "the script no longer reads the admin password file"
 
-cat > "$BIN/curl" <<'PY'
+# The one PATCH of the script: as Harbor 2.16, a given secret is set and not
+# shown. Neither secret may be an argument; every other call is curl.py's.
+cat > "$BIN/curl" <<'SH'
+#!/bin/sh
+set -eu
+case " $* " in *" PATCH "*) ;; *) exec "${0}.py" "$@" ;; esac
+pw="$(cat "$ADMIN_FILE")"
+case "$*" in *Writer1secret*|*"$pw"*) echo "a secret is an argument of curl" >&2; exit 3 ;; esac
+for a in "$@"; do
+  case "$a" in http*) path="/${a#*://*/}" ;; @*) body="${a#@}" ;; esac
+done
+echo "PATCH $path" >> "$ST/calls.log"
+code="$(jq -r '.patch_code // 200' "$ST/harbor.json")"
+[ "$(cat)" = "header = \"Authorization: Basic $(printf 'admin:%s' "$pw" | base64 -w0)\"" ] || code=401
+if [ "$code" = 200 ]; then
+  jq -c --argjson id "${path##*/}" --slurpfile b "$body" '(.robots[] | select(.id == $id)).secret = $b[0].secret' "$ST/harbor.json" > "$ST/patched.json"
+  mv "$ST/patched.json" "$ST/harbor.json"
+fi
+printf '%s' "$code"
+SH
+cat > "$BIN/curl.py" <<'PY'
 #!/usr/bin/env python3
 # Stand-in for curl: a Harbor with robots, held in $ST/harbor.json.
 import base64, json, os, sys
@@ -249,7 +269,6 @@ while i < len(args):
 path = url.split("://", 1)[1].split("/", 1)[1]
 base = "/" + path.split("?", 1)[0]
 open(st + "/calls.log", "a").write("%s %s\n" % (method, base))
-if data == "@-": data = sys.stdin.read()
 admin = auth == "admin:" + open(os.environ["ADMIN_FILE"]).read()
 code, body = 404, {}
 if base in ("/api/v2.0/ping", "/service/token"):  # like Harbor: a wrong login gets a token too, one that grants nothing
@@ -273,10 +292,6 @@ elif base == "/api/v2.0/robots" and method == "POST":
              "secret": "Sec%dret" % h["next_id"], "duration": req["duration"], "permissions": req["permissions"]}
         h["robots"].append(r)
         code, body = 201, {"id": r["id"], "name": r["name"], "secret": r["secret"], "expires_at": -1}
-elif base.startswith("/api/v2.0/robots/") and method == "PATCH":  # as Harbor 2.16: a given secret is set, and not shown
-    (r,) = [r for r in h["robots"] if r["id"] == int(base.rsplit("/", 1)[1])]
-    r["secret"] = json.loads(data)["secret"]
-    code, body = h.get("patch_code", 200), {}
 elif base.startswith("/api/v2.0/robots/") and method == "DELETE":
     rid = int(base.rsplit("/", 1)[1])
     before = len(h["robots"])
@@ -316,7 +331,7 @@ elif verb == "patch":
 else:
     sys.exit(2)
 PY
-chmod +x "$BIN/curl" "$BIN/kubectl"
+chmod +x "$BIN/curl" "$BIN/curl.py" "$BIN/kubectl"
 
 export ST ADMIN_FILE="$TMP/admin/HARBOR_ADMIN_PASSWORD"
 GHCR='{"username":"bot","password":"ghcr-pw","auth":"Ym90OmdoY3ItcHc="}'

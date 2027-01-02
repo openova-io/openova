@@ -236,8 +236,11 @@ spec:
               if [ "${same}" = true ]; then
                 [ "${full}" = "${user}" ] || die "this registry names its robot ${full}, the login of the writer region is of ${user}"
                 id="$(printf '%s' "${new}" | jq -r '.id // empty')"
-                code=$(jq -n -c --arg s "${pass}" '{secret: $s}' | curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -u "admin:${pw}" \
-                  -H 'Content-Type: application/json' -X PATCH "${api}/robots/${id}" --data @-) || code=000
+                jq -c --arg h "${LOCAL_REGISTRY_HOST}" '{secret: .auths[$h].password}' /tmp/config.json > /tmp/same.json
+                code=$(printf 'header = "Authorization: Basic %s"\n' "$(printf 'admin:%s' "${pw}" | base64 -w0)" \
+                  | curl -sS -K - -o /dev/null -w '%{http_code}' --max-time 30 \
+                    -H 'Content-Type: application/json' -X PATCH "${api}/robots/${id}" --data @/tmp/same.json) || code=000
+                rm -f /tmp/same.json
                 [ "${code}" = 200 ] || die "giving ${full} the login of the writer region answered ${code}"
                 sec="${pass}"
               fi
