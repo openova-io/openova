@@ -73,7 +73,7 @@ func Trusted(org string, bs []SharedBinding) ([]SharedBinding, []Refused) {
 			continue
 		}
 		of := bucketKey(b.Context)
-		if maker, ok := keys[b.Implementation+" "+of]; !ok || secondKey(maker) {
+		if maker, ok := keys[b.Implementation+" "+of]; !ok || secondKey(maker) || replicatedPart(maker) {
 			key, _ := contextKey(b.Context)
 			reason[i] = fmt.Sprintf("the Context %s: no Context %s makes a bucket in this Organization", key, of)
 		}
@@ -123,6 +123,12 @@ func oneBindingPerStem(implementation string) bool {
 func secondKey(b SharedBinding) bool {
 	p, _, ok, err := contextRule(b.Implementation)
 	return err == nil && ok && isSecondKey(*p.Contexts, b.Context)
+}
+
+// replicatedPart reports whether b asks for a part of the replicated bucket (isReplicatedPart).
+func replicatedPart(b SharedBinding) bool {
+	p, _, ok, err := contextRule(b.Implementation)
+	return err == nil && ok && isReplicatedPart(*p.Contexts, b.Context)
 }
 
 // Write answers r with the JSON body of the handlers' refusals.

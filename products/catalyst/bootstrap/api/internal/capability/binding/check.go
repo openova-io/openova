@@ -49,7 +49,7 @@ func CheckContext(implementation string, entry map[string]interface{}) error {
 	if err != nil || !ok {
 		return err
 	}
-	return checkSecondKey(*p.Contexts, entry)
+	return checkKeyOfOther(*p.Contexts, entry)
 }
 
 // CheckDocument answers the message of the chart of implementation, without its prefix, for the first rule a
@@ -117,12 +117,12 @@ func CheckDocument(implementation, release string, own []interface{}, sections i
 			return fmt.Errorf("%s: the Context %s is bound to %s, the binding of the Context %s: two consumers of one binding path read each other's credentials", c.at, key, stem, holder)
 		}
 		bound[stem] = key
-		if err := checkSecondKey(rule, e); err != nil {
+		if err := checkKeyOfOther(rule, e); err != nil {
 			return fmt.Errorf("%s: %w", c.at, err)
 		}
 		if isSecondKey(rule, e) {
 			second = append(second, struct{ key, of string }{key, bucketKey(e)})
-		} else {
+		} else if !isReplicatedPart(rule, e) {
 			makes[key] = true
 		}
 	}
@@ -167,7 +167,7 @@ func checkSecondKey(rule capability.ContextRule, entry map[string]interface{}) e
 	if !isSecondKey(rule, entry) {
 		return nil
 	}
-	for _, f := range []string{"versioning", "objectLock", "retentionDays"} {
+	for _, f := range []string{"versioning", "objectLock", "retentionDays", "replicated"} {
 		if _, has := entry[f]; has {
 			return fmt.Errorf("%s belongs to the Context that makes the bucket, not to a second key with bucketOf", f)
 		}
@@ -177,6 +177,44 @@ func checkSecondKey(rule capability.ContextRule, entry map[string]interface{}) e
 	}
 	if prefix := text(entry["writePrefix"]); !prefixRule.MatchString(prefix) {
 		return fmt.Errorf("writePrefix %q is not a name that ends with /", prefix)
+	}
+	return nil
+}
+
+// checkKeyOfOther answers the message of the chart for the first rule a Context that makes no bucket breaks.
+func checkKeyOfOther(rule capability.ContextRule, entry map[string]interface{}) error {
+	if isSecondKey(rule, entry) {
+		return checkSecondKey(rule, entry)
+	}
+	return checkReplicatedPart(rule, entry)
+}
+
+// isReplicatedPart reports whether entry asks for the key of the consumer's own part of the bucket that is
+// copied between the regions, where the chart offers one.
+func isReplicatedPart(rule capability.ContextRule, entry map[string]interface{}) bool {
+	on, _ := entry["replicated"].(bool)
+	return rule.ReplicatedPart && on
+}
+
+// checkReplicatedPart answers the message of the chart for the first of its rules on replicated entry breaks.
+func checkReplicatedPart(rule capability.ContextRule, entry map[string]interface{}) error {
+	v, has := entry["replicated"]
+	if !rule.ReplicatedPart || !has {
+		return nil
+	}
+	if _, isBool := v.(bool); !isBool {
+		return fmt.Errorf("replicated %v is not true or false", v)
+	}
+	if !isReplicatedPart(rule, entry) {
+		return nil
+	}
+	for _, f := range []string{"versioning", "objectLock", "retentionDays"} {
+		if _, has := entry[f]; has {
+			return fmt.Errorf("%s belongs to a bucket of the consumer's own, not to its part of the replicated bucket", f)
+		}
+	}
+	if text(orDict(entry["consumer"]).(map[string]interface{})["database"]) != "" {
+		return fmt.Errorf("the backup of a database has a bucket of its own, not a part of the replicated bucket")
 	}
 	return nil
 }

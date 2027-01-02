@@ -49,6 +49,12 @@ change them. Where the bucket has an object lock, the key also holds `PutObjectR
 under the prefix and nowhere else; a kept key that lacks it gets it at the next run and stays the same
 key. Its Job changes nothing on the bucket and is started again until the bucket is there.
 
+An entry with `replicated: true` makes no bucket either. It is the key of the consumer's own part,
+`<consumer.namespace>/<name>/`, of the bucket `seaweedfs.replicatedBucket`, which bp-seaweedfs makes in every
+region and copies between them. The key reads, lists, writes and deletes the objects under that part and
+nothing else; each region's Job makes that region's key. The chart names the part, never the entry. Removing
+the entry deletes the key and the binding; the objects stay, also when the Organization is removed.
+
 Removing an entry runs a pre-upgrade Job that deletes the identity and the binding and keeps the
 bucket: the ConfigMap `<release>-contexts` goes on listing it (`kept`). When the Organization itself is
 removed, its section is an empty map (`organizationContexts.<Organization>: {}`) and the Job deletes its
@@ -63,6 +69,7 @@ that an uninstall kept before the list had `kept` is not in it: a sovereign-admi
 | `seaweedfs.namespace` | `seaweedfs` | A release with a Context must run here |
 | `seaweedfs.master`, `seaweedfs.filer` | the kit's services | What the Jobs' `weed shell` dials |
 | `seaweedfs.s3Endpoint` | `http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333` | The binding's `endpoint` |
+| `seaweedfs.replicatedBucket` | `replicated` | The bucket an entry with `replicated: true` has its part of |
 | `seaweedfs.caBundle` | `""` | The binding's `ca.crt` |
 | `openbao.role` | `producer-binding` | The producer identity the Jobs log in as |
 | `serviceAccount` | `object-bucket` | The identity that role binds |
@@ -75,7 +82,7 @@ that an uninstall kept before the list had `kept` is not in it: a sovereign-admi
 - **Endpoint.** The kit's S3 gateway serves HTTP inside the cluster (slot 18, `s3.httpsPort: 0`).
   The contract allows `http` only for a service name of the cluster.
 - **Regions.** A bucket lives in the SeaweedFS of the region its Job ran in; the contract does not
-  replicate a bucket to another region.
+  replicate a bucket to another region. An entry with `replicated: true` keeps its objects in every region.
 - **Uninstall.** Uninstalling the release removes no key and no binding; remove the entries first.
 - **A Job that does not succeed.** It never gives up: the kubelet runs the script again after 10
   seconds, then later and later, 5 minutes at most, and each run may follow any other. So when the

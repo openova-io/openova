@@ -18,6 +18,9 @@
 #                With WRITE_PREFIX the bucket is another Context's: the run changes nothing on it and
 #                makes a key that reads it and writes only the keys under that prefix; where the bucket
 #                has an object lock the key may set the retention of the objects under that prefix.
+#                With OWN_PREFIX the bucket is the one bp-seaweedfs makes and copies between the regions: the
+#                run changes nothing on it and makes a key that reads, writes, lists and deletes only the keys
+#                under that prefix.
 #   MODE=remove  delete the key and the binding; the bucket and its objects are kept. With
 #                DELETE_BUCKET=true (the Organization was removed) the bucket is deleted with its
 #                objects and its storage rule, and the run ends only when it is gone.
@@ -108,6 +111,9 @@ META_PATH=mounted/metadata/${BINDING_PATH#mounted/data/}
 login
 
 if [ "$MODE" = remove ]; then
+  if [ -n "$OWN_PREFIX" ] && [ "${DELETE_BUCKET:-false}" = true ]; then
+    fail "bucket $BUCKET holds other consumers' objects beside $OWN_PREFIX: it is never deleted here"
+  fi
   if user_exists; then
     wsh /dev/null s3.configure -user="$USER_NAME" -delete -apply || fail "delete user $USER_NAME: $(oneline "$W/err")"
     key=deleted
@@ -161,7 +167,11 @@ esac
 # the bucket, a second key only on the keys under its prefix.
 locked=$OBJECT_LOCK
 retain_on=$BUCKET
-if [ -n "$WRITE_PREFIX" ]; then
+if [ -n "$OWN_PREFIX" ]; then
+  # bp-seaweedfs makes this bucket in every region: until it has, this run fails and is started again.
+  bucket_exists || fail "bucket $BUCKET is not made yet: bp-seaweedfs makes it"
+  bucket="kept, opened under $OWN_PREFIX"
+elif [ -n "$WRITE_PREFIX" ]; then
   # A second key of a bucket that its own Context makes, in a Job of the same release: until then
   # this run fails, and the kubelet starts it again.
   bucket_exists || fail "bucket $BUCKET is not made yet: the Context that owns it makes it"
@@ -253,11 +263,13 @@ else
   actions=Read,Write,List,Tagging
   [ "$OBJECT_LOCK" = false ] || actions=$actions,PutObjectRetention
   [ -z "$WRITE_PREFIX" ] || actions=Read,List
-  wsh /dev/null s3.configure -user="$USER_NAME" -buckets="$BUCKET" -actions="$actions" \
+  # weed keeps an action as <action>:<bucket>[/<pattern of keys>].
+  on=$BUCKET
+  [ -z "$OWN_PREFIX" ] || on="$BUCKET/$OWN_PREFIX*"
+  wsh /dev/null s3.configure -user="$USER_NAME" -buckets="$on" -actions="$actions" \
     -access_key="$ak" -secret_key="$sk" -apply || fail "make the key of user $USER_NAME: $(oneline "$W/err")"
   if [ -n "$WRITE_PREFIX" ]; then
-    # weed keeps an action as <action>:<bucket>[/<pattern of keys>] and adds it to the ones the user
-    # has. A run that stops between the two calls leaves no binding, so the next one makes the user again.
+    # weed adds the action to the ones the user has. A run that stops between the two calls leaves no binding, so the next one makes the user again.
     actions=Write
     [ "$locked" = false ] || actions=$actions,PutObjectRetention
     wsh /dev/null s3.configure -user="$USER_NAME" -buckets="$BUCKET/$WRITE_PREFIX*" -actions="$actions" -apply ||

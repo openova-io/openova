@@ -259,6 +259,20 @@ gone "$TMP/org-pair-gone.yaml" "$TMP/org-pair.yaml" '{"acme":{}}'
 check "R13 a removed Organization: the bucket goes with its own Context alone, the second key's Job deletes the key" \
   test "$(removal "$TMP/org-pair-gone.yaml" | jq -c 'map(.[1]) | sort') $(list_of "$TMP/org-pair-gone.yaml")" = "[\"remove $B1\",\"remove true $B1\"] null"
 
+# R14 The key of the consumer's own part of the replicated bucket (replicated: true).
+PART=$(ctx acme probe media ',"replicated":true')
+render "$TMP/part.yaml" "[$PART]"
+UP=probe-$(printf 'acme/probe/media/replicated' | sha256sum | cut -c1-8)
+check "R14 the Job names the replicated bucket, an identity of its own, its path and the consumer's own part" \
+  test "$(for v in BUCKET USER_NAME BINDING_PATH OWN_PREFIX VERSIONING OBJECT_LOCK; do jobenv "$TMP/part.yaml" $v; done | tr '\n' ' ')" \
+  = "replicated $UP mounted/data/acme/shared/binding-media/e1 acme/probe/ false false "
+render "$TMP/parts.yaml" "[$PART,$(ctx acme site media ',"replicated":true'),$(ctx beta probe media ',"replicated":true')]"
+check "R14 three consumers have three identities and three parts" \
+  test "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "USER_NAME" or .name == "OWN_PREFIX") | .value' "$TMP/parts.yaml" | sort -u | wc -l | tr -d ' ')" = 6
+render "$TMP/part-gone.yaml" '[]' --set-json 'organizationContexts={"acme":{}}' --set-json "previousContexts=$(list_of "$TMP/part.yaml")"
+check "R14 a removed Organization: the Job deletes the key, never the replicated bucket, and the entry leaves the list" \
+  test "$(removal "$TMP/part-gone.yaml" | jq -c 'map(.[1])') $(list_of "$TMP/part-gone.yaml")" = '["remove replicated"] null'
+
 echo "S  the rendered script against stubs of weed and curl"
 STUB=$TMP/stub
 mkdir -p "$STUB/bin"
@@ -699,6 +713,28 @@ check "S13 a second key of a bucket without a lock: two runs exit 0" \
   test "$(runs "$TMP/second-open.yaml" "$TMP/s13p.out"; echo $?) $(runs "$TMP/second-open.yaml" "$TMP/s13q.out"; echo $?)" = "0 0"
 check "S13 and the key writes under its prefix and sets no retention" \
   test "$(cut -d' ' -f1,2 "$STATE/users/$(jobenv "$TMP/second-open.yaml" USER_NAME)" | tr '\n' ',')" = "$B1 Read,List,$B1/pictures/* Write,"
+
+# S16 A part of the replicated bucket: nothing changes on the bucket, the key acts under its part alone.
+KVP=$STATE/kv/acme/shared/binding-media/e1
+reset_state
+check "S16 the replicated bucket is not made yet: the run fails" fails runs "$TMP/part.yaml" "$TMP/s16.out"
+check "S16 it says so and makes no bucket, no key and no binding" \
+  test "$(tail -n 1 "$TMP/s16.out")" = "OBJECT-BUCKET fail acme/probe/media bucket replicated is not made yet: bp-seaweedfs makes it" \
+  -a -z "$(ls -A "$STATE/buckets" "$STATE/users" | grep -v :)" -a ! -e "$KVP"
+touch "$STATE/buckets/replicated"
+: >"$STATE/weed.log"
+check "S16 with the bucket there two runs exit 0" \
+  test "$(runs "$TMP/part.yaml" "$TMP/s16a.out"; echo $?) $(runs "$TMP/part.yaml" "$TMP/s16b.out"; echo $?)" = "0 0"
+check "S16 the identity holds its four actions under its part and no right anywhere else" \
+  test "$(cut -d' ' -f1,2 "$STATE/users/$UP" | tr '\n' ',')" = "replicated/acme/probe/* Read,Write,List,Tagging,"
+check "S16 no call changes the bucket, and the key is made once" \
+  bash -c '! grep -q -E "^(s3\.bucket\.(create|versioning|delete)|s3\.bucket\.lock|fs\.configure)" "$1" && [ "$(grep -c "^s3.configure " "$1")" = 1 ]' _ "$STATE/weed.log"
+check "S16 the binding names the replicated bucket and this key" \
+  test "$(jq -r '.data.bucket + " " + .data["access-key-id"]' "$KVP")" = "replicated $(head -n 1 "$STATE/users/$UP" | cut -d' ' -f3)"
+check "S16 a removal that asks for the bucket too is refused before it changes anything" fails runs "$TMP/part.yaml" "$TMP/s16c.out" MODE=remove DELETE_BUCKET=true
+check "S16 and the bucket, the key and the binding stay" test -e "$STATE/buckets/replicated" -a -e "$STATE/users/$UP" -a -e "$KVP"
+check "S16 remove deletes the key and the binding and keeps the bucket" \
+  test "$(runs "$TMP/part.yaml" "$TMP/s16d.out" MODE=remove; echo $?)" = 0 -a ! -e "$STATE/users/$UP" -a ! -e "$KVP" -a -e "$STATE/buckets/replicated"
 
 # S14 The lock of a bucket is what weed says in its own words about this bucket: enabled or disabled. A
 # read that fails, or that answers anything else, is neither, and the run stops before it makes a key.

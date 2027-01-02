@@ -178,7 +178,8 @@ type Placement struct {
 // and whether versioning excludes a retention; and its rules over the whole document: the values key of its own
 // list of Contexts and of its namespace, the most Contexts one release holds (0: no maximum) with the end of
 // its message, whether two Contexts of one consumer namespace and alias (one binding path) are refused, and
-// whether a Context can be a second key of the bucket of another one (bucketOf, writePrefix).
+// whether a Context can be a second key of the bucket of another one (bucketOf, writePrefix) or the key of the
+// consumer's own part of the bucket that is copied between the regions (replicated).
 type ContextRule struct {
 	Epoch             string `json:"epoch"`
 	RetentionLimit    string `json:"retentionLimit,omitempty"`
@@ -189,6 +190,7 @@ type ContextRule struct {
 	MaxReason         string `json:"maxReason,omitempty"`
 	OneBindingPerStem bool   `json:"oneBindingPerStem,omitempty"`
 	SecondKey         bool   `json:"secondKey,omitempty"`
+	ReplicatedPart    bool   `json:"replicatedPart,omitempty"`
 }
 
 // Shared reports whether the implementation has one shared instance in a fixed namespace.
