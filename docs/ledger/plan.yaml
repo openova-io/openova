@@ -53217,7 +53217,7 @@ packages:
     files: 5
     lines: 800
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: "The spike record says for each cloud of the pair what was measured on one accelerator machine and what was not: the driver route, the policy exceptions, the cold load time of a chat model and a tool-calling completion. On the National Cloud the machine carries one Atlas 300I PRO card, on the second region one NVIDIA A10G card. A measured no is a result. A cloud that was not measured is a later revision of this ticket. The machine stands alone and runs the stock Ubuntu 24.04 image with one k3s node: it is not the gate environment and not the platform's node image, so an answer holds for stock Ubuntu only. PRD-405 measures the driver route on the platform's own nodes. PRD-401 starts from this record. The half on the Huawei cloud is measured first, because PRD-611 waits for its answer."
 - id: PRD-101
