@@ -260,7 +260,7 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 		}
 		return fmt.Errorf("this is left of the cluster: %s", strings.Join(left, ", "))
 	}
-	reason := "kernel modules that were loaded, kernel settings, the network's policy routes (ip rule) and the network name spaces of the Pods (/run/netns) stay in memory until the next restart"
+	reason := "kernel modules that were loaded, kernel settings, the network's policy routes (ip rule), its IPsec entries (ip xfrm) and the network name spaces of the Pods (/run/netns) stay in memory until the next restart"
 	if restart {
 		reason += ", and the kernel line is as it was before only from then on"
 	}
