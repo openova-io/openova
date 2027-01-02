@@ -2886,7 +2886,13 @@ spec:
             B: singleton
   configSchema:
     type: object
-    description: This Blueprint offers no setting. Its chart and the platform hold them all.
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -5875,6 +5881,11 @@ spec:
     type: object
     description: The settings the platform's own kit gives this component. Its chart holds the rest.
     properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
       alertRelay:
         type: object
         properties:

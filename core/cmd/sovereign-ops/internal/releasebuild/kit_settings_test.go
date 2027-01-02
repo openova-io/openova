@@ -24,8 +24,10 @@ var kitOnly = map[string][]string{
 	"bp-cluster-autoscaler-hcloud": {
 		"clusterAutoscalerHcloud.workerCloudInit.registryPerRegion", "clusterAutoscalerHcloud.workerRegistryLogin",
 	},
-	"bp-harbor":         {"crossRegion.fill"},
-	"bp-nats-jetstream": {"functionTest", "nack", "nats"},
+	"bp-harbor": {"crossRegion.fill"},
+	// global holds the stage of OpenBao's listener, where the bus writes the passwords of its
+	// accounts: it follows the installation, and an installer does not choose it.
+	"bp-nats-jetstream": {"functionTest", "global", "nack", "nats"},
 	"bp-openova-mcp":    {"global", "multiRegion"},
 	"bp-postgres": {
 		"bootstrapOwned", "secretRegions", "retireGate", "instance.monitoring",
