@@ -41,6 +41,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+
+	"github.com/openova-io/openova/core/controllers/pkg/validate"
 )
 
 // blueprintCRGVR is the GVR for the cluster-scoped Blueprint CRD shipped
@@ -199,9 +201,9 @@ func (c *chainedCatalogClient) listFromCluster(ctx context.Context) ([]CatalogBl
 	return out, nil
 }
 
-// getFromCluster looks up a Blueprint CR by name. When `version` is
-// non-empty the version field on the CR must match exactly; an "latest"
-// or empty version returns whatever's in spec.version.
+// getFromCluster looks up a Blueprint CR by name, as it stands at `version`
+// (validate.SpecOf); "latest" or an empty version is whatever's in
+// spec.version.
 //
 // G117 #2880-followup (2026-06-03): callers pass the bare blueprint name
 // (e.g. "grafana") because catalyst-catalog's HTTP API uses the bare
@@ -243,6 +245,15 @@ func (c *chainedCatalogClient) getFromCluster(ctx context.Context, name, version
 		}
 		return nil, fmt.Errorf("catalog cluster fallback get %q: %w", name, err)
 	}
+	// Empty or "latest" is the version the object is at; an older one is
+	// answered from the record of what it offered, or is not found.
+	if v := strings.TrimSpace(version); v != "" && !strings.EqualFold(v, "latest") {
+		spec, ok := validate.SpecOf(obj.Object, v)
+		if !ok {
+			return nil, ErrBlueprintNotFound
+		}
+		obj = &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": obj.GetAPIVersion(), "kind": obj.GetKind(), "metadata": obj.Object["metadata"], "spec": spec}}
+	}
 	bp, perr := parseBlueprintCRToCatalog(obj)
 	if perr != nil {
 		return nil, fmt.Errorf("catalog cluster fallback parse %q: %w", name, perr)
@@ -250,12 +261,7 @@ func (c *chainedCatalogClient) getFromCluster(ctx context.Context, name, version
 	if bp == nil {
 		return nil, ErrBlueprintNotFound
 	}
-	// Version matching: empty / "latest" / equal → match. Mismatch → 404.
-	v := strings.TrimSpace(version)
-	if v == "" || strings.EqualFold(v, "latest") || v == bp.Version {
-		return bp, nil
-	}
-	return nil, ErrBlueprintNotFound
+	return bp, nil
 }
 
 // parseBlueprintCRToCatalog converts a Blueprint CR's unstructured form

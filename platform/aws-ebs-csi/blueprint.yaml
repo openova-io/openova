@@ -24,6 +24,17 @@ spec:
   configSchema:
     type: object
     properties:
+      aws-ebs-csi-driver:
+        type: object
+        properties:
+          controller:
+            type: object
+            properties:
+              extraVolumeTags:
+                type: object
+                properties:
+                  plat/deployment:
+                    type: string
       enabled:
         type: boolean
         default: false
@@ -34,6 +45,26 @@ spec:
         description: Mark the first class of catalystStorageClasses as the cluster's default. Slot 55d sets it true.
       catalystStorageClasses:
         type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            reclaimPolicy:
+              type: string
+            volumeBindingMode:
+              type: string
+            allowVolumeExpansion:
+              type: boolean
+            parameters:
+              type: object
+              properties:
+                type:
+                  type: string
+                encrypted:
+                  type: string
+                csi.storage.k8s.io/fstype:
+                  type: string
         default: []
         description: The StorageClasses the chart renders (name, reclaimPolicy, volumeBindingMode, allowVolumeExpansion, parameters). The first is named by the cloud profile (storage.defaultClass); its parameters are type gp3 and encrypted "true".
   placementSchema:

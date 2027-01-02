@@ -167,8 +167,91 @@ spec:
 
   configSchema:
     type: object
-    required: [primary, replica, image]
     properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      cnpgPair:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+          enabled:
+            type: boolean
+          side:
+            type: string
+          primary:
+            type: object
+            properties:
+              region:
+                type: string
+              demoted:
+                type: boolean
+          replica:
+            type: object
+            properties:
+              region:
+                type: string
+              promoted:
+                type: boolean
+          distributed:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              primary:
+                type: string
+              promotionToken:
+                type: string
+          networkPolicy:
+            type: object
+            properties:
+              crossRegionPeerClusters:
+                type: array
+                items:
+                  type: string
+          application:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              helmRelease:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  namespace:
+                    type: string
+          continuum:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              primaryRegion:
+                type: string
+              hotStandbyRegion:
+                type: string
+          image:
+            type: object
+            properties:
+              repository:
+                type: string
+              tag:
+                type: string
       primary:
         type: object
         required: [region]

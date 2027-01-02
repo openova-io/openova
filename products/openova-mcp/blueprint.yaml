@@ -6,18 +6,18 @@ spec:
   # 0.1.5 (#5206): appVersion 0.2.5 — internal/identity (fromClaims +
   # FromWhoami) now rejects an Org-scoped caller reaching a Sovereign-pinned
   # instance instead of silently relabelling its context to Sovereign (the
-  # live hw270 org-scoped-forbidden symptom). Also adds the per-Org install
+  # org-scoped-forbidden symptom). Also adds the per-Org install
   # door (application_parameters.go stampOpenovaMCPOrgParameters) — no chart
   # template changes. Lockstep: chart/Chart.yaml + bootstrap-kit slot 13d.
-  # 0.1.2 (#5114 hw258 CHAIN-BLOCKER): appVersion 0.2.2 — the binary degrades
+  # 0.1.2 (#5114): appVersion 0.2.2 — the binary degrades
   # instead of CrashLooping when verify=rs256 but the OPTIONAL pubkey Secret
   # is absent/unparseable (the sovereign-mode slot-13d case: the PEM Secret
   # `catalyst-handover-jwt` is not created on a Sovereign, only the JWK mirror
   # `catalyst-handover-jwt-public`, #4228). The 0.2.1 pod FATALed → tripped
   # the harbor-prewarm cutover settle-gate (#4982) at step-3. 0.2.2 reaches
   # Ready (empty unauthenticated surface; tools/call 401) so cutover settles.
-  # 0.1.1 (#5114 hw256 fixes): numeric runAsUser/runAsGroup 65532 beside
-  # runAsNonRoot (image 0.2.0's string USER `nonroot` wedged the hw256 pod
+  # 0.1.1 (#5114): numeric runAsUser/runAsGroup 65532 beside
+  # runAsNonRoot (image 0.2.0's string USER `nonroot` wedged the pod
   # at CreateContainerConfigError) + appVersion 0.2.1 (numeric USER in the
   # Containerfile) + bootstrap-kit slot 13d goes primary-only
   # (SECONDARY_HR_SUSPEND).
@@ -50,6 +50,9 @@ spec:
   owner:
     team: ai-platform
     contact: ai-platform@openova.io
+  configSchema:
+    type: object
+    description: This Blueprint offers no setting. Its chart and the platform hold them all.
   placementSchema:
     modes: [single-region]
     default: single-region

@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T08:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2027-01-02T10:45:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-02T10:43 | [#12096](https://github.com/openova-io/openova/pull/12096) | #7087 | fix(acceptance): a migration release whose chart is not on t |
+| 2027-01-02T10:00 | [#12093](https://github.com/openova-io/openova/pull/12093) | #7087 | feat(application): an Application takes only the settings it |
+| 2027-01-02T08:39 | [#12092](https://github.com/openova-io/openova/pull/12092) | #7087 | fix(continuum): a lost region that answers again is demoted  |
 | 2027-01-02T08:29 | [#12090](https://github.com/openova-io/openova/pull/12090) | #7087 | feat(team): an invitation from the Team page lets the invite |
 | 2027-01-02T04:50 | [#12089](https://github.com/openova-io/openova/pull/12089) | #7087 | fix(catalog): the new kinds chart stands in the list of char |
 | 2027-01-02T06:42 | [#12088](https://github.com/openova-io/openova/pull/12088) | #7087 | feat(engine): one request installs a Sovereign on a given se |
@@ -334,9 +337,6 @@ flowchart LR
 | 2027-01-01T20:36 | [#12063](https://github.com/openova-io/openova/pull/12063) | #11594 | fix(local-pack): the kits carry slot 17, the record of ended |
 | 2027-01-01T21:45 | [#12062](https://github.com/openova-io/openova/pull/12062) | #7087 | fix(catalyst-api): a removed access ends every support sessi |
 | 2027-01-01T23:09 | [#12061](https://github.com/openova-io/openova/pull/12061) | #7087 | feat(organization): accounts follow their people, sign-outs  |
-| 2027-01-01T17:24 | [#12060](https://github.com/openova-io/openova/pull/12060) | #7087 | fix(kit): the platform slot declares the namespace its relea |
-| 2027-01-01T22:40 | [#12059](https://github.com/openova-io/openova/pull/12059) | #7087 | fix(harbor): a failed registry upgrade is never rolled back, |
-| 2027-01-01T16:05 | [#12058](https://github.com/openova-io/openova/pull/12058) | #12047 | docs(plan): the ioGrid catalog ticket may update the API's c |
 
 ---
 

@@ -12,6 +12,100 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      crossRegion:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          self:
+            type: string
+          configuredRegions:
+            type: array
+            items:
+              type: string
+          peerClusters:
+            type: array
+            items:
+              type: string
+      seaweedfs:
+        type: object
+        properties:
+          volume:
+            type: object
+            properties:
+              replicas:
+                type: integer
+              dataDirs:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                    type:
+                      type: string
+                    size:
+                      type: string
+                    storageClass:
+                      type: string
+                    maxVolumes:
+                      type: integer
+          s3:
+            type: object
+            properties:
+              credentials:
+                type: object
+                properties:
+                  admin:
+                    type: object
+                    properties:
+                      accessKey:
+                        type: string
+                      secretKey:
+                        type: string
+              createBuckets:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+      seaweedfsOverlay:
+        type: object
+        properties:
+          storageClasses:
+            type: array
+            items:
+              type: object
+              properties:
+                name:
+                  type: string
+                enabled:
+                  type: boolean
+                provisioner:
+                  type: string
+      purposeKeys:
+        type: object
+        properties:
+          platformEndpoint:
+            type: string
+          applicationBuckets:
+            type: object
+            properties:
+              qa-fixtures:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
   placementSchema:
     modes: [single-region, active-active]
     default: single-region

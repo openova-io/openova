@@ -106,6 +106,26 @@ spec:
   owner:
     team: platform
     contact: catalyst@openova.io
+  # What an installer may set. Every other value of the chart belongs to the platform: the domain, the
+  # sign-in and the addresses come from the Organization (core/controllers/pkg/validate/platform.go).
+  # The size of the mail store is not offered: a StatefulSet refuses a change of it after the installation.
+  configSchema:
+    type: object
+    properties:
+      webmail:
+        type: object
+        title: Webmail
+        properties:
+          persistence:
+            type: object
+            title: Storage
+            properties:
+              size:
+                type: string
+                title: Storage for webmail settings
+                pattern: '^[1-9][0-9]{0,4}(Mi|Gi)$'
+                default: 1Gi
+                description: "Disk for the webmail's settings and address books. It can grow, never shrink."
   placementSchema:
     modes: [single-region]
     default: single-region

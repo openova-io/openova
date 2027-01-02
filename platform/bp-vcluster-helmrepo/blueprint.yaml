@@ -13,6 +13,30 @@ spec:
   visibility: unlisted              # mandatory bootstrap topology
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      vclusterHelmRepo:
+        type: object
+        properties:
+          name:
+            type: string
+          namespace:
+            type: string
+          type:
+            type: string
+          url:
+            type: string
+          secretRef:
+            type: object
+            properties:
+              name:
+                type: string
+          interval:
+            type: string
+          createNamespace:
+            type: boolean
   placementSchema:
     modes: [single-region]
     default: single-region

@@ -38,8 +38,9 @@ func makeBlueprintCNPGSingleton(name, version string, withCompanionLabel, withDe
 		u.SetLabels(map[string]string{"catalyst.openova.io/companion": "bp-cnpg"})
 	}
 	spec := map[string]interface{}{
-		"version": version,
-		"card":    map[string]interface{}{"title": name},
+		"version":      version,
+		"card":         map[string]interface{}{"title": name},
+		"configSchema": anySetting(),
 		"manifests": map[string]interface{}{
 			"chart": name,
 			"source": map[string]interface{}{
@@ -61,7 +62,8 @@ func makeBlueprintCNPGSingleton(name, version string, withCompanionLabel, withDe
 // reconcileTierTargetHRs reconciles a single-target (Primary) Application of
 // the given Blueprint whose target names the given vCluster tier, and returns
 // the rendered HRs in the Application's namespace and in the tier namespace.
-func reconcileTierTargetHRs(t *testing.T, bp *unstructured.Unstructured, tier, cluster string) (appNS, tierNS []unstructured.Unstructured) {
+// params, when given, are the Application's parameters.
+func reconcileTierTargetHRs(t *testing.T, bp *unstructured.Unstructured, tier, cluster string, params ...map[string]interface{}) (appNS, tierNS []unstructured.Unstructured) {
 	t.Helper()
 	env := makeMultiRegionEnv("acme-prod", "acme", "prod")
 	org := makeOrg("acme")
@@ -72,6 +74,9 @@ func reconcileTierTargetHRs(t *testing.T, bp *unstructured.Unstructured, tier, c
 			{"region": "fsn", "cluster": cluster, "vcluster": tier, "role": "Primary"},
 		},
 	)
+	for _, p := range params {
+		_ = unstructured.SetNestedMap(app.Object, p, "spec", "parameters")
+	}
 	fg := newFakeGitea()
 	fg.orgsExist["acme"] = true
 	r := newReconciler(t, fg, app, env, org, bp)
@@ -134,7 +139,7 @@ func TestReconcile_CNPGBlueprint_DependsEdgeOnly_RendersHostSide(t *testing.T) {
 // Blueprint whose target names the mgmt tier is NOT pivoted any more: before
 // NET-223 its HR went to the namespace mgmt with a kubeConfig pivot into the mgmt vCluster.
 func TestReconcile_NonCNPGBlueprint_TierTarget_RendersHostSide(t *testing.T) {
-	bp := makeBlueprintCNPGSingleton("bp-grafana", "1.0.6", false, false)
+	bp := makeBlueprintCNPGSingleton("bp-grafana", "0.2.5", false, false)
 	appNS, tierNS := reconcileTierTargetHRs(t, bp, "mgmt", "mgmt-A")
 	assertOneHostSideHR(t, appNS, tierNS, "mgmt")
 }

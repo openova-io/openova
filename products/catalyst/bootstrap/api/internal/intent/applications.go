@@ -20,10 +20,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
-	"github.com/openova-io/openova/core/controllers/pkg/validate"
 )
 
 const (
@@ -371,7 +369,7 @@ func createFiles(ctx context.Context, d Deps, m *Mark, objs []*unstructured.Unst
 		if err := resolveMachine(ctx, d, o, nil); err != nil {
 			return nil, nil, err
 		}
-		if err := check(d, o); err != nil {
+		if err := check(d, o, nil); err != nil {
 			return nil, nil, err
 		}
 		files = append(files, appFile{o, gitwrite.AbsentSHA})
@@ -547,7 +545,7 @@ func editFile(ctx context.Context, d Deps, org, name string, mutate func(*unstru
 	if err := resolveMachine(ctx, d, obj, old); err != nil {
 		return nil, "", err
 	}
-	if err := check(d, obj); err != nil {
+	if err := check(d, obj, old); err != nil {
 		return nil, "", err
 	}
 	return obj, sha, nil
@@ -746,44 +744,6 @@ func adopt(ctx context.Context, d Deps, org string, live []*unstructured.Unstruc
 		return adopted, fmt.Errorf("%w: the adoption of %s is committed and not applied yet", ErrNotReady, strings.Join(adopted, ", "))
 	}
 	return adopted, nil
-}
-
-// check checks obj against its schema and its Blueprint's configSchema.
-func check(d Deps, obj *unstructured.Unstructured) error {
-	if errs := Validate(obj); len(errs) > 0 {
-		return &SchemaError{Kind: obj.GetKind(), Name: obj.GetName(), Errors: errs}
-	}
-	return CheckParameters(d, obj)
-}
-
-// CheckParameters checks spec.parameters of Application obj against the
-// configSchema of its Blueprint in the cache, as the application-controller
-// does before it renders. A Blueprint the cache does not hold refuses the
-// object. A refusal is a *SchemaError; a schema that does not compile is
-// ErrBlueprintSchema.
-func CheckParameters(d Deps, obj *unstructured.Unstructured) error {
-	name, _, _ := unstructured.NestedString(obj.Object, "spec", "blueprintRef", "name")
-	bp := d.Cache.Get(d.ClusterID, "blueprint", "", name)
-	if bp == nil {
-		return &SchemaError{Kind: obj.GetKind(), Name: obj.GetName(), Errors: field.ErrorList{
-			field.NotFound(field.NewPath("spec", "blueprintRef", "name"), name)}}
-	}
-	schema, _, _ := unstructured.NestedMap(bp.Object, "spec", "configSchema")
-	params, _, _ := unstructured.NestedMap(obj.Object, "spec", "parameters")
-	rep, err := validate.Parameters(schema, params)
-	if err != nil {
-		return fmt.Errorf("%w: Blueprint %s: %v", ErrBlueprintSchema, name, err)
-	}
-	if rep.Valid {
-		return nil
-	}
-	errs := field.ErrorList{}
-	for _, e := range rep.Errors {
-		pointer, reason, _ := strings.Cut(e, ": ")
-		path := "spec.parameters" + strings.ReplaceAll(strings.TrimPrefix(pointer, "#"), "/", ".")
-		errs = append(errs, &field.Error{Type: field.ErrorTypeInvalid, Field: path, Detail: reason})
-	}
-	return &SchemaError{Kind: obj.GetKind(), Name: obj.GetName(), Errors: errs}
 }
 
 // Refusal is the status and the body of convention 4.5 for an error of this

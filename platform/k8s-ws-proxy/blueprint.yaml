@@ -11,6 +11,20 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      global:
+        type: object
+        properties:
+          imageRegistry:
+            type: string
+      k8sWsProxy:
+        type: object
+        properties:
+          enabled:
+            type: boolean
   placementSchema:
     modes: [single-region]
     default: single-region

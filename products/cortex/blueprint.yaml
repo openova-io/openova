@@ -50,7 +50,9 @@ spec:
     properties:
       bindings:
         type: object
-        description: "Written by the application controller from the bound capabilities."
+        additionalProperties: true
+        x-catalyst-open-keys: "written by the platform's API when the Application is bound to a capability, each under the name the consumer gave it"
+        description: "Written by the platform's API when the Application is bound to a capability."
       models:
         type: object
         required: [embed, chat]

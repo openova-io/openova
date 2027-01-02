@@ -223,6 +223,10 @@ const (
 	// ready instances. A read verdict, not an inference.
 	ReasonBackingNotReady = "BackingNotReady"
 
+	// ReasonDownstreamFailed: a HelmRelease of the Application reports
+	// Ready=False.
+	ReasonDownstreamFailed = "DownstreamHelmReleaseFailed"
+
 	// ReasonBackingUnverifiable — #5955. Stamped on
 	// Application.status.conditions[type=Ready,status=Unknown] when the
 	// controller COULD NOT OBSERVE a backing resource: the list was Forbidden
@@ -825,28 +829,63 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	r.logIgnoredTier(app)
 	r.logIgnoredTier(bp)
 
+	// 6.0. The settings are judged by the Blueprint of the version the
+	// Application names. One whose settings are not known here is refused
+	// when it is new or changed; what runs goes on as it is.
+	judged, versionKnown := judgedBlueprint(bp, spec.BlueprintVersion)
+	settings := condValue{}
+	var unjudged []string // the settings of a version that is not known, which stand as they run
+	if !versionKnown {
+		bpSpec, _, _ := unstructured.NestedMap(judged.Object, "spec")
+		persons := validate.NotThePlatforms(spec.BlueprintName, bpSpec, own)
+		runs, standing, err := r.standsAsItRuns(ctx, app, spec.BlueprintName, spec.BlueprintVersion, own, persons)
+		if err != nil {
+			return r.markDegraded(ctx, app, ReasonGiteaError, fmt.Sprintf("judge the parameters: %v", err))
+		}
+		if !runs {
+			return r.markFailed(ctx, app, ReasonVersionUnknown, validate.VersionNotKnown(spec.BlueprintName, spec.BlueprintVersion, bp.Object))
+		}
+		unjudged = append(persons, standing...)
+		settings = condValue{Status: "Unknown", Reason: ReasonVersionUnknown, Message: versionNote(spec.BlueprintName, spec.BlueprintVersion)}
+	}
+
 	// 6. Validate parameters against the Blueprint configSchema.
-	configSchema, _, _ := unstructured.NestedMap(bp.Object, "spec", "configSchema")
+	configSchema, _, _ := unstructured.NestedMap(judged.Object, "spec", "configSchema")
 	rep, valErr := validate.Parameters(configSchema, spec.Parameters)
 	if valErr != nil {
 		return r.markDegraded(ctx, app, ReasonInvalid,
 			fmt.Sprintf("Blueprint configSchema is malformed: %v", valErr))
 	}
+	var refused, standing []string // the parameters the schema does not name (6.1)
+	if versionKnown {
+		var err error
+		if refused, standing, err = r.unnamedParameters(ctx, app, org, judged, envSpec.OrganizationRef, spec, imageRegistry); err != nil {
+			return r.markDegraded(ctx, app, ReasonGiteaError, fmt.Sprintf("judge the parameters: %v", err))
+		}
+	}
 	if !rep.Valid {
-		return r.markFailed(ctx, app, ReasonInvalid,
-			fmt.Sprintf("parameters do not match Blueprint configSchema: %s",
-				strings.Join(rep.Errors, "; ")))
+		runs, err := r.runsWithThem(ctx, app, spec.BlueprintName, spec.BlueprintVersion, own, rep.Errors)
+		if err != nil {
+			return r.markDegraded(ctx, app, ReasonGiteaError, fmt.Sprintf("judge the parameters: %v", err))
+		}
+		if !runs {
+			msg := "parameters do not match Blueprint configSchema: " + strings.Join(rep.Errors, "; ")
+			if len(refused) > 0 {
+				msg += "; " + validate.UnnamedMessage(spec.BlueprintName, refused)
+			}
+			return r.markFailed(ctx, app, ReasonInvalid, msg)
+		}
+		settings = condValue{Status: "False", Reason: ReasonSettingNotOffered, Message: fmt.Sprintf("the Application runs on with parameters that the Blueprint %s does not take any more, and a change of them is refused: %s", spec.BlueprintName, strings.Join(rep.Errors, "; "))}
 	}
 	// 6.1. A parameter the schema does not name reaches no chart.
-	refused, standing, uerr := r.unnamedParameters(ctx, app, org, bp, envSpec.OrganizationRef, spec, imageRegistry)
-	if uerr != nil {
-		return r.markDegraded(ctx, app, ReasonGiteaError, fmt.Sprintf("judge the parameters: %v", uerr))
-	}
 	if len(refused) > 0 {
 		return r.markFailed(ctx, app, ReasonInvalid, validate.UnnamedMessage(spec.BlueprintName, refused))
 	}
+	if note := standingNote(spec.BlueprintName, standing); note != "" {
+		settings = condValue{Status: "False", Reason: ReasonSettingNotOffered, Message: strings.TrimPrefix(settings.Message+"; "+note, "; ")}
+	}
 	// 6.1b (ADR-0078) — the rules of the console's door, for every way in.
-	if reason, message, err := r.judgeOrigin(ctx, app, org, bp, spec.BlueprintName, own); err != nil {
+	if reason, message, err := r.judgeOrigin(ctx, app, org, judged, spec.BlueprintName, own, unjudged...); err != nil {
 		return r.markDegraded(ctx, app, ReasonGiteaError, fmt.Sprintf("judge where the Application comes from: %v", err))
 	} else if reason != "" {
 		return r.markFailed(ctx, app, reason, message)
@@ -1041,7 +1080,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 
 			// #4589 — the topology fan-out path must carry the SAME merged
 			// values as the non-fanout per-region path below
-			// (mergeMaps(bpManifestsValues, spec.Parameters)): the Blueprint's
+			// (validate.Merge(bpManifestsValues, spec.Parameters)): the Blueprint's
 			// manifests.values overlaid with the per-Org spec.Parameters.
 			// Without this, singleton/active fan-out HRs render with chart
 			// defaults ONLY — httpRoute.hostnames + sovereignFqdn drop, the
@@ -1096,7 +1135,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 				// oidcGate, …) merged OVER the Blueprint manifests.values,
 				// mirroring the non-fanout path so the fan-out HR is
 				// parameter-complete and the SSO gate renders.
-				Values: withoutContractValues(imageRegistry.RewriteValues(mergeMaps(fanoutManifestsValues, spec.Parameters))),
+				Values: withoutContractValues(imageRegistry.RewriteValues(validate.Merge(fanoutManifestsValues, spec.Parameters))),
 			})
 			if ferr != nil {
 				// Render-error path — surface as Degraded so the
@@ -1268,7 +1307,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		// placement.Resolve puts the primary first (active-active: every
 		// region is active; the first is named primary).
 		primary := planRegionIDs[0]
-		merged := topo.WithTopologyContract(withoutContractValues(imageRegistry.RewriteValues(mergeMaps(bpManifestsValues, spec.Parameters))), topo.TopologyContract{
+		merged := topo.WithTopologyContract(withoutContractValues(imageRegistry.RewriteValues(validate.Merge(bpManifestsValues, spec.Parameters))), topo.TopologyContract{
 			Mode:         plan.Mode,
 			Self:         self,
 			Primary:      primary,
@@ -1632,8 +1671,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	if dnsNote != "" {
 		finalMessage = strings.TrimPrefix(finalMessage+"; "+dnsNote, "; ")
 	}
-	if note := standingNote(spec.BlueprintName, standing); note != "" {
-		finalMessage = strings.TrimPrefix(finalMessage+"; "+note, "; ")
+	if settings.Message != "" {
+		finalMessage = strings.TrimPrefix(finalMessage+"; "+settings.Message, "; ")
 	}
 	su := statusUpdate{
 		Phase:         finalPhase,
@@ -1641,6 +1680,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		Regions:       regionStatuses,
 		Serving:       &serving.aggregate,
 		Identity:      &identityCond,
+		Settings:      &settings,
+		Released:      settingDigests(spec.BlueprintName, own),
 		GiteaRepo:     giteaRepo,
 		Installed: map[string]interface{}{
 			"name":    spec.BlueprintName,
@@ -1885,7 +1926,7 @@ func (r *Reconciler) observeRegionHelmReleases(
 			anyDegraded = true
 			allReady = false
 			if worstReason == "" {
-				worstReason = "DownstreamHelmReleaseFailed"
+				worstReason = ReasonDownstreamFailed
 				worstMessage = fmt.Sprintf("region %s HelmRelease Ready=False: %s — %s", ref.region, hrReason, hrMsg)
 			}
 		default:
@@ -2493,6 +2534,7 @@ type statusUpdate struct {
 	Regions       []map[string]interface{}
 	GiteaRepo     string
 	Installed     map[string]interface{}
+	Released      []interface{} // releasedSettings, nil: as it is, or what stands (updateStatus)
 	Reason        string
 	Message       string
 	Ready         string // "True" | "False" | "Unknown"
@@ -2550,6 +2592,11 @@ type statusUpdate struct {
 	// prior one untouched.
 	Identity *condValue
 
+	// Settings — the ConditionSettingsOffered of a pass that rendered. A
+	// value without a Status takes the condition away; nil leaves any prior
+	// one untouched.
+	Settings *condValue
+
 	// ContinuumRef — #4416. The `<namespace>/<name>` of the per-app
 	// Continuum DR contract this Application minted (e.g.
 	// `catalyst/dr-spine-gitea`). Surfaced via `status.continuumRef` — the
@@ -2567,6 +2614,14 @@ type statusUpdate struct {
 // client's UpdateStatus handles the /status subresource correctly.
 func (r *Reconciler) updateStatus(ctx context.Context, app *unstructured.Unstructured, su statusUpdate) error {
 	now := time.Now().UTC().Format(time.RFC3339)
+
+	// A pass that stops takes "stands unchanged" out of the status. What
+	// stood when it began is kept here, whatever stopped it.
+	if su.Released == nil && standsUnchanged(app) && !isBootstrapOwned(app) {
+		blueprint, _, _ := unstructured.NestedString(app.Object, "spec", "blueprintRef", "name")
+		own, _, _ := unstructured.NestedMap(app.Object, "spec", "parameters")
+		su.Released = settingDigests(blueprint, own)
+	}
 
 	// #4853 — the former periodic re-list and the watch loop both called
 	// Reconcile → updateStatus on the SAME Application concurrently; any
@@ -2594,7 +2649,9 @@ func (r *Reconciler) updateStatus(ctx context.Context, app *unstructured.Unstruc
 		if currentStatus == nil {
 			currentStatus = map[string]interface{}{}
 		}
-		currentStatus["observedGeneration"] = latest.GetGeneration()
+		// The generation this pass judged, never the one just read: a change
+		// committed meanwhile was seen by no pass (standsUnchanged).
+		currentStatus["observedGeneration"] = app.GetGeneration()
 		if su.Phase != "" {
 			currentStatus["phase"] = su.Phase
 		}
@@ -2637,6 +2694,9 @@ func (r *Reconciler) updateStatus(ctx context.Context, app *unstructured.Unstruc
 		if su.Installed != nil {
 			currentStatus["installedBlueprint"] = su.Installed
 		}
+		if su.Released != nil {
+			currentStatus[releasedSettings] = su.Released
+		}
 		if su.LastReconciledAt != "" {
 			currentStatus["lastReconciledAt"] = su.LastReconciledAt
 		}
@@ -2662,7 +2722,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, app *unstructured.Unstruc
 					continue
 				}
 				t, _ := cm["type"].(string)
-				if t == "Ready" || (t == ConditionServing && su.Serving != nil) || (t == ConditionOrgIdentity && su.Identity != nil) {
+				if t == "Ready" || (t == ConditionServing && su.Serving != nil) || (t == ConditionOrgIdentity && su.Identity != nil) || (t == ConditionSettingsOffered && su.Settings != nil) {
 					continue
 				}
 				conditions = append(conditions, c)
@@ -2678,8 +2738,8 @@ func (r *Reconciler) updateStatus(ctx context.Context, app *unstructured.Unstruc
 		for _, c := range []struct {
 			typ string
 			v   *condValue
-		}{{ConditionServing, su.Serving}, {ConditionOrgIdentity, su.Identity}} {
-			if c.v == nil {
+		}{{ConditionServing, su.Serving}, {ConditionOrgIdentity, su.Identity}, {ConditionSettingsOffered, su.Settings}} {
+			if c.v == nil || c.v.Status == "" {
 				continue
 			}
 			conditions = append(conditions, map[string]interface{}{
@@ -3646,19 +3706,6 @@ func branchForEnvType(envType string) string {
 	default:
 		return envType
 	}
-}
-
-// mergeMaps merges `b` into `a` (with `b` taking precedence). Returns
-// a new map; neither input is modified.
-func mergeMaps(a, b map[string]interface{}) map[string]interface{} {
-	out := make(map[string]interface{}, len(a)+len(b))
-	for k, v := range a {
-		out[k] = v
-	}
-	for k, v := range b {
-		out[k] = v
-	}
-	return out
 }
 
 // wordpressTenantBlueprints are the Blueprint names whose per-Org WordPress

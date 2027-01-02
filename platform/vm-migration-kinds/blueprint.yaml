@@ -12,6 +12,12 @@ spec:
   card:
     title: Virtual machine migration, the platform's part
     summary: The definitions of a migration, the migration controller's rights outside its namespace and the rules for landing a machine.
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      namespace:
+        type: string
   manifests:
     chart: bp-vm-migration-kinds
   topology:

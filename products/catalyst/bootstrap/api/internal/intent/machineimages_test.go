@@ -64,7 +64,7 @@ const vmBlueprint = "bp-virtual-machine"
 // vmBlueprintObj is Blueprint vmBlueprint declaring its parameter image with
 // the machine-image hint, as platform/virtual-machine/blueprint.yaml does.
 func vmBlueprintObj() *unstructured.Unstructured {
-	return blueprint(vmBlueprint, map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+	return blueprint(vmBlueprint, map[string]interface{}{"type": "object", "additionalProperties": true, "properties": map[string]interface{}{
 		"image": map[string]interface{}{"type": "string", UIHintKey: MachineImageHint}}})
 }
 

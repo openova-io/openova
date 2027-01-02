@@ -23,6 +23,18 @@ spec:
     required: [home, enabled, model, startup]
     additionalProperties: false
     properties:
+      image:
+        type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      networkPolicy:
+        type: object
+        properties:
+          enabled:
+            type: boolean
       home:
         type: boolean
         description: "Set by the kit slot from SECONDARY_EDGE_SUSPEND (true in the region that serves the model plane, the primary). Workloads render only when home and enabled are both true."
@@ -40,7 +52,7 @@ spec:
             description: "A model image of the Sovereign's registry by digest, or a model of the hub."
           revision:
             type: string
-            pattern: '^[a-f0-9]{40}$'
+            pattern: '^([a-f0-9]{40})?$'
             description: "Required when source starts with hf://. The exact commit."
           servedName:
             type: string
