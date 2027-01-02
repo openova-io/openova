@@ -3485,10 +3485,12 @@ Some messages of a move are about a region that answers. None of them needs a co
 - *"promote with the token of the newest demotion"* is a commit, no wait: the last writer was demoted once more after the new primary was named, and Continuum replaced the token by itself.
 - *"its demotion token is outdated: follow that region again ..."* is a commit, no wait: as above, but that last demotion ended without a token. Continuum takes the name back and demotes the last writer once more.
 
-Two limits remain, and in both writes of the returned region can be lost:
+Three limits remain, and in each of them writes of the returned region can be lost:
 
 1. *The promotion is already committed.* A promotion committed while the region was lost stands, also when the region answers before Flux has applied that commit. The database in the returned region becomes a replica, and writes that region had not sent before the loss are not in the new primary.
 2. *The returned region accepts writes until its own Flux applies its region file.* Nothing stops its old primary before that. What users write there in that time is lost for each Application whose database was already promoted in the other region. For an Application that was not promoted yet nothing is lost: its database is demoted first, and the new primary waits for its last write.
+
+3. *The write of the promotion was already sent.* Continuum asks a silent region once more right before it writes a promotion without a token, and writes nothing when it answers. A request that has left Continuum cannot be called back: where the Git server completes it late, and the region answers meanwhile, the promotion stands as in the first limit.
 
 To keep the time of the second limit short, read Flux in the returned region first: `flux get kustomizations -A` there shows whether it has applied the newest commit.
 
@@ -3519,7 +3521,7 @@ A database is the running primary when `status.instancesReportedState.<pod>.isPr
 
 If the group is `TransitionFailed` after case 1 and the message still speaks of the recorded move, Continuum could not read the running primary at that moment. Read the databases again. When the named region is still the only one that runs a primary, delete the group's lease file `continuum/transitions/<group>.yaml` on the branch that holds it: `continuum-leases`, or `main` when the file there names no `moved-to-continuum-leases`. Never delete it while the region files disagree.
 
-**Do not leave the upgrade half done.** While one region still runs the earlier version and the lease on `main` is not yet marked, that region follows an outdated record as it always did, and the protection above does not hold. Upgrade Continuum in every region of the Sovereign in one go, and start no move of a Primary in between.
+**Do not leave the upgrade half done.** While one region still runs the earlier version and the lease on `main` is not yet marked, that region follows an outdated record as it always did, and the protection above does not hold. Upgrade Continuum in every region of the Sovereign in one go, and start no move of a Primary in between. The same holds for each later version: no planned move during a rolling upgrade of the controller. An earlier and a newer Continuum that act in turns on one move follow different rules for its tokens, and the earlier one does not keep what the newer one recorded about the last writer.
 
 Required pattern: lease-based failover with cloud-witness. DMZ data plane over public IPs with WireGuard encryption (never RFC1918 tunnels depending on cloud-provider VPC peering).
 
