@@ -1,7 +1,9 @@
 # The rights of the Job flux-first (CTL-833): read the three controllers, give
 # the one HelmRelease bp-flux its new spec, and rewrite the stored Flux objects
-# at their storage version, which the newer Flux needs. It creates and deletes
-# nothing and reads no Secret.
+# at their storage version, which the newer Flux needs. Its last write, to the
+# Kustomization that applies this folder, takes this account away (SEC-656). It
+# creates and deletes nothing and reads no Secret. Each right here is one the
+# command uses: a test in core/cmd/sovereign-ops/internal/fluxfirst compares them.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
