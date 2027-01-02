@@ -160,14 +160,14 @@ run "the_document_is_one_call_of_the_program" {
 }
 
 # The adapter refuses an installation without a store outside the machine. The
-# module plans one, as the shared contract asks, and even then hands the key of
-# the backups to no store as its administrator's key.
-run "a_plan_without_a_store_outside_gives_no_store_its_login" {
+# module plans one, as the shared contract asks, and then names the bucket and the
+# key of each purpose.
+run "a_plan_without_a_store_outside_names_the_keys_per_purpose" {
   command = plan
 
   assert {
-    condition     = !strcontains(nonsensitive(output.first_boot_document["region-a"]), "SEAWEEDFS_LOGIN_SECRET")
-    error_message = "The key of the backups must not become the administrator's key of the kit's own store."
+    condition     = can(regex("OBJECT_STORAGE_PURPOSES_MAP[^0-9A-Za-z]+object-storage-purposes[^0-9A-Za-z-]", nonsensitive(output.first_boot_document["region-a"]))) && can(regex("STATE_BACKEND_BUCKET[^0-9A-Za-z]+kit-infrastructure-state[^0-9A-Za-z-]", nonsensitive(output.first_boot_document["region-a"]))) && can(regex("STATE_BACKEND_SECRET[^0-9A-Za-z]+object-storage-infrastructure-state[^0-9A-Za-z-]", nonsensitive(output.first_boot_document["region-a"])))
+    error_message = "Where the store is the kit's own, every reader must use the bucket and the key of its purpose."
   }
 
   assert {
@@ -198,8 +198,8 @@ run "the_backups_go_outside_the_machine" {
   }
 
   assert {
-    condition     = !strcontains(nonsensitive(output.first_boot_document["region-a"]), "SEAWEEDFS_LOGIN_SECRET") && !strcontains(nonsensitive(output.first_boot_document["region-a"]), "contract-test-store")
-    error_message = "The key of the owner's store must not become the administrator's key of the kit's own store, and no login is made for that one."
+    condition     = length(regexall("OBJECT_STORAGE_PURPOSES_MAP|STATE_BACKEND_", nonsensitive(output.first_boot_document["region-a"]))) == 0 && !strcontains(nonsensitive(output.first_boot_document["region-a"]), "contract-test-store")
+    error_message = "With a store outside the machine every reader keeps the bucket and the key its owner gave, and no login is made for the kit's store."
   }
 }
 

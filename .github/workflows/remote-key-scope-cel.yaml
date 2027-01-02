@@ -37,6 +37,9 @@
 # same package: ClusterIssuer openbao-listener-ca signs only in the store's
 # own namespace.
 #
+# release_account_test.go (SEC-665) asks the rule release-account of
+# bp-kyverno-policies about an update, which the Kyverno CLI cannot state.
+#
 # organization_charts_test.go (SEC-632) renders every chart that an Organization
 # installs and that holds an ExternalSecret or a PushSecret, and evaluates each
 # such object with the remote-key rule. It finds those charts in the tree: the

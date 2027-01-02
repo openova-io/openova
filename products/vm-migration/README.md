@@ -12,6 +12,14 @@ terms: [`docs/GLOSSARY.md`](../../docs/GLOSSARY.md).
 resource types. There is no controller, no worker, no chart, no image and no
 rendered resource definition yet; nothing here has moved a machine.
 
+## Two releases
+
+`bp-vm-migration` brings the controller and what it needs inside its own
+namespace. The definitions of the kinds, the controller's rights outside that
+namespace and the landing rules come from the platform, as
+[`bp-vm-migration-kinds`](../../platform/vm-migration-kinds/README.md).
+[`deploy/`](deploy/) holds both releases; the product's depends on the other.
+
 ## Resource kinds
 
 Group `migration.openova.io`, version `v1alpha1`, all namespaced. The Go types
@@ -53,7 +61,7 @@ go test ./... -count=1
 ```
 
 CI runs the same two commands (`.github/workflows/build-vm-migration.yaml`) on
-every change under this folder.
+every change under this folder and of the platform's part.
 
 ## Operational notes
 

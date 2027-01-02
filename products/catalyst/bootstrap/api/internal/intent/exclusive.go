@@ -75,12 +75,25 @@ func Exclusive(ctx context.Context, org, name string) (exclusive context.Context
 	return context.WithValue(ctx, holdKey{}, h), h.end, nil
 }
 
-// commitApplications is git.Commit of a change of Application files of org,
-// kept out while another request has them alone. It takes the lock for the
-// commit only and never twice: git is the writer itself, never applicationGit.
-func commitApplications(ctx context.Context, git gitwrite.Writer, org string, change gitwrite.Change) (gitwrite.Result, error) {
+// commitApplications is the commit of a change of Application files of org,
+// kept out while another request has them alone. Every write of this API to an
+// Application file is one of its calls, so here it is recorded what the
+// platform wrote (ApplicationRecords). It takes the lock for the commit only
+// and never twice: d.Git is the writer itself, never applicationGit.
+func commitApplications(ctx context.Context, d Deps, org string, change gitwrite.Change) (gitwrite.Result, error) {
+	commit := func() (gitwrite.Result, error) {
+		committed, err := d.Records.before(ctx, d.Git, org, change)
+		if err != nil {
+			return gitwrite.Result{}, err
+		}
+		res, err := d.Git.Commit(ctx, change)
+		if err == nil && res.PullRequestURL == "" {
+			committed()
+		}
+		return res, err
+	}
 	if h, _ := ctx.Value(holdKey{}).(*hold); h != nil && h.org == org && !h.ended.Load() {
-		res, err := git.Commit(ctx, change)
+		res, err := commit()
 		if err == nil && slices.ContainsFunc(change.Files, func(f gitwrite.FileChange) bool { return f.Path == h.path }) {
 			h.end()
 		}
@@ -91,24 +104,25 @@ func commitApplications(ctx context.Context, git gitwrite.Writer, org string, ch
 		return gitwrite.Result{}, err
 	}
 	defer lock.Release(1)
-	return git.Commit(ctx, change)
+	return commit()
 }
 
 // applicationGit is the Git writer of org whose commits are commitApplications.
 type applicationGit struct {
 	gitwrite.Writer
+	d   Deps // with the writer itself
 	org string
 }
 
 func (g applicationGit) Commit(ctx context.Context, change gitwrite.Change) (gitwrite.Result, error) {
-	return commitApplications(ctx, g.Writer, g.org, change)
+	return commitApplications(ctx, g.d, g.org, change)
 }
 
 // submitApplications is Submit of Application files of org, its commit by
 // commitApplications.
 func submitApplications(ctx context.Context, d Deps, org string, upserts []*unstructured.Unstructured, deletes []Target, msg string, author gitwrite.Identity, via gitwrite.Via, ifMatch string) (Outcome, error) {
 	if d.Git != nil {
-		d.Git = applicationGit{d.Git, org}
+		d.Git = applicationGit{d.Git, d, org}
 	}
 	return Submit(ctx, d, gitwrite.OrgIntent(org), TenantRepo(org), upserts, deletes, applicationPathOf, msg, author, via, ifMatch, nil)
 }

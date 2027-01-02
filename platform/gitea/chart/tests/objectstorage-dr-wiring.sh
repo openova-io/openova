@@ -6,7 +6,7 @@
 # the LAW): "Git blobs land on SeaweedFS S3 mirrored cross-region (async,
 # ~seconds lag)". The PG half (bp-cnpg-pair sync + bp-continuum demote/
 # promote) is already proven (hw128); this gate guards the blob half:
-#   - objectstorage-secret.yaml  — reflected seaweedfs-s3-secret bridge
+#   - objectstorage-secret.yaml  — reflected key of the bucket gitea-blobs
 #   - objectstorage-config.yaml  — GITEA__storage__* env block (STORAGE_TYPE
 #                                  =minio @ seaweedfs-s3:8333)
 #   - objectstorage-mirror.yaml  — primary-only weed filer.remote.sync mirror
@@ -70,11 +70,53 @@ grep -q 'GITEA__storage__MINIO_ENDPOINT: "seaweedfs-s3.seaweedfs.svc.cluster.loc
   || fail "enabled: MINIO_ENDPOINT must be the host-native seaweedfs-s3:8333 Service (#4325 de-vcluster)"
 grep -q 'GITEA__storage__MINIO_BUCKET: "gitea-blobs"' "$tmp/on.yaml" \
   || fail "enabled: MINIO_BUCKET must be gitea-blobs"
-# reflected Secret bridges the cross-namespace seaweedfs-s3-secret
+# reflected Secret bridges the key of the bucket, which bp-seaweedfs makes
 grep -q 'name: gitea-objectstorage-s3-secret' "$tmp/on.yaml" \
   || fail "enabled: reflected S3 Secret must render"
-grep -q 'reflector.v1.k8s.emberstack.com/reflects: "seaweedfs/seaweedfs-s3-secret"' "$tmp/on.yaml" \
-  || fail "enabled: reflected Secret must point reflects at seaweedfs/seaweedfs-s3-secret"
+grep -q 'reflector.v1.k8s.emberstack.com/reflects: "seaweedfs/object-storage-gitea-blobs"' "$tmp/on.yaml" \
+  || fail "enabled: reflected Secret must point reflects at seaweedfs/object-storage-gitea-blobs"
+grep -q '_accessKeySecretRef: "gitea-objectstorage-s3-secret:s3-access-key"' "$tmp/on.yaml" \
+  || fail "enabled: the config must name the access key id of the reflected Secret"
+# An upgrade writes back what is live: helm template has no cluster, so a copy
+# of the template gets live data in place of its lookup.
+live() { # <pairs of a template dict> <want id> <want secret>
+  mkdir -p "$tmp/live/templates"
+  printf 'apiVersion: v2\nname: live\nversion: 0.0.0\n' > "$tmp/live/Chart.yaml"
+  cp "$chart_dir/values.yaml" "$tmp/live/values.yaml"
+  sed -e "s/lookup \"v1\" \"Secret\"[^}]*/(dict \"data\" (dict $1)) /" \
+    "$chart_dir/templates/objectstorage-secret.yaml" > "$tmp/live/templates/secret.yaml"
+  grep -q '(dict "data" (dict' "$tmp/live/templates/secret.yaml" || fail "no lookup to replace"
+  "$helm" template smoke "$tmp/live" --set objectStorage.enabled=true > "$tmp/live.yaml"
+  grep -qxF "  s3-access-key: \"$2\"" "$tmp/live.yaml" && grep -qxF "  s3-secret-key: \"$3\"" "$tmp/live.yaml" \
+    || { cat "$tmp/live.yaml" >&2; fail "upgrade: the live pair ($1) must be written back"; }
+}
+live '"s3-access-key" "TkVX" "s3-secret-key" "TkVXUw=="' TkVX TkVXUw==
+live '"admin_access_key_id" "T0xE" "admin_secret_access_key" "T0xEUw=="' T0xE T0xEUw==
+live '"admin_access_key_id" "T0xE" "admin_secret_access_key" "T0xEUw==" "s3-access-key" "TkVX"' T0xE T0xEUw==
+live '"other" "eA=="' "" ""
+# The Secret holds the keys s3-access-key and s3-secret-key. A release that names
+# another pair would leave the Pod waiting for a key that never comes, so the
+# render refuses it in one sentence that names the two.
+refused() { # <what> <helm args>
+  local what="$1"; shift
+  if "$helm" template smoke "$chart_dir" --set objectStorage.enabled=true \
+    --api-versions postgresql.cnpg.io/v1 "$@" > /dev/null 2> "$tmp/refused.err"; then
+    fail "$what: a key that the Secret does not hold must stop the render"
+  fi
+  grep -q 'name s3-access-key and s3-secret-key' "$tmp/refused.err" \
+    || { cat "$tmp/refused.err" >&2; fail "$what: the refusal must name the two key names"; }
+}
+for k in admin_access_key_id admin_secret_access_key; do
+  entry="[{\"name\":\"PLAIN\",\"value\":\"x\"},{\"name\":\"E\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"gitea-objectstorage-s3-secret\",\"key\":\"$k\"}}}]"
+  refused "an environment entry with $k" --set-json "gitea.gitea.additionalConfigFromEnvs=$entry"
+  refused "an entry of the deployment with $k" --set-json "gitea.deployment.env=$entry"
+done
+refused "sourceSecret.accessKeyIdKey" --set objectStorage.sourceSecret.accessKeyIdKey=admin_access_key_id
+refused "sourceSecret.secretAccessKeyKey" --set objectStorage.sourceSecret.secretAccessKeyKey=admin_secret_access_key
+# The two key names of the Secret render, and so does another Secret with its own.
+"$helm" template smoke "$chart_dir" --set objectStorage.enabled=true --api-versions postgresql.cnpg.io/v1 \
+  --set-json 'gitea.gitea.additionalConfigFromEnvs=[{"name":"A","valueFrom":{"secretKeyRef":{"name":"gitea-objectstorage-s3-secret","key":"s3-access-key"}}},{"name":"B","valueFrom":{"secretKeyRef":{"name":"gitea-objectstorage-s3-secret","key":"s3-secret-key"}}},{"name":"C","valueFrom":{"secretKeyRef":{"name":"another","key":"admin_access_key_id"}}}]' \
+  > /dev/null 2> "$tmp/new.err" || { cat "$tmp/new.err" >&2; fail "the two key names must render"; }
 # mirror still OFF (its own gate)
 grep -q 'name: gitea-objectstorage-mirror' "$tmp/on.yaml" \
   && fail "enabled (mirror off): mirror Deployment must NOT render" || true

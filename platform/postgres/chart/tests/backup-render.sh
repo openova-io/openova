@@ -245,9 +245,14 @@ slot_values() {
 from() {
   yq -N "select(.kind == \"HelmRelease\" and .metadata.name == \"$2\") | .spec.valuesFrom[] | select(.targetPath == \"$3\") | .kind + \"/\" + .name + \"/\" + .valuesKey + \"/\" + ((.optional // false) | tostring)" "$TEMPLATE/bootstrap-kit/$1"
 }
+# The names of this purpose, last and optional: only an installation whose platform
+# store is the kit's own has this ConfigMap (INF-646).
+PURPOSES='ConfigMap/${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}'
 for s in 16a-bp-postgres-shared:shared-pg 16c-bp-postgres-shared-b:shared-pg-b 16d-bp-postgres-shared-c:shared-pg-c; do
   file="${s%%:*}.yaml"; rel="bp-${file#*-bp-}"; rel="${rel%.yaml}"; db="${s##*:}"
-  want "B7 $file bucket" "Secret/object-storage/s3-bucket/false" "$(from "$file" "$rel" backup.objectStore.bucket)"
+  want "B7 $file bucket" "$(printf '%s\n' Secret/object-storage/s3-bucket/false "$PURPOSES/DATABASE_ARCHIVES_BUCKET/true")" \
+    "$(from "$file" "$rel" backup.objectStore.bucket)"
+  want "B7 $file login" "$PURPOSES/DATABASE_ARCHIVES_SECRET/true" "$(from "$file" "$rel" backup.objectStore.secretName)"
   want "B7 $file endpoint" "Secret/object-storage/s3-endpoint/false" "$(from "$file" "$rel" backup.objectStore.endpoint)"
   slot_values "$file" "$rel" > "$TMP/$db.values.yaml"
   helm template "$db" . --namespace shared-data "${API[@]}" -f "$TMP/$db.values.yaml" \

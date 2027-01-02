@@ -6,9 +6,8 @@ spec:
   version: 0.1.6
   class: infrastructure
   lifecycle: experimental
-  # unlisted keeps it out of the catalogue a User picks from while the chart holds only the five
-  # definitions of a migration (chart/crds) and no controller: an install could accept a plan and
-  # never act on it.
+  # unlisted keeps it out of the catalogue a User picks from while its chart names no
+  # image of the controller: an install could accept a plan and never act on it.
   visibility: unlisted
   card:
     title: Virtual machine migration
