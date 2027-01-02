@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -98,6 +99,9 @@ func (h *Handler) IssueVoucher(w http.ResponseWriter, r *http.Request) {
 	// voucher (any plan). Not validated against the catalog here — billing
 	// has no catalog dependency and the field is operator-informational.
 	p.PlanTier = strings.ToLower(strings.TrimSpace(p.PlanTier))
+	if !creditCurrencyOf(w, &p) {
+		return
+	}
 	// #3376 DoD-6 — voucher-code entropy. An omitted code auto-generates a
 	// high-entropy one (crypto/rand, ~60 bits); a supplied code must pass
 	// the server-side strength minimum so a guessable code (the walk's
@@ -145,6 +149,20 @@ func (h *Handler) IssueVoucher(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respond.OK(w, p)
+}
+
+var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
+
+// creditCurrencyOf writes the currency of the voucher's credit as an offer
+// writes its own, and refuses what no offer can carry. A voucher that names none
+// passes: the store decides (store.UpsertPromoCode).
+func creditCurrencyOf(w http.ResponseWriter, p *store.PromoCode) bool {
+	p.Currency = strings.ToUpper(strings.TrimSpace(p.Currency))
+	if p.Currency != "" && !currencyCode.MatchString(p.Currency) {
+		respond.Error(w, http.StatusBadRequest, "currency must be a code of three letters, such as OMR")
+		return false
+	}
+	return true
 }
 
 // notificationSendRequest mirrors notification/handlers.sendRequest so we
@@ -201,6 +219,7 @@ func (h *Handler) sendVoucherIssuedEmail(ctx context.Context, recipient string, 
 		Data: map[string]any{
 			"code":           p.Code,
 			"credit_omr":     p.CreditOMR,
+			"currency":       p.Currency,
 			"description":    p.Description,
 			"sovereign_fqdn": h.SovereignFQDN,
 		},
@@ -353,6 +372,7 @@ func (h *Handler) revoke(w http.ResponseWriter, r *http.Request, spellings ...st
 type VoucherPreview struct {
 	Code        string `json:"code"`
 	CreditOMR   int    `json:"credit_omr"`
+	Currency    string `json:"currency"`
 	Description string `json:"description"`
 	Active      bool   `json:"active"`
 	// AcceptingRedemptions is true iff the voucher is active AND has not
@@ -406,6 +426,7 @@ func (h *Handler) RedeemVoucherPreview(w http.ResponseWriter, r *http.Request) {
 	preview := VoucherPreview{
 		Code:        p.Code,
 		CreditOMR:   p.CreditOMR,
+		Currency:    p.Currency,
 		Description: p.Description,
 		Active:      p.Active,
 		AcceptingRedemptions: p.Active &&

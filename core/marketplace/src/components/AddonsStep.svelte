@@ -3,7 +3,7 @@
   import { getApps, NO_PACKAGE_MESSAGE, type AddOn, type App } from '../lib/api';
   import { readCart, toggleAddon, setOrgDetails, setPackage, setTLD, setOverage, setAppConfig, settleCart } from '../lib/cart';
   import { ADDRESS_STRINGS as AS, checkAddress, loadPool, normalizeSlug, settleDomain, type AddressCheck, type Pool } from '../lib/address';
-  import { formatOMR } from '../lib/currency';
+  import { CREDIT_CURRENCY, formatMoney } from '../lib/currency';
   import {
     addonsLadderFor,
     clampGrowCeiling,
@@ -197,6 +197,8 @@
   const stepUp = $derived(doc && ladder ? stepUpHint(doc, ladder, cart.addons) : null);
   // The running total here is a preview from the document's own prices; the
   // figure the customer agrees to is the server's quote on Review / Checkout.
+  // A price of the offer, in the offer's own currency.
+  const priced = (amount: number) => formatMoney(amount, doc?.currency ?? CREDIT_CURRENCY);
   const tickedBaisa = $derived(addons.filter(a => !a.included && cart.addons.includes(a.id)).reduce((s, a) => s + a.monthly_price, 0));
   const runningTotalBaisa = $derived(ladder ? ladder.packagePriceBaisa + tickedBaisa : 0);
 
@@ -526,7 +528,7 @@
                    line under it, so a long name never wraps beside it. -->
               <span class="addon-card-title">
                 <strong class="addon-card-name">{addon.name}</strong>
-                <span class="extra-price">{addon.monthly_price === 0 ? 'Free' : `+${formatOMR(addon.monthly_price)}`}</span>
+                <span class="extra-price">{addon.monthly_price === 0 ? 'Free' : `+${priced(addon.monthly_price)}`}</span>
               </span>
               <span class="extra-check">
                 {#if isChecked}
@@ -566,11 +568,11 @@
         <div class="running-total" data-testid="addons-running-total" data-baisa={runningTotalBaisa}>
           <span class="rt-label">{PS.ladder.runningTotal}</span>
           <span class="rt-parts">
-            <span>{PS.ladder.packageLine(ladder.packageName)} {formatOMR(ladder.packagePriceBaisa)}</span>
+            <span>{PS.ladder.packageLine(ladder.packageName)} {priced(ladder.packagePriceBaisa)}</span>
             <span class="rt-sep">+</span>
-            <span>{PS.ladder.addonsLine} {formatOMR(tickedBaisa)}</span>
+            <span>{PS.ladder.addonsLine} {priced(tickedBaisa)}</span>
           </span>
-          <strong class="rt-total">{formatOMR(runningTotalBaisa)} <small>{PS.perMonth}</small></strong>
+          <strong class="rt-total">{priced(runningTotalBaisa)} <small>{PS.perMonth}</small></strong>
         </div>
       {/if}
     </section>
@@ -601,7 +603,7 @@
               <span class="mode-tag">{PS.grow.cappedTag}</span>
               <span class="mode-dot" aria-hidden="true"></span>
             </span>
-            <span class="mode-body" data-testid="mode-capped-body">{PS.grow.cappedBody(formatOMR(cappedBaisa))}</span>
+            <span class="mode-body" data-testid="mode-capped-body">{PS.grow.cappedBody(priced(cappedBaisa))}</span>
           </button>
           <button
             type="button"
@@ -695,7 +697,7 @@
           <div class="grow-upgrade" data-testid="grow-upgrade" data-next={growHint.nextSku} data-grown={growHint.grownBaisa}>
             <div class="grow-upgrade-body">
               <strong>{PS.grow.upgradeTitle(hintExtra(growHint), growHint.nextName)}</strong>
-              <p>{PS.grow.upgradeBody(growModel.packageName, formatOMR(growHint.grownBaisa), growHint.nextName, formatOMR(growHint.nextPriceBaisa))}</p>
+              <p>{PS.grow.upgradeBody(growModel.packageName, priced(growHint.grownBaisa), growHint.nextName, priced(growHint.nextPriceBaisa))}</p>
             </div>
             <button type="button" class="grow-upgrade-cta" data-testid="grow-upgrade-switch" onclick={() => switchPackage(growHint!.nextSku)}>
               {PS.grow.upgradeCta(growHint.nextName)} &rarr;

@@ -32,6 +32,7 @@ let made: Answer;
 let paid: Answer;
 let calls: string[]; // "<METHOD> <path>"
 let sent: Record<string, any>;
+let lookups: number; // questions whether the purchase was ordered before
 
 function answerFor(method: string, path: string, body: any): Answer {
   if (path === POOL) return pool;
@@ -87,6 +88,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   calls = [];
   sent = {};
+  lookups = 0;
   pool = ok({ domains: ['one.example', 'two.example'] });
   slug = ok({ available: true });
   mine = ok([]);
@@ -98,6 +100,7 @@ beforeEach(() => {
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     // The question whether the purchase was ordered before: no. It orders nothing.
     if (path === PAY && body.asks_only) {
+      lookups++;
       return new Response('{"already_ordered":false}', { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     calls.push(`${method} ${path}`);
@@ -263,6 +266,28 @@ describe('checkout step — nothing is paid for an address that cannot be made a
     purchase()!.click();
     await settle();
     expect(count(`POST ${PAY}`)).toBe(1);
+  });
+
+  it('the name of his own order that is paid and not installed yet: he reads that it is paid, and pays nothing', async () => {
+    slug = ok({ available: false });
+    mine = ok([{ id: 'tenant-1', slug: 'acme', status: 'pending_payment', owner_id: 'user-1', parent_domain: 'one.example', paid_not_installed: true }]);
+    await render(CheckoutStep);
+    await debounce();
+    expect(byId('checkout-address-problem')).toContain('Your order for acme.one.example is already paid and waits for its installation.');
+    expect(text()).not.toContain('already taken');
+    expect(text()).not.toContain('not paid yet');
+    expect(purchase()?.disabled).toBe(true);
+  });
+
+  it('paid in the meantime: the order is refused with that, and billing was asked which order it is', async () => {
+    const reason = 'This order is already paid. It waits for its installation, and you do not need to pay again.';
+    made = { status: 409, body: { error: reason, code: 'order-paid' } };
+    await render(CheckoutStep);
+    purchase()!.click();
+    await settle();
+    expect(text()).toContain(reason);
+    expect(count(`POST ${ORGS}`)).toBe(1);
+    expect(lookups).toBe(2);
   });
 
   it('the name of an unpaid order under a domain that is gone: another name is advised, and no purchase', async () => {

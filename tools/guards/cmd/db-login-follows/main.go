@@ -94,7 +94,7 @@ var consumers = []consumer{
 		file: "platform/grafana/chart/values.yaml", class: "grafana-sso"},
 	{workload: "PowerDNS-Admin", logins: []string{"slot:powerdns-admin/powerdns-admin/pda", "chart:platform/powerdns-admin"},
 		file: "platform/powerdns-admin/chart/templates/deployment.yaml", class: "powerdns-admin"},
-	{workload: "Organization service", logins: []string{"chart:products/catalyst"},
+	{workload: "Organization service", logins: []string{"slot:org-services/organizations/org_organizations", "chart:products/catalyst"},
 		file: "products/catalyst/chart/templates/org-services/organization.yaml", class: "organizations-db"},
 	// wp-config.php of the image reads the file at each request.
 	{workload: "WordPress", logins: []string{"chart:platform/wordpress-tenant"},

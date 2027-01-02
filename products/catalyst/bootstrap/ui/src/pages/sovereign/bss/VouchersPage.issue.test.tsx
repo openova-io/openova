@@ -58,8 +58,8 @@ vi.mock('@/lib/bss.api', () => ({
 vi.mock('@/lib/commerce.api', () => ({
   listOfferPlans: () =>
     Promise.resolve([
-      { sku: 'plan.s', slug: 's', name: 'S', price_month: '2.490' },
-      { sku: 'plan.m', slug: 'm', name: 'M', price_month: '4.490' },
+      { sku: 'plan.s', slug: 's', name: 'S', price_month: '2.49', currency: 'USD' },
+      { sku: 'plan.m', slug: 'm', name: 'M', price_month: '4.49', currency: 'USD' },
     ]),
 }))
 
@@ -182,7 +182,7 @@ describe('IssueVoucherModal — row 72 plan tier', () => {
     expect(select.options[0].value).toBe('') // Any plan (credit only)
     expect(select.options[1].value).toBe('s') // the offer's order
     expect(select.options[2].value).toBe('m')
-    expect(select.options[2].textContent).toBe('M — 4.490 OMR/mo')
+    expect(select.options[2].textContent).toBe('M — 4.49 USD/mo')
   })
 
   it('submits the chosen plan slug as plan_tier', async () => {

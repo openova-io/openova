@@ -388,7 +388,7 @@ func payBackTx(ctx context.Context, tx *sql.Tx, orderID, by, reason string) (*Pa
 // credit stays with the customer, because a returned one would be lost to him or
 // leave the wallet below zero, and the voucher stays redeemed.
 func returnVoucherTx(ctx context.Context, tx *sql.Tx, orderID string) (code string, micro int64, err error) {
-	var customerID, entry string
+	var customerID, entry, currency string
 	err = tx.QueryRowContext(ctx,
 		`SELECT v.code, o.customer_id
 		   FROM orders o JOIN promo_codes v ON v.code = o.promo_code
@@ -404,18 +404,18 @@ func returnVoucherTx(ctx context.Context, tx *sql.Tx, orderID string) (code stri
 	// A customer holds one redemption of a code at a time, so its entry is the
 	// one that no return reversed yet.
 	err = tx.QueryRowContext(ctx,
-		`SELECT l.id, l.amount_omr::bigint * 1000000 + l.amount_micro_omr FROM credit_ledger l
+		`SELECT l.id, l.currency, l.amount_omr::bigint * 1000000 + l.amount_micro_omr FROM credit_ledger l
 		  WHERE l.customer_id = $1 AND l.reason = 'promo:' || $2::text
 		    AND NOT EXISTS (SELECT 1 FROM credit_ledger r WHERE r.customer_id = l.customer_id
 		                       AND r.reason = 'voucher-returned' AND r.metadata->'reverses' ? l.id::text)
-		  ORDER BY l.created_at DESC LIMIT 1`, customerID, code).Scan(&entry, &micro)
+		  ORDER BY l.created_at DESC LIMIT 1`, customerID, code).Scan(&entry, &currency, &micro)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, nil
 	}
 	if err != nil {
 		return "", 0, err
 	}
-	balance, err := walletBalance(ctx, tx, customerID)
+	balance, err := walletBalance(ctx, tx, customerID, currency)
 	if err != nil {
 		return "", 0, err
 	}
