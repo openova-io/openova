@@ -64,12 +64,12 @@ func storeInside(t *testing.T, names ...string) {
 	t.Cleanup(func() { ProvidersDir = prev })
 }
 
-// TestValidate_ObjectStorage: a pack needs the store outside the Sovereign and
+// TestCheckObjectStorage: a pack needs the store outside the Sovereign and
 // its three values, as every cloud's pack does, and only a pack whose profile
 // says that its store is inside is installed without them. Half an answer is
 // refused for both, by the name of the value that is missing and without a
 // word of the keys.
-func TestValidate_ObjectStorage(t *testing.T) {
+func TestCheckObjectStorage(t *testing.T) {
 	const region, id, secret = "object storage region", "object storage access key", "object storage secret key"
 	for name, c := range map[string]struct {
 		inside bool
@@ -110,7 +110,7 @@ func TestValidate_ObjectStorage(t *testing.T) {
 					req.ObjectStorageBucket = "Not_A_Bucket"
 				}
 			}
-			err := req.Validate()
+			err := req.checkObjectStorage()
 			if c.want == "" {
 				if err != nil {
 					t.Fatalf("refused: %v", err)
@@ -124,6 +124,30 @@ func TestValidate_ObjectStorage(t *testing.T) {
 				t.Errorf("the refusal repeats a key: %v", err)
 			}
 		})
+	}
+}
+
+// TestValidate_JudgesTheObjectStorage: the whole check of a request holds the
+// rules above. The adapter of a cloud asks for its store's values on their own
+// fields first, so the bucket's name shows that the engine's rule is reached.
+func TestValidate_JudgesTheObjectStorage(t *testing.T) {
+	good := validBase()
+	good.Region = "fsn1"
+	if err := good.Validate(); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	for name, spoil := range map[string]func(*Request){
+		"a foreign name": func(r *Request) { r.ObjectStorageBucket = "Not_A_Bucket" },
+		"none of the three values": func(r *Request) {
+			r.ObjectStorageRegion, r.ObjectStorageAccessKey, r.ObjectStorageSecretKey = "", "", ""
+		},
+	} {
+		req := validBase()
+		req.Region = "fsn1"
+		spoil(&req)
+		if err := req.Validate(); err == nil || !strings.Contains(strings.ToLower(err.Error()), "object storage") {
+			t.Errorf("%s: err = %v, want a refusal of the object storage", name, err)
+		}
 	}
 }
 
