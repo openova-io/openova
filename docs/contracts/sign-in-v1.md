@@ -47,15 +47,17 @@ The application MUST check the signature against the keys at `jwks_uri` (it read
 | Claim | Type | Meaning, and what the application does |
 |---|---|---|
 | `iss` | text | The realm. MUST equal the issuer, character by character. |
-| `sub` | text | The person in this realm. It never changes and is never given to somebody else. `iss` and `sub` together are the key of a person. |
+| `sub` | text | The person in this realm. It never changes. The realm MUST NOT give it to anybody again, also not after the account was deleted, and not to the same person who comes back. `iss` and `sub` together are the key of a person. |
 | `aud` | text or list | MUST contain the own `client_id`. If it holds others as well, `azp` MUST be the own `client_id`. |
 | `exp` | number | End of the token. Later than that it is refused. |
 | `nonce` | text | MUST equal the one of the request. |
-| `auth_time` | number | When the person last completed a step at the sign-in service. |
+| `auth_time` | number | When the person last completed a step at the sign-in service. The realm MUST write it into every `id_token`; a renewal does not move it. Missing: the time is not known, and the token is no fresh proof. |
 | `email` | text | The address. It can change. Never the key of a person. |
 | `email_verified` | true or false | Only the value `true` makes the address usable. Missing or `false`: the application acts as if there were no address. |
 | `amr` | list of text | Which way in and which second step (2.4). |
 | `acr` | text | How strong the sign-in was (2.4). |
+| `way_iss` | text | The outside signer of the way in: for `apple` `https://appleid.apple.com`, for `google` `https://accounts.google.com`, for `sso` the issuer of the company's service. Present only for these three. |
+| `way_sub` | text | The person's subject at that signer. Present exactly when `way_iss` is. Both are for recording, and for a join in one sitting (section 5). They are never the key of a person by themselves. |
 
 ### 2.4 `amr` and `acr`: closed lists for version 1
 
@@ -105,6 +107,7 @@ The application MUST check the signature against the keys at `jwks_uri` (it read
     {"id": "openova", "name": "OpenOva", "state": "off", "hint": "openova"},
     {"id": "sso", "name": "Example Ltd", "state": "on", "hint": "sso-example"}
   ],
+  "joining": "automatic",
   "second_step": {"kinds": ["otp", "passkey"], "required_for": "administrators"},
   "set_up_url": "https://<sign-in host>/...",
   "manage_url": "https://<host>/..."
@@ -117,8 +120,8 @@ The application MUST check the signature against the keys at `jwks_uri` (it read
 7. Switches are changed on the page at `manage_url`, which the platform serves. The application's administration has an entry "Sign-in" that opens it. The page admits whoever may change this Application in its Organization. An application without the platform has the page itself, with the same lines in the same order.
 8. Before a way goes off the page says how many people of this application have used only that way.
 9. The last way with the state `on` cannot be switched off: the realm refuses the change, not only the page. A passkey is not counted as a way here, because not everybody has one.
-10. **Emergency way.** An owner of the Organization the Application belongs to can always sign in with `openova`, also while its switch is off, by a request with `kc_idp_hint=openova`. An application without the platform gives its first person an emergency way of its own that no switch closes.
-11. **Who may come in** is a setting of the application, beside the switches: `everybody`, or `added` (only people an administrator added). The application enforces it after the sign-in, because it keeps its own people. With `added` it lets in a person whose `iss` and `sub` it knows, or whose verified address stands on an open invitation; the invitation is then used up and bound to `iss` and `sub`. Everybody else is refused and no record of a person is made. The start value is `added` in a company's installation and `everybody` in a public product.
+10. **Emergency way.** In the realm of an Organization, an owner of that Organization can always sign in with `openova`, also while its switch is off, by a request with `kc_idp_hint=openova`. A product's realm (section 8) has no emergency way: its staff sign in at the Organization's realm. An application without the platform gives its first person an emergency way of its own that no switch closes.
+11. **Who may come in** is a setting of the application, beside the switches: `everybody`, or `added` (only people an administrator added). The application enforces it after the sign-in, because it keeps its own people. With `added` it lets in a person whose `iss` and `sub` it knows, or whose verified address stands on an open invitation; the invitation is then used up and bound to `iss` and `sub`. Everybody else is refused and no record of a person is made; in a company's installation they get the page of section 9 rule 5, not an error. The start value is `added` in a company's installation and `everybody` in a public product.
 
 ## 4. One registration for each installation
 
@@ -132,10 +135,11 @@ The application MUST check the signature against the keys at `jwks_uri` (it read
 
 All of this happens inside one realm. Between two realms nobody is joined by this contract.
 
-1. `apple`, `google`, `email_link` and `openova` with the same verified address are the same person: the same `sub`. Addresses are compared whole, without regard to upper and lower case. An address the way does not mark as verified joins nothing.
-2. A company's sign-in service speaks only for addresses of its own company. Its entry names the domains, and each domain is proved by a DNS record before it counts. The realm refuses a person whose address lies outside them. Inside them rule 1 holds. A subdomain is a domain of its own.
+1. **Joining is a setting of the realm**, `joining` in the answer of section 3. `automatic` is the start value, and the value of every Organization's realm. `one_sitting` is what a product's realm MAY ask for. With `automatic`, `apple`, `google`, `email_link` and `openova` with the same verified address are the same person: the same `sub`. Addresses are compared whole, without regard to upper and lower case. An address the way does not mark as verified joins nothing.
+   With `one_sitting` the same address joins nothing: each way starts a person of its own, and two people of the realm may have the same `email`. Ways are joined only as rule 3 says. The value MUST NOT change from `one_sitting` to `automatic` once the realm holds a person. An application that needs `one_sitting` reads `joining` at its start and with every later answer. If it reads anything else, or the field is missing, it MUST NOT sign anybody in and says why.
+2. A company's sign-in service speaks only for addresses of its own company. Its entry names the domains, and each domain is proved by a DNS record before it counts. The realm refuses a person whose address lies outside them. Inside them rule 1 holds, with the realm's own value of `joining`. A subdomain is a domain of its own.
 3. Apple can give a hidden address. It is a verified address that matches no other, so the person starts as a new one. They join it themselves: signed in, they open `set_up_url` and sign in with the other way once. Both logins are thereby proved in one sitting. If the other way already belongs to another person of the realm, the join is refused and says so; version 1 does not merge two people.
-4. An application MUST use `iss` and `sub` as the key of a person. It MUST NOT merge two of its people because their addresses are equal. It MAY be stricter than rule 1 in what it lets a person do, as Ping is with its levels.
+4. An application MUST use `iss` and `sub` as the key of a person. It MUST NOT merge two of its people because their addresses are equal. It MAY join two of them after both signed in to it in one sitting. It MAY be stricter than rule 1 in what it lets a person do, as Ping is with its levels.
 
 ## 6. The second step
 
@@ -146,7 +150,7 @@ All of this happens inside one realm. Between two realms nobody is joined by thi
 5. A company's sign-in service does its own second step. The realm writes `two_steps` with `amr` `["sso"]` and does not ask again, unless the administrator switched on "ask here too" for that service; then the realm writes `one_step` until its own second step is done.
 6. A passkey counts as both steps.
 7. If a request asks for `two_steps` and the person has set up none, the realm answers `one_step`. If the person has one, the realm MUST NOT answer `one_step` to such a request: it answers `two_steps` or an error. So `one_step` in the answer means "none set up". The application then sends the person to `set_up_url`. The realm asks for the way in again before it lets anybody set up a first second step or change an existing one; for a change it asks for the existing second step too.
-8. **Lost phone:** a recovery code. Otherwise it is reset: in the realm `sovereign` by a `sovereign-admin`, in an Organization's realm by an owner of the Organization, in a product's realm by whoever may change the Application. The reset is logged and mailed to the person.
+8. **Lost phone:** a recovery code. Otherwise it is reset: in the realm `sovereign` by a `sovereign-admin`, in an Organization's realm by an owner of the Organization, in a product's realm by whoever may change the Application. A reset only removes the second step. It gives whoever does it no code, link or password, and the person still comes in by their own way. It is logged and mailed to the person.
 
 ### 6.1 Asked again before a risky act
 
@@ -178,13 +182,15 @@ Two cases. In both the realm signs, and the application's own word counts for no
 | `audience` | the `client_id` of the receiver |
 
 - The realm allows it for each pair of clients, in one direction. The receiver's registration names the applications it accepts. Every other pair is refused. A client without a secret can never exchange.
-- The new token has the receiver as its only `aud`, the first application as `azp`, the same `sub`, `email` and `email_verified`, and ends after at most 15 minutes. There is no refresh token with it.
+- The new token has the receiver as its only `aud`, the first application as `azp`, the same `sub`, `email` and `email_verified`, and ends after at most 15 minutes. There is no refresh token and no `id_token` with it.
+- **The mark.** The realm MUST write the claim `act` (RFC 8693) into every exchanged token: `{"sub": "<client_id of the first application>"}`, the same value as `azp`. A token of a person's own sign-in never has `act`.
+- An exchanged token is never accepted where a sign-in is asked: a receiver MUST NOT open a session from it. It refuses for a sign-in every token that has `act`, whose `azp` is not its own `client_id`, or that it did not fetch itself with its own code and `nonce` (2.2).
 
 **What the receiver checks in case B**, each of them, before it acts:
 
 1. The signature, against the keys published by the issuer.
 2. `iss` is in the list of issuers the receiver was given for this installation. The caller alone can never name an issuer; an unknown one is refused, and its address is not called.
-3. `aud` is its own `client_id`, and `azp` is an application it accepts.
+3. `aud` is its own `client_id`, `azp` is an application it accepts, and `act.sub` equals `azp`.
 4. `exp` is not past, and the claim `typ` is `Bearer` (so an `id_token` is refused).
 5. `email_verified` is `true` before it uses `email`. Otherwise it uses `iss` and `sub` alone.
 
@@ -200,6 +206,8 @@ Two cases. In both the realm signs, and the application's own word counts for no
 
 - A product's realm receives the installation's Apple and Google registration (section 4). There a first sign-in by `apple`, `google` or `email_link` makes a person. In an Organization's realm a first sign-in never makes one: the person must have been added.
 - Customers are never put into the realm of an Organization's members. A customer is thereby never mistaken for a member.
+- **A product's realm holds customers only, and nobody can act as one of them there.** It has no account of an administrator. No person and no client, the platform's own service clients included, may hold the right to impersonate, get a token for the `sub` of somebody who did not sign in (section 7 B starts from a token the person's sign-in gave), or set a customer's password, address, ways in or second step; the reset of section 6 rule 8 only removes. The realm MUST refuse it.
+- This rule binds the accounts of the realm and the platform's programs. Whoever runs the sign-in service itself and holds its signing key or database can always sign a token. An application that must hold also against them needs a proof of its own.
 - The staff of a product sign in at the Organization's realm. The product is then a client of two realms and keeps two issuers apart.
 - **The list of issuers** (section 7) therefore has, for a product with a realm of its own: that realm, and each Organization's realm whose applications it serves. The platform gives the list to the product as settings, and the product is registered as a client in each realm on it. A product MUST NOT add an issuer because a token or a caller names it.
 - Somebody who comes from an Organization's realm is a second person to such a product, with another `iss` and `sub`. The product joins them to an existing customer only after that customer has signed in by both in one sitting.
@@ -210,12 +218,15 @@ Two cases. In both the realm signs, and the application's own word counts for no
 1. **Members.** A member of an Organization is somebody its owners or administrators added. In the Organization's realm every member stands in one of three groups: `org-admins` (owner, admin), `org-ops` (developer; the Team page calls it Member) or `org-viewers` (viewer). An account of that realm in none of the three is not a member.
 2. An installation's own Organizations share the realm `sovereign`. There a member stands in the group named like the Organization's short name (its slug), and that realm also holds people who are no members.
 3. **`groups` is the only claim about membership**: a list of plain group names. An application asks for it with the scope `groups`. What a group may do is the application's own rule. A missing claim or an unknown group gives no right.
-4. **A first sign-in never makes a member.** Somebody who was not added gets an error page of the Organization's realm, and no code reaches the application. In the realm `sovereign` they can get a token without the group; an application for members MUST refuse it.
-5. **An invitation is bound to the verified address it was sent for.** Somebody who comes with another address is not the invited person. Either that address is invited, or the person first signs in with the invited one and joins the other login to it (section 5, rule 3).
-6. **Two Organizations.** With a realm each, one person in two Organizations is two sign-ins at two issuers, with two values of `sub`. To an application they are two people unless it joins them after both sign-ins in one sitting. In the realm `sovereign` it is one `sub` with two groups.
-7. **Leaving and a changed role.** An application MUST read `groups` again at every renewal (2.5) and apply it at once. When somebody leaves, the realm refuses the renewal (`invalid_grant`), or, in the realm `sovereign`, the group is missing. Both end the session, at the latest 15 minutes after the realm was changed.
-8. An application MAY keep a person's data after they left. It MUST NOT take the silence of a person for leaving, and it MUST NOT let somebody in because it knew them as a member before.
-9. **Not served yet:** a list of the members that an application can read, an event when somebody joins, changes role or leaves, a mail with the invitation, a page where somebody without an Organization asks to join one, and the joining of a second address in rule 5. Until then an application knows only the people who have signed in to it.
+4. **A first sign-in never makes a member.** No code reaches an application of the Organization for somebody who was not added. An application for members MUST still refuse a token without a group it knows; in the realm `sovereign` such a token can reach it.
+5. **Somebody who was not added gets a page, never an error.** The realm shows it; the application does nothing and learns nothing. The page names the installation or Organization and has one button, "Ask to be let in". The request goes to the owners and administrators, who say yes with a role, or no. It gives no right and shows nothing else about the Organization. One person has at most one open request for an Organization. After a yes the person signs in again. An application without the platform has such a page itself.
+6. **Inviting to an address.** A mail goes out at once. The invitation counts only for that address, verified, and once. Somebody who comes with another address is not the invited person: that address is invited too, or the person signs in with the invited one and joins the other login to it (section 5, rule 3).
+7. **Inviting by a link** that the inviter hands over personally. The platform makes it for an owner or administrator, for one Organization and one role. It works once, for 24 hours, for whatever login the person uses, a hidden address included. Opening it uses nothing up; the first person who completes a sign-in with it does, and it is then bound to their `iss` and `sub`. It can be withdrawn until then. The role is developer or viewer: a link for owner or admin MUST be refused. By link or address, nobody gives a role above their own.
+8. **Two Organizations.** With a realm each, one person in two Organizations is two sign-ins at two issuers, with two values of `sub`. To an application they are two people unless it joins them after both sign-ins in one sitting. In the realm `sovereign` it is one `sub` with two groups. An application that serves several Organizations (section 8, list of issuers) MUST show a switch at the top when this browser's person has signed in to it at more than one issuer, or has more than one group it serves. Choosing another issuer runs the sign-in of 2.2 there; whoever has a session there sees no second login.
+9. **Leaving and a changed role.** An application MUST read `groups` again at every renewal (2.5) and apply it at once. When somebody leaves, the realm refuses the renewal (`invalid_grant`), or, in the realm `sovereign`, the group is missing. Both end the session, at the latest 15 minutes after the realm was changed. It MAY keep the person's data. It MUST NOT let somebody in because it knew them as a member before.
+10. **The event** makes rule 9 faster and never replaces it. Subject `catalyst.member.changed.v1` in `docs/contracts/C3-event-subjects.yaml`, a CloudEvent delivered at least once, sent after the realm was changed. Its data: `organization` (slug), `iss`, `sub`, `roleBefore`, `roleAfter` (`owner`, `admin`, `developer`, `viewer` or `none`), `changedAt` (RFC 3339). No address and no name. An application gets only the events of its own Organization. It drops a repeated event by the CloudEvent's `id` and one with an older `changedAt`, then renews that person's sessions at once and goes by the answer. An event never lets anybody in.
+11. **The list** is one read route, so that an application can offer people who have not signed in to it yet. `GET <members address>`; the address reaches the chart as `openova.identity.membersURL`. The caller is the Application's own service account, by its projected token. The answer is `{"version": 1, "organization": ..., "iss": ..., "members": [{"sub", "name", "email", "role"}]}`, for the Application's own Organization only. Being on the list is no sign-in.
+12. **Never without an owner.** An Organization can have several owners, and an owner can make another member an owner and step back. The last owner cannot leave, be removed or get a lesser role: the platform refuses it.
 
 ## 10. What is served today
 
@@ -224,24 +235,32 @@ READ from the files on `main`, 2 January 2027. Nothing in this table was tried o
 | Section | State | What was read |
 |---|---|---|
 | 2.1, 2.2 Registration, code flow | Served today. PKCE is enforced for clients without a secret only | `platform/sso-bridge/README.md`, `platform/sso-bridge/chart/templates/configmap-reconciler.yaml`; the issuer reaches a chart through `core/controllers/application/internal/controller/application_controller.go` |
-| 2.3 Claims but `amr`, `acr` | Served today | the scopes `basic`, `email`, `profile` of a registration, same files |
+| 2.3 Claims but `amr`, `acr`, `way_iss`, `way_sub` | Served today. `sub` is a random value Keycloak makes for each account, and `auth_time` comes with the scope `basic`; both are Keycloak's own behaviour, not measured here | the scopes `basic`, `email`, `profile` of a registration, same files |
+| 2.3 `way_iss`, `way_sub` | Not served yet | no mapper writes them |
 | 2.4 `amr`, `acr` with these values | Not served yet | no realm definition writes `amr`; `acr` is Keycloak's own number |
 | 2.5 Renewal | Partly: tokens last at most 15 minutes; a renewal does not look at a switch | `core/controllers/organization/internal/controller/organization_realm.go` |
 | 3 Switches, `sign-in-options`, page | Not served yet | no such setting or route found. Rule 11 is the application's own and needs nothing from the platform |
 | 4 Apple, Google | Not served yet. The storefront has Google code of its own, outside the realms | `core/services/auth/handlers/routes.go`; no Apple or Google in `platform/keycloak/chart/templates/configmap-sovereign-realm.yaml` |
 | 4 Phone app, system sheet | Partly: a client without a secret and exact `https` redirects are accepted; no phone app on it was read | `platform/sso-bridge/README.md` |
 | 4 Native buttons, accepted identifiers | Not served yet | no such list found |
+| 5 `joining` | Not served yet: no realm has the setting, and an Organization's realm allows an address once only | `organization_realm.go` (`duplicateEmailsAllowed`) |
 | 5 One person | Partly: an Organization's realm links `openova` by verified address to a person who was added. A company's service makes no person in the realm `sovereign` and links a known one after a proof; it has no list of domains. Joining a hidden address: not served yet | `organization_realm.go` and `organization_controller.go` in `core/controllers/organization/internal/controller/` |
 | 6 Second step, 6.1 risky act | Not served yet. Passkey registration exists in the realm `sovereign`, and nobody is led to it | `configmap-sovereign-realm.yaml`, `docs/adr/0044-notification-service-of-a-parent-sovereign.md` |
 | 7 A, same realm | Served today where both applications are clients of one realm. A list of several issuers, and a client in the realm of another Organization: not served yet | `platform/sso-bridge/README.md` |
-| 7 B, token exchange | Not served yet: the registration switches it off for every client in an Organization's realm | `configmap-reconciler.yaml`, attribute `standard.token.exchange.enabled` |
+| 7 B, token exchange and its mark | Not served yet: the registration switches it off for every client in an Organization's realm | `configmap-reconciler.yaml`, attribute `standard.token.exchange.enabled` |
 | 8 Organization's realm | Served today | `organization_realm.go` |
+| 8 Nobody acts as another person | Not served yet as a rule. In the realm `sovereign` the platform's engine holds the role `impersonation` and `manage-users`, and the group of the sovereign-admins has every right. In an Organization's realm no client is given that role: the one client for registrations has four rights on clients and the realm, none on people. The organization-controller's own account makes the realm and its people, and so has every right over it | `configmap-sovereign-realm.yaml` (`clientScopeMappings`, service account), `organization_realm.go` (`registrarRoles`) |
 | 8 A product's realm | Not served yet. It needs a decision record first, because decision record 0034 refused a second realm asked for by a Blueprint, for open banking. Until then a product with public customers is installed in an Organization of its own, as that record does | `docs/adr/0034-later-products-ai-hub-and-open-banking.md` (P14) |
-| 9 Organizations | Served today: rules 1 to 4, 6 and 7, and the invitation of the Team page for the invited address; the invitation was merged on 2 January 2027. Not served yet: what rule 9 names | `organization_realm.go`, `group_members.go` and `organization_controller.go` in `core/controllers/organization/internal/controller/`; `core/services/shared/orgmembers/orgmembers.go`; decision record 0069; `docs/contracts/C3-event-subjects.yaml` (`catalyst.member.invited` has no producer) |
+| 9 Rules 1 to 4, 9, and 8 without the switch | Served today | `organization_realm.go`, `group_members.go` and `organization_controller.go` in `core/controllers/organization/internal/controller/`; decision record 0069 |
+| 9 Rule 5, page to ask | Not served yet: the person gets an error page of the realm | decision record 0069, decision 4 |
+| 9 Rule 6, to an address | Partly: the invitation for the verified address was merged on 2 January 2027. **No mail goes out yet; it is the first part to be built.** Joining another login: not served yet | `core/services/shared/orgmembers/orgmembers.go`; `catalyst.member.invited` in `docs/contracts/C3-event-subjects.yaml` has no producer |
+| 9 Rule 7, link; rules 10 and 11, event and list | Not served yet. How an application is given access to its events is not fixed yet | no such link, subject or route found |
+| 9 Rule 8, switch | The Organization console has one. In an application it is the application's own | `core/console/src/components/Sidebar.svelte` |
+| 9 Rule 12, owners | Partly: the Team page can neither remove or change the owner nor add a second one. Handing over: not served yet | the Team page's service under `core/services/`; `products/catalyst/chart/crds/organization.yaml` (`owners`, at least one person) |
 
 Today an Organization's realm offers one way in: `openova`, which is a six-digit code by e-mail at the realm `sovereign`.
 
-An application can build now, without waiting: 2.1, 2.2, 2.3, the reading rules of 2.4 (a missing or unknown value is one step), 2.5, rule 11 of section 3, rule 4 of section 5, case A of section 7 in one realm, and rules 1 to 4 and 6 to 8 of section 9. Where a risky act needs `two_steps` and the realm cannot give it yet, the application keeps the check it has today and MUST NOT record it as a second step of this contract.
+An application can build now, without waiting: 2.1, 2.2, 2.3, the reading rules of 2.4 (a missing or unknown value is one step), 2.5, rule 11 of section 3, rule 4 of section 5, case A of section 7 in one realm, and rules 1 to 4, 8 and 9 of section 9. Where a risky act needs `two_steps` and the realm cannot give it yet, the application keeps the check it has today and MUST NOT record it as a second step of this contract.
 
 ## 11. Versions
 
