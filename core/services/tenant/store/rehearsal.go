@@ -222,13 +222,13 @@ func (r *Rehearsal) reach(ctx context.Context) (db *sql.DB, err error) {
 }
 
 // tryAgain asks the database until it answers, connects times at most, with a
-// pause that doubles. An answer that would be the same the next time is the
-// last one.
+// pause that doubles. A settled answer is the last one. It is not boot.Until,
+// which logs the service as not ready and quotes the error: the service is ready
+// beside a rehearsal, and a rehearsal quotes no error (reasonOf).
 func tryAgain(ctx context.Context, pause time.Duration, ask func() error) error {
 	for attempt := 1; ; attempt++ {
 		err := ask()
-		settled := errors.Is(err, errUnknownMarker) || errors.Is(err, errTablesGone) || errors.Is(err, errInPart)
-		if err == nil || settled || attempt == connects || ctx.Err() != nil {
+		if err == nil || settled(err) || attempt == connects || ctx.Err() != nil {
 			return err
 		}
 		select {

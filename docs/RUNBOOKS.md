@@ -2258,7 +2258,7 @@ After step 7 the release stands on the old version, and resuming it starts a who
 
 An owner's machine, a bare-metal server of another processor architecture for example, works in the cluster as a `MachineWorker` (`docs/adr/0076-a-given-machine-joins-as-a-worker-with-a-secret-that-ends.md`). The machine is enrolled first: it is a Machine of class `host` or `virtual-machine`, reached over SSH, with the platform's login on it.
 
-> **State today:** the machine is read and judged, and its join is refused with the reason `JoinSecretNotAvailable`. A machine gets a join secret made for it alone, which ends within a day, and no part of the platform makes one yet. It never gets the lasting secret of the cluster's own agents, and nobody puts one there by hand.
+The machine joins with a secret made for it alone by the controller `join-tokens`: good for two hours, and a new one for each try (`docs/adr/0079-each-region-makes-the-tokens-its-machines-join-with.md`). The cluster does not count how often a secret is used. It serves one join because it is taken back: when the Node of this machine is there, when a run breaks off, when the agent registers no Node within 30 minutes, and when the order goes. Until then, two hours at most, another machine could join with it too. While the state says `NodeOfAnotherMachine` it is not taken back before its own end; section 2.47, step 1, ends it at once, with the id in `status.grant.tokenID` of the `MachineWorker`. It never gets the lasting secret of the cluster's own agents, and nobody puts one there by hand.
 
 **Before the order**
 
@@ -2283,11 +2283,14 @@ tolerations: [{key: machines.openova.io/joined, operator: Exists, effect: NoSche
 | Refused | `AddressNotAccepted` | The platform checks the address of a given machine before it connects to it. Correct the address of the Machine. |
 | Refused | `MachineTaken`, `NodeNameTaken` | Another worker has this machine, or a Node has this name. Remove one, or choose another name. |
 | Refused | `SystemNotSupported`, `ArchitectureNotSupported`, `ToolsMissing`, `RoomTooSmall`, `BelongsToAnotherCluster`, `ClusterNotReached`, `RegistryNotReached`, `ReleaseNotReached` | The sentence says what was read. Nothing was changed on the machine. It is read again every 30 minutes. |
-| Refused | `RegistryNotLocal`, `JoinSecretNotAvailable` | The Sovereign is not ready to take a machine; nothing on the machine helps. |
+| Refused | `RegistryNotLocal` | The Sovereign is not ready to take a machine; nothing on the machine helps. |
+| Checking, Joining | `JoinSecretNotAvailable` | The join secret is being made, which takes seconds. When it stays: `kubectl -n machine-ops logs deploy/machine-controller-join-tokens` and the events of the `MachineWorker` say why. |
+| Refused | `JoinSecretNotAvailable` | The join secret that was made ends too soon, or not within a day; it was taken back. Compare the clocks of the nodes. It is tried again. |
 | Checking, Joining | `Running`, `RunFailed`, `MachineBusy` | Wait: a run that broke off is finished by the next one, ten minutes later. |
 | Joining, NotReady | `NodeNotRegistered`, `NodeNotReady`, `NodePartsNotReady`, `NodeOfAnotherMachine` | Read the sentence: it names the parts that are missing. On the machine `journalctl -u k3s-agent`. |
 | Removing | `WorkloadsMoving` | A disruption budget holds the named Pods. Give their Application another replica elsewhere; the removal goes on by itself. |
-| Removing | `RunFailed` | The machine does not answer or a step failed. It is asked again until a run on it says that nothing is left. "A volume is still mounted at" a path, or a path below `/run/cilium` "is still mounted": the agent is stopped and does not start again, no file on that path and no file of K3s was removed; restart the machine, the removal goes on by itself. |
+| Removing | `RunFailed` | The machine does not answer or a step failed. It is asked again until a run on it says that nothing is left. "A volume is still mounted at" a path, or a path below `/run/cilium` "is still mounted": the agent is stopped and does not start again, no file on that path and no file of K3s was removed; restart the machine, the removal goes on by itself. "A volume is mounted over another one at" a path: the same, and the containers still run until the restart. |
+| Removing | `JoinSecretNotAvailable` | The join secret is being taken back before anything else. It ends by itself at the hour in the sentence, and the removal then goes on. |
 
 **What a removal does:** the Node takes no new Pods, its Pods are evicted, the agent and every file of the cluster go off the machine, the Node and the join secret are deleted, and last the login of the platform goes. A Pod without a controller is not made again elsewhere, and data on a volume that lives on the machine's own disk goes with it: move it first. Kernel state that only a restart clears, packet-filter rules for example, stays until the machine restarts.
 
@@ -2341,6 +2344,32 @@ kubectl -n org-services port-forward deploy/provisioning 8084:8084 &
 curl -s http://127.0.0.1:8084/metrics | grep '^provisioning_outbox'
 ```
 `0.000` says that no event waits. Anything else is the age in seconds of the oldest one: go through the steps above, and go back only when it is 0. The pauses need no care: an older release does not read them, and a pause that stays behind holds nothing up later.
+
+### 2.47 The join token of the node pools with bounds
+
+The machines of a pool with `minReplicas` and `maxReplicas` join with a token that ends (`docs/adr/0079-each-region-makes-the-tokens-its-machines-join-with.md`). Each region makes its own; run these steps in the cluster of the region. Nothing here touches a machine that runs.
+
+**How it stands:** `kubectl -n catalyst-infra get configmap join-tokens -o jsonpath='{.data.pools\.json}'` shows the id and the end of each living token, when the controller last worked (`seenAt`) and, when something is wrong, `problem`. It holds no token. The page of the worker pools shows the same sentence.
+
+| What you see | What to do |
+|---|---|
+| `problem` is set, or the event `JoinTokenNotRenewed` | The sentence names the step and the answer. The earlier token stays good until its end, so there are up to eleven hours. `403` or `422`: the rights or the admission rule `machine-join-token-scope` of the chart `bp-machine-operations` are not the ones of its release; reconcile the HelmRelease. |
+| `seenAt` is older than 30 minutes | The controller does not run: `kubectl -n machine-ops get pods -l app.kubernetes.io/component=join-tokens`. |
+| New machines of a pool do not join, and no `problem` is set | The cloud's start data is old. `kubectl -n catalyst-infra get workspaces.opentofu.m.upbound.io <pool>`: its condition `Synced` says why the last change did not go in. |
+
+**End a token before its time**, when somebody may have seen it:
+
+1. One token by its id: `kubectl -n kube-system delete secret bootstrap-token-<id>`. From then on it opens nothing. When it was the newest, the pools get another one within a minute.
+2. Every token of the region, in this order:
+   1. `kubectl -n kube-system delete secret -l app.kubernetes.io/managed-by=machine-controller-join-tokens`. This ends the tokens themselves, also when the controller does not run, when its record lost one, and when no pool wants one.
+   2. `kubectl -n catalyst-infra delete secret k3s-join-pools`. The pools get a new token within a minute, when the controller runs and a pool with bounds exists.
+   3. `kubectl -n kube-system get secret -l app.kubernetes.io/managed-by=machine-controller-join-tokens`. None of the earlier tokens is left: whatever is listed is younger than the first command (column `AGE`). If an earlier one is there, do this step again from its first command.
+
+   The label is on the tokens of the pools and on those of single machines (section 2.44). A machine that is joining at that moment fails its join and gets a new token at its next try.
+3. The start data in the cloud gets the new one at the next look of the provider, about ten minutes later. A machine that starts before that does not join; remove it from its group, and the group makes another one.
+4. A token lets its bearer become a node, and the end of the token does not end the certificates that were fetched with it. Compare `kubectl get nodes` with the machines of the cloud and with the `MachineWorker` objects. For a Node that no machine of yours belongs to: first shut that machine out of the network, so that it no longer reaches port 6443 of the servers, then delete the Node. A Node that is only deleted can register again with those certificates.
+
+Never write one of these Secrets by hand, and never give a pool the token of `k3s-join`.
 
 ### 2.48 A second account of the same cloud: its image and its installation document
 
@@ -2419,6 +2448,7 @@ Whether the free quota is enough depends on the size of the installation. The cr
    Commit the result to the parent's own Git, which is not public.
 2. The key, as a named account: into the parent's secret store, with one more entry `installation` that holds the name of the document (`site-b`), and the account's name and entries under `catalystApi.cloudCredentials.clouds.huawei.accounts` (`products/catalyst/chart/values.yaml` says how). A creation then names the account in `cloudAccounts` and brings no key.
 3. Delete the file with the key.
+**A machine whose Machine was deleted joins again** after its owner ran `/usr/local/bin/k3s-agent-uninstall.sh` on it as root, then removed the folder `/etc/catalyst-worker`, and enrolled it again; until then every order says `BelongsToAnotherCluster`. **When `/var/lib/kubelet` or `/var/lib/rancher/k3s` is itself a link** to another folder, a removal takes the link alone: the owner empties the folder it led to by hand, since the files of the cluster, secrets of Pods among them, are still there.
 
 ### 2.49 Will the move of the Organizations succeed
 
@@ -2458,7 +2488,7 @@ A later release moves the records of the Organizations and of their members from
 
 **Which store holds the Organizations.** The marker of a finished move, the one row of the table `organizations_moved` in the new database, says it. The service reads it once, at each start, before it serves: with the marker it works on PostgreSQL, without it on the documents. Nothing in this release writes the marker, so an installation stays on the documents. Its log says `the store of the organizations is chosen`, with `store_in_use`. A marker that appears while the service runs is taken at the next start.
 
-The service never guesses. Where it has a connection to the new database, it does not start before that database has said which store is true. It asks six times in about two and a half minutes, then ends with `the service does not start`, and the pod begins again. The sentence names the cause:
+The service never guesses. Where it has a connection to the new database, it does not start before that database has said which store is true. It asks again with a growing pause for ten minutes in all, not Ready and without a restart, then ends with `the service does not start`, and the pod begins again. The sentence names the cause:
 
 | The log says | Do |
 |---|---|
@@ -3007,6 +3037,7 @@ What each test asserts:
 |---|---|
 | `bp-cnpg` | The admission webhooks accept a server-side dry-run create of a minimal `Cluster`. It renders only when the release creates the webhook configurations. |
 | `bp-postgres` | Logged in as the owner of the first entry of `databases[]`, it creates a table, inserts a row, reads it back and drops the table. It passes with the reason `no databases declared` when the list is empty. On a replica side, which holds no role Secret, `pg_isready` must report that the region's Cluster accepts connections. A server in recovery passes after the login. |
+| `bp-gitea` | `/api/healthz` answers 200 with the database check. In the writer region the Git user `provider-pack-reader`, who is no administrator, also signs in, reads its repository and is refused a new organization with 403. In a follower region the last line says that a person's sign-in was not tried. |
 | `bp-valkey` | `SET`, `GET` and `DEL` of a random key on the address consumers dial return the value written. |
 | `bp-seaweedfs` | Through the S3 endpoint it creates a scratch bucket, puts, gets and deletes one object, and deletes the bucket. It renders only when the chart renders its S3 Secret with authentication on. |
 | `bp-model-gateway` | The meter's `/readyz` answers 200 (it has listed the Organization objects) and the gateway answers a chat request without a credential with 401. It renders only where the gateway runs, the primary region. |
@@ -5155,8 +5186,9 @@ look until the node content is built for arm64.
 - **An object store outside the machine is required.** The backups, the archives
   of every database, the snapshots of the cluster's state and the images of the
   registry lie there. The console and the API refuse an installation without one.
-  The kit's own store lies on the same disks and has no key per purpose yet, so
-  it serves none of them. Make a bucket and a key that reaches only this bucket.
+  The kit's own store has a key for each of these purposes, but it lies on the same
+  disks, so they do not accept it in its place. Make a bucket and a key that
+  reaches only this bucket.
 - Two named disks are not a mirror: the first holds the control plane's store
   and the images, the second the Pods' files and the volumes. Losing either one
   is a loss. For a mirror let the disk controller make one and name its disk.

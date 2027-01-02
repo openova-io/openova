@@ -123,3 +123,16 @@ func TestUnresolvedCode(t *testing.T) {
 		}
 	}
 }
+
+func TestShimURL(t *testing.T) {
+	for _, x := range []struct{ fqdn, id, want string }{
+		{" t01.omani.works ", " uid-1 ", "https://api.t01.omani.works/catalyst/v1/apps/uid-1/openbao-sso-init"},
+		{"t01.omani.works", "a/b?c", "https://api.t01.omani.works/catalyst/v1/apps/a%2Fb%3Fc/openbao-sso-init"},
+		{"", "uid-1", ""},
+		{"t01.omani.works", " ", ""},
+	} {
+		if got := ShimURL(x.fqdn, x.id); got != x.want {
+			t.Errorf("%q, %q: %q, want %q", x.fqdn, x.id, got, x.want)
+		}
+	}
+}

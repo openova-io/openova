@@ -233,15 +233,18 @@ var variableClasses = map[string]varClass{
 	// The API's processor request (SVC-620): no module line writes it; the
 	// sovereign-admin sets one for the Sovereign, whose API may move to a new region.
 	"CATALYST_API_CPU_REQUEST": classCopied,
+	// The size of the event bus: the pack's own constants, the same in every
+	// region; no module line writes them.
+	"NACK_CPU_REQUEST": classCopied, "NATS_CLUSTER_ENABLED": classCopied, "NATS_CPU_REQUEST": classCopied,
 	// Whether the API stays off the control-plane node: the pack's own constant,
 	// the same in every region; no module line writes it.
 	"CATALYST_API_AVOID_CONTROL_PLANE": classCopied,
 	// The number of volume servers of the object store and the places on each:
 	// the pack's own constants, the same in every region; no module line writes them.
 	"SEAWEEDFS_VOLUME_SERVERS": classCopied, "SEAWEEDFS_VOLUMES_PER_SERVER": classCopied,
-	// The Secret that store takes its login from: one word for the Sovereign,
-	// whose object store is this one or is not.
-	"SEAWEEDFS_LOGIN_SECRET": classCopied,
+	// The names of the buckets and keys per purpose: one word each for the
+	// Sovereign, whose object store is the kit's own or is not.
+	"OBJECT_STORAGE_PURPOSES_MAP": classCopied, "STATE_BACKEND_BUCKET": classCopied, "STATE_BACKEND_SECRET": classCopied,
 	// Whether the backup is left out: one word for the Sovereign, which has a
 	// store outside its machines or has none.
 	"BACKUP_HR_SUSPEND": classCopied,

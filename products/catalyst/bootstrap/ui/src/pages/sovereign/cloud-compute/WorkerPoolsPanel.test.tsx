@@ -240,6 +240,27 @@ describe('WorkerPoolsPanel, pools with bounds', () => {
     await screen.findByTestId('cloud-node-pools-added-done')
     expect(writes()[0].body).toEqual({ flavor: 'm7i.xlarge', replicas: 1 })
   })
+
+  const notRenewed = 'Its machines join with a token that ends, and it is not renewed.'
+  const alert = 'cloud-node-pools-added-join-token'
+
+  it('tells a renewal that fails, and until when machines still join', async () => {
+    listAnswer = { status: 200, body: { ...SCALED, bounds: false, boundsRefused: notRenewed, joinTokenExpires: '2027-01-01T19:05:00Z' } }
+    renderPanel()
+    expect((await screen.findByTestId(alert)).textContent).toBe(`The pools with bounds get no new machine after 2027-01-01 19:05 UTC. ${notRenewed}`)
+  })
+
+  it('says nothing while it is renewed or no pool has bounds', async () => {
+    listAnswer = { status: 200, body: { ...SCALED, joinTokenExpires: '2027-01-01T19:05:00Z' } }
+    const first = renderPanel()
+    await screen.findByTestId('cloud-node-pools-added-table')
+    expect(screen.queryByTestId(alert)).toBeNull()
+    first.unmount()
+    listAnswer = { status: 200, body: { ...SCALED, pools: [], bounds: false, boundsRefused: notRenewed } }
+    renderPanel()
+    await screen.findByTestId('cloud-node-pools-added-empty')
+    expect(screen.queryByTestId(alert)).toBeNull()
+  })
 })
 
 describe('workerPools.api', () => {
@@ -255,7 +276,7 @@ describe('workerPools.api', () => {
   })
 
   it('reads a list with absent fields at their empty values', () => {
-    expect(readPools({})).toEqual({ pack: '', primary: '', regions: [], flavorRule: '', maxReplicas: 0, flavors: [], bounds: false, boundsRefused: '', pools: [] })
+    expect(readPools({})).toEqual({ pack: '', primary: '', regions: [], flavorRule: '', maxReplicas: 0, flavors: [], bounds: false, boundsRefused: '', joinTokenExpires: '', pools: [] })
   })
 
   it('checks a name and a count as the route does', () => {

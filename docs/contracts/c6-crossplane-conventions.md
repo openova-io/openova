@@ -139,7 +139,9 @@ exists.
   after the switch asks the Sovereign's own registry alone.
 - The join token of a node pool is not a fact: it is Secret
   `catalyst-infra/k3s-join`, key `token`, which first boot writes in every
-  region from that region's agent token.
+  region from that region's agent token. A pool with bounds also gets the
+  token that ends: Secret `catalyst-infra/k3s-join-pools`, keys `token` and
+  `expires`, which the controller `join-tokens` of the region keeps.
 - A unit Workspace of the migration controller in `vm-migration-system` reads
   the pack's variable files there, as copies the migration controller keeps
   equal to the ConfigMaps of `catalyst-infra` they name (the facts, the base
@@ -295,7 +297,7 @@ impossible.
   number the pool starts with, and the module ignores the number the cloud
   reports. `status.nodeNames` of such a pool is empty: its nodes are those
   with the pool label. A pack without a node autoscaler refuses bounds, and
-  so does an installation that does not make the join token that ends.
+  so does a region whose controller does not renew the join token that ends.
   A largest size below the machines that stand ends none of them: the
   autoscaler drains them one after the other and the module follows.
 - Load-balancer membership of the bootstrap nodes is declared by the

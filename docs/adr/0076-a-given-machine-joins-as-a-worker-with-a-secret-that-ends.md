@@ -2,6 +2,7 @@
 
 Status: Accepted
 Date: 2027-01-01
+Amended by: [ADR-0079](0079-each-region-makes-the-tokens-its-machines-join-with.md) in decision 4 and the first consequence: a controller makes the join secret now, asked through the status
 
 Written by work package INF-634.
 

@@ -45,6 +45,7 @@ var noClients = map[string]string{
 	"products/catalyst/chart/templates/services/projector/deployment.yaml: Pod":   "no installation runs the projector",
 	"products/iogrid/README.md: forward":                                          "the product's own event server, with the login of that server",
 	"products/iogrid/README.md: tool":                                             "the product's own event server, with the login of that server",
+	"scripts/secret-guard-baselines/mounted-secrets-open.txt: tool":               "the name of a Secret in a list",
 	"tests/acceptance/sovereign/internal/suite/check_observability_test.go: tool": "the answers of a toolbox that the test plays itself",
 }
 

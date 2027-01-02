@@ -23,7 +23,7 @@
 #       region that bp-object-bucket writes into the binding (ENDPOINT_JSON and
 #       REGION_JSON of that Job).
 #   E5  Rendered at kit slot 64's values, the service account mr-node of the
-#       runner Jobs names the pull secret ghcr-pull, as both controller
+#       runner Jobs names the pull secret ghcr-pull, as the three controller
 #       Deployments do: a runner Pod names none itself and receives the
 #       service account's.
 #
@@ -135,8 +135,8 @@ check() {
   fi
   got="$(yq ea '[select(.kind == "ServiceAccount" and .metadata.name == "mr-node") | .imagePullSecrets[].name] | join(",")' "$w/r64.yaml")"
   want="$(yq ea '[select(.kind == "Deployment") | .spec.template.spec.imagePullSecrets[].name] | join(",")' "$w/r64.yaml")"
-  if [ "$got" != ghcr-pull ] || [ "$want" != ghcr-pull,ghcr-pull ]; then
-    echo "E5: the service account mr-node names the pull secrets '$got' and the Deployments '$want', want ghcr-pull and ghcr-pull,ghcr-pull"; bad=1
+  if [ "$got" != ghcr-pull ] || [ "$want" != ghcr-pull,ghcr-pull,ghcr-pull ]; then
+    echo "E5: the service account mr-node names the pull secrets '$got' and the Deployments '$want', want ghcr-pull and ghcr-pull,ghcr-pull,ghcr-pull"; bad=1
   fi
   return "$bad"
 }

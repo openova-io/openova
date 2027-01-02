@@ -138,6 +138,18 @@ spec:
       name: object-storage
       valuesKey: s3-endpoint
       targetPath: cnpg.backup.objectStore.endpoint
+    # Where the platform's object store is the kit's own (slot 18), the bucket and the key of
+    # this purpose: ../bootstrap-secrets/object-storage-purposes.yaml.
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: DATABASE_ARCHIVES_BUCKET
+      targetPath: cnpg.backup.objectStore.bucket
+      optional: true
+    - kind: ConfigMap
+      name: ${OBJECT_STORAGE_PURPOSES_MAP:=object-storage-purposes-unused}
+      valuesKey: DATABASE_ARCHIVES_SECRET
+      targetPath: cnpg.backup.objectStore.secretName
+      optional: true
   # Per-Sovereign overlay surface. ${SOVEREIGN_FQDN} is interpolated at
   # Flux apply time via the bootstrap-kit Kustomization's
   # postBuild.substitute hook.

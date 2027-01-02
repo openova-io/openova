@@ -103,7 +103,10 @@
 #       policy machine-enrol-erase, of role machine-controller, destroys one
 #       version of machine-ops/sa/+/enrol-* (update at mounted/destroy/) and
 #       nothing else; every producer may destroy a version of what it
-#       writes. INF-320:
+#       writes. ADR-0079: policy machine-join-write, of role
+#       machine-join-tokens (machine-controller-join-tokens alone), writes,
+#       reads the versions of and destroys machine-ops/sa/+/+/j1, no read of
+#       the value. INF-320:
 #       policy machine-cloud-credential-read is read of
 #       openova/apps/machine-ops/cloud-credential/* and nothing else; role
 #       machine-inventory binds machine-controller-inventory of machine-ops to
@@ -609,6 +612,11 @@ IDSA='{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_accoun
 { cat "$TMP/want-evidence.hcl"; printf 'path "mounted/data/%s/sa/%s/winrm-*" {\n  capabilities = ["create", "read"]\n}\npath "mounted/metadata/%s/sa/%s/winrm-*" {\n  capabilities = ["list"]\n}\n' "$IDNS" "$IDSA" "$IDNS" "$IDSA"; } > "$TMP/want-runner-nossh.hcl"
 { cat "$TMP/want-runner-nossh.hcl"; printf 'path "ssh/sign/machine-ops" {\n  capabilities = ["update"]\n}\n'; } > "$TMP/want-runner.hcl"
 printf 'path "mounted/destroy/machine-ops/sa/+/enrol-*" {\n  capabilities = ["update"]\n}\n' > "$TMP/want-enrol-erase.hcl"
+printf 'path "mounted/data/machine-ops/sa/+/+/j1" {\n  capabilities = ["create", "update"]\n}\npath "mounted/metadata/machine-ops/sa/+/+/j1" {\n  capabilities = ["read"]\n}\npath "mounted/destroy/machine-ops/sa/+/+/j1" {\n  capabilities = ["update"]\n}\n' > "$TMP/want-join-write.hcl"
+check "C11 policy machine-join-write: write, versions and destroy of the join secrets of enrolled machines, no read of a value, no other path (ADR-0079)" \
+  same_policy "$TMP/default.yaml" machine-join-write "$TMP/want-join-write.hcl"
+check "C11 role machine-join-tokens binds machine-controller-join-tokens of machine-ops, audience openbao, policy machine-join-write, 15m / 1h (ADR-0079)" \
+  same_role "$TMP/default.yaml" machine-join-tokens '{"audience":"openbao","bound_service_account_names":["machine-controller-join-tokens"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-join-write"],"ttl":"15m"}'
 check "C11 policy machine-evidence-read: read of the evidence binding of machine-ops, nothing else" \
   same_policy "$TMP/default.yaml" machine-evidence-read "$TMP/want-evidence.hcl"
 check "C11 policy machine-runner: read of the evidence binding, list, read and create of winrm-* in the caller's own service account subtree (INF-920) and, with ssh/ (INF-410), update at ssh/sign/machine-ops, nothing else" \
@@ -634,8 +642,8 @@ check "C11 policy etcd-snapshot-key: read of openova/apps/kube-system/etcd-snaps
   same_policy "$TMP/default.yaml" etcd-snapshot-key "$TMP/want-etcd-snapshot-key.hcl"
 check "C11 role etcd-snapshot-key binds etcd-snapshot-key of kube-system, audience openbao, policy etcd-snapshot-key, 15m / 1h (ADR-0060)" \
   same_role "$TMP/default.yaml" etcd-snapshot-key '{"audience":"openbao","bound_service_account_names":["etcd-snapshot-key"],"bound_service_account_namespaces":["kube-system"],"max_ttl":"1h","policies":["etcd-snapshot-key"],"ttl":"15m"}'
-check "C11 the four policies, the SSH role machine-ops and the three auth roles, once each, in that order" \
-  test "$(ops_named "$TMP/default.yaml" /machine-)" = "$(printf 'write sys/policies/acl/machine-runner\nwrite sys/policies/acl/machine-evidence-read\nwrite sys/policies/acl/machine-enrol-erase\nwrite sys/policies/acl/machine-cloud-credential-read\nwrite ssh/roles/machine-ops\nwrite auth/kubernetes/role/machine-runner\nwrite auth/kubernetes/role/machine-controller\nwrite auth/kubernetes/role/machine-inventory')"
+check "C11 the five policies, the SSH role machine-ops and the four auth roles, once each, in that order" \
+  test "$(ops_named "$TMP/default.yaml" /machine-)" = "$(printf 'write sys/policies/acl/machine-runner\nwrite sys/policies/acl/machine-evidence-read\nwrite sys/policies/acl/machine-enrol-erase\nwrite sys/policies/acl/machine-join-write\nwrite sys/policies/acl/machine-cloud-credential-read\nwrite ssh/roles/machine-ops\nwrite auth/kubernetes/role/machine-runner\nwrite auth/kubernetes/role/machine-controller\nwrite auth/kubernetes/role/machine-join-tokens\nwrite auth/kubernetes/role/machine-inventory')"
 
 # ── C12 the SSH role machine-ops and the sign line of machine-runner (INF-410) ──
 signers() {  # $1 render -> every policy whose text names ssh/sign/machine-ops, one per line
@@ -970,6 +978,15 @@ check "C15 whatever the roles, workload is the one policy that reads $ED for the
   test "$(holders machine-ops mr-acme "$ED" read)|$(holders machine-ops default "$ED" read)" = 'workload|'
 check "C15 whatever the roles, the policies that may destroy $EX are machine-enrol-erase and producer-catalyst-api ($(holders machine-ops mr-acme "$EX" update))" \
   test "$(holders machine-ops mr-acme "$EX" update)" = 'machine-enrol-erase producer-catalyst-api'
+# The join secret of the same machine (ADR-0079) is the entry j1 beside it.
+JD="${ED%/e1}/j1" JM="$EM/j1" JX="${EX%/e1}/j1"
+JOIN=(machine-ops machine-controller-join-tokens)
+check "C15 the controller (${JOIN[0]}/${JOIN[1]}) writes $JD without reading it, reads $JM and destroys $JX, through policy machine-join-write alone" \
+  test "$(on "${JOIN[@]}" "$JD")|$(on "${JOIN[@]}" "$JM")|$(on "${JOIN[@]}" "$JX")" = 'machine-join-write ["create", "update"]|machine-join-write ["read"]|machine-join-write ["update"]'
+check "C15 that controller has no grant on the enrolment credential itself" \
+  test -z "$(on "${JOIN[@]}" "$ED")$(on "${JOIN[@]}" "$EM")$(on "${JOIN[@]}" "$EX")"
+check "C15 the runner of acme reads $JD, the one of another namespace has no grant on it" \
+  test "$(on machine-ops mr-acme "$JD")|$(on machine-ops mr-other "$JD")" = 'workload ["read"]|'
 fixture15() {  # $1 name, $2 policy, $3.. command that turns the policy's blocks (stdin) into the fixture's -> a policy folder
   local d="$TMP/fix15-$1" p="$2"; shift 2
   mkdir -p "$d"; cp "$TMP"/pol-* "$d/"
@@ -983,6 +1000,9 @@ fixture15 apiread producer-catalyst-api sed 's|^\(mounted/data/machine-ops/sa/+/
 fixture15 apinone producer-catalyst-api grep -v -F 'machine-ops/sa/+/enrol-*'
 fixture15 eraseread machine-enrol-erase sed '$a mounted/data/machine-ops/sa/+/enrol-* ["read"]'
 fixture15 erasenone machine-enrol-erase sed '/enrol-\*/d'
+fixture15 joinread machine-join-write sed '$a mounted/data/machine-ops/sa/+/+/j1 ["read"]'
+check "C15 vacuity: a join policy widened to a data read lets its controller read $JD" \
+  test "$(on "${JOIN[@]}" "$JD" "$TMP/fix15-joinread")" = 'machine-join-write ["create", "update"] ["read"]'
 check "C15 vacuity: a workload policy without its sa/ grant leaves the runner of acme nothing on $ED" \
   test -z "$(on machine-ops mr-acme "$ED" "$TMP/fix15-nosa")"
 check "C15 vacuity: a workload policy widened to the whole sa/ tree lets machine-ops/mr-other read $ED" \
