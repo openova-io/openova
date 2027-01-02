@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T06:00:03Z` |
+| Last refreshed | `2027-01-02T06:15:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -313,6 +313,7 @@ flowchart LR
 | 2027-01-02T01:36 | [#12083](https://github.com/openova-io/openova/pull/12083) | #11708 | fix(kit): five small repairs go in as one change, so that on |
 | 2027-01-02T01:32 | [#12082](https://github.com/openova-io/openova/pull/12082) | #7087 | feat(catalog): a register for charts that another repository |
 | 2027-01-02T00:47 | [#12081](https://github.com/openova-io/openova/pull/12081) | #7087 | docs(plan): the progress page task carries the commit that f |
+| 2027-01-02T06:03 | [#12080](https://github.com/openova-io/openova/pull/12080) | #7087 | feat(billing): credit has a currency, Organizations get Post |
 | 2027-01-02T01:27 | [#12079](https://github.com/openova-io/openova/pull/12079) | #12069 | feat(api): a wipe that reads every kind, no cloud key in the |
 | 2027-01-01T22:56 | [#12076](https://github.com/openova-io/openova/pull/12076) | #7087 | docs(plan): the ticket of the outside charts' register may c |
 | 2027-01-02T02:48 | [#12075](https://github.com/openova-io/openova/pull/12075) | #11970 | feat(platform): one key and one bucket for each purpose, Git |
@@ -336,7 +337,6 @@ flowchart LR
 | 2027-01-01T19:43 | [#12056](https://github.com/openova-io/openova/pull/12056) | #7087 | feat(notification): change the key of a sender domain withou |
 | 2027-01-01T21:43 | [#12055](https://github.com/openova-io/openova/pull/12055) | #11635 | fix(catalyst-api): the whole control-plane API is formatted, |
 | 2027-01-01T20:52 | [#12054](https://github.com/openova-io/openova/pull/12054) | #11521 | fix(catalyst-api): publish refuses a chart archive it would  |
-| 2027-01-01T20:08 | [#12053](https://github.com/openova-io/openova/pull/12053) | #7087 | feat(machines): a node pool with bounds drains before it shr |
 
 ---
 
