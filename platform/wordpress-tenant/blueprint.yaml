@@ -197,6 +197,13 @@ spec:
       alias: backup
       backupOf: wordpress-db
       optional: true
+    # The key of the website's own media (docs/adr/0083): it opens this website's part of the bucket the regions
+    # copy, and nothing else. The chart mounts it from the secret store.
+    - capability: object-storage
+      contract: v1
+      alias: media
+      replicated: true
+      optional: true
   # ── ADR-0015 D6 — region-local volumes ───────────────────────────────
   # Every piece of FILE state this Blueprint keeps per region, and how it
   # survives a primary move. The D6 admission gate (catalyst-api

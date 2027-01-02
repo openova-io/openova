@@ -596,7 +596,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), append(moves.Live(), cur)...)
 		var out intent.Outcome
 		var committed *unstructured.Unstructured // the file as committed: both answers carry its parameters
-		var backup binding.BackupOrder
+		var backup binding.PlatformOrder
 		if err == nil {
 			backup, err = backupOrders(r.Context(), h, client, d).Plan(r.Context(), cur, target)
 		}

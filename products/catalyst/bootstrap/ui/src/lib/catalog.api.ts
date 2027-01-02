@@ -1123,6 +1123,8 @@ export interface CapabilityRequirement {
   optional?: boolean
   /** The database of the Application whose backup the bucket of this entry holds. */
   backupOf?: string
+  /** The Application's own part of the bucket the regions copy; the platform orders it. */
+  replicated?: boolean
 }
 
 /** SVC-280 — one Blueprint that provides a capability (GET /api/v1/catalog/capabilities/{name}). */

@@ -23,6 +23,17 @@ Written by work package SOV-689. It completes [ADR-0053](0053-the-backup-key-of-
 7. **The way to the store.** The policy `allow-database-archive` of an Organization's namespace lets the Pods of its databases, and no other Pod, reach the S3 gateway in the cluster and port 443 outside it. Connection pools and Pods that the Organization's vCluster syncs are left out.
 8. **A list that stays empty.** The guard `cnpg-backup` refuses a chart with a database that neither a release of the kit nor an order of its Blueprint backs up, and a release made at run time without bucket, endpoint and region. Its list of exceptions is empty, and a test holds it there.
 
+## The key of a website's media is ordered the same way (SEC-655)
+
+The media of every website lie in one bucket, because the store copies that bucket between the regions. So a bucket for each website is not the answer there; a key for each website's part of it is.
+
+1. An entry of `spec.requires` with `replicated: true` orders the key of `<namespace>/<Application>/` in that bucket. The routes order it as they order a backup, and points 2 to 4 above hold for it. An entry holds a backup or a part, never both.
+2. `bp-object-bucket` makes the key in every region and writes it to the shared tier of the secret store. The chart takes the place from the consumer's name and accepts none from the entry. No other implementation offers a part.
+3. The website mounts the key as files. The objects stay where they are, so an installed website moves with its next update and no picture is copied. Until then it reads as before.
+4. Values that put the media elsewhere than where the key opens fail the render.
+
+The objects of a removed Application stay in the bucket, like the bucket of a backup.
+
 ## Why this way
 
 - *Desired state*: the order is in the Organization's repository like every other binding, and the controllers converge it. No job walks the databases.

@@ -6886,6 +6886,11 @@ spec:
     alias: backup
     backupOf: wordpress-db
     optional: true
+  - capability: object-storage
+    contract: v1
+    alias: media
+    replicated: true
+    optional: true
   regionLocalVolumes:
   - name: wp-content
     template: chart/templates/pvc.yaml

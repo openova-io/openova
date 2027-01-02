@@ -1,7 +1,7 @@
 // Package appbackup holds the calls of the routes that write an Application: each of them orders the backup of the
 // Application's database (docs/adr/0083). The two create routes order it with the Application, the update route for
 // one that was installed before its Blueprint named the entry. What is ordered and where the bucket lies is package
-// binding's (binding.PlanBackup).
+// binding's (binding.PlanOrder).
 package appbackup
 
 import (
@@ -43,7 +43,7 @@ func malformed(err error) *binding.Refusal {
 // With orders the backup of consumer's own database, by requires, and of each provider Application made with it, by
 // the provider's own Blueprint.
 func (o Orders) With(ctx context.Context, requires []capability.Requirement, of RequiresFunc, consumer *unstructured.Unstructured, providers ...*unstructured.Unstructured) *binding.Refusal {
-	if r := binding.OrderBackup(ctx, o.Client, o.Deps, o.Index, consumer, requires); r != nil {
+	if r := binding.OrderOwn(ctx, o.Client, o.Deps, o.Index, consumer, requires); r != nil {
 		return r
 	}
 	for _, p := range providers {
@@ -52,7 +52,7 @@ func (o Orders) With(ctx context.Context, requires []capability.Requirement, of 
 		if err != nil {
 			return &binding.Refusal{Status: http.StatusServiceUnavailable, Code: "blueprint-unavailable", Message: err.Error()}
 		}
-		if r := binding.OrderBackup(ctx, o.Client, o.Deps, o.Index, p, requires); r != nil {
+		if r := binding.OrderOwn(ctx, o.Client, o.Deps, o.Index, p, requires); r != nil {
 			return r
 		}
 	}
@@ -68,11 +68,11 @@ func (o Orders) Create(ctx context.Context, org string, obj *unstructured.Unstru
 	if err != nil {
 		return intent.Outcome{}, malformed(err)
 	}
-	if r := binding.OrderBackup(ctx, o.Client, o.Deps, o.Index, obj, requires); r != nil {
+	if r := binding.OrderOwn(ctx, o.Client, o.Deps, o.Index, obj, requires); r != nil {
 		return intent.Outcome{}, r
 	}
 	objs := []*unstructured.Unstructured{obj}
-	if !binding.HoldsBackup(obj) {
+	if !binding.HoldsOrdered(obj) {
 		return intent.CreateApplications(ctx, o.Deps, org, objs, o.Author, gitwrite.ViaAPI)
 	}
 	out, err := binding.AddConsumer(ctx, o.Intent, o.Deps, o.Index, org, objs, nil, false, o.Version, o.Author, gitwrite.ViaAPI)
@@ -84,17 +84,17 @@ func (o Orders) Create(ctx context.Context, org string, obj *unstructured.Unstru
 
 // Plan answers the backup an update of cur orders: cur's database has none yet and target, the Blueprint version
 // the update installs, names one. A target that was not read orders nothing.
-func (o Orders) Plan(ctx context.Context, cur *unstructured.Unstructured, target map[string]interface{}) (binding.BackupOrder, error) {
+func (o Orders) Plan(ctx context.Context, cur *unstructured.Unstructured, target map[string]interface{}) (binding.PlatformOrder, error) {
 	if target == nil {
-		return binding.BackupOrder{}, nil
+		return binding.PlatformOrder{}, nil
 	}
 	requires, err := binding.RequiresOf(target)
 	if err != nil {
-		return binding.BackupOrder{}, malformed(err)
+		return binding.PlatformOrder{}, malformed(err)
 	}
-	order, r := binding.PlanBackup(ctx, o.Client, o.Deps, o.Index, cur, requires)
+	order, r := binding.PlanOrder(ctx, o.Client, o.Deps, o.Index, cur, requires)
 	if r != nil {
-		return binding.BackupOrder{}, r // never a nil *Refusal in an error
+		return binding.PlatformOrder{}, r // never a nil *Refusal in an error
 	}
 	return order, nil
 }
@@ -102,8 +102,8 @@ func (o Orders) Plan(ctx context.Context, cur *unstructured.Unstructured, target
 // Section writes the Organization's section after an update committed file with the binding of a backup. An update
 // that ordered the backup answers a failure, as a create does; any other one of an Application that holds a backup
 // heals a section an earlier call left unwritten, and its own answer does not depend on it.
-func (o Orders) Section(ctx context.Context, file *unstructured.Unstructured, ordered binding.BackupOrder, change string) error {
-	if file == nil || !binding.HoldsBackup(file) {
+func (o Orders) Section(ctx context.Context, file *unstructured.Unstructured, ordered binding.PlatformOrder, change string) error {
+	if file == nil || !binding.HoldsOrdered(file) {
 		return nil
 	}
 	r := binding.WriteSectionsOf(ctx, o.Deps, o.Index, file.GetNamespace(), []*unstructured.Unstructured{file}, o.Version, change, o.Author)

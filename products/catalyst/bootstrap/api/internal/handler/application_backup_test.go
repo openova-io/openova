@@ -57,7 +57,7 @@ func wantBackup(t *testing.T, sim *fluxSim, name, epoch string) {
 
 // backupFixture is intentFixture on a Sovereign whose catalogue offers the bucket in the cluster, with a Blueprint
 // whose chart brings a database. offered false: no Blueprint offers a bucket.
-func backupFixture(t *testing.T, offered bool) (*Handler, *dynamicfake.FakeDynamicClient, *fluxSim, string) {
+func backupFixture(t *testing.T, offered bool, more ...interface{}) (*Handler, *dynamicfake.FakeDynamicClient, *fluxSim, string) {
 	t.Helper()
 	h, client, sim, base := intentFixture(t, false)
 	idx, err := capability.LoadIndex([]byte(sharedTestIndex))
@@ -68,7 +68,7 @@ func backupFixture(t *testing.T, offered bool) (*Handler, *dynamicfake.FakeDynam
 	deps.CapabilityIndex = idx
 	h.SetEndpointPrecheckDeps(deps)
 	bp := sampleWordpressBlueprint()
-	bp.Raw["spec"].(map[string]interface{})["requires"] = []interface{}{databaseRequire()}
+	bp.Raw["spec"].(map[string]interface{})["requires"] = append([]interface{}{databaseRequire()}, more...)
 	if err := unstructured.SetNestedMap(bp.Raw, map[string]interface{}{"type": "object"}, "spec", "configSchema", "properties", "backup"); err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +137,62 @@ func TestInstallLeavesTheBackupAsItIs(t *testing.T) {
 				t.Fatalf("%d commits of the fleet repository, want none", len(fc))
 			}
 		})
+	}
+}
+
+// An entry with replicated orders the key of the Application's own part of the bucket the regions copy: beside the
+// backup in the commit of the create, and for a standing Application in the commit of its next update. The bucket in
+// the cluster gives it, also where the cloud offers buckets.
+func TestTheKeyOfAReplicatedPartIsOrdered(t *testing.T) {
+	t.Setenv(cloudprofile.ProviderEnv, "huawei")
+	t.Setenv(cloudprofile.InstallationEnv, "")
+	packs := binding.ProvidersDir
+	binding.ProvidersDir = "../../../../../../infra/providers"
+	t.Cleanup(func() { binding.ProvidersDir = packs })
+	h, client, sim, base := backupFixture(t, true, map[string]interface{}{
+		"capability": "object-storage", "contract": "v1", "alias": "media", "replicated": true, "optional": true})
+	if _, err := client.Resource(blueprintCRGVR()).Create(context.Background(), providerBlueprintCR("bp-object-bucket-managed", "cloud-native"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	want := func(name string) string {
+		t.Helper()
+		b, _, _ := unstructured.NestedMap(sim.fileOf(t, "acme", name).Object, "spec", "parameters", "bindings", "media")
+		path, _ := b["path"].(string)
+		entry, _ := b["context"].(map[string]interface{})
+		if !strings.HasPrefix(path, "mounted/data/acme/shared/binding-media/e") || b["implementation"] != "bp-object-bucket" || b["backupOf"] != nil ||
+			entry["replicated"] != true || entry["name"] != name || entry["versioning"] != nil || entry["retentionDays"] != nil {
+			t.Fatalf("%s: the binding of its part = %#v", name, b)
+		}
+		if orderedBackup(t, sim, name)["backupOf"] != "shop-db" {
+			t.Fatalf("%s: the backup is not ordered beside it", name)
+		}
+		for _, sb := range binding.SharedBindings([]*unstructured.Unstructured{sim.fileOf(t, "acme", name)}) {
+			if sb.Path != path {
+				continue
+			}
+			if ok, err := binding.InPlace(context.Background(), sim, sharedSimFQDN, "acme", "object-bucket", sb); err != nil || !ok {
+				t.Fatalf("%s: its part stands in the regions' sections: %v (%v)", name, ok, err)
+			}
+			return path
+		}
+		t.Fatalf("%s holds no shared binding at %s", name, path)
+		return ""
+	}
+	if rec := intentRequest(h, http.MethodPost, base, installNamed("shop", nil), nil); rec.Code != http.StatusCreated {
+		t.Fatalf("install: %d %s", rec.Code, rec.Body.String())
+	}
+	first := want("shop")
+	for _, replicas := range []int{2, 3} {
+		for _, name := range []string{"wp-prod", "shop"} {
+			rec := intentRequest(h, http.MethodPut, base+"/"+name+"?namespace=acme",
+				applicationUpdateRequest{Parameters: map[string]interface{}{"domain": "shop.acme.com", "replicas": replicas}}, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("update %s: %d %s", name, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	if standing := want("wp-prod"); standing == first || want("shop") != first {
+		t.Fatalf("the standing Application got %s, the new one holds %s and had %s", standing, want("shop"), first)
 	}
 }
 

@@ -70,6 +70,9 @@ type Requirement struct {
 	// of this entry holds; empty: the bucket is the Application's own. The binding of a backup lies in the backup
 	// tier of the store, which no Pod's role reads (docs/adr/0053). CheckBackupOf says which kinds offer it.
 	BackupOf string `json:"backupOf,omitempty" yaml:"backupOf,omitempty"`
+	// Replicated asks for the Application's own part, <namespace>/<Application>/, of the bucket the store copies
+	// between the regions, instead of a bucket of its own (docs/adr/0083). CheckReplicated says what offers it.
+	Replicated bool `json:"replicated,omitempty" yaml:"replicated,omitempty"`
 }
 
 // accountCapability is the one kind whose binding can belong to one service account, and bp-postgres
@@ -148,6 +151,26 @@ func (r Requirement) CheckBackupOf() error {
 		return fmt.Errorf("backupOf %q of %q is not the name of a database (a lower-case letter, then lower-case letters, digits and '-', at most 50)", r.BackupOf, r.Alias)
 	case r.Capability != backupCapability:
 		return fmt.Errorf("%q holds the backup of the database %s, and the capability %s holds no backup; only %s does", r.Alias, r.BackupOf, r.Capability, backupCapability)
+	}
+	return nil
+}
+
+// ReplicatedImplementation is the one implementation that gives a part of the replicated bucket: the store in the
+// cluster is what copies it between the regions.
+const ReplicatedImplementation = "bp-object-bucket"
+
+// CheckReplicated refuses a requires entry for a part of the replicated bucket whose kind is no bucket, or that
+// also orders the backup of a database. implementation is the one resolved ("" before it is).
+func (r Requirement) CheckReplicated(implementation string) error {
+	switch {
+	case !r.Replicated:
+		return nil
+	case r.Capability != backupCapability:
+		return fmt.Errorf("%q asks for a part of the replicated bucket, and the capability %s has none; only %s does", r.Alias, r.Capability, backupCapability)
+	case r.BackupOf != "":
+		return fmt.Errorf("%q asks for a part of the replicated bucket, and the backup of the database %s has a bucket of its own", r.Alias, r.BackupOf)
+	case implementation != "" && implementation != ReplicatedImplementation:
+		return fmt.Errorf("%q asks for a part of the replicated bucket, and %s has none; choose %s", r.Alias, implementation, ReplicatedImplementation)
 	}
 	return nil
 }
