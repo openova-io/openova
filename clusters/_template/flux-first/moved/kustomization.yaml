@@ -1,0 +1,47 @@
+# What is left of the folder once Flux is at the version the kit needs (SEC-656):
+# the text of the release, which no account reads any more. The Job of the folder
+# adds this component to the Kustomization that applies it, and Flux prunes what
+# is no longer built: the account, its four rights objects and the Job.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - patch: |
+      $patch: delete
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: flux-first
+        namespace: flux-system
+  - patch: |
+      $patch: delete
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: flux-first
+        namespace: flux-system
+  - patch: |
+      $patch: delete
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: flux-first
+        namespace: flux-system
+  - patch: |
+      $patch: delete
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: flux-first
+  - patch: |
+      $patch: delete
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: flux-first
+  - patch: |
+      $patch: delete
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: flux-first
+        namespace: flux-system

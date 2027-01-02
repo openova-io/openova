@@ -196,16 +196,19 @@ log "head $head_sha ($(jq -r .head.ref "$run/pr.json")), run $run; tests $tested
 # 2. Changed paths and the selection.
 mb="$(git -C "$src" merge-base "$base_sha" "$head_sha")"
 git -C "$src" diff --name-only --no-renames "$mb" "$head_sha" > "$run/changed.txt"
+# A list that is not whole ends the round red: a check that is missing there is one nobody waits for.
+# It gets its name only once it is whole: the poll judges the head by the newest selection-all.tsv (ownci settle).
+no_list() {
+  log "the list of checks could not be made whole: no check runs"
+  [ "${OWNCI_SELECT_ONLY:-}" = 1 ] || ownci status -repo "$REPO" -sha "$head_sha" -context ci-gate -state error \
+    -description "the list of checks could not be made whole, so no check ran ($(hostname)): see the run's log, then run the head again" || true
+  exit 1
+}
 ownci select -repo "$src" -changed "$run/changed.txt" -base-ref "$base_ref" -action synchronize \
-  -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$run/selection-all.tsv"
-if [ -n "$only" ]; then
-  : > "$run/selection.tsv"
-  for wf in $only; do
-    awk -F'\t' -v wf="$wf" '$1 == "run" && $2 == wf' "$run/selection-all.tsv" >> "$run/selection.tsv"
-  done
-else
-  awk -F'\t' '$1 == "run"' "$run/selection-all.tsv" > "$run/selection.tsv"
-fi
+  -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$run/selection-all.tsv.new" || no_list
+mv "$run/selection-all.tsv.new" "$run/selection-all.tsv" || no_list
+awk -F'\t' -v only=" $only " '$1 == "run" && (only == "  " || index(only, " " $2 " "))' "$run/selection-all.tsv" > "$run/selection.tsv.new" || no_list
+mv "$run/selection.tsv.new" "$run/selection.tsv" || no_list
 log "base $base_sha; $(wc -l < "$run/changed.txt") changed paths; $(cut -f2 "$run/selection.tsv" | sort -u | wc -l) workflows, $(wc -l < "$run/selection.tsv") jobs selected"
 # The install-after-merge rule (batch mode): an install check (host-jobs.txt, third word "install")
 # gates no single pull request; it is judged on main (run-main.sh -install). It runs on a pull

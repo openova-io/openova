@@ -44,6 +44,7 @@ resources:
   - ../../../../bootstrap-kit/13d-bp-openova-mcp.yaml
   - ../../../../bootstrap-kit/13e-bp-catalyst-secondary-edge-routes.yaml
   - ../../../../bootstrap-kit/13f-bp-chargeback.yaml
+  - ../../../../bootstrap-kit/13g-bp-notification.yaml
   - ../../../../bootstrap-kit/14-crossplane-claims.yaml
   - ../../../../bootstrap-kit/15-external-secrets.yaml
   - ../../../../bootstrap-kit/15a-external-secrets-stores.yaml

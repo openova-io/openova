@@ -265,6 +265,7 @@ opentelemetry-collector:
                       - gitea
                       - harbor
                       - newapi
+                      - notification
                       - ops-records
                       - org-services
                       - powerdns

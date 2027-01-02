@@ -1076,7 +1076,31 @@ func runQueue(args []string) error {
 	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o750); err != nil {
 		return err
 	}
-	queueAll(newPoster(*repo, *sha, *tokenFile, *dry).withLedger(), all, *logdir, *runner, runStart(filepath.Dir(*selPath)))
+	p, run := newPoster(*repo, *sha, *tokenFile, *dry).withLedger(), filepath.Dir(*selPath)
+	queueAll(p, all, *logdir, *runner, runStart(run))
+	return queueRefused(p, *selPath, run, *runner)
+}
+
+// queueRefused ends the checks of every refused workflow (select.go) as an error with the reason, as those
+// of a workflow that did not run (unrun): nothing starts it, so nothing else would end them.
+func queueRefused(p *poster, selection, run, runner string) error {
+	lines, err := readLines(selection)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, l := range lines {
+		f := strings.Split(l, "\t")
+		if len(f) < 8 || f[3] != modeRefused || seen[f[1]] {
+			continue
+		}
+		seen[f[1]] = true
+		if err := os.WriteFile(filepath.Join(run, "out-"+stem(f[1])+".txt"), []byte(f[7]+"\n"), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, "ownci:", err) // the check ends without its reason
+		}
+		// Its error says that the workflow has not run, which is so.
+		fmt.Fprintln(os.Stderr, "ownci:", unrun(p, run, f[1], runner, 1))
+	}
 	return nil
 }
 

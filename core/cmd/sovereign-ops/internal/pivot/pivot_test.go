@@ -355,6 +355,7 @@ func TestRefusals(t *testing.T) {
 		want       string
 	}{
 		{"kit: no bucket", "supplied", kit("OBJECT_STORAGE_BUCKET", ""), "has no value OBJECT_STORAGE_BUCKET"},
+		{"kit: a state bucket without its key pair", "supplied", kit("STATE_BACKEND_BUCKET", "kit-infrastructure-state"), "they go together"},
 		{"kit: a quote", "supplied", kit("OBJECT_STORAGE_ENDPOINT", `https://x"}`), "holds a character a run does not write"},
 		{"kit: a template", "supplied", kit("OBJECT_STORAGE_REGION", `${file("/etc/passwd")}`), "holds a character a run does not write"},
 		{"kit: an unsafe address", "supplied", kit("GITOPS_REPO_URL", "http://x/ y"), "holds a character a run does not write"},

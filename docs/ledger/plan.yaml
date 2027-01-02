@@ -30626,6 +30626,8 @@ packages:
   - scripts/check-catalog-seed-lockstep.sh
   - scripts/test-ghcr-not-measured.sh
   - .github/workflows/check-catalog-seed-lockstep.yaml
+  - tools/guards/cmd/registry-asks/register.tsv
+  - .github/workflows/build-sovereign-ops.yaml
   resources: []
   flips: []
   implements: []
@@ -30649,7 +30651,7 @@ packages:
     files: 60
     lines: 3000
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: "A chart built in another repository enters the catalog and the release by one register entry with its digests, and a chart or an image that does not match its digest fails the release cut."
 - id: SVC-371

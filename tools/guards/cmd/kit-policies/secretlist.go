@@ -228,11 +228,14 @@ func (e *env) templateRights() ([]release, error) {
 var (
 	slugField  = regexp.MustCompile(`\{\{-?\s*\.Slug\s*-?\}\}`)
 	otherField = regexp.MustCompile(`\{\{[^}]*\}\}`)
+	// The account of the organization controller, as its chart names it
+	// (gitops.DefaultControllerServiceAccount and DefaultControllerNamespace).
+	ownAccount = strings.NewReplacer("{{ .ControllerServiceAccount }}", "catalyst-organization-controller", "{{ .ControllerNamespace }}", "catalyst-system")
 )
 
 // organizationRights reads the Roles and bindings among the templates of the
 // organization controller, for an Organization <slug>. A field other than the
-// slug reads as <field>.
+// slug and the controller's own account reads as <field>.
 func (e *env) organizationRights() ([]release, error) {
 	files, err := filepath.Glob(filepath.Join(e.root, organizationTree, "*.go"))
 	if err != nil {
@@ -257,7 +260,7 @@ func (e *env) organizationRights() ([]release, error) {
 			if err != nil || !rbacKind.MatchString(text) {
 				return true
 			}
-			text = otherField.ReplaceAllString(slugField.ReplaceAllString(text, "<slug>"), "<field>")
+			text = otherField.ReplaceAllString(slugField.ReplaceAllString(ownAccount.Replace(text), "<slug>"), "<field>")
 			for _, doc := range strings.Split(text, "\n---") {
 				if rbacKind.MatchString(doc) {
 					docs = append(docs, []byte(strings.TrimPrefix(doc, "---")))

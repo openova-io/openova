@@ -77,6 +77,7 @@ data:
   HUAWEI_HR_SUSPEND: kit-value
   HUAWEI_VPC_ROUTES_ENABLED: kit-value
   MARKETPLACE_ENABLED: kit-value
+  OBJECT_STORAGE_PURPOSES_MAP: kit-value
   ORG_EMAIL: kit-value
   ORG_NAME: kit-value
   PARENT_DOMAINS_FILTER: kit-value
@@ -93,7 +94,6 @@ data:
   REGION_CLOUD_ROUTES: kit-value
   REGION_NODE_AUTOSCALER: kit-value
   REGION_POD_CIDR: kit-value
-  SEAWEEDFS_LOGIN_SECRET: kit-value
   SECONDARY_EDGE_SUSPEND: kit-value
   SECONDARY_HR_SUSPEND: kit-value
   SOVEREIGN_BCP_TOPOLOGY: kit-value
@@ -137,6 +137,8 @@ data:
   SOVEREIGN_SME_PG_OWN_CLUSTER: kit-value
   SOVEREIGN_SME_PG_SECRET: kit-value
   SOVEREIGN_WRITER_REGION_ID: kit-value
+  STATE_BACKEND_BUCKET: kit-value
+  STATE_BACKEND_SECRET: kit-value
   STORAGE_DRIVER_RELEASE: kit-value
   TENANT_PARENT_DOMAIN: kit-value
   WILDCARD_CERT_ISSUER: kit-value

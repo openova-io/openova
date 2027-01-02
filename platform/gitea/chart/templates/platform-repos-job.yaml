@@ -20,10 +20,15 @@ does not answer yet is waited for.
 A plain Job, not a hook: slot 10 installs with disableWait. The name hash
 re-runs it when an input or the chart version changes.
 */ -}}
+{{- /* Not empty where the Job renders. templates/tests/function-test.yaml signs in as the Job's reader, so it asks too. */ -}}
+{{- define "bp-gitea.platformReposHere" -}}
 {{- $pr := .Values.platformRepos }}
 {{- $follower := eq (toString $pr.follower) "true" }}
 {{- $writer := or (not $pr.writerRegionId) (eq (toString $pr.regionId) (toString $pr.writerRegionId)) }}
-{{- if and $pr.enabled (not $follower) $writer }}
+{{- if and $pr.enabled (not $follower) $writer }}true{{ end }}
+{{- end }}
+{{- $pr := .Values.platformRepos }}
+{{- if include "bp-gitea.platformReposHere" . }}
 {{- $svc := printf "%s-http" (ternary .Release.Name (printf "%s-gitea" .Release.Name) (contains "gitea" .Release.Name)) }}
 {{- $rd := $pr.reader }}
 {{- $rspec := index (.Values.generatedSecrets | default dict) $rd.secretName }}

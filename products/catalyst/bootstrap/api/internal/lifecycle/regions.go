@@ -197,7 +197,7 @@ var variableClasses = map[string]varClass{
 	"FIRE_CUTOVER_ON_HANDOVER":     classCopied,
 	"HARBOR_PROXY_MIRROR_ENDPOINT": classCopied,
 	"KEYCLOAK_OPEN_BANKING":        classCopied, "MARKETPLACE_ENABLED": classCopied,
-	"MODEL_PLANE_EMBEDDINGS": classCopied, "MODEL_PLANE_OFFER": classCopied, "MODEL_PLANE_TRANSCRIPTION": classCopied,
+	"MODEL_PLANE_CHAT": classCopied, "MODEL_PLANE_EMBEDDINGS": classCopied, "MODEL_PLANE_OFFER": classCopied, "MODEL_PLANE_TRANSCRIPTION": classCopied,
 	"NODE_PACKAGES_VERSION": classCopied,
 	"NOTIFY_OFFER_DOMAIN":   classCopied,
 	"OBJECT_STORAGE_BUCKET": classCopied, "ORG_DNS": classCopied, "ORG_EMAIL": classCopied,
@@ -241,9 +241,9 @@ var variableClasses = map[string]varClass{
 	// The number of volume servers of the object store and the places on each:
 	// the pack's own constants, the same in every region; no module line writes them.
 	"SEAWEEDFS_VOLUME_SERVERS": classCopied, "SEAWEEDFS_VOLUMES_PER_SERVER": classCopied,
-	// The Secret that store takes its login from: one word for the Sovereign,
-	// whose object store is this one or is not.
-	"SEAWEEDFS_LOGIN_SECRET": classCopied,
+	// The names of the buckets and keys per purpose: one word each for the
+	// Sovereign, whose object store is the kit's own or is not.
+	"OBJECT_STORAGE_PURPOSES_MAP": classCopied, "STATE_BACKEND_BUCKET": classCopied, "STATE_BACKEND_SECRET": classCopied,
 	// Whether the backup is left out: one word for the Sovereign, which has a
 	// store outside its machines or has none.
 	"BACKUP_HR_SUSPEND": classCopied,

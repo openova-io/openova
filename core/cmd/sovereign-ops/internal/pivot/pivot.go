@@ -515,6 +515,7 @@ type kit struct {
 	provider, deploymentID, fqdn, mode string
 	sharedMark, sharedFor              string // whether something else uses the key of creation, and the fingerprint of the key that is said of
 	bucket, endpoint, region           string
+	stateSecret                        string // the copy of the state's own key pair; empty where the platform has one key pair
 	repoURL, revision                  string
 	self                               string            // the own region; empty when the kit has none
 	regions                            []string          // the regions of the Sovereign
@@ -538,7 +539,7 @@ var (
 
 func readKit(ctx context.Context, c cluster) (kit, error) {
 	vals := map[string]string{}
-	var self, regionsJSON, sharedMark, sharedFor string
+	var self, regionsJSON, sharedMark, sharedFor, stateBucket, stateSecret string
 	for _, name := range []string{"sovereign-variables", "sovereign-release"} {
 		m, err := c.configMap(ctx, "flux-system", name)
 		if err != nil {
@@ -551,6 +552,7 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 			self, regionsJSON = m["SOVEREIGN_REGION_CANONICAL_LABEL"], m["SOVEREIGN_REGIONS_JSON"]
 			// A kit of an older release has neither: the key counts as shared.
 			sharedMark, sharedFor = m["CLOUD_CREDENTIAL_SHARED"], m["CLOUD_CREDENTIAL_FINGERPRINT"]
+			stateBucket, stateSecret = m["STATE_BACKEND_BUCKET"], m["STATE_BACKEND_SECRET"]
 		}
 		if m["GITOPS_REPO_URL"] == "" {
 			m["GITOPS_REPO_URL"] = defaultRepoURL
@@ -568,6 +570,17 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 		sharedMark: sharedMark, sharedFor: sharedFor,
 		bucket: vals["OBJECT_STORAGE_BUCKET"], endpoint: vals["OBJECT_STORAGE_ENDPOINT"], region: vals["OBJECT_STORAGE_REGION"],
 		repoURL: vals["GITOPS_REPO_URL"], revision: vals["GITOPS_REVISION"]}
+	// A pack whose platform store is the kit's own names the bucket and the key
+	// pair of the state (INF-646). The Workspaces' back end reads the same two.
+	if (stateBucket == "") != (stateSecret == "") {
+		return kit{}, errors.New("ConfigMap flux-system/sovereign-variables names one of STATE_BACKEND_BUCKET and STATE_BACKEND_SECRET; they go together")
+	}
+	if stateSecret != "" {
+		if !packName.MatchString(stateBucket) || !packName.MatchString(stateSecret) {
+			return kit{}, errors.New("STATE_BACKEND_BUCKET or STATE_BACKEND_SECRET is not the name of a bucket or a Secret")
+		}
+		k.bucket, k.stateSecret = stateBucket, stateSecret
+	}
 	if !packName.MatchString(k.provider) {
 		return kit{}, fmt.Errorf("PROVIDER %q is not the name of a provider pack", k.provider)
 	}
@@ -764,7 +777,11 @@ func openRun(ctx context.Context, cfg config, d deps, red *redactor) (*pivot, fu
 		}
 	}
 	p := &pivot{cfg: cfg, d: d, kit: k, status: status, red: red}
-	if p.bucket, err = readCreds(ctx, d.cluster, "bucket-credentials-secret", cfg.bucketSecret, cfg.bucketCreds, bucketSecretKeys, []string{"access-key", "secret-key"}); err != nil {
+	bucketSecret, bucketKeys := cfg.bucketSecret, bucketSecretKeys
+	if k.stateSecret != "" {
+		bucketSecret, bucketKeys = stateNamespace+"/"+k.stateSecret, stateSecretKeys
+	}
+	if p.bucket, err = readCreds(ctx, d.cluster, "bucket-credentials-secret", bucketSecret, cfg.bucketCreds, bucketKeys, []string{"access-key", "secret-key"}); err != nil {
 		return nil, nil, fmt.Errorf("read the bucket's key pair: %w", err)
 	}
 	red.add(values(p.bucket)...)
@@ -889,6 +906,12 @@ func readFolder(dir string, want []string) (map[string]string, error) {
 // flux-system/object-storage (clusters/_template/bootstrap-secrets/
 // object-storage.yaml), by the name a run gives each.
 var bucketSecretKeys = map[string]string{"access-key": "s3-access-key", "secret-key": "s3-secret-key"}
+
+// stateNamespace holds the copy of the state's own key pair that the provider
+// pod reads too (provider-opentofu.yaml), under the keys stateSecretKeys.
+const stateNamespace = "crossplane-system"
+
+var stateSecretKeys = map[string]string{"access-key": "access-key", "secret-key": "secret-key"}
 
 // secretLine is a line of a cloud-credentials document of a pack's main.tf
 // that writes a variable to a key: `<key>: "${var.<variable>}"`, or

@@ -1,0 +1,49 @@
+# The register of the charts that another repository builds and releases
+# (SVC-370). An entry holds the whole Blueprint, and the digest of its chart and
+# of each image under ghcr.io/openova-io/ that the chart names. Three programs
+# read it, and an entry that lacks a digest is refused by each of them:
+#   scripts/generate-catalog.py      the catalog lists the Blueprint
+#   sovereign-ops release-build      the release lists the chart and its images,
+#                                    and refuses what differs from its digest
+#   tools/guards/cmd/release-cut     the cut copies the chart to
+#                                    ghcr.io/openova-io/<name>:<version> as it is,
+#                                    and signs it and its images by digest
+#
+# The form is fixed: these keys in this order, one a line, two spaces a step, no
+# quotes around the repository, the version and the digests, blueprint last.
+#
+# entries:
+#   - repository: ghcr.io/openova-io/example-app/charts/bp-example
+#     version: 1.4.2
+#     digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+#     images:
+#       - repository: ghcr.io/openova-io/example-app/server
+#         digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+#     blueprint:
+#       apiVersion: catalyst.openova.io/v1
+#       kind: Blueprint
+#       metadata:
+#         name: bp-example
+#       spec:
+#         visibility: listed
+#         class: application
+#         lifecycle: experimental
+#         card:
+#           title: Example
+#           summary: An example.
+#         topology:
+#           supported: [singleton]
+#           default: singleton
+#
+# repository   without a tag and a digest; its last path element is the name of
+#              the chart and of the Blueprint. The name stands in no other entry
+#              and in no blueprint.yaml of this repository.
+# version      three numbers: the version of the chart and of the Blueprint. A
+#              version is published once: another digest needs another version.
+# digest       of the manifest at the source: sha256: and 64 hex digits.
+# images       each image under ghcr.io/openova-io/ that the chart names, and no
+#              other; images: [] for a chart that names none.
+# blueprint    as a blueprint.yaml, without spec.version and spec.source, which
+#              the fields above give.
+schema: openova.io/catalog-external/v1
+entries: []

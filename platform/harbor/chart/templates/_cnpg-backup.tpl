@@ -8,7 +8,8 @@ bucket; a bucket without its endpoint or region is refused, never installed
 without a backup.
 
 Input of each define: dict "backup" <the values block> "name" <Cluster>
-"namespace" <its namespace> "secret" <the registry's Secret>. tools/guards/cmd/cnpg-backup holds that every
+"namespace" <its namespace> "secret" <postgres.backup.objectStore.secretName, else the
+registry's Secret>. tools/guards/cmd/cnpg-backup holds that every
 Cluster template of the repository has both parts.
 */}}
 {{- define "bp-harbor.cnpgBackupOn" -}}
