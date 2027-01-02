@@ -1,0 +1,62 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: organization-image-path
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: organization-image-path
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/ephemeralcontainers"]
+  matchConditions:
+    - name: held-to-the-organization
+      expression: >-
+        object.?metadata.?labels[?'catalyst.openova.io/image-path'].orValue('') == 'organization' ||
+        (oldObject != null && oldObject.?metadata.?labels[?'catalyst.openova.io/image-path'].orValue('') == 'organization')
+  variables:
+    - name: registry
+      expression: "'registry.example.test'"
+    - name: organization
+      expression: "namespaceObject.metadata.?labels[?'openova.io/organization'].orValue('')"
+    - name: path
+      expression: "variables.registry + '/' + variables.organization + '/'"
+    - name: images
+      expression: >-
+        object.spec.containers.map(c, c.?image.orValue('')) +
+        object.spec.?initContainers.orValue([]).map(c, c.?image.orValue('')) +
+        object.spec.?ephemeralContainers.orValue([]).map(c, c.?image.orValue(''))
+    - name: stood
+      expression: >-
+        oldObject == null ? [] :
+        oldObject.spec.containers.map(c, c.?image.orValue('')) +
+        oldObject.spec.?initContainers.orValue([]).map(c, c.?image.orValue('')) +
+        oldObject.spec.?ephemeralContainers.orValue([]).map(c, c.?image.orValue(''))
+  validations:
+    - expression: >-
+        variables.images.all(i, i in variables.stood ||
+        (variables.registry != '' && variables.organization != '' && i.startsWith(variables.path) &&
+        i.substring(variables.path.size()).matches('^[a-z0-9]+([._-]+[a-z0-9]+)*(/[a-z0-9]+([._-]+[a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?@sha256:[a-f0-9]{64}$')))
+      message: >-
+        A staging runs only images of its own Organization in the Sovereign's own
+        registry, by digest: <registry>/<Organization>/<path>@sha256:<digest>.
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: organization-image-path
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: organization-image-path
+spec:
+  policyName: organization-image-path
+  validationActions: ["Deny"]

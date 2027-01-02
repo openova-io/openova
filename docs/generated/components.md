@@ -89,6 +89,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/postgres-managed | bp-postgres-managed | bp-postgres-managed | unlisted | - |
 | platform/powerdns | bp-powerdns | bp-powerdns | unlisted | 11 |
 | platform/powerdns-admin | bp-powerdns-admin | bp-powerdns-admin | unlisted | 11a |
+| platform/project-stage | bp-project-stage | bp-project-stage | unlisted | - |
 | platform/qa-app | bp-qa-app | bp-qa-app | unlisted | - |
 | platform/reflector | bp-reflector | bp-reflector | unlisted | 05a |
 | platform/reloader | bp-reloader | bp-reloader | unlisted | 28 |

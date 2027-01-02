@@ -1,0 +1,28 @@
+# Values of bp-project-stage. The application controller writes `openova` (application,
+# endpoints) at install time; the parameters of the Blueprint are image, port and replicas.
+
+catalystBlueprint:
+  upstream:
+    chart: ""              # scratch chart: no upstream Helm chart
+    version: ""
+    repo: ""
+    images: {}
+
+# <registry>/<path>@sha256:<digest>. Empty renders nothing.
+image: ""
+# The port the image listens on over HTTP.
+port: 8080
+replicas: 1
+
+route:
+  parentRef:
+    name: cilium-gateway-console
+    namespace: kube-system
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi

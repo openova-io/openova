@@ -44,6 +44,17 @@ func (c *Client) UpdateApplicationOrg(ctx context.Context, name string, req Upda
 	return out, nil
 }
 
+// RemoveApplicationOrg removes Application name of the caller's own
+// Organization. The catalyst-api lets an agent remove only what it staged in
+// its project itself.
+func (c *Client) RemoveApplicationOrg(ctx context.Context, name, bearer string) (map[string]any, error) {
+	var out map[string]any
+	if _, err := c.send(ctx, http.MethodDelete, orgApplicationPath(name), bearer, c.orgHeaders(), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func orgApplicationPath(name string) string {
 	return "/api/v1/org/applications/" + url.PathEscape(name)
 }

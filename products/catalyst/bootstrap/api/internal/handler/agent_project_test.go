@@ -45,14 +45,15 @@ type projectRig struct {
 	roster *dynamicfake.FakeDynamicClient
 	// catalog is what the update handler reads a Blueprint's requires from.
 	catalog *fakeCatalogClient
-	// between, when set, runs after the gate's checks and before the install or
-	// the update handler.
+	// between, when set, runs after the gate's checks and before the install, the
+	// update or the delete handler.
 	between func()
 }
 
 func newProjectRig(t *testing.T) *projectRig {
 	t.Helper()
 	h, client, sim, _ := intentFixture(t, false)
+	h.SetApplicationIntent(agentproject.HoldFile(sim.deps)) // as in cmd/api
 	// The Blueprint in the cluster: an agent may set its domain, which is
 	// marked, and its replicas, and nothing else.
 	bps := client.Resource(blueprintCRGVR())
@@ -69,6 +70,14 @@ func newProjectRig(t *testing.T) *projectRig {
 	if _, err := bps.Update(context.Background(), bp, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	// The one an agent may remove what it installed of.
+	stage := refTestBlueprint(stageBlueprint)
+	for field, v := range map[string]any{agentproject.InstallableField: true, agentproject.RemovableField: true, "visibility": "listed", "version": "1.2.3", "multiInstance": map[string]any{"enabled": true}, "configSchema": stageSchema()} {
+		_ = unstructured.SetNestedField(stage.Object, v, "spec", field)
+	}
+	if _, err := bps.Create(context.Background(), stage, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("CATALYST_SELF_DEPLOYMENT_ID", "dep-intent")
 	reg, err := newTestTenantIndex(t.TempDir())
 	for host, org := range map[string]string{"console.acme.example.test": "acme", "console.globex.example.test": "globex"} {
@@ -80,7 +89,10 @@ func newProjectRig(t *testing.T) *projectRig {
 		t.Fatal(err)
 	}
 	h.SetTenantIndex(reg)
-	served := newFakeCatalog(sampleWordpressBlueprint())
+	servedStage := sampleWordpressBlueprint()
+	servedStage.Name = stageBlueprint
+	servedStage.Raw["spec"].(map[string]interface{})["configSchema"] = stageSchema()
+	served := newFakeCatalog(sampleWordpressBlueprint(), servedStage)
 	h.SetCatalogClient(served)
 	rig := &projectRig{t: t, roster: dynamicfake.NewSimpleDynamicClient(k8sruntime.NewScheme()), sim: sim, catalog: served, bus: audit.NewBus(audit.BusConfig{Publisher: keptEvents{}}), host: "console.acme.example.test"}
 	own := func(w http.ResponseWriter, r *http.Request) (string, string, bool) {
@@ -97,7 +109,7 @@ func newProjectRig(t *testing.T) *projectRig {
 			return nil, err
 		}
 		return bp.Raw, nil
-	}, rig.bus, h.SelfDeploymentID, nil)
+	}, func() (string, error) { return "registry.example.test", nil }, rig.bus, h.SelfDeploymentID, nil)
 	r := chi.NewRouter()
 	rig.setRole("acme", "ana@acme.example", "admin")
 	rig.setRole("globex", "ana@globex.example", "admin")
@@ -109,7 +121,13 @@ func newProjectRig(t *testing.T) *projectRig {
 		h.HandleOrgApplicationInstall(w, r)
 	}))
 	appmanage.RegisterOrgRoutes(r, own, appmanage.Routes{
-		Get: h.HandleApplicationGet, Status: h.HandleApplicationStatus, Delete: h.HandleApplicationDelete,
+		Get: h.HandleApplicationGet, Status: h.HandleApplicationStatus,
+		Delete: gate.Remove(func(w http.ResponseWriter, r *http.Request) {
+			if rig.between != nil {
+				rig.between()
+			}
+			h.HandleApplicationDelete(w, r)
+		}),
 		Update: gate.Update(func(w http.ResponseWriter, r *http.Request) {
 			if rig.between != nil {
 				rig.between()
@@ -143,6 +161,12 @@ func (p *projectRig) setRole(org, person, role string) {
 	if err != nil {
 		p.t.Fatal(err)
 	}
+}
+
+// stageSchema is what an agent may set of a staging.
+func stageSchema() map[string]any {
+	return map[string]any{"type": "object", "required": []any{"image"}, "additionalProperties": false, "properties": map[string]any{
+		"image": map[string]any{"type": "string", agentproject.SettableKey: true}, "port": map[string]any{"type": "integer", agentproject.SettableKey: true}}}
 }
 
 // simLister is the cache of a fluxSim that also lists, as catalyst-api's does.
@@ -290,7 +314,8 @@ func TestAgentOfAProjectNeverTouchesASibling(t *testing.T) {
 		{"an install under the name of a sibling's release", http.MethodPost, orgApps, installBody("wiki-web-rtz-a", ""), 403, "name-refused"},
 		{"an install under the name of a sibling's database", http.MethodPost, orgApps, installBody("wiki-web-db", ""), 403, "name-refused"},
 		{"an install that renames what it renders", http.MethodPost, orgApps, strings.Replace(installBody("web", ""), `"replicas":1`, `"fullnameOverride":"wiki-web"`, 1), 403, "parameter-refused"},
-		{"a delete of its own kind of path", http.MethodDelete, orgApps + "/wiki-web", "", 403, "agent-token-forbidden"},
+		{"a removal of another project's", http.MethodDelete, orgApps + "/wiki-web", "", 403, "outside-project"},
+		{"a removal of an Application without a mark", http.MethodDelete, orgApps + "/wp-prod?force=true", "", 403, "outside-project"},
 		{"an Application that does not exist", http.MethodPut, orgApps + "/nothing", change, 404, "application-not-found"},
 	} {
 		code, out := rig.call(shop, c.method, c.path, c.body)
@@ -468,7 +493,7 @@ func TestAgentFollowsItsPersonsRole(t *testing.T) {
 }
 
 // TestAgentStaysInItsEnvironment: an agent of the same project whose token names
-// another Environment neither changes the Application nor installs into this one,
+// another Environment neither changes or removes an Application nor installs into this one,
 // limited to a project or not; a token that names none changes nothing; an
 // install that names none goes to the token's.
 func TestAgentStaysInItsEnvironment(t *testing.T) {
@@ -477,6 +502,7 @@ func TestAgentStaysInItsEnvironment(t *testing.T) {
 	if code, out := rig.call(shop, http.MethodPost, orgApps, installBody("web", "")); code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, out)
 	}
+	rig.install(shop, stageBody("web-stage", ""))
 	commits := len(rig.sim.Commits())
 	const change = `{"parameters":{"domain":"b.acme.com"}}`
 	for _, environment := range []string{"acme-dev", ""} {
@@ -488,6 +514,7 @@ func TestAgentStaysInItsEnvironment(t *testing.T) {
 			method, path, body string
 		}{
 			"a change":                      {limited, http.MethodPut, orgApps + "/web", change},
+			"a removal":                     {limited, http.MethodDelete, orgApps + "/web-stage", ""},
 			"an install":                    {limited, http.MethodPost, orgApps, installBody("web2", "")},
 			"an unlimited install":          {unlimited, http.MethodPost, orgApps, installBody("web3", "")},
 			"an unlimited one, other case":  {unlimited, http.MethodPost, orgApps, strings.Replace(installBody("web3", ""), "environmentRef", "ENVIRONMENTREF", 1)},

@@ -3680,6 +3680,51 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": true
   },
   {
+    "id": "bp-project-stage",
+    "slug": "project-stage",
+    "title": "Project staging",
+    "summary": "One staged application of a project, one image at one port with a public address of its own under the Organization's domain. It stores nothing, so an agent of the project may install it and remove it again.",
+    "icon": "project-stage.svg",
+    "tagline": null,
+    "tags": [
+      "staging",
+      "preview",
+      "agent",
+      "project",
+      "application"
+    ],
+    "visibility": "unlisted",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": true
+  },
+  {
     "id": "bp-qa-app",
     "slug": "qa-app",
     "title": "QA Test App",
@@ -5022,6 +5067,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/postgres/blueprint.yaml",
   "platform/powerdns-admin/blueprint.yaml",
   "platform/powerdns/blueprint.yaml",
+  "platform/project-stage/blueprint.yaml",
   "platform/qa-app/blueprint.yaml",
   "platform/reflector/blueprint.yaml",
   "platform/reloader/blueprint.yaml",
