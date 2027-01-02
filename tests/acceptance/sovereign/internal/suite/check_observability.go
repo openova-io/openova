@@ -127,7 +127,8 @@ export NATS_PASSWORD
 bus() { nats -s nats://nats-jetstream.nats-system.svc.cluster.local:4222 --timeout 3s --inbox-prefix "_INBOX_$NATS_USER" "$@"; }
 `
 	obsReaderStart = `bus consumer add CATALYST_ORG ` + obsReader + ` --filter ` + AlertSubject + ` --deliver new --pull --ack none --inactive-threshold 5m --defaults >/dev/null`
-	// Every message that waits, one a line; any end but "no message" fails.
+	// Every message that waits, one a line; any end but "no message" fails. The
+	// bus holds the last request for the --timeout above, so the caller needs no pause.
 	obsReaderNext = `while next="$(bus consumer next CATALYST_ORG ` + obsReader + ` --raw 2>&1)"; do printf '%s\n' "$next"; done
 case "$next" in *"no message received"*) ;; *) echo "$next" >&2; exit 1 ;; esac`
 )
@@ -138,7 +139,7 @@ type obsWaits struct {
 	fire      time.Duration // from the post until the firing event
 	resolve   time.Duration // from the resolution until the resolved event
 	settle    time.Duration // after the resolved event: no further event of the alert
-	every     time.Duration // between two reads of a store or of the bus
+	every     time.Duration // between two reads of a store
 	call      time.Duration // one HTTP call, one read of the bus
 }
 
@@ -831,16 +832,8 @@ func (c observabilityCheck) nextEvent(ctx context.Context, events *obsReading, a
 		if err := events.more(ctx); err != nil {
 			return AlertEvent{}, err
 		}
-		if len(events.msgs) > 0 {
-			continue
-		}
-		if last {
+		if last && len(events.msgs) == 0 {
 			return AlertEvent{}, fmt.Errorf("%w: %s did not arrive on %s within %v", errObsNoEvent, what, AlertSubject, wait)
-		}
-		select {
-		case <-ctx.Done():
-			return AlertEvent{}, ctx.Err()
-		case <-time.After(min(c.waits.every, max(time.Until(end), 0))):
 		}
 	}
 }
@@ -859,7 +852,8 @@ func (c observabilityCheck) readAlerts(ctx context.Context, r kube.Region) (*obs
 	return s, err
 }
 
-// more asks the bus for what came since the last call.
+// more asks the bus for what came since the last call. With nothing there the
+// bus holds the request until a message comes, for three seconds at most.
 func (s *obsReading) more(ctx context.Context) error {
 	out, err := s.toolbox(ctx, obsReaderNext)
 	for _, line := range bytes.Split(out, []byte("\n")) {

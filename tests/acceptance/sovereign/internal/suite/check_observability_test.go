@@ -493,6 +493,9 @@ type obsBusFake struct {
 
 // exec plays the toolbox for the two scripts of the check.
 func (b *obsBusFake) exec(script string) ([]byte, error) {
+	if script == obsBus+obsReaderNext {
+		time.Sleep(20 * time.Millisecond) // the bus holds a request that finds no message
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !strings.HasPrefix(script, obsBus) {
