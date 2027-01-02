@@ -19,10 +19,14 @@ import (
 	"github.com/openova-io/openova/core/services/shared/events"
 )
 
-// runOutbox starts RunOutbox and gives the stop that waits for its end.
+// runOutbox starts RunOutbox and gives the stop that waits for its end. A Wake
+// that the handler has stays: a try set before (tryAgainLater) reads it on its
+// own timer.
 func runOutbox(t *testing.T, h *Handler) {
 	t.Helper()
-	h.Wake = NewWake()
+	if h.Wake == nil {
+		h.Wake = NewWake()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { h.RunOutbox(ctx); close(stopped) }()

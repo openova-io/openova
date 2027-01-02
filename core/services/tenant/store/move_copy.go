@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -19,14 +20,17 @@ import (
 // every row with the document it was made from (docs/adr/0049, "The rule of the
 // comparison"). Who began the transaction decides what becomes of it.
 //
-// Each document that is read ends in exactly one of three sums: copied, left
-// out, or failed. A record that the tables refuse is a finding with its id and
+// Each document that is read ends in exactly one of four sums: copied, left
+// out, merged, or failed. A record that the tables refuse is a finding with its id and
 // does not end the copy, so that one run names all of them; an error of the
 // database itself ends it.
 type move struct {
 	tx                     *sql.Tx
 	organizations, members *mongo.Collection
 	report                 *RehearsalReport
+	// held says that nobody can write the documents meanwhile, so each number
+	// has to be exact and a record that came since is a fault.
+	held bool
 }
 
 // errCutShort says that fewer documents were read than there are.
@@ -57,7 +61,7 @@ func (m *move) run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if part.sums.Read < min(before, after) {
+		if part.sums.Read < min(before, after) || m.held && (before != after || part.sums.Read != after) {
 			return errCutShort
 		}
 	}
@@ -280,22 +284,64 @@ func (m *move) readMembers(ctx context.Context, ids []string) (map[string]Member
 	return there, rows.Err()
 }
 
-// notThere says why the row of a member is missing after its insert.
+// notThere settles a member whose row is missing after its insert. A person who
+// is a member of the Organization already keeps one row, the one that keptFirst
+// names: removing a member then always ends that person's access.
 func (m *move) notThere(ctx context.Context, was Member) error {
-	first := ""
+	sums := &m.report.Members
+	var kept Member
 	if was.UserID != "" {
-		err := m.tx.QueryRowContext(ctx, `SELECT id FROM organization_members WHERE organization_id = $1 AND user_id = $2`,
-			was.TenantID, was.UserID).Scan(&first)
+		var err error
+		kept, err = scanMember(m.tx.QueryRowContext(ctx, `SELECT `+memberColumns+` FROM organization_members WHERE organization_id = $1 AND user_id = $2`,
+			was.TenantID, was.UserID))
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 	}
-	kind := foundLost
-	if first != "" {
-		kind = foundTwice
+	record := MoveRecord{ID: was.ID, Organization: was.TenantID, Other: kept.ID}
+	if kept.ID == "" {
+		m.fail(sums, foundLost, tableMembers, record)
+		return nil
 	}
-	m.fail(&m.report.Members, kind, tableMembers, MoveRecord{ID: was.ID, Organization: was.TenantID, Other: first})
+	if keptFirst(was, kept) < 0 {
+		written, err := m.write(ctx, []string{was.ID}, func([]string) (string, []any) {
+			return `UPDATE organization_members SET id = $2, email = $3, role = $4, joined_at = $5::timestamptz WHERE id = $1`,
+				[]any{kept.ID, was.ID, was.Email, was.Role, moment(was.JoinedAt)}
+		})
+		if err != nil {
+			return err
+		}
+		there, err := m.readMembers(ctx, []string{was.ID})
+		if err != nil {
+			return err
+		}
+		if len(written.refused) > 0 {
+			m.fail(sums, foundRefused, tableMembers, record)
+			return nil
+		}
+		if fields := memberDifference(was, there[was.ID]); len(fields) > 0 {
+			record.Fields = fields
+			m.fail(sums, foundDifferent, tableMembers, record)
+			return nil
+		}
+	}
+	sums.Merged++
+	m.report.found(foundTwice, tableMembers, record)
 	return nil
+}
+
+// keptFirst orders the rows that one person has in one Organization: an owner's
+// row first, otherwise the newest. The last act of an administrator counts, so a
+// role that was taken back stays taken back. The move keeps the first, and the
+// documents answer with its role before the move.
+func keptFirst(a, b Member) int {
+	if owns := a.Role == RoleOwner; owns != (b.Role == RoleOwner) {
+		if owns {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Or(b.JoinedAt.Compare(a.JoinedAt), cmp.Compare(b.ID, a.ID))
 }
 
 // withoutOrganization sorts the members whose Organization is not in the
@@ -320,7 +366,7 @@ func (m *move) withoutOrganization(ctx context.Context, ids []string, members ma
 		case !exist[record.Organization]:
 			m.report.Members.LeftOut++
 			m.report.found(foundOrphan, tableMembers, record)
-		case m.report.Organizations.Failed > 0:
+		case m.report.Organizations.Failed > 0 || m.held:
 			m.fail(&m.report.Members, foundWithoutOwn, tableMembers, record)
 		default:
 			m.report.Members.LeftOut++

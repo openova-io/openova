@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-02T10:45:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2027-01-02T13:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,9 +307,13 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2027-01-02T12:52 | [#12102](https://github.com/openova-io/openova/pull/12102) | #7087 | docs(contracts): the sign-in contract, version 1 |
+| 2027-01-02T12:32 | [#12101](https://github.com/openova-io/openova/pull/12101) | #12094 | test(provisioning): the stored example order is sent with th |
 | 2027-01-02T10:43 | [#12096](https://github.com/openova-io/openova/pull/12096) | #7087 | fix(acceptance): a migration release whose chart is not on t |
+| 2027-01-02T10:46 | [#12095](https://github.com/openova-io/openova/pull/12095) | #7087 | docs(plan): the Valkey card task carries its merge commit (S |
 | 2027-01-02T10:00 | [#12093](https://github.com/openova-io/openova/pull/12093) | #7087 | feat(application): an Application takes only the settings it |
 | 2027-01-02T08:39 | [#12092](https://github.com/openova-io/openova/pull/12092) | #7087 | fix(continuum): a lost region that answers again is demoted  |
+| 2027-01-02T11:53 | [#12091](https://github.com/openova-io/openova/pull/12091) | #7087 | feat(organizations): PostgreSQL can become the store of the  |
 | 2027-01-02T08:29 | [#12090](https://github.com/openova-io/openova/pull/12090) | #7087 | feat(team): an invitation from the Team page lets the invite |
 | 2027-01-02T04:50 | [#12089](https://github.com/openova-io/openova/pull/12089) | #7087 | fix(catalog): the new kinds chart stands in the list of char |
 | 2027-01-02T06:42 | [#12088](https://github.com/openova-io/openova/pull/12088) | #7087 | feat(engine): one request installs a Sovereign on a given se |
@@ -333,10 +337,6 @@ flowchart LR
 | 2027-01-02T03:43 | [#12067](https://github.com/openova-io/openova/pull/12067) | #7087 | feat(application): one set of rules for every Application re |
 | 2027-01-01T20:58 | [#12066](https://github.com/openova-io/openova/pull/12066) | #7087 | feat: an Organization gets what its order says, and its owne |
 | 2027-01-01T23:12 | [#12065](https://github.com/openova-io/openova/pull/12065) | #7087 | feat(notification): every parent domain of an installation i |
-| 2027-01-02T00:14 | [#12064](https://github.com/openova-io/openova/pull/12064) | #7087 | feat(ping): real money only with everything in place that ke |
-| 2027-01-01T20:36 | [#12063](https://github.com/openova-io/openova/pull/12063) | #11594 | fix(local-pack): the kits carry slot 17, the record of ended |
-| 2027-01-01T21:45 | [#12062](https://github.com/openova-io/openova/pull/12062) | #7087 | fix(catalyst-api): a removed access ends every support sessi |
-| 2027-01-01T23:09 | [#12061](https://github.com/openova-io/openova/pull/12061) | #7087 | feat(organization): accounts follow their people, sign-outs  |
 
 ---
 

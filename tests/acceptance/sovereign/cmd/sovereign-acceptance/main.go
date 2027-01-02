@@ -5,6 +5,7 @@
 //	sovereign-acceptance mint-session --key <pem|-> --issuer <url> [--email e] [--tier viewer]
 //	sovereign-acceptance waf-proof [--region id]  the hourly firewall proof: WAF-1 and WAF-2 for each WebApplicationFirewall, written to its status
 //	sovereign-acceptance outside-addresses <region>.json...  the outside addresses of the control planes, from what was read of each region
+//	sovereign-acceptance record-complete --manifest <gates.json> <record.json>  a passed record names every required check its run owes
 //
 // Exit codes of run and discover: 0 PASS, 1 FAIL, 2 usage or a gate manifest
 // that cannot be used, 3 harness error, 4 NOT-MEASURED (the discovery could not
@@ -50,6 +51,8 @@ func dispatch(args []string) int {
 		return wafProof(args[1:])
 	case "outside-addresses":
 		return outside(args[1:])
+	case "record-complete":
+		return recordComplete(args[1:])
 	default:
 		usage()
 		return 2
@@ -57,7 +60,7 @@ func dispatch(args []string) int {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: sovereign-acceptance run|discover|mint-session|waf-proof|outside-addresses [flags]  (see README.md)")
+	fmt.Fprintln(os.Stderr, "usage: sovereign-acceptance run|discover|mint-session|waf-proof|outside-addresses|record-complete [flags]  (see README.md)")
 }
 
 // outside prints the outside addresses of the regions' control planes for the
@@ -68,6 +71,30 @@ func outside(files []string) int {
 	if err := suite.WriteOutsideAddresses(files, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "outside-addresses:", err)
 		return 2
+	}
+	return 0
+}
+
+// recordComplete judges whether a record names every required check that its
+// run owes. It exits 0 when it does, 1 when a passed record lacks one, with one
+// line for each, and 2 when a file cannot be read or an argument is wrong.
+func recordComplete(args []string) int {
+	fs := flag.NewFlagSet("record-complete", flag.ContinueOnError)
+	manifest := fs.String("manifest", "", "the gate manifest of the run as JSON (scripts/acceptance-gate.py export)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *manifest == "" || fs.NArg() != 1 {
+		fmt.Fprintln(os.Stderr, "usage: sovereign-acceptance record-complete --manifest <gates.json> <record.json>")
+		return 2
+	}
+	complete, err := suite.JudgeRecordComplete(*manifest, fs.Arg(0), os.Stdout)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "record-complete:", err)
+		return 2
+	}
+	if !complete {
+		return 1
 	}
 	return 0
 }

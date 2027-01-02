@@ -466,6 +466,10 @@ jobs:
           if [ "$n" != 1 ]; then echo "::error::The suite wrote $n records, not 1."; exit 1; fi
           rec="$(find "$RUNNER_TEMP/acceptance" -maxdepth 1 -name '*.json')"
           python3 scripts/acceptance-gate.py validate-record "$rec"
+          # A passed record names every required check that this run owes.
+          bin="$RUNNER_TEMP/record-complete"
+          (cd tests/acceptance/sovereign && go build -o "$bin" ./cmd/sovereign-acceptance)
+          "$bin" record-complete --manifest "$RUNNER_TEMP/gates.json" "$rec"
           # One commit: the record names the commit checked out as suite_git_sha and candidate.commit.
           head="$(git rev-parse HEAD)" sha="$(jq -r '.suite_git_sha' "$rec")" cand="$(jq -r '.candidate.commit' "$rec")"
           if [ "$sha" != "$head" ] || [ "$cand" != "$head" ]; then echo "::error::The record names suite_git_sha $sha and candidate.commit $cand, not the commit $head this job checked out."; exit 1; fi
@@ -701,6 +705,10 @@ jobs:
               print("::error::run in self: " + f)
           sys.exit(1 if fails else 0)
           PY
+          # The program and the manifest of the suite image, on the record that the lines above wrote.
+          bin="$RUNNER_TEMP/record-complete"
+          (cd tests/acceptance/sovereign && go build -o "$bin" ./cmd/sovereign-acceptance) || fail "the program that judges the record could not be built"
+          "$bin" record-complete --manifest "$RUNNER_TEMP/conformance/gates.json" "$out"/record/*.json || fail "the record does not name every required check it owes"
 
       - name: Upload the evidence of the run in self
         if: always() && steps.self.outcome != 'skipped'
