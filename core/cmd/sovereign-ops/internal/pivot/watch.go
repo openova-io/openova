@@ -23,11 +23,11 @@ const (
 	watchUsage = "usage: sovereign-ops watch-clouds --status-configmap=<name> --openbao-addr=<url> --openbao-role=<role> --bucket-credentials-secret=<namespace/name> --repo=<owner/name> --git-token-secret=<namespace/name/key> [flags]"
 	// watchLease is the Lease of the watch: two runs never plan at one time.
 	watchLease = cloudwatch.Name
-	// watchBudget is the time of a run and watchCloud that of one cloud, so a
+	// watchBudget is the time of a run and watchOne that of one cloud, so a
 	// cloud that does not answer leaves the others their plan. The Lease is held
 	// a little longer than the run and frees itself after a run that was killed.
 	watchBudget = 50 * time.Minute
-	watchCloud  = 15 * time.Minute
+	watchOne    = 15 * time.Minute
 	watchHeld   = watchBudget + 10*time.Minute
 	// A cloud without a change is planned again each cloudwatch.Every, any other
 	// one each watchAgain. A run may begin this much before the time has passed,
@@ -243,7 +243,7 @@ func (p *pivot) look(ctx context.Context, w watched, end time.Time) cloudwatch.R
 	if left <= 0 {
 		return unknown("the time of the run ended before this cloud was planned")
 	}
-	ctx, cancel := context.WithTimeout(ctx, min(left, watchCloud))
+	ctx, cancel := context.WithTimeout(ctx, min(left, watchOne))
 	defer cancel()
 	// A plan may outlive a token, so each cloud has its own.
 	if err := p.logIn(ctx); err != nil {

@@ -25,9 +25,9 @@ const (
 	watchTooOld     = 9 * time.Hour
 	// watchWithin is how long the step waits for the first plan of a cloud: the
 	// CronJob starts each half hour and a run has 50 minutes. Only a cloud without
-	// any record is waited for; one that differs or is not known fails at once.
+	// any record is waited for, by the API server's own watch (kubectl wait); one
+	// that differs or is not known is not.
 	watchWithin = 80 * time.Minute
-	watchPause  = 30 * time.Second
 )
 
 // cloudWatchRecord is what the step reads of the record of one cloud.
@@ -58,35 +58,47 @@ func (c ownershipCheck) watch(ctx context.Context, region kube.Region, ev Eviden
 	}
 	clouds := append([]cloudGroup{{Group: watchFirst}}, further...)
 	ev["clouds"] = len(clouds)
-	for end := time.Now().Add(c.watchWithin); ; {
-		cm, err := c.get(ctx, region, "-n", ownershipStatusNS, "get", "configmap", watchRecordName, "-o", "json")
-		if err != nil {
-			return err
-		}
-		var faults []string
-		missing := false
-		for _, g := range clouds {
-			raw := cm.Str("data", g.Group)
-			ev[g.Group] = raw
-			if raw == "" {
-				missing = true
-				faults = append(faults, g.watched()+": no plan of it is recorded")
-			} else if why := g.watchFault(raw, time.Now()); why != "" {
-				faults = append(faults, g.watched()+": "+why)
+	faults, missing, err := c.watchFaults(ctx, region, clouds, ev)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 && c.watchWithin > 0 {
+		end := time.Now().Add(c.watchWithin)
+		for _, g := range missing {
+			left := max(time.Until(end).Round(time.Second), time.Second)
+			if _, err := c.kubectl(region, ctx, nil, "-n", ownershipStatusNS, "wait", "configmap/"+watchRecordName,
+				"--for=jsonpath={.data."+g.Group+"}", "--timeout="+left.String()); err != nil {
+				return fmt.Errorf("%s: %w", strings.Join(faults, "; "), err)
 			}
 		}
-		if len(faults) == 0 {
-			return nil
-		}
-		if !missing || !time.Now().Before(end) {
-			return errors.New(strings.Join(faults, "; "))
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("%s: %w", strings.Join(faults, "; "), ctx.Err())
-		case <-time.After(watchPause):
+		if faults, _, err = c.watchFaults(ctx, region, clouds, ev); err != nil {
+			return err
 		}
 	}
+	if len(faults) > 0 {
+		return errors.New(strings.Join(faults, "; "))
+	}
+	return nil
+}
+
+// watchFaults reads the record once: what is wrong with it, and the clouds it
+// has no entry of.
+func (c ownershipCheck) watchFaults(ctx context.Context, region kube.Region, clouds []cloudGroup, ev Evidence) (faults []string, missing []cloudGroup, err error) {
+	cm, err := c.get(ctx, region, "-n", ownershipStatusNS, "get", "configmap", watchRecordName, "-o", "json")
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, g := range clouds {
+		raw := cm.Str("data", g.Group)
+		ev[g.Group] = raw
+		if raw == "" {
+			missing = append(missing, g)
+			faults = append(faults, g.watched()+": no plan of it is recorded")
+		} else if why := g.watchFault(raw, time.Now()); why != "" {
+			faults = append(faults, g.watched()+": "+why)
+		}
+	}
+	return faults, missing, nil
 }
 
 // watched is the name of a cloud of the record.

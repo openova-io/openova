@@ -2,6 +2,8 @@ package suite
 
 import (
 	"context"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -77,22 +79,42 @@ func TestOwnershipWatchStep(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	// Only a cloud without a record is waited for: the fake answers the same for
-	// ever, so a step that waited for a difference to go would end with the run.
+	// Only a cloud without a record is waited for: the fake refuses a wait.
 	t.Run("a difference is not waited for", func(t *testing.T) {
 		c := ownershipCheck{kubectl: ownTwoClouds().with(ownGetWatch, second(differs...)).kubectl, watchWithin: watchWithin}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := c.watch(ctx, kube.Region{ID: "region-a"}, Evidence{}); err == nil || ctx.Err() != nil {
-			t.Fatalf("got %v, context %v", err, ctx.Err())
+		err := c.watch(context.Background(), kube.Region{ID: "region-a"}, Evidence{})
+		if err == nil || !strings.Contains(err.Error(), "it differs") || strings.Contains(err.Error(), "unexpected kubectl") {
+			t.Fatalf("got %v", err)
 		}
 	})
-	t.Run("a cloud without a record is waited for", func(t *testing.T) {
-		c := ownershipCheck{kubectl: ownTwoClouds().with(ownGetWatch, ownWatch("first", first)).kubectl, watchWithin: watchWithin}
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
-		if err := c.watch(ctx, kube.Region{ID: "region-a"}, Evidence{}); err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
-			t.Fatalf("got %v, want the end of the wait", err)
-		}
-	})
+	// The first read has no entry of the second cloud, the wait ends, and the
+	// second read decides: a difference that came while the step waited is named.
+	for _, tc := range []struct{ name, then, waitErr, want string }{
+		{"a cloud without a record is waited for", second(), "", ""},
+		{"what was waited for differs", second(differs...), "", "cloud group r2 (cloud-two): it differs"},
+		{"the wait ends without a record", second(), "timed out waiting for the condition", "cloud group r2 (cloud-two): no plan of it is recorded: timed out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var waited []string
+			fake := ownTwoClouds().with(ownGetWatch, ownWatch("first", first))
+			c := ownershipCheck{watchWithin: watchWithin, kubectl: func(r kube.Region, ctx context.Context, in io.Reader, args ...string) ([]byte, error) {
+				if len(args) > 2 && args[2] == "wait" {
+					waited = append(waited, strings.Join(args, " "))
+					if tc.waitErr != "" {
+						return nil, errors.New(tc.waitErr)
+					}
+					fake = fake.with(ownGetWatch, tc.then)
+					return nil, nil
+				}
+				return fake.kubectl(r, ctx, in, args...)
+			}}
+			err := c.watch(context.Background(), kube.Region{ID: "region-a"}, Evidence{})
+			if (err == nil) != (tc.want == "") || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+			if want := "-n catalyst wait configmap/cloud-watch --for=jsonpath={.data.r2} --timeout=1h20m0s"; len(waited) != 1 || waited[0] != want {
+				t.Fatalf("waited %q, want %q", waited, want)
+			}
+		})
+	}
 }
