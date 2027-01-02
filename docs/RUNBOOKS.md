@@ -2403,18 +2403,22 @@ After the cutover the Sovereign plans each of its clouds by itself, every three 
 kubectl -n catalyst get configmap cloud-watch -o json | jq -r '.data[]' | jq .
 ```
 
-**`CloudDiffers`: a plan of that cloud would change something.** `changes` names each resource and what an apply would do to it, `changed in place` included: a tag changed by hand is one. `watchedSince` is the first plan without a change. Without it the watch has not begun, and the difference was there when it looked first.
+**`CloudDiffers`: something differs from what the Sovereign declares, or changed at the cloud since the watch began.** `changes` names each resource and what an apply would do to it, `changed in place` included. `changed at the cloud since the last apply: ingress` names the attributes that somebody changed there. With `left as it now is` in front an apply would not take it back: a port opened in a firewall is one, because the Sovereign declares nothing against it.
+
+**When the watch begins.** With the first plan that would change nothing (`watchedSince`). Without it the watch has not begun, and the difference was there when it looked first. What already stood otherwise at the cloud is then listed once: `begins[].stood` names the resources and their attributes, and the console shows them as "Already changed at the cloud when the watch began". Read that list once, for a port that was open before. Some entries are the Sovereign's own: a firewall whose rules were made after it, a route table whose routes were. After that only what is new or other is a difference. The record holds a print of each value, never the value.
+
+**After an apply the watch of that state begins again** and lists what then stands. An apply takes a change made by hand into the state, so one that nobody took back before the apply is no difference afterwards, and mostly not in the new list either. `lastDifference` still names it, until another difference comes. So read a `CloudDiffers` alert before you apply.
 
 1. Compare `revision` with the release that runs. After a release that changes the module of a cloud, the resources that the release changes show here until the change is applied. Anything else was done beside the Sovereign.
 2. Find in the cloud's own audit log who changed the named resource, and when.
-3. Take the change back at the cloud, or declare it. For the first cloud a declared change is applied in a maintenance window of the base. A further cloud has no Workspace, so nothing applies a change there: take it back at the cloud.
+3. Take the change back at the cloud, or declare it. For the first cloud a declared change is applied in a maintenance window of the base. A further cloud has no Workspace, so nothing applies a change there: take it back at the cloud. To keep a change that reads `left as it now is`, begin the watch anew with step 4: the new watch lists it as standing.
 4. The cloud is planned again within an hour and a half. To plan it at once, delete its key of the record and start a run:
    ```
    kubectl -n catalyst patch configmap cloud-watch --type merge -p '{"data":{"<cloud>":null}}'
    kubectl -n catalyst create job --from=cronjob/cloud-watch cloud-watch-now
    kubectl -n catalyst logs -f job/cloud-watch-now
    ```
-   That also removes `watchedSince` and `lastDifference` of the cloud, so copy them into the incident first.
+   That also removes `begins`, `watchedSince` and `lastDifference` of the cloud, so copy them into the incident first. Whatever differs at that hour and would be left by an apply then counts as standing.
 
 **`CloudNotKnown`: for four hours the Sovereign could not say whether that cloud differs.** `reason` says why: a key that the cloud refuses, a state that another program wrote during the plan, a state that the Sovereign has not taken over, or a last plan older than nine hours. For the last one read the last Job of the CronJob. Not known never counts as no change.
 
@@ -2422,7 +2426,23 @@ A cloud that leaves the Sovereign's list of clouds keeps its entry: `reason` and
 
 What the watch does not tell:
 
-- It says that a cloud does not differ from what the Sovereign declares, not that nobody touched it. A resource the Sovereign did not create, and a value that its module does not set or is told to ignore, are not compared. One case is named: a resource that changed at the cloud while the plan has something else to change or an output of the module differs. It reads `left as it now is, changed at the cloud since the last apply`: an apply would not take it back.
+- A resource the Sovereign did not create is not seen: a new machine, a new firewall, a new bucket beside its own.
+- Of a resource the Sovereign created, every attribute is compared that a module could set, also one that its module does not set or is told to ignore. An attribute that only the cloud sets (a time, a status, a counter) is not, because it moves by itself. Each provider's own schema says which is which; the few exceptions stand in `spec.watch` of `infra/providers/<cloud>/pack.yaml`.
+
+  | Changed by hand | AWS | Huawei Cloud | Hetzner |
+  |---|---|---|---|
+  | A rule added to a firewall of the Sovereign | seen | seen (exception) | seen |
+  | A route added to a network of the Sovereign | seen, but not one to a machine for a /24 of the pods' ranges: the cloud controller writes those | seen (exception) for the network's own table, not for a further route table | not seen |
+  | A policy attached to a role of the Sovereign | seen | the Sovereign creates no role | no roles |
+  | A policy attached to the user of the Sovereign's bucket key | not seen | no such user | no such user |
+  | A policy on a bucket of the Sovereign | seen | seen | seen |
+  | A machine stopped | seen (exception) | seen (exception) | seen (exception) |
+  | A tag or label | seen | seen | seen |
+  | A volume attached to a machine | not seen, the storage driver does it all the time | not seen | not seen |
+
+  The AWS column was tried with its real provider against a stand-in for the cloud, but for the bucket; the rest follows from the providers' schemas. Nodes that a node pool or an autoscaler made are not among these resources.
+- The order of a list is not compared. A change that stood at the begin, is taken back and comes again with the same value is no difference.
+- After a release with another version of a provider an attribute may be read for the first time and show as a difference. Step 4 above begins the watch anew.
 - The bootstrap unit of the first cloud is not planned here: its managed Workspace puts a change back by itself.
 - A change that is made and taken back between two plans is not seen. One that a plan saw stays in `lastDifference` after it is gone.
 

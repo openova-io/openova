@@ -13,6 +13,13 @@ export interface CloudChange {
   action: string
 }
 
+/** A resource that already stood changed at the cloud when the watch began. */
+export interface CloudStood {
+  address: string
+  /** The names of its attributes that did; empty when the resource was gone. */
+  attributes: readonly string[]
+}
+
 export interface CloudFinding {
   /** 'first', or the name of the cloud group. */
   cloud: string
@@ -22,6 +29,7 @@ export interface CloudFinding {
   checkedAt: string
   /** '' while the watch of this cloud has not begun. */
   watchedSince: string
+  stood: readonly CloudStood[]
   changes: readonly CloudChange[]
   /** How many more resources differ than `changes` names. */
   more: number
@@ -42,6 +50,20 @@ function changesOf(v: unknown): CloudChange[] {
   })
 }
 
+/** What stood at the begin of each state's watch: the base of the cloud, then its bootstrap units. */
+function stoodOf(v: unknown): CloudStood[] {
+  return (Array.isArray(v) ? v : []).flatMap((b) => {
+    const begin = record(b)
+    const unit = text(begin?.unit)
+    return Object.entries(record(begin?.stood) ?? {})
+      .map(([address, prints]) => ({
+        address: unit ? `${unit}: ${address}` : address,
+        attributes: Object.keys(record(prints) ?? {}).filter((name) => name !== '(gone)').sort(),
+      }))
+      .sort((x, y) => x.address.localeCompare(y.address))
+  })
+}
+
 /** The findings, or null while the Sovereign does not watch its clouds yet. */
 export function parseCloudWatch(raw: unknown): CloudFinding[] | null {
   const view = record(raw)
@@ -56,6 +78,7 @@ export function parseCloudWatch(raw: unknown): CloudFinding[] | null {
       result: r.result === 'no-change' || r.result === 'difference' ? r.result : ('not-known' as const),
       checkedAt: text(r.checkedAt),
       watchedSince: text(r.watchedSince),
+      stood: stoodOf(r.begins),
       changes: changesOf(r.changes),
       more: count(r.more),
       reason: text(r.reason),

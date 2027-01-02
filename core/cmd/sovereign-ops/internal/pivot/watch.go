@@ -308,7 +308,7 @@ func sentence(r cloudwatch.Record) string {
 	case cloudwatch.Difference:
 		said := fmt.Sprintf("%d resources differ from what the Sovereign declares", len(r.Changes)+r.More)
 		if r.WatchedSince == "" {
-			said += ", and the watch has not begun: it begins with a plan without a change"
+			said += ", and the watch has not begun: it begins with a plan that changes nothing"
 		}
 		for _, c := range r.Changes {
 			said += "; " + c.Address + " would be " + c.Action

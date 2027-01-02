@@ -2,7 +2,7 @@
 # (clusters/_template/infrastructure/base/cloud-watch.yaml) plans each cloud and
 # records what it found; nothing is changed at a cloud.
 #
-#   CloudDiffers   the last plan of this cloud has a change: somebody or
+#   CloudDiffers   the last look at this cloud found a difference: somebody or
 #                  something changed it beside the Sovereign, or a release
 #                  changed what the Sovereign declares and it is not applied yet
 #   CloudNotKnown  for four hours nobody can say whether the cloud differs: its
@@ -49,7 +49,7 @@
               "entity_name": "{{ $labels.cloud }}"
             },
             "annotations": {
-              "summary": "The cloud {{ $labels.cloud }} ({{ $labels.provider }}) differs from what the Sovereign declares. Settings, Cloud credentials names the resources; nothing was changed at the cloud."
+              "summary": "The cloud {{ $labels.cloud }} ({{ $labels.provider }}) differs from what the Sovereign declares. Settings, Cloud credentials names the resources; the Sovereign itself changed nothing at the cloud."
             }
           },
           {

@@ -4,7 +4,7 @@
  * Sovereign changes nothing at a cloud because of it.
  */
 
-import { useCloudWatch, type CloudChange, type CloudFinding } from './cloudWatch'
+import { useCloudWatch, type CloudChange, type CloudFinding, type CloudStood } from './cloudWatch'
 
 function timeOf(iso: string): string {
   const t = Date.parse(iso)
@@ -27,6 +27,25 @@ function Changes({ changes, more }: { changes: readonly CloudChange[]; more: num
   )
 }
 
+function Stood({ stood }: { stood: readonly CloudStood[] }) {
+  return (
+    <>
+      <p>
+        These resources stood otherwise at the cloud than after the last apply. Some are the Sovereign&apos;s own, such as a
+        rule made after its firewall. Look for one you do not expect; only what changes after this is named as a difference.
+      </p>
+      <ul className="mt-1 list-disc space-y-1 pl-5">
+        {stood.map((s) => (
+          <li key={s.address}>
+            <span className="break-all font-mono text-[var(--color-text-strong)]">{s.address}</span>:{' '}
+            {s.attributes.length > 0 ? s.attributes.join(', ') : 'gone at the cloud'}
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+}
+
 function Cloud({ c }: { c: CloudFinding }) {
   return (
     <li
@@ -43,7 +62,7 @@ function Cloud({ c }: { c: CloudFinding }) {
           <p>
             This cloud differs from what the Sovereign declares, as of {timeOf(c.checkedAt)}. Somebody changed it beside the
             Sovereign, or a release declares something new that is not applied yet. The Sovereign changed nothing at the cloud.
-            {c.watchedSince ? '' : ' The watch of this cloud has not begun: it begins with a plan without a change.'}
+            {c.watchedSince ? '' : ' The watch of this cloud has not begun: it begins with a plan that changes nothing.'}
           </p>
           <Changes changes={c.changes} more={c.more} />
         </>
@@ -52,6 +71,12 @@ function Cloud({ c }: { c: CloudFinding }) {
         <p>
           Whether this cloud differs is not known{c.checkedAt ? `, as of ${timeOf(c.checkedAt)}` : ''}.{c.reason ? ` Reason: ${c.reason}.` : ''}
         </p>
+      ) : null}
+      {c.stood.length > 0 ? (
+        <details className="mt-1" data-testid={`cloud-watch-${c.cloud}-stood`}>
+          <summary className="cursor-pointer py-1">Already changed at the cloud when the watch began: {c.stood.length}</summary>
+          <Stood stood={c.stood} />
+        </details>
       ) : null}
       {c.result !== 'difference' && c.last ? (
         <details className="mt-1" data-testid={`cloud-watch-${c.cloud}-last`}>

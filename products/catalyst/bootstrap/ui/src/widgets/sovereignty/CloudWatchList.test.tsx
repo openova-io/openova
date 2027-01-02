@@ -59,6 +59,22 @@ describe('CloudWatchList', () => {
     expect((await screen.findByTestId('cloud-watch-first-last')).textContent).toContain(tag.address)
   })
 
+  it('lists what stood at the cloud when the watch began', async () => {
+    const begins = [
+      { state: 's', since: AT, stood: { 'aws_security_group.a': { tags: '01', ingress: '02' }, 'aws_route.gone': { '(gone)': '03' } } },
+      { unit: 'edge', state: 's', since: AT, stood: { 'aws_route_table.b': { route: '04' } } },
+      { unit: 'bare', state: 's', since: AT },
+    ]
+    draw({ watches: true, clouds: [calm, { ...differs, begins }] })
+    const box = await screen.findByTestId('cloud-watch-r2-stood')
+    expect(within(box).getAllByRole('listitem', { hidden: true }).map((li) => li.textContent)).toEqual([
+      'aws_route.gone: gone at the cloud',
+      'aws_security_group.a: ingress, tags',
+      'edge: aws_route_table.b: route',
+    ])
+    expect(screen.queryByTestId('cloud-watch-first-stood')).toBeNull()
+  })
+
   it.each([
     ['a plan that failed', { ...differs, result: 'not-known', changes: undefined, reason: 'the key was refused' }, /not known.*the key was refused/],
     ['a result of a later release', { ...calm, cloud: 'r2', result: 'something' }, /not known/],
