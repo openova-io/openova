@@ -130,6 +130,7 @@ func clusterObjects() []client.Object {
 		Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.0.0.1"}},
 			NodeInfo: corev1.NodeSystemInfo{KubeletVersion: workerK3s}}}
 	return []client.Object{control,
+		ciliumConfig("enable-wireguard"), ciliumNode("node-1", runner.EncryptionWireGuard), ciliumNode("worker-a", runner.EncryptionWireGuard),
 		&networkingv1.ServiceCIDR{ObjectMeta: metav1.ObjectMeta{Name: "kubernetes"}, Spec: networkingv1.ServiceCIDRSpec{CIDRs: []string{"10.43.0.0/16"}}},
 		&discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "kubernetes"}, AddressType: discoveryv1.AddressTypeIPv4,
 			Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}}}, Ports: []discoveryv1.EndpointPort{{Port: &port}}},
@@ -320,7 +321,7 @@ func TestWorkerJoinsAndIsReadyOnlyFromWhatWasRead(t *testing.T) {
 		t.Fatalf("%d Jobs and %d join secrets while the machine is checked, want 1 and 0", n, w.g.made)
 	}
 	args := strings.Join(w.job(runner.TaskWorkerCheck).Spec.Template.Spec.Containers[0].Args, "\n")
-	for _, want := range []string{`"node":"worker-a"`, `"servers":["10.0.0.1:6443"]`, `"k3sVersion":"` + strings.ReplaceAll(workerK3s, "+", `+`) + `"`, `"registryHost":"registry.alpha.example.org"`, `"nodeArtifacts":"node-artifacts"`, `"uid":"uid-worker-a"`} {
+	for _, want := range []string{`"node":"worker-a"`, `"servers":["10.0.0.1:6443"]`, `"k3sVersion":"` + strings.ReplaceAll(workerK3s, "+", `+`) + `"`, `"registryHost":"registry.alpha.example.org"`, `"nodeArtifacts":"node-artifacts"`, `"encryption":"wireguard"`, `"uid":"uid-worker-a"`} {
 		if !strings.Contains(args, want) {
 			t.Errorf("the check has no %s in its arguments:\n%s", want, args)
 		}

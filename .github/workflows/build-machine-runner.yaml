@@ -19,6 +19,8 @@ on:
       - 'products/machine-runner/**'
       - 'products/catalyst/bootstrap/api/cmd/machine-runner/**'
       - 'products/catalyst/bootstrap/api/internal/machines/runner/**'
+      # read by a test of the program: both name the same kernel modules
+      - 'core/cmd/sovereign-ops/internal/firstboot/machine_encryption.go'
       - 'products/catalyst/bootstrap/api/internal/machines/runresult/**'
       # The secret store client the runner is compiled from, and the files of
       # the modules its go.mod takes from this repository.
@@ -35,6 +37,8 @@ on:
       - 'products/machine-runner/**'
       - 'products/catalyst/bootstrap/api/cmd/machine-runner/**'
       - 'products/catalyst/bootstrap/api/internal/machines/runner/**'
+      # read by a test of the program: both name the same kernel modules
+      - 'core/cmd/sovereign-ops/internal/firstboot/machine_encryption.go'
       - 'products/catalyst/bootstrap/api/internal/machines/runresult/**'
       # The secret store client the runner is compiled from, and the files of
       # the modules its go.mod takes from this repository.

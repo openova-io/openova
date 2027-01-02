@@ -71,6 +71,8 @@ type WorkerPlan struct {
 	Servers []string `json:"servers,omitempty"`
 	// K3sVersion is the version the cluster's control plane runs.
 	K3sVersion string `json:"k3sVersion,omitempty"`
+	// Encryption is how the cluster encrypts the traffic between its nodes.
+	Encryption string `json:"encryption,omitempty"`
 	// RegistryHost and Registries are the registry of the Sovereign and the node
 	// file /etc/rancher/k3s/registries.yaml of every node.
 	RegistryHost string `json:"registryHost,omitempty"`
@@ -137,6 +139,9 @@ func parseWorker(c *Config, plan string, bad func(string, ...any)) {
 	}
 	if !k3sRE.MatchString(p.K3sVersion) {
 		bad("--worker: k3sVersion must be a version such as v1.35.10+k3s1")
+	}
+	if encryptionModules[p.Encryption] == nil {
+		bad("--worker: encryption must be wireguard or ipsec")
 	}
 	if !hostRE.MatchString(p.RegistryHost) {
 		bad("--worker: registryHost must be a host")
@@ -348,12 +353,15 @@ func checkWorker(m rootShell, p WorkerPlan) (*runresult.Worker, *taskResult) {
 		return nil, notFit(facts, ReasonArchitecture, "the machine has the architecture %q; the platform has images for x86_64 and aarch64", machine)
 	}
 	missing, err := m.run("test -d /run/systemd/system || echo systemd; test -f /sys/fs/cgroup/cgroup.controllers || echo cgroup-v2; "+
-		"for t in curl ip sha256sum; do command -v $t >/dev/null || echo $t; done", "")
+		"for t in curl ip modprobe sha256sum; do command -v $t >/dev/null || echo $t; done", "")
 	if err != nil {
 		return unread("the machine's tools", err)
 	}
 	if missing != "" {
 		return nil, notFit(facts, ReasonTools, "the machine has no %s", strings.Join(strings.Fields(missing), ", no "))
+	}
+	if t := checkEncryption(m, p.Encryption, facts); t != nil {
+		return nil, t
 	}
 	for _, v := range []struct {
 		what, command string

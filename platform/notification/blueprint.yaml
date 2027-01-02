@@ -22,6 +22,68 @@ spec:
   owner:
     team: platform
     contact: platform@openova.io
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      onlyWhenUsed:
+        type: boolean
+      mailMode:
+        type: string
+      offer:
+        type: object
+        properties:
+          domain:
+            type: string
+      parent:
+        type: object
+        properties:
+          url:
+            type: string
+          callerId:
+            type: string
+      parentDomains:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            role:
+              type: string
+      poolDomains:
+        type: string
+      cnpg:
+        type: object
+        properties:
+          backup:
+            type: object
+            properties:
+              region:
+                type: string
+              objectStore:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                  secretName:
+                    type: string
+                  endpoint:
+                    type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+          imageRegistry:
+            type: string
+          sovereignFQDN:
+            type: string
   placementSchema:
     modes: [single-region]
     default: single-region

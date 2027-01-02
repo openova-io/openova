@@ -65,6 +65,9 @@ func Run(t *testing.T, open func(t *testing.T) Subject) {
 		{"a deletion fails", aDeletionFails},
 		{"an event about an application", anAppEvent},
 		{"members", members},
+		{"invitations", invitations},
+		{"the team of an Organization that ends", theTeamEnds},
+		{"the team is held", theTeamIsHeld},
 		{"a launch", aLaunch},
 		{"a launch that is not announced", aLaunchNotAnnounced},
 		{"a launch without all its applications", aLaunchWithoutItsCart},
@@ -380,7 +383,7 @@ func anOrderIsTakenUp(t *testing.T, s Subject) {
 	}
 
 	// A missing owner row is written again, by nobody but the creator.
-	must(t, s.RemoveMember(t.Context(), o.ID, owner, func(string) error { return nil }))
+	removeMember(t, s, o.ID, owner)
 	stranger := *again
 	stranger.ID, stranger.OwnerID = o.ID, "stranger"
 	refused(t, s, "another owner", &stranger)
@@ -393,7 +396,7 @@ func anOrderIsTakenUp(t *testing.T, s Subject) {
 	}
 
 	// Another role there by now, or paid meanwhile.
-	must(t, s.RemoveMember(t.Context(), o.ID, owner, func(string) error { return nil }))
+	removeMember(t, s, o.ID, owner)
 	must(t, s.AddMember(t.Context(), &store.Member{TenantID: o.ID, UserID: owner, Role: "viewer"}))
 	refused(t, s, "another role", again)
 	paid := create(t, s, "paid", launched)
@@ -549,19 +552,176 @@ func members(t *testing.T, s Subject) {
 	all[i].JoinedAt = all[i].JoinedAt.Truncate(time.Millisecond)
 	same(t, "the member", all[i], *m)
 
-	asked := ""
-	err = s.RemoveMember(t.Context(), o.ID, "user-2", func(role string) error { asked = role; return errRefused })
-	if err != errRefused || asked != "admin" { // it comes back as it is
-		t.Errorf("a refused removal: %v, decided on %q", err, asked)
+	// A row takes another role and another address, and a row goes, by its id.
+	must(t, s.SetMemberRole(t.Context(), o.ID, m.ID, "other@example.com", "viewer"))
+	got := row(t, s, o.ID, m.ID)
+	is(t, "the other role", got.Role, "viewer")
+	is(t, "the other address", got.Email, "other@example.com")
+	is(t, "whose the row is", got.UserID, "user-2")
+	other := create(t, s, "other", active)
+	if err := s.SetMemberRole(t.Context(), other.ID, m.ID, "other@example.com", "admin"); err == nil {
+		t.Error("a row takes its role from another Organization")
 	}
-	must(t, s.RemoveMember(t.Context(), o.ID, "user-2", func(string) error { return nil }))
+	must(t, s.RemoveMemberByID(t.Context(), other.ID, m.ID))
+	is(t, "the role after another Organization's removal", row(t, s, o.ID, m.ID).Role, "viewer")
+	for range 2 { // one that is gone is no error
+		must(t, s.RemoveMemberByID(t.Context(), o.ID, m.ID))
+	}
 	role, err := s.GetMemberRole(t.Context(), o.ID, "user-2")
 	must(t, err)
 	is(t, "the role of a former member", role, "")
-	asked = "never asked"
-	if err := s.RemoveMember(t.Context(), o.ID, "user-2", func(role string) error { asked = role; return nil }); err == nil || asked != "" {
-		t.Errorf("the removal of nobody: %v, decided on %q", err, asked)
+	if err := s.SetMemberRole(t.Context(), o.ID, m.ID, m.Email, "admin"); err == nil {
+		t.Error("the removed row takes a role")
 	}
+	is(t, "the rows in the end", len(rows(t, s, o.ID)), 1)
+}
+
+func rows(t *testing.T, s Subject, id string) []store.Member {
+	t.Helper()
+	all, err := s.ListMembers(t.Context(), id)
+	must(t, err)
+	return all
+}
+
+// row is the member row with that id.
+func row(t *testing.T, s Subject, tenantID, id string) store.Member {
+	t.Helper()
+	all := rows(t, s, tenantID)
+	i := slices.IndexFunc(all, func(m store.Member) bool { return m.ID == id })
+	if i < 0 {
+		t.Fatalf("%s has no member row %s: %+v", tenantID, id, all)
+	}
+	return all[i]
+}
+
+// removeMember removes the person's row.
+func removeMember(t *testing.T, s Subject, tenantID, userID string) {
+	t.Helper()
+	for _, m := range rows(t, s, tenantID) {
+		if m.UserID == userID {
+			must(t, s.RemoveMemberByID(t.Context(), tenantID, m.ID))
+			return
+		}
+	}
+	t.Fatalf("%s has no member %s", tenantID, userID)
+}
+
+const invitedAddress = "invited@example.com"
+
+func invite(t *testing.T, s Subject, tenantID, email string) *store.Member {
+	t.Helper()
+	m := &store.Member{TenantID: tenantID, Email: email, Role: "member"}
+	must(t, s.AddMember(t.Context(), m))
+	return m
+}
+
+func open(t *testing.T, s Subject, email string) (ids []string) {
+	t.Helper()
+	all, err := s.InvitationsOf(t.Context(), email)
+	must(t, err)
+	for _, m := range all {
+		ids = append(ids, m.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// invitations: a row without a person waits for the one who signs in with its
+// address, in every Organization, and becomes that person's once.
+func invitations(t *testing.T, s Subject) {
+	one, two := create(t, s, "one", active), create(t, s, "two", active)
+	first, second := invite(t, s, one.ID, invitedAddress), invite(t, s, two.ID, invitedAddress)
+	invite(t, s, one.ID, "somebody@example.com")
+	both := []string{first.ID, second.ID}
+	slices.Sort(both)
+	same(t, "the invitations of an address", open(t, s, invitedAddress), both)
+	same(t, "the invitations of no address", open(t, s, ""), []string(nil))
+	// The Kelvin sign is a "k" in lower case, and the address another person's.
+	invite(t, s, two.ID, "\u212aim@example.com")
+	same(t, "the invitations of kim", open(t, s, "kim@example.com"), []string(nil))
+
+	must(t, s.BindInvitation(t.Context(), one.ID, first.ID, "user-2"))
+	role, err := s.GetMemberRole(t.Context(), one.ID, "user-2")
+	must(t, err)
+	is(t, "the role of the invited one", role, "member")
+	same(t, "the invitations that wait", open(t, s, invitedAddress), []string{second.ID})
+	must(t, s.BindInvitation(t.Context(), one.ID, first.ID, "user-3")) // it has its person
+	is(t, "whose the row is", row(t, s, one.ID, first.ID).UserID, "user-2")
+	must(t, s.BindInvitation(t.Context(), one.ID, second.ID, "user-3")) // not of that Organization
+	is(t, "whose the other row is", row(t, s, two.ID, second.ID).UserID, "")
+
+	// Who is in the Organization keeps that row and takes no second one.
+	again := invite(t, s, one.ID, "user-2-again@example.com")
+	must(t, s.BindInvitation(t.Context(), one.ID, again.ID, "user-2"))
+	is(t, "whose the second row is", row(t, s, one.ID, again.ID).UserID, "")
+
+	must(t, s.RemoveMemberByID(t.Context(), two.ID, second.ID))
+	must(t, s.BindInvitation(t.Context(), two.ID, second.ID, "user-2"))
+	role, err = s.GetMemberRole(t.Context(), two.ID, "user-2")
+	must(t, err)
+	is(t, "the role from a withdrawn invitation", role, "")
+}
+
+// theTeamEnds: an invitation and a team row never outlive their Organization,
+// and nothing writes one for an Organization that is gone.
+func theTeamEnds(t *testing.T, s Subject) {
+	o, stays := create(t, s, "example", active), create(t, s, "stays", active)
+	waiting := invite(t, s, o.ID, invitedAddress)
+	kept := invite(t, s, stays.ID, invitedAddress)
+	must(t, s.AddMember(t.Context(), &store.Member{TenantID: o.ID, UserID: "user-2", Email: "second@example.com", Role: "admin"}))
+	edit(t, s, o.ID, func(o *store.Tenant) { o.Status = deleted })
+	n, applied, err := s.DeleteMembersByTenant(t.Context(), o.ID)
+	must(t, err)
+	if n != 3 || !applied {
+		t.Errorf("%d rows of a deleted Organization went, applied %v; want its owner, its member and its invitation", n, applied)
+	}
+	same(t, "the invitations after the deletion", open(t, s, invitedAddress), []string{kept.ID})
+
+	// An invitation that was on its way while the Organization ended.
+	late := invite(t, s, o.ID, invitedAddress)
+	removed, err := s.Remove(t.Context(), o.ID)
+	must(t, err)
+	is(t, "removed", removed, true)
+	gone(t, s, o.ID)
+	same(t, "the invitations after the end", open(t, s, invitedAddress), []string{kept.ID})
+	for _, id := range []string{waiting.ID, late.ID} {
+		must(t, s.BindInvitation(t.Context(), o.ID, id, "user-3"))
+		must(t, s.RemoveMemberByID(t.Context(), o.ID, id))
+		if err := s.SetMemberRole(t.Context(), o.ID, id, invitedAddress, "admin"); err == nil {
+			t.Error("a row of an Organization that is gone takes a role")
+		}
+	}
+	for _, m := range []store.Member{{Email: invitedAddress, Role: "admin"}, {UserID: "user-3", Role: "admin"}} {
+		m.TenantID = o.ID
+		if err := s.AddMember(t.Context(), &m); !errors.Is(err, store.ErrTenantNotFound) {
+			t.Errorf("a row for an Organization that is gone: %v, want ErrTenantNotFound", err)
+		}
+	}
+	gone(t, s, o.ID)
+	same(t, "the invitations in the end", open(t, s, invitedAddress), []string{kept.ID})
+	is(t, "the team beside it", len(rows(t, s, stays.ID)), 2)
+}
+
+// theTeamIsHeld: one change of a team at a time, and the changes of the
+// Organization and of another team do not wait for it.
+func theTeamIsHeld(t *testing.T, s Subject) {
+	o, other := create(t, s, "example", active), create(t, s, "other", active)
+	release, err := s.LockTeam(t.Context(), o.ID)
+	must(t, err)
+	wait, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := s.LockTeam(wait, o.ID); !errors.Is(err, store.ErrStillChanging) {
+		t.Errorf("a second change of the team: %v, want ErrStillChanging", err)
+	}
+	edit(t, s, o.ID, func(o *store.Tenant) { o.Name = "New" })
+	invite(t, s, o.ID, invitedAddress) // a row is written by the one who holds the team
+	beside, err := s.LockTeam(t.Context(), other.ID)
+	must(t, err)
+	beside()
+	release()
+	release, err = s.LockTeam(t.Context(), o.ID)
+	must(t, err)
+	release()
 }
 
 func purchase(order string) store.Commerce {

@@ -36,11 +36,10 @@ func TestEveryValueOfAnOrderIsKnown(t *testing.T) {
 		t.Fatal(err)
 	}
 	schema, _ := doc.Spec["configSchema"].(map[string]interface{})
-	visibility, _ := doc.Spec["visibility"].(string)
 	if len(params) != full.NumField() {
 		t.Fatalf("the filled order has %d values of %d: %v", len(params), full.NumField(), params)
 	}
-	if u := validate.Unnamed(schema, visibility, params, validate.PlatformParameters("bp-postgres", doc.Spec)); len(u) > 0 {
+	if u := validate.Unnamed(schema, params, validate.PlatformParameters("bp-postgres", doc.Spec)); len(u) > 0 {
 		t.Errorf("an order may carry values that nothing names: %v", u)
 	}
 }

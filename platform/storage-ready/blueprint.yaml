@@ -18,6 +18,11 @@ spec:
     type: object
     required: [expectedClass]
     properties:
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
       expectedClass:
         type: string
         description: |

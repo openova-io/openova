@@ -26,7 +26,9 @@ import (
 // the holder of the writer lease. The right is taken BEFORE the commit that
 // needs it: before a writer stops waiting for its standby or is demoted
 // (RightNeeds), and before a region is promoted. It is given back only after the
-// writer was seen to wait for its standby again (Covered). Under a partition
+// writer was seen to wait for its standby again (Covered), or to the last writer
+// for its demotion, where the region that holds it shows that it was never
+// promoted (RightNeed.Unused). Under a partition
 // this chooses consistency: a region that cannot take the right does not move.
 
 // RightNeed is a right a plan needs before anything of it is written.
@@ -37,6 +39,23 @@ type RightNeed struct {
 	// Promotes: Region has no writer yet. Token: it is promoted with the token
 	// of a demoted writer, which shows by itself that nothing is missing.
 	Promotes, Token bool
+	// Unused are the regions that show that they never used the right, where Region
+	// is the last writer: a loss move took the right for its new primary at its
+	// start, and the lost region answers before that one was promoted. What the
+	// last writer confirmed is then still all there is, and it is demoted as in a
+	// planned move. Without this neither region could ever go on.
+	Unused []string
+	// Keeps: Region wrote the member last, and another member of its group goes on
+	// now, or the move ends with Region as the writer. A loss move takes the right for
+	// the whole group, so it goes back for the whole group: a register that still names
+	// the other region when the move is over would make that one the writer as soon as
+	// it is silent (Adopt).
+	Keeps bool
+}
+
+// Has reports that the register says already what n needs.
+func (n RightNeed) Has(holds string) bool {
+	return holds == n.Region || n.Keeps && (holds == "" || slices.Contains(strings.Split(holds, "+"), n.Region))
 }
 
 // RightNeeds lists what res needs. stored is the record as last written.
@@ -52,6 +71,16 @@ func RightNeeds(g Group, stored *Record, v View, res Result) []RightNeed {
 			}
 		}
 	}
+	if stored.InFlight() && rec != nil && !rec.InFlight() {
+		// A move ends. One that took the right and was called off before its first
+		// commit arrived has nothing else that gives it back, and from here on the
+		// files follow the register (Adopt): the move stays open until it agrees.
+		for _, m := range g.Members {
+			if m.Stateful {
+				out = append(out, RightNeed{Member: m, Region: rec.To, Keeps: true, Unused: stored.unusedRight(m, rec.To, v)})
+			}
+		}
+	}
 	cm := res.Commit
 	if cm == nil {
 		return out
@@ -61,11 +90,12 @@ func RightNeeds(g Group, stored *Record, v View, res Result) []RightNeed {
 		return out
 	}
 	m, f := g.Members[i], v.Files[cm.Member][cm.Region].Fields
+	unused := rec.unusedRight(m, cm.Region, v)
 	is, was := cm.Fields.Primary == cm.Region, f.Primary == cm.Region
 	tok := cm.Fields.PromotionToken
 	switch {
 	case is && (!was || tok != "" && tok != f.PromotionToken):
-		out = append(out, RightNeed{Member: m, Region: cm.Region, Promotes: true, Token: tok != ""})
+		out = append(out, RightNeed{Member: m, Region: cm.Region, Promotes: true, Token: tok != "", Unused: unused})
 	case is && f.PeerStandby && !cm.Fields.PeerStandby:
 		out = append(out, RightNeed{Member: m, Region: cm.Region})
 	case !is && was && loss && cm.Region == rec.From:
@@ -73,16 +103,63 @@ func RightNeeds(g Group, stored *Record, v View, res Result) []RightNeed {
 	case !is && was:
 		// The chart stops the wait and demotes in one render; between the two
 		// the writer may confirm alone.
-		out = append(out, RightNeed{Member: m, Region: cm.Region})
+		out = append(out, RightNeed{Member: m, Region: cm.Region, Unused: unused})
+	}
+	if len(out) == 0 || is == was || loss || !rec.InFlight() {
+		return out
+	}
+	for _, o := range g.Members {
+		r := rec.writer(o)
+		if !o.Stateful || o.Key() == m.Key() {
+			continue
+		}
+		if slices.ContainsFunc(o.Regions, func(x string) bool { return x != r && v.Files[o.Key()][x].Fields.Primary == x }) {
+			continue // promoted there already: its own commits say what it needs
+		}
+		out = append(out, RightNeed{Member: o, Region: r, Keeps: true, Unused: rec.unusedRight(o, r, v)})
 	}
 	return out
+}
+
+// writer is the region that wrote m last by the record of this move.
+func (r *Record) writer(m Member) string {
+	o, ok := r.LastWriters[m.Key()]
+	switch {
+	case r.did(PhaseDataPrimary, m):
+		return r.To
+	case ok:
+		return o.Region
+	}
+	return r.From
+}
+
+// unusedRight are the regions of m that show that they did not become its primary
+// by this move, where region wrote m last (nil = none, or another region did).
+func (r *Record) unusedRight(m Member, region string, v View) (out []string) {
+	if !r.InFlight() || r.writer(m) != region {
+		return nil
+	}
+	for _, x := range m.Regions {
+		f, rv := v.Files[m.Key()][x], v.Regions[x]
+		ms := rv.Members[m.Key()]
+		if x != region && f.Fields.Primary != x && rv.Reachable && ms.Observed && ms.AppliedPrimary != x && ms.DB.standby() {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// Returns reports that the right goes back from the region that holds it and never
+// used it.
+func (n RightNeed) Returns(holds string) bool {
+	return !n.Token && slices.Contains(n.Unused, holds)
 }
 
 // Refused says why the right may not be taken from what the register holds now
 // ("" = it may). holds is "" when nothing was ever recorded.
 func (n RightNeed) Refused(holds string) string {
 	switch {
-	case n.Token || slices.Contains(strings.Split(holds, "+"), n.Region):
+	case n.Token || n.Has(holds) || slices.Contains(strings.Split(holds, "+"), n.Region) || n.Returns(holds):
 		return ""
 	case holds == "" && !n.Promotes:
 		return ""

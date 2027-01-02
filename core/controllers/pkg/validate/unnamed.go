@@ -15,6 +15,11 @@ import (
 // may install.
 const VisibilityListed = "listed"
 
+// OpenKeys is the key beside an `additionalProperties` that takes names of the
+// installer's choice: why the object is open. The guard blueprint-settings
+// reads it; to JSON Schema it is an annotation.
+const OpenKeys = "x-catalyst-open-keys"
+
 // Listed reports whether a Blueprint of this visibility is offered to
 // Organizations. A missing visibility is not listed.
 func Listed(visibility string) bool { return visibility == VisibilityListed }
@@ -27,22 +32,17 @@ func Listed(visibility string) bool { return visibility == VisibilityListed }
 // JSON Schema lets every property pass that an object does not name, unless
 // the author wrote `additionalProperties: false`. An Application's parameters
 // are the values of a chart, and the schema is the author's list of what an
-// installer may set. So an object that names properties names all of them
-// here; an author opens an object by writing `additionalProperties` as `true`
-// or as a schema, or by naming the object without any property (an object the
-// chart passes on, such as a map of labels). The root is never open by
-// omission.
+// installer may set. So nothing is open by omission: an object takes the
+// properties it names, and one that names none takes none. An author opens an
+// object by writing `additionalProperties` as `true` or as a schema, and says
+// why under OpenKeys. A list whose entries no `items` describes takes plain
+// values.
 //
-// A Blueprint without a configSchema names nothing. When it is listed for
-// Organizations every parameter is unnamed; when it is not listed only a
-// sovereign-admin installs it, and every parameter passes as before.
+// A Blueprint without a configSchema names nothing, whoever installs it.
 //
 // extra are further schemas whose names count too: the parameters the platform
 // writes itself (PlatformParameters).
-func Unnamed(configSchema map[string]interface{}, visibility string, parameters interface{}, extra ...map[string]interface{}) []string {
-	if len(configSchema) == 0 && !Listed(visibility) {
-		return nil
-	}
+func Unnamed(configSchema map[string]interface{}, parameters interface{}, extra ...map[string]interface{}) []string {
 	value, ok := normalised(parameters).(map[string]interface{})
 	if !ok || len(value) == 0 {
 		return nil
@@ -53,9 +53,6 @@ func Unnamed(configSchema map[string]interface{}, visibility string, parameters 
 		if len(e) > 0 {
 			nodes = append(nodes, flatten(e, e))
 		}
-	}
-	for i := range nodes {
-		nodes[i].closed = true
 	}
 	var out []string
 	walkUnnamed(nodes, "", value, &out)
@@ -114,11 +111,10 @@ func at(cur interface{}, path string) (interface{}, bool) {
 // schemaNode is one schema with everything it combines (allOf, anyOf, oneOf,
 // if/then/else, a local $ref) laid side by side.
 type schemaNode struct {
-	parts  []map[string]interface{}
-	seen   map[uintptr]bool // the schemas already in parts
-	root   map[string]interface{}
-	closed bool // names nothing when it names no property (the root)
-	open   bool // the boolean schema `true`
+	parts []map[string]interface{}
+	seen  map[uintptr]bool // the schemas already in parts
+	root  map[string]interface{}
+	open  bool // the boolean schema `true`
 }
 
 func flatten(root map[string]interface{}, schema interface{}) schemaNode {
@@ -172,18 +168,16 @@ func (n *schemaNode) add(schema interface{}) {
 // property returns the schema of one property and whether the node names it.
 func (n schemaNode) property(key string) (schemaNode, bool) {
 	child := schemaNode{root: n.root}
-	found, names := false, false
+	found := false
 	var rest []interface{}
 	for _, p := range n.parts {
 		if props, ok := p["properties"].(map[string]interface{}); ok && len(props) > 0 {
-			names = true
 			if s, ok := props[key]; ok {
 				found = true
 				child.add(s)
 			}
 		}
 		if patterns, ok := p["patternProperties"].(map[string]interface{}); ok && len(patterns) > 0 {
-			names = true
 			for pattern, s := range patterns {
 				if re, err := regexp.Compile(pattern); err == nil && re.MatchString(key) {
 					found = true
@@ -192,7 +186,6 @@ func (n schemaNode) property(key string) (schemaNode, bool) {
 			}
 		}
 		if extra, ok := p["additionalProperties"]; ok {
-			names = true
 			if b, isBool := extra.(bool); !isBool || b {
 				rest = append(rest, extra)
 			}
@@ -207,7 +200,7 @@ func (n schemaNode) property(key string) (schemaNode, bool) {
 		}
 		return child, true
 	}
-	if n.open || (!names && !n.closed) {
+	if n.open {
 		child.open = true
 		return child, true
 	}
@@ -216,14 +209,12 @@ func (n schemaNode) property(key string) (schemaNode, bool) {
 
 func (n schemaNode) items() schemaNode {
 	child := schemaNode{root: n.root}
-	found := false
 	for _, p := range n.parts {
 		if s, ok := p["items"]; ok {
-			found = true
 			child.add(s)
 		}
 	}
-	child.open = child.open || !found
+	child.open = child.open || n.open
 	return child
 }
 

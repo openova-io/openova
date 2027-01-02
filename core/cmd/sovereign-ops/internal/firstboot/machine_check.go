@@ -298,9 +298,7 @@ func (m *machine) checkModules(ctx context.Context, f *findings) {
 	} else {
 		f.add(c, findingOK, "", "", "")
 	}
-	if m.run(ctx, "modprobe", "-n", "-q", "wireguard") != nil {
-		f.add("wireguard", findingStated, "", "this kernel cannot encrypt the traffic between machines; one machine has none, and a second machine cannot join while this is so", "")
-	}
+	m.checkEncryption(ctx, f)
 }
 
 var (

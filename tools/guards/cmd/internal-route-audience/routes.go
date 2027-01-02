@@ -37,6 +37,8 @@ var register = []row{
 		server:   place{api + "orgintake/orgintake.go", "Audience"},
 		callers: []place{
 			{file: "products/catalyst/chart/templates/org-services/provisioning.yaml"},
+			// the organizations service calls .../{id}/members and .../members/remove (ACC-630)
+			{file: "products/catalyst/chart/templates/org-services/organization.yaml"},
 			{file: "platform/self-sovereign-cutover/chart/templates/08-egress-block-test-job.yaml"},
 			{file: suite + "check_ctl_decision_by_commit.go"},
 		},

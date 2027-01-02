@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
+	"github.com/openova-io/openova/core/controllers/pkg/validate"
 )
 
 // realmOnItsWay are the reasons without identity values that end by
@@ -49,7 +50,7 @@ func signsInAtTheRealm(bp *unstructured.Unstructured, params map[string]interfac
 		return false
 	}
 	defaults, _, _ := unstructured.NestedMap(bp.Object, "spec", "manifests", "values")
-	values := mergeMaps(defaults, params)
+	values := validate.Merge(defaults, params)
 	if on, found, err := unstructured.NestedBool(values, "oidc", "enabled"); err == nil && found && !on {
 		return false
 	}

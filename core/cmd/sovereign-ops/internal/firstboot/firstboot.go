@@ -23,7 +23,7 @@
 //	                                               the same, the files and the version from an object
 //	sovereign-ops firstboot run --document-file <file or ->
 //	                                               the same from a file or, with -, from the standard input
-//	sovereign-ops firstboot machine-check | machine-prepare | machine-content | machine-remove
+//	sovereign-ops firstboot machine-check | machine-prepare | machine-content | machine-remove | machine-encryption
 //	                                               a machine the owner has already (machine.go)
 //	sovereign-ops firstboot render --values <file> --root <dir>
 //	sovereign-ops firstboot log-push               the boot log, every 30s
@@ -45,7 +45,7 @@ import (
 	"time"
 )
 
-const usage = "usage: firstboot run (--want <version> | --document <https address> --document-region <region> --document-sha256 <sum> | --document-file <file or ->) [--root <dir>] [--values <file>] | render --values <file> --root <dir> | log-push [--root <dir>] [--values <file>] | retry-apply --file <file> [--root <dir>] | defaults --repo <dir> (--out <file> | --check <file>) | (machine-check | machine-prepare) --plan <file> | machine-content --want <version> --layer-sha256 <sum> | machine-remove [--installation <id>] [--erase-data]"
+const usage = "usage: firstboot run (--want <version> | --document <https address> --document-region <region> --document-sha256 <sum> | --document-file <file or ->) [--root <dir>] [--values <file>] | render --values <file> --root <dir> | log-push [--root <dir>] [--values <file>] | retry-apply --file <file> [--root <dir>] | defaults --repo <dir> (--out <file> | --check <file>) | (machine-check | machine-prepare) --plan <file> | machine-content --want <version> --layer-sha256 <sum> | machine-remove [--installation <id>] [--erase-data] | machine-encryption [--turn-on | --rotate-key]"
 
 // Main runs one action of the first boot.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {

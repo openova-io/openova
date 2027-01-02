@@ -509,7 +509,7 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 	}
 	tls := scoped || ep.TLS == nil || *ep.TLS
 	var urlStr string
-	if shim := buildSSOShimURL(h.endpointSovereignFQDN(), uid); ep.SSOShim && shim != "" && !scoped {
+	if shim := launchapp.ShimURL(h.endpointSovereignFQDN(), uid); ep.SSOShim && shim != "" && !scoped {
 		// #3226 — return the server-side shim URL (catalyst-api origin)
 		// instead of the app deep-link. window.open() follows the shim's
 		// 302 to Keycloak for zero-click parity. The {id} we echo is the
@@ -671,7 +671,12 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	if bpErr != nil {
 		return nil, "", &refError{Status: http.StatusServiceUnavailable, Code: "blueprint-unavailable", Field: "blueprint", Message: bpErr.Error()}
 	}
-	if rej := instances.ClassLifecycleRefusal(body.Blueprint, bpDoc.Class, bpDoc.Lifecycle, policyModeCallerAuthorized(auth.ClaimsFromContext(ctx))); rej != nil {
+	claims := auth.ClaimsFromContext(ctx)
+	rej := instances.ClassLifecycleRefusal(body.Blueprint, bpDoc.Class, bpDoc.Lifecycle, policyModeCallerAuthorized(claims))
+	if rej == nil { // CTL-849: an unlisted card only for a sovereign-admin, one whose images are not built for nobody
+		rej = instances.OfferRefusal(body.Blueprint, bpDoc.Visibility, bpDoc.NotBuilt, applicationInstallCallerAuthorized(claims))
+	}
+	if rej != nil {
 		return nil, "", &refError{Status: rej.Status, Code: rej.Code, Field: "blueprint", Message: rej.Message}
 	}
 
@@ -876,6 +881,9 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 			bpDoc, bpErr := h.resolveBlueprintMeta(ctx, bpFull, "")
 			if bpErr != nil {
 				return nil, nil, &backingError{status: http.StatusServiceUnavailable, code: "blueprint-unavailable", message: bpErr.Error()}
+			}
+			if no := instances.OfferRefusal(bpFull, bpDoc.Visibility, bpDoc.NotBuilt, true); no != nil {
+				return nil, nil, &backingError{status: no.Status, code: no.Code, message: no.Message}
 			}
 			// The backing instance is placed like its consumer (Refs #7067).
 			version, choice := "", bpDoc.modeChoice("", len(refs.Regions) > 1)
@@ -1303,6 +1311,7 @@ type blueprintMeta struct {
 	// Class and Lifecycle — contract C1; read by instances.ClassLifecycleRefusal.
 	Class     string `yaml:"class,omitempty" json:"class,omitempty"`
 	Lifecycle string `yaml:"lifecycle,omitempty" json:"lifecycle,omitempty"`
+	NotBuilt  bool   `yaml:"-" json:"-"` // instances.NotBuilt of the whole document
 
 	Endpoints     []endpointDecl     `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
 	SSO           *ssoDecl           `yaml:"sso,omitempty" json:"sso,omitempty"`
@@ -1425,6 +1434,7 @@ func (h *Handler) resolveBlueprintMeta(ctx context.Context, name, sessionToken s
 		return &out, nil
 	}
 	_ = json.Unmarshal(jsonBytes, &out)
+	out.NotBuilt = instances.NotBuilt(bp.Raw)
 	return &out, nil
 }
 
@@ -1524,7 +1534,7 @@ func (h *Handler) resolveEndpoints(target launchapp.Target, bp *blueprintMeta, o
 			// #3226 — prefer the server-side shim URL when the endpoint
 			// declares ssoShim (zero-click parity for SPA apps); else the
 			// app deep-link / legacy silent-SSO shape.
-			if shim := buildSSOShimURL(fqdn, appName); !confined && ep.SSOShim && shim != "" {
+			if shim := launchapp.ShimURL(fqdn, appName); !confined && ep.SSOShim && shim != "" {
 				re.LaunchURL = shim
 			} else {
 				re.LaunchURL = buildLaunchURL(hostname, tls, ep.SSOInitPath)
@@ -1703,22 +1713,6 @@ func buildLaunchURL(hostname string, tls bool, ssoInitPath string) string {
 	q.Set("prompt", "none")
 	q.Set("kc_idp_hint", "catalyst-pin")
 	return fmt.Sprintf("%s://%s/?%s", scheme, hostname, q.Encode())
-}
-
-// buildSSOShimURL constructs the absolute URL of the catalyst-api
-// server-side silent-SSO shim (#3226) for the given app id. The shim lives
-// on the API origin (`api.<fqdn>`, the same canonical pattern used by the
-// handover export + tofu-archive POST targets) at
-// `/catalyst/v1/apps/<id>/openbao-sso-init`. Returns "" when fqdn is empty
-// so the caller falls back to the deep-link rather than emitting a
-// host-less URL.
-func buildSSOShimURL(fqdn, id string) string {
-	fqdn = strings.TrimSpace(fqdn)
-	id = strings.TrimSpace(id)
-	if fqdn == "" || id == "" {
-		return ""
-	}
-	return fmt.Sprintf("https://api.%s/catalyst/v1/apps/%s/openbao-sso-init", fqdn, url.PathEscape(id))
 }
 
 // modeChoice is what validateInstallRefs chooses the placement mode from:

@@ -18,6 +18,12 @@ spec:
   # that bp-kyverno-policies addresses for Kyverno; see Issue #2019).
   version: 1.0.0
   visibility: unlisted
+  configSchema:
+    type: object
+    description: The settings of the chart an installer may choose. The images and the rest belong to the chart.
+    properties:
+      enabled:
+        type: boolean
   class: platform-component
   lifecycle: experimental
   card:

@@ -373,6 +373,9 @@ func (p *workerPass) plan(ctx context.Context) (plan runner.WorkerPlan, reason, 
 	if plan.K3sVersion, err = controlPlaneVersion(nodes.Items); err != nil {
 		return plan, "", "", err
 	}
+	if plan.Encryption, reason, message, err = p.encryption(ctx, nodes.Items, false); err != nil || reason != "" {
+		return plan, reason, message, err
+	}
 	apiServer := &discoveryv1.EndpointSlice{}
 	if err := p.Reader.Get(ctx, types.NamespacedName{Namespace: metav1.NamespaceDefault, Name: "kubernetes"}, apiServer); err != nil {
 		return plan, "", "", fmt.Errorf("read the addresses of the API server: %w", err)
@@ -558,8 +561,19 @@ func (p *workerPass) readBack(ctx context.Context) (ctrl.Result, error) {
 	if len(missing) > 0 {
 		return p.say(ctx, phase, WorkerReasonParts, "these parts of every node do not run there yet: "+strings.Join(missing, ", "), workerLook)
 	}
+	nodes := &corev1.NodeList{}
+	if err := p.Reader.List(ctx, nodes); err != nil {
+		return ctrl.Result{}, err
+	}
+	mode, reason, message, err := p.encryption(ctx, nodes.Items, true)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if reason != "" {
+		return p.say(ctx, phase, reason, message, workerLook)
+	}
 	s.Facts.K3sVersion = n.Status.NodeInfo.KubeletVersion
-	return p.say(ctx, v1alpha1.WorkerReady, WorkerReasonReady, "the Node and the parts that run on every node are ready", workerWatch)
+	return p.say(ctx, v1alpha1.WorkerReady, WorkerReasonReady, "the Node and the parts that run on every node are ready; the traffic between the nodes is encrypted with "+mode, workerWatch)
 }
 
 // takeBack has the join secret of the machine ended, and reports whether it

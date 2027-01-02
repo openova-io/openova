@@ -11,6 +11,215 @@ spec:
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
   lifecycle: supported
+  configSchema:
+    type: object
+    description: The settings the platform's own kit gives this component. Its chart holds the rest.
+    properties:
+      cilium:
+        type: object
+        properties:
+          k8sServiceHost:
+            type: string
+          MTU:
+            type: integer
+          resources:
+            type: object
+            properties:
+              limits:
+                type: object
+                properties:
+                  memory:
+                    type:
+                    - string
+                    - number
+          ipv4NativeRoutingCIDR:
+            type: string
+          envoyConfig:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          l7Proxy:
+            type: boolean
+          podAnnotations:
+            type: object
+            additionalProperties:
+              type: string
+            x-catalyst-open-keys: annotations of a Kubernetes object, whose keys the cluster's other parts define
+          prometheus:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              serviceMonitor:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+          hubble:
+            type: object
+            properties:
+              metrics:
+                type: object
+                properties:
+                  enabled:
+                    type: [array, "null"]
+                    items:
+                      type: string
+                  serviceMonitor:
+                    type: object
+                    properties:
+                      enabled:
+                        type: boolean
+              relay:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+              ui:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+          bgpControlPlane:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          clustermeshProxy:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              hostPort:
+                type: integer
+          cluster:
+            type: object
+            properties:
+              name:
+                type: string
+              id:
+                type: integer
+          gatewayAPI:
+            type: object
+            properties:
+              hostNetwork:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+                  nodes:
+                    type: object
+                    properties:
+                      matchLabels:
+                        type: object
+                        additionalProperties:
+                          type: string
+                        x-catalyst-open-keys: a label selector, whose keys are the labels of other objects
+          nodeIPAM:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          tolerations:
+            type: array
+            items:
+              type: object
+              properties:
+                key:
+                  type: string
+                operator:
+                  type: string
+                effect:
+                  type: string
+          envoy:
+            type: object
+            properties:
+              tolerations:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    key:
+                      type: string
+                    operator:
+                      type: string
+                    effect:
+                      type: string
+          cni:
+            type: object
+            properties:
+              exclusive:
+                type: boolean
+          routingMode:
+            type: string
+          autoDirectNodeRoutes:
+            type: boolean
+          ipam:
+            type: object
+            properties:
+              mode:
+                type: string
+          endpointRoutes:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          kubeProxyReplacement:
+            type: boolean
+          k8sServicePort:
+            type: integer
+          encryption:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+      catalystOverlay:
+        type: object
+        properties:
+          hubbleUI:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              hostname:
+                type:
+                - 'null'
+                - string
+              sovereignFQDN:
+                type: string
+              gatewayRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  namespace:
+                    type: string
+                  port:
+                    type: integer
+              auth:
+                type: string
+              serviceRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  namespace:
+                    type: string
+                  port:
+                    type: integer
+              oauth2Proxy:
+                type: object
+                properties:
+                  keycloakInternalURL:
+                    type: string
+              crossRegion:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+                  role:
+                    type: string
   placementSchema:
     modes: [single-region]
     default: single-region

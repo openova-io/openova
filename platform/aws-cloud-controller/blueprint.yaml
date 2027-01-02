@@ -26,6 +26,13 @@ spec:
   configSchema:
     type: object
     properties:
+      aws-cloud-controller-manager:
+        type: object
+        properties:
+          args:
+            type: array
+            items:
+              type: string
       enabled:
         type: boolean
         default: false

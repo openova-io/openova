@@ -35,10 +35,10 @@ data:
   # one holds the places for volumes that three hold elsewhere.
   SEAWEEDFS_VOLUME_SERVERS: "1"
   SEAWEEDFS_VOLUMES_PER_SERVER: "30"
-  # The backup release (slot 34) runs with the object store outside the machine
-  # that the pack asks its owner for: the module writes "false" into
-  # sovereign-variables for it. Without that word there is nowhere to put a
-  # backup, and the release is left out.
+  # The backup release (slot 34) runs with an object store outside the machine,
+  # when its owner names one: the module writes "false" into sovereign-variables
+  # for it. Without one the store lies on the same disks, where a backup is none,
+  # and the release is left out.
   BACKUP_HR_SUSPEND: "true"
   # The repository openova/provider-pack carries the OpenTofu modules that the
   # Workspaces of a cloud read. This pack has none (no folder day2: a given

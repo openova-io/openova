@@ -1297,40 +1297,7 @@ func (r *Request) Validate() error {
 		return errors.New("Harbor robot token is required (CATALYST_HARBOR_ROBOT_TOKEN missing on catalyst-api — every Sovereign image pull MUST go through harbor.openova.io; falling through to docker.io is not allowed)")
 	}
 
-	// Hetzner Object Storage (issue #371) — Phase 0b. All four fields are
-	// required for any Hetzner-backed Sovereign: the bucket exists at
-	// `tofu apply` time (minio_s3_bucket in main.tf) so Harbor (#383) and
-	// Velero (#384) find their backing store ready when Phase 1
-	// reconciles their HelmReleases. The bucket name is computed by the
-	// handler from the Sovereign FQDN slug — wizards never surface it.
-	//
-	// Validation here is fail-fast at /api/v1/deployments POST time so a
-	// missing/typo'd credential pair surfaces as 400 with a clear pointer
-	// rather than 5 minutes into `tofu apply`. The catalyst-api's
-	// /api/v1/credentials/object-storage/validate endpoint is the wizard's
-	// upstream gate — by the time the deployment payload arrives here,
-	// the keys SHOULD already have been validated against ListBuckets.
-	if strings.TrimSpace(r.ObjectStorageRegion) == "" {
-		return errors.New("object storage region is required (a region of the cloud's Object Storage, as its cloud profile lists it)")
-	}
-	if strings.TrimSpace(r.ObjectStorageAccessKey) == "" {
-		return errors.New("object storage access key is required (issued by the cloud's Object Storage)")
-	}
-	if strings.TrimSpace(r.ObjectStorageSecretKey) == "" {
-		return errors.New("object storage secret key is required (paired with the access key)")
-	}
-	if strings.TrimSpace(r.ObjectStorageBucket) == "" {
-		return errors.New("object storage bucket name is required (catalyst-api derives this deterministically from the Sovereign FQDN; an empty value here is a wizard or handler bug)")
-	}
-	// Bucket name validity mirrors the S3 RFC: 3-63 chars, lowercase
-	// alphanumeric + hyphens, must start and end alphanumeric. The
-	// wizard derives it from the FQDN slug so the rule should always
-	// pass — but a hand-crafted POST (e.g. load test) could violate it,
-	// so we re-enforce here.
-	if !s3BucketNamePattern.MatchString(r.ObjectStorageBucket) {
-		return fmt.Errorf("object storage bucket name %q does not match S3 naming rules (3-63 chars, lowercase alphanumeric + hyphens, start/end alphanumeric)", r.ObjectStorageBucket)
-	}
-	return nil
+	return r.checkObjectStorage()
 }
 
 // regionsProvider is the lower-case provider every entry of regions names, or
@@ -2897,19 +2864,14 @@ func (p *Provisioner) applyDir(ctx context.Context, req Request, deployDir, modu
 	// The adapter's step after a successful `tofu apply` (providers.PostApplier),
 	// before cloud-init needs the network. An error fails the prov; a step that
 	// may fail without harm reports through Progress and returns nil.
-	if pa, ok, _ := providers.As[providers.PostApplier](req.Provider); ok {
-		res, err := pa.PostApply(ctx, providers.PostApplyInput{
-			Spec:     capabilitySpec(req),
-			Progress: func(msg string) { emit("post-apply", "info", msg) },
-		})
-		if err != nil {
-			return nil, nil, fmt.Errorf("post-apply: %w", err)
-		}
-		if res.ReapplyNeeded {
-			emit("tofu-apply", "info", "Applying once more, as the cloud adapter asked after its post-apply step")
-			if err := p.runTofu(ctx, deployDir, []string{"apply", "-input=false", "-no-color", "-auto-approve", "-parallelism=2"}, emit); err != nil {
-				return nil, nil, fmt.Errorf("tofu apply (after post-apply): %w", err)
-			}
+	after, err := p.postApply(ctx, req, deployDir, emit)
+	if err != nil {
+		return nil, nil, fmt.Errorf("post-apply: %w", err)
+	}
+	if after.ReapplyNeeded {
+		emit("tofu-apply", "info", "Applying once more, as the cloud adapter asked after its post-apply step")
+		if err := p.runTofu(ctx, deployDir, []string{"apply", "-input=false", "-no-color", "-auto-approve", "-parallelism=2"}, emit); err != nil {
+			return nil, nil, fmt.Errorf("tofu apply (after post-apply): %w", err)
 		}
 	}
 
@@ -3440,22 +3402,13 @@ func (p *Provisioner) tofuOutput(ctx context.Context, deployDir string, args ...
 // nameServerAddresses refuses a region the module gave no edge address
 // (NET-186) instead of the map looking absent.
 func parseOutputs(out []byte) (*tofuOutputs, error) {
-	// tofu output -json wraps each output in {"value": ..., "type": ..., "sensitive": ...}
-	var raw map[string]struct {
-		Value any `json:"value"`
-	}
-	if err := json.Unmarshal(out, &raw); err != nil {
-		return nil, fmt.Errorf("parse tofu output: %w", err)
+	raw, err := outputValues(out)
+	if err != nil {
+		return nil, err
 	}
 	asString := func(key string) string {
-		v, ok := raw[key]
-		if !ok {
-			return ""
-		}
-		if s, ok := v.Value.(string); ok {
-			return s
-		}
-		return ""
+		s, _ := raw[key].(string)
+		return s
 	}
 	// asStringMap decodes a tofu `map(string)` output into a Go
 	// map[string]string. Missing-key, wrong-type, and nil-value entries
@@ -3464,11 +3417,7 @@ func parseOutputs(out []byte) (*tofuOutputs, error) {
 	// G117 #2840 partial-region detection — we need to enumerate what
 	// came up before we can name what didn't).
 	asStringMap := func(key string, keepEmpty bool) map[string]string {
-		v, ok := raw[key]
-		if !ok || v.Value == nil {
-			return nil
-		}
-		m, ok := v.Value.(map[string]any)
+		m, ok := raw[key].(map[string]any)
 		if !ok {
 			return nil
 		}

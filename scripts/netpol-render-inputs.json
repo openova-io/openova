@@ -174,6 +174,12 @@
     ],
     "why": "The chart's network policy belongs to the instance of a product (ADR-0041); the platform's instance, the default form, renders none. Three servers render both of its rules."
   },
+  "platform/valkey-instance/chart": {
+    "set": [
+      "profile=durable"
+    ],
+    "why": "The chart's network policy has no switch: it renders with every instance, the same for both profiles. The chart refuses a value it does not know, so the check's default networkPolicy.enabled does not render it."
+  },
   "products/iogrid/chart": {
     "set": [
       "bindings.identity.capability=postgres,bindings.identity.contract=v1,bindings.identity.path=mounted/data/org-slug/shared/binding-identity/e1,bindings.identity.mountPath=/bindings/identity",

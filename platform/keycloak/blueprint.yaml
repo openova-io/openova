@@ -23,8 +23,103 @@ spec:
 
   configSchema:
     type: object
-    required: [realmName]
     properties:
+      global:
+        type: object
+        properties:
+          openbaoListenerStage:
+            type: string
+      bootstrapOwned:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          helmRelease:
+            type: object
+            properties:
+              name:
+                type: string
+              namespace:
+                type: string
+      sovereignFQDN:
+        type: string
+      secretRegions:
+        type: object
+        properties:
+          selfRegion:
+            type: string
+          regions:
+            type: string
+          regionRole:
+            type: string
+      parentZones:
+        type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            role:
+              type: string
+      sovereignRealm:
+        type: object
+        properties:
+          name:
+            type: string
+          ownerEmail:
+            type: string
+          host:
+            type: string
+      gateway:
+        type: object
+        properties:
+          enabled:
+            type: boolean
+          host:
+            type: string
+      keycloak:
+        type: object
+        properties:
+          statefulsetAnnotations:
+            type: object
+            properties:
+              bp-keycloak.openova.io/admin-password-mount:
+                type: string
+              secretproviderclass.reloader.stakater.com/reload:
+                type: string
+          fapi:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+          postgresql:
+            type: object
+            properties:
+              enabled:
+                type: boolean
+              primary:
+                type: object
+                properties:
+                  pdb:
+                    type: object
+                    properties:
+                      create:
+                        type: boolean
+          externalDatabase:
+            type: object
+            properties:
+              host:
+                type: string
+              port:
+                type: integer
+              user:
+                type: string
+              database:
+                type: string
+              existingSecret:
+                type: string
+              existingSecretPasswordKey:
+                type: string
       realmName:
         type: string
         description: "Keycloak realm name (e.g. org-<orgslug>)."

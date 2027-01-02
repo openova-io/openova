@@ -60,6 +60,7 @@ spec:
             description: The reserved public IPv4 address of the relay's load balancer.
           serviceAnnotations:
             type: object
+            x-catalyst-open-keys: "annotations of a Kubernetes object, whose keys the cluster's other parts define"
             additionalProperties: {type: string}
             default: {}
             description: What makes the load balancer of this Sovereign take that address.

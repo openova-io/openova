@@ -98,7 +98,7 @@ func blueprint(schema map[string]any) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "catalog.openova.io/v1", "kind": "Blueprint",
 		"metadata": map[string]any{"name": "bp-wordpress"},
-		"spec":     map[string]any{"configSchema": schema},
+		"spec":     map[string]any{"version": "1.3.0", "configSchema": schema},
 	}}
 }
 
@@ -357,6 +357,41 @@ func TestHandleCreateNoChange(t *testing.T) {
 	rec = call(r.route, agent("developer"), reqBody("Raise", "", site(3)))
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status %d body %s, want 202", rec.Code, rec.Body.String())
+	}
+}
+
+// TestAProposalIsJudgedAgainstTheFile: a setting the Blueprint does not name
+// stays when main holds it and the proposal leaves it alone; changed or new it
+// is refused by its name.
+func TestAProposalIsJudgedAgainstTheFile(t *testing.T) {
+	with := func(replicas int, setting string) File {
+		f := site(replicas)
+		f.Content += "    " + setting + "\n"
+		return f
+	}
+	for name, tc := range map[string]struct {
+		file   File
+		status int
+	}{
+		"left alone beside a change": {with(3, "colour: blue"), http.StatusAccepted},
+		"changed":                    {with(2, "colour: red"), http.StatusUnprocessableEntity},
+		"another case":               {with(2, "Colour: blue"), http.StatusUnprocessableEntity},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			b, err := intent.Serialize(object(with(2, "colour: blue").Content))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.git.Put(intent.TenantRepo("acme"), "intent/applications/site.yaml", b)
+			rec := call(r.route, agent("developer"), reqBody("Change", "", tc.file))
+			if rec.Code != tc.status {
+				t.Fatalf("status %d body %s, want %d", rec.Code, rec.Body.String(), tc.status)
+			}
+			if tc.status != http.StatusAccepted && !strings.Contains(strings.ToLower(rec.Body.String()), "colour") {
+				t.Errorf("the refusal does not name the setting: %s", rec.Body.String())
+			}
+		})
 	}
 }
 

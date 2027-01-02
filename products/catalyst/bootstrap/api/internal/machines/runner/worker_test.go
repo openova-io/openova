@@ -61,8 +61,9 @@ func newStandIn(t *testing.T) *standIn {
 	}
 	for name, body := range map[string]string{
 		"uname": "cat " + s.root + "/arch", "nproc": "cat " + s.root + "/cpus",
-		"df": "echo Filesystem; echo x 1 1 $(cat " + s.root + "/disk)",
-		"ip": "exit 1", "sysctl": "test -f \"$3\"", "id": "grep -q \"$2\" " + s.root + "/etc/passwd-of-the-stand-in",
+		"df":       "echo Filesystem; echo x 1 1 $(cat " + s.root + "/disk)",
+		"modprobe": "for a in \"$@\"; do :; done; ! grep -qxF \"$a\" " + s.root + "/missing-modules 2>/dev/null",
+		"ip":       "exit 1", "sysctl": "test -f \"$3\"", "id": "grep -q \"$2\" " + s.root + "/etc/passwd-of-the-stand-in",
 		"userdel":   "rm -f " + s.root + "/etc/passwd-of-the-stand-in",
 		"systemctl": "case \"$1\" in is-active) test -f " + s.root + "/active;; disable) rm -f " + s.root + "/active " + s.root + "/enabled;; esac",
 		// rm cannot remove the files of the kernel in a mounted control group.
@@ -248,7 +249,7 @@ func workerSetup(t *testing.T, task string) (Config, Env, *fakeBao, *standIn) {
 	cfg, env, _, bao, m := factsSetup(t)
 	cfg.Task, cfg.PinnedHostKeys = task, []runresult.HostKey{m.pin()}
 	cfg.Worker = WorkerPlan{UID: testUID, Node: "arm-1", Servers: []string{"10.0.0.10:6443", "10.0.0.11:6443"},
-		K3sVersion: "v1.35.10+k3s1", RegistryHost: "harbor.t99.omani.works", NodeArtifacts: "node-artifacts", Registries: []byte("mirrors: {}\n"), SecretVersion: 3}
+		K3sVersion: "v1.35.10+k3s1", Encryption: EncryptionWireGuard, RegistryHost: "harbor.t99.omani.works", NodeArtifacts: "node-artifacts", Registries: []byte("mirrors: {}\n"), SecretVersion: 3}
 	bao.join, bao.joinAt = map[string]string{"token": testSecret}, "3"
 	s := newStandIn(t)
 	m.handle(s.exec)
@@ -605,7 +606,7 @@ func TestWorkerNeedsAPinnedHostKeyAndTheMachineOfTheInventory(t *testing.T) {
 
 func TestWorkerArguments(t *testing.T) {
 	plan := WorkerPlan{UID: testUID, Node: "arm-1", Servers: []string{"10.0.0.11:6443"}, K3sVersion: "v1.35.10+k3s1",
-		RegistryHost: "harbor.t99.omani.works", NodeArtifacts: "node-artifacts", Registries: []byte("x"), SecretVersion: 1}
+		RegistryHost: "harbor.t99.omani.works", NodeArtifacts: "node-artifacts", Registries: []byte("x"), SecretVersion: 1, Encryption: EncryptionIPsec}
 	args := func(task string, change func(*WorkerPlan)) []string {
 		p := plan
 		p.Servers = slices.Clone(plan.Servers)
@@ -624,7 +625,8 @@ func TestWorkerArguments(t *testing.T) {
 		}
 	}
 	for name, change := range map[string]func(*WorkerPlan){
-		"uid": func(p *WorkerPlan) { p.UID = "x" }, "node": func(p *WorkerPlan) { p.Node = "a;b" },
+		"encryption": func(p *WorkerPlan) { p.Encryption = "none" },
+		"uid":        func(p *WorkerPlan) { p.UID = "x" }, "node": func(p *WorkerPlan) { p.Node = "a;b" },
 		"server": func(p *WorkerPlan) { p.Servers[0] = "api.example.test:6443" }, "no server": func(p *WorkerPlan) { p.Servers = nil },
 		"version": func(p *WorkerPlan) { p.K3sVersion = "latest" }, "registry": func(p *WorkerPlan) { p.RegistryHost = "a b" },
 		"artifacts":  func(p *WorkerPlan) { p.NodeArtifacts = "a b" },

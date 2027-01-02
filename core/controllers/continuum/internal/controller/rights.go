@@ -45,13 +45,13 @@ func (c *Controller) withRights(ctx context.Context, judged WriterHold, g transi
 		return out
 	}
 	c.settle(ctx, judged, g, rec, v, p, res)
-	why := c.takeRights(ctx, judged, g, rec, v, res)
+	why := c.takeRights(ctx, judged, g, rec, v, p, res)
 	if why == "" {
 		return res
 	}
 	out := transition.PlanBlocked(g, rec, v, p, why)
 	out.Desired, out.Committed = res.Desired, res.Committed
-	if again := c.takeRights(ctx, judged, g, rec, v, out); again != "" {
+	if again := c.takeRights(ctx, judged, g, rec, v, p, out); again != "" {
 		out.Commit, out.Message = nil, why
 	}
 	return out
@@ -113,7 +113,7 @@ func (c *Controller) adopt(ctx context.Context, judged WriterHold, g transition.
 
 // takeRights takes every right res needs, or says why not. All are read before
 // the first one is taken: a group whose members cannot all go takes none.
-func (c *Controller) takeRights(ctx context.Context, judged WriterHold, g transition.Group, rec *transition.Record, v transition.View, res transition.Result) string {
+func (c *Controller) takeRights(ctx context.Context, judged WriterHold, g transition.Group, rec *transition.Record, v transition.View, p transition.Policy, res transition.Result) string {
 	needs := transition.RightNeeds(g, rec, v, res)
 	if len(needs) == 0 {
 		return ""
@@ -134,11 +134,16 @@ func (c *Controller) takeRights(ctx context.Context, judged WriterHold, g transi
 		if why := n.Refused(r.Regions); why != "" {
 			return why
 		}
+		// As in settle: the commit that used it may reach the database later than
+		// the reading that shows that it was not used.
+		if d := v.Now.Sub(r.Since); n.Returns(r.Regions) && d < p.RegionLoss {
+			return fmt.Sprintf("%s: %s answers again and is demoted in %s: %s was given the right to go on alone, and must show until then that it did not", n.Member.App, n.Region, (p.RegionLoss - d).Round(time.Second), r.Regions)
+		}
 	}
 	taken := map[string]string{}
 	for i, n := range needs {
 		key := n.Member.Key()
-		if held[i].Regions == n.Region || taken[key] == n.Region || held[i].Generation == 0 && !transition.Ruled(n.Member, v) {
+		if n.Has(held[i].Regions) || taken[key] == n.Region || held[i].Generation == 0 && !transition.Ruled(n.Member, v) {
 			continue
 		}
 		c.know(WriterHold{}, key, "") // read again if the answer does not come
@@ -162,7 +167,9 @@ func (c *Controller) settle(ctx context.Context, judged WriterHold, g transition
 	if c.Rights == nil {
 		return
 	}
-	still := !rec.InFlight() && !res.Record.InFlight() && res.Commit == nil
+	// A move that was called off before its first commit keeps its record open, and
+	// the group is converged all the same: nothing of it is on its way.
+	still := res.Commit == nil && (res.Outcome == transition.OutcomeConverged || !rec.InFlight() && !res.Record.InFlight())
 	for _, m := range g.Members {
 		key := m.Key()
 		writer, standby, ok := transition.Covered(m, v)

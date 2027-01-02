@@ -5,11 +5,11 @@
 #
 # On this pack the first-boot program is the one writer of an object of that
 # name, and only when the machine's kernel has no WireGuard module: it then
-# writes that the network plug-in does not encrypt between nodes, of which there
-# is one. On a kernel with the module nothing writes it and the encryption stays
-# as the chart has it, on (slot 01 reads the object as optional). Were it
-# listed here, Flux would take the object over and switch the encryption back on
-# for a machine that cannot do it.
+# writes that the network plug-in encrypts between nodes with IPsec, or not at
+# all when the kernel has neither. On a kernel with the module the encryption
+# stays as the chart has it (slot 01 reads the object as optional). Were it
+# listed here, Flux would take the object over and switch WireGuard on for a
+# machine that cannot do it.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

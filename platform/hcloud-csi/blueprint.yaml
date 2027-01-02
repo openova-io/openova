@@ -24,6 +24,8 @@ spec:
   configSchema:
     type: object
     properties:
+      hetznerToken:
+        type: string
       enabled:
         type: boolean
         default: false

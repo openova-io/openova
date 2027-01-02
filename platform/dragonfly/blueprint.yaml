@@ -23,6 +23,61 @@ spec:
   configSchema:
     type: object
     properties:
+      dragonfly:
+        type: object
+        properties:
+          manager:
+            type: object
+            properties:
+              replicas:
+                type: integer
+          scheduler:
+            type: object
+            properties:
+              replicas:
+                type: integer
+          seedClient:
+            type: object
+            properties:
+              replicas:
+                type: integer
+              persistence:
+                type: object
+                properties:
+                  storageClass:
+                    type:
+                    - 'null'
+                    - string
+              config:
+                type: object
+                properties:
+                  proxy:
+                    type: object
+                    properties:
+                      registryMirror:
+                        type: object
+                        properties:
+                          addr:
+                            type: string
+          client:
+            type: object
+            properties:
+              config:
+                type: object
+                properties:
+                  proxy:
+                    type: object
+                    properties:
+                      registryMirror:
+                        type: object
+                        properties:
+                          addr:
+                            type: string
+      functionTest:
+        type: object
+        properties:
+          timeoutSeconds:
+            type: integer
       upstreamRegistry:
         type: string
         default: "https://ghcr.io"

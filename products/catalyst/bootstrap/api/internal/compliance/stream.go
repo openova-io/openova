@@ -254,7 +254,8 @@ func (s *Stream) flush(cluster string) {
 // stream is route R19: text/event-stream of the regions of the request (CMP-150:
 // the posture routes sum them). It starts
 // with a comment line, flushed at once, then writes every frame of those
-// clusters and a ping comment every heartbeat.
+// clusters and a ping comment every heartbeat. The stream of an Organization
+// ends after Target.OrgLimit: who reads it is judged when it connects.
 func (d Deps) stream(w http.ResponseWriter, r *http.Request) {
 	t, ok := d.target(w, r)
 	if !ok {
@@ -280,9 +281,17 @@ func (d Deps) stream(w http.ResponseWriter, r *http.Request) {
 	org := OrganizationOf(r.Context())
 	ping := time.NewTicker(t.Heartbeat)
 	defer ping.Stop()
+	var limit <-chan time.Time // nil, so never ready, on the Sovereign's stream
+	if org != "" {
+		end := time.NewTimer(t.OrgLimit)
+		defer end.Stop()
+		limit = end.C
+	}
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-limit:
 			return
 		case <-ping.C:
 			if _, err := fmt.Fprintf(w, ": ping %d\n\n", time.Now().Unix()); err != nil {

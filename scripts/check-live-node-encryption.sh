@@ -56,6 +56,11 @@
 #        - a selector nobody can parse (parse failure is a violation)
 #   5. An empty fleet is a setup error, not a pass. A guard that reports clean
 #      on zero rows is the vacuity trap this repo has paid for before.
+#   6. A cluster that encrypts with IPsec (a given machine whose kernel has no
+#      WireGuard, docs/SECURITY.md §2.1) is judged by judge_ipsec instead:
+#      one region alone, no agent with a WireGuard key, and every agent with
+#      the same IPsec key number. Both ways at once is a violation. While a
+#      key is replaced, the numbers differ for some minutes: red until then.
 #
 # WHERE THE STATE IS READ (no command runs inside an agent pod)
 #
@@ -164,7 +169,8 @@ done
 #   labels_csv        k=v pairs, comma separated (valueless label ⇒ bare key)
 #   state             Enabled | OptedOut | anything else (⇒ violation)
 #   encrypt_node      the region's cilium-config encrypt-node value
-#   enable_wireguard  the region's cilium-config enable-wireguard value
+#   enable_wireguard  the region's cilium-config enable-wireguard value; `ipsec`
+#                     when enable-ipsec is on in its place, `true+ipsec` for both
 #   selector          effective --node-encryption-opt-out-labels for the region;
 #                     prefix "default:" when inherited (key absent from the
 #                     ConfigMap) rather than pinned in it
@@ -340,6 +346,53 @@ node_state() {
   esac
 }
 
+# ipsec_state <ciliumnode> <key> <wg_pub_key>: the same for a region with IPsec.
+ipsec_state() {
+  if [ "$1" != "found" ]; then echo "NO-CILIUMNODE"; return 0; fi
+  if [ -n "$3" ]; then echo "WIREGUARD-KEY"; return 0; fi
+  case "$2" in
+    [1-9]|1[0-5]) echo "IPSEC-KEY-$2" ;;
+    *)            echo "NO-IPSEC-KEY" ;;
+  esac
+}
+
+# judge: the snapshot on stdin goes to the evaluator of its way to encrypt.
+judge() {
+  local rows
+  rows="$(cat)"
+  if awk -F'\t' '!/^#/ && $7 == "ipsec" {found = 1} END {exit !found}' <<< "$rows"; then
+    judge_ipsec <<< "$rows"
+  else
+    evaluate <<< "$rows"
+  fi
+}
+
+# judge_ipsec: rule 6 above, for a snapshot with at least one row of IPsec.
+judge_ipsec() {
+  awk -F'\t' '
+    /^#/ || /^[[:space:]]*$/ {next}
+    NF != 8 {print "SNAPSHOT-ERROR: expected 8 tab-separated fields, got " NF; broken = 1; next}
+    {
+      printf "%-10s %-16s %-58s %s\n", $1, $2, $3, $5
+      agents++
+      if (!($1 in regions)) {regions[$1] = 1; nregions++}
+      if ($7 != "ipsec") bad[++n] = $1 ": enable-wireguard=" $7 " beside a region with IPsec"
+      if ($5 !~ /^IPSEC-KEY-([1-9]|1[0-5])$/) bad[++n] = $1 "/" $2 " on " $3 ": " $5 ", not the number of an IPsec key"
+      else if (!($5 in keys)) {keys[$5] = 1; nkeys++}
+    }
+    END {
+      if (broken) exit 2
+      if (nregions > 1) bad[++n] = "IPsec in an installation of " nregions " regions: their mesh works with WireGuard only"
+      if (nkeys > 1) bad[++n] = "the agents have " nkeys " different keys: a key is being replaced (read again in ten minutes), or an agent does not take it"
+      if (n) {
+        print "\n❌ NODE-ENCRYPTION DIVERGENCE (" n "):"
+        for (i = 1; i <= n; i++) print "   - " bad[i]
+        exit 1
+      }
+      print "\n✅ every one of " agents " agents encrypts the traffic between Pods with IPsec and the same key. The traffic of the nodes themselves is not encrypted by it (docs/SECURITY.md §2.1)."
+    }'
+}
+
 # ── Phase 0 — detector self-test (vacuity guard) ────────────────────────
 #
 # Runs before ANY live sweep. Both directions are proven: the golden fixture
@@ -360,7 +413,7 @@ self_test() {
 
   st_case() {
     local name="$1" want_rc="$2" snapshot="$3"
-    out="$(printf '%s\n' "$snapshot" | evaluate 2>&1)"; rc=$?
+    out="$(printf '%s\n' "$snapshot" | judge 2>&1)"; rc=$?
     if [ "$rc" -ne "$want_rc" ]; then
       echo "SELF-TEST FAIL: $name — exit $rc, expected $want_rc" >&2
       printf '%s\n' "$out" | sed 's/^/    /' >&2
@@ -418,6 +471,21 @@ self_test() {
   # SETUP-ERROR — a malformed snapshot must never read clean either.
   st_case "malformed snapshot row" 2 "region-a	cilium-x	node-x	labels	Enabled"
 
+  # A cluster with IPsec: one way, one key, one region.
+  local t=$'\t' ipsec
+  ipsec="region-a${t}cilium-1${t}node-1${t}node-role.kubernetes.io/control-plane=true${t}IPSEC-KEY-3${t}MISSING${t}ipsec${t}default:x
+region-a${t}cilium-2${t}node-2${t}kubernetes.io/os=linux${t}IPSEC-KEY-3${t}MISSING${t}ipsec${t}default:x"
+  st_case "IPsec: two agents with the same key" 0 "$ipsec"
+  st_case "IPsec: an agent with another key" 1 "${ipsec/%IPSEC-KEY-3${t}MISSING${t}ipsec${t}default:x/IPSEC-KEY-4${t}MISSING${t}ipsec${t}default:x}"
+  st_case "IPsec: an agent without a key" 1 "${ipsec/IPSEC-KEY-3/NO-IPSEC-KEY}"
+  st_case "IPsec: an agent with a key of WireGuard" 1 "${ipsec/IPSEC-KEY-3/WIREGUARD-KEY}"
+  st_case "IPsec: an agent that is not ready" 1 "${ipsec/IPSEC-KEY-3/AGENT-NOT-READY(not-ready/waiting)}"
+  st_case "IPsec: an agent whose region says WireGuard" 1 "${ipsec/ipsec${t}default:x/true${t}default:x}"
+  st_case "IPsec in two regions" 1 "${ipsec/region-a/region-b}"
+  st_case "IPsec in one region, WireGuard in the other" 1 "$ipsec"$'\n'"$(sed -n 2p <<< "$GOLDEN_SNAPSHOT")"
+  st_case "IPsec and WireGuard on at once" 1 "$(sed 's/\ttrue\tdefault/\ttrue+ipsec\tdefault/' <<< "$GOLDEN_SNAPSHOT")"
+  st_case "IPsec: malformed snapshot row" 2 "$ipsec"$'\nregion-a\tcilium-x'
+
   # The state the live sweep derives from a CiliumNode: node_state, as above.
   st_state() {
     local name="$1" want="$2" got
@@ -441,13 +509,28 @@ self_test() {
   st_state "no CiliumNode for the agent's node"  NO-CILIUMNODE    true  missing 255 "$pub"
   st_state "CiliumNode without a public key"     NO-WIREGUARD-KEY true  found   255 ""
   st_state "another key index"                   KEY-3            true  found   3   "$pub"
+  st_ipsec() {
+    local want="$1" got
+    shift
+    got="$(ipsec_state "$@")"
+    if [ "$got" = "$want" ]; then echo "  ok  [state $got] IPsec"; return 0; fi
+    echo "SELF-TEST FAIL: IPsec — state $got, expected $want" >&2
+    failures=$((failures + 1))
+  }
+  st_ipsec IPSEC-KEY-1   found   1   ""
+  st_ipsec IPSEC-KEY-15  found   15  ""
+  st_ipsec NO-IPSEC-KEY  found   ""  ""
+  st_ipsec NO-IPSEC-KEY  found   16  ""
+  st_ipsec NO-IPSEC-KEY  found   255 ""
+  st_ipsec WIREGUARD-KEY found   1   "$pub"
+  st_ipsec NO-CILIUMNODE missing 1   ""
 
   echo ""
   if [ "$failures" -ne 0 ]; then
     echo "❌ detector self-test FAILED ($failures case(s)) — refusing to report on a real fleet." >&2
     return 2
   fi
-  echo "✅ detector self-test passed (11 cases, both directions; 7 state cases)."
+  echo "✅ detector self-test passed (20 cases, both directions; 14 state cases)."
   return 0
 }
 
@@ -461,10 +544,10 @@ if [ -n "$FIXTURE" ]; then
   echo ""
   echo "── replaying snapshot: $FIXTURE ────────────────────────────────"
   if [ "$FIXTURE" = "-" ]; then
-    evaluate
+    judge
   else
     [ -r "$FIXTURE" ] || { echo "ERROR: cannot read fixture $FIXTURE" >&2; exit 2; }
-    evaluate < "$FIXTURE"
+    judge < "$FIXTURE"
   fi
   exit $?
 fi
@@ -536,6 +619,10 @@ snapshot_region() {
     selector="default:${EXPECTED_OPT_OUT_SELECTOR}"
   fi
 
+  if grep -q '"enable-ipsec": *"true"' <<< "$cm"; then
+    if [ "$enable_wg" = "true" ]; then enable_wg="true+ipsec"; else enable_wg="ipsec"; fi
+  fi
+
   local labels_json
   labels_json="$(printf '%s' "$nodes" | python3 -c '
 import json,sys
@@ -569,7 +656,11 @@ print(",".join("%s=%s" % (k,v) if v != "" else k
       local cn_name="" cn_key="" cn_pub="" cn_found="missing"
       IFS='|' read -r cn_name cn_key cn_pub <<< "$(awk -F'|' -v n="$node" '$1 == n {print; exit}' <<< "$cnodes")"
       [ -n "$cn_name" ] && cn_found="found"
-      state="$(node_state "$encrypt_node" "$cn_found" "$cn_key" "$cn_pub")"
+      if [ "$enable_wg" = "ipsec" ]; then
+        state="$(ipsec_state "$cn_found" "$cn_key" "$cn_pub")"
+      else
+        state="$(node_state "$encrypt_node" "$cn_found" "$cn_key" "$cn_pub")"
+      fi
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$region" "$pod" "$node" "${labels:-none}" "$state" \
@@ -608,5 +699,5 @@ fi
 
 echo ""
 echo "── verdict ─────────────────────────────────────────────────────"
-evaluate < "$SNAPSHOT_FILE"
+judge < "$SNAPSHOT_FILE"
 exit $?

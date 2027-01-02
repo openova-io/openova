@@ -35,6 +35,28 @@ spec:
         description: Mark the first class of catalystStorageClasses as the cluster's default. Slot 55f sets it true.
       catalystStorageClasses:
         type: array
+        items:
+          type: object
+          properties:
+            name:
+              type: string
+            reclaimPolicy:
+              type: string
+            volumeBindingMode:
+              type: string
+            allowVolumeExpansion:
+              type: boolean
+            parameters:
+              type: object
+              properties:
+                storage:
+                  type: string
+                volgroup:
+                  type: string
+                fsType:
+                  type: string
+                thinProvision:
+                  type: string
         default: []
         description: The StorageClasses the chart renders (name, reclaimPolicy, volumeBindingMode, allowVolumeExpansion, parameters). The first is named by the cloud profile (storage.defaultClass); its parameters are storage lvm, the volume group kube-data, ext4 and thinProvision "yes".
   placementSchema:

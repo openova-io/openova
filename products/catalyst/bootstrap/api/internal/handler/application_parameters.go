@@ -142,12 +142,8 @@ func defaultedParameters(blueprint, topology, sovereignFQDN, orgRef, orgConsoleH
 	// through either: the chart consumes one key, and neither door filled it.
 	//
 	// It must run AFTER the mode seed and OUTSIDE the len(out)==0 gate, and it
-	// must write into the SAME `topology` object: the application-controller
-	// merges Blueprint `manifests.values` with `spec.parameters` SHALLOWLY
-	// (mergeMaps, application_controller.go), so `spec.parameters.topology`
-	// REPLACES the Blueprint's whole topology object rather than merging into
-	// it. Mode and region therefore have to travel together or one of them is
-	// dropped on the way to HelmRelease.spec.values.
+	// must write into the SAME `topology` object, so that mode and region
+	// travel together.
 	if instances.IsPostgres(blueprint) {
 		stampPostgresPrimaryRegion(out)
 	}

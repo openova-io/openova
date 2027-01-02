@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -195,27 +194,4 @@ func parseKey(key string) (ssh.Signer, error) {
 		return nil, bad(fieldKey, "is not a private SSH key")
 	}
 	return signer, nil
-}
-
-// checkBackup asks for the object store outside the machine, whole. The store
-// inside the kit is no answer: it knows one key for every purpose, so the
-// backups, the database archives and the images would share it with whatever
-// else is stored there. Until it gives a key per purpose, limited to its own
-// buckets, an installation without a store of its owner is refused.
-func checkBackup(creds providers.ProviderCreds) error {
-	get := func(k string) string { return strings.TrimSpace(creds.Get(k)) }
-	endpoint := get(fieldEndpoint)
-	if endpoint == "" {
-		return bad(fieldEndpoint, "is missing: give the https address of an S3 object store outside this server, with its region, bucket and keys, because the backups, the database archives and the images of the installation are kept there")
-	}
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || u.Host == "" || endpoint != "https://"+u.Host {
-		return bad(fieldEndpoint, "is not an https address without a path")
-	}
-	for _, k := range []string{fieldRegion, fieldBucket, fieldAccessKey, fieldSecretKey} {
-		if get(k) == "" {
-			return bad(k, "is missing: the object store for the backups needs its region, bucket, access key and secret key")
-		}
-	}
-	return nil
 }
