@@ -621,6 +621,14 @@ that the installation uses at that moment: the engine's program
 `provider-identity own-key-inspect` asks the cloud, in the engine's own Pod, and
 gets the key through a pipe. Only the fields above are kept.
 
+For the first reading the gate sends no key, only the deployment's id. The engine's
+program `creation-key-inspect` finds the key in the Pod, where no file holds it
+(ADR-0080), compares it with the print that the creation left in the work folder,
+and asks the cloud only with the key that fits. A key that is gone, is another one
+or cannot be told is named in the summary, and there is no list. The engine keeps a
+key it was given only until the installation is ready, so this reading belongs into
+the flight.
+
 | Reading | Who takes it | With which key |
 |---|---|---|
 | The first one, before the cutover | `cloud-key-first`, in the flight, as soon as the installation has its clusters | The one it was created with, from the parent's engine |

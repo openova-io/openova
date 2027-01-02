@@ -127,7 +127,8 @@
 #        but the id of its installation, key ids, times and states: refused (exit 1), never printed. It may have any length.
 #   GATE_PARENT_KUBECONFIG=<f> gate-parent-job.sh cloud-key-first --id <deployment> --store <flight store> --run <flight run>
 #        The first reading of a new installation, before its cutover, as the fact cloud_key_list of the flight. The parent's
-#        engine still holds the key the installation was created with and asks the cloud with it. A list of this
+#        engine still holds the key the installation was created with, finds it by the deployment's id and asks the cloud
+#        with it; the key does not leave the engine's Pod, and another key than that one is not asked with. A list of this
 #        installation that the flight already holds stays. A cloud whose pack cannot read its own keys: said, exit 0.
 #        No reading after three tries: said, exit 1, and the flight goes on.
 #   gate-parent-job.sh cloud-key-run --out <folder> -- <command...>
@@ -1914,6 +1915,9 @@ cmd_cloud_key_list() {
 # states and times. The key is held in one variable of this shell that no other program inherits: never in a file, an
 # argument, an environment or a message. What kubectl, jq and that program print on an error is thrown away, for it can
 # repeat what they were given: a person reads the sentence of the exit code instead.
+# The first reading needs no key here at all: no file of the parent holds it (ADR-0080), so the engine's program
+# creation-key-inspect gets the id of the deployment, finds the key in the Pod and lets it ask only when it is the one of
+# the creation. The engine keeps a key it was given only until the installation is ready: the flight reads before that.
 KEY_CALL_SECONDS=60     # the bound of one call to the cloud
 KEY_RETRY_SECONDS=10    # the pause before a reading that failed is tried again, twice
 KEY_EVERY_SECONDS=1800  # a suite runs for hours, and its checks refuse a reading older than one
@@ -1951,7 +1955,7 @@ key_pack() {
 # standard input: one reading into KEY_READING. 3: the cloud's keys cannot be read; 1: no reading, and KEY_WHY says why.
 # FIRST is never asked with once its replacement is recorded: a call is a use, and its quiet time would start again.
 key_reading() {
-  local cred id at rc
+  local cred id
   KEY_READING=""
   cred="$(jq -ce --arg i "$KEY_ID_FIELD" --arg s "$KEY_SECRET_FIELD" '{($i): .[$i], ($s): .[$s]} | select(all(.[]; type == "string" and length > 0))' 2> /dev/null)" \
     || { KEY_WHY="the key in use could not be read"; return 1; }
@@ -1960,20 +1964,31 @@ key_reading() {
   if [ -n "$3" ] && [ "$id" = "$2" ]; then
     KEY_WHY="the key in use is still the first one although its replacement is recorded: the cloud is not asked with it, for that would be a use of it"; return 1
   fi
+  key_ask "$1" "$4" "$5" "$id" provider-identity own-key-inspect < <(printf '%s' "$cred" | jq -c '{credentials: .}' 2> /dev/null)
+}
+
+# key_ask CLOUD KUBECONFIG NAMESPACE ID PROGRAM ARGS...: the answer of the engine's PROGRAM, which gets standard input, as
+# a reading in KEY_READING; the exit codes of key_reading. ID asked; where it is empty the program says which key did.
+key_ask() {
+  local cloud="$1" cfg="$2" ns="$3" id="$4" at rc
+  shift 4
   at="$(date -u -d "@$(now)" +%Y-%m-%dT%H:%M:%SZ)" # before the call: a reading is never younger than it says
-  KEY_READING="$(printf '%s' "$cred" | jq -c '{credentials: .}' 2> /dev/null \
-    | timeout -k 5 "$KEY_CALL_SECONDS" kubectl --kubeconfig "$4" -n "$5" exec -i deploy/catalyst-api -- /usr/local/bin/provider-identity own-key-inspect --provider "$1" 2> /dev/null \
-    | jq -ce --arg at "$at" --arg id "$id" '{at: $at, signedWith: $id, keys: [.keys[] | {keyId, active}]} | select(any(.keys[]; .keyId == $id))' 2> /dev/null
-    p=("${PIPESTATUS[@]}"); [ "${p[2]}" = 0 ] || exit "${p[2]}"; [ "${p[3]}" = 0 ] || exit 90)"
+  KEY_READING="$(timeout -k 5 "$KEY_CALL_SECONDS" kubectl --kubeconfig "$cfg" -n "$ns" exec -i deploy/catalyst-api -- "/usr/local/bin/$1" "${@:2}" --provider "$cloud" 2> /dev/null \
+    | jq -ce --arg at "$at" --arg id "$id" '(if $id == "" then .signedWith else $id end) as $id | {at: $at, signedWith: $id, keys: [.keys[] | {keyId, active}]} | select(any(.keys[]; .keyId == $id))' 2> /dev/null
+    p=("${PIPESTATUS[@]}"); [ "${p[0]}" = 0 ] || exit "${p[0]}"; [ "${p[1]}" = 0 ] || exit 90)"
   rc=$?
   [ "$rc" != 0 ] || return 0
   KEY_READING=""
   case "$rc" in
-    4) KEY_WHY="the engine cannot read the keys of the cloud $1: they are not measured"; return 3 ;;
+    4) KEY_WHY="the engine cannot read the keys of the cloud $cloud: they are not measured"; return 3 ;;
     5) KEY_WHY="the key in use has not the right to read the keys of its user" ;;
     6) KEY_WHY="the cloud answered that a limit is reached" ;;
     7) KEY_WHY="the cloud does not know the user of the key in use" ;;
     8) KEY_WHY="the cloud refused the key in use" ;;
+    20) KEY_WHY="the engine holds the key of the creation no longer (it keeps one it was given until the installation is ready)" ;;
+    21) KEY_WHY="the key that the engine holds now is not the one of the creation: the cloud is not asked with it" ;;
+    22) KEY_WHY="the engine kept no print of the key of the creation, so none can be told to be it" ;;
+    23) KEY_WHY="the engine's secret store did not answer, and no other place has the key of the creation" ;;
     90) KEY_WHY="the answer is no list of keys that holds the key that asked" ;;
     124 | 137) KEY_WHY="no answer within $KEY_CALL_SECONDS seconds" ;;
     126 | 127) KEY_WHY="the engine is older than the program that reads the keys" ;;
@@ -2095,8 +2110,7 @@ key_parent() { # key_parent LIST: the first reading of the installation DEPLOYME
   cloud="$(key_read "$cfg" -n catalyst exec deploy/catalyst-api -- sh -c 'cat "${CATALYST_DEPLOYMENTS_DIR:-/var/lib/catalyst/deployments}/$1.json"' sh "$DEPLOYMENT" \
     | jq -er '.request | [.regions[0].provider, .provider] | map(select(. != null and . != "")) | first' 2> /dev/null)" || return 1
   key_pack "$cloud" || return
-  key_reading "$cloud" "" "" "$cfg" catalyst \
-    < <(key_read "$cfg" -n catalyst exec deploy/catalyst-api -- sh -c 'cat "${CATALYST_TOFU_WORKDIR:-/var/lib/catalyst/tofu}/$1/tofu.auto.tfvars.json"' sh "$DEPLOYMENT") || return
+  key_ask "$cloud" "$cfg" catalyst "" creation-key-inspect < <(printf '{"deploymentId":"%s"}\n' "$DEPLOYMENT") || return
   printf '%s' "$KEY_READING" | jq -c --arg d "$DEPLOYMENT" '{deploymentId: $d, firstKeyId: .signedWith, readings: []}' > "$1" 2> /dev/null && key_add "$1"
 }
 
@@ -2399,6 +2413,7 @@ case "$a" in
   *" exec deploy/catalyst-api -- sh -c "*CATALYST_DEPLOYMENTS_DIR*" sh 0123456789abcdef ") cat "$S/ckeys/record" ;;
   *" exec deploy/catalyst-api -- sh -c "*CATALYST_TOFU_WORKDIR*" sh 0123456789abcdef ") cat "$S/ckeys/tfvars" ;;
   *" exec -i deploy/catalyst-api -- /usr/local/bin/provider-identity own-key-inspect --provider "*) exec "$S/ckeys/cloud" "${!#}" ;;
+  *" exec -i deploy/catalyst-api -- /usr/local/bin/creation-key-inspect --provider "*) exec "$S/ckeys/finder" "${!#}" ;;
   *" get configmap self-sovereign-cutover-status "*releaseHold*) cat "$S/hold" 2>/dev/null ;;
   *" get configmap self-sovereign-cutover-status "*)
     [ ! -f "$S/clock" ] || echo $(( $(cat "$S/clock") + 60 )) > "$S/clock"
@@ -3880,13 +3895,29 @@ if [ -s "$k/mode" ]; then echo "provider-identity: $in"; echo "provider-identity
 jq -e --arg i "$id" --arg s "$half" '.halves[$i] == $s' "$k/live" > /dev/null || { echo "refused: $in" >&2; exit 8; }
 jq -c --arg s "$half" '{user: "u", keys: [.keys[] | . + {createdAt: "2025-11-20T00:00:00Z", lastUsedAt: "2025-11-20T00:00:00Z", note: $s}]}' "$k/live"
 STUB
-  chmod +x "$kd/cloud"
+  # The stand-in for creation-key-inspect, in the Pod of the engine: it gets the id of the deployment and nothing else, finds
+  # the key in kept (the engine's secret store), compares it with its print, and asks the cloud with it. Its exit codes are the real ones.
+  cat > "$kd/finder" <<'STUB'
+#!/usr/bin/env bash
+k="$STUB_DIR/ckeys"; in="$(cat)"; echo "$in" >> "$k/got"
+[ ! -e "$k/old-engine" ] || exit 127
+[ "$in" = '{"deploymentId":"0123456789abcdef"}' ] || { echo "not the id alone: $in" >> "$k/asked"; exit 1; }
+[ -s "$k/print" ] || exit 22
+[ ! -e "$k/sealed" ] || exit 23
+[ -s "$k/kept" ] || exit 20
+[ "$(sha256sum < "$k/kept")" = "$(cat "$k/print")" ] || { echo "another key: $(cat "$k/kept")" >&2; exit 21; }
+out="$("$k/cloud" "$1" < "$k/kept")"; rc=$?
+[ "$rc" = 0 ] || { echo "$out"; [ "$rc" -ge 4 ] && [ "$rc" -le 10 ] || rc=1; exit "$rc"; }
+jq -c --slurpfile p "$k/pack" --slurpfile c "$k/kept" '{signedWith: $c[0].credentials[$p[0].id], keys: [.keys[] | {keyId, active}]}' <<< "$out"
+STUB
+  chmod +x "$kd/cloud" "$kd/finder"
   local K1=AKIAFIRSTKEY0001 K2=AKIASECONDKEY002 KID=0123456789abcdef
   keys_reset() { # an installation on the cloud PC with its first key, which something else uses too, before its cutover
-    rm -rf "$kd/asked" "$kd/mode" "$kd/store" "$kd/run" "$kd/standing.json" "$kd/ran"; : > "$kd/asked"; : > "$kd/said"; : > "$kd/all"
+    rm -rf "$kd/got" "$kd/old-engine" "$kd/sealed" "$kd/asked" "$kd/mode" "$kd/store" "$kd/run" "$kd/standing.json" "$kd/ran"; : > "$kd/asked"; : > "$kd/said"; : > "$kd/all"
     mkdir -p "$kd/store" "$kd/run"; echo flight-1 > "$kd/store/.run"; echo 1763600400 > "$kd/now"; reset_stub
     jq -nc --arg a "$K1" --arg s "$HALF_1" '{halves: {($a): $s}, keys: [{keyId: $a, active: true}]}' > "$kd/live"
-    jq -nc --arg a "$K1" --arg s "$HALF_1" --arg i "$F1" --arg j "$F2" '{($i): $a, ($j): $s, region: "x", other_password: $s}' > "$kd/tfvars"
+    jq -nc --arg a "$K1" --arg s "$HALF_1" --arg i "$F1" --arg j "$F2" '{credentials: {($i): $a, ($j): $s}}' > "$kd/kept"; sha256sum < "$kd/kept" > "$kd/print"
+    echo '{"region": "x", "org_name": "y"}' > "$kd/tfvars" # as the engine writes it: no key of the cloud is in it (ADR-0080)
     echo '{"request": {"regions": [{"provider": "'"$PC"'"}]}}' > "$kd/record"
     echo '{"data": {"PROVIDER": "'"$PC"'"}}' > "$kd/variables"
     jq -nc --arg a "$K1" --arg s "$HALF_1" '{data: {"access-key": ($a | @base64), "secret-key": ($s | @base64), more: ($s | @base64)}}' > "$kd/secret"
@@ -3943,6 +3974,27 @@ STUB
   jq -se "$CLOUD_KEYS_SHAPE" "$kd/standing.json" > /dev/null && clean || u="$u secret"
   [ -z "$u" ]; ok $? "cloud keys: the program takes the three readings, before the cutover, after it and right before each suite; no person touches the list, and no secret half is in a list, a message or an argument$u"
 
+  # The key of the creation is found in the engine's Pod by the deployment's id; each way in which it is not found has its sentence.
+  u=''
+  keys_reset; firsted && [ "$(cat "$kd/got")" = "{\"deploymentId\":\"$KID\"}" ] && [ "$(calls_of CATALYST_TOFU_WORKDIR)" = 0 ] && [ "$(calls_of creation-key-inspect)" = 1 ] && [ "$(calls_of provider-identity)" = 0 ] || u="$u id-alone"
+  lost() { # lost NAME SENTENCE COMMAND...: no first reading, for this reason; the cloud is not asked, and it is not counted as a pass
+    local name="$1" why="$2"; keys_reset; "${@:3}"; firsted && u="$u [$name passes]"
+    grep -q -F "no first reading: $why" "$kd/said" && grep -q 'SOV-G20 and SOV-G21 cannot pass' "$kd/said" && [ ! -e "$kd/store/cloud_key_list" ] && [ ! -s "$kd/asked" ] && [ "$(wc -l < "$kd/got")" = 3 ] && clean || u="$u [$name]"
+  }
+  other_kept() { jq -c --arg i "$F1" --arg j "$F2" --arg a "$K2" --arg s "$HALF_2" '.credentials = {($i): $a, ($j): $s}' "$kd/kept" > "$kd/s" && mv "$kd/s" "$kd/kept"; }
+  lost nowhere 'the engine holds the key of the creation no longer' rm "$kd/kept"
+  lost another 'the key that the engine holds now is not the one of the creation' other_kept
+  lost no-print 'the engine kept no print of the key of the creation' rm "$kd/print"
+  lost sealed "the engine's secret store did not answer" touch "$kd/sealed"
+  lost older 'the engine is older than the program that reads the keys' touch "$kd/old-engine"
+  # an answer that names no key, a key of another user or a secret half as the one that asked makes no list
+  for kk in '{keys}' '.signedWith = "AKIASECONDKEY002"' ".signedWith = \"$HALF_1\" | .keys[0].keyId = \"$HALF_1\""; do
+    keys_reset; cp "$kd/finder" "$kd/finder.was"; printf '#!/usr/bin/env bash\n"$0.was" "$@" | jq -c %q\n' "$kk" > "$kd/finder"
+    firsted && u="$u [$kk]"; [ ! -e "$kd/store/cloud_key_list" ] && clean || u="$u [$kk list]"
+    mv "$kd/finder.was" "$kd/finder"
+  done
+  [ -z "$u" ]; ok $? "cloud keys: the first reading sends the engine the deployment's id and nothing else, no key leaves the Pod, and a key that is gone, is another one or cannot be told is named and makes no list$u"
+
   # Each way a reading can fail: the list stays as it was, the suite runs, and the sentence holds nothing of what was answered.
   u=''
   for kk in 1 2 4 5 6 7 8 10; do
@@ -3957,7 +4009,7 @@ STUB
   [ -z "$u" ]; ok $? "cloud keys: a reading that fails is tried three times and then said in a sentence of its own; the suite still runs on the list as it was, and nothing that the cloud's program printed is repeated$u"
   u=''
   keys_reset; firsted; cp "$kd/store/cloud_key_list" "$kd/list"; rm "$kd/store/cloud_key_list"; echo '{"request": {"provider": "'"$PN"'"}}' > "$kd/record"; echo '{"data": {"PROVIDER": "'"$PN"'"}}' > "$kd/variables"; : > "$kd/asked"; : > "$kd/said"; reset_stub
-  firsted && [ ! -e "$kd/store/cloud_key_list" ] && grep -q "the cloud $PN cannot read its own keys: they are not measured" "$kd/said" && [ "$(calls_of tofu)" = 0 ] || u="$u first"
+  firsted && [ ! -e "$kd/store/cloud_key_list" ] && grep -q "the cloud $PN cannot read its own keys: they are not measured" "$kd/said" && [ "$(calls_of tofu)" = 0 ] && [ "$(calls_of creation-key-inspect)" = 0 ] || u="$u first"
   : > "$kd/said"; suited "$kd/list" && cmp -s "$kd/run/cloud-keys.json" "$kd/list" && grep -q "the cloud $PN cannot read its own keys: they are not measured" "$kd/said" \
     && [ "$(calls_of 'secret cloud-credentials')" = 0 ] && [ ! -s "$kd/asked" ] || u="$u suite"
   [ -z "$u" ]; ok $? "cloud keys: a cloud whose pack cannot read its own keys is named as not measured, and its key is not even looked at$u"
