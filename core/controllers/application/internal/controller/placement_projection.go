@@ -70,7 +70,7 @@ const platformBootstrapOwnedHostRegion = "platform-bootstrap-owned-host"
 // (cluster). Mirrors the openova.io/{building-block,environment-type} label
 // vocabulary.
 var (
-	clusterNameProviders      = map[string]bool{"hw": true, "hz": true, "aws": true, "gcp": true, "azure": true, "given-server": true, "local": true}
+	clusterNameProviders      = map[string]bool{"hw": true, "hz": true, "aws": true, "gcp": true, "azure": true, "gs": true, "local": true}
 	clusterNameBuildingBlocks = map[string]bool{"rtz": true, "dmz": true, "mgt": true, "mgmt": true}
 	clusterNameEnvTypes       = map[string]bool{"prod": true, "stg": true, "staging": true, "dev": true, "uat": true}
 )
@@ -338,9 +338,6 @@ func normalizeRegion(s string) string {
 		return ""
 	}
 	parts := strings.Split(s, "-")
-	if rest, ok := strings.CutPrefix(s, "given-server-"); ok { // the one provider name with a dash of its own
-		parts = append([]string{"given-server"}, strings.Split(rest, "-")...)
-	}
 	if len(parts) < 4 {
 		return s
 	}

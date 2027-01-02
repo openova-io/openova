@@ -195,7 +195,7 @@ func declaredPlacementFromCR(cr *unstructured.Unstructured) declaredPlacement {
 // mirror the controller's sets (placement_projection.go); a token added there
 // belongs here too.
 var (
-	placementClusterNameProviders      = map[string]bool{"hw": true, "hz": true, "aws": true, "gcp": true, "azure": true, "given-server": true, "local": true}
+	placementClusterNameProviders      = map[string]bool{"hw": true, "hz": true, "aws": true, "gcp": true, "azure": true, "gs": true, "local": true}
 	placementClusterNameBuildingBlocks = map[string]bool{"rtz": true, "dmz": true, "mgt": true, "mgmt": true}
 	placementClusterNameEnvTypes       = map[string]bool{"prod": true, "stg": true, "staging": true, "dev": true, "uat": true}
 )
@@ -219,10 +219,10 @@ func normalizePlacementRegion(s string) string {
 		return ""
 	}
 	parts := strings.Split(s, "-")
-	if rest, ok := strings.CutPrefix(s, "given-server-"); ok { // the one provider name with a dash of its own
-		parts = append([]string{"given-server"}, strings.Split(rest, "-")...)
+	if len(parts) < 4 {
+		return s
 	}
-	if len(parts) < 4 || !placementClusterNameProviders[parts[0]] ||
+	if !placementClusterNameProviders[parts[0]] ||
 		!placementClusterNameBuildingBlocks[parts[len(parts)-2]] ||
 		!placementClusterNameEnvTypes[parts[len(parts)-1]] {
 		return s

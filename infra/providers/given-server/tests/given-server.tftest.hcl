@@ -232,7 +232,7 @@ run "the_snapshots_stay_on_the_machine_without_a_store_outside" {
   command = plan
 
   assert {
-    condition     = one([for f in yamldecode(nonsensitive(output.first_boot_document["region-a"])).write_files : yamldecode(f.content)["etcd-s3"] == false && yamldecode(f.content)["etcd-snapshot-schedule-cron"] == "0 */12 * * *" && yamldecode(f.content)["etcd-s3-folder"] == "etcd/given-server-region-a-rtz-prod" if f.path == "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml"])
+    condition     = one([for f in yamldecode(nonsensitive(output.first_boot_document["region-a"])).write_files : yamldecode(f.content)["etcd-s3"] == false && yamldecode(f.content)["etcd-snapshot-schedule-cron"] == "0 */12 * * *" && yamldecode(f.content)["etcd-s3-folder"] == "etcd/gs-region-a-rtz-prod" if f.path == "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml"])
     error_message = "Without a store outside the machine the snapshots of the cluster's state must be taken and stay on its disk."
   }
 }

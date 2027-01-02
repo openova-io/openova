@@ -562,7 +562,7 @@ func TestTheEngineTakesTheRequest(t *testing.T) {
 // TestRegistered: the API lists the pack.
 func TestRegistered(t *testing.T) {
 	p, err := providers.Get(Name)
-	if err != nil || p.Name() != Name || New().RegionLabel("home", "") != "given-server-home-rtz-prod" {
+	if err != nil || p.Name() != Name || New().RegionLabel("home", "") != "gs-home-rtz-prod" {
 		t.Fatalf("Get = %v, %v", p, err)
 	}
 	if profile := packProfile(t); profile.Metadata.Name != Name {

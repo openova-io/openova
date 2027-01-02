@@ -66,8 +66,8 @@
 #      table of section 2.3, none of another type, and PROVIDER-INTERFACE.md
 #      names the field; how a pack builds the tunnel's resources is not read.
 # The other half of gate check CLD-G03, `tofu test` in every module, needs
-# OpenTofu and runs in the workflow catalyst-build and in the workflow of each
-# pack, infra-<pack>-tofu.
+# OpenTofu and runs in the workflow catalyst-build, in the workflow of each
+# pack, infra-<pack>-tofu, and in infra-pack-tofu for a pack without one.
 #
 # Exit codes: 0 pass, 1 a rule failed (or, with --self-test, a rule could not
 # fail), 2 usage error. No cluster, no credential, no network beyond the Go

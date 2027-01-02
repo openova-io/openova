@@ -46,7 +46,7 @@ func storeInside(t *testing.T, names ...string) {
 				t.Fatal(err)
 			}
 		}
-		doc, err := os.ReadFile(filepath.Join(real, name, "profile.yaml"))
+		doc, err := os.ReadFile(filepath.Join(real, name, "profile.yaml")) //nolint:gosec // a pack of this repository
 		if err != nil {
 			t.Fatal(err)
 		}

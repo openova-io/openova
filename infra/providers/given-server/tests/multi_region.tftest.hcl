@@ -89,9 +89,9 @@ run "follower_harbor_shares_the_primarys_registry_store" {
   assert {
     condition = (
       jsondecode(one([for f in yamldecode(local.first_boot_document["region-a"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).sovereign_region_role == "primary"
-      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-a"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).region_canonical_label == "given-server-region-a-rtz-prod"
-      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-a"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).primary_region_canonical_label == "given-server-region-a-rtz-prod"
-      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-a"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).replica_region_canonical_label == "given-server-region-b-rtz-prod"
+      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-a"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).region_canonical_label == "gs-region-a-rtz-prod"
+      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-a"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).primary_region_canonical_label == "gs-region-a-rtz-prod"
+      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-a"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).replica_region_canonical_label == "gs-region-b-rtz-prod"
       && jsondecode(one([for f in yamldecode(local.first_boot_document["region-a"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).render_region_kustomization == true
     )
     error_message = "The primary region must receive the role primary and the labels from which the program renders the root multi-region-primary."
@@ -99,9 +99,9 @@ run "follower_harbor_shares_the_primarys_registry_store" {
   assert {
     condition = (
       jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).sovereign_region_role == "secondary"
-      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).region_canonical_label == "given-server-region-b-rtz-prod"
-      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).primary_region_canonical_label == "given-server-region-a-rtz-prod"
-      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).replica_region_canonical_label == "given-server-region-b-rtz-prod"
+      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).region_canonical_label == "gs-region-b-rtz-prod"
+      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).primary_region_canonical_label == "gs-region-a-rtz-prod"
+      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).replica_region_canonical_label == "gs-region-b-rtz-prod"
       && jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).render_region_kustomization == true
     )
     error_message = "The follower region must receive the role secondary and the labels from which the program renders the root multi-region-follower-secondary, which deletes infrastructure-providers: with any other role it runs the Workspaces and needs the provider packages that step 03 copies in the primary only."
@@ -142,7 +142,7 @@ run "follower_harbor_own_database_when_shared_pg_is_off" {
     condition = (
       jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).sovereign_region_role == "secondary"
       && jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).region_canonical_label != jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).primary_region_canonical_label
-      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).replica_region_canonical_label == "given-server-region-b-rtz-prod"
+      && jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).replica_region_canonical_label == "gs-region-b-rtz-prod"
       && jsondecode(one([for f in yamldecode(local.first_boot_document["region-b"]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).render_region_kustomization == true
     )
     error_message = "With enable_shared_pg false the follower must still receive the role secondary and the labels from which the program renders the root multi-region-follower-secondary, which deletes infrastructure-providers."

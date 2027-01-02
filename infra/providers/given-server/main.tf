@@ -32,7 +32,7 @@ locals {
   region_total    = max(var.region_count_total, length(var.regions), [for p in values(local.region_position) : p + 1]...)
 
   # The cluster region id: {provider}-{region}-{building block}-{environment}.
-  region_label = { for r in var.regions : r.code => "given-server-${r.code}-rtz-prod" }
+  region_label = { for r in var.regions : r.code => "gs-${r.code}-rtz-prod" }
 
   # The machine of each region, as its owner described it.
   public_ip           = { for c in local.region_keys : c => try(var.servers[c].address, "") }

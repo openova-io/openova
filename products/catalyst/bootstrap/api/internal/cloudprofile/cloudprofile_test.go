@@ -183,21 +183,27 @@ func TestLoadBothPacks(t *testing.T) {
 	if g.Lifecycle != "unproven" || g.RequiresInstallation || len(g.Regions) != 1 || g.Compute.Image != "" ||
 		g.Network.LoadBalancer.Mode != "external-hostport" || g.Bootstrap.UserDataLimitBytes != 0 ||
 		!g.Bootstrap.ControlPlaneNeedsNodeContent || g.Capabilities.MultiRegion || g.Capabilities.MultiCloudRegion ||
-		g.Storage.DefaultClass != "lvm-data" || g.Storage.Driver != "local.csi.openebs.io" || g.Credentials.Source != "user" {
+		!g.ObjectStorage.Inside || g.Storage.DefaultClass != "lvm-data" || g.Storage.Driver != "local.csi.openebs.io" || g.Credentials.Source != "user" {
 		t.Errorf("given-server profile: %+v", g)
 	}
-	// The store outside the machine is asked for, never offered.
+	// The store is inside: the one outside is offered, never asked for. No
+	// other pack says so.
 	store := 0
 	for _, f := range g.Credentials.Fields {
 		if strings.HasPrefix(f.Key, "object_storage_") {
 			store++
-			if !f.Required {
-				t.Errorf("given-server profile: %s is not required", f.Key)
+			if f.Required {
+				t.Errorf("given-server profile: %s is required", f.Key)
 			}
 		}
 	}
 	if store != 5 {
 		t.Errorf("given-server profile: %d fields of the object store, want 5", store)
+	}
+	for n, p := range profiles {
+		if p.Spec.ObjectStorage.Inside != (n == "given-server") {
+			t.Errorf("%s profile: objectStorage.inside is %v", n, p.Spec.ObjectStorage.Inside)
+		}
 	}
 	h := profiles["hetzner"].Spec
 	if h.Lifecycle != "unproven" || h.RequiresInstallation || len(h.Regions) == 0 || h.Compute.Image == "" ||
