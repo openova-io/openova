@@ -131,7 +131,7 @@ func takeWatch(ctx context.Context, ns string, d deps, pod string) (held string,
 // watched is one cloud of a run.
 type watched struct {
 	cloud, provider string
-	plan            func(ctx context.Context) ([]cloudwatch.Change, error)
+	plan            func(ctx context.Context) ([]seen, error)
 }
 
 // name is how the run names the cloud to an owner.
@@ -180,7 +180,7 @@ func (p *pivot) watchAll(ctx context.Context) ([]string, error) {
 			evidence = append(evidence, w.name()+": planned at "+prev.CheckedAt+" ("+string(prev.Result)+"), not due yet")
 			continue
 		}
-		rec := p.look(ctx, w, end).Next(prev, p.d.now())
+		rec := p.look(ctx, w, end, prev).Next(prev, p.d.now())
 		b, err := json.Marshal(rec)
 		if err != nil {
 			return evidence, err
@@ -227,7 +227,7 @@ func (p *pivot) watchedClouds() ([]watched, error) {
 	taken, takenErr := recordedGroups(p.status)
 	for _, g := range groups {
 		i := slices.IndexFunc(taken, func(t CloudGroup) bool { return t.Name == g.Name && t.Provider == g.Provider })
-		plan := func(context.Context) ([]cloudwatch.Change, error) {
+		plan := func(context.Context) ([]seen, error) {
 			if takenErr != nil {
 				return nil, takenErr
 			}
@@ -235,16 +235,17 @@ func (p *pivot) watchedClouds() ([]watched, error) {
 		}
 		if i >= 0 {
 			own := taken[i] // with its units
-			plan = func(ctx context.Context) ([]cloudwatch.Change, error) { return p.watchGroup(ctx, own) }
+			plan = func(ctx context.Context) ([]seen, error) { return p.watchGroup(ctx, own) }
 		}
 		out = append(out, watched{g.Name, g.Provider, plan})
 	}
 	return out, nil
 }
 
-// look plans one cloud. Everything that keeps the run from a whole answer makes
+// look plans one cloud and holds what it found against prev, the record before
+// it, nil when there is none of the same cloud. Everything that keeps the run from a whole answer makes
 // the cloud not known, with the reason, and leaves the other clouds alone.
-func (p *pivot) look(ctx context.Context, w watched, end time.Time) cloudwatch.Record {
+func (p *pivot) look(ctx context.Context, w watched, end time.Time, prev *cloudwatch.Record) cloudwatch.Record {
 	rec := cloudwatch.Record{Cloud: w.cloud, Provider: w.provider, Revision: p.kit.revision}
 	unknown := func(why string) cloudwatch.Record {
 		rec.Result, rec.Reason = cloudwatch.NotKnown, p.reason(why)
@@ -260,7 +261,7 @@ func (p *pivot) look(ctx context.Context, w watched, end time.Time) cloudwatch.R
 	if err := p.logIn(ctx); err != nil {
 		return unknown(err.Error())
 	}
-	changes, err := w.plan(ctx)
+	plans, err := w.plan(ctx)
 	if !p.treeReady {
 		// A fetch that failed half way leaves its folder; the next cloud fetches again.
 		_ = os.RemoveAll(filepath.Join(p.trees, "plan"))
@@ -274,13 +275,13 @@ func (p *pivot) look(ctx context.Context, w watched, end time.Time) cloudwatch.R
 		}
 		return unknown(err.Error())
 	}
-	if len(changes) == 0 {
-		rec.Result = cloudwatch.NoChange
-		return rec
+	if prev != nil && prev.Provider != w.provider {
+		prev = nil
 	}
-	rec.Result = cloudwatch.Difference
-	for _, c := range changes {
-		rec.Changes = append(rec.Changes, cloudwatch.Change{Address: p.red.cleanText(c.Address), Action: c.Action})
+	rec.Changes, rec.Begins, rec.WatchedSince = compare(plans, prev, cloudwatch.Stamp(p.d.now()))
+	rec.Result = cloudwatch.NoChange
+	if len(rec.Changes) > 0 {
+		rec.Result = cloudwatch.Difference
 	}
 	return rec
 }
@@ -299,7 +300,11 @@ func (p *pivot) reason(why string) string {
 func sentence(r cloudwatch.Record) string {
 	switch r.Result {
 	case cloudwatch.NoChange:
-		return "no difference from what the Sovereign declares; watched since " + r.WatchedSince
+		said := "no difference from what the Sovereign declares; watched since " + r.WatchedSince
+		if n := r.Stood(); n > 0 {
+			said += fmt.Sprintf("; %d resources stood changed at the cloud when the watch began, and the record names them", n)
+		}
+		return said
 	case cloudwatch.Difference:
 		said := fmt.Sprintf("%d resources differ from what the Sovereign declares", len(r.Changes)+r.More)
 		if r.WatchedSince == "" {

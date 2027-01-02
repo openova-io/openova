@@ -30,6 +30,8 @@ type watchWorld struct {
 	// waits lets a program wait until its time has ended.
 	waits  string
 	logins int
+	// exitsZero lets a plan with a show exit 0, as one that only lists drift.
+	exitsZero bool
 	// wrap puts its own programs around those of a run.
 	wrap func(deps) deps
 }
@@ -88,7 +90,19 @@ func (f watchTofu) run(ctx context.Context, dir string, env []string, in []byte,
 		<-ctx.Done()
 		return nil, nil, -1, ctx.Err()
 	}
-	next := func() ([]byte, []byte, int, error) { return tofuFake{f.w.world}.run(ctx, dir, env, in, args...) }
+	next := func() ([]byte, []byte, int, error) {
+		if args[0] == "providers" {
+			if f.w.hit("providers") {
+				return nil, []byte("Error: no schema, with " + ownKeyFix["secret_key"]), 1, nil
+			}
+			return []byte(schemaFix), nil, 0, nil
+		}
+		out, e, code, err := tofuFake{f.w.world}.run(ctx, dir, env, in, args...)
+		if f.w.exitsZero && args[0] == "plan" && code == 2 {
+			code = 0
+		}
+		return out, e, code, err
+	}
 	if f.w.tofu != nil {
 		return f.w.tofu(next, dir, args)
 	}
@@ -180,7 +194,7 @@ func (w *watchWorld) secondDiffers(show string) {
 	w.shows = map[string]string{awsKeyName: show}
 }
 func (w *watchWorld) nothingDiffers() {
-	w.planExit, w.shows = 0, nil
+	w.planExit, w.shows, w.exitsZero = 0, nil, false
 }
 
 // Every cloud is planned on its own state, in its own pack, with its own key,
@@ -225,25 +239,6 @@ func TestAWatchNamesAChangeByHandOnEitherCloud(t *testing.T) {
 	r := w.want("r1", cloudwatch.NoChange, "")
 	if r.LastDifference == nil || r.LastDifference.Changes[0].Address != "aws_vpc.this" {
 		t.Error("a change that was made and taken back is no longer named")
-	}
-}
-
-// A resource changed at the cloud that only an output shows is a difference of
-// that cloud and begins no watch; the output alone is none.
-func TestAWatchNamesAResourceThatOnlyAnOutputShows(t *testing.T) {
-	output := `"output_changes":{"x":{"actions":["update"]}}}`
-	w := watchedWorld(t, twoClouds(t))
-	w.secondDiffers(`{"errored":false,"resource_drift":[{"address":"aws_vpc.this","change":{"actions":["update"]}}],` + output)
-	_, err := w.watch()
-	must(t, err)
-	if r := w.want("r1", cloudwatch.Difference, "aws_vpc.this "+keptDrift); r.WatchedSince != "" {
-		t.Error("the watch began with a difference")
-	}
-	w.secondDiffers(`{"errored":false,` + output)
-	_, err = w.watch()
-	must(t, err)
-	if r := w.want("r1", cloudwatch.NoChange, ""); r.WatchedSince == "" {
-		t.Error("an output alone kept the watch from beginning")
 	}
 }
 
@@ -619,19 +614,15 @@ func TestChangesOf(t *testing.T) {
 		show string
 		want string
 	}{
-		"in place":        {2, showOf("update", "b.b", "a.a"), "a.a changed in place, b.b changed in place"},
-		"created":         {2, showOf("create", "a.a"), "a.a created"},
-		"removed":         {2, showOf("delete", "a.a"), "a.a removed"},
-		"replaced":        {2, showOf("create,delete", "a.a"), "a.a replaced"},
-		"forgotten":       {2, showOf("forget", "a.a"), "a.a left out of the state"},
-		"only read":       {0, showOf("read", "data.a.a"), ""},
-		"the former salt": {2, salt, ""},
-		"an output":       {2, `{"errored":false,"output_changes":{"x":{"actions":["update"]}}}`, ""},
-		"drift and an output": {2, `{"errored":false,"resource_drift":[{"address":"a.a","change":{"actions":["update"]}}],"output_changes":{"x":{"actions":["update"]}}}`,
-			"a.a " + keptDrift},
-		"drift beside a change": {2, `{"errored":false,"resource_drift":[{"address":"a.a","change":{"actions":["update"]}},{"address":"b.b","change":{"actions":["delete"]}}],` +
-			`"resource_changes":[{"address":"a.a","change":{"actions":["update"]}}]}`, "a.a changed in place, b.b " + keptDrift},
-		"drift an apply has nothing to do for": {0, `{"errored":false,"resource_drift":[{"address":"a.a","change":{"actions":["update"]}}]}`, ""},
+		"in place":            {2, showOf("update", "b.b", "a.a"), "a.a changed in place, b.b changed in place"},
+		"created":             {2, showOf("create", "a.a"), "a.a created"},
+		"removed":             {2, showOf("delete", "a.a"), "a.a removed"},
+		"replaced":            {2, showOf("create,delete", "a.a"), "a.a replaced"},
+		"forgotten":           {2, showOf("forget", "a.a"), "a.a left out of the state"},
+		"only read":           {0, showOf("read", "data.a.a"), ""},
+		"the former salt":     {2, salt, ""},
+		"an output":           {2, `{"errored":false,"output_changes":{"x":{"actions":["update"]}}}`, ""},
+		"drift and an output": {2, `{"errored":false,"resource_drift":[{"address":"a.a","change":{"actions":["update"]}}],"output_changes":{"x":{"actions":["update"]}}}`, ""},
 		"a renamed address listed as drift": {2, `{"errored":false,"resource_drift":[{"address":"a.b","previous_address":"a.a","change":{"actions":["no-op"]}}],` +
 			`"resource_changes":[{"address":"a.b","previous_address":"a.a","change":{"actions":["no-op"]}}]}`, ""},
 		"a renamed address": {2, `{"errored":false,"resource_changes":[{"address":"a.b","previous_address":"a.a","change":{"actions":["no-op"]}}]}`, ""},
@@ -648,9 +639,6 @@ func TestChangesOf(t *testing.T) {
 	}
 	if _, err := changesOf(1, []byte(`{"errored":false}`)); err == nil {
 		t.Error("a plan that exited 1 has an answer")
-	}
-	if _, err := changesOf(2, []byte(`{"errored":false,"resource_drift":[{"change":{"actions":["update"]}}],"output_changes":{"x":{"actions":["update"]}}}`)); err == nil {
-		t.Error("a resource that drifted without a name has an answer")
 	}
 }
 

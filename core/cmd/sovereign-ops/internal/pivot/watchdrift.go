@@ -1,0 +1,391 @@
+package pivot
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+
+	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/controllers/pkg/cloudwatch"
+)
+
+// A plan also lists every resource that stands otherwise at the cloud than the
+// state says, its drift, and mostly exits 0 with it: an apply would leave a
+// firewall rule somebody added, because the module declares nothing against it.
+// A cloud nobody touched can list drift too, for instance a firewall whose state
+// was written before its separate rules were made. So drift is held against the
+// drift the watch began with, and only what is new or other is a difference.
+
+const (
+	// leftAsIs is what an apply would do to a resource that changed at the cloud
+	// while the module declares nothing against the change.
+	leftAsIs = "left as it now is"
+	// atTheCloud comes before the names of the attributes that changed.
+	atTheCloud = ", changed at the cloud since the last apply: "
+	// goneAtCloud is said of a resource that is no longer there.
+	goneAtCloud = ", it is gone at the cloud"
+	// goneMark is the attribute name of a resource that is gone.
+	goneMark = "(gone)"
+)
+
+// drifted is one resource a plan lists as changed at the cloud.
+type drifted struct {
+	kind, address string
+	kept          string // the address the state has for it, which a release may rename
+	before, after map[string]interface{}
+}
+
+// seen is what one plan of one state of a cloud found.
+type seen struct {
+	unit     string // the bootstrap unit, empty for the base
+	state    string // stands for the state the plan was made on
+	declared []cloudwatch.Change
+	drift    []fingerprint
+}
+
+// fingerprint is the drift of one resource: for each attribute that stands
+// otherwise a print of its value at the cloud.
+type fingerprint struct {
+	address, kept string
+	prints        map[string]string
+}
+
+// against are the differences of a plan to the begin b of the watch of its
+// state, nil when it has not begun: what the module declares otherwise, and
+// drift that did not stand at the begin.
+func (s seen) against(b *cloudwatch.Begin) []cloudwatch.Change {
+	at := ""
+	if s.unit != "" {
+		at = s.unit + ": "
+	}
+	var out []cloudwatch.Change
+	for _, c := range s.declared {
+		out = append(out, cloudwatch.Change{Address: at + c.Address, Action: c.Action})
+	}
+	for _, d := range s.drift {
+		var names []string
+		for name, print := range d.prints {
+			if b == nil || b.Stood[d.kept][name] != print {
+				names = append(names, name)
+			}
+		}
+		if len(names) == 0 {
+			continue
+		}
+		sort.Strings(names)
+		does, said := leftAsIs, atTheCloud+strings.Join(names, ", ")
+		if names[0] == goneMark {
+			does, said = actionWords["forget"], goneAtCloud
+		}
+		if i := slices.IndexFunc(out, func(c cloudwatch.Change) bool { return c.Address == at+d.address }); i >= 0 {
+			out[i].Action += said
+			continue
+		}
+		out = append(out, cloudwatch.Change{Address: at + d.address, Action: does + said})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Address < out[j].Address })
+	return out
+}
+
+// begin is the begin of a watch with the plan s.
+func (s seen) begin(now string) cloudwatch.Begin {
+	b := cloudwatch.Begin{Unit: s.unit, State: s.state, Since: now}
+	for _, d := range s.drift {
+		if b.Stood == nil {
+			b.Stood = map[string]map[string]string{}
+		}
+		b.Stood[d.kept] = d.prints
+	}
+	return b
+}
+
+// compare holds the plans of a cloud against the record before it. Each state
+// has its own begin, for an apply writes one state alone. The watch of a state
+// begins with the first plan that would change nothing declared; after an apply
+// the state is another one and its watch begins again. since is when the watch
+// of the whole cloud began: empty while one of its states has no begin.
+func compare(plans []seen, prev *cloudwatch.Record, now string) (changes []cloudwatch.Change, begins []cloudwatch.Begin, since string) {
+	all := true
+	for _, s := range plans {
+		var b *cloudwatch.Begin
+		if prev != nil {
+			if i := slices.IndexFunc(prev.Begins, func(b cloudwatch.Begin) bool { return b.Unit == s.unit && b.State == s.state }); i >= 0 {
+				b = &prev.Begins[i]
+			}
+		}
+		if b == nil && len(s.declared) == 0 {
+			n := s.begin(now)
+			b = &n
+		}
+		changes = append(changes, s.against(b)...)
+		if b == nil {
+			all = false
+			continue
+		}
+		begins = append(begins, *b)
+		since = max(since, b.Since) // RFC 3339 in UTC sorts by time
+	}
+	if !all {
+		since = ""
+	}
+	return changes, begins, since
+}
+
+// watchRules are what a pack says of the attributes of its resources, because a
+// provider's schema cannot tell it (infra/providers/_contract/pack.schema.json).
+type watchRules struct {
+	// AlsoCompared are attributes that no module can set and a hand at the cloud
+	// can change, such as the state of a machine.
+	AlsoCompared map[string][]string `json:"alsoCompared"`
+	// MovesByItself are attributes that a module could set and that the running
+	// platform changes by itself, such as the volumes attached to a node.
+	MovesByItself map[string][]string `json:"movesByItself"`
+}
+
+func packRules(pack string) (watchRules, error) {
+	raw, err := os.ReadFile(filepath.Join(pack, "pack.yaml")) // #nosec G304 -- the pack's file in the run's folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return watchRules{}, nil
+	}
+	if err != nil {
+		return watchRules{}, fmt.Errorf("read the pack.yaml of the pack: %w", err)
+	}
+	var doc struct {
+		Spec struct {
+			Watch watchRules `json:"watch"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return watchRules{}, fmt.Errorf("the pack.yaml of the pack: %w", err)
+	}
+	return doc.Spec.Watch, nil
+}
+
+// block is the part of a provider's schema that says which attributes a module
+// can set. One only the cloud sets, such as a time, a status or a counter, moves
+// by itself and would raise the alert for ever.
+type block struct {
+	Attributes map[string]struct {
+		Optional bool `json:"optional"`
+		Required bool `json:"required"`
+	} `json:"attributes"`
+	Blocks map[string]struct {
+		Block block `json:"block"`
+	} `json:"block_types"`
+}
+
+// parseSchemas are the resource types of every provider of a module.
+func parseSchemas(raw []byte) (map[string]block, error) {
+	var doc struct {
+		Providers map[string]struct {
+			Resources map[string]struct {
+				Block block `json:"block"`
+			} `json:"resource_schemas"`
+		} `json:"provider_schemas"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, errors.New("tofu providers schema -json answered no schema")
+	}
+	out := map[string]block{}
+	for _, p := range doc.Providers {
+		for kind, r := range p.Resources {
+			out[kind] = r.Block
+		}
+	}
+	return out, nil
+}
+
+// settable is v, a value of the block b, without what no module can set.
+func settable(v interface{}, b block) interface{} {
+	switch v := v.(type) {
+	case []interface{}:
+		out := make([]interface{}, len(v))
+		for i, e := range v {
+			out[i] = settable(e, b)
+		}
+		return out
+	case map[string]interface{}:
+		out := map[string]interface{}{}
+		for name, e := range v {
+			if a := b.Attributes[name]; a.Optional || a.Required {
+				out[name] = e
+			} else if in, ok := b.Blocks[name]; ok {
+				out[name] = settable(e, in.Block)
+			}
+		}
+		return out
+	}
+	return v
+}
+
+// plain is v in a form that is the same for the same things at the cloud: a
+// cloud answers a list in any order, and providers write an empty value as null,
+// as "" or as an empty list. So another order alone is not seen.
+func plain(v interface{}) interface{} {
+	switch v := v.(type) {
+	case string:
+		if v == "" {
+			return nil
+		}
+	case []interface{}:
+		if len(v) == 0 {
+			return nil
+		}
+		texts := make([]string, len(v))
+		for i, e := range v {
+			texts[i] = textOf(plain(e))
+		}
+		sort.Strings(texts)
+		return texts
+	case map[string]interface{}:
+		out := map[string]interface{}{}
+		for k, e := range v {
+			if p := plain(e); p != nil {
+				out[k] = p
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
+	return v
+}
+
+// textOf is v as JSON, with the keys of every object in order.
+func textOf(v interface{}) string {
+	b, _ := json.Marshal(v) // v came out of JSON
+	return string(b)
+}
+
+// fingerprints are the prints of the attributes of ds that count. A print is
+// made with key, which nobody has who cannot read the state: of a plain hash a
+// reader of the record could find a short value by trying.
+func fingerprints(ds []drifted, kinds map[string]block, rules watchRules, key []byte) ([]fingerprint, error) {
+	var out []fingerprint
+	for _, d := range ds {
+		f := fingerprint{address: d.address, kept: d.kept, prints: map[string]string{}}
+		if d.after == nil {
+			f.prints[goneMark] = printOf(key, f.kept, goneMark, "")
+			out = append(out, f)
+			continue
+		}
+		kind, ok := kinds[d.kind]
+		if !ok {
+			return nil, fmt.Errorf("%s changed at the cloud and no provider of the module has the resource type %q", d.address, d.kind)
+		}
+		was, _ := settable(d.before, kind).(map[string]interface{})
+		is, _ := settable(d.after, kind).(map[string]interface{})
+		for _, name := range rules.AlsoCompared[d.kind] {
+			was[name], is[name] = d.before[name], d.after[name]
+		}
+		for _, name := range rules.MovesByItself[d.kind] {
+			delete(was, name)
+			delete(is, name)
+		}
+		for name := range is {
+			if now := textOf(plain(is[name])); now != textOf(plain(was[name])) {
+				f.prints[name] = printOf(key, f.kept, name, now)
+			}
+		}
+		if len(f.prints) > 0 {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+func printOf(key []byte, parts ...string) string {
+	h := hmac.New(sha256.New, key)
+	for _, p := range parts {
+		_, _ = h.Write([]byte(strconv.Quote(p)))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// watchKey is the key of the prints made on s: a hash of all it holds. The sum
+// of a state stands in a ConfigMap and would be no key.
+func (s *tfstate) watchKey() ([]byte, error) {
+	lines, err := s.content()
+	if err != nil {
+		return nil, err
+	}
+	k := sha256.Sum256([]byte("cloud-watch\n" + s.Lineage + "\n" + strconv.FormatUint(s.Serial, 10) + "\n" + strings.Join(lines, "\n")))
+	return k[:], nil
+}
+
+// driftOf reads the drift a plan lists. Numbers stay as the plan writes them.
+func driftOf(show []byte) ([]drifted, error) {
+	var plan struct {
+		Drift []struct {
+			Address  string `json:"address"`
+			Previous string `json:"previous_address"`
+			Kind     string `json:"type"`
+			Change   struct {
+				Actions []string               `json:"actions"`
+				Before  map[string]interface{} `json:"before"`
+				After   map[string]interface{} `json:"after"`
+			} `json:"change"`
+		} `json:"resource_drift"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(show))
+	dec.UseNumber()
+	if err := dec.Decode(&plan); err != nil {
+		return nil, errors.New("the drift of the plan cannot be read") // err may quote the plan
+	}
+	var out []drifted
+	for _, c := range plan.Drift {
+		if a := strings.Join(c.Change.Actions, ","); a == "no-op" || a == "read" {
+			continue // one renamed is listed here too
+		}
+		if c.Address == "" {
+			return nil, errors.New("the plan finds a resource changed at the cloud and does not name it")
+		}
+		d := drifted{kind: c.Kind, address: c.Address, kept: c.Previous, before: c.Change.Before, after: c.Change.After}
+		if d.kept == "" {
+			d.kept = d.address
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// watchDrift is the drift the plan show lists, as prints made with key. dir is
+// the folder the plan was made in and pack the one that holds its pack.yaml.
+func (p *pivot) watchDrift(ctx context.Context, pack, dir string, show, key []byte) ([]fingerprint, error) {
+	ds, err := driftOf(show)
+	if err != nil || len(ds) == 0 {
+		return nil, err
+	}
+	rules, err := packRules(pack)
+	if err != nil {
+		return nil, err
+	}
+	raw, _, err := p.tofuRun(ctx, dir, []int{0}, "providers", "schema", "-json")
+	if err != nil {
+		return nil, err
+	}
+	kinds, err := parseSchemas(raw)
+	if err != nil {
+		return nil, err
+	}
+	// The key of an instance may be any word, so an address is cleaned as every
+	// text that leaves the run.
+	for i := range ds {
+		ds[i].address, ds[i].kept = p.red.cleanText(ds[i].address), p.red.cleanText(ds[i].kept)
+	}
+	return fingerprints(ds, kinds, rules, key)
+}

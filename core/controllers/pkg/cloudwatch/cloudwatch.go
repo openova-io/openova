@@ -56,6 +56,21 @@ type Change struct {
 	Action  string `json:"action"`
 }
 
+// Begin is how one state of a cloud stood when its watch began: the base of the
+// cloud, or one of its bootstrap units. Whatever a plan lists as changed at the
+// cloud later is held against it, so that only what came after is a difference.
+type Begin struct {
+	Unit string `json:"unit,omitempty"`
+	// State stands for the state of the plan. An apply writes another one, and
+	// the watch begins again.
+	State string `json:"state"`
+	Since string `json:"since"`
+	// Stood are the resources that already stood otherwise at the cloud than in
+	// the state: for each address the names of the attributes, each with a print
+	// of its value. The print cannot be turned back without the state.
+	Stood map[string]map[string]string `json:"stood,omitempty"`
+}
+
 // Finding is a difference with the time it was last seen.
 type Finding struct {
 	At      string   `json:"at"`
@@ -69,10 +84,12 @@ type Record struct {
 	Provider  string `json:"provider"`
 	Result    Result `json:"result"`
 	CheckedAt string `json:"checkedAt"`
-	// WatchedSince is the time of the first plan without a change. It is empty
-	// while the watch has not begun: a difference is then one the watch found
-	// at its start, not one that came after it.
-	WatchedSince string `json:"watchedSince,omitempty"`
+	// WatchedSince is when the watch of the whole cloud began: with the first plan
+	// that would change nothing declared, and again with the first one after an
+	// apply. It is empty while the watch has not begun: a difference is then one
+	// the watch found at its start, not one that came after it.
+	WatchedSince string  `json:"watchedSince,omitempty"`
+	Begins       []Begin `json:"begins,omitempty"`
 	// Revision is the revision of the platform the cloud was planned with. A
 	// release that changes the module of a cloud shows as a difference too.
 	Revision string   `json:"revision,omitempty"`
@@ -88,22 +105,21 @@ type Record struct {
 }
 
 // Next is the record that follows prev, the one before at the same cloud: it
-// carries the begin of the watch and the last difference on. now is the time of
-// the plan. A record of another provider is one of another cloud.
+// carries the last difference on, and the begin of the watch when this run has
+// no plan to hold against it. now is the time of the plan. A record of another
+// provider is one of another cloud.
 func (r Record) Next(prev *Record, now time.Time) Record {
 	r.CheckedAt = Stamp(now)
 	if prev != nil && prev.Provider == r.Provider {
-		r.WatchedSince, r.LastDifference = prev.WatchedSince, prev.LastDifference
+		r.LastDifference = prev.LastDifference
+		if r.Result == NotKnown {
+			r.WatchedSince, r.Begins = prev.WatchedSince, prev.Begins
+		}
 	}
 	if len(r.Changes) > MaxChanges {
 		r.Changes, r.More = r.Changes[:MaxChanges], r.More+len(r.Changes)-MaxChanges
 	}
-	switch r.Result {
-	case NoChange:
-		if r.WatchedSince == "" {
-			r.WatchedSince = r.CheckedAt
-		}
-	case Difference:
+	if r.Result == Difference {
 		r.LastDifference = &Finding{At: r.CheckedAt, Changes: r.Changes, More: r.More}
 	}
 	return r
@@ -124,8 +140,17 @@ func (r Record) Left(now time.Time) Record {
 	} else {
 		r.Reason += "; its last plan was made at " + r.CheckedAt + " (" + string(r.Result) + ")"
 	}
-	r.Result, r.Changes, r.More, r.WatchedSince = NotKnown, nil, 0, ""
+	r.Result, r.Changes, r.More, r.WatchedSince, r.Begins = NotKnown, nil, 0, "", nil
 	return r
+}
+
+// Stood is how many resources stood changed at the cloud when the watch began.
+func (r Record) Stood() int {
+	n := 0
+	for _, b := range r.Begins {
+		n += len(b.Stood)
+	}
+	return n
 }
 
 // Stamp is a time as the record holds it.

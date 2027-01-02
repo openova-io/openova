@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -29,21 +28,14 @@ var actionWords = map[string]string{
 	"forget":        "left out of the state",
 }
 
-// keptDrift is what an apply would do to a resource that changed at the cloud
-// while the module declares nothing against the change.
-const keptDrift = "left as it now is, changed at the cloud since the last apply"
-
 // changesOf reads a plan for the watch: exit is the code of tofu plan
 // -detailed-exitcode and show the output of tofu show -json of its plan file.
 // It names every resource an apply would touch, one changed in place included:
 // a tag somebody changed by hand is one. classify counts those and lets them
 // pass, because the take-over may change a resource in place.
 //
-// A plan that exits 2 also names each resource that changed at the cloud since
-// the last apply, whatever else explains the exit code: an output that shows a
-// value the module does not set may be the only other trace of such a change. A
-// plan that exits 0 found nothing to do, and a value that only the cloud sets,
-// such as a time or a status, is then no difference.
+// What changed at the cloud and leaves an apply nothing to do is not among them:
+// that is the plan's drift, and a plan that exits 0 can list it too (watchDrift).
 //
 // The answer is an error unless the plan explains its own exit code. So a plan
 // that says "something changes" and does not say what is never read as no change.
@@ -61,12 +53,6 @@ func changesOf(exit int, show []byte) ([]cloudwatch.Change, error) {
 				Actions []string `json:"actions"`
 			} `json:"change"`
 		} `json:"resource_changes"`
-		Drift []struct {
-			Address string `json:"address"`
-			Change  struct {
-				Actions []string `json:"actions"`
-			} `json:"change"`
-		} `json:"resource_drift"`
 		Outputs map[string]struct {
 			Actions []string `json:"actions"`
 		} `json:"output_changes"`
@@ -99,16 +85,6 @@ func changesOf(exit int, show []byte) ([]cloudwatch.Change, error) {
 			explained = true
 		}
 	}
-	for _, c := range plan.Drift {
-		a := strings.Join(c.Change.Actions, ",")
-		if exit != 2 || a == "no-op" || a == "read" || slices.ContainsFunc(out, func(o cloudwatch.Change) bool { return o.Address == c.Address }) {
-			continue // one renamed is listed here too, and one an apply changes is named above
-		}
-		if c.Address == "" {
-			return nil, errors.New("the plan finds a resource changed at the cloud and does not name it")
-		}
-		out = append(out, cloudwatch.Change{Address: c.Address, Action: keptDrift})
-	}
 	switch {
 	case exit == 0 && len(out) > 0:
 		return nil, errors.New("tofu plan found no change and its plan holds one")
@@ -121,8 +97,9 @@ func changesOf(exit int, show []byte) ([]cloudwatch.Change, error) {
 
 // watchPlan plans the module in dir on the state t with the variables vars and
 // applies nothing. It reads the state before and after the plan: one that
-// another program wrote in between makes the plan one of neither state.
-func (p *pivot) watchPlan(ctx context.Context, dir string, t target, vars []byte) ([]cloudwatch.Change, error) {
+// another program wrote in between makes the plan one of neither state. pack is
+// the folder of the pack the module belongs to.
+func (p *pivot) watchPlan(ctx context.Context, pack, dir string, t target, vars []byte) (*seen, error) {
 	before, err := p.pull(ctx, t)
 	if err != nil {
 		return nil, err
@@ -147,8 +124,19 @@ func (p *pivot) watchPlan(ctx context.Context, dir string, t target, vars []byte
 	if err != nil {
 		return nil, err
 	}
-	changes, err := changesOf(code, show)
+	s := &seen{}
+	if s.declared, err = changesOf(code, show); err != nil {
+		return nil, err
+	}
+	for i := range s.declared {
+		s.declared[i].Address = p.red.cleanText(s.declared[i].Address)
+	}
+	key, err := before.watchKey()
 	if err != nil {
+		return nil, err
+	}
+	s.state = printOf(key, "state")
+	if s.drift, err = p.watchDrift(ctx, pack, dir, show, key); err != nil {
 		return nil, err
 	}
 	after, err := p.pull(ctx, t)
@@ -165,13 +153,13 @@ func (p *pivot) watchPlan(ctx context.Context, dir string, t target, vars []byte
 	if is != was {
 		return nil, fmt.Errorf("the state at %s was changed while it was planned; the next run plans it again", t.key)
 	}
-	return changes, nil
+	return s, nil
 }
 
 // watchFirst plans the cloud the Sovereign was founded on with the inputs of
 // its Workspace, as they are: the plain ones and the ones of the secret store,
 // which hold the key the Sovereign uses now.
-func (p *pivot) watchFirst(ctx context.Context) ([]cloudwatch.Change, error) {
+func (p *pivot) watchFirst(ctx context.Context) ([]seen, error) {
 	plain, err := p.d.cluster.configMap(ctx, baseNamespace, inputsName)
 	if err != nil {
 		return nil, fmt.Errorf("read the ConfigMap %s/%s: %w", baseNamespace, inputsName, err)
@@ -203,13 +191,17 @@ func (p *pivot) watchFirst(ctx context.Context) ([]cloudwatch.Change, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p.watchPlan(ctx, dir, baseTarget(), b)
+	s, err := p.watchPlan(ctx, dir, dir, baseTarget(), b)
+	if err != nil {
+		return nil, err
+	}
+	return []seen{*s}, nil
 }
 
 // watchGroup plans a further cloud, its base and each of its bootstrap units,
 // with the variables the pivot kept and the key at the Sovereign's own path.
 // No Workspace watches or corrects any of them.
-func (p *pivot) watchGroup(ctx context.Context, g CloudGroup) ([]cloudwatch.Change, error) {
+func (p *pivot) watchGroup(ctx context.Context, g CloudGroup) ([]seen, error) {
 	pack, err := p.groupPack(ctx, g)
 	if err != nil {
 		return nil, err
@@ -222,25 +214,25 @@ func (p *pivot) watchGroup(ctx context.Context, g CloudGroup) ([]cloudwatch.Chan
 		return nil, fmt.Errorf("%s/%s holds no key of this cloud", kvMount, OwnKeyPath(g.Provider))
 	}
 	ts := g.targets(p.kit.deploymentID)
-	changes, err := p.watchRun(ctx, g, pack, pack, g.BaseName(), ts[0], own)
+	base, err := p.watchRun(ctx, g, pack, pack, g.BaseName(), ts[0], own)
 	if err != nil {
 		return nil, err
 	}
+	all := []seen{*base}
 	for i, u := range g.Units {
-		more, err := p.watchRun(ctx, g, pack, filepath.Join(pack, "day2", u), g.UnitName(u), ts[i+1], own)
+		s, err := p.watchRun(ctx, g, pack, filepath.Join(pack, "day2", u), g.UnitName(u), ts[i+1], own)
 		if err != nil {
 			return nil, fmt.Errorf("the bootstrap unit %s: %w", u, err)
 		}
-		for _, c := range more {
-			changes = append(changes, cloudwatch.Change{Address: u + ": " + c.Address, Action: c.Action})
-		}
+		s.unit = u
+		all = append(all, *s)
 	}
-	return changes, nil
+	return all, nil
 }
 
 // watchRun plans one bootstrap run of the cloud g: the module in dir on the
 // state t, with the variables kept under name and the key own.
-func (p *pivot) watchRun(ctx context.Context, g CloudGroup, pack, dir, name string, t target, own map[string]string) ([]cloudwatch.Change, error) {
+func (p *pivot) watchRun(ctx context.Context, g CloudGroup, pack, dir, name string, t target, own map[string]string) (*seen, error) {
 	path := GroupInputsPath(name)
 	rec, err := p.kv.get(ctx, path)
 	if err != nil {
@@ -269,7 +261,7 @@ func (p *pivot) watchRun(ctx context.Context, g CloudGroup, pack, dir, name stri
 	if vars, err = p.asClosed(&g, vars); err != nil {
 		return nil, err
 	}
-	return p.watchPlan(ctx, dir, t, vars)
+	return p.watchPlan(ctx, pack, dir, t, vars)
 }
 
 // hide cuts the values of secret variables out of everything the run says. A

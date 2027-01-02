@@ -19,29 +19,27 @@ func entry(t *testing.T, r Record) string {
 	return string(b)
 }
 
-// The watch of a cloud begins with its first plan without a change, and neither
-// a later difference nor a plan that failed begins it or ends it.
-func TestTheWatchBeginsWithAPlanWithoutAChange(t *testing.T) {
+// A run that has no plan to hold against the begin of the watch keeps it, and a
+// plan brings its own; the last difference stays in both cases.
+func TestTheBeginOfTheWatchIsKept(t *testing.T) {
 	diff := []Change{{"aws_vpc.this", "changed in place"}}
-	a := Record{Cloud: "r1", Provider: "aws", Result: Difference, Changes: diff}.Next(nil, noon)
-	if a.WatchedSince != "" || a.LastDifference == nil {
-		t.Errorf("a first plan with a change: %+v", a)
+	begins := []Begin{{State: "s1", Since: Stamp(noon), Stood: map[string]map[string]string{"aws_route_table.a": {"route": "0011"}, "aws_vpc.b": {"tags": "22"}}}}
+	a := Record{Cloud: "r1", Provider: "aws", Result: Difference, Changes: diff, Begins: begins, WatchedSince: Stamp(noon)}.Next(nil, noon)
+	if a.Stood() != 2 {
+		t.Errorf("%d resources stood, want 2", a.Stood())
 	}
 	b := Record{Cloud: "r1", Provider: "aws", Result: NotKnown, Reason: "x"}.Next(&a, noon.Add(time.Hour))
-	if b.WatchedSince != "" || b.LastDifference.At != Stamp(noon) {
+	if b.WatchedSince != Stamp(noon) || len(b.Begins) != 1 || b.LastDifference.At != Stamp(noon) {
 		t.Errorf("a plan that failed: %+v", b)
 	}
-	c := Record{Cloud: "r1", Provider: "aws", Result: NoChange}.Next(&b, noon.Add(2*time.Hour))
-	since := Stamp(noon.Add(2 * time.Hour))
-	if c.WatchedSince != since || c.LastDifference == nil || c.LastDifference.Changes[0] != diff[0] {
-		t.Errorf("the first plan without a change: %+v", c)
+	c := Record{Cloud: "r1", Provider: "aws", Result: NoChange, WatchedSince: Stamp(noon.Add(2 * time.Hour)), Begins: []Begin{{State: "s2"}}}.Next(&b, noon.Add(2*time.Hour))
+	if c.WatchedSince != Stamp(noon.Add(2*time.Hour)) || c.Begins[0].State != "s2" || c.LastDifference == nil || c.LastDifference.Changes[0] != diff[0] {
+		t.Errorf("a watch that began again: %+v", c)
 	}
-	d := Record{Cloud: "r1", Provider: "aws", Result: Difference, Changes: diff}.Next(&c, noon.Add(3*time.Hour))
-	e := Record{Cloud: "r1", Provider: "aws", Result: NoChange}.Next(&d, noon.Add(4*time.Hour))
-	if d.WatchedSince != since || e.WatchedSince != since || e.LastDifference.At != Stamp(noon.Add(3*time.Hour)) {
-		t.Errorf("the watch goes on: %+v, %+v", d, e)
+	if d := (Record{Cloud: "r1", Provider: "aws", Result: Difference, Changes: diff}).Next(&c, noon); d.WatchedSince != "" || d.Begins != nil {
+		t.Errorf("a plan without a begin took over the one before: %+v", d)
 	}
-	if f := (Record{Cloud: "r1", Provider: "hetzner", Result: NotKnown}).Next(&e, noon); f.WatchedSince != "" || f.LastDifference != nil {
+	if f := (Record{Cloud: "r1", Provider: "hetzner", Result: NotKnown}).Next(&c, noon); f.WatchedSince != "" || f.Begins != nil || f.LastDifference != nil {
 		t.Errorf("a cloud of another provider took over the watch of the one before: %+v", f)
 	}
 }
@@ -90,10 +88,10 @@ func TestReadNeverTakesAnEntryItCannotRelyOnForNoChange(t *testing.T) {
 func TestACloudThatLeftStaysNamed(t *testing.T) {
 	diff := []Change{{"aws_vpc.this", "changed in place"}}
 	was := Record{Cloud: "r1", Provider: "aws", Result: NoChange}.Next(nil, noon)
-	was = Record{Cloud: "r1", Provider: "aws", Result: Difference, Changes: diff}.Next(&was, noon.Add(time.Hour))
+	was = Record{Cloud: "r1", Provider: "aws", Result: Difference, Changes: diff, WatchedSince: Stamp(noon), Begins: []Begin{{State: "s1"}}}.Next(&was, noon.Add(time.Hour))
 	left := was.Left(noon.Add(2 * time.Hour)).Left(noon.Add(3 * time.Hour))
 	got := Read(map[string]string{First: entry(t, Record{Cloud: First, Result: NoChange, CheckedAt: Stamp(noon)}), "r1": entry(t, left)}, noon.Add(40*TooOld))[1]
-	if got.Result != NotKnown || len(got.Changes) != 0 || got.WatchedSince != "" || got.LastDifference == nil ||
+	if got.Result != NotKnown || len(got.Changes) != 0 || got.WatchedSince != "" || got.Begins != nil || got.LastDifference == nil ||
 		!strings.Contains(got.Reason, "not watched since "+Stamp(noon.Add(2*time.Hour))) || !strings.Contains(got.Reason, Stamp(noon.Add(time.Hour))+" (difference)") {
 		t.Errorf("%+v", got)
 	}

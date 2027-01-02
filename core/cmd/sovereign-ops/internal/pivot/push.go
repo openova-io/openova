@@ -108,6 +108,16 @@ func parseState(b []byte) (*tfstate, error) {
 // lineage and one serial are the same only when their sums are. What OpenTofu
 // writes beside these may differ between two of its versions.
 func (s *tfstate) sum() (string, error) {
+	lines, err := s.content()
+	if err != nil {
+		return "", err
+	}
+	h := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return hex.EncodeToString(h[:]), nil
+}
+
+// content is what sum is made of, one line for each resource and instance.
+func (s *tfstate) content() ([]string, error) {
 	lines := make([]string, 0, len(s.Resources))
 	for _, raw := range s.Resources {
 		var r struct {
@@ -124,21 +134,20 @@ func (s *tfstate) sum() (string, error) {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
 		if err := dec.Decode(&r); err != nil {
-			return "", fmt.Errorf("a resource of the state: %w", err)
+			return nil, fmt.Errorf("a resource of the state: %w", err)
 		}
 		at := r.Module + " " + r.Mode + " " + r.Type + "." + r.Name
 		lines = append(lines, at)
 		for _, in := range r.Instances {
 			b, err := json.Marshal(in)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			lines = append(lines, at+" "+string(b))
 		}
 	}
 	slices.Sort(lines)
-	h := sha256.Sum256([]byte(strings.Join(lines, "\n")))
-	return hex.EncodeToString(h[:]), nil
+	return lines, nil
 }
 
 // changed tells whether s, the state in the bucket, holds other resources than

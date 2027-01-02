@@ -17,6 +17,12 @@ spec:
   # the reserved SSH principal 'ec2-user' is a fixed name in the access
   # controller and the guacamole CRD, not a dependency on this cloud.
   leakTokens: [amazonaws]
+  # The watch of the clouds compares every attribute a module can set
+  # (pack.schema.json, watch). A machine somebody stopped is compared too; the
+  # volumes of a node are not, because the storage driver attaches and detaches them.
+  watch:
+    alsoCompared: {aws_instance: [instance_state]}
+    movesByItself: {aws_instance: [ebs_block_device]}
   # Every role is offered. A control plane boots from the machine image of
   # the pinned node content the parent passes (node_content_digest and
   # node_content_version), whose user data fits the 16384 bytes this cloud

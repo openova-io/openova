@@ -1,0 +1,316 @@
+package pivot
+
+import (
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/openova-io/openova/core/controllers/pkg/cloudwatch"
+)
+
+// schemaFix is what the providers of the fixture's two clouds say of their types.
+const schemaFix = `{"provider_schemas":{
+"aws":{"resource_schemas":{"aws_security_group":{"block":{"attributes":{"ingress":{"optional":true,"computed":true},"arn":{"computed":true}}}},
+"aws_route":{"block":{"attributes":{"gateway_id":{"optional":true}}}}}},
+"huaweicloud":{"resource_schemas":{"huaweicloud_networking_secgroup":{"block":{"attributes":{"tags":{"optional":true},"rules":{"computed":true},"updated_at":{"computed":true}}}}}}}}`
+
+// driftShow is a plan that changes nothing and lists the resource at address as
+// changed at the cloud from before to after.
+func driftShow(address, before, after string) string {
+	kind, _, _ := strings.Cut(address, ".")
+	return `{"errored":false,"resource_changes":[{"address":"` + address + `","change":{"actions":["no-op"]}}],"resource_drift":[{"address":"` + address +
+		`","type":"` + kind + `","change":{"actions":["update"],"before":` + before + `,"after":` + after + `}}]}`
+}
+
+// listDrift lets the plan of each state list a drift and exit 0.
+func (w *watchWorld) listDrift(shows map[string]string) { w.shows, w.exitsZero = shows, true }
+
+// realPlans are plans OpenTofu and a cloud's own provider made against a
+// stand-in for that cloud's API, one for each thing done by hand: "bare" is the
+// cloud as the state has it, "calm" the same after the module made its separate
+// rule and route, and the others are "calm" with a change.
+func realPlans(t *testing.T) (map[string]block, map[string]json.RawMessage) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "watch-plans.json"))
+	must(t, err)
+	var doc struct {
+		Schemas json.RawMessage
+		Plans   map[string]json.RawMessage
+	}
+	must(t, json.Unmarshal(raw, &doc))
+	kinds, err := parseSchemas(doc.Schemas)
+	must(t, err)
+	return kinds, doc.Plans
+}
+
+// Each change by hand on a real cloud's resource is a difference with its
+// address and its attribute, although most of the plans exit 0. What stood when
+// the watch began is none, nor is what moves without a hand.
+func TestTheWatchSeesWhatAHandChanged(t *testing.T) {
+	kinds, plans := realPlans(t)
+	rules, err := packRules(filepath.Join(repoRoot, "infra", "providers", "aws"))
+	must(t, err)
+	look := func(scene string) seen {
+		exit := 0
+		if strings.Contains(scene, "tag") {
+			exit = 2 // the module declares the tags
+		}
+		declared, err := changesOf(exit, plans[scene])
+		must(t, err)
+		ds, err := driftOf(plans[scene])
+		must(t, err)
+		prints, err := fingerprints(ds, kinds, rules, []byte("key"))
+		must(t, err)
+		return seen{state: "s1", declared: declared, drift: prints}
+	}
+	_, begins, since := compare([]seen{look("calm")}, nil, "t0")
+	if since != "t0" || len(begins) != 1 || len(begins[0].Stood) != 2 || begins[0].Stood["aws_security_group.region"]["ingress"] == "" || begins[0].Stood["aws_route_table.public"]["route"] == "" {
+		t.Fatalf("the begin lists %+v", begins)
+	}
+	prev := &cloudwatch.Record{Begins: begins}
+	group, table, left := "aws_security_group.region ", "aws_route_table.public ", leftAsIs+atTheCloud
+	for scene, want := range map[string]string{
+		"calm":            "",
+		"calm port":       group + left + "ingress",
+		"calm route":      table + left + "route",
+		"calm port route": table + left + "route; " + group + left + "ingress",
+		"calm policy":     "aws_iam_role.node " + left + "managed_policy_arns",
+		"calm stopped":    "aws_instance.cp " + left + "instance_state",
+		"calm tag":        group + "changed in place" + atTheCloud + "tags, tags_all",
+		"calm volume":     "",
+		"calm moved":      "",
+		"bare":            "",
+	} {
+		changes, _, _ := compare([]seen{look(scene)}, prev, "t1")
+		var said []string
+		for _, c := range changes {
+			said = append(said, c.Address+" "+c.Action)
+		}
+		if got := strings.Join(said, "; "); got != want {
+			t.Errorf("%s: %q, want %q", scene, got, want)
+		}
+	}
+	// The port was open before the watch began: the record says so, once.
+	_, begins, _ = compare([]seen{look("calm port")}, nil, "t0")
+	if changes, _, _ := compare([]seen{look("calm port")}, &cloudwatch.Record{Begins: begins}, "t1"); len(changes) != 0 {
+		t.Errorf("what stood at the begin is a difference later: %v", changes)
+	}
+	if changes, _, _ := compare([]seen{look("calm")}, &cloudwatch.Record{Begins: begins}, "t1"); len(changes) != 1 {
+		t.Errorf("a port that stood open and was closed by hand: %v", changes)
+	}
+}
+
+// The run holds drift against the begin of the watch on either cloud, at exit 0
+// and at exit 2 alike, and the record names what stood without any value.
+func TestAWatchNamesDriftThatCameAfterItsBegin(t *testing.T) {
+	const firewall, group, port = "huaweicloud_networking_secgroup.main", "aws_security_group.main", "0.0.0.0/22"
+	w := watchedWorld(t, twoClouds(t))
+	w.packs["huawei"] = map[string]string{"pack.yaml": packFile(t, "huawei", "pack.yaml")}
+	stood := map[string]string{
+		stateKey:   driftShow(firewall, `{"tags":{},"rules":[],"updated_at":"1"}`, `{"tags":{},"rules":["a","b"],"updated_at":"2"}`),
+		awsKeyName: driftShow(group, `{"ingress":[],"arn":"x"}`, `{"ingress":["443"],"arn":"x"}`),
+	}
+	w.listDrift(stood)
+	ev, err := w.watch()
+	must(t, err)
+	for cloud, want := range map[string][2]string{cloudwatch.First: {firewall, "rules"}, "r1": {group, "ingress"}} {
+		r := w.want(cloud, cloudwatch.NoChange, "")
+		if r.WatchedSince != r.CheckedAt || r.Stood() != 1 || len(r.Begins[0].Stood[want[0]]) != 1 || r.Begins[0].Stood[want[0]][want[1]] == "" {
+			t.Errorf("%s does not say what stood when its watch began: %+v", cloud, r.Begins)
+		}
+	}
+	if !strings.Contains(ev[0], "1 resources stood changed at the cloud when the watch began") {
+		t.Errorf("evidence %q", ev)
+	}
+	since := w.found("r1").WatchedSince
+
+	// The same list in another order and a time the cloud set are no difference.
+	w.listDrift(map[string]string{stateKey: driftShow(firewall, `{"tags":{},"rules":[],"updated_at":"1"}`, `{"tags":null,"rules":["b","a"],"updated_at":"3"}`), awsKeyName: stood[awsKeyName]})
+	_, err = w.watch()
+	must(t, err)
+	w.want(cloudwatch.First, cloudwatch.NoChange, "")
+	w.want("r1", cloudwatch.NoChange, "")
+
+	// A tag on the first cloud, a port on the further one.
+	w.listDrift(map[string]string{stateKey: driftShow(firewall, `{"tags":{},"rules":[]}`, `{"tags":{"by":"hand"},"rules":["a","b"]}`),
+		awsKeyName: driftShow(group, `{"ingress":[]}`, `{"ingress":["443","`+port+`"]}`)})
+	_, err = w.watch()
+	must(t, err)
+	if r := w.want(cloudwatch.First, cloudwatch.Difference, firewall+" "+leftAsIs+atTheCloud+"tags;"); len(r.Changes) != 1 {
+		t.Errorf("the first cloud names %v", r.Changes)
+	}
+	if r := w.want("r1", cloudwatch.Difference, group+" "+leftAsIs+atTheCloud+"ingress;"); r.WatchedSince != since {
+		t.Error("a difference ended the watch")
+	}
+	for _, entry := range w.cms["catalyst/cloud-watch"] {
+		if strings.Contains(entry, port) || strings.Contains(entry, `"by"`) {
+			t.Errorf("the record holds a value of the cloud: %s", entry)
+		}
+	}
+
+	// A rule on the first cloud, and on the further one a plan that exits 2 for
+	// an output alone: what stood is no difference there either.
+	w.nothingDiffers()
+	output := `,"output_changes":{"x":{"actions":["update"]}}}`
+	w.planExit = 2
+	w.shows = map[string]string{stateKey: strings.TrimSuffix(driftShow(firewall, `{"rules":[]}`, `{"rules":["a","b","c"]}`), "}") + output,
+		awsKeyName: strings.TrimSuffix(stood[awsKeyName], "}") + output}
+	_, err = w.watch()
+	must(t, err)
+	w.want(cloudwatch.First, cloudwatch.Difference, firewall+" "+leftAsIs+atTheCloud+"rules;")
+	w.want("r1", cloudwatch.NoChange, "")
+}
+
+// An apply writes another state: the watch of that state begins again with what
+// then stands, the other states keep their begin, and the last difference stays.
+func TestAnApplyBeginsTheWatchOfItsStateAgain(t *testing.T) {
+	w := watchedWorld(t, twoClouds(t))
+	_, err := w.watch()
+	must(t, err)
+	begin := w.found("r1").Begins
+	if len(begin) != 2 || begin[0].Unit != "" || begin[1].Unit != "edge" {
+		t.Fatalf("the begins of a cloud with a unit: %+v", begin)
+	}
+	open := driftShow("aws_security_group.main", `{"ingress":[]}`, `{"ingress":["22"]}`)
+	w.listDrift(map[string]string{awsKeyName: open})
+	_, err = w.watch()
+	must(t, err)
+	at := w.want("r1", cloudwatch.Difference, "aws_security_group.main").CheckedAt
+
+	w.buckets[awsKeyName] = stateDoc(awsLineage, 6, 2)
+	_, err = w.watch()
+	must(t, err)
+	r := w.want("r1", cloudwatch.NoChange, "")
+	if r.Stood() != 1 || r.Begins[0].State == begin[0].State || r.Begins[0].Since != r.CheckedAt || r.WatchedSince != r.CheckedAt {
+		t.Errorf("the watch did not begin again after an apply: %+v", r)
+	}
+	if r.Begins[1].Since != begin[1].Since || r.Begins[1].State != begin[1].State {
+		t.Errorf("the apply of the base began the watch of the unit again: %+v", r.Begins[1])
+	}
+	if r.LastDifference == nil || r.LastDifference.At != at {
+		t.Errorf("the apply took the last difference away: %+v", r.LastDifference)
+	}
+
+	// An apply that leaves a declared change begins no watch, and all drift is named.
+	w.buckets[awsKeyName] = stateDoc(awsLineage, 7, 2)
+	w.exitsZero = false
+	w.shows = map[string]string{awsKeyName: strings.Replace(open, `"resource_changes":[`, `"resource_changes":[{"address":"aws_vpc.this","change":{"actions":["update"]}},`, 1)}
+	_, err = w.watch()
+	must(t, err)
+	r = w.want("r1", cloudwatch.Difference, "aws_security_group.main "+leftAsIs+atTheCloud+"ingress; aws_vpc.this changed in place;")
+	if r.WatchedSince != "" || len(r.Begins) != 1 || r.Begins[0].Unit != "edge" {
+		t.Errorf("a plan with a change began the watch: %+v", r)
+	}
+}
+
+// Drift of a unit is held against the begin of that unit.
+func TestDriftOfAUnitIsNamedWithTheUnit(t *testing.T) {
+	w := watchedWorld(t, twoClouds(t))
+	_, err := w.watch()
+	must(t, err)
+	w.listDrift(map[string]string{awsUnitKey: driftShow("aws_route.edge", `{"gateway_id":"a"}`, `{"gateway_id":"b"}`)})
+	_, err = w.watch()
+	must(t, err)
+	w.want("r1", cloudwatch.Difference, "edge: aws_route.edge "+leftAsIs+atTheCloud+"gateway_id;")
+}
+
+// Drift the watch cannot judge makes the cloud not known, never no change, and
+// the begin of its watch is kept.
+func TestDriftThatCannotBeJudgedIsNotKnown(t *testing.T) {
+	w := watchedWorld(t, twoClouds(t))
+	_, err := w.watch()
+	must(t, err)
+	since := w.found("r1").WatchedSince
+	for name, show := range map[string]string{
+		"has the resource type": driftShow("aws_new.a", `{}`, `{"a":"b"}`),
+		"does not name it":      `{"errored":false,"resource_drift":[{"type":"aws_route","change":{"actions":["update"],"before":{},"after":{}}}]}`,
+		"cannot be read":        `{"errored":false,"resource_drift":[{"address":"aws_route.a","type":"aws_route","change":{"actions":["update"],"before":{},"after":"x"}}]}`,
+	} {
+		w.listDrift(map[string]string{awsKeyName: show})
+		_, err = w.watch()
+		must(t, err)
+		if r := w.want("r1", cloudwatch.NotKnown, name); r.WatchedSince != since || len(r.Begins) != 2 {
+			t.Errorf("%s: the begin of the watch is lost: %+v", name, r)
+		}
+	}
+	w.listDrift(map[string]string{stateKey: driftShow("huaweicloud_networking_secgroup.main", `{}`, `{"tags":{"a":"b"}}`)})
+	w.failAt = "providers"
+	_, err = w.watch()
+	must(t, err)
+	w.want(cloudwatch.First, cloudwatch.NotKnown, "tofu providers schema exited 1")
+}
+
+// What a fingerprint holds, by the schema and by the pack.
+func TestFingerprints(t *testing.T) {
+	kinds, err := parseSchemas([]byte(`{"provider_schemas":{"p":{"resource_schemas":{"m":{"block":{
+		"attributes":{"name":{"required":true},"size":{"optional":true},"count_used":{"computed":true},"power":{"computed":true},"disks":{"optional":true}},
+		"block_types":{"root":{"block":{"attributes":{"gb":{"optional":true},"id":{"computed":true}}}}}}}}}}}`))
+	must(t, err)
+	rules := watchRules{AlsoCompared: map[string][]string{"m": {"power"}}, MovesByItself: map[string][]string{"m": {"disks"}}}
+	before := `{"name":"a","size":1,"count_used":1,"power":"on","disks":["a"],"root":[{"gb":20,"id":"x"}]}`
+	prints := func(after, key, previous string) map[string]string {
+		t.Helper()
+		ds, err := driftOf([]byte(`{"resource_drift":[{"address":"m.a","previous_address":"` + previous + `","type":"m","change":{"actions":["update"],"before":` + before + `,"after":` + after + `}}]}`))
+		must(t, err)
+		got, err := fingerprints(ds, kinds, rules, []byte(key))
+		must(t, err)
+		if len(got) == 0 {
+			return nil
+		}
+		return got[0].prints
+	}
+	for name, c := range map[string]struct{ after, want string }{
+		"one the module sets":        {strings.Replace(before, `"a"`, `"b"`, 1), "name"},
+		"a whole number":             {strings.Replace(before, `"size":1`, `"size":9007199254740993`, 1), "size"},
+		"a counter of the cloud":     {strings.Replace(before, `"count_used":1`, `"count_used":2`, 1), ""},
+		"the state of a machine":     {strings.Replace(before, `"on"`, `"off"`, 1), "power"},
+		"one the platform moves":     {strings.Replace(before, `["a"]`, `["a","b"]`, 1), ""},
+		"set in a block":             {strings.Replace(before, `"gb":20`, `"gb":30`, 1), "root"},
+		"set by the cloud in one":    {strings.Replace(before, `"id":"x"`, `"id":"y"`, 1), ""},
+		"two of them":                {`{"name":"b","power":"off"}`, "name power"},
+		"gone at the cloud":          {"null", goneMark},
+		"nothing that counts at all": {before, ""},
+	} {
+		got := strings.Join(slices.Sorted(maps.Keys(prints(c.after, "k", ""))), " ")
+		if name == "two of them" {
+			got = strings.ReplaceAll(strings.ReplaceAll(got, " root", ""), " size", "")
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+	off := strings.Replace(before, `"on"`, `"off"`, 1)
+	if prints(off, "k", "")["power"] == prints(off, "other", "")["power"] {
+		t.Error("a print is made without the key of the state")
+	}
+	if prints(off, "k", "")["power"] == prints(strings.Replace(before, `"on"`, `"gone"`, 1), "k", "")["power"] {
+		t.Error("two values have one print")
+	}
+	if prints(off, "k", "m.b")["power"] != printOf([]byte("k"), "m.b", "power", `"off"`) {
+		t.Error("a resource the module renamed is not held against its former address")
+	}
+}
+
+// The attributes a pack names exist in no fixture alone: every pack that stands
+// for a cloud whose machines can be stopped compares their state.
+func TestThePacksRulesAreRead(t *testing.T) {
+	for provider, want := range map[string][2]string{"aws": {"aws_instance", "instance_state"}, "huawei": {"huaweicloud_compute_instance", "status"}, "hetzner": {"hcloud_server", "status"}} {
+		r, err := packRules(filepath.Join(repoRoot, "infra", "providers", provider))
+		must(t, err)
+		if !slices.Contains(r.AlsoCompared[want[0]], want[1]) {
+			t.Errorf("%s: %+v", provider, r)
+		}
+	}
+	if r, err := packRules(t.TempDir()); err != nil || r.AlsoCompared != nil {
+		t.Errorf("a pack without the file: %v, %v", r, err)
+	}
+	dir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, "pack.yaml"), []byte("spec: ["), 0o600))
+	if _, err := packRules(dir); err == nil {
+		t.Error("a pack.yaml that is none has rules")
+	}
+}
