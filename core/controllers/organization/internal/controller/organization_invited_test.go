@@ -34,7 +34,7 @@ func TestEveryProjectionOfTheRosterTakesThePeopleWhoAreIn(t *testing.T) {
 		t.Fatal(files, err)
 	}
 	for _, f := range files {
-		raw, err := os.ReadFile(f)
+		raw, err := os.ReadFile(f) //nolint:gosec // G304: a file of this package, found by the glob above.
 		if err != nil {
 			t.Fatal(err)
 		}
