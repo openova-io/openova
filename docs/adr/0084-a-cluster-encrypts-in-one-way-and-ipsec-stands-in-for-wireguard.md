@@ -1,4 +1,4 @@
-# ADR-NEXT — A cluster encrypts the traffic between its machines in one way, and IPsec stands in where a kernel has no WireGuard
+# ADR-0084 — A cluster encrypts the traffic between its machines in one way, and IPsec stands in where a kernel has no WireGuard
 
 Status: Accepted
 Date: 2027-01-02

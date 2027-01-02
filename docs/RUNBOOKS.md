@@ -5368,7 +5368,7 @@ anything is. Run it again after a run that broke off.
 ### 18.6 Encryption between the machines
 
 The first boot chooses one way for the whole cluster and keeps it: WireGuard when
-the kernel has it, else IPsec, else none ([ADR-NEXT](adr/NEXT-a-cluster-encrypts-in-one-way-and-ipsec-stands-in-for-wireguard.md)).
+the kernel has it, else IPsec, else none ([ADR-0084](adr/0084-a-cluster-encrypts-in-one-way-and-ipsec-stands-in-for-wireguard.md)).
 `machine-check` says which, under `node-encryption`. On the machine, as root:
 
 ```bash

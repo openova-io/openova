@@ -244,7 +244,7 @@ A route that stood before the rule keeps serving: admission judges only a create
 
 **A cluster whose given machine has no WireGuard.** A server that its owner gives may run a
 kernel without the module. Its cluster then encrypts with the kernel's IPsec (AES-GCM) on
-every node, chosen once by the first boot ([ADR-NEXT](adr/NEXT-a-cluster-encrypts-in-one-way-and-ipsec-stands-in-for-wireguard.md)). What differs:
+every node, chosen once by the first boot ([ADR-0084](adr/0084-a-cluster-encrypts-in-one-way-and-ipsec-stands-in-for-wireguard.md)). What differs:
 
 | | WireGuard | IPsec |
 |---|---|---|
