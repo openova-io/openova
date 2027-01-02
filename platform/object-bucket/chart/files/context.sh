@@ -7,7 +7,7 @@
 #                holds it) and versioning, and its object lock when the Context asks for one (only
 #                on a bucket this run makes: a kept bucket without the lock fails the run), make a key
 #                that may act on this bucket only (with an object lock it may also set the retention of
-#                its objects), and write the nine keys of object-storage v1 to
+#                its objects), write and delete one small object in it, and write the nine keys of object-storage v1 to
 #                BINDING_PATH as the OpenBao producer. A key whose binding exists is kept, so a
 #                re-run never changes the key a running consumer holds; it only gets the action of
 #                the lock when it does not hold it yet. The binding is only created
@@ -79,6 +79,27 @@ user_exists() {
 
 # may_retain: 0 when the identity user_exists has read may set the retention of the objects of $retain_on.
 may_retain() { grep -q -F "\"PutObjectRetention:$retain_on\"" "$W/user"; }
+
+# place: a bucket takes its place on the volume servers at its first write, not when it is made, so a store with
+# no place left accepts the bucket and answers each write with 500. The run writes one small object and deletes it.
+place() {
+  probe=http://$SEAWEEDFS_FILER/buckets/$BUCKET/.place
+  printf 'bp-object-bucket takes the place of this bucket\n' >"$W/probe"
+  code=$(curl -sS -o "$W/placed" -w '%{http_code}' --max-time 60 -X PUT --data-binary "@$W/probe" "$probe" 2>"$W/curl") || :
+  case $code in
+  200 | 201) ;;
+  *)
+    if grep -q -F 'no free volumes left' "$W/placed"; then
+      fail "bucket $BUCKET cannot be written: the object store has no place for volumes left (SEAWEEDFS_VOLUMES_PER_SERVER): $(oneline "$W/placed")"
+    fi
+    fail "bucket $BUCKET cannot be written: HTTP $code $(oneline "$W/placed") $(oneline "$W/curl")" ;;
+  esac
+  code=$(curl -sS -o "$W/placed" -w '%{http_code}' --max-time 20 -X DELETE "$probe" 2>"$W/curl") || :
+  case $code in
+  200 | 202 | 204 | 404) ;;
+  *) fail "delete the trial object of bucket $BUCKET: HTTP $code $(oneline "$W/placed") $(oneline "$W/curl")" ;;
+  esac
+}
 
 # bucket_exists: 0 when SeaweedFS lists the bucket, 1 when it does not.
 bucket_exists() {
@@ -231,6 +252,7 @@ else
   elif [ "$VERSIONING" != true ] && grep -q '^Versioning: Enabled' "$W/versioning"; then
     wsh /dev/null s3.bucket.versioning -name "$BUCKET" -suspend || fail "suspend versioning of bucket $BUCKET: $(oneline "$W/err")"
   fi
+  place
 fi
 
 has_user=no

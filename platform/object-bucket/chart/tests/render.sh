@@ -416,6 +416,16 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+case $url in
+"http://$SEAWEEDFS_FILER/buckets/"*)
+  # The filer, as 4.59 answers: the first write of a bucket takes a place on the volume servers.
+  echo "$method ${url#"http://$SEAWEEDFS_FILER"}" >>"$STATE/filer.log"
+  [ "$method" = PUT ] || { [ -e "$STATE/fail-filer-delete" ] && printf 500 || printf 204; exit 0; }
+  if [ -e "$STATE/no-place" ]; then
+    echo '{"error":"rpc error: code = Unknown desc = failed to find writable volumes for collection:b replication:000 ttl: error: No writable volumes and no free volumes left for {}"}' >"$out"; printf 500
+  else printf 201; fi
+  exit 0 ;;
+esac
 path=${url#"$OPENBAO_ADDR"/v1/}
 echo "$method $path" >>"$STATE/curl.log"
 if [ "$path" = auth/kubernetes/login ]; then
@@ -746,6 +756,30 @@ check "S16 a removal that asks for the bucket too is refused before it changes a
 check "S16 and the bucket, the key and the binding stay" test -e "$STATE/buckets/replicated" -a -e "$STATE/users/$UP" -a -e "$KVP"
 check "S16 remove deletes the key and the binding and keeps the bucket" \
   test "$(runs "$TMP/part.yaml" "$TMP/s16d.out" MODE=remove; echo $?)" = 0 -a ! -e "$STATE/users/$UP" -a ! -e "$KVP" -a -e "$STATE/buckets/replicated"
+
+# S17 A store with no place for volumes left accepts a bucket and refuses its first write: the run fails and says so.
+reset_state
+touch "$STATE/no-place"
+check "S17 the store has no place left: the run fails" fails runs "$TMP/one.yaml" "$TMP/s17.out"
+check "S17 it names the bucket, the cause and the setting" \
+  grep -q -x -F -e "OBJECT-BUCKET fail acme/probe/objects bucket $B1 cannot be written: the object store has no place for volumes left (SEAWEEDFS_VOLUMES_PER_SERVER): $(printf '%s' '{"error":"rpc error: code = Unknown desc = failed to find writable volumes for collection:b replication:000 ttl: error: No writable volumes and no free volumes left for {}"} ')" "$TMP/s17.out"
+check "S17 and no key and no binding is made" test -z "$(ls -A "$STATE/users")" -a ! -e "$KV"
+rm -f "$STATE/no-place"
+: >"$STATE/filer.log"
+check "S17 places were added: the next run exits 0 and makes the binding" \
+  test "$(runs "$TMP/one.yaml" "$TMP/s17a.out"; echo $?)" = 0 -a -e "$KV"
+check "S17 it wrote one object in the bucket and deleted it" \
+  test "$(tr '\n' ',' <"$STATE/filer.log")" = "PUT /buckets/$B1/.place,DELETE /buckets/$B1/.place,"
+touch "$STATE/no-place"
+check "S17 a kept bucket that can no longer be written: the run fails" fails runs "$TMP/one.yaml" "$TMP/s17b.out"
+rm -f "$STATE/no-place"
+touch "$STATE/fail-filer-delete"
+check "S17 the object is not deleted: the run fails" fails runs "$TMP/one.yaml" "$TMP/s17c.out"
+rm -f "$STATE/fail-filer-delete"
+: >"$STATE/filer.log"
+touch "$STATE/buckets/replicated"
+runs "$TMP/part.yaml" "$TMP/s17d.out" || true
+check "S17 a part of the replicated bucket writes nothing in it" test ! -s "$STATE/filer.log"
 
 # S14 The lock of a bucket is what weed says in its own words about this bucket: enabled or disabled. A
 # read that fails, or that answers anything else, is neither, and the run stops before it makes a key.
