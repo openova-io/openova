@@ -60,9 +60,11 @@ check "1 one init container" "$(q "${pod}"' | [.initContainers[] | [.name, .args
 check "1 it is the image of the service" "$(q "${init}"' | [.image, .imagePullPolicy]' own)" "$(q "${main}"' | [.image, .imagePullPolicy]' own)"
 check "1 the move is off" "$(env "${init}" '^ORGANIZATIONS_MOVE$' own)" '[["ORGANIZATIONS_MOVE","false"]]'
 check "1 one value turns it on" "$(env "${init}" '^ORGANIZATIONS_MOVE$' moves)" '[["ORGANIZATIONS_MOVE","true"]]'
-check "1 and changes nothing else" \
-  "$(yq '(.. | select(has("name") and .name == "ORGANIZATIONS_MOVE") | .value) = "false"' "${tmp}/moves.yaml" | sha256sum)" \
-  "$(yq '(.. | select(has("name") and .name == "ORGANIZATIONS_MOVE") | .value) = "false"' "${tmp}/own.yaml" | sha256sum)"
+# Other objects hold values that are drawn anew at each render.
+off='[select(.kind == "Deployment" and .metadata.name == "organizations")] | .[0] | (.. | select(has("name") and .name == "ORGANIZATIONS_MOVE") | .value) = "false"'
+check "1 and changes nothing else in the Deployment" "$(q "${off}" moves)" "$(q "${off}" own)"
+names='[select(.kind != null) | [.kind, .metadata.namespace, .metadata.name]]'
+check "1 and adds no object" "$(q "${names}" moves)" "$(q "${names}" own)"
 check "1 a move has the time it may take" "$(q '[select(.kind == "Deployment" and .metadata.name == "organizations")] | .[0].spec.progressDeadlineSeconds' own)" 1500
 
 documents() { echo '[["DOCUMENTS_DB_HOST","POSTGRES_HOST"],["DOCUMENTS_DB_PORT","POSTGRES_PORT"],["DOCUMENTS_DB_NAME","'"$1"'"],["DOCUMENTS_DB_SSLMODE","'"$2"'"],["DOCUMENTS_DB_CREDENTIAL_DIR","/var/run/secrets/org-documents-database"]]'; }

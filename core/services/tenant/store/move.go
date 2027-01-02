@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -18,10 +17,12 @@ import (
 //
 // It works in two transactions, one in each database, and keeps to one order:
 //
-//  1. alone under the lock of the store, it lets the old tables refuse every
-//     write. That waits for a write under way and holds back each later one;
+//  1. alone under the lock of the store, it closes the gate of the old tables:
+//     it waits for a write under way, and each later one is refused as long as
+//     the move runs;
 //  2. it copies and compares every record, and writes the marker beside the copy;
-//  3. it commits the refusal first and the copy second.
+//  3. it lets the old tables refuse every write for good, commits that first and
+//     the copy second.
 //
 // A stop before the first commit takes back both, and the documents stay the
 // store. A stop between the two leaves a refusal without a marker: no store
@@ -49,8 +50,6 @@ const (
 	moveLimit = 10 * time.Minute
 	// closeLimit ends the look at the old tables after the move.
 	closeLimit = 30 * time.Second
-	// waiterLimit is about how long a write waits for the copy.
-	waiterLimit = 250 * time.Millisecond
 
 	// theMove is the lock that each start shares (theChoice), held alone.
 	theMove = `SELECT pg_advisory_xact_lock(hashtextextended('organizations store ' || current_schema(), 0))`
@@ -173,12 +172,11 @@ func (m Move) openDocuments(ctx context.Context) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the PostgreSQL database behind the documents does not answer, so nobody knows whether the Organizations have moved: %w", err)
 	}
-	db.SetMaxOpenConns(2) // one holds the refusal, one turns the waiting writes away
 	return db, nil
 }
 
-// closed says whether the old tables refuse writes. It takes the lock that the
-// move holds on them, so it waits for a commit whose answer was lost.
+// closed says whether the old tables refuse writes. It takes the locks that a
+// move holds until its first commit, so it waits for one whose answer was lost.
 func (m Move) closed(ctx context.Context, old *sql.DB) (bool, error) {
 	tx, err := old.BeginTx(ctx, nil)
 	if err != nil {
@@ -191,6 +189,9 @@ func (m Move) closed(ctx context.Context, old *sql.DB) (bool, error) {
 	tables, err := findOldTables(ctx, tx, m.Name)
 	if err != nil || len(tables.both()) == 0 {
 		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(`+tables.movingLock()+`)`); err != nil {
+		return false, fmt.Errorf("store: wait for the end of a move: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `LOCK TABLE `+strings.Join(tables.both(), ", ")+` IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 		return false, fmt.Errorf("store: wait for the old tables: %w", err)
@@ -295,6 +296,9 @@ func (m Move) move(ctx context.Context, old *sql.DB, report *RehearsalReport) er
 		return errors.Join(err, errRowsThere)
 	}
 
+	if err := m.gate(ctx, old); err != nil {
+		return err
+	}
 	refusal, err := old.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
@@ -307,15 +311,9 @@ func (m Move) move(ctx context.Context, old *sql.DB, report *RehearsalReport) er
 	if err != nil {
 		return err
 	}
-	if err := tables.refuse(ctx, refusal); err != nil {
-		return err
+	if _, err := refusal.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+tables.movingLock()+`)`); err != nil {
+		return fmt.Errorf("store: wait for the writes on the old tables: %w", err)
 	}
-
-	copied := make(chan struct{})
-	var turning sync.WaitGroup
-	turning.Go(func() { tables.turnAway(ctx, old, copied) })
-	defer turning.Wait()
-	defer close(copied)
 
 	documents := m.Client.Database(m.Name)
 	if err := (&move{tx: tx, organizations: documents.Collection("tenants"), members: documents.Collection("members"),
@@ -328,7 +326,31 @@ func (m Move) move(ctx context.Context, old *sql.DB, report *RehearsalReport) er
 	if _, err := tx.ExecContext(ctx, `INSERT INTO organizations_moved (moved_at) VALUES (now())`); err != nil {
 		return err
 	}
+	if err := tables.refuse(ctx, refusal); err != nil {
+		return err
+	}
 	if err := refusal.Commit(); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// gate puts the gate on the old tables, in a transaction of its own: a write
+// passes it only once it is committed.
+func (m Move) gate(ctx context.Context, old *sql.DB) error {
+	tx, err := old.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := set(ctx, tx, oldLimits); err != nil {
+		return err
+	}
+	tables, err := findOldTables(ctx, tx, m.Name)
+	if err != nil {
+		return err
+	}
+	if err := tables.gate(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -2222,7 +2222,7 @@ Before you turn it on, all of this is true:
 3. A backup of the database cluster that holds both stores was restored once into a new cluster, and the service started on it and found no difference.
 4. A fresh backup was completed after the last upgrade and before the move. It is there against damage; restoring it gives up every change since.
 
-Nobody can change an Organization while the move runs, and the storefront's Organization pages do not answer until the service serves again: about the duration of the rehearsal.
+Nobody can change an Organization while the move runs: a change is refused with the sentence `are being moved`, and nothing of it is written. The storefront's Organization pages do not answer until the service serves again: about the duration of the rehearsal.
 
 Read the result in the log of the init container:
 ```

@@ -100,13 +100,13 @@ func TestTheMoveCopiesEverythingAndEachLaterStartWorksOnTheTables(t *testing.T) 
 		ids = append(ids, fmt.Sprintf("org-%d", i))
 		s.organization(ids[i], 2)
 	}
-	before, records := s.documents(), s.records(s.store, ids...)
+	records := s.records(s.store, ids...)
 
 	off := s.move()
 	off.Begin = false
 	must(t, off.Run(t.Context()))
 	s.staysOnTheDocuments()
-	before = s.documents()
+	before := s.documents()
 
 	for range 3 { // the same move again changes nothing
 		must(t, s.move().Run(t.Context()))
@@ -193,7 +193,7 @@ func TestTheOldStoreRefusesEveryWrite(t *testing.T) {
 	must(t, err)
 	defer func() { _ = db.Close() }()
 	rows, err := db.Query(`SELECT quote_ident($1) || '.' || quote_ident(_jsonb->>'table') FROM `+s.name+`._ferretdb_database_metadata
-		WHERE _jsonb->>'_id' IN ('tenants', 'members')`, s.name)
+		WHERE _jsonb->>'_id' IN ('tenants', 'members')`, s.name) // #nosec G202 -- a name that the test made
 	must(t, err)
 	var tables []string
 	for rows.Next() {
@@ -284,7 +284,7 @@ func TestNoWriteThatWasTakenIsLostByTheMove(t *testing.T) {
 						}
 					}
 					if err != nil {
-						if !store.SaysMoved(err) && !strings.Contains(err.Error(), "canceling statement due to user request") {
+						if !store.SaysMoved(err) && !strings.Contains(err.Error(), "are being moved") {
 							t.Errorf("a write is answered with %v", err)
 						}
 						refused.Add(1)
@@ -479,9 +479,9 @@ func TestAMoveThatLosesTheOldTablesIsTakenBack(t *testing.T) {
 	ended := make(chan error, 1)
 	go func() { ended <- s.move().Run(context.Background()) }()
 	s.waitFor("the move stands", `SELECT `+stands, 20*time.Second)
-	if n := s.number(`SELECT count(pg_terminate_backend(pid)) FROM (SELECT DISTINCT pid FROM pg_locks WHERE mode = 'ShareRowExclusiveLock'
-		AND relation IN (SELECT oid FROM pg_class WHERE relnamespace = to_regnamespace('` + s.name + `'))) l`); n != 1 {
-		t.Fatalf("%d connections hold the old tables, want 1", n)
+	if n := s.number(`SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ExclusiveLock' AND granted
+		AND (classid::bigint << 32) | objid::bigint = hashtextextended('organizations are moving ` + s.name + `', 0)`); n != 1 {
+		t.Fatalf("%d connections hold the writes back, want 1", n)
 	}
 	must(t, s.store.AddMember(t.Context(), &store.Member{TenantID: "org-1", UserID: "meanwhile"}))
 	must(t, <-ended)
@@ -498,6 +498,32 @@ func TestAStartDuringTheMoveTakesItsResult(t *testing.T) {
 	s.waitFor("the move stands", `SELECT `+stands, 20*time.Second)
 	s.inTables()
 	must(t, <-ended)
+}
+
+// A write that meets the move is refused at once and says that it may come
+// again. Reading goes on, and a move that ends without a result opens the
+// documents again.
+func TestAWriteDuringTheMoveIsRefusedAtOnce(t *testing.T) {
+	s := newStage(t)
+	s.organization("org-1", 1)
+	s.onInsertOf("organization_members", `PERFORM pg_sleep(3); RAISE EXCEPTION 'planted';`)
+	ended := make(chan error, 1)
+	go func() { ended <- s.move().Run(context.Background()) }()
+	s.waitFor("the move stands", `SELECT `+stands, 20*time.Second)
+	began := time.Now()
+	err := s.store.AddMember(t.Context(), &store.Member{TenantID: "org-1", UserID: "meanwhile"})
+	if err == nil || !strings.Contains(err.Error(), "are being moved") || store.SaysMoved(err) {
+		t.Errorf("a write during the move is answered with %v", err)
+	}
+	members, err := s.store.ListMembers(t.Context(), "org-1")
+	if err != nil || len(members) != 2 {
+		t.Errorf("%d members are read during the move, want 2: %v", len(members), err)
+	}
+	if d := time.Since(began); d > 2*time.Second {
+		t.Errorf("the write and the reading took %v", d)
+	}
+	must(t, <-ended)
+	s.staysOnTheDocuments()
 }
 
 // The move does not begin while a rehearsal runs, nor a rehearsal while the move

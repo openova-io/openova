@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/lib/pq"
 )
@@ -26,11 +24,15 @@ type oldTables struct {
 }
 
 const (
+	gateTrigger    = "organizations_are_moving"
 	refusalTrigger = "organizations_have_moved"
 	// erasing is the setting under which the refusal lets a DELETE through. It is
 	// set for one transaction and ends with it.
 	erasing = "organizations.erasing"
 
+	// beingMoved is what a write on the documents is told while the move runs. It
+	// may come again: the move can still be taken back.
+	beingMoved = "The records of the Organizations are being moved to their own database, and nothing was written: try again in a moment."
 	// movedAway is what a write on the documents is told. SaysMoved finds it in
 	// the answer of the document database, which hands the sentence on.
 	movedAway = "The records of the Organizations have moved to their own database, and nothing was written: " +
@@ -93,56 +95,54 @@ func (o oldTables) refusing(ctx context.Context, q query) (n int, err error) {
 
 var errNoOldTables = errors.New("store: the document database does not list the tables of the organizations and the members")
 
-// refuse lets both tables refuse every write from the commit of tx on. It waits
-// for a write that is under way and holds back each later one until then;
-// reading goes on. Again is no change.
+// movingLock is the key of the advisory lock that a move holds alone while it
+// copies. Each write on the documents shares it until its transaction ends.
+func (o oldTables) movingLock() string {
+	return `hashtextextended(` + pq.QuoteLiteral("organizations are moving "+o.schema) + `, 0)`
+}
+
+// gate lets a write ask, from the commit of tx on, whether a move runs, and be
+// refused at once when one does. It never waits for the move: a write that waits
+// holds a connection of the document database, which has 50 for all its users,
+// and 50 such writes leave none for the copy itself nor for any other service.
+//
+// The gate may stay when a move is taken back. The lock ends with the session
+// that holds it, so also a move that is killed leaves the documents open.
+func (o oldTables) gate(ctx context.Context, tx *sql.Tx) error {
+	return o.trigger(ctx, tx, gateTrigger, `IF NOT pg_try_advisory_xact_lock_shared(`+o.movingLock()+`) THEN
+			RAISE EXCEPTION USING MESSAGE = `+pq.QuoteLiteral(beingMoved)+`; END IF;
+		RETURN NULL;`)
+}
+
+// refuse lets both tables refuse every write from the commit of tx on. Reading
+// goes on.
 func (o oldTables) refuse(ctx context.Context, tx *sql.Tx) error {
+	return o.trigger(ctx, tx, refusalTrigger, `IF TG_OP = 'DELETE' AND current_setting('`+erasing+`', true) = 'on' THEN RETURN NULL; END IF;
+		RAISE EXCEPTION USING MESSAGE = `+pq.QuoteLiteral(movedAway)+`;`)
+}
+
+// trigger puts one in front of every statement that writes one of the two
+// tables. It waits for a write that is under way. Again is no change.
+func (o oldTables) trigger(ctx context.Context, tx *sql.Tx, name, body string) error {
 	tables := o.both()
 	if len(tables) != 2 {
 		return errNoOldTables
 	}
-	function := o.name(refusalTrigger)
+	function := o.name(name)
 	statements := []string{
 		`LOCK TABLE ` + strings.Join(tables, ", ") + ` IN SHARE ROW EXCLUSIVE MODE`,
-		`CREATE OR REPLACE FUNCTION ` + function + `() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-			IF TG_OP = 'DELETE' AND current_setting('` + erasing + `', true) = 'on' THEN RETURN NULL; END IF;
-			RAISE EXCEPTION USING MESSAGE = ` + pq.QuoteLiteral(movedAway) + `;
-		END $$`,
+		`CREATE OR REPLACE FUNCTION ` + function + `() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` + body + ` END $$`,
 	}
 	for _, table := range tables {
-		statements = append(statements, `CREATE OR REPLACE TRIGGER `+refusalTrigger+
+		statements = append(statements, `CREATE OR REPLACE TRIGGER `+name+
 			` BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON `+table+` FOR EACH STATEMENT EXECUTE FUNCTION `+function+`()`,
 			// A trigger that somebody switched off stays off when it is replaced.
-			`ALTER TABLE `+table+` ENABLE TRIGGER `+refusalTrigger)
+			`ALTER TABLE `+table+` ENABLE TRIGGER `+name)
 	}
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
-			return fmt.Errorf("store: let the old tables refuse every write: %w", err)
+			return fmt.Errorf("store: put %s on the old tables: %w", name, err)
 		}
 	}
 	return nil
-}
-
-// turnAway ends, until done, the writes that wait for the refusal to be
-// committed: each gets an error and wrote nothing. Every one of them holds a
-// connection of the document database, which has 50 for all its users. When all
-// of them wait, the copy itself can read nothing, and no other service either.
-func (o oldTables) turnAway(ctx context.Context, db *sql.DB, done <-chan struct{}) {
-	tick := time.NewTicker(waiterLimit)
-	defer tick.Stop()
-	for {
-		select {
-		case <-done:
-			return
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-		// Only writers, and not another start that waits for the same tables.
-		if _, err := db.ExecContext(ctx, `SELECT pg_cancel_backend(l.pid) FROM pg_locks l JOIN pg_stat_activity a USING (pid)
-			WHERE NOT l.granted AND l.mode = 'RowExclusiveLock' AND a.usename = current_user AND a.datname = current_database()
-			AND l.database = a.datid AND l.relation IN (to_regclass($1), to_regclass($2))`, o.name(o.organizations), o.name(o.members)); err != nil {
-			slog.Warn("the writes that wait for the move were not ended", "error", err)
-		}
-	}
 }
