@@ -141,7 +141,9 @@ version: 0.1.18
 # 0.2.17: the update_application tool, for an agent token that is limited to a
 # project; create_application names that project, and such a token is offered
 # neither propose_change nor request_machine_test.
-appVersion: "0.2.17"
+# 0.2.18 (AIP-633): the remove_staged_application tool, for an agent token that is
+# limited to a project; it removes only what that agent staged there itself.
+appVersion: "0.2.18"
 keywords:
   - mcp
   - agent

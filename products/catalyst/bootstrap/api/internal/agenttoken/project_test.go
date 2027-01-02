@@ -109,8 +109,9 @@ func TestCallersWithAProject(t *testing.T) {
 }
 
 // TestRestrictProject: a token limited to a project and acting for an admin
-// creates Applications and changes one, and nothing else that changes state;
-// without the limit the change of an Application stays shut; a limit that
+// creates Applications, changes one and asks for the removal of one, and
+// nothing else that changes state; without the limit the change and the removal
+// of an Application stay shut; a limit that
 // names no project, or one without an acting person, changes nothing. Reads
 // stay open for all of them.
 func TestRestrictProject(t *testing.T) {
@@ -132,7 +133,23 @@ func TestRestrictProject(t *testing.T) {
 		{"limited creates", claims(true, shop), http.MethodPost, apps, 200},
 		{"limited changes one", claims(true, shop), http.MethodPut, apps + "/web", 200},
 		{"limited reads", claims(true, shop), http.MethodGet, apps + "/web", 200},
-		{"limited deletes", claims(true, shop), http.MethodDelete, apps + "/web", 403},
+		{"limited removes one", claims(true, shop), http.MethodDelete, apps + "/web", 200},
+		{"limited removes the collection", claims(true, shop), http.MethodDelete, apps, 403},
+		{"limited removes with a trailing slash", claims(true, shop), http.MethodDelete, apps + "/web/", 403},
+		{"limited removes a sub-resource", claims(true, shop), http.MethodDelete, apps + "/web/status", 403},
+		{"limited removes a name with an encoded slash", claims(true, shop), http.MethodDelete, apps + "/web%2F..%2Fwiki", 403},
+		{"limited removes above the collection", claims(true, shop), http.MethodDelete, apps + "/../environments/web", 403},
+		{"limited removes a wildcard", claims(true, shop), http.MethodDelete, apps + "/*", 403},
+		{"limited removes two names", claims(true, shop), http.MethodDelete, apps + "/web,wiki", 403},
+		{"limited removes a file's name", claims(true, shop), http.MethodDelete, apps + "/web.yaml", 403},
+		{"limited removes a name with a newline", claims(true, shop), http.MethodDelete, apps + "/web%0Awiki", 403},
+		{"limited removes by the Sovereign's route", claims(true, shop), http.MethodDelete, "/api/v1/sovereigns/29b7e14918178f7e/applications/web", 403},
+		{"limited removes an Organization", claims(true, shop), http.MethodDelete, "/api/v1/org", 403},
+		{"limited without a person removes one", claims(false, shop), http.MethodDelete, apps + "/web", 403},
+		{"no limit removes one", claims(true, auth.ProjectLimit{}), http.MethodDelete, apps + "/web", 403},
+		{"no limit and no person removes one", claims(false, auth.ProjectLimit{}), http.MethodDelete, apps + "/web", 403},
+		{"an empty limit removes one", claims(true, auth.ProjectLimit{Set: true}), http.MethodDelete, apps + "/web", 403},
+		{"a malformed limit removes one", claims(true, auth.ProjectLimit{Set: true, Name: "Shop"}), http.MethodDelete, apps + "/web", 403},
 		{"limited changes a sub-resource", claims(true, shop), http.MethodPut, apps + "/web/status", 403},
 		{"limited previews", claims(true, shop), http.MethodPost, apps + "/web/upgrade/preview", 403},
 		{"limited, a name in another case", claims(true, shop), http.MethodPut, apps + "/Web", 403},
@@ -179,8 +196,10 @@ func TestProjectThroughTheSessionChain(t *testing.T) {
 	}{
 		{"expired", expired["token"], http.MethodPut, "/api/v1/org/applications/web", http.StatusUnauthorized},
 		{"expired", expired["token"], http.MethodPost, "/api/v1/org/applications", http.StatusUnauthorized},
-		{"fresh", fresh["token"], http.MethodDelete, "/api/v1/org/applications/web", http.StatusForbidden},
+		{"expired", expired["token"], http.MethodDelete, "/api/v1/org/applications/web", http.StatusUnauthorized},
+		{"fresh", fresh["token"], http.MethodDelete, "/api/v1/sovereigns/29b7e14918178f7e/applications/web", http.StatusForbidden},
 		{"fresh", fresh["token"], http.MethodPut, "/api/v1/sovereigns/29b7e14918178f7e/applications/web", http.StatusForbidden},
+		{"fresh", fresh["token"], http.MethodDelete, "/api/v1/org/applications/web", http.StatusOK},
 		{"fresh", fresh["token"], http.MethodPut, "/api/v1/org/applications/web", http.StatusOK},
 	} {
 		req := httptest.NewRequest(c.method, c.path, nil)

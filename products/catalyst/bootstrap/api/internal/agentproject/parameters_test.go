@@ -341,7 +341,10 @@ func TestBothVersionsDecideAParameter(t *testing.T) {
 // template makes a name, a namespace, an address, a reference or a manifest of
 // the value.
 func TestMarkedParametersOfThePublishedBlueprints(t *testing.T) {
-	reasons := map[string]string{}
+	reasons := map[string]string{
+		stageBlueprint + " properties.image": "the image is what a staging runs; it is the image of its one container and nothing else, by digest, in a Pod without an account token or a secret",
+		stageBlueprint + " properties.port":  "a number from 1024 on: the port of that container and of its own Service",
+	}
 	files := 0
 	for _, dir := range []string{"platform", "products"} {
 		paths, err := filepath.Glob(filepath.Join("..", "..", "..", "..", "..", "..", dir, "*", "blueprint.yaml"))

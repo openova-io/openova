@@ -17,7 +17,10 @@ import (
 // key the agent sets the number of instances alone (instanceCounts). The key
 // belongs only where no template of the chart makes a name, a namespace, an
 // address, a reference or a manifest of the value, and where the value decides
-// nothing that a person of the Organization decides.
+// nothing that a person of the Organization decides. The one exception is
+// a Blueprint of stagings (RemovableField), which exists to run the image of a
+// project: there the agent names the image, by its digest and on the path of its
+// Organization (imageRefusal), and the port it listens on.
 const SettableKey = "x-catalyst-agent-settable"
 
 // instanceCounts are the names of the properties that say how many instances an

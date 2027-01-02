@@ -1,7 +1,8 @@
-// Package agentadmission evaluates the three admission rules of the agent
-// platform, native policies: of bp-kyverno-policies (AIP-622)
-// agent-destinations-own-organization and agent-worker-deployments-bounded, and
-// of bp-kagent (SEC-636) agent-worker-namespace-only (worker_namespace_test.go).
+// Package agentadmission evaluates the four admission rules of the agent
+// platform, native policies: of bp-kyverno-policies
+// agent-destinations-own-organization, agent-worker-deployments-bounded
+// (AIP-622) and organization-image-path (AIP-633), and of bp-kagent (SEC-636)
+// agent-worker-namespace-only (worker_namespace_test.go).
 // They are compiled and evaluated as the API server does it (k8s.io/apiserver,
 // see ../remotekeyscope), without a cluster: the match constraints, the match
 // conditions, the validations and their messages. The workflow
@@ -81,6 +82,7 @@ var templates = map[string]string{
 	destinations: "templates/agent-destinations-admission.yaml",
 	workers:      "templates/agent-worker-deployments-admission.yaml",
 	namespace:    "templates/namespace-admission.yaml",
+	imagePath:    "templates/organization-image-path-admission.yaml",
 }
 
 var resources = map[string]schema.GroupVersionResource{
@@ -104,6 +106,9 @@ var resources = map[string]schema.GroupVersionResource{
 	"Job":                   {Group: "batch", Version: "v1", Resource: "jobs"},
 	"CronJob":               {Group: "batch", Version: "v1", Resource: "cronjobs"},
 }
+
+// organizations are the namespaces that the platform labels as an Organization's.
+var organizations = []string{"acme", "globex", "nvidia", "proxy-ghcr"}
 
 // built builds the dependencies of a chart once.
 var built = map[string]func() error{chartDir: build(chartDir), kagentChart: build(kagentChart)}
@@ -277,8 +282,12 @@ func judge(c compiled, r request) (int, string, error) {
 		return notJudged, "", nil
 	}
 	versioned := &admission.VersionedAttributes{Attributes: attr, VersionedKind: gvk, VersionedObject: r.obj, VersionedOldObject: old}
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
+	if slices.Contains(organizations, ns) {
+		namespace.Labels = map[string]string{"openova.io/organization": ns}
+	}
 	res := c.validator.Validate(context.Background(), gvr, versioned, nil,
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, celconfig.RuntimeCELCostBudget, nil)
+		namespace, celconfig.RuntimeCELCostBudget, nil)
 	if len(res.Decisions) == 0 {
 		return notJudged, "", nil
 	}

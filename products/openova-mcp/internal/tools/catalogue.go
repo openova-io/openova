@@ -54,7 +54,9 @@
 //
 // The FOURTH WRITE tool — update_application (project.go) — changes an
 // Application of the agent's own project and is offered only to an agent whose
-// token is limited to one. Such an agent sees neither propose_change nor
+// token is limited to one. The FIFTH — remove_staged_application (project.go) —
+// is offered to the same agent and removes only what it staged there itself
+// of a Blueprint with spec.agentRemovable. Such an agent sees neither propose_change nor
 // request_machine_test: neither is confined to a project.
 //
 // The remaining write/mutating + Sovereign-only tools (deployments.*,
@@ -168,6 +170,7 @@ func catalogue() []Tool {
 			Handler: handleCreateApplication,
 		},
 		updateApplicationTool(),
+		removeStagedApplicationTool(),
 		{
 			Name:        "propose_change",
 			Description: "Propose a change to the caller's own Organization as a pull request: the catalyst-api writes the given files as one commit on a branch change/<id> of the Organization's Git repository and opens a pull request. Nothing is applied until a person merges it. Each file is one Application written whole: the path intent/applications/<name>.yaml and its full new content, exactly one Application of apps.openova.io/v1 whose metadata.name is <name> and whose metadata.namespace is the Organization. At most 5 files. Refused when an open pull request changes one of the paths already, when the files change nothing, or when the platform owns the Application. Organization context only: the Organization is taken from the caller's session. Requires tier-developer or higher.",

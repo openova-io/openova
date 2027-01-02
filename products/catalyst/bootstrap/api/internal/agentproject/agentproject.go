@@ -8,28 +8,38 @@
 // Application that already runs to a project by setting the label in the
 // Application's file.
 //
+// A second mark, the annotation StagedBy, says which agent made an Application
+// of a Blueprint of stagings (RemovableField), and for which project. It is
+// written and kept from a proposal in the same way, and it alone opens a removal.
+// What such an Application runs is an image of its Organization (image.go).
+//
 // The application-controller reads the same mark: the releases of a marked
 // Application take over no live object that they did not make
 // (spec.install and spec.upgrade disableTakeOwnership). So a name that no
 // Application and no release here tells of, that of an object from a plain
 // manifest, ends in a release that Helm refuses, and the object stays as it is.
 //
-// Gate wraps the two routes a limited agent may change state on
+// Gate wraps the three routes a limited agent may change state on
 // (agenttoken.MutationsAllowed):
 //
-//	POST /api/v1/org/applications         Gate.Create
-//	PUT  /api/v1/org/applications/{name}  Gate.Update
+//	POST   /api/v1/org/applications         Gate.Create
+//	PUT    /api/v1/org/applications/{name}  Gate.Update
+//	DELETE /api/v1/org/applications/{name}  Gate.Remove
 //
-// A person's session passes through both unchanged. An agent that acts for a
+// A person's session passes through all three unchanged. An agent that acts for a
 // person without the limit installs in the one Environment of its token (the
 // claim environment, Gate.confine) and is not checked further. For a limited
 // agent every check runs before the route, and a refusal writes nothing:
 //
 //	403 outside-environment   the token names no Environment, or the
-//	                          Application, new or changed, is of another one
+//	                          Application, new, changed or removed, is of
+//	                          another one
 //	403 outside-project       the claim names no project; the Application has
 //	                          no mark or another one, has no file, or is the
 //	                          platform's
+//	403 not-staged            a removal of an Application that this agent did not
+//	                          make for its project, or whose Blueprint does
+//	                          not open one (RemovableField)
 //	403 workspace-refused     the Application is an agent workspace, whose
 //	                          settings say what its agents may do
 //	403 blueprint-refused     the Blueprint of a new Application is not an
@@ -43,6 +53,9 @@
 //	                          instances and what the Blueprint opens to it, in
 //	                          the version that the Application runs and in the
 //	                          one of the cluster alike (Gate.runningRefusal)
+//	403 image-refused         the image of a staging is not on the path of the
+//	                          Organization in the registry of this installation
+//	                          (imageRefusal)
 //	403 name-refused          an object of the Application, new or changed, can
 //	                          have the name of a sibling's (nameRefusal)
 //	403 multi-instance-disabled, max-per-org-exceeded
@@ -54,13 +67,15 @@
 //	                          that stands, in Git or live
 //	409 conflict              the file moved since the caller read it
 //	503 intent-not-ready      the cache cannot say what runs beside it
+//	503 registry-unknown      the registry of this installation cannot be read
 //	503 audit-unavailable     the change could not be recorded
 //
 // Update is a check at the enforcement point and no time-of-check gap: it
 // reads the mark from the file in Git and hands that file's blob to the route
 // as If-Match, so the commit lands only on the very file that carried the
-// mark. An uninstall has no route here: it is not an agent's, and neither is
-// the parameter enabled, which uninstalls what it switches off.
+// mark. Remove does the same with HoldFile, because the uninstall route takes
+// no If-Match. An agent uninstalls nothing else: the parameter enabled, which
+// uninstalls what it switches off, is not its to set.
 //
 // From its checks to its commit a change has the Application files of its
 // Organization alone (intent.Exclusive), so what was checked still stands when
@@ -117,7 +132,8 @@ func Of(obj *unstructured.Unstructured) string {
 }
 
 // Stamp sets the mark of the project of the agent of ctx on obj, a new
-// Application, and returns obj. Without a limited agent obj stays as it is.
+// Application, and StagedBy when it is a staging, and returns obj.
+// Without a limited agent obj stays as it is.
 func Stamp(ctx context.Context, obj *unstructured.Unstructured) *unstructured.Unstructured {
 	claims, limited := limitedAgent(ctx)
 	if !limited {
@@ -129,15 +145,21 @@ func Stamp(ctx context.Context, obj *unstructured.Unstructured) *unstructured.Un
 	}
 	labels[Label] = claims.Project.Name
 	obj.SetLabels(labels)
+	stampStaged(ctx, claims, obj)
 	return obj
 }
 
 // Forged reports whether proposed, the content an agent proposes for a file,
 // puts its Application into a project that the file in main, nil when there is
-// none, does not name.
+// none, does not name, or says that an agent staged it when main does not
+// (StagedBy).
 func Forged(proposed, main *unstructured.Unstructured) bool {
+	if main == nil {
+		main = &unstructured.Unstructured{Object: map[string]any{}}
+	}
 	_, set := proposed.GetLabels()[Label]
-	return set && Of(proposed) != Of(main)
+	by, setBy := proposed.GetAnnotations()[StagedBy]
+	return set && Of(proposed) != Of(main) || setBy && by != main.GetAnnotations()[StagedBy]
 }
 
 // limitedAgent returns the claims of ctx and whether they are those of an
@@ -151,26 +173,32 @@ func limitedAgent(ctx context.Context) (*auth.Claims, bool) {
 // serves it to the caller of r.
 type Catalog func(r *http.Request, blueprint, version string) (map[string]any, error)
 
+// Registry returns the host of the Sovereign's own registry as the installation
+// is configured, "" when it has none.
+type Registry func() (string, error)
+
 // Gate wraps the routes. See the package comment.
 type Gate struct {
-	deps    intent.DepsFunc
-	own     appmanage.OwnOrg
-	catalog Catalog
-	bus     *audit.Bus
-	cluster func(*http.Request) string
-	log     *slog.Logger
+	deps     intent.DepsFunc
+	own      appmanage.OwnOrg
+	catalog  Catalog
+	registry Registry
+	bus      *audit.Bus
+	cluster  func(*http.Request) string
+	log      *slog.Logger
 }
 
 // New returns the Gate. deps gives the Organization's intent dependencies (nil
 // answers 503 intent-not-configured), own the Organization a new Application
 // goes to, as the install route resolves it, catalog the versions of a Blueprint
-// that the cluster does not carry (nil: there are none), bus records each change
-// before it is made, cluster names the deployment of the audit event.
-func New(deps intent.DepsFunc, own appmanage.OwnOrg, catalog Catalog, bus *audit.Bus, cluster func(*http.Request) string, log *slog.Logger) *Gate {
+// that the cluster does not carry (nil: there are none), registry the registry
+// that a staging's image has to come from (nil: there is none), bus records each
+// change before it is made, cluster names the deployment of the audit event.
+func New(deps intent.DepsFunc, own appmanage.OwnOrg, catalog Catalog, registry Registry, bus *audit.Bus, cluster func(*http.Request) string, log *slog.Logger) *Gate {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Gate{deps: deps, own: own, catalog: catalog, bus: bus, cluster: cluster, log: log}
+	return &Gate{deps: deps, own: own, catalog: catalog, registry: registry, bus: bus, cluster: cluster, log: log}
 }
 
 // createBody is what a limited agent may ask of the install route: the body
@@ -235,6 +263,13 @@ func (g *Gate) Create(next http.HandlerFunc) http.HandlerFunc {
 			if refused := parameterRefusal(configSchema(d, body.BlueprintRef.Name), body.Parameters, nil); refused != "" {
 				g.refuse(w, claims, body.Name, "parameter-refused", refused)
 				return
+			}
+			staging := markedRemovable(d, body.BlueprintRef.Name)
+			if !g.imageAllowed(w, func(code, detail string) { g.refuse(w, claims, body.Name, code, detail) }, staging, org, body.Parameters, nil) {
+				return
+			}
+			if staging {
+				r = r.WithContext(context.WithValue(r.Context(), stagingKey{}, body.BlueprintRef.Name))
 			}
 			ctx, release, err := intent.Exclusive(r.Context(), org, body.Name)
 			if err != nil {
@@ -334,6 +369,18 @@ func environmentRefusal(claims *auth.Claims, environment string) string {
 	return fmt.Sprintf("this agent works in Environment %q, not in %q; nothing was changed", claims.Environment, environment)
 }
 
+// elsewhere says why the agent does not touch an Application that is, by one of
+// apps, in another Environment than its token's, or "".
+func elsewhere(claims *auth.Claims, apps ...*unstructured.Unstructured) string {
+	for _, app := range apps {
+		environment, _, _ := unstructured.NestedString(app.Object, "spec", "environmentRef")
+		if refused := environmentRefusal(claims, environment); refused != "" {
+			return refused
+		}
+	}
+	return ""
+}
+
 // Update wraps the update route behind appmanage.Confine, which has forced
 // ?namespace= to the caller's own Organization.
 func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
@@ -379,12 +426,9 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 			g.refuse(w, claims, name, "outside-project", fmt.Sprintf("Application %q does not belong to project %q; this agent changes only Applications of that project, and nothing was changed", name, project))
 			return
 		}
-		for _, obj := range []*unstructured.Unstructured{live, file} {
-			environment, _, _ := unstructured.NestedString(obj.Object, "spec", "environmentRef")
-			if refused := environmentRefusal(claims, environment); refused != "" {
-				g.refuse(w, claims, name, "outside-environment", refused)
-				return
-			}
+		if refused := elsewhere(claims, live, file); refused != "" {
+			g.refuse(w, claims, name, "outside-environment", refused)
+			return
 		}
 		blueprint, _, _ := unstructured.NestedString(file.Object, "spec", "blueprintRef", "name")
 		if workspacegate.IsWorkspace(blueprint) {
@@ -398,8 +442,10 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
+		stands, _, _ := unstructured.NestedMap(file.Object, "spec", "parameters")
+		becomes := stands
 		if body.Parameters != nil {
-			stands, _, _ := unstructured.NestedMap(file.Object, "spec", "parameters")
+			becomes = body.Parameters
 			refused := parameterRefusal(configSchema(d, blueprint), body.Parameters, stands)
 			if refused == "" {
 				refused = g.runningRefusal(r, d, blueprint, has, body.Parameters, stands)
@@ -408,6 +454,9 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 				g.refuse(w, claims, name, "parameter-refused", refused)
 				return
 			}
+		}
+		if !g.imageAllowed(w, func(code, detail string) { g.refuse(w, claims, name, code, detail) }, markedRemovable(d, blueprint), org, becomes, stands) {
+			return
 		}
 		code, refused, err := nameRefusal(ctx, d, org, project, "", name)
 		if err != nil {
@@ -483,14 +532,18 @@ func (g *Gate) admitted(w http.ResponseWriter, claims *auth.Claims) bool {
 	return false
 }
 
-// run records the change, then runs next with body as the whole request body
-// and, when blob is not "", with the file it may land on. An event that the
-// audit stream does not take refuses the change (503 audit-unavailable).
+// run records the change, then runs next with body, nil for none, as the whole
+// request body and, when blob is not "", with the file it may land on. An event
+// that the audit stream does not take refuses the change (503
+// audit-unavailable).
 func (g *Gate) run(w http.ResponseWriter, r *http.Request, claims *auth.Claims, verb, name string, body any, blob string, next http.HandlerFunc) {
-	raw, err := json.Marshal(body)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid-body", err.Error())
-		return
+	var raw []byte
+	if body != nil {
+		var err error
+		if raw, err = json.Marshal(body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid-body", err.Error())
+			return
+		}
 	}
 	finish, recorded := clusterwrite.Operation(w, r, g.bus, clusterwrite.Op{Cluster: g.cluster(r), Name: Operation,
 		Target: fmt.Sprintf("%s organization=%s application=%q project=%s agent=%s acting_person=%s", verb, claims.Org, name, claims.Project.Name, claims.Agent, claims.ActingPerson.Email)})
@@ -509,7 +562,7 @@ func (g *Gate) run(w http.ResponseWriter, r *http.Request, claims *auth.Claims, 
 	}
 	ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 	next(ww, req)
-	err = nil
+	var err error
 	if status := ww.Status(); status >= http.StatusMultipleChoices {
 		err = fmt.Errorf("answered %d", status)
 	}

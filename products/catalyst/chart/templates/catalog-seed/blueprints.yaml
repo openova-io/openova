@@ -7877,6 +7877,91 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-project-stage
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  card:
+    title: Project staging
+    summary: One staged application of a project, one image at one port with a public address of its own under the Organization's domain. It stores nothing, so an agent of the project may install it and remove it again.
+    icon: project-stage.svg
+    license: Apache-2.0
+    tags: [staging, preview, agent, project, application]
+    documentation: ./README.md
+  visibility: unlisted
+  class: application
+  lifecycle: experimental
+  agentInstallable: true
+  agentRemovable: true
+  configSchema:
+    type: object
+    required: [image]
+    additionalProperties: false
+    properties:
+      image:
+        type: string
+        maxLength: 512
+        pattern: ^[a-z0-9-]+(\.[a-z0-9-]+)+(:[0-9]{1,5})?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$
+        x-catalyst-agent-settable: true
+        description: The image, with its registry and its digest (<registry>/<path>@sha256:<digest>), from the Organization's own path in the Sovereign's registry (<registry>/<Organization>/...). It runs as a numeric user other than root and writes to /tmp alone.
+      port:
+        type: integer
+        minimum: 1024
+        maximum: 65535
+        default: 8080
+        x-catalyst-agent-settable: true
+        description: The port the image listens on over HTTP. The container finds it in the variable PORT too.
+      replicas:
+        type: integer
+        minimum: 1
+        maximum: 3
+        default: 1
+        description: The number of instances.
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: ./chart
+  source:
+    kind: HelmRepository
+    type: oci
+    url: {{ $.Values.catalog.helmRepository.url }}
+    chart: bp-project-stage
+    version: 0.1.0
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A]
+          roles:
+            A: singleton
+  endpoints:
+  - name: web
+    hostnameTemplate: "{{ "{{" }}.AppName{{ "}}" }}-stage.{{ "{{" }}.OrgDomain{{ "}}" }}"
+    port: 443
+    protocol: https
+    tls: true
+    visibility: public
+    launchDefault: true
+  multiInstance:
+    enabled: true
+    maxPerOrg: 20
+    namingTemplate: "{{ "{{" }}.AppName{{ "}}" }}-{{ "{{" }}.InstanceID{{ "}}" }}"
+    isolationLevel: namespace
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-reflector
   labels:
     catalyst.openova.io/managed-by: catalog-seed

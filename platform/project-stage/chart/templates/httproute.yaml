@@ -1,0 +1,29 @@
+{{- /*
+The public route of the staging: the HTTPRoute on the Sovereign's gateway for the address
+that the application controller writes in openova.endpoints. No address renders no route: one
+without a host would answer at every host of the gateway.
+*/}}
+{{- $host := include "bp-project-stage.publicHost" . }}
+{{- if and $host (include "bp-project-stage.image" .) }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-project-stage.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.parentRef.name }}
+      namespace: {{ .Values.route.parentRef.namespace }}
+  hostnames:
+    - {{ $host | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ .Release.Name }}
+          port: 80
+{{- end }}

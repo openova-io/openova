@@ -107,3 +107,9 @@ unpublished:
     version: "0.1.0"
     issue: 7087
     reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"
+  # platform/project-stage/chart is a new chart at 0.1.0. Its card is unlisted, so neither a person nor an agent
+  # can order it yet. The cut that publishes it deletes this row; the change after that release makes the card listed.
+  - chart: bp-project-stage
+    version: "0.1.0"
+    issue: 7087
+    reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"

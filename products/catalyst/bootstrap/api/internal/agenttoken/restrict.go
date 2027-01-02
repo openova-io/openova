@@ -58,25 +58,27 @@ type Mutation struct {
 }
 
 // MutationsAllowed is every request other than GET, HEAD and OPTIONS that
-// an agent token may make at catalyst-api. It has three entries: an agent that
+// an agent token may make at catalyst-api. It has four entries: an agent that
 // acts for a person of tier admin in its Organization installs an
 // Application there (the tool create_application); such an agent whose token
 // is limited to a project also changes an Application of that project (the
-// tool update_application), and package agentproject refuses both requests
-// outside the project; an agent token of tier
+// tool update_application) and removes one that it staged there itself (the
+// tool remove_staged_application), and package agentproject refuses the three
+// requests outside the project and any other removal; an agent token of tier
 // developer or above proposes a change to its Organization's Applications as
 // a pull request a person merges (the tool propose_change,
 // internal/changeproposal), or requests a test of machines under a
 // TestScope of its Organization, a run that waits until a person approves it
 // (the tool request_machine_test, internal/machines/routes/testruns.go). The
 // approval, the cancellation and the kill of a test run are never an agent's:
-// no entry names them. Nor is the uninstall of an Application: it cannot be
-// taken back, and a change proposal has no deletion a person could approve.
+// no entry names them. Nor is any other uninstall of an Application: it cannot
+// be taken back, and a change proposal has no deletion a person could approve.
 // Any other request of an agent token changes nothing.
 // The package that needs another mutation adds its one entry.
 var MutationsAllowed = []Mutation{
 	{Method: http.MethodPost, Path: regexp.MustCompile(`^/api/v1/org/applications$`), MinTier: "viewer", Acting: true, Project: AlsoLimited},
 	{Method: http.MethodPut, Path: regexp.MustCompile(`^/api/v1/org/applications/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`), MinTier: "viewer", Acting: true, Project: OnlyLimited},
+	{Method: http.MethodDelete, Path: regexp.MustCompile(`^/api/v1/org/applications/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`), MinTier: "viewer", Acting: true, Project: OnlyLimited},
 	{Method: http.MethodPost, Path: regexp.MustCompile(`^/api/v1/org/(change-proposals|machine-test-runs)$`), MinTier: "developer"},
 }
 
@@ -173,7 +175,7 @@ func Restrict(orgs Organizations, bus *audit.Bus, cluster func(*http.Request) st
 			if !allowed(claims, r) {
 				detail := "an agent token may not " + r.Method + " " + r.URL.Path
 				if claims.Project.Set {
-					detail += fmt.Sprintf("; this one is limited to project %q: acting for an admin it creates Applications of that project and changes them, and nothing else", claims.Project.Name)
+					detail += fmt.Sprintf("; this one is limited to project %q: acting for an admin it creates Applications of that project, changes them and removes those it staged itself, and nothing else", claims.Project.Name)
 				}
 				refuse(http.StatusForbidden, "agent-token-forbidden", detail)
 				return

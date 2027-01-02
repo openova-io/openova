@@ -77,8 +77,14 @@ ships:
      are merged into those the Application's file in Git holds, on condition
      that the file has not moved since. The catalyst-api lets such an agent set
      only the number of instances (`replicas` or `instances`) and what the
-     Blueprint marks `x-catalyst-agent-settable`; its refusal lists them. Nothing uninstalls an
-     Application.
+     Blueprint marks `x-catalyst-agent-settable`; its refusal lists them.
+
+   - `remove_staged_application` — removes a staging through
+     `DELETE /api/v1/org/applications/{name}`: an Application of
+     a Blueprint with `spec.agentRemovable: true` that this same agent installed
+     in its own project.
+     Offered as `update_application` is. The catalyst-api refuses every other
+     Application; nothing else uninstalls one.
 
 ## How the thin-facade + RBAC parity holds
 
@@ -124,13 +130,15 @@ claim refuses the token. It never takes the `/whoami` fallback; agents use an
 instance in organization mode.
 
 A token that carries the claim `project` works for that one project: besides
-the read tools it sees `create_application` and `update_application` (when it
-acts for a person of tier admin), each naming the project in its description,
+the read tools it sees `create_application`, `update_application` and
+`remove_staged_application` (when it acts for a person of tier admin), each
+naming the project in its description,
 and neither `propose_change` nor `request_machine_test`. A claim that names no
 project leaves the read tools. The catalyst-api holds the limit whatever this
 server offers: it installs only a listed Blueprint with
 `spec.agentInstallable: true`, at the version the Blueprint in the cluster has,
-and a refusal names those.
+and a refusal names those. A staging runs only an image of the Organization in
+the Sovereign's own registry, `<registry>/<Organization>/<path>@sha256:<digest>`.
 
 ## Tool answers are fitted and inert
 
