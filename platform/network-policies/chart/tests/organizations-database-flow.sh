@@ -7,7 +7,9 @@
 # cleanup, app=org-organizations-erase-old-documents.
 #   D1  the pods of the service may dial, on 5432 and on no other port,
 #       exactly the instance pods of the Cluster org-pg and those of the shared
-#       instances, which hold its database where org-pg is off;
+#       instances, which hold its database where org-pg is off; the one other
+#       flow is that of app=org-organizations to catalyst-api on 8080, the
+#       change of a team (ACC-630), which the cleanup does not have;
 #   D2  those instance pods admit, on 5432 and on no other port, exactly the
 #       pods of the service and the OpenBao server pods, whose database
 #       engine changes the password of the service's own role;
@@ -45,6 +47,8 @@ service='{"app":"org-organizations","io.kubernetes.pod.namespace":"org-services"
 cleanup='{"app":"org-organizations-erase-old-documents","io.kubernetes.pod.namespace":"org-services"}'
 instance='{"cnpg.io/cluster":"org-pg","cnpg.io/podRole":"instance","io.kubernetes.pod.namespace":"org-services"}'
 server='{"app.kubernetes.io/name":"openbao","component":"server","io.kubernetes.pod.namespace":"openbao"}'
+api='{"app.kubernetes.io/name":"catalyst-api","io.kubernetes.pod.namespace":"catalyst-system"}'
+api_ports='"toPorts":[{"ports":[{"port":"8080","protocol":"TCP"}]}]'
 anywhere='"matchExpressions":[{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}]'
 shared='{"cnpg.io/podRole":"instance","io.kubernetes.pod.namespace":"shared-data"}'
 ports='"toPorts":[{"ports":[{"port":"5432","protocol":"TCP"}]}]'
@@ -52,9 +56,11 @@ ports='"toPorts":[{"ports":[{"port":"5432","protocol":"TCP"}]}]'
 echo "[organizations-database-flow]"
 for app in "${service}" "${cleanup}"; do
   mine='.[] | select(.endpointSelector.matchLabels.app == "'"$(q .app - <<<"${app}" | tr -d '"')"'")'
-  check "D1 the service dials the instances on 5432 only" \
+  also=''
+  [ "${app}" != "${service}" ] || also="{\"toEndpoints\":[{\"matchLabels\":${api}}],${api_ports}},"
+  check "D1 the service dials the instances on 5432 only, and itself alone catalyst-api on 8080" \
     "$(q "${specs} | [${mine}"' | .egress[]] | sort_keys(..)' "${f}")" \
-    "[{\"toEndpoints\":[{\"matchLabels\":${instance}}],${ports}},{\"toEndpoints\":[{${anywhere},\"matchLabels\":${shared}}],${ports}}]"
+    "[{\"toEndpoints\":[{\"matchLabels\":${instance}}],${ports}},${also}{\"toEndpoints\":[{${anywhere},\"matchLabels\":${shared}}],${ports}}]"
   check "D1 that rule selects the service's pods" \
     "$(q "${specs} | [${mine}"' | .endpointSelector.matchLabels] | sort_keys(..)' "${f}")" "[${app}]"
 done

@@ -91,7 +91,7 @@ func TestAnEmptyDatabaseAfterTheMoveIsNeverFilledFromTheOldDocuments(t *testing.
 	must(t, s.move().Run(t.Context()))
 	now := s.inTables()
 	must(t, now.AddMember(t.Context(), &store.Member{TenantID: "org-1", UserID: "after-the-move", Role: "member"}))
-	must(t, now.RemoveMember(t.Context(), "org-1", "user-1", func(string) error { return nil }))
+	must(t, now.RemoveMemberByID(t.Context(), "org-1", s.memberID("org-1", "user-1")))
 	records := s.records(now, "org-1")
 
 	other := s.withEmptyDatabase()

@@ -162,7 +162,7 @@ The task SVC-632 as one piece is larger than size M. These are eight steps; each
 - Late events that name another launch are BSS-613; rule 6 gives them the place to be refused.
 - An order that is delivered again and starts one launch only is BSS-618; a name that is used again and gets a fresh billing record is BSS-619.
 - The domain service has the same fault for two changes of one custom domain (SVC-637).
-- Linking an invitation to the person's account, and removing a member who has no user id, need a task.
+- Linking an invitation to the person's account, and removing a member who has no user id, needed a task: ACC-630 does both; the first sign-in with the invited address links the row, a removal names the row by its id.
 - Connecting the storefront's services to the shared pair needs a task, after CTL-624.
 - The catalog keeps "the last write wins" between two administrators. That is accepted for now.
 - How long the copy takes on a large installation is not known; step 5 measures it.

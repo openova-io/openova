@@ -2,6 +2,7 @@ package launchapp
 
 import (
 	"errors"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -127,4 +128,15 @@ func OrgDomain(obj *unstructured.Unstructured) string {
 		}
 	}
 	return ""
+}
+
+// ShimURL is the address of the API's own silent sign-in of the app id (#3226):
+// it lives on the API origin, api.<fqdn>. Without a domain or an id it is "", so
+// the caller takes the app's deep link and never an address without a host.
+func ShimURL(fqdn, id string) string {
+	fqdn, id = strings.TrimSpace(fqdn), strings.TrimSpace(id)
+	if fqdn == "" || id == "" {
+		return ""
+	}
+	return "https://api." + fqdn + "/catalyst/v1/apps/" + url.PathEscape(id) + "/openbao-sso-init"
 }

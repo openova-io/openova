@@ -839,7 +839,7 @@ func TestMissingWireguardIsStatedNotRefused(t *testing.T) {
 	if err := f.refusal(); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(f, func(x finding) bool { return x.Check == "wireguard" && x.State == findingStated }) {
+	if !slices.ContainsFunc(f, func(x finding) bool { return x.Check == "node-encryption" && x.State == findingStated }) {
 		t.Fatal("the owner is not told")
 	}
 }

@@ -1,0 +1,457 @@
+package handlers
+
+// team_test.go — an invitation and a removal reach the Organization's record
+// (ACC-630). catalyst-api is a server that answers ONLY on the two paths of
+// shared/orgmembers and reads the bodies as that package has them; the test of
+// catalyst-api's own routes holds them against the same package, so the two
+// sides cannot part.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgmembers"
+	"github.com/openova-io/openova/core/services/tenant/store"
+)
+
+const teamTestSecret = "team-test-secret"
+
+// memoryTeam is the store of the team in memory. steps is the order of the
+// writes, with the calls of catalyst-api among them.
+type memoryTeam struct {
+	rows  []store.Member
+	steps []string
+	next  int
+	// noSlug: the organization has no name yet.
+	noSlug bool
+	// slugOfA is another name on the row of org-a than its record's.
+	slugOfA string
+	// lock is the team's; asked counts who asked for it.
+	lock  chan struct{}
+	asked atomic.Int32
+	// bindFails is what BindInvitation answers instead of binding.
+	bindFails error
+	// addFails is what AddMember answers instead of adding.
+	addFails error
+}
+
+func (m *memoryTeam) LockTeam(ctx context.Context, _ string) (func(), error) {
+	m.asked.Add(1)
+	select {
+	case m.lock <- struct{}{}:
+		return func() { <-m.lock }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (m *memoryTeam) GetTenant(_ context.Context, id string) (*store.Tenant, error) {
+	if id != "org-a" && id != "org-b" {
+		return nil, nil
+	}
+	slug := map[string]string{"org-a": "acme", "org-b": "beta"}[id]
+	if id == "org-a" && m.slugOfA != "" {
+		slug = m.slugOfA
+	}
+	if m.noSlug {
+		slug = ""
+	}
+	return &store.Tenant{ID: id, OwnerEmail: "Owner@example.test", Subdomain: slug}, nil
+}
+
+func (m *memoryTeam) ListTenantsByOwner(_ context.Context, userID string) ([]store.Tenant, error) {
+	tenants := []store.Tenant{}
+	for _, r := range m.rows {
+		if r.UserID == userID {
+			tenants = append(tenants, store.Tenant{ID: r.TenantID})
+		}
+	}
+	return tenants, nil
+}
+
+func (m *memoryTeam) ListMembers(_ context.Context, tenantID string) ([]store.Member, error) {
+	rows := []store.Member{}
+	for _, r := range m.rows {
+		if r.TenantID == tenantID {
+			rows = append(rows, r)
+		}
+	}
+	return rows, nil
+}
+
+func (m *memoryTeam) GetMemberRole(_ context.Context, tenantID, userID string) (string, error) {
+	for _, r := range m.rows {
+		if r.TenantID == tenantID && r.UserID == userID {
+			return r.Role, nil
+		}
+	}
+	return "", nil
+}
+
+func (m *memoryTeam) AddMember(_ context.Context, row *store.Member) error {
+	if m.addFails != nil {
+		return m.addFails
+	}
+	m.next++
+	row.ID = fmt.Sprintf("new-%d", m.next)
+	m.rows = append(m.rows, *row)
+	m.steps = append(m.steps, "add "+row.Email)
+	return nil
+}
+
+func (m *memoryTeam) SetMemberRole(_ context.Context, tenantID, memberID, email, role string) error {
+	for i := range m.rows {
+		if m.rows[i].ID == memberID && m.rows[i].TenantID == tenantID {
+			m.rows[i].Email, m.rows[i].Role = email, role
+			m.steps = append(m.steps, "role "+memberID+" "+role)
+			return nil
+		}
+	}
+	return errors.New("no such row")
+}
+
+func (m *memoryTeam) RemoveMemberByID(_ context.Context, tenantID, memberID string) error {
+	for i, r := range m.rows {
+		if r.ID == memberID && r.TenantID == tenantID {
+			m.rows = append(m.rows[:i:i], m.rows[i+1:]...)
+			m.steps = append(m.steps, "delete "+memberID)
+			break
+		}
+	}
+	return nil
+}
+
+func (m *memoryTeam) InvitationsOf(_ context.Context, email string) ([]store.Member, error) {
+	var rows []store.Member
+	for _, r := range m.rows {
+		if r.UserID == "" && r.Email == email {
+			rows = append(rows, r)
+		}
+	}
+	return rows, nil
+}
+
+func (m *memoryTeam) BindInvitation(_ context.Context, tenantID, memberID, userID string) error {
+	if m.bindFails != nil {
+		return m.bindFails
+	}
+	for i := range m.rows {
+		if m.rows[i].ID == memberID && m.rows[i].TenantID == tenantID && m.rows[i].UserID == "" {
+			m.rows[i].UserID = userID
+		}
+	}
+	return nil
+}
+
+type recordedChange struct {
+	Path, Bearer string
+	Change       orgmembers.RecordChange
+}
+
+type teamFixture struct {
+	t       *testing.T
+	team    *memoryTeam
+	handler http.Handler
+	changes []recordedChange
+	answer  int
+	body    string
+	token   string
+}
+
+func newTeamFixture(t *testing.T) *teamFixture {
+	t.Helper()
+	f := &teamFixture{t: t, answer: http.StatusAccepted, team: &memoryTeam{lock: make(chan struct{}, 1), rows: []store.Member{
+		{ID: "r-owner", TenantID: "org-a", UserID: "u-owner", Email: "owner@example.test", Role: "owner"},
+		{ID: "r-admin", TenantID: "org-a", UserID: "u-admin", Email: "admin@example.test", Role: "admin"},
+		{ID: "r-viewer", TenantID: "org-a", UserID: "u-viewer", Email: "Viewer@Example.test", Role: "viewer"},
+	}}}
+	mux := http.NewServeMux()
+	for _, path := range []string{
+		orgmembers.RecordSet("acme"), orgmembers.RecordRemove("acme"),
+		orgmembers.RecordSet("beta"), orgmembers.RecordRemove("beta"),
+	} {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			var change orgmembers.RecordChange
+			decoder := json.NewDecoder(r.Body)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&change); err != nil {
+				t.Errorf("body of %s: %v", path, err)
+			}
+			f.changes = append(f.changes, recordedChange{path, r.Header.Get("Authorization"), change})
+			f.team.steps = append(f.team.steps, "record "+change.Email)
+			w.WriteHeader(f.answer)
+			_, _ = w.Write([]byte(f.body))
+		})
+	}
+	catalystAPI := httptest.NewServer(mux)
+	t.Cleanup(catalystAPI.Close)
+	f.token = filepath.Join(t.TempDir(), "token")
+	f.giveToken("organizations-sa-token\n")
+	h := &Handler{team: f.team, TeamRecord: TeamRecord{URL: catalystAPI.URL, TokenFile: f.token}}
+	f.handler = middleware.JWTAuth([]byte(teamTestSecret), nil)(h.Routes())
+	return f
+}
+
+func (f *teamFixture) giveToken(token string) {
+	f.t.Helper()
+	if err := os.WriteFile(f.token, []byte(token), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *teamFixture) bearer(user, email string) string {
+	f.t.Helper()
+	return f.signed(jwt.MapClaims{"sub": user, "email": email, "role": "member", "typ": "session", "sid": "s-" + user})
+}
+
+// signed is a token as the auth service signs it (issueTokens there).
+func (f *teamFixture) signed(claims jwt.MapClaims) string {
+	f.t.Helper()
+	claims["exp"] = time.Now().Add(time.Minute).Unix()
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(teamTestSecret))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return "Bearer " + token
+}
+
+func (f *teamFixture) call(bearer, method, path, body string) (int, string) {
+	f.t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", bearer)
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.String()
+}
+
+func (f *teamFixture) invite(email, role string) (int, string) {
+	f.t.Helper()
+	body, _ := json.Marshal(map[string]string{"email": email, "role": role})
+	return f.call(f.bearer("u-admin", "admin@example.test"), "POST", "/organizations/org-a/members", string(body))
+}
+
+func (f *teamFixture) remove(id string) (int, string) {
+	f.t.Helper()
+	return f.call(f.bearer("u-admin", "admin@example.test"), "DELETE", "/organizations/org-a/members/"+id, "")
+}
+
+func (f *teamFixture) wantSteps(want ...string) {
+	f.t.Helper()
+	if !reflect.DeepEqual(f.team.steps, want) {
+		f.t.Errorf("steps = %q, want %q", f.team.steps, want)
+	}
+}
+
+func (f *teamFixture) has(email string) bool {
+	return len(rowsOf(f.team.rows, email)) > 0
+}
+
+func TestTeam_AnInvitationReachesTheRecordWithItsRole(t *testing.T) {
+	for _, role := range []string{orgmembers.RoleAdmin, orgmembers.RoleMember, orgmembers.RoleViewer} {
+		f := newTeamFixture(t)
+		code, body := f.invite(" New.Person@Example.test ", role)
+		if code != http.StatusCreated || !strings.Contains(body, `"new.person@example.test"`) {
+			t.Fatalf("%s: %d %s", role, code, body)
+		}
+		// This service's own token, never the person's.
+		want := []recordedChange{{"/api/v1/internal/organizations/acme/members", "Bearer organizations-sa-token",
+			orgmembers.RecordChange{TenantID: "org-a", Email: "new.person@example.test", Role: role}}}
+		if !reflect.DeepEqual(f.changes, want) {
+			t.Errorf("%s: changes = %+v, want %+v", role, f.changes, want)
+		}
+		f.wantSteps("add new.person@example.test", "record new.person@example.test")
+	}
+}
+
+func TestTeam_ARemovalTakesThePersonOutOfTheRecordFirst(t *testing.T) {
+	f := newTeamFixture(t)
+	// A second row of the same person, never signed in with.
+	f.team.rows = append(f.team.rows, store.Member{ID: "r-twice", TenantID: "org-a", Email: "viewer@example.test", Role: "member"})
+	if code, body := f.remove("u-viewer"); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	want := []recordedChange{{"/api/v1/internal/organizations/acme/members/remove", "Bearer organizations-sa-token",
+		orgmembers.RecordChange{TenantID: "org-a", Email: "viewer@example.test"}}}
+	if !reflect.DeepEqual(f.changes, want) {
+		t.Errorf("changes = %+v, want %+v", f.changes, want)
+	}
+	f.wantSteps("record viewer@example.test", "delete r-viewer", "delete r-twice")
+}
+
+func TestTeam_AnInvitedPersonWhoNeverSignedInIsRemovedByTheRow(t *testing.T) {
+	f := newTeamFixture(t)
+	f.team.rows = append(f.team.rows,
+		store.Member{ID: "r-1", TenantID: "org-a", Email: "one@example.test", Role: "member"},
+		store.Member{ID: "r-2", TenantID: "org-a", Email: "two@example.test", Role: "member"})
+	if code, body := f.remove("r-1"); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	if f.has("one@example.test") || !f.has("two@example.test") {
+		t.Errorf("rows = %+v", f.team.rows)
+	}
+	if code, _ := f.remove("r-unknown"); code != http.StatusNotFound {
+		t.Errorf("an unknown member answered %d, want 404", code)
+	}
+}
+
+// One person may hold two rows with two addresses; both leave the record.
+func TestTeam_ARemovalTakesEveryAddressOfThePersonOutOfTheRecord(t *testing.T) {
+	f := newTeamFixture(t)
+	f.team.rows = append(f.team.rows, store.Member{ID: "r-second", TenantID: "org-a", UserID: "u-viewer", Email: "second@example.test", Role: "viewer"})
+	if code, body := f.remove("u-viewer"); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	f.wantSteps("record viewer@example.test", "record second@example.test", "delete r-viewer", "delete r-second")
+}
+
+// The owner's row holds no address when the organization was created here: the
+// list names the organization's own one, and writes nothing.
+func TestTeam_TheListNamesTheOwnerWhoseRowHasNoAddress(t *testing.T) {
+	f := newTeamFixture(t)
+	f.team.rows[0].Email = ""
+	f.team.rows[2].Email = ""
+	code, body := f.call(f.bearer("u-admin", "admin@example.test"), "GET", "/organizations/org-a/members", "")
+	if code != http.StatusOK {
+		t.Fatalf("%d %s, want 200", code, body)
+	}
+	var listed []store.Member
+	if err := json.Unmarshal([]byte(body), &listed); err != nil {
+		t.Fatal(err)
+	}
+	emails := map[string]string{}
+	for _, m := range listed {
+		emails[m.ID] = m.Email
+	}
+	want := map[string]string{"r-owner": "Owner@example.test", "r-admin": "admin@example.test", "r-viewer": ""}
+	if !reflect.DeepEqual(emails, want) {
+		t.Errorf("addresses = %v, want %v", emails, want)
+	}
+	if f.team.rows[0].Email != "" {
+		t.Errorf("the list wrote %q into the owner's row", f.team.rows[0].Email)
+	}
+	f.wantSteps()
+}
+
+// The owner's row holds no address when the organization was created here: an
+// invitation of the owner's address is refused before it leaves a row behind.
+func TestTeam_TheOwnersAddressIsNotInvitedWhenTheOwnersRowHasNone(t *testing.T) {
+	f := newTeamFixture(t)
+	f.team.rows[0].Email = ""
+	if code, body := f.invite("owner@example.test", orgmembers.RoleViewer); code != http.StatusConflict {
+		t.Fatalf("%d %s, want 409", code, body)
+	}
+	f.wantSteps()
+}
+
+func TestTeam_InvitingAMemberAgainChangesTheRoleAndNoRowIsAdded(t *testing.T) {
+	f := newTeamFixture(t)
+	if code, body := f.invite("viewer@example.test", "admin"); code != http.StatusCreated || !strings.Contains(body, `"u-viewer"`) {
+		t.Fatalf("%d %s", code, body)
+	}
+	f.wantSteps("record viewer@example.test", "role r-viewer admin")
+}
+
+func TestTeam_WhatTheRecordDoesNotTakeIsNotShownAsDone(t *testing.T) {
+	t.Run("refused invitation leaves no row", func(t *testing.T) {
+		f := newTeamFixture(t)
+		f.answer, f.body = http.StatusConflict, `{"error":"is-owner","detail":"This person owns the organization."}`
+		code, body := f.invite("new@example.test", "member")
+		if code != http.StatusConflict || !strings.Contains(body, "This person owns the organization.") || f.has("new@example.test") {
+			t.Errorf("%d %s rows %+v", code, body, f.team.rows)
+		}
+	})
+	t.Run("failed invitation stays on the list and is said", func(t *testing.T) {
+		f := newTeamFixture(t)
+		f.answer = http.StatusServiceUnavailable
+		code, body := f.invite("new@example.test", "member")
+		if code != http.StatusBadGateway || !strings.Contains(body, "cannot sign in to the applications yet") || !f.has("new@example.test") {
+			t.Errorf("%d %s rows %+v", code, body, f.team.rows)
+		}
+		f.answer = http.StatusOK
+		if code, body := f.invite("new@example.test", "member"); code != http.StatusCreated {
+			t.Errorf("again: %d %s", code, body)
+		}
+		if n := len(rowsOf(f.team.rows, "new@example.test")); n != 1 {
+			t.Errorf("%d rows after the second invitation, want 1", n)
+		}
+	})
+	t.Run("failed role change keeps the old role", func(t *testing.T) {
+		f := newTeamFixture(t)
+		f.answer = http.StatusTooManyRequests
+		if code, _ := f.invite("viewer@example.test", "admin"); code != http.StatusBadGateway {
+			t.Errorf("answered %d, want 502", code)
+		}
+		if role, _ := f.team.GetMemberRole(context.Background(), "org-a", "u-viewer"); role != "viewer" {
+			t.Errorf("role = %s, want viewer", role)
+		}
+	})
+	t.Run("failed removal keeps the person on the list", func(t *testing.T) {
+		f := newTeamFixture(t)
+		f.answer = http.StatusBadGateway
+		code, body := f.remove("u-viewer")
+		if code != http.StatusBadGateway || !strings.Contains(body, "still has access") || !f.has("viewer@example.test") {
+			t.Errorf("%d %s rows %+v", code, body, f.team.rows)
+		}
+	})
+}
+
+func TestTeam_WhoMayNotAndWhoCannot(t *testing.T) {
+	f := newTeamFixture(t)
+	for name, got := range map[string]func() (int, string){
+		"400 owner by invitation": func() (int, string) { return f.invite("new@example.test", "owner") },
+		"400 unknown role":        func() (int, string) { return f.invite("new@example.test", "root") },
+		"400 no address":          func() (int, string) { return f.invite(" ", "member") },
+		"400 display name":        func() (int, string) { return f.invite("New <new@example.test>", "member") },
+		"409 the owner's address": func() (int, string) { return f.invite("OWNER@example.test", "viewer") },
+		"403 the owner":           func() (int, string) { return f.remove("u-owner") },
+		"403 a viewer invites": func() (int, string) {
+			return f.call(f.bearer("u-viewer", "viewer@example.test"), "POST", "/organizations/org-a/members", `{"email":"new@example.test"}`)
+		},
+		"403 a stranger removes": func() (int, string) {
+			return f.call(f.bearer("u-stranger", "stranger@example.test"), "DELETE", "/organizations/org-a/members/u-viewer", "")
+		},
+	} {
+		if code, body := got(); fmt.Sprint(code) != name[:3] {
+			t.Errorf("%s: answered %d %s", name, code, body)
+		}
+	}
+	f.wantSteps()
+}
+
+func TestTeam_TheInvitedPersonFindsTheOrganizationAtTheFirstSignIn(t *testing.T) {
+	invitation := store.Member{ID: "r-new", TenantID: "org-a", Email: "new@example.test", Role: "member"}
+	for _, path := range []string{"/organizations", "/organizations/org-a/members"} {
+		f := newTeamFixture(t)
+		f.team.rows = append(f.team.rows, invitation)
+		if code, body := f.call(f.bearer("u-other", "other@example.test"), "GET", path, ""); strings.Contains(body, "org-a") || (code != 200 && code != 403) {
+			t.Errorf("%s of another person: %d %s", path, code, body)
+		}
+		if code, body := f.call(f.bearer("u-new", "New@example.test"), "GET", path, ""); code != http.StatusOK || !strings.Contains(body, "org-a") {
+			t.Errorf("%s of the invited person: %d %s", path, code, body)
+		}
+		if role, _ := f.team.GetMemberRole(context.Background(), "org-a", "u-new"); role != "member" {
+			t.Errorf("%s: the row is not the person's, role %q", path, role)
+		}
+	}
+	// A member with a role keeps that one row.
+	f := newTeamFixture(t)
+	f.team.rows = append(f.team.rows, store.Member{ID: "r-x", TenantID: "org-a", Email: "viewer@example.test", Role: "admin"})
+	f.call(f.bearer("u-viewer", "viewer@example.test"), "GET", "/organizations", "")
+	if f.team.rows[3].UserID != "" {
+		t.Errorf("a second row was bound: %+v", f.team.rows[3])
+	}
+}

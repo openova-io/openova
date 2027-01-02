@@ -216,7 +216,7 @@ The **same upstream technology** can serve in multiple categories. For example: 
 
 | Layer | Canonical choice | Why |
 |---|---|---|
-| CNI + service mesh | **Cilium eBPF** (no sidecars) — Gateway API, WireGuard encryption between nodes (no workload mutual TLS, [ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7), Hubble flow observability | Kernel-level enforcement; lowest overhead at scale |
+| CNI + service mesh | **Cilium eBPF** (no sidecars) — Gateway API, WireGuard encryption between nodes, IPsec where a given machine's kernel has no WireGuard ([ADR-0084](adr/0084-a-cluster-encrypts-in-one-way-and-ipsec-stands-in-for-wireguard.md)) (no workload mutual TLS, [ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md) point 7), Hubble flow observability | Kernel-level enforcement; lowest overhead at scale |
 | GitOps | **Flux** | Lightweight, native CRDs, no UI dep, multi-tenant by Kustomization. One Flux per vCluster (source + kustomize + helm controllers); host-level Flux on every host cluster |
 | IaC | **Crossplane** (Day-2) + **OpenTofu** (Phase-0 only) | Composition + declarative; never user-facing |
 | Organization isolation | **vCluster** | Strong boundary without per-Org control-plane overhead |
@@ -321,7 +321,7 @@ Every name is a **composition of typed dimensions** — never free-text, never d
 
 ### §4.1 Dimensions
 
-**Provider** (2-char/1-char): `hz/h` Hetzner · `hw/w` Huawei · `oci/o` OCI · `aws/a` AWS · `gcp/g` GCP · `az/z` Azure · `ct/c` Contabo.
+**Provider** (2-char/1-char): `hz/h` Hetzner · `hw/w` Huawei · `oci/o` OCI · `aws/a` AWS · `gcp/g` GCP · `az/z` Azure · `ct/c` Contabo · `gs/s` a given server.
 
 **Region** (provider-scoped). Hetzner examples: `fsn/f` Falkenstein · `nbg/n` Nuremberg · `hel/l` Helsinki · `ash/a` Ashburn · `hil/i` Hillsboro · `sin/s` Singapore. (`h` reserved for Hetzner provider.) Huawei: `apse/p`, `cnn/c`, `las/q`, `mer/r`. OCI: `dxb/x`, `fra/r`, `sg/g`, `iad/d`, `syd/y`.
 

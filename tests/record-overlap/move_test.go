@@ -156,14 +156,14 @@ func TestTheOldStoreRefusesEveryWrite(t *testing.T) {
 	before := s.documents()
 
 	o := older.Organizations(older.Events())
-	member := s.memberID("org-1", "user-0")
+	member, second := s.memberID("org-1", "user-0"), s.memberID("org-1", "user-1")
 	for name, write := range map[string]func(ctx context.Context) error{
 		"create": func(ctx context.Context) error { return o.CreateOwned(ctx, &store.Tenant{Slug: "new", OwnerID: "o"}) },
 		"add member": func(ctx context.Context) error {
 			return o.AddMember(ctx, &store.Member{TenantID: "org-1", UserID: "x"})
 		},
 		"remove member": func(ctx context.Context) error {
-			return o.RemoveMember(ctx, "org-1", "user-1", func(string) error { return nil })
+			return o.RemoveMemberByID(ctx, "org-1", second)
 		},
 		"application": func(ctx context.Context) error {
 			_, err := o.ApplyAppReady(ctx, "org-1", "app", time.Now())
@@ -272,13 +272,14 @@ func TestNoWriteThatWasTakenIsLostByTheMove(t *testing.T) {
 			writers.Go(func() {
 				for i := 0; ctx.Err() == nil; i++ {
 					id, user := fmt.Sprintf("org-%d", (w*7+i)%organizations), fmt.Sprintf("late-%d-%d", w, i)
-					err := older.AddMember(context.Background(), &store.Member{TenantID: id, UserID: user, Role: "member"})
+					m := &store.Member{TenantID: id, UserID: user, Role: "member"}
+					err := older.AddMember(context.Background(), m)
 					if err == nil {
 						mu.Lock()
 						added[user] = id
 						mu.Unlock()
 						if i%3 == 0 {
-							if err = older.RemoveMember(context.Background(), id, user, func(string) error { return nil }); err == nil {
+							if err = older.RemoveMemberByID(context.Background(), id, m.ID); err == nil {
 								mu.Lock()
 								delete(added, user)
 								removed[user] = id
@@ -710,7 +711,7 @@ func TestTwoRowsOfAPersonBecomeOneWithTheHigherRole(t *testing.T) {
 				if !strings.Contains(log.String(), "second_row_of_a_person") || !strings.Contains(log.String(), `"merged":`) {
 					t.Errorf("the log does not count the merge: %s", log.String())
 				}
-				must(t, now.RemoveMember(t.Context(), "org-1", "same", func(string) error { return nil }))
+				must(t, now.RemoveMemberByID(t.Context(), "org-1", id))
 				if role, err := now.GetMemberRole(t.Context(), "org-1", "same"); err != nil || role != "" {
 					t.Errorf("after the removal the person is %q, %v", role, err)
 				}
@@ -750,7 +751,7 @@ func TestTheOldDocumentsOfAnEndedOrganizationAreErased(t *testing.T) {
 	s.run(`UPDATE organizations SET status = 'deleted' WHERE id = 'deleted'`)
 	s.run(`DELETE FROM organization_members WHERE organization_id = 'gone'`)
 	s.run(`DELETE FROM organizations WHERE id = 'gone'`)
-	must(t, s.inTables().RemoveMember(t.Context(), "stays", "user-1", func(string) error { return nil }))
+	must(t, s.inTables().RemoveMemberByID(t.Context(), "stays", s.memberID("stays", "user-1")))
 	erase(2, 3+1) // the members of the one that is gone, and the one who was removed
 	erase(0, 0)
 	if err := s.docs.Collection("tenants").FindOne(t.Context(), bson.D{{Key: "_id", Value: "stays"}}).Err(); err != nil {

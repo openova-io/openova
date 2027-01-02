@@ -13,7 +13,9 @@
 // `Authorization: Bearer`, judged by a TokenReview of the cluster
 // (sacaller.Validate) and an allow-list, as the other internal routes are
 // judged (internal/handler/internal_auth.go, authenticateInternalCaller). No
-// session cookie is read. The public gateway does not route the path.
+// session cookie is read. The public gateway does not route the path. The two
+// member routes (members_route.go) admit the organizations service instead,
+// and it alone: neither service may call the other's routes.
 //
 // An order is accepted once. The file of the Organization carries the order:
 // spec.commerce, written as it came in, with its orderID; for a block without
@@ -67,7 +69,12 @@ const (
 	// provisioning service: ServiceAccount provisioning in namespace
 	// org-services (products/catalyst/chart/templates/org-services/provisioning.yaml).
 	ProvisioningServiceAccount = "system:serviceaccount:org-services:provisioning"
-	// CallersEnv names more admitted usernames, comma-separated.
+	// OrganizationsServiceAccount is the TokenReview username of the service
+	// that keeps the console's Team page: ServiceAccount organizations in
+	// namespace org-services (templates/org-services/organization.yaml).
+	OrganizationsServiceAccount = "system:serviceaccount:org-services:organizations"
+	// CallersEnv names more admitted usernames, comma-separated, for every
+	// route but the two member routes.
 	CallersEnv = "CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES"
 	// MaxBody is the largest request accepted, in bytes.
 	MaxBody = 64 << 10
@@ -201,18 +208,24 @@ func (rt *Route) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, ans)
 }
 
-// authenticate admits the provisioning service only. 401 without a bearer
-// (a session cookie is not read), 502 when the TokenReview fails or rejects
-// the token, 403 for any other identity; the answers of
-// internal/handler/internal_auth.go.
+// authenticate admits the provisioning service only.
 func (rt *Route) authenticate(w http.ResponseWriter, r *http.Request) bool {
+	return rt.admit(w, r, "the provisioning service", "create an Organization", rt.callers())
+}
+
+// admit admits the TokenReview usernames callers. 401 without a bearer (a
+// session cookie is not read), 502 when the TokenReview fails or rejects the
+// token, 403 for any other identity; the answers of
+// internal/handler/internal_auth.go. service and act name the wanted caller
+// and what the route does, for the refusal.
+func (rt *Route) admit(w http.ResponseWriter, r *http.Request, service, act string, callers []string) bool {
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	bearer := ""
 	if len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
 		bearer = strings.TrimSpace(auth[7:])
 	}
 	if bearer == "" {
-		refuse(w, http.StatusUnauthorized, "missing-bearer", "Authorization: Bearer <serviceaccount-token> is required; this route is for the provisioning service, not for a browser")
+		refuse(w, http.StatusUnauthorized, "missing-bearer", "Authorization: Bearer <serviceaccount-token> is required; this route is for "+service+", not for a browser")
 		return false
 	}
 	core, err := rt.core()
@@ -225,13 +238,13 @@ func (rt *Route) authenticate(w http.ResponseWriter, r *http.Request) bool {
 		refuse(w, http.StatusBadGateway, "token-review-failed", err.Error())
 		return false
 	}
-	for _, u := range rt.callers() {
+	for _, u := range callers {
 		if u == user {
 			return true
 		}
 	}
-	rt.log.Warn("internal organization create: unauthorized ServiceAccount", "user", user)
-	refuse(w, http.StatusForbidden, "unauthorized-sa", fmt.Sprintf("token resolved to %q, which may not create an Organization", user))
+	rt.log.Warn("internal organization route: unauthorized ServiceAccount", "user", user, "act", act)
+	refuse(w, http.StatusForbidden, "unauthorized-sa", fmt.Sprintf("token resolved to %q, which may not %s", user, act))
 	return false
 }
 
