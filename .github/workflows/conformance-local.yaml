@@ -53,6 +53,9 @@
 # than before the restart; and when, once catalyst-api has been restarted, the checks that read
 # its caches (CMP-G01 to CMP-G04, taken from the manifest of the suite step) pass again within a
 # bound.
+# When the region does not come back, the tool writes for each database cluster that is not whole
+# the Cluster's status, the description and the last log lines of each instance that is not ready
+# and the events of its namespace; they are part of the evidence below (restart-databases.txt).
 # On a failure the evidence of every machine is uploaded as the artifact local-pack-evidence.
 # Nothing publishes a port and nothing uses a node port.
 #

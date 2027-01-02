@@ -116,6 +116,7 @@ var cld202LocalPack = func() map[string]string {
 	m["NATS_CLUSTER_ENABLED"] = "false"
 	m["NATS_CPU_REQUEST"] = "20m"
 	m["NACK_CPU_REQUEST"] = "10m"
+	m["OBJECT_STORAGE_PURPOSES_MAP"] = spNoArchive
 	return m
 }()
 
