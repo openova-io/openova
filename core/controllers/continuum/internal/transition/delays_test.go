@@ -567,6 +567,10 @@ func TestDelays_KeptOrders(t *testing.T) {
 			"a b|plain moved three|17:down-a 35:down-b 51:up-a 51:up-b"},
 		{"the new primary used its token and was demoted again", delays{flux: 4, replay: true}, 50052,
 			"a b c||1:desire-b 17:desire-c 28:down-c 32:down-b 38:desire-b 47:up-b 47:up-c"},
+		{"a third region came back inside the tick of a promotion with a token, and ran its old primary", delayNamed(t, "inside"), 597,
+			"a b c|plain moved three reboot|1:desire-c 13:down-c 26:down-b 36:up-b 42:desire-b 46:up-c 52:down-c 54:up-c 67:down-b 82:up-b 92:down-b 94:up-b 106:desire-b 111:desire-b"},
+		{"the same with the right to confirm alone", delayNamed(t, "right, all, inside"), 1396,
+			"a b c|plain|1:down-a 18:late-b 30:down-b 33:up-a 38:down-a 41:up-a 53:desire-c 61:up-b 64:ontime-b"},
 	} {
 		t.Run(tc.why, func(t *testing.T) {
 			o := orderOf(t, tc.order)
