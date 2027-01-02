@@ -12,6 +12,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
@@ -56,7 +57,7 @@ func wantBackup(t *testing.T, sim *fluxSim, name, epoch string) {
 
 // backupFixture is intentFixture on a Sovereign whose catalogue offers the bucket in the cluster, with a Blueprint
 // whose chart brings a database. offered false: no Blueprint offers a bucket.
-func backupFixture(t *testing.T, offered bool) (*Handler, *fluxSim, string) {
+func backupFixture(t *testing.T, offered bool) (*Handler, *dynamicfake.FakeDynamicClient, *fluxSim, string) {
 	t.Helper()
 	h, client, sim, base := intentFixture(t, false)
 	idx, err := capability.LoadIndex([]byte(sharedTestIndex))
@@ -68,7 +69,10 @@ func backupFixture(t *testing.T, offered bool) (*Handler, *fluxSim, string) {
 	h.SetEndpointPrecheckDeps(deps)
 	bp := sampleWordpressBlueprint()
 	bp.Raw["spec"].(map[string]interface{})["requires"] = []interface{}{databaseRequire()}
-	h.SetCatalogClient(newFakeCatalog(bp, providerCatalogEntry("bp-object-bucket")))
+	if err := unstructured.SetNestedMap(bp.Raw, map[string]interface{}{"type": "object"}, "spec", "configSchema", "properties", "backup"); err != nil {
+		t.Fatal(err)
+	}
+	h.SetCatalogClient(newFakeCatalog(bp, providerCatalogEntry("bp-object-bucket"), providerCatalogEntry("bp-object-bucket-managed")))
 	if offered {
 		if _, err := client.Resource(blueprintCRGVR()).Create(context.Background(), providerBlueprintCR("bp-object-bucket", "in-cluster"), metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
@@ -79,7 +83,7 @@ func backupFixture(t *testing.T, offered bool) (*Handler, *fluxSim, string) {
 		sim.Put(compliance.FleetRepo, "clusters/"+sharedSimFQDN+"/regions/"+r+"/orgs/acme.yaml", []byte("kind: Organization\n"))
 	}
 	putOrg(sim, "acme")
-	return h, sim, base
+	return h, client, sim, base
 }
 
 func installNamed(name string, parameters map[string]interface{}) applicationInstallRequest {
@@ -94,7 +98,7 @@ func installNamed(name string, parameters map[string]interface{}) applicationIns
 // The install route orders the backup of the Application's database by itself: nobody names it in the request. Each
 // Application has a bucket and a login of its own.
 func TestInstallOrdersTheBackupOfTheDatabase(t *testing.T) {
-	h, sim, base := backupFixture(t, true)
+	h, _, sim, base := backupFixture(t, true)
 	for i, name := range []string{"shop-a", "shop-b"} {
 		if rec := intentRequest(h, http.MethodPost, base, installNamed(name, nil), nil); rec.Code != http.StatusCreated {
 			t.Fatalf("install %s: %d %s", name, rec.Code, rec.Body.String())
@@ -122,7 +126,7 @@ func TestInstallLeavesTheBackupAsItIs(t *testing.T) {
 		{"no object store is offered", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, sim, base := backupFixture(t, tc.offered)
+			h, _, sim, base := backupFixture(t, tc.offered)
 			if rec := intentRequest(h, http.MethodPost, base, installNamed("shop", tc.parameters), nil); rec.Code != http.StatusCreated {
 				t.Fatalf("install: %d %s", rec.Code, rec.Body.String())
 			}
@@ -139,7 +143,7 @@ func TestInstallLeavesTheBackupAsItIs(t *testing.T) {
 // An Application that was installed before its Blueprint ordered a backup gets it with its next update, in the commit
 // of that update; a later update leaves it where it is.
 func TestUpdateOrdersTheBackupOfAStandingDatabase(t *testing.T) {
-	h, sim, base := backupFixture(t, true)
+	h, _, sim, base := backupFixture(t, true)
 	put := func(replicas int) {
 		t.Helper()
 		rec := intentRequest(h, http.MethodPut, base+"/wp-prod?namespace=acme",
@@ -164,7 +168,7 @@ func TestUpdateOrdersTheBackupOfAStandingDatabase(t *testing.T) {
 // A section that could not be written is answered, not hidden: the Application stands, its bucket does not. The next
 // update of the Application writes it.
 func TestAnUnwrittenSectionIsAnsweredAndHealed(t *testing.T) {
-	h, sim, base := backupFixture(t, true)
+	h, _, sim, base := backupFixture(t, true)
 	h.SetApplicationIntent(func(ctx context.Context, org string) (intent.Deps, error) {
 		d, err := sim.deps(ctx, org)
 		d.Git = failingFleetSim{sim}
@@ -227,11 +231,10 @@ func TestTheOrderPassesAnInstanceThatIsTooOld(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(cloudprofile.ProviderEnv, "huawei")
 			t.Setenv(cloudprofile.InstallationEnv, "")
-			h, sim, base := backupFixture(t, true)
-			client, err := h.dynamicClientOrFallback()
-			if err != nil {
-				t.Fatal(err)
-			}
+			packs := binding.ProvidersDir
+			binding.ProvidersDir = "../../../../../../infra/providers"
+			t.Cleanup(func() { binding.ProvidersDir = packs })
+			h, client, sim, base := backupFixture(t, true)
 			if _, err := client.Resource(blueprintCRGVR()).Create(context.Background(), providerBlueprintCR("bp-object-bucket-managed", "cloud-native"), metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
